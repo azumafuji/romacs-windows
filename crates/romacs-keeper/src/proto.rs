@@ -7,7 +7,7 @@
 
 use romacs_record::{ClassRange, Error, Handle, Reader, Writer};
 
-use crate::spawn::Status;
+use crate::spec::Status;
 
 pub const CLASS: u16 = 1;
 pub const NAME: &str = "keeper";
@@ -113,5 +113,29 @@ impl Row {
             owner_alive: r.u8()? != 0,
             open: r.u64()?,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// As for a spec ([`crate::spec`]): the bytes are the agreement.
+    #[test]
+    fn a_row_is_the_same_bytes_everywhere_and_reads_back() {
+        let row = Row {
+            handle: Handle::from_raw(258).unwrap(), tag: "λ".into(), version: 3, metadata: vec![0, 0xff], kept: true, deadline: 1 << 40,
+            pid: 77, status: Status::Signaled(15), owner: 4242, owner_alive: true, open: 0b101,
+        };
+        let expected: &[&[u8]] = &[
+            &[2, 1, 0, 0, 0, 0, 0, 0], &[2, 0, 0, 0], "λ".as_bytes(), &[3, 0], &[2, 0, 0, 0, 0, 0xff], &[1], // handle, tag, version, metadata, kept
+            &[0, 0, 0, 0, 0, 1, 0, 0], &[77, 0, 0, 0], &[2, 15, 0, 0, 0], // deadline, pid, status
+            &[0x92, 0x10, 0, 0], &[1], &[5, 0, 0, 0, 0, 0, 0, 0], // owner, alive, open
+        ];
+        let bytes = row.write(Writer::default()).finish();
+        assert_eq!(bytes, expected.concat());
+        let mut reader = Reader(&bytes);
+        assert_eq!(Row::read(&mut reader), Ok(row));
+        assert!(reader.is_empty());
     }
 }

@@ -73,14 +73,27 @@
 
 #![deny(unsafe_code)]
 
-pub mod address;
-pub mod client;
-pub mod exec;
 pub mod proto;
+pub mod spec;
+
+// The keeper itself: descriptors, fork, ptys, pidfds and Unix sockets.
+// Windows has none of them, and no keeper yet.
+#[cfg(unix)]
+pub mod address;
+#[cfg(unix)]
+pub mod client;
+#[cfg(unix)]
+pub mod exec;
+#[cfg(unix)]
 pub mod run;
+#[cfg(unix)]
 pub mod server;
+#[cfg(unix)]
 pub mod spawn;
+#[cfg(unix)]
 pub mod table;
 
+#[cfg(unix)]
 pub use client::{Client, Event};
+#[cfg(unix)]
 pub use server::Build;

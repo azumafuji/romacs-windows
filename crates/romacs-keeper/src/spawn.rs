@@ -16,90 +16,11 @@ use std::ffi::CString;
 use std::io;
 use std::os::fd::{AsFd, AsRawFd, OwnedFd, RawFd};
 
-use romacs_record::{Error, Reader, Writer};
 use rustix::io::Errno;
 use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, WaitIdStatus, WaitOptions, WaitStatus};
 use rustix::pty::OpenptFlags;
 
-use crate::proto::count;
-
-/// What a child's descriptor is, and so what the spawner keeps of it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum End {
-    /// `/dev/null`; nothing is kept.
-    Null,
-    /// The read end of a pipe; the spawner keeps the write end.
-    Reads,
-    /// The write end of a pipe; the spawner keeps the read end.
-    Writes,
-    /// One end of a stream socketpair; the spawner keeps the other.
-    Socket,
-    /// The spec's one pty, as the child's controlling terminal when the
-    /// spec asks for a session. The spawner keeps the master, once, at the
-    /// first such slot.
-    Pty,
-}
-
-/// Everything a child's start depends on.
-#[derive(Clone, Debug, PartialEq, Eq, Default)]
-pub struct Spec {
-    /// The program (looked up in no path) and its arguments.
-    pub argv: Vec<Vec<u8>>,
-    /// The whole environment, `NAME=value` each.
-    pub env: Vec<Vec<u8>>,
-    pub cwd: Vec<u8>,
-    pub umask: u32,
-    /// `(resource, soft, hard)` for `setrlimit`.
-    pub limits: Vec<(u32, u64, u64)>,
-    /// The blocked signals: bit N-1 for signal N.
-    pub sigmask: u64,
-    /// Whether the child leads a new session (and takes the pty as its
-    /// controlling terminal).
-    pub setsid: bool,
-    /// The child's descriptors, by number. Every other one is closed.
-    pub fds: Vec<(u32, End)>,
-    /// The pty's columns and rows.
-    pub pty_size: (u16, u16),
-}
-
-impl Spec {
-    #[must_use]
-    pub fn write(&self, mut w: Writer) -> Writer {
-        let list = |mut w: Writer, items: &[Vec<u8>]| {
-            w = w.u32(count(items.len()));
-            items.iter().fold(w, |w, item| w.bytes(item))
-        };
-        w = list(w, &self.argv);
-        w = list(w, &self.env);
-        w = w.bytes(&self.cwd).u32(self.umask).u32(count(self.limits.len()));
-        for &(resource, soft, hard) in &self.limits {
-            w = w.u32(resource).u64(soft).u64(hard);
-        }
-        w = w.u64(self.sigmask).u8(u8::from(self.setsid)).u32(count(self.fds.len()));
-        for &(fd, end) in &self.fds {
-            w = w.u32(fd).u8(end as u8);
-        }
-        w.u16(self.pty_size.0).u16(self.pty_size.1)
-    }
-
-    /// # Errors
-    /// [`Error::Truncated`], also for an end this build does not know.
-    pub fn read(r: &mut Reader<'_>) -> Result<Self, Error> {
-        fn list(r: &mut Reader<'_>) -> Result<Vec<Vec<u8>>, Error> {
-            (0..r.u32()?).map(|_| r.bytes().map(<[u8]>::to_vec)).collect()
-        }
-        let (argv, env) = (list(r)?, list(r)?);
-        let (cwd, umask) = (r.bytes()?.to_vec(), r.u32()?);
-        let limits = (0..r.u32()?).map(|_| Ok((r.u32()?, r.u64()?, r.u64()?))).collect::<Result<_, Error>>()?;
-        let (sigmask, setsid) = (r.u64()?, r.u8()? != 0);
-        let fds = (0..r.u32()?).map(|_| {
-            let (fd, end) = (r.u32()?, r.u8()?);
-            let end = [End::Null, End::Reads, End::Writes, End::Socket, End::Pty].into_iter().find(|e| *e as u8 == end).ok_or(Error::Truncated)?;
-            Ok((fd, end))
-        }).collect::<Result<_, Error>>()?;
-        Ok(Self { argv, env, cwd, umask, limits, sigmask, setsid, fds, pty_size: (r.u16()?, r.u16()?) })
-    }
-}
+pub use crate::spec::{End, Spec, Status};
 
 /// A spawned child: the spawner is its parent and holds these.
 pub struct Child {
@@ -329,18 +250,6 @@ impl Plan<'_> {
     }
 }
 
-/// What a parent last learned of a child.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Status {
-    Running,
-    Exited(i32),
-    /// Killed by this signal.
-    Signaled(i32),
-    /// Stopped by this signal.
-    Stopped(i32),
-    Continued,
-}
-
 impl Status {
     fn of_wait(status: WaitStatus) -> Self {
         if let Some(code) = status.exit_status() { return Status::Exited(code); }
@@ -352,34 +261,6 @@ impl Status {
         if let Some(code) = status.exit_status() { return Status::Exited(code); }
         if let Some(signal) = status.terminating_signal() { return Status::Signaled(signal); }
         status.stopping_signal().or(status.trapping_signal()).map_or(Status::Continued, Status::Stopped)
-    }
-
-    #[must_use]
-    pub fn ended(self) -> bool { matches!(self, Status::Exited(_) | Status::Signaled(_)) }
-
-    #[must_use]
-    pub fn write(self, w: Writer) -> Writer {
-        let (tag, value) = match self {
-            Status::Running => (0, 0),
-            Status::Exited(code) => (1, code),
-            Status::Signaled(signal) => (2, signal),
-            Status::Stopped(signal) => (3, signal),
-            Status::Continued => (4, 0),
-        };
-        w.u8(tag).u32(value.cast_unsigned())
-    }
-
-    /// # Errors
-    /// [`Error::Truncated`].
-    pub fn read(r: &mut Reader<'_>) -> Result<Self, Error> {
-        let (tag, value) = (r.u8()?, r.u32()?.cast_signed());
-        Ok(match tag {
-            1 => Status::Exited(value),
-            2 => Status::Signaled(value),
-            3 => Status::Stopped(value),
-            4 => Status::Continued,
-            _ => Status::Running,
-        })
     }
 }
 

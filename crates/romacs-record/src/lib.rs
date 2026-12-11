@@ -19,6 +19,10 @@
 //!   the reader copies a payload out and acknowledges it, which frees it.
 //! - [`channel`]: records over a unix socket, with descriptors beside them.
 //!
+//! The last two need descriptors and sealed memory, and are there on Unix
+//! alone until Windows has a transport of its own. [`span`], what a record
+//! says of a region, is there everywhere.
+//!
 //! # Adding to the protocol
 //!
 //! - A new record kind in a class: raise the class's highest version. A
@@ -28,18 +32,23 @@
 //!   hash every peer checks first. Such peers refuse each other whole, so
 //!   this is the change to avoid.
 
+#[cfg(unix)]
 pub mod channel;
 pub mod flat;
 pub mod handle;
 pub mod hello;
 pub mod record;
+#[cfg(unix)]
 pub mod region;
+pub mod span;
 
 pub use flat::{Reader, Writer};
 pub use handle::{Handle, HandleAllocator};
 pub use hello::{Agreement, ClassRange, Hello};
 pub use record::{Decoder, Record};
-pub use region::{RegionReader, RegionWriter, Span};
+#[cfg(unix)]
+pub use region::{RegionReader, RegionWriter};
+pub use span::Span;
 
 /// What a peer's bytes can get wrong.
 #[derive(Clone, Debug, PartialEq, Eq)]
