@@ -44,6 +44,13 @@ Each is its own commit in Romacs's history.
   terminal lookups to try 277 candidates. The scratch row retains
   those same 277 attempts and carries no state across recoveries.
 
+- `fix(treesit): build the parser with MSVC` (`src/parser.c`). The patch
+  above declared its scratch row `shifts[static MISSING_SHIFT_LIMIT]`, C99
+  that MSVC refuses (C2143), so the runtime did not compile there. The
+  parameter is a plain array now, its size in a comment; the one caller
+  passes exactly that many. No parse or query work changes: GCC's object
+  code for `src/lib.c` is the same byte for byte.
+
 - `fix(parser): reuse a word token that can be no keyword` (`src/parser.c`).
   A node whose first leaf is the keyword-capture token (Python's
   `identifier`) was reused only when its recorded entry state, the state of

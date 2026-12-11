@@ -1295,7 +1295,7 @@ static void ts_parser__recover(
 // once, then leave the order and effectful trials to the caller.
 static bool ts_parser__missing_shift_states(
   const TSLanguage *language, TSStateId state, TSSymbol lookahead,
-  TSStateId shifts[static MISSING_SHIFT_LIMIT]
+  TSStateId shifts[MISSING_SHIFT_LIMIT] // At least this many; MSVC has no C99 [static N].
 ) {
   uint16_t token_count = (uint16_t)language->token_count;
   if (token_count > MISSING_SHIFT_LIMIT || state >= language->state_count ||
