@@ -11,6 +11,9 @@
 #![expect(clippy::cast_possible_truncation, reason = "bounded lengths, microsecond RTTs, and line counts fit target integer widths")]
 
 pub mod client;
+/// The agent on the remote host. Unix alone: it serves descriptors, ptys,
+/// signals and file modes, and no Romacs on Windows is served by one.
+#[cfg(unix)]
 pub mod server;
 
 /// Zero-dependency Python 3 fallback agent speaking `RMTR` (`Codec::Json`).

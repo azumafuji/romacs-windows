@@ -2,17 +2,28 @@
 //! remote process pipe bridge, and file-watch event queue.
 pub mod cache;
 pub mod conn;
+#[cfg(unix)]
+pub mod endpoints;
 pub mod ops;
+#[cfg(unix)]
 pub mod pty_bridge;
 pub mod tailscale;
+#[cfg(unix)]
+pub mod transport;
+#[cfg(windows)]
+#[path = "transport_windows.rs"]
 pub mod transport;
 
 use std::collections::{HashMap, VecDeque};
 use std::fs::File;
-use std::io::{self, Read, Write};
+use std::io::Write;
+#[cfg(unix)]
+use std::io::{self, Read};
+#[cfg(unix)]
 use std::os::fd::OwnedFd;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
+#[cfg(unix)]
 use std::thread;
 use std::time::Duration;
 
@@ -55,6 +66,7 @@ pub struct QueuedWatchEvent {
 
 /// Local pipe ends bridging a remote multiplexed process directly into
 /// `romacs-vm`'s normal `subprocess.rs` channel table or `romacs-term` helper.
+#[cfg(unix)]
 pub struct RemoteProcBridge {
     pub conn_key: String,
     pub proc_id: u64,
@@ -412,6 +424,7 @@ impl RemoteManager {
 
     /// Spawn a multiplexed remote process (pipe or PTY) and return local OS pipe
     /// descriptors so `romacs-vm` or `romacs-term` can read/write it natively.
+    #[cfg(unix)]
     pub fn spawn_process(
         &self,
         remote: &RemotePath,
@@ -524,11 +537,13 @@ impl RemoteManager {
     }
 }
 
+#[cfg(unix)]
 fn make_cloexec_pipe() -> Result<(OwnedFd, OwnedFd), RpcError> {
     rustix::pipe::pipe_with(rustix::pipe::PipeFlags::CLOEXEC)
         .map_err(|e| RpcError::from_io(&io::Error::from(e)))
 }
 
+#[cfg(unix)]
 fn spawn_stdin_forwarder(conn: Arc<RemoteConn>, proc_id: u64, in_r: OwnedFd) {
     let _ = thread::Builder::new().name(format!("romacs-rpin-{proc_id}")).spawn(move || {
         let mut reader = File::from(in_r);
