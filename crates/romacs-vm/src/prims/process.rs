@@ -715,9 +715,9 @@ fn network_lookup_address_info(cx, name: Value; optional family: Value, hint: Va
     if !text.is_ascii() {
         return Err(Fault::Error(format!("Non-ASCII hostname {text} detected, please use `puny-encode-domain'")));
     }
-    let family = if family == Value::NIL { libc::AF_UNSPEC }
-        else if family == cx.intern("ipv4") { libc::AF_INET }
-        else if family == cx.intern("ipv6") { libc::AF_INET6 }
+    let family = if family == Value::NIL { crate::host::Family::Any }
+        else if family == cx.intern("ipv4") { crate::host::Family::V4 }
+        else if family == cx.intern("ipv6") { crate::host::Family::V6 }
         else { return Err(Fault::Error("Unsupported family".into())) };
     let numeric = if hint == Value::NIL { false }
         else if hint == cx.intern("numeric") { true }

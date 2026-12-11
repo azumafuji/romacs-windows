@@ -4,9 +4,11 @@ use serde_json::{Value as Json, json};
 use std::ffi::{CStr, OsStr};
 use std::io;
 use std::net::{SocketAddr, TcpListener, TcpStream};
+#[cfg(unix)]
 use std::os::fd::OwnedFd;
-use std::os::unix::ffi::OsStrExt;
-use std::path::{Path, PathBuf};
+#[cfg(unix)]
+use std::path::Path;
+use std::path::PathBuf;
 use std::process::Command;
 
 use super::blocking::blocking;
@@ -16,6 +18,7 @@ use super::record::{
     Fact, building, capturing, encoded, errno, gate, host_fact, is_baked_system_name, p_read, path_json, pinned_pid, record, sha256,
 };
 use super::sys::{self, Passwd};
+#[cfg(unix)]
 use super::{bytes, os};
 
 // Process facts.
@@ -72,11 +75,20 @@ pub fn uid() -> u32 {
 /// ends, and exit now if PARENT is gone already. A child of a session
 /// thread then never outlives the session.
 // HOST(escape): sets the kernel's death signal and may exit: a process attribute the host keeps
+#[cfg(unix)]
 pub fn die_with_parent(parent: u32) {
     let _ = rustix::process::set_parent_process_death_signal(Some(rustix::process::Signal::TERM));
     if std::os::unix::process::parent_id() != parent {
         std::process::exit(1);
     }
+}
+
+/// Exit, as on Unix when PARENT has gone already: no process on Windows can
+/// promise to end with it yet. `command` starts none that would have to.
+// HOST(escape): ends the process: its parent sees the status
+#[cfg(windows)]
+pub fn die_with_parent(_: u32) {
+    std::process::exit(1);
 }
 
 /// How far a background process steps back from the session.
@@ -95,6 +107,7 @@ pub enum Priority {
 /// starts afterwards inherit it, so a process calls it at the start of
 /// main. Best effort.
 // HOST(escape): lowers this thread's niceness and I/O class, which its children inherit: no inverse
+#[cfg(unix)]
 pub fn lower_priority(priority: Priority) {
     const IOPRIO_CLASS_BE: libc::c_long = 2;
     const IOPRIO_CLASS_IDLE: libc::c_long = 3;
@@ -106,10 +119,16 @@ pub fn lower_priority(priority: Priority) {
     sys::set_io_priority(io);
 }
 
+/// Best effort, as everywhere: the thread stays as it is on Windows.
+// HOST(pure): does nothing
+#[cfg(windows)]
+pub fn lower_priority(_: Priority) {}
+
 /// Name the calling thread NAME (the kernel keeps 15 bytes). On a
 /// process's main thread that is the process's own name, the one `ps` and
 /// `pgrep` show.
 // HOST(escape): a name `ps` shows: others observe it
+#[cfg(unix)]
 pub fn set_thread_name(name: &str) -> io::Result<()> {
     gate(|| "thread-name".into())?;
     let name = std::ffi::CString::new(name).map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
@@ -244,6 +263,7 @@ pub fn processors(set: Processors) -> u64 {
     crate::host_calls::counted("processors", || count_processors(set))
 }
 
+#[cfg(unix)]
 fn count_processors(set: Processors) -> u64 {
     let name = match set {
         Processors::Current => {
@@ -255,6 +275,12 @@ fn count_processors(set: Processors) -> u64 {
         Processors::All => libc::_SC_NPROCESSORS_CONF,
     };
     u64::try_from(sys::sysconf(name)).ok().filter(|&n| n > 0).unwrap_or(1)
+}
+
+/// The processors this process may use, whichever are asked for.
+#[cfg(windows)]
+fn count_processors(_: Processors) -> u64 {
+    std::thread::available_parallelism().map_or(1, |count| count.get() as u64)
 }
 
 /// Close this process's standard stream FD (0, 1 or 2).
@@ -281,9 +307,18 @@ pub fn with_signals_blocked<T>(f: impl FnOnce() -> T) -> T {
 /// world build refuses it, as an effect it cannot capture (`child`).
 // HOST(acquisition): the world build's guard on a child: the caller's `.spawn(`, `.output(` or
 // `.status(` is classed too
+#[cfg(unix)]
 pub fn command(program: impl AsRef<OsStr>) -> io::Result<Command> {
-    gate(|| format!("run {}", String::from_utf8_lossy(program.as_ref().as_bytes())))?;
+    gate(|| format!("run {}", program.as_ref().to_string_lossy()))?;
     Ok(child(program))
+}
+
+/// No Command: std could start the child, but nothing on Windows could yet
+/// stop it with its own children or end it with the session, as callers trust.
+// HOST(pure): refuses; starts nothing
+#[cfg(windows)]
+pub fn command(_: impl AsRef<OsStr>) -> io::Result<Command> {
+    Err(super::unavailable("Processes are"))
 }
 
 /// A Command for PROGRAM that inherits none of this process's launch
@@ -309,6 +344,7 @@ pub fn child(program: impl AsRef<OsStr>) -> Command {
 /// with the heap. Each of FDS must be above 2, so no descriptor is
 /// replaced before it is copied.
 // HOST(acquisition): starts a child process (a spawn)
+#[cfg(unix)]
 pub fn spawn_child(argv: &[Vec<u8>], env: &[Vec<u8>], dir: &[u8], fds: [std::os::fd::RawFd; 3]) -> io::Result<i32> {
     use std::ffi::CString;
     gate(|| format!("run {}", String::from_utf8_lossy(argv.first().map_or(&[][..], Vec::as_slice))))?;
@@ -319,8 +355,10 @@ pub fn spawn_child(argv: &[Vec<u8>], env: &[Vec<u8>], dir: &[u8], fds: [std::os:
 }
 
 /// kill(2): SIGNAL to PID, a process group when negative. Signal 0 asks
-/// only whether PID exists and may be signalled.
+/// only whether PID exists and may be signalled. Not on Windows, where a file
+/// lock would read a refusal as its owner's end, and take the lock.
 // HOST(escape): a signal to a process
+#[cfg(unix)]
 pub fn kill(pid: i32, signal: i32) -> io::Result<()> {
     gate(|| format!("signal {signal} to {pid}"))?;
     sys::kill(pid, signal)
@@ -328,9 +366,17 @@ pub fn kill(pid: i32, signal: i32) -> io::Result<()> {
 
 /// A pidfd for PID, readable once it exits.
 // HOST(acquisition): a pidfd: a descriptor made
+#[cfg(unix)]
 pub fn pidfd_open(pid: i32) -> Option<OwnedFd> {
     gate(|| format!("pidfd {pid}")).ok()?;
     rustix::process::pidfd_open(rustix::process::Pid::from_raw(pid)?, rustix::process::PidfdFlags::empty()).ok()
+}
+
+/// No endpoint tells a process's end on Windows yet.
+// HOST(pure): does nothing
+#[cfg(windows)]
+pub fn pidfd_open(_: i32) -> Option<crate::subprocess::endpoint::Endpoint> {
+    None
 }
 
 /// The process umask, from /proc/self/status (GNU reads it once at
@@ -352,35 +398,55 @@ pub fn set_umask(mask: u32) {
 /// Name this process NAME (the kernel keeps 15 bytes): its thread-group
 /// leader's name, the one `ps` and `pgrep` show, from any of its threads.
 // HOST(escape): a name `ps` shows: others observe it
+#[cfg(unix)]
 pub fn set_process_name(name: &str) -> io::Result<()> {
     gate(|| "process-name".into())?;
     std::fs::write("/proc/self/comm", name)
 }
 
+/// Name this process: refused. A Windows process has its executable's name.
+// HOST(pure): does nothing
+#[cfg(windows)]
+pub fn set_process_name(_: &str) -> io::Result<()> {
+    Err(super::unavailable("Process names are"))
+}
+
 /// `emacs_pipe`: a close-on-exec pipe (read end, write end).
 // HOST(acquisition): a pipe, socket pair, eventfd or pty: a descriptor made
+#[cfg(unix)]
 pub fn pipe() -> io::Result<(OwnedFd, OwnedFd)> {
     gate(|| "pipe".into())?;
     rustix::pipe::pipe_with(rustix::pipe::PipeFlags::CLOEXEC).map_err(os)
+}
+
+/// A pipe: refused.
+// HOST(pure): does nothing
+#[cfg(windows)]
+pub fn pipe() -> io::Result<(crate::subprocess::endpoint::Endpoint, crate::subprocess::endpoint::Endpoint)> {
+    Err(super::unavailable("Pipes are"))
 }
 
 /// The SIGTERM or SIGHUP noted and not yet taken, else 0.
 static TERMINATION: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
 /// The write end of the pipe the termination and user-signal handlers wake
 /// `catch_termination_signals''s thread with.
+#[cfg(unix)]
 static TERMINATION_PIPE: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
 
 /// Async-signal-safe wake of the termination/user-signal reader thread.
+#[cfg(unix)]
 pub(super) fn wake_termination_pipe() {
     let fd = TERMINATION_PIPE.load(std::sync::atomic::Ordering::SeqCst);
     if fd >= 0 { sys::wake(fd); }
 }
 
 /// Clear any inherited pending termination signal after a fork.
+#[cfg(unix)]
 pub(super) fn clear_termination() {
     TERMINATION.store(0, std::sync::atomic::Ordering::SeqCst);
 }
 
+#[cfg(unix)]
 extern "C" fn note_termination(signal: libc::c_int) {
     use std::sync::atomic::Ordering;
     TERMINATION.store(signal, Ordering::SeqCst);
@@ -393,6 +459,7 @@ extern "C" fn note_termination(signal: libc::c_int) {
 /// the handler notes the signal and a thread of its own calls WAKE, which
 /// a handler may not. `termination_signal' takes it.
 // HOST(acquisition): a wake pipe, its reader thread and the SIGTERM and SIGHUP handlers
+#[cfg(unix)]
 pub fn catch_termination_signals(wake: std::sync::Arc<dyn Fn() + Send + Sync>) -> io::Result<()> {
     use std::os::fd::IntoRawFd;
     let (reader, writer) = pipe()?;
@@ -446,8 +513,17 @@ pub fn os_release() -> String {
 
 /// sysconf (_SC_ARG_MAX) / 4, GNU's crude bytes to characters (callproc.c:2249).
 // HOST(pure): a process, user or system query
+#[cfg(unix)]
 pub fn command_line_max() -> i64 {
     match sys::sysconf(libc::_SC_ARG_MAX) { n if n > 0 => n as i64 / 4, _ => 4096 }
+}
+
+/// The characters any command line can hold: CreateProcess takes 32,767
+/// UTF-16 units, a NUL among them, and a character is one or two.
+// HOST(pure): a process, user or system query
+#[cfg(windows)]
+pub fn command_line_max() -> i64 {
+    (32_767 - 1) / 2
 }
 
 /// The server this process is, as GNU's `--fg-daemon=NAME' is a daemon
@@ -468,6 +544,7 @@ pub fn daemon() -> Option<&'static str> {
 
 /// A close-on-exec, nonblocking eventfd: a wakeup counter no file names.
 // HOST(acquisition): a pipe, socket pair, eventfd or pty: a descriptor made
+#[cfg(unix)]
 pub fn eventfd() -> io::Result<OwnedFd> {
     use rustix::event::EventfdFlags;
     gate(|| "eventfd".into())?;
@@ -476,6 +553,7 @@ pub fn eventfd() -> io::Result<OwnedFd> {
 
 /// allocate_pty with posix_openpt: the master and the slave's name.
 // HOST(acquisition): a pipe, socket pair, eventfd or pty: a descriptor made
+#[cfg(unix)]
 pub fn allocate_pty() -> io::Result<(OwnedFd, Vec<u8>)> {
     use rustix::pty::OpenptFlags;
     gate(|| "pty".into())?;
@@ -487,11 +565,19 @@ pub fn allocate_pty() -> io::Result<(OwnedFd, Vec<u8>)> {
 
 /// The pty slave NAME, opened without becoming the controlling terminal.
 // HOST(acquisition): a pipe, socket pair, eventfd or pty: a descriptor made
+#[cfg(unix)]
 pub fn open_tty(name: &[u8]) -> io::Result<OwnedFd> {
     gate(|| format!("terminal {}", String::from_utf8_lossy(name)))?;
     use rustix::fs::OFlags;
     let path = std::ffi::CString::new(name).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
     rustix::fs::open(&*path, OFlags::RDWR | OFlags::NOCTTY | OFlags::CLOEXEC, rustix::fs::Mode::empty()).map_err(os)
+}
+
+/// A wakeup counter: refused.
+// HOST(pure): does nothing
+#[cfg(windows)]
+pub fn eventfd() -> io::Result<crate::subprocess::endpoint::Endpoint> {
+    Err(super::unavailable("Wakeup counters are"))
 }
 
 /// The C library's text for the error ERRNO (`emacs_strerror`).
@@ -518,16 +604,35 @@ pub fn resolve(host: &str, port: u16) -> io::Result<Vec<SocketAddr>> {
     blocking("resolve", "block", || (host, port).to_socket_addrs().map(Iterator::collect))
 }
 
+/// The kinds of address a lookup asks for (`lookup_addresses`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Family { Any, V4, V6 }
+
 /// NAME's IP addresses as the C library's resolver gives them, one for each
-/// datagram socket address (GNU's `network-lookup-address-info'): FAMILY
-/// is `AF_UNSPEC', `AF_INET' or `AF_INET6'; NUMERIC treats NAME as a
-/// numeric address (`AI_NUMERICHOST'), with no DNS.  Err is the
-/// resolver's reason (`gai_strerror'), or, in build mode, that no build performs it.
+/// datagram socket address (GNU's `network-lookup-address-info'), those of
+/// FAMILY; NUMERIC treats NAME as a numeric address (`AI_NUMERICHOST'), with
+/// no DNS.  Err is the resolver's reason (`gai_strerror'), or, in build
+/// mode, that no build performs it.
 // HOST(block): asks the resolver, which can wait on a DNS server
-pub fn lookup_addresses(name: &str, family: i32, numeric: bool) -> Result<Vec<std::net::IpAddr>, String> {
+#[cfg(unix)]
+pub fn lookup_addresses(name: &str, family: Family, numeric: bool) -> Result<Vec<std::net::IpAddr>, String> {
+    let family = match family { Family::Any => libc::AF_UNSPEC, Family::V4 => libc::AF_INET, Family::V6 => libc::AF_INET6 };
     gate(|| format!("resolve {name}")).map_err(|e| e.to_string())?;
     let c_name = std::ffi::CString::new(name).map_err(|_| "Name contains a NUL".to_string())?;
     blocking("getaddrinfo", "block", || sys::lookup_addresses(&c_name, family, numeric))
+}
+
+/// NAME's IP addresses of FAMILY as Windows's resolver gives them to std;
+/// NUMERIC asks nobody.  Err is why there are none.
+// HOST(block): asks the resolver, which can wait on a DNS server
+#[cfg(windows)]
+pub fn lookup_addresses(name: &str, family: Family, numeric: bool) -> Result<Vec<std::net::IpAddr>, String> {
+    use std::net::{IpAddr, ToSocketAddrs};
+    gate(|| format!("resolve {name}")).map_err(|e| e.to_string())?;
+    let mut found: Vec<IpAddr> = if numeric { vec![name.parse().map_err(|_| "Not a numeric address".to_owned())?] }
+        else { blocking("resolve", "block", || (name, 0).to_socket_addrs()).map_err(|e| e.to_string())?.map(|a| a.ip()).collect() };
+    found.retain(|ip| match family { Family::Any => true, Family::V4 => ip.is_ipv4(), Family::V6 => ip.is_ipv6() });
+    if found.is_empty() { Err("No address of that family".into()) } else { Ok(found) }
 }
 
 // HOST(acquisition): a socket: a listener or a connection
@@ -565,16 +670,19 @@ pub fn foreign(what: impl FnOnce() -> String) -> io::Result<()> {
 }
 
 // sockaddr_un's sun_path holds the name and its NUL.
+#[cfg(unix)]
 pub(crate) const LOCAL_SOCKET_PATH_MAX: usize = 107;
 
 /// A listening local (Unix domain) stream socket bound to PATH.
 // HOST(acquisition): a socket: a listener or a connection
+#[cfg(unix)]
 pub fn listen_local(path: &Path) -> io::Result<std::os::unix::net::UnixListener> {
     gate(|| format!("listen {}", bytes(path)))?;
     std::os::unix::net::UnixListener::bind(path)
 }
 
 // HOST(acquisition): a socket: a listener or a connection
+#[cfg(unix)]
 pub fn connect_local(path: &Path) -> io::Result<std::os::unix::net::UnixStream> {
     gate(|| format!("connect {}", bytes(path)))?;
     std::os::unix::net::UnixStream::connect(path)
@@ -583,6 +691,7 @@ pub fn connect_local(path: &Path) -> io::Result<std::os::unix::net::UnixStream> 
 /// connect_network_socket's nonblocking connect to the local socket PATH:
 /// a close-on-exec stream socket, connected or (EINPROGRESS) connecting.
 // HOST(acquisition): a socket: a listener or a connection
+#[cfg(unix)]
 pub fn connect_local_nonblocking(path: &Path) -> io::Result<OwnedFd> {
     gate(|| format!("connect {}", bytes(path)))?;
     if path.as_os_str().len() > LOCAL_SOCKET_PATH_MAX {
@@ -595,6 +704,7 @@ pub fn connect_local_nonblocking(path: &Path) -> io::Result<OwnedFd> {
 /// A close-on-exec, nonblocking stream socket of FAMILY to ADDRESS,
 /// connected or (EINPROGRESS, or EINTR, which leaves a nonblocking connect
 /// in progress) connecting.
+#[cfg(unix)]
 fn connect_in_progress(family: rustix::net::AddressFamily, address: &impl rustix::net::addr::SocketAddrArg) -> io::Result<OwnedFd> {
     use rustix::net::{SocketFlags, SocketType};
     let socket = rustix::net::socket_with(family, SocketType::STREAM, SocketFlags::NONBLOCK | SocketFlags::CLOEXEC, None).map_err(os)?;
@@ -610,6 +720,7 @@ fn connect_in_progress(family: rustix::net::AddressFamily, address: &impl rustix
 /// # Errors
 /// A refused effect, or what accept4(2) reports.
 // HOST(acquisition): a socket: a listener or a connection
+#[cfg(unix)]
 pub fn accept(listener: std::os::fd::BorrowedFd<'_>) -> io::Result<(OwnedFd, Option<rustix::net::SocketAddrAny>)> {
     gate(|| format!("accept on {}", std::os::fd::AsRawFd::as_raw_fd(&listener)))?;
     Ok(rustix::net::acceptfrom_with(listener, rustix::net::SocketFlags::CLOEXEC)?)
@@ -618,10 +729,18 @@ pub fn accept(listener: std::os::fd::BorrowedFd<'_>) -> io::Result<(OwnedFd, Opt
 /// connect_network_socket's nonblocking connect: a close-on-exec stream
 /// socket to ADDR, connected or (EINPROGRESS) connecting.
 // HOST(acquisition): a socket: a listener or a connection
+#[cfg(unix)]
 pub fn connect_nonblocking(addr: SocketAddr) -> io::Result<OwnedFd> {
     gate(|| format!("connect {addr}"))?;
     let family = match addr { SocketAddr::V4(_) => rustix::net::AddressFamily::INET, SocketAddr::V6(_) => rustix::net::AddressFamily::INET6 };
     connect_in_progress(family, &addr)
+}
+
+/// A connection begun: refused.
+// HOST(pure): does nothing
+#[cfg(windows)]
+pub fn connect_nonblocking(_: SocketAddr) -> io::Result<crate::subprocess::endpoint::Endpoint> {
+    Err(super::unavailable("Network connections are"))
 }
 
 // The keeper (crate romacs-keeper): the process that holds this session's

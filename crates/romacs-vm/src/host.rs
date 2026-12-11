@@ -79,18 +79,23 @@ pub use isolate::{
     thread_id, user_signal_waiting,
 };
 
-pub(crate) use process::LOCAL_SOCKET_PATH_MAX;
 pub use process::{
-    Priority, Processors, accept, account_names, allocate_pty, catch_termination_signals, child, close_standard_stream, command,
-    command_line_max, connect, connect_local, connect_local_nonblocking, connect_nonblocking, current_dir, current_exe, daemon, die_with_parent,
-    egid, error_text, euid, event_line, eventfd, foreign, gid, group_by_gid, group_by_name, kill,
-    listen, listen_local, lookup_addresses, lower_priority, messages_to_stderr, open_tty, os_release, pid, pidfd_open, pipe, processors, resolve,
-    set_daemon, set_messages_to_stderr, set_process_name, set_thread_name, set_umask, signal_text, spawn_child, sqlite_open, system_name,
+    Family, Priority, Processors, account_names, child, close_standard_stream, command,
+    command_line_max, connect, current_dir, current_exe, daemon, die_with_parent,
+    egid, error_text, euid, event_line, eventfd, foreign, gid, group_by_gid, group_by_name,
+    listen, lookup_addresses, lower_priority, messages_to_stderr, os_release, pid, pidfd_open, pipe, processors, resolve,
+    set_daemon, set_messages_to_stderr, set_process_name, set_thread_name, set_umask, signal_text, sqlite_open, system_name,
     termination_signal, uid, umask, user_by_name, user_by_uid, with_signals_blocked,
 };
-// A session's keeper, which Windows does not have yet (`crate::keeper`).
+// What makes and signals processes, terminals and sockets, and a session's
+// keeper (`crate::keeper`): Windows has none of it yet.
 #[cfg(unix)]
-pub use process::{keeper_attach, keeper_exec, keeper_heal, keeper_reconnect};
+pub(crate) use process::LOCAL_SOCKET_PATH_MAX;
+#[cfg(unix)]
+pub use process::{
+    accept, allocate_pty, catch_termination_signals, connect_local, connect_local_nonblocking, connect_nonblocking, keeper_attach, keeper_exec,
+    keeper_heal, keeper_reconnect, kill, listen_local, open_tty, spawn_child,
+};
 
 pub use record::{
     Fact, FactClass, Mode, P_ENV, Pinned, Site, SiteGuard, begin_recipe, class, encoded, end_at_dump_point, enter_build, enter_record, form_site,
@@ -108,6 +113,12 @@ pub use store::{
 /// rustix's error, as std's.
 fn os(error: rustix::io::Errno) -> io::Error {
     error.into()
+}
+
+/// The refusal of WHAT, as "Processes are", that Windows has no side for yet.
+#[cfg(windows)]
+pub(crate) fn unavailable(what: &str) -> io::Error {
+    io::Error::new(io::ErrorKind::Unsupported, format!("{what} not available on Windows yet"))
 }
 
 /// The path Lisp's file name NAME, its bytes, names: those bytes.
