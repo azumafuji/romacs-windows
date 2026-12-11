@@ -2,7 +2,6 @@
 //! directory resolution.
 use serde_json::json;
 use std::ffi::{OsStr, OsString};
-use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 use super::fs::{Probe, canonicalize, entry_type, probe, read_to_string};
@@ -282,7 +281,7 @@ fn env_read(form: &str, name: &[u8], value: Option<&OsString>) {
         // A compile process (`Mode::Record`) pins nothing: a per-process
         // name it reads is an input like any other.
         FactClass::P if capturing() => p_read(Fact::Env(name), format!("env {shown} ({form})")),
-        _ => record("env", json!({"form": form, "name": encoded(name), "value": value.map(|v| encoded(v.as_bytes()))})),
+        _ => record("env", json!({"form": form, "name": encoded(name), "value": value.map(|v| encoded(v.as_encoded_bytes()))})),
     }
 }
 
@@ -298,7 +297,8 @@ pub const LAUNCH_MARKERS: [&str; 4] =
     ["ROMACS_WORLD_BUILD", "ROMACS_WORLD_LOCK_FD", "ROMACS_COMPILE_RECORD", "ROMACS_COMPILE_PARENT"];
 
 fn is_marker(name: &OsStr) -> bool {
-    LAUNCH_MARKERS.iter().any(|marker| name == *marker)
+    // Windows names a variable in either case.
+    LAUNCH_MARKERS.iter().any(|marker| if cfg!(windows) { name.eq_ignore_ascii_case(marker) } else { name == *marker })
 }
 
 /// Variable NAME of the environment as this process's own lookups and its
@@ -370,7 +370,9 @@ pub enum EnvList {
 pub fn lisp_env(list: EnvList, name: &[u8]) {
     if building() {
         let form = match list { EnvList::Process => "process", EnvList::Initial => "initial", EnvList::Explicit => "explicit" };
-        env_read(form, name, env_var(OsStr::from_bytes(name)).as_ref());
+        // A name that is none of the system's names no variable.
+        let value = super::file_path(name.to_vec()).ok().and_then(|name| env_var(name.as_os_str()));
+        env_read(form, name, value.as_ref());
     }
 }
 
@@ -501,7 +503,7 @@ mod tests {
         let root = build_root();
         let watched = [root.join("crates/romacs-vm/src/prims"), root.join(".git")];
         let probes: Vec<_> = trace["records"].as_array().unwrap().iter()
-            .filter(|r| r["kind"] == "probe" && watched.iter().any(|p| decoded(&r["path"]).as_deref() == Some(p.as_os_str().as_bytes())))
+            .filter(|r| r["kind"] == "probe" && watched.iter().any(|p| decoded(&r["path"]).as_deref() == Some(p.as_os_str().as_encoded_bytes())))
             .map(|r| r["probe"].as_str().unwrap_or("").to_owned())
             .collect();
         assert!(!probes.is_empty(), "the tree checks are recorded");
@@ -557,7 +559,7 @@ mod tests {
         let trace = leave_build().expect("a build trace");
         assert_eq!(found, None);
         let named: Vec<_> = trace["records"].as_array().unwrap().iter()
-            .filter(|r| decoded(&r["path"]).is_some_and(|p| p.starts_with(checkout.as_os_str().as_bytes())))
+            .filter(|r| decoded(&r["path"]).is_some_and(|p| p.starts_with(checkout.as_os_str().as_encoded_bytes())))
             .collect();
         assert!(named.is_empty(), "records of the checkout: {named:?}");
         let _ = std::fs::remove_dir_all(&dir);

@@ -105,7 +105,7 @@ pub trait HostInput {
     /// wait_reading_process_output selects on them with the keyboard:
     /// one ready ends it with `Process'.  A host that cannot wait on them
     /// ignores them, and process output waits for Lisp's own waits.
-    fn watch_processes(&mut self, _fds: &[(std::os::fd::RawFd, i16)]) {}
+    fn watch_processes(&mut self, _fds: &[(crate::subprocess::endpoint::WaitSource, i16)]) {}
     /// Whether the last paint left images to send and was drawn: paint
     /// again before waiting for input.
     fn images_behind(&mut self) -> bool { false }

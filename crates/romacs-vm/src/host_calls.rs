@@ -226,7 +226,7 @@ impl HostInput for Counted<Box<dyn HostInput>> {
         fn redisplay(&mut self, frame: HostFrame) -> Result<Vec<WindowEnd>, String>;
         fn next_event(&mut self, timeout: Option<Duration>) -> Result<HostEvent, String>;
         fn typing_settled(&mut self, outcomes: Vec<crate::KeyOutcome>) -> Vec<crate::KeyOutcome>;
-        fn watch_processes(&mut self, fds: &[(std::os::fd::RawFd, i16)]);
+        fn watch_processes(&mut self, fds: &[(crate::subprocess::endpoint::WaitSource, i16)]);
         fn images_behind(&mut self) -> bool;
         fn clipboard_text(&mut self) -> Result<Option<String>, String>;
         fn set_clipboard_text(&mut self, text: &str) -> Result<(), String>;
@@ -244,7 +244,7 @@ impl HostInput for Counted<Box<dyn HostInput>> {
 impl TerminalHost for Counted<Box<dyn TerminalHost>> {
     counted! { "terminal";
         fn create(&mut self, shell: &str, directory: &str, columns: u16, rows: u16) -> Result<u64, String>;
-        fn adopt(&mut self, control: std::os::fd::OwnedFd, pty: Option<std::os::fd::OwnedFd>, columns: u16, rows: u16) -> Result<u64, String>;
+        fn adopt(&mut self, control: crate::subprocess::endpoint::Endpoint, pty: Option<crate::subprocess::endpoint::Endpoint>, columns: u16, rows: u16) -> Result<u64, String>;
         fn send(&mut self, session: u64, bytes: &[u8]) -> Result<(), String>;
         fn send_on_screen(&mut self, session: u64, alternate: bool, screen_gen: u64, bytes: &[u8]) -> Result<bool, String>;
         fn resize(&mut self, session: u64, columns: u16, rows: u16) -> Result<(), String>;
