@@ -627,6 +627,7 @@ pub fn connect_nonblocking(addr: SocketAddr) -> io::Result<OwnedFd> {
 // The keeper (crate romacs-keeper): the process that holds this session's
 // kept descriptors and is its kept children's parent (`keeper.rs`).
 
+#[cfg(unix)]
 /// Attach to the keeper listening at PATH, its handshake's waits ended by STOP.
 ///
 /// # Errors
@@ -637,6 +638,7 @@ pub fn keeper_attach(path: &Path, stop: &mut dyn FnMut() -> bool) -> Result<roma
     romacs_keeper::Client::connect_with(path, vec![romacs_keeper::proto::class()], stop)
 }
 
+#[cfg(unix)]
 /// Link CLIENT to its keeper again, one try, after a wait broke the link.
 ///
 /// # Errors
@@ -647,6 +649,7 @@ pub fn keeper_heal(client: &mut romacs_keeper::Client) -> Result<(), String> {
     client.heal()
 }
 
+#[cfg(unix)]
 /// Find CLIENT's keeper again where it listens, after its exec in place.
 ///
 /// # Errors
@@ -657,6 +660,7 @@ pub fn keeper_reconnect(client: &mut romacs_keeper::Client) -> Result<(), String
     client.reconnect()
 }
 
+#[cfg(unix)]
 /// Have CLIENT's keeper exec the binary at PROGRAM in place, and find it
 /// again where it listens.
 ///

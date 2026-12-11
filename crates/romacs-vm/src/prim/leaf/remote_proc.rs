@@ -4,11 +4,14 @@
 #![expect(clippy::unnecessary_wraps, reason = "Leaf process hooks return Result to match process.rs")]
 #![expect(clippy::similar_names, reason = "POSIX pid/ppid bindings mirror Emacs process-attributes")]
 #![expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "validated positive PTY dimensions and watch IDs")]
+#[cfg(unix)]
 use std::os::fd::AsFd;
 
 use romacs_remote_proto::msg::WatchEventKind;
 
-use crate::subprocess::{self as sp, Channel, Slot};
+use crate::subprocess::Slot;
+#[cfg(unix)]
+use crate::subprocess::{self as sp, Channel};
 
 use super::{Fault, Leaf, Value};
 
@@ -59,6 +62,7 @@ impl Leaf<'_> {
         Ok(self.list(&[status_v, out_v, err_v]))
     }
 
+    #[cfg(unix)]
     pub(crate) fn remote_proc_spawn(
         &mut self,
         proc: Value,
@@ -88,6 +92,7 @@ impl Leaf<'_> {
         self.attach_remote_bridge(proc, bridge, pty.is_some(), stderrproc)
     }
 
+    #[cfg(unix)]
     fn attach_remote_bridge(
         &mut self,
         proc: Value,
@@ -132,6 +137,23 @@ impl Leaf<'_> {
             c.reading = true;
         }
         Ok(proc)
+    }
+
+    /// Refused: a process's descriptors are what this would return, and no
+    /// remote host can be reached from Windows yet.
+    #[cfg(windows)]
+    pub(crate) fn remote_proc_spawn(
+        &mut self,
+        _proc: Value,
+        dir: Value,
+        _argv: Value,
+        _env: Value,
+        _pty_cols: Value,
+        _pty_rows: Value,
+        _stderrproc: Value,
+    ) -> Out {
+        let rp = self.parse_remote_arg(dir)?;
+        Err(self.rpc_fault("Starting remote process", &rp.format(), romacs_remote::client::transport::unavailable()))
     }
 
     pub(crate) fn remote_finish_if_eof(&mut self, proc: Value) -> std::result::Result<(), Fault> {

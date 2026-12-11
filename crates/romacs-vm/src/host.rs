@@ -83,11 +83,14 @@ pub(crate) use process::LOCAL_SOCKET_PATH_MAX;
 pub use process::{
     Priority, Processors, accept, account_names, allocate_pty, catch_termination_signals, child, close_standard_stream, command,
     command_line_max, connect, connect_local, connect_local_nonblocking, connect_nonblocking, current_dir, current_exe, daemon, die_with_parent,
-    egid, error_text, euid, event_line, eventfd, foreign, gid, group_by_gid, group_by_name, keeper_attach, keeper_exec, keeper_heal, keeper_reconnect, kill,
+    egid, error_text, euid, event_line, eventfd, foreign, gid, group_by_gid, group_by_name, kill,
     listen, listen_local, lookup_addresses, lower_priority, messages_to_stderr, open_tty, os_release, pid, pidfd_open, pipe, processors, resolve,
     set_daemon, set_messages_to_stderr, set_process_name, set_thread_name, set_umask, signal_text, spawn_child, sqlite_open, system_name,
     termination_signal, uid, umask, user_by_name, user_by_uid, with_signals_blocked,
 };
+// A session's keeper, which Windows does not have yet (`crate::keeper`).
+#[cfg(unix)]
+pub use process::{keeper_attach, keeper_exec, keeper_heal, keeper_reconnect};
 
 pub use record::{
     Fact, FactClass, Mode, P_ENV, Pinned, Site, SiteGuard, begin_recipe, class, encoded, end_at_dump_point, enter_build, enter_record, form_site,

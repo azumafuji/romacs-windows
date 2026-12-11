@@ -1,34 +1,55 @@
 //! The keeper from a leaf (`crate::keeper`).
 use super::{Fault, Leaf, Value};
+#[cfg(unix)]
 use romacs_keeper::proto::Row;
+#[cfg(unix)]
 use romacs_keeper::spawn::{End, Spec, Status};
+#[cfg(unix)]
 use romacs_keeper::client::WaitError;
+#[cfg(unix)]
 use romacs_keeper::Client;
+#[cfg(unix)]
 use romacs_record::Handle;
 
 type Out = std::result::Result<Value, Fault>;
 
 fn failed(message: String) -> Fault { Fault::Error(message) }
 
+#[cfg(unix)]
 fn natural(value: Value) -> std::result::Result<u64, Fault> {
     value.integer_value().and_then(|n| u64::try_from(n).ok()).ok_or_else(|| Fault::Wrong("natnump", value))
 }
 
 /// A natural number that fits T: a slot, a signal, a size.
+#[cfg(unix)]
 fn small<T: TryFrom<u64>>(value: Value) -> std::result::Result<T, Fault> {
     T::try_from(natural(value)?).map_err(|_| Fault::Wrong("natnump", value))
 }
 
+#[cfg(unix)]
 fn handle(value: Value) -> std::result::Result<Handle, Fault> {
     Handle::from_raw(natural(value)?).ok_or_else(|| Fault::Wrong("romacs-keeper-handle-p", value))
 }
 
+#[cfg(unix)]
 fn integer(value: impl TryInto<i64>) -> Value {
     Value::integer(value.try_into().unwrap_or(i64::MAX)).expect("fits a fixnum")
 }
 
+#[cfg(unix)]
 fn path(bytes: &[u8]) -> std::path::PathBuf { std::path::PathBuf::from(String::from_utf8_lossy(bytes).into_owned()) }
 
+impl Leaf<'_> {
+    pub(super) fn plist(&mut self, items: &[(&str, Value)]) -> Value {
+        items.iter().rev().fold(Value::NIL, |tail, (key, value)| {
+            let key = self.intern(key);
+            let tail = self.cons(*value, tail);
+            self.cons(key, tail)
+        })
+    }
+}
+
+#[cfg(unix)]
 impl Leaf<'_> {
     fn link(&mut self) -> std::result::Result<&mut crate::keeper::Link, Fault> {
         self.vm.keeper.as_mut().ok_or_else(|| failed("This session has no keeper attached".into()))
@@ -62,14 +83,6 @@ impl Leaf<'_> {
 
     fn byte_strings(&mut self, list: Value) -> std::result::Result<Vec<Vec<u8>>, Fault> {
         self.vm.list_values(list).map_err(Fault::Error)?.into_iter().map(|item| self.string_bytes(item)).collect()
-    }
-
-    pub(super) fn plist(&mut self, items: &[(&str, Value)]) -> Value {
-        items.iter().rev().fold(Value::NIL, |tail, (key, value)| {
-            let key = self.intern(key);
-            let tail = self.cons(*value, tail);
-            self.cons(key, tail)
-        })
     }
 
     fn keeper_status(&mut self, status: Status) -> Value {
@@ -297,5 +310,26 @@ impl Leaf<'_> {
         // Every wait on the keeper is one a quit may end (`Self::keeper`).
         self.quittable(|cx| cx.keeper_session_op(&name, args).or_else(|| cx.keeper_handle_op(&name, args))
             .unwrap_or_else(|| Err(Fault::Wrong("romacs-keeper-operation-p", op))))
+    }
+}
+
+/// The operations that ask something of an attached keeper.
+#[cfg(windows)]
+const NEED_A_KEEPER: [&str; 19] = [
+    "detach", "list", "configure", "close-orphans", "exec", "shutdown", "info", "events", "spawn", "claim", "release", "read", "write",
+    "close-slot", "close", "signal", "set-kept", "set-metadata", "set-deadline",
+];
+
+/// A session without a keeper, as elsewhere, and no way to get one.
+#[cfg(windows)]
+impl Leaf<'_> {
+    pub(crate) fn keeper_call(&mut self, op: Value, _args: &[Value]) -> Out {
+        if let Some(link) = &self.vm.keeper { match *link {} }
+        match self.symbol_name(op)?.as_str() {
+            "attached" | "protocol-version" => Ok(Value::NIL),
+            "attach" | "socket" | "executable-hash" => Err(failed("There is no keeper on Windows yet".into())),
+            name if NEED_A_KEEPER.contains(&name) => Err(failed("This session has no keeper attached".into())),
+            _ => Err(Fault::Wrong("romacs-keeper-operation-p", op)),
+        }
     }
 }

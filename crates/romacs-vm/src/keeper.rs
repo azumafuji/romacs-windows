@@ -6,15 +6,25 @@
 //! directly; nothing flows through the keeper. `lisp/session/romacs-keeper.el` is
 //! the Lisp face of this; the policy (whether to use a keeper, its idle
 //! time, deadlines) lives there.
+//!
+//! Windows has no keeper yet, so no session there is ever attached to one:
+//! its [`Link`] has no value, and the compiler holds every use to that.
 
+#[cfg(unix)]
 use std::collections::{HashMap, HashSet, VecDeque};
+#[cfg(unix)]
 use std::io::{Read, Write};
+#[cfg(unix)]
 use std::os::fd::{AsRawFd, OwnedFd};
 
+#[cfg(unix)]
 use romacs_keeper::proto::Row;
+#[cfg(unix)]
 use romacs_keeper::client::WaitError;
+#[cfg(unix)]
 use romacs_keeper::{Client, Event};
 
+#[cfg(unix)]
 pub(crate) struct Link {
     pub(crate) client: Client,
     /// This session's duplicates, by handle and slot.
@@ -23,6 +33,7 @@ pub(crate) struct Link {
     ended: HashSet<u64>,
 }
 
+#[cfg(unix)]
 impl Link {
     pub(crate) fn new(client: Client) -> Self { Self { client, fds: HashMap::new(), ended: HashSet::new() } }
 
@@ -100,10 +111,23 @@ impl Link {
 
 }
 
+/// A session's link to its keeper, where there is none to link to: no value
+/// of this type exists.
+#[cfg(windows)]
+pub(crate) enum Link {}
+
+#[cfg(windows)]
+impl Link {
+    /// As elsewhere, for whoever asks once there is a link (a terminal's
+    /// adoption): whatever a held resource is to be on Windows.
+    pub(crate) fn duplicate<T>(&self, _handle: u64, _slot: usize) -> Result<T, String> { match *self {} }
+}
+
 /// What the keeper said unasked. After its exec this finds it again:
 /// handles and duplicates stay good. When it is not found, the changes
 /// of state go back to the queue for the call that heals the link, which
 /// finds the new keeper itself, so the exec's notice is dropped.
+#[cfg(unix)]
 pub(crate) fn events(client: &mut Client) -> Result<Vec<Event>, String> {
     let events = client.pump()?;
     if events.contains(&Event::Exec) && let Err(error) = crate::host::keeper_reconnect(client) {
@@ -118,6 +142,7 @@ pub(crate) fn events(client: &mut Client) -> Result<Vec<Event>, String> {
 /// is healed first, in the same budget, and caught up with the keeper
 /// (`reconcile`): the request that quit is never sent again, since the
 /// keeper may have done it.
+#[cfg(unix)]
 pub(crate) fn interruptible<T>(link: &mut Link, probe: crate::quit::NativeStop, within: std::time::Duration,
                                op: impl FnOnce(&mut Client) -> Result<T, String>) -> Result<T, WaitError> {
     let Link { client, fds, ended } = link;
@@ -138,6 +163,7 @@ pub(crate) fn interruptible<T>(link: &mut Link, probe: crate::quit::NativeStop, 
 /// came), are let go; the end of each child of ME's is queued in EVENTS,
 /// since its notice may have been lost, unless one is queued or Lisp was
 /// told of it (ENDED), which forgets the handles no longer listed.
+#[cfg(unix)]
 fn reconcile(fds: &mut HashMap<u64, Vec<Option<OwnedFd>>>, ended: &mut HashSet<u64>, events: &mut VecDeque<Event>, rows: &[Row], me: u32) {
     ended.retain(|handle| rows.iter().any(|row| row.handle.raw() == *handle));
     let mine: HashMap<u64, &Row> = rows.iter().filter(|row| row.owner == me).map(|row| (row.handle.raw(), row)).collect();
