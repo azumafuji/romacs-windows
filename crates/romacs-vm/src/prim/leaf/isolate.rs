@@ -152,6 +152,14 @@ impl Leaf<'_> {
         self.vm.isolate_reserve(needed);
     }
 
+    /// What worker preparation compares files by: refused, as std has no
+    /// file's identity here and only a worker asks.
+    #[cfg(windows)]
+    pub(crate) fn isolate_stamp(&mut self, _: Value) -> Out {
+        Err(Fault::Error("Worker VMs are not available on Windows yet".into()))
+    }
+
+    #[cfg(unix)]
     pub(crate) fn isolate_stamp(&mut self, files: Value) -> Out {
         use std::hash::{Hash, Hasher};
         use std::os::unix::fs::MetadataExt;

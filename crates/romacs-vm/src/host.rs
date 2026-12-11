@@ -44,7 +44,10 @@ pub use clock::{
     boot_clock, clock, clock_ticks_per_second, collection_clock, collection_time, cpu_sampler, instruction_count, load_average, memory_info,
     monotonic, page_size, random_seed, run_time, stat_clock, thread_cpu_time, thread_major_faults, thread_run_delay, zone_file,
 };
-pub(crate) use clock::{live_run_time, note_collection_time, thread_instructions};
+pub(crate) use clock::{note_collection_time, thread_instructions};
+// A mark twin's own.
+#[cfg(unix)]
+pub(crate) use clock::live_run_time;
 
 pub use env::{
     BUILD_TREES, EnvList, LAUNCH_MARKERS, RUNTIME_RECORD, SOURCE_LINK, env_snapshot, getenv, has_marker, inherited_env, lisp_env,
@@ -70,21 +73,25 @@ pub use inspect::{inspect_answer, inspect_enable, inspect_request, inspect_targe
 
 #[cfg(any(test, feature = "test-hooks"))]
 pub use isolate::test_block;
-pub(crate) use isolate::fork_threaded;
 pub use isolate::{
-    USER_SIGNAL_NAMES, await_gate, catch_isolate_signals, catch_user_signals, clear_user_signal_arrival, drain_isolate_wake, exit_at_once,
-    fork_isolate, forked_child, forked_child_reset, interrupt_pending, isolate_wake_fd, limit_termination, open_gate, other_threads, parent_pid,
-    pidfd_send_signal, process_pss, recv_packet, safepoint_pending, send_packet, set_nonblocking, set_parent_death_signal,
+    USER_SIGNAL_NAMES, await_gate, clear_user_signal_arrival, drain_isolate_wake, exit_at_once,
+    fork_isolate, forked_child, forked_child_reset, interrupt_pending, isolate_wake_fd, limit_termination, open_gate, other_threads,
+    process_pss, recv_packet, safepoint_pending, send_packet, set_nonblocking,
     socketpair, spawn_isolate, take_interrupt, take_terminate_quit, take_user_signal, take_user_signals, terminate_pending, thread_affinity,
     thread_id, user_signal_waiting,
 };
+// The signals a worker and a session take, and a mark twin's fork.
+#[cfg(unix)]
+pub(crate) use isolate::fork_threaded;
+#[cfg(unix)]
+pub use isolate::{catch_isolate_signals, catch_user_signals, parent_pid, pidfd_send_signal, set_parent_death_signal};
 
 pub use process::{
     Family, Priority, Processors, account_names, child, close_standard_stream, command,
     command_line_max, connect, connect_nonblocking, current_dir, current_exe, daemon, die_with_parent,
     egid, error_text, euid, event_line, eventfd, foreign, gid, group_by_gid, group_by_name,
     listen, lookup_addresses, lower_priority, messages_to_stderr, os_release, pid, pidfd_open, pipe, processors, resolve,
-    set_daemon, set_messages_to_stderr, set_process_name, set_thread_name, set_umask, signal_text, sqlite_open, system_name,
+    set_daemon, set_messages_to_stderr, set_process_name, set_umask, signal_text, sqlite_open, system_name,
     termination_signal, uid, umask, user_by_name, user_by_uid, with_signals_blocked,
 };
 // What makes and signals processes, terminals and sockets, and a session's
@@ -94,7 +101,7 @@ pub(crate) use process::LOCAL_SOCKET_PATH_MAX;
 #[cfg(unix)]
 pub use process::{
     accept, allocate_pty, catch_termination_signals, connect_local, connect_local_nonblocking, keeper_attach, keeper_exec,
-    keeper_heal, keeper_reconnect, kill, listen_local, open_tty, spawn_child,
+    keeper_heal, keeper_reconnect, kill, listen_local, open_tty, set_thread_name, spawn_child,
 };
 
 pub use record::{
@@ -116,6 +123,7 @@ fn os(error: rustix::io::Errno) -> io::Error {
 }
 
 /// The refusal of WHAT, as "Processes are", that Windows has no side for yet.
+// HOST(pure): makes an error in memory
 #[cfg(windows)]
 pub(crate) fn unavailable(what: &str) -> io::Error {
     io::Error::new(io::ErrorKind::Unsupported, format!("{what} not available on Windows yet"))
@@ -125,6 +133,7 @@ pub(crate) fn unavailable(what: &str) -> io::Error {
 ///
 /// # Errors
 /// None on Unix.
+// HOST(pure): makes a path in memory
 #[cfg(unix)]
 #[expect(clippy::unnecessary_wraps, reason = "Windows refuses some names")]
 pub(crate) fn file_path(name: Vec<u8>) -> io::Result<std::path::PathBuf> {
@@ -136,6 +145,7 @@ pub(crate) fn file_path(name: Vec<u8>) -> io::Result<std::path::PathBuf> {
 ///
 /// # Errors
 /// NAME is no UTF-8: it is refused, never changed into another file's name.
+// HOST(pure): makes a path in memory
 #[cfg(windows)]
 pub(crate) fn file_path(name: Vec<u8>) -> io::Result<std::path::PathBuf> {
     String::from_utf8(name).map(Into::into)
