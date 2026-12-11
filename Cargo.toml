@@ -351,6 +351,9 @@ mupdf = { path = "crates/vendor/mupdf" }
 # crates/vendor/tree-sitter/ROMACS.md; tools/treesit-fuzz checks that its trees
 # equal the published runtime's.
 tree-sitter = { path = "crates/vendor/tree-sitter" }
+# tikv-jemalloc-sys 0.7.1 as published, made to build for MSVC:
+# crates/vendor/tikv-jemalloc-sys/ROMACS.md.
+tikv-jemalloc-sys = { path = "crates/vendor/tikv-jemalloc-sys" }
 # Fork branch: patch (includes inherited fixes and explicit Wayland connections
 # with failed-construction retry; deferred daemon startup never mutates display env).
 winit = { git = "https://github.com/thanosapollo/winit", rev = "6884804b87b93c228b97ba683ddcc7d0acb4d023" }

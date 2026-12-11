@@ -1,0 +1,5 @@
+# configure, config.sub and the Makefile run only with LF line ends, also in
+# a checkout whose Git converts text files (Windows).
+* -text
+# A patch's blank context lines are one space.
+romacs.patch -whitespace
