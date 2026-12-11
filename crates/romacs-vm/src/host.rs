@@ -26,6 +26,7 @@ mod clock;
 mod env;
 mod error;
 mod fs;
+mod identity;
 mod inspect;
 mod isolate;
 mod process;
@@ -71,6 +72,11 @@ pub use fs::{
 };
 
 #[cfg(unix)]
+pub use identity::{egid, euid, gid, uid};
+#[cfg(windows)]
+pub use identity::{Account, FileId, Sid, file_id, hold_private_dir, me, own_account, owner, private, private_rules, same_file};
+
+#[cfg(unix)]
 pub use fs::random_source;
 #[cfg(windows)]
 pub use clock::{RandomSource, random_source};
@@ -101,10 +107,10 @@ pub use isolate::{catch_isolate_signals, catch_user_signals, parent_pid, pidfd_s
 pub use process::{
     Family, Priority, Processors, account_names, child, close_standard_stream, command,
     command_line_max, connect, connect_nonblocking, current_dir, current_exe, daemon, die_with_parent,
-    egid, euid, event_line, eventfd, foreign, gid, group_by_gid, group_by_name,
+    event_line, eventfd, foreign, group_by_gid, group_by_name,
     listen, lookup_addresses, lower_priority, messages_to_stderr, os_release, pid, pidfd_open, pipe, processors, resolve,
     set_daemon, set_messages_to_stderr, set_process_name, set_umask, signal_text, sqlite_open, system_name,
-    termination_signal, uid, umask, user_by_name, user_by_uid, with_signals_blocked,
+    termination_signal, umask, user_by_name, user_by_uid, with_signals_blocked,
 };
 // What makes and signals processes, terminals and sockets, and a session's
 // keeper (`crate::keeper`): Windows has none of it yet.

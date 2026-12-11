@@ -666,10 +666,14 @@ fn replay_host(fact: &str) -> Option<()> {
     match fact {
         "exe" => { let _ = process::current_exe(); }
         "runtime-root" => { let _ = super::env::runtime_root(); }
-        "uid" => { process::uid(); }
-        "euid" => { process::euid(); }
-        "gid" => { process::gid(); }
-        "egid" => { process::egid(); }
+        #[cfg(unix)]
+        "uid" => { super::identity::uid(); }
+        #[cfg(unix)]
+        "euid" => { super::identity::euid(); }
+        #[cfg(unix)]
+        "gid" => { super::identity::gid(); }
+        #[cfg(unix)]
+        "egid" => { super::identity::egid(); }
         "system-name" => { let _ = process::system_name(); }
         _ => return None,
     }

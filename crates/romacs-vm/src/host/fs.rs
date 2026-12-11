@@ -80,12 +80,20 @@ pub fn metadata(path: impl AsRef<Path>) -> io::Result<Metadata> {
 /// nothing of either stat is recorded, as a copy or restore of the store
 /// gives the builder's pinned directory another device and inode.
 // HOST(pure): stats DIR and the working directory
+#[cfg(unix)]
 pub fn names_working_directory(dir: &Path) -> bool {
     use std::os::unix::fs::MetadataExt;
     let stat = |path: &Path| {
         crate::host_calls::counted("stat", || std::fs::metadata(path))
     };
     matches!((stat(dir), stat(Path::new("."))), (Ok(a), Ok(b)) if a.dev() == b.dev() && a.ino() == b.ino())
+}
+
+/// As above, by the two directories' numbers; no when that cannot be told.
+// HOST(pure): stats DIR and the working directory
+#[cfg(windows)]
+pub fn names_working_directory(dir: &Path) -> bool {
+    crate::host_calls::counted("stat", || super::identity::same_directory(dir, Path::new(".")).unwrap_or(false))
 }
 
 // HOST(pure): a stat

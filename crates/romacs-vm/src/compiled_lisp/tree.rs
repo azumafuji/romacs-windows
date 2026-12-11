@@ -39,7 +39,11 @@ pub fn compile_tree(jobs: usize) -> std::result::Result<Json, String> {
     if config.compiler.is_empty() {
         return Err(format!("{}: this process may not compile into the store", config.store.display()));
     }
+    #[cfg(unix)]
     private_dir(&config.store)?;
+    // Held to the run's end: no other directory can take its name meanwhile.
+    #[cfg(windows)]
+    let _held = host::hold_private_dir(&config.store).map_err(|e| format!("{}: {}", config.store.display(), host::words(&e)))?;
     let mut files = tree_files(&config.runtime);
     // The longest compiles first: the run ends soonest.
     files.sort_by_key(|path| std::cmp::Reverse(host::metadata(path).map(|m| m.len()).unwrap_or(0)));
@@ -176,6 +180,7 @@ fn tree_files(roots: &[PathBuf]) -> Vec<PathBuf> {
 
 /// Refuse DIR unless it is a directory of this user's, private (0700),
 /// and no symlink, as the world store's are.
+#[cfg(unix)]
 fn private_dir(dir: &Path) -> std::result::Result<(), String> {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
     let meta = host::symlink_metadata(dir).map_err(|e| format!("{}: {e}", dir.display()))?;

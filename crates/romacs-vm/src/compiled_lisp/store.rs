@@ -247,7 +247,13 @@ fn read(path: &Path) -> std::io::Result<Vec<u8>> {
     use std::io::Read;
     let mut bytes = vec![];
     // HOST(via lookup): reached from the store's entry
-    host::open_store_file(path, host::StoreOpen::Read)?.read_to_end(&mut bytes)?;
+    let mut file = host::open_store_file(path, host::StoreOpen::Read)?;
+    // A private directory does not keep others from a file in it on
+    // Windows, nor say who made the file: the open file itself is asked.
+    // HOST(via lookup): reached from the store's entry
+    #[cfg(windows)]
+    host::private(&file)?;
+    file.read_to_end(&mut bytes)?;
     Ok(bytes)
 }
 
@@ -468,6 +474,7 @@ pub(super) fn history(store: &Path) -> Vec<PathBuf> {
 /// SOURCE's content digest, memoised by its identity and change times in
 /// the store (as the world store keeps the executable's) and in this
 /// process.
+#[cfg(unix)]
 pub(crate) fn source_digest(store: &Path, source: &Path) -> std::io::Result<[u8; 32]> {
     use std::os::unix::fs::MetadataExt;
     static MEMO: std::sync::Mutex<Option<std::collections::HashMap<PathBuf, (String, [u8; 32])>>> = std::sync::Mutex::new(None);
@@ -500,4 +507,17 @@ pub(crate) fn source_digest(store: &Path, source: &Path) -> std::io::Result<[u8;
     };
     MEMO.lock().unwrap().get_or_insert_default().insert(source.to_owned(), (identity, digest));
     Ok(digest)
+}
+
+/// SOURCE's content digest, of what it holds now. No memo is kept: one is
+/// sound on Unix because no program sets a file's change time, and on
+/// Windows any that may write the file may set it (FILE_BASIC_INFO), so
+/// other content could be given the old one's times.
+#[cfg(windows)]
+pub(crate) fn source_digest(_: &Path, source: &Path) -> std::io::Result<[u8; 32]> {
+    use std::io::Read;
+    let mut bytes = vec![];
+    // HOST(via lookup): reached from the store's entry
+    host::open_world_file(source)?.read_to_end(&mut bytes)?;
+    Ok(Sha256::digest(&bytes).into())
 }

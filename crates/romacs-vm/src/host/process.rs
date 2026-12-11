@@ -14,6 +14,8 @@ use std::process::Command;
 use super::blocking::blocking;
 use super::env::LAUNCH_MARKERS;
 use super::fs::read_to_string;
+#[cfg(unix)]
+pub(super) use super::identity::euid;
 use super::record::{
     Fact, building, capturing, encoded, errno, gate, host_fact, is_baked_system_name, p_read, path_json, pinned_pid, record, sha256,
 };
@@ -60,15 +62,6 @@ pub fn pid() -> u32 {
         return pinned_pid();
     }
     crate::host_calls::counted("pid", std::process::id)
-}
-
-// HOST(pure): a process, user or system query
-pub fn uid() -> u32 {
-    let uid = rustix::process::getuid().as_raw();
-    if building() {
-        host_fact("uid", json!(uid));
-    }
-    uid
 }
 
 /// Die with PARENT: SIGTERM when the thread that started this process
@@ -133,33 +126,6 @@ pub fn set_thread_name(name: &str) -> io::Result<()> {
     gate(|| "thread-name".into())?;
     let name = std::ffi::CString::new(name).map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
     rustix::thread::set_name(&name).map_err(os)
-}
-
-// HOST(pure): a process, user or system query
-pub fn euid() -> u32 {
-    let euid = rustix::process::geteuid().as_raw();
-    if building() {
-        host_fact("euid", json!(euid));
-    }
-    euid
-}
-
-// HOST(pure): a process, user or system query
-pub fn gid() -> u32 {
-    let gid = rustix::process::getgid().as_raw();
-    if building() {
-        host_fact("gid", json!(gid));
-    }
-    gid
-}
-
-// HOST(pure): a process, user or system query
-pub fn egid() -> u32 {
-    let egid = rustix::process::getegid().as_raw();
-    if building() {
-        host_fact("egid", json!(egid));
-    }
-    egid
 }
 
 // User database.
