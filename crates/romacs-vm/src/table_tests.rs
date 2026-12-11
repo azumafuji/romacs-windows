@@ -635,6 +635,46 @@ fn a_large_table_does_not_move_to_grow() {
     assert_eq!(t.capacity(), t.len(), "the reservation is not capacity");
 }
 
+/// Where no table may reserve (under an address-space limit, and on
+/// Windows) one copies to grow, time after time: each entry, its colour and
+/// its card stay together, a view made before a move is refused after it,
+/// and a table that shrank grows again the same way.
+#[test]
+fn a_table_that_copies_to_grow_keeps_every_entry() {
+    let grown = |t: &mut Table<u64>, to: usize| {
+        let mut times = 0;
+        while t.len() < to {
+            let room = t.entries.capacity();
+            t.push(t.len() as u64);
+            times += usize::from(t.entries.capacity() != room);
+        }
+        times
+    };
+    let whole = |t: &Table<u64>, old: usize| {
+        assert!((0..t.len()).all(|i| t.get(i) == Some(&(i as u64)) && t.old(i) == (i < old) && !t.is_free(i)));
+        assert_eq!((t.colors.len(), t.cards.len()), (t.len(), t.len().div_ceil(CARD)), "a colour and a card for each");
+    };
+    let (threshold, reserves) = (RESERVE_FROM / 8, crate::world::arena::may_reserve());
+    let mut t = table(100);
+    age(&mut t);
+    let before = raw_of(&mut t);
+    grown(&mut t, threshold);
+    assert!(!before.holds(&t), "a view of storage the table left");
+    t.clear_marks();
+    let times = grown(&mut t, 8 * threshold);
+    assert_eq!(t.reserved, reserves);
+    assert!(reserves || times >= 3, "grew {times} times");
+    whole(&t, 100);
+    // All but the first few die, and the storage past twice those goes back.
+    let live: Vec<usize> = (0..1000).collect();
+    assert_eq!(sweep(&mut t, &live), 8 * threshold - live.len());
+    t.shrink(0, 0);
+    assert!(t.capacity() <= 2 * live.len(), "{} held", t.capacity());
+    whole(&t, 1000);
+    grown(&mut t, 2 * threshold);
+    whole(&t, 1000);
+}
+
 /// A mark's view refuses its table once anything moved or changed it:
 /// its colours alone, its entries alone, or an entry handed out.
 #[test]

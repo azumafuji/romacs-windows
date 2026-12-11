@@ -13,6 +13,7 @@
 //! thread frees it while a pass holds it, and nothing outside the copy
 //! refers into it, so emptying it frees the copy whole.
 use super::*;
+use crate::subprocess::endpoint::{Endpoint, EndpointRef, Held};
 
 /// The save arena's lock: its own, so a copy's steps, which allocate there
 /// alone, never wait on a thread that took the allocator's and was
@@ -31,7 +32,7 @@ impl Lock for Saving {
     }
 }
 /// Its memory file, while it is open.
-static SAVE_BACKING: std::sync::Mutex<Option<OwnedFd>> = std::sync::Mutex::new(None);
+static SAVE_BACKING: std::sync::Mutex<Option<Endpoint>> = std::sync::Mutex::new(None);
 
 /// Who holds the save arena: one pass of the whole process at a time, of
 /// any VM in it, from its open until the thread emptying it is done.
@@ -154,7 +155,9 @@ fn hold_open(emptied: bool) -> Result<(), String> {
 
 /// Map the save arena, once a session: a memory file shared at a random
 /// address in BUILD, published with its header's range.
+#[cfg(unix)]
 fn map_save() -> Result<(), String> {
+    use std::os::fd::AsFd;
     let reserve = reserve().ok_or("no room under the address-space limit")?;
     let flags = rustix::fs::MemfdFlags::CLOEXEC;
     // HOST(rustix::file, pure): in-process memory: the save arena's memory file, which no other process
@@ -169,7 +172,7 @@ fn map_save() -> Result<(), String> {
         if rustix::rand::getrandom(&mut random, rustix::rand::GetRandomFlags::empty()) != Ok(random.len()) {
             break;
         }
-        let base = map::base_in(BUILD.0, BUILD.1, reserve, usize::from_ne_bytes(random));
+        let base = map::base_in(map::BUILD.0, map::BUILD.1, reserve, usize::from_ne_bytes(random));
         if let Ok(mapping) = map::map(&map::place(base, reserve), base, reserve, &map::Of::File { fd: fd.as_fd(), shared: true }) {
             mapping.keep();
             SAVE_ARENA.publish(base, reserve);
@@ -182,6 +185,13 @@ fn map_save() -> Result<(), String> {
         }
     }
     Err("save arena: no range in the window".into())
+}
+
+/// Map the save arena: nothing on Windows does yet. A pass is refused before
+/// it asks, where the heap is no arena (`hold_open`).
+#[cfg(windows)]
+fn map_save() -> Result<(), String> {
+    Err("save arena: not available on Windows yet".into())
 }
 
 /// End a pass's hold on the save arena, called once by the pass that
@@ -223,11 +233,21 @@ const PIECE: usize = 32 << 20;
 fn drop_pages(from: usize, to: usize) -> bool {
     let backing = SAVE_BACKING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let Some(fd) = backing.as_ref() else { return false };
+    (from..to).step_by(PIECE).all(|at| punch(fd.lend(), at as u64, PIECE.min(to - at) as u64))
+}
+
+/// Drop LEN bytes' pages from offset AT of the memory file FD. Whether it did.
+#[cfg(unix)]
+fn punch(fd: EndpointRef<'_>, at: u64, len: u64) -> bool {
     let punch = rustix::fs::FallocateFlags::PUNCH_HOLE | rustix::fs::FallocateFlags::KEEP_SIZE;
-    (from..to).step_by(PIECE).all(|at| {
-        // HOST(pure): in-process memory: punches holes in the save arena's memory file, which no other process sees
-        rustix::fs::fallocate(fd, punch, at as u64, PIECE.min(to - at) as u64).is_ok()
-    })
+    // HOST(pure): in-process memory: punches holes in the save arena's memory file, which no other process sees
+    rustix::fs::fallocate(fd, punch, at, len).is_ok()
+}
+
+/// Drop a memory file's pages: there is no such file on Windows yet.
+#[cfg(windows)]
+fn punch(fd: EndpointRef<'_>, _: u64, _: u64) -> bool {
+    fd.none()
 }
 
 /// Write the save arena to FILE as an image with FIELDS (its length is set
@@ -248,5 +268,5 @@ pub(crate) unsafe fn write_save(file: &std::fs::File, mut fields: ImageFields) -
     fields.len = heap.top - heap.base;
     heap.image = fields;
     drop(locked);
-    super::write::copy_extents(fd.as_fd(), file.as_fd(), fields.len).map(|()| fields.len)
+    super::write::copy_extents(fd.lend(), file, fields.len).map(|()| fields.len)
 }

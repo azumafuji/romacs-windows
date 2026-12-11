@@ -2,6 +2,7 @@
 //! from the memory file behind it, with its free blocks zeroed first
 //! (`write_image`, a builder's; `save::write_save`, a session's).
 use super::*;
+use crate::subprocess::endpoint::{EndpointRef, Held};
 
 /// Write the arena to FILE as an image with FIELDS (its length is set
 /// here), with holes where the arena never touched a page. The caller
@@ -37,7 +38,7 @@ pub unsafe fn write_image(file: &std::fs::File, mut fields: ImageFields) -> std:
     fields.len = heap.top - heap.base;
     let saved = heap.image;
     heap.image = fields;
-    let result = copy_extents(backing.as_fd(), file.as_fd(), fields.len);
+    let result = copy_extents(backing.lend(), file, fields.len);
     heap.image = saved;
     drop(locked);
     result.map(|()| fields.len)
@@ -71,7 +72,9 @@ pub(super) fn scrub(heap: &mut Heap<'_>) {
 
 /// Copy the data extents of FROM's first LEN bytes to the same offsets
 /// of TO, and make TO LEN bytes long: its holes stay holes.
-pub(super) fn copy_extents(from: BorrowedFd<'_>, to: BorrowedFd<'_>, len: usize) -> std::io::Result<()> {
+#[cfg(unix)]
+pub(super) fn copy_extents(from: EndpointRef<'_>, to: &std::fs::File, len: usize) -> std::io::Result<()> {
+    let to = to.lend();
     let len = len as u64;
     let mut at = 0u64;
     while at < len {
@@ -92,10 +95,17 @@ pub(super) fn copy_extents(from: BorrowedFd<'_>, to: BorrowedFd<'_>, len: usize)
     Ok(rustix::fs::ftruncate(to, len)?)
 }
 
+/// Copy a memory file's extents: there is no such file on Windows yet.
+#[cfg(windows)]
+pub(super) fn copy_extents(from: EndpointRef<'_>, _: &std::fs::File, _: usize) -> std::io::Result<()> {
+    from.none()
+}
+
 /// Bytes START..END of FROM to the same offsets of TO: by the kernel, or
 /// through a buffer of this module's where it cannot copy between them.
 /// The caller holds the allocator's lock, so nothing here may allocate.
-fn copy_range(from: BorrowedFd<'_>, to: BorrowedFd<'_>, start: u64, end: u64) -> std::io::Result<()> {
+#[cfg(unix)]
+fn copy_range(from: EndpointRef<'_>, to: EndpointRef<'_>, start: u64, end: u64) -> std::io::Result<()> {
     static BUFFER: std::sync::Mutex<[u8; 1 << 20]> = std::sync::Mutex::new([0; 1 << 20]);
     let ended = || std::io::Error::other("the backing file ended early");
     let mut at = start;
