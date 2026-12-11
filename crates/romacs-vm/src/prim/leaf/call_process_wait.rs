@@ -185,11 +185,9 @@ fn look(cx: &mut Leaf<'_>, bytes: &[u8], token: Value, expired: bool) -> std::re
 /// the second C-g would; the main VM's quit gives None and waits for that
 /// C-g. What became of the child is the answer (`ChildEnd`).
 pub(crate) fn call_process_stop(cx: &mut Leaf<'_>, pid: i32, pidfd: Option<&Endpoint>, grace: Option<Duration>) -> ChildEnd {
-    // The group's signal, else the child's.
-    let kill = |signal| {
-        let _ = crate::host::kill(-pid, signal).or_else(|_| crate::host::kill(pid, signal));
-    };
-    kill(libc::SIGINT);
+    // The group's signal, else the child's: SIGINT, then SIGKILL.
+    let kill = |hard| sp::stop_child(pid, hard);
+    kill(false);
     let fds: Vec<_> = pidfd.map(|fd| (fd.source(), READABLE)).into_iter().collect();
     let tick = pidfd.is_none().then_some(CHILD_TICK);
     let mut deadline = grace.map(|grace| crate::host::monotonic() + grace);
@@ -202,12 +200,12 @@ pub(crate) fn call_process_stop(cx: &mut Leaf<'_>, pid: i32, pidfd: Option<&Endp
         }
         let left = deadline.map(|end| end.saturating_duration_since(crate::host::monotonic()));
         if again || left.is_some_and(|left| left.is_zero()) {
-            kill(libc::SIGKILL);
+            kill(true);
             break;
         }
         let timeout = match (tick, left) { (Some(tick), Some(left)) => Some(tick.min(left)), (tick, left) => tick.or(left) };
         if cx.block(&WaitRecord::child(fds.clone(), timeout, Quit::Due, false).at("call-process-reap")).is_err() {
-            if deadline.is_some() { kill(libc::SIGKILL); }
+            if deadline.is_some() { kill(true); }
             break;
         }
     }
@@ -216,7 +214,7 @@ pub(crate) fn call_process_stop(cx: &mut Leaf<'_>, pid: i32, pidfd: Option<&Endp
     // SIGINT ignored) would outlive the cancel. The leader is not reaped
     // yet (`sp::exited' waits with WNOWAIT), so its group id cannot have
     // been reused, and this SIGKILL reaches only the child's own group.
-    if deadline.is_some() { kill(libc::SIGKILL); }
+    if deadline.is_some() { kill(true); }
     call_process_reap(cx, pid, &fds, KILL_GRACE)
 }
 

@@ -347,9 +347,13 @@ fn internal_default_signal_process(cx, process: Value, sigcode: Value; optional 
     let signo = if let Some(n) = sigcode.integer_value() { n as i32 } else {
         if cx.kind(sigcode) != Kind::Symbol { return Err(Fault::Wrong("symbolp", sigcode)); }
         let name = cx.symbol_name(sigcode)?;
-        crate::subprocess::signal_number(&name).ok_or_else(|| Fault::Error(format!("Undefined signal name {name}")))?
+        crate::subprocess::signal_number(&name).ok_or_else(|| Fault::Error(if cfg!(windows) { "Signals are not available on Windows yet".into() } else { format!("Undefined signal name {name}") }))?
     };
-    let result = if crate::host::kill(pid as i32, signo).is_ok() { 0 } else { -1 };
+    let result = match crate::subprocess::signal(pid as i32, signo) {
+        Ok(()) => 0,
+        Err(e) if e.kind() == std::io::ErrorKind::Unsupported => return Err(Fault::Error(e.to_string())),
+        Err(_) => -1,
+    };
     Ok(Value::integer(result).map_err(Fault::Error)?)
 }}
 
@@ -477,7 +481,7 @@ fn proc_select(cx, wait_proc: Value, just_this_one: Value, seconds: Value; optio
 }}
 
 /// The select's wait on FDS until DEADLINE.
-pub(super) fn select_wait(fds: Vec<(std::os::fd::RawFd, i16)>, deadline: Option<std::time::Instant>) -> WaitRecord {
+pub(super) fn select_wait(fds: Vec<(crate::subprocess::endpoint::WaitSource, i16)>, deadline: Option<std::time::Instant>) -> WaitRecord {
     WaitRecord { fds, deadline, quit: Quit::Pressed, debug_events: true, buffer: None, held: None, site: "process" }
 }
 
@@ -638,7 +642,7 @@ fn call_process_run(cx, argv: Value, env: Value, dir: Value, infile: Value, outp
 
 /// `romacs--call-process-run''s child, spawned from its ARGS: its pid and
 /// output pipe, or None when the call does not wait for it.
-fn call_process_spawn(cx: &mut Leaf<'_>, args: &[Value]) -> std::result::Result<Option<(i32, Option<std::os::fd::OwnedFd>)>, Fault> {
+fn call_process_spawn(cx: &mut Leaf<'_>, args: &[Value]) -> std::result::Result<Option<(i32, Option<crate::subprocess::endpoint::Endpoint>)>, Fault> {
     let &[argv, env, dir, infile, output, error, wait, token] = args else { unreachable!("eight arguments") };
     if !matches!(cx.kind(token), Kind::Cons) { return Err(Fault::Wrong("consp", token)); }
     let argv = byte_list(cx, argv)?;
@@ -677,7 +681,7 @@ defsubr! { name = "romacs--wait-status", gnu = "romacs:process", effect = Pure,
 fn wait_status(_cx, status: Integer) {
     // (signal . N) or (exit . N), from a wait status.
     let w = status.0 as i32;
-    let (kind, n) = if libc::WIFSIGNALED(w) { ("signal", libc::WTERMSIG(w)) } else { ("exit", libc::WEXITSTATUS(w)) };
+    let Some((kind, n)) = crate::subprocess::ending(w) else { return Err(Fault::Error("No process gives a wait status on Windows yet".into())) };
     let kind = _cx.intern(kind);
     Ok(_cx.cons(kind, Value::integer(n.into()).map_err(Fault::Error)?))
 }}

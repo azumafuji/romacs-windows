@@ -7,7 +7,14 @@ use romacs_store::Bias;
 use crate::annotations::Marker;
 use crate::prim::Out;
 use crate::subprocess::{self as sp, Channel, Process, Slot};
-use std::os::fd::{AsFd, AsRawFd, OwnedFd, RawFd};
+use crate::subprocess::endpoint::{Held, READABLE, WRITABLE, WaitSource};
+
+#[cfg(unix)]
+#[path = "process/make_unix.rs"]
+mod make;
+#[cfg(windows)]
+#[path = "process/make_windows.rs"]
+mod make;
 
 type Result<T> = std::result::Result<T, Fault>;
 
@@ -64,8 +71,8 @@ impl Leaf<'_> {
         self.process_read_fd(v).is_some()
     }
     /// The descriptor V's output is read from, if it has one.
-    pub(crate) fn process_read_fd(&self, v: Value) -> Option<RawFd> {
-        self.channel(v)?.infd.as_ref().map(AsRawFd::as_raw_fd)
+    pub(crate) fn process_read_fd(&self, v: Value) -> Option<WaitSource> {
+        self.channel(v)?.infd.as_ref().map(Held::source)
     }
     pub(super) fn sym(&mut self, name: &str) -> Value {
         self.intern(name)
@@ -169,6 +176,7 @@ impl Leaf<'_> {
         self.vm.subprocesses.remove(serial);
         self.process_mut(proc).serial = 0;
     }
+    #[cfg_attr(windows, expect(dead_code, reason = "nothing on Windows makes a channel yet"))]
     pub(super) fn attach_channel(&mut self, proc: Value, channel: Channel) {
         let serial = self.vm.subprocesses.insert(channel);
         self.process_mut(proc).serial = serial;
@@ -192,19 +200,22 @@ impl Leaf<'_> {
     }
     /// status_convert.
     fn status_convert(&mut self, w: i32) -> Value {
-        if libc::WIFSTOPPED(w) {
-            let stop = self.sym("stop");
-            self.list(&[stop, fixnum(libc::WSTOPSIG(w).into())])
-        } else if libc::WIFEXITED(w) {
-            let exit = self.sym("exit");
-            self.list(&[exit, fixnum(libc::WEXITSTATUS(w).into())])
-        } else if libc::WIFSIGNALED(w) {
-            let signal = self.sym("signal");
-            let core = if libc::WCOREDUMP(w) { Value::TRUE } else { Value::NIL };
-            let tail = self.cons(fixnum(libc::WTERMSIG(w).into()), core);
-            self.cons(signal, tail)
-        } else {
-            self.sym("run")
+        match sp::change(w) {
+            sp::Change::Stopped(signal) => {
+                let stop = self.sym("stop");
+                self.list(&[stop, fixnum(signal.into())])
+            }
+            sp::Change::Exited(code) => {
+                let exit = self.sym("exit");
+                self.list(&[exit, fixnum(code.into())])
+            }
+            sp::Change::Signaled { signal: number, core } => {
+                let signal = self.sym("signal");
+                let core = if core { Value::TRUE } else { Value::NIL };
+                let tail = self.cons(fixnum(number.into()), core);
+                self.cons(signal, tail)
+            }
+            sp::Change::Unknown => self.sym("run"),
         }
     }
     /// decode_status: (SYMBOL CODE CORE).
@@ -389,11 +400,11 @@ impl Leaf<'_> {
             if !p.alive || p.pid <= 0 {
                 continue;
             }
-            let Some(status) = sp::wait_status(p.pid as i32, rustix::process::WaitOptions::UNTRACED | rustix::process::WaitOptions::CONTINUED) else { continue };
+            let Some(status) = sp::wait_status(p.pid as i32, true) else { continue };
             self.process_tick(proc);
             let p = self.process_mut(proc);
             p.raw_status = Some(status);
-            if libc::WIFSIGNALED(status) || libc::WIFEXITED(status) {
+            if matches!(sp::change(status), sp::Change::Signaled { .. } | sp::Change::Exited(_)) {
                 p.alive = false;
                 self.set_process_reading(proc, false);
                 if let Some(c) = self.channel_mut(proc) {
@@ -427,7 +438,7 @@ impl Leaf<'_> {
         let (mut fds, owners) = self.select_set(wait_proc, just_this, send_proc);
         if read_kbd {
             for fd in self.vm.keyboard_notify_fds().into_iter().flatten() {
-                fds.push((fd, libc::POLLIN));
+                fds.push((fd, READABLE));
             }
         }
         if wait_proc != Value::NIL && just_this && !self.process_infd(wait_proc) {
@@ -455,6 +466,15 @@ impl Leaf<'_> {
         if let Some(quit) = self.vm.worker_quit() {
             return Err(quit);
         }
+        // Nothing is ready later on Windows yet, so only a press ends a wait
+        // with no end: one that nobody can press is refused, not begun.
+        #[cfg(windows)]
+        if timeout.is_none() && fds.is_empty() {
+            let quit = &self.vm.mutator.quit;
+            if std::sync::Arc::strong_count(quit) == 1 && std::sync::Arc::weak_count(quit) == 0 {
+                return Err(self.file_errno("Failed select", &crate::host::unavailable("Waiting without an end is")));
+            }
+        }
         Ok(Select::Wait(fds, crate::quit::deadline_after(timeout)))
     }
     /// The select's answer once its wait on WAITED (`process_select_prepare')
@@ -463,7 +483,7 @@ impl Leaf<'_> {
     /// a descriptor, with its events, that the wait watched and the owner
     /// still holds, so one closed or reused meanwhile is no news.
     pub(crate) fn process_select_finish(&mut self, wait_proc: Value, just_this: bool, read_kbd: bool, send_proc: Value,
-                                        waited: &[(RawFd, i16)], ready: std::result::Result<Vec<i16>, i32>) -> Out {
+                                        waited: &[(WaitSource, i16)], ready: std::result::Result<Vec<i16>, i32>) -> Out {
         let revents = ready.map_err(|errno| self.file_errno("Failed select", &std::io::Error::from_raw_os_error(errno)))?;
         if let Some(quit) = self.vm.worker_quit() {
             return Err(quit);
@@ -473,7 +493,7 @@ impl Leaf<'_> {
         }
         if read_kbd {
             for fd in self.vm.keyboard_notify_fds().into_iter().flatten() {
-                if waited.iter().zip(&revents).any(|(w, &r)| *w == (fd, libc::POLLIN) && r != 0) {
+                if waited.iter().zip(&revents).any(|(w, &r)| *w == (fd, READABLE) && r != 0) {
                     return Ok(self.sym("input"));
                 }
             }
@@ -536,8 +556,8 @@ impl Leaf<'_> {
     /// is left to that send: its queue is not the wait's to write, and only
     /// the send's own wait, given it as SEND_PROC, polls it, to end once it
     /// can take more.
-    fn select_set(&mut self, wait_proc: Value, just_this: bool, send_proc: Value) -> (Vec<(RawFd, i16)>, Vec<(Value, Wake)>) {
-        let mut fds: Vec<(RawFd, i16)> = Vec::new();
+    fn select_set(&mut self, wait_proc: Value, just_this: bool, send_proc: Value) -> (Vec<(WaitSource, i16)>, Vec<(Value, Wake)>) {
+        let mut fds: Vec<(WaitSource, i16)> = Vec::new();
         let mut owners: Vec<(Value, Wake)> = Vec::new();
         let candidates = if wait_proc != Value::NIL && just_this { vec![wait_proc] } else { self.process_values() };
         let sending = self.intern("romacs--sending-processes");
@@ -547,26 +567,26 @@ impl Leaf<'_> {
             let Some(channel) = self.channel(proc) else { continue };
             let connecting = channel.connecting.is_some();
             if connecting && let Some(fd) = &channel.infd {
-                fds.push((fd.as_raw_fd(), libc::POLLOUT));
+                fds.push((fd.source(), WRITABLE));
                 owners.push((proc, Wake::Connect));
             }
             let handshaking = channel.tls.as_deref().is_some_and(|s| s.active && s.stage == crate::tls::stage::HANDSHAKE_TRIED);
             if !connecting && handshaking && let Some(fd) = &channel.infd {
-                let out = if channel.tls.as_deref().is_some_and(|s| s.wants_write()) { libc::POLLOUT } else { 0 };
-                fds.push((fd.as_raw_fd(), libc::POLLIN | out));
+                let out = if channel.tls.as_deref().is_some_and(|s| s.wants_write()) { WRITABLE } else { 0 };
+                fds.push((fd.source(), READABLE | out));
                 owners.push((proc, Wake::Handshake));
             } else if !connecting && (channel.reading || (just_this && proc == wait_proc)) && let Some(fd) = &channel.infd {
-                fds.push((fd.as_raw_fd(), libc::POLLIN));
+                fds.push((fd.source(), READABLE));
                 owners.push((proc, Wake::Read));
             }
             let records = channel.tls.as_deref().is_some_and(|s| s.active && s.stage == crate::tls::stage::READY && s.wants_write());
             let wake = if !synchronous { Some(Wake::Write) } else { (proc == send_proc).then_some(Wake::Writable) };
             if let Some(wake) = wake && (!channel.pending.is_empty() || records) && let Some(fd) = &channel.outfd {
-                fds.push((fd.as_raw_fd(), libc::POLLOUT));
+                fds.push((fd.source(), WRITABLE));
                 owners.push((proc, wake));
             }
             if let Some(fd) = &channel.pidfd {
-                fds.push((fd.as_raw_fd(), libc::POLLIN));
+                fds.push((fd.source(), READABLE));
                 owners.push((proc, Wake::Child));
             }
         }
@@ -612,7 +632,7 @@ impl Leaf<'_> {
     /// address is connecting.
     fn process_connect_poll(&mut self, proc: Value) -> Option<Value> {
         let channel = self.channel_mut(proc)?;
-        let fd = channel.infd.as_ref()?.as_fd();
+        let fd = channel.infd.as_ref()?.lend();
         let mut errno = sp::socket_error(fd);
         while errno != 0 && let Some(next) = self.channel_mut(proc)?.connecting.as_mut().filter(|rest| !rest.is_empty()).map(|rest| rest.remove(0)) {
             match crate::host::connect_nonblocking(next).and_then(|fd| Ok((sp::dup(&fd)?, fd))) {
@@ -627,7 +647,7 @@ impl Leaf<'_> {
         }
         let channel = self.channel_mut(proc)?;
         channel.connecting = None;
-        let fd = channel.infd.as_ref()?.as_fd();
+        let fd = channel.infd.as_ref()?.lend();
         let address = |local| (errno == 0).then(|| sp::socket_address(fd, local).ok().flatten()).flatten();
         let (remote, local) = (address(false), address(true));
         let remote = remote.map_or(Value::NIL, |a| self.address_lisp(&a));
@@ -641,8 +661,8 @@ impl Leaf<'_> {
         if procs.into_iter().any(|p| self.channel_mut(p).filter(|c| c.reading).and_then(|c| c.tls.as_deref_mut()).is_some_and(|s| s.active && s.plaintext_pending())) {
             return Ok(true);
         }
-        let fds: Vec<(RawFd, i16)> = self.process_values().into_iter()
-            .filter_map(|p| self.channel(p).filter(|c| c.reading).and_then(|c| c.infd.as_ref()).map(|fd| (fd.as_raw_fd(), libc::POLLIN)))
+        let fds: Vec<(WaitSource, i16)> = self.process_values().into_iter()
+            .filter_map(|p| self.channel(p).filter(|c| c.reading).and_then(|c| c.infd.as_ref()).map(|fd| (fd.source(), READABLE)))
             .collect();
         let revents = sp::poll_now(&fds).map_err(|e| self.file_errno("Failed select", &e))?;
         Ok(revents.iter().any(|&r| r != 0))
@@ -662,7 +682,7 @@ impl Leaf<'_> {
     fn process_read_into(&mut self, proc: Value, buf: &mut Vec<u8>) -> Out {
         let readmax = self.process(proc)?.readmax;
         let Some(channel) = self.channel_mut(proc) else { return Ok(self.cons(fixnum(-1), fixnum(libc::EBADF.into()))) };
-        let Some(fd) = channel.infd.as_ref().map(|f| f.as_fd()) else { return Ok(self.cons(fixnum(-1), fixnum(libc::EBADF.into()))) };
+        let Some(fd) = channel.infd.as_ref().map(Held::lend) else { return Ok(self.cons(fixnum(-1), fixnum(libc::EBADF.into()))) };
         let carried = channel.carryover.len();
         if buf.len() < carried + readmax {
             buf.resize(carried + readmax, 0);
@@ -878,7 +898,7 @@ impl Leaf<'_> {
     }
     pub(super) fn process_flush(&mut self, proc: Value) -> Result<()> {
         let Some(channel) = self.channel_mut(proc) else { return Ok(()) };
-        let Some(fd) = channel.outfd.as_ref().map(|f| f.as_fd()) else { return Ok(()) };
+        let Some(fd) = channel.outfd.as_ref().map(Held::lend) else { return Ok(()) };
         if let Some(session) = channel.tls.as_deref_mut().filter(|s| s.active) {
             // emacs_gnutls_write: the session takes the bytes into records
             // and holds what the socket does not take yet; before READY it
@@ -914,12 +934,12 @@ impl Leaf<'_> {
     /// Fprocess_send_eof's channel work, after the status check.
     pub(crate) fn process_send_eof(&mut self, proc: Value) -> Result<()> {
         if self.process(proc)?.pty_in {
-            let eof = self.channel(proc).and_then(|c| c.outfd.as_ref()).map_or(4, |fd| sp::tty_eof_char(fd.as_fd()));
+            let eof = self.channel(proc).and_then(|c| c.outfd.as_ref()).map_or(4, |fd| sp::tty_eof_char(fd.lend()));
             self.process_send(proc, Some(vec![eof]))?;
             return Ok(());
         }
         let network = self.process_type_is(proc, "network");
-        let null = crate::host::open_output("/dev/null", crate::host::OpenOptions::new().write(true))
+        let null = sp::null_end()
             .map_err(|e| self.file_errno("Opening null device", &e))?;
         // The peer sees the end of input: a shutdown for a network peer,
         // the old output end closed for any other.
@@ -927,11 +947,10 @@ impl Leaf<'_> {
             if let Some(fd) = &channel.outfd
                 && network
             {
-                // HOST(escape): the peer sees the end of input (`process-send-eof`)
-                let _ = rustix::net::shutdown(fd, rustix::net::Shutdown::Write);
+                sp::end_output(fd.lend());
             }
             channel.pending.clear();
-            channel.outfd = Some(OwnedFd::from(null));
+            channel.outfd = Some(null);
         }
         Ok(())
     }
@@ -954,6 +973,16 @@ impl Leaf<'_> {
             _ => "file-error",
         };
         let text = strerror(errno);
+        // An error of no number: a refusal, which says why in its own words.
+        #[cfg(windows)]
+        let (condition, text) = if error.raw_os_error().is_some() { (condition, text) } else {
+            (match error.kind() {
+                std::io::ErrorKind::NotFound => "file-missing",
+                std::io::ErrorKind::AlreadyExists => "file-already-exists",
+                std::io::ErrorKind::PermissionDenied => "permission-denied",
+                _ => "file-error",
+            }, error.to_string())
+        };
         let message = self.string(string);
         let text = self.make_string(text.clone().into_bytes(), !text.is_ascii());
         let tail = self.cons(text, data);
@@ -961,114 +990,6 @@ impl Leaf<'_> {
         Fault::Signal(self.intern(condition), data)
     }
 
-    /// create_process: spawn ARGV (encoded strings) with ENV in DIR, wiring
-    /// pipes or a pty per PROC's pty flags and STDERRPROC's pipe.
-    pub(crate) fn process_spawn(&mut self, proc: Value, argv: &[Vec<u8>], env: &[Vec<u8>], dir: &[u8], stderrproc: Value) -> Out {
-        let (pty_in, pty_out) = { let p = self.process(proc)?; (p.pty_in, p.pty_out) };
-        let mut pty = None;
-        if pty_in || pty_out {
-            // allocate_pty failing leaves pipes for both directions.
-            if let Ok((master, name)) = crate::host::allocate_pty() {
-                let tty = crate::host::open_tty(&name).map_err(|e| self.file_errno("Opening pty", &e))?;
-                pty = Some((master, tty, name));
-            }
-        }
-        let (pty_in, pty_out) = if pty.is_some() { (pty_in, pty_out) } else { (false, false) };
-        let mut channel = Channel::default();
-        // The child's standard input and output, closed here once it has
-        // them: a pipe's other end, or a duplicate of the pty's tty.
-        let child_in = if let (true, Some((master, tty, _))) = (pty_in, &pty) {
-            channel.outfd = Some(sp::dup(master).map_err(|e| self.file_errno("Creating pipe", &e))?);
-            sp::dup(tty).map_err(|e| self.file_errno("Creating pipe", &e))?
-        } else {
-            let (read, write) = crate::host::pipe().map_err(|e| self.file_errno("Creating pipe", &e))?;
-            channel.outfd = Some(write);
-            read
-        };
-        let child_out = if let (true, Some((master, tty, _))) = (pty_out, &pty) {
-            channel.infd = Some(sp::dup(master).map_err(|e| self.file_errno("Creating pipe", &e))?);
-            sp::dup(tty).map_err(|e| self.file_errno("Creating pipe", &e))?
-        } else {
-            let (read, write) = crate::host::pipe().map_err(|e| self.file_errno("Creating pipe", &e))?;
-            channel.infd = Some(read);
-            write
-        };
-        // STDERRPROC's pipe takes the child's standard error, else its output.
-        let child_err = if stderrproc == Value::NIL { None } else {
-            self.channel_mut(stderrproc).and_then(|c| {
-                c.outfd = None;
-                c.child_stdin = None;
-                c.child_stdout.as_ref().map(sp::dup)
-            }).transpose().map_err(|e| self.file_errno("Creating pipe", &e))?
-        };
-        for fd in [&channel.infd, &channel.outfd].into_iter().flatten() {
-            sp::set_nonblocking(fd.as_fd()).map_err(|e| self.file_errno("Creating pipe", &e))?;
-        }
-        if pty_out && let Some((_, tty, _)) = &pty {
-            sp::child_setup_tty(tty.as_fd());
-        }
-        let run = self.sym("run");
-        self.process_mut(proc).set(Slot::Status, run);
-        let spawn = sp::Spawn {
-            argv, env, dir, stdin: child_in.as_fd(), stdout: child_out.as_fd(),
-            stderr: child_err.as_ref().map_or(child_out.as_fd(), |f| f.as_fd()), controlling_tty: pty_in,
-        };
-        let pid = sp::spawn(&spawn).map_err(|e| self.file_errno("Doing vfork", &e))?;
-        drop((child_in, child_out, child_err));
-        channel.pidfd = crate::host::pidfd_open(pid);
-        channel.pid = pid;
-        let filter = self.process(proc)?.get(Slot::Filter);
-        let command = self.process(proc)?.get(Slot::Command);
-        channel.reading = filter != Value::TRUE && command != Value::TRUE;
-        if let Some((_, _, name)) = pty {
-            let name = self.make_string(name, false);
-            self.process_mut(proc).set(Slot::TtyName, name);
-        }
-        let p = self.process_mut(proc);
-        p.pid = i64::from(pid);
-        p.alive = true;
-        p.pty_in = pty_in;
-        p.pty_out = pty_out;
-        self.attach_channel(proc, channel);
-        if stderrproc != Value::NIL && let Some(c) = self.channel_mut(stderrproc) {
-            c.child_stdout = None;
-        }
-        Ok(proc)
-    }
-    /// create_pty: a pty-only process (make-process without :command).
-    pub(crate) fn process_pty_only(&mut self, proc: Value) -> Out {
-        let (pty_in, pty_out) = { let p = self.process(proc)?; (p.pty_in, p.pty_out) };
-        if (pty_in || pty_out) && let Ok((master, name)) = crate::host::allocate_pty() {
-            let tty = crate::host::open_tty(&name).map_err(|e| self.file_errno("Opening pty", &e))?;
-            sp::set_nonblocking(master.as_fd()).map_err(|e| self.file_errno("Opening pty", &e))?;
-            let mut channel = Channel::default();
-            channel.outfd = Some(sp::dup(&master).map_err(|e| self.file_errno("Opening pty", &e))?);
-            channel.infd = Some(master);
-            channel.child_stdin = Some(tty);
-            channel.reading = self.process(proc)?.get(Slot::Filter) != Value::TRUE;
-            let name = self.make_string(name, false);
-            let run = self.sym("run");
-            let p = self.process_mut(proc);
-            p.pty_in = true;
-            p.pty_out = true;
-            p.set(Slot::Status, run);
-            p.set(Slot::TtyName, name);
-            self.attach_channel(proc, channel);
-        }
-        self.process_mut(proc).pid = -2;
-        Ok(proc)
-    }
-    /// make-pipe-process's two pipes.
-    pub(crate) fn process_pipe(&mut self, proc: Value) -> Out {
-        let (stdin_read, outfd) = crate::host::pipe().map_err(|e| self.file_errno("Creating pipe", &e))?;
-        let (infd, stdout_write) = crate::host::pipe().map_err(|e| self.file_errno("Creating pipe", &e))?;
-        for fd in [&infd, &outfd] {
-            sp::set_nonblocking(fd.as_fd()).map_err(|e| self.file_errno("Creating pipe", &e))?;
-        }
-        let channel = Channel { infd: Some(infd), outfd: Some(outfd), child_stdin: Some(stdin_read), child_stdout: Some(stdout_write), ..Channel::default() };
-        self.attach_channel(proc, channel);
-        Ok(proc)
-    }
     /// The pid of a live real process (process_send_signal's checks).
     fn signal_target(&mut self, proc: Value) -> Result<()> {
         let name = self.string_text(self.process(proc)?.get(Slot::Name))?;
@@ -1080,200 +1001,12 @@ impl Leaf<'_> {
         }
         Ok(())
     }
-    /// process_send_signal. CURRENT_GROUP is nil, t or `lambda'. Returns t
-    /// when SIGCONT made the status `run' (the caller runs status_notify).
-    pub(crate) fn process_send_signal(&mut self, proc: Value, signo: i32, current_group: Value) -> Out {
-        self.signal_target(proc)?;
-        let (pid, pty_in) = { let p = self.process(proc)?; (p.pid as i32, p.pty_in) };
-        let current_group = if pty_in { current_group } else { Value::NIL };
-        let mut gid = pid;
-        if current_group != Value::NIL {
-            let terminal = self.channel(proc).and_then(|c| c.infd.as_ref()).map(|fd| {
-                let modes = sp::terminal_modes(fd.as_fd());
-                let code = |index| modes.as_ref().map_or(0, |t| t.special_codes[index]);
-                let ch = match signo {
-                    libc::SIGINT => Some(code(rustix::termios::SpecialCodeIndex::VINTR)),
-                    libc::SIGQUIT => Some(code(rustix::termios::SpecialCodeIndex::VQUIT)),
-                    libc::SIGTSTP => Some(code(rustix::termios::SpecialCodeIndex::VSUSP)),
-                    _ => None,
-                };
-                (ch, sp::tty_pgrp(fd.as_fd()))
-            });
-            if let Some((ch, group)) = terminal {
-                if let Some(ch) = ch.filter(|&c| c != 0xff && c != 0) {
-                    self.process_send(proc, Some(vec![ch]))?;
-                    return Ok(Value::NIL);
-                }
-                gid = group.unwrap_or(pid);
-            }
-            if current_group == self.intern("lambda") && gid == pid {
-                return Ok(Value::NIL);
-            }
-        }
-        let mut continued = Value::NIL;
-        if signo == libc::SIGCONT {
-            let run = self.sym("run");
-            let p = self.process_mut(proc);
-            p.raw_status = None;
-            p.set(Slot::Status, run);
-            self.process_tick(proc);
-            continued = Value::TRUE;
-        }
-        if self.remote_try_signal(proc, signo)? { return Ok(continued); }
-        if self.process(proc)?.alive {
-            let _ = crate::host::kill(-gid, signo);
-        }
-        Ok(continued)
-    }
     /// Fprocess_running_child_p.
     pub(crate) fn process_running_child(&mut self, proc: Value) -> Out {
         self.signal_target(proc)?;
         let pid = self.process(proc)?.pid as i32;
-        let gid = self.channel(proc).and_then(|c| c.infd.as_ref()).and_then(|fd| sp::tty_pgrp(fd.as_fd())).unwrap_or(-1);
+        let gid = self.channel(proc).and_then(|c| c.infd.as_ref()).and_then(|fd| sp::tty_pgrp(fd.lend())).unwrap_or(-1);
         Ok(if gid == pid { Value::NIL } else if gid != -1 { fixnum(gid.into()) } else { Value::TRUE })
-    }
-    /// delete-process's kill of a real process.
-    pub(crate) fn process_kill_for_delete(&mut self, proc: Value) -> Result<bool> {
-        self.process_mut(proc).raw_status = None;
-        let (alive, pid) = { let p = self.process(proc)?; (p.alive, p.pid as i32) };
-        if alive {
-            self.process_mut(proc).alive = false;
-            if !self.remote_try_signal(proc, libc::SIGKILL)? {
-                let _ = crate::host::kill(-pid, libc::SIGKILL);
-                self.vm.subprocesses.deleted.push((pid, None));
-            }
-        }
-        if !self.process_infd(proc) { return Ok(false); }
-        let status = self.process(proc)?.get(Slot::Status);
-        let symbol = self.pair(status).map_or(status, |(head, _)| head);
-        if symbol != self.intern("signal") && symbol != self.intern("exit") {
-            let signal = self.sym("signal");
-            let status = self.list(&[signal, fixnum(libc::SIGKILL.into())]);
-            self.process_mut(proc).set(Slot::Status, status);
-        }
-        self.process_tick(proc);
-        Ok(true)
-    }
-    /// Fset_process_window_size.
-    pub(crate) fn process_window_size(&mut self, proc: Value, height: u16, width: u16) -> Out {
-        self.process(proc)?;
-        if self.process_type_is(proc, "network") { return Ok(Value::NIL); }
-        if let Some(res) = self.remote_try_window_size(proc, width, height)? { return Ok(res); }
-        let size = rustix::termios::Winsize { ws_row: height, ws_col: width, ws_xpixel: 0, ws_ypixel: 0 };
-        let set = match self.channel(proc).and_then(|c| c.infd.as_ref()) {
-            // HOST(escape): a pty's window size, which the child sees (`set-process-window-size`)
-            Some(fd) => rustix::termios::tcsetwinsize(fd, size),
-            None => Err(rustix::io::Errno::BADF),
-        };
-        Ok(if set.is_ok() { Value::TRUE } else { Value::NIL })
-    }
-
-    /// The network half of make-network-process for a stream socket:
-    /// listen (SERVER) or connect to TARGET. Returns (LOCAL REMOTE PORT),
-    /// the addresses as `process-contact' holds them and the port a server
-    /// got, or (failed . ERROR) for a :nowait connection that failed at
-    /// once, ERROR the file error's data (GNU's status); signals GNU's
-    /// file-error with CONTACT.
-    pub(crate) fn process_network(&mut self, proc: Value, server: bool, nowait: bool, target: Target, contact: Value) -> Out {
-        let socket = match target {
-            Target::Local(path) => self.local_socket(server, nowait, &path, contact)?,
-            Target::Inet { host, port, family } => self.inet_socket(server, nowait, &host, port, family, contact)?,
-        };
-        let (fd, remote, rest) = match socket {
-            Made::Socket(fd, remote, rest) => (fd, remote, rest),
-            Made::Failed(Fault::Signal(condition, data)) => {
-                let failed = self.sym("failed");
-                let error = self.cons(condition, data);
-                return Ok(self.cons(failed, error));
-            }
-            Made::Failed(fault) => return Err(fault),
-        };
-        sp::set_nonblocking(fd.as_fd()).map_err(|e| self.file_errno("Setting socket", &e))?;
-        let local = sp::socket_address(fd.as_fd(), true).ok().flatten();
-        let mut channel = Channel::default();
-        channel.outfd = Some(sp::dup(&fd).map_err(|e| self.file_errno("Setting socket", &e))?);
-        channel.infd = Some(fd);
-        let filter = self.process(proc)?.get(Slot::Filter);
-        channel.reading = server || (filter != Value::TRUE && !nowait);
-        if nowait {
-            channel.connecting = Some(rest);
-        }
-        self.attach_channel(proc, channel);
-        let port = match local {
-            Some(sp::Address::V4(_, port) | sp::Address::V6(_, port)) => fixnum(port.into()),
-            _ => Value::NIL,
-        };
-        let local = local.map_or(Value::NIL, |a| self.address_lisp(&a));
-        let remote = remote.map_or(Value::NIL, |a| self.address_lisp(&a));
-        Ok(self.list(&[local, remote, port]))
-    }
-    /// A local (Unix domain) socket at PATH: the socket, the remote address
-    /// a client connects to, and no further addresses.
-    fn local_socket(&mut self, server: bool, nowait: bool, path: &[u8], contact: Value) -> Result<Made> {
-        use crate::host::LOCAL_SOCKET_PATH_MAX;
-        use std::os::unix::ffi::OsStrExt;
-        let file = std::path::Path::new(std::ffi::OsStr::from_bytes(path));
-        if server && path.len() > LOCAL_SOCKET_PATH_MAX {
-            return Err(Fault::Error(format!("Service name too long: {} ({} bytes, maximum {LOCAL_SOCKET_PATH_MAX})",
-                                            file.display(), path.len())));
-        }
-        let remote = sp::Address::Local(path.to_vec());
-        let result = if server {
-            crate::host::listen_local(file).map(|l| (OwnedFd::from(l), None))
-        } else if nowait {
-            crate::host::connect_local_nonblocking(file).map(|fd| (fd, Some(remote)))
-        } else {
-            crate::host::connect_local(file).map(|s| (OwnedFd::from(s), Some(remote)))
-        };
-        match result {
-            Ok((fd, remote)) => Ok(Made::Socket(fd, remote, Vec::new())),
-            Err(error) if server => Err(self.file_errno("Cannot bind server socket", &error)),
-            Err(error) => self.client_failed(nowait, &error, contact),
-        }
-    }
-    /// An Internet socket listening on or connected to HOST:PORT in FAMILY
-    /// (None: either): the socket, the address connected (or, for :nowait,
-    /// tried) and the addresses left to try.
-    fn inet_socket(&mut self, server: bool, nowait: bool, host: &str, port: u16, family: Option<bool>, contact: Value) -> Result<Made> {
-        let addrs: Vec<std::net::SocketAddr> = match crate::host::resolve(host, port) {
-            Ok(addrs) => addrs.into_iter().filter(|a| family.is_none_or(|v6| a.is_ipv6() == v6)).collect(),
-            Err(_) => Vec::new(),
-        };
-        if addrs.is_empty() {
-            let message = self.string(if server { "make server process failed" } else { "make client process failed" });
-            let text = self.string("Name or service not known");
-            let tail = self.cons(text, contact);
-            let data = self.cons(message, tail);
-            return Err(Fault::Signal(self.intern("file-error"), data));
-        }
-        let mut last_error = None;
-        let mut addrs = addrs.into_iter();
-        for addr in addrs.by_ref() {
-            let result = if server {
-                crate::host::listen(addr).map(|l| (OwnedFd::from(l), None))
-            } else if nowait {
-                // GNU's remote is the address tried; the peer is not known yet.
-                crate::host::connect_nonblocking(addr).map(|fd| (fd, Some(inet_address(addr))))
-            } else {
-                crate::host::connect(addr)
-                    .and_then(|s| { let peer = s.peer_addr()?; Ok((OwnedFd::from(s), Some(inet_address(peer)))) })
-            };
-            match result {
-                Ok((fd, remote)) => return Ok(Made::Socket(fd, remote, addrs.collect())),
-                Err(error) => last_error = Some(error),
-            }
-        }
-        let error = last_error.expect("an address was tried");
-        if server {
-            return Err(self.file_errno_data("make server process failed", &error, contact));
-        }
-        self.client_failed(nowait, &error, contact)
-    }
-    /// A client connection that failed with ERROR: GNU's file error, which
-    /// a :nowait connection takes as its `failed' status and another signals.
-    fn client_failed(&mut self, nowait: bool, error: &std::io::Error, contact: Value) -> Result<Made> {
-        let fault = self.file_errno_data("make client process failed", error, contact);
-        if nowait { Ok(Made::Failed(fault)) } else { Err(fault) }
     }
     /// conv_sockaddr_to_lisp: [A B C D PORT], [X1 ... X8 PORT], or a local
     /// socket's path as a unibyte string.
@@ -1292,7 +1025,7 @@ impl Leaf<'_> {
     /// HOST and SERVICE the peer's (t and nil for a local socket) and
     /// SUFFIX what the server's name gains for the connection's.
     pub(crate) fn process_accept(&mut self, server: Value) -> Out {
-        let Some(accepted) = self.channel(server).and_then(|c| c.infd.as_ref()).map(|f| sp::accept(f.as_fd())) else { return Ok(Value::NIL) };
+        let Some(accepted) = self.channel(server).and_then(|c| c.infd.as_ref()).map(|f| sp::accept(f.lend())) else { return Ok(Value::NIL) };
         let (fd, remote) = match accepted {
             Ok(accepted) => accepted,
             Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => return Ok(Value::NIL),
@@ -1301,8 +1034,8 @@ impl Leaf<'_> {
                 return Ok(self.cons(error_symbol, fixnum(error.raw_os_error().unwrap_or(0).into())));
             }
         };
-        sp::set_nonblocking(fd.as_fd()).map_err(|e| self.file_errno("Setting socket", &e))?;
-        let local = sp::socket_address(fd.as_fd(), true).ok().flatten();
+        sp::set_nonblocking(fd.lend()).map_err(|e| self.file_errno("Setting socket", &e))?;
+        let local = sp::socket_address(fd.lend(), true).ok().flatten();
         let mut channel = Channel::default();
         channel.outfd = Some(sp::dup(&fd).map_err(|e| self.file_errno("Setting socket", &e))?);
         channel.infd = Some(fd);
@@ -1336,54 +1069,6 @@ impl Leaf<'_> {
         let filter = self.process(proc)?.get(Slot::Filter);
         self.set_process_reading(proc, filter != Value::TRUE);
         Ok(proc)
-    }
-
-    /// call_process's child: run ARGV synchronously with INFILE on stdin.
-    /// OUTPUT is `pipe' (collect), `discard', or a file; ERROR is t (as
-    /// output), nil (discard) or a file. With WAIT nil, record the child
-    /// for reaping and return None; else its pid and the pipe its output
-    /// comes from (OUTPUT `pipe'), for `call_process_wait'.
-    pub(crate) fn call_process_spawn(&mut self, argv: &[Vec<u8>], env: &[Vec<u8>], dir: &[u8], infile: &[u8],
-                                     output: CallOutput, error: CallOutput, wait: bool) -> Result<Option<(i32, Option<OwnedFd>)>> {
-        use std::os::unix::ffi::OsStrExt;
-        let path = |b: &[u8]| std::path::PathBuf::from(std::ffi::OsStr::from_bytes(b));
-        let input = crate::host::open_child_input(path(infile)).map_err(|e| {
-            let name = self.make_string(infile.to_vec(), false);
-            self.file_errno_value("Opening process input file", &e, name)
-        })?;
-        let open_out = |cx: &mut Self, spec: &CallOutput, what: &str| -> Result<Option<OwnedFd>> {
-            Ok(match spec {
-                CallOutput::Discard => Some(crate::host::open_output("/dev/null", crate::host::OpenOptions::new().write(true))
-                    .map_err(|e| cx.file_errno("Opening null device", &e))?.into()),
-                CallOutput::File(name) => Some(crate::host::open_output(path(name), crate::host::OpenOptions::new().write(true).create(true).truncate(true))
-                    .map_err(|e| { let file = cx.make_string(name.clone(), false); cx.file_errno_value(what, &e, file) })?.into()),
-                CallOutput::Pipe | CallOutput::Same => None,
-            })
-        };
-        let mut reader = None;
-        let out_fd = match open_out(self, &output, "Opening process output file")? {
-            Some(fd) => fd,
-            None => {
-                let (read, write) = crate::host::pipe().map_err(|e| self.file_errno("Creating process pipe", &e))?;
-                reader = Some(read);
-                write
-            }
-        };
-        let err_fd = match error {
-            CallOutput::Same => None,
-            ref spec => open_out(self, spec, "Cannot redirect stderr")?,
-        };
-        let spawn = sp::Spawn {
-            argv, env, dir, stdin: input.as_fd(), stdout: out_fd.as_fd(),
-            stderr: err_fd.as_ref().map_or(out_fd.as_fd(), |f| f.as_fd()), controlling_tty: false,
-        };
-        let pid = sp::spawn(&spawn).map_err(|e| self.file_errno("Doing vfork", &e))?;
-        drop((input, out_fd, err_fd));
-        if !wait {
-            self.vm.subprocesses.deleted.push((pid, None));
-            return Ok(None);
-        }
-        Ok(Some((pid, reader)))
     }
 
     /// The outcome of a call-process wait that QUIT ended with BYTES read:
@@ -1427,7 +1112,7 @@ impl Vm {
     /// The descriptors of every process the wait selects on, each with the
     /// poll events it waits for: what an owner's loop waits on beside its
     /// spawner (`romacs--isolate-wait`).
-    pub(crate) fn process_fds(&mut self) -> Vec<(RawFd, i16)> {
+    pub(crate) fn process_fds(&mut self) -> Vec<(WaitSource, i16)> {
         Leaf::new(self).select_set(Value::NIL, false, Value::NIL).0
     }
 
@@ -1435,39 +1120,25 @@ impl Vm {
     /// keyboard, as wait_reading_process_output selects on every process's
     /// (process.c:5358), each with the poll events it waits for.  They stay
     /// open while the VM runs no Lisp.
-    pub fn process_wait_fds(&mut self) -> Vec<(RawFd, i16)> {
+    pub fn process_wait_fds(&mut self) -> Vec<(WaitSource, i16)> {
         let mut fds = self.process_fds();
         // The isolates' sockets and workers' pidfds wake the same wait,
         // and so do file notification events, the keyboard's.
         fds.extend(self.isolate_fds());
         for fd in self.keyboard_notify_fds().into_iter().flatten() {
-            fds.push((fd, libc::POLLIN));
+            fds.push((fd, READABLE));
         }
         fds
     }
 }
 
-/// What making a socket came to: one, with its remote address (a client's)
-/// and the addresses left to try, or the file error a :nowait connection
-/// failed with at once, which is its status rather than a signal.
-enum Made {
-    Socket(OwnedFd, Option<sp::Address>, Vec<std::net::SocketAddr>),
-    Failed(Fault),
-}
-
 /// What make-network-process listens on or connects to.
+#[cfg_attr(windows, expect(dead_code, reason = "nothing on Windows connects yet"))]
 pub(crate) enum Target {
     /// HOST:PORT, in one Internet family (Some(true) for IPv6) or either.
     Inet { host: String, port: u16, family: Option<bool> },
     /// A local (Unix domain) socket's path.
     Local(Vec<u8>),
-}
-
-fn inet_address(addr: std::net::SocketAddr) -> sp::Address {
-    match addr.ip() {
-        std::net::IpAddr::V4(ip) => sp::Address::V4(ip.octets(), addr.port()),
-        std::net::IpAddr::V6(ip) => sp::Address::V6(ip.segments(), addr.port()),
-    }
 }
 
 /// Why a descriptor is in process_select's poll.
@@ -1488,10 +1159,11 @@ enum Wake {
 /// its answer, or the descriptors to wait on until a deadline.
 pub(crate) enum Select {
     Answer(Value),
-    Wait(Vec<(RawFd, i16)>, Option<std::time::Instant>),
+    Wait(Vec<(WaitSource, i16)>, Option<std::time::Instant>),
 }
 
 /// Where call_process sends a child stream.
+#[cfg_attr(windows, expect(dead_code, reason = "nothing on Windows makes a child yet"))]
 pub(crate) enum CallOutput {
     Pipe,
     Discard,

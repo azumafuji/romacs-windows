@@ -1,12 +1,15 @@
 //! GNU process.c list-system-processes and process-attributes, with
 //! sysdep.c's /proc reading (the GNU/Linux branch). Reading is pure over the
-//! files' bytes; the host boundary supplies them.
+//! files' bytes; the host boundary supplies them. Windows has no /proc, and
+//! nothing here asks it about its processes yet: both are errors there, as
+//! nil would say that no process runs.
 use super::*;
 
 defsubr! { name = "list-system-processes", gnu = "process.c:8524", effect = Global,
 fn list_system_processes(cx) -> Step {
     let directory = super::fileio::var(cx, "default-directory")?;
     if let Some(call) = super::fileio::handler(cx, directory, "list-system-processes", vec![])? { return call; }
+    unlisted()?;
     let entries = match crate::host::read_dir("/proc") {
         Ok(entries) => entries,
         Err(error) => {
@@ -25,6 +28,11 @@ fn list_system_processes(cx) -> Step {
     Ok(Step::Done(list))
 }}
 
+/// An error where the system's processes cannot be read.
+fn unlisted() -> std::result::Result<(), Fault> {
+    if cfg!(windows) { Err(Fault::Error("The system's processes are not available on Windows yet".into())) } else { Ok(()) }
+}
+
 /// string-to-number of a /proc name: its leading decimal digits, else 0.
 fn leading_number(name: &str) -> i64 {
     let digits = name.bytes().take_while(u8::is_ascii_digit).count();
@@ -36,6 +44,7 @@ fn process_attributes(cx, pid: Value) -> Step {
     let directory = super::fileio::var(cx, "default-directory")?;
     if let Some(call) = super::fileio::handler(cx, directory, "process-attributes", vec![pid])? { return call; }
     let pid = process_id(cx, pid)?;
+    unlisted()?;
     Ok(Step::Done(attributes(cx, pid)?))
 }}
 
@@ -165,26 +174,40 @@ fn locale_decoded(cx: &mut Leaf<'_>, bytes: Vec<u8>) -> Out {
 }
 
 /// An account name as build_string makes it.
+#[cfg(unix)]
 fn account_name(cx: &mut Leaf<'_>, name: Vec<u8>) -> Value {
     let multibyte = !name.is_ascii() && std::str::from_utf8(&name).is_ok();
     cx.make_string(name, multibyte)
 }
 
+/// The user and the group META's file, a process's directory, belongs to.
+#[cfg(unix)]
+fn owner_attributes(cx: &mut Leaf<'_>, meta: &std::fs::Metadata, attrs: &mut Vec<(&'static str, Value)>) -> std::result::Result<(), Fault> {
+    use std::os::unix::fs::MetadataExt;
+    let int = |n: i128| -> std::result::Result<Value, Fault> { Value::integer(n as i64).map_err(Fault::Error) };
+    attrs.push(("euid", int(meta.uid().into())?));
+    if let Some(name) = cx.user_entry(meta.uid(), 16384).ok().and_then(|p| p.name) { attrs.push(("user", account_name(cx, name))); }
+    attrs.push(("egid", int(meta.gid().into())?));
+    if let Ok(name) = cx.group_name_of(meta.gid(), 16384) { attrs.push(("group", account_name(cx, name))); }
+    Ok(())
+}
+
+/// Nothing: no process is read on Windows (`unlisted`).
+#[cfg(windows)]
+fn owner_attributes(_: &mut Leaf<'_>, _: &std::fs::Metadata, _: &mut Vec<(&'static str, Value)>) -> std::result::Result<(), Fault> {
+    Ok(())
+}
+
 /// sysdep.c system_process_attributes (GNU/Linux): nil when /proc/PID is
 /// missing, else the alist in GNU's order.
 fn attributes(cx: &mut Leaf<'_>, pid: i64) -> Out {
-    use std::os::unix::fs::MetadataExt;
     let dir = format!("/proc/{pid}");
     let Ok(meta) = crate::host::metadata(&dir) else { return Ok(Value::NIL) };
     // The process may exit while it is read: read its files together first.
     let stat_bytes = crate::host::read_file(format!("{dir}/stat"));
     let cmdline = crate::host::read_file(format!("{dir}/cmdline"));
     let mut attrs: Vec<(&str, Value)> = Vec::new();
-    let int = |n: i128| -> std::result::Result<Value, Fault> { Value::integer(n as i64).map_err(Fault::Error) };
-    attrs.push(("euid", int(meta.uid().into())?));
-    if let Some(name) = cx.user_entry(meta.uid(), 16384).ok().and_then(|p| p.name) { attrs.push(("user", account_name(cx, name))); }
-    attrs.push(("egid", int(meta.gid().into())?));
-    if let Ok(name) = cx.group_name_of(meta.gid(), 16384) { attrs.push(("group", account_name(cx, name))); }
+    owner_attributes(cx, &meta, &mut attrs)?;
     let (comm, stat) = match stat_bytes {
         Ok(bytes) if !bytes.is_empty() => {
             let (comm, stat) = parse_stat(&bytes);

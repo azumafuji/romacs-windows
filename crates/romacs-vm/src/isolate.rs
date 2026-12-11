@@ -324,7 +324,7 @@ impl Worker {
     fn exited(&self) -> Option<Exit> {
         match self.zygote {
             Some(_) => Some(self.reported.map_or(Exit::Unknown, Exit::Status)),
-            None => crate::subprocess::wait_status(self.pid, rustix::process::WaitOptions::empty()).map(Exit::Status),
+            None => crate::subprocess::wait_status(self.pid, false).map(Exit::Status),
         }
     }
 }
@@ -879,7 +879,7 @@ impl Vm {
         let exited: Vec<i32> = self.isolates.forked.iter().filter(|(_, fd)| ready.contains(&fd.as_raw_fd())).map(|(&pid, _)| pid).collect();
         let mut reaped = false;
         for pid in exited {
-            let Some(status) = crate::subprocess::wait_status(pid, rustix::process::WaitOptions::empty()) else { continue };
+            let Some(status) = crate::subprocess::wait_status(pid, false) else { continue };
             self.isolates.forked.remove(&pid);
             reaped = true;
             if let Some(parent) = &self.isolates.parent {

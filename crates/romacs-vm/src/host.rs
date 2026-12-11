@@ -81,7 +81,7 @@ pub use isolate::{
 
 pub use process::{
     Family, Priority, Processors, account_names, child, close_standard_stream, command,
-    command_line_max, connect, current_dir, current_exe, daemon, die_with_parent,
+    command_line_max, connect, connect_nonblocking, current_dir, current_exe, daemon, die_with_parent,
     egid, error_text, euid, event_line, eventfd, foreign, gid, group_by_gid, group_by_name,
     listen, lookup_addresses, lower_priority, messages_to_stderr, os_release, pid, pidfd_open, pipe, processors, resolve,
     set_daemon, set_messages_to_stderr, set_process_name, set_thread_name, set_umask, signal_text, sqlite_open, system_name,
@@ -93,7 +93,7 @@ pub use process::{
 pub(crate) use process::LOCAL_SOCKET_PATH_MAX;
 #[cfg(unix)]
 pub use process::{
-    accept, allocate_pty, catch_termination_signals, connect_local, connect_local_nonblocking, connect_nonblocking, keeper_attach, keeper_exec,
+    accept, allocate_pty, catch_termination_signals, connect_local, connect_local_nonblocking, keeper_attach, keeper_exec,
     keeper_heal, keeper_reconnect, kill, listen_local, open_tty, spawn_child,
 };
 
