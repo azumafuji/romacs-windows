@@ -217,7 +217,9 @@ pub fn capture<T: super::safe::SnapshotSafe + super::safe::Schema>(vm: Vm, carry
     // image owns from here and `restore` takes back.
     let written = unsafe { arena::write_image(file, fields) }.map_err(|e| format!("world image: {e}"))?;
     // The VM stays allocated: the image owns it, and this process exits.
-    whole_in_memory(file, written).map(|()| written)
+    #[cfg(unix)]
+    whole_in_memory(file, written)?;
+    Ok(written)
 }
 
 /// VM, at rest, and CARRY boxed as an image's root for KEY: the fields to
@@ -259,6 +261,7 @@ pub(crate) fn prepare_live(mut vm: Vm, key: [u8; 32]) -> Result<ImageFields, Str
 }
 
 /// tmpfs's `f_type` (linux/magic.h).
+#[cfg(unix)]
 const TMPFS_MAGIC: u32 = 0x0102_1994;
 
 /// The image FILE of LEN bytes, its holes filled where it lies in memory
@@ -266,7 +269,8 @@ const TMPFS_MAGIC: u32 = 0x0102_1994;
 /// and a process that maps the image and touches one while the
 /// filesystem is full dies of SIGBUS; filled here, a full filesystem fails
 /// this build with ENOSPC instead, as any failed write does. On a disk
-/// the holes stay holes.
+/// the holes stay holes. Windows has no filesystem that lies in memory.
+#[cfg(unix)]
 fn whole_in_memory(file: &std::fs::File, len: usize) -> Result<(), String> {
     // HOST(rustix::file, pure): the type of filesystem of the image file the builder opened through host
     let in_memory = rustix::fs::fstatfs(file).map_err(|e| format!("world image: {e}"))?.f_type;

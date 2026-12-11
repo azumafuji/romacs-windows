@@ -407,6 +407,7 @@ impl Vm {
     }
     /// `collect_marked', and, when one is due, a mark twin's check of what it
     /// freed (`twin.rs'): forked from the state the collection starts from.
+    #[cfg(unix)]
     fn collect_twinned(&mut self, roots: &mut [Value], until_key: bool) -> bool {
         let twin = crate::twin::fork_marks(self, roots);
         let collected = self.collect_at_wait(roots, until_key);
@@ -414,6 +415,20 @@ impl Vm {
             crate::twin::check(self, twin);
         }
         collected
+    }
+    /// `collect_marked'. No mark twin checks what it freed, as one is a fork;
+    /// a process that asks for the check is told once that it does not run.
+    #[cfg(windows)]
+    fn collect_twinned(&mut self, roots: &mut [Value], until_key: bool) -> bool {
+        static TOLD: std::sync::Once = std::sync::Once::new();
+        TOLD.call_once(|| {
+            let asked = crate::host::getenv("ROMACS_GC_TWIN").and_then(|v| v.to_str()?.parse::<u64>().ok());
+            if asked.is_some_and(|every| every != 0) {
+                // HOST(escape): stdout and stderr are sends another process reads
+                eprintln!("{}", serde_json::json!({"twin": "unsupported", "why": "ROMACS_GC_TWIN needs fork, which Windows has not: no collection is checked"}));
+            }
+        });
+        self.collect_at_wait(roots, until_key)
     }
     /// A minor from ROOTS and the live `Rooted` slots, which it only reads:
     /// nothing moves.

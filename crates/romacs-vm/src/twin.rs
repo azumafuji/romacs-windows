@@ -35,6 +35,11 @@
 //! 34-146 ms in the sessions measured, which reach one level, and linear in
 //! the depth of a deeper nesting (25 levels 1.5 s, 400 levels 10.7 s, on a
 //! heap of 437k entries).
+//!
+//! Windows has no fork, so no twin: there a collection is the collector's alone,
+//! as it is here when none is asked for, and a process that asks is told so
+//! (`Vm::collect_twinned`).
+#![cfg(unix)]
 use std::io::{Read, Write};
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::time::Duration;

@@ -27,7 +27,7 @@
 //! token counter (`Backtrace::observe`).
 pub mod arena;
 pub mod image;
-pub mod store;
+#[cfg(unix)] pub mod store;
 pub mod save;
 pub mod safe;
 

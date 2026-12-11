@@ -306,15 +306,27 @@ fn sweep_dead(dir: &std::path::Path) {
         let name = entry.file_name();
         let Some(pid) = name.to_str().and_then(image_pid) else { continue };
         // HOST(std::process::id, pure): this session's images are its own, never swept
-        let alive = pid == std::process::id() || i32::try_from(pid).ok().and_then(rustix::process::Pid::from_raw).is_none_or(|pid| {
-            // HOST(rustix::process, pure): signal 0 asks only whether PID is a process; it sends nothing
-            rustix::process::test_kill_process(pid) != Err(rustix::io::Errno::SRCH)
-        });
-        if !alive {
+        if pid != std::process::id() && !running(pid) {
             // HOST(thread): the writer's thread removes an image no running session holds
             let _ = crate::host::remove_file(entry.path());
         }
     }
+}
+
+/// Whether PID is a process of this machine, or may be one.
+#[cfg(unix)]
+fn running(pid: u32) -> bool {
+    i32::try_from(pid).ok().and_then(rustix::process::Pid::from_raw).is_none_or(|pid| {
+        // HOST(rustix::process, pure): signal 0 asks only whether PID is a process; it sends nothing
+        rustix::process::test_kill_process(pid) != Err(rustix::io::Errno::SRCH)
+    })
+}
+
+/// Whether PID may be a process of this machine: any may, as nothing asks
+/// Windows yet, so no session's image is taken for a dead one's.
+#[cfg(windows)]
+fn running(_: u32) -> bool {
+    true
 }
 
 /// The PID a live image's file NAME names, `live-PID.GENERATION.rwi` or
