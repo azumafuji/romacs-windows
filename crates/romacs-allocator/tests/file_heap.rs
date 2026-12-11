@@ -1,6 +1,7 @@
 //! The file heap through its interface. The heap is process-wide and its
 //! scenarios fork, so the one test re-executes this binary and they run
 //! there, in order.
+#![cfg(not(windows))]
 use romacs_allocator::file_heap::{self, Fold, Refused};
 use std::ffi::{c_int, c_ulong, c_void};
 use std::io::{BufRead, BufReader, PipeReader, PipeWriter, Read, Write};

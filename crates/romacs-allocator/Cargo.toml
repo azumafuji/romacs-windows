@@ -8,14 +8,17 @@ repository.workspace = true
 description = "The production allocator for Romacs: jemalloc"
 
 [dependencies]
-libc.workspace = true
-rustix.workspace = true
 tikv-jemallocator = { version = "0.7", default-features = false }
 tikv-jemalloc-sys = { version = "0.7", default-features = false, features = ["stats"] }
+
+# The file heap's, which Windows does not have.
+[target.'cfg(not(windows))'.dependencies]
+libc.workspace = true
+rustix.workspace = true
 
 [lints]
 workspace = true
 
-[dev-dependencies]
+[target.'cfg(not(windows))'.dev-dependencies]
 libc.workspace = true
 rustix = { workspace = true, features = ["process"] }

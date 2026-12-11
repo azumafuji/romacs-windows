@@ -1,5 +1,9 @@
 //! The production allocator for Romacs: jemalloc, with its statistics.
 
+#[cfg(not(windows))]
+pub mod file_heap;
+#[cfg(windows)]
+#[path = "file_heap_windows.rs"]
 pub mod file_heap;
 
 pub use tikv_jemallocator::Jemalloc as PlatformAllocator;
