@@ -5,20 +5,20 @@
 use super::{Fault, Leaf, Value, Vm};
 use crate::file_watch::{Action, Client, Delivery, Spec, Target};
 use crate::forwarded::VisitedModtime;
-use std::os::fd::RawFd;
+use crate::subprocess::endpoint::WaitSource;
 
 type Out = std::result::Result<Value, Fault>;
 
 impl Vm {
     /// Wakeup eventfd of the native file watcher, while any watch or
     /// delivery is live.
-    pub(crate) fn file_watch_fd(&self) -> Option<RawFd> {
+    pub(crate) fn file_watch_fd(&self) -> Option<WaitSource> {
         self.file_watch.wake_fd()
     }
 
     /// Both file-notification descriptors keyboard waits poll: the raw
     /// `inotify-*` descriptor and the native file-watch wakeup eventfd.
-    pub(crate) fn keyboard_notify_fds(&self) -> [Option<RawFd>; 2] {
+    pub(crate) fn keyboard_notify_fds(&self) -> [Option<WaitSource>; 2] {
         [self.file_notify_fd(), self.file_watch_fd()]
     }
 

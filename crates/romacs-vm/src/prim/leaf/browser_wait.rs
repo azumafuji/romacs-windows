@@ -12,7 +12,7 @@ use super::{Fault, Leaf, Value};
 use crate::prim::{ReadCall, land};
 use crate::quit::{Quit, WaitRecord};
 use crate::{BrowserHost, Vm, threaded::block};
-use std::os::fd::{AsRawFd, OwnedFd};
+use crate::subprocess::endpoint::{Endpoint, Held, READABLE};
 use std::time::Duration;
 
 type R<T> = std::result::Result<T, Fault>;
@@ -22,7 +22,7 @@ type R<T> = std::result::Result<T, Fault>;
 type Ask = (u64, Option<(String, String)>);
 
 /// A request or watch in flight: its id, and its descriptor.
-type Ticket = (u64, OwnedFd);
+type Ticket = (u64, Endpoint);
 
 /// What a look found.
 enum Found {
@@ -140,7 +140,7 @@ fn wait(call: ReadCall<'_, '_, '_, '_>, devtools: bool) -> bool {
         };
         let left = deadline.map(|end| end.saturating_duration_since(crate::host::monotonic()));
         let quit = if quittable { Quit::Due } else { Quit::Never };
-        let record = WaitRecord::child(vec![(ticket.1.as_raw_fd(), libc::POLLIN)], left, quit, quittable).at("browser");
+        let record = WaitRecord::child(vec![(ticket.1.source(), READABLE)], left, quit, quittable).at("browser");
         if let Err(errno) = block(m, gc.by_ref(), &record) {
             return m.leaf((&ask, ticket.0, errno, out), |vm, (ask, id, errno, out)| {
                 retire(vm, ask, id, true);

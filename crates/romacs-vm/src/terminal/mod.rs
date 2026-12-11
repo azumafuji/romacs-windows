@@ -69,8 +69,8 @@ pub trait TerminalHost {
     /// Returns an error if the host does not support adoption or attaching fails.
     fn adopt(
         &mut self,
-        _control: std::os::fd::OwnedFd,
-        _pty: Option<std::os::fd::OwnedFd>,
+        _control: crate::subprocess::endpoint::Endpoint,
+        _pty: Option<crate::subprocess::endpoint::Endpoint>,
         _columns: u16,
         _rows: u16,
     ) -> Result<u64, String> {

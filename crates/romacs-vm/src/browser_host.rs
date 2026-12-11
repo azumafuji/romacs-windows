@@ -10,7 +10,7 @@
 //! a shared flag, so the idle round asks one atomic load before it calls
 //! `romacs--browser-dispatch` (`command_loop/idle.rs`).
 use crate::Vm;
-use std::os::fd::OwnedFd;
+use crate::subprocess::endpoint::Endpoint;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -171,7 +171,7 @@ pub struct BrowserStatus {
 #[derive(Debug)]
 pub struct BrowserTicket {
     pub id: u64,
-    pub ready: OwnedFd,
+    pub ready: Endpoint,
 }
 
 /// One press of a key on a page: its Windows key code (Chromium's

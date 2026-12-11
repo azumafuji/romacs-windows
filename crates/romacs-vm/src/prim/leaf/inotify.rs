@@ -4,7 +4,7 @@
 //! (`Vm::file_notify_fd`); the records are read only when Lisp asks, so the
 //! kernel's queue is GNU's keyboard buffer for these events.
 use super::*;
-use std::os::fd::{AsFd, AsRawFd, RawFd};
+use crate::subprocess::endpoint::{Held, WaitSource};
 
 type Out = std::result::Result<Value, Fault>;
 
@@ -38,8 +38,8 @@ pub(crate) fn records(bytes: &[u8]) -> Vec<Record> {
 
 impl Vm {
     /// The inotify descriptor the keyboard waits poll, while any watch is.
-    pub(crate) fn file_notify_fd(&self) -> Option<RawFd> {
-        self.inotify.as_ref().map(|fd| fd.as_raw_fd())
+    pub(crate) fn file_notify_fd(&self) -> Option<WaitSource> {
+        self.inotify.as_ref().map(Held::source)
     }
 }
 
@@ -66,7 +66,7 @@ impl Leaf<'_> {
                 .map_err(|e| self.file_notify_error("File watching is not available", &e, Value::NIL))?;
             self.vm.inotify = Some(fd);
         }
-        let fd = self.vm.inotify.as_ref().expect("made above").as_fd();
+        let fd = self.vm.inotify.as_ref().expect("made above").lend();
         match crate::host::inotify_add_watch(fd, &name, mask) {
             Ok(wd) => Ok(Value::integer(i64::from(wd)).expect("a watch descriptor is a fixnum")),
             Err(e) => Err(self.file_notify_error("Could not add watch for file", &e, file)),
@@ -76,7 +76,7 @@ impl Leaf<'_> {
     /// inotify_rm_watch of WD.
     pub(crate) fn inotify_rm_watch(&mut self, wd: i64) -> Out {
         let Some(fd) = self.vm.inotify.as_ref() else { return Ok(Value::NIL) };
-        match crate::host::inotify_rm_watch(fd.as_fd(), wd as i32) {
+        match crate::host::inotify_rm_watch(fd.lend(), wd as i32) {
             Ok(()) => Ok(Value::TRUE),
             Err(e) => {
                 let wd = Value::integer(wd).map_err(Fault::Error)?;
@@ -89,7 +89,7 @@ impl Leaf<'_> {
     /// file name or nil; nil when none is queued or no watch is left.
     pub(crate) fn inotify_read(&mut self) -> Out {
         let Some(fd) = self.vm.inotify.as_ref() else { return Ok(Value::NIL) };
-        let bytes = crate::host::inotify_read(fd.as_fd())
+        let bytes = crate::host::inotify_read(fd.lend())
             .map_err(|e| self.file_notify_error("Error while reading file system events", &e, Value::NIL))?;
         let mut events = Vec::new();
         for record in records(&bytes) {

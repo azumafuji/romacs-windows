@@ -8,14 +8,14 @@
 use super::table::{Delivery, IN_Q_OVERFLOW, Spec, Table, WatchId, push_delivery};
 use crate::prim::inotify_records as records;
 use std::ffi::CString;
-use std::io::{self, Read, Write};
-use std::os::fd::{AsFd, AsRawFd, OwnedFd, RawFd};
+use std::io::{self, Write};
+use crate::subprocess::endpoint::{Endpoint, EndpointRef, Held, READABLE, WaitSource};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 
 struct Shared {
-    inotify: OwnedFd,
+    inotify: Endpoint,
     table: Table,
     deliveries: Vec<Delivery>,
     main_wake_tx: std::fs::File,
@@ -37,7 +37,7 @@ impl State {
 
 struct Worker {
     state: Arc<State>,
-    main_wake: std::fs::File,
+    main_wake: Endpoint,
     ctrl_wake: std::fs::File,
     thread: Option<JoinHandle<()>>,
 }
@@ -77,8 +77,8 @@ impl FileWatch {
     }
 
     /// Eventfd readable while deliveries wait for main, for keyboard waits.
-    pub(crate) fn wake_fd(&self) -> Option<RawFd> {
-        self.worker.as_ref().map(|w| w.main_wake.as_raw_fd())
+    pub(crate) fn wake_fd(&self) -> Option<WaitSource> {
+        self.worker.as_ref().map(|w| w.main_wake.source())
     }
 
     /// Synchronously register SPEC on main, starting the watcher thread on
@@ -96,7 +96,7 @@ impl FileWatch {
             };
             let mut shared = worker.state.lock();
             if let Some(mask) = shared.table.needed_kernel_mask(spec.target.dir(), spec.change, spec.attributes) {
-                match crate::host::inotify_add_watch(shared.inotify.as_fd(), &dir_cstr, mask) {
+                match crate::host::inotify_add_watch(shared.inotify.lend(), &dir_cstr, mask) {
                     Ok(wd) => {
                         let id = shared.table.add(id, wd, mask, spec);
                         worker.state.has_watches.store(true, Ordering::Release);
@@ -136,11 +136,11 @@ impl FileWatch {
             shared.deliveries.retain(|d| d.id != id);
             let (rm_wd, pending_deleted, deadline_changed) = shared.table.remove(id);
             if let Some(wd) = rm_wd {
-                let _ = crate::host::inotify_rm_watch(shared.inotify.as_fd(), wd);
+                let _ = crate::host::inotify_rm_watch(shared.inotify.lend(), wd);
             }
             if shared.deliveries.is_empty() {
                 worker.state.has_deliveries.store(false, Ordering::Release);
-                drain_eventfd(&worker.main_wake);
+                drain_eventfd(worker.main_wake.lend());
             }
             let empty_table = shared.table.is_empty();
             worker.state.has_watches.store(!empty_table, Ordering::Release);
@@ -174,7 +174,7 @@ impl FileWatch {
             let mut shared = worker.state.lock();
             let deliveries = std::mem::take(&mut shared.deliveries);
             worker.state.has_deliveries.store(false, Ordering::Release);
-            drain_eventfd(&worker.main_wake);
+            drain_eventfd(worker.main_wake.lend());
             let empty_table = shared.table.is_empty();
             worker.state.has_watches.store(!empty_table, Ordering::Release);
             (deliveries, empty_table)
@@ -190,13 +190,11 @@ impl FileWatch {
             return Ok(());
         }
         let inotify = crate::host::inotify_init()?;
-        let inotify_raw = inotify.as_raw_fd();
-        let main_wake = std::fs::File::from(crate::host::eventfd()?);
-        // HOST(pure): in-process: a duplicate in this process's own descriptor table
-        let main_wake_tx = main_wake.try_clone()?;
-        let ctrl_wake = std::fs::File::from(crate::host::eventfd()?);
-        // HOST(pure): in-process: a duplicate in this process's own descriptor table
-        let ctrl_read = ctrl_wake.try_clone()?;
+        let inotify_raw = inotify.source();
+        let main_wake = crate::host::eventfd()?;
+        let main_wake_tx = std::fs::File::from(crate::subprocess::dup(&main_wake)?);
+        let ctrl_read = crate::host::eventfd()?;
+        let ctrl_wake = std::fs::File::from(crate::subprocess::dup(&ctrl_read)?);
         let state = Arc::new(State {
             inner: Mutex::new(Shared {
                 inotify,
@@ -231,8 +229,8 @@ impl Drop for FileWatch {
     }
 }
 
-fn watch_loop(state: &State, inotify_raw: RawFd, ctrl_read: &std::fs::File) {
-    let fds = [(inotify_raw, libc::POLLIN), (ctrl_read.as_raw_fd(), libc::POLLIN)];
+fn watch_loop(state: &State, inotify_raw: WaitSource, ctrl_read: &Endpoint) {
+    let fds = [(inotify_raw, READABLE), (ctrl_read.source(), READABLE)];
     loop {
         if state.stop.load(Ordering::Acquire) {
             return;
@@ -251,7 +249,7 @@ fn watch_loop(state: &State, inotify_raw: RawFd, ctrl_read: &std::fs::File) {
             return;
         }
         if revents[1] != 0 {
-            drain_eventfd(ctrl_read);
+            drain_eventfd(ctrl_read.lend());
         }
         let mut shared = state.lock();
         drain_locked(&mut shared, state, revents[0] != 0);
@@ -263,7 +261,7 @@ fn drain_locked(shared: &mut Shared, state: &State, readable: bool) {
     let mut out = Vec::new();
     let mut rm_wds = Vec::new();
     let mut saw_overflow = false;
-    if readable && let Ok(bytes) = crate::host::inotify_read(shared.inotify.as_fd()) {
+    if readable && let Ok(bytes) = crate::host::inotify_read(shared.inotify.lend()) {
         if bytes.is_empty() {
             shared.table.expire(now, &mut out, &mut rm_wds);
         } else {
@@ -278,7 +276,7 @@ fn drain_locked(shared: &mut Shared, state: &State, readable: bool) {
         revalidate_dirs(shared, &mut out, &mut rm_wds);
     }
     for wd in rm_wds {
-        let _ = crate::host::inotify_rm_watch(shared.inotify.as_fd(), wd);
+        let _ = crate::host::inotify_rm_watch(shared.inotify.lend(), wd);
     }
     state.has_watches.store(!shared.table.is_empty(), Ordering::Release);
     if !out.is_empty() {
@@ -300,10 +298,10 @@ fn revalidate_dirs(shared: &mut Shared, out: &mut Vec<Delivery>, rm_wds: &mut Ve
             shared.table.invalidate_dir(wd, true, out, rm_wds);
             continue;
         };
-        match crate::host::inotify_add_watch(shared.inotify.as_fd(), &dir_cstr, mask) {
+        match crate::host::inotify_add_watch(shared.inotify.lend(), &dir_cstr, mask) {
             Ok(got) if got == wd => {}
             Ok(got) => {
-                let _ = crate::host::inotify_rm_watch(shared.inotify.as_fd(), got);
+                let _ = crate::host::inotify_rm_watch(shared.inotify.lend(), got);
                 shared.table.invalidate_dir(wd, true, out, rm_wds);
             }
             Err(_) => {
@@ -317,8 +315,8 @@ fn signal_eventfd(fd: &std::fs::File) {
     let _ = (&*fd).write(&1u64.to_ne_bytes());
 }
 
-fn drain_eventfd(fd: &std::fs::File) {
-    let _ = (&*fd).read(&mut [0u8; 8]);
+fn drain_eventfd(fd: EndpointRef<'_>) {
+    let _ = crate::subprocess::read(fd, &mut [0u8; 8]);
 }
 
 #[cfg(test)]
@@ -382,7 +380,7 @@ mod tests {
             std::fs::create_dir_all(&watched).unwrap();
             revalidate_dirs(&mut shared, &mut out, &mut rm_wds);
             for wd in &rm_wds {
-                let _ = crate::host::inotify_rm_watch(shared.inotify.as_fd(), *wd);
+                let _ = crate::host::inotify_rm_watch(shared.inotify.lend(), *wd);
             }
         }
         assert!(!fw.valid(id), "replaced directory watch must be invalidated");

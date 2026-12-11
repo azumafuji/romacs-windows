@@ -976,7 +976,7 @@ pub struct Vm {
     /// the first watch and closed with the last (`prim/leaf/inotify.rs`).
     #[snapshot(at_rest)]
     // GC_CLASS(Free)
-    inotify: Option<std::os::fd::OwnedFd>,
+    inotify: Option<subprocess::endpoint::Endpoint>,
     /// Native file watcher (`file_watch/`) and remote client (`romacs-remote`).
     #[snapshot(at_rest)]
     // GC_CLASS(Free)
