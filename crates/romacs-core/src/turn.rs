@@ -4,8 +4,18 @@
 //! claims the buffers it writes (`claims`), and may park at a [`Wait`]
 //! holding them until it is woken.
 
-use std::os::fd::RawFd;
 use std::time::Instant;
+
+/// What a [`Wait::Poll`] waits on: a descriptor.
+#[cfg(unix)]
+pub type WaitSource = std::os::fd::RawFd;
+
+/// What a [`Wait::Poll`] waits on. Provisional: nothing waits on Windows
+/// yet. An integer as wide as a `HANDLE` or a `SOCKET`, which keeps a
+/// [`Wait`] comparable and `Send`; it owns nothing, and which of the two it
+/// holds is not decided.
+#[cfg(windows)]
+pub type WaitSource = usize;
 
 /// A turn the core started: a command, and later hooks, timers and process
 /// callbacks. The core allocates it before the turn runs.
@@ -23,7 +33,7 @@ pub enum Wait {
     /// Until one of FDS has its poll events, or DEADLINE passes; no fds and
     /// a deadline is a sleep. The client keeps the fds and reads them.
     Poll {
-        fds: Vec<(RawFd, i16)>,
+        fds: Vec<(WaitSource, i16)>,
         deadline: Option<Instant>,
     },
     /// Until the buffer's claim is handed to this turn.
