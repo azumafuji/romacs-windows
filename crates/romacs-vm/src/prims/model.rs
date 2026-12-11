@@ -263,11 +263,10 @@ fn open_plain(path: &Path) -> std::io::Result<crate::host::Input> {
     crate::host::open_input(path, libc::O_NONBLOCK | libc::O_NOFOLLOW)
 }
 
-/// A model's file: refused, as nothing opens one here yet with the promise
-/// that no link was followed.
+/// A model's file, opened without following a link or junction in its place.
 #[cfg(windows)]
-fn open_plain(_: &Path) -> std::io::Result<crate::host::Input> {
-    Err(crate::host::unavailable("Model files are"))
+fn open_plain(path: &Path) -> std::io::Result<crate::host::Input> {
+    crate::host::open_input(path, crate::host::NO_FOLLOW)
 }
 
 /// What ERROR refuses, in its own words, when it is a refusal of this system.

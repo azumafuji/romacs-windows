@@ -13,6 +13,7 @@ use std::process::Command;
 
 use super::blocking::blocking;
 use super::env::LAUNCH_MARKERS;
+#[cfg(unix)]
 use super::fs::read_to_string;
 #[cfg(unix)]
 pub(super) use super::identity::euid;
@@ -352,6 +353,7 @@ pub fn pidfd_open(_: i32) -> Option<crate::subprocess::endpoint::Endpoint> {
 /// The process umask, from /proc/self/status (GNU reads it once at
 /// startup, fileio.c realmask).
 // HOST(pure): a process, user or system query
+#[cfg(unix)]
 pub fn umask() -> io::Result<u32> {
     let status = read_to_string("/proc/self/status")?;
     let mask = status.lines().find_map(|line| line.strip_prefix("Umask:")).and_then(|mask| u32::from_str_radix(mask.trim(), 8).ok())
@@ -361,6 +363,7 @@ pub fn umask() -> io::Result<u32> {
 
 /// umask(2): replace the process's file mode creation mask with MASK.
 // HOST(escape): the umask (`set-default-file-modes`)
+#[cfg(unix)]
 pub fn set_umask(mask: u32) {
     rustix::process::umask(rustix::fs::Mode::from_raw_mode(mask));
 }

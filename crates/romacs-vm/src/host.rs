@@ -17,7 +17,6 @@
 //! `EPERM`. What a build cannot capture is noted, not raised: the trace names
 //! every one, and a builder declines to publish a world that has any.
 use std::io;
-use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
 mod blocking;
@@ -39,7 +38,6 @@ mod sys;
 #[path = "host/sys_windows.rs"]
 mod sys;
 
-pub use std::fs::OpenOptions;
 pub use sys::Passwd;
 
 pub use blocking::{Blocking, Since, Tally, blocked, blocking, blocking_now, set_span, take_blocked_by};
@@ -64,20 +62,21 @@ pub(crate) use env::RUNTIME_EPOCH;
 pub use error::{c_error, c_number, error_text, words};
 
 pub use fs::{
-    DirEntry, FsUsage, Ids, Input, Probe, ReadDir, absolute, access, canonicalize, chmod, clone_file, close_file, create_dir, create_dir_all,
-    directory_flags, entry_type, fchown, file_metadata, filesystem_type, hard_link, inotify_add_watch, inotify_init, inotify_read,
-    inotify_rm_watch, metadata, names_working_directory, open_child_input, open_input, open_output, posix_acl, probe, read_dir,
-    read_file, read_link, read_to_string, remove_dir, remove_file, rename, rename_noreplace, set_posix_acl, set_times, statvfs, symlink,
-    symlink_metadata, sync_all, sync_dir, temp_file, truncate, write,
+    DirEntry, FsUsage, Ids, Input, OpenOptions, Probe, ReadDir, absolute, access, canonicalize, chmod, clone_file, close_file, create_dir,
+    create_dir_all, entry_type, fchown, file_metadata, hard_link, inotify_add_watch, inotify_init, inotify_read, inotify_rm_watch, metadata,
+    names_working_directory, open_input, open_output, probe, read_dir, read_file, read_link, read_to_string, remove_dir, remove_file, rename,
+    rename_noreplace, set_times, statvfs, symlink, symlink_metadata, sync_all, sync_dir, temp_file, truncate, write,
 };
+#[cfg(unix)]
+pub use fs::{directory_flags, filesystem_type, open_child_input, posix_acl, random_source, set_posix_acl};
+#[cfg(windows)]
+pub use fs::{NO_FOLLOW, access_rules, set_access_rules, set_umask, umask};
 
 #[cfg(unix)]
 pub use identity::{egid, euid, gid, uid};
 #[cfg(windows)]
-pub use identity::{Account, FileId, Sid, file_id, hold_private_dir, me, own_account, owner, private, private_rules, same_file};
+pub use identity::{Account, FileId, HeldDir, Sid, file_id, hold_private_dir, me, own_account, owner, private, same_file};
 
-#[cfg(unix)]
-pub use fs::random_source;
 #[cfg(windows)]
 pub use clock::{RandomSource, random_source};
 
@@ -109,8 +108,8 @@ pub use process::{
     command_line_max, connect, connect_nonblocking, current_dir, current_exe, daemon, die_with_parent,
     event_line, eventfd, foreign, group_by_gid, group_by_name,
     listen, lookup_addresses, lower_priority, messages_to_stderr, os_release, pid, pidfd_open, pipe, processors, resolve,
-    set_daemon, set_messages_to_stderr, set_process_name, set_umask, signal_text, sqlite_open, system_name,
-    termination_signal, umask, user_by_name, user_by_uid, with_signals_blocked,
+    set_daemon, set_messages_to_stderr, set_process_name, signal_text, sqlite_open, system_name,
+    termination_signal, user_by_name, user_by_uid, with_signals_blocked,
 };
 // What makes and signals processes, terminals and sockets, and a session's
 // keeper (`crate::keeper`): Windows has none of it yet.
@@ -119,7 +118,7 @@ pub(crate) use process::LOCAL_SOCKET_PATH_MAX;
 #[cfg(unix)]
 pub use process::{
     accept, allocate_pty, catch_termination_signals, connect_local, connect_local_nonblocking, keeper_attach, keeper_exec,
-    keeper_heal, keeper_reconnect, kill, listen_local, open_tty, set_thread_name, spawn_child,
+    keeper_heal, keeper_reconnect, kill, listen_local, open_tty, set_thread_name, set_umask, spawn_child, umask,
 };
 
 pub use record::{
@@ -131,9 +130,11 @@ pub(crate) use record::{
 };
 
 pub use store::{
-    Flock, StoreOpen, agent_log_gate, close_on_exec, lock, make_store_private, open_store_dir, open_store_file, open_store_file_at,
-    open_world_file, read_sealed, read_store_file, sealed_memfd, store_dir_is_empty, write_store_file,
+    Flock, StoreOpen, agent_log_gate, close_on_exec, lock, open_store_dir, open_store_file, open_world_file, read_sealed, read_store_file,
+    sealed_memfd, write_store_file,
 };
+#[cfg(unix)]
+pub use store::{make_store_private, open_store_file_at, store_dir_is_empty};
 
 /// rustix's error, as std's.
 fn os(error: rustix::io::Errno) -> io::Error {
@@ -172,5 +173,5 @@ pub(crate) fn file_path(name: Vec<u8>) -> io::Result<std::path::PathBuf> {
 
 /// PATH as display text, for messages.
 fn bytes(path: &Path) -> String {
-    String::from_utf8_lossy(path.as_os_str().as_bytes()).into_owned()
+    path.to_string_lossy().into_owned()
 }

@@ -6,18 +6,28 @@
 use std::fs::{File, OpenOptions};
 use std::io;
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
-use std::os::windows::io::AsRawHandle;
-use std::path::Path;
-use windows_sys::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, HANDLE};
+use std::os::windows::ffi::OsStringExt;
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use std::path::{Path, PathBuf};
+use windows_sys::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, ERROR_NO_TOKEN, HANDLE, LocalFree};
+use windows_sys::Win32::Security::Authorization::{
+    ConvertSecurityDescriptorToStringSecurityDescriptorW, ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo,
+    SDDL_REVISION_1, SE_FILE_OBJECT,
+};
 use windows_sys::Win32::Security::{
-    DACL_SECURITY_INFORMATION, GetKernelObjectSecurity, GetTokenInformation, LookupAccountSidW, OWNER_SECURITY_INFORMATION, TokenUser,
+    AccessCheck, DACL_SECURITY_INFORMATION, DuplicateToken, GENERIC_MAPPING, GetKernelObjectSecurity, GetSecurityDescriptorLength,
+    GetTokenInformation, LookupAccountSidW, OWNER_SECURITY_INFORMATION, PRIVILEGE_SET, PROTECTED_DACL_SECURITY_INFORMATION,
+    PSECURITY_DESCRIPTOR, SecurityIdentification, SetKernelObjectSecurity, TOKEN_DUPLICATE, TOKEN_QUERY, TokenUser,
+    UNPROTECTED_DACL_SECURITY_INFORMATION,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_READ, FILE_GENERIC_WRITE,
-    FILE_ID_INFO, FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE, FileIdInfo, GetFileInformationByHandleEx,
+    DELETE, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_EXECUTE,
+    FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_ID_INFO, FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE, FileIdInfo,
+    GetFileInformationByHandleEx, GetFinalPathNameByHandleW, READ_CONTROL, VOLUME_NAME_GUID,
 };
+use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetCurrentThread, OpenProcessToken, OpenThreadToken};
 
-use super::rules::{Rules, Sid, private_descriptor};
+use super::rules::{self, Mode, Rules, Sid, Why, private_descriptor};
 
 /// A Windows call's nonzero-or-error result.
 fn status(result: i32) -> io::Result<()> {
@@ -148,13 +158,24 @@ fn rules(file: &File) -> io::Result<Rules> {
             GetKernelObjectSecurity(file.as_raw_handle(), OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION, words.as_mut_ptr().cast(), size, &mut needed)
         });
         match told {
-            Ok(()) => break,
+            // What it filled, and nothing of the buffer past it.
+            Ok(()) if needed <= size => {
+                let bytes: Vec<u8> = words.iter().flat_map(|word| word.to_ne_bytes()).take(needed as usize).collect();
+                return Rules::read(&bytes).ok_or_else(|| damaged("a file's access rules"));
+            }
+            Ok(()) => return Err(damaged("a file's access rules")),
             Err(error) if error.raw_os_error() == Some(ERROR_INSUFFICIENT_BUFFER as i32) && needed > size => words.resize(needed.div_ceil(4) as usize, 0),
             Err(error) => return Err(error),
         }
     }
-    let bytes: Vec<u8> = words.iter().flat_map(|word| word.to_ne_bytes()).collect();
-    Rules::read(&bytes).ok_or_else(|| damaged("a file's access rules"))
+}
+
+/// What is not so of a file, as an error.
+impl From<Why> for io::Error {
+    // HOST(pure): makes an error in memory
+    fn from(why: Why) -> Self {
+        Self::new(io::ErrorKind::PermissionDenied, why.to_string())
+    }
 }
 
 /// FILE's owner, which alone says nothing of who else may read it.
@@ -178,18 +199,220 @@ pub fn owner(file: &File) -> io::Result<Sid> {
 /// cannot be told.
 // HOST(pure): a stat
 pub fn private(file: &File) -> io::Result<()> {
-    rules(file)?.private_to(&me()?).map_err(|why| io::Error::new(io::ErrorKind::PermissionDenied, why.to_string()))
+    Ok(rules(file)?.private_to(&me()?)?)
+}
+
+/// What a file mode says of everyone but its owner.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in super::super) enum Others {
+    Nothing,
+    Read,
+    Write,
+}
+
+/// Take from others, on the open FILE of this user, every right beyond what
+/// OTHERS says they have, and let its list no longer follow its directory's,
+/// which could give it back. Nobody is given any: when others have less than
+/// it says, or this user may not read the file, nor write it when WRITES, it
+/// is refused. What this user could do, he still can, be it as one of a group
+/// that is cut; SYSTEM and Administrators too. FULL: it is a directory with
+/// something in it, which keeps rules of its own and would stay as open as
+/// it is: then nothing is taken from others. The file is asked again after,
+/// and it is an error if it is not so.
+///
+/// Whoever opened the file before keeps what he opened it for.
+// HOST(escape): changes a file's metadata others see
+pub(in super::super) fn withhold(file: &File, others: Others, writes: bool, full: bool) -> io::Result<()> {
+    let (keep, theirs) = match others {
+        Others::Nothing => (0, 0),
+        Others::Read => (rules::READING, rules::READ),
+        Others::Write => (rules::ALL, rules::READ | rules::WRITE),
+    };
+    let mode = Mode { keep, others: theirs, owner: if writes { rules::READ | rules::WRITE } else { rules::READ } };
+    let (me, token) = (me()?, token()?);
+    let can = |question: Vec<u32>| may(&token, question);
+    let before = rules(file)?;
+    let Some(mut change) = before.withhold(&me, &mode, &can)? else { return Ok(()) };
+    if change.takes && full {
+        return Err(io::Error::new(io::ErrorKind::PermissionDenied, "what is in the directory would stay open to others"));
+    }
+    set(file, change.descriptor.as_mut_ptr().cast(), PROTECTED_DACL_SECURITY_INFORMATION)?;
+    let after = rules(file)?;
+    after.withheld(&me, keep)?;
+    if before.own(&me, &can)?.iter().zip(after.own(&me, &can)?).any(|(had, has)| had & !has != 0) {
+        return Err(io::Error::other("its owner lost a right to the file"));
+    }
+    Ok(())
+}
+
+/// The user the calling thread acts as, with the groups Windows counts for
+/// him: a token to ask `may` with, which can do nothing else.
+fn token() -> io::Result<OwnedHandle> {
+    let (mut acting, mut asking) = (std::ptr::null_mut(), std::ptr::null_mut());
+    let rights = TOKEN_QUERY | TOKEN_DUPLICATE;
+    // UNSAFE(std has no tokens: OpenThreadToken is a system call)
+    // SAFETY: the pseudo handle names this thread; ACTING is a live local the call fills.
+    if let Err(error) = status(unsafe { OpenThreadToken(GetCurrentThread(), rights, 1, &mut acting) }) {
+        // The thread acts as nobody else: as its process.
+        if error.raw_os_error() != Some(ERROR_NO_TOKEN.cast_signed()) { return Err(error); }
+        // UNSAFE(std has no tokens: OpenProcessToken is a system call)
+        // SAFETY: the pseudo handle names this process; ACTING is a live local the call fills.
+        status(unsafe { OpenProcessToken(GetCurrentProcess(), rights, &mut acting) })?;
+    }
+    // UNSAFE(a handle Windows returned is owned by what from_raw_handle makes of it)
+    // SAFETY: ACTING was just opened, and nothing else owns it.
+    let acting = unsafe { OwnedHandle::from_raw_handle(acting) };
+    // UNSAFE(std has no tokens: DuplicateToken is a system call)
+    // SAFETY: ACTING keeps its handle open; ASKING is a live local the call fills.
+    status(unsafe { DuplicateToken(acting.as_raw_handle(), SecurityIdentification, &mut asking) })?;
+    // UNSAFE(a handle Windows returned is owned by what from_raw_handle makes of it)
+    // SAFETY: ASKING was just opened, and nothing else owns it.
+    Ok(unsafe { OwnedHandle::from_raw_handle(asking) })
+}
+
+/// Every right to a file that the descriptor QUESTION gives TOKEN's user, as
+/// Windows judges it when a file is opened.
+fn may(token: &OwnedHandle, mut question: Vec<u32>) -> io::Result<u32> {
+    /// Ask for every right there is, and be told which (`MAXIMUM_ALLOWED`).
+    const EVERY: u32 = 0x0200_0000;
+    let general = GENERIC_MAPPING {
+        GenericRead: FILE_GENERIC_READ, GenericWrite: FILE_GENERIC_WRITE, GenericExecute: FILE_GENERIC_EXECUTE, GenericAll: rules::ALL,
+    };
+    let (mut used, mut length, mut granted, mut any) = (PRIVILEGE_SET::default(), size_of::<PRIVILEGE_SET>() as u32, 0, 0);
+    // UNSAFE(std has no access rules: AccessCheck is a system call)
+    // SAFETY: QUESTION is a whole descriptor, with an owner and a group; TOKEN keeps its handle open; the rest are live locals, USED of the length given.
+    status(unsafe { AccessCheck(question.as_mut_ptr().cast(), token.as_raw_handle(), EVERY, &general, &mut used, &mut length, &mut granted, &mut any) })?;
+    Ok(if any == 0 { 0 } else { granted })
+}
+
+/// Give FILE the list of DESCRIPTOR, itself alone, and have it follow the
+/// directory's or not, by FOLLOWS.
+fn set(file: &File, descriptor: PSECURITY_DESCRIPTOR, follows: u32) -> io::Result<()> {
+    // UNSAFE(std has no access rules: SetKernelObjectSecurity is a system call)
+    // SAFETY: FILE keeps its handle open; DESCRIPTOR is a whole one, its caller's, which outlives the call.
+    status(unsafe { SetKernelObjectSecurity(file.as_raw_handle(), DACL_SECURITY_INFORMATION | follows, descriptor) })
+}
+
+/// A descriptor or a text Windows allocated, freed with it.
+struct Allocated(*mut core::ffi::c_void);
+
+impl Drop for Allocated {
+    // HOST(pure): frees memory of this process
+    fn drop(&mut self) {
+        // UNSAFE(memory the next calls allocate is freed by LocalFree alone)
+        // SAFETY: the pointer is one of theirs, freed here once.
+        unsafe { LocalFree(self.0) };
+    }
+}
+
+/// FILE's rules as Windows works them out: the kernel's do not say which
+/// were inherited, so this looks at the directory too.
+fn worked_out(file: &File) -> io::Result<Allocated> {
+    let mut descriptor = Allocated(std::ptr::null_mut());
+    let none: *mut core::ffi::c_void = std::ptr::null_mut();
+    // UNSAFE(std has no access rules: GetSecurityInfo is a system call)
+    // SAFETY: FILE keeps its handle open; null asks for no part alone; DESCRIPTOR is a live place, which owns what it is given.
+    let told = unsafe {
+        GetSecurityInfo(file.as_raw_handle(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, none.cast(), none.cast(), none.cast(), none.cast(), &mut descriptor.0)
+    };
+    if told == 0 { Ok(descriptor) } else { Err(io::Error::from_raw_os_error(told.cast_signed())) }
+}
+
+/// Whether FILE has rules of its own, which a copy made beside it would not
+/// have. Yes when it cannot be told.
+// HOST(pure): a stat, a listing or a path query
+pub(in super::super) fn has_own_rules(file: &File) -> bool {
+    rules_text(file).map_or(true, |text| {
+        // `D:AI(A;ID;FA;;;SY)': a list that follows the directory's, of
+        // entries each of which is inherited.
+        let Some(list) = text.strip_prefix("D:") else { return true };
+        let (flags, entries) = list.split_at(list.find('(').unwrap_or(list.len()));
+        flags.contains('P') || entries.is_empty()
+            || entries.split('(').skip(1).any(|entry| !entry.split(';').nth(1).is_some_and(|flags| flags.contains("ID")))
+    })
+}
+
+/// FILE's access rules as text, which `set_rules_text' reads (SDDL): its
+/// list alone, not its owner.
+// HOST(pure): a stat, a listing or a path query
+pub(in super::super) fn rules_text(file: &File) -> io::Result<String> {
+    let descriptor = worked_out(file)?;
+    let mut text = Allocated(std::ptr::null_mut());
+    let mut length = 0;
+    // UNSAFE(std has no access rules: the conversion is a system call)
+    // SAFETY: DESCRIPTOR is a whole one; TEXT is a live place, which owns what it is given.
+    status(unsafe {
+        ConvertSecurityDescriptorToStringSecurityDescriptorW(descriptor.0, SDDL_REVISION_1, DACL_SECURITY_INFORMATION, (&raw mut text.0).cast(), &mut length)
+    })?;
+    // UNSAFE(Windows gives the text as a pointer and a length)
+    // SAFETY: TEXT holds LENGTH units, its NUL among them, and lives to the end of this function.
+    let units = unsafe { std::slice::from_raw_parts(text.0.cast::<u16>(), length as usize) };
+    String::from_utf16(units).map(|text| text.trim_end_matches('\0').to_owned()).map_err(|_| damaged("access rules as text"))
+}
+
+/// Give FILE the access rules TEXT, as `rules_text' wrote them, and ask
+/// whether it has them. What was read off a file is put back as it was, so
+/// this may let others in, as a mode never does; but a text with no list,
+/// which lets everyone do everything, or of no file is refused. If the file
+/// does not have just these after, it gets those it had, and it is an error.
+// HOST(escape): changes a file's metadata others see
+pub(in super::super) fn set_rules_text(file: &File, text: &str) -> io::Result<()> {
+    let wanted = described(text)?;
+    // UNSAFE(the length of a descriptor Windows made is asked of Windows)
+    // SAFETY: WANTED is a whole, self-relative one, so its length is the bytes it holds.
+    rules::of_a_file(unsafe { std::slice::from_raw_parts(wanted.0.cast::<u8>(), GetSecurityDescriptorLength(wanted.0) as usize) })?;
+    let before = rules_text(file)?;
+    give(file, &wanted, text)?;
+    if rules_text(file).is_ok_and(|now| now == text) { return Ok(()); }
+    give(file, &described(&before)?, &before)?;
+    Err(io::Error::other("the file was not given these access rules, and has its own"))
+}
+
+/// The descriptor TEXT writes.
+fn described(text: &str) -> io::Result<Allocated> {
+    let units: Vec<u16> = text.encode_utf16().chain([0]).collect();
+    let mut descriptor = Allocated(std::ptr::null_mut());
+    // UNSAFE(std has no access rules: the conversion is a system call)
+    // SAFETY: UNITS ends in NUL; DESCRIPTOR is a live place, which owns what it is given.
+    status(unsafe { ConvertStringSecurityDescriptorToSecurityDescriptorW(units.as_ptr(), SDDL_REVISION_1, &mut descriptor.0, std::ptr::null_mut()) })?;
+    Ok(descriptor)
+}
+
+/// Give FILE the list of DESCRIPTOR, which TEXT writes.
+fn give(file: &File, descriptor: &Allocated, text: &str) -> io::Result<()> {
+    set(file, descriptor.0, if text.starts_with("D:P") { PROTECTED_DACL_SECURITY_INFORMATION } else { UNPROTECTED_DACL_SECURITY_INFORMATION })
+}
+
+/// A directory checked and held (`hold_private_dir`). While it is held
+/// nobody can rename or delete it, nor any directory above it.
+#[derive(Debug)]
+pub struct HeldDir {
+    /// Open to the end: what holds it.
+    _dir: File,
+    path: PathBuf,
+}
+
+/// The directory's own path, asked of the open directory: from its volume,
+/// with no link in it. The name it was given by may come to lead elsewhere
+/// (a junction above it). Of this one no directory can be renamed while it
+/// is held, nor be made a junction with something in it; and the directory
+/// itself, which one who opened it before it was private could make one while
+/// it is empty, is asked about by whatever opens a file by this path (`placed`).
+impl std::ops::Deref for HeldDir {
+    type Target = Path;
+    // HOST(pure): a path in memory
+    fn deref(&self) -> &Path {
+        &self.path
+    }
 }
 
 /// The directory DIR, open and held: a directory itself and no link, this
-/// user's alone, which this user may read and make files in. While it is
-/// held nobody can rename or delete it, so its name leads to what was looked
-/// at.
+/// user's alone, which this user may read and make files in.
 ///
 /// # Errors
 /// `PermissionDenied`, with why, when it is none of these; the calls' own.
 // HOST(acquisition): opens a directory, held until it is dropped
-pub fn hold_private_dir(dir: &Path) -> io::Result<File> {
+pub fn hold_private_dir(dir: &Path) -> io::Result<HeldDir> {
     let held = OpenOptions::new()
         // The rights to read and write it are what makes the sharing count:
         // a handle that only asks of it keeps nobody from renaming it.
@@ -197,21 +420,102 @@ pub fn hold_private_dir(dir: &Path) -> io::Result<File> {
         .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
         .open(dir)?;
-    let attributes = held.metadata()?;
-    if attributes.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 || !attributes.is_dir() {
-        return Err(io::Error::new(io::ErrorKind::PermissionDenied, "not a directory of its own (a link?)"));
-    }
+    itself(&held)?;
     private(&held)?;
-    Ok(held)
+    placed(&held, dir)?;
+    Ok(HeldDir { path: own_path(&held)?, _dir: held })
+}
+
+/// Whether ATTRIBUTES are of something that stands for another file: a
+/// link, a junction, or any other reparse point.
+// HOST(pure): reads a stat in memory
+pub(in super::super) fn is_link(attributes: &std::fs::Metadata) -> bool {
+    attributes.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+}
+
+/// The path of the open FILE from its volume's own name, `\\?\Volume{..}\'.
+fn own_path(file: &File) -> io::Result<PathBuf> {
+    let mut units = vec![0_u16; 512];
+    loop {
+        // UNSAFE(std has no path of a handle: GetFinalPathNameByHandleW is a system call)
+        // SAFETY: FILE keeps its handle open; UNITS is a live buffer of the length given.
+        let length = unsafe { GetFinalPathNameByHandleW(file.as_raw_handle(), units.as_mut_ptr(), units.len() as u32, VOLUME_NAME_GUID) } as usize;
+        // The path's length, or, when it does not fit, the room it needs.
+        match length {
+            0 => return Err(io::Error::last_os_error()),
+            length if length < units.len() => return Ok(std::ffi::OsString::from_wide(&units[..length]).into()),
+            length => units.resize(length, 0),
+        }
+    }
+}
+
+/// What a path that a held directory gave begins with (`own_path`).
+const HELD: &[u8] = br"\\?\Volume{";
+
+/// Whether the open FILE is the one PATH says, when PATH begins at a held
+/// directory: an error when a link on the way led elsewhere. While FILE is
+/// open its directory is not empty, so that none comes there after.
+// HOST(pure): a stat, a listing or a path query
+pub(in super::super) fn placed(file: &File, path: &Path) -> io::Result<()> {
+    if !path.as_os_str().as_encoded_bytes().starts_with(HELD) || own_path(file)?.as_os_str().eq_ignore_ascii_case(path.as_os_str()) {
+        return Ok(());
+    }
+    Err(io::Error::new(io::ErrorKind::PermissionDenied, "not in the directory that was checked (a link?)"))
+}
+
+/// A file made at PATH, where nothing may be, this user's alone from the
+/// start: no moment passes in which others could open it. It is open for
+/// RIGHTS, others having SHARE meanwhile. It is asked whether it is private,
+/// and where it should be; when it is not, as on a disk that keeps no rules,
+/// it is deleted again, itself and not what has its name by then, and
+/// refused: the directory's rules never stand in for these.
+// HOST(acquisition): makes a file or directory name
+pub(in super::super) fn make_private(path: &Path, rights: u32, share: u32) -> io::Result<File> {
+    use super::super::sys;
+    let file = sys::create_new(path, rights | READ_CONTROL | DELETE, share, &mut private_rules(false)?)?;
+    if let Err(why) = private(&file).and_then(|()| placed(&file, path)) {
+        let _ = sys::delete(&file);
+        return Err(why);
+    }
+    Ok(file)
+}
+
+/// A directory made at PATH, where nothing may be, with the rules
+/// `make_private` gives a file; what is made in it is this user's alone too.
+///
+/// Windows makes a directory by its name and gives no handle to it, so what
+/// is asked after is the directory that has the name then: whether it is
+/// this user's alone, none of its own and no link, and where PATH says. That
+/// it is the one made cannot be told, and is not claimed. So nothing is
+/// deleted when it is not so: it may be another's. An empty directory may be
+/// left, and the error says what is wrong with it.
+// HOST(acquisition): makes a file or directory name
+pub(in super::super) fn make_private_dir(path: &Path) -> io::Result<()> {
+    super::super::sys::create_dir(path, &mut private_rules(true)?)?;
+    private_dir_at(path)
+}
+
+/// Whether the directory at PATH is a directory itself, this user's alone,
+/// and where PATH says.
+// HOST(pure): a stat, a listing or a path query
+pub(in super::super) fn private_dir_at(path: &Path) -> io::Result<()> {
+    let dir = OpenOptions::new().access_mode(READ_CONTROL | FILE_READ_ATTRIBUTES)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT).open(path)?;
+    itself(&dir)?;
+    private(&dir)?;
+    placed(&dir, path)
+}
+
+/// An error unless the open DIR is a directory, and no link to one.
+fn itself(dir: &File) -> io::Result<()> {
+    let attributes = dir.metadata()?;
+    if attributes.is_dir() && !is_link(&attributes) { return Ok(()); }
+    Err(io::Error::new(io::ErrorKind::PermissionDenied, "not a directory of its own (a link?)"))
 }
 
 /// The rules of a file or, for CHILDREN, a directory that is to be this
 /// user's alone, as Windows takes them when it makes one: a security
 /// descriptor. Given at the making, so that there is no moment it is open.
-///
-/// # Errors
-/// What `me` gives.
-// HOST(pure): a process, user or system query
-pub fn private_rules(children: bool) -> io::Result<Vec<u32>> {
-    me().map(|me| private_descriptor(&me, children))
+fn private_rules(children: bool) -> io::Result<Vec<u32>> {
+    Ok(private_descriptor(&me()?, children)?)
 }

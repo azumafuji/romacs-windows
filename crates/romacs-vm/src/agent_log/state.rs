@@ -121,12 +121,26 @@ pub(super) fn statx_meta(root: &Root, _: &str) -> Option<(Stamp, u64, u64)> {
     match root.0 {}
 }
 
-/// The owner's lock: refused, and nothing is made. The file is its owner's
-/// alone on Unix (`0o600`), and nothing here asks that of Windows yet.
+/// Acquire the owner's lock, `root/owner.lock`: `Ok(None)` when another
+/// process holds it. It ends with the file returned, or its process. ROOT
+/// must be this user's alone and no link, and is held while the file is
+/// opened in it; the file too, and while it is open nobody can delete it or
+/// take ROOT's name for another directory.
 ///
 /// # Errors
-/// Always.
+/// Returns an I/O error if `root` cannot be created or is open to others, or
+/// `owner.lock` cannot be opened or is.
 #[cfg(windows)]
-pub fn try_lock_owner(_: &Path) -> io::Result<Option<File>> {
-    Err(crate::host::unavailable("The agents' owner lock is"))
+pub fn try_lock_owner(root: &Path) -> io::Result<Option<File>> {
+    use crate::host;
+    if let Some(parent) = root.parent() {
+        host::create_dir_all(parent)?;
+    }
+    match host::create_dir(root, 0o700) {
+        Err(error) if error.kind() != io::ErrorKind::AlreadyExists => return Err(error),
+        _ => {}
+    }
+    let held = host::hold_private_dir(root)?;
+    let file = host::open_store_file(held.join("owner.lock"), host::StoreOpen::Write { create: true, truncate: false })?;
+    Ok(host::lock(&file, host::Flock::TryExclusive)?.then_some(file))
 }

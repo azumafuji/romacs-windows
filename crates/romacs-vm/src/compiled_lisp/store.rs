@@ -234,6 +234,19 @@ pub(super) fn decode(bytes: Vec<u8>) -> crate::Result<Artifact> {
     Ok(Artifact { bytes: std::sync::Arc::new(bytes), status, inputs, names, units })
 }
 
+/// The store directory DIR, to work in. On Windows it must be this user's
+/// alone, and it is held: what is done in it by the path it gives is done in
+/// the directory that was checked, whatever DIR's name comes to lead to.
+#[cfg(unix)]
+#[expect(clippy::unnecessary_wraps, reason = "Windows may refuse one")]
+fn held(dir: &Path) -> std::io::Result<PathBuf> {
+    Ok(dir.to_owned())
+}
+#[cfg(windows)]
+fn held(dir: &Path) -> std::io::Result<host::HeldDir> {
+    host::hold_private_dir(dir)
+}
+
 /// A store directory, made private when missing.
 fn subdir(dir: &Path) -> std::io::Result<()> {
     // HOST(via publish): reached from the store's entry
@@ -247,21 +260,18 @@ fn read(path: &Path) -> std::io::Result<Vec<u8>> {
     use std::io::Read;
     let mut bytes = vec![];
     // HOST(via lookup): reached from the store's entry
-    let mut file = host::open_store_file(path, host::StoreOpen::Read)?;
-    // A private directory does not keep others from a file in it on
-    // Windows, nor say who made the file: the open file itself is asked.
-    // HOST(via lookup): reached from the store's entry
-    #[cfg(windows)]
-    host::private(&file)?;
-    file.read_to_end(&mut bytes)?;
+    // On Windows the open file is asked whether it is this user's alone, and
+    // nothing writes it while it is open: what is read is what is used.
+    host::open_store_file(path, host::StoreOpen::Read)?.read_to_end(&mut bytes)?;
     Ok(bytes)
 }
 
 /// The first artifact for KEY whose inputs VALID accepts. A damaged one
 /// is deleted: its generation fixes its format, so it can never load.
 pub(super) fn lookup(store: &Path, key: &[u8; 32], mut valid: impl FnMut(&Artifact) -> bool) -> Option<(PathBuf, Artifact)> {
-    let dir = generation(store).join(hex(key));
-    let mut candidates: Vec<PathBuf> = host::read_dir(&dir).ok()?
+    let home = held(store).ok()?;
+    let keyed = held(&generation(&home).join(hex(key))).ok()?;
+    let mut candidates: Vec<PathBuf> = host::read_dir(&*keyed).ok()?
         .filter_map(|entry| entry.ok().map(|e| e.path()))
         .filter(|p| p.extension().is_some_and(|e| e == "rlc"))
         .collect();
@@ -272,7 +282,7 @@ pub(super) fn lookup(store: &Path, key: &[u8; 32], mut valid: impl FnMut(&Artifa
             let _ = host::remove_file(&path);
             return None;
         };
-        valid(&artifact).then_some((path, artifact))
+        valid(&artifact).then_some((generation(store).join(hex(key)).join(path.file_name()?), artifact))
     })
 }
 
@@ -304,19 +314,23 @@ pub(super) fn lock(store: &Path, how: host::Flock) -> std::io::Result<std::fs::F
 /// Publish BYTES as KEY's artifact named by INPUTS: its path, or an error
 /// when the store cannot be written.
 pub(super) fn publish(store: &Path, key: &[u8; 32], inputs: &[u8; 32], bytes: &[u8]) -> std::io::Result<PathBuf> {
-    let generation = generation(store);
     subdir(store)?;
-    let _lock = lock(store, host::Flock::Shared)?;
-    subdir(&generation)?;
-    let dir = generation.join(hex(key));
+    let home = held(store)?;
+    let _lock = lock(&home, host::Flock::Shared)?;
+    // Each directory on the way is asked and held as the store is.
+    let dir = generation(&home);
     subdir(&dir)?;
-    let path = dir.join(format!("{}.rlc", hex(inputs)));
+    let compiled = held(&dir)?;
+    let dir = compiled.join(hex(key));
+    subdir(&dir)?;
+    let dir = held(&dir)?;
+    let name = format!("{}.rlc", hex(inputs));
     let temporary = dir.join(format!(".{}.{}", hex(inputs), host::pid()));
     // HOST(via publish): reached from the store's entry
     host::write_store_file(&temporary, bytes)?;
     // HOST(via publish): reached from the store's entry
-    host::rename(&temporary, &path)?;
-    Ok(path)
+    host::rename(&temporary, dir.join(&name))?;
+    Ok(generation(store).join(hex(key)).join(name))
 }
 
 /// Note that the artifact at PATH, of the source file SOURCE, was used:
@@ -326,8 +340,9 @@ pub(super) fn publish(store: &Path, key: &[u8; 32], inputs: &[u8; 32], bytes: &[
 /// which no load waits for.
 pub(super) fn note_use(store: &Path, path: &Path, source: &Path) {
     use std::io::Write;
-    let Ok(_lock) = lock(store, host::Flock::TryShared) else { return };
-    let log = generation(store).join("use.log");
+    let Ok(home) = held(store) else { return };
+    let Ok(_lock) = lock(&home, host::Flock::TryShared) else { return };
+    let log = generation(&home).join("use.log");
     // HOST(via note_use): reached from the store's entry
     if let Ok(mut file) = host::open_store_file(&log, host::StoreOpen::Append) {
         let line = format!("{}\t{}\n", path.strip_prefix(generation(store)).unwrap_or(path).display(), source.display());
@@ -343,6 +358,10 @@ pub(super) fn note_use(store: &Path, path: &Path, source: &Path) {
 /// budget. Runs after a compile publishes, never inside a load, holding
 /// the store's lock alone.
 pub(super) fn prune(store: &Path, budget: u64, keep: &std::collections::HashSet<PathBuf>) -> std::io::Result<Vec<PathBuf>> {
+    let home = held(store)?;
+    let keep: std::collections::HashSet<PathBuf> =
+        keep.iter().filter_map(|path| Some(home.join(path.strip_prefix(store).ok()?))).collect();
+    let store: &Path = &home;
     let _lock = lock(store, host::Flock::Exclusive)?;
     let current = generation(store);
     let mut removed = vec![];
@@ -406,7 +425,8 @@ fn older_generations(store: &Path, current: &Path) -> std::io::Result<Vec<(std::
 fn artifacts(dir: &Path) -> Vec<(PathBuf, u64)> {
     let mut out = vec![];
     for key in host::read_dir(dir).into_iter().flatten().flatten() {
-        for file in host::read_dir(key.path()).into_iter().flatten().flatten() {
+        let Ok(key) = held(&key.path()) else { continue };
+        for file in host::read_dir(&*key).into_iter().flatten().flatten() {
             let path = file.path();
             if path.extension().is_some_and(|e| e == "rlc")
                 && let Ok(meta) = host::symlink_metadata(&path)
@@ -420,7 +440,8 @@ fn artifacts(dir: &Path) -> Vec<(PathBuf, u64)> {
 
 /// The generation DIR removed, its artifacts first, each one removed put on REMOVED.
 fn remove_generation(dir: &Path, removed: &mut Vec<PathBuf>) {
-    for (path, _) in artifacts(dir) {
+    let Ok(home) = held(dir) else { return };
+    for (path, _) in artifacts(&home) {
         // HOST(via prune): reached from the store's entry
         if host::remove_file(&path).is_ok() {
             removed.push(path);
@@ -432,6 +453,7 @@ fn remove_generation(dir: &Path, removed: &mut Vec<PathBuf>) {
     }
     // HOST(via prune): reached from the store's entry
     let _ = host::remove_file(dir.join("use.log"));
+    drop(home);
     // HOST(via prune): reached from the store's entry
     let _ = host::remove_dir(dir);
 }

@@ -4,7 +4,6 @@ use serde_json::{Value as Json, json};
 use std::cell::{Cell, RefCell};
 use std::fs::Metadata;
 use std::io;
-use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::SystemTime;
@@ -63,7 +62,7 @@ pub fn enter_record() {
 pub fn leave_record() -> Vec<Json> {
     MODE.with(|m| m.set(Mode::Off));
     let Some(build) = BUILD.with(|b| b.borrow_mut().take()) else { return vec![] };
-    let written: std::collections::HashSet<Vec<u8>> = build.written.iter().map(|p| p.as_os_str().as_bytes().to_vec()).collect();
+    let written: std::collections::HashSet<Vec<u8>> = build.written.iter().map(|p| p.as_os_str().as_encoded_bytes().to_vec()).collect();
     build.records.into_iter()
         .filter(|r| keyed(r) || r["kind"] == "loaded" || r["kind"] == "resolved")
         .filter(|r| !decoded(&r["path"]).is_some_and(|path| written.contains(&path)))
@@ -487,7 +486,7 @@ pub fn encoded(data: &[u8]) -> Json {
 }
 
 pub(super) fn path_json(path: &Path) -> Json {
-    encoded(path.as_os_str().as_bytes())
+    encoded(path.as_os_str().as_encoded_bytes())
 }
 
 pub(super) fn errno(error: &io::Error) -> Json {
@@ -529,10 +528,8 @@ pub(super) fn probed(kind: &str, path: &Path, result: Json) {
 
 /// The facts of a stat that Lisp can observe.
 pub(super) fn stat_json(meta: &io::Result<Metadata>) -> Json {
-    use std::os::unix::fs::MetadataExt;
     match meta {
-        Ok(m) => json!({"mode": m.mode(), "len": m.len(), "mtime": [m.mtime(), m.mtime_nsec()],
-                        "dev": m.dev(), "ino": m.ino(), "nlink": m.nlink(), "uid": m.uid(), "gid": m.gid()}),
+        Ok(m) => super::fs::stat_facts(m),
         Err(e) => errno(e),
     }
 }
@@ -581,10 +578,8 @@ pub fn same_fact(recorded: &Json, now: &Json) -> bool {
 /// a record that asks the host nothing.
 // HOST(escape): asks a keyed query again: reads by path, and reaches runtime_root, which may exit
 pub fn replay(record: &Json) -> Option<Json> {
-    use std::ffi::OsString;
-    use std::os::unix::ffi::OsStringExt;
     let kind = record["kind"].as_str()?;
-    let path = || decoded(&record["path"]).map(|bytes| PathBuf::from(OsString::from_vec(bytes)));
+    let path = || decoded(&record["path"]).and_then(|bytes| super::file_path(bytes).ok());
     let saved = (mode(), BUILD.with(|b| b.borrow_mut().take()));
     enter_build(Pinned { clock: SystemTime::UNIX_EPOCH, pid: 0, seed: [0; 4] });
     begin_recipe();
@@ -618,8 +613,8 @@ pub fn replay(record: &Json) -> Option<Json> {
 
 /// `replay`'s probe question for KIND at PATH.
 fn replay_probe(kind: &str, path: PathBuf) -> Option<()> {
-    use std::os::unix::ffi::OsStringExt;
     use super::fs::{self, Ids, Probe};
+    let name = |path: PathBuf| std::ffi::CString::new(path.into_os_string().into_encoded_bytes()).ok();
     match kind {
         "Exists" => { fs::probe(Probe::Exists, path); }
         "IsFile" => { fs::probe(Probe::IsFile, path); }
@@ -629,15 +624,20 @@ fn replay_probe(kind: &str, path: PathBuf) -> Option<()> {
         "fstat" | "open" => { if let Ok(input) = fs::open_input(path, 0) { let _ = input.stat(); } }
         "readlink" => { let _ = fs::read_link(path); }
         "entry-type" => { let _ = fs::entry_type(&path); }
-        "statvfs" => { let _ = fs::statvfs(&std::ffi::CString::new(path.into_os_string().into_vec()).ok()?); }
+        "statvfs" => { let _ = fs::statvfs(&name(path)?); }
+        #[cfg(unix)]
         "fs-type" => { let _ = fs::filesystem_type(&path); }
+        #[cfg(unix)]
         "dir-flags" => { let _ = fs::directory_flags(&path); }
+        #[cfg(unix)]
         "acl" => { let _ = fs::posix_acl(&path); }
+        #[cfg(windows)]
+        "acl" => { let _ = fs::access_rules(&path); }
         access => {
             let mut words = access.strip_prefix("access ")?.split(' ');
             let mode = words.next()?.parse().ok()?;
             let ids = match words.next()? { "Effective" => Ids::Effective, "Real" => Ids::Real, _ => return None };
-            let _ = fs::access(&std::ffi::CString::new(path.into_os_string().into_vec()).ok()?, mode, ids);
+            let _ = fs::access(&name(path)?, mode, ids);
         }
     }
     Some(())

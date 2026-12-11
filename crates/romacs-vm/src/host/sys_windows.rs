@@ -6,9 +6,15 @@
 //! These name nothing of the VM, so that a small program can ask them on
 //! Windows (`host.rs` records, refuses and counts).
 use std::ffi::CStr;
+use std::fs::File;
 use std::io;
+use std::os::windows::ffi::OsStrExt;
+use std::os::windows::io::{AsRawHandle, FromRawHandle, IntoRawHandle, OwnedHandle};
+use std::path::Path;
 use std::time::Duration;
-use windows_sys::Win32::Foundation::{ERROR_MORE_DATA, FILETIME};
+use windows_sys::Win32::Foundation::{CloseHandle, ERROR_MORE_DATA, FILETIME, INVALID_HANDLE_VALUE};
+use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
+use windows_sys::Win32::Storage::FileSystem;
 use windows_sys::Win32::System::{ProcessStatus, SystemInformation, Threading};
 
 /// A Windows call's nonzero-or-error result.
@@ -26,6 +32,94 @@ pub(super) fn close(_: i32) -> io::Result<()> {
 /// buffered output of it runs.
 pub(super) fn exit_at_once(code: i32) -> ! {
     signal_hook::low_level::exit(code)
+}
+
+// Files.
+
+/// PATH as a call takes it: absolute, and, when it is long, in the form
+/// whose length Windows does not limit, as std writes it.
+fn wide(path: &Path) -> io::Result<Vec<u16>> {
+    /// What a directory's name may take, the least of Windows's limits.
+    const LIMIT: usize = 247;
+    let units = |text: &str| text.encode_utf16().collect::<Vec<_>>();
+    let mut name: Vec<u16> = std::path::absolute(path)?.as_os_str().encode_wide().collect();
+    if name.contains(&0) { return Err(super::error::c_error(libc::EINVAL)); }
+    if name.len() > LIMIT && !name.starts_with(&units(r"\\?\")) && !name.starts_with(&units(r"\\.\")) {
+        // `\\server\share' is `\\?\UNC\server\share'.
+        let (form, rest) = if name.starts_with(&units(r"\\")) { (r"\\?\UNC\", 2) } else { (r"\\?\", 0) };
+        name = [units(form), name.split_off(rest)].concat();
+    }
+    name.push(0);
+    Ok(name)
+}
+
+/// What makes a file or directory with the rules of DESCRIPTOR, and gives
+/// its handle to no child.
+fn attributes(descriptor: &mut [u32]) -> SECURITY_ATTRIBUTES {
+    SECURITY_ATTRIBUTES {
+        nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+        lpSecurityDescriptor: descriptor.as_mut_ptr().cast(),
+        bInheritHandle: 0,
+    }
+}
+
+/// A file made at PATH where nothing is, not even a link, with the access
+/// rules of DESCRIPTOR (`identity::private_rules`), open for RIGHTS, others
+/// having SHARE meanwhile.
+pub(super) fn create_new(path: &Path, rights: u32, share: u32, descriptor: &mut [u32]) -> io::Result<File> {
+    let (name, rules) = (wide(path)?, attributes(descriptor));
+    let flags = FileSystem::FILE_ATTRIBUTE_NORMAL | FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
+    // UNSAFE(std makes a file with its directory's rules alone: CreateFileW takes others)
+    // SAFETY: NAME ends in NUL; RULES names DESCRIPTOR, a whole one that outlives the call; a null template asks for none.
+    let handle = unsafe { FileSystem::CreateFileW(name.as_ptr(), rights, share, &rules, FileSystem::CREATE_NEW, flags, std::ptr::null_mut()) };
+    if handle == INVALID_HANDLE_VALUE { return Err(io::Error::last_os_error()); }
+    // UNSAFE(a handle Windows returned is owned by what from_raw_handle makes of it)
+    // SAFETY: HANDLE was just opened, is a file's, and nothing else owns it.
+    Ok(unsafe { File::from_raw_handle(handle) })
+}
+
+/// A directory made at PATH with the access rules of DESCRIPTOR.
+pub(super) fn create_dir(path: &Path, descriptor: &mut [u32]) -> io::Result<()> {
+    let (name, rules) = (wide(path)?, attributes(descriptor));
+    // UNSAFE(std makes a directory with its parent's rules alone: CreateDirectoryW takes others)
+    // SAFETY: NAME ends in NUL; RULES names DESCRIPTOR, a whole one that outlives the call.
+    status(unsafe { FileSystem::CreateDirectoryW(name.as_ptr(), &rules) })
+}
+
+/// FROM renamed TO, where nothing may be; never to another volume.
+pub(super) fn rename_noreplace(from: &Path, to: &Path) -> io::Result<()> {
+    let (from, to) = (wide(from)?, wide(to)?);
+    // UNSAFE(std's rename replaces: MoveFileExW without its flags does not)
+    // SAFETY: both names end in NUL and are only read.
+    status(unsafe { FileSystem::MoveFileExW(from.as_ptr(), to.as_ptr(), 0) })
+}
+
+/// Delete the open FILE or empty directory, opened with the right to: it
+/// itself, when its last handle closes, whatever has its name by then.
+pub(super) fn delete(file: &File) -> io::Result<()> {
+    let gone = FileSystem::FILE_DISPOSITION_INFO { DeleteFile: true };
+    let size = size_of_val(&gone) as u32;
+    // UNSAFE(std deletes by name: SetFileInformationByHandle is a system call)
+    // SAFETY: FILE keeps its handle open; GONE is a live local of the size given, only read.
+    status(unsafe { FileSystem::SetFileInformationByHandle(file.as_raw_handle(), FileSystem::FileDispositionInfo, (&raw const gone).cast(), size) })
+}
+
+/// The bytes this user may still take of the volume DIR is on, all of it,
+/// and what is free.
+pub(super) fn disk_space(dir: &Path) -> io::Result<[u64; 3]> {
+    let name = wide(dir)?;
+    let [mut available, mut total, mut free] = [0; 3];
+    // UNSAFE(std has no free space: GetDiskFreeSpaceExW is a system call)
+    // SAFETY: NAME ends in NUL; the three are live locals the call fills.
+    status(unsafe { FileSystem::GetDiskFreeSpaceExW(name.as_ptr(), &mut available, &mut total, &mut free) })?;
+    Ok([available, total, free])
+}
+
+/// Close HANDLE, with the error dropping it discards.
+pub(super) fn close_owned(handle: OwnedHandle) -> io::Result<()> {
+    // UNSAFE(std closes a handle and discards the error: CloseHandle is a system call)
+    // SAFETY: into_raw_handle gave its one owner's handle up, so it is closed here once.
+    status(unsafe { CloseHandle(handle.into_raw_handle()) })
 }
 
 // Clocks and meters.
