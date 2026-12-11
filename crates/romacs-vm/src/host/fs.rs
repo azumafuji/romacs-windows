@@ -190,6 +190,7 @@ fn credential_in_build(path: &Path) -> io::Result<()> {
 
 /// The kernel's random source, `/dev/urandom`.
 // HOST(pure): opens /dev/urandom, which never blocks
+#[cfg(unix)]
 pub fn random_source() -> io::Result<Input> {
     if building() {
         p_read(Fact::Seed, "random source".into());

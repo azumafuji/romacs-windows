@@ -506,13 +506,22 @@ pub fn forked_child_reset(zygote: i32) -> io::Result<()> {
 
 /// The calling thread's id.
 // HOST(pure): a process, user or system query
+#[cfg(unix)]
 pub fn thread_id() -> i32 {
     crate::host_calls::counted("tid", || rustix::thread::gettid().as_raw_nonzero().get())
+}
+
+/// The calling thread's id, Windows's unsigned number in as many bits.
+// HOST(pure): a process, user or system query
+#[cfg(windows)]
+pub fn thread_id() -> i32 {
+    crate::host_calls::counted("tid", || sys::thread_id().cast_signed())
 }
 
 /// The processors thread TID may run on: how many, and a digest of which;
 /// None once it is gone.
 // HOST(pure): a process, user or system query
+#[cfg(unix)]
 pub fn thread_affinity(tid: i32) -> Option<(u32, u64)> {
     use std::hash::{Hash, Hasher};
     let cpus = rustix::thread::sched_getaffinity(rustix::process::Pid::from_raw(tid)).ok()?;
@@ -523,6 +532,14 @@ pub fn thread_affinity(tid: i32) -> Option<(u32, u64)> {
         set.hash(&mut digest);
     }
     Some((count, digest.finish()))
+}
+
+/// None, not known: Windows may run a thread outside the group its affinity
+/// names. Only a worker is asked, and there is none yet.
+// HOST(pure): asks nothing
+#[cfg(windows)]
+pub fn thread_affinity(_: i32) -> Option<(u32, u64)> {
+    None
 }
 
 /// PID's proportional set size, in kilobytes (/proc/PID/smaps_rollup);

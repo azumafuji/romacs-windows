@@ -258,11 +258,9 @@ fn quantiles(mut times: Vec<u32>) -> [u32; 3] {
     [at(0.5), at(0.99), at(1.0)]
 }
 
-/// This thread's CPU time so far.
+/// This thread's CPU time so far, for a pass's report.
 fn thread_cpu() -> Duration {
-    // HOST(rustix::query, pure): this thread's CPU clock, for a pass's report
-    let now = rustix::time::clock_gettime(rustix::time::ClockId::ThreadCPUTime);
-    Duration::new(u64::try_from(now.tv_sec).unwrap_or(0), u32::try_from(now.tv_nsec).unwrap_or(0))
+    crate::host::thread_cpu_time()
 }
 
 /// A completed copy, which its writer thread owns, with the pass's

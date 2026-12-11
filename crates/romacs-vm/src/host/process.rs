@@ -234,7 +234,10 @@ pub fn account_names(groups: bool) -> Vec<Vec<u8>> {
 /// unsafe syscall. HOSTNAME and DNS are not consulted.
 // HOST(pure): a process, user or system query
 pub fn system_name() -> io::Result<String> {
+    #[cfg(unix)]
     let result = std::fs::read_to_string("/proc/sys/kernel/hostname");
+    #[cfg(windows)]
+    let result = sys::host_name();
     if building() {
         if is_baked_system_name() && capturing() {
             p_read(Fact::SystemName, "system-name".into());
@@ -277,10 +280,11 @@ fn count_processors(set: Processors) -> u64 {
     u64::try_from(sys::sysconf(name)).ok().filter(|&n| n > 0).unwrap_or(1)
 }
 
-/// The processors this process may use, whichever are asked for.
+/// Windows tells of no processor that is off, so all are those that are on.
 #[cfg(windows)]
-fn count_processors(_: Processors) -> u64 {
-    std::thread::available_parallelism().map_or(1, |count| count.get() as u64)
+fn count_processors(set: Processors) -> u64 {
+    let allowed = if set == Processors::Current { sys::processors_allowed() } else { None };
+    allowed.or_else(sys::processors_active).unwrap_or(1)
 }
 
 /// Close this process's standard stream FD (0, 1 or 2).
@@ -507,8 +511,16 @@ pub fn messages_to_stderr() -> bool {
 
 /// uname's release (editfns.c init_editfns).
 // HOST(pure): a process, user or system query
+#[cfg(unix)]
 pub fn os_release() -> String {
     rustix::system::uname().release().to_string_lossy().into_owned()
+}
+
+/// Windows's version; empty should it give none.
+// HOST(pure): a process, user or system query
+#[cfg(windows)]
+pub fn os_release() -> String {
+    sys::os_release().unwrap_or_default()
 }
 
 /// sysconf (_SC_ARG_MAX) / 4, GNU's crude bytes to characters (callproc.c:2249).

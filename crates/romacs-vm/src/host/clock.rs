@@ -1,14 +1,23 @@
 //! Clocks, performance counters, thread meters, machine metrics, entropy,
 //! timezone file reads, and the CPU profiler's sampling thread.
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
+#[cfg(unix)]
+use std::cell::RefCell;
+#[cfg(unix)]
 use std::fs::File;
 use std::io;
+#[cfg(unix)]
 use std::os::fd::OwnedFd;
 use std::path::Path;
 use std::time::{Duration, Instant, SystemTime};
 
+#[cfg(unix)]
+use super::fs::random_source;
+#[cfg(unix)]
 use super::os;
-use super::record::{Fact, building, capturing, gate, p_read, pinned_clock, pinned_seed};
+#[cfg(unix)]
+use super::record::gate;
+use super::record::{Fact, building, capturing, p_read, pinned_clock, pinned_seed};
 use super::sys;
 
 // Performance counters.
@@ -31,6 +40,7 @@ pub(crate) fn thread_instructions() -> Option<u64> {
 /// (`romacs_display_protocol::meter`).
 // HOST(pure): this thread's own perf counter, opened on its first call and read: in-process, since
 // no other process sees the counter
+#[cfg(unix)]
 #[must_use]
 pub fn instruction_count() -> Option<u64> {
     INSTRUCTION_COUNTER.with(|counter| {
@@ -39,18 +49,30 @@ pub fn instruction_count() -> Option<u64> {
     })
 }
 
+/// None, as where a kernel refuses counters: nothing on Windows counts a
+/// thread's instructions for it.
+// HOST(pure): asks nothing
+#[cfg(windows)]
+#[must_use]
+pub fn instruction_count() -> Option<u64> {
+    None
+}
+
+#[cfg(unix)]
 thread_local! {
     /// The calling thread's counter, once opened (None inside: refused).
     static INSTRUCTION_COUNTER: RefCell<Option<Option<OwnedFd>>> = const { RefCell::new(None) };
 }
 
 /// Drop any inherited perf counter after a fork, so the child opens its own.
+#[cfg(unix)]
 pub(super) fn reset_instruction_counter() {
     INSTRUCTION_COUNTER.with(|counter| counter.replace(None));
 }
 
 /// The counter's value; none once a pinned counter lost its PMU slot,
 /// which the kernel reports as end of file.
+#[cfg(unix)]
 fn read_counter(fd: &OwnedFd) -> Option<u64> {
     let mut count = [0u8; 8];
     (rustix::io::read(fd, &mut count) == Ok(8)).then(|| u64::from_ne_bytes(count))
@@ -61,8 +83,16 @@ fn read_counter(fd: &OwnedFd) -> Option<u64> {
 /// The kernel's clock ticks per second (`_SC_CLK_TCK`), the unit of
 /// /proc's process times.
 // HOST(pure): a clock, a meter or entropy: a query
+#[cfg(unix)]
 pub fn clock_ticks_per_second() -> u64 {
     Some(rustix::param::clock_ticks_per_second()).filter(|&n| n > 0).unwrap_or(100)
+}
+
+/// What Windows counts a process's times in: 100 ns, a FILETIME's unit.
+// HOST(pure): a clock, a meter or entropy: a query
+#[cfg(windows)]
+pub fn clock_ticks_per_second() -> u64 {
+    sys::TICKS_PER_SECOND
 }
 
 /// The calling thread's CPU time (`CLOCK_THREAD_CPUTIME_ID`).  A meter, as
@@ -70,10 +100,23 @@ pub fn clock_ticks_per_second() -> u64 {
 /// thread to split a span of work into running and waiting, so it is
 /// neither logged for a replay nor counted among the host calls.
 // HOST(pure): a clock, a meter or entropy: a query
+#[cfg(unix)]
 #[must_use]
 pub fn thread_cpu_time() -> Duration {
     let t = rustix::time::clock_gettime(rustix::time::ClockId::ThreadCPUTime);
     Duration::new(u64::try_from(t.tv_sec).unwrap_or(0), u32::try_from(t.tv_nsec).unwrap_or(0))
+}
+
+/// The calling thread's processor time, in steps of Windows's clock
+/// interrupt, about 16 ms: enough to tell a second's work from a wait.
+///
+/// # Panics
+/// Never: a thread may always ask its own times.
+// HOST(pure): a clock, a meter or entropy: a query
+#[cfg(windows)]
+#[must_use]
+pub fn thread_cpu_time() -> Duration {
+    sys::thread_cpu_time().expect("a thread's own times")
 }
 
 /// How long the calling thread has been ready to run and was not, ever: the
@@ -82,6 +125,7 @@ pub fn thread_cpu_time() -> Duration {
 /// [`instruction_count`] is.  None where the kernel keeps no scheduler
 /// statistics, or the file cannot be read.
 // HOST(pure): a clock, a meter or entropy: a query
+#[cfg(unix)]
 #[must_use]
 pub fn thread_run_delay() -> Option<Duration> {
     RUN_DELAY_FILE.with(|file| {
@@ -93,15 +137,25 @@ pub fn thread_run_delay() -> Option<Duration> {
     })
 }
 
+/// None: Windows tells no thread how long it was ready and did not run.
+// HOST(pure): asks nothing
+#[cfg(windows)]
+#[must_use]
+pub fn thread_run_delay() -> Option<Duration> {
+    None
+}
+
 /// The run delay in a `schedstat` file's TEXT: its second figure, in
 /// nanoseconds.  None when its first, the thread's time on a processor, is
 /// zero: a thread that reads its own has run, so the kernel keeps none.
+#[cfg(any(unix, test))]
 fn run_delay(text: &str) -> Option<Duration> {
     let mut figures = text.split_whitespace().map(|figure| figure.parse::<u64>().ok());
     figures.next()?.filter(|&ran| ran > 0)?;
     figures.next()?.map(Duration::from_nanos)
 }
 
+#[cfg(unix)]
 thread_local! {
     /// The calling thread's own `schedstat`, once opened (None inside:
     /// none).  Its name is resolved at its opening.
@@ -115,6 +169,7 @@ thread_local! {
 /// `/proc/thread-self/stat`).  A meter, as [`thread_run_delay`] is.  None
 /// where the file cannot be read.
 // HOST(pure): a clock, a meter or entropy: a query
+#[cfg(unix)]
 #[must_use]
 pub fn thread_major_faults() -> Option<u64> {
     STAT_FILE.with(|file| {
@@ -126,8 +181,17 @@ pub fn thread_major_faults() -> Option<u64> {
     })
 }
 
+/// None: Windows counts a process's page faults, not a thread's.
+// HOST(pure): asks nothing
+#[cfg(windows)]
+#[must_use]
+pub fn thread_major_faults() -> Option<u64> {
+    None
+}
+
 /// `majflt` in a `stat` file's TEXT: the tenth figure after the command's
 /// closing parenthesis (a command can hold spaces and parentheses).
+#[cfg(any(unix, test))]
 fn major_faults(text: &str) -> Option<u64> {
     text.rsplit_once(')')?.1.split_whitespace().nth(9)?.parse().ok()
 }
@@ -158,22 +222,41 @@ pub fn collection_time() -> Duration {
 /// GNU's get_host_uptime reads it; None where the clock is missing.
 // HOST(pure): a clock, a meter or entropy: a query
 pub fn boot_clock() -> Option<Duration> {
-    crate::host_calls::counted("boot-clock", || {
-        let t = rustix::time::clock_gettime_dynamic(rustix::time::DynamicClockId::Boottime).ok()?;
-        Some(Duration::new(t.tv_sec as u64, t.tv_nsec as u32))
-    })
+    crate::host_calls::counted("boot-clock", live_boot_clock)
+}
+
+#[cfg(unix)]
+fn live_boot_clock() -> Option<Duration> {
+    let t = rustix::time::clock_gettime_dynamic(rustix::time::DynamicClockId::Boottime).ok()?;
+    Some(Duration::new(t.tv_sec as u64, t.tv_nsec as u32))
+}
+
+#[cfg(windows)]
+#[expect(clippy::unnecessary_wraps, reason = "Unix's, which may lack the clock")]
+fn live_boot_clock() -> Option<Duration> {
+    Some(sys::boot_clock())
 }
 
 /// sysinfo(2)'s RAM and swap totals and free amounts, in bytes:
-/// (total RAM, free RAM, total swap, free swap).
+/// (total RAM, free RAM, total swap, free swap); Windows's page files are
+/// its swap.
 // HOST(pure): a clock, a meter or entropy: a query
 pub fn memory_info() -> Option<[u64; 4]> {
     p_read(Fact::Machine, "memory-info".into());
-    crate::host_calls::counted("memory-info", || {
-        let si = rustix::system::sysinfo();
-        let unit = u64::from(si.mem_unit);
-        Some([si.totalram as u64 * unit, si.freeram as u64 * unit, si.totalswap as u64 * unit, si.freeswap as u64 * unit])
-    })
+    crate::host_calls::counted("memory-info", live_memory_info)
+}
+
+#[cfg(unix)]
+#[expect(clippy::unnecessary_wraps, reason = "Windows may give none")]
+fn live_memory_info() -> Option<[u64; 4]> {
+    let si = rustix::system::sysinfo();
+    let unit = u64::from(si.mem_unit);
+    Some([si.totalram as u64 * unit, si.freeram as u64 * unit, si.totalswap as u64 * unit, si.freeswap as u64 * unit])
+}
+
+#[cfg(windows)]
+fn live_memory_info() -> Option<[u64; 4]> {
+    sys::memory_info().ok()
 }
 
 /// getloadavg(3): the 1, 5 and 15 minute averages, as glibc derives them
@@ -181,15 +264,33 @@ pub fn memory_info() -> Option<[u64; 4]> {
 // HOST(pure): a clock, a meter or entropy: a query
 pub fn load_average() -> Option<Vec<f64>> {
     p_read(Fact::Machine, "load-average".into());
-    crate::host_calls::counted("load-average", || {
-        Some(rustix::system::sysinfo().loads.iter().map(|&load| load as f64 / 65536.0).collect())
-    })
+    crate::host_calls::counted("load-average", live_load_average)
+}
+
+#[cfg(unix)]
+#[expect(clippy::unnecessary_wraps, reason = "Windows has none")]
+fn live_load_average() -> Option<Vec<f64>> {
+    Some(rustix::system::sysinfo().loads.iter().map(|&load| load as f64 / 65536.0).collect())
+}
+
+/// None, which `load-average' signals: Windows keeps no such average.
+#[cfg(windows)]
+fn live_load_average() -> Option<Vec<f64>> {
+    None
 }
 
 /// The memory page size in bytes (`getpagesize`).
 // HOST(pure): a clock, a meter or entropy: a query
+#[cfg(unix)]
 pub fn page_size() -> u64 {
     Some(rustix::param::page_size() as u64).filter(|&n| n > 0).unwrap_or(4096)
+}
+
+/// The memory page size in bytes.
+// HOST(pure): a clock, a meter or entropy: a query
+#[cfg(windows)]
+pub fn page_size() -> u64 {
+    sys::page_size()
 }
 
 /// A time-zone file's bytes: `/etc/localtime`, a TZ file or a zoneinfo entry.
@@ -263,8 +364,33 @@ pub fn random_seed() -> io::Result<[u8; 4]> {
         return Ok(pinned_seed());
     }
     let mut bytes = [0u8; 4];
-    super::fs::random_source()?.read_exact(&mut bytes)?;
+    random_source()?.read_exact(&mut bytes)?;
     Ok(bytes)
+}
+
+/// The system's random source, read as `/dev/urandom` is on Unix.
+#[cfg(windows)]
+pub struct RandomSource(());
+
+/// The system's random source, which never blocks.
+// HOST(pure): opens nothing: each read asks the system
+#[cfg(windows)]
+#[expect(clippy::unnecessary_wraps, reason = "Unix's, which opens a file")]
+pub fn random_source() -> io::Result<RandomSource> {
+    if building() {
+        p_read(Fact::Seed, "random source".into());
+    }
+    Ok(RandomSource(()))
+}
+
+#[cfg(windows)]
+impl RandomSource {
+    /// BYTES filled, or an error and none of them to be used.
+    // HOST(pure): a clock, a meter or entropy: a query
+    #[expect(clippy::unused_self, reason = "the source is what a caller holds")]
+    pub fn read_exact(&mut self, bytes: &mut [u8]) -> io::Result<()> {
+        sys::random(bytes)
+    }
 }
 
 /// profiler.c's SIGPROF timer, as a thread that only counts: every
@@ -282,6 +408,7 @@ pub fn random_seed() -> io::Result<[u8; 4]> {
 /// is not used: under a zero RLIMIT_RTTIME hard limit Linux kills a
 /// thread whose CPU timer fires.) Dropping the sender ends the thread.
 // HOST(acquisition): a sampler thread with its clock and /proc descriptors, in place of a signal timer
+#[cfg(unix)]
 pub fn cpu_sampler(interval: u64, ticks: std::sync::Arc<std::sync::atomic::AtomicU64>) -> io::Result<std::sync::mpsc::Sender<()>> {
     gate(|| "cpu profiler sampler".into())?;
     let clock = sys::ThreadCpuClock::of_this_thread()?;
@@ -323,8 +450,17 @@ pub fn cpu_sampler(interval: u64, ticks: std::sync::Arc<std::sync::atomic::Atomi
     Ok(stop)
 }
 
+/// No sampler: a thread's processor time moves by the clock interrupt on
+/// Windows, so two reads say nothing of whether it runs.
+// HOST(pure): starts nothing
+#[cfg(windows)]
+pub fn cpu_sampler(_: u64, _: std::sync::Arc<std::sync::atomic::AtomicU64>) -> io::Result<std::sync::mpsc::Sender<()>> {
+    Err(super::unavailable("Sampling a thread's processor time is"))
+}
+
 /// The first sampling deadline after NOW, on DUE's period: a late wake
 /// skips the deadlines it missed.
+#[cfg(any(unix, test))]
 fn next_sample(due: Instant, now: Instant, period: Duration) -> Instant {
     let into = now.saturating_duration_since(due).as_nanos() % period.as_nanos();
     now.max(due) + period - Duration::from_nanos(into as u64)

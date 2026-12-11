@@ -16,6 +16,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use super::blocking;
 use super::record::gate;
+#[cfg(unix)]
 use super::sys;
 
 static INSPECT_ENABLED: AtomicBool = AtomicBool::new(false);
@@ -234,12 +235,20 @@ static STALL_SAMPLE_CLOCK: AtomicI64 = AtomicI64::new(i64::MIN);
 /// Returns an error in world-build capture mode or if reading this thread's
 /// CPU clock id fails.
 // HOST(acquisition): keeps the evaluator thread's id and CPU clock for /proc stall sampling
+#[cfg(unix)]
 pub fn stall_sample_watch() -> io::Result<()> {
     gate(|| "stall sampler".into())?;
     let clock = sys::ThreadCpuClock::of_this_thread()?;
     STALL_SAMPLE_CLOCK.store(i64::from(clock.0), Ordering::SeqCst);
     STALL_SAMPLE_THREAD.store(rustix::thread::gettid().as_raw_nonzero().get(), Ordering::SeqCst);
     Ok(())
+}
+
+/// Refused: nothing on Windows reads another thread's state yet.
+// HOST(pure): keeps nothing
+#[cfg(windows)]
+pub fn stall_sample_watch() -> io::Result<()> {
+    Err(super::unavailable("Watching for stalls is"))
 }
 
 /// Stop watching the evaluator thread at session teardown and clear the
@@ -271,6 +280,7 @@ pub fn stall_sample_state() -> Option<(char, String)> {
 
 /// The evaluator thread's CPU time, read from any thread, once watched.
 // HOST(acquisition): reads the evaluator thread's CPU-time clock
+#[cfg(unix)]
 #[must_use]
 pub fn stall_sample_cpu() -> Option<Duration> {
     if STALL_SAMPLE_THREAD.load(Ordering::Acquire) == 0 { return None; }
@@ -278,6 +288,14 @@ pub fn stall_sample_cpu() -> Option<Duration> {
     let clock = libc::clockid_t::try_from(raw).ok()?;
     let (seconds, nanos) = sys::ThreadCpuClock(clock).now()?;
     Some(Duration::new(u64::try_from(seconds).ok()?, u32::try_from(nanos).ok()?))
+}
+
+/// None: no thread is watched on Windows (`stall_sample_watch`).
+// HOST(pure): asks nothing
+#[cfg(windows)]
+#[must_use]
+pub fn stall_sample_cpu() -> Option<Duration> {
+    None
 }
 
 /// Raise a request, as the stall watchdog does from its own thread, for

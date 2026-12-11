@@ -32,6 +32,10 @@ mod process;
 mod record;
 mod runtime_epoch;
 mod store;
+#[cfg(unix)]
+mod sys;
+#[cfg(windows)]
+#[path = "host/sys_windows.rs"]
 mod sys;
 
 pub use std::fs::OpenOptions;
@@ -61,10 +65,15 @@ pub use error::{c_error, c_number, error_text, words};
 pub use fs::{
     DirEntry, FsUsage, Ids, Input, Probe, ReadDir, absolute, access, canonicalize, chmod, clone_file, close_file, create_dir, create_dir_all,
     directory_flags, entry_type, fchown, file_metadata, filesystem_type, hard_link, inotify_add_watch, inotify_init, inotify_read,
-    inotify_rm_watch, metadata, names_working_directory, open_child_input, open_input, open_output, posix_acl, probe, random_source, read_dir,
+    inotify_rm_watch, metadata, names_working_directory, open_child_input, open_input, open_output, posix_acl, probe, read_dir,
     read_file, read_link, read_to_string, remove_dir, remove_file, rename, rename_noreplace, set_posix_acl, set_times, statvfs, symlink,
     symlink_metadata, sync_all, sync_dir, temp_file, truncate, write,
 };
+
+#[cfg(unix)]
+pub use fs::random_source;
+#[cfg(windows)]
+pub use clock::{RandomSource, random_source};
 
 pub use inspect::{
     InspectAnswer, inspect_answer_since, inspect_enabled, inspect_generation, inspect_listen, inspect_pending, inspect_publish, inspect_raise,
