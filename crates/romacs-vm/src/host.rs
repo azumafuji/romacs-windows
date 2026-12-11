@@ -110,6 +110,27 @@ fn os(error: rustix::io::Errno) -> io::Error {
     error.into()
 }
 
+/// The path Lisp's file name NAME, its bytes, names: those bytes.
+///
+/// # Errors
+/// None on Unix.
+#[cfg(unix)]
+#[expect(clippy::unnecessary_wraps, reason = "Windows refuses some names")]
+pub(crate) fn file_path(name: Vec<u8>) -> io::Result<std::path::PathBuf> {
+    Ok(<std::ffi::OsString as std::os::unix::ffi::OsStringExt>::from_vec(name).into())
+}
+
+/// The path Lisp's file name NAME, its bytes, names. Windows names files in
+/// Unicode and Lisp in bytes, which are UTF-8 for any name it can hold.
+///
+/// # Errors
+/// NAME is no UTF-8: it is refused, never changed into another file's name.
+#[cfg(windows)]
+pub(crate) fn file_path(name: Vec<u8>) -> io::Result<std::path::PathBuf> {
+    String::from_utf8(name).map(Into::into)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "File name is not valid Unicode"))
+}
+
 /// PATH as display text, for messages.
 fn bytes(path: &Path) -> String {
     String::from_utf8_lossy(path.as_os_str().as_bytes()).into_owned()

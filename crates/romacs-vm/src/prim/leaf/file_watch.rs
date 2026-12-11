@@ -5,10 +5,7 @@
 use super::{Fault, Leaf, Value, Vm};
 use crate::file_watch::{Action, Client, Delivery, Spec, Target};
 use crate::forwarded::VisitedModtime;
-use std::ffi::OsStr;
 use std::os::fd::RawFd;
-use std::os::unix::ffi::OsStrExt;
-use std::path::Path;
 
 type Out = std::result::Result<Value, Fault>;
 
@@ -159,7 +156,10 @@ impl Leaf<'_> {
             return true;
         };
         let bytes = raw_bytes.strip_prefix(b"/:").unwrap_or(&raw_bytes);
-        !super::fileio::visited_modtime_matches(state, Path::new(OsStr::from_bytes(bytes)))
+        let Ok(path) = crate::host::file_path(bytes.to_vec()) else {
+            return true;
+        };
+        !super::fileio::visited_modtime_matches(state, &path)
     }
 
     fn lookup_hash(&mut self, table: Value, key: Value) -> Value {

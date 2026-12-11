@@ -5,9 +5,10 @@
 use crate::Value;
 use std::collections::BTreeMap;
 use std::io;
+use endpoint::Endpoint;
 use rustix::termios::Termios;
 use std::os::fd::{AsRawFd, BorrowedFd, OwnedFd, RawFd};
-
+pub(crate) mod endpoint;
 /// Lisp-visible slots of GNU's `struct Lisp_Process`, traced by the collector.
 #[derive(Clone, Copy)]
 pub(crate) enum Slot {
@@ -99,14 +100,14 @@ pub(crate) struct StreamDecodeState { pub utf16_surrogate: u32, pub utf16_bom_ch
 /// GNU's open_fd[] and infd/outfd for one process.
 #[derive(Default)]
 pub(crate) struct Channel {
-    pub infd: Option<OwnedFd>,
-    pub outfd: Option<OwnedFd>,
+    pub infd: Option<Endpoint>,
+    pub outfd: Option<Endpoint>,
     /// open_fd[SUBPROCESS_STDIN]: a pipe process's unread input end.
-    pub child_stdin: Option<OwnedFd>,
+    pub child_stdin: Option<Endpoint>,
     /// open_fd[SUBPROCESS_STDOUT]: write end lent to a child as stderr.
-    pub child_stdout: Option<OwnedFd>,
+    pub child_stdout: Option<Endpoint>,
     /// A Linux pidfd: readable when the child exits (GNU's SIGCHLD wakeup).
-    pub pidfd: Option<OwnedFd>,
+    pub pidfd: Option<Endpoint>,
     /// The child's pid, also its process group (POSIX_SPAWN_SETSID).
     pub pid: i32,
     /// GNU decoding_buf: undecoded bytes held over to the next read.
@@ -160,8 +161,8 @@ pub(crate) struct Table {
 /// the output read so far (`prim/leaf/call_process_wait.rs`).
 pub(crate) struct ChildWait {
     pub pid: i32,
-    pub pidfd: Option<OwnedFd>,
-    pub reader: Option<OwnedFd>,
+    pub pidfd: Option<Endpoint>,
+    pub reader: Option<Endpoint>,
     pub bytes: Vec<u8>,
     pub budget_expired: bool,
 }

@@ -8,8 +8,6 @@ use crate::agent_log::rows::{self, SessionRow, SincePlace};
 use crate::agent_log::transcripts::{self, ScannedTranscript, TranscriptHarness, TranscriptPlace};
 use crate::agent_log::{Budget, Direction, Error, Format, Item, Log, Page, SeamKind, Transcript};
 use std::collections::{HashMap, HashSet};
-use std::ffi::OsString;
-use std::os::unix::ffi::OsStringExt;
 use std::path::PathBuf;
 
 type Out = super::super::Out;
@@ -50,7 +48,7 @@ impl Leaf<'_> {
             let end = if end == Value::NIL { None } else {
                 Some(end.as_integer().ok().and_then(|end| u64::try_from(end).ok()).ok_or_else(|| Fault::Wrong("natnump", end))?)
             };
-            Ok(Log { path: PathBuf::from(OsString::from_vec(self.file_name_bytes(file)?)), end })
+            Ok(Log { path: self.agent_rows_root(file)?, end })
         }).collect()
     }
 
@@ -111,7 +109,7 @@ impl Leaf<'_> {
     /// The turns the `journal.jsonl` at PATH saw end.
     pub(crate) fn agent_journal_turns(&mut self, path: Value) -> Out {
         gated()?;
-        let path = PathBuf::from(OsString::from_vec(self.file_name_bytes(path)?));
+        let path = self.agent_rows_root(path)?;
         let count = crate::agent_log::journal::count_turns(&path).map_err(|e| Fault::Error(e.to_string()))?;
         number(count)
     }
@@ -155,7 +153,7 @@ impl Leaf<'_> {
 
     /// Parse ROOT as a filesystem path.
     fn agent_rows_root(&self, root: Value) -> Result<PathBuf> {
-        Ok(PathBuf::from(OsString::from_vec(self.file_name_bytes(root)?)))
+        crate::host::file_path(self.file_name_bytes(root)?).map_err(|e| Fault::Error(e.to_string()))
     }
 
     /// Parse an optional Lisp string.

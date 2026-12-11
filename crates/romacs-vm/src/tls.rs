@@ -10,7 +10,7 @@ use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime};
 use rustls::{DigitallySignedStruct, SignatureScheme};
 use std::io::{self, Read, Write};
-use std::os::fd::{AsRawFd, BorrowedFd};
+use crate::subprocess::endpoint::{EndpointRef, Held, READABLE, WRITABLE};
 use std::sync::{Arc, Mutex};
 
 /// GNUTLS_STAGE_*: how far `gnutls-boot' got (gnutls.h's gnutls_initstage_t).
@@ -218,7 +218,7 @@ impl Session {
     }
 
     /// Records waiting to go out, written as far as FD takes them now.
-    pub(crate) fn flush(&mut self, fd: BorrowedFd<'_>) -> io::Result<()> {
+    pub(crate) fn flush(&mut self, fd: EndpointRef<'_>) -> io::Result<()> {
         while self.conn.wants_write() {
             match self.conn.write_tls(&mut Fd(fd)) {
                 Ok(0) => break,
@@ -231,7 +231,7 @@ impl Session {
     }
 
     /// One non-blocking round of gnutls_handshake: Ok(true) once done.
-    pub(crate) fn handshake_step(&mut self, fd: BorrowedFd<'_>) -> Result<bool, i32> {
+    pub(crate) fn handshake_step(&mut self, fd: EndpointRef<'_>) -> Result<bool, i32> {
         self.flush(fd).map_err(|_| code::PUSH_ERROR)?;
         if self.conn.is_handshaking() && self.conn.wants_read() {
             match self.conn.read_tls(&mut Fd(fd)) {
@@ -257,7 +257,7 @@ impl Session {
     /// waiting on FD between them; an interrupt ends it with
     /// GNUTLS_E_INTERRUPTED for the engine's safepoint to signal, when
     /// INTERRUPTS (the caller is its process's own mutator).
-    pub(crate) fn handshake(&mut self, fd: BorrowedFd<'_>, interrupts: bool) -> Result<(), i32> {
+    pub(crate) fn handshake(&mut self, fd: EndpointRef<'_>, interrupts: bool) -> Result<(), i32> {
         loop {
             if self.handshake_step(fd)? {
                 return Ok(());
@@ -265,8 +265,8 @@ impl Session {
             if interrupts && crate::host::interrupt_pending() {
                 return Err(code::INTERRUPTED);
             }
-            let events = libc::POLLIN | if self.conn.wants_write() { libc::POLLOUT } else { 0 };
-            crate::subprocess::poll(&[(fd.as_raw_fd(), events)], Some(std::time::Duration::from_millis(100))).map_err(|_| code::PULL_ERROR)?;
+            let events = READABLE | if self.conn.wants_write() { WRITABLE } else { 0 };
+            crate::subprocess::poll(&[(fd.source(), events)], Some(std::time::Duration::from_millis(100))).map_err(|_| code::PULL_ERROR)?;
         }
     }
 
@@ -282,7 +282,7 @@ impl Session {
 
     /// emacs_gnutls_read: plaintext into BUF; Ok(0) at the peer's close
     /// (orderly or not), EAGAIN when no record is complete.
-    pub(crate) fn read(&mut self, fd: BorrowedFd<'_>, buf: &mut [u8]) -> io::Result<usize> {
+    pub(crate) fn read(&mut self, fd: EndpointRef<'_>, buf: &mut [u8]) -> io::Result<usize> {
         let again = || io::Error::from_raw_os_error(libc::EAGAIN);
         if self.stage != stage::READY {
             return Err(again());
@@ -317,7 +317,7 @@ impl Session {
     /// them now: how many bytes the session took. It holds at most its
     /// buffer limit of records FD has not taken; the caller keeps the rest
     /// of BYTES until FD is writable again.
-    pub(crate) fn write(&mut self, fd: BorrowedFd<'_>, bytes: &[u8]) -> io::Result<usize> {
+    pub(crate) fn write(&mut self, fd: EndpointRef<'_>, bytes: &[u8]) -> io::Result<usize> {
         if self.stage != stage::READY {
             return Err(io::Error::from_raw_os_error(libc::EAGAIN));
         }
@@ -334,7 +334,7 @@ impl Session {
     }
 
     /// gnutls_bye: the close_notify alert.
-    pub(crate) fn bye(&mut self, fd: BorrowedFd<'_>) -> io::Result<()> {
+    pub(crate) fn bye(&mut self, fd: EndpointRef<'_>) -> io::Result<()> {
         self.conn.send_close_notify();
         self.flush(fd)
     }
@@ -445,7 +445,7 @@ impl ServerCertVerifier for Verifier {
 }
 
 /// A descriptor as rustls's transport.
-struct Fd<'a>(BorrowedFd<'a>);
+struct Fd<'a>(EndpointRef<'a>);
 impl Read for Fd<'_> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         crate::subprocess::read(self.0, buf)

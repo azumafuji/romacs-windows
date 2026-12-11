@@ -585,7 +585,7 @@ impl Leaf<'_> {
             // `~/' is the session's home, as expand-file-name finds it (GNU get_homedir).
             let path = if let Some(rest) = name.strip_prefix("~/") {
                 let home = crate::prim::prims::expand_file_name::home_directory(self)?;
-                std::path::PathBuf::from(<std::ffi::OsString as std::os::unix::ffi::OsStringExt>::from_vec(home)).join(rest)
+                crate::host::file_path(home).map_err(|e| Fault::Error(e.to_string()))?.join(rest)
             } else { name.into() };
             return Ok(crate::host::probe(crate::host::Probe::IsFile, &path).then(|| path.to_string_lossy().into_owned()));
         }

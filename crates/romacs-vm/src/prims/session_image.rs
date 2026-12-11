@@ -16,7 +16,6 @@ use super::*;
 use crate::host;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::os::unix::ffi::OsStrExt;
 
 const MAGIC: &[u8] = b"ROMACS-SESSION 1\n";
 
@@ -39,7 +38,7 @@ fn io_text(e: std::io::Error) -> String {
 }
 
 fn path_of(cx: &Leaf<'_>, file: Value) -> std::result::Result<PathBuf, Fault> {
-    Ok(PathBuf::from(std::ffi::OsStr::from_bytes(&cx.file_name_bytes(file)?)))
+    host::file_path(cx.file_name_bytes(file)?).map_err(|e| Fault::Error(e.to_string()))
 }
 
 fn sha1(bytes: &[u8]) -> String {

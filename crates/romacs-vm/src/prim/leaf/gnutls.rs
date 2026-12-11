@@ -5,7 +5,7 @@ use super::*;
 use crate::prim::Out;
 use crate::subprocess::Slot;
 use crate::tls::{self, BootError, Session, stage};
-use std::os::fd::AsFd;
+use crate::subprocess::endpoint::Held;
 
 type Result<T> = std::result::Result<T, Fault>;
 
@@ -118,7 +118,7 @@ impl Leaf<'_> {
         session.active = non_blocking;
         let interrupts = self.vm.mutator.process_signals;
         let Some(channel) = self.channel_mut(proc) else { return Ok(self.gnutls_make_error(tls::code::PUSH_ERROR)) };
-        let Some(fd) = channel.infd.as_ref().map(|f| f.as_fd()) else { return Ok(self.gnutls_make_error(tls::code::PUSH_ERROR)) };
+        let Some(fd) = channel.infd.as_ref().map(Held::lend) else { return Ok(self.gnutls_make_error(tls::code::PUSH_ERROR)) };
         if channel.connecting.is_some() {
             // The handshake starts once the connection is made (the wait's
             // gnutls_try_handshake).
@@ -138,7 +138,7 @@ impl Leaf<'_> {
     }
     /// PROPLIST's files and priority, or None after boot_error refused one.
     fn boot_params(&mut self, proc: Value, hostname: String, proplist: Value) -> Result<Option<tls::Params>> {
-        let path = |leaf: &Self, v: Value| leaf.string_view(v).ok().map(|s| std::path::PathBuf::from(<std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(s.bytes())));
+        let path = |leaf: &Self, v: Value| leaf.string_view(v).ok().and_then(|s| crate::host::file_path(s.bytes().to_vec()).ok());
         let key = self.keyword(":trustfiles");
         let mut trustfiles = Vec::new();
         let mut tail = self.plist_value(proplist, key);
@@ -249,7 +249,7 @@ impl Leaf<'_> {
     pub(crate) fn gnutls_bye(&mut self, proc: Value) -> Out {
         self.process(proc)?;
         let Some(channel) = self.channel_mut(proc) else { return Ok(self.gnutls_make_error(-10)) };
-        let Some(fd) = channel.outfd.as_ref().map(|f| f.as_fd()) else { return Ok(self.gnutls_make_error(tls::code::PUSH_ERROR)) };
+        let Some(fd) = channel.outfd.as_ref().map(Held::lend) else { return Ok(self.gnutls_make_error(tls::code::PUSH_ERROR)) };
         let Some(session) = channel.tls.as_deref_mut() else { return Ok(self.gnutls_make_error(-10)) };
         let code = if session.bye(fd).is_ok() { 0 } else { tls::code::PUSH_ERROR };
         Ok(self.gnutls_make_error(code))
@@ -259,7 +259,7 @@ impl Leaf<'_> {
     /// session once its connection is made.
     pub(crate) fn gnutls_handshake_poll(&mut self, proc: Value) -> Handshake {
         let Some(channel) = self.channel_mut(proc) else { return Handshake::Failed(-10) };
-        let Some(fd) = channel.infd.as_ref().map(|f| f.as_fd()) else { return Handshake::Failed(tls::code::PULL_ERROR) };
+        let Some(fd) = channel.infd.as_ref().map(Held::lend) else { return Handshake::Failed(tls::code::PULL_ERROR) };
         let Some(session) = channel.tls.as_deref_mut() else { return Handshake::Failed(-10) };
         match session.handshake_step(fd) {
             Ok(true) => Handshake::Ready,

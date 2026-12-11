@@ -10,7 +10,7 @@ use super::{Fault, Leaf, Value};
 use crate::prim::{Next, Step};
 use crate::quit::{Quit, WaitRecord};
 use crate::subprocess::{self as sp, ChildWait};
-use std::os::fd::{AsFd, AsRawFd, OwnedFd, RawFd};
+use crate::subprocess::endpoint::{Endpoint, Held, READABLE, WaitSource};
 use std::time::Duration;
 
 /// The tokens of the quits call-process's waits took and returned with the
@@ -32,7 +32,7 @@ pub(crate) enum ChildEnd {
 
 /// A call-process child's spawn from the primitive's arguments: its pid and
 /// the pipe its output comes from, or None when the call does not wait.
-pub(crate) type Spawn = fn(&mut Leaf<'_>, &[Value]) -> Result<Option<(i32, Option<OwnedFd>)>>;
+pub(crate) type Spawn = fn(&mut Leaf<'_>, &[Value]) -> Result<Option<(i32, Option<Endpoint>)>>;
 
 /// How long a quit waits for a killed child to end before it leaves
 /// the child to the reaper and returns.
@@ -57,7 +57,7 @@ pub(crate) fn call_process(cx: &mut Leaf<'_>, args: &[Value], spawn: Spawn) -> N
 /// `call_process_cleanup` does (`call_process_stop`) and answers the quit,
 /// or ((quit . TOKEN) . BYTES) with the output read before it. An inhibited
 /// press stays in `quit-flag`.
-pub(crate) fn wait_child(cx: &mut Leaf<'_>, pid: i32, reader: Option<OwnedFd>, token: Value) -> Next {
+pub(crate) fn wait_child(cx: &mut Leaf<'_>, pid: i32, reader: Option<Endpoint>, token: Value) -> Next {
     let pidfd = crate::host::pidfd_open(pid);
     let id = cx.vm.subprocesses.insert_wait(ChildWait { pid, pidfd, reader, bytes: Vec::new(), budget_expired: false });
     round(cx, id, token)
@@ -83,10 +83,10 @@ fn round(cx: &mut Leaf<'_>, id: u64, token: Value) -> Next {
         }
     };
     let child = cx.vm.subprocesses.wait_mut(id);
-    let watched = child.reader.as_ref().or(child.pidfd.as_ref()).map(AsRawFd::as_raw_fd);
+    let watched = child.reader.as_ref().or(child.pidfd.as_ref()).map(Held::source);
     let pid = child.pid;
     let (fds, tick) = match watched {
-        Some(fd) => (vec![(fd, libc::POLLIN)], None),
+        Some(fd) => (vec![(fd, READABLE)], None),
         // No pidfd (pidfd_open failed): the child's end is asked
         // every tick, left for the caller's wait to reap.
         None if sp::exited(pid) => return finish(cx, id),
@@ -116,7 +116,7 @@ fn polled(cx: &mut Leaf<'_>, woke: Value, saved: &[Value]) -> Next {
     let start = child.bytes.len();
     child.bytes.resize(start + 64 * 1024, 0);
     let read = child.reader.as_ref().expect("a reader, checked above");
-    let read = sp::read(read.as_fd(), &mut child.bytes[start..]);
+    let read = sp::read(read.lend(), &mut child.bytes[start..]);
     match read {
         Ok(n) if n > 0 => child.bytes.truncate(start + n),
         Ok(_) | Err(_) => {
@@ -141,7 +141,7 @@ fn finish(cx: &mut Leaf<'_>, id: u64) -> Next {
 
 /// Stop a child after its quit was taken. Further interrupts reach the
 /// child cleanup and leave the quit's unwind state intact.
-fn stop_after_quit(cx: &mut Leaf<'_>, pid: i32, pidfd: Option<&OwnedFd>, grace: Option<Duration>) {
+fn stop_after_quit(cx: &mut Leaf<'_>, pid: i32, pidfd: Option<&Endpoint>, grace: Option<Duration>) {
     let unwinding = cx.vm.mutator.quit_unwinding;
     let end = call_process_stop(cx, pid, pidfd, grace);
     debug_assert!(end == ChildEnd::Reaped || cx.vm.subprocesses.owns(pid), "a handed-off child has one owner");
@@ -184,13 +184,13 @@ fn look(cx: &mut Leaf<'_>, bytes: &[u8], token: Value, expired: bool) -> std::re
 /// ([`CANCEL_GRACE`]) for the SIGINT before it sends SIGKILL by itself, as
 /// the second C-g would; the main VM's quit gives None and waits for that
 /// C-g. What became of the child is the answer (`ChildEnd`).
-pub(crate) fn call_process_stop(cx: &mut Leaf<'_>, pid: i32, pidfd: Option<&OwnedFd>, grace: Option<Duration>) -> ChildEnd {
+pub(crate) fn call_process_stop(cx: &mut Leaf<'_>, pid: i32, pidfd: Option<&Endpoint>, grace: Option<Duration>) -> ChildEnd {
     // The group's signal, else the child's.
     let kill = |signal| {
         let _ = crate::host::kill(-pid, signal).or_else(|_| crate::host::kill(pid, signal));
     };
     kill(libc::SIGINT);
-    let fds: Vec<_> = pidfd.map(|fd| (fd.as_raw_fd(), libc::POLLIN)).into_iter().collect();
+    let fds: Vec<_> = pidfd.map(|fd| (fd.source(), READABLE)).into_iter().collect();
     let tick = pidfd.is_none().then_some(CHILD_TICK);
     let mut deadline = grace.map(|grace| crate::host::monotonic() + grace);
     while !sp::exited(pid) {
@@ -224,7 +224,7 @@ pub(crate) fn call_process_stop(cx: &mut Leaf<'_>, pid: i32, pidfd: Option<&Owne
 /// place and its end asked every `CHILD_TICK`; or, still alive at the
 /// deadline, handed to the reaper of deleted children, its one owner from
 /// then on, with no status made up for it.
-pub(crate) fn call_process_reap(cx: &mut Leaf<'_>, pid: i32, fds: &[(RawFd, i16)], grace: Duration) -> ChildEnd {
+pub(crate) fn call_process_reap(cx: &mut Leaf<'_>, pid: i32, fds: &[(WaitSource, i16)], grace: Duration) -> ChildEnd {
     let end = crate::host::monotonic() + grace;
     while !sp::exited(pid) {
         let left = end.saturating_duration_since(crate::host::monotonic());
