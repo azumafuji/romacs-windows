@@ -473,7 +473,7 @@ pub(super) fn gate(what: impl FnOnce() -> String) -> io::Result<()> {
         return Ok(());
     }
     note_uncaptured("effect", json!({"what": what()}));
-    Err(io::Error::from_raw_os_error(libc::EPERM))
+    Err(super::error::c_error(libc::EPERM))
 }
 
 /// DATA as a record holds it: a string when it is UTF-8, else
@@ -491,7 +491,7 @@ pub(super) fn path_json(path: &Path) -> Json {
 }
 
 pub(super) fn errno(error: &io::Error) -> Json {
-    json!({"errno": error.raw_os_error()})
+    json!({"errno": super::error::c_number(error)})
 }
 
 pub(super) fn sha256(data: &[u8]) -> String {

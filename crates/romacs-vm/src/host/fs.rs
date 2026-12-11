@@ -9,6 +9,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 use super::blocking::blocking;
+use super::error::{c_error, c_number};
 use super::record::{
     Fact, building, capturing, encoded, errno, file_read, gate, keyed_path, p_read, path_json, probed, record, reseed_reads, stat_json, wrote,
 };
@@ -119,7 +120,7 @@ struct Captured {
 impl Captured {
     /// At most LIMIT bytes from AT, moving AT past them.
     fn take(&mut self, limit: usize) -> io::Result<&[u8]> {
-        let content = self.content.as_deref().map_err(|&errno| io::Error::from_raw_os_error(errno))?;
+        let content = self.content.as_deref().map_err(|&errno| c_error(errno))?;
         let from = self.at.min(content.len());
         self.at = from + limit.min(content.len() - from);
         Ok(&content[from..self.at])
@@ -147,7 +148,7 @@ pub fn open_input(path: impl AsRef<Path>, flags: i32) -> io::Result<Input> {
             let mut content = Vec::new();
             let read = io::Read::read_to_end(&mut &file, &mut content).map(|_| content);
             file_read(path, &read);
-            let content = read.map_err(|e| e.raw_os_error().unwrap_or(libc::EIO));
+            let content = read.map_err(|e| c_number(&e).unwrap_or(libc::EIO));
             Ok(Input(file, Some(path.to_owned()), Some(Captured { content, at: 0 })))
         }
         Err(e) => {
@@ -184,7 +185,7 @@ fn credential_in_build(path: &Path) -> io::Result<()> {
         return Ok(());
     }
     record("secret-read", json!({"path": path_json(path)}));
-    Err(io::Error::from_raw_os_error(libc::EPERM))
+    Err(c_error(libc::EPERM))
 }
 
 /// The kernel's random source, `/dev/urandom`.
@@ -550,7 +551,7 @@ fn read_directory_flags(directory: &Path) -> io::Result<u32> {
 }
 
 fn path_c_string(path: &Path) -> io::Result<std::ffi::CString> {
-    std::ffi::CString::new(path.as_os_str().as_bytes()).map_err(|_| io::Error::from_raw_os_error(libc::EINVAL))
+    std::ffi::CString::new(path.as_os_str().as_bytes()).map_err(|_| c_error(libc::EINVAL))
 }
 
 /// Set the POSIX access ACL of the file PATH names to VALUE, in its

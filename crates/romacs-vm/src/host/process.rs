@@ -580,13 +580,6 @@ pub fn eventfd() -> io::Result<crate::subprocess::endpoint::Endpoint> {
     Err(super::unavailable("Wakeup counters are"))
 }
 
-/// The C library's text for the error ERRNO (`emacs_strerror`).
-// HOST(pure): a process, user or system query
-#[must_use]
-pub fn error_text(errno: i32) -> String {
-    sys::error_text(errno)
-}
-
 /// The C library's text for the signal SIGNAL, None if it has none.
 // HOST(pure): a process, user or system query
 #[must_use]

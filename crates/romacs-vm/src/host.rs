@@ -24,6 +24,7 @@ mod blocking;
 pub mod call_deadline;
 mod clock;
 mod env;
+mod error;
 mod fs;
 mod inspect;
 mod isolate;
@@ -54,6 +55,8 @@ pub use env::{
     one_test_process, own_arguments, per_process_env, runtime_lisp, runtime_root, source_directory, take_marker,
 };
 pub(crate) use env::RUNTIME_EPOCH;
+
+pub use error::{c_error, c_number, error_text, words};
 
 pub use fs::{
     DirEntry, FsUsage, Ids, Input, Probe, ReadDir, absolute, access, canonicalize, chmod, clone_file, close_file, create_dir, create_dir_all,
@@ -89,7 +92,7 @@ pub use isolate::{catch_isolate_signals, catch_user_signals, parent_pid, pidfd_s
 pub use process::{
     Family, Priority, Processors, account_names, child, close_standard_stream, command,
     command_line_max, connect, connect_nonblocking, current_dir, current_exe, daemon, die_with_parent,
-    egid, error_text, euid, event_line, eventfd, foreign, gid, group_by_gid, group_by_name,
+    egid, euid, event_line, eventfd, foreign, gid, group_by_gid, group_by_name,
     listen, lookup_addresses, lower_priority, messages_to_stderr, os_release, pid, pidfd_open, pipe, processors, resolve,
     set_daemon, set_messages_to_stderr, set_process_name, set_umask, signal_text, sqlite_open, system_name,
     termination_signal, uid, umask, user_by_name, user_by_uid, with_signals_blocked,
