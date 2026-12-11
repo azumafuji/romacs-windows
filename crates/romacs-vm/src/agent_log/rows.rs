@@ -8,13 +8,16 @@
 //! (regardless of `ring`). Any pre-ring or stale directory derives its row
 //! directly from `manifest.json`, markers, and `journal.jsonl` mtime.
 
-use rustix::fd::OwnedFd;
+use state::{Root, open_root, read_bytes_at, statx_exists, statx_meta, statx_mtime};
+pub use state::try_lock_owner;
 use serde_json::Value as Json;
 use std::collections::HashSet;
-use std::fs::File;
 use std::hash::BuildHasher;
-use std::io::{self, Read};
+use std::io;
 use std::path::Path;
+
+#[path = "state.rs"]
+mod state;
 
 /// A nanosecond wall-clock timestamp `(seconds, nanoseconds)`.
 pub type Stamp = (i64, i64);
@@ -97,43 +100,8 @@ pub struct CandidateFilter {
     pub want_attention: bool,
 }
 
-/// Open `root` as a directory fd, or `None` when `root` does not exist.
-fn open_root(root: &Path) -> io::Result<Option<OwnedFd>> {
-    let flags = rustix::fs::OFlags::PATH | rustix::fs::OFlags::DIRECTORY | rustix::fs::OFlags::CLOEXEC;
-    // HOST(rustix::file, acquisition): open agent state root directory for relative statx and reads
-    match rustix::fs::open(root, flags, rustix::fs::Mode::empty()) {
-        Ok(fd) => Ok(Some(fd)),
-        Err(rustix::io::Errno::NOENT | rustix::io::Errno::NOTDIR) => Ok(None),
-        Err(err) => Err(io::Error::from(err)),
-    }
-}
-
-/// Read the `mtime` of `rel` under `root_fd` using `statx`, or `None` if absent.
-fn statx_mtime(root_fd: &OwnedFd, rel: &str) -> Option<Stamp> {
-    // HOST(rustix::file, pure): read session metadata mtime without opening the file
-    let st = rustix::fs::statx(root_fd, rel, rustix::fs::AtFlags::empty(), rustix::fs::StatxFlags::MTIME).ok()?;
-    Some((st.stx_mtime.tv_sec, i64::from(st.stx_mtime.tv_nsec)))
-}
-
-/// Whether `rel` exists under `root_fd`.
-fn statx_exists(root_fd: &OwnedFd, rel: &str) -> bool {
-    // HOST(rustix::file, pure): check presence of session marker file without opening it
-    rustix::fs::statx(root_fd, rel, rustix::fs::AtFlags::empty(), rustix::fs::StatxFlags::TYPE).is_ok()
-}
-
-/// Read raw bytes of `rel` under `root_fd` into `buf`, returning true on success.
-fn read_bytes_at(root_fd: &OwnedFd, rel: &str, buf: &mut Vec<u8>) -> bool {
-    let flags = rustix::fs::OFlags::RDONLY | rustix::fs::OFlags::CLOEXEC | rustix::fs::OFlags::NONBLOCK;
-    // HOST(rustix::file, acquisition): open session metadata file non-blocking relative to root fd
-    let Ok(fd) = rustix::fs::openat(root_fd, rel, flags, rustix::fs::Mode::empty()) else {
-        return false;
-    };
-    buf.clear();
-    File::from(fd).read_to_end(buf).is_ok()
-}
-
 /// Read `rel` under `root_fd` into `buf` as parsed JSON, or `None` if missing/invalid.
-fn read_json_at(root_fd: &OwnedFd, rel: &str, buf: &mut Vec<u8>) -> Option<Json> {
+fn read_json_at(root_fd: &Root, rel: &str, buf: &mut Vec<u8>) -> Option<Json> {
     read_bytes_at(root_fd, rel, buf).then(|| serde_json::from_slice(buf).ok()).flatten()
 }
 
@@ -233,7 +201,7 @@ fn host_pid_alive(host: &Json) -> bool {
 }
 
 fn read_valid_status(
-    root_fd: &OwnedFd,
+    root_fd: &Root,
     id: &str,
     manifest: &Json,
     rel: &mut String,
@@ -257,7 +225,7 @@ fn row_is_settled(settled_seq: Option<i64>, status: Option<&Json>, seen_seq: Opt
 }
 
 fn row_display_time(
-    root_fd: &OwnedFd,
+    root_fd: &Root,
     id: &str,
     manifest: &Json,
     status: Option<&Json>,
@@ -277,7 +245,7 @@ fn row_display_time(
 }
 
 fn inspect_candidate(
-    root_fd: &OwnedFd,
+    root_fd: &Root,
     id: &str,
     filter: CandidateFilter,
     rel: &mut String,
@@ -319,7 +287,7 @@ fn inspect_candidate(
 }
 
 fn status_is_attention(
-    root_fd: &OwnedFd,
+    root_fd: &Root,
     id: &str,
     status: &Json,
     host: &Json,
@@ -341,7 +309,7 @@ fn status_is_attention(
 }
 
 fn scan_chunk<S: BuildHasher + Sync>(
-    root_fd: &OwnedFd,
+    root_fd: &Root,
     ids: &[String],
     exclude: &HashSet<String, S>,
     filter: CandidateFilter,
@@ -363,7 +331,7 @@ fn scan_chunk<S: BuildHasher + Sync>(
 
 fn scan_candidates<S: BuildHasher + Sync>(
     root: &Path,
-    root_fd: &OwnedFd,
+    root_fd: &Root,
     exclude: &HashSet<String, S>,
     filter: CandidateFilter,
 ) -> io::Result<(usize, Vec<CandidateEntry>)> {
@@ -429,7 +397,7 @@ fn status_matches(manifest: &Json, status: &Json, host: &Json) -> bool {
     status.get("harness").and_then(Json::as_str) == Some(m_harness)
 }
 
-fn read_stopped_state(root_fd: &OwnedFd, id: &str, rel: &mut String, buf: &mut Vec<u8>) -> Option<&'static str> {
+fn read_stopped_state(root_fd: &Root, id: &str, rel: &mut String, buf: &mut Vec<u8>) -> Option<&'static str> {
     let path = rel_path(rel, id, "/stopped");
     statx_exists(root_fd, path).then(|| {
         if read_bytes_at(root_fd, path, buf) && buf.as_slice() == b"reaped" { "idle" } else { "ended" }
@@ -437,7 +405,7 @@ fn read_stopped_state(root_fd: &OwnedFd, id: &str, rel: &mut String, buf: &mut V
 }
 
 fn derive_state(
-    root_fd: &OwnedFd,
+    root_fd: &Root,
     id: &str,
     manifest: &Json,
     valid: Option<&(Json, Json)>,
@@ -526,7 +494,7 @@ fn manifest_parent(manifest: &Json) -> Option<&str> {
 
 fn read_dir_row(
     root: &Path,
-    root_fd: &OwnedFd,
+    root_fd: &Root,
     id: &str,
     parent_filter: Option<&str>,
     rel: &mut String,
@@ -630,14 +598,6 @@ pub fn read_all<S: BuildHasher + Sync>(root: &Path, parent: Option<&str>, exclud
     }).into_iter().flatten().collect();
     sort_rows_desc(&mut rows);
     Ok(rows)
-}
-
-/// Read `(mtime, ino, size)` of `rel` under `root_fd` in one `statx` call.
-fn statx_meta(root_fd: &OwnedFd, rel: &str) -> Option<(Stamp, u64, u64)> {
-    let mask = rustix::fs::StatxFlags::MTIME | rustix::fs::StatxFlags::INO | rustix::fs::StatxFlags::SIZE;
-    // HOST(rustix::file, pure): read session metadata mtime, inode and size without opening the file
-    let st = rustix::fs::statx(root_fd, rel, rustix::fs::AtFlags::empty(), mask).ok()?;
-    Some(((st.stx_mtime.tv_sec, i64::from(st.stx_mtime.tv_nsec)), st.stx_ino, st.stx_size))
 }
 
 const WATCHED_SUFFIXES: [&str; 6] = [
@@ -746,26 +706,6 @@ pub fn find_requested<S: BuildHasher>(
         }
     }
     Ok(None)
-}
-
-/// Acquire a non-blocking exclusive `flock` on `root/owner.lock` (`0o600`).
-/// Returns `Ok(Some(file))` when acquired, or `Ok(None)` when another process holds it.
-///
-/// # Errors
-/// Returns an I/O error if `root` cannot be created or `owner.lock` cannot be opened.
-pub fn try_lock_owner(root: &Path) -> io::Result<Option<File>> {
-    // HOST(std::fs, escape): ensure agents state root exists before opening owner.lock
-    std::fs::create_dir_all(root)?;
-    let lock_path = root.join("owner.lock");
-    let flags = rustix::fs::OFlags::RDWR | rustix::fs::OFlags::CREATE | rustix::fs::OFlags::CLOEXEC;
-    let mode = rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR;
-    // HOST(rustix::file, acquisition): open agents state root owner.lock for exclusive flock
-    let fd = rustix::fs::open(&lock_path, flags, mode).map_err(io::Error::from)?;
-    match rustix::fs::flock(&fd, rustix::fs::FlockOperation::NonBlockingLockExclusive) {
-        Ok(()) => Ok(Some(File::from(fd))),
-        Err(rustix::io::Errno::WOULDBLOCK) => Ok(None),
-        Err(err) => Err(io::Error::from(err)),
-    }
 }
 
 #[cfg(test)]

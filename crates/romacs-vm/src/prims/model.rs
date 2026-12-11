@@ -256,11 +256,30 @@ fn check_parent_not_symlink(path: &Path, err_msg: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// A model's file, opened without following a link in its place, and without
+/// waiting for a writer should it be a FIFO.
+#[cfg(unix)]
+fn open_plain(path: &Path) -> std::io::Result<crate::host::Input> {
+    crate::host::open_input(path, libc::O_NONBLOCK | libc::O_NOFOLLOW)
+}
+
+/// A model's file: refused, as nothing opens one here yet with the promise
+/// that no link was followed.
+#[cfg(windows)]
+fn open_plain(_: &Path) -> std::io::Result<crate::host::Input> {
+    Err(crate::host::unavailable("Model files are"))
+}
+
+/// What ERROR refuses, in its own words, when it is a refusal of this system.
+fn refusal(error: &std::io::Error) -> Option<String> {
+    (error.kind() == std::io::ErrorKind::Unsupported).then(|| error.to_string())
+}
+
 fn read_manifest_bytes(path: &Path) -> Result<(Vec<u8>, String), String> {
     let err = || "Model scene must be a local JSON file below 64 KiB".to_owned();
     check_parent_not_symlink(path, "Model scene must be a local JSON file below 64 KiB")?;
     let mut input =
-        crate::host::open_input(path, libc::O_NONBLOCK | libc::O_NOFOLLOW).map_err(|_| err())?;
+        open_plain(path).map_err(|e| refusal(&e).unwrap_or_else(err))?;
     let stat = input.stat().map_err(|_| err())?;
     if !stat.file_type().is_file() || stat.len() > MAX_MANIFEST_BYTES as u64 {
         return Err(err());
@@ -329,8 +348,8 @@ fn read_and_parse_obj(
     cancelled: &dyn Fn() -> bool,
 ) -> Result<(ObjMesh, String), ModelOpError> {
     let unavailable = || ModelOpError::Invalid(format!("Asset file unavailable: {}", path.display()));
-    let mut input = crate::host::open_input(path, libc::O_NONBLOCK | libc::O_NOFOLLOW)
-        .map_err(|_| unavailable())?;
+    let mut input = open_plain(path)
+        .map_err(|e| refusal(&e).map_or_else(unavailable, ModelOpError::Invalid))?;
     let stat = input.stat().map_err(|_| unavailable())?;
     if !stat.file_type().is_file() {
         return Err(unavailable());

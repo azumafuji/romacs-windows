@@ -11,6 +11,7 @@
 
 use std::fs::File;
 use std::io;
+#[cfg(unix)]
 use std::os::unix::fs::FileExt;
 
 /// How much a reader asks the file for at once; framing a longer line
@@ -67,10 +68,32 @@ pub(crate) struct Keep {
 /// Read LEN bytes of FILE at AT, counting them in READ.
 fn read_at(file: &File, at: u64, len: u64, read: &mut u64) -> io::Result<Vec<u8>> {
     let mut bytes = vec![0; usize::try_from(len).map_err(|_| io::Error::from(io::ErrorKind::OutOfMemory))?];
+    #[cfg(unix)]
     // HOST(pure): a positional read of a harness log the caller opened
     file.read_exact_at(&mut bytes, at)?;
+    #[cfg(windows)]
+    read_exact_at(file, &mut bytes, at)?;
     *read += len;
     Ok(bytes)
+}
+
+/// Fill BYTES from FILE at AT, as Unix's std does: the file's own place,
+/// which each read moves, is nobody's.
+#[cfg(windows)]
+fn read_exact_at(file: &File, mut bytes: &mut [u8], mut at: u64) -> io::Result<()> {
+    use std::os::windows::fs::FileExt;
+    while !bytes.is_empty() {
+        match file.seek_read(bytes, at) {
+            Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
+            Ok(n) => {
+                bytes = &mut bytes[n..];
+                at += n as u64;
+            }
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
 }
 
 /// Whether the byte just before END in FILE is a newline, counted in READ.

@@ -5,7 +5,6 @@
 //! already inside.
 
 use std::collections::HashSet;
-use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
 /// The names of the entries under ROOT, sorted, each relative to ROOT,
@@ -18,16 +17,37 @@ pub(crate) fn entries(root: &Path) -> std::io::Result<Vec<String>> {
     Ok(found)
 }
 
+/// What tells one directory from another: its device and inode.
+#[cfg(unix)]
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct Identity(u64, u64);
+
+/// What tells one directory from another: its path with no link left in it.
+#[cfg(windows)]
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct Identity(std::path::PathBuf);
+
+#[cfg(unix)]
+fn identity(dir: &Path) -> std::io::Result<Identity> {
+    use std::os::unix::fs::MetadataExt;
+    crate::host::metadata(dir).map(|meta| Identity(meta.dev(), meta.ino()))
+}
+
+#[cfg(windows)]
+fn identity(dir: &Path) -> std::io::Result<Identity> {
+    crate::host::canonicalize(dir).map(Identity)
+}
+
 /// DIR's entries under PREFIX into FOUND.  ANCESTORS are the directories
-/// the walk is inside, by device and inode, so a link back to one of them
+/// the walk is inside, by their identity, so a link back to one of them
 /// is not followed.
-fn walk(dir: &Path, prefix: &str, ancestors: &mut HashSet<(u64, u64)>, found: &mut Vec<String>, top: bool) -> std::io::Result<()> {
-    let identity = match crate::host::metadata(dir) {
-        Ok(meta) => (meta.dev(), meta.ino()),
+fn walk(dir: &Path, prefix: &str, ancestors: &mut HashSet<Identity>, found: &mut Vec<String>, top: bool) -> std::io::Result<()> {
+    let identity = match identity(dir) {
+        Ok(identity) => identity,
         Err(e) if top => return Err(e),
         Err(_) => return Ok(()),
     };
-    if !ancestors.insert(identity) {
+    if !ancestors.insert(identity.clone()) {
         return Ok(());
     }
     let walked = entries_of(dir, prefix, ancestors, found, top);
@@ -35,7 +55,7 @@ fn walk(dir: &Path, prefix: &str, ancestors: &mut HashSet<(u64, u64)>, found: &m
     walked
 }
 
-fn entries_of(dir: &Path, prefix: &str, ancestors: &mut HashSet<(u64, u64)>, found: &mut Vec<String>, top: bool) -> std::io::Result<()> {
+fn entries_of(dir: &Path, prefix: &str, ancestors: &mut HashSet<Identity>, found: &mut Vec<String>, top: bool) -> std::io::Result<()> {
     let listing = match crate::host::read_dir(dir) {
         Ok(listing) => listing,
         Err(e) if top => return Err(e),
