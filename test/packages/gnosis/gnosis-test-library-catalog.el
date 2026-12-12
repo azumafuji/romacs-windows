@@ -258,6 +258,8 @@
   (gnosis-test-library--with-vault
     (let* ((pdf (gnosis-test-library--pdf (expand-file-name "three.pdf" docs) 3))
            (id (plist-get (gnosis-library-add pdf) :id)))
+      (should-error (gnosis-library-open id 4) :type 'user-error)
+      (should-not (get-file-buffer pdf))
       (with-current-buffer (gnosis-library-open id 3)
         (should (derived-mode-p 'documents-mode))
         (should (equal buffer-file-name pdf))

@@ -46,6 +46,7 @@
 (require 'gnosis-sqlite)
 (require 'gnosis-nodes)
 
+(declare-function gnosis-lecture--check-page "gnosis-lecture" (file page))
 (declare-function documents-goto-page "documents" (page &optional y center))
 
 (defgroup gnosis-library nil
@@ -363,16 +364,16 @@ document labels them."
     (unless (and file (file-readable-p file))
       (user-error "Document of %s is missing at %s; use `gnosis-library-relocate'"
                   (plist-get source :title) file))
-    (when (and page (not (and (integerp page) (> page 0))))
-      (user-error "Page must be a positive integer: %S" page))
-    ;; The viewer claims document files through `find-file-viewer-functions'.
-    (require 'documents nil t)
+    (when page
+      (require 'gnosis-lecture)
+      (gnosis-lecture--check-page file page))
+    (require 'documents)
     (pop-to-buffer (find-file-noselect file))
     (when page
-      (if (derived-mode-p 'documents-mode)
-          (documents-goto-page page)
-        (message "%s is not shown as a document; page %d not opened"
-                 (file-name-nondirectory file) page)))
+      (unless (and (derived-mode-p 'documents-mode) buffer-file-name
+                   (file-equal-p buffer-file-name file))
+        (user-error "Cannot show page %d of %s in this buffer" page file))
+      (documents-goto-page page))
     (current-buffer)))
 
 ;;;; Reading arguments
