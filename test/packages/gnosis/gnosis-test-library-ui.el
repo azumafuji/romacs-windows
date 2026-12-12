@@ -310,11 +310,17 @@ the title follows a stretch, never the mark's drawn width."
       (should (= slot (gnosis-test-library-ui--column "unreadable")))
       (dolist (title '("Anatomy" "Physiology" "Histology"))
         (gnosis-test-library-ui--column title)
-        (should (equal '(space :align-to 3) (get-text-property (+ 2 (line-beginning-position)) 'display))))
+        (should (equal '(space :align-to 5) (get-text-property (+ 2 (line-beginning-position)) 'display))))
       (setq gnosis-test-library-ui--statuses nil)
       (gnosis-library-ui--draw 114)
       (should (= tags (gnosis-test-library-ui--column "physiology")))
       (should (= slot (gnosis-test-library-ui--column "Guyton"))))))
+
+(ert-deftest gnosis-test-library-ui-progress ()
+  (cl-letf (((symbol-function 'gnosis-library-index-progress) (lambda (_id) '(128 600))))
+    (let ((row '(:id "x" :kind source :status pending :note "indexing…")))
+      (should (string-search "indexing 128/600" (gnosis-library-ui--line row 114)))
+      (should (text-property-not-all 0 114 'romacs-list-live nil (gnosis-library-ui--line row 114))))))
 
 (ert-deftest gnosis-test-library-ui-empty-highlights-nothing ()
   "An empty list highlights no line; once it fills, its row is highlighted."

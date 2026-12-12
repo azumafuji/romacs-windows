@@ -38,7 +38,7 @@
   "Name of the buffer showing the Gnosis library.")
 
 (defcustom gnosis-library-ui-status-marks
-  '((ready . "✔") (pending . "◌") (stale . "↻") (unindexed . "○")
+  '((ready . "✔") (pending . "○") (stale . "↻") (unindexed . "○")
     (missing . "!") (failed . "✗"))
   "The mark each index status shows in the sources' gutter.
 Keep each mark one column wide: every title starts after it."
@@ -237,11 +237,15 @@ the exceptions say what is wrong and the command that mends it.")
 (defun gnosis-library-ui--cell-byline (row)
   "ROW's status note when it needs action, a failure's full error on
 hover; else its author.  One slot, so a note never moves with its title."
-  (if-let* ((note (plist-get row :note)))
-      (if-let* ((error (plist-get row :error)))
-          (propertize note 'help-echo error)
-        note)
-    (gnosis-library-ui--cell-author row)))
+  (let* ((note (plist-get row :note))
+         (progress (and (eq (plist-get row :status) 'pending)
+                        (gnosis-library-index-progress (plist-get row :id)))))
+    (cond (progress (propertize (format "indexing %d/%d" (car progress) (cadr progress))
+                                'face 'gnosis-library-ui-pending))
+          (note (propertize note 'help-echo (plist-get row :error)))
+          (t (gnosis-library-ui--cell-author row)))))
+
+(put 'gnosis-library-ui--cell-byline 'romacs-list-live t)
 
 (defun gnosis-library-ui--cell-title (row)
   "ROW's title, and its edition when known."
@@ -294,7 +298,7 @@ no column moves as indexing starts or ends."
   "LINE with the space after its mark stretched to the title's column, so
 a mark the font draws narrower or wider never moves the title."
   (when (and (> (length line) 2) (eq (aref line 2) ?\s))
-    (put-text-property 2 3 'display '(space :align-to 3) line))
+    (put-text-property 2 3 'display '(space :align-to 5) line))
   line)
 
 (defun gnosis-library-ui--spill (columns row)
@@ -333,7 +337,7 @@ their place."
   (pcase (plist-get row :kind)
     ('source (gnosis-library-ui--align-title
               (romacs-list-cells (gnosis-library-ui--spill (gnosis-library-ui--source-columns width) row)
-                                 row width " ")))
+                                 row width " " (eq (plist-get row :status) 'pending))))
     ('group (gnosis-library-ui--group-line row width))
     ('hit (romacs-list-cells (list (cons #'gnosis-library-ui--cell-page 10)
                                    (cons #'gnosis-library-ui--cell-snippet 'fill))

@@ -10,12 +10,15 @@
   (let ((attrs (and (file-regular-p file) (file-attributes file))))
     (and attrs (format "%s:%s:%s" (nth 7 attrs) (nth 5 attrs) file))))
 
-(defun gnosis-library--extract (db file)
+(defun gnosis-library--extract (db file key)
   (let* ((pages (plist-get (romacs-document-query file nil '(info)) :pages))
          (labels (romacs-document-query file nil '(labels)))
+         (step (max 1 (/ pages 20)))
          (page 1))
     (sqlite-execute db "CREATE TEMP TABLE extracted(page INTEGER PRIMARY KEY, label, body)")
     (while (<= page pages)
+      (when (and (>= pages 10) (zerop (% (1- page) step)))
+        (isolate-send 'parent (list 'gnosis-library-progress key (1- page) pages)))
       (let ((body (romacs-document-query file nil (list 'text page))))
         (sqlite-execute db "INSERT INTO extracted VALUES(?,?,?)"
                         (vector page (car labels) body)))
@@ -42,7 +45,7 @@
         (progn
           (sqlite-execute db "PRAGMA busy_timeout=10000")
           (sqlite-select db "PRAGMA journal_mode=WAL")
-          (let ((count (gnosis-library--extract db file)))
+          (let ((count (gnosis-library--extract db file (cons cache id))))
             (sqlite-execute db "BEGIN IMMEDIATE")
             (unless (equal stamp (gnosis-library--file-stamp file))
               (error "Document changed while indexing %s" file))

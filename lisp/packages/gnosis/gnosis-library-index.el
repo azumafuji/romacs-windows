@@ -15,12 +15,14 @@
   "Directory for rebuildable search indexes containing extracted page text."
   :type 'directory :group 'gnosis)
 
+(cl-defstruct gnosis-library--job future request progress)
+
 (defvar gnosis-library--jobs (make-hash-table :test #'equal))
 (defvar gnosis-library-index-hook nil
   "Functions called with the source ID when a library job finishes.")
 
 (defun gnosis-library--index-file ()
-  (expand-file-name (concat (secure-hash 'sha256 (file-truename gnosis-nodes-dir)) ".sqlite")
+  (expand-file-name (concat (secure-hash 'sha256 (directory-file-name (file-truename gnosis-nodes-dir))) ".sqlite")
                     gnosis-library-index-directory))
 
 (defun gnosis-library--stamp (file)
@@ -30,8 +32,22 @@
   (isolate-spawn 'gnosis-library--build cache id (file-truename file) stamp
                  :require '(gnosis-library-worker) :name "Gnosis library"))
 
+(defun gnosis-library--progress (sender message)
+  (when (eq (car-safe message) 'gnosis-library-progress)
+    (let ((job (gethash (nth 1 message) gnosis-library--jobs)))
+      (when (and (gnosis-library--job-p job)
+                 (eq sender (isolate-future-isolate (gnosis-library--job-future job))))
+        (setf (gnosis-library--job-progress job) (nthcdr 2 message))))))
+
+(add-hook 'isolate-message-functions #'gnosis-library--progress)
+
+(defun gnosis-library-index-progress (id)
+  "Return (PAGES-DONE TOTAL) for source ID while indexing, when known."
+  (let ((job (gethash (cons (gnosis-library--index-file) id) gnosis-library--jobs)))
+    (when (gnosis-library--job-p job) (gnosis-library--job-progress job))))
+
 (defun gnosis-library--finish (key stamp future)
-  (let ((request (cdr (gethash key gnosis-library--jobs))))
+  (let ((request (gnosis-library--job-request (gethash key gnosis-library--jobs))))
     (remhash key gnosis-library--jobs)
     (condition-case err
         (if (equal stamp (cdr request))
@@ -43,7 +59,7 @@
 (defun gnosis-library--start (key request)
   (let* ((stamp (cdr request))
          (future (gnosis-library--spawn (car key) (cdr key) (car request) stamp)))
-    (puthash key (cons future request) gnosis-library--jobs)
+    (puthash key (make-gnosis-library--job :future future :request request) gnosis-library--jobs)
     (isolate-on-done future (lambda (done) (gnosis-library--finish key stamp done)))))
 
 (defun gnosis-library-index (id)
@@ -56,8 +72,10 @@ request runs after the active job so an old index cannot overwrite it."
          (file (plist-get (gnosis-library-source id) :file))
          (stamp (gnosis-library--stamp file)))
     (unless stamp (user-error "Missing library source %s" id))
-    (if (consp job)
-        (progn (setcdr job (cons file stamp)) (car job))
+    (if (gnosis-library--job-p job)
+        (progn
+          (setf (gnosis-library--job-request job) (cons file stamp))
+          (gnosis-library--job-future job))
       (make-directory (file-name-directory cache) t)
       (gnosis-library--start key (cons file stamp)))))
 
