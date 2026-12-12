@@ -429,6 +429,11 @@ it cannot be asked) to ANSWER."
                   "No agent account is enabled")))
 
 ;;;###autoload
+(put 'romacs-agent-refresh-models 'completion-predicate
+     (lambda (_command _buffer)
+       (or (not (fboundp 'romacs-agent--providers)) (romacs-agent--providers))))
+
+;;;###autoload
 (defun romacs-agent-refresh-models (&optional done)
   "Re-probe every enabled agent account for its available models now,
 bypassing `romacs-agent-models-refresh-interval', and update the cached

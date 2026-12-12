@@ -329,6 +329,21 @@ executable there running the shell SCRIPT; BINDINGS, of `let*', see them."
       (let ((romacs-agent-models-refresh-interval nil))
         (should-not (romacs-agent--models-due (list instance) (make-hash-table :test #'equal)))))))
 
+(ert-deftest romacs-agent-models-refresh-completion-follows-provider-configuration ()
+  (with-temp-buffer
+    (let* ((providers '(("codex" . "~/.codex")))
+           (romacs-agent-machines nil)
+           (romacs-agent-providers providers)
+           (offered (lambda () (command-completion-default-include-p
+                                'romacs-agent-refresh-models (current-buffer)))))
+      (should (funcall offered))
+      (let ((romacs-agent-machines (list (list (system-name) :providers nil))))
+        (should-not (funcall offered)))
+      (let ((romacs-agent-providers nil))
+        (should-not (funcall offered))
+        (let ((romacs-agent-machines (list (list (system-name) :providers providers))))
+          (should (funcall offered)))))))
+
 (ert-deftest romacs-agent-models-refresh-models-command-bypasses-ttl ()
   (romacs-agent-models-tests--with
       (format "read a; read b; read c\necho '{\"id\":\"initialize:1\",\"result\":{}}'\necho '%s'\nexec sleep 60\n"
