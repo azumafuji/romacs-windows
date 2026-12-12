@@ -1,7 +1,8 @@
 //! Capacity-bounded command transport with CPU-only startup extraction.
 //! Shutdown is one independent coalescing bit; len includes that pending bit.
 //! A paint replaces a paint not yet taken (the newest frame is what draws),
-//! and carries the key it replaced (`PaintScene::input`).
+//! and carries the key it replaced (`PaintScene::input`). The primary frame
+//! may queue its one paint even when the ordinary slots are all in use.
 //!
 //! Deferred startup already applies window/configuration/clipboard commands
 //! ahead of staged GPU work. Extract the same commands without moving or
@@ -90,19 +91,19 @@ pub(crate) fn command_channel(capacity: usize) -> (CommandSender, CommandReceive
 
 impl CommandSender {
     pub fn try_send(&self, command: RenderCommand) -> Result<(), TrySendError<RenderCommand>> {
-        self.try_send_within(command, self.shared.capacity)
+        self.admit(command, None).map(drop)
     }
     /// As `try_send`, but `Full` once LIMIT commands wait: a producer that
     /// must leave the rest of the channel to others.
     pub fn try_send_within(&self, command: RenderCommand, limit: usize) -> Result<(), TrySendError<RenderCommand>> {
-        self.admit(command, limit).map(drop)
+        self.admit(command, Some(limit.min(self.shared.capacity))).map(drop)
     }
     /// As `try_send`: a pointer capture still queued that COMMAND, a later
     /// one, supersedes, if any; it is never taken.
     pub fn try_send_superseding(&self, command: RenderCommand) -> Result<Option<RenderCommand>, TrySendError<RenderCommand>> {
-        self.admit(command, self.shared.capacity)
+        self.admit(command, None)
     }
-    fn admit(&self, mut command: RenderCommand, limit: usize) -> Result<Option<RenderCommand>, TrySendError<RenderCommand>> {
+    fn admit(&self, mut command: RenderCommand, limit: Option<usize>) -> Result<Option<RenderCommand>, TrySendError<RenderCommand>> {
         let mut pending = self.shared.pending.lock().unwrap();
         if !pending.receiver_alive {
             return Err(TrySendError::Disconnected(command));
@@ -117,11 +118,18 @@ impl CommandSender {
             // what was sent since, so its producer never waits for drawing
             // and the renderer draws each frame's newest.  Another frame's
             // paint is never replaced.
-            let superseded = paint_frame(&command)
+            let frame = paint_frame(&command);
+            let superseded = frame
                 .and_then(|frame| pending.queue.iter().position(|queued| paint_frame(queued) == Some(frame)));
-            if !exempt_from_capacity(&command)
-                && pending.queue.len() - usize::from(superseded.is_some()) >= limit.min(self.shared.capacity)
-            {
+            // The assets ahead of the editor's paint can fill the queue.
+            // Keep room for that one paint. Replacing a paint adds no
+            // entry, even above capacity. A producer's own limit still holds.
+            let full = match limit {
+                Some(limit) => pending.queue.len() - usize::from(superseded.is_some()) >= limit,
+                None => pending.queue.len() >= self.shared.capacity && superseded.is_none()
+                    && frame != Some(crate::paint_host::INITIAL_FRAME),
+            };
+            if full && !exempt_from_capacity(&command) {
                 return Err(TrySendError::Full(command));
             }
             if let Some(index) = superseded { carry_input(pending.queue.remove(index), &mut command); }

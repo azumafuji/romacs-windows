@@ -460,25 +460,63 @@ fn exempt_commands_stay_bounded_and_keep_their_effect() {
     assert_eq!(queued, ["1:[0.99, 0.5]", "2:[0.3, 0.3]", "1:[-1.0, 0.7]", "destroy"]);
 }
 
+fn paint_for(frame: u64, width: f32, input: bool) -> RenderCommand {
+    use romacs_display_protocol::{DisplayFrameId, FrameGlyphBuffer, types::Color};
+    let mut buffer = FrameGlyphBuffer::with_size(width, 10.0);
+    crate::render_thread::place_frame(&mut buffer, DisplayFrameId::new(frame), DisplayFrameId::new(0), 0.0, 0.0, 0, 0.0, Color::BLACK, 1.0);
+    RenderCommand::Paint(Box::new(crate::thread_comm::PaintScene { input, ..buffer.into() }))
+}
+
+#[test]
+fn the_primary_paint_survives_a_saturated_channel() {
+    let (tx, rx) = command_channel(1);
+    let primary = crate::paint_host::INITIAL_FRAME;
+    tx.try_send(asset(7)).unwrap();
+    assert!(matches!(tx.try_send_within(paint_for(primary, 10.0, true), 1), Err(TrySendError::Full(_))));
+    tx.try_send(paint_for(primary, 10.0, true)).unwrap();
+    tx.try_send(RenderCommand::Window(WindowCommand::SetFrameAlpha { frame: primary, alpha: [0.5, 0.5], limit: 0.0 })).unwrap();
+    for width in 11_u16..=50 {
+        tx.try_send(paint_for(primary, f32::from(width), false)).unwrap();
+    }
+    assert!(matches!(tx.try_send(paint_for(primary + 1, 10.0, false)), Err(TrySendError::Full(_))));
+    assert!(matches!(tx.try_send(asset(2)), Err(TrySendError::Full(_))));
+    assert_eq!(rx.len(), 3);
+    assert_eq!(asset_id(rx.try_recv().unwrap()), IMAGE_7);
+    assert!(matches!(rx.try_recv().unwrap(), RenderCommand::Window(WindowCommand::SetFrameAlpha { .. })));
+    let RenderCommand::Paint(scene) = rx.try_recv().unwrap() else { panic!("missing primary paint") };
+    assert!(scene.input);
+    assert_eq!(scene.root.width.to_bits(), 50.0_f32.to_bits());
+}
+
+#[test]
+fn the_primary_paint_leaves_other_mailboxes_replaceable() {
+    let (tx, rx) = command_channel(1);
+    let primary = crate::paint_host::INITIAL_FRAME;
+    let other = primary + 1;
+    tx.try_send(paint_for(other, 10.0, true)).unwrap();
+    tx.try_send(paint_for(primary, 20.0, false)).unwrap();
+    assert!(matches!(tx.try_send_within(paint_for(other, 30.0, false), 1), Err(TrySendError::Full(_))));
+    tx.try_send(paint_for(other, 40.0, false)).unwrap();
+    assert_eq!(rx.len(), 2);
+    assert_eq!(paint_frame(&rx.try_recv().unwrap()), Some(primary));
+    assert_eq!(paint_frame(&rx.try_recv().unwrap()), Some(other));
+    drop(rx);
+    assert!(matches!(tx.try_send(paint_for(primary, 50.0, false)), Err(TrySendError::Disconnected(_))));
+}
+
 /// The mailbox is per top-level frame: a paint replaces an unread paint of
 /// its own frame only, never another frame's.
 #[test]
 fn a_paint_replaces_only_its_own_frames_unread_paint() {
-    use romacs_display_protocol::{DisplayFrameId, FrameGlyphBuffer, types::Color};
-    let paint = |frame: u64, width: f32| {
-        let mut buffer = FrameGlyphBuffer::with_size(width, 10.0);
-        crate::render_thread::place_frame(&mut buffer, DisplayFrameId::new(frame), DisplayFrameId::new(0), 0.0, 0.0, 0, 0.0, Color::BLACK, 1.0);
-        RenderCommand::Paint(Box::new(buffer.into()))
-    };
     let drawn = |command: RenderCommand| match command {
         RenderCommand::Paint(scene) => (scene.root.frame_placement.frame().get(), scene.root.width as u32),
         _ => panic!("not a paint"),
     };
     let (sender, receiver) = command_channel(8);
-    sender.try_send(paint(1, 100.0)).unwrap();
-    sender.try_send(paint(2, 200.0)).unwrap();
-    sender.try_send(paint(1, 110.0)).unwrap();
-    sender.try_send(paint(2, 210.0)).unwrap();
+    sender.try_send(paint_for(1, 100.0, false)).unwrap();
+    sender.try_send(paint_for(2, 200.0, false)).unwrap();
+    sender.try_send(paint_for(1, 110.0, false)).unwrap();
+    sender.try_send(paint_for(2, 210.0, false)).unwrap();
     let order: Vec<_> = std::iter::from_fn(|| receiver.try_recv().ok()).map(drawn).collect();
     assert_eq!(order, [(1, 110), (2, 210)], "each frame's newest, in the order sent");
 }
