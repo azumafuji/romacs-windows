@@ -400,13 +400,10 @@ database is not made, and the selected window and current buffer stay."
 (ert-deftest documents-agent-file-default-page-is-where-it-was-left ()
   (documents-tests--with-pdf file
     (documents-store-visit (documents-store-identity file) file "Book" 3)
-    (let ((database documents-database))
-      (unwind-protect
-          (let ((documents-database (make-temp-file "documents-tests-none-")))
-            (delete-file documents-database)
-            (documents-tests--untouched file
-              (should (= 1 (gethash "page" (aref (gethash "pages" (romacs-agent-documents--read (documents-tests--arguments "file" file))) 0))))))
-        (setq documents-database database)))
+    (let ((documents-database (make-temp-file "documents-tests-none-")))
+      (delete-file documents-database)
+      (documents-tests--untouched file
+        (should (= 1 (gethash "page" (aref (gethash "pages" (romacs-agent-documents--read (documents-tests--arguments "file" file))) 0))))))
     (should (= 3 (gethash "page" (aref (gethash "pages" (romacs-agent-documents--read (documents-tests--arguments "file" file))) 0))))
     (should-not (find-buffer-visiting file))
     (let ((buffer (find-file-noselect file)))
