@@ -148,26 +148,41 @@ impl Leaf<'_> {
     }
 
     /// A round of the wait for query ID: a quit taken gives it up, an
-    /// answer in ends it, else a park on its ticket, quittable where a
-    /// quit can be taken (else it would wake for a press it cannot take).
+    /// answer in ends it, else a park on its ticket.
     fn document_round(&mut self, id: u64) -> Next {
-        if let Err(fault) = self.vm.quit_fault() {
-            self.vm.owner_turns.documents.give_up(id);
-            return Err(fault);
-        }
+        let active = match self.document_look() {
+            Ok(active) => active,
+            Err(fault) => {
+                self.vm.owner_turns.documents.give_up(id);
+                return Err(fault);
+            }
+        };
         if let Some(answer) = self.vm.owner_turns.documents.answer(id) {
             return answer.map(|answer| Step::Done(self.doc_answer(answer))).map_err(|err| self.document_host_fault(err));
         }
         let Some(fd) = self.vm.owner_turns.documents.fd(id) else {
             return Err(error("Document query lost its ticket"));
         };
-        let [_, inhibit, _] = self.vm.quit_variables();
-        let active = inhibit == Value::NIL && self.vm.native_quit_reached();
         let quit = if active { Quit::Due } else { Quit::Never };
         let id_value = Value::integer(i64::try_from(id).map_err(|_| error("Document query ids exhausted"))?).map_err(Fault::Error)?;
         let saved = self.step_vec(&[id_value]);
         let wait = WaitRecord::child(vec![(fd, libc::POLLIN)], None, quit, active).at("document");
         Ok(Step::Park { wait: Box::new(wait), then: document_polled, saved })
+    }
+
+    /// The wait's look at its quit before it parks, as call-process's
+    /// (`native_poll_child`): a stopping session, a C-g, a forced quit or
+    /// a debug event, the call's budget spent. Ok(whether a press ends the
+    /// wait): wherever a quit can be taken, `inhibit-quit` or not, since a
+    /// press it holds is taken into `quit-flag` at the next look and wakes
+    /// no further wait, while a forced quit or debug event still must.
+    fn document_look(&mut self) -> R<bool> {
+        let vm = &mut *self.vm;
+        let outer = std::mem::replace(&mut vm.mutator.native_quit, true);
+        let (quit, _) = vm.native_poll_child();
+        let active = vm.native_quit_reached();
+        vm.mutator.native_quit = outer;
+        quit.map_or(Ok(active), Err)
     }
 
     fn document_host_fault(&mut self, err: crate::document_host::DocumentHostError) -> Fault {

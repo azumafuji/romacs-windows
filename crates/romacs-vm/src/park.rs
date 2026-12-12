@@ -180,11 +180,13 @@ impl Vm {
         let mut turn = self.owner_turns.waiting.remove(&id).expect("looked up above");
         let outer = self.mutator.quit.busy_state();
         let busy = turn.busy.take();
+        let call_deadline = turn.call_deadline.take();
         self.record_buried(&turn);
         let own = turn.selection;
         // The one quit signal goes back to the turn, in place before its state is.
         std::mem::swap(&mut turn.mutator.quit, &mut self.mutator.quit);
         self.put_turn(turn);
+        if let Some(deadline) = call_deadline { crate::host::call_deadline::resume(self.mutator.quit.clone(), deadline); }
         // It runs in its own window again, the user's selection kept to give
         // back; that window is the one it may park in (`turn_blocks_at`).
         // With its window gone and none to stand in, it wakes as a C-g does,
@@ -280,6 +282,9 @@ impl Vm {
         let variables = self.turn_command_variables();
         let bindings = self.park_bindings(0)?;
         let mut turn = self.take_turn(bindings, current, variables, Some(&record));
+        // The call's deadline goes with the turn, and wakes it.
+        turn.call_deadline = crate::host::call_deadline::suspend(&self.mutator.quit);
+        let deadline = [record.deadline, turn.call_deadline.map(|d| d.at())].into_iter().flatten().min();
         self.swap_out_selection();
         // The process's signals stay with the state that runs: the one quit
         // signal, held by it alone (a second holder reads as a host sharing
@@ -293,7 +298,7 @@ impl Vm {
         self.owner_turns.waiting.insert(id, turn);
         Ok(Some(match record.buffer {
             Some(buffer) => Wait::Buffer(buffer),
-            None => Wait::Poll { fds: record.fds, deadline: record.deadline },
+            None => Wait::Poll { fds: record.fds, deadline },
         }))
     }
 }

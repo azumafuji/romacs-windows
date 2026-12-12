@@ -81,13 +81,32 @@ fn serial() -> MutexGuard<'static, ()> {
 }
 
 fn vm() -> Vm {
+    vm_signalled().0
+}
+
+/// A VM and the quit signal its host shares, busy with a command.
+fn vm_signalled() -> (Vm, Arc<romacs_vm::QuitSignal>) {
     host();
     let mut vm = Vm::new();
     vm.install_lisp_prelude().unwrap();
-    vm.share_quit_signal(Arc::new(romacs_vm::QuitSignal::new()));
+    let signal = Arc::new(romacs_vm::QuitSignal::new());
+    vm.share_quit_signal(signal.clone());
     vm.enter_busy();
     text(&mut vm, "(put 'document-error 'error-conditions '(document-error error))");
-    vm
+    (vm, signal)
+}
+
+/// On another thread, once the engine has question NAME: AT_START, then,
+/// should the wait never end, NAME released after a while, so a wait that
+/// misses AT_START answers instead of hanging the test.
+fn meanwhile(name: &'static str, at_start: impl FnOnce() + Send + 'static) -> std::thread::JoinHandle<()> {
+    std::thread::spawn(move || {
+        host().until("the question", |s| s.started.contains(name));
+        at_start();
+        let seen = host().state.lock().unwrap();
+        let (_seen, waited) = host().changed.wait_timeout_while(seen, Duration::from_secs(3), |s| !s.cancelled.contains(name)).unwrap();
+        if waited.timed_out() { host().release(name); }
+    })
 }
 
 fn text(vm: &mut Vm, form: &str) -> String {
@@ -152,6 +171,68 @@ fn a_vm_dropped_with_a_turn_parked_gives_its_question_up() {
     host().until("the question", |s| s.started.contains("dropped"));
     drop(vm);
     host().until("the question given up", |s| s.cancelled.contains("dropped"));
+}
+
+/// A wait made in place (no turn to park) ends when the window closes
+/// under it, giving its question up, rather than waking at once forever.
+#[test]
+fn a_closing_session_ends_a_wait_made_in_place() {
+    let _serial = serial();
+    let (mut vm, signal) = vm_signalled();
+    let closer = meanwhile("closed", move || signal.close_terminal());
+    let ended = vm.eval_source(r#"(condition-case nil (romacs-document-query "gate:closed" nil '(info)) (quit 'quit))"#)
+        .and_then(romacs_vm::Local::display);
+    closer.join().unwrap();
+    assert!(ended.as_deref().map_or(true, |v| v == "quit"), "the wait ended without its answer: {ended:?}");
+    assert!(host().state.lock().unwrap().cancelled.contains("closed"), "the question was given up");
+}
+
+/// Under `inhibit-quit` a forced quit (C-g again in non-command work)
+/// still ends the wait.
+#[test]
+fn a_forced_quit_ends_a_wait_under_inhibit_quit() {
+    let _serial = serial();
+    let (mut vm, signal) = vm_signalled();
+    vm.leave_busy();
+    vm.enter_non_command_busy();
+    let presser = meanwhile("forced", move || {
+        signal.interrupt();
+        std::thread::sleep(Duration::from_millis(20));
+        signal.interrupt();
+    });
+    let ended = text(&mut vm, r#"(condition-case nil (let ((inhibit-quit t)) (romacs-document-query "gate:forced" nil '(info))) (quit 'quit))"#);
+    presser.join().unwrap();
+    assert_eq!(ended, "quit");
+    assert!(host().state.lock().unwrap().cancelled.contains("forced"));
+}
+
+/// An agent call's budget goes with its parked turn: the wait wakes when
+/// it passes and quits there, and nothing run beside the parked turn
+/// meanwhile quits for it.
+#[test]
+fn a_call_s_budget_wakes_its_parked_wait_and_quits_nothing_else() {
+    let _serial = serial();
+    let mut vm = vm();
+    let id = TurnId(6);
+    let step = vm.run_turn(id, r#"(progn (romacs--call-deadline 7 50)
+                                       (setq t-b (condition-case nil (romacs-document-query "gate:budget" nil '(info)) (quit 'budget))))"#).unwrap();
+    let Step::Waiting(Wait::Poll { deadline: Some(due), .. }) = &step else { panic!("the budget's end wakes the wait: {step:?}") };
+    std::thread::sleep(due.saturating_duration_since(std::time::Instant::now()) + Duration::from_millis(20));
+    let other = text(&mut vm, "(condition-case nil (let ((i 0)) (while (< i 200000) (setq i (1+ i))) 'ran) (quit 'stolen))");
+    assert_eq!(other, "ran", "a command beside the parked turn is not quit by its budget");
+    let mut step = step;
+    while step != Step::Done { step = vm.resume_turn(id, host_wait_or_due(&step)).unwrap(); }
+    text(&mut vm, "(romacs--call-deadline nil nil)");
+    assert_eq!(text(&mut vm, "t-b"), "budget");
+    host().until("the question given up", |s| s.cancelled.contains("budget"));
+}
+
+/// The host's side of a wait with a deadline: woken by its descriptor,
+/// or at once once its deadline passed.
+fn host_wait_or_due(step: &Step) -> Woke {
+    let Step::Waiting(Wait::Poll { fds, deadline }) = step else { panic!("{step:?}") };
+    if deadline.is_some_and(|due| due <= std::time::Instant::now()) { return Woke::Polled(vec![0; fds.len()]); }
+    host_wait(&Step::Waiting(Wait::Poll { fds: fds.clone(), deadline: None }))
 }
 
 #[test]

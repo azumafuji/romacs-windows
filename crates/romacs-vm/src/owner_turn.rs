@@ -81,6 +81,9 @@ pub(super) struct ParkedTurn {
     /// The window and frame it was selected in when it parked, its own again
     /// when it resumes (`turn_selection.rs`).
     pub(super) selection: Option<crate::turn_selection::Selection>,
+    /// The deadline of the call it runs for, taken away while it is parked
+    /// (`call_deadline::suspend`).
+    pub(super) call_deadline: Option<crate::host::call_deadline::Suspended>,
 }
 
 impl Vm {
@@ -110,6 +113,7 @@ impl Vm {
             ready_at: None,
             busy: None,
             selection: self.selection_now(),
+            call_deadline: None,
         }
     }
 
