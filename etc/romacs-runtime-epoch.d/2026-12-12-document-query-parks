@@ -1,0 +1,1 @@
+romacs-document-query asks on a document worker and parks its turn until the answer: other turns run at its wait, and C-g gives the question up
