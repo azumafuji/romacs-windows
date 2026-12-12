@@ -210,6 +210,150 @@ fn shown(name: Vec<u8>) -> Vec<u8> {
     if cfg!(windows) { crate::host::file_names::lisp_form(&name) } else { name }
 }
 
+/// What `copy-file` keeps of FILE on its copy besides the bytes (fileio.c,
+/// `Fcopy_file`).
+pub(super) struct Kept {
+    /// FILE's mode bits, those the copy was made with, and the umask.
+    pub mode: u32,
+    pub new_mask: u32,
+    pub realmask: u32,
+    /// Whether the copy's name had a file, which keeps its own modes.
+    pub existed: bool,
+    /// PRESERVE-UID-GID, PRESERVE-PERMISSIONS.
+    pub owner: bool,
+    pub permissions: bool,
+}
+
+/// `copy-file`'s owner and modes on the copy OUTPUT of a file STATUS
+/// describes, as fileio.c has them; an error is its operation and cause.
+#[cfg(unix)]
+pub(super) fn copy_modes(output: &std::fs::File, status: &std::fs::Metadata, _: &crate::host::Input, _: [&std::path::Path; 2], kept: &Kept) -> std::result::Result<(), (&'static str, std::io::Error)> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let mut preserved = kept.mode & 0o7777;
+    let mut default = kept.mode & 0o777 & !kept.realmask;
+    if kept.owner && crate::host::fchown(output, Some(status.uid()), Some(status.gid())).is_err() {
+        if crate::host::fchown(output, None, Some(status.gid())).is_ok() {
+            preserved &= !0o4000;
+        } else {
+            // The group is wrong: drop set-id bits, give group the other bits.
+            preserved = (preserved & !0o6070) | ((preserved & 7) << 3);
+            default = (default & !0o70) | ((default & 7) << 3);
+        }
+    }
+    let mode = if kept.permissions {
+        Some(preserved)
+    } else if kept.existed || kept.new_mask & !kept.realmask == default {
+        None
+    } else {
+        Some(default)
+    };
+    if let Some(mode) = mode {
+        // HOST(escape): `write-region`'s mode on the file it wrote: metadata others see, with no inverse
+        output.set_permissions(std::fs::Permissions::from_mode(mode)).map_err(|e| ("Copying permissions to", e))?;
+    }
+    Ok(())
+}
+
+/// `copy-file`'s streams and permissions on Windows. The named streams come
+/// over (`host::copy_streams`; a volume that cannot keep them was refused
+/// before, `host::streams_fit`); hidden and system marks do not, as Unix
+/// has none. PRESERVE-PERMISSIONS puts SOURCE's
+/// access rules on TARGET, just these, asked after (`host::set_access_rules`).
+/// A new copy of a read-only file is read-only, as Unix carries its owner's
+/// write bit over. Owner and group are this user's, who made the copy:
+/// Windows gives nobody's file to another, and where PRESERVE-UID-GID asked
+/// the copy was made private (`Kept::new_mask`), as Unix makes it.
+#[cfg(windows)]
+pub(super) fn copy_modes(output: &std::fs::File, status: &std::fs::Metadata, input: &crate::host::Input, [source, target]: [&std::path::Path; 2], kept: &Kept) -> std::result::Result<(), (&'static str, std::io::Error)> {
+    // The named streams, as Windows's own copy carries them: the mark of a download stays with the copy.
+    crate::host::copy_streams(input, source, output, target).map_err(|e| ("Copying named streams to", e))?;
+    if kept.permissions {
+        let rules = crate::host::access_rules(source).map_err(|e| ("Copying permissions from", e))?;
+        crate::host::set_access_rules(target, &rules).map_err(|e| ("Copying permissions to", e))?;
+    }
+    if status.permissions().readonly() && (kept.permissions || !kept.existed) {
+        let mut marked = crate::host::file_metadata(output).map_err(|e| ("Copying permissions to", e))?.permissions();
+        marked.set_readonly(true);
+        // HOST(escape): the copy's read-only mark, as Unix's mode on the file it wrote: metadata others see
+        output.set_permissions(marked).map_err(|e| ("Copying permissions to", e))?;
+    }
+    Ok(())
+}
+
+/// `file-acl` on Windows: the access list of the file at PATH as text
+/// (SDDL), all of it; no POSIX list is made of it.
+#[cfg(windows)]
+pub(super) fn rules_acl(cx: &mut Leaf<'_>, path: &std::path::Path, absname: Value) -> Next {
+    match crate::host::access_rules(path) {
+        Ok(text) => Ok(Step::Done(cx.string(&text))),
+        Err(e) => super::filesave::acl_errno(cx, "Getting ACLs", absname, e),
+    }
+}
+
+/// `set-file-acl` on Windows: access rules as `file-acl` gives them, put
+/// back exactly and asked after (`host::set_access_rules`); t, or nil for a
+/// text Windows cannot read or a file system without rules.
+#[cfg(windows)]
+pub(super) fn set_rules_acl(cx: &mut Leaf<'_>, absname: Value, text: &str) -> Next {
+    match crate::host::set_access_rules(&super::fileio::file_name_path(cx, absname)?, text) {
+        Ok(()) => Ok(Step::Done(Value::TRUE)),
+        Err(e) if matches!(crate::host::c_number(&e), Some(libc::EINVAL | libc::ENOSYS | libc::ENOTSUP)) => Ok(Step::Done(Value::NIL)),
+        Err(e) => Err(super::filesave::errno(cx, "Setting ACL", &[absname], e)),
+    }
+}
+
+// (romacs-replace-file NEWNAME FILE &optional BACKUP READ-ONLY-OK): FILE
+// replaced by NEWNAME, a plain file of this user's, so that FILE keeps its
+// access rules, marks and named streams (Windows's ReplaceFileW): the old
+// file goes to BACKUP, or to a name of its own that is removed after, by
+// its identity. A FILE that is read-only, or that this user may not write,
+// is replaced only with READ-ONLY-OK, and only where lifting its mark gives
+// nobody else anything; the mark comes back. Another's FILE is never
+// replaced, and NEWNAME must be beside FILE. Where there is no FILE, NEWNAME
+// takes its name and its directory's rules. A failure is undone only where
+// that is sure: the old file put back where it is, by its identity. Its
+// error data ends in what is at FILE's name: `unchanged' (the old file, as
+// before), `replaced' (the new text, something after it failed) or
+// `elsewhere' (neither, or not known; the old file may be at BACKUP).
+// Value: nil, or the name of a file that holds the old FILE and could not
+// be removed. Windows only: elsewhere `rename-file' is the replacement.
+defsubr! { name = "romacs-replace-file", gnu = "romacs:save", effect = Global,
+fn romacs_replace_file(cx, newname: Value, file: Value; optional backup: Value, read_only_ok: Value) -> Step {
+    let mut paths = Vec::new();
+    for (at, name) in [newname, file, backup].into_iter().enumerate() {
+        if at == 2 && name == Value::NIL { break; }
+        if !matches!(cx.kind(name), crate::prim::leaf::Kind::String | crate::prim::leaf::Kind::Bytes) { return Err(Fault::Wrong("stringp", name)); }
+        let Some(expanded) = super::expand_file_name::expand(cx, name, Value::NIL)? else {
+            let error = std::io::Error::other("a name a file name handler serves is not replaced natively");
+            return Err(replace_fault(cx, file, &crate::host::Failed { left: crate::host::Left::Unchanged, error }));
+        };
+        paths.push(super::fileio::file_name_path(cx, expanded)?);
+    }
+    let backup = paths.get(2).map(std::path::PathBuf::as_path);
+    match crate::host::replace_file(&paths[0], &paths[1], backup, read_only_ok != Value::NIL) {
+        Ok(None) => Ok(Step::Done(Value::NIL)),
+        Ok(Some(left)) => Ok(Step::Done(super::fileio::file_name_value(cx, &crate::host::lisp_name(left.as_os_str())))),
+        Err(failed) => Err(replace_fault(cx, file, &failed)),
+    }
+}}
+
+/// `romacs-replace-file`'s error: `file_errno`'s, its data ending in what
+/// FAILED left at FILE's name.
+fn replace_fault(cx: &mut Leaf<'_>, file: Value, failed: &crate::host::Failed) -> Fault {
+    use crate::host::Left;
+    let left = cx.intern(match failed.left { Left::Unchanged => "unchanged", Left::Replaced => "replaced", Left::Elsewhere => "elsewhere" });
+    match super::fileio::file_errno(cx, "Replacing file", file, &failed.error) {
+        Fault::Signal(condition, data) => {
+            let (mut items, mut rest) = (Vec::new(), data);
+            while let Some((item, next)) = cx.pair(rest) { items.push(item); rest = next; }
+            let mut list = cx.cons(left, Value::NIL);
+            for item in items.into_iter().rev() { list = cx.cons(item, list); }
+            Fault::Signal(condition, list)
+        }
+        other => other,
+    }
+}
+
 defsubr! { name = "file-symlink-p", gnu = "fileio.c:3162", effect = Global,
 fn file_symlink_p(cx, filename: Value) -> Step {
     if cx.string_bytes(filename)?.contains(&0) {

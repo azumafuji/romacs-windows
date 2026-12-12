@@ -10,12 +10,15 @@ use std::fs::File;
 use std::io;
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, IntoRawHandle, OwnedHandle};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 use windows_sys::Win32::Foundation::{CloseHandle, ERROR_MORE_DATA, FILETIME, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
 use windows_sys::Win32::Storage::FileSystem;
 use windows_sys::Win32::System::{ProcessStatus, SystemInformation, Threading};
+
+use super::fs::Found;
+use super::identity::FileId;
 
 /// A Windows call's nonzero-or-error result.
 fn status(result: i32) -> io::Result<()> {
@@ -92,6 +95,144 @@ pub(super) fn rename_noreplace(from: &Path, to: &Path) -> io::Result<()> {
     // UNSAFE(std's rename replaces: MoveFileExW without its flags does not)
     // SAFETY: both names end in NUL and are only read.
     status(unsafe { FileSystem::MoveFileExW(from.as_ptr(), to.as_ptr(), 0) })
+}
+
+/// REPLACED replaced by REPLACEMENT, which takes its access rules, marks and
+/// named streams, the old file going to BACKUP. Not one step: on some
+/// failures part is done (`fs::recovery`). No flag lets a failure to carry
+/// the rules or the rest over pass.
+pub(super) fn replace_file(replaced: &Path, replacement: &Path, backup: &Path) -> io::Result<()> {
+    let (replaced, replacement, backup) = (wide(replaced)?, wide(replacement)?, wide(backup)?);
+    // UNSAFE(std replaces by rename, which keeps none of the old file's rules or streams: ReplaceFileW is a system call)
+    // SAFETY: the three names end in NUL and are only read; the two reserved pointers are null, as they must be.
+    status(unsafe { FileSystem::ReplaceFileW(replaced.as_ptr(), replacement.as_ptr(), backup.as_ptr(), 0, std::ptr::null(), std::ptr::null()) })
+}
+
+/// The open FILE, opened with the right to delete it, renamed TO where
+/// nothing is: the file the handle is, whatever its old name leads to by
+/// then. Never to another volume, never over another file.
+pub(super) fn rename_open(file: &File, to: &Path) -> io::Result<()> {
+    let name = wide(to)?;
+    let units = name.len() - 1;
+    let size = size_of::<FileSystem::FILE_RENAME_INFO>() + units * 2;
+    // Zeroed: ReplaceIfExists false, no root directory.
+    let mut buffer = vec![0_u64; size.div_ceil(8)];
+    let info = buffer.as_mut_ptr().cast::<FileSystem::FILE_RENAME_INFO>();
+    // UNSAFE(std renames by name: SetFileInformationByHandle renames the file a handle is)
+    // SAFETY: BUFFER is 8-aligned, zeroed and SIZE bytes or more, the header and NAME's units; FILE keeps its handle open.
+    status(unsafe {
+        (*info).FileNameLength = (units * 2) as u32;
+        std::ptr::copy_nonoverlapping(name.as_ptr(), (&raw mut (*info).FileName).cast::<u16>(), units);
+        FileSystem::SetFileInformationByHandle(file.as_raw_handle(), FileSystem::FileRenameInfo, info.cast(), size as u32)
+    })
+}
+
+/// Whether the volume the open FILE is on keeps named streams (FAT does not).
+pub(super) fn holds_streams(file: &File) -> io::Result<bool> {
+    /// FILE_NAMED_STREAMS (winnt.h).
+    const NAMED_STREAMS: u32 = 0x0004_0000;
+    let mut flags = 0;
+    let none = std::ptr::null_mut();
+    // UNSAFE(std has no volume flags: GetVolumeInformationByHandleW is a system call)
+    // SAFETY: FILE keeps its handle open; the parts not asked for are null with length 0; FLAGS is a live local.
+    status(unsafe { FileSystem::GetVolumeInformationByHandleW(file.as_raw_handle(), none, 0, none.cast(), none.cast(), &mut flags, none, 0) })?;
+    Ok(flags & NAMED_STREAMS != 0)
+}
+
+// Files by their identity, for the replacement and the copy (`fs_windows.rs`).
+
+/// PATH opened with RIGHTS, sharing everything, a link itself, not followed.
+fn held(path: &Path, rights: u32) -> io::Result<File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    std::fs::OpenOptions::new().access_mode(rights).share_mode(7)
+        .custom_flags(FileSystem::FILE_FLAG_BACKUP_SEMANTICS | FileSystem::FILE_FLAG_OPEN_REPARSE_POINT).open(path)
+}
+
+/// What stands at PATH itself, a link not followed: Some identity, or None
+/// where nothing is. An error where it cannot be told.
+pub(super) fn identity_at(path: &Path) -> io::Result<Option<FileId>> {
+    match held(path, FileSystem::FILE_READ_ATTRIBUTES) {
+        Ok(file) => super::identity::file_id(&file).map(Some),
+        Err(error) if super::error::c_number(&error) == Some(libc::ENOENT) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+/// What is at PATH by the OLD and NEW identities; `Other` where it cannot be told.
+pub(super) fn found(path: &Path, old: FileId, new: FileId) -> Found {
+    match identity_at(path) {
+        Ok(None) => Found::Missing,
+        Ok(Some(id)) if id == old => Found::Old,
+        Ok(Some(id)) if id == new => Found::New,
+        _ => Found::Other,
+    }
+}
+
+/// Set or clear the read-only mark of what is at PATH, if it is the file ID,
+/// and ask after.
+pub(super) fn mark(path: &Path, id: FileId, on: bool) -> io::Result<()> {
+    let file = held(path, FileSystem::FILE_READ_ATTRIBUTES | FileSystem::FILE_WRITE_ATTRIBUTES)?;
+    if super::identity::file_id(&file)? != id { return Err(super::error::c_error(libc::EEXIST)); }
+    let mut permissions = file.metadata()?.permissions();
+    permissions.set_readonly(on);
+    file.set_permissions(permissions)?;
+    if file.metadata()?.permissions().readonly() == on { Ok(()) } else { Err(io::Error::other("the read-only mark did not change")) }
+}
+
+/// A name beside FILE that nothing has, for an old file to wait under.
+pub(super) fn spare_name(file: &Path) -> io::Result<PathBuf> {
+    const LETTERS: &[u8; 36] = b"abcdefghijklmnopqrstuvwxyz0123456789";
+    let mut bytes = [0; 6];
+    random(&mut bytes)?;
+    let mut name = file.as_os_str().to_owned();
+    name.push(format!(".~{}~", bytes.iter().map(|&byte| char::from(LETTERS[usize::from(byte) % LETTERS.len()])).collect::<String>()));
+    let name = PathBuf::from(name);
+    if identity_at(&name)?.is_some() { return Err(super::error::c_error(libc::EEXIST)); }
+    Ok(name)
+}
+
+/// The named streams of the open SOURCE, named SOURCE_PATH: none where its
+/// volume keeps none, as such a volume can hold none; otherwise as Windows
+/// lists them, a failure of the listing being an error.
+pub(super) fn streams_of(source: &File, source_path: &Path) -> io::Result<Vec<Vec<u16>>> {
+    if !holds_streams(source)? { return Ok(Vec::new()); }
+    named_streams(source_path)
+}
+
+/// A stream's name as Windows lists it (`:NAME:$DATA`) as a suffix of its
+/// file's path (`:NAME`), and PATH with it.
+pub(super) fn stream_path(path: &Path, name: &[u16]) -> PathBuf {
+    use std::os::windows::ffi::OsStringExt;
+    let stream = name.strip_suffix(&*":$DATA".encode_utf16().collect::<Vec<_>>()).unwrap_or(name);
+    PathBuf::from(std::ffi::OsString::from_wide(&path.as_os_str().encode_wide().chain(stream.iter().copied()).collect::<Vec<_>>()))
+}
+
+/// The names of the named data streams of what PATH names, as Windows
+/// writes them (`:NAME:$DATA`), not its own unnamed one.
+pub(super) fn named_streams(path: &Path) -> io::Result<Vec<Vec<u16>>> {
+    /// ERROR_HANDLE_EOF: no stream, or no more.
+    const DONE: i32 = 38;
+    let name = wide(path)?;
+    let mut data = FileSystem::WIN32_FIND_STREAM_DATA::default();
+    // UNSAFE(std has no named streams: FindFirstStreamW is a system call)
+    // SAFETY: NAME ends in NUL; DATA is a live local of the level's type, which the call fills; the reserved word is 0.
+    let find = unsafe { FileSystem::FindFirstStreamW(name.as_ptr(), FileSystem::FindStreamInfoStandard, (&raw mut data).cast(), 0) };
+    if find == INVALID_HANDLE_VALUE {
+        let error = io::Error::last_os_error();
+        return if error.raw_os_error() == Some(DONE) { Ok(Vec::new()) } else { Err(error) };
+    }
+    let (mut names, own) = (Vec::new(), "::$DATA".encode_utf16().collect::<Vec<_>>());
+    let ended = loop {
+        let length = data.cStreamName.iter().position(|&unit| unit == 0).unwrap_or(data.cStreamName.len());
+        if data.cStreamName[..length] != own[..] { names.push(data.cStreamName[..length].to_vec()); }
+        // UNSAFE(the next stream: FindNextStreamW is a system call)
+        // SAFETY: FIND is the open search; DATA is a live local the call fills.
+        if unsafe { FileSystem::FindNextStreamW(find, (&raw mut data).cast()) } == 0 { break io::Error::last_os_error(); }
+    };
+    // UNSAFE(a search is closed by FindClose alone)
+    // SAFETY: FIND is the open search, closed here once.
+    unsafe { FileSystem::FindClose(find) };
+    if ended.raw_os_error() == Some(DONE) { Ok(names) } else { Err(ended) }
 }
 
 /// Delete the open FILE or empty directory, opened with the right to: it

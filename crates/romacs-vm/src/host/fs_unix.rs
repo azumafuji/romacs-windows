@@ -84,6 +84,20 @@ pub(super) fn private_file(path: &Path) -> io::Result<bool> {
     Ok(meta.uid() == super::super::euid() && meta.mode() & 0o077 == 0 && !has_acl(&file))
 }
 
+/// PATH's mode bits, a symlink's own unless FOLLOW, by the stat a build
+/// records (`super::metadata`).
+pub(super) fn file_mode(path: &Path, follow: bool) -> io::Result<u32> {
+    use std::os::unix::fs::MetadataExt;
+    Ok(if follow { super::metadata(path) } else { super::symlink_metadata(path) }?.mode() & 0o7777)
+}
+
+/// Unix needs none: a rename is the replacement, and the Lisp that asked
+/// puts the modes and access list back.
+pub(super) fn replace_file(_: &Path, _: &Path, _: Option<&Path>, _: bool) -> Result<Option<PathBuf>, super::Failed> {
+    let error = io::Error::new(io::ErrorKind::Unsupported, "A replacement that keeps a file's access rules is Windows's; here a rename is");
+    Err(super::Failed { left: super::Left::Unchanged, error })
+}
+
 /// Unix makes any name a path can hold.
 #[expect(clippy::unnecessary_wraps, reason = "Windows refuses some names")]
 pub(super) fn creatable(_: &Path) -> io::Result<()> {

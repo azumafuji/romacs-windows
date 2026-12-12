@@ -25,7 +25,7 @@ pub use side::{OpenOptions, inotify_add_watch, inotify_init, inotify_read, inoti
 #[cfg(unix)]
 pub use side::{directory_flags, filesystem_type, open_child_input, posix_acl, random_source, set_posix_acl};
 #[cfg(windows)]
-pub use side::{NO_FOLLOW, access_rules, case_sensitive, set_access_rules, set_umask, umask};
+pub use side::{NO_FOLLOW, access_rules, case_sensitive, copy_streams, replace_file_by, set_access_rules, set_umask, streams_fit, umask};
 #[cfg(windows)]
 pub(super) use side::is;
 pub(super) use side::stat_facts;
@@ -297,6 +297,22 @@ impl Input {
         }
         buffer.copy_from_slice(bytes);
         Ok(())
+    }
+
+    /// Whether this file is FILE: the same volume and file number. Unix asks
+    /// device and inode of `stat`.
+    // HOST(pure): an fstat of each
+    #[cfg(windows)]
+    pub fn same_as(&self, file: &File) -> io::Result<bool> {
+        side::same_open(&self.0, file)
+    }
+
+    /// This file's mode bits, as `file-modes` gives them, worked out from its
+    /// rules (`identity::mode_of`), PATH its name. Unix reads `stat`'s.
+    // HOST(pure): an fstat
+    #[cfg(windows)]
+    pub fn mode(&self, path: &Path) -> io::Result<u32> {
+        side::open_mode(&self.0, path)
     }
 
     /// Whether the file carries an extended (POSIX or NFSv4) ACL; on
@@ -643,6 +659,95 @@ pub fn temp_file(template: &Path) -> io::Result<(PathBuf, File)> {
     side::temp_file(template)
 }
 
+/// The mode bits of what PATH names, a link followed under FOLLOW: Unix's
+/// own; on Windows worked out from its rules (`identity::mode_of`).
+///
+/// # Errors
+/// The stat's; on Windows also where the rules cannot be read.
+// HOST(pure): a stat of one open file
+pub fn file_mode(path: &Path, follow: bool) -> io::Result<u32> {
+    side::file_mode(path, follow)
+}
+
+// Replacing a file whole (Windows's `ReplaceFileW`).
+
+/// What stands at one of a replacement's names after it, by the identities
+/// read before; `Other` is another file, or one that cannot be told.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Found {
+    Missing,
+    Old,
+    New,
+    Other,
+}
+
+/// What is done once a replacement was tried.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Recovery {
+    /// The new file has the name, the old one the backup's: done.
+    Replaced,
+    /// Nothing moved: the old file has its name, the new one its own.
+    Unchanged,
+    /// The name is empty, the old file at the backup's: back, replacing nothing.
+    PutBack,
+    /// Anything else: nothing touched, and where each is said.
+    Stuck,
+}
+
+/// What to do after a replacement, from what was FOUND at the file's name,
+/// the backup's and the new file's, in that order. Only the one undoing that
+/// is sure is made (`Recovery::PutBack`); no file is deleted to tidy up.
+// HOST(pure): decides in memory, from what was seen
+#[must_use]
+pub fn recovery(found: [Found; 3]) -> Recovery {
+    use Found::{Missing, New, Old};
+    match found {
+        [New, Old, Missing] => Recovery::Replaced,
+        [Old, _, New] => Recovery::Unchanged,
+        [Missing, Old, New | Missing] => Recovery::PutBack,
+        _ => Recovery::Stuck,
+    }
+}
+
+/// What a replacement that failed left at FILE's name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Left {
+    /// The old file, as before; nothing changed for good.
+    Unchanged,
+    /// The new text, with something after it gone wrong.
+    Replaced,
+    /// Neither, or not known: the old file may be at the backup's name.
+    Elsewhere,
+}
+
+/// A replacement that failed: what it LEFT, and why.
+#[derive(Debug)]
+pub struct Failed {
+    pub left: Left,
+    pub error: io::Error,
+}
+
+/// Replace FILE by the file named NEW, this user's and beside it, so that
+/// FILE keeps its owner, access rules, marks and named streams
+/// (`ReplaceFileW`); the old file goes to BACKUP, or to a name of its own
+/// that is then removed by its identity. A FILE that is read-only, or that
+/// this user may not write, is replaced only with `read_only_ok`; one that
+/// is another's, never. Where there is no FILE, NEW takes its name, and its
+/// directory's rules unless the umask shuts others out. A failure is undone
+/// only where that is sure (`recovery`); what it left at FILE's name is told
+/// (`Left`), and its error says where each file is. Some: a name that holds
+/// the old file and could not be removed. On Unix: unsupported, as a rename
+/// does this there.
+///
+/// # Errors
+/// Each step's, and each refusal above.
+// HOST(escape): a rename or delete others see
+pub fn replace_file(new: &Path, file: &Path, backup: Option<&Path>, read_only_ok: bool) -> Result<Option<PathBuf>, Failed> {
+    wrote(file);
+    gate(|| format!("replace {}", bytes(file))).map_err(|error| Failed { left: Left::Unchanged, error })?;
+    crate::host_calls::counted("replace", || side::replace_file(new, file, backup, read_only_ok))
+}
+
 /// close(2) of FILE, with its error, which dropping it discards.
 ///
 /// # Errors
@@ -657,6 +762,25 @@ mod tests {
     use super::*;
     use std::time::SystemTime;
     use super::super::record::{Pinned, begin_recipe, enter_build, leave_build};
+
+    /// After a replacement only the old file at the backup's name, with its
+    /// own name empty, is moved; everything else is left as it stands.
+    #[test]
+    fn a_failed_replacement_is_undone_only_where_that_is_sure() {
+        use Found::{Missing, New, Old, Other};
+        assert_eq!(recovery([New, Old, Missing]), Recovery::Replaced);
+        // 1175, 1176 with a backup name, a file in use: nothing moved.
+        assert_eq!(recovery([Old, Missing, New]), Recovery::Unchanged);
+        assert_eq!(recovery([Old, Other, New]), Recovery::Unchanged);
+        // 1177: the old file under the backup's name, the new one where it was.
+        assert_eq!(recovery([Missing, Old, New]), Recovery::PutBack);
+        assert_eq!(recovery([Missing, Old, Missing]), Recovery::PutBack);
+        // Another file at the name, or the old one gone: touch nothing.
+        for found in [[Other, Old, New], [Missing, Missing, New], [Missing, Other, New], [New, Missing, Missing], [New, Other, Missing],
+                      [Old, Old, Missing], [Missing, Missing, Missing], [Other, Other, Other]] {
+            assert_eq!(recovery(found), Recovery::Stuck, "{found:?}");
+        }
+    }
 
     /// Whether PWD names the working directory is asked of the host, and
     /// a build records nothing of it: the builder's pinned directory is

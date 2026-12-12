@@ -2,7 +2,7 @@
 //! Leaf; Lisp handlers return Step::Call so no evaluator runs inside a leaf.
 use super::*;
 use crate::host;
-use std::os::unix::fs::MetadataExt;
+#[cfg(unix)] use std::os::unix::fs::MetadataExt;
 
 fn refusal(what: &str) -> Fault {
     Fault::Error(format!("VM2 {what} is unsupported"))
@@ -76,7 +76,7 @@ fn expanding_in_buffer(cx: &mut Leaf<'_>, filename: Value, then: crate::prim::Th
 
 
 /// fileio.c report_file_errno: an EEXIST carries no OPERATION.
-fn errno(cx: &mut Leaf<'_>, operation: &str, paths: &[Value], error: std::io::Error) -> Fault {
+pub(super) fn errno(cx: &mut Leaf<'_>, operation: &str, paths: &[Value], error: std::io::Error) -> Fault {
     let raw = crate::host::c_number(&error);
     // C's words where Windows would word it in the user's language.
     let text = crate::host::words(&error);
@@ -170,9 +170,8 @@ fn file_modes_expanded(cx: &mut Leaf<'_>, expanded: Value, saved: &[Value]) -> N
     let (path, expanded) = match dir_to_file(cx, expanded, file_modes_expanded, saved, 1, false)? { Ok(file) => file, Err(call) => return call };
     if let Some(call) = handler(cx, expanded, "file-modes", vec![expanded, flag])? { return call; }
     native_encoding(cx)?;
-    let meta = if flag == Value::NIL { host::metadata(&path) } else { host::symlink_metadata(&path) };
-    let value = match meta {
-        Ok(meta) => Value::integer(i64::from(meta.mode() & 0o7777)).map_err(Fault::Error)?,
+    let value = match host::file_mode(std::path::Path::new(&path), flag == Value::NIL) {
+        Ok(mode) => Value::integer(i64::from(mode)).map_err(Fault::Error)?,
         Err(e) if metadata_missing(&e) => Value::NIL,
         Err(e) => return Err(errno(cx, "Getting attributes", &[expanded], e)),
     };
@@ -399,7 +398,7 @@ fn temp_name_letters() -> std::io::Result<String> {
 // is written by `write-region'.
 defsubr! { name = "make-temp-file-internal", gnu = "fileio.c:767", effect = Global,
 fn make_temp_file_internal(cx, prefix: Value, dir_flag: Value, suffix: Value, text: Value) -> Step {
-    use std::os::unix::fs::OpenOptionsExt;
+    #[cfg(unix)] use std::os::unix::fs::OpenOptionsExt;
     let (head, tail) = (cx.string_text(prefix)?, cx.string_text(suffix)?);
     native_encoding(cx)?;
     let kind = if dir_flag == Value::NIL { 0 } else if dir_flag.integer_value() == Some(0) { 2 } else { 1 };
@@ -573,7 +572,7 @@ fn copy_file(cx, file: Value, newname: Value; optional ok_if_already_exists: Val
 }}
 
 fn copy_staged(cx: &mut Leaf<'_>, value: Value, saved: &[Value]) -> Next {
-    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    #[cfg(unix)] use std::os::unix::fs::OpenOptionsExt;
     let (file, newname) = match cp_stages(cx, value, saved, 6, false, copy_staged)? {
         Ok(names) => names,
         Err(next) => return next,
@@ -584,17 +583,22 @@ fn copy_staged(cx: &mut Leaf<'_>, value: Value, saved: &[Value]) -> Next {
     if let Some(call) = handler(cx, file, "copy-file", args.clone())? { return call; }
     if let Some(call) = handler(cx, newname, "copy-file", args)? { return call; }
     native_encoding(cx)?;
-    let mut input = host::open_input(&source, libc::O_NONBLOCK)
+    let mut input = host::open_input(&source, host::NO_WAIT)
         .map_err(|e| errno(cx, "Opening input file", &[file], e))?;
     let status = input.stat().map_err(|e| errno(cx, "Input file status", &[file], e))?;
     if !status.file_type().is_file() {
         let code = if status.file_type().is_dir() { libc::EISDIR } else { libc::EINVAL };
-        return Err(errno(cx, "Non-regular file", &[file], std::io::Error::from_raw_os_error(code)));
+        return Err(errno(cx, "Non-regular file", &[file], crate::host::c_error(code)));
     }
-    if preserve_permissions != Value::NIL && input.has_acl() {
+    // On Windows a file's rules are text that is copied whole (`savejourney::copy_modes`).
+    if cfg!(unix) && preserve_permissions != Value::NIL && input.has_acl() {
         return Err(refusal("copy-file ACL preservation"));
     }
-    let new_mask = status.mode() & if preserve_uid_gid != Value::NIL { 0o700 } else { 0o777 };
+    #[cfg(unix)] let mode = status.mode() & 0o7777;
+    // Windows: rules of its own give the copy its mode; rules from its folder, the new folder's (0666).
+    #[cfg(windows)] let mode = if input.has_acl() { input.mode(&source).map_err(|e| errno(cx, "Input file status", &[file], e))? } else { 0o666 };
+    #[cfg(windows)] host::streams_fit(&input, &source, &target).map_err(|e| errno(cx, "Copying named streams to", &[newname], e))?;
+    let new_mask = mode & if preserve_uid_gid != Value::NIL { 0o700 } else { 0o777 };
     let created = host::open_output(&target, host::OpenOptions::new().write(true).create_new(true).mode(new_mask));
     let (mut output, already_exists) = match created {
         Ok(output) => (output, false),
@@ -614,7 +618,9 @@ fn copy_staged(cx: &mut Leaf<'_>, value: Value, saved: &[Value]) -> Next {
         // losing FILE's data; here the check comes first (ledger/divergences
         // VM2-COPY-FILE-SAME-FILE).
         let existing = host::file_metadata(&output).map_err(|e| errno(cx, "Output file status", &[newname], e))?;
-        if (existing.dev(), existing.ino()) == (status.dev(), status.ino()) {
+        #[cfg(unix)] let same = (existing.dev(), existing.ino()) == (status.dev(), status.ino());
+        #[cfg(windows)] let same = input.same_as(&output).map_err(|e| errno(cx, "Output file status", &[newname], e))?;
+        if same {
             let same = std::io::Error::from_raw_os_error(0);
             return Err(errno(cx, "Input and output files are the same", &[file, newname], same));
         }
@@ -625,32 +631,9 @@ fn copy_staged(cx: &mut Leaf<'_>, value: Value, saved: &[Value]) -> Next {
         }
     }
     copy_contents(cx, &mut output, &mut input, file, newname)?;
-    let realmask = umask()?;
-    let mut preserved = status.mode() & 0o7777;
-    let mut default = status.mode() & 0o777 & !realmask;
-    if preserve_uid_gid != Value::NIL
-        && host::fchown(&output, Some(status.uid()), Some(status.gid())).is_err()
-    {
-        if host::fchown(&output, None, Some(status.gid())).is_ok() {
-            preserved &= !0o4000;
-        } else {
-            // The group is wrong: drop set-id bits, give group the other bits.
-            preserved = (preserved & !0o6070) | ((preserved & 7) << 3);
-            default = (default & !0o70) | ((default & 7) << 3);
-        }
-    }
-    let mode = if preserve_permissions != Value::NIL {
-        Some(preserved)
-    } else if already_exists || new_mask & !realmask == default {
-        None
-    } else {
-        Some(default)
-    };
-    if let Some(mode) = mode {
-        // HOST(escape): `write-region`'s mode on the file it wrote: metadata others see, with no inverse
-        output.set_permissions(std::fs::Permissions::from_mode(mode))
-            .map_err(|e| errno(cx, "Copying permissions to", &[newname], e))?;
-    }
+    let kept = super::savejourney::Kept { mode, new_mask, realmask: umask()?, existed: already_exists,
+        owner: preserve_uid_gid != Value::NIL, permissions: preserve_permissions != Value::NIL };
+    super::savejourney::copy_modes(&output, &status, &input, [&source, &target], &kept).map_err(|(operation, e)| errno(cx, operation, &[newname], e))?;
     if keep_time != Value::NIL {
         let times = status.accessed().and_then(|atime| Ok(std::fs::FileTimes::new()
             // HOST(pure): builds the times as a value; set_times below applies them
@@ -918,30 +901,37 @@ fn acl_expanded(cx: &mut Leaf<'_>, expanded: Value, saved: &[Value]) -> Next {
     let (path, absname) = match dir_to_file(cx, expanded, acl_expanded, saved, 0, false)? { Ok(file) => file, Err(call) => return call };
     if let Some(call) = handler(cx, absname, "file-acl", vec![absname])? { return call; }
     native_encoding(cx)?;
-    // acl_get_file (ACL_TYPE_ACCESS): the attribute, else the mode bits.
-    // A missing file, and an error acl_errno_valid rejects, answer nil.
-    let entries = match host::posix_acl(std::path::Path::new(&path)) {
-        Ok(Some(value)) => acl_entries(&value),
-        Ok(None) => match host::metadata(&path) {
-            Ok(meta) => { use std::os::unix::fs::MetadataExt; Some(acl_from_mode(meta.mode())) }
+    #[cfg(windows)]
+    return super::savejourney::rules_acl(cx, std::path::Path::new(&path), absname);
+    #[cfg(unix)]
+    {
+        // acl_get_file (ACL_TYPE_ACCESS): the attribute, else the mode bits.
+        // A missing file, and an error acl_errno_valid rejects, answer nil.
+        let entries = match host::posix_acl(std::path::Path::new(&path)) {
+            Ok(Some(value)) => acl_entries(&value),
+            Ok(None) => match host::metadata(&path) {
+                Ok(meta) => { use std::os::unix::fs::MetadataExt; Some(acl_from_mode(meta.mode())) }
+                Err(e) => return acl_errno(cx, "Getting ACLs", absname, e),
+            },
             Err(e) => return acl_errno(cx, "Getting ACLs", absname, e),
-        },
-        Err(e) => return acl_errno(cx, "Getting ACLs", absname, e),
-    };
-    let Some(entries) = entries else { return Ok(Step::Done(Value::NIL)) };
-    // The names come from NSS, which can wait on sssd or LDAP.
-    let text = acl_text(&entries, |user, id| {
-        let name = if user { host::user_by_uid(id, 1 << 16).ok().and_then(|p| p.name) } else { host::group_by_gid(id, 1 << 16).ok() };
-        name.map(|n| String::from_utf8_lossy(&n).into_owned())
-    });
-    Ok(Step::Done(cx.string(&text)))
+        };
+        let Some(entries) = entries else { return Ok(Step::Done(Value::NIL)) };
+        // The names come from NSS, which can wait on sssd or LDAP.
+        let text = acl_text(&entries, |user, id| {
+            let name = if user { host::user_by_uid(id, 1 << 16).ok().and_then(|p| p.name) } else { host::group_by_gid(id, 1 << 16).ok() };
+            name.map(|n| String::from_utf8_lossy(&n).into_owned())
+        });
+        Ok(Step::Done(cx.string(&text)))
+    }
 }
 
 /// An ACL call's error: nil when the file is missing or acl_errno_valid
-/// rejects it (gnulib: EBUSY, EINVAL, ENOSYS, ENOTSUP), else signalled.
-fn acl_errno(cx: &mut Leaf<'_>, operation: &str, absname: Value, e: std::io::Error) -> Next {
+/// rejects it (gnulib: EBUSY, EINVAL, ENOSYS, ENOTSUP), else signalled. On
+/// Windows EBUSY is another program holding the file: an error.
+pub(super) fn acl_errno(cx: &mut Leaf<'_>, operation: &str, absname: Value, e: std::io::Error) -> Next {
     match crate::host::c_number(&e) {
-        Some(libc::ENOENT | libc::ENOTDIR | libc::EBUSY | libc::EINVAL | libc::ENOSYS | libc::ENOTSUP) => Ok(Step::Done(Value::NIL)),
+        Some(libc::ENOENT | libc::ENOTDIR | libc::EINVAL | libc::ENOSYS | libc::ENOTSUP) => Ok(Step::Done(Value::NIL)),
+        Some(libc::EBUSY) if cfg!(unix) => Ok(Step::Done(Value::NIL)),
         _ => Err(errno(cx, operation, &[absname], e)),
     }
 }
@@ -957,19 +947,24 @@ fn set_acl_expanded(cx: &mut Leaf<'_>, absname: Value, saved: &[Value]) -> Next 
     native_encoding(cx)?;
     // acl_from_text's EINVAL is not a valid ACL errno: nil.
     let text = cx.string_text(acl_string)?;
-    // A name is looked up in NSS, which can wait on sssd or LDAP.
-    let parsed = acl_parse(&text, |user, name| {
-        let name = std::ffi::CString::new(name).ok()?;
-        if user { host::user_by_name(&name, 1 << 16).ok().map(|p| p.uid) } else { host::group_by_name(&name, 1 << 16).ok() }
-    });
-    let Some(entries) = parsed else { return Ok(Step::Done(Value::NIL)) };
-    let mut value = 2u32.to_le_bytes().to_vec();
-    for (tag, perm, id) in entries { value.extend(tag.to_le_bytes().into_iter().chain(perm.to_le_bytes()).chain(id.to_le_bytes())); }
-    let path = super::fileio::file_name_path(cx, absname)?;
-    match host::set_posix_acl(&path, &value) {
-        Ok(()) => Ok(Step::Done(Value::TRUE)),
-        Err(e) if matches!(crate::host::c_number(&e), Some(libc::EBUSY | libc::EINVAL | libc::ENOSYS | libc::ENOTSUP)) => Ok(Step::Done(Value::NIL)),
-        Err(e) => Err(errno(cx, "Setting ACL", &[absname], e)),
+    #[cfg(windows)]
+    return super::savejourney::set_rules_acl(cx, absname, &text);
+    #[cfg(unix)]
+    {
+        // A name is looked up in NSS, which can wait on sssd or LDAP.
+        let parsed = acl_parse(&text, |user, name| {
+            let name = std::ffi::CString::new(name).ok()?;
+            if user { host::user_by_name(&name, 1 << 16).ok().map(|p| p.uid) } else { host::group_by_name(&name, 1 << 16).ok() }
+        });
+        let Some(entries) = parsed else { return Ok(Step::Done(Value::NIL)) };
+        let mut value = 2u32.to_le_bytes().to_vec();
+        for (tag, perm, id) in entries { value.extend(tag.to_le_bytes().into_iter().chain(perm.to_le_bytes()).chain(id.to_le_bytes())); }
+        let path = super::fileio::file_name_path(cx, absname)?;
+        match host::set_posix_acl(&path, &value) {
+            Ok(()) => Ok(Step::Done(Value::TRUE)),
+            Err(e) if matches!(crate::host::c_number(&e), Some(libc::EBUSY | libc::EINVAL | libc::ENOSYS | libc::ENOTSUP)) => Ok(Step::Done(Value::NIL)),
+            Err(e) => Err(errno(cx, "Setting ACL", &[absname], e)),
+        }
     }
 }
 

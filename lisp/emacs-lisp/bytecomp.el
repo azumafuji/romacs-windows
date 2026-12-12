@@ -2169,7 +2169,12 @@ If compilation is needed, this functions returns the result of
 	    (cons (lambda () (ignore-errors
 			  (delete-file tempfile)))
 		  kill-emacs-hook)))
-      (unless (= temp-modes desired-modes)
+      ;; Romacs: on Windows a mode never opens a file.  The target's own
+      ;; access rules, or its directory's, come with `romacs-replace-file'
+      ;; below; a temporary file elsewhere keeps its private ones.
+      (unless (or (= temp-modes desired-modes)
+                  (and (eq system-type 'windows-nt)
+                       (fboundp 'romacs-replace-file)))
         (set-file-modes tempfile desired-modes 'nofollow))
       (write-region (point-min) (point-max) tempfile nil 1)
       ;; This has the intentional side effect that any
@@ -2184,7 +2189,22 @@ If compilation is needed, this functions returns the result of
           ;; Defer elc final renaming.
           (setf byte-to-native-output-buffer-file
                 (cons tempfile target-file))
-        (rename-file tempfile target-file t)))))
+        (cond
+         ((not (and (eq system-type 'windows-nt)
+                    (fboundp 'romacs-replace-file)))
+          (rename-file tempfile target-file t))
+         ;; Romacs: on Windows a target is replaced only beside itself,
+         ;; keeping its owner and rules; a rename from elsewhere could
+         ;; give another's file to this user, so it is refused.
+         ((equal (file-name-directory tempfile)
+                 (file-name-directory (expand-file-name target-file)))
+          (let ((left (romacs-replace-file tempfile target-file nil t)))
+            (when left
+              (message "The old text of %s is left in %s" target-file left))))
+         ((file-exists-p target-file)
+          (error "Not replacing %s: its new text could not be written beside it"
+                 target-file))
+         (t (rename-file tempfile target-file nil)))))))
 
 (defvar bytecomp--inhibit-lexical-cookie-warning nil)
 

@@ -5447,6 +5447,12 @@ Value is t if the function succeeds in setting the attributes."
 
     result))
 
+(defvar files--backup-by-replacing nil
+  "Non-nil while `basic-save-buffer-2' makes the backup on Windows.
+Then `backup-buffer' may leave the old file in place: it becomes the
+backup when the new text replaces it (`romacs-replace-file').  Any other
+caller of `backup-buffer' gets its backup made at once.")
+
 (defun backup-buffer ()
   "Make a backup of the disk file visited by the current buffer, if appropriate.
 This is normally done before saving the buffer the first time.
@@ -5520,13 +5526,32 @@ BACKUPNAME is the backup file name, which is the old file renamed."
 	      (condition-case ()
 		  (progn
 		    ;; Actually make the backup file.
-		    (if make-copy
+		    (cond
+		     (make-copy
+		      (backup-buffer-copy real-file-name backupname
+					  modes extended-attributes))
+		     ;; Romacs: while `basic-save-buffer-2' saves on Windows,
+		     ;; the old file becomes the backup when the new text
+		     ;; replaces it, which keeps its access rules, marks and
+		     ;; named streams.  That needs the file itself (not a link),
+		     ;; local, with its backup beside it; otherwise the backup is
+		     ;; a copy and the save in place.  The old versions go once
+		     ;; the backup is made (SETMODES' fifth element).
+		     (files--backup-by-replacing
+		      (if (and (equal real-file-name buffer-file-name)
+			       (not (file-remote-p real-file-name))
+			       (equal (file-name-directory backupname)
+				      (file-name-directory real-file-name)))
+			  (setq setmodes (list modes extended-attributes
+					       backupname 'replace old-versions)
+				old-versions nil)
 			(backup-buffer-copy real-file-name backupname
-					    modes extended-attributes)
+					    modes extended-attributes)))
+		     (t
 		      ;; rename-file should delete old backup.
 		      (rename-file real-file-name backupname t)
 		      (setq setmodes (list modes extended-attributes
-					   backupname)))
+					   backupname))))
 		    (setq buffer-backed-up t)
 		    ;; Now delete the old versions, if desired.
 		    (dolist (old-version old-versions)
@@ -6274,7 +6299,9 @@ Before and after saving the buffer, this function runs
 	      (setq buffer-file-number
 		    (file-attribute-file-identifier
                      (file-attributes buffer-file-name)))
-	      (if setmodes
+	      ;; Romacs: a replacement on Windows kept the file's own
+	      ;; access rules, which a mode would only rewrite.
+	      (if (and setmodes (not (eq (nth 3 setmodes) 'replace)))
 		  (condition-case ()
 		      (progn
 		        (unless
@@ -6329,10 +6356,17 @@ Before and after saving the buffer, this function runs
     (with-demoted-errors
         "Backing up buffer: %s"
       (or buffer-backed-up
-	  (setq setmodes (backup-buffer))))
+	  (setq setmodes (let ((files--backup-by-replacing
+				(and (eq system-type 'windows-nt)
+				     (fboundp 'romacs-replace-file))))
+			   (backup-buffer)))))
     (let* ((dir (file-name-directory buffer-file-name))
-           (dir-writable (file-writable-p dir)))
+           (dir-writable (file-writable-p dir))
+           ;; Romacs: the backup the replacement makes, on Windows.
+           (replace-backup (and (eq (nth 3 setmodes) 'replace)
+                                (nth 2 setmodes))))
       (if (or (and file-precious-flag dir-writable)
+              replace-backup
               (and break-hardlink-on-save
                    (file-exists-p buffer-file-name)
                    (> (file-nlinks buffer-file-name) 1)
@@ -6351,6 +6385,18 @@ Before and after saving the buffer, this function runs
 	    ;; time-window of loose permissions otherwise.
 	    (condition-case err
 		(progn
+		  ;; Romacs: on Windows the target's modes are read before
+		  ;; its text is written: that may fail where its rules
+		  ;; cannot be read, and then the buffer is not saved.
+		  (when (eq system-type 'windows-nt)
+		    (setq setmodes
+			  (or setmodes
+			      (list (or (file-modes buffer-file-name)
+					(logand ?\666 (default-file-modes)))
+				    (with-demoted-errors
+					"Error getting extended attributes: %s"
+				      (file-extended-attributes buffer-file-name))
+				    buffer-file-name))))
 		  (clear-visited-file-modtime)
 		  ;; Call write-region in the appropriate way
 		  ;; for saving the buffer.
@@ -6371,6 +6417,7 @@ Before and after saving the buffer, this function runs
 		  (when save-silently (message nil)))
 	      ;; If we failed, restore the buffer's modtime.
 	      (error (set-visited-file-modtime old-modtime)
+		     (when replace-backup (setq buffer-backed-up nil))
 		     (signal err)))
 	    ;; Since we have created an entirely new file,
 	    ;; make sure it gets the right permission bits set.
@@ -6384,14 +6431,54 @@ Before and after saving the buffer, this function runs
 			    buffer-file-name)))
 	    ;; We succeeded in writing the temp file,
 	    ;; so rename it.
-	    (rename-file tempname
-                         (if (and file-preserve-symlinks-on-save
-                                  (file-symlink-p buffer-file-name))
-                             ;; Write to the file that the symlink
-                             ;; points to.
-                             (file-chase-links buffer-file-name)
-                           buffer-file-name)
-                         t))
+	    (let ((target (if (and file-preserve-symlinks-on-save
+                                   (file-symlink-p buffer-file-name))
+                              ;; Write to the file that the symlink
+                              ;; points to.
+                              (file-chase-links buffer-file-name)
+                            buffer-file-name)))
+              (if (and (eq system-type 'windows-nt)
+                       (fboundp 'romacs-replace-file)
+                       (not (file-remote-p target)))
+                  ;; Romacs: Windows's replacement keeps TARGET's access
+                  ;; rules, marks and streams; a new TARGET gets its
+                  ;; directory's.  The backup, if any, is the old file.
+                  (progn
+                    (condition-case err
+                        (let ((left (romacs-replace-file
+                                     tempname target replace-backup
+                                     tempsetmodes)))
+                          (when left
+                            (message "The old text of %s is left in %s"
+                                     target left))
+                          ;; The backup is made: the old versions go.
+                          (when replace-backup
+                            (dolist (old (nth 4 setmodes))
+                              (condition-case nil (delete-file old)
+                                (file-error nil))))
+                          ;; Its rules are its own, or its folder's as the
+                          ;; umask allows: no mode after.
+                          (setq setmodes (list (car setmodes)
+                                               (nth 1 setmodes)
+                                               (nth 2 setmodes)
+                                               'replace)))
+                      ;; What is at TARGET's name ends the error's data.
+                      (error
+                       (let ((left (car (last err))))
+                         (unless (eq left 'replaced)
+                           ;; Not saved, though `write-region' visited the
+                           ;; new text above.
+                           (set-visited-file-modtime old-modtime)
+                           (set-buffer-modified-p t))
+                         ;; The backup is to be made again where the old
+                         ;; file is as it was (an error without the mark
+                         ;; replaced nothing), not where it may be at the
+                         ;; backup's name.
+                         (when (and replace-backup
+                                    (not (memq left '(replaced elsewhere))))
+                           (setq buffer-backed-up nil)))
+                       (signal (car err) (cdr err)))))
+                (rename-file tempname target t))))
 	;; If file not writable, see if we can make it writable
 	;; temporarily while we write it (its original modes will be
 	;; restored in 'basic-save-buffer' or, in case of an error, in

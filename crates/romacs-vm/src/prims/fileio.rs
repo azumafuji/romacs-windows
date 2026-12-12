@@ -793,8 +793,8 @@ fn write_file(cx: &mut Leaf<'_>, r: &[Value]) -> Out {
     // Validate post-lock bounds and prepare payload before opening/truncating.
     let prepared = cx.fileio_prepare_write(r[w::START], r[w::END], r[w::VAL])?;
     {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        options.custom_flags(libc::O_NONBLOCK);
+        #[cfg(unix)] use std::os::unix::fs::OpenOptionsExt as _;
+        #[cfg(unix)] options.custom_flags(libc::O_NONBLOCK); // Windows has no FIFO an open waits on
         // fileio.c:5645: an auto-save file is created with its mode bits.
         if let Some(bits) = auto_save_bits { options.mode(bits); }
     }
@@ -805,14 +805,14 @@ fn write_file(cx: &mut Leaf<'_>, r: &[Value]) -> Out {
             file.seek(SeekFrom::Start(offset)).map_err(|e| file_errno(cx, "Setting file position", name, &e))?;
         }
         cx.fileio_emit_prepared(&mut file, prepared)?.map_err(|e| file_errno(cx, "Write error", name, &e))?;
-        // fileio.c:5699: inhibit defaults to t. Retry EINTR; EINVAL means
-        // this descriptor does not support fsync (e.g. devices and pipes).
+        // fileio.c:5699: inhibit defaults to t. Retry EINTR; EINVAL (ENOSYS from
+        // Windows's ERROR_INVALID_FUNCTION) means this cannot be synced (devices, pipes).
         if auto_save_bits.is_none() && var(cx, "write-region-inhibit-fsync")? == Value::NIL {
             loop {
                 match cx.fileio_sync_output(&file) {
                     Ok(()) => break,
                     Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-                    Err(e) if crate::host::c_number(&e) == Some(libc::EINVAL) => break,
+                    Err(e) if crate::host::c_number(&e) == Some(libc::EINVAL) || cfg!(windows) && crate::host::c_number(&e) == Some(libc::ENOSYS) => break,
                     Err(e) => return Err(file_errno(cx, "Write error", name, &e)),
                 }
             }

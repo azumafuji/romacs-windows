@@ -12,17 +12,17 @@ use std::path::{Path, PathBuf};
 use windows_sys::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, ERROR_NO_TOKEN, HANDLE, LocalFree};
 use windows_sys::Win32::Security::Authorization::{
     ConvertSecurityDescriptorToStringSecurityDescriptorW, ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo,
-    SDDL_REVISION_1, SE_FILE_OBJECT,
+    SDDL_REVISION_1, SE_FILE_OBJECT, SetSecurityInfo,
 };
 use windows_sys::Win32::Security::{
-    AccessCheck, DACL_SECURITY_INFORMATION, DuplicateToken, GENERIC_MAPPING, GROUP_SECURITY_INFORMATION, GetKernelObjectSecurity,
+    ACL, ACL_REVISION, AccessCheck, DACL_SECURITY_INFORMATION, DuplicateToken, InitializeAcl, GENERIC_MAPPING, GROUP_SECURITY_INFORMATION, GetKernelObjectSecurity,
     GetSecurityDescriptorLength,
     GetTokenInformation, LookupAccountSidW, OWNER_SECURITY_INFORMATION, PRIVILEGE_SET, PROTECTED_DACL_SECURITY_INFORMATION,
     PSECURITY_DESCRIPTOR, SecurityIdentification, SetKernelObjectSecurity, TOKEN_DUPLICATE, TOKEN_QUERY, TokenUser,
     UNPROTECTED_DACL_SECURITY_INFORMATION,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    DELETE, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_READONLY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_TAG_INFO, FILE_BASIC_INFO,
+    DELETE, FILE_APPEND_DATA, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_READONLY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_TAG_INFO, FILE_BASIC_INFO,
     FILE_EXECUTE, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_EXECUTE, FILE_GENERIC_READ, FILE_GENERIC_WRITE,
     FILE_ID_INFO, FILE_READ_ATTRIBUTES, FILE_READ_DATA, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_STANDARD_INFO,
     FILE_WRITE_DATA, FileAttributeTagInfo, FileBasicInfo, FileIdInfo, FileStandardInfo,
@@ -650,6 +650,63 @@ pub fn facts(path: &Path) -> io::Result<Facts> {
         modes: modes(kind, basic.FileAttributes, rules.as_ref(), path)?,
         owner: rules.map(|rules| rules.owner),
     })
+}
+
+/// `file-modes` on Windows: the open FILE's MODES (`modes`), named PATH, as
+/// a number. An error, never a guess, where a right cannot be told.
+///
+/// # Errors
+/// The queries', and `PermissionDenied` where its rules cannot be read.
+// HOST(pure): a stat of one open file
+pub fn mode_of(file: &File, path: &Path) -> io::Result<u32> {
+    let basic: FILE_BASIC_INFO = by_handle(file, FileBasicInfo)?;
+    let kind = if basic.FileAttributes & FILE_ATTRIBUTE_DIRECTORY != 0 { FileKind::Directory } else { FileKind::File };
+    let rules = Rules::read(&descriptor(file, OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION)?);
+    let letters = modes(kind, basic.FileAttributes, rules.as_ref(), path)?;
+    let bits = letters.bytes().skip(1).try_fold(0, |bits, letter| match letter {
+        b'-' => Some(bits << 1),
+        b'r' | b'w' | b'x' => Some(bits << 1 | 1),
+        _ => None,
+    });
+    bits.ok_or_else(|| io::Error::new(io::ErrorKind::PermissionDenied, "this file's access rules cannot be read"))
+}
+
+/// Whether the read-only mark of FILE may be cleared, as a mode that lets its
+/// owner write asks: FILE is this user's, its rules let this user write it,
+/// and they let nobody else write it, so that the mark kept nobody but its
+/// owner out (SYSTEM and Administrators aside, who may clear it anyway).
+///
+/// # Errors
+/// `PermissionDenied`, saying which does not hold; the queries'.
+// HOST(pure): a stat of one open file
+pub(in super::super) fn may_clear_read_only(file: &File) -> io::Result<()> {
+    let (me, token, rules) = (me()?, token()?, rules(file)?);
+    let refused = |why: &str| Err(io::Error::new(io::ErrorKind::PermissionDenied, format!("its read-only mark stays: {why}")));
+    if rules.owner != me { return refused("the file is not this user's"); }
+    let can = |question: Vec<u32>| may(&token, question);
+    if rules.own(&me, &can)?[0] & FILE_WRITE_DATA == 0 { return refused("its rules do not let this user write it"); }
+    if rules.others(&me)? & (FILE_WRITE_DATA | FILE_APPEND_DATA) != 0 { return refused("its rules let others write it, as the mark kept them from"); }
+    Ok(())
+}
+
+/// Give FILE, which this process made private and moved into its place, the
+/// rules a file made there gets: none of its own, each its directory's to
+/// give, as `SetSecurityInfo` works them out. Where the directory gives
+/// none, FILE keeps what it had: never a list that lets nobody in.
+// HOST(escape): changes a file's metadata others see
+pub(in super::super) fn take_folder_rules(file: &File) -> io::Result<()> {
+    let before = rules_text(file)?;
+    let mut empty = ACL::default();
+    // UNSAFE(std has no access rules: InitializeAcl is a system call)
+    // SAFETY: EMPTY is a live ACL of the size given, which the call fills.
+    status(unsafe { InitializeAcl(&mut empty, size_of::<ACL>() as u32, ACL_REVISION) })?;
+    let (follow, none) = (DACL_SECURITY_INFORMATION | UNPROTECTED_DACL_SECURITY_INFORMATION, std::ptr::null_mut());
+    // UNSAFE(only SetSecurityInfo works out what a directory gives a file: a system call)
+    // SAFETY: FILE keeps its handle open; EMPTY outlives the call; the parts not set are null.
+    let told = unsafe { SetSecurityInfo(file.as_raw_handle(), SE_FILE_OBJECT, follow, none, none, &empty, std::ptr::null()) };
+    if told != 0 { return Err(io::Error::from_raw_os_error(told.cast_signed())); }
+    if has_own_rules(file) { set_rules_text(file, &before)?; }
+    Ok(())
 }
 
 /// What Windows says of the open FILE in CLASS, a struct of type T.

@@ -40,11 +40,8 @@ fn auto_save_1(cx) -> Step {
     if !matches!(cx.kind(filename), crate::prim::leaf::Kind::String | crate::prim::leaf::Kind::Bytes) {
         return write_auto_save(cx, Value::integer(0o666).unwrap(), &[]);
     }
-    match crate::host::metadata(cx.string_text(filename)?) {
-        Ok(meta) => {
-            use std::os::unix::fs::MetadataExt;
-            write_auto_save(cx, Value::integer(i64::from((meta.mode() | 0o600) & 0o777)).unwrap(), &[])
-        }
+    match crate::host::file_mode(std::path::Path::new(&cx.string_text(filename)?), true) {
+        Ok(mode) => write_auto_save(cx, Value::integer(i64::from((mode | 0o600) & 0o777)).unwrap(), &[]),
         // Remote files don't cooperate with fstatat: ask `file-modes'.
         Err(_) => Ok(Step::Call { f: cx.intern("file-modes"), args: vec![filename, Value::NIL], then: remote_modes, saved: vec![] }),
     }

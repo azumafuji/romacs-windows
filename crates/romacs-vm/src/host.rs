@@ -68,10 +68,11 @@ pub use fs::{
     names_working_directory, open_input, open_output, probe, read_dir, read_file, read_link, read_to_string, remove_dir, remove_file, rename,
     rename_noreplace, set_times, statvfs, symlink, symlink_metadata, sync_all, sync_dir, temp_file, truncate, write,
 };
+pub use fs::{Failed, Found, Left, Recovery, file_mode, recovery, replace_file};
 #[cfg(unix)]
 pub use fs::{directory_flags, filesystem_type, open_child_input, posix_acl, random_source, set_posix_acl};
 #[cfg(windows)]
-pub use fs::{NO_FOLLOW, access_rules, case_sensitive, set_access_rules, set_umask, umask};
+pub use fs::{NO_FOLLOW, access_rules, case_sensitive, copy_streams, replace_file_by, set_access_rules, set_umask, streams_fit, umask};
 
 #[cfg(unix)]
 pub use identity::{egid, euid, gid, uid};

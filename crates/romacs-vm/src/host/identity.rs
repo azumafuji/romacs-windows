@@ -26,10 +26,11 @@ pub use unix::{egid, euid, gid, uid};
 pub use rules::Sid;
 #[cfg(windows)]
 pub use windows::{
-    Account, Facts, FileId, FileKind, HeldDir, facts, file_id, hold_private_dir, is_private, me, name_of, owner, own_account, private, runs_by_name,
-    same_file,
+    Account, Facts, FileId, FileKind, HeldDir, facts, file_id, hold_private_dir, is_private, me, mode_of, name_of, owner, own_account, private,
+    runs_by_name, same_file,
 };
 #[cfg(windows)]
 pub(super) use windows::{
-    Others, has_own_rules, is_link, make_private, make_private_dir, placed, rules_text, same_directory, set_rules_text, withhold,
+    Others, has_own_rules, is_link, make_private, make_private_dir, placed, rules_text, same_directory, set_rules_text, take_folder_rules,
+    may_clear_read_only, withhold,
 };
