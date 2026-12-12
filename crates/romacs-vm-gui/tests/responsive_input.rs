@@ -1,11 +1,11 @@
-//! Focused two-buffer cooperative `(romacs-yield)` and quit regressions on
+//! Buffer responsiveness, file editing, worker evaluation and cancellation on
 //! isolated Wayland (`labwc` + `wtype`) and X11 (`Xvfb` + `x11rb` XTEST) displays.
 //!
 //! Never touches or inherits the host's live display.
 
 #![cfg(target_os = "linux")]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
 use std::thread;
@@ -20,7 +20,11 @@ use x11rb::rust_connection::RustConnection;
 #[path = "support/display_test.rs"]
 mod display_test;
 
+const XK_SHIFT_L: u32 = 0xffe1;
 const XK_CONTROL_L: u32 = 0xffe3;
+const XK_ALT_L: u32 = 0xffe9;
+const XK_TAB: u32 = 0xff09;
+const XK_RETURN: u32 = 0xff0d;
 const XK_F7: u32 = 0xffc4;
 const XK_F8: u32 = 0xffc5;
 const XK_F9: u32 = 0xffc6;
@@ -31,6 +35,14 @@ enum Key {
     F8,
     F9,
     OtherWindow,
+    FindFile,
+    SaveBuffer,
+    SwitchBuffer,
+    EvalExpression,
+    MetaP,
+    Tab,
+    Return,
+    Text(&'static str),
     LetterZ,
     CtrlG,
 }
@@ -79,11 +91,15 @@ impl X11Keys {
     }
 
     fn keycode(&self, keysym: u32) -> u8 {
+        self.keycode_at(keysym, 0)
+    }
+
+    fn keycode_at(&self, keysym: u32, column: usize) -> u8 {
         assert!(self.per_keycode > 0, "empty X11 keymap");
         let offset = self.keysyms
             .chunks_exact(self.per_keycode)
-            .position(|chunk| chunk[0] == keysym)
-            .unwrap_or_else(|| panic!("X11 keymap missing unshifted keysym {keysym:#x}"));
+            .position(|chunk| chunk.get(column) == Some(&keysym))
+            .unwrap_or_else(|| panic!("X11 keymap missing keysym {keysym:#x} in column {column}"));
         self.min_keycode + u8::try_from(offset).expect("keycode offset")
     }
 
@@ -121,6 +137,18 @@ impl X11Keys {
         self.fake_key(ctrl, false);
     }
 
+    fn meta(&self, keysym: u32, shifted: bool) {
+        let alt = self.keycode(XK_ALT_L);
+        let shift = self.keycode(XK_SHIFT_L);
+        let code = self.keycode_at(keysym, usize::from(shifted));
+        self.fake_key(alt, true);
+        if shifted { self.fake_key(shift, true); }
+        self.fake_key(code, true);
+        self.fake_key(code, false);
+        if shifted { self.fake_key(shift, false); }
+        self.fake_key(alt, false);
+    }
+
     fn send(&mut self, key: Key, width: u32) {
         if !self.focused {
             self.focus(width);
@@ -132,6 +160,27 @@ impl X11Keys {
             Key::OtherWindow => {
                 self.ctrl(u32::from(b'x'));
                 self.tap(u32::from(b'o'));
+            }
+            Key::FindFile => {
+                self.ctrl(u32::from(b'x'));
+                self.ctrl(u32::from(b'f'));
+            }
+            Key::SaveBuffer => {
+                self.ctrl(u32::from(b'x'));
+                self.ctrl(u32::from(b's'));
+            }
+            Key::SwitchBuffer => {
+                self.ctrl(u32::from(b'x'));
+                self.tap(u32::from(b'b'));
+            }
+            Key::EvalExpression => self.meta(u32::from(b':'), true),
+            Key::MetaP => self.meta(u32::from(b'p'), false),
+            Key::Tab => self.tap(XK_TAB),
+            Key::Return => self.tap(XK_RETURN),
+            Key::Text(text) => {
+                for byte in text.bytes() {
+                    self.tap(u32::from(byte));
+                }
             }
             Key::LetterZ => self.tap(u32::from(b'z')),
             Key::CtrlG => self.ctrl(u32::from(b'g')),
@@ -148,11 +197,23 @@ impl Keys {
     fn send(&mut self, root: &Path, session: &DisplaySession, key: Key, width: u32) {
         match self {
             Self::Wayland { wtype, .. } => {
+                let typed;
                 let args: &[&str] = match key {
                     Key::F7 => &["-k", "F7"],
                     Key::F8 => &["-k", "F8"],
                     Key::F9 => &["-k", "F9"],
                     Key::OtherWindow => &["-M", "ctrl", "x", "-m", "ctrl", "-d", "20", "o"],
+                    Key::FindFile => &["-M", "ctrl", "x", "-m", "ctrl", "-d", "20", "-M", "ctrl", "f", "-m", "ctrl"],
+                    Key::SaveBuffer => &["-M", "ctrl", "x", "-m", "ctrl", "-d", "20", "-M", "ctrl", "s", "-m", "ctrl"],
+                    Key::SwitchBuffer => &["-M", "ctrl", "x", "-m", "ctrl", "-d", "20", "b"],
+                    Key::EvalExpression => &["-M", "alt", "-k", "colon", "-m", "alt"],
+                    Key::MetaP => &["-M", "alt", "p", "-m", "alt"],
+                    Key::Tab => &["-k", "Tab"],
+                    Key::Return => &["-k", "Return"],
+                    Key::Text(text) => {
+                        typed = ["-d", "10", "--", text];
+                        &typed
+                    }
                     Key::LetterZ => &["z"],
                     Key::CtrlG => &["-M", "ctrl", "g", "-m", "ctrl"],
                 };
@@ -175,7 +236,7 @@ fn start_wayland(root: &Path) -> Option<(DisplaySession, Keys)> {
     let holder = session
         .isolated_command(root, &wtype.to_string_lossy())
         .expect("wtype seat holder")
-        .args(["-s", "45000", "-k", "Shift_L"])
+        .args(["-s", "60000", "-k", "Shift_L"])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
@@ -204,23 +265,31 @@ impl Session {
     fn launch(mode: &str, start: fn(&Path) -> Option<(DisplaySession, Keys)>) -> Option<Self> {
         let dir = tempfile::tempdir_in("/tmp").expect("tempdir");
         let root = dir.path().to_path_buf();
+        if mode.starts_with("journey-") {
+            let journey = root.join("journey");
+            std::fs::create_dir_all(&journey).expect("journey dir");
+            std::fs::write(journey.join("journey-target.txt"), "orig-line\n").expect("journey target");
+            std::fs::write(journey.join("other-entry.txt"), "other\n").expect("journey distractor");
+        }
         let (display, keys) = start(&root)?;
         let fixture = romacs_infra::crate_root!().join("tests/fixtures/responsive-input.el");
         let log = root.join("editor.log");
         let file = std::fs::File::create(&log).expect("editor log");
-        let child = display
+        let mut cmd = display
             .isolated_command(&root, display_test::editor_binary().to_str().expect("editor path"))
-            .expect("editor cmd")
-            .args(["-Q", "--loadup", "--geometry", "800x600", "-l"])
+            .expect("editor cmd");
+        cmd.args(["-Q", "--loadup", "--geometry", "800x600", "-l"])
             .arg(fixture)
             .env("ROMACS_RUNTIME_ROOT", romacs_infra::workspace_root())
             .env("ROMACS_WORLD", "off")
             .env("ROMACS_RESP_DIR", &root)
             .env("ROMACS_RESP_MODE", mode)
             .stdout(file.try_clone().expect("clone log"))
-            .stderr(file)
-            .spawn()
-            .expect("spawn romacs-vm-gui");
+            .stderr(file);
+        if mode.starts_with("journey-") {
+            cmd.arg("--trace-scene");
+        }
+        let child = cmd.spawn().expect("spawn romacs-vm-gui");
         let mut session = Self { _dir: dir, root, display, keys, editor: Guard(child), log, width: 0 };
         session.width = session.wait_file("ready", Duration::from_secs(25)).trim().parse().expect("frame width");
         Some(session)
@@ -273,6 +342,48 @@ impl Session {
 
     fn wait_kv(&mut self, name: &str, timeout: Duration) -> BTreeMap<String, String> {
         parse_kv(&self.wait_file(name, timeout))
+    }
+
+    fn scene_paints(&self, needle: &str) -> (BTreeSet<u64>, BTreeSet<u64>) {
+        let Ok(log) = std::fs::read_to_string(&self.log) else { return (BTreeSet::new(), BTreeSet::new()) };
+        let (mut scenes, mut painted) = (BTreeSet::new(), BTreeSet::new());
+        for line in log.lines() {
+            let is_scene = line.contains("\"diagnostic\":\"submitted-scene\"");
+            let is_paint = !is_scene && line.contains("\"diagnostic\":\"paint\"");
+            if !is_scene && !is_paint { continue; }
+            let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else { continue };
+            let Some(p) = v.get("presentation").and_then(serde_json::Value::as_u64) else { continue };
+            if is_paint {
+                painted.insert(p);
+            } else if let Some(glyphs) = v.get("glyphs").and_then(serde_json::Value::as_array) {
+                let text: String = glyphs
+                    .iter()
+                    .filter(|g| g.get("role").and_then(serde_json::Value::as_str) == Some("Text"))
+                    .filter_map(|g| g.get("char").and_then(serde_json::Value::as_str))
+                    .collect();
+                if text.contains(needle) {
+                    scenes.insert(p);
+                }
+            }
+        }
+        (scenes, painted)
+    }
+
+    fn wait_scene_paint(&mut self, needle: &str, timeout: Duration) -> u64 {
+        let deadline = Instant::now() + timeout;
+        while Instant::now() < deadline {
+            let (scenes, painted) = self.scene_paints(needle);
+            if let Some(&p) = scenes.intersection(&painted).next() {
+                return p;
+            }
+            if let Ok(Some(status)) = self.editor.0.try_wait() {
+                let log = std::fs::read_to_string(&self.log).unwrap_or_default();
+                panic!("editor exited ({status}) waiting for painted scene containing {needle:?}\n{log}");
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        let (scenes, painted) = self.scene_paints(needle);
+        panic!("timed out after {timeout:?} waiting for painted scene containing {needle:?} (scenes={scenes:?}, painted={painted:?})");
     }
 
     fn shutdown(&mut self) {
@@ -396,6 +507,124 @@ fn run_resumed_cpu_quit_case(label: &str, start: fn(&Path) -> Option<(DisplaySes
     assert!(kv_u64(&b_quit, "b_quit_seq") < kv_u64(&a, "a_seq"), "{label}: expected b_quit_seq < a_seq\nA={a:?}\nB_QUIT={b_quit:?}");
 }
 
+const EVAL_EXPR: &str = "(let ((n 0)) (dotimes (i 1200000000) (setq n (1+ n))) n)";
+
+type Record = BTreeMap<String, String>;
+
+fn check(name: &str, record: &Record, fields: &[(&str, &str)]) {
+    for &(key, expected) in fields {
+        assert_eq!(kv_str(record, key), expected, "{name}: {key} in {record:?}");
+    }
+}
+
+struct Journey {
+    session: Session,
+    seq: u64,
+    eval: bool,
+}
+
+impl Journey {
+    /// Each marker comes from a distinct hook in the editor. Check ordering
+    /// inside the VM as well as waiting for the marker before the next key.
+    fn step(&mut self, keys: &[Key], name: &str, expected: &[(&str, &str)]) -> Record {
+        for &key in keys {
+            self.session.send(key);
+        }
+        let record = self.session.wait_kv(name, Duration::from_secs(10));
+        let seq = kv_u64(&record, "seq");
+        assert!(self.seq < seq, "{name} out of order after #{}: {record:?}", self.seq);
+        self.seq = seq;
+        check(name, &record, &[("a_finished", "nil")]);
+        if self.eval {
+            check(name, &record, &[("values", "nil")]);
+        }
+        check(name, &record, expected);
+        record
+    }
+
+    fn start(&mut self) {
+        if self.eval {
+            self.step(&[Key::EvalExpression], "eval-minibuf", &[]);
+            self.step(&[Key::MetaP], "eval-recalled", &[("command", "previous-history-element"), ("expr", EVAL_EXPR)]);
+            self.step(&[Key::Return], "a-ready", &[("one_win", "t"), ("expr", EVAL_EXPR)]);
+        } else {
+            self.step(&[Key::F7], "a-ready", &[("one_win", "t")]);
+        }
+    }
+
+    fn visit(&mut self, target: &Path) {
+        self.step(&[Key::FindFile], "journey-minibuf", &[]);
+        self.step(&[Key::Text("jour")], "journey-prefix", &[]);
+        let tab = self.step(&[Key::Tab], "journey-tab", &[]);
+        assert!(matches!(kv_str(&tab, "command"), "romacs-complete-insert" | "minibuffer-complete" | "icomplete-force-complete"), "{tab:?}");
+        assert!(kv_str(&tab, "text").ends_with("journey-target.txt"), "{tab:?}");
+        let pane = [("one_win", "t"), ("same_win", "t"), ("dyn", "outer")];
+        let opened = self.step(&[Key::Return], "journey-opened", &pane);
+        check("open", &opened, &[("command", "find-file"), ("initial", "orig-line|")]);
+        self.step(&[Key::Text("edited-")], "journey-edited", &pane);
+        assert!(self.session.wait_scene_paint("edited-orig-line", Duration::from_secs(10)) > 0);
+        let saved = self.step(&[Key::SaveBuffer], "journey-saved", &pane);
+        check("save", &saved, &[("command", "save-buffer"), ("modified", "nil"), ("disk", "edited-orig-line|")]);
+        assert_eq!(std::fs::read_to_string(target).expect("saved file"), "edited-orig-line\n");
+        self.step(&[], "journey-timer", &[("in_file", "t")]);
+        self.step(&[Key::SwitchBuffer], "journey-switch-minibuf", &[]);
+        self.step(&[Key::Text("resp")], "journey-switch-prefix", &[]);
+        let returned = self.step(&[Key::Tab, Key::Return], "journey-returned", &pane);
+        let before = if self.eval { "A-init|" } else { "A-init|A-begin|" };
+        check("return", &returned, &[("command", "switch-to-buffer"), ("selected_buf", "*resp-A*"), ("text", before)]);
+        if self.eval {
+            check("return", &returned, &[("worker_busy", "t")]);
+        }
+    }
+
+    fn finish(&mut self, cancel: bool) {
+        let s = &mut self.session;
+        if cancel {
+            s.send(Key::CtrlG);
+        }
+        let a = s.wait_kv("a-result", Duration::from_secs(30));
+        assert!(self.seq < kv_u64(&a, "a_seq"), "A finished before return #{}: {a:?}", self.seq);
+        check("A", &a, &[("outcome", if cancel { "quit" } else { "finished" }), ("b_selected_seen", "t"),
+                          ("selected_buf_in_a", "*resp-A*"), ("dyn_intact", "t"), ("buf_a_ok", "t")]);
+        let result = if cancel { "nil" } else { "(1200000000)" };
+        if self.eval {
+            check("A", &a, &[("eval_cmd", "eval-expression"), ("values_after", result)]);
+            if cancel {
+                s.send(Key::LetterZ);
+            }
+            let worker = s.wait_kv("worker-done", Duration::from_secs(6));
+            check("worker", &worker, &[("pending", "0"), ("state", if cancel { "error" } else { "done" })]);
+            if cancel {
+                check("worker", &worker, &[("condition", "quit")]);
+            }
+        } else {
+            check("A", &a, &[("error", "none")]);
+        }
+        s.send(Key::F8);
+        let sync = s.wait_kv("sync-done", Duration::from_secs(10));
+        let text = if cancel { "A-init|z" } else if self.eval { "A-init|" } else { "A-init|A-begin|A-end|" };
+        check("sync", &sync, &[("selected_buf", "*resp-A*"), ("same_win", "t"), ("one_win", "t"),
+                              ("dyn_after", "outer"), ("quit_flag", "nil"), ("a_text", text),
+                              ("quit_error_count", if cancel { "1" } else { "0" }),
+                              ("journey_file_modified", "nil"), ("journey_file_text", "edited-orig-line|")]);
+        if self.eval {
+            check("sync", &sync, &[("values_after", result)]);
+        }
+        s.shutdown();
+    }
+}
+
+fn run_journey_case(mode: &str, start: fn(&Path) -> Option<(DisplaySession, Keys)>) {
+    let Some(session) = Session::launch(mode, start) else { return };
+    let target = session.root.join("journey/journey-target.txt");
+    assert_eq!(std::fs::read_to_string(&target).expect("initial file"), "orig-line\n");
+    let mut journey = Journey { session, seq: 0, eval: mode.starts_with("journey-eval") };
+    journey.start();
+    journey.visit(&target);
+    journey.finish(mode == "journey-eval-quit");
+    assert_eq!(std::fs::read_to_string(target).expect("final file"), "edited-orig-line\n");
+}
+
 #[test]
 fn wayland_io_control_edits_b_before_a_ends() {
     run_order_case("wayland", "io-order", start_wayland);
@@ -474,4 +703,34 @@ fn x11_coop_yield_quit_unwinds_and_cleans_up_a() {
 #[test]
 fn x11_resumed_cpu_quit_targets_b_and_spares_a() {
     run_resumed_cpu_quit_case("x11", start_x11);
+}
+
+#[test]
+fn wayland_journey_sleep_find_edit_save_return_while_a_busy() {
+    run_journey_case("journey-sleep", start_wayland);
+}
+
+#[test]
+fn wayland_journey_eval_find_edit_save_return_while_a_busy() {
+    run_journey_case("journey-eval", start_wayland);
+}
+
+#[test]
+fn wayland_journey_eval_quit_after_return() {
+    run_journey_case("journey-eval-quit", start_wayland);
+}
+
+#[test]
+fn x11_journey_sleep_find_edit_save_return_while_a_busy() {
+    run_journey_case("journey-sleep", start_x11);
+}
+
+#[test]
+fn x11_journey_eval_find_edit_save_return_while_a_busy() {
+    run_journey_case("journey-eval", start_x11);
+}
+
+#[test]
+fn x11_journey_eval_quit_after_return() {
+    run_journey_case("journey-eval-quit", start_x11);
 }

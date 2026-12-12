@@ -10,6 +10,17 @@ use crate::eval_form::Evaluation;
 
 defsubr! { name = "eval", gnu = "eval.c:2398", effect = Global,
 fn eval(cx, form: Value; optional lexical: Value) -> Step {
+    evaluate(cx, form, lexical, None)
+}}
+
+// Evaluate FORM lexically. For an independent loop call DISPATCH with a
+// complete frozen worker job instead. Only private work can repeat.
+defsubr! { name = "romacs--eval-computation", gnu = "romacs:turns", effect = Global,
+fn eval_computation(cx, form: Value, dispatch: Value) -> Step {
+    evaluate(cx, form, Value::TRUE, Some(dispatch))
+}}
+
+fn evaluate(cx: &mut Leaf<'_>, form: Value, lexical: Value, dispatch: Option<Value>) -> Next {
     // REENTRY(leaf_lisp, held): the calling engine runs unsuspended, so no run nested in this one may collect (`Vm::may_collect`); FORM and LEXICAL are not used after
     // REENTRY(eval_prepare, held): as `leaf_lisp`'s: only the entry and captures it returns are used after
     let prepared = cx.vm_mut().leaf_lisp(|vm| vm.eval_prepare(&[form, lexical]));
@@ -24,21 +35,36 @@ fn eval(cx, form: Value; optional lexical: Value) -> Step {
         cx.vm_mut().request_code.released.push(entry);
         return Err(Fault::Escape);
     }
+    let id = Value::integer(entry as i64).expect("a request entry");
+    let saved = if let Some(f) = dispatch && captures.is_empty()
+        && cx.vm_mut().mutator_rest.computation.is_none() && cx.vm_mut().independent_loop(entry)
+    {
+        // The extra register requests a trial once the engine admits this activation.
+        cx.step_vec(&[id, f])
+    } else {
+        cx.step_vec(&[id])
+    };
     let f = cx.vm_mut().request_closure(entry, captures);
-    let saved = cx.step_vec(&[Value::integer(entry as i64).expect("a request entry")]);
     Ok(Step::Protected { f, args: Vec::new(), protect: &REQUEST, saved })
-}}
+}
 
 /// The request's call: its entry released on every exit, an escape going on.
 const REQUEST: Protect = Protect { guard: Guard::NONE, then: returned, caught: returned, thrown: returned, unwound: Some(unwound), free_level: true };
 
-fn release(cx: &mut Leaf<'_>, saved: &[Value]) {
+fn release(cx: &mut Leaf<'_>, saved: &[Value]) -> Option<usize> {
     let entry = saved[0].integer_value().and_then(|entry| usize::try_from(entry).ok()).expect("a request entry");
     cx.vm_mut().request_code.released.push(entry);
+    if saved.len() == 2 && cx.vm_mut().mutator_rest.computation.take() == Some((entry, 0)) {
+        return Some(entry);
+    }
+    None
 }
 
 fn returned(cx: &mut Leaf<'_>, value: Value, saved: &[Value]) -> Next {
-    release(cx, saved);
+    if let Some(entry) = release(cx, saved) {
+        let job = cx.vm_mut().computation_job(entry).map_err(Fault::Error)?;
+        return Ok(Step::Call { f: saved[1], args: vec![job], then: |_, v, _| Ok(Step::Done(v)), saved: Vec::new() });
+    }
     Ok(Step::Done(value))
 }
 

@@ -41,9 +41,9 @@ use crate::data::Object;
 use std::sync::Arc;
 
 mod code;
+mod computation;
 mod pressure;
 mod seed;
-
 /// Tag bit distinguishing frozen-region values from private heap indices.
 pub(crate) const IMAGE: usize = 1 << 60;
 

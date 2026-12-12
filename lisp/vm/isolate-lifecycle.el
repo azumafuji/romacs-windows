@@ -259,6 +259,30 @@ or it took its one job), :lingering (a zygote with busy children,
 
 ;;;; The edge
 
+(defun romacs--isolate-resolve (future state value)
+  "Resolve FUTURE as STATE with VALUE and run its callbacks: now, or,
+while a lifecycle batch's effects run, once they are done
+\(`romacs--isolate-batch')."
+  (let ((resolved (romacs--isolate-mark-resolved future state value)))
+    (if romacs--isolate-batch
+        (romacs--isolate-defer (lambda () (romacs--isolate-notify resolved)))
+      (romacs--isolate-notify resolved))))
+
+(defun romacs--isolate-mark-resolved (future state value)
+  "Resolve FUTURE as STATE with VALUE, waking the turns parked on isolate
+waits, running none of its callbacks: \(FUTURE . CALLBACKS), them in
+order, for `romacs--isolate-notify'; nil when it was resolved already."
+  (when (eq (aref future 3) 'pending)
+    (aset future 3 state)
+    (aset future 4 value)
+    (romacs--isolate-wake)
+    (prog1 (cons future (reverse (aref future 5)))
+      (aset future 5 nil))))
+
+(defun romacs--isolate-notify (resolved)
+  "Run the callbacks RESOLVED, from `romacs--isolate-mark-resolved', names."
+  (romacs--isolate-each (lambda (callback) (funcall callback (car resolved))) (cdr resolved)))
+
 (defun romacs--isolate-defer (thunk)
   "Run THUNK once the running batch's effects are done (`romacs--isolate-batch')."
   (setcar romacs--isolate-batch (append (car romacs--isolate-batch) (list thunk))))

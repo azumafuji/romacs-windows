@@ -275,7 +275,8 @@ spawner to run on a worker with the features they were queued for.")
 
 ;; A future: [isolate-future ISOLATE GENERATION STATE VALUE CALLBACKS JOB
 ;; DEGRADED].  STATE is `pending', `done', `error', `cancelled', `killed' or
-;; `died'; JOB (FUNCTION ARGS BINDINGS REQUIRE DIRECTORY) is what was
+;; `died'; JOB is a frozen (FUNCTION ARGS BINDINGS REQUIRE DIRECTORY)
+;; or a backing holding an independent compiled request, as originally
 ;; queued, for a resubmission when its worker retires before running it;
 ;; DEGRADED how its worker runs other than asked, as dispatched.
 (defun romacs--isolate-future (isolate generation job)
@@ -293,30 +294,6 @@ the job ran slower than asked.  `isolate-error-functions' heard each
 refusal as it happened."
   (aref future 7))
 (defun isolate-future-done-p (future) "Non-nil once FUTURE is resolved." (not (eq (aref future 3) 'pending)))
-
-(defun romacs--isolate-resolve (future state value)
-  "Resolve FUTURE as STATE with VALUE and run its callbacks: now, or,
-while a lifecycle batch's effects run, once they are done
-\(`romacs--isolate-batch')."
-  (let ((resolved (romacs--isolate-mark-resolved future state value)))
-    (if romacs--isolate-batch
-        (romacs--isolate-defer (lambda () (romacs--isolate-notify resolved)))
-      (romacs--isolate-notify resolved))))
-
-(defun romacs--isolate-mark-resolved (future state value)
-  "Resolve FUTURE as STATE with VALUE, waking the turns parked on isolate
-waits, running none of its callbacks: \(FUTURE . CALLBACKS), them in
-order, for `romacs--isolate-notify'; nil when it was resolved already."
-  (when (eq (aref future 3) 'pending)
-    (aset future 3 state)
-    (aset future 4 value)
-    (romacs--isolate-wake)
-    (prog1 (cons future (reverse (aref future 5)))
-      (aset future 5 nil))))
-
-(defun romacs--isolate-notify (resolved)
-  "Run the callbacks RESOLVED, from `romacs--isolate-mark-resolved', names."
-  (romacs--isolate-each (lambda (callback) (funcall callback (car resolved))) (cdr resolved)))
 
 (defun isolate-on-done (future callback)
   "Call CALLBACK with FUTURE once it is resolved, at a wait point; now if it is."
@@ -547,47 +524,54 @@ Unlike `isolate-spawn', never kill a worker of other features to make room."
         (setq found isolate)))
     found))
 
-(defun romacs--isolate-submit (isolate function args bindings require directory)
-  "Queue (apply FUNCTION ARGS) on ISOLATE: its future."
+(defun romacs--isolate-check-room (isolate)
+  "Signal before freezing or sending a job ISOLATE cannot accept."
   (unless (isolate-live-p isolate)
     (signal 'isolate-died (list isolate)))
   (when (and isolate-queue-limit (>= (length (aref isolate 5)) isolate-queue-limit))
     (signal 'isolate-queue-full (list isolate)))
-  (when (eq (aref isolate 10) 'job)
-    ;; A forked child runs one job, in the spawner's directory unless the
-    ;; job names one.
-    (when (aref isolate 5) (signal 'isolate-retired (list isolate)))
-    (unless directory (setq directory default-directory)))
   ;; A worker the pool made runs one job: what it leaves is no later job's.
-  (when (and (romacs--isolate-one-job-p isolate) (aref isolate 6))
-    (signal 'isolate-retired (list isolate)))
-  (setq romacs--isolate-generation (1+ romacs--isolate-generation))
-  ;; The job is frozen once, here: what the worker gets, and what a
-  ;; resubmission resends, is this snapshot, whatever the caller does to
-  ;; its objects afterwards.
-  (let* ((job (freeze (list function args bindings require directory)))
-         (future (romacs--isolate-future isolate romacs--isolate-generation job)))
-    ;; What cannot be sent signals here: an argument that cannot freeze
-    ;; (`Cannot freeze', above), a full queue (`isolate-queue-full'), a
-    ;; worker gone (`isolate-died', whose death the next wait point reports).
-    (condition-case err
-        (romacs--isolate-post (romacs--isolate-id isolate) 'job romacs--isolate-generation job)
-      (isolate-died (signal 'isolate-died (list isolate))))
-    (aset isolate 5 (append (aref isolate 5) (list (cons romacs--isolate-generation future))))
-    (romacs--isolate-taken isolate)
-    future))
+  (when (or (and (eq (aref isolate 10) 'job) (aref isolate 5))
+            (and (romacs--isolate-one-job-p isolate) (aref isolate 6)))
+    (signal 'isolate-retired (list isolate))))
+
+(defun romacs--isolate-submit (isolate function args bindings require directory &optional prepared)
+  "Queue (apply FUNCTION ARGS) or PREPARED on ISOLATE and return its future."
+  (romacs--isolate-check-room isolate)
+  (when (and (eq (aref isolate 10) 'job) (not directory))
+    (setq directory default-directory))
+  (romacs--isolate-send-job
+   isolate (or prepared (romacs--isolate-future nil 0 (freeze (list function args bindings require directory))))))
+
+(defun romacs--isolate-send-job (isolate future)
+  "Send FUTURE's snapshot to ISOLATE after checking capacity."
+  ;; Publish ownership together with the post, before replenishing the pool.
+  (let (replenish)
+    (let ((inhibit-quit t) (generation (1+ romacs--isolate-generation)))
+      (setq romacs--isolate-generation generation)
+      (condition-case nil
+          (romacs--isolate-post (romacs--isolate-id isolate) 'job generation (aref future 6))
+        (isolate-died (signal 'isolate-died (list isolate))))
+      (aset future 1 isolate)
+      (aset future 2 generation)
+      (aset isolate 5 (append (aref isolate 5) (list (cons generation future))))
+      (setq replenish (romacs--isolate-taken isolate)))
+    (when replenish (romacs--isolate-replenish replenish)))
+  future)
 
 (defun romacs--isolate-taken (isolate)
-  "ISOLATE was sent a job: a zygote's spare is taken, and its zygote forks
-the next; a worker the pool made is spent, to end after it."
-  (cond ((eq (aref isolate 10) 'job) (romacs--isolate-zygote-take isolate))
-        ((romacs--isolate-one-job-p isolate) (aset isolate 6 t))))
+  "Mark ISOLATE spent and return the zygote whose spare it was, if any."
+  (cond ((romacs--isolate-one-job-p isolate) (aset isolate 6 t) nil)
+        ((eq (aref isolate 10) 'job)
+         (let ((zygote (aref isolate 11)))
+           (when (and zygote (eq (aref zygote 4) isolate))
+             (aset zygote 4 nil)
+             zygote)))))
 
 (defun romacs--isolate-resubmit (future)
-  "Queue FUTURE's job again, on a worker with the features it was queued
-for: its worker retired before running it."
+  "Queue FUTURE again with its original requirements and frozen payload."
   (let* ((job (aref future 6))
-         (require (thaw (nth 3 job)))
+         (require (and (consp job) (thaw (nth 3 job))))
          (isolate (progn
                     ;; Judged before a worker is found or started for it.
                     (romacs--isolate-refuse-degraded
@@ -597,20 +581,15 @@ for: its worker retired before running it."
         (progn (aset future 1 nil)
                (setq romacs--isolate-waiting (cons future romacs--isolate-waiting)))
       (aset future 7 (romacs--isolate-refuse-degraded (romacs--isolate-degradation isolate)))
-      (setq romacs--isolate-generation (1+ romacs--isolate-generation))
-      (romacs--isolate-post (romacs--isolate-id isolate) 'job romacs--isolate-generation job)
-      (aset future 1 isolate)
-      (aset future 2 romacs--isolate-generation)
-      (aset isolate 5 (append (aref isolate 5) (list (cons romacs--isolate-generation future))))
-      (romacs--isolate-taken isolate))))
+      (romacs--isolate-check-room isolate)
+      (romacs--isolate-send-job isolate future))))
 
-(defun romacs--isolate-enqueue (function args bindings require directory)
-  "Queue (apply FUNCTION ARGS) for room in the pool: its future, on no
-isolate until it is dispatched."
+(defun romacs--isolate-enqueue (function args bindings require directory prepared)
+  "Queue PREPARED or a new future until there is room in the pool."
   (when (and isolate-queue-limit (>= (length romacs--isolate-waiting) isolate-queue-limit))
     (signal 'isolate-queue-full (list require)))
-  (let ((future (romacs--isolate-future nil 0 (freeze (list function args bindings require
-                                                            (or directory default-directory))))))
+  (let* ((job (unless prepared (freeze (list function args bindings require (or directory default-directory)))))
+         (future (or prepared (romacs--isolate-future nil 0 job))))
     (setq romacs--isolate-waiting (nconc romacs--isolate-waiting (list future)))
     future))
 
@@ -624,6 +603,28 @@ is judged by its own zygote's room."
           (romacs--isolate-resubmit-or-fail future)
           ;; Sent back to wait: nothing more goes now.
           (when (eq (car romacs--isolate-waiting) future) (setq going nil)))))))
+
+(defun romacs--isolate-compute (job)
+  "Submit compiled JOB to the worker pool and wait for its result.
+A quit or other nonlocal exit cancels the future.  If a worker dies,
+report its failure without repeating the computation in the main VM."
+  (let ((future (romacs--isolate-future nil 0 job)))
+    (unwind-protect
+        (progn
+          (romacs--isolate-spawn-job nil nil nil future)
+          (thaw (isolate-await future)))
+      (unless (isolate-future-done-p future)
+        (isolate-future-cancel future)))))
+
+(defun romacs-compute-eval (form)
+  "Evaluate FORM lexically, allowing a wait for independent computation.
+Only a complete loop over private lexical data and sealed arithmetic
+may run on a worker.  Other forms run here as with (eval FORM t).
+Finish shared updates before calling this function."
+  (if (and (isolate-main-p) (not (and (boundp 'executing-kbd-macro) executing-kbd-macro)) (not inhibit-quit)
+           (not throw-on-input) (= 0 (recursion-depth)) (= 0 (minibuffer-depth)))
+      (romacs--eval-computation form #'romacs--isolate-compute)
+    (eval form t)))
 
 (defun isolate-spawn (function &rest args)
   "Run (apply FUNCTION ARGS) in a worker isolate; its future.
@@ -649,30 +650,32 @@ as without an image."
     (setq keys (nreverse keys) plain (nreverse plain))
     (unless (or (symbolp function) (and (consp function) (eq (car function) 'lambda)))
       (signal 'error (list "Cannot send closure" function)))
-    (let* ((require (plist-get keys :require))
-           (chosen (plist-get keys :isolate))
-           (isolate (progn
-                      ;; Judged before a worker is found or started for it:
-                      ;; a job refused leaves none behind.
-                      (unless chosen
-                        (romacs--isolate-refuse-degraded
-                         (romacs--isolate-degradation-for 'pool (and (eq isolate-boot 'world) isolate-world) (romacs--isolate-zygote-key require) nil)))
-                      (or chosen (romacs--isolate-acquire require (plist-get keys :fresh))))))
-      (if (eq isolate 'queued)
-          (romacs--isolate-enqueue function plain (plist-get keys :bindings) require (plist-get keys :directory))
-        (let* ((degraded (romacs--isolate-refuse-degraded (romacs--isolate-degradation isolate chosen)))
-               (future (condition-case err
-                           (romacs--isolate-submit isolate function plain (plist-get keys :bindings) require
-                                                   (plist-get keys :directory))
-                         (error
-                          ;; A worker started for this job alone is spent all
-                          ;; the same, and ends once idle: none is left behind.
-                          (when (and (plist-get keys :fresh) (not chosen))
-                            (aset isolate 6 t)
-                            (isolate-retire isolate))
-                          (signal (car err) (cdr err))))))
-          (aset future 7 degraded)
-          future)))))
+    (romacs--isolate-spawn-job function plain keys nil)))
+
+(defun romacs--isolate-spawn-job (function plain keys prepared)
+  "Submit FUNCTION with PLAIN arguments and KEYS, or the prepared future PREPARED."
+  (let* ((require (plist-get keys :require))
+         (chosen (plist-get keys :isolate))
+         (isolate (progn
+                    ;; Refuse before acquiring a worker.
+                    (unless chosen
+                      (romacs--isolate-refuse-degraded
+                       (romacs--isolate-degradation-for 'pool (and (eq isolate-boot 'world) isolate-world) (romacs--isolate-zygote-key require) nil)))
+                    (or chosen (romacs--isolate-acquire require (plist-get keys :fresh))))))
+    (if (eq isolate 'queued)
+        (romacs--isolate-enqueue function plain (plist-get keys :bindings) require (plist-get keys :directory) prepared)
+      (let* ((degraded (romacs--isolate-refuse-degraded (romacs--isolate-degradation isolate chosen)))
+             (future (condition-case err
+                         (romacs--isolate-submit isolate function plain (plist-get keys :bindings) require
+                                                 (plist-get keys :directory) prepared)
+                       (error
+                        ;; A fresh worker ends even if admission failed.
+                        (when (and (plist-get keys :fresh) (not chosen))
+                          (aset isolate 6 t)
+                          (isolate-retire isolate))
+                        (signal (car err) (cdr err))))))
+        (aset future 7 degraded)
+        future))))
 
 (defun romacs--isolate-degradation (isolate &optional chosen)
   "How a job on ISOLATE would run other than this VM asks, as
@@ -1024,14 +1027,10 @@ delivers a death after it saw it, so an isolate may look live a while."
   (or (not (isolate-live-p isolate))
       (condition-case nil (romacs--isolate-reap (romacs--isolate-id isolate)) (error t))))
 
-(defun romacs--isolate-zygote-take (isolate)
-  "ISOLATE, a forked child, takes its job: when it was its zygote's spare,
-the zygote forks the next."
-  (let ((zygote (aref isolate 11)))
-    (when (and zygote (eq (aref zygote 4) isolate))
-      (aset zygote 4 nil)
-      (when (eq (gethash (aref zygote 2) romacs--isolate-zygotes) zygote)
-        (condition-case nil (aset zygote 4 (romacs--isolate-zygote-fork zygote)) (error nil))))))
+(defun romacs--isolate-replenish (zygote)
+  "Prepare the next spare if ZYGOTE still owns its pool."
+  (when (eq (gethash (aref zygote 2) romacs--isolate-zygotes) zygote)
+    (condition-case nil (aset zygote 4 (romacs--isolate-zygote-fork zygote)) (error nil))))
 
 (defun romacs--isolate-forget-role (isolate)
   "ISOLATE has ended: a zygote is forgotten (a refused one stays, so its
@@ -1287,25 +1286,24 @@ no job: it gets the frame alone."
   "Cancel FUTURE: interrupt its worker if it is running this job, else drop it.
 What has arrived is taken first, so a job that finished is left alone and
 the job running after it is not hit in its place."
-  (romacs--isolate-pump 0)
-  ;; The pump may have queued the job again elsewhere (a retired worker):
-  ;; its worker and generation are read after it.
-  (let ((isolate (aref future 1)))
-    (when (and (eq (aref future 3) 'pending) (null isolate))
-      ;; Waiting for room: it never ran.
-      (setq romacs--isolate-waiting (delq future romacs--isolate-waiting))
-      (romacs--isolate-resolve future 'cancelled nil))
-    (when (eq (aref future 3) 'pending)
-      (let ((pending (aref isolate 5)))
-        (if (and pending (eq (cdr (car pending)) future))
-            (romacs--isolate-interrupt-generation isolate (aref future 2))
-          ;; Queued: the worker skips it when its turn comes, or quits it if
-          ;; it has just started.
-          (aset isolate 5 (delq (rassq future pending) pending))
-          (condition-case nil
-              (romacs--isolate-interrupt-generation isolate (aref future 2) t)
-            (error nil))
-          (romacs--isolate-resolve future 'cancelled nil))))))
+  ;; Even a hook escaping from the pump must not strand the job.
+  (unwind-protect (romacs--isolate-pump 0)
+    (let ((isolate (aref future 1)))
+      (when (and (eq (aref future 3) 'pending) (null isolate))
+        ;; Waiting for room: it never ran.
+        (setq romacs--isolate-waiting (delq future romacs--isolate-waiting))
+        (romacs--isolate-resolve future 'cancelled nil))
+      (when (eq (aref future 3) 'pending)
+        (let ((pending (aref isolate 5)))
+          (if (and pending (eq (cdr (car pending)) future))
+              (romacs--isolate-interrupt-generation isolate (aref future 2))
+            ;; Queued: the worker skips it when its turn comes, or quits it if
+            ;; it has just started.
+            (aset isolate 5 (delq (rassq future pending) pending))
+            (condition-case nil
+                (romacs--isolate-interrupt-generation isolate (aref future 2) t)
+              (error nil))
+            (romacs--isolate-resolve future 'cancelled nil)))))))
 
 ;;;; Messages
 

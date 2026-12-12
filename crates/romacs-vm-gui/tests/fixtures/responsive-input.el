@@ -1,4 +1,4 @@
-;;; responsive-input.el --- Two-buffer cooperative native input & quit fixture -*- lexical-binding: t; -*-
+;;; responsive-input.el --- Native input and cancellation fixture -*- lexical-binding: t; -*-
 
 (setq inhibit-startup-screen t
       initial-scratch-message nil
@@ -22,6 +22,20 @@
 (defvar resp-b-kq-pre-count 0)
 (defvar resp-quit-error-count 0)
 (defvar resp-orig-command-error command-error-function)
+(defconst resp-eval-expr "(let ((n 0)) (dotimes (i 1200000000) (setq n (1+ n))) n)")
+(defvar resp-journey-file nil)
+(defvar resp-journey-buf nil)
+(defvar resp-stage nil)
+(defvar resp-worker-job nil)
+
+(defun resp-journey-mode-p ()
+  (string-prefix-p "journey-" resp-mode))
+
+(defun resp-eval-mode-p ()
+  (string-prefix-p "journey-eval" resp-mode))
+
+(defun resp-bool (value)
+  (if value "t" "nil"))
 
 (defun resp-next-seq ()
   (setq resp-seq (1+ resp-seq)))
@@ -58,7 +72,112 @@
              (eq (current-buffer) resp-buf-b))
     (setq resp-b-kq-pre-count (1+ resp-b-kq-pre-count))))
 
+(defun resp-step (name &rest fields)
+  "Record one native journey milestone from the command or hook that reached it."
+  (setq resp-stage name)
+  (resp-write-whole
+   (symbol-name name)
+   (resp-kv
+    (append `(("seq" . ,(resp-next-seq))
+              ("command" . ,this-command)
+              ("a_finished" . ,(resp-bool resp-a-finished))
+              ("values" . ,(resp-encode (prin1-to-string values)))
+              ("same_win" . ,(resp-bool (eq (selected-window) resp-win-a)))
+              ("one_win" . ,(resp-bool (one-window-p t)))
+              ("dyn" . ,resp-a-dyn)
+              ("selected_buf" . ,(buffer-name (window-buffer (selected-window)))))
+            fields))))
+
+(defun resp-journey-minibuffer-setup ()
+  (cond ((and (resp-eval-mode-p) (null resp-stage)) (resp-step 'eval-minibuf))
+        ((eq resp-stage 'a-ready) (resp-step 'journey-minibuf))
+        ((eq resp-stage 'journey-timer) (resp-step 'journey-switch-minibuf))))
+
+(defun resp-journey-minibuffer-exit ()
+  (when (eq resp-stage 'eval-recalled)
+    (resp-step 'a-ready (cons "expr" (minibuffer-contents-no-properties)))))
+
+(defun resp-journey-minibuf-post ()
+  (let ((text (minibuffer-contents-no-properties)))
+    (cond
+     ((and (eq resp-stage 'eval-minibuf) (equal text resp-eval-expr))
+      (resp-step 'eval-recalled (cons "expr" text)))
+     ((and (eq resp-stage 'journey-minibuf) (string-suffix-p "jour" text))
+      (resp-step 'journey-prefix))
+     ((and (eq resp-stage 'journey-prefix) (string-suffix-p "journey-target.txt" text))
+      (resp-step 'journey-tab (cons "text" text)))
+     ((and (eq resp-stage 'journey-switch-minibuf) (equal text "resp"))
+      (resp-step 'journey-switch-prefix)))))
+
+(defun resp-journey-find-file-hook ()
+  (when (and buffer-file-name
+             (equal (file-truename buffer-file-name) (file-truename resp-journey-file)))
+    (setq resp-journey-buf (current-buffer))))
+
+(defun resp-worker-done (job)
+  ;; Worker settlement and command recovery can arrive in either order.
+  (resp-write-whole
+   "worker-done"
+   (resp-kv `(("state" . ,(aref job 3))
+              ("condition" . ,(car-safe (aref job 4)))
+              ("pending" . ,(isolate-pending (isolate-future-isolate job)))))))
+
+(defun resp-journey-timer ()
+  "Witness timer progress in B and observe the actual worker without advising M-:."
+  (when (resp-eval-mode-p)
+    ;; Wait for HELLO and for preparation to drain. The independent job
+    ;; carries compiled code, while ordinary pool jobs carry a Lisp list.
+    (dolist (worker (isolate-list))
+      (when (and (aref worker 9) (= 1 (isolate-pending worker)))
+        (let ((job (cdar (aref worker 5))))
+          (when (and (not (consp (aref job 6))) (not (isolate-future-done-p job)))
+            (setq resp-worker-job (isolate-on-done job #'resp-worker-done)))))))
+  (if (or resp-worker-job (not (resp-eval-mode-p)) resp-a-finished)
+      (resp-step 'journey-timer (cons "in_file" (resp-bool (eq (window-buffer) resp-journey-buf))))
+    (run-at-time 0.02 nil #'resp-journey-timer)))
+
+(defun resp-journey-after-save ()
+  (when (and (eq resp-stage 'journey-edited) (eq (current-buffer) resp-journey-buf))
+    (resp-step 'journey-saved
+               (cons "modified" (resp-bool (buffer-modified-p)))
+               (cons "disk" (with-temp-buffer
+                              (insert-file-contents resp-journey-file)
+                              (resp-encode (buffer-string)))))
+    (run-at-time 0 nil #'resp-journey-timer)))
+
+(defun resp-record-eval-result (outcome)
+  (setq resp-a-finished t)
+  (resp-write-whole
+   "a-result"
+   (resp-kv `(("outcome" . ,outcome)
+              ("eval_cmd" . ,this-command)
+              ("a_seq" . ,(resp-next-seq))
+              ("values_after" . ,(resp-encode (prin1-to-string values)))
+              ("b_selected_seen" . ,(resp-bool (eq resp-stage 'journey-returned)))
+              ("dyn_intact" . ,(resp-bool (eq resp-a-dyn 'outer)))
+              ("buf_a_ok" . ,(resp-bool (equal (with-current-buffer resp-buf-a (buffer-string)) "A-init\n")))
+              ("selected_buf_in_a" . ,(buffer-name (window-buffer)))))))
+
+(defun resp-journey-post-command ()
+  (cond
+   ((minibufferp) (resp-journey-minibuf-post))
+   ((and (resp-eval-mode-p) (eq this-command 'eval-expression) (not resp-a-finished)
+         (not (memq resp-stage '(nil eval-minibuf eval-recalled))))
+    (resp-record-eval-result 'finished))
+   ((and (eq resp-stage 'journey-tab) (eq (current-buffer) resp-journey-buf))
+    ;; Only find-file-hook can set resp-journey-buf.
+    (resp-step 'journey-opened (cons "initial" (resp-encode (buffer-string)))))
+   ((and (eq resp-stage 'journey-opened) (eq (current-buffer) resp-journey-buf)
+         (equal (buffer-string) "edited-orig-line\n"))
+    (resp-step 'journey-edited))
+   ((and (eq resp-stage 'journey-switch-prefix) (eq (window-buffer) resp-buf-a))
+    (resp-step 'journey-returned
+               (cons "text" (resp-encode (with-current-buffer resp-buf-a (buffer-string))))
+               (cons "worker_busy" (resp-bool (and resp-worker-job
+                                                   (not (isolate-future-done-p resp-worker-job)))))))))
+
 (defun resp-post-command ()
+  (when (resp-journey-mode-p) (resp-journey-post-command))
   (when (and (equal resp-mode "resumed-cpu-quit")
              (not resp-b-selected)
              (eq (window-buffer (selected-window)) resp-buf-b))
@@ -83,6 +202,9 @@
                   ("a_finished_at_b_quit" . ,(if resp-a-finished "t" "nil")))))))
   (when (functionp resp-orig-command-error)
     (funcall resp-orig-command-error data context caller))
+  (when (and (eq (car-safe data) 'quit) (equal resp-mode "journey-eval-quit")
+             (not resp-a-finished))
+    (resp-record-eval-result 'quit))
   (when (and (eq (car-safe data) 'quit) (equal resp-mode "coop-quit"))
     (resp-write-whole "quit-reported" "done\n")))
 
@@ -182,6 +304,12 @@
    ((string-prefix-p "browser-" resp-mode)
     (resp-browser progress)
     nil)
+   ((equal resp-mode "journey-sleep")
+    (resp-step 'a-ready)
+    (let ((deadline (+ (float-time) 12.0)))
+      (while (and (not (eq resp-stage 'journey-returned)) (< (float-time) deadline))
+        (sleep-for 0.2)))
+    (eq resp-stage 'journey-returned))
    ((equal resp-mode "io-order")
     (setcar progress 1)
     (setcdr progress 1)
@@ -235,7 +363,9 @@
               (insert "A-end\n")
               (setq buf-a-ok (and (eq (current-buffer) resp-buf-a)
                                   (equal (buffer-string) "A-init\nA-begin\nA-end\n"))
-                    b-text-at-end (with-current-buffer resp-buf-b (buffer-string))
+                    b-text-at-end (if (buffer-live-p resp-buf-b)
+                                      (with-current-buffer resp-buf-b (buffer-string))
+                                    "")
                     outcome 'finished))
           (quit
            (setq outcome 'quit)
@@ -272,13 +402,24 @@
    "sync-done"
    (resp-kv
     `(("selected_buf" . ,(buffer-name (window-buffer (selected-window))))
+      ("same_win" . ,(resp-bool (eq (selected-window) resp-win-a)))
+      ("one_win" . ,(resp-bool (one-window-p t)))
       ("dyn_after" . ,(symbol-name resp-a-dyn))
       ("quit_flag" . ,(if quit-flag "t" "nil"))
       ("b_kq_pre_count" . ,resp-b-kq-pre-count)
       ("b_quit_count" . ,resp-b-quit-count)
       ("quit_error_count" . ,resp-quit-error-count)
       ("a_text" . ,(resp-encode (with-current-buffer resp-buf-a (buffer-string))))
-      ("b_text" . ,(resp-encode (with-current-buffer resp-buf-b (buffer-string))))))))
+      ("b_text" . ,(if (buffer-live-p resp-buf-b)
+                       (resp-encode (with-current-buffer resp-buf-b (buffer-string)))
+                     ""))
+      ("journey_file_modified" . ,(if (buffer-live-p resp-journey-buf)
+                                      (resp-bool (with-current-buffer resp-journey-buf (buffer-modified-p)))
+                                    "missing"))
+      ("journey_file_text" . ,(if (buffer-live-p resp-journey-buf)
+                                  (resp-encode (with-current-buffer resp-journey-buf (buffer-string)))
+                                ""))
+      ("values_after" . ,(resp-encode (prin1-to-string values)))))))
 
 (defun resp-cmd-exit ()
   (interactive)
@@ -286,21 +427,33 @@
 
 (defun resp-setup ()
   (delete-other-windows)
-  (setq resp-buf-a (get-buffer-create "*resp-A*")
-        resp-buf-b (get-buffer-create "*resp-B*"))
+  (setq resp-buf-a (get-buffer-create "*resp-A*"))
   (with-current-buffer resp-buf-a
     (fundamental-mode)
     (erase-buffer)
     (insert "A-init\n"))
-  (with-current-buffer resp-buf-b
-    (fundamental-mode)
-    (erase-buffer)
-    (add-hook 'after-change-functions #'resp-on-b-change nil t))
   (switch-to-buffer resp-buf-a)
-  (setq resp-win-a (selected-window)
-        resp-win-b (split-window-right))
-  (set-window-buffer resp-win-b resp-buf-b)
-  (select-window resp-win-a)
+  (setq resp-win-a (selected-window))
+  (if (resp-journey-mode-p)
+      (progn
+        (setq resp-journey-file (expand-file-name "journey/journey-target.txt" resp-dir))
+        (with-current-buffer resp-buf-a
+          (setq-local default-directory (file-name-directory resp-journey-file)))
+        (add-hook 'minibuffer-setup-hook #'resp-journey-minibuffer-setup)
+        (add-hook 'find-file-hook #'resp-journey-find-file-hook)
+        (add-hook 'after-save-hook #'resp-journey-after-save)
+        (when (resp-eval-mode-p)
+          (setq values nil
+                read-expression-history (list resp-eval-expr))
+          (add-hook 'minibuffer-exit-hook #'resp-journey-minibuffer-exit)))
+    (setq resp-buf-b (get-buffer-create "*resp-B*"))
+    (with-current-buffer resp-buf-b
+      (fundamental-mode)
+      (erase-buffer)
+      (add-hook 'after-change-functions #'resp-on-b-change nil t))
+    (setq resp-win-b (split-window-right))
+    (set-window-buffer resp-win-b resp-buf-b)
+    (select-window resp-win-a))
   (global-set-key [f7] (if (equal resp-mode "browser-event") #'resp-start-events #'resp-cmd-a))
   (global-set-key [f8] #'resp-cmd-sync)
   (global-set-key [f9] #'resp-cmd-exit)

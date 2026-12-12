@@ -2379,7 +2379,7 @@ fn polled<'x, 'a, 'b>(mut m: Orch<'_, 'b, 'a>, mut gc: Gc<'_, 'b>, (pc, collect)
     }
     let word = m.leaf((), |e, ()| e.vm.mutator.quit.poll_word());
     if m.leaf(word, poll_quit) { return Continue::Stop; }
-    Continue::At(pc)
+    Continue::At(m.leaf(pc, |e, pc| pc.after_poll(e)))
 }
 
 #[inline]
@@ -3670,11 +3670,6 @@ fn count_level(e: &mut Engine<'_>, counts: bool) {
         e.depth_offset = e.depth_offset.wrapping_sub(1);
     }
 }
-/// Whether a continuation activation's `K_THEN` register PACKED names a
-/// protect counting no level (`Protect::free_level`).
-fn levelless(packed: Value) -> bool {
-    free_level_packed(k_count(packed))
-}
 /// Whether `K_THEN`'s PACKED names a protect (`K_PROTECT_SHIFT`) with its
 /// `K_FREE_LEVEL` bit: a plain continuation's index uses the low bits.
 const fn free_level_packed(packed: usize) -> bool {
@@ -4034,9 +4029,6 @@ fn take_step<'x>(
         }
         Ok(prim::Step::Done(value)) => {
             leave_native(e);
-            if pc.is_k(1) && levelless(e.reg(K_THEN)) {
-                count_level(e, true);
-            }
             if pc.is_k(1) && e.controls.len() > e.controls_base
                 && e.controls.last().is_some_and(|c| matches!(c.kind, ControlKind::HandlerBind { .. })) {
                 let control = e.controls.pop().unwrap();
@@ -4121,6 +4113,7 @@ fn take_step<'x>(
         e.dynamic = e.vm.mutator.dynamic.len() - bound;
         if protected.is_some_and(|protect| protect.free_level) {
             count_level(e, false);
+            lend::admit_request(e, &saved);
         }
     }
     let index = match protected {
@@ -4174,12 +4167,10 @@ fn handler_bind_return(_: &mut prim::Leaf<'_>, value: Value, _: &[Value]) -> pri
     Ok(prim::Step::Done(value))
 }
 
-/// Run the continuation of the current activation on K_RES and its saved
-/// registers, copied for the duration of a leaf call that cannot collect.
-#[inline(never)]
-fn resume_step(e: &mut Engine<'_>, landing: Landing) -> Continue<'static> {
+fn landed(e: &mut Engine<'_>, landing: Landing, packed: usize) -> (prim::Then, Value) {
     let mut result = e.reg(K_RES);
-    let packed = k_count(e.reg(K_THEN));
+    // The guard is finished, even if its continuation calls Lisp again.
+    if free_level_packed(packed) { count_level(e, true); }
     let then = match packed >> K_PROTECT_SHIFT {
         0 => e.vm.mutator_rest.continuations.get(packed),
         index => {
@@ -4200,6 +4191,15 @@ fn resume_step(e: &mut Engine<'_>, landing: Landing) -> Continue<'static> {
             }
         }
     };
+    (then, result)
+}
+
+/// Run the continuation of the current activation on K_RES and its saved
+/// registers, copied for the duration of a leaf call that cannot collect.
+#[inline(never)]
+fn resume_step(e: &mut Engine<'_>, landing: Landing) -> Continue<'static> {
+    let packed = k_count(e.reg(K_THEN));
+    let (then, result) = landed(e, landing, packed);
     let n = k_count(e.reg(K_SAVED_N));
     // Copied off the register stack, which the continuation may widen; on
     // the native stack for the common counts, as a primitive's arguments

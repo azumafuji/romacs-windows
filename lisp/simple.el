@@ -2168,28 +2168,28 @@ this command arranges for all errors to enter the debugger."
    (cons (read--expression "Eval: ")
          (eval-expression-get-print-arguments current-prefix-arg)))
 
-  (let* (result
-         (runfun
-          (lambda ()
-            (setq result
-                  (values--store-value
-                   (eval (let ((lexical-binding t)) (macroexpand-all exp))
-                         t))))))
-    (if (null eval-expression-debug-on-error)
-        (funcall runfun)
-      (handler-bind ((error #'eval-expression--debug))
-        (funcall runfun)))
+  (eval-expression--run exp insert-value no-truncate char-print-limit
+                        (and (not insert-value) (called-interactively-p 'interactive))))
 
-    (let ((print-length (unless no-truncate eval-expression-print-length))
-          (print-level  (unless no-truncate eval-expression-print-level))
-          (eval-expression-print-maximum-character char-print-limit)
-          (deactivate-mark))
-      (let ((out (if insert-value (current-buffer) t)))
-        (prog1
-            (prin1 result out)
-          (let ((str (and char-print-limit
-                          (eval-expression-print-format result))))
-            (when str (princ str out))))))))
+(defun eval-expression--run (exp insert-value no-truncate char-print-limit interactivep)
+  "Evaluate EXP and display its result, allowing worker waits when INTERACTIVEP."
+  (let* ((runfun (lambda ()
+                   (let ((form (let ((lexical-binding t)) (macroexpand-all exp))))
+                     (values--store-value
+                      (if (and interactivep (fboundp 'romacs-compute-eval))
+                          (romacs-compute-eval form)
+                        (eval form t))))))
+         (result (if (null eval-expression-debug-on-error)
+                     (funcall runfun)
+                   (handler-bind ((error #'eval-expression--debug)) (funcall runfun))))
+         (print-length (unless no-truncate eval-expression-print-length))
+         (print-level (unless no-truncate eval-expression-print-level))
+         (eval-expression-print-maximum-character char-print-limit)
+         (deactivate-mark)
+         (out (if insert-value (current-buffer) t)))
+    (prog1 (prin1 result out)
+      (let ((str (and char-print-limit (eval-expression-print-format result))))
+        (when str (princ str out))))))
 
 (defun edit-and-eval-command (prompt command)
   "Prompting with PROMPT, let user edit COMMAND and eval result.

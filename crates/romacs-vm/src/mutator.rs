@@ -357,6 +357,9 @@ pub(crate) struct MutatorRest {
     /// is on top of `suspended`, until it resumes (`park.rs`).
     // GC_CLASS(Free)
     pub(crate) parked_engine: Option<Box<threaded::ParkedEngine>>,
+    /// A closed eval request on trial, and the polls left before handoff.
+    // GC_CLASS(Free)
+    pub(crate) computation: Option<(usize, u8)>,
     /// The browser ticket this turn alone is waiting on. Its continuation
     /// takes it back before running any more Lisp.
     // GC_CLASS(Free)

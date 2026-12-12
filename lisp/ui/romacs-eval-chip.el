@@ -47,7 +47,7 @@ a chip at point, rather than as a toast."
 (defconst romacs-eval-chip-commands
   '((eval-last-sexp . romacs-eval-chip--last-sexp-p)
     (eval-defun . romacs-eval-chip--defun-p)
-    (eval-expression . romacs-eval-chip--expression-p)
+    (eval-expression--run . romacs-eval-chip--expression-p)
     (pp-eval-last-sexp . romacs-eval-chip--pp-p))
   "Each evaluation command and its rule: a function of the command's
 arguments, non-nil when the command printed its value to the echo area

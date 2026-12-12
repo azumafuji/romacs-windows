@@ -85,6 +85,24 @@ impl<'x> Pc<'x> {
     pub(super) fn d(self) -> usize { self.inst().d() as usize }
     #[inline]
     pub(super) fn site(self) -> usize { self.inst().site as usize }
+    /// All the back edges of an independent request share one budget.
+    /// On exhaustion branch to its real return. Its continuation ignores
+    /// the placeholder value and sends the untouched code to the pool.
+    pub(super) fn after_poll(self, e: &mut Engine<'_>) -> Self {
+        let Some((id, left)) = &mut e.vm.mutator_rest.computation else { return self };
+        if *id != e.function || *left == 0 { return self; }
+        *left -= 1;
+        if *left != 0 { return self; }
+        let code = &e.code[e.function];
+        let last = code.len() - 1;
+        let Op::Return(reg) = code.cold(last).op else { unreachable!("request ends in return") };
+        // Same live code as SELF. The normal return handler must run,
+        // including profiler hooks and cleanup of the request frame.
+        let Some(target) = code.at(last) else { unreachable!("validated return") };
+        e.set_reg(reg, Value::NIL);
+        Pc(target, PhantomData)
+    }
+
     /// Its index in its code, where its cold half is (`Engine::op`).
     #[inline]
     pub(super) fn at(self) -> usize { self.inst().at() }
@@ -515,6 +533,14 @@ pub(super) fn block_engine<'b>(m: &mut Orch<'_, 'b, '_>, _gc: Gc<'_, 'b>) -> std
     let e = m.raw(&EngineKey);
     let wait = e.park.take().expect("a parked step's wait");
     e.code_suspended(|vm| vm.block(&wait)).map_err(|e| e.raw_os_error().unwrap_or(libc::EIO))
+}
+
+/// Eval keeps the request id and, for a trial only, its dispatch function.
+/// Arm after frame admission so a rejected request leaves no budget behind.
+pub(super) fn admit_request(e: &mut Engine<'_>, saved: &[Value]) {
+    if let [id, _dispatch] = saved && let Some(id) = id.integer_value().and_then(|n| usize::try_from(n).ok()) {
+        e.vm.mutator_rest.computation = Some((id, 8));
+    }
 }
 
 /// No continuation was installed. Undo a wait registered by its leaf

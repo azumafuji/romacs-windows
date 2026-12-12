@@ -226,3 +226,21 @@ fn a_cancel_from_another_turn_wakes_the_parked_await() {
     finish(&mut vm, TurnId(3), later);
     text(&mut vm, "(progn (isolate-kill-all) nil)");
 }
+
+#[test]
+fn an_independent_evaluation_survives_queueing_and_collection() {
+    let mut vm = vm();
+    text(&mut vm, "(setq isolate-pool-size 1)");
+    let g = gate("compute");
+    spawn(&mut vm, &[("t-f", "first", &g)]);
+    let id = TurnId(1);
+    let step = vm.run_turn(id, "(setq t-result (romacs-compute-eval
+        '(let ((i 0)) (while (< i 300000) (setq i (1+ i))) i)))").unwrap();
+    assert!(matches!(step, Step::Waiting(Wait::Poll { .. })));
+    assert_eq!(text(&mut vm, "(length romacs--isolate-waiting)"), "1");
+    assert_eq!(vm.run_turn(TurnId(2), "(progn (garbage-collect) (setq t-other 7))").unwrap(), Step::Done);
+    release(&g);
+    finish(&mut vm, id, step);
+    assert_eq!(text(&mut vm, "(list (isolate-await t-f 0) t-other t-result)"), "(first 7 300000)");
+    text(&mut vm, "(isolate-kill-all)");
+}

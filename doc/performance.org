@@ -95,6 +95,51 @@ laziness, then parallelism. In practice:
   never edits a live buffer; it hands the main VM something ready to
   insert.
 
+* Evaluating a computation
+
+Interactive =eval-expression= can run a long numeric loop on a worker.
+Try evaluating this form, then open a file from the same window while
+the evaluation continues.
+
+#+begin_src emacs-lisp
+(let ((n 0))
+  (dotimes (i 1200000000) (setq n (1+ n)))
+  n)
+#+end_src
+
+The result is 1200000000.  It enters =values= when the command finishes.
+The activity mark belongs to the original buffer.  Return there to
+interrupt the evaluation with =keyboard-quit=.  An evaluation that
+inserts a value stays local.
+
+A package can choose the same wait point explicitly.
+
+#+begin_src emacs-lisp
+(romacs-compute-eval
+ '(let ((i 0) (sum 0))
+    (while (< i 1000000)
+      (setq sum (+ sum i) i (1+ i)))
+    sum))
+#+end_src
+
+Pass a lexical form.  Finish shared updates before the call and recheck
+the current buffer and any mutable inputs before using the result.
+During a worker wait, other commands and timers may run.  Quitting the
+wait cancels the job.  Worker errors, including queue refusal and worker
+loss, propagate to the caller.  Recovery never runs the job again on the
+main VM.
+
+Romacs expands and compiles the form locally.  Only a whole request
+over immediate constants, private lexical variables, branches and
+selected built-in arithmetic and comparisons can leave the VM.  A short
+loop finishes locally.  A longer eligible request starts again on a
+worker using the already compiled code.  The discarded part cannot have
+changed shared state.  A global read, a special binding or a call to an
+ordinary Lisp function keeps the form local.  A loop inside a command
+that edits a buffer gets no automatic wait.  Ordinary =eval= keeps its
+usual behavior.  For larger jobs over actual buffer contents, use
+=isolate-spawn= with an immutable snapshot.
+
 * Handing results to the main VM
 
 - *Usable first, complete later.* Fetch what the user sees first (the
