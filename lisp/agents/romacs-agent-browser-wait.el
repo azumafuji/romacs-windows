@@ -125,6 +125,13 @@ focused."
     (mapcar (lambda (line) (if (and ref (string-prefix-p (concat ref " ") line)) (concat line " [focused]") line))
             fields)))
 
+(defun romacs-agent-browser--add-events (answer told)
+  "Add the events and focus in TOLD to ANSWER."
+  (when (plist-get told :questions) (puthash "dialogs" (string-join (plist-get told :questions) "\n") answer))
+  (when (plist-get told :opened) (puthash "opened" (vconcat (plist-get told :opened)) answer))
+  (when (plist-get told :downloads) (puthash "downloads" (string-join (plist-get told :downloads) "\n") answer))
+  (when (plist-get told :focus) (puthash "focus" (plist-get told :focus) answer)))
+
 (defun romacs-agent-browser--answer-object (page state head note told before fields)
   "PAGE's answer: its URL and title as its document's HEAD (as
 `romacs-browser-read-head' gives it) says them, else as its STATE does,
@@ -151,10 +158,7 @@ content, and a fill alone changes fields), and the act's FIELDS, lines."
                answer))
     (when (plist-get head :dialog) (puthash "dialog" (plist-get head :dialog) answer))
     (when fields (puthash "fields" (string-join fields "\n") answer))
-    (when (plist-get told :questions) (puthash "dialogs" (string-join (plist-get told :questions) "\n") answer))
-    (when (plist-get told :opened) (puthash "opened" (vconcat (plist-get told :opened)) answer))
-    (when (plist-get told :downloads) (puthash "downloads" (string-join (plist-get told :downloads) "\n") answer))
-    (when (plist-get told :focus) (puthash "focus" (plist-get told :focus) answer))
+    (when told (romacs-agent-browser--add-events answer told))
     (when note (puthash "note" note answer))
     answer))
 
@@ -375,10 +379,7 @@ read is in: a quit meanwhile leaves it for the next answer."
          (w (cdr watch))
          (notes (delq nil (list note (plist-get w :note))))
          (answer (romacs-agent-browser--answer-object
-                  page (romacs-agent-browser--state page) head (and notes (string-join notes ". "))
-                  (list :questions (plist-get w :questions) :downloads (plist-get w :downloads)
-                        :opened (mapcar #'romacs-agent-browser--opened-object (plist-get w :opened))
-                        :focus (and (plist-get w :press) (plist-get head :focus)))
+                  page (romacs-agent-browser--state page) head (and notes (string-join notes ". ")) nil
                   (plist-get w :before) (romacs-agent-browser--mark-focus (plist-get w :fields) (plist-get head :focus))))
          (read (and head (not (plist-get w :gone)) (not (plist-get w :asked))
                     (romacs-agent-browser--inline
@@ -391,9 +392,17 @@ read is in: a quit meanwhile leaves it for the next answer."
                     answer (condition-case err (romacs-browser-read page read romacs-agent-browser--read-seconds)
                              (error (list :error (format "The page could not be read: %s"
                                                          (error-message-string err))))))))
-         (earlier (romacs-agent-browser--take-late page)))
-    (when earlier (puthash "earlier" (string-join earlier "\n") answer))
-    (unless (plist-get w :gone) (puthash page (plist-get w :label) romacs-agent-browser--last))
+         ;; The read can park.  Events update WATCH, and cancellation removes it.
+         (current (cdr watch)))
+    (romacs-agent-browser--add-events
+     answer (list :questions (plist-get current :questions) :downloads (plist-get current :downloads)
+                  :opened (mapcar #'romacs-agent-browser--opened-object (plist-get current :opened))
+                  :focus (and (plist-get current :press) (plist-get head :focus))))
+    (when (memq watch romacs-agent-browser--watches)
+      (when-let* ((earlier (romacs-agent-browser--take-late page)))
+        (puthash "earlier" (string-join earlier "\n") answer))
+      (unless (plist-get current :gone)
+        (puthash page (plist-get current :label) romacs-agent-browser--last)))
     answer))
 
 (defun romacs-agent-browser--next-check (watch at)
