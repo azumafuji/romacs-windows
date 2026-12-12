@@ -1,22 +1,24 @@
 //! The document engine (crates/romacs-documents) as the VM asks it
 //! (`romacs-document-query`): each question, its open included, answered
 //! on a document worker of the VM's (romacs-vm's `document_host.rs`) while
-//! the asking turn is parked. Showing a document is the render thread's
+//! the asking turn is parked. A question leases its document for as long
+//! as it runs, so a reader of many books holds open only those it read
+//! last. Showing a document is the render thread's
 //! (romacs-display-runtime's `render_thread/documents.rs`).
 use romacs_display_protocol::document::{DocumentAnswer, DocumentQuery, LinkTarget, PageRect};
 use romacs_documents::{DocId, Engine, Target};
 use romacs_vm::DocumentHostError;
 use std::path::Path;
-use std::sync::Arc;
 use std::sync::mpsc::RecvTimeoutError;
 use std::time::Duration;
 
 /// The process's engine, as the VM's document host.
 pub struct Host;
 
-/// Pages a search reads at once, on as many engine threads.
+/// Pages a search queues on the engine at once, so other questions are
+/// not left behind a whole book.
 const SEARCH_BATCH: u32 = 16;
-/// Poll interval while waiting on parallel search workers.
+/// Poll interval while waiting on a search batch.
 const SEARCH_POLL: Duration = Duration::from_millis(25);
 /// Poll interval while waiting on a synchronous page render.
 const PICTURE_POLL: Duration = Duration::from_millis(25);
@@ -26,7 +28,6 @@ const PICTURE_MAX_POLLS: u32 = 1_200;
 const PICTURE_MAX_EDGE: u32 = 8192;
 
 type SearchPageResult = (u32, Result<Vec<Vec<PageRect>>, romacs_documents::Error>);
-type SearchBatchItem = (usize, SearchPageResult);
 
 impl romacs_vm::DocumentHost for Host {
     fn query(
@@ -37,10 +38,14 @@ impl romacs_vm::DocumentHost for Host {
         cancelled: &dyn Fn() -> bool,
     ) -> Result<DocumentAnswer, DocumentHostError> {
         let engine = Engine::global();
-        let info = engine
-            .open(Path::new(path), password)
+        let lease = engine
+            .lease(Path::new(path), password)
             .map_err(|e| DocumentHostError::Failed(e.to_string()))?;
-        answer(engine, info.id, info.pages, info.title, query, cancelled)
+        if cancelled() {
+            return Err(DocumentHostError::Cancelled);
+        }
+        let info = lease.info();
+        answer(engine, info.id, info.pages, info.title.clone(), query, cancelled)
     }
 }
 
@@ -104,7 +109,9 @@ pub fn target(target: Target) -> LinkTarget {
     }
 }
 
-/// Where TEXT is on PAGES, read `SEARCH_BATCH` pages at a time in parallel.
+/// Where TEXT is on PAGES, `SEARCH_BATCH` pages at a time read in
+/// parallel by the engine's pool; a cancel withdraws the batch's pages
+/// not yet read.
 fn search(
     engine: &'static Engine,
     id: DocId,
@@ -113,22 +120,20 @@ fn search(
     cancelled: &dyn Fn() -> bool,
 ) -> Result<Vec<(u32, Vec<PageRect>)>, DocumentHostError> {
     let pages: Vec<u32> = pages.collect();
-    let needle = Arc::<str>::from(text);
     let mut hits = Vec::new();
     for batch in pages.chunks(SEARCH_BATCH as usize) {
         if cancelled() {
             return Err(DocumentHostError::Cancelled);
         }
         let (tx, rx) = std::sync::mpsc::channel();
-        for (idx, &page) in batch.iter().enumerate() {
-            let tx = tx.clone();
-            let needle = Arc::clone(&needle);
-            std::thread::spawn(move || {
-                let _ = tx.send((idx, (page, engine.search(id, page, &needle))));
-            });
+        let handle = engine.search_pages(id, batch, text, move |page, found| {
+            let _ = tx.send((page, found));
+        });
+        let found = collect_batch_cancellable(&rx, batch.len(), cancelled, SEARCH_POLL);
+        if found.is_err() {
+            handle.cancel();
         }
-        drop(tx);
-        for (page, found) in collect_batch_cancellable(&rx, batch.len(), cancelled, SEARCH_POLL)? {
+        for (page, found) in found? {
             let found = found.map_err(|e| DocumentHostError::Failed(e.to_string()))?;
             hits.extend(found.into_iter().map(|rects| (page, rects)));
         }
@@ -136,39 +141,28 @@ fn search(
     Ok(hits)
 }
 
+/// The EXPECTED pages' results off RECEIVER, in page order.
 fn collect_batch_cancellable(
-    receiver: &std::sync::mpsc::Receiver<SearchBatchItem>,
+    receiver: &std::sync::mpsc::Receiver<SearchPageResult>,
     expected: usize,
     cancelled: &dyn Fn() -> bool,
     poll: Duration,
 ) -> Result<Vec<SearchPageResult>, DocumentHostError> {
-    let mut ordered: Vec<Option<SearchPageResult>> = (0..expected).map(|_| None).collect();
-    let mut done = 0usize;
-    while done < expected {
+    let mut found = Vec::with_capacity(expected);
+    while found.len() < expected {
         if cancelled() {
             return Err(DocumentHostError::Cancelled);
         }
         match receiver.recv_timeout(poll) {
-            Ok((idx, result)) => {
-                if let Some(slot) = ordered.get_mut(idx) {
-                    *slot = Some(result);
-                }
-                done += 1;
-            }
+            Ok(result) => found.push(result),
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => {
-                return Err(DocumentHostError::Failed("search thread panicked".to_owned()));
+                return Err(DocumentHostError::Failed("the search stopped: its document closed".to_owned()));
             }
         }
     }
-    Ok(ordered
-        .into_iter()
-        .map(|slot| {
-            slot.unwrap_or_else(|| {
-                (0, Err(romacs_documents::Error::MuPdf("search thread panicked".into())))
-            })
-        })
-        .collect())
+    found.sort_by_key(|(page, _)| *page);
+    Ok(found)
 }
 
 /// What a picture shows: PAGE, or RECT of it, WIDTH pixels wide.
@@ -308,7 +302,7 @@ mod tests {
 
     #[test]
     fn search_batch_aborts_on_cancel_without_waiting_for_workers() {
-        let (_tx, rx) = std::sync::mpsc::channel::<SearchBatchItem>();
+        let (_tx, rx) = std::sync::mpsc::channel::<SearchPageResult>();
         let quit_flag = AtomicBool::new(false);
         std::thread::scope(|s| {
             let flag = &quit_flag;
@@ -327,20 +321,18 @@ mod tests {
     }
 
     #[test]
-    fn search_batch_preserves_order_and_reports_panicked_worker() {
-        let (tx, rx) = std::sync::mpsc::channel::<SearchBatchItem>();
-        tx.send((1, (20, Ok(vec![])))).unwrap();
-        tx.send((0, (10, Ok(vec![])))).unwrap();
+    fn search_batch_orders_pages_and_reports_a_closed_document() {
+        let (tx, rx) = std::sync::mpsc::channel::<SearchPageResult>();
+        tx.send((20, Ok(vec![]))).unwrap();
+        tx.send((10, Ok(vec![]))).unwrap();
         let ordered =
             collect_batch_cancellable(&rx, 2, &|| false, Duration::from_millis(5)).unwrap();
-        assert_eq!(ordered.len(), 2);
-        assert_eq!(ordered[0].0, 10);
-        assert_eq!(ordered[1].0, 20);
+        assert_eq!(ordered.iter().map(|(page, _)| *page).collect::<Vec<_>>(), [10, 20]);
 
-        let (tx2, rx2) = std::sync::mpsc::channel::<SearchBatchItem>();
-        tx2.send((0, (10, Ok(vec![])))).unwrap();
+        let (tx2, rx2) = std::sync::mpsc::channel::<SearchPageResult>();
+        tx2.send((10, Ok(vec![]))).unwrap();
         drop(tx2);
         let err = collect_batch_cancellable(&rx2, 2, &|| false, Duration::from_millis(5));
-        assert!(matches!(err, Err(DocumentHostError::Failed(ref msg)) if msg.contains("panicked")));
+        assert!(matches!(err, Err(DocumentHostError::Failed(ref msg)) if msg.contains("closed")));
     }
 }
