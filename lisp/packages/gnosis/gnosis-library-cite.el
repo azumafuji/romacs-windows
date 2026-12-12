@@ -69,7 +69,7 @@ out absent fields; the title falls back to the document's file name."
     (string-join (delq nil (list (and (not (string-empty-p who)) who)
                                  title
                                  (and edition (gnosis-library-cite--edition edition))
-                                 (and page (format "physical page %d" page))))
+                                 (and page (format "p. %d" page))))
                  ", ")))
 
 (defun gnosis-library-cite--source (id)

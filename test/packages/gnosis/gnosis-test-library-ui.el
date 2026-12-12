@@ -167,7 +167,7 @@
     (search-forward "unreadable")
     (should (equal "No text layer" (get-text-property (match-beginning 0) 'help-echo)))
     (should (gnosis-library-ui--live-p (list (list :status 'pending))))
-    (should (string-search "3 sources · 1 searchable" (gnosis-library-ui--header)))))
+    (should (string-search "3 sources · 1 searchable · 1 indexing · 1 unreadable" (gnosis-library-ui--header)))))
 
 (ert-deftest gnosis-test-library-ui-course-filter-scopes-search ()
   "A course filter narrows the rows, tags added documents and scopes search."

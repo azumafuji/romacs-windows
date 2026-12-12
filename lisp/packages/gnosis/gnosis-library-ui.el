@@ -355,7 +355,7 @@ their place."
                                     (plist-get tally :hits) (if (= 1 (plist-get tally :hits)) "page" "pages")
                                     (plist-get tally :groups) (if (= 1 (plist-get tally :groups)) "source" "sources"))
                             'face 'gnosis-library-ui-muted))
-      (concat " " (propertize "Library" 'face 'gnosis-library-ui-title) " "
+      (concat (when (zerop (plist-get tally :total)) (propertize " Library" 'face 'gnosis-library-ui-title))
               (when gnosis-library-ui--tag (concat " " (gnosis-library-ui--chip gnosis-library-ui--tag)))
               (when gnosis-library-ui--filter (concat " " (gnosis-library-ui--chip (concat "/" gnosis-library-ui--filter))))
               (gnosis-library-ui--size tally gnosis-library-ui--tag gnosis-library-ui--filter)))))
@@ -365,17 +365,18 @@ their place."
 show (of how many, under TAG or FILTER) and how many are searchable."
   (let ((total (plist-get tally :total)) (shown (plist-get tally :shown)))
     (unless (zerop total)
-      (propertize (format "  %s%d %s · %d searchable"
-                          (if (or tag filter) (format "%d of " shown) "")
-                          total (if (= 1 total) "source" "sources")
-                          (plist-get tally :ready))
-                  'face 'gnosis-library-ui-muted))))
+      (propertize
+       (concat (format "  %s%d %s · %d searchable"
+                       (if (or tag filter) (format "%d of " shown) "")
+                       total (if (= 1 total) "source" "sources") (plist-get tally :ready))
+               (when (> (plist-get tally :pending) 0) (format " · %d indexing" (plist-get tally :pending)))
+               (when (> (plist-get tally :failed) 0) (format " · %d unreadable" (plist-get tally :failed))))
+       'face 'gnosis-library-ui-muted))))
 
 (defconst gnosis-library-ui--source-hints
   '((gnosis-library-ui-open . "open") (gnosis-library-ui-search . "search")
     (gnosis-library-ui-filter-tag . "course") (gnosis-library-ui-add . "add")
-    (gnosis-library-ui-visit-note . "note") (gnosis-library-ui-copy-citation . "cite")
-    (gnosis-library-ui-show-notes . "cited by") (gnosis-library-ui-index-source . "index")
+    (gnosis-library-ui-copy-citation . "cite")
     (gnosis-library-ui-menu . "more"))
   "Commands the sources' hint line names, most useful first.")
 
@@ -421,6 +422,7 @@ indexed so one search finds them across everything you read."))
 (defun gnosis-library-ui--rows (sources statuses)
   "The rows to draw from SOURCES and STATUSES, and the tally they make."
   (let* ((visible (gnosis-library-ui--visible sources gnosis-library-ui--tag gnosis-library-ui--filter))
+         (states (mapcar (lambda (s) (gethash (plist-get s :id) statuses)) visible))
          (hits (plist-get gnosis-library-ui--search :hits))
          (rows (if gnosis-library-ui--search
                    (gnosis-library-ui--hit-rows hits sources)
@@ -430,7 +432,7 @@ indexed so one search finds them across everything you read."))
                       '(:author :tags :year)))
     (setq gnosis-library-ui--tally
           (list :total (length sources) :shown (length visible)
-                :ready (cl-count-if (lambda (s) (eq (gethash (plist-get s :id) statuses) 'ready)) visible)
+                :ready (cl-count 'ready states) :pending (cl-count 'pending states) :failed (cl-count 'failed states)
                 :hits (length hits)
                 :groups (cl-count 'group rows :key (lambda (r) (plist-get r :kind)))))
     rows))

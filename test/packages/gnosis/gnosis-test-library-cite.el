@@ -76,7 +76,7 @@
   (gnosis-test-cite--with-vault
     (let ((id (gnosis-test-cite--source)))
       (should (equal (gnosis-library-citation id 12)
-                     (format "[[gnosis-cite:%s::12][Netter (2019), Atlas, 7 ed., physical page 12]]"
+                     (format "[[gnosis-cite:%s::12][Netter (2019), Atlas, 7 ed., p. 12]]"
                              id)))
       (should (equal (gnosis-library-citation id nil)
                      (format "[[gnosis-cite:%s][Netter (2019), Atlas, 7 ed.]]" id)))
@@ -88,7 +88,7 @@
 (ert-deftest gnosis-test-cite-description-leaves-out-absent-fields ()
   "Missing author, year or edition drop out; the file name stands in for a title."
   (should (equal (gnosis-library-cite-description '(:id "x" :title "Gray" :edition "41st") 3)
-                 "Gray, 41st, physical page 3"))
+                 "Gray, 41st, p. 3"))
   (should (equal (gnosis-library-cite-description '(:id "x" :file "/d/b.pdf" :year "1858"))
                  "(1858), b.pdf"))
   (should (equal (gnosis-library-cite-description '(:id "x")) "x")))
@@ -317,7 +317,7 @@ loads this library, which loads only when the link is followed."
                          (gnosis-lecture--citation pdf 2) "\n"
                          "[[docview:" pdf "::5]]\n")))
       (should (equal (gnosis-lecture-sources text)
-                     (list (cons "Source: Netter (2019), Atlas, 7 ed., physical page 3"
+                     (list (cons "Source: Netter (2019), Atlas, 7 ed., p. 3"
                                  (cons 'cite (format "%s::3" id)))
                            (cons (format "Lecture: %s (page 2)" pdf)
                                  (cons 'lecture (gnosis-lecture--path pdf 2)))
@@ -360,7 +360,7 @@ loads this library, which loads only when the link is followed."
                   ((symbol-function 'gnosis-lecture-open)
                    (lambda (path &rest _) (push path lectures))))
           (gnosis-link-view--cleanup (gnosis-view-linked-node thema))))
-      (should (equal labels (list "Source: Netter (2019), Atlas, 7 ed., physical page 6"
+      (should (equal labels (list "Source: Netter (2019), Atlas, 7 ed., p. 6"
                                   (format "Lecture: %s" pdf))))
       (should-not opened)
       (should (equal lectures (list (gnosis-lecture--path pdf nil)))))))
@@ -374,13 +374,13 @@ loads this library, which loads only when the link is followed."
            (org-export-with-toc nil)
            (org-export-with-author nil)
            (org-export-with-title nil))
-      (should (string-search "A & B, physical page 2"
+      (should (string-search "A & B, p. 2"
                              (org-export-string-as citation 'ascii t)))
-      (should (string-search "A & B, physical page 2"
+      (should (string-search "A & B, p. 2"
                              (org-export-string-as bare 'ascii t)))
-      (should (string-search "<cite>A &amp; B, physical page 2</cite>"
+      (should (string-search "<cite>A &amp; B, p. 2</cite>"
                              (org-export-string-as citation 'html t)))
-      (should (string-search "<cite>A &amp; B, physical page 2</cite>"
+      (should (string-search "<cite>A &amp; B, p. 2</cite>"
                              (org-export-string-as bare 'html t))))))
 
 (provide 'gnosis-test-library-cite)
