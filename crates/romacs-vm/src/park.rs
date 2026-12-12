@@ -282,9 +282,6 @@ impl Vm {
         let variables = self.turn_command_variables();
         let bindings = self.park_bindings(0)?;
         let mut turn = self.take_turn(bindings, current, variables, Some(&record));
-        // The call's deadline goes with the turn, and wakes it.
-        turn.call_deadline = crate::host::call_deadline::suspend(&self.mutator.quit);
-        let deadline = [record.deadline, turn.call_deadline.map(|d| d.at())].into_iter().flatten().min();
         self.swap_out_selection();
         // The process's signals stay with the state that runs: the one quit
         // signal, held by it alone (a second holder reads as a host sharing
@@ -292,6 +289,12 @@ impl Vm {
         // signal back at its resume.
         std::mem::swap(&mut self.mutator.quit, &mut turn.mutator.quit);
         self.mutator.process_signals = turn.mutator.process_signals;
+        // Only the process owner can take the call's deadline, and only
+        // after the shared quit signal is back in place.
+        if self.mutator.process_signals {
+            turn.call_deadline = crate::host::call_deadline::suspend(&self.mutator.quit);
+        }
+        let deadline = [record.deadline, turn.call_deadline.map(|d| d.at())].into_iter().flatten().min();
         turn.busy = Some(busy);
         self.claims_park(id, turn.owner());
         self.fresh_turn_context();

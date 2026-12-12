@@ -76,7 +76,6 @@ pub fn disarm(signal: &QuitSignal) {
 pub(crate) struct Suspended {
     generation: u64,
     at: Instant,
-    expired: bool,
 }
 
 impl Suspended {
@@ -93,16 +92,19 @@ impl Suspended {
 // HOST(logged-inverse): the agent call's deadline: taken away as its turn parks, put back
 // by `resume' as it resumes (L1 §2.3)
 pub(crate) fn suspend(signal: &QuitSignal) -> Option<Suspended> {
-    let generation = CURRENT.swap(0, Ordering::AcqRel);
+    let generation = CURRENT.load(Ordering::Acquire);
     if generation == 0 { return None; }
     let armed = WAITER.get().and_then(|waiter| {
         let armed = waiter.armed.lock().unwrap_or_else(|e| e.into_inner()).take();
         waiter.changed.notify_one();
         armed
     });
-    signal.set_deadline(false);
-    let expired = EXPIRED.load(Ordering::Acquire) == generation;
-    Some(Suspended { generation, at: armed.map_or_else(Instant::now, |a| a.at), expired })
+    // Taking the alarm under the current generation distinguishes a
+    // pending expiry from one already delivered as Lisp's quit-flag.
+    let pending = signal.take_deadline();
+    CURRENT.store(0, Ordering::Release);
+    let at = if pending { Instant::now() } else { armed?.at };
+    Some(Suspended { generation, at })
 }
 
 /// SUSPENDED's call current again as its turn resumes: armed for what is
@@ -110,9 +112,9 @@ pub(crate) fn suspend(signal: &QuitSignal) -> Option<Suspended> {
 // HOST(logged-inverse): the agent call's deadline: put back as its turn resumes, taken away
 // again by `suspend' or `disarm' (L1 §2.3)
 pub(crate) fn resume(signal: Arc<QuitSignal>, suspended: Suspended) {
-    let Suspended { generation, at, expired } = suspended;
+    let Suspended { generation, at } = suspended;
     let left = at.saturating_duration_since(Instant::now());
-    if !expired && !left.is_zero() { return arm(signal, generation, left); }
+    if !left.is_zero() { return arm(signal, generation, left); }
     CURRENT.store(generation, Ordering::Release);
     EXPIRED.store(generation, Ordering::Release);
     signal.set_deadline(true);

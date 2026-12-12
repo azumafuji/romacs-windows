@@ -1266,7 +1266,11 @@ mod deadline_tests {
         crate::host::call_deadline::arm(signal.clone(), 1, Duration::from_millis(10));
         assert!(wait_due(&signal), "the deadline passed");
         assert!(!signal.pressed(), "a deadline is no key press");
+        let due = crate::host::call_deadline::suspend(&signal).unwrap();
+        assert!(!signal.due(), "a parked deadline leaves the shared signal clear");
+        crate::host::call_deadline::resume(signal.clone(), due);
         assert!(signal.take_deadline(), "taken by its call");
+        assert!(crate::host::call_deadline::suspend(&signal).is_none(), "already delivered");
         assert!(!signal.due(), "taken once");
         crate::host::call_deadline::disarm(&signal);
 
