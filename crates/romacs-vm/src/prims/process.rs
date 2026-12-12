@@ -471,7 +471,7 @@ defsubr! { name = "romacs--proc-select", gnu = "process.c:5358", effect = Global
 fn proc_select(cx, wait_proc: Value, just_this_one: Value, seconds: Value; optional read_kbd: Value, send_proc: Value) {
     let seconds = select_seconds(cx, seconds)?;
     let (just_this, read_kbd) = (just_this_one != Value::NIL, read_kbd != Value::NIL);
-    match cx.process_select_prepare(wait_proc, just_this, seconds, read_kbd, send_proc)? {
+    match cx.process_select_prepare(wait_proc, just_this, seconds, read_kbd, send_proc, None)? {
         crate::prim::leaf::Select::Answer(value) => Ok(value),
         crate::prim::leaf::Select::Wait(fds, deadline) => select_in_place(cx, (wait_proc, just_this, read_kbd, send_proc), select_wait(fds, deadline)),
     }

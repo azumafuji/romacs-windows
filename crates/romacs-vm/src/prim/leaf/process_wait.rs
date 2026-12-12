@@ -13,6 +13,12 @@ impl Leaf<'_> {
     pub(crate) fn wait_symbol(&self, k: crate::Known) -> Value {
         Value::reference(self.vm.known_captured(k) + 1, 7)
     }
+    /// A named wait that parks may share PROC's output wake. A wait
+    /// that blocks in place leaves it to the parked turns.
+    pub(crate) fn parked_process_fd(&self, proc: Value) -> Option<std::os::fd::RawFd> {
+        let fd = self.process_read_fd(proc)?;
+        (self.vm.may_park() && self.vm.turn_blocks_at().is_none()).then_some(fd)
+    }
     /// PROC's `nbytes-read'.
     pub(crate) fn process_nbytes(&self, proc: Value) -> std::result::Result<i64, Fault> {
         Ok(i64::try_from(self.process(proc)?.nbytes_read).unwrap_or(i64::MAX))

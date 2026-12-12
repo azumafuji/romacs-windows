@@ -416,7 +416,8 @@ impl Leaf<'_> {
     /// With READ_KBD, as wait_reading_process_output's READ_KBD, the
     /// keyboard's other sources wake it too: queued file notification
     /// events end it with `input', unread, for read_char to handle.
-    pub(crate) fn process_select_prepare(&mut self, wait_proc: Value, just_this: bool, seconds: Option<f64>, read_kbd: bool, send_proc: Value) -> Result<Select> {
+    pub(crate) fn process_select_prepare(&mut self, wait_proc: Value, just_this: bool, seconds: Option<f64>,
+                                         read_kbd: bool, send_proc: Value, shared: Option<RawFd>) -> Result<Select> {
         // Reaping closes a child's pidfd and stops reading it, so nothing
         // would wake the poll for its status change: hand that change to
         // status_notify before blocking, as GNU's SIGCHLD wakeup does.
@@ -426,7 +427,7 @@ impl Leaf<'_> {
             self.vm.subprocesses.activity += 1;
             return Ok(Select::Answer(Value::TRUE));
         }
-        let (mut fds, owners) = self.select_set(wait_proc, just_this, send_proc);
+        let (mut fds, owners) = self.select_set(wait_proc, just_this, send_proc, shared);
         if read_kbd {
             for fd in self.vm.keyboard_notify_fds().into_iter().flatten() {
                 fds.push((fd, libc::POLLIN));
@@ -480,7 +481,7 @@ impl Leaf<'_> {
                 }
             }
         }
-        let (fds, owners) = self.select_set(wait_proc, just_this, send_proc);
+        let (fds, owners) = self.select_set(wait_proc, just_this, send_proc, self.process_read_fd(wait_proc));
         let ready: Vec<i16> = if waited.starts_with(&fds) {
             revents[..fds.len()].to_vec()
         } else {
@@ -534,10 +535,9 @@ impl Leaf<'_> {
     }
     /// The descriptors the wait selects on, with what each readiness means:
     /// WAIT_PROC's alone when JUST_THIS, else every process's.
-    /// A queue a send left (`Writer::Send`) is no wait's to write: only the
-    /// send's own wait, given its process as SEND_PROC, polls it, to end once
-    /// it can take more.
-    fn select_set(&mut self, wait_proc: Value, just_this: bool, send_proc: Value) -> SelectSet {
+    /// Only SEND_PROC polls its own `Writer::Send` queue. Only a parking
+    /// wait naming the same process can share a parked wait's wake.
+    fn select_set(&mut self, wait_proc: Value, just_this: bool, send_proc: Value, shared: Option<RawFd>) -> SelectSet {
         let mut fds: Vec<(RawFd, i16)> = Vec::new();
         let mut owners: Vec<(Value, Wake)> = Vec::new();
         let candidates = if wait_proc != Value::NIL && just_this { vec![wait_proc] } else { self.process_values() };
@@ -571,8 +571,7 @@ impl Leaf<'_> {
                 owners.push((proc, Wake::Child));
             }
         }
-        // A parked turn's own process is its wait's alone (`WaitRecord::held`).
-        fds.into_iter().zip(owners).filter(|((fd, _), _)| !self.vm.held_by_parked_turn(*fd)).unzip()
+        fds.into_iter().zip(owners).filter(|((fd, _), _)| Some(*fd) == shared || !self.vm.held_by_parked_turn(*fd)).unzip()
     }
     /// What the wait selected: a finished connection, else the readable
     /// process to read, chosen as wait_reading_process_output chooses.
@@ -1413,7 +1412,7 @@ impl Vm {
     /// poll events it waits for: what an owner's loop waits on beside its
     /// spawner (`romacs--isolate-wait`).
     pub(crate) fn process_fds(&mut self) -> Vec<(RawFd, i16)> {
-        Leaf::new(self).select_set(Value::NIL, false, Value::NIL).0
+        Leaf::new(self).select_set(Value::NIL, false, Value::NIL, None).0
     }
 
     /// The descriptors the command loop's idle wait watches with the

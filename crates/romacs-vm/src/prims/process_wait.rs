@@ -339,11 +339,14 @@ fn select(cx: &mut Leaf<'_>, wait: Wait) -> Faulty<Flow> {
     #[expect(clippy::cast_precision_loss, reason = "a wait's seconds, as Lisp's float")]
     let seconds = wait.timeout as f64 / 1e6;
     let just_this = wait.just != 0;
-    match cx.process_select_prepare(wait.wait_proc, just_this, Some(seconds), wait.read_kbd, wait.send_proc)? {
+    // A named wait reserves its process's output and shares its wake
+    // with other parked turns waiting for that same process.
+    let held = cx.parked_process_fd(wait.wait_proc);
+    match cx.process_select_prepare(wait.wait_proc, just_this, Some(seconds), wait.read_kbd, wait.send_proc, held)? {
         Select::Answer(ready) => after_select(cx, wait, ready),
-        Select::Wait(fds, deadline) if deadline.is_some_and(|end| end <= crate::quit::past()) => {
-            let args = (wait.wait_proc, just_this, wait.read_kbd, wait.send_proc);
-            let ready = super::process::select_in_place(cx, args, super::process::select_wait(fds, deadline))?;
+        Select::Wait(_, Some(end)) if end <= crate::quit::past() => {
+            // In-place polls must leave any shared wake to the parked turns.
+            let ready = poll(cx, &wait)?;
             after_select(cx, wait, ready)
         }
         Select::Wait(fds, deadline) => {
@@ -351,8 +354,6 @@ fn select(cx: &mut Leaf<'_>, wait: Wait) -> Faulty<Flow> {
             for &(fd, events) in &fds {
                 saved.extend([fixnum(i64::from(fd))?, fixnum(i64::from(events))?]);
             }
-            // Its process's output is this wait's alone while it is parked.
-            let held = cx.process_read_fd(wait.wait_proc);
             Ok(Flow::Step(Step::Park { wait: Box::new(super::process::select_wait(fds, deadline).holding(held)), then: polled, saved }))
         }
     }
@@ -366,7 +367,14 @@ fn polled(cx: &mut Leaf<'_>, woke: Value, saved: &[Value]) -> Next {
     let fds: Vec<(std::os::fd::RawFd, i16)> = saved[Wait::SAVED..].chunks_exact(2)
         .map(|pair| (i32::try_from(int(pair[0])).unwrap_or(-1), i16::try_from(int(pair[1])).unwrap_or(0)))
         .collect();
-    let ready = crate::park::woke_events(cx, woke);
+    let mut ready = crate::park::woke_events(cx, woke);
+    // A previous waiter may already have read the output. Treat the
+    // stale wake as an empty poll: nothing_ready sees the byte count
+    // change, and the normal quit and error checks still run.
+    if wait.wait_proc != Value::NIL && cx.process_nbytes(wait.wait_proc)? != wait.prev_nbytes
+        && let Ok(events) = &mut ready {
+        events.fill(0);
+    }
     let ready = cx.process_select_finish(wait.wait_proc, wait.just != 0, wait.read_kbd, wait.send_proc, &fds, ready)?;
     let flow = after_select(cx, wait, ready)?;
     resume(cx, flow)
@@ -382,7 +390,7 @@ fn drained_wait(cx: &mut Leaf<'_>, got: Value, saved: &[Value]) -> Next {
 fn poll(cx: &mut Leaf<'_>, wait: &Wait) -> Faulty<Value> {
     let just_this = wait.just != 0;
     let args = (wait.wait_proc, just_this, wait.read_kbd, wait.send_proc);
-    match cx.process_select_prepare(wait.wait_proc, just_this, Some(0.0), wait.read_kbd, wait.send_proc)? {
+    match cx.process_select_prepare(wait.wait_proc, just_this, Some(0.0), wait.read_kbd, wait.send_proc, None)? {
         Select::Answer(value) => Ok(value),
         Select::Wait(fds, deadline) => super::process::select_in_place(cx, args, super::process::select_wait(fds, deadline)),
     }
