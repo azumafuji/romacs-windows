@@ -2,7 +2,7 @@
 //! deferred escapes, condition-case, and lexical/dynamic binding emission.
 use crate::ir::{optimize, used_captures};
 use crate::{
-    Binding, Builder, Form, Function, Known, LazyBody, LocalSpecials, Name, NameMap, Node, Op,
+    Binding, Builder, Form, Function, Known, LocalSpecials, Name, NameMap, Node, Op,
     Result, Value, Vm, closure_key, eval_depth, expand, lambda_arity, macro_record, node, prim,
     threaded,
 };
@@ -81,6 +81,7 @@ fn prune_unused_captures(b: &mut Builder, names: Vec<Name>, used: &[bool]) -> Ve
 
 struct FinishFn<'a> {
     args: &'a [Form],
+    body: &'a [Node<'a>],
     names: Vec<Name>,
     outer: &'a NameMap<Name, Binding>,
     local_specials: &'a LocalSpecials,
@@ -101,17 +102,23 @@ impl Vm {
         self.compile_entry(node, &NameMap::default(), LocalSpecials::default()).map(|(id, _)| id)
     }
 
-    pub(crate) fn compile_entry(
-        &mut self, node: Node<'_>, outer: &NameMap<Name, Binding>, mut specials: LocalSpecials,
-    ) -> Result<(usize, Vec<Name>)> {
+    fn begin_compile(&mut self) {
         if self.mutator.compile_depth == 0 {
-            self.mutator.pending_specials.clear();
             self.macro_record.expansions = 0;
             if let Some(names) = &mut self.mutator.expanded_symbols {
                 names.clear();
             }
         }
         self.mutator.compile_depth += 1;
+    }
+
+    pub(crate) fn compile_entry(
+        &mut self, node: Node<'_>, outer: &NameMap<Name, Binding>, mut specials: LocalSpecials,
+    ) -> Result<(usize, Vec<Name>)> {
+        if self.mutator.compile_depth == 0 {
+            self.mutator.pending_specials.clear();
+        }
+        self.begin_compile();
         if std::mem::take(&mut self.mutator.seed_file_specials) {
             specials.union(&self.mutator.file_specials);
         }
@@ -175,12 +182,20 @@ impl Vm {
         Ok(dynamic)
     }
 
-    fn finish_function(&mut self, mut b: Builder, meta: FinishFn<'_>) -> (usize, Vec<Name>) {
-        let FinishFn { args, names, outer, local_specials, source, keep_captures, arity, required, rest } = meta;
+    fn finish_function(&mut self, mut b: Builder, meta: FinishFn<'_>) -> Result<(usize, Vec<Name>)> {
+        let FinishFn { args, body, names, outer, local_specials, source, keep_captures, arity, required, rest } = meta;
+        let macros = self.function_record();
+        let late = self.late_record().into_boxed_slice();
+        // A forced body already has its source and fixed capture layout.
+        let live = !self.mutator.compiling_unit && (!macros.is_empty() || !late.is_empty());
+        let retained = if live && !self.mutator.lazy_regime && !b.loader_order {
+            Some(Arc::new(self.lambda_source(args, body, &names, outer, local_specials)?))
+        } else {
+            None
+        };
+        let keep_captures = keep_captures || retained.is_some();
         let mutations = self.classify_bindings(&mut b);
-        // Discover actual free variables from compiled operands, after macro
-        // expansion and lexical shadowing. Nested lambdas have already pruned
-        // their sites, so transitive free variables are included precisely.
+        // Nested sites already include their transitive free variables.
         let used = used_captures(&mut b, names.len(), keep_captures);
         let capture_mutations = mutations[..names.len()]
             .iter()
@@ -188,7 +203,6 @@ impl Vm {
             .filter_map(|(&mutated, &keep)| keep.then_some(mutated || keep_captures))
             .collect();
         let names = prune_unused_captures(&mut b, names, &used);
-        let macros = self.function_record();
         let environment = self.capture_layout(&names, outer, local_specials, Some(&b.code));
         let kept = self.kept_specials(local_specials);
         let key = source.map(|source| {
@@ -198,10 +212,11 @@ impl Vm {
             capture_mutations, environment: Some(environment),
             code: optimize(b.code, &b.sites, b.next), regs: b.next,
             captures: names.len(), arity, required, rest, sites: b.sites,
+            source: retained, late, current: None,
             lazy: None, pending: None, dynamic: Some(self.mutator.dynamic_scope),
             params: Some(args.to_vec()), key, macros, artifact: false,
         });
-        (id, names)
+        Ok((id, names))
     }
 
     fn build_function(
@@ -249,10 +264,10 @@ impl Vm {
         if dynamic != 0 { b.emit(Op::Unbind(dynamic)); }
         b.emit(Op::Return(r));
         let meta = FinishFn {
-            args, names, outer, local_specials, source, keep_captures,
+            args, body, names, outer, local_specials, source, keep_captures,
             arity: parameters.len() - usize::from(rest), required, rest,
         };
-        Ok(self.finish_function(b, meta))
+        self.finish_function(b, meta)
     }
 
     pub(crate) fn progn(&mut self, b: &mut Builder, forms: &[Form]) -> Result<usize> {
@@ -284,8 +299,6 @@ impl Vm {
         if self.mutator.lazy_regime || ((self.mutator.lambda_depth > 0 || self.mutator.evaluating) && b.env.is_empty()) {
             return self.lazy_lambda(b, args, body, false);
         }
-        // Eager compilation keeps the lambda list and capture names, but
-        // only a lazily held body keeps its source forms.
         self.mutator.lambda_depth += 1;
         let compiled = self.function(args, body, &b.env, &b.local_specials);
         self.mutator.lambda_depth -= 1;
@@ -322,19 +335,9 @@ impl Vm {
         let (arity, required, rest) = lambda_arity(args)?;
         let mut names: Vec<Name> = b.env.keys().cloned().collect();
         names.sort();
-        let cells = names.iter().map(|n| b.env[n].cell).collect();
-        let lates = names.iter().map(|n| b.env[n].late).collect();
-        let shadows = names.iter().map(|n| b.env[n].shadow).collect();
-        let body_value = self.node_list_literal(body)?;
-        let lazy = LazyBody {
-            body: body_value, args: args.to_vec(), names: names.clone(), cells, lates, shadows,
-            local_specials: b.local_specials.clone(),
-            pending_specials: self.mutator.pending_specials.clone(),
-            dynamic_scope: self.mutator.dynamic_scope, deferred,
-            evaluated: self.mutator.evaluating,
-            file_level: deferred && b.file_level,
-            interpreting: self.mutator.interpreting_source,
-        };
+        let mut lazy = self.lambda_source(args, body, &names, &b.env, &b.local_specials)?;
+        lazy.deferred = deferred;
+        lazy.file_level = deferred && b.file_level;
         let macros = self.lazy_record();
         let environment = self.capture_layout(&names, &b.env, &b.local_specials, None);
         let kept = self.kept_specials(&b.local_specials);
@@ -348,7 +351,7 @@ impl Vm {
             sites: vec![],
             dynamic: Some(self.mutator.dynamic_scope),
             environment: Some(environment),
-            lazy: Some(Arc::new(lazy)),
+            lazy: Some(Arc::new(lazy)), source: None, late: Box::default(), current: None,
             pending: None,
             params: Some(args.to_vec()),
             key, macros, artifact: false,
@@ -361,11 +364,8 @@ impl Vm {
         Ok(r)
     }
 
-    /// Expand and compile a lazily held body in place, keeping its function
-    /// ID and capture layout so every closure already made from it, and every
-    /// cache naming it, now runs the compiled code. Its Lisp (macro
-    /// expansion) runs inside the builder, which holds collection. On failure the
-    /// body stays lazy, so the next call expands again, as GNU does.
+    /// Compile in place, preserving the ID and capture layout. The builder
+    /// holds collection during expansion. A failed expansion stays lazy.
     pub(crate) fn force_lazy(&mut self, id: usize) -> Result<()> {
         let Some(lazy) = self.functions.get(id).and_then(|f| f.lazy.clone()) else {
             return Ok(());
@@ -386,13 +386,7 @@ impl Vm {
         let saved_pending = std::mem::replace(&mut self.mutator.pending_specials, lazy.pending_specials.clone());
         let saved_evaluating = std::mem::replace(&mut self.mutator.evaluating, lazy.evaluated);
         let saved_interpreting = std::mem::replace(&mut self.mutator.interpreting_source, lazy.interpreting);
-        if self.mutator.compile_depth == 0 {
-            self.macro_record.expansions = 0;
-            if let Some(names) = &mut self.mutator.expanded_symbols {
-                names.clear();
-            }
-        }
-        self.mutator.compile_depth += 1;
+        self.begin_compile();
         self.mutator.keep_captures = true;
         let scope = self.open_detached_scope();
         // A deferred form is evaluated at its reach, as GNU's interpreter
@@ -416,9 +410,15 @@ impl Vm {
             return Err("lazy body changed its capture layout".into());
         }
         let mut function = self.take_compiled_function(compiled);
+        // Expansion can reenter this very function and finish it first.
+        if !self.functions[id].lazy.as_ref().is_some_and(|body| Arc::ptr_eq(body, &lazy)) {
+            return Ok(());
+        }
         function.capture_mutations = vec![true; names.len()];
         // The closure stays the one its key named before its first call.
         function.key = self.functions[id].key;
+        let live = !function.macros.is_empty() || !function.late.is_empty();
+        function.source = (live && !self.mutator.compiling_unit).then_some(lazy);
         function.macros = macro_record::union(&self.functions[id].macros, &function.macros);
         self.functions.set(id, Arc::new(function));
         Ok(())
@@ -435,21 +435,16 @@ impl Vm {
     }
 
     fn expr_inner(&mut self, b: &mut Builder, f: &Form) -> Result<usize> {
-        // A deferred call reached: its expansion signals here, at its reach.
-        // With no function yet, it compiles as a call that signals
-        // void-function before any argument runs (`reached_head'); the calls
-        // in its arguments defer as ever.
+        // A deferred call reached: its expansion signals here. If the
+        // head is still void, only the failing call compiles (`late_call`).
         if std::mem::take(&mut self.mutator.strict_root) {
-            if let Form::List(items) = f {
-                match items.first() {
-                    Some(Form::Sym(head)) => self.mutator.reached_head = Some(head.clone()),
-                    Some(Form::Generated(id)) => self.mutator.reached_generated = Some(*id),
-                    _ => {}
-                }
-            }
+            let head = match f {
+                Form::List(items) => items.first().and_then(|item| item.name().ok()).map(|name| self.name_slot(&name)),
+                _ => None,
+            };
+            let saved = std::mem::replace(&mut self.mutator.reached_head, head);
             let result = self.expr_now(b, f);
-            self.mutator.reached_head = None;
-            self.mutator.reached_generated = None;
+            self.mutator.reached_head = saved;
             return result;
         }
         if self.mutator.evaluating && self.mutator.defer_expansion_errors {
@@ -498,7 +493,9 @@ impl Vm {
             return self.save_match_data(b, body);
         }
         if self.head_slot(head).is_none_or(|slot| self.function_void(slot)) {
-            return self.reach_thunk(b, f);
+            let slot = self.name_slot(&head.name()?);
+            self.record_late(slot);
+            return self.reach_thunk(b, Node::F(f));
         }
         // REENTRY(expand_macro, held): an open compiler builder holds collection
         let (expanded, quit) = self.quit_watched(|vm| vm.expanding_alone(|vm| vm.expand_macro(f)));
@@ -553,7 +550,7 @@ impl Vm {
         if let Some(id) = deferred {
             self.expr_now(b, &take_deferred_escape_form(id))?;
         }
-        self.reach_thunk(b, f)
+        self.reach_thunk(b, Node::F(f))
     }
 
     /// Hold ESCAPE for the reach that takes it by the id returned: a signal's
@@ -642,8 +639,8 @@ impl Vm {
 
     /// A call of a closure, made here, whose body is F, compiled when the
     /// call is reached (GNU expands F then, eval.c eval_sub).
-    fn reach_thunk(&mut self, b: &mut Builder, f: &Form) -> Result<usize> {
-        let thunk = self.lazy_lambda(b, &[], &[Node::F(f)], true)?;
+    pub(super) fn reach_thunk(&mut self, b: &mut Builder, f: Node<'_>) -> Result<usize> {
+        let thunk = self.lazy_lambda(b, &[], &[f], true)?;
         let r = b.reg();
         b.emit(Op::Call(r, thunk, b.next, 0));
         Ok(r)
@@ -1062,22 +1059,22 @@ mod capture_tests {
     }
 
     #[test]
-    fn captures_only_compiled_free_variables() {
+    fn captures_only_free_variables_unless_expansion_can_change() {
         let mut vm = Vm::new();
-        for (source, count) in [
-            ("(let ((a 1) (b 2) (c 3) (d 4)) (lambda (x) (+ a x)))", 1),
-            ("(let ((a 1) (b 2)) (lambda (a) a))", 0),
-            ("(let ((a 1) (b 2)) (lambda () 'a))", 0),
-            ("(let ((a 1) (b 2)) (lambda () (lambda () b)))", 1),
-            (
-                "(defmacro read-a () 'a) (let ((a 1) (b 2)) (lambda () (read-a)))",
-                1,
-            ),
+        for (source, count, retained) in [
+            ("(let ((a 1) (b 2) (c 3) (d 4)) (lambda (x) (+ a x)))", 1, false),
+            ("(let ((a 1) (b 2)) (lambda (a) a))", 0, false),
+            ("(let ((a 1) (b 2)) (lambda () 'a))", 0, false),
+            ("(let ((a 1) (b 2)) (lambda () (lambda () b)))", 1, false),
+            ("(defmacro read-a () 'a) (let ((a 1) (b 2)) (lambda () (read-a)))", 2, true),
+            ("(let ((a 1) (b 2)) (lambda () (unknown-head a)))", 2, true),
         ] {
             let value = vm.eval_source_raw(source).unwrap();
             let closure = &vm.closures[value.index(4).unwrap()];
             assert_eq!(closure.captures.len(), count, "{source}");
-            assert_eq!(vm.functions[closure.function].captures, count);
+            let function = &vm.functions[closure.function];
+            assert_eq!(function.captures, count);
+            assert_eq!(function.source.is_some(), retained, "{source}");
         }
     }
 }

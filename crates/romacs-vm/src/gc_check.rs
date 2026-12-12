@@ -288,7 +288,8 @@ fn reference_body(function: &Function, values: &mut Vec<Value>, code: &mut Vec<u
         op.visit_values(&mut |v| values.push(*v));
         if let Op::Closure(_, child, _) = op { code.push(child); }
     }
-    if let Some(lazy) = &function.lazy { values.push(lazy.body); }
+    values.extend(function.lazy.iter().chain(&function.source).map(|lazy| lazy.body));
+    code.extend(function.current);
     if let Some(body) = &function.pending {
         values.extend_from_slice(&body.values);
         code.extend_from_slice(&body.children);

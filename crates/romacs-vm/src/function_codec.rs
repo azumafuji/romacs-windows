@@ -429,7 +429,7 @@ pub(crate) fn read_header(r: &mut Reader, symbols: Symbols, vm: &Vm, objects: &m
     let environment = read_environment(r, captures, symbols, vm)?;
     let key = read_key(r)?;
     Ok(Function { capture_mutations: vec![], code: vec![], regs, captures, arity, required, rest,
-                  sites: vec![], lazy: None, dynamic, environment, params, pending: None, key, macros: Box::default(),
+                  sites: vec![], source: None, late: Box::default(), current: None, lazy: None, dynamic, environment, params, pending: None, key, macros: Box::default(),
                   artifact: false })
 }
 
@@ -626,7 +626,7 @@ impl Vm {
             return Err(bad("body"));
         }
         let decoded = Function { capture_mutations, code, regs: f.regs, captures: f.captures, arity: f.arity,
-                                 required: f.required, rest: f.rest, sites, lazy: None, dynamic: f.dynamic,
+                                 required: f.required, rest: f.rest, sites, source: None, late: Box::default(), current: None, lazy: None, dynamic: f.dynamic,
                                  environment: f.environment.clone(), params: f.params.clone(), pending: None, key: f.key, macros: f.macros.clone(),
                                  artifact: f.artifact };
         validate_body(&decoded, |child| self.functions.get(child).map(|f| f.captures), self.slots.len())?;

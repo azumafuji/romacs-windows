@@ -450,16 +450,76 @@ pub(super) fn nested<'a, 'b, B: Plain, R: Plain>(m: &mut Orch<'_, 'b, 'a>, gc: G
     then(e, b, result)
 }
 
-/// Expand and compile the lazy function FUNCTION (`Vm::force_lazy`), nested from
-/// raw mode: the hold makes the funnel refuse whatever it reaches, so the caller
-/// may keep Values in Rust locals across it (under its builder's hold too).
+/// Resolve FUNCTION to its live compiled version (`Vm::resolve_live`), nested
+/// from raw mode: the hold makes the funnel refuse whatever it reaches, so the
+/// caller may keep Values in Rust locals across it (under its builder's hold too).
 /// Named and counted: a deferred collection is latency debt.
-pub(super) fn deferred(e: &mut Engine<'_>, function: usize) -> Result<()> {
+pub(super) fn deferred(e: &mut Engine<'_>, function: usize) -> Result<usize> {
     e.vm.mutator.gc_holds += 1;
-    // REENTRY(force_lazy, held): the hold is open, so the funnel refuses what it reaches: the raw caller may keep Values
-    let out = e.suspended(|vm| stacker::maybe_grow(512 * 1024, 2 * 1024 * 1024, || vm.force_lazy(function)));
+    // REENTRY(resolve_live, held): the hold is open, so the funnel refuses what it reaches: the raw caller may keep Values
+    let out = e.suspended(|vm| stacker::maybe_grow(512 * 1024, 2 * 1024 * 1024, || vm.resolve_live(function)));
     e.vm.mutator.gc_holds -= 1;
     out
+}
+
+/// Resolve an engine entry's FUNCTION to its live execution version: cheap
+/// lookup when fresh, else `Vm::resolve_live` without consuming `propagate_next`.
+pub(super) fn entry_code(vm: &mut Vm, function: usize) -> Result<usize> {
+    if !vm.needs_compile(function) {
+        return Ok(vm.current_code(function));
+    }
+    // Nested macro calls get their own engines and must not consume this
+    // execution's propagation request. The open builder holds collection.
+    let propagate = std::mem::take(&mut vm.mutator.propagate_next);
+    // REENTRY(resolve_live, held): an open compiler builder holds collection; ARGS are kept across it and copied to the registers after
+    let resolved = vm.resolve_live(function);
+    vm.mutator.propagate_next = propagate;
+    resolved
+}
+
+/// Resolve stable anchor FUNCTION to its live execution version from a running
+/// engine: cheap `Vm::current_code` when fresh, else `deferred` compilation.
+#[inline]
+pub(super) fn live_code(e: &mut Engine<'_>, function: usize) -> Option<usize> {
+    if e.vm.needs_compile(function) {
+        live_code_slow(e, function)
+    } else {
+        Some(e.vm.current_code(function))
+    }
+}
+
+/// Compile a lazy or stale function version before frame entry (`deferred`).
+/// Macro expansion runs Lisp, so this engine is suspended with collections
+/// deferred: callers may keep the callee and argument indices across this.
+/// Returns None with the expansion's own condition pending.
+#[cold]
+#[inline(never)]
+fn live_code_slow(e: &mut Engine<'_>, function: usize) -> Option<usize> {
+    e.vm.mutator.execution_fatal = false;
+    e.vm.mutator.propagated_escape = None;
+    e.vm.mutator.propagated_escape_hooked = false;
+    e.vm.mutator.propagated_eval_depth = None;
+    let saved_depth = e.vm.mutator.eval_depth;
+    e.vm.mutator.eval_depth = e.depth();
+    let result = deferred(e, function);
+    e.vm.mutator.eval_depth = saved_depth;
+    e.fatal_image_failure |= e.vm.mutator.execution_fatal;
+    match result {
+        Ok(live) => Some(live),
+        Err(error) => {
+            if let Some(escape) = e.vm.mutator.propagated_escape.take() {
+                e.escape = Some(escape);
+                e.escape_hooked = std::mem::take(&mut e.vm.mutator.propagated_escape_hooked);
+                e.failed_eval_depth = e.vm.mutator.propagated_eval_depth.take();
+            } else {
+                match e.vm.literal(&Form::String(error)) {
+                    Ok(message) => { raise(e, "error", &[message]); }
+                    Err(error) => e.error = Some(error),
+                }
+            }
+            None
+        }
+    }
 }
 
 /// Collect at this engine's poll: whether it collected (false when refused,

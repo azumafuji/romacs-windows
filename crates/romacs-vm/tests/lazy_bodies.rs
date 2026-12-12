@@ -107,8 +107,7 @@ fn interpreted_function_p_reports_gnus_answers() {
     assert_eq!(shown(&mut vm, "(interpreted-function-p (symbol-function 'lz-ifp))"), "t");
 }
 
-/// A body discarded by its own expansion. Held lazily it retains every cons
-/// of the quoted list and the whole string; once expanded it retains none.
+/// The first expansion ignores both arguments. A later one can use them.
 fn discarded_body() -> String {
     let symbols: Vec<String> = (0..300).map(|i| format!("lz-sym{i}")).collect();
     format!(
@@ -125,53 +124,34 @@ fn settled(vm: &mut Vm) -> (usize, usize) {
     (stats.live_objects, stats.live_bytes)
 }
 
-/// The retained unexpanded body is collector-visible state. Measured against
-/// a twin VM loading the identical file in GNU's EAGER regime (a fbound
-/// `internal-macroexpand-for-load'), which never holds a body:
-/// 1. while lazily held, its 300+ conses and 64 KiB string stay live across
-///    a forced collection whose only path to them is the function object;
-/// 2. the collection moves it (garbage allocated first is compacted away)
-///    and the function is still callable and correct afterwards;
-/// 3. once expanded the body is reclaimed: live objects AND bytes return to
-///    exactly the eager twin's figures, so nothing leaks.
+/// Both loading regimes must retain the original arguments for live
+/// re-expansion, then reclaim them when the definition is gone.
 #[test]
-fn lazily_held_body_survives_moving_collection_and_is_reclaimed_after_expansion() {
-    let eager_path = source_file("gc-eager.el", &discarded_body());
-    let lazy_path = source_file("gc-lazy.el", &discarded_body());
-    // Identical heaps except for WHICH symbol holds the one closure: only the
-    // eager twin's makes `internal-macroexpand-for-load' fbound.
-    let mut eager = Vm::new();
-    eager.eval_source("(defalias 'internal-macroexpand-for-load (function (lambda (form _full) form)))").unwrap();
-    let mut lazy = Vm::new();
-    lazy.eval_source("(defalias 'lz-not-the-switch (function (lambda (form _full) form)))").unwrap();
-    // Garbage allocated BEFORE the definition: compacting it away moves
-    // every object allocated after it, including a lazily held body.
-    for vm in [&mut eager, &mut lazy] {
+fn live_macro_arguments_survive_compaction_and_die_with_the_caller() {
+    for regime in ["eager", "lazy"] {
+        let path = source_file(&format!("gc-{regime}.el"), &discarded_body());
+        let mut vm = Vm::new();
+        if regime == "eager" {
+            vm.eval_source("(defalias 'internal-macroexpand-for-load (function (lambda (form _full) form)))").unwrap();
+        }
+        vm.eval_source("(progn (defalias 'lz-probe nil) (setq current-load-list nil))").unwrap();
+        vm.clear_source_cache();
+        let base = settled(&mut vm);
         vm.eval_source("(let ((i 0) (g nil)) (while (< i 2000) (setq g (cons i g)) (setq i (1+ i))) nil)").unwrap();
+        vm.load_file(&path).unwrap();
+        vm.collect_garbage();
+        assert_eq!(shown(&mut vm, "(lz-probe 41)"), "42");
+        let (objects, bytes) = settled(&mut vm);
+        assert!(objects >= base.0 + 300 && bytes >= base.1 + 65_536, "{regime}: {objects}/{bytes}");
+        vm.eval_source("(defalias 'lz-ignore (cons 'macro (lambda (xs s)
+            (list 'setq 'n (list '+ (list 'length xs) (list 'length s))))) )").unwrap();
+        assert_eq!(shown(&mut vm, "(lz-probe 1)"), "65837", "{regime}");
+        vm.eval_source("(progn (defalias 'lz-probe nil) (defalias 'lz-ignore nil)
+                          (setq load-history nil current-load-list nil))").unwrap();
+        // A cached submission of (lz-probe ...) is itself a code root.
+        vm.clear_source_cache();
+        assert_eq!(settled(&mut vm), base, "{regime}: unreachable arguments or code leaked");
     }
-    eager.load_file(&eager_path).unwrap();
-    lazy.load_file(&lazy_path).unwrap();
-    let (eager_objects, eager_bytes) = settled(&mut eager);
-    let (held_objects, held_bytes) = settled(&mut lazy);
-    eprintln!("eager {eager_objects} objects / {eager_bytes} bytes; lazily held {held_objects} / {held_bytes}");
-    assert!(
-        held_objects >= eager_objects + 300 && held_bytes >= eager_bytes + 65_536,
-        "the unexpanded body must stay live across collection: eager {eager_objects}/{eager_bytes}, lazy {held_objects}/{held_bytes}"
-    );
-    assert_eq!(shown(&mut eager, "(lz-probe 41)"), "42");
-    assert_eq!(shown(&mut lazy, "(lz-probe 41)"), "42", "body must survive the moving collection");
-    // `load-history' keeps each loaded file's entry, as GNU's does; it is
-    // not the object under test, so drop it before comparing heaps.
-    for vm in [&mut eager, &mut lazy] { vm.eval_source("(setq load-history nil)").unwrap(); }
-    let (eager_after, eager_after_bytes) = settled(&mut eager);
-    let (lazy_after, lazy_after_bytes) = settled(&mut lazy);
-    eprintln!("after first call: eager {eager_after} / {eager_after_bytes}; lazy {lazy_after} / {lazy_after_bytes}");
-    assert_eq!(
-        (lazy_after, lazy_after_bytes),
-        (eager_after, eager_after_bytes),
-        "an expanded body must be reclaimed, not leaked"
-    );
-    assert_eq!(shown(&mut lazy, "(lz-probe 1)"), "2");
 }
 
 /// A body that is never expanded dies with its function: once nothing

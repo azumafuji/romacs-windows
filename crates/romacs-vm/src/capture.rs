@@ -59,6 +59,29 @@ impl Bindings {
 }
 
 impl Vm {
+    /// Save a body with the exact capture order its closure will supply.
+    /// A later expansion may read or write any binding visible here.
+    pub(super) fn lambda_source(
+        &mut self, args: &[Form], body: &[Node<'_>], names: &[Name],
+        outer: &NameMap<Name, Binding>, specials: &LocalSpecials,
+    ) -> Result<LazyBody> {
+        Ok(LazyBody {
+            body: self.node_list_literal(body)?,
+            args: args.to_vec(),
+            names: names.to_vec(),
+            cells: names.iter().map(|n| outer[n].cell).collect(),
+            lates: names.iter().map(|n| outer[n].late).collect(),
+            shadows: names.iter().map(|n| outer[n].shadow).collect(),
+            local_specials: specials.clone(),
+            pending_specials: self.mutator.pending_specials.clone(),
+            dynamic_scope: self.mutator.dynamic_scope,
+            evaluated: self.mutator.evaluating,
+            interpreting: self.mutator.interpreting_source,
+            deferred: false,
+            file_level: false,
+        })
+    }
+
     fn binding_summary(&self, mut index: Bindings) -> Bindings {
         for (reg, children) in index.children.iter().enumerate() {
             for &(id, capture) in children {

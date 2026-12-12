@@ -155,6 +155,15 @@ pub(crate) struct Function {
     /// holds an interpreted closure's body before macroexp.el is loaded.
     /// `code` is empty while this is present; every frame entry forces it.
     pub(crate) lazy: Option<Arc<LazyBody>>,
+    /// Source retained while this version has live dependencies. Like
+    /// `lazy`, this is private at a collection point. Only one can be set.
+    pub(crate) source: Option<Arc<LazyBody>>,
+    /// Cells that affect compilation without being direct macro uses
+    /// (unresolved heads and the expander's own dependencies).
+    pub(crate) late: Box<[macro_record::Dependency]>,
+    /// Stable closure ids point directly at their latest replacement.
+    /// Frames retain the immutable code id selected when they entered.
+    pub(crate) current: Option<usize>,
     /// The binding dialect for interpreting an empty capture environment.
     pub(crate) dynamic: Option<bool>,
     /// Slot 2 metadata in capture-register order, with the local special
@@ -184,6 +193,21 @@ pub(crate) struct Function {
     pub(crate) artifact: bool,
 }
 
+impl Function {
+    /// An independent lazy body with this closure's calling convention.
+    pub(super) fn unexpanded(&self, source: &LazyBody) -> Self {
+        Self {
+            lazy: Some(Arc::new(source.clone())), source: None, current: None,
+            code: Vec::new(), sites: Vec::new(), regs: 0, pending: None,
+            macros: Box::default(), late: Box::default(), artifact: false,
+            captures: self.captures, capture_mutations: self.capture_mutations.clone(),
+            arity: self.arity, required: self.required, rest: self.rest,
+            params: self.params.clone(), key: self.key, dynamic: self.dynamic,
+            environment: self.environment.clone(),
+        }
+    }
+}
+
 /// A function body a compiled load left in its artifact's bytes
 /// (`Vm::decode_pending`), with what the body names: a collection keeps
 /// its VALUES (moving them with the heap) and CHILDREN alive, as it would
@@ -203,7 +227,7 @@ pub(crate) struct PendingBody {
 ///
 /// `body` is ordinary heap Lisp data: the collector marks it through the
 /// owning function's code mark and forwards it with every other code Value
-/// (gc.rs). It is dropped, and so becomes garbage, when the body is compiled.
+/// (gc.rs). Only functions with live dependencies retain it after compilation.
 /// Everything else is compiler-owned Rust data and needs no tracing. The
 /// captured lexical environment is NOT here: it is the closure's ordinary
 /// capture vector, one register per visible lexical binding in `names` order.

@@ -562,7 +562,7 @@ impl Vm {
             params: Some(lazy.args.clone()),
             key: None,
             macros: Box::default(),
-            lazy: Some(Arc::new(lazy)),
+            source: None, late: Box::default(), current: None, lazy: Some(Arc::new(lazy)),
             pending: None,
             dynamic: Some(dynamic),
             environment: Some(environment),

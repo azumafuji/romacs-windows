@@ -5,7 +5,7 @@
 //! `Mutator`, not a second `Vm`. Fields move here slice by slice; each keeps
 //! its collector class (`tests/no_remote_references.rs`) and is carried in
 //! a world image as it was on `Vm`.
-use crate::{Form, GeneratedName, Let, NameSet, Value, backtrace, gap_probe, quit, regexp, registers, threaded, watchers};
+use crate::{Form, Let, NameSet, Value, backtrace, gap_probe, quit, regexp, registers, threaded, watchers};
 
 /// What one mutator is in the middle of. Reached by field path
 /// (`vm.mutator.FIELD`), never through an accessor, so a borrow of one
@@ -71,6 +71,9 @@ pub(crate) struct Mutator {
     /// so its `let's bind late (`Op::BindLate'), as `eval''s do.
     // GC_CLASS(Free)
     pub(crate) interpreting_source: bool,
+    /// Building a compiled Lisp unit, whose call sites have fixed expansions.
+    // GC_CLASS(Free)
+    pub(crate) compiling_unit: bool,
     /// R215: compile a failing form as a deferred reach-time expansion.
     // GC_CLASS(Free)
     pub(crate) defer_expansion_errors: bool,
@@ -88,10 +91,7 @@ pub(crate) struct Mutator {
     /// no function, that call compiles to signal void-function at once, not
     /// to defer again. Consumed by the call's own compilation.
     // GC_CLASS(Free)
-    pub(crate) reached_head: Option<String>,
-    /// As `reached_head', for a head no name reaches.
-    // GC_CLASS(Free)
-    pub(crate) reached_generated: Option<GeneratedName>,
+    pub(crate) reached_head: Option<usize>,
     /// Set for the builder about to be created (`Builder::loader_order`).
     // GC_CLASS(Free)
     pub(crate) loader_order_request: bool,
@@ -279,11 +279,11 @@ impl Mutator {
             seed_file_specials: Default::default(),
             file_level_request: Default::default(),
             interpreting_source: Default::default(),
+            compiling_unit: false,
             defer_expansion_errors: Default::default(),
             evaluating: Default::default(),
             strict_root: Default::default(),
             reached_head: Default::default(),
-            reached_generated: Default::default(),
             loader_order_request: Default::default(),
             keep_captures: Default::default(),
             closure_key_extra: Default::default(),

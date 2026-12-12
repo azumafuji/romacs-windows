@@ -221,16 +221,16 @@ impl<'a> CodeWalk<'a> {
         Ok(())
     }
 
-    /// Enter function ID, reached from the closure node PARENT: the values
-    /// its code names, the functions it makes closures of, and the symbols
-    /// it names, which it mentions. Its work, each spent before it is done
-    /// and within LIMIT: its held body's bytes / 64, then its ops.
+    /// Visit the current version under the closure's stable ID.
+    /// Charge the held bytes / 64 and each op to LIMIT before visiting its edges.
     fn enter_function(&mut self, id: usize, parent: Option<usize>, items: &mut Vec<Item>, limit: usize) -> std::result::Result<(), Stop> {
         let vm = self.data.vm;
-        let f = vm.functions.get(id).ok_or_else(|| Stop::Unavailable("invalid function".into()))?;
-        self.work += vm.function_held_bytes(id) / 64;
+        let anchor = vm.functions.get(id).ok_or_else(|| Stop::Unavailable("invalid function".into()))?;
+        let version = anchor.current.unwrap_or(id);
+        let f = &vm.functions[version];
+        self.work += vm.function_held_bytes(version) / 64;
         if self.work > limit { return Err(Stop::TooLarge); }
-        let code = if f.lazy.is_some() { Code::Lazy(Arc::clone(f)) } else { Code::Eager(vm.function_code(id).map_err(Stop::Unavailable)?) };
+        let code = if f.lazy.is_some() { Code::Lazy(Arc::clone(f)) } else { Code::Eager(vm.function_code(version).map_err(Stop::Unavailable)?) };
         self.work += match &code { Code::Eager(f) | Code::Lazy(f) => f.code.len() };
         if self.work > limit { return Err(Stop::TooLarge); }
         self.function_of.insert(id, self.functions.len());

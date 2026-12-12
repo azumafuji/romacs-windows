@@ -1436,15 +1436,11 @@ impl Vm {
         crate::gap_probe::within(self, move || "(gc)", |vm| vm.collect_marked(roots, until_key))
     }
     fn collect_marked(&mut self, roots: &mut [Value], until_key: bool) -> bool {
-        // The one funnel: no collection while a hold is open or an engine runs
-        // unsuspended, whatever reached here. Raw code cannot suspend its own
-        // engine (only the engine's lends do), so it cannot make this pass.
+        // Only a lend can suspend a raw engine. Never collect under a hold.
         debug_assert!(self.mutator_rest.suspended.len() <= self.mutator.running_engines, "suspended engines outnumber running ones");
-        if !self.may_collect(0) {
-            return false;
-        }
-        // Every engine is suspended: trace each file only to its engine's top.
+        if !self.may_collect(0) { return false; }
         self.clear_dead_tails();
+        self.release_obsolete_bodies();
         let mut lap = Lap::start();
         let before = self.heap_objects();
         self.clear_collection_caches();
@@ -2681,7 +2677,7 @@ mod tests {
         vm.eval_source_raw("(entry-caller)").unwrap();
         vm.collect(&mut []);
         let caller = vm.eval_source_raw("(symbol-function 'entry-caller)").unwrap();
-        let function = vm.closures[usize::try_from(caller.payload()).unwrap()].function;
+        let function = vm.current_code(vm.closures[usize::try_from(caller.payload()).unwrap()].function);
         let young = vm.eval_source_raw("(let ((held (list 1 2))) #'(lambda () held))").unwrap();
         assert!(!vm.closures.old(usize::try_from(young.payload()).unwrap()), "made since the collection");
         assert!(vm.mutator_rest.execution.plant_entry(function, young), "the caller has lowered code in the idle program");
@@ -3521,7 +3517,7 @@ pub(crate) fn visit_function_values(function: &mut Function, f: &mut impl FnMut(
     for op in &mut function.code {
         op.visit_values(&mut |v| f(v));
     }
-    if let Some(lazy) = &mut function.lazy {
+    for lazy in function.lazy.iter_mut().chain(&mut function.source) {
         f(&mut Arc::get_mut(lazy).expect("lazy body is private at a wait point").body);
     }
     if let Some(body) = &mut function.pending {

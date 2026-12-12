@@ -262,7 +262,7 @@ impl Vm {
             Some(head) => head.to_owned(),
             None => {
                 if let Some(id) = self.node_generated(items[0]) {
-                    return self.generated_call(b, id, &items[1..]);
+                    return self.generated_call(b, whole, id, &items[1..]);
                 }
                 // A lambda or function object in head position, or an
                 // invalid head: the tree compiler's rewrites.
@@ -395,13 +395,13 @@ impl Vm {
                 self.let_form(b, head == "let*", rest)
             }
             _ => match tree {
-                Some(tree) => self.expr_tree_call(b, head, tree),
+                Some(tree) => self.expr_tree_call(b, whole, head, tree),
                 None if matches!(head, "defvar" | "defconst") => match self.defvar_node(b, head, rest)? {
                     Some(r) => Ok(r),
                     None => self.expr_converted(b, whole),
                 },
                 None if Self::tree_only(head) => self.expr_converted(b, whole),
-                None => self.expr_plain_call(b, head, rest),
+                None => self.expr_plain_call(b, whole, head, rest),
             },
         }
     }
@@ -466,7 +466,7 @@ impl Vm {
 impl Vm {
     /// The tree-only heads of a tree's call form (`expr_call`), and its
     /// special-form arity errors, before it compiles as a plain call.
-    fn expr_tree_call(&mut self, b: &mut Builder, head: &str, rest: &[Form]) -> Result<usize> {
+    fn expr_tree_call(&mut self, b: &mut Builder, whole: Node<'_>, head: &str, rest: &[Form]) -> Result<usize> {
         match head {
             "condition-case" if rest.len() >= 2 => match let_forms::malformed_condition_case(&rest[0], &rest[2..]) {
                 Some(form) => self.expr(b, &form),
@@ -573,12 +573,30 @@ impl Vm {
                     return Err(format!("invalid or unsupported {head}"));
                 }
                 let nodes: Vec<Node<'_>> = rest.iter().map(Node::F).collect();
-                self.expr_plain_call(b, head, &nodes)
+                self.expr_plain_call(b, whole, head, &nodes)
             }
         }
     }
+    /// Source lambdas can encounter a definition mid-call. A plain load
+    /// form keeps its loader guard, and artifacts keep byte-code order.
+    fn defer_void_call(&self, b: &Builder) -> bool {
+        !self.mutator.compiling_unit && (!b.loader_order || self.mutator.defer_expansion_errors)
+    }
+
+    fn late_call(&mut self, b: &mut Builder, whole: Node<'_>, slot: usize) -> Result<usize> {
+        self.record_late(slot);
+        if self.mutator.reached_head.take_if(|head| *head == slot).is_none() {
+            return self.reach_thunk(b, whole);
+        }
+        // This thunk is itself retryable on a cell change. Signal now
+        // without even expanding an argument of the missing function.
+        let r = b.reg();
+        b.emit(Op::Direct(r, slot, b.next, 0));
+        Ok(r)
+    }
+
     /// A call of the function named HEAD on REST's values.
-    fn expr_plain_call(&mut self, b: &mut Builder, head: &str, rest: &[Node<'_>]) -> Result<usize> {
+    fn expr_plain_call(&mut self, b: &mut Builder, whole: Node<'_>, head: &str, rest: &[Node<'_>]) -> Result<usize> {
         if matches!(head, "lambda" | "defun") {
             return Err(format!("invalid or unsupported {head}"));
         }
@@ -603,33 +621,12 @@ impl Vm {
             return self.expr(b, &Form::List(vec![Form::Sym(head.into()), inner, self.node_form(args[2])?]));
         }
         let sealed = target.is_none() && sealed::target(head, args.len()).is_some();
-        if target.is_none() && !sealed {
+        let loader_guard = if target.is_none() && !sealed {
             let slot = self.slot(head);
-            // Non-eager Lisp bodies may name a macro before its
-            // defining file is loaded. Keep that entire form
-            // unevaluated until reached, not just its arguments.
-            if self.mutator.defer_expansion_errors && self.function_void(slot)
-                && self.mutator.reached_head.take_if(|reached| reached == head).is_none()
-            {
-                return Err(format!("defer unresolved function {head}"));
+            if self.function_void(slot) && self.defer_void_call(b) {
+                return self.late_call(b, whole, slot);
             }
-        }
-        // GNU's loader is its interpreter: a top-level or deferred
-        // form whose head has no function when compiled (a macro
-        // from a file not yet loaded) names that head, not an
-        // argument, when it fails. A call compiled inside a
-        // function keeps the byte code's order (VM2-BCALL1).
-        // Emitted as ops, never as a form: the cell is read by the
-        // sealed `symbol-function' primitive, and a void cell takes
-        // the call itself at once, with no arguments, so that
-        // `direct_generic' raises its (void-function HEAD) before
-        // any argument runs. No name is read and no constant but
-        // the head's symbol is needed (the source cache spells it).
-        let loader_guard = if target.is_none() && !sealed && b.loader_order
-            && self.names.get(head).is_none_or(|&slot| self.function_void(slot))
-        {
-            let slot = self.slot(head);
-            Some(self.void_cell_guard(b, slot))
+            (b.loader_order && self.function_void(slot)).then(|| self.void_cell_guard(b, slot))
         } else {
             None
         };
@@ -930,7 +927,7 @@ impl Vm {
     /// A call headed by a symbol no name reaches, uninterned or of another
     /// obarray: the same call as a named head's, by its slot. GNU eval_sub
     /// reads its function cell like any symbol's.
-    fn generated_call(&mut self, b: &mut Builder, id: GeneratedName, args: &[Node<'_>]) -> Result<usize> {
+    fn generated_call(&mut self, b: &mut Builder, whole: Node<'_>, id: GeneratedName, args: &[Node<'_>]) -> Result<usize> {
         let slot = self.generated_symbol(id).index(7)? - 1;
         if let Some(form) = self.special_form_alias_at(slot) {
             let mut aliased = vec![Form::Sym(form)];
@@ -940,10 +937,8 @@ impl Vm {
             return self.expr(b, &Form::List(aliased));
         }
         let void = self.function_void(slot);
-        if self.mutator.defer_expansion_errors && void
-            && self.mutator.reached_generated.take_if(|reached| *reached == id).is_none()
-        {
-            return Err("defer unresolved function".into());
+        if void && self.defer_void_call(b) {
+            return self.late_call(b, whole, slot);
         }
         let guard = if b.loader_order && void { Some(self.void_cell_guard(b, slot)) } else { None };
         let start = b.next;

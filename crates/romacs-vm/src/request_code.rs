@@ -6,6 +6,8 @@ pub(super) struct RequestCode {
     pub(super) permanent: Vec<bool>,
     pub(super) live: Vec<bool>,
     free: Vec<usize>,
+    /// Stable ids whose original instructions may still be on the stack.
+    pub(super) obsolete: Vec<usize>,
     compiling: bool,
     compiled: Vec<usize>,
     /// Request functions that may have become garbage since the last
@@ -43,7 +45,7 @@ impl Vm {
         self.install_slot(function, self.request_code.compiling)
     }
     /// Install FUNCTION, request-owned when REQUEST.
-    fn install_slot(&mut self, function: Function, request: bool) -> usize {
+    pub(super) fn install_slot(&mut self, function: Function, request: bool) -> usize {
         #[cfg(test)]
         INSTALLS.set(INSTALLS.get() + 1);
         let code = &mut self.request_code;
@@ -232,7 +234,7 @@ impl Vm {
                 required: 0,
                 rest: false,
                 sites: Vec::new(),
-                lazy: None,
+                source: None, late: Box::default(), current: None, lazy: None,
                 pending: None,
                 dynamic: None,
                 environment: None,
@@ -367,6 +369,24 @@ impl Vm {
         ((self.functions.len() - self.request_code.free.len()) / 4).max(1024)
     }
 
+    /// Release obsolete code before full marking only at rest, when
+    /// no frame or handler can still need it.
+    pub(super) fn release_obsolete_bodies(&mut self) {
+        if self.request_code.obsolete.is_empty() || !self.mutator.stack.at_rest() || !self.owner_turns.none_parked() {
+            return;
+        }
+        for id in std::mem::take(&mut self.request_code.obsolete) {
+            let f = Arc::make_mut(self.functions.change(id));
+            f.code = Vec::new();
+            f.sites = Vec::new();
+            f.macros = Box::default();
+            f.late = Box::default();
+            for program in self.programs_mut() {
+                program.release_entry(id);
+            }
+        }
+    }
+
     pub(super) fn retire_code(&mut self, marks: &[bool]) {
         for program in self.programs_mut() {
             program.retire_code(marks);
@@ -387,6 +407,9 @@ impl Vm {
         f.sites = Vec::new();
         f.capture_mutations = Vec::new();
         f.lazy = None;
+        f.source = None;
+        f.current = None;
+        f.late = Box::default();
         f.pending = None;
         f.macros = Box::default();
         self.request_code.live[id] = false;

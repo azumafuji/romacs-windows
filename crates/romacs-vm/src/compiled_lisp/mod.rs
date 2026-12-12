@@ -801,9 +801,7 @@ fn inputs_hold(&mut self, store: &Path, artifact: &store::Artifact, load_path: &
         Ok((path, false, failure(&status)))
     }
 
-    /// Walk SOURCE and compile what it emits: the units, or why the walk
-    /// refused it (Ok(Err)); Err for a signal or a form that failed to
-    /// compile.
+    /// Compile SOURCE's units, distinguishing a refusal (Ok(Err)) from a failed compile.
     fn compile_walk(&mut self, source: &Path, names: &mut unit::Names) -> Result<std::result::Result<Vec<Unit>, String>> {
         // REENTRY(eval_source_raw, clean): each call's value is used before the next call; :eof is in the initial obarray, whose symbols are never reclaimed
         self.eval_source_raw("(require 'romacs-compile)")?;
@@ -838,8 +836,11 @@ fn inputs_hold(&mut self, store: &Path, artifact: &store::Artifact, load_path: &
                 emitted.push((form, numbers, specials));
             }
             for (form, [byte, end, line, ordinal], specials) in emitted {
+                let saved = std::mem::replace(&mut self.mutator.compiling_unit, true);
                 // REENTRY(compile_unit, clean): each emission is a Rust form before any unit compiles; :eof is in the initial obarray, whose symbols are never reclaimed
-                let data = match self.compile_unit(&form, specials, names) {
+                let unit = self.compile_unit(&form, specials, names);
+                self.mutator.compiling_unit = saved;
+                let data = match unit {
                     Ok(data) => data,
                     // A constant a unit cannot keep: the file is source by design.
                     Err(reason) if reason.starts_with(unit::UNSERIALISABLE) => return Ok(Err(format!("line {}: {reason}", line?))),
@@ -860,8 +861,7 @@ fn inputs_hold(&mut self, store: &Path, artifact: &store::Artifact, load_path: &
         Ok(Ok(units))
     }
 
-    /// FORM compiled into one unit's bytes, with SPECIALS the names the
-    /// file declared special so far.
+    /// Compile FORM with the file's SPECIALS. Artifacts keep byte-code call order.
     fn compile_unit(&mut self, form: &Form, specials: NameSet<String>, names: &mut unit::Names) -> Result<Vec<u8>> {
         let saved = (std::mem::replace(&mut self.mutator.file_specials, specials.into()),
                      std::mem::replace(&mut self.mutator.lazy_regime, false),

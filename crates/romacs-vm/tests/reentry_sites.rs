@@ -19,7 +19,7 @@ const ENTRIES: &[&str] = &[
     "call_macro_expander", "expand_macro", "call_macro", "run_expander", "expand_rooted", "notify_watchers", "notify_watchers_at",
     "call_lisp_at_write", "safe_call", "set_variable_value", "bind_variable", "unbind_one",
     "unwind", "unbind", "unbind_forwarded", "checked_unbind", "loader_primitive",
-    "eval_primitive", "macroexpand_primitive", "macroexpand_value", "force_lazy",
+    "eval_primitive", "macroexpand_primitive", "macroexpand_value", "force_lazy", "resolve_live",
     "lambda_list_closure", "reentrant_load", "reentrant_step", 
     "compile", "compile_node", "compile_request", "compile_lazy_request",
     "cached_source_form", "finish_request", "collect_garbage", "collect_garbage_until_key",

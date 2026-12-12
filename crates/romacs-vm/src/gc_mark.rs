@@ -965,14 +965,12 @@ impl Marking {
 /// adds its lowered code).
 pub(crate) fn function_edges(function: &crate::Function, in_obarray: &[bool], generated_symbols: &HashMap<GeneratedName, usize>, stack: &mut Vec<Value>, code: &mut Vec<usize>) {
     let keep = |v: &Value| traced(*v, in_obarray);
-    // R215: a lazily held body is reachable exactly when its function is,
-    // which may be through a closure alone.
-    if let Some(lazy) = &function.lazy {
-        stack.push(lazy.body);
-    }
+    let source = function.lazy.iter().chain(&function.source);
+    stack.extend(source.clone().map(|lazy| lazy.body));
+    code.extend(function.current);
     let capture_names = function.environment.iter()
         .flat_map(|layout| &layout.slots).filter_map(|slot| slot.name.as_ref());
-    for name in capture_names.chain(function.lazy.iter().flat_map(|lazy| &lazy.names)) {
+    for name in capture_names.chain(source.clone().flat_map(|lazy| &lazy.names)) {
         if let Name::Generated(id) = name && let Some(&slot) = generated_symbols.get(id) {
             stack.push(Value::reference(slot + 1, 7));
         }
@@ -984,7 +982,7 @@ pub(crate) fn function_edges(function: &crate::Function, in_obarray: &[bool], ge
     }
     // The lambda list, which slot 0 answers, outlives the lazy body.
     let mut nested = Vec::new();
-    for form in function.lazy.iter().flat_map(|lazy| &lazy.args).chain(function.params.iter().flatten()) {
+    for form in source.flat_map(|lazy| &lazy.args).chain(function.params.iter().flatten()) {
         let mut next = Some(form);
         while let Some(form) = next.take().or_else(|| nested.pop()) {
             match form {

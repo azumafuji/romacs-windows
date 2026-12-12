@@ -165,9 +165,9 @@ fn restore_state_needs_pcase_dolist_which_vm2_cannot_reach_yet() {
         (defun kill-local-variable (symbol) (setq restore-kills (cons symbol restore-kills)))
         (buffer-local-restore-state '((restore-a t . tail) atom (restore-b t 9 extra)))
         (list restore-a restore-b restore-kills)").map(|v| v.display().unwrap()));
-    // The body is compiled: its arguments run before the unbound head is read
-    // (ledger/divergences VM2-BCALL1), so the backquote argument fails first.
-    assert_eq!(called, Err("(invalid-function (` ((, variable) (, local) (, value))))".to_owned()),
+    // A source call whose head is still undefined at reach must name
+    // that head before interpreting its pattern as an argument.
+    assert_eq!(called, Err("(void-function pcase-dolist)".to_owned()),
         "frontier moved: if this is GNU's (nil 9 (nil)), turn the ratchet into the GNU assertion");
 }
 
@@ -276,9 +276,9 @@ fn subr_cold_frontier_is_pinned() {
         assert_eq!(completed, expected, "BOOTSTRAP_CHAIN_MOVED {relative}: {result:?}");
         if relative == "lisp/files.el" {
             let error = result.unwrap_err();
-            // The expander's compiled body reads the unbound `bound-and-true-p'
-            // after its argument, the void variable (ledger/divergences VM2-BCALL1).
-            assert!(error.contains(" form 50: ") && error.ends_with("(void-variable emacs-lisp-docstring-fill-column)"), "FILES_MACRO_FRONTIER_MOVED {error}");
+            // The form count is unchanged. The unresolved head now
+            // signals before its argument, as it does in interpreted Lisp.
+            assert!(error.contains(" form 50: ") && error.ends_with("(void-function bound-and-true-p)"), "FILES_MACRO_FRONTIER_MOVED {error}");
             assert!(report["steps"].as_array().unwrap().iter().any(|s| s["file"] == canonical && s["status"] == "error" && s["source"].as_str().unwrap().starts_with("(define-minor-mode auto-save-visited-mode")), "FILES_MACRO_FRONTIER_MOVED {error}");
             // Native defgroup is a compiler form, not a callable function cell.
             assert_eq!(vm.eval_source("(fboundp 'defgroup)").unwrap().display().unwrap(), "nil", "FILES_DEFGROUP_ATTRIBUTION_CHANGED");

@@ -57,20 +57,20 @@ fn dotted_call_forms_signal_as_gnu() {
 // reads the function cell: a redefinition made by an argument is the function
 // called, and a void head signals only after the arguments ran. Pinned GNU
 // 32.0.50, byte-compiled: `(new 2)` and `((void-function undefined-fn) 1)`.
-// A top-level form whose head has no function when it is compiled keeps the
+// A source form whose head has no function when it is compiled keeps the
 // loader's order instead (GNU loads source through its interpreter): the
 // head is named before any argument runs. A redefinition of an unsealed
 // function takes effect at the next call of a compiled site, including one
 // lowered to a primitive kernel.
 #[test]
-fn named_call_reads_the_cell_after_its_arguments() {
+fn defined_calls_read_the_cell_after_arguments_and_void_calls_check_first() {
     assert_eq!(
         eval("(progn (defun ch-f (_ a) (list 'old a)) (ch-f (progn (fset 'ch-f (lambda (_ a) (list 'new a))) 1) 2))"),
         "(new 2)"
     );
     assert_eq!(
         eval("(progn (defvar zz 0) (defun ch-body () (ch-undefined (progn (setq zz 1) 2))) (list (condition-case e (ch-body) (error e)) zz))"),
-        "((void-function ch-undefined) 1)"
+        "((void-function ch-undefined) 0)"
     );
     assert_eq!(
         eval("(let ((zz 0)) (list (condition-case e (ch-undefined (progn (setq zz 1) 2)) (error e)) zz))"),

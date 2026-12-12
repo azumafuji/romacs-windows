@@ -447,6 +447,10 @@ impl Vm {
         };
         c.captures.is_empty()
             && self.functions[c.function].lazy.is_none()
+            // The expander's original code can be constant while a later
+            // expansion of its own body changes what it returns.
+            && self.functions[c.function].source.is_none()
+            && self.functions[c.function].current.is_none()
             && self.functions[c.function]
                 .code
                 .iter()
@@ -670,7 +674,7 @@ impl Vm {
     /// valid only while this is unchanged for every symbol it mentions, so a
     /// call through an alias is recompiled when the alias target, or any
     /// alias in between, becomes a macro.
-    fn call_is_macro(&self, slot: usize) -> bool {
+    pub(super) fn call_is_macro(&self, slot: usize) -> bool {
         let end = self.macro_alias_end(slot);
         self.is_macro(end) || (!self.macros_inhibited && self.autoload_macro(self.slots[end].function))
     }

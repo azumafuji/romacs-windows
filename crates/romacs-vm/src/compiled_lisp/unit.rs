@@ -94,6 +94,7 @@ impl<'a> Encoder<'a> {
         Ok(())
     }
     fn function(&mut self, id: usize) -> Result<usize> {
+        let id = self.vm.current_code(id);
         if let Some(&i) = self.function_of.get(&id) {
             return Ok(i);
         }

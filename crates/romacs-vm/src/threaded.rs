@@ -447,11 +447,10 @@ enum EntryTarget {
 }
 #[derive(Clone, Copy)]
 struct EntryCache {
-    // Nonzero only for a direct call of a closure its symbol's cell holds
-    // (exact-arity and capture-free, or `GENERAL_ENTRY`), a
-    // closure a generic call reaches through its symbol, TARGET
-    // (`remember_symbol`), or a direct call's primitive whose symbol's cell
-    // holds it (`direct_site_version`).
+    // Nonzero for a direct call of a closure or primitive its symbol's cell
+    // holds (`direct_site_version`), or a closure cached at a generic
+    // (`Op::Call`/`Op::MapCall`) site (with TARGET set when remembered through
+    // its symbol by `remember_symbol`).
     world_version: u64,
     target: Value,
     simple_arity: usize,
@@ -1928,15 +1927,8 @@ fn execute_args_inner(vm: &mut Vm, entry: Entry<'_>, native_floor: usize, once: 
     let (mut engine, marks, mut next_frame, mut value) = match entry {
         Entry::Call(function, args) => {
             vm.require_live_function(function)?;
-            if vm.functions[function].lazy.is_some() {
-                // Nested macro calls get their own engines and must not consume this
-                // execution's propagation request. The open builder holds collection.
-                let propagate = std::mem::take(&mut vm.mutator.propagate_next);
-                // REENTRY(force_lazy, held): an open compiler builder holds collection; ARGS are kept across it and copied to the registers after
-                let forced = vm.force_lazy(function);
-                vm.mutator.propagate_next = propagate;
-                forced?;
-            }
+            let function = lend::entry_code(vm, function)?;
+            vm.record_expander_entry(function);
             if let Err(error) = vm.materialize_pending_function(function) {
                 vm.mutator.execution_fatal = true;
                 return Err(error);
@@ -2888,6 +2880,7 @@ fn enter_speculated(mut e: Eng<'_, '_>, pc: Pc<'_>, target: Value, function: usi
         && let Some(value) = body.evaluate(e.regs_slice(start, argc), e.vm.symbols_with_pos_enabled())
     {
         if !depth_room(&mut e) { return Value::UNBOUND; }
+        e.vm.record_expander_entry(function);
         // Poll with the original argument layout, never a copied Value
         // across collection. Resume rechecks the epoch at this same pc.
         e.budget -= 1;
@@ -2904,7 +2897,7 @@ fn enter_speculated(mut e: Eng<'_, '_>, pc: Pc<'_>, target: Value, function: usi
 }
 fn direct_generic(mut e: Eng<'_, '_>, pc: Pc<'_>) -> Value {
     let en: &mut Engine<'_> = &mut e;
-    let (slot_idx, start, argc, site) = (pc.b(), pc.c(), pc.d(), pc.site());
+    let (slot_idx, start, argc) = (pc.b(), pc.c(), pc.d());
     // Function-cell equality is an authoritative guard, including redefinition
     // back to the original primitive; never assume a sealed symbol table.
     if macro_changed(en.vm, slot_idx) {
@@ -2926,9 +2919,9 @@ fn direct_generic(mut e: Eng<'_, '_>, pc: Pc<'_>) -> Value {
         let condition = uncallable_condition(en, target);
         return raise_called(en, condition, slot_idx);
     }
-    // Refresh an invalidated speculation lazily; ineligible closures retain
-    // the existing function-id cache instead of resolving on every call.
-    if target.tag_is(4) && en.entries[site].world_version != 0 {
+    // Direct closures always resolve/refresh here: `direct` already checked the
+    // cached `world_version`, and `invoke` would miss when it is stale or zero.
+    if target.tag_is(4) {
         return resolve_entry(e, pc, target, start, argc);
     }
     invoke_out(e, pc, target, start, argc)
@@ -2949,9 +2942,9 @@ fn invoke(mut e: Eng<'_, '_>, pc: Pc<'_>, target: Value, start: usize, argc: usi
                             crate::stall_sample::set_leaf(en.vm.slots[target.payload() as usize - 1].function.0);
                             return leaf_call(e, pc, leaf, start, argc);
                         }
-                        EntryTarget::Lowered(_) => {
+                        EntryTarget::Lowered(function) => {
                             let callee = en.vm.slots[target.payload() as usize - 1].function;
-                            return enter_closure_slow(e, pc, callee, start, argc);
+                            break 'enter (callee, function, entry.simple_arity);
                         }
                         _ => {}
                     }
@@ -2975,14 +2968,21 @@ fn invoke(mut e: Eng<'_, '_>, pc: Pc<'_>, target: Value, start: usize, argc: usi
         let Some(closure) = en.vm.closures.get(target.payload() as usize) else {
             return fail(en, "invalid closure reference");
         };
-        let function = closure.function;
-        if !matches!(entry.cached, EntryTarget::Lowered(cached) if cached == function) {
+        let function = en.vm.current_code(closure.function);
+        if !closure_hit(en.vm, entry, function) {
             return resolve_entry(e, pc, target, start, argc);
         }
         (target, function, entry.simple_arity)
     };
     let width = en.vm.functions[en.function].regs.max(1);
     enter_closure(e, pc, callee, function, simple_arity, width, start, argc)
+}
+/// An alias or apply has no direct-site stamp. Once lookup has
+/// produced the same closure code, reuse its lowering if still fresh.
+#[inline]
+fn closure_hit(vm: &Vm, entry: EntryCache, function: usize) -> bool {
+    matches!(entry.cached, EntryTarget::Lowered(id) if id == function)
+        && (entry.world_version == vm.world_version || entry.world_version == 0 && !vm.needs_compile(function))
 }
 /// Whether a frame ending END slots past R fits in depth, `used_limit`, and
 /// `frames` capacity with no rare call flags armed.
@@ -3013,6 +3013,7 @@ fn enter_closure(
 ) -> Value {
     let en: &mut Engine<'_> = &mut e;
     en.debug_check_call_state();
+    en.vm.record_expander_entry(function);
     if simple_arity != argc || argc > 3 {
         return enter_closure_slow(e, pc, target, start, argc);
     }
@@ -3113,7 +3114,7 @@ fn populate_closure_frame(
 fn enter_closure_slow(mut e: Eng<'_, '_>, pc: Pc<'_>, target: Value, start: usize, argc: usize) -> Value {
     let en: &mut Engine<'_> = &mut e;
     let function = if target.tag_is(4) {
-        en.vm.closures[target.payload() as usize].function
+        en.vm.current_code(en.vm.closures[target.payload() as usize].function)
     } else if let EntryTarget::Lowered(function) = en.entries[pc.site()].cached {
         function
     } else {
@@ -3210,17 +3211,12 @@ fn resolve_entry(mut e: Eng<'_, '_>, pc: Pc<'_>, target: Value, start: usize, ar
         let Some(closure) = en.vm.closures.get(target.payload() as usize) else {
             return fail(en, "invalid closure reference");
         };
-        let function = closure.function;
-        if en.vm.functions[function].lazy.is_some() {
-            // No collection runs in it (`force_lazy`), and it runs on a
-            // file of its own, so `target`, the arguments and `r` stand.
-            // REENTRY(force_lazy, held): `lend::deferred`'s hold, a safe call of the facade
-            if !force_lazy(en, function) {
-                return Value::UNBOUND;
-            }
-        }
+        let Some(function) = lend::live_code(en, closure.function) else {
+            return Value::UNBOUND;
+        };
         let simple_arity = simple_arity(&en.vm.functions[function]);
-        let world_version = direct_site_version(en.vm, pc.call_kind() == CallKind::Direct, pc.b(), target);
+        let direct = pc.call_kind() == CallKind::Direct;
+        let version = closure_site_version(en.vm, function, direct, pc.b(), target);
         if let Err(error) = lower_function(
             en.vm,
             &mut en.code,
@@ -3233,7 +3229,7 @@ fn resolve_entry(mut e: Eng<'_, '_>, pc: Pc<'_>, target: Value, start: usize, ar
             en.error = Some(error);
             return Value::UNBOUND;
         }
-        en.inline_bodies[site] = if world_version != 0 && simple_arity != GENERAL_ENTRY {
+        en.inline_bodies[site] = if direct && version != 0 && simple_arity != GENERAL_ENTRY {
             #[cfg(test)]
             if en.vm.test_stats.disable_inline {
                 None
@@ -3246,14 +3242,14 @@ fn resolve_entry(mut e: Eng<'_, '_>, pc: Pc<'_>, target: Value, start: usize, ar
             None
         };
         en.entries[site] = EntryCache {
-            world_version,
+            world_version: version,
             // A function id is stable through moving GC. Never retain one
             // particular environment as the cache key or copy its captures.
             target: Value::UNBOUND,
             simple_arity,
             cached: EntryTarget::Lowered(function),
         };
-        return invoke_out(e, pc, target, start, argc);
+        return enter_resolved(e, pc, target, start, argc);
     }
     if let Some(d) = prim::generated(target) {
         let leaf = prim::site_leaf(d, argc);
@@ -3303,9 +3299,18 @@ fn resolve_entry(mut e: Eng<'_, '_>, pc: Pc<'_>, target: Value, start: usize, ar
     }
     invoke_full(e, pc, target, start, argc)
 }
-// Out of line: its slow paths hand frame addresses to calls (a root frame,
-// a lambda list's walk), which would keep a caller's dispatch from being a
-// tail call; it ends in `invoke_out`, whose own frame takes none.
+/// Enter a closure `resolve_entry` just lowered into `e.entries[pc.site()]`,
+/// out of line so `resolve_entry` keeps a tail call and `world_version == 0`
+/// direct entries (aliases, `apply`, debugger) never bounce back to `invoke`.
+#[inline(never)]
+fn enter_resolved(mut e: Eng<'_, '_>, pc: Pc<'_>, target: Value, start: usize, argc: usize) -> Value {
+    let entry = e.entries[pc.site()];
+    let EntryTarget::Lowered(function) = entry.cached else {
+        return fail(&mut e, "resolve_entry without a lowered closure");
+    };
+    let width = e.vm.functions[e.function].regs.max(1);
+    enter_closure(e, pc, target, function, entry.simple_arity, width, start, argc)
+}
 /// `invoke` out of line, for the slow paths that end in it: they hand frame
 /// addresses to calls, which would keep an inlined `invoke`'s dispatch
 /// from being a tail call.
@@ -4473,9 +4478,12 @@ fn symbol_entry(target: Value) -> bool {
 /// names SYMBOL in the backtrace, read from its register (`trace_call`).
 #[inline(never)]
 fn remember_symbol(e: &mut Engine<'_>, site: usize, symbol: Value, closure: Value) {
-    let Some(function) = closure.index_if(4).and_then(|i| e.vm.closures.get(i)).map(|closure| closure.function) else { return };
+    let Some(orig) = closure.index_if(4).and_then(|i| e.vm.closures.get(i)).map(|closure| closure.function) else { return };
+    let function = e.vm.current_code(orig);
     let Some(&entry) = e.entries.get(site) else { return };
-    if !matches!(entry.cached, EntryTarget::Lowered(cached) if cached == function) {
+    if entry.world_version != e.vm.world_version
+        || !matches!(entry.cached, EntryTarget::Lowered(cached) if cached == function)
+    {
         return;
     }
     let Some(slot) = symbol.index_if(7).and_then(|i| i.checked_sub(1)) else { return };
@@ -4483,7 +4491,6 @@ fn remember_symbol(e: &mut Engine<'_>, site: usize, symbol: Value, closure: Valu
         return;
     }
     e.entries[site].target = symbol;
-    e.entries[site].world_version = e.vm.world_version;
 }
 /// Remember at the generic call SITE that SYMBOL's function is the leaf
 /// TARGET, which the site may run with ARGC arguments (`prim::site_leaf`), as
@@ -4599,13 +4606,11 @@ fn t2_enter_closure(mut e: Eng<'_, '_>, pc: Pc<'_>, target: Value, start: usize,
     let Some(closure) = en.vm.closures.get(target.payload() as usize) else {
         return fail(en, "invalid closure reference");
     };
-    let function = closure.function;
-    // A lazy function's width is a placeholder until it is forced, so the
-    // room is made after, once forcing and lowering have fixed it.
-    // REENTRY(force_lazy, held): `lend::deferred`'s hold, a safe call of the facade
-    if en.vm.functions[function].lazy.is_some() && !force_lazy(en, function) {
+    // A lazy or stale function's width is fixed only once resolved, so the
+    // room is made after, once resolving and lowering have fixed it.
+    let Some(function) = lend::live_code(en, closure.function) else {
         return Value::UNBOUND;
-    }
+    };
     if en.code.get(function).is_none_or(Code::is_none)
         && let Err(error) = lower_function(
             en.vm,
@@ -4622,7 +4627,9 @@ fn t2_enter_closure(mut e: Eng<'_, '_>, pc: Pc<'_>, target: Value, start: usize,
     }
     let simple_arity = simple_arity(&en.vm.functions[function]);
     let k_f = en.reg(K_F);
-    remember_symbol_entry(en, k_f, target, SymbolTarget::Closure(function), simple_arity);
+    if !en.vm.needs_compile(function) {
+        remember_symbol_entry(en, k_f, target, SymbolTarget::Closure(function), simple_arity);
+    }
     let width = k_width(en.reg(K_SAVED_N), en.reg(K_ARGS_N));
     enter_closure(e, pc, target, function, simple_arity, width, start, argc)
 }
@@ -4811,6 +4818,26 @@ fn direct_site_version(vm: &Vm, direct: bool, slot: usize, target: Value) -> u64
         0
     }
 }
+/// Expansion may itself redefine a cell. Run the selected code once,
+/// but never stamp stale code with the epoch of its replacement.
+fn closure_site_version(vm: &Vm, id: usize, direct: bool, slot: usize, target: Value) -> u64 {
+    if vm.needs_compile(id) {
+        0
+    } else if direct {
+        // A simple closure needs no environment from the head cell.
+        // Any write along the alias chain invalidates the world stamp.
+        let end = if vm.slots[slot].function.tag_is(7) && !vm.macros_inhibited
+            && simple_arity(&vm.functions[id]) != GENERAL_ENTRY
+        {
+            vm.macro_alias_end(slot)
+        } else {
+            slot
+        };
+        direct_site_version(vm, true, end, target)
+    } else {
+        vm.world_version
+    }
+}
 /// Resolve the primitive `Value` a `leaf_call` runs for cold paths
 /// (`watched`, `gap_probe`, `leaf_failed`): `K_F` for `K_CODE[0]` (`inst::K_SITE`),
 /// else `entries[site].target`, following any symbol cells.
@@ -4986,45 +5013,6 @@ fn grow_registers(e: &mut Engine<'_>, r: *mut Value, need: usize) -> Option<*mut
     }
     e.regs = base.wrapping_add(regs);
     Some(base.wrapping_add(current))
-}
-/// R215: expand and compile a lazily held body before its first frame entry.
-/// Macro expansion runs Lisp, so this engine is suspended, its collections
-/// deferred (`lend::deferred`): callers may keep the callee and argument
-/// indices across this. It runs on a file of its own, so the caller's
-/// registers stay where they are. Returns false with the expansion's own
-/// condition pending (GNU signals it when the call reaches the body).
-#[cold]
-#[inline(never)]
-fn force_lazy(e: &mut Engine<'_>, function: usize) -> bool {
-    {
-        e.vm.mutator.execution_fatal = false;
-        e.vm.mutator.propagated_escape = None;
-        e.vm.mutator.propagated_eval_depth = None;
-        let saved_depth = e.vm.mutator.eval_depth;
-        e.vm.mutator.eval_depth = e.depth();
-        let result = lend::deferred(e, function);
-        e.vm.mutator.eval_depth = saved_depth;
-        e.fatal_image_failure |= e.vm.mutator.execution_fatal;
-        match result {
-            Ok(()) => true,
-            Err(error) => {
-                if let Some(escape) = e.vm.mutator.propagated_escape.take() {
-                    e.escape = Some(escape);
-                    e.escape_hooked = std::mem::take(&mut e.vm.mutator.propagated_escape_hooked);
-                    e.failed_eval_depth = e.vm.mutator.propagated_eval_depth.take();
-                } else {
-                    let message = e.vm.literal(&Form::String(error));
-                    match message {
-                        Ok(message) => {
-                            raise(e, "error", &[message]);
-                        }
-                        Err(error) => e.error = Some(error),
-                    }
-                }
-                false
-            }
-        }
-    }
 }
 /// eval.c `Fautoload_do_load (FUNDEF, FUNCTION, Qnil)` for a call site, then
 /// the call retried from FUNCTION (`goto retry'): FUNCTION and FUNDEF rooted
@@ -6009,7 +5997,7 @@ mod register_tests {
         let mut vm = Vm::new();
         vm.eval_source_raw("(defun mk (x) (lambda (a b c &optional d) (+ x a))) (defvar f (mk 7)) (funcall f 1 2 3)").unwrap();
         let target = vm.var(vm.names["f"]);
-        let function = vm.closures[target.payload() as usize].function;
+        let function = vm.current_code(vm.closures[target.payload() as usize].function);
         assert!(
             vm.mutator_rest.execution
                 .entries
