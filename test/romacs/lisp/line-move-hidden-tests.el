@@ -77,4 +77,25 @@ BINDINGS are extra `let' bindings around the move."
                      (list 'wrong-type-argument 'wholenump (+ most-positive-fixnum 9))))
       (should (= (point) 17)))))
 
+(ert-deftest line-move-to-column-direct-call ()
+  ;; Evil's gg and G call this directly to restore the previous column.
+  (with-temp-buffer
+    (insert "xy" (propertize "HIDDEN" 'invisible t) "zzz\na\tbcd\n")
+    (goto-char 1)
+    (let ((line-move-ignore-invisible t))
+      (should-not (line-move-to-column 2))
+      (should (= (point) 3))
+      (line-move-to-column 3)
+      (should (= (point) 10))
+      (line-move-to-column 99)
+      (should (= (point) 12))
+      (forward-line)
+      (line-move-to-column 4)
+      (should (= (current-column) 8))
+      (line-move-to-column 0.0)
+      (should (bolp))
+      (should-error (line-move-to-column -1) :type 'wrong-type-argument)
+      (should (equal (should-error (line-move-to-column nil))
+                     '(wrong-type-argument number-or-marker-p nil))))))
+
 ;;; line-move-hidden-tests.el ends here

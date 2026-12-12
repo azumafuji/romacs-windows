@@ -191,7 +191,7 @@ impl Leaf<'_> {
     /// it is passed when that reaches a later column, toward GOAL again;
     /// else point goes back before the hidden text, as far as the line's
     /// start.
-    fn line_move_to_column(&mut self, mut goal: i64, ignore: bool) -> std::result::Result<(), Fault> {
+    pub(crate) fn line_move_to_column(&mut self, mut goal: i64, ignore: bool) -> std::result::Result<(), Fault> {
         loop {
             self.native_poll()?;
             if goal == 0 { self.beginning_of_line()?; } else { self.scan_to_column(usize::try_from(goal).unwrap_or(0))?; }

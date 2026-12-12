@@ -80,6 +80,11 @@ fn arithcompare(cx: &Leaf<'_>, a: Value, b: Value) -> std::result::Result<u8, Fa
     Ok(order_bits(order))
 }
 
+/// The numeric equality test in subr.el's `zerop`, including markers.
+pub(super) fn zerop(cx: &Leaf<'_>, value: Value) -> std::result::Result<bool, Fault> {
+    Ok(arithcompare(cx, value, Value::integer(0).map_err(Fault::Error)?)? == EQ)
+}
+
 fn driver(cx: &Leaf<'_>, first: Value, rest: &[Value], mask: u8) -> Out {
     let mut previous = first;
     for &next in rest {
