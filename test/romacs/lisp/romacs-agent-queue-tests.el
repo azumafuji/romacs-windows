@@ -68,7 +68,7 @@
   ;; romacs#405: messages from other sessions waiting for a turn's end go
   ;; in the next turn together, in order, each delivered; one no longer
   ;; wanted is dropped; a message of another kind (the user's, a task's
-  ;; results) waits for a turn of its own.
+  ;; results) is separate. A result can follow into the opened turn.
   (let ((session (romacs-agent-test-attach
                   (romacs-agent--make :id "77777777-8888-4999-8aaa-bbbbbbbbbbbb" :harness 'claude :state 'waiting-approval)
                   t))
@@ -92,21 +92,22 @@
       ;; The journal keeps each message with its own text: a replay, the
       ;; chat and a brief read them one by one.
       (should (equal (mapcar (lambda (m) (list (gethash "id" m) (gethash "text" m)))
-                             (gethash "romacsMessages" (car records)))
+                             (gethash "romacsMessages" (cadr records)))
                      '(("m-1" "text m-1") ("m-3" "text m-3")))))
-    (should (= (length sent) 1))
-    (let ((content (gethash "content" (gethash "message" (car sent)))))
+    (should (= (length sent) 2))
+    (should (string-prefix-p "results" (gethash "content" (gethash "message" (car sent)))))
+    (let ((content (gethash "content" (gethash "message" (cadr sent)))))
       (should (string-match-p "m-1[^z-a]*text m-1[^z-a]*m-3[^z-a]*text m-3" content))
       (should-not (string-match-p "m-2\\|m-4\\|the user's" content)))
     (should (equal delivered '("m-3" "m-1")))
     ;; Its end answers its parent's last.
     (should (equal (romacs-agent-answering session) "m-3"))
-    (should (equal (mapcar #'car (romacs-agent-queue session)) '("results" "the user's")))
-    (should (= (romacs-agent-queue-length session) 2))))
+    (should (equal (mapcar #'car (romacs-agent-queue session)) '("the user's")))
+    (should (= (romacs-agent-queue-length session) 1))))
 
 (ert-deftest romacs-agent-queue-grouping-honors-a-reorder-during-validation ()
   (let* ((session (romacs-agent-test-attach
-                   (romacs-agent--make :id "79797979-8888-4999-8aaa-bbbbbbbbbbbb" :harness 'claude :state 'waiting-approval)
+                   (romacs-agent--make :id "79797979-8888-4999-8aaa-bbbbbbbbbbbb" :harness 'claude :state 'running)
                    t))
          (message (list (romacs-agent-make-message "m-1" "parent" '(:session "p"))))
          (user-item nil)
@@ -128,7 +129,7 @@
   ;; Two deliveries of tasks' results waiting go in one turn, their texts
   ;; in order; a message of another kind waits behind them.
   (let ((session (romacs-agent-test-attach
-                  (romacs-agent--make :id "79797979-8888-4999-8aaa-bbbbbbbbbbbb" :harness 'claude :state 'running)
+                  (romacs-agent--make :id "79797979-8888-4999-8aaa-bbbbbbbbbbbb" :harness 'claude :state 'waiting-approval)
                   t))
         (sent nil))
     (dolist (id '("m-1" "m-2"))
