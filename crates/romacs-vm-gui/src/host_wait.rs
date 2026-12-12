@@ -87,7 +87,7 @@ pub fn wait(
     // A yielded command is runnable now. Sample once instead of
     // starting and joining a process watcher for each chunk.
     if timeout == Some(Duration::ZERO) {
-        return ready(input, native, processes).unwrap_or(Wake::Timeout);
+        return watched(|| ready(input, native, processes).unwrap_or(Wake::Timeout));
     }
     let deadline = timeout.map_or_else(crossbeam_channel::never, crossbeam_channel::after);
     let (signal, process) = bounded(1);
@@ -99,13 +99,18 @@ pub fn wait(
         })
         .ok()
     };
-    crate::watchdog::waiting();
-    let wake = crossbeam_channel::select_biased! {
+    watched(|| crossbeam_channel::select_biased! {
         recv(input) -> event => event.map_or(Wake::Closed, Wake::Input),
         recv(native) -> event => if event.is_ok() { Wake::Native } else { Wake::Closed },
         recv(process) -> _ => Wake::Process,
         recv(deadline) -> _ => Wake::Timeout,
-    };
+    })
+}
+
+// Even a zero-time poll ends the work span that delayed a queued key.
+fn watched(receive: impl FnOnce() -> Wake) -> Wake {
+    crate::watchdog::waiting();
+    let wake = receive();
     crate::watchdog::working();
     wake
 }
