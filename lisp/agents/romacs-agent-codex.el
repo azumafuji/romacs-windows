@@ -425,13 +425,13 @@ harness's (`romacs-agent-mode-kind')."
           ((equal sandbox "workspaceWrite") 'edits)
           ((member approval '("untrusted" "on-request" "granular")) 'ask))))
 
-(defun romacs-agent--codex-speed (settings)
-  "The speed label from Codex SETTINGS, absent when the tier is unknown."
-  (when (hash-table-p settings)
-    (pcase (gethash "serviceTier" settings)
-      ((or "priority" "fast") "fast")
-      ("ultrafast" "ultrafast")
-      ("default" "standard"))))
+(defun romacs-agent--codex-speed-patch (settings)
+  "Report a speed only when SETTINGS names a tier, clearing an unknown one."
+  (when (and (hash-table-p settings) (gethash "serviceTier" settings))
+    (list :speed (pcase (gethash "serviceTier" settings)
+                   ((or "priority" "fast") "fast")
+                   ("ultrafast" "ultrafast")
+                   ("default" "standard")))))
 
 (defun romacs-agent--codex-answer (state model interrupted id object &optional mode)
   "Decode the answer OBJECT for request ID, with driver STATE.
@@ -451,7 +451,7 @@ MODE, when non-nil, is the session's configured `:mode' override."
               (selected-model (or (romacs-agent--value (gethash "model" result)) model))
               (effort (romacs-agent--value (gethash "reasoningEffort" result))))
          (append (list (list :type 'handshake :state
-                             (append (list :thread thread :speed (romacs-agent--codex-speed result))
+                             (append (list :thread thread) (romacs-agent--codex-speed-patch result)
                                      (and (stringp effort) (list :reported-effort (cons selected-model effort)))))
                        (append (list :type 'session :harness-session thread :model selected-model)
                                (when-let* ((reported (or mode (romacs-agent--codex-mode result))))
@@ -657,6 +657,14 @@ not a model's own."
             (when (and window (not (eql window (plist-get state :window))))
               (list (list :type 'handshake :state (list :window window)))))))
 
+(defun romacs-agent--codex-item-events (context item completed)
+  "Decode an ITEM with its COMPLETED flag, updating CONTEXT's reasoning activity."
+  (let ((type (gethash "type" item)) (id (gethash "id" item)))
+    (append (when (and (equal type "reasoning")
+                       (or (not completed) (equal id (plist-get (plist-get context :state) :thinking))))
+              (list (list :type 'handshake :state (list :thinking (unless completed id)))))
+            (romacs-agent--codex-decode-item type id item completed (plist-get context :shown)))))
+
 (defun romacs-agent--codex-notified (context method params)
   "Decode notification METHOD with PARAMS and prior CONTEXT."
   (let ((state (plist-get context :state)))
@@ -664,11 +672,7 @@ not a model's own."
       ("turn/started" (romacs-agent--codex-turn-started-events state params))
       ("turn/completed" (romacs-agent--codex-turn-completed-events state (plist-get context :reply) params))
       ((or "item/started" "item/completed")
-       (let* ((item (gethash "item" params)) (type (gethash "type" item)) (id (gethash "id" item))
-              (completed (equal method "item/completed")))
-         (append (when (and (equal type "reasoning") (or (not completed) (equal id (plist-get state :thinking))))
-                   (list (list :type 'handshake :state (list :thinking (unless completed id)))))
-                 (romacs-agent--codex-decode-item type id item completed (plist-get context :shown)))))
+       (romacs-agent--codex-item-events context (gethash "item" params) (equal method "item/completed")))
       ("item/agentMessage/delta"
        (let ((id (gethash "itemId" params)))
          (list (list :type 'record-state :state (list :streamed id))
@@ -697,9 +701,8 @@ not a model's own."
       ((or "warning" "configWarning" "deprecationNotice")
        (list (list :type 'status :text (or (gethash "message" params) (gethash "summary" params)))))
       ("thread/settings/updated"
-       (let ((settings (gethash "threadSettings" params)))
-         (when (and (hash-table-p settings) (gethash "serviceTier" settings))
-           (list (list :type 'handshake :state (list :speed (romacs-agent--codex-speed settings)))))))
+       (when-let* ((patch (romacs-agent--codex-speed-patch (gethash "threadSettings" params))))
+         (list (list :type 'handshake :state patch))))
       ((or "thread/status/changed" "thread/compacted" "thread/readState/changed"
            "mcpServer/startupStatus/updated" "remoteControl/status/changed" "skills/changed" "turn/diff/updated"
            "item/fileChange/outputDelta" "item/fileChange/patchUpdated" "item/reasoning/textDelta" "item/plan/delta"
