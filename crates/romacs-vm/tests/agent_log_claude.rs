@@ -1294,6 +1294,10 @@ fn codex_rollout_pages_turns_with_paired_tool_calls() {
     let body = concat!(
         "{\"type\":\"session_meta\",\"payload\":{\"id\":\"t1\"}}\n",
         "{\"type\":\"event_msg\",\"payload\":{\"type\":\"user_message\",\"message\":\"turn one\"}}\n",
+        "{\"type\":\"event_msg\",\"payload\":{\"type\":\"agent_reasoning\",\"text\":\"public\"}}\n",
+        "{\"type\":\"response_item\",\"payload\":{\"type\":\"reasoning\",\"summary\":[{\"type\":\"summary_text\",\"text\":\"public\"}]}}\n",
+        "{\"type\":\"response_item\",\"payload\":{\"type\":\"reasoning\",\"summary\":[],\"content\":\"hidden\"}}\n",
+        "{\"type\":\"response_item\",\"payload\":{\"type\":\"reasoning\",\"summary\":[{\"type\":\"other\",\"text\":\"hidden\"}]}}\n",
         "{\"type\":\"response_item\",\"payload\":{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"ans one\"}]}}\n",
         "{\"type\":\"event_msg\",\"payload\":{\"type\":\"task_complete\",\"turn_id\":\"u1\"}}\n",
         "{\"type\":\"event_msg\",\"payload\":{\"type\":\"user_message\",\"message\":\"turn two\"}}\n",
@@ -1315,6 +1319,8 @@ fn codex_rollout_pages_turns_with_paired_tool_calls() {
     assert!(tx.hole().is_none());
     let p2_texts: Vec<&str> = p2.items.iter().filter_map(|i| match i { Item::Line(l) => Some(l.text.as_str()), _ => None }).collect();
     assert!(p2_texts.iter().any(|t| t.contains("turn one")));
+    assert_eq!(p2_texts.iter().filter(|t| t.contains("summary_text")).count(), 1);
+    assert!(!p2_texts.iter().any(|t| t.contains("hidden") || t.contains("agent_reasoning")));
 }
 
 #[test]

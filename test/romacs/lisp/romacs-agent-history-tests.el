@@ -39,6 +39,24 @@
                    '((:type delta :text "Hello" :parent nil :message "m")
                      (:type message-end :message "m" :parent nil))))))
 
+(ert-deftest romacs-agent-history-codex-replays-only-public-summaries-once ()
+  (let* ((line (concat "{\"type\":\"response_item\",\"payload\":{\"type\":\"reasoning\","
+                       "\"content\":[{\"text\":\"private\"}],\"encrypted_content\":\"opaque\","
+                       "\"summary\":[{\"type\":\"summary_text\",\"text\":\"First\"},"
+                       "{\"type\":\"unknown\",\"text\":\"ignored\"},"
+                       "{\"type\":\"summary_text\",\"text\":\"Second\"}]}}"))
+         (empty "{\"type\":\"response_item\",\"payload\":{\"type\":\"reasoning\",\"summary\":[],\"text\":\"hidden\"}}")
+         (mirror "{\"type\":\"event_msg\",\"payload\":{\"type\":\"agent_reasoning\",\"text\":\"First\"}}")
+         (objects (mapcar #'romacs-agent-transcript-parse (list mirror line empty)))
+         (kept (cl-remove-if-not #'romacs-agent-codex-history--keep objects)))
+    (should (equal kept (list (cadr objects))))
+    (should (equal (romacs-agent-codex-history--events kept)
+                   '((:type thinking :text "First\n\nSecond") (:type message-end))))
+    (should (equal (romacs-agent-codex-history--page-events
+                    (list (list 'line 1 32 line) (list 'line 1 500 empty)) t t)
+                   '((:type thinking :text "First\n\nSecond" :at (1 . 32))
+                     (:type message-end :at (1 . 32)))))))
+
 (ert-deftest romacs-agent-history-lists-directly-without-sqlite ()
   ;; Direct Rust scan lists Claude transcripts without touching SQLite,
   ;; caches unchanged heads, filters unloaded manifests via known-native,

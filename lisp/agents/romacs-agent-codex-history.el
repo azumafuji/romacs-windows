@@ -18,14 +18,25 @@
   (while (and keys (hash-table-p object)) (setq object (gethash (pop keys) object)))
   (and (null keys) object))
 
+(defun romacs-agent-codex-history--summary (payload)
+  "Return the public summary parts of a Codex reasoning PAYLOAD."
+  (let ((parts (gethash "summary" payload)))
+    (when (vectorp parts)
+      (cl-loop for part across parts
+               for text = (romacs-agent-codex-history--field part "text")
+               when (and (stringp text) (not (string-blank-p text))
+                         (equal (gethash "type" part) "summary_text"))
+               collect text))))
+
 (defun romacs-agent-codex-history--keep (object)
   "Whether Codex's rollout line OBJECT is one its history reads."
   (pcase (gethash "type" object)
     ((or "session_meta" "turn_context") t)
     ("response_item"
-     (member (romacs-agent-codex-history--field object "payload" "type")
-             '("message" "function_call" "function_call_output" "custom_tool_call" "custom_tool_call_output"
-               "local_shell_call" "web_search_call")))
+     (pcase (romacs-agent-codex-history--field object "payload" "type")
+       ("reasoning" (romacs-agent-codex-history--summary (gethash "payload" object)))
+       ((or "message" "function_call" "function_call_output" "custom_tool_call" "custom_tool_call_output"
+            "local_shell_call" "web_search_call") t)))
     ("event_msg"
      (pcase (romacs-agent-codex-history--field object "payload" "type")
        ((or "user_message" "task_complete" "token_count") t)
@@ -63,6 +74,10 @@
 (defun romacs-agent-codex-history--response (type payload message)
   "Events of a Codex response of TYPE, PAYLOAD and assistant MESSAGE number."
   (pcase type
+    ("reasoning"
+     (when-let* ((parts (romacs-agent-codex-history--summary payload)))
+       (list (list :type 'thinking :text (mapconcat #'identity parts "\n\n"))
+             (list :type 'message-end))))
     ("message"
      (when (equal (gethash "role" payload) "assistant")
        (let ((id (format "history:%d" message))
