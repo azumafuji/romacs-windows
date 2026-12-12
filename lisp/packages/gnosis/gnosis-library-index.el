@@ -1,0 +1,126 @@
+;;; gnosis-library-index.el --- Search the pages of Gnosis sources -*- lexical-binding: t; -*-
+
+;; SPDX-License-Identifier: GPL-3.0-or-later
+
+;;; Code:
+
+(require 'cl-lib)
+(require 'subr-x)
+(require 'gnosis-library-worker)
+(require 'gnosis-library)
+(require 'xdg)
+
+
+(defcustom gnosis-library-index-directory
+  (expand-file-name "gnosis/library" (xdg-cache-home))
+  "Directory for rebuildable search indexes containing extracted page text."
+  :type 'directory :group 'gnosis)
+
+(defvar gnosis-library--jobs (make-hash-table :test #'equal))
+(defvar gnosis-library-index-hook nil
+  "Functions called with the source ID when a library job finishes.")
+
+(defun gnosis-library--index-file ()
+  (expand-file-name (concat (secure-hash 'sha256 (file-truename gnosis-nodes-dir)) ".sqlite")
+                    gnosis-library-index-directory))
+
+(defun gnosis-library--spawn (cache id file stamp)
+  (isolate-spawn 'gnosis-library--build cache id file stamp
+                 :require '(gnosis-library-worker) :name "Gnosis library"))
+
+(defun gnosis-library--finish (key future)
+  (remhash key gnosis-library--jobs)
+  (condition-case err
+      (isolate-await future)
+    (error (puthash key (error-message-string err) gnosis-library--jobs)))
+  (run-hook-with-args 'gnosis-library-index-hook (cdr key)))
+
+(defun gnosis-library-index (id)
+  "Queue extraction of source ID in a worker and return its future.
+Repeated requests share the same pending job."
+  (let* ((cache (gnosis-library--index-file))
+         (key (cons cache id))
+         (job (gethash key gnosis-library--jobs))
+         (file (plist-get (gnosis-library-source id) :file))
+         (stamp (and file (gnosis-library--stamp file))))
+    (unless stamp (user-error "Missing library source %s" id))
+    (if (isolate-future-p job) job
+      (make-directory (file-name-directory cache) t)
+      (let ((future (gnosis-library--spawn cache id file stamp)))
+        (puthash key future gnosis-library--jobs)
+        (isolate-on-done future (lambda (done) (gnosis-library--finish key done)))))))
+
+(defun gnosis-library--read (cache sql args)
+  (when (file-exists-p cache)
+    (let ((db (sqlite-open cache t)))
+      (unwind-protect
+          (when (sqlite-select db "SELECT 1 FROM sqlite_master WHERE name='books'")
+            (sqlite-select db sql args))
+        (sqlite-close db)))))
+
+(defun gnosis-library--indexed-stamp (cache id)
+  (caar (gnosis-library--read cache "SELECT stamp FROM books WHERE id=?" (vector id))))
+
+(defun gnosis-library-index-error (id)
+  "Return the last indexing error for source ID, if any."
+  (let ((job (gethash (cons (gnosis-library--index-file) id) gnosis-library--jobs)))
+    (and (stringp job) job)))
+
+(defun gnosis-library--status (stamp job old)
+  (cond ((null stamp) 'missing)
+        ((stringp job) 'failed)
+        (job 'pending)
+        ((null old) 'unindexed)
+        ((equal stamp old) 'ready)
+        (t 'stale)))
+
+(defun gnosis-library-index-statuses (sources)
+  "Return a table mapping the IDs in SOURCES to their index statuses."
+  (let ((cache (gnosis-library--index-file))
+        (stamps (make-hash-table :test #'equal))
+        (states (make-hash-table :test #'equal)))
+    (dolist (row (gnosis-library--read cache "SELECT id, stamp FROM books" nil))
+      (puthash (car row) (cadr row) stamps))
+    (dolist (source sources states)
+      (let* ((id (plist-get source :id))
+             (stamp (gnosis-library--stamp (plist-get source :file)))
+             (job (gethash (cons cache id) gnosis-library--jobs)))
+        (puthash id (gnosis-library--status stamp job (gethash id stamps)) states)))))
+
+(defun gnosis-library-index-status (id)
+  "Return missing, pending, failed, unindexed, stale or ready for source ID."
+  (let ((file (plist-get (gnosis-library-source id) :file))
+        (cache (gnosis-library--index-file)))
+    (gnosis-library--status (and file (gnosis-library--stamp file))
+                            (gethash (cons cache id) gnosis-library--jobs)
+                            (gnosis-library--indexed-stamp cache id))))
+
+(defun gnosis-library--hits (cache text sources limit)
+  (when sources
+    (let ((phrase (concat "\"" (string-replace "\"" "\"\"" text) "\"")))
+      (cl-loop for (id page label snippet) in
+               (gnosis-library--read
+                cache "SELECT book,page,label,snippet(pages,0,'','','…',24)
+                  FROM pages JOIN books ON book=books.id
+                  WHERE (books.id,books.stamp) IN
+                    (SELECT json_extract(value,'$[0]'),json_extract(value,'$[1]') FROM json_each(?))
+                    AND pages MATCH ? ORDER BY rank LIMIT ?"
+                (vector (json-serialize (vconcat sources)) phrase limit))
+               collect (list :id id :page page :label label :snippet snippet)))))
+
+(defun gnosis-library-search (text &optional ids limit)
+  "Find the phrase TEXT in current indexed sources, restricted to IDS if given.
+Return up to LIMIT (default 30) ranked hits with ID, physical page, label
+and snippet.  Removed and changed sources are excluded."
+  (when (string-blank-p text) (user-error "Enter a search phrase"))
+  (unless (or (null limit) (natnump limit)) (user-error "Invalid result limit"))
+  (let* ((allowed (gnosis-nodes--id-set ids))
+         (sources (cl-loop for source in (gnosis-library-sources)
+                           for id = (plist-get source :id)
+                           for stamp = (and (or (null ids) (if allowed (gethash id allowed) (member id ids)))
+                                            (gnosis-library--stamp (plist-get source :file)))
+                           when stamp collect (vector id stamp))))
+    (gnosis-library--hits (gnosis-library--index-file) text sources (or limit 30))))
+
+(provide 'gnosis-library-index)
+;;; gnosis-library-index.el ends here

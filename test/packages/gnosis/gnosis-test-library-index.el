@@ -1,0 +1,75 @@
+;;; gnosis-test-library-index.el --- Library page search -*- lexical-binding: t; -*-
+
+;; SPDX-License-Identifier: GPL-3.0-or-later
+
+;;; Code:
+
+(require 'gnosis-test-lecture)
+(require 'gnosis-library-index)
+
+(ert-deftest gnosis-library-index-worker ()
+  (gnosis-test-with-db
+    (let* ((gnosis-library-index-directory gnosis-dir)
+           (gnosis-nodes-dir gnosis-dir)
+           (file (gnosis-test-lecture--pdf))
+           (cache (gnosis-library--index-file))
+           (stamp (gnosis-library--stamp file)))
+      (should (= 3 (isolate-await (gnosis-library--spawn cache "book" file stamp) 30)))
+      (should-not (get-file-buffer file))
+      (should (equal (mapcar (lambda (hit) (plist-get hit :page))
+                             (gnosis-library--hits cache "Landscape page" (list (vector "book" stamp)) 5))
+                     '(2)))
+      (should (equal stamp (gnosis-library--indexed-stamp cache "book"))))))
+
+(ert-deftest gnosis-library-index-catalog ()
+  (require 'gnosis-library)
+  (gnosis-test-with-db
+    (let* ((gnosis-library-index-directory gnosis-dir)
+           (gnosis-nodes-dir (expand-file-name "notes" gnosis-dir))
+           (gnosis-journal-dir (expand-file-name "journal" gnosis-dir))
+           (first (gnosis-test-lecture--pdf))
+           (second (gnosis-test-lecture--pdf "second.pdf"))
+           (a (plist-get (gnosis-library-add first) :id))
+           (b (plist-get (gnosis-library-add second) :id)))
+      (should (eq 'unindexed (gnosis-library-index-status a)))
+      (let ((jobs (mapcar #'gnosis-library-index (list a b))))
+        (dolist (job jobs) (should (= 3 (isolate-await job 30)))))
+      (should (eq 'ready (gethash b (gnosis-library-index-statuses (gnosis-library-sources)))))
+      (should (= 6 (length (gnosis-library-search "page"))))
+      (should (= 1 (length (gnosis-library-search "page" nil 1))))
+      (should (equal (list b) (mapcar (lambda (hit) (plist-get hit :id))
+                                      (gnosis-library-search "Tall" (list b)))))
+      (should-not (gnosis-library-search "page OR Portrait"))
+      (should (= 3 (isolate-await (gnosis-library-index a) 30)))
+      (should (= 6 (length (gnosis-library-search "page"))))
+      (write-region "changed" nil first t 'silent)
+      (should (eq 'stale (gnosis-library-index-status a)))
+      (should-not (gnosis-library-search "Tall" (list a)))
+      (delete-file second)
+      (should (eq 'missing (gnosis-library-index-status b)))
+      (should-not (gnosis-library-search "page")))))
+
+(ert-deftest gnosis-library-index-recover ()
+  (require 'gnosis-library)
+  (gnosis-test-with-db
+    (let* ((gnosis-library-index-directory gnosis-dir)
+           (gnosis-nodes-dir (expand-file-name "notes" gnosis-dir))
+           (gnosis-journal-dir (expand-file-name "journal" gnosis-dir))
+           (file (gnosis-test-lecture--pdf "διάλεξη.pdf"))
+           (id (plist-get (gnosis-library-add file) :id))
+           (cache (gnosis-library--index-file)))
+      (should (= 3 (isolate-await (gnosis-library-index id) 30)))
+      (should-error (isolate-await (gnosis-library--spawn cache id file "old") 30))
+      (should (= 3 (length (gnosis-library-search "page"))))
+      (write-region "damaged" nil file nil 'silent)
+      (should-error (isolate-await (gnosis-library-index id) 30))
+      (should (eq 'failed (gnosis-library-index-status id)))
+      (should (stringp (gnosis-library-index-error id)))
+      (should-not (gnosis-library-search "page"))
+      (gnosis-test-lecture--pdf "διάλεξη.pdf")
+      (should (= 3 (isolate-await (gnosis-library-index id) 30)))
+      (should-not (gnosis-library-index-error id))
+      (should (eq 'ready (gnosis-library-index-status id))))))
+
+(provide 'gnosis-test-library-index)
+;;; gnosis-test-library-index.el ends here
