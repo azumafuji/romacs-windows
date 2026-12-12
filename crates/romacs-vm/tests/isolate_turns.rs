@@ -30,16 +30,20 @@ fn release(gate: &TempDir) {
 }
 
 /// Each (VARIABLE VALUE GATE) a job set to VARIABLE, answering VALUE once
-/// GATE exists, its worker's hello taken before this returns.
+/// GATE exists. Drain each worker's hello and preparation reply first.
 fn spawn(vm: &mut Vm, jobs: &[(&str, &str, &TempDir)]) {
     for (variable, value, gate) in jobs {
         text(vm, &format!("(progn (setq {variable} (isolate-spawn '(lambda (f v) (while (not (file-exists-p f)) (sleep-for 0.01)) v) {:?} '{value})) nil)",
                           gate.path().join("go").display().to_string()));
     }
-    let hellos: Vec<String> = jobs.iter().map(|(variable, _, _)| format!("(aref (isolate-future-isolate {variable}) 9)")).collect();
-    let settled = format!("(progn (romacs--isolate-pump 0.05) (and {} t))", hellos.join(" "));
+    // The hello can arrive before the reply to romacs--isolate-prepare.
+    // Only the gated job may still be pending when we sample readiness.
+    let ready: Vec<_> = jobs.iter().map(|(variable, _, _)| {
+        format!("(let ((worker (isolate-future-isolate {variable}))) (and (aref worker 9) (= (isolate-pending worker) 1)))")
+    }).collect();
+    let settled = format!("(progn (romacs--isolate-pump 0.05) (and {} t))", ready.join(" "));
     let end = Instant::now() + Duration::from_secs(20);
-    while text(vm, &settled) != "t" { assert!(Instant::now() < end, "the workers never said hello"); }
+    while text(vm, &settled) != "t" { assert!(Instant::now() < end, "workers never finished preparation"); }
 }
 
 fn poll_fds(step: &Step) -> (Vec<(i32, i16)>, Option<Instant>) {
