@@ -912,7 +912,8 @@ another harness at its turn's end (`romacs-agent-renew-pending-switch')."
     (if (or (null short) (string-empty-p short)) "..." short)))
 
 (defun romacs-agent-ui--chip-side (glyph harness provider model effort face &optional whole)
-  "Show GLYPH, PROVIDER, MODEL of HARNESS and EFFORT, using FACE throughout when WHOLE."
+  "Show GLYPH, PROVIDER, MODEL of HARNESS and EFFORT.
+Use FACE throughout when WHOLE."
   (concat (and glyph (concat (if whole (propertize glyph 'face face) glyph) " "))
           (propertize (concat (and provider (concat provider " · "))
                               (romacs-agent-ui--chip-model harness model)) 'face face)

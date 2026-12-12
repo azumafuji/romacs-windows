@@ -713,8 +713,11 @@ of three, (COMMAND OUTPUT FORMAT), says FORMAT alone, its mark in it."
  "Bash"
  :row #'romacs-agent-rows--shell
  :ended (lambda (input output)
-          (when-let* ((said (romacs-agent-rows--command-outcome (romacs-agent-shell-command (romacs-agent-rows--get input "command")) output)))
-            (concat (romacs-agent-rows--shell input) (romacs-agent-rows--dim " · ") said))))
+          (let* ((command (romacs-agent-shell-command (gethash "command" input)))
+                 (said (romacs-agent-rows--command-outcome command output))
+                 (kind (cond ((gethash "file_path" input) "Read") ((gethash "pattern" input) "Grep"))))
+            (cond (said (concat (romacs-agent-rows--shell input) (romacs-agent-rows--dim " · ") said))
+                  (kind (romacs-agent-rows-ended kind input (romacs-agent-rows--shell input) output))))))
 
 (defun romacs-agent-rows--read-span (input)
   "Which of a file's lines a Read call took, as words, or nil for all."

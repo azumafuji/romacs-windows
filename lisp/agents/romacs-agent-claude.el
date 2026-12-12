@@ -499,7 +499,8 @@ a subagent, else nil."
      (when text (list (list :type 'message-end :message id :parent parent))))))
 
 (defun romacs-agent--claude-assistant-events (line parent streamed)
-  "Decode Claude LINE from PARENT given STREAMED, keeping API errors until turn end."
+  "Decode Claude LINE from PARENT given STREAMED.
+Keep API errors until turn end."
   (let ((uuid (gethash "uuid" line))
         (message (gethash "message" line))
         (code (romacs-agent--value (gethash "error" line))))

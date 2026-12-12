@@ -170,6 +170,10 @@ them inherits."
          (input (romacs-agent-log-tests--input "command" cmd "cwd" "/work"))
          (event (list :tool "Bash" :input input)))
     (should (equal (romacs-agent-log--ask-body event) (concat "$ " cmd "\n  in /work")))
+    (remhash "cwd" input)
+    (puthash "description" "Run checks" input)
+    (puthash "command" "make quick\nmake check" input)
+    (should (equal (romacs-agent-log--ask-body event) "Run checks\n$ make quick\nmake check"))
     (puthash "extra" "keep me" input)
     (should (string-search "keep me" (romacs-agent-log--ask-body event)))))
 

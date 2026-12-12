@@ -69,15 +69,20 @@ Live, in a chat no window shows, the echo area says so too."
           (t (format "%s wants to run %s:" who (romacs-agent-rows-name (plist-get event :tool)))))))
 
 (defun romacs-agent-log--ask-command (event)
-  "Show an exact shell command and its directory for a simple approval EVENT.
-Keep the JSON view for other arguments or control characters."
+  "Pair the exact command with its directory or description for approval EVENT.
+Keep the JSON view for other arguments or ambiguous control characters."
   (when-let* (((equal (plist-get event :tool) "Bash"))
-              (input (plist-get event :input))
-              ((and (hash-table-p input) (= (hash-table-count input) 2)))
-              (command (gethash "command" input)) (cwd (gethash "cwd" input))
-              ((and (stringp command) (stringp cwd)
-                    (not (string-match-p "[[:cntrl:]]" (concat command cwd))))))
-    (concat (romacs-agent-glyph 'shell) " " command "\n  in " cwd)))
+              (input (plist-get event :input)) ((hash-table-p input))
+              (command (gethash "command" input)) ((stringp command))
+              ((not (string-match-p "[[:cntrl:]]" (string-replace "\n" "" command)))))
+    (let ((cwd (gethash "cwd" input)) (note (gethash "description" input)))
+      (when (and (or cwd note)
+                 (= (hash-table-count input) (+ 1 (if cwd 1 0) (if note 1 0)))
+                 (cl-every (lambda (s) (and (stringp s) (not (string-match-p "[[:cntrl:]]" s))))
+                           (delq nil (list cwd note))))
+        (concat (and note (not (equal note (plist-get event :description))) (concat note "\n"))
+                (romacs-agent-glyph 'shell) " " command
+                (and cwd (concat "\n  in " cwd)))))))
 
 (defun romacs-agent-log--ask-body (event)
   "What EVENT, a request, asks about: its questions and their options, a

@@ -171,6 +171,14 @@ raised: each sent field as it held it, the last of them marked :last."
     (should (equal (title "type" "search" "query" :null) "rg --files"))
     (should (equal (title "type" "unknown") "rg --files"))))
 
+(ert-deftest romacs-agent-wire-search-has-the-native-outcome ()
+  (let* ((action (romacs-mcp--object "type" "search" "query" "hello" "path" "lisp"))
+         (item (romacs-mcp--object "command" "rg hello lisp" "commandActions" (vector action)))
+         (input (romacs-agent--codex-shell-input item))
+         (output "lisp/file.el:hello"))
+    (should (equal (romacs-agent-rows-ended "Bash" input "" output)
+                   (romacs-agent-rows-ended "Grep" input "" output)))))
+
 (ert-deftest romacs-agent-wire-command-activity-keeps-the-raw-input ()
   (let* ((command "/usr/bin/bash -lc 'cat lisp/agents/file.el'")
          (action (romacs-mcp--object "type" "read" "command" "cat lisp/agents/file.el"
