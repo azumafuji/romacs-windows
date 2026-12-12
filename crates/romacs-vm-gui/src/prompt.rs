@@ -33,6 +33,8 @@ pub struct Shared {
     /// The launch screen while it shows (loading.rs): whichever loop
     /// paints first ends it (`end_loading`).
     pub loading: Option<crate::loading::Loading>,
+    /// Launchers type on ready. Either loop can retire the first paint.
+    pub launch_reply: Option<Box<dyn FnOnce() -> Result<(), String>>>,
     /// The paint in flight and when its oldest undrawn paint was submitted
     /// (presentation.rs): the outer loop's, until a prompt's own replaces it.
     pub in_flight: Option<(u64, std::time::Instant)>,
@@ -70,6 +72,32 @@ pub struct ServerWindow {
 }
 
 impl Shared {
+    pub fn on_launch(&mut self, first: u64, after: Option<impl FnOnce() + 'static>) {
+        self.launch_reply = Some(Box::new(move || {
+            crate::startup::mark_phase("first-paint");
+            crate::reply(serde_json::json!({"ready":true,"presentation":first}))?;
+            if let Some(after) = after { after(); }
+            Ok(())
+        }));
+    }
+
+    pub fn report_ready(&mut self) -> Result<(), String> {
+        if let Some(reply) = self.launch_reply.take() { reply()?; }
+        Ok(())
+    }
+
+    /// A startup command can read before the outer loop sees a render.
+    /// Release the launcher before blocking for the key it will send.
+    fn launch_wait(&mut self) -> Result<Option<Duration>, String> {
+        if self.launch_reply.is_none() { return Ok(None); }
+        if self.settled.is_none() && let Some((_, since)) = self.in_flight
+            && let Some(left) = crate::presentation::render_stall().checked_sub(since.elapsed()) {
+            return Ok(Some(left));
+        }
+        self.report_ready()?;
+        Ok(None)
+    }
+
     /// End the launch screen, if it shows: the next paint follows every
     /// frame it submitted.
     pub fn end_loading(&mut self) {
@@ -475,7 +503,12 @@ impl HostInput for GuiHost {
         // work (`PaintSender::on_render'): each read settles it, so nothing
         // polls for it.
         self.settle_drawn();
-        next_event(&self.shared, self.sender.input(), Some(self.sender.input_cutoff()), &self.native_ready, timeout, &processes)
+        let launch = self.shared.borrow_mut().launch_wait()?;
+        let wait = crate::timers::sooner(timeout, launch);
+        let event = next_event(&self.shared, self.sender.input(), Some(self.sender.input_cutoff()), &self.native_ready, wait, &processes)?;
+        // A stall deadline wakes this read without expiring its Lisp timeout.
+        if matches!(event, HostEvent::Timeout) && wait != timeout { return Ok(HostEvent::Background); }
+        Ok(event)
     }
 
     /// A prompt's keys are recorded as they settle, not when it ends.
@@ -488,6 +521,23 @@ impl HostInput for GuiHost {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_startup_prompt_releases_the_launcher_before_reading_its_answer() {
+        let replies = Rc::new(std::cell::Cell::new(0));
+        let sent = replies.clone();
+        let mut shared = Shared {
+            launch_reply: Some(Box::new(move || { sent.set(sent.get() + 1); Ok(()) })),
+            in_flight: Some((7, std::time::Instant::now())),
+            ..Shared::default()
+        };
+        shared.settled = Some(7);
+        shared.in_flight = Some((8, std::time::Instant::now()));
+        assert_eq!(shared.launch_wait().unwrap(), None);
+        assert_eq!(replies.get(), 1);
+        shared.report_ready().unwrap();
+        assert_eq!(replies.get(), 1, "the outer loop cannot announce twice");
+    }
 
     #[test]
     fn a_closed_frame_answers_every_later_read_at_once() {

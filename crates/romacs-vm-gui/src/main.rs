@@ -1305,16 +1305,6 @@ fn reply(value: Json) -> Result<(), String> {
 fn queue(host: &std::cell::RefCell<prompt::Shared>) -> std::cell::RefMut<'_, std::collections::VecDeque<InputEvent>> {
     std::cell::RefMut::map(host.borrow_mut(), |shared| &mut shared.pending)
 }
-/// Launchers type on ready. Defer the reply, never the evaluator, until
-/// the first paint settles (possibly in a prompt) or its window stalls.
-fn report_ready(pending: &mut Option<(u64, Option<impl FnOnce()>)>, live: &presentation::Presentation) -> Result<(), String> {
-    if let Some((first, after)) = pending.take_if(|(first, _)| live.first_settled(*first)) {
-        startup::mark_phase("first-paint");
-        reply(json!({"ready":true,"presentation":first}))?;
-        if let Some(after) = after { after(); }
-    }
-    Ok(())
-}
 fn activate(sender: &PaintSender, presentation: u64, host: &std::cell::RefCell<prompt::Shared>) -> Result<(), String> {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     loop {
@@ -1671,7 +1661,7 @@ fn evaluate(
     // a failed startup's screen (`hold_failed_startup`).
     shared: &std::rc::Rc<std::cell::RefCell<prompt::Shared>>,
     quit: Option<std::sync::Arc<romacs_vm::QuitSignal>>,
-    after_first_frame: Option<impl FnOnce()>,
+    after_first_frame: Option<impl FnOnce() + 'static>,
     serve: Option<String>,
     serve_landing: bool,
     // A server's window asked for at its start, ready when this answers:
@@ -1896,8 +1886,9 @@ fn evaluate(
     if live && host.borrow().window_shown() {
         live_presentation.submitted(previous.presentation, Instant::now());
     }
-    let mut launch_reply = Some((previous.presentation, after_first_frame));
-    report_ready(&mut launch_reply, &live_presentation)?;
+    let first = previous.presentation;
+    host.borrow_mut().on_launch(first, after_first_frame);
+    if live_presentation.first_settled(first) { host.borrow_mut().report_ready()?; }
     let (input_tx, input_rx) = std::sync::mpsc::sync_channel(1);
     // A live command's wait parks its turn, which this loop resumes when
     // the wait ends: other buffers stay live meanwhile.
@@ -2124,7 +2115,7 @@ fn evaluate(
                                (window hidden?); editing continues and repaints when it shows", waited.as_secs_f64());
                 }
             }
-            report_ready(&mut launch_reply, &live_presentation)?;
+            if live_presentation.first_settled(first) { host.borrow_mut().report_ready()?; }
             // Pixels landed, a parse a window waits on did, a spell check
             // changed what a window marks, a publication left images to
             // send, or the renderer lost its images (a device reset woke
