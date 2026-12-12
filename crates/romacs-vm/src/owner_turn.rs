@@ -275,9 +275,8 @@ impl Vm {
         *longest = (*longest).max(buried);
     }
 
-    /// Whether FD is a parked turn's own (`WaitRecord::held`): only that
-    /// turn's wait reads it, so its output wakes the turn rather than going
-    /// to whatever wait runs meanwhile.
+    /// Whether a parked turn reserves FD (`WaitRecord::held`), so its
+    /// output wakes the named waiters instead of going to an idle poll.
     pub(crate) fn held_by_parked_turn(&self, fd: std::os::fd::RawFd) -> bool {
         self.owner_turns.all().any(|turn| turn.wait.as_ref().is_some_and(|wait| wait.held == Some(fd)))
     }

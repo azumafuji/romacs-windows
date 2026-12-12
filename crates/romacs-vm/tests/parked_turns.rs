@@ -1068,3 +1068,40 @@ fn a_parked_wait_on_just_its_process_keeps_its_output() {
 fn a_parked_wait_naming_its_process_keeps_its_output() {
     a_parked_turn_reads_its_own_process("(accept-process-output t-cat 30)");
 }
+
+/// Only named, parked waits share a process wake. The host samples both
+/// before either runs, then resumes them one at a time in either order.
+#[test]
+fn parked_turns_share_one_process_wake() {
+    let mut vm = bootstrap(true, false, 0);
+    text(&mut vm, r#"(setq t-got nil t-cat
+        (make-process :name "shared" :command '("cat") :connection-type 'pipe
+                      :noquery t :filter (lambda (_ s) (push s t-got))))"#);
+    let (a, b, c) = (TurnId(1), TurnId(2), TurnId(3));
+    let park = |vm: &mut Vm, id, form| {
+        let Step::Waiting(Wait::Poll { fds, .. }) = vm.run_turn(id, form).unwrap() else { panic!("expected poll") };
+        fds
+    };
+    let first = park(&mut vm, a, "(setq t-a (accept-process-output t-cat nil nil t))");
+    let second = park(&mut vm, b, "(setq t-b (accept-process-output t-cat))");
+    park(&mut vm, c, "(setq t-c (condition-case nil (accept-process-output t-cat) (quit 'quit)))");
+    text(&mut vm, r#"(process-send-string t-cat "x")"#);
+    let end = Instant::now() + std::time::Duration::from_secs(5);
+    while romacs_vm::poll_now(&first).unwrap().iter().all(|&ev| ev == 0) {
+        assert!(Instant::now() < end, "cat failed to echo");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert_eq!(vm.run_turn(TurnId(4), "(progn (romacs--process-idle)
+        (setq t-direct (romacs--proc-select t-cat t 0.01))
+        (accept-process-output t-cat 0)
+        (save-window-excursion (accept-process-output t-cat 0.01)))").unwrap(), Step::Done);
+    assert_eq!(text(&mut vm, "(list t-direct t-got)"), "(nil nil)");
+    let wakes = [(a, first), (b, second)].map(|(id, fds)| (id, romacs_vm::poll_now(&fds).unwrap()));
+    for (id, events) in wakes {
+        assert!(events.iter().any(|&ev| ev != 0), "turn {id:?} missed the wake");
+        assert_eq!(vm.resume_turn(id, Woke::Polled(events)).unwrap(), Step::Done);
+    }
+    assert_eq!(vm.resume_turn(c, Woke::Quit).unwrap(), Step::Done);
+    assert_eq!(text(&mut vm, "(list t-a t-b t-c t-got)"), r#"(t t quit ("x"))"#);
+    text(&mut vm, "(delete-process t-cat)");
+}

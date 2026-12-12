@@ -81,9 +81,8 @@ pub(crate) struct WaitRecord {
     /// A claim's wait: until the buffer is handed to the turn
     /// (`turn_claims.rs`), with no descriptors.
     pub(crate) buffer: Option<romacs_core::BufferId>,
-    /// The descriptor only this wait reads while its turn is parked: the
-    /// output of the process it waits for, which no other wait reads
-    /// meanwhile (`Vm::held_by_parked_turn`), as GNU's `waiting_thread`.
+    /// The descriptor reserved for parked waits naming this process:
+    /// ordinary polls must leave its output to them (`Vm::held_by_parked_turn`).
     pub(crate) held: Option<std::os::fd::RawFd>,
     /// What waits, for the count of waits a host turn blocked on in place
     /// (`Vm::turn_blocks`).
