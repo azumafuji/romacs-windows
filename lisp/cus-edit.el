@@ -34,7 +34,8 @@
 ;;   `setopt' and `setopt-local', which run an option's `:set';
 ;; - `customize-save-variable' and `customize-push-and-save', which set
 ;;   the value and save nothing;
-;; - the `face', `hook' and `fringe-bitmap' types that `:type' names;
+;; - the `face', `hook' and `fringe-bitmap' types that `:type' names,
+;;   and `custom-variable-type', an option's type as data;
 ;; - the root customization groups, as data;
 ;; - the `customize-*' commands, which describe: an option or a face in
 ;;   its help buffer, a group as a list of its members.
@@ -303,6 +304,29 @@
   "Windows within a frame."
   :link '(custom-manual "(emacs)Windows")
   :group 'environment)
+
+
+;;; Custom mode keymaps.
+
+;; Packages extend these maps even without a Customize buffer.  Keep
+;; widget navigation, omitting commands that require the widget editor.
+(defvar-keymap custom-mode-map
+  :doc "Keymap for packages that customize `Custom-mode'."
+  :full t
+  :parent widget-keymap
+  "SPC"     #'scroll-up-command
+  "S-SPC"   #'scroll-down-command
+  "DEL"     #'scroll-down-command
+  "n"       #'widget-forward
+  "p"       #'widget-backward)
+
+(defvar-keymap custom-mode-link-map
+  :doc "Local keymap for links in `Custom-mode'."
+  :full t
+  :parent custom-mode-map
+  "<down-mouse-2>" nil
+  "<down-mouse-1>" #'mouse-drag-region
+  "<mouse-2>"      #'widget-move-and-invoke)
 
 
 ;;; Utilities.
@@ -590,6 +614,76 @@ Proceed to toggle?"
 
 ;;;###autoload
 (defalias 'toggle-option #'customize-toggle-option)
+
+;;; Option types, as data.
+
+(defcustom custom-guess-name-alist
+  '(("-p\\'" boolean)
+    ("-flag\\'" boolean)
+    ("-hook\\'" hook)
+    ("-face\\'" face)
+    ("-file\\'" file)
+    ("-function\\'" function)
+    ("-functions\\'" (repeat function))
+    ("-list\\'" (repeat sexp))
+    ("-alist\\'" (alist :key-type sexp :value-type sexp)))
+  "Alist of (MATCH TYPE).
+
+MATCH should be a regexp matching the name of a symbol, and TYPE should
+be a widget suitable for editing the value of that symbol.  The TYPE
+of the first entry where MATCH matches the name of the symbol will be
+used.
+
+This is used for guessing the type of variables not declared with
+customize."
+  :type '(repeat (group (regexp :tag "Match") (sexp :tag "Type")))
+  :group 'customize)
+
+(defcustom custom-guess-doc-alist
+  '(("\\`\\*?Non-nil " boolean))
+  "Alist of (MATCH TYPE).
+
+MATCH should be a regexp matching a documentation string, and TYPE
+should be a widget suitable for editing the value of a variable with
+that documentation string.  The TYPE of the first entry where MATCH
+matches the name of the symbol will be used.
+
+This is used for guessing the type of variables not declared with
+customize."
+  :type '(repeat (group (regexp :tag "Match") (sexp :tag "Type")))
+  :group 'customize)
+
+(defun custom-guess-type (symbol)
+  "Guess a widget suitable for editing the value of SYMBOL.
+This is done by matching SYMBOL with `custom-guess-name-alist' and
+if that fails, the doc string with `custom-guess-doc-alist'."
+  (let ((name (symbol-name symbol)))
+    (or (cadr (seq-find (lambda (entry) (string-match-p (car entry) name))
+                        custom-guess-name-alist))
+        (when-let* ((doc (documentation-property
+                          symbol 'variable-documentation t)))
+          (cadr (seq-find (lambda (entry) (string-match-p (car entry) doc))
+                          custom-guess-doc-alist))))))
+
+(defun custom-variable-type (symbol)
+  "Return a widget suitable for editing the value of SYMBOL.
+If SYMBOL has a `custom-type' property, use that.
+Otherwise, try matching SYMBOL against `custom-guess-name-alist' and
+try matching its doc string against `custom-guess-doc-alist'."
+  (let* ((type (or (get symbol 'custom-type)
+		   (and (not (get symbol 'standard-value))
+			(custom-guess-type symbol))
+		   'sexp))
+	 (options (get symbol 'custom-options))
+	 (tmp (if (listp type)
+		  (copy-sequence type)
+		(list type))))
+    (when options
+      ;; With strict plists `widget-put' fails when TYPE is an
+      ;; even-length list, eg (repeat character); `widget-convert'
+      ;; makes the result a valid widget.
+      (setcdr tmp (append (list :options options) (cdr tmp))))
+    tmp))
 
 ;;; Option and face state, as data.
 

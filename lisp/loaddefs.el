@@ -30916,6 +30916,43 @@ to control which program to use when looking for matches.
 (register-definition-prefixes "xscheme" '("exit-scheme-interaction-mode" "global-set-scheme-interaction-buffer" "local-" "reset-scheme" "run-scheme" "scheme-" "start-scheme" "xscheme-"))
 
 
+;;; Generated autoloads from xt-mouse.el
+
+(defvar xterm-mouse-mode-called nil
+"If `xterm-mouse-mode' has been called already.
+This can be used to detect if xterm-mouse-mode was explicitly set.")
+(defvar xterm-mouse-mode nil
+"Non-nil if Xterm-Mouse mode is enabled.
+See the `xterm-mouse-mode' command
+for a description of this minor mode.
+Setting this variable directly does not take effect;
+either customize it (see the info node `Easy Customization')
+or call the function `xterm-mouse-mode'.")
+(custom-autoload 'xterm-mouse-mode "xt-mouse" nil)
+(autoload 'xterm-mouse-mode "xt-mouse"
+"Toggle XTerm mouse mode.
+
+In GNU Emacs this decodes mouse reports on text terminals compatible
+with xterm.  Romacs has no text terminal, so the mode only records
+that it is on; the graphical display delivers mouse events itself.
+
+This is a global minor mode.  If called interactively, toggle the
+`Xterm-Mouse mode' mode.  If the prefix argument is positive, enable the
+mode, and if it is zero or negative, disable the mode.
+
+If called from Lisp, toggle the mode if ARG is `toggle'.  Enable the
+mode if ARG is nil, omitted, or is a positive number.  Disable the mode
+if ARG is a negative number.
+
+To check whether the minor mode is enabled in the current buffer,
+evaluate `(default-value \\='xterm-mouse-mode)'.
+
+The mode's hook is called both when the mode is enabled and when it is
+disabled.
+
+(fn &optional ARG)" t)
+
+
 ;;; Generated autoloads from textmodes/yaml-ts-mode.el
 
 (autoload 'yaml-ts-mode "yaml-ts-mode"

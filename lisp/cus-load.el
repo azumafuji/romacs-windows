@@ -320,7 +320,7 @@
 (custom--add-custom-loads 'mode-line '(time))
 (custom--add-custom-loads 'mode-line-faces '(cus-edit time vc-dispatcher))
 (custom--add-custom-loads 'modula2 '(modula2))
-(custom--add-custom-loads 'mouse '(avoid goto-addr pixel-scroll))
+(custom--add-custom-loads 'mouse '(avoid goto-addr pixel-scroll xt-mouse))
 (custom--add-custom-loads 'mule '(descr-text kkc latexenc thai-util))
 (custom--add-custom-loads 'multi-isearch '(misearch))
 (custom--add-custom-loads 'multimedia '(image-dired mm-decode))
