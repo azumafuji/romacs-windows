@@ -466,6 +466,62 @@ Use ~gnosis-nodes-insert-template~ to insert a template at point in an
 existing buffer.  It detects whether the buffer is a journal file and
 selects the appropriate template list automatically.
 
+** Study library
+
+Open ~gnosis-library~ and choose *Add document*.  The library records
+the file where it is and indexes its text in a background worker.
+You can keep reading or reviewing while it works.
+
+A source is an ordinary Org node under ~gnosis-nodes-dir~, in the
+=library= subdirectory by default.  Use *Source note* to give a book a
+short title, fill in author, year, edition and identifier, or add notes.
+Keep the =library= file tag and the node's ID.  Add course or exam tags
+such as =neurology= to group related books, papers and slides.  Save
+the note to update the catalog.
+
+*** From a question to a page
+
+1. Choose *Course* or *Filter* to narrow the list.  *Search library*
+   looks for a phrase in the indexed sources in that list.  Use
+   *Search this source* for a single book.
+2. Open a hit to check the passage in context.  *Copy citation* on a
+   hit copies an Org link to the physical page, counted from one.
+   A page label printed in the book can differ from its physical page.
+3. Put the link in a node or in a thema's Parathema.  During review,
+   try to recall the answer before using *View source*.  The source
+   row's *Notes* and *Themata* actions show what cites it.
+
+Use ~gnosis-library-cite-insert~ in Org to cite a source directly.
+A link such as =gnosis-cite:UUID::12= follows the source's stable ID.
+After moving a book, use *Relocate document* on its row to point to
+the new file.  A different edition may have different pagination.
+
+*** Searching and indexing
+
+The text index is a local SQLite FTS5 cache in
+~gnosis-library-index-directory~.  It contains extracted text and can
+be rebuilt with *Index pages*.  The indexer reads the file independently
+of open buffers.  It needs a document readable without a password.
+Image-only scans need OCR for text search.  No OCR runs during indexing.
+Missing and changed files drop out of search until the document is
+available and its index is current.  Keep the original documents and
+their Org nodes when moving to another machine.
+
+In Lisp, ~gnosis-library-add~ creates the source and ~gnosis-library-index~
+queues extraction.  For example, to catalog a lecture and tag its course:
+
+#+begin_src emacs-lisp
+(let ((source (gnosis-library-add "~/Books/memory.pdf"
+                                  '(:title "Memory" :tags ("cognition")))))
+  (gnosis-library-index (plist-get source :id)))
+#+end_src
+
+An agent can use =gnosis_library= to list sources by tag, inspect one
+source and its backlinks, request indexing, or search for a phrase.
+For example, ask it to find a passage in the course readings, verify
+the page with =document_read=, and propose a thema with the returned
+citation in Parathema.  File reads leave your visible page alone.
+
 ** Automatic Sync
 
 ~gnosis-nodes-mode~ is a minor mode that is automatically activated for
@@ -1019,13 +1075,12 @@ an existing PNG/JPEG or one physical page of a local PDF.  The command
 always appends to *Parathema*, regardless of point.  PDF page numbers are
 1-based physical pages, not printed slide numbers or PDF page labels.
 
-PDF extraction requires Poppler's =pdftoppm=.  It runs asynchronously,
-fitting the page within 1800 pixels, with a 60-second deadline.  Cancel
-with =C-c C-x= (~gnosis-lecture-cancel~).  Changing the draft while rendering
-refuses the late insertion; save or cancellation never inserts into a
-successor draft.  Missing files, unsupported rasters, invalid pages and
-conversion errors leave the draft unchanged.  Sources must be local and
-at most 100 MiB; managed rasters retain the ordinary image limits.
+Romacs renders the page with its native document engine, fitting the
+longest edge within 1800 pixels.  Changing, saving or cancelling the
+draft during rendering prevents a late insertion.  Missing files,
+unsupported rasters, invalid pages and conversion errors leave the
+draft unchanged.  Sources must be local.  The usual image size limit
+applies to raster attachments.
 
 Save with =C-c C-c=, then review normally.  The illustration is hidden
 until the answer, in both scheduled review and practice, and fits the
@@ -1033,17 +1088,16 @@ review window.  Ordinary question images keep their existing behavior.
 Unavailable managed pixels stop the encounter rather than recording an
 incorrect answer.
 
-The attachment includes an actionable =gnosis-lecture:= citation to the
+A catalogued document gets a =gnosis-cite:= link to the source ID
+and page.  Other attachments use a =gnosis-lecture:= link to the
 original path and physical page.  In practice or scheduled review, *View source*
 in the normal post-answer actions (=v=) is optional: a sole source opens
 directly, and multiple linked nodes or lectures use completion.  Return with
 =C-c C-c= to the same pending answer; cancelling the source picker likewise
 returns without accepting or changing that answer.  There is no mandatory
-source introduction or separate learning mode.  PDFs open through native DocView or configured
-pdf-tools; =pdfinfo= (also from Poppler) verifies the physical page before
-navigation.  The citation is a local external reference, not an archived
-lecture: moving or replacing the original can make it unavailable or
-change its contents.  Keep originals separately.  Missing originals do
+source introduction or separate learning mode.  Romacs opens PDFs in =documents-mode=.
+For path-based links, moving or replacing the original can break the
+link or change its contents.  Keep originals separately.  Missing originals do
 not prevent review of the managed extracted image.
 
 SQLite content export includes the managed illustration, its immutable
