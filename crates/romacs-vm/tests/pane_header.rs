@@ -1422,3 +1422,16 @@ fn a_floating_flag_is_hit_as_painted() {
     assert_eq!(area(&mut vm, right - 2), "tab-line", "just inside the painted pill");
     assert_eq!(area(&mut vm, right + 1), "nil", "just past it");
 }
+
+#[test]
+fn refreshing_a_frame_title_reuses_code_but_reads_the_current_buffer_name() {
+    let mut vm = gnu_session();
+    let root = vm.selected_root_id();
+    eval(&mut vm, r#"(setq noninteractive nil frame-title-format "%b")"#);
+    eval(&mut vm, r#"(rename-buffer "title-first")"#);
+    assert_eq!(vm.frame_title_for(root).unwrap().as_deref(), Some("title-first"));
+    eval(&mut vm, r#"(rename-buffer "title-second")"#);
+    let before = vm.source_cache_stats().compilations;
+    assert_eq!(vm.frame_title_for(root).unwrap().as_deref(), Some("title-second"));
+    assert_eq!(vm.source_cache_stats().compilations, before, "redisplay recompiled the title");
+}

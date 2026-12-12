@@ -146,8 +146,10 @@ impl Vm {
     /// Returns an error if the frame is gone or its title cannot be formatted.
     pub fn frame_title_for(&mut self, frame: u64) -> Result<Option<String>> {
         let value = self.with_frame_selected(frame, |vm| {
-            // REENTRY(call_prepared_source_raw, clean): frame and buffer are rooted by with_frame_selected
-            vm.call_prepared_source_raw("(lambda () (format-mode-line frame-title-format))", &[])
+            // Cache the form directly. A lambda wrapper expands the live
+            // lambda macro and needs a fresh expansion on every redisplay.
+            // REENTRY(eval_source_raw, clean): frame and buffer are rooted by with_frame_selected
+            vm.eval_source_raw("(format-mode-line frame-title-format)")
         })?;
         Ok(self.str_view(value).and_then(|text| text.as_str()).map(str::to_owned))
     }
