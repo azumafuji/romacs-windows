@@ -574,8 +574,8 @@ provider defaults to your own session's instance \
                     ", "))
        "see romacs_orchestrator_capabilities")
    " (romacs_orchestrator_capabilities has their models and options). mode async (default) answers at once with \
-the taskId and wakes you with the child's result when its turn ends: end your turn then, do not poll. Ends that come \
-together or while you work wake you once; an empty result, or one whose paragraphs a child all starts with [quiet] (nothing for you to \
+the taskId and wakes you with the child's result when its turn ends. Continue independent work, do not poll. Results that come \
+together arrive together, during your turn if supported, otherwise on the next turn; an empty result, or one whose paragraphs a child all starts with [quiet] (nothing for you to \
 act on: no landing, decision or blocker), wakes no one and stays readable by romacs_task_status. wake: end (default), failure (only a failure wakes you), all (one wake when \
 every task you delegated with all has ended), none (read it with romacs_task_status). mode wait answers when it ends, asks for an \
 approval, or timeoutMs (default 600000) passes, and the child goes on. The same clientRequestId returns the task it \
@@ -665,8 +665,7 @@ boundary. Send a message to a task you delegated, or to another task of your own
 next wake, never woken for it); any other session is refused. It reads it as a <romacs-message> naming you, and \
 answers as its last line says: your own task by its turn's reply when that wakes you (wake end or all), else by romacs_task_reply; inReplyTo links this one to a message it answers. An idle task gets \
 it at once; one whose harness ended is resumed for it. mode queue (default: all waiting go together as its next turn, the newest superseding the rest where they conflict); replace: in place of your messages still waiting for it; \
-interrupt: its turn cut short, then this first. A task's next turn end wakes its parent with its reply by its wake rule: end your \
-turn then, do not poll. Answers the messageId (and messageNumber: a parent's messages to its task are numbered 1, 2, 3..., the task sees each, and \
+interrupt: its turn cut short, then this first. A task's next turn end wakes its parent with its reply by its wake rule. Continue independent work, do not poll. Answers the messageId (and messageNumber: a parent's messages to its task are numbered 1, 2, 3..., the task sees each, and \
 results and wakes name the last they had), its delivery (steered into the running turn, interrupting it, queued behind it, or sent as its next turn now: a steer no turn can take is queued or sent) and the task's short record \
 (taskId, status, title, provider, model, next, resultChars, lastMessageRead, unreadMessages, queued), never its last result: romacs_task_status reads that."
  (romacs-mcp--object

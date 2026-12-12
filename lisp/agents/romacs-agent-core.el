@@ -739,7 +739,8 @@ launch itself."
   "A message waiting for its harness.  KIND says when it may go: `now', a
 steer into the turn under way as it was sent (TURN, that turn's number,
 set at admission) while that turn runs and its harness can steer it,
-else as a new turn; `next' only as a new turn.  OWN, Romacs's own
+else as a new turn.  A `next' item waits for a new turn unless a parked
+turn accepts it or a running turn can take delegated results.  OWN, Romacs's own
 prompt (`romacs-agent--input'), goes as a new turn through the hold whose
 TOKEN it carries.  VALID, when given, is asked as it would go: nil drops
 it.  DELIVERED is called once it is written.  IMAGES and MESSAGES as

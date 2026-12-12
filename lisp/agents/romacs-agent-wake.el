@@ -382,8 +382,8 @@ which the chat reads."
                     (mapcar (lambda (copy) (romacs-agent-tools--copy-message (car copy) (cdr copy))) copies))))))
 
 (defun romacs-agent-tools--flush (parent)
-  "Wake PARENT with the ends waiting for it, queued at once as a turn of
-its own after any it is at work on; ends of \"all\" tasks wait for the
+  "Wake PARENT with the ends waiting for it, queued at once.
+A running turn takes them if it can.  Ends of \"all\" tasks wait for the
 last.  Its tasks' copies ride it, given back should it go unwanted."
   (let* ((id (romacs-agent-id parent))
          (hold (romacs-agent-tools--all-pending-p parent))
@@ -411,7 +411,7 @@ last.  Its tasks' copies ride it, given back should it go unwanted."
                     (lambda () (dolist (end (car state)) (romacs-agent-tools--mark-woken (car end) (cadr end))))
                     (lambda () (romacs-agent-tools--wake-still parent item state))
                     (cdr content)
-                    ;; A turn of its own, after the one running.
+                    ;; The queue joins results until the driver can accept them.
                     'next))))))
 
 (defun romacs-agent-tools--wake-still (parent item state)

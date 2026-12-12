@@ -42,9 +42,9 @@
   "What a caller is told to do about the task SUMMARY says, still running."
   (pcase (romacs-agent-summary-wake-rule summary)
     ("none" "It will not wake you: read its result with romacs_task_status when you need it.")
-    ("failure" "Only its failure wakes you, so end your turn now: do not wait on it or poll it.")
-    ("all" "You are woken once every task you delegated with wake all has ended, so end your turn now: do not wait or poll.")
-    (_ "Its end wakes you with its result, so end your turn now: do not wait on it or poll it.")))
+    ("failure" "Only its failure wakes you. Continue independent work or end your turn. Do not poll.")
+    ("all" "You are woken once every task you delegated with wake all has ended. Continue independent work or end your turn. Do not poll.")
+    (_ "Its end wakes you with its result. Continue independent work or end your turn. Do not poll.")))
 
 (defun romacs-agent-tools--task (summary)
   "The session SUMMARY says (`romacs-agent-summary') as a task record, with

@@ -83,14 +83,14 @@ back, never to a harness stopped or ended."
 
 (defun romacs-agent--goes-p (session item)
   "Whether ITEM goes to SESSION's open harness now: a new turn when none
-is under way, a waiting message when the open turn is parked on
-background workers (`romacs-agent--background-waiting-p'), delegated
-tasks' results too: a parked turn ends only once its workers do, or
-when a message comes (Antigravity's), so they would wait as long as a
-build runs.  Else a steer of the turn it was sent into, still running."
+is under way, a delegated result for a running turn, any waiting
+message when parked on background workers, or an explicit steer of
+the turn it was sent into.  The driver decides when it can steer."
   (or (romacs-agent--per-turn-p session)
       (not (romacs-agent--turn-under-way-p session))
-      (and (romacs-agent--background-waiting-p session)
+      (and (or (romacs-agent--background-waiting-p session)
+               (and (eq (romacs-agent-state session) 'running)
+                    (romacs-agent--results-p item)))
            (romacs-agent--steerable-p session)
            (not (romacs-agent--cwd-gone-p session)))
       (romacs-agent--steer-p session item)))
@@ -164,10 +164,10 @@ Lisp caller's string can hold) goes to no harness and no store."
     t))
 
 (defun romacs-agent--validate-queue-group (session head)
-  "Return (PARTS . STALE) for HEAD's turn in SESSION's queue, calling
-followers' validators.  A steer passing the queue's head goes alone."
-  (let ((queue (romacs-agent-queue session)) (parts (list head)) (stale nil))
-    (when (and (eq head (car queue)) (romacs-agent--joinable-p session head))
+  "Group HEAD and validate its followers as (PARTS . STALE) in SESSION.
+Start at HEAD so results passing a queued draft stay together."
+  (let ((queue (memq head (romacs-agent-queue session))) (parts (list head)) (stale nil))
+    (when (and queue (romacs-agent--joinable-p session head))
       (let ((results (romacs-agent--results-p head)))
         ;; A validator can reorder items farther down the queue.
         (cl-loop for item in (cdr queue)
