@@ -271,6 +271,27 @@
     (gnosis-library-ui--draw 114)
     (should (string-search (make-string 100 ?T) (buffer-string)))))
 
+(ert-deftest gnosis-test-library-ui-edition ()
+  "An edition gains \"ed.\" only when it does not already say so."
+  (should (equal "3rd ed." (gnosis-library-ui--edition "3rd")))
+  (should (equal "41st ed." (gnosis-library-ui--edition "41st ed.")))
+  (should (equal "2nd Edition" (gnosis-library-ui--edition "2nd  Edition")))
+  (should (equal "5 ed." (gnosis-library-ui--edition 5))))
+
+(ert-deftest gnosis-test-library-ui-title-spills-into-blanks ()
+  "A title takes the room of empty cells after it; later columns stay put."
+  (gnosis-test-library-ui--with
+      (list (gnosis-test-library-ui--src "x" (concat "Long" (make-string 70 ?T)) :tags '("xtag"))
+            (gnosis-test-library-ui--src "y" "Short" :author "Ann" :tags '("ytag")))
+    (gnosis-library-ui--draw 114)
+    (let ((column (lambda (text)
+                    (goto-char (point-min))
+                    (search-forward text)
+                    (string-width (buffer-substring (line-beginning-position) (match-beginning 0))))))
+      (should (= (funcall column "xtag") (funcall column "ytag")))
+      (should (> (funcall column "xtag") (funcall column "Ann")))
+      (should (string-search (concat "Long" (make-string 70 ?T)) (buffer-string))))))
+
 (ert-deftest gnosis-test-library-ui-index-hook-redraws ()
   "A finished indexing job redraws the shown library."
   (gnosis-test-library-ui--with (gnosis-test-library-ui--books)

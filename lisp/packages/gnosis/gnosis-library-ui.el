@@ -249,7 +249,14 @@ the exceptions say what is wrong and the command that mends it.")
   (let ((source (plist-get row :source)))
     (concat (propertize (gnosis-library-ui--name source) 'face 'gnosis-library-ui-title)
             (when-let* ((edition (plist-get source :edition)))
-              (propertize (format " · %s ed." edition) 'face 'gnosis-library-ui-muted)))))
+              (propertize (concat " · " (gnosis-library-ui--edition edition))
+                          'face 'gnosis-library-ui-muted)))))
+
+(defun gnosis-library-ui--edition (edition)
+  "EDITION as a title shows it: \"ed.\" added unless it already says so."
+  (let ((text (gnosis-library-ui--collapse (format "%s" edition)))
+        (case-fold-search t))
+    (if (string-match-p "\\_<ed\\(?:\\.\\|ition\\)" text) text (concat text " ed."))))
 
 (defun gnosis-library-ui--cell-author (row)
   "ROW's author."
@@ -281,6 +288,16 @@ the mark gutter and title always, so every title starts in one column."
             (when (and (>= width 110) (funcall has :year))
               (list (cons #'gnosis-library-ui--cell-year 4))))))
 
+(defun gnosis-library-ui--spill (columns row)
+  "COLUMNS for ROW, the empty cells right after its title left out: the
+title's `fill' takes their room and gaps exactly, so later columns keep
+their place."
+  (let* ((head (seq-take columns 2))
+         (rest (nthcdr 2 columns)))
+    (while (and rest (string-empty-p (or (funcall (caar rest) row) "")))
+      (setq rest (cdr rest)))
+    (append head rest)))
+
 (defun gnosis-library-ui--group-line (row width)
   "ROW, a source heading its hits, WIDTH wide."
   (let ((count (plist-get row :count)))
@@ -305,7 +322,8 @@ the mark gutter and title always, so every title starts in one column."
 (defun gnosis-library-ui--line (row width)
   "ROW as a line WIDTH wide."
   (pcase (plist-get row :kind)
-    ('source (romacs-list-cells (gnosis-library-ui--source-columns width) row width " "))
+    ('source (romacs-list-cells (gnosis-library-ui--spill (gnosis-library-ui--source-columns width) row)
+                                row width " "))
     ('group (gnosis-library-ui--group-line row width))
     ('hit (romacs-list-cells (list (cons #'gnosis-library-ui--cell-page 10)
                                    (cons #'gnosis-library-ui--cell-snippet 'fill))
