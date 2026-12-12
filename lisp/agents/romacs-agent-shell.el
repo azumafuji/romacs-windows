@@ -2,6 +2,10 @@
 ;; SPDX-License-Identifier: GPL-3.0-or-later
 ;; Maintainer: Thanos Apollo <public@thanosapollo.org>
 
+;;; Commentary:
+
+;; Format shell commands for chat titles and worker activity displays.
+
 ;;; Code:
 
 (require 'cl-lib)

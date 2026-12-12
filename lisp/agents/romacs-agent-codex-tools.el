@@ -2,6 +2,10 @@
 ;; SPDX-License-Identifier: GPL-3.0-or-later
 ;; Maintainer: Thanos Apollo <public@thanosapollo.org>
 
+;;; Commentary:
+
+;; Translate Codex tool calls and worker updates into chat events.
+
 ;;; Code:
 
 (require 'cl-lib)
