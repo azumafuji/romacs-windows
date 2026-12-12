@@ -409,6 +409,28 @@ class Epoch(unittest.TestCase):
         self.git('commit', '-q', '-m', name)
 
 
+class Quick(unittest.TestCase):
+    def quick(self, *names):
+        with patch('builtins.print'):
+            return check.quick(ROOT, names, 'HEAD', None, 1)
+
+    def test_docs_and_missing_lisp_are_incomplete(self):
+        self.assertEqual(self.quick('README.md'), 2)
+        self.assertEqual(self.quick('lisp/deleted.el'), 2)
+
+    def test_desktop_checks_propagate_results_without_rust(self):
+        with patch.object(check, 'tests', side_effect=AssertionError), patch.object(check, 'python_stage') as stage:
+            for status, code in [('ok', 0), ('SKIP', 2), ('FAIL', 1)]:
+                stage.return_value = (status, 'desktop', [])
+                self.assertEqual(self.quick('tools/install-desktop', 'README.md'), code)
+                stage.assert_called_with(ROOT, ['tools/tests/test_install_desktop.py'])
+
+    def test_unmapped_edits_cannot_pass_on_a_python_result(self):
+        with patch.object(check, 'python_stage', return_value=('ok', 'desktop', [])), \
+             patch.object(check.impact, 'metadata_of', return_value={'workspace_root': str(ROOT), 'packages': [], 'workspace_members': []}):
+            self.assertEqual(self.quick('tools/install-desktop', 'unknown'), 2)
+
+
 class Nonincremental(unittest.TestCase):
     BINARY = 'romacs-vm::primitive_call_cost'
     NAME = 'a_cold_list_scan_costs_what_the_plain_scan_does'
@@ -431,6 +453,14 @@ class Nonincremental(unittest.TestCase):
         self.assertIn(self.EXACT, cost[0][-1])
         self.assertNotIn('every_dispatch_is_a_jump', cost[0][-1])
         self.assertEqual(cost[0][cost[0].index('--test-threads'):-2], vm[0][vm[0].index('--test-threads'):-2])
+
+    def test_shared_nonincremental_target_for_the_gate_profile(self):
+        stage, calls = self.run_stage(answer(files=[self.BINARY]), incremental='0')
+        self.assertEqual(stage[0], 'ok')
+        self.assertEqual({env['CARGO_TARGET_DIR'] for _, env in calls}, {'/lane/target'})
+        self.assertEqual({env['CARGO_INCREMENTAL'] for _, env in calls}, {'0'})
+        costs = [cmd for cmd, _ in calls if self.EXACT in cmd[-1] and '& not (' not in cmd[-1]]
+        self.assertEqual(len(costs), 1)
 
     def test_a_change_reaching_no_cost_tests_keeps_its_normal_runs(self):
         stage, calls = self.run_stage(answer(packages=['romacs-face']))
@@ -474,7 +504,7 @@ class Nonincremental(unittest.TestCase):
                      '     Summary [   0.1s] 1 test run: 1 passed, 0 skipped\n')
         return 0
 
-    def run_stage(self, selection, run_result=None):
+    def run_stage(self, selection, run_result=None, incremental="1"):
         calls = []
 
         def run(cmd, *, env, stdout, **kwargs):
@@ -488,7 +518,7 @@ class Nonincremental(unittest.TestCase):
              patch.object(check, 'log_path', return_value=Path(tmp) / 'tests.log'), \
              patch.object(check.impact, 'metadata_of', return_value={'target_directory': '/lane/target'}), \
              patch.object(check.impact, 'select', return_value=selection), \
-             patch.dict(os.environ, CARGO_TARGET_DIR='/lane/target', CARGO_INCREMENTAL='1'), \
+             patch.dict(os.environ, CARGO_TARGET_DIR='/lane/target', CARGO_INCREMENTAL=incremental), \
              patch.object(check.subprocess, 'run', side_effect=run):
             stage = check.run_tests(ROOT, [], 1)
         return stage, calls

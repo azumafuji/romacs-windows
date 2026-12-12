@@ -85,6 +85,42 @@ class Select(unittest.TestCase):
     def select(self, *paths, **options):
         return impact.select(paths, self.root, self.metadata, **options)
 
+    def test_desktop_change_reaches_its_python_suite_without_rust(self):
+        names = ['assets/romacs.desktop', 'tools/install-desktop', 'README.md',
+                 'tools/tests/test_install_desktop.py']
+        answer = self.select(*names)
+        self.assertEqual(answer['filter'], '')
+        self.assertEqual(answer['python'], ['tools/tests/test_install_desktop.py'])
+        mixed = self.select(*names, 'crates/romacs-vm/src/gc.rs')
+        self.assertEqual(mixed['python'], answer['python'])
+        self.assertEqual(mixed['filter'], self.select('crates/romacs-vm/src/gc.rs')['filter'])
+        self.assertTrue(self.select(*names, 'tools/unmapped')['everything'])
+        self.assertTrue(self.select('crates/romacs-display-runtime/assets/romacs.desktop')['filter'])
+
+    def test_install_checks_both_consumers_and_host_tests_use_their_owner(self):
+        self.assertEqual(impact.python_files(['tools/install.sh']),
+                         ['tools/tests/test_cef_packaging.py', 'tools/tests/test_install.py'])
+        paths = impact.quick_paths(['tools/tests/test_elisp_runner.py'])
+        self.assertEqual(paths, {'crates/romacs-vm/tests/elisp_runner.rs'})
+        self.assertFalse(impact.python_files(paths, quick=True))
+
+    def test_quick_uses_direct_targets_and_keeps_unmapped_paths_visible(self):
+        plan = impact.quick_runs(['crates/romacs-vm/src/gc.rs', 'crates/romacs-vm-gui/tests/scaling.rs'],
+                                 self.root, self.metadata)
+        self.assertEqual(plan, [('romacs-vm', ['--lib'], 'all()'),
+                                ('romacs-vm-gui', ['--test', 'all'], 'binary_id(=romacs-vm-gui::all) & test(/^(scaling)::/)')])
+        self.assertIsNone(impact.quick_runs(['Cargo.lock'], self.root, self.metadata))
+
+    def test_quick_builds_only_the_targets_it_names(self):
+        names = ['crates/romacs-vm/' + path for path in
+                 ('src/request_code.rs', 'tests/quit_async.rs', 'tests/pane_header.rs', 'tests/plain.rs')]
+        (package, flags, rule), = impact.quick_runs(names, self.root, self.metadata)
+        self.assertEqual(package, 'romacs-vm')
+        self.assertEqual(flags, ['--lib', '--test', 'all', '--test', 'gnu', '--test', 'plain'])
+        for term in ('kind(lib)', '::all)', '::gnu)', '::plain)', 'quit_async', 'pane_header'):
+            self.assertIn(term, rule)
+        self.assertNotIn('lisp_tree_compiles', rule)
+
     def test_a_crates_source_reaches_its_tests_and_its_dependents(self):
         found = self.select('crates/romacs-vm/src/gc.rs')
         self.assertEqual(set(found['packages']), {'romacs-vm', 'romacs-vm-gui'})

@@ -5,7 +5,7 @@ Checks and runners for branches and builds.
 - A check lives here as a command a person, a lane and a build run alike; its
   rules and lists live in `tools/lib/`, each with its tests in `tools/tests/`.
 - `tools/lib/impact.py` is the one map from changed paths to what must run: the
-  Rust tests (whole packages, single test files), the live harnesses, the
+  Python suites, Rust packages and test files, the live harnesses, the
   runtime Lisp for the Lisp tier, and the structural rules (`STRUCTURAL`,
   `SLOW_RULES`, `CRATE_RULES`, `HARNESSES`). `tools/gate`, `tools/dev-check` and
   the train's tier 1 ask it; `python3 -B tools/lib/impact.py plan` prints it for
@@ -46,6 +46,9 @@ Checks and runners for branches and builds.
 - Use Git's NUL-delimited output (`-z`) when reusing paths to avoid Git quoting.
 
 ## Decisions
+- `make quick` uses the same map for focused checks. Only the edit loop
+  omits dependent crates and automatic structural checks. A standalone tool
+  in `PYTHON_ONLY` reaches its Python suite in the small gate and dev-check.
 - `tools/dev-check` runs what `impact.py` selects but `SLOW_RULES` (they run the compiler). For
   everything it runs the structural and non-incremental tests only, then exits 2 naming
   `python3 tools/gate full`: the whole workspace is the gate's, under its memory cap.

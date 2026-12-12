@@ -1,4 +1,4 @@
-# The gates.  Rust: gate-small (what the change reaches, tools/lib/impact.py), gate-full.
+# Edit loop: quick.  Rust: gate-small (what the change reaches, tools/lib/impact.py), gate-full.
 # Lisp: check-MODULE (one package or library), check (all).
 #
 # The check targets run bundled Lisp packages' ERT suites on a prebuilt host, with
@@ -14,10 +14,13 @@ EMACS_TEST_TIMEOUT ?=
 JOBS ?=
 export MODULE SELECTOR TEST_FILES EMACS_TEST_TIMEOUT JOBS
 
-.PHONY: gate-small gate-full check check-expensive check-all check-list check-runner
+.PHONY: quick gate-small gate-full check check-expensive check-all check-list check-runner
 
 gate-small:
 	$(PYTHON) tools/gate $(GATE_ARGS) changed $(BASE)
+
+quick:
+	$(PYTHON) tools/dev-check --quick $(if $(BASE),--trunk $(BASE))
 
 gate-full:
 	$(PYTHON) tools/gate $(GATE_ARGS) full

@@ -16,7 +16,9 @@ All gate targets build nonincrementally (`CARGO_INCREMENTAL=0`), so declared
 cost and codegen tests run directly in the default suites without a second build.
 All workspace suites, including VM2 oracle tests, remain included.
 A gate-owned nextest config avoids retired editor filters and setup scripts.
-VM2 and support tests run beside a disjoint display suite. No editor binary,
+VM2 and support tests run beside a disjoint display suite. Full runs with at
+least four VM workers lend two to batch work in the display suite, keeping
+the graphics limit and total worker count unchanged. No editor binary,
 compiled Lisp runtime, bootstrap image or bytecode overlay is provisioned.
 Frozen tracked and untracked inputs are mirrored into a persistent source of
 the lane group's, without touching the worktree or index. The job runs
@@ -569,7 +571,36 @@ def feature_commands(feature, binaries, expr, flags, nextest, threads, repeat):
     return check, listing, nextest_run_command(nextest, options, selected, threads, repeat, 'fail')
 
 
-def nextest_options(run_dir):
+# Only these batch tests and the PNG fixture comparison may run outside
+# the graphics limit. New display tests inherit the limit automatically.
+BATCH = (
+    "binary_id(/^romacs-gui-oracle::oracle$/) | "
+    "(binary_id(/^romacs-vm-gui::all$/) & test(/^(scaling::batch_probes_scale_within_their_budgets$"
+    "|compiled_lisp_(copied_inputs|identity|open_code|own_verdict|passes|predicates|stats|store|world_key)::)/))"
+)
+
+
+def full_workers(threads, expr, repeat):
+    """Lend VM slots to batch work, retaining at least two for VM tests."""
+    if expr != 'all()' or repeat != 1 or threads.get('vm2', 0) < 4:
+        return threads
+    return {'vm2': threads['vm2'] - 2, 'display': threads['display'] + 2}
+
+
+def display_group(limit):
+    if limit is None:
+        return ''
+    packages = '|'.join(sorted(DISPLAY_PACKAGES))
+    return (f'[test-groups.graphics]\nmax-threads = {limit}\n'
+            '[[profile.default.overrides]]\n'
+            f"filter = 'package(/^({packages})$/) & not ({BATCH})'\n"
+            'test-group = "graphics"\n'
+            '[[profile.default.overrides]]\n'
+            "filter = 'test(/^scaling::batch_probes_scale_within_their_budgets$/)'\n"
+            'priority = 50\n')
+
+
+def nextest_options(run_dir, display_limit=None):
     config = run_dir / 'nextest.toml'
     # One explicit config for build, inventory and execution, apart from
     # the workspace's; this bounds test hangs.
@@ -593,7 +624,7 @@ def nextest_options(run_dir):
                       'threads-required = 4\n'
                       '[[profile.default.overrides]]\n'
                       "filter = 'test(/(^|::)every_file_of_the_lisp_tree_compiles_but_the_known_failures$/)'\n"
-                      'success-output = "final"\n')
+                      'success-output = "final"\n' + display_group(display_limit))
     return ['cargo', 'nextest', '--config-file', str(config), '--user-config-file', 'none']
 
 
@@ -789,7 +820,9 @@ def build_and_run(src, run_dir, expr, threads, run, t0, suites, repeat=1):
     scratch = pathlib.Path(tempfile.mkdtemp(dir=SHORT))  # short: Unix socket names are <= 108 bytes
     (run_dir / 'failure-reason.txt').unlink(missing_ok=True)
     try:
-        nextest, flags = nextest_options(run_dir), cargo_flags(src)
+        workers = full_workers(threads, expr, repeat) if run else threads
+        limit = threads['display'] if workers != threads else None
+        nextest, flags = nextest_options(run_dir, limit), cargo_flags(src)
         metadata_path = run_dir / 'cargo-metadata.json'
         with metadata_path.open('w') as f:
             sh('cargo', 'metadata', '--format-version', '1', *flags, stdout=f, env=env(src), cwd=src)
@@ -804,7 +837,7 @@ def build_and_run(src, run_dir, expr, threads, run, t0, suites, repeat=1):
         if not run:
             return []
         check_nonincremental_entries(src, run_dir, scratch, entries, binaries, nextest)
-        failed = run_default_suites(src, run_dir, scratch, suites, nextest, expr, threads, repeat, t0)
+        failed = run_default_suites(src, run_dir, scratch, suites, nextest, expr, workers, repeat, t0)
         if failed is None:
             return incomplete_run(run_dir, 'test execution incomplete (see suite logs)')
         if plan:
@@ -882,18 +915,31 @@ def changed_names(wt, base='beta', staged=False):
     """The paths WT changes since its merge-base with BASE: the index when
     STAGED, else the working tree including untracked files."""
     base = out('git', 'merge-base', 'HEAD', trunk(wt, base), cwd=wt).decode().strip()
-    if staged:
-        return set(out('git', 'diff', '--cached', '--name-only', base, cwd=wt).decode().split())
-    names = set(out('git', 'diff', '--name-only', base, cwd=wt).decode().split())
-    return names | set(out('git', 'ls-files', '-mo', '--exclude-standard', cwd=wt).decode().split())
+    return impact(wt).changed_paths(wt, base, staged)
 
 
-def filter_for(names, root=None):
+def changed_checks(wt, tree, base='beta'):
+    """Select and run checks from the same frozen inputs, including the selector."""
+    since = out('git', 'merge-base', 'HEAD', trunk(wt, base), cwd=wt).decode().strip()
+    diff = out('git', 'diff', '--name-only', '--no-renames', '-z', since, tree, cwd=wt)
+    names = {os.fsdecode(name) for name in diff.split(b'\0') if name}
+    with tempfile.TemporaryDirectory() as work:
+        sh('tar', '-x', '-C', work, input=out('git', 'archive', tree, cwd=wt))
+        selector = impact(work)
+        files = selector.python_files(names)
+        if files:
+            sh(sys.executable, '-B', 'tools/lib/python_tests.py', *files, cwd=work)
+        return filter_for(names, work, selector)
+
+
+def filter_for(names, root=None, selector=None):
     """Nextest filter for a change to the paths NAMES of the tree at ROOT (by
     default this file's): what they can reach (tools/lib/impact.py); '' when
     no Rust test is reached; None when that is everything."""
     root = pathlib.Path(root) if root else pathlib.Path(__file__).resolve().parents[1]
-    selector = impact(root)
+    selector = selector or impact(root)
+    if not selector.rust_needed(names):
+        return ''
     return selector.select(names, root, selector.metadata_of(root))['filter']
 
 
@@ -1086,7 +1132,7 @@ def gate_main():
     ap.add_argument('--threads', type=int, default=default_threads(),
                     help='VM/support workers (default: scales with CPU count, up to 8)')
     ap.add_argument('--display-threads', type=int, default=default_display_threads(),
-                    help='display workers (default: scales with CPU count, up to 4)')
+                    help='concurrent graphics tests (default: scales with CPU count, up to 4)')
     ap.add_argument('--mem', default='34G', help='the job\'s memory cap (default: 34G)')
     ap.add_argument('--oracle', metavar='PATH')
     ap.add_argument('--require', action='append', default=[], metavar='TEST')
@@ -1121,8 +1167,9 @@ def gate_main():
         ORACLE = _override_oracle(args.oracle) if args.oracle else _pinned_oracle(wt)
         return reuse(wt, args, group)
     expr = args.rest[0] if args.mode == 'focused' else args.expr
+    tree = freeze(wt, staged=args.staged)
     if args.mode == 'changed':
-        selected = changed_filter(wt, *args.rest[:1], staged=args.staged)
+        selected = changed_checks(wt, tree, *args.rest[:1])
         if selected == '':
             if args.require:
                 print('gate: RED: changed (no Rust test reached; required tests did not pass)', flush=True)
@@ -1130,7 +1177,6 @@ def gate_main():
             print('gate: GREEN: changed (no Rust test reached)', flush=True)
             return 0
         expr = 'all()' if selected is None else selected
-    tree = freeze(wt, staged=args.staged)
     (CACHE / 'runs').mkdir(parents=True, exist_ok=True)
     run_dir = pathlib.Path(tempfile.mkdtemp(prefix=f'{lane}-{time.strftime("%Y%m%d-%H%M%S")}-', dir=CACHE / 'runs'))
     (run_dir / 'gate').write_bytes(out('git', 'show', f'{tree}:tools/gate', cwd=wt))

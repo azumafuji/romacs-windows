@@ -314,6 +314,11 @@ the pinned oracle.
 
 The gates, small and whole for each side:
 
+- During edits, `make quick` selects Python suites, lints runtime Lisp and
+  runs unit targets of changed Rust crates and directly affected test files.
+  Use `BASE=REV` to narrow the diff. This gives focused feedback only.
+  An empty or unmapped selection is incomplete. Use a named test or the
+  small gate for those changes.
 - Rust, small: `make gate-small`. The Rust tests the change since beta, or since
   `BASE=REV`, can reach (and the structural rules when any Rust test is reached):
   one map from paths to tests and harnesses, `tools/lib/impact.py` (tools/AGENTS.md).
@@ -362,8 +367,10 @@ The other commands:
   It runs every tracked `test_*.py`/`*_test.py` that no Rust test owns (`tools/lib/python_tests.py`).
 - Combined verification: `python3 tools/gate focused 'EXPR'`, then
   `python3 tools/gate full` for final acceptance. Inspect `--help` and select
-  resource bounds for the current machine. Defaults keep outer VM and display
-  execution serial, the job capped at 34G (`--mem`). Supply the pinned GNU executable
+  resource bounds for the current machine. Defaults scale up to eight VM and
+  four display workers, capped at 34G (`--mem`). Use `--display-threads 1` for
+  serial graphics. Full runs with four or more VM workers lend two to batch
+  tests in the display suite. Supply the pinned GNU executable
   with `--oracle` when the gate's isolated environment needs it. One gate of a
   lane group runs at a time.
   Add `--staged` to verify the index snapshot while preserving unrelated

@@ -26,7 +26,7 @@ class ChangedFilter(unittest.TestCase):
         test_impact.workspace(self.repo)
         # The copy of the selector the gate loads is the work tree's own.
         (self.repo / 'tools/lib').mkdir(parents=True)
-        for name in ('impact.py', 'test_modules.py'):
+        for name in ('impact.py', 'test_modules.py', 'python_tests.py'):
             (self.repo / 'tools/lib' / name).write_text((ROOT / 'tools/lib' / name).read_text())
         # The gate imports that copy, which writes its bytecode beside it
         # unless Python runs with -B; the tree ignores it, as this one must.
@@ -73,6 +73,36 @@ class ChangedFilter(unittest.TestCase):
                              cwd=self.repo, capture_output=True, text=True)
         self.assertEqual(req.returncode, 1, req.stdout + req.stderr)
         self.assertIn('required tests did not pass', req.stdout)
+
+    def test_changed_runs_desktop_tests_in_the_selected_tree_without_cargo(self):
+        self.write('tools/install-desktop')
+        test = self.repo / 'tools/tests/test_install_desktop.py'
+        test.parent.mkdir()
+        test.write_text('import unittest\nclass Desktop(unittest.TestCase):\n    def test_icon(self): self.assertTrue(True)\n')
+        self.git('add', '.')
+        test.write_text(test.read_text().replace('assertTrue(True)', 'fail("broken icon")'))
+        def invoke(*args):
+            return subprocess.run([sys.executable, '-B', str(ROOT / 'tools/gate'), *args, 'changed'],
+                                  cwd=self.repo, capture_output=True, text=True)
+        # An unstaged selector must not bypass the staged test.
+        selector = self.repo / 'tools/lib/impact.py'
+        original = selector.read_text()
+        selector.write_text(original + '\ndef python_files(paths): return []\n')
+        passed = invoke('--staged')
+        self.assertEqual(passed.returncode, 0, passed.stderr)
+        self.assertIn('1/1 files passed', passed.stdout)
+        selector.write_text(original)
+        failed = invoke()
+        self.assertNotEqual(failed.returncode, 0)
+        self.assertIn('broken icon', failed.stderr)
+        self.assertNotIn('GREEN', failed.stdout)
+
+    def test_renames_keep_both_sides_and_untracked_paths_keep_spaces(self):
+        old = 'crates/romacs-vm/src/gc.rs'
+        self.git('mv', old, 'new name.md')
+        self.write('extra file.md')
+        self.assertEqual(GATE['changed_names'](self.repo, staged=True), {old, 'new name.md'})
+        self.assertEqual(GATE['changed_names'](self.repo), {old, 'new name.md', 'extra file.md'})
 
     def test_staged_changed_inspects_the_index_not_the_working_tree(self):
         # Staged quiet file + unstaged Rust edit: --staged sees only the quiet file.

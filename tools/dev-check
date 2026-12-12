@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """Check a branch before landing: what would fail, cheapest first.
 
+  --quick     edit loop only: selected Python files, runtime Lisp lint, Rust
+              unit targets in changed crates and directly reached integration
+              tests. No landing verdict. Unmapped changes need an explicit check.
   forecast    the merge with the trunk, made in memory. A conflicting file is
               `additive` (both sides add at the same place: keep both), an
               `overlap` (both rewrote the same lines) or `whole` (one side
@@ -28,8 +31,9 @@
   tests       the Rust tests the change can reach, by tools/lib/impact.py (the
               packages and test files it selects, and the structural rules when
               any Rust test is reached), run on this tree into CARGO_TARGET_DIR.
-              Codegen-sensitive tests use a non-incremental build in a persistent
-              sibling target.  When no Rust test is reached, nothing builds.
+              The gate profile is non-incremental. Only an explicit incremental
+              build needs a sibling target for codegen-sensitive tests.
+              Python tools with dedicated suites run those files directly.
               The rules that run the compiler (SLOW_RULES) and the live
               harnesses are left to tools/gate, and the summary names them.
               A change the map cannot place reaches everything: the stage runs
@@ -280,13 +284,13 @@ def lint_command(root, files, base, binary):
     return [sys.executable, '-B', str(root / 'tools/romacs-lint'), '--base', base, *(['--binary', binary] if binary else []), *files]
 
 
-def lint(root, names, trunk, binary):
+def lint(root, names, trunk, binary, *, required=False):
     """(STATUS, SUMMARY, FINDINGS) of the lint on the Lisp among the changed paths NAMES:
     what the branch adds since its merge-base with TRUNK, the base the paths were taken from."""
     base = git(root, 'merge-base', 'HEAD', trunk).stdout.strip()
     files = lisp_files(names, root, moved_unchanged(root, base))
     if not files:
-        return 'ok', 'no runtime Lisp file changed', []
+        return 'SKIP' if required else 'ok', 'no runtime Lisp file changed', []
     done = subprocess.run(lint_command(root, files, base, binary), cwd=root, capture_output=True, text=True,
                           errors='replace', stdin=subprocess.DEVNULL)
     return lint_stage(done.returncode, done.stdout, done.stderr)
@@ -379,9 +383,9 @@ def log_path(root):
     return cache / (re.sub(r'[^A-Za-z0-9_.-]', '-', str(root).strip('/')) + '-tests.log')
 
 
-def tests(root, names, threads):
+def tests(root, names, threads, *, focused=False):
     """(STATUS, SUMMARY, FINDINGS) of the tests the change can reach."""
-    if all(impact.QUIET.search(name) for name in names):
+    if not impact.rust_needed(names):
         return 'ok', 'no Rust test reached', []
     path = toolchain_path(os.environ)
     if path is None:
@@ -391,7 +395,7 @@ def tests(root, names, threads):
     before = os.environ.get('PATH')
     os.environ['PATH'] = path
     try:
-        return run_tests(root, names, threads)
+        return (quick_rust if focused else run_tests)(root, names, threads)
     finally:
         if before is None:
             del os.environ['PATH']
@@ -483,12 +487,15 @@ def run_tests(root, names, threads):
     return 'ok', f'{reached} hold ({spent}); {gate_runs(answer)}', []
 
 
-def execute(root, runs, threads, separate, target):
-    """Run both builds: (FAILED, LOG, SPENT)."""
+def execute(root, runs, threads, separate, target, *, nonincremental=False):
+    """Run each selection, sharing builds with the same codegen. Return (FAILED, LOG, SPENT)."""
     log, started = log_path(root), time.monotonic()
     with log.open('w', encoding='utf-8', errors='replace') as sink, \
          tempfile.TemporaryDirectory(prefix='rdc-', dir=log.parent) as scratch:
         env = test_environment(scratch)
+        if nonincremental or (separate and env.get('CARGO_INCREMENTAL') != '1'):
+            env['CARGO_INCREMENTAL'] = '0'
+            runs, separate = runs + separate, []
         codes = run_commands(root, commands(runs, threads), env, sink)
         if separate:
             sibling = Path(target).with_name(Path(target).name + '-nonincremental')
@@ -525,6 +532,51 @@ def failed_runs(log, spent):
     return 'FAIL', f'{len(failed)} test(s) failed of what the change reaches{built} ({spent})', findings
 
 
+def python_stage(root, files):
+    command = [sys.executable, '-B', 'tools/lib/python_tests.py', *files]
+    done = subprocess.run(command, cwd=root, capture_output=True, text=True)
+    status = {0: 'ok', 1: 'FAIL'}.get(done.returncode, 'SKIP')
+    return status, done.stdout.strip() or 'Python runner did not finish', done.stderr.splitlines()
+
+
+def quick_rust(root, names, threads):
+    metadata = impact.metadata_of(root)
+    runs = impact.quick_runs(names, root, metadata)
+    if not runs:
+        return 'SKIP', 'no focused target for this change', ['fix: select a test with tools/dev-loop or run make gate-small']
+    if any(package in load_gate().DISPLAY_PACKAGES for package, _, _ in runs):
+        threads = 1
+    for package, flags, rule in runs:
+        print('quick:', package, *flags, '-E', rule, flush=True)
+    failed, log, spent = execute(root, runs, threads, [], metadata['target_directory'], nonincremental=True)
+    if failed:
+        return failed_runs(log.read_text(errors='replace'), spent)
+    return 'ok', f'{len(runs)} package(s) ({spent})', []
+
+
+def quick(root, names, trunk, binary, threads):
+    """Report only checks actually run. Never turn an empty selection into a pass."""
+    stages = []
+    names = impact.quick_paths(names)
+    files = impact.python_files(names, quick=True)
+    if files:
+        print('quick:', *files, flush=True)
+        stages.append(('python', *python_stage(root, files)))
+    lisp = {path for path in names if path.startswith('lisp/') and path.endswith('.el')}
+    if lisp:
+        stages.append(('lint', *lint(root, lisp, trunk, binary, required=True)))
+    other = set(names) - lisp - impact.QUICK_TOOLS.keys()
+    if impact.rust_needed(other):
+        stages.append(('tests', *tests(root, other, threads, focused=True)))
+    if not stages:
+        print('quick: no focused checks selected')
+        return 2
+    lines, status = report(stages)
+    print('\n'.join(lines[:-1]))
+    print('quick: ' + ('FAIL' if status == 1 else 'INCOMPLETE' if status else 'ok') + ' (focused checks only)')
+    return status
+
+
 def report(stages):
     """The lines for STAGES, (NAME, STATUS, SUMMARY, FINDINGS): failures first, and the verdict."""
     order = {'FAIL': 0, 'SKIP': 1, 'ok': 2}
@@ -541,18 +593,25 @@ def report(stages):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--trunk', default=os.environ.get('ROMACS_BASE', 'beta'), help='the branch this one lands on (default beta)')
-    parser.add_argument('--no-tests', action='store_true', help='leave the tests out: they build test targets')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--quick', action='store_true', help='run focused checks only')
+    mode.add_argument('--no-tests', action='store_true', help='leave the tests out: they build test targets')
     parser.add_argument('--threads', type=int, default=8, help='test workers of the tests stage')
     parser.add_argument('--binary', help='the Romacs the lint runs; default as tools/romacs-lint: $ROMACS_TEST_BINARY, else the gate build')
     args = parser.parse_args()
     gate = load_gate()
     trunk = gate.trunk(ROOT, args.trunk)
     names = gate.changed_names(ROOT, trunk)
+    if args.quick:
+        return quick(ROOT, names, trunk, args.binary, args.threads)
     stages = [('forecast', *forecast(ROOT, trunk)), ('generated', *generated(ROOT)), ('agents', *agents(ROOT)),
               ('gaps', *gaps(ROOT)), ('git-tests', *gate_git_roots(ROOT)),
               ('functions', *functions(ROOT, trunk)), ('epoch', *epoch(ROOT)),
               ('lint', *lint(ROOT, names, trunk, args.binary)), ('loaddefs', *loaddefs(ROOT, names))]
     if not args.no_tests:
+        files = impact.python_files(names)
+        if files:
+            stages.append(('python', *python_stage(ROOT, files)))
         stages.append(('tests', *tests(ROOT, names, args.threads)))
     lines, status = report(stages)
     print('\n'.join(lines))

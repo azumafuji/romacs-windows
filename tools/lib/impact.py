@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""What a change can reach: the Rust tests, live harnesses and Lisp it calls for.
+"""What a change can reach: Rust and Python tests, live harnesses and Lisp.
 
   python3 -B tools/lib/impact.py select [--root ROOT] [--base REV] [--landing] [PATH...]
   python3 -B tools/lib/impact.py plan   [--root ROOT] [--base REV] [--landing] [PATH...]
@@ -13,6 +13,9 @@ checkout changes since its merge-base with REV (default beta), uncommitted
 ones too.
 
 The rule, by path:
+  standalone tools in PYTHON_ONLY
+      their Python suites (the python field of select). The plan command
+      reports Rust runs only.
   crates/P/src/**, crates/P/build.rs, crates/P/Cargo.toml
       every test of P and of each workspace package that depends on P,
       directly or not, dev-dependencies too (`cargo metadata`). Within a
@@ -53,6 +56,7 @@ return everything for the caller to handle.
 """
 import argparse
 import json
+import os
 import pathlib
 import re
 import subprocess
@@ -189,6 +193,53 @@ QUIET = re.compile(
     r'|\.md$|^(?!ledger/).*\.org$')
 
 
+# Standalone commands with a Python test as their consumer. The old
+# checkout entry may appear as a deletion. The packaged entry under
+# crates/ is also read by Rust, and deliberately stays on the Rust path.
+DESKTOP_TEST = 'tools/tests/test_install_desktop.py'
+AGENTBENCH_TEST = 'crates/romacs-vm-gui/harness/agentbench/test_agentbench.py'
+PYTHON_ONLY = {
+    AGENTBENCH_TEST: (AGENTBENCH_TEST,),
+    'tools/install-desktop': (DESKTOP_TEST,),
+    'assets/romacs.desktop': (DESKTOP_TEST,),
+    'tools/install.sh': ('tools/tests/test_install.py', 'tools/tests/test_cef_packaging.py'),
+    'tools/dev-loop': ('tools/tests/dev_loop_test.py',),
+    'tools/git-setup': ('tools/tests/test_git_setup.py',),
+}
+# The fast loop can test the gate itself without recursively running a gate.
+# These paths still reach everything for acceptance.
+QUICK_TOOLS = {
+    'Makefile': ('test_module_ert', 'test_gate_changed'),
+    'tools/dev-check': ('test_dev_check',),
+    'tools/gate': ('gate_test', 'gate_vm_test', 'test_gate_changed', 'test_gate_features'),
+    'tools/lib/impact.py': ('test_impact', 'test_gate_changed', 'test_dev_check'),
+    'tools/lib/python_tests.py': ('test_python_tests',),
+    'tools/lib/test_modules.py': ('test_test_modules', 'test_impact'),
+}
+
+
+def quick_paths(paths):
+    """Run host-dependent Python suites through the tests which supply their binaries."""
+    import python_tests
+    return {python_tests.ELSEWHERE.get(path, path) for path in paths}
+
+
+def python_files(paths, quick=False):
+    """The suites to run directly with python_tests.py, once each."""
+    files = {test for path in paths for test in PYTHON_ONLY.get(path, ())}
+    files.update(test for group in PYTHON_ONLY.values() for test in group if test in paths)
+    if quick:
+        for path in paths:
+            files.update(f'tools/tests/{test}.py' for test in QUICK_TOOLS.get(path, ()))
+            if re.fullmatch(r'tools/tests/(test[_-].+|.+_test)\.py', path):
+                files.add(path)
+    return sorted(files)
+
+
+def rust_needed(paths):
+    return any(path not in PYTHON_ONLY and not QUIET.search(path) for path in paths)
+
+
 def workspace(metadata):
     """{package: its directory relative to the root} and {package: the
     packages that depend on it, directly or not}, from `cargo metadata`."""
@@ -265,13 +316,14 @@ def harness_users(changed, root):
     return users.union(STAGE_HARNESSES) if users.intersection(STAGE_HARNESSES) else users
 
 
-def select(paths, root, metadata, landing=False):
+def select(paths, root, metadata, landing=False, *, direct=False):
     """What a change to PATHS (relative to ROOT) can reach. A dict:
     everything (bool) and reasons; packages and files ({name: why}: every
     test of a package, the tests of a file `PACKAGE::FILE`); harnesses
     ({name: why}); lisp (the runtime Lisp paths, the Lisp tier's); filter, a
     nextest expression, '' when no Rust test is reached, None when everything
-    runs; packages_to_build."""
+    runs; packages_to_build. DIRECT limits source changes to the owning
+    package for the edit loop."""
     root = pathlib.Path(root)
     dirs, reach = workspace(metadata)
     by_dir = sorted(dirs.items(), key=lambda kv: -len(kv[1]))
@@ -279,7 +331,7 @@ def select(paths, root, metadata, landing=False):
     packages, files, harnesses, reasons, lisp = {}, {}, {}, [], []
 
     def whole(package, why):
-        for name in (package,) if landing else sorted(reach[package]):
+        for name in (package,) if landing or direct else sorted(reach[package]):
             packages.setdefault(name, why if name == package else f'depends on {package} ({why})')
 
     def owner(path):
@@ -293,7 +345,7 @@ def select(paths, root, metadata, landing=False):
 
     paths = sorted(set(paths))
     for path in paths:
-        if QUIET.search(path):
+        if path in PYTHON_ONLY or QUIET.search(path):
             continue
         matched_rule = False
         for rx, name in HARNESS_RULES:
@@ -345,8 +397,10 @@ def select(paths, root, metadata, landing=False):
             continue
         else:
             reasons.append(path)
+    python = python_files(paths)
+    extra = {'python': python} if python else {}
     if reasons:
-        return {'everything': True, 'reasons': reasons, 'packages': {}, 'files': {}, 'lisp': lisp, 'filter': None,
+        return {**extra, 'everything': True, 'reasons': reasons, 'packages': {}, 'files': {}, 'lisp': lisp, 'filter': None,
                 'harnesses': {name: 'everything runs' for name in HARNESSES} | harnesses,
                 'packages_to_build': sorted(dirs), 'leave': []}
     leave = []
@@ -371,7 +425,7 @@ def select(paths, root, metadata, landing=False):
     build = ({name for name in packages} | {f.split('::')[0] for f in files} |
              ({b.split('::')[0] for b in STRUCTURAL} if has_rust else set()))
     joined = ' | '.join(terms)
-    return {'everything': False, 'reasons': [], 'packages': packages, 'files': files, 'harnesses': harnesses,
+    return {**extra, 'everything': False, 'reasons': [], 'packages': packages, 'files': files, 'harnesses': harnesses,
             'lisp': lisp, 'filter': f'({joined}) & not ({left})' if leave else joined,
             'packages_to_build': sorted(build), 'leave': leave}
 
@@ -413,6 +467,42 @@ def runs(answer, root, leave=(), structural=None):
     return [(package, flags(package), ' | '.join(found)) for package, found in sorted(terms.items())]
 
 
+def quick_runs(paths, root, metadata):
+    """Unit targets of directly changed crates and directly reached test files.
+    Keep folded identities. No automatic structural or downstream expansion."""
+    answer = select(paths, root, metadata, direct=True)
+    if answer['everything']:
+        return None
+    targets = {p['name']: p['targets'] for p in metadata['packages'] if p['id'] in metadata['workspace_members']}
+    files = {}
+    for key in answer['files']:
+        package, name = key.split('::')
+        files.setdefault(package, set()).add(name)
+    result = []
+    for package in sorted(answer['packages'].keys() | files.keys()):
+        flags = []
+        if package in answer['packages']:
+            kinds = {kind for t in targets[package] if t['test'] for kind in t['kind']}
+            if kinds & {'lib', 'proc-macro', 'rlib'}:
+                flags.append('--lib')
+            if 'bin' in kinds:
+                flags.append('--bins')
+        names = sorted(files.get(package, ()))
+        folded = test_modules.package(root, package)[0] if names and package in test_modules.PACKAGES else {}
+        terms = ['kind(lib) | kind(bin) | kind(proc-macro)'] if flags else []
+        for target in sorted({folded.get(name, name) for name in names}):
+            flags.extend(['--test', target])
+            modules = [name for name in names if folded.get(name) == target]
+            term = f'binary_id(={package}::{target})'
+            if modules:
+                term += f" & test(/^({'|'.join(modules)})::/)"
+            terms.append(term)
+        if not flags:
+            return None
+        result.append((package, flags, ' | '.join(terms) if names else 'all()'))
+    return result
+
+
 def changed(root, base='beta'):
     """The paths ROOT changes since its merge-base with BASE (or origin/BASE),
     uncommitted ones too."""
@@ -422,8 +512,17 @@ def changed(root, base='beta'):
             not git('rev-parse', '--verify', '--quiet', f'origin/{base}', check=False).returncode:
         base = f'origin/{base}'
     since = git('merge-base', 'HEAD', base).stdout.strip()
-    names = set(git('diff', '--name-only', since).stdout.split())
-    return sorted(names | set(git('ls-files', '-mo', '--exclude-standard').stdout.split()))
+    return sorted(changed_paths(root, since))
+
+
+def changed_paths(root, since, staged=False):
+    """Include both sides of renames and preserve whitespace in file names."""
+    def names(*args):
+        data = subprocess.check_output(['git', *args], cwd=root)
+        return {os.fsdecode(name) for name in data.split(b'\0') if name}
+    cached = ['--cached'] if staged else []
+    tracked = names('diff', '--name-only', '--no-renames', '-z', *cached, since)
+    return tracked if staged else tracked | names('ls-files', '-o', '--exclude-standard', '-z')
 
 
 def metadata_of(root):

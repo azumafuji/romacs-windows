@@ -46,6 +46,28 @@ class WorkspaceInventory(unittest.TestCase):
             gate.workspace_suites({'workspace_members': ['missing'], 'packages': []})
 
 
+class Scheduling(unittest.TestCase):
+    def test_only_full_runs_lend_vm_slots_to_batch_work(self):
+        budget = {'vm2': 4, 'display': 1}
+        self.assertEqual(gate.full_workers(budget, 'all()', 1), {'vm2': 2, 'display': 3})
+        self.assertEqual(gate.full_workers(budget, 'test(scale)', 1), budget)
+        self.assertEqual(gate.full_workers(budget, 'all()', 2), budget)
+        serial = {'vm2': 1, 'display': 1}
+        self.assertEqual(gate.full_workers(serial, 'all()', 1), serial)
+
+    def test_graphics_limit_applies_by_default(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            gate.nextest_options(root, 1)
+            config = gate.tomllib.loads((root / 'nextest.toml').read_text())
+        self.assertEqual(config['test-groups']['graphics']['max-threads'], 1)
+        group, = [rule for rule in config['profile']['default']['overrides'] if rule.get('test-group') == 'graphics']
+        for name in gate.DISPLAY_PACKAGES:
+            self.assertIn(name, group['filter'])
+        self.assertIn(f'& not ({gate.BATCH})', group['filter'])
+        self.assertIn('scaling::batch_probes_scale_within_their_budgets$', gate.BATCH)
+
+
 class Completion(unittest.TestCase):
     def event(self, name='crate::binary$test', result='ok'):
         return dict(type='test', name=name, event=result)
