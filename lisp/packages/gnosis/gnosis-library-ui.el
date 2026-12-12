@@ -12,8 +12,8 @@
 ;;
 ;; This file only shows and asks.  The catalog (gnosis-library.el) owns
 ;; sources and their Org source notes, where a source is organized (title,
-;; author, course tags); the index (gnosis-library-ui-index.el) owns page
-;; extraction, status and search; citations (gnosis-library-ui-cite.el) own
+;; author, course tags); the index (gnosis-library-index.el) owns page
+;; extraction, status and search; citations (gnosis-library-cite.el) own
 ;; links and backlinks.  Statuses are read once per draw, in a batch, and
 ;; the list draws again as each indexing job finishes.
 
@@ -37,6 +37,14 @@
 (defconst gnosis-library-ui-buffer-name "*Gnosis Library*"
   "Name of the buffer showing the Gnosis library.")
 
+(defcustom gnosis-library-ui-status-marks
+  '((ready . "✔") (pending . "◌") (stale . "↻") (unindexed . "○")
+    (missing . "!") (failed . "✗"))
+  "The mark each index status shows in the sources' gutter.
+Keep each mark one column wide: every title starts after it."
+  :type '(alist :key-type symbol :value-type string)
+  :group 'gnosis)
+
 (defcustom gnosis-library-ui-search-limit 200
   "Most hits one library search shows."
   :type 'natnum
@@ -52,7 +60,7 @@
   "Face of secondary text: authors, years, tags, counts and hints."
   :group 'gnosis)
 
-(defface gnosis-library-ui-ready '((t :inherit romacs-ui-success))
+(defface gnosis-library-ui-ready '((t :inherit (romacs-ui-success bold)))
   "Face of a source whose pages are indexed and searchable."
   :group 'gnosis)
 
@@ -72,8 +80,10 @@
   "Face of a hit's page."
   :group 'gnosis)
 
-(defface gnosis-library-ui-match '((t :inherit match))
-  "Face of the searched phrase within a hit's snippet."
+(defface gnosis-library-ui-match
+  '((t :inherit (romacs-ui-accent bold) :underline t))
+  "Face of the searched phrase within a hit's snippet: a foreground,
+weight and underline, no background, so it holds under the row band."
   :group 'gnosis)
 
 ;;; State
@@ -91,6 +101,13 @@
 
 (defvar-local gnosis-library-ui--tally nil
   "What the rows drawn hold, for the header: a plist.")
+
+(defvar-local gnosis-library-ui--fields nil
+  "The optional fields some source drawn has: of :author, :tags and :year.
+A column none has is left out, its room the titles'.")
+
+(defvar-local gnosis-library-ui--note-width 0
+  "The widest status note of the sources drawn, 0 when all are searchable.")
 
 (defvar-local gnosis-library-ui--width 80
   "The width the list was last drawn at, which its empty state fills to.")
@@ -126,9 +143,11 @@
                                     (downcase (gnosis-library-ui--name b))))))
 
 (defun gnosis-library-ui--name (source)
-  "SOURCE's title, else its document's file name."
-  (or (plist-get source :title)
-      (file-name-nondirectory (or (plist-get source :file) ""))))
+  "SOURCE's title, its whitespace collapsed, else its document's file name."
+  (let ((title (gnosis-library-ui--collapse (plist-get source :title))))
+    (if (string-empty-p title)
+        (file-name-nondirectory (or (plist-get source :file) ""))
+      title)))
 
 (defun gnosis-library-ui--source-rows (sources statuses)
   "Rows of SOURCES, each with its status from STATUSES, a hash table."
@@ -136,6 +155,7 @@
             (let* ((id (plist-get source :id))
                    (status (or (gethash id statuses) 'unindexed)))
               (list :id id :kind 'source :source source :status status
+                    :note (gnosis-library-ui--note status)
                     :error (and (eq status 'failed) (gnosis-library-index-error id)))))
           sources))
 
@@ -156,21 +176,30 @@ search run again."
                       hit)
               (cdr group))))
     (cl-loop for (id . rows) in (nreverse groups)
-             for hits = (reverse rows)
+             for source = (seq-find (lambda (s) (equal (plist-get s :id) id)) sources)
+             for hits = (mapcar (lambda (hit) (append hit (list :source source))) (reverse rows))
              collect (list :id (list 'group id) :kind 'group :source-id id :best (car hits)
-                           :source (seq-find (lambda (s) (equal (plist-get s :id) id)) sources)
-                           :count (length hits))
+                           :source source :count (length hits))
              append hits)))
 
 (defun gnosis-library-ui--collapse (text)
   "TEXT with runs of whitespace as one space, trimmed."
   (string-trim (replace-regexp-in-string "[ \t\n\r\f\v]+" " " (or text ""))))
 
+(defun gnosis-library-ui--paragraphs (text)
+  "TEXT on one line, its paragraphs (blocks after a blank line, as a
+heading and its body) joined by a dot."
+  (mapconcat #'identity
+             (seq-remove #'string-empty-p
+                         (mapcar #'gnosis-library-ui--collapse
+                                 (split-string (or text "") "\n[ \t\r\f\v]*\n")))
+             " · "))
+
 (defun gnosis-library-ui--snippet (snippet phrase lead)
   "SNIPPET on one line, PHRASE in `gnosis-library-ui-match'.
 Text before the first match longer than LEAD columns is cut to about
 LEAD, at a word, so the match shows in the room the snippet has."
-  (let* ((line (gnosis-library-ui--collapse snippet))
+  (let* ((line (gnosis-library-ui--paragraphs snippet))
          (needle (regexp-quote (gnosis-library-ui--collapse phrase)))
          (case-fold-search t)
          (first (and (not (string-empty-p needle)) (string-match needle line))))
@@ -186,27 +215,34 @@ LEAD, at a word, so the match shows in the room the snippet has."
 ;;; Cells and lines
 
 (defconst gnosis-library-ui--statuses
-  '((ready "✓" gnosis-library-ui-ready)
-    (pending "◌ indexing…" gnosis-library-ui-pending)
-    (stale "↻ changed" gnosis-library-ui-attention)
-    (unindexed "○ not indexed" gnosis-library-ui-attention)
-    (missing "! missing" gnosis-library-ui-failed)
-    (failed "✗ failed" gnosis-library-ui-failed))
-  "Each index status, as (STATUS LABEL FACE).  A searchable source shows
-a quiet mark; only the exceptions say a word.")
+  '((ready nil gnosis-library-ui-ready)
+    (pending "indexing…" gnosis-library-ui-pending)
+    (stale "changed · \\[gnosis-library-ui-index-source] reindex" gnosis-library-ui-attention)
+    (unindexed "not indexed · \\[gnosis-library-ui-index-source] index" gnosis-library-ui-attention)
+    (missing "missing · \\[gnosis-library-ui-relocate] relocate" gnosis-library-ui-failed)
+    (failed "unreadable · \\[gnosis-library-ui-index-source] retry" gnosis-library-ui-failed))
+  "Each index status, as (STATUS NOTE FACE), its mark in
+`gnosis-library-ui-status-marks'.  A searchable source has no note: only
+the exceptions say what is wrong and the command that mends it.")
 
-(defconst gnosis-library-ui--narrow 60
-  "Below this many columns a source's status shows as its mark alone.")
-
-(defun gnosis-library-ui--cell-status (row)
-  "ROW's index status as a mark and word in its face; in a narrow list,
-the mark alone."
-  (pcase-let ((`(,_ ,label ,face) (assq (plist-get row :status) gnosis-library-ui--statuses)))
-    (propertize (cond ((null label) (format "%s" (plist-get row :status)))
-                      ((< gnosis-library-ui--width gnosis-library-ui--narrow) (substring label 0 1))
-                      (t label))
+(defun gnosis-library-ui--cell-mark (row)
+  "ROW's status mark, a one-column gutter; its note or error on hover."
+  (pcase-let ((`(,_ ,_ ,face) (assq (plist-get row :status) gnosis-library-ui--statuses)))
+    (propertize (or (alist-get (plist-get row :status) gnosis-library-ui-status-marks) "?")
                 'face (or face 'gnosis-library-ui-muted)
-                'help-echo (plist-get row :error))))
+                'help-echo (or (plist-get row :error) (plist-get row :note)))))
+
+(defun gnosis-library-ui--note (status)
+  "What a source in STATUS says beside its title, its key live, or nil."
+  (pcase-let ((`(,_ ,note ,face) (assq status gnosis-library-ui--statuses)))
+    (and note (romacs-key-hint note face))))
+
+(defun gnosis-library-ui--cell-note (row)
+  "ROW's status note; a failure's full error on hover."
+  (when-let* ((note (plist-get row :note)))
+    (if-let* ((error (plist-get row :error)))
+        (propertize note 'help-echo error)
+      note)))
 
 (defun gnosis-library-ui--cell-title (row)
   "ROW's title, and its edition when known."
@@ -218,27 +254,32 @@ the mark alone."
 (defun gnosis-library-ui--cell-author (row)
   "ROW's author."
   (when-let* ((author (plist-get (plist-get row :source) :author)))
-    (propertize author 'face 'gnosis-library-ui-muted)))
+    (propertize (gnosis-library-ui--collapse author) 'face 'gnosis-library-ui-muted)))
 
 (defun gnosis-library-ui--cell-year (row)
   "ROW's year."
   (when-let* ((year (plist-get (plist-get row :source) :year)))
     (propertize (format "%s" year) 'face 'gnosis-library-ui-muted)))
 
-(defun gnosis-library-ui--cell-detail (row)
-  "ROW's indexing error when it failed, else its tags."
-  (if-let* ((error (plist-get row :error)))
-      (propertize (gnosis-library-ui--collapse error) 'face 'gnosis-library-ui-failed)
-    (propertize (mapconcat #'identity (plist-get (plist-get row :source) :tags) " ")
-                'face 'gnosis-library-ui-muted)))
+(defun gnosis-library-ui--cell-tags (row)
+  "ROW's course tags, separated by dots."
+  (propertize (mapconcat #'identity (plist-get (plist-get row :source) :tags) " · ")
+              'face 'gnosis-library-ui-muted))
 
 (defun gnosis-library-ui--source-columns (width)
-  "The source columns a line WIDTH wide has room for, most useful first."
-  (append (list (cons #'gnosis-library-ui--cell-status (if (< width gnosis-library-ui--narrow) 1 13))
-                (cons #'gnosis-library-ui--cell-title 'fill))
-          (when (>= width 70) (list (cons #'gnosis-library-ui--cell-author (min 24 (/ width 6)))))
-          (when (>= width 90) (list (cons #'gnosis-library-ui--cell-detail (min 28 (/ width 5)))))
-          (when (>= width 110) (list (cons #'gnosis-library-ui--cell-year 4)))))
+  "The source columns a line WIDTH wide has room for, most useful first:
+the mark gutter and title always, so every title starts in one column."
+  (let ((notes gnosis-library-ui--note-width)
+        (has (lambda (key) (memq key gnosis-library-ui--fields))))
+    (append (list (cons #'gnosis-library-ui--cell-mark 1)
+                  (cons #'gnosis-library-ui--cell-title 'fill))
+            (when (and (> notes 0) (>= width 60)) (list (cons #'gnosis-library-ui--cell-note notes)))
+            (when (and (>= width 70) (funcall has :author))
+              (list (cons #'gnosis-library-ui--cell-author (min 22 (/ width 6)))))
+            (when (and (>= width 90) (funcall has :tags))
+              (list (cons #'gnosis-library-ui--cell-tags (min 26 (/ width 5)))))
+            (when (and (>= width 110) (funcall has :year))
+              (list (cons #'gnosis-library-ui--cell-year 4))))))
 
 (defun gnosis-library-ui--group-line (row width)
   "ROW, a source heading its hits, WIDTH wide."
@@ -356,6 +397,11 @@ indexed so one search finds them across everything you read."))
          (rows (if gnosis-library-ui--search
                    (gnosis-library-ui--hit-rows hits sources)
                  (gnosis-library-ui--source-rows visible statuses))))
+    (setq gnosis-library-ui--fields
+          (seq-filter (lambda (key) (seq-some (lambda (s) (plist-get s key)) visible))
+                      '(:author :tags :year)))
+    (setq gnosis-library-ui--note-width
+          (apply #'max 0 (mapcar (lambda (row) (string-width (or (plist-get row :note) ""))) rows)))
     (setq gnosis-library-ui--tally
           (list :total (length sources) :shown (length visible)
                 :ready (cl-count-if (lambda (s) (eq (gethash (plist-get s :id) statuses) 'ready)) visible)
@@ -379,7 +425,20 @@ indexed so one search finds them across everything you read."))
     (setq gnosis-library-ui--width width)
     (romacs-list-render (current-buffer)
                         (gnosis-library-ui--rows sources (gnosis-library-index-statuses sources))
-                        width)))
+                        width)
+    (gnosis-library-ui--select)))
+
+(defun gnosis-library-ui--select ()
+  "Put point on a row when the draw left it on none, as when an empty
+list fills: the first hit of a search, else the first source."
+  (unless (romacs-list-row)
+    (if gnosis-library-ui--search
+        (gnosis-library-ui--first-hit)
+      (goto-char (point-min))
+      (romacs-list-next 1))
+    (dolist (window (get-buffer-window-list (current-buffer) nil t))
+      (set-window-point window (point)))
+    (romacs-list-highlight)))
 
 (defun gnosis-library-ui--live-p (rows)
   "Whether ROWS have a source being indexed: the banner moves then."
@@ -407,9 +466,15 @@ search shown is run again, as its hits may have changed."
     (if (eq (plist-get row :kind) 'source) (plist-get row :id) (plist-get row :source-id))))
 
 (defun gnosis-library-ui--row-source ()
-  "The catalogued source of the row at point, or a `user-error'."
-  (let ((id (gnosis-library-ui--row-id)))
-    (or (gnosis-library-source id) (user-error "Source %s is no longer in the library" id))))
+  "The catalogued source of the row at point.
+A source removed since the list was drawn is refused, and the list drawn
+again without it."
+  (let ((id (gnosis-library-ui--row-id))
+        (drawn (plist-get (gnosis-library-ui--row) :source)))
+    (or (gnosis-library-source id)
+        (progn (gnosis-library-ui--redraw t)
+               (user-error "%s is no longer in the library"
+                           (if drawn (gnosis-library-ui--name drawn) id))))))
 
 (defun gnosis-library-ui--present (source)
   "SOURCE when its document is on disk, else a `user-error' naming the way out."
@@ -496,16 +561,16 @@ it is narrowed to."
                (romacs-list-next 1)))
     (quit-window)))
 
-(defun gnosis-library-ui--hit ()
-  "The hit at point, a group's best hit, or nil on a source row.
+(defun gnosis-library-ui--hit (source)
+  "The hit at point of SOURCE, a group's best hit, or nil on a source row.
 A hit whose source was indexed again since the search is refused, and
 the search run again: its page may no longer hold what it showed."
   (let* ((row (gnosis-library-ui--row))
          (hit (pcase (plist-get row :kind) ('hit row) ('group (plist-get row :best)))))
-    (when (and hit (not (eq (gnosis-library-index-status (plist-get hit :source-id)) 'ready)))
+    (when (and hit (not (eq (gnosis-library-index-status (plist-get source :id)) 'ready)))
       (gnosis-library-ui--redraw t)
       (user-error "%s changed since this search; its hits are shown again"
-                  (gnosis-library-ui--name (gnosis-library-source (plist-get hit :source-id)))))
+                  (gnosis-library-ui--name source)))
     hit))
 
 (defun gnosis-library-ui-open ()
@@ -513,7 +578,7 @@ the search run again: its page may no longer hold what it showed."
 search's source heading, at its best hit's page."
   (interactive nil gnosis-library-ui-mode)
   (let* ((source (gnosis-library-ui--present (gnosis-library-ui--row-source)))
-         (hit (gnosis-library-ui--hit)))
+         (hit (gnosis-library-ui--hit source)))
     (if hit
         (gnosis-library-open (plist-get source :id) (plist-get hit :page))
       (gnosis-library-open (plist-get source :id)))))
@@ -530,9 +595,10 @@ search's source heading, at its best hit's page."
 source heading, its best hit's), else the whole source.  With ASK (a
 prefix argument), read the page to cite."
   (interactive "P" gnosis-library-ui-mode)
-  (let* ((hit (gnosis-library-ui--hit))
+  (let* ((source (gnosis-library-ui--row-source))
+         (hit (gnosis-library-ui--hit source))
          (page (if ask (read-number "Cite page: " (plist-get hit :page)) (plist-get hit :page)))
-         (link (gnosis-library-citation (gnosis-library-ui--row-id) page)))
+         (link (gnosis-library-citation (plist-get source :id) page)))
     (kill-new link)
     (message "Copied %s" link)))
 
