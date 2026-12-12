@@ -332,3 +332,21 @@ fn window_failure_during_a_prompt_is_never_a_request_to_quit() {
                "(romacs-window-failed t t)");
     assert_eq!(eval(&mut vm, "(read-event)"), "113");
 }
+
+#[test]
+fn title_counts_visible_and_iconified_peers_only() {
+    let (mut vm, g) = roots();
+    vm.eval_source(r#"(setq noninteractive nil frame-title-format '(multiple-frames "many" "one"))"#).unwrap();
+    let title = |vm: &mut Vm, frame| vm.frame_title_for(frame).unwrap().unwrap();
+    let many = vm.frame_title_key().unwrap();
+    assert_eq!(title(&mut vm, 1), "many");
+    assert_eq!(title(&mut vm, g), "many");
+    vm.eval_source("(make-frame-invisible G)").unwrap();
+    let one = vm.frame_title_key().unwrap();
+    assert_ne!(one, many);
+    assert_eq!(title(&mut vm, 1), "one");
+    vm.eval_source("(iconify-frame G)").unwrap();
+    assert_eq!(title(&mut vm, 1), "many");
+    vm.eval_source("(delete-frame G)").unwrap();
+    assert_eq!(title(&mut vm, 1), "one");
+}

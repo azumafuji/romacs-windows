@@ -139,6 +139,15 @@ impl Vm {
         self.call_prepared_source_raw("(lambda (event) (romacs--run-special-event event))", &[event]).map(drop)
     }
 
+    /// As in gui_consider_frame_title, count other native windows, even
+    /// minimized ones. A child layer never changes its parent's title.
+    pub(crate) fn prepare_title(&mut self, id: u64) {
+        let other = self.frame_list().any(|frame| self.frame(frame).is_ok_and(|f| {
+            f.id != id && f.live && f.parent == Value::NIL && (f.visible || f.iconified)
+        }));
+        self.forwarded.set_multiple_frames(other);
+    }
+
     /// The title of FRAME in its selected window's buffer. Only the
     /// formatted string crosses to the native host.
     ///
@@ -146,6 +155,7 @@ impl Vm {
     /// Returns an error if the frame is gone or its title cannot be formatted.
     pub fn frame_title_for(&mut self, frame: u64) -> Result<Option<String>> {
         let value = self.with_frame_selected(frame, |vm| {
+            vm.prepare_title(frame);
             // Cache the form directly. A lambda wrapper expands the live
             // lambda macro and needs a fresh expansion on every redisplay.
             // REENTRY(eval_source_raw, clean): frame and buffer are rooted by with_frame_selected

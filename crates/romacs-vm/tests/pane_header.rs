@@ -1435,3 +1435,22 @@ fn refreshing_a_frame_title_reuses_code_but_reads_the_current_buffer_name() {
     assert_eq!(vm.frame_title_for(root).unwrap().as_deref(), Some("title-second"));
     assert_eq!(vm.source_cache_stats().compilations, before, "redisplay recompiled the title");
 }
+
+#[test]
+fn default_title_depends_on_the_literal_system_name() {
+    let mut vm = gnu_session();
+    eval(&mut vm, r#"(setq noninteractive nil system-name (copy-sequence "home"))"#);
+    let known = "(if (romacs--title-format-static-p frame-title-format) t)";
+    assert_eq!(eval(&mut vm, known), "t");
+    let root = vm.selected_root_id();
+    let first = vm.frame_title_key().unwrap();
+    assert!(first.0.is_some());
+    assert!(vm.frame_title_for(root).unwrap().unwrap().ends_with("home"));
+    eval(&mut vm, "(aset system-name 0 ?d)");
+    assert_ne!(first.1, vm.frame_title_key().unwrap().1);
+    assert!(vm.frame_title_for(root).unwrap().unwrap().ends_with("dome"));
+    eval(&mut vm, "(setq system-name '(:eval (point)))");
+    assert!(vm.frame_title_key().unwrap().0.is_none());
+    eval(&mut vm, "(setq frame-title-format '(:eval (point)))");
+    assert_eq!(eval(&mut vm, known), "nil");
+}

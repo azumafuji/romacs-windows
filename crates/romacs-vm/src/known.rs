@@ -568,6 +568,7 @@ known! {
     FringeIndicatorAlist = "fringe-indicator-alist",
     DisplayCheck = "romacs-display-check",
     FrameTitleFormat = "frame-title-format",
+    SystemName = "system-name",
     MultipleFrames = "multiple-frames",
     AnimateElements = "romacs-animate--elements",
     FontifyAfterFrame = "romacs-fontify-after-frame",

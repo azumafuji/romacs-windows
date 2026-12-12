@@ -91,8 +91,8 @@ impl Vm {
     /// The window title's format hash (when structural), and what a format of
     /// `%b' depends on (`romacs--title-format-static-p'): the selected
     /// window's buffer name, `frame-title-format''s content, `multiple-frames',
-    /// and what moves mode lines.  Not point or `gc_stats.collections', so
-    /// neither cursor motion nor GC recomputes the title.
+    /// the literal system name and mode-line changes. Neither point nor GC
+    /// alone forces reformatting.
     pub fn frame_title_key(&mut self) -> Result<(Option<u64>, u64)> {
         use std::hash::{Hash, Hasher};
         let window = self.selected_window_value()?;
@@ -104,8 +104,17 @@ impl Vm {
         };
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         state.name.hash(&mut hasher);
+        // A background turn can have a different buffer current. Only
+        // cache when the predicate and formatter see the same bindings.
+        if self.buffer_cell() == Value::NIL { self.buffer_index()?; }
+        if buffer != self.buffer_cell() { return Ok((None, 0)); }
+        let host = self.known_slot(Known::SystemName);
+        let host = self.variable_value(host)?;
+        let Some(name) = self.str_view(host) else { return Ok((None, 0)) };
+        (name.is_multibyte(), name.bytes()).hash(&mut hasher);
         let format_slot = self.known_slot(crate::known::Known::FrameTitleFormat);
         let format_val = self.variable_value(format_slot)?;
+        self.prepare_title(self.selected_root_id());
         let multi_slot = self.known_slot(crate::known::Known::MultipleFrames);
         let multi = self.variable_value(multi_slot)? != Value::NIL;
         let mut fmt_hasher = std::collections::hash_map::DefaultHasher::new();

@@ -843,9 +843,8 @@ pub(crate) static C_VARIABLES: &[CVariable] = &[
     CVariable { name: "tool-bar-max-label-size", gnu: "xdisp.c:39005", kind: Kind::Int(14) },
     // tty-colors.el fills it.
     CVariable { name: "tty-defined-color-alist", gnu: "xfaces.c:7687", kind: Kind::Lisp(Init::Nil) },
-    // The window title's format (romacs-vm-gui title.rs).  Romacs shows one
-    // top-level window, so `multiple-frames' stays nil; Wayland does not say
-    // when a window is minimised, so the icon format is never the one used.
+    // Wayland does not say when a window is minimised, so only the
+    // window title is used, never the icon format.
     CVariable { name: "multiple-frames", gnu: "xdisp.c:38825", kind: Kind::Bool(false) },
     CVariable { name: "frame-title-format", gnu: "xdisp.c:38831", kind: Kind::Lisp(Init::List(TITLE_FORMAT)) },
     CVariable { name: "icon-title-format", gnu: "xdisp.c:38839", kind: Kind::Lisp(Init::List(TITLE_FORMAT)) },
@@ -1159,6 +1158,9 @@ impl Forwarded {
             };
         }
     }
+    pub(super) fn set_multiple_frames(&mut self, multiple: bool) {
+        if let Some(Fwd::Bool(i)) = Self::lookup("multiple-frames") { self.bools[i as usize] = multiple; }
+    }
     pub(super) fn set_integer(&mut self, name: &str, value: i64) {
         let Some(Fwd::Int(i)) = Forwarded::lookup(name) else { panic!("not a forwarded integer: {name}") };
         self.set_int(i as usize, value);
@@ -1166,9 +1168,7 @@ impl Forwarded {
     pub(crate) fn names() -> impl Iterator<Item = &'static str> {
         C_VARIABLES.iter().map(|v| v.name)
     }
-    pub(crate) fn lookup(name: &str) -> Option<Fwd> {
-        PLACES.get(name).copied()
-    }
+    pub(crate) fn lookup(name: &str) -> Option<Fwd> { PLACES.get(name).copied() }
     /// Every collector-visible Value held outside value cells and buffers.
     pub(crate) fn visit_values(&mut self, visit: &mut impl FnMut(&mut Value)) {
         visit(&mut self.fundamental_mode_name);

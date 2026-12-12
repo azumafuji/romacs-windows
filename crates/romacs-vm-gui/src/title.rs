@@ -29,7 +29,7 @@ pub fn consider(vm: &mut Vm, sender: &romacs_display_runtime::paint_host::PaintS
         }
     };
     if known && host.borrow().title.key == Some(key) { return; }
-    host.borrow_mut().title.key = Some(key);
+    host.borrow_mut().title.key = known.then_some(key);
     let id = vm.selected_root_id();
     let Ok(Some(title)) = vm.frame_title_for(id) else { return };
     if host.borrow().title.text.as_ref() == Some(&title) { return; }
