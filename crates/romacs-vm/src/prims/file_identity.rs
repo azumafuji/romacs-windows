@@ -24,6 +24,13 @@ fn handled_buffer(cx: &mut Leaf<'_>, value: Value, _: &[Value]) -> Next {
     Ok(Step::Done(if matches!(cx.kind(value), crate::prim::leaf::Kind::Buffer | crate::prim::leaf::Kind::ByteBuffer) { value } else { Value::NIL }))
 }
 
+/// Whether a visit may be found by its file's number: `files.el`'s
+/// `buffer-file-numbers-unique`, as GNU's Lisp asks before it looks. Void
+/// (`files.el` not loaded), its default there: t, but nil on Windows.
+fn numbers_unique(cx: &mut Leaf<'_>) -> std::result::Result<bool, Fault> {
+    let symbol = cx.intern("buffer-file-numbers-unique");
+    Ok(cx.variable_value(symbol)?.map_or(cfg!(unix), |value| value != Value::NIL))
+}
 /// Whether GNU would call a handler of NAME for OPERATION.
 fn selected(cx: &mut Leaf<'_>, name: Value, operation: &str) -> std::result::Result<bool, Fault> {
     let operation = cx.intern(operation);
@@ -32,6 +39,26 @@ fn selected(cx: &mut Leaf<'_>, name: Value, operation: &str) -> std::result::Res
 
 /// files.el `find-buffer-visiting' natively where no file name handler
 /// applies to the operations it would ask; GNU's own Lisp where one does.
+// (romacs-file-private-p FILE): t when FILE, links followed, is this user's
+// alone, asked of the one open file: owned by the user `romacs-user-id'
+// names and open to nobody else (on Unix no group or other bits and no
+// access list beyond them; on Windows rules that let in nobody but the
+// user, SYSTEM and Administrators). nil when it is not. When it cannot be
+// told (missing, its rules unreadable) it signals `file-error', so an
+// unknown is never taken for private. Who owns it alone is not asked here.
+defsubr! { name = "romacs-file-private-p", gnu = "romacs:identity", effect = Global,
+fn romacs_file_private_p(cx, filename: Value) -> Step {
+    super::fileio::expanding(cx, filename, private_expanded, vec![])
+}}
+
+fn private_expanded(cx: &mut Leaf<'_>, expanded: Value, _: &[Value]) -> Next {
+    let path = super::fileio::file_name_path(cx, expanded)?;
+    match crate::host::private_file(&path) {
+        Ok(private) => Ok(Step::Done(if private { Value::TRUE } else { Value::NIL })),
+        Err(error) => Err(super::fileio::file_errno(cx, "Asking whether a file is private", expanded, &error)),
+    }
+}
+
 defsubr! { name = "romacs-find-buffer-visiting", gnu = "files.el:2354", effect = Global,
 fn find_buffer_visiting(cx, filename: Value) -> Step {
     let lisp = |cx: &mut Leaf<'_>| Ok(Step::Call { f: cx.intern("find-buffer-visiting"), args: vec![filename],
@@ -62,6 +89,7 @@ fn find_buffer_visiting(cx, filename: Value) -> Step {
     }) {
         return Ok(Step::Done(*buffer));
     }
+    if !numbers_unique(cx)? { return Ok(Step::Done(Value::NIL)); }
     let identity = crate::forwarded::file_identity(&path);
     for (buffer, name, visited, saved) in visits {
         if identity.is_some() && visited == identity {

@@ -86,10 +86,15 @@ ordinary strings."
     (?t . (eshell-pred-file-mode #o1000)) ; sticky bit
     (?U . (lambda (file)                   ; owned by effective uid
             (if (file-exists-p file)
-                (= (file-attribute-user-id (file-attributes file))
-                   (file-user-uid)))))
+                ;; Romacs: `equal', as on Windows an owner is a SID's text.
+                (equal (file-attribute-user-id (file-attributes file))
+                       (if (or (file-remote-p file) (not (fboundp 'romacs-user-id)))
+                           (file-user-uid)
+                         (romacs-user-id))))))
     (?G . (lambda (file)               ; owned by effective gid
-            (if (file-exists-p file)
+            ;; Romacs: Windows gives a process no group number to match.
+            (if (and (file-exists-p file)
+                     (or (file-remote-p file) (not (eq system-type 'windows-nt))))
                 (= (file-attribute-group-id (file-attributes file))
                    (file-group-gid)))))
     (?* . (lambda (file)

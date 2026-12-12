@@ -250,6 +250,12 @@ pub(super) fn write(path: &Path, data: &[u8]) -> io::Result<()> {
     io::Write::write_all(&mut OpenOptions::new().write(true).create(true).truncate(true).open(path)?, data)
 }
 
+/// Whether what PATH names, links followed, is this user's alone, asked of
+/// the open file (`identity::is_private`).
+pub(super) fn private_file(path: &Path) -> io::Result<bool> {
+    identity::is_private(&open(path, READ_CONTROL | FILE_READ_ATTRIBUTES, false)?)
+}
+
 /// FILE_CS_FLAG_CASE_SENSITIVE_DIR (winnt.h): the directory tells names
 /// apart by case.
 const CASE_SENSITIVE_DIR: u32 = 1;

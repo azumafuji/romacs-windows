@@ -134,6 +134,15 @@ fn offset(bytes: &[u8], at: usize) -> Option<usize> {
     take(bytes, at).map(|bytes| u32::from_le_bytes(bytes) as usize)
 }
 
+/// The group a self-relative descriptor BYTES names; None when it names
+/// none, or holds none whole.
+#[cfg(windows)]
+pub(super) fn group_of(bytes: &[u8]) -> Option<Sid> {
+    let at = offset(bytes, 8)?;
+    if at == 0 { return None; }
+    Sid::read(bytes.get(at..)?)
+}
+
 /// Control bits of a descriptor: it has a list; the list is protected; its
 /// offsets count from its start.
 const PRESENT: u16 = 0x0004;
@@ -175,7 +184,7 @@ impl Rules {
 
     /// The rights all but ME, SYSTEM and Administrators are allowed, put
     /// together: every one of them, with no list.
-    fn others(&self, me: &Sid) -> Result<u32, Why> {
+    pub(super) fn others(&self, me: &Sid) -> Result<u32, Why> {
         let Some(list) = &self.list else { return Ok(ALL) };
         list.iter().try_fold(0, |all, entry| match entry {
             Entry::Allow { rights, sid, .. } if !trusted(me, sid) => Ok(all | plain(*rights)),

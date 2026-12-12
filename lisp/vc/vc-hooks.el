@@ -494,7 +494,7 @@ For registered files, the possible values are:
       ;; normal case
       (user-login-name)
       ;; if user-login-name is nil, return the UID as a string
-      (number-to-string (user-uid))))
+      (format "%s" (if (fboundp 'romacs-user-id) (romacs-user-id) (user-uid)))))
 
 (defun vc-state (file &optional backend)
   "Return the version control state of FILE.
@@ -843,6 +843,8 @@ If BACKEND is passed use it as the VC backend when computing the result."
     ;; This way, even root cannot modify a file that isn't locked.
     (and (equal file buffer-file-name)
 	 (not buffer-read-only)
+	 ;; Romacs: Windows has no user numbers, so no root by number.
+	 (not (eq system-type 'windows-nt))
 	 (zerop (user-real-uid))
 	 (zerop (logand (file-modes buffer-file-name) 128))
 	 (setq buffer-read-only t))))

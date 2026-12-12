@@ -125,7 +125,7 @@ fn visited_modtime_expanded(cx: &mut Leaf<'_>, name: Value, _: &[Value]) -> Next
     let path = file_name_path(cx, name)?;
     let meta = match crate::host::metadata(path) {
         Ok(meta) => meta,
-        Err(e) if matches!(e.raw_os_error(), Some(libc::ENOENT | libc::ENOTDIR)) => return Ok(Step::Done(Value::NIL)),
+        Err(e) if matches!(crate::host::c_number(&e), Some(libc::ENOENT | libc::ENOTDIR)) => return Ok(Step::Done(Value::NIL)),
         Err(e) => return Err(file_errno(cx, "Getting attributes", name, &e)),
     };
     cx.fileio_set_modtime(metadata_modtime(&meta))?;
@@ -136,22 +136,21 @@ fn visited_modtime_expanded(cx: &mut Leaf<'_>, name: Value, _: &[Value]) -> Next
 /// (fileio.c:265): EEXIST drops STRING; ENOENT, EACCES and the rest choose
 /// the condition.
 pub(super) fn file_errno(cx: &mut Leaf<'_>, string: &str, name: Value, error: &std::io::Error) -> Fault {
-    let errno = error.raw_os_error().unwrap_or(0);
-    let text = std::io::Error::from_raw_os_error(errno).to_string();
-    // glibc strerror text, without Rust's " (os error N)" suffix.
-    let text = text.rsplit_once(" (os error ").map_or(text.as_str(), |(t, _)| t).to_owned();
-    let message = cx.string(&text);
+    file_signal(cx, string, name, crate::host::c_number(error), &crate::host::words(error))
+}
+
+/// `file_errno` of an error known by C's number ERRNO (None when it has
+/// none: a plain `file-error`, no number made up) and its WORDS.
+pub(super) fn file_signal(cx: &mut Leaf<'_>, string: &str, name: Value, errno: Option<i32>, words: &str) -> Fault {
+    let message = cx.string(words);
     let tail = cx.cons(name, Value::NIL);
     let errdata = cx.cons(message, tail);
-    const EEXIST: i32 = 17;
-    const ENOENT: i32 = 2;
-    const EACCES: i32 = 13;
-    if errno == EEXIST {
+    if errno == Some(libc::EEXIST) {
         return Fault::Signal(cx.intern("file-already-exists"), errdata);
     }
     let condition = cx.intern(match errno {
-        ENOENT => "file-missing",
-        EACCES => "permission-denied",
+        Some(libc::ENOENT) => "file-missing",
+        Some(libc::EACCES) => "permission-denied",
         _ => "file-error",
     });
     let string = cx.string(string);
@@ -295,8 +294,8 @@ fn insert_expanded(cx: &mut Leaf<'_>, orig: Value, saved: &[Value]) -> Next {
     }
     let beg_offset = if beg != Value::NIL { file_offset(cx, beg)? } else { 0 };
     let end_offset = if end != Value::NIL { file_offset(cx, end)? } else { u64::MAX }.max(beg_offset);
-    let read = |bytes, modtime, errno, tail| insert_coding::Read {
-        orig, args: [visit, beg, end, replace], bytes, modtime, errno, empty_undo,
+    let read = |bytes, modtime, error, tail| insert_coding::Read {
+        orig, args: [visit, beg, end, replace], bytes, modtime, error, empty_undo,
         had_text: !shape.empty, modifying: !visiting && end_offset > beg_offset, tail,
     };
     let file = match open_for_reading(&path) {
@@ -309,15 +308,16 @@ fn insert_expanded(cx: &mut Leaf<'_>, orig: Value, saved: &[Value]) -> Next {
                 return Err(refuse("insert-file-contents REPLACE"));
             }
             // notfound (fileio.c:5016): visiting completes, then the error.
-            let modtime = if matches!(error.raw_os_error(), Some(libc::ENOENT | libc::ENOTDIR)) {
+            let modtime = if matches!(crate::host::c_number(&error), Some(libc::ENOENT | libc::ENOTDIR)) {
                 VisitedModtime::Missing
             } else { VisitedModtime::Unknown };
-            return insert_coding::start(cx, read(None, modtime, error.raw_os_error().unwrap_or(libc::EIO), None));
+            // Kept as `file_errno` reads it, C's number and words, for `insert_coding::finish`.
+            return insert_coding::start(cx, read(None, modtime, Some((crate::host::c_number(&error), crate::host::words(&error))), None));
         }
     };
     let meta = file.stat().map_err(|e| file_errno(cx, "Input file status", orig, &e))?;
     if meta.file_type().is_dir() {
-        let error = std::io::Error::from_raw_os_error(21); // EISDIR, fileio.c:4234
+        let error = crate::host::c_error(libc::EISDIR); // fileio.c:4234
         return Err(file_errno(cx, "Read error", orig, &error));
     }
     if !meta.file_type().is_file() {
@@ -331,7 +331,7 @@ fn insert_expanded(cx: &mut Leaf<'_>, orig: Value, saved: &[Value]) -> Next {
         .map_err(|e| file_errno(cx, "Read error", orig, &e))?;
     let bytes = romacs_store::Piece::from_raw_chunks(chunks, false);
     let tail = auto_coding_tail(bytes.len(), meta.len(), beg_offset, end_offset);
-    insert_coding::start(cx, read(Some(bytes), metadata_modtime(&meta), 0, tail))
+    insert_coding::start(cx, read(Some(bytes), metadata_modtime(&meta), None, tail))
 }
 
 /// fileio.c:4344-4373: when the first 4 KiB read stops short of END,
@@ -354,7 +354,7 @@ fn auto_coding_tail(read_len: usize, size: u64, beg_offset: u64, end_offset: u64
 /// instead of blocking in open(2); the flag does not affect the regular files
 /// that are read.
 fn open_for_reading(path: &std::path::Path) -> std::io::Result<crate::host::Input> {
-    let flags = libc::O_NONBLOCK;
+    let flags = crate::host::NO_WAIT;
     crate::host::open_input(path, flags)
 }
 
@@ -812,7 +812,7 @@ fn write_file(cx: &mut Leaf<'_>, r: &[Value]) -> Out {
                 match cx.fileio_sync_output(&file) {
                     Ok(()) => break,
                     Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-                    Err(e) if e.raw_os_error() == Some(libc::EINVAL) => break,
+                    Err(e) if crate::host::c_number(&e) == Some(libc::EINVAL) => break,
                     Err(e) => return Err(file_errno(cx, "Write error", name, &e)),
                 }
             }

@@ -15,14 +15,17 @@ use windows_sys::Win32::Security::Authorization::{
     SDDL_REVISION_1, SE_FILE_OBJECT,
 };
 use windows_sys::Win32::Security::{
-    AccessCheck, DACL_SECURITY_INFORMATION, DuplicateToken, GENERIC_MAPPING, GetKernelObjectSecurity, GetSecurityDescriptorLength,
+    AccessCheck, DACL_SECURITY_INFORMATION, DuplicateToken, GENERIC_MAPPING, GROUP_SECURITY_INFORMATION, GetKernelObjectSecurity,
+    GetSecurityDescriptorLength,
     GetTokenInformation, LookupAccountSidW, OWNER_SECURITY_INFORMATION, PRIVILEGE_SET, PROTECTED_DACL_SECURITY_INFORMATION,
     PSECURITY_DESCRIPTOR, SecurityIdentification, SetKernelObjectSecurity, TOKEN_DUPLICATE, TOKEN_QUERY, TokenUser,
     UNPROTECTED_DACL_SECURITY_INFORMATION,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    DELETE, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_EXECUTE,
-    FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_ID_INFO, FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE, FileIdInfo,
+    DELETE, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_READONLY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_TAG_INFO, FILE_BASIC_INFO,
+    FILE_EXECUTE, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_EXECUTE, FILE_GENERIC_READ, FILE_GENERIC_WRITE,
+    FILE_ID_INFO, FILE_READ_ATTRIBUTES, FILE_READ_DATA, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_STANDARD_INFO,
+    FILE_WRITE_DATA, FileAttributeTagInfo, FileBasicInfo, FileIdInfo, FileStandardInfo,
     GetFileInformationByHandleEx, GetFinalPathNameByHandleW, READ_CONTROL, VOLUME_NAME_GUID,
 };
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetCurrentThread, OpenProcessToken, OpenThreadToken};
@@ -49,6 +52,22 @@ fn damaged(what: &str) -> io::Error {
 pub struct FileId {
     volume: u64,
     file: [u8; 16],
+}
+
+impl FileId {
+    /// The serial number of the volume the file is on.
+    // HOST(pure): reads a number in memory
+    #[must_use]
+    pub fn volume(&self) -> u64 {
+        self.volume
+    }
+
+    /// The file's number on its volume, all 128 bits of it.
+    // HOST(pure): reads a number in memory
+    #[must_use]
+    pub fn number(&self) -> u128 {
+        u128::from_le_bytes(self.file)
+    }
 }
 
 /// Which file FILE is.
@@ -129,14 +148,22 @@ pub struct Account {
 // HOST(block): a lookup of the user's name, which can wait on a domain's server
 pub fn own_account() -> io::Result<Account> {
     let sid = me()?;
+    let name = name_of(&sid).ok_or_else(|| damaged("a user's name"))?;
+    Ok(Account { sid, name })
+}
+
+/// The name of the account SID, without its domain, as this machine looks
+/// it up; None when it has none or cannot be found.
+// HOST(block): a lookup of an account's name, which can wait on a domain's server
+#[must_use]
+pub fn name_of(sid: &Sid) -> Option<String> {
     let mut words = aligned(sid.bytes());
     let (mut name, mut domain) = (vec![0_u16; 257], vec![0_u16; 257]);
     let (mut length, mut domain_length, mut kind) = (name.len() as u32, domain.len() as u32, 0);
     // UNSAFE(std has no account names: LookupAccountSidW is a system call)
     // SAFETY: WORDS holds a whole identifier; the buffers are live and of the lengths given; null asks this machine.
-    status(unsafe { LookupAccountSidW(std::ptr::null(), words.as_mut_ptr().cast(), name.as_mut_ptr(), &mut length, domain.as_mut_ptr(), &mut domain_length, &mut kind) })?;
-    let name = name.get(..length as usize).and_then(|units| String::from_utf16(units).ok()).filter(|name| !name.is_empty());
-    Ok(Account { sid, name: name.ok_or_else(|| damaged("a user's name"))? })
+    status(unsafe { LookupAccountSidW(std::ptr::null(), words.as_mut_ptr().cast(), name.as_mut_ptr(), &mut length, domain.as_mut_ptr(), &mut domain_length, &mut kind) }).ok()?;
+    name.get(..length as usize).and_then(|units| String::from_utf16(units).ok()).filter(|name| !name.is_empty())
 }
 
 /// BYTES, of whole words, where Windows may read words.
@@ -149,19 +176,24 @@ fn aligned(bytes: &[u8]) -> Vec<u32> {
 /// FILE's owner and rules now. They are asked each time and kept nowhere:
 /// either may change while the file is open.
 fn rules(file: &File) -> io::Result<Rules> {
+    Rules::read(&descriptor(file, OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION)?).ok_or_else(|| damaged("a file's access rules"))
+}
+
+/// FILE's security descriptor with the parts WHAT asks for, whole and
+/// self-relative.
+fn descriptor(file: &File, what: u32) -> io::Result<Vec<u8>> {
     let mut words = vec![0_u32; 128];
     loop {
         let (size, mut needed) = (size_of_val(words.as_slice()) as u32, 0);
         // UNSAFE(std has no owner or rules: GetKernelObjectSecurity is a system call)
         // SAFETY: FILE keeps its handle open; WORDS is a live buffer, aligned for a descriptor and of the size given.
         let told = status(unsafe {
-            GetKernelObjectSecurity(file.as_raw_handle(), OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION, words.as_mut_ptr().cast(), size, &mut needed)
+            GetKernelObjectSecurity(file.as_raw_handle(), what, words.as_mut_ptr().cast(), size, &mut needed)
         });
         match told {
             // What it filled, and nothing of the buffer past it.
             Ok(()) if needed <= size => {
-                let bytes: Vec<u8> = words.iter().flat_map(|word| word.to_ne_bytes()).take(needed as usize).collect();
-                return Rules::read(&bytes).ok_or_else(|| damaged("a file's access rules"));
+                return Ok(words.iter().flat_map(|word| word.to_ne_bytes()).take(needed as usize).collect());
             }
             Ok(()) => return Err(damaged("a file's access rules")),
             Err(error) if error.raw_os_error() == Some(ERROR_INSUFFICIENT_BUFFER as i32) && needed > size => words.resize(needed.div_ceil(4) as usize, 0),
@@ -200,6 +232,16 @@ pub fn owner(file: &File) -> io::Result<Sid> {
 // HOST(pure): a stat
 pub fn private(file: &File) -> io::Result<()> {
     Ok(rules(file)?.private_to(&me()?)?)
+}
+
+/// Whether the open FILE is this user's alone, as `private` asks: false
+/// when its owner or rules say it is not.
+///
+/// # Errors
+/// The calls', when the rules or the user cannot be read: never false then.
+// HOST(pure): a stat
+pub fn is_private(file: &File) -> io::Result<bool> {
+    Ok(rules(file)?.private_to(&me()?).is_ok())
 }
 
 /// What a file mode says of everyone but its owner.
@@ -542,4 +584,109 @@ fn itself(dir: &File) -> io::Result<()> {
 /// descriptor. Given at the making, so that there is no moment it is open.
 fn private_rules(children: bool) -> io::Result<Vec<u32>> {
     Ok(private_descriptor(&me()?, children)?)
+}
+
+// What a file is.
+
+/// Which kind of file `file-attributes` reports on Windows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FileKind {
+    Directory,
+    /// A symbolic link or a junction: a reparse point that stands for a name.
+    Link,
+    File,
+}
+
+/// What `file-attributes` reads of a file on Windows, all of it asked of
+/// one open file. What cannot be told is None or `?`, never made up.
+#[derive(Debug)]
+pub struct Facts {
+    pub kind: FileKind,
+    pub links: u32,
+    pub size: u64,
+    /// Last access, last write and last change of its data or facts, each
+    /// in seconds and nanoseconds since 1970.
+    pub times: [(i64, i64); 3],
+    pub id: Option<FileId>,
+    pub owner: Option<Sid>,
+    pub group: Option<Sid>,
+    /// `-rwxr-xr-x` as `modes` makes it.
+    pub modes: String,
+}
+
+/// The facts of what is at PATH, a link itself and not what it names. Who
+/// owns it and who may use it come from its rules when this user may read
+/// them; otherwise they are not told.
+///
+/// # Errors
+/// The open's, as a missing file's; the queries'.
+// HOST(pure): a stat of one open file
+pub fn facts(path: &Path) -> io::Result<Facts> {
+    let open = |rights| OpenOptions::new().access_mode(rights).share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT).open(path);
+    let (file, readable) = match open(FILE_READ_ATTRIBUTES | READ_CONTROL) {
+        Ok(file) => (file, true),
+        Err(_) => (open(FILE_READ_ATTRIBUTES)?, false),
+    };
+    let basic: FILE_BASIC_INFO = by_handle(&file, FileBasicInfo)?;
+    let standard: FILE_STANDARD_INFO = by_handle(&file, FileStandardInfo)?;
+    let tag: FILE_ATTRIBUTE_TAG_INFO = by_handle(&file, FileAttributeTagInfo)?;
+    // A name surrogate (bit 29 of the tag) stands for another name: a link or a junction.
+    let link = tag.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 && tag.ReparseTag & 0x2000_0000 != 0;
+    let kind = if link { FileKind::Link } else if basic.FileAttributes & FILE_ATTRIBUTE_DIRECTORY != 0 { FileKind::Directory } else { FileKind::File };
+    let descriptor = if readable { descriptor(&file, OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION).ok() } else { None };
+    let rules = descriptor.as_deref().and_then(Rules::read);
+    let since_1970 = |ticks: i64| {
+        let ticks = ticks - 116_444_736_000_000_000;
+        (ticks.div_euclid(10_000_000), ticks.rem_euclid(10_000_000) * 100)
+    };
+    Ok(Facts {
+        kind,
+        links: standard.NumberOfLinks,
+        size: u64::try_from(standard.EndOfFile).unwrap_or(0),
+        times: [since_1970(basic.LastAccessTime), since_1970(basic.LastWriteTime), since_1970(basic.ChangeTime)],
+        id: file_id(&file).ok(),
+        group: descriptor.as_deref().and_then(rules::group_of),
+        modes: modes(kind, basic.FileAttributes, rules.as_ref(), path)?,
+        owner: rules.map(|rules| rules.owner),
+    })
+}
+
+/// What Windows says of the open FILE in CLASS, a struct of type T.
+fn by_handle<T: Default>(file: &File, class: i32) -> io::Result<T> {
+    let mut info = T::default();
+    // UNSAFE(std has no change time, link count or reparse tag of a file: GetFileInformationByHandleEx is a system call)
+    // SAFETY: FILE keeps its handle open; INFO is a live T of the size given, and CLASS is the class T answers.
+    status(unsafe { GetFileInformationByHandleEx(file.as_raw_handle(), class, (&raw mut info).cast(), size_of::<T>() as u32) })?;
+    Ok(info)
+}
+
+/// `file-attributes`' MODES on Windows. Its kind, then three rights: what
+/// this user may do, for Windows names no rights of an owner's own; then
+/// twice what anyone but this user, SYSTEM and Administrators is let do.
+/// Writing is gone under the read-only mark; running is a directory's
+/// passing, or a file's whose name ends as a program's (`runs_by_name`).
+/// A right the rules cannot tell is `?`, as `ls` shows it.
+fn modes(kind: FileKind, attributes: u32, rules: Option<&Rules>, path: &Path) -> io::Result<String> {
+    let (me, token) = (me()?, token()?);
+    let can = |question: Vec<u32>| may(&token, question);
+    let mine = rules.map(|rules| rules.own(&me, &can)).transpose()?.map(|rights| rights[0]);
+    let others = rules.and_then(|rules| rules.others(&me).ok());
+    let runs = kind == FileKind::Directory || runs_by_name(path);
+    let unwritable = attributes & FILE_ATTRIBUTE_READONLY != 0 && kind != FileKind::Directory;
+    let three = |rights: Option<u32>| match rights {
+        None => "???".to_owned(),
+        Some(rights) => [(FILE_READ_DATA, 'r', true), (FILE_WRITE_DATA, 'w', !unwritable), (FILE_EXECUTE, 'x', runs)].iter()
+            .map(|&(right, letter, may)| if rights & right != 0 && may { letter } else { '-' }).collect(),
+    };
+    let letter = match kind { FileKind::Directory => 'd', FileKind::Link => 'l', FileKind::File => '-' };
+    Ok(format!("{letter}{}{}{}", three(mine), three(others), three(others)))
+}
+
+/// Whether PATH's name ends as a program's does on Windows: `.exe`, `.com`,
+/// `.bat` or `.cmd`, in any case, as GNU's `is_exec` there has it.
+// HOST(pure): reads a path in memory
+#[must_use]
+pub fn runs_by_name(path: &Path) -> bool {
+    path.extension().and_then(|end| end.to_str()).is_some_and(|end| ["exe", "com", "bat", "cmd"].iter().any(|program| end.eq_ignore_ascii_case(program)))
 }

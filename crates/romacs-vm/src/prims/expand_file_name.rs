@@ -185,7 +185,15 @@ fn canonical_value(cx: &mut Leaf<'_>, name: Value, default: Value) -> std::resul
 /// Emacs started in (emacs_wd, environment::startup_directory), as
 /// splice_dir_file joins them.
 pub(crate) fn home_directory(cx: &mut Leaf<'_>) -> std::result::Result<Vec<u8>, Fault> {
-    if cfg!(windows) { return windows_home(cx); }
+    #[cfg(windows)]
+    { windows_home(cx) }
+    #[cfg(unix)]
+    { unix_home(cx) }
+}
+
+/// `home_directory` on Unix, as GNU's `get_homedir`.
+#[cfg(unix)]
+fn unix_home(cx: &mut Leaf<'_>) -> std::result::Result<Vec<u8>, Fault> {
     let c_string = |mut bytes: Vec<u8>| { if let Some(nul) = bytes.iter().position(|&b| b == 0) { bytes.truncate(nul) } bytes };
     let home = match super::environment::egetenv(cx, "HOME")? {
         Some(home) => c_string(home),
@@ -216,6 +224,7 @@ pub(crate) fn home_directory(cx: &mut Leaf<'_>) -> std::result::Result<Vec<u8>, 
 /// USERPROFILE, written as Lisp writes names. Either must name a drive's
 /// or a share's directory: a HOME that is set to anything else is an
 /// error, as no other home would be the one meant, and so is no home.
+#[cfg(windows)]
 fn windows_home(cx: &mut Leaf<'_>) -> std::result::Result<Vec<u8>, Fault> {
     use crate::host::file_names::{Kind, kind, lisp_form};
     let home = super::environment::egetenv(cx, "HOME")?.filter(|home| !home.is_empty());

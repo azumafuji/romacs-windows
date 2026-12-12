@@ -33,7 +33,71 @@ fn string(vm: &mut Vm, bytes: Vec<u8>) -> Value {
     vm.make_lisp_string(bytes, multibyte)
 }
 
+/// `init_editfns` on Windows: the login is LOGNAME's, USER's or USERNAME's,
+/// else the account's; the real login the account's; the full name NAME's,
+/// else "unknown", as Windows keeps none where GNU reads one. These name
+/// the user for people; who the user is, `romacs-user-id` tells.
+#[cfg(windows)]
+pub(crate) fn initial_value(vm: &mut Vm, variable: &str) -> Value {
+    let account = crate::host::own_account().map_or_else(|_| "unknown".to_owned(), |account| account.name);
+    let text = match variable {
+        "user-real-login-name" => account.into_bytes(),
+        "user-login-name" => ["LOGNAME", "USER", "USERNAME"].iter().find_map(|name| launch_env(vm, name)).unwrap_or_else(|| account.into_bytes()),
+        _ => launch_env(vm, "NAME").unwrap_or_else(|| b"unknown".to_vec()),
+    };
+    string(vm, text)
+}
+
+/// The error a user or group number is answered with on Windows, which
+/// has none: no number is made up for a user.
+fn no_numbers() -> Fault {
+    Fault::Error("Windows has no user or group numbers: `romacs-user-id' names the user".into())
+}
+
+/// Which of the process's numbers.
+#[derive(Clone, Copy)]
+enum Number { User, RealUser, Group, RealGroup }
+
+/// The process's number WHICH, as GNU's getuid and its kin give it.
+#[cfg(unix)]
+fn number(cx: &mut Leaf<'_>, which: Number) -> Out {
+    let n = match which {
+        Number::User => user_db::effective_uid(),
+        Number::RealUser => user_db::real_uid(),
+        Number::Group => user_db::effective_gid(),
+        Number::RealGroup => user_db::real_gid(),
+    };
+    Ok(cx.bigint(n.into()))
+}
+
+/// On Windows no number is given: an error says so (`no_numbers`).
+#[cfg(windows)]
+fn number(_: &mut Leaf<'_>, _: Number) -> Out {
+    Err(no_numbers())
+}
+
+// (romacs-user-id): who this process acts as, to compare by `equal' with
+// the owner `file-attributes' gives: on Unix the effective user's number,
+// as `user-uid'; on Windows the user's SID as text, as an owner is given
+// there. An error when it cannot be told, never a stand-in.
+defsubr! { name = "romacs-user-id", gnu = "romacs:identity", effect = Reads,
+fn romacs_user_id(cx) { user_id(cx) }}
+
+#[cfg(unix)]
+fn user_id(cx: &mut Leaf<'_>) -> Out {
+    number(cx, Number::User)
+}
+
+#[cfg(windows)]
+fn user_id(cx: &mut Leaf<'_>) -> Out {
+    let me = crate::host::me().map_err(|e| Fault::Error(format!("Who this process acts as cannot be told: {e}")))?.to_string();
+    // S-1-0-0 is how `file-attributes` gives an owner it cannot read: never a user.
+    if me == "S-1-0-0" { return Err(Fault::Error("Who this process acts as cannot be told: no one".into())); }
+    Ok(cx.string(&me))
+}
+
 /// init_editfns for user-login-name, user-real-login-name and user-full-name.
+#[cfg(unix)]
 pub(crate) fn initial_value(vm: &mut Vm, variable: &str) -> Value {
     let (real, effective) = (user_db::real_uid(), user_db::effective_uid());
     let real_name = user_db::by_uid(real).map_or_else(|| "unknown".into(), |a| a.name);
@@ -57,6 +121,7 @@ pub(crate) fn initial_value(vm: &mut Vm, variable: &str) -> Value {
 /// data.c cons_to_unsigned into uid_t: an integer, an integral float, or
 /// GNU's (HI . LO) / (HI MID . LO) cons forms.
 fn uid_argument(cx: &Leaf<'_>, uid: Value) -> std::result::Result<u32, Fault> {
+    if cfg!(windows) { return Err(no_numbers()); }
     let nat = |v: Value, limit: i64| v.integer_value().filter(|&n| (0..limit).contains(&n));
     let value: Option<u128> = if cx.kind(uid) == leaf::Kind::Float {
         cx.float_value(uid).ok().filter(|d| *d >= 0.0 && d.fract() == 0.0 && *d < 1.0 + u32::MAX as f64).map(|d| d as u128)
@@ -96,16 +161,16 @@ fn user_real_login_name(cx) {
 }}
 
 defsubr! { name = "user-uid", gnu = "editfns.c:1159", effect = Reads,
-fn user_uid(cx) { Ok(cx.bigint(user_db::effective_uid().into())) }}
+fn user_uid(cx) { number(cx, Number::User) }}
 
 defsubr! { name = "user-real-uid", gnu = "editfns.c:1167", effect = Reads,
-fn user_real_uid(cx) { Ok(cx.bigint(user_db::real_uid().into())) }}
+fn user_real_uid(cx) { number(cx, Number::RealUser) }}
 
 defsubr! { name = "group-gid", gnu = "editfns.c:1193", effect = Reads,
-fn group_gid(cx) { Ok(cx.bigint(user_db::effective_gid().into())) }}
+fn group_gid(cx) { number(cx, Number::Group) }}
 
 defsubr! { name = "group-real-gid", gnu = "editfns.c:1201", effect = Reads,
-fn group_real_gid(cx) { Ok(cx.bigint(user_db::real_gid().into())) }}
+fn group_real_gid(cx) { number(cx, Number::RealGroup) }}
 
 // CONS_TO_INTEGER into gid_t takes uid_argument's forms (GNU's
 // cons_to_unsigned); anything but a number or a cons is refused first.

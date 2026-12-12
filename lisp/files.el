@@ -5501,13 +5501,19 @@ BACKUPNAME is the backup file name, which is the old file renamed."
 			     (< 1 (file-nlinks real-file-name)))
 			(and (or backup-by-copying-when-mismatch
 				 (and (integerp copy-when-priv-mismatch)
-				      (let ((attr (file-attributes
-						   real-file-name
-						   'integer)))
-                                        (or (<= (file-attribute-user-id attr)
-                                                copy-when-priv-mismatch)
-                                            (<= (file-attribute-group-id attr)
-                                                copy-when-priv-mismatch)))))
+				      (let* ((attr (file-attributes
+						    real-file-name
+						    'integer))
+                                             (uid (file-attribute-user-id attr))
+                                             (gid (file-attribute-group-id attr)))
+                                        ;; Romacs: an owner that is no number
+                                        ;; (a SID's text on Windows, nil when
+                                        ;; it cannot be told) is not known to
+                                        ;; be above the line, so copy.
+                                        (or (not (integerp uid))
+                                            (<= uid copy-when-priv-mismatch)
+                                            (not (integerp gid))
+                                            (<= gid copy-when-priv-mismatch)))))
 			     (not (file-ownership-preserved-p real-file-name
 							      t)))))
 		   setmodes)
@@ -5601,18 +5607,16 @@ the group would be preserved too."
 	;; Return t if the file doesn't exist, since it's true that no
 	;; information would be lost by an (attempted) delete and create.
 	(or (null attributes)
-	    (and (or (= (file-attribute-user-id attributes) (user-uid))
-		     ;; Files created on Windows by Administrator (RID=500)
-		     ;; have the Administrators group (RID=544) recorded as
-		     ;; their owner.  Rewriting them will still preserve the
-		     ;; owner.
-		     (and (eq system-type 'windows-nt)
-			  (= (user-uid) 500)
-			  (= (file-attribute-user-id attributes) 544)))
+	    ;; Romacs: who owns the file is compared with `equal', as on
+	    ;; Windows an owner is a SID's text (`romacs-user-id'), and one
+	    ;; that cannot be told is nil, which is nobody's.
+	    (and (equal (file-attribute-user-id attributes)
+			(if (fboundp 'romacs-user-id) (romacs-user-id) (user-uid)))
 		 (or (not group)
 		     ;; On BSD-derived systems files always inherit the parent
-		     ;; directory's group, so skip the group-gid test.
-		     (memq system-type '(berkeley-unix darwin gnu/kfreebsd))
+		     ;; directory's group, so skip the group-gid test.  Windows
+		     ;; gives a process no group number to compare.
+		     (memq system-type '(berkeley-unix darwin gnu/kfreebsd windows-nt))
 		     (= (file-attribute-group-id attributes) (group-gid)))
 		 (let* ((parent (or (file-name-directory file) "."))
 			(parent-attributes (file-attributes parent 'integer)))
@@ -5620,8 +5624,8 @@ the group would be preserved too."
 			;; On some systems, a file created in a setuid directory
 			;; inherits that directory's owner.
 			(or
-			 (= (file-attribute-user-id parent-attributes)
-			    (user-uid))
+			 (equal (file-attribute-user-id parent-attributes)
+				(if (fboundp 'romacs-user-id) (romacs-user-id) (user-uid)))
 			 (string-match
 			  "^...[^sS]"
 			  (file-attribute-modes parent-attributes)))
@@ -5629,6 +5633,7 @@ the group would be preserved too."
 			;; inherits that directory's group.  On some systems
 			;; this happens even if the setgid bit is not set.
 			(or (not group)
+			    (eq system-type 'windows-nt)
 			    (= (file-attribute-group-id parent-attributes)
 			       (file-attribute-group-id attributes)))))))))))
 

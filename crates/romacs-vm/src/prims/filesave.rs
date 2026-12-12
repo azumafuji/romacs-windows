@@ -77,16 +77,14 @@ fn expanding_in_buffer(cx: &mut Leaf<'_>, filename: Value, then: crate::prim::Th
 
 /// fileio.c report_file_errno: an EEXIST carries no OPERATION.
 fn errno(cx: &mut Leaf<'_>, operation: &str, paths: &[Value], error: std::io::Error) -> Fault {
-    let raw = error.raw_os_error();
-    let text = error.to_string();
-    let text = text
-        .rsplit_once(" (os error ")
-        .map_or(text.as_str(), |(s, _)| s);
+    let raw = crate::host::c_number(&error);
+    // C's words where Windows would word it in the user's language.
+    let text = crate::host::words(&error);
     let mut data = Value::NIL;
     for path in paths.iter().rev() {
         data = cx.cons(*path, data);
     }
-    let message = cx.string(text);
+    let message = cx.string(&text);
     data = cx.cons(message, data);
     let condition = match raw {
         Some(libc::EEXIST) => "file-already-exists",
@@ -111,7 +109,7 @@ fn already_exists(cx: &mut Leaf<'_>, name: Value) -> Fault {
 
 // ENOENT and ENOTDIR are both nil for GNU's metadata queries.
 fn metadata_missing(error: &std::io::Error) -> bool {
-    matches!(error.raw_os_error(), Some(libc::ENOENT | libc::ENOTDIR))
+    matches!(crate::host::c_number(error), Some(libc::ENOENT | libc::ENOTDIR))
 }
 
 defsubr! { name = "make-directory-internal", gnu = "fileio.c", effect = Global,
@@ -139,7 +137,7 @@ fn delete_file_expanded(cx: &mut Leaf<'_>, expanded: Value, saved: &[Value]) -> 
     native_encoding(cx)?;
     match cx.filesave_unlink(&path) {
         Ok(()) => (),
-        Err(e) if e.raw_os_error() == Some(libc::ENOENT) => (),
+        Err(e) if crate::host::c_number(&e) == Some(libc::ENOENT) => (),
         Err(e) => return Err(errno(cx, "Removing old name", &[expanded], e)),
     }
     Ok(Step::Done(Value::NIL))
@@ -153,10 +151,10 @@ fn file_writable_expanded(cx: &mut Leaf<'_>, expanded: Value, _: &[Value]) -> Ne
     let (path, expanded) = as_file(cx, expanded)?;
     if let Some(call) = handler(cx, expanded, "file-writable-p", vec![expanded])? { return call; }
     native_encoding(cx)?;
-    let writable = match cx.filesave_access(path.as_os_str(), libc::W_OK) {
+    let writable = match cx.filesave_access(path.as_os_str(), crate::host::W_OK) {
         Ok(()) => true,
-        Err(e) if e.raw_os_error() == Some(libc::ENOENT) => {
-            cx.filesave_access(super::filename::containing(&path).as_os_str(), libc::W_OK | libc::X_OK).is_ok()
+        Err(e) if crate::host::c_number(&e) == Some(libc::ENOENT) => {
+            cx.filesave_access(super::filename::containing(&path).as_os_str(), crate::host::W_OK | crate::host::X_OK).is_ok()
         }
         Err(_) => false,
     };
@@ -235,21 +233,21 @@ fn rename_staged(cx: &mut Leaf<'_>, value: Value, saved: &[Value]) -> Next {
         // without confirmation; allow the non-colliding atomic operation.
         match cx.filesave_rename(&source, &target, false) {
             Ok(()) => return Ok(Step::Done(Value::NIL)),
-            Err(e) if e.raw_os_error() == Some(libc::EEXIST) => return Err(refusal("rename-file interactive overwrite confirmation")),
+            Err(e) if crate::host::c_number(&e) == Some(libc::EEXIST) => return Err(refusal("rename-file interactive overwrite confirmation")),
             // fileio.c:2809: past the no-replace rename, a non-nil
             // OK-IF-ALREADY-EXISTS is t.
-            Err(e) if e.raw_os_error() == Some(libc::EXDEV) => return across_devices(cx, source_value, target_value, Value::TRUE, &source),
+            Err(e) if crate::host::c_number(&e) == Some(libc::EXDEV) => return across_devices(cx, source_value, target_value, Value::TRUE, &source),
             Err(e) => return Err(errno(cx, "Renaming", &[source_value, target_value], e)),
         }
     }
     match cx.filesave_rename(&source, &target, overwrite != Value::NIL) {
         Ok(()) => Ok(Step::Done(Value::NIL)),
-        Err(e) if e.raw_os_error() == Some(libc::EXDEV) => {
+        Err(e) if crate::host::c_number(&e) == Some(libc::EXDEV) => {
             let ok = if overwrite == Value::NIL { Value::NIL } else { Value::TRUE };
             across_devices(cx, source_value, target_value, ok, &source)
         }
         // GNU queries before renaming, so EEXIST names only the destination.
-        Err(e) if e.raw_os_error() == Some(libc::EEXIST) => Err(already_exists(cx, target_value)),
+        Err(e) if crate::host::c_number(&e) == Some(libc::EEXIST) => Err(already_exists(cx, target_value)),
         Err(e) => Err(errno(cx, "Renaming", &[source_value, target_value], e)),
     }
 }
@@ -264,16 +262,14 @@ fn rename_staged(cx: &mut Leaf<'_>, value: Value, saved: &[Value]) -> Next {
 /// skip it before the source is deleted; `copy-directory`, `delete-file`
 /// and `delete-directory` are called as Lisp, as GNU calls them.
 fn across_devices(cx: &mut Leaf<'_>, file: Value, newname: Value, ok: Value, source: &std::path::Path) -> Next {
-    let exdev = || std::io::Error::from_raw_os_error(libc::EXDEV);
+    let exdev = || crate::host::c_error(libc::EXDEV);
     let directory_name = cx.string_bytes(file)?.last() == Some(&b'/');
     let kind = if directory_name { "directory" } else {
         let meta = host::symlink_metadata(source).map_err(|e| errno(cx, "Renaming", &[file, newname], e))?;
-        match meta.mode() & libc::S_IFMT {
-            libc::S_IFDIR => "directory",
-            libc::S_IFREG => "file",
-            libc::S_IFLNK => "symlink",
-            _ => return Err(errno(cx, "Renaming", &[file, newname], exdev())),
-        }
+        let what = meta.file_type();
+        if std::fs::FileType::is_dir(&what) { "directory" } else if std::fs::FileType::is_symlink(&what) { "symlink" }
+        else if std::fs::FileType::is_file(&what) { "file" }
+        else { return Err(errno(cx, "Renaming", &[file, newname], exdev())) }
     };
     let link = if kind == "symlink" {
         let target = host::read_link(source).map_err(|e| errno(cx, "Renaming", &[file, newname], e))?;
@@ -325,13 +321,13 @@ fn make_temp_name(cx, prefix: Value) {
         let path = std::str::from_utf8(&candidate).expect("UTF-8 prefix plus ASCII suffix");
         match host::symlink_metadata(path) {
             Ok(_) => continue,
-            Err(e) if e.raw_os_error() == Some(libc::ENOENT) => {
+            Err(e) if crate::host::c_number(&e) == Some(libc::ENOENT) => {
                 return Ok(cx.make_string(candidate, !text.is_ascii()));
             }
             Err(e) => return Err(errno(cx, "Creating file name with prefix", &[prefix], e)),
         }
     }
-    Err(errno(cx, "Creating file name with prefix", &[prefix], std::io::Error::from_raw_os_error(libc::EEXIST)))
+    Err(errno(cx, "Creating file name with prefix", &[prefix], crate::host::c_error(libc::EEXIST)))
 }}
 
 /// fileio.c check_file_access: expand, dispatch a handler, then faccessat.
@@ -339,14 +335,14 @@ fn make_temp_name(cx, prefix: Value) {
 fn check_file_access(cx: &mut Leaf<'_>, expanded: Value, saved: &[Value]) -> Next {
     let mode = saved[0].integer_value().expect("access mode") as i32;
     let operation = match mode {
-        libc::F_OK => "file-exists-p",
-        libc::X_OK => "file-executable-p",
+        crate::host::F_OK => "file-exists-p",
+        crate::host::X_OK => "file-executable-p",
         _ => "file-readable-p",
     };
     let (path, expanded) = as_file(cx, expanded)?;
     if let Some(call) = handler(cx, expanded, operation, vec![expanded])? { return call; }
     native_encoding(cx)?;
-    Ok(Step::Done(if cx.filesave_access(path.as_os_str(), mode).is_ok() { Value::TRUE } else { Value::NIL }))
+    Ok(Step::Done(if cx.filesave_access(path.as_os_str(), mode).is_ok() && super::filename::runs(&path, mode) { Value::TRUE } else { Value::NIL }))
 }
 
 fn access(cx: &mut Leaf<'_>, filename: Value, mode: i32) -> Next {
@@ -354,13 +350,13 @@ fn access(cx: &mut Leaf<'_>, filename: Value, mode: i32) -> Next {
 }
 
 defsubr! { name = "file-exists-p", gnu = "fileio.c:3010", effect = Global,
-fn file_exists_p(cx, filename: Value) -> Step { access(cx, filename, libc::F_OK) }}
+fn file_exists_p(cx, filename: Value) -> Step { access(cx, filename, crate::host::F_OK) }}
 
 defsubr! { name = "file-executable-p", gnu = "fileio.c:3022", effect = Global,
-fn file_executable_p(cx, filename: Value) -> Step { access(cx, filename, libc::X_OK) }}
+fn file_executable_p(cx, filename: Value) -> Step { access(cx, filename, crate::host::X_OK) }}
 
 defsubr! { name = "file-readable-p", gnu = "fileio.c:3032", effect = Global,
-fn file_readable_p(cx, filename: Value) -> Step { access(cx, filename, libc::R_OK) }}
+fn file_readable_p(cx, filename: Value) -> Step { access(cx, filename, crate::host::R_OK) }}
 
 defsubr! { name = "file-regular-p", gnu = "fileio.c:3359", effect = Global,
 fn file_regular_p(cx, filename: Value) -> Step {
@@ -416,7 +412,7 @@ fn make_temp_file_internal(cx, prefix: Value, dir_flag: Value, suffix: Value, te
             0 => host::open_output(&path, host::OpenOptions::new().write(true).create_new(true).mode(0o600)).map(drop),
             1 => host::create_dir(&path, 0o700),
             _ => match host::symlink_metadata(&path) {
-                Ok(_) => Err(std::io::Error::from_raw_os_error(libc::EEXIST)),
+                Ok(_) => Err(crate::host::c_error(libc::EEXIST)),
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
                 Err(e) => Err(e),
             },
@@ -424,7 +420,7 @@ fn make_temp_file_internal(cx, prefix: Value, dir_flag: Value, suffix: Value, te
         attempt += 1;
         match made {
             Ok(()) => break path,
-            Err(e) if e.raw_os_error() == Some(libc::EEXIST) && attempt < 238328 => continue,
+            Err(e) if crate::host::c_number(&e) == Some(libc::EEXIST) && attempt < 238328 => continue,
             Err(e) => return Err(errno(cx, operation, &[prefix], e)),
         }
     };
@@ -450,7 +446,7 @@ fn delete_file_internal_expanded(cx: &mut Leaf<'_>, expanded: Value, _: &[Value]
     let (path, expanded) = as_file(cx, expanded)?;
     native_encoding(cx)?;
     match cx.filesave_unlink(&path) {
-        Err(e) if e.raw_os_error() != Some(libc::ENOENT) => Err(errno(cx, "Removing old name", &[expanded], e)),
+        Err(e) if crate::host::c_number(&e) != Some(libc::ENOENT) => Err(errno(cx, "Removing old name", &[expanded], e)),
         _ => Ok(Step::Done(Value::NIL)),
     }
 }
@@ -552,7 +548,7 @@ fn create_name(
     operation: &str,
 ) -> std::result::Result<std::io::Result<()>, Fault> {
     match create(cx) {
-        Err(e) if e.raw_os_error() == Some(libc::EEXIST) => {
+        Err(e) if crate::host::c_number(&e) == Some(libc::EEXIST) => {
             may_replace(cx, ok, name, operation)?;
             let _ = cx.filesave_unlink(path);
             Ok(create(cx))
@@ -602,7 +598,7 @@ fn copy_staged(cx: &mut Leaf<'_>, value: Value, saved: &[Value]) -> Next {
     let created = host::open_output(&target, host::OpenOptions::new().write(true).create_new(true).mode(new_mask));
     let (mut output, already_exists) = match created {
         Ok(output) => (output, false),
-        Err(e) if e.raw_os_error() == Some(libc::EEXIST) => {
+        Err(e) if crate::host::c_number(&e) == Some(libc::EEXIST) => {
             may_replace(cx, ok_if_already_exists, newname, "copy-file")?;
             // Opened without O_TRUNC, unlike GNU's (fileio.c:2393): the
             // existing NEWNAME may be FILE itself through a link, and is
@@ -763,7 +759,7 @@ fn access_expanded(cx: &mut Leaf<'_>, absname: Value, saved: &[Value]) -> Next {
     if let Some(call) = handler(cx, absname, "access-file", vec![absname, string])? { return call; }
     native_encoding(cx)?;
     let path = super::fileio::file_name_path(cx, absname)?;
-    cx.filesave_access(path.as_os_str(), libc::R_OK).map_err(|e| errno(cx, &operation, &[filename], e))?;
+    cx.filesave_access(path.as_os_str(), crate::host::R_OK).map_err(|e| errno(cx, &operation, &[filename], e))?;
     Ok(Step::Done(Value::NIL))
 }
 
@@ -806,8 +802,8 @@ fn newer_staged(cx: &mut Leaf<'_>, value: Value, saved: &[Value]) -> Next {
     if let Some(call) = handler(cx, absname2, "file-newer-than-file-p", args)? { return call; }
     native_encoding(cx)?;
     // file_attribute_errno: a missing file is no error.
-    let missing = |e: &std::io::Error| matches!(e.raw_os_error(), Some(libc::ENOENT | libc::ENOTDIR));
-    let modified = |m: &std::fs::Metadata| { use std::os::unix::fs::MetadataExt; (m.mtime(), m.mtime_nsec()) };
+    let missing = |e: &std::io::Error| matches!(crate::host::c_number(e), Some(libc::ENOENT | libc::ENOTDIR));
+    let modified = crate::host::modified_time;
     let first = match host::metadata(super::fileio::file_name_path(cx, absname1)?) {
         Ok(m) => modified(&m),
         Err(e) if missing(&e) => return Ok(Step::Done(Value::NIL)),
@@ -944,7 +940,7 @@ fn acl_expanded(cx: &mut Leaf<'_>, expanded: Value, saved: &[Value]) -> Next {
 /// An ACL call's error: nil when the file is missing or acl_errno_valid
 /// rejects it (gnulib: EBUSY, EINVAL, ENOSYS, ENOTSUP), else signalled.
 fn acl_errno(cx: &mut Leaf<'_>, operation: &str, absname: Value, e: std::io::Error) -> Next {
-    match e.raw_os_error() {
+    match crate::host::c_number(&e) {
         Some(libc::ENOENT | libc::ENOTDIR | libc::EBUSY | libc::EINVAL | libc::ENOSYS | libc::ENOTSUP) => Ok(Step::Done(Value::NIL)),
         _ => Err(errno(cx, operation, &[absname], e)),
     }
@@ -972,7 +968,7 @@ fn set_acl_expanded(cx: &mut Leaf<'_>, absname: Value, saved: &[Value]) -> Next 
     let path = super::fileio::file_name_path(cx, absname)?;
     match host::set_posix_acl(&path, &value) {
         Ok(()) => Ok(Step::Done(Value::TRUE)),
-        Err(e) if matches!(e.raw_os_error(), Some(libc::EBUSY | libc::EINVAL | libc::ENOSYS | libc::ENOTSUP)) => Ok(Step::Done(Value::NIL)),
+        Err(e) if matches!(crate::host::c_number(&e), Some(libc::EBUSY | libc::EINVAL | libc::ENOSYS | libc::ENOTSUP)) => Ok(Step::Done(Value::NIL)),
         Err(e) => Err(errno(cx, "Setting ACL", &[absname], e)),
     }
 }

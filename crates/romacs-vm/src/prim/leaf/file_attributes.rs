@@ -2,7 +2,7 @@ use super::*;
 
 impl Leaf<'_> {
     pub(crate) fn file_system_bytes(&self, path: &str) -> std::io::Result<[i128; 3]> {
-        let path = std::ffi::CString::new(path).map_err(|_| std::io::Error::from_raw_os_error(libc::EINVAL))?;
+        let path = std::ffi::CString::new(path).map_err(|_| crate::host::c_error(libc::EINVAL))?;
         let usage = crate::host::statvfs(&path)?;
         let block = i128::from(usage.fragment);
         Ok([i128::from(usage.blocks) * block, i128::from(usage.free) * block, i128::from(usage.available as i64) * block])

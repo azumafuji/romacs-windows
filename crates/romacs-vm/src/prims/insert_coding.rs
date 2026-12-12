@@ -16,7 +16,7 @@
 //! around the empty-buffer decision, `save-current-buffer' around the work
 //! buffer, and `let' of the two inhibit variables around `format-decode'.
 use super::*;
-use super::fileio::{file_errno, refuse, var};
+use super::fileio::{file_signal, refuse, var};
 use super::write_coding::{need, raw_text_coding_system};
 use crate::forwarded::VisitedModtime;
 
@@ -24,7 +24,7 @@ use crate::forwarded::VisitedModtime;
 // BYTES the file's bytes as a unibyte string (nil when it was not found);
 // CODING the decision; INSERTED a fixnum (bytes read, then characters
 // inserted); MODTIME the visited modtime (see `modtime_value'); ERRNO the
-// open error of a visited missing file, else 0; DATA decide_coding_unwind's
+// open error of a visited missing file as (C-NUMBER . WORDS), else nil; DATA decide_coding_unwind's
 // cons; FLAGS the bits and stage below; PREPARED nil until a modifying read
 // prepares its change, then where the read resumes (RESUME_*); BEHIND,
 // IN_FRONT and OVERLAYS the hooks the change found for its after-change.
@@ -102,7 +102,8 @@ pub(super) struct Read {
     /// The file's bytes as a zero-copy unibyte store piece; None for a visited missing file.
     pub bytes: Option<romacs_store::Piece>,
     pub modtime: VisitedModtime,
-    pub errno: i32,
+    /// A visit's failed open: C's number (None if it has none) and words.
+    pub error: Option<(Option<i32>, String)>,
     pub empty_undo: bool,
     pub had_text: bool,
     pub modifying: bool,
@@ -147,7 +148,7 @@ pub(super) fn start(cx: &mut Leaf<'_>, read: Read) -> Next {
     if let Some(piece) = read.bytes { r[BYTES] = cx.make_file_chunks(piece); }
     r[INSERTED] = fixnum(inserted as i64)?;
     r[MODTIME] = modtime_value(cx, read.modtime)?;
-    r[ERRNO] = fixnum(read.errno.into())?;
+    r[ERRNO] = match read.error { Some((n, w)) => { let n = n.map_or(Ok(Value::NIL), |n| fixnum(n.into()))?; let w = cx.string(&w); cx.cons(n, w) } None => Value::NIL };
     r[TAIL] = match read.tail { Some(tail) => fixnum(tail as i64)?, None => Value::NIL };
     let bits = [(read.empty_undo, EMPTY_UNDO), (read.had_text, HAD_TEXT), (read.modifying, MODIFYING)]
         .iter().filter(|(on, _)| *on).map(|(_, bit)| bit).sum::<i64>();
@@ -905,10 +906,9 @@ fn formatted(cx: &mut Leaf<'_>, inserted: Value, saved: &[Value]) -> Next {
 fn finish(cx: &mut Leaf<'_>, r: &[Value]) -> Next {
     restore_point(cx, r)?;
     if r[VAL] != Value::NIL { return Ok(Step::Done(r[VAL])); }
-    let errno = r[ERRNO].integer_value().unwrap_or(0) as i32;
-    if errno != 0 {
-        let error = std::io::Error::from_raw_os_error(errno);
-        return Err(file_errno(cx, "Opening input file", r[ORIG], &error));
+    if let Some((errno, words)) = cx.pair(r[ERRNO]) {  // the open's own, as `file_errno` read it
+        let (errno, words) = (errno.integer_value().and_then(|n| i32::try_from(n).ok()), cx.string_text(words)?);
+        return Err(file_signal(cx, "Opening input file", r[ORIG], errno, &words));
     }
     let tail = cx.cons(r[INSERTED], Value::NIL);
     Ok(Step::Done(cx.cons(r[ORIG], tail)))

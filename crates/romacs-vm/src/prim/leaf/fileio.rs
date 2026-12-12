@@ -15,19 +15,15 @@ mod stream;
 
 /// Extract `VisitedModtime` from OS file metadata.
 pub(crate) fn metadata_modtime(meta: &std::fs::Metadata) -> crate::forwarded::VisitedModtime {
-    use std::os::unix::fs::MetadataExt;
-    crate::forwarded::VisitedModtime::Known {
-        seconds: meta.mtime(),
-        nanos: meta.mtime_nsec(),
-        size: Some(meta.len()),
-    }
+    let (seconds, nanos) = crate::host::modified_time(meta);
+    crate::forwarded::VisitedModtime::Known { seconds, nanos, size: Some(meta.len()) }
 }
 
 /// Stat PATH and classify its current `VisitedModtime`.
 pub(crate) fn stat_modtime(path: &std::path::Path) -> crate::forwarded::VisitedModtime {
     match crate::host::metadata(path) {
         Ok(meta) => metadata_modtime(&meta),
-        Err(e) if matches!(e.raw_os_error(), Some(libc::ENOENT | libc::ENOTDIR)) => {
+        Err(e) if matches!(crate::host::c_number(&e), Some(libc::ENOENT | libc::ENOTDIR)) => {
             crate::forwarded::VisitedModtime::Missing
         }
         Err(_) => crate::forwarded::VisitedModtime::Unknown,
@@ -129,7 +125,7 @@ impl Leaf<'_> {
         Ok(())
     }
 
-    pub fn file_visits(&self) -> Vec<(Value, Vec<u8>, Option<(u64, u64)>, Option<Vec<u8>>)> {
+    pub fn file_visits(&self) -> Vec<(Value, Vec<u8>, Option<(u64, u128)>, Option<Vec<u8>>)> {
         self.vm.file_visits()
     }
     pub fn visit_truename(&self, buffer: Value) -> Option<Vec<u8>> {

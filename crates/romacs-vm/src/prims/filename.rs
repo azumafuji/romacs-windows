@@ -8,15 +8,13 @@ fn refusal(message: &str) -> Fault {
 }
 
 fn directory_error(cx: &mut Leaf<'_>, operation: &str, path: Value, error: std::io::Error) -> Fault {
-    let condition = match error.raw_os_error() {
+    let condition = match crate::host::c_number(&error) {
         Some(libc::ENOENT) => "file-missing",
         Some(libc::EACCES) => "permission-denied",
         _ => "file-error",
     };
-    let message = error.to_string();
-    let message = message
-        .rsplit_once(" (os error ")
-        .map_or(message.as_str(), |(s, _)| s);
+    let message = crate::host::words(&error);
+    let message = message.as_str();
     let data = cx.cons(path, Value::NIL);
     let message = cx.string(message);
     let data = cx.cons(message, data);
@@ -54,6 +52,16 @@ pub(super) fn containing(path: &std::path::Path) -> std::borrow::Cow<'_, std::pa
     }
     #[cfg(windows)]
     { std::borrow::Cow::Borrowed(path.parent().unwrap_or(path)) }
+}
+
+/// Whether what MODE asks of PATH holds of its name too: on Windows a file
+/// is run only when named as a program is (`host::runs_by_name`), as GNU's
+/// `is_exec` there; a directory is passed. On Unix the right alone says it.
+pub(super) fn runs(path: &std::path::Path, mode: i32) -> bool {
+    #[cfg(windows)]
+    { mode != crate::host::X_OK || crate::host::runs_by_name(path) || crate::host::probe(crate::host::Probe::IsDir, path) }
+    #[cfg(unix)]
+    { let _ = (path, mode); true }
 }
 
 /// File names decode as UTF-8 only; other file-name codings are refused.
@@ -312,7 +320,7 @@ fn completion_candidates(cx: &mut Leaf<'_>, file: Value, path: &std::path::Path,
             if probe.last() != Some(&b'/') { probe.push(b'/'); }
             probe.extend_from_slice(&os_name);
             probe.push(b'/');
-            crate::host::file_path(probe).is_ok_and(|probe| cx.filesave_access(probe.as_os_str(), libc::F_OK).is_ok())
+            crate::host::file_path(probe).is_ok_and(|probe| cx.filesave_access(probe.as_os_str(), crate::host::F_OK).is_ok())
         });
         let matched = !regexps || {
             if matcher.is_none() {

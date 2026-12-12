@@ -63,7 +63,7 @@ pub(crate) use env::RUNTIME_EPOCH;
 pub use error::{c_error, c_number, error_text, words};
 
 pub use fs::{
-    DirEntry, FsUsage, Ids, Input, OpenOptions, Probe, ReadDir, absolute, access, canonicalize, chmod, clone_file, close_file, create_dir,
+    DirEntry, FsUsage, Ids, Input, OpenOptions, Probe, ReadDir, absolute, access, canonicalize, chmod, clone_file, close_file, create_dir, private_file,
     create_dir_all, entry_type, fchown, file_metadata, hard_link, inotify_add_watch, inotify_init, inotify_read, inotify_rm_watch, metadata,
     names_working_directory, open_input, open_output, probe, read_dir, read_file, read_link, read_to_string, remove_dir, remove_file, rename,
     rename_noreplace, set_times, statvfs, symlink, symlink_metadata, sync_all, sync_dir, temp_file, truncate, write,
@@ -76,7 +76,10 @@ pub use fs::{NO_FOLLOW, access_rules, case_sensitive, set_access_rules, set_umas
 #[cfg(unix)]
 pub use identity::{egid, euid, gid, uid};
 #[cfg(windows)]
-pub use identity::{Account, FileId, HeldDir, Sid, file_id, hold_private_dir, me, own_account, owner, private, same_file};
+pub use identity::{
+    Account, Facts, FileId, FileKind, HeldDir, Sid, facts, file_id, hold_private_dir, me, name_of, own_account, owner, private, runs_by_name,
+    same_file,
+};
 
 #[cfg(windows)]
 pub use clock::{RandomSource, random_source};
@@ -231,6 +234,66 @@ pub(crate) fn os_string(bytes: &[u8]) -> Option<std::ffi::OsString> {
 pub(crate) fn os_string(bytes: &[u8]) -> Option<std::ffi::OsString> {
     use std::os::windows::ffi::OsStringExt;
     crate::host::file_names::units(bytes).map(|units| std::ffi::OsString::from_wide(&units))
+}
+
+/// The open flag that keeps `open_input` from waiting on a FIFO with no
+/// writer: `O_NONBLOCK` on Unix. Windows has no FIFO an open waits on.
+#[cfg(unix)]
+pub(crate) const NO_WAIT: i32 = libc::O_NONBLOCK;
+/// The open flag that keeps `open_input` from waiting on a FIFO with no
+/// writer: `O_NONBLOCK` on Unix. Windows has no FIFO an open waits on.
+#[cfg(windows)]
+pub(crate) const NO_WAIT: i32 = 0;
+
+/// `access`' modes, as POSIX numbers them on every system: whether the
+/// file is there; may be read; written; run, or a directory passed.
+pub(crate) const F_OK: i32 = 0;
+pub(crate) const R_OK: i32 = 4;
+pub(crate) const W_OK: i32 = 2;
+pub(crate) const X_OK: i32 = 1;
+
+/// Which file PATH names, links followed: its device and inode on Unix.
+///
+/// # Errors
+/// The stat's.
+// HOST(pure): a stat
+#[cfg(unix)]
+pub(crate) fn file_key(path: &std::path::Path) -> io::Result<(u64, u128)> {
+    use std::os::unix::fs::MetadataExt;
+    metadata(path).map(|meta| (meta.dev(), u128::from(meta.ino())))
+}
+
+/// Which file PATH names, links followed: its volume's serial number and
+/// its whole 128-bit number there (`file_id`), asked of the open file.
+///
+/// # Errors
+/// The open's; `Unsupported` where the file system numbers no files.
+// HOST(pure): a stat of one open file
+#[cfg(windows)]
+pub(crate) fn file_key(path: &std::path::Path) -> io::Result<(u64, u128)> {
+    use std::os::windows::fs::OpenOptionsExt;
+    // FILE_READ_ATTRIBUTES, and FILE_FLAG_BACKUP_SEMANTICS so a directory opens too.
+    let file = std::fs::OpenOptions::new().access_mode(0x80).share_mode(7).custom_flags(0x0200_0000).open(path)?;
+    file_id(&file).map(|id| (id.volume(), id.number()))
+}
+
+/// When META's file was last written, in seconds and nanoseconds since
+/// 1970: `mtime` on Unix.
+// HOST(pure): reads a stat in memory
+#[cfg(unix)]
+pub(crate) fn modified_time(meta: &std::fs::Metadata) -> (i64, i64) {
+    use std::os::unix::fs::MetadataExt;
+    (meta.mtime(), meta.mtime_nsec())
+}
+
+/// When META's file was last written, in seconds and nanoseconds since
+/// 1970: Windows's last write time, in steps of 100 nanoseconds.
+// HOST(pure): reads a stat in memory
+#[cfg(windows)]
+pub(crate) fn modified_time(meta: &std::fs::Metadata) -> (i64, i64) {
+    use std::os::windows::fs::MetadataExt;
+    let ticks = i64::try_from(meta.last_write_time()).unwrap_or(i64::MAX) - 116_444_736_000_000_000;
+    (ticks.div_euclid(10_000_000), ticks.rem_euclid(10_000_000) * 100)
 }
 
 /// PATH's Lisp name (`lisp_name`) as text, bytes that are no UTF-8

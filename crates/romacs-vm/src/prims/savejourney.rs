@@ -37,6 +37,7 @@ fn attribute_time(cx: &mut Leaf<'_>, seconds: i64, nanos: i64) -> std::result::R
     Ok(list)
 }
 
+#[cfg(unix)]
 fn file_mode_string(mode: u32) -> Vec<u8> {
     let mut out = b"----------".to_vec();
     out[0] = match mode & libc::S_IFMT { libc::S_IFDIR => b'd', libc::S_IFLNK => b'l', libc::S_IFCHR => b'c', libc::S_IFBLK => b'b', libc::S_IFIFO => b'p', libc::S_IFSOCK => b's', _ => b'-' };
@@ -96,8 +97,58 @@ fn attributes_expanded(cx: &mut Leaf<'_>, expanded: Value, saved: &[Value]) -> N
     Ok(Step::Done(native_attributes(cx, &path, id_format)?))
 }
 
+/// The attributes of the file PATH names on Windows, not following a link,
+/// in ID-FORMAT, all asked of the one open file (`host::facts`); nil when
+/// it cannot be opened. Owner and group are SIDs as text, or with a
+/// string ID-FORMAT the accounts' names where they have one; `S-1-0-0`,
+/// nobody, when the rules cannot be read. INODE is the file's whole
+/// 128-bit number, DEVICE its volume's serial number, nil where the file
+/// system numbers no files.
+/// CTIME is the last change of the file's data or facts, as Windows keeps
+/// it. MODES is `host::facts`' (its `?` where a right cannot be told).
+#[cfg(windows)]
+pub(super) fn native_attributes(cx: &mut Leaf<'_>, path: &std::path::Path, id_format: Value) -> Out {
+    let integer = cx.intern("integer");
+    let named = id_format != Value::NIL && id_format != integer;
+    let Ok(facts) = crate::host::facts(path) else { return Ok(Value::NIL) };
+    let file_type = match facts.kind {
+        crate::host::FileKind::Directory => Value::TRUE,
+        crate::host::FileKind::File => Value::NIL,
+        crate::host::FileKind::Link => match crate::host::read_link(path) {
+            Ok(target) => super::fileio::file_name_value(cx, &crate::host::lisp_name(target.as_os_str())),
+            Err(_) => return Ok(Value::NIL),
+        },
+    };
+    let links = cx.bigint(facts.links.into());
+    let uid = principal(cx, facts.owner.as_ref(), named);
+    let gid = principal(cx, facts.group.as_ref(), named);
+    let [accessed, modified, changed] = facts.times;
+    let atime = attribute_time(cx, accessed.0, accessed.1)?;
+    let mtime = attribute_time(cx, modified.0, modified.1)?;
+    let ctime = attribute_time(cx, changed.0, changed.1)?;
+    let size = cx.bigint(facts.size.into());
+    let mode = cx.make_string(facts.modes.into_bytes(), false);
+    let inode = facts.id.map_or(Value::NIL, |id| cx.bigint(id.number().into()));
+    let device = facts.id.map_or(Value::NIL, |id| cx.bigint(id.volume().into()));
+    let mut list = Value::NIL;
+    for value in [file_type, links, uid, gid, atime, mtime, ctime, size, mode, Value::TRUE, inode, device].into_iter().rev() { list = cx.cons(value, list); }
+    Ok(list)
+}
+
+/// An owner or group SID as `file-attributes` gives it on Windows: its text,
+/// or with NAMED the account's name where it has one. One that cannot be
+/// told is `S-1-0-0`, Windows's "nobody": a string, as GNU's contract has
+/// it, and never equal to any user's `romacs-user-id`.
+#[cfg(windows)]
+fn principal(cx: &mut Leaf<'_>, sid: Option<&crate::host::Sid>, named: bool) -> Value {
+    let Some(sid) = sid else { return cx.string("S-1-0-0") };
+    let text = if named { crate::host::name_of(sid).unwrap_or_else(|| sid.to_string()) } else { sid.to_string() };
+    cx.string(&text)
+}
+
 /// The attributes of the file PATH names, not following a symlink, in
 /// ID-FORMAT; nil when it cannot be examined.
+#[cfg(unix)]
 pub(super) fn native_attributes(cx: &mut Leaf<'_>, path: &std::path::Path, id_format: Value) -> Out {
     use std::os::unix::fs::MetadataExt;
     let integer = cx.intern("integer");

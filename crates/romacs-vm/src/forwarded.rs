@@ -1194,7 +1194,7 @@ impl Forwarded {
 /// buffer's Lisp locals (`local_vars.rs`), and the string `buffer-name`
 /// gives (`Vm::buffer_name_of`).
 #[derive(Clone, Default, romacs_snapshot::Snapshot)]
-pub(crate) struct PerBuffer(Vec<Option<Value>>, pub(crate) VisitedModtime, Option<(u64, u64)>, Option<Vec<u8>>, Option<Value>, Option<Value>, LocalVars, Option<Value>);
+pub(crate) struct PerBuffer(Vec<Option<Value>>, pub(crate) VisitedModtime, Option<(u64, u128)>, Option<Vec<u8>>, Option<Value>, Option<Value>, LocalVars, Option<Value>);
 impl PerBuffer {
     /// How many per-buffer variables it has a slot for, each at its
     /// forwarded place (`Fwd::Buffer`).
@@ -1212,10 +1212,8 @@ pub(crate) enum VisitedModtime {
     Known { seconds: i64, nanos: i64, size: Option<u64> },
 }
 
-pub(crate) fn file_identity(path: impl AsRef<std::path::Path>) -> Option<(u64, u64)> {
-    use std::os::unix::fs::MetadataExt;
-    let metadata = crate::host::metadata(path).ok()?;
-    Some((metadata.dev(), metadata.ino()))
+pub(crate) fn file_identity(path: impl AsRef<std::path::Path>) -> Option<(u64, u128)> {
+    crate::host::file_key(path.as_ref()).ok()
 }
 
 impl PerBuffer {
@@ -1740,7 +1738,7 @@ impl Vm {
     /// Callers are leaf primitives: no collection occurs while Values are held.
     /// Each visit's `buffer-file-name' as host bytes (ENCODE_FILE), its
     /// identity and its saved truename.
-    pub(crate) fn file_visits(&self) -> Vec<(Value, Vec<u8>, Option<(u64, u64)>, Option<Vec<u8>>)> {
+    pub(crate) fn file_visits(&self) -> Vec<(Value, Vec<u8>, Option<(u64, u128)>, Option<Vec<u8>>)> {
         let Some(Fwd::Buffer(i)) = Forwarded::lookup("buffer-file-name") else { return Vec::new() };
         // In the buffer list's order, as get-file-buffer walks Vbuffer_alist.
         let mut buffers = self.buffer_order();

@@ -605,6 +605,18 @@ pub fn chmod(path: &CStr, mode: u32, nofollow: bool) -> io::Result<()> {
     crate::host_calls::counted("chmod", || side::chmod(path, mode, nofollow))
 }
 
+/// Whether the file PATH names, links followed, is this user's alone,
+/// asked of the one open file: owned by the effective user and open to
+/// nobody else (on Unix by its mode and access list; on Windows by its
+/// rules, SYSTEM and Administrators aside). Who owns it is not enough.
+///
+/// # Errors
+/// The open's and the queries': it cannot be told, which is never false.
+// HOST(pure): a stat of one open file
+pub fn private_file(path: &Path) -> io::Result<bool> {
+    crate::host_calls::counted("private", || side::private_file(path))
+}
+
 /// renameat2 with RENAME_NOREPLACE: EEXIST rather than replace TO.
 // HOST(escape): a rename or delete others see
 pub fn rename_noreplace(from: &CStr, to: &CStr) -> io::Result<()> {

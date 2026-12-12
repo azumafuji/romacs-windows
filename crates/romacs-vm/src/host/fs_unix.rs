@@ -73,6 +73,17 @@ pub(super) fn clone_file(dest: &File, source: &File) -> bool {
     false
 }
 
+/// Whether what PATH names, links followed, is this user's alone, asked of
+/// the open file: the effective user owns it, its mode gives its group and
+/// others nothing, and no access list gives anyone more (`has_acl`).
+#[expect(clippy::verbose_bit_mask, reason = "the group's and others' bits, as a mode is written in octal")]
+pub(super) fn private_file(path: &Path) -> io::Result<bool> {
+    use std::os::unix::fs::MetadataExt;
+    let file = File::open(path)?;
+    let meta = file.metadata()?;
+    Ok(meta.uid() == super::super::euid() && meta.mode() & 0o077 == 0 && !has_acl(&file))
+}
+
 /// Unix makes any name a path can hold.
 #[expect(clippy::unnecessary_wraps, reason = "Windows refuses some names")]
 pub(super) fn creatable(_: &Path) -> io::Result<()> {
