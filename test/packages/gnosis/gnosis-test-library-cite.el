@@ -16,6 +16,7 @@
 (require 'gnosis-links)
 (require 'gnosis-export-import)
 (require 'gnosis-lecture)
+(require 'gnosis-inbox)
 (require 'gnosis-review)
 (require 'gnosis-library)
 (require 'gnosis-library-cite)
@@ -150,6 +151,65 @@
                   ((symbol-function 'read-number) (lambda (&rest _) 9)))
           (call-interactively #'gnosis-library-cite-insert))
         (should (equal (buffer-string) (gnosis-library-citation id 9)))))))
+
+;;; Refusals
+
+(ert-deftest gnosis-test-cite-read-refuses-empty-selection ()
+  "Empty input at the source prompt refuses before asking for a page."
+  (gnosis-test-cite--with-vault
+    (gnosis-test-cite--source)
+    (with-temp-buffer
+      (org-mode)
+      (cl-letf (((symbol-function 'completing-read) (lambda (&rest _) ""))
+                ((symbol-function 'read-number)
+                 (lambda (&rest _) (error "Page asked after an empty selection"))))
+        (should-error (call-interactively #'gnosis-library-cite-insert) :type 'user-error))
+      (should (equal (buffer-string) "")))))
+
+(ert-deftest gnosis-test-cite-citation-refuses-bad-id ()
+  "A citation needs a source ID a link path can hold."
+  (gnosis-test-cite--with-vault
+    (gnosis-test-cite--source)
+    (should-error (gnosis-library-citation nil 1) :type 'user-error)
+    (should-error (gnosis-library-citation "a:b" 1) :type 'user-error)
+    (should-error (gnosis-library-citation "" 1) :type 'user-error)))
+
+(ert-deftest gnosis-test-cite-org-skips-malformed-citation ()
+  "A citation path with a single colon is not indexed as a source link."
+  (dolist (link '((:type "fuzzy" :path "gnosis-cite:foo:bar")
+                  (:type "gnosis-cite" :path "foo:bar")))
+    (should-not (gnosis-org--link-target-id (org-element-create 'link link))))
+  (should (equal (gnosis-org--link-target-id
+                  (org-element-create 'link '(:type "gnosis-cite" :path "foo")))
+                 "foo")))
+
+;;; Inbox approval
+
+(defun gnosis-test-cite--inbox-entry (source page parathema)
+  "Return a lecture inbox entry for SOURCE at PAGE whose draft has PARATHEMA."
+  (list :kind "lecture" :source source :page page
+        :thema (list "NEW" "basic" "Question" '("") '("Answer") parathema '("t"))))
+
+(ert-deftest gnosis-test-cite-inbox-cites-catalogued-source-once ()
+  "Approval cites a catalogued source by ID, unless the draft already cites it."
+  (gnosis-test-cite--with-vault
+    (let* ((id (gnosis-test-cite--source))
+           (file (plist-get (gnosis-library-source id) :file))
+           (citation (gnosis-library-citation id 4))
+           (other (gnosis-test-cite--doc "notes.pdf")))
+      (should (equal (nth 5 (gnosis-inbox--effective-thema
+                             (gnosis-test-cite--inbox-entry file 4 "Why.")))
+                     (concat "Why.\n\n- Source: " citation)))
+      ;; A draft citing the source, at any page, gains no second link.
+      (dolist (cited (list citation (gnosis-library-citation id 9)
+                           (format "[[gnosis-cite:%s]]" id)))
+        (should (equal (nth 5 (gnosis-inbox--effective-thema
+                               (gnosis-test-cite--inbox-entry file 4 cited)))
+                       cited)))
+      ;; An uncatalogued source keeps its path citation.
+      (should (equal (nth 5 (gnosis-inbox--effective-thema
+                             (gnosis-test-cite--inbox-entry other 2 "")))
+                     (concat "- Source: " (gnosis-lecture--citation other 2)))))))
 
 ;;; Registration before the library loads
 
