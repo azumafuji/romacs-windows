@@ -800,6 +800,8 @@ fn main() {
         // So nothing touches it concurrently.
         unsafe { std::env::set_var("RADV_PERFTEST", perftest) };
     }
+    let isolate = std::env::args_os().nth(1).is_some_and(|arg| arg == "--isolate");
+    romacs_vm::set_document_host(Box::new(documents::Host::new(isolate)));
     // Its workers, and itself as one, are this build (`ROMACS_BUILD_ID`,
     // build.rs): a worker whose hello names another is refused.
     romacs_vm::isolate_set_build_id(env!("ROMACS_BUILD_ID"));
@@ -818,13 +820,6 @@ fn main() {
     romacs_vm_gui::watchdog::flush();
     exit::finish(end)
 }
-
-fn register_engines(argv: &[String]) {
-    let isolate = argv.first().is_some_and(|arg| arg == "--isolate");
-    romacs_vm::set_document_host(Box::new(documents::Host::new(isolate)));
-    grammars::register();
-}
-
 /// The session's end, when this process ran one.
 fn run() -> Result<Option<exit::Exit>, String> {
     // `--server NAME': a client of that server (client.rs), not a session.
@@ -833,7 +828,7 @@ fn run() -> Result<Option<exit::Exit>, String> {
     if argv.first().map(String::as_str) == Some("--server-exited") { std::process::exit(client::exited(&argv)); }
     if argv.first().map(String::as_str) == Some("--restart-supervise") { std::process::exit(restart::supervise(&argv)); }
     romacs_vm::host::catch_user_signals().map_err(|e| format!("user signals: {e}"))?;
-    register_engines(&argv);
+    grammars::register();
     // Fontconfig's configuration loads and the bundled fonts register on a
     // helper while the window and the world open; each font resolver waits
     // for them (`bundled_fonts::bundled_fonts_registered`).
