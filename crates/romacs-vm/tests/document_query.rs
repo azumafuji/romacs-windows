@@ -232,11 +232,11 @@ fn an_inhibited_budget_wakes_the_wait_only_once() {
     let _serial = serial();
     let mut vm = vm();
     let id = TurnId(7);
-    let step = vm.run_turn(id, r#"(condition-case nil
-        (let ((inhibit-quit t))
-          (romacs--call-deadline 8 100)
-          (romacs-document-query "gate:inhibited" nil '(info)))
-        (quit nil))"#).unwrap();
+    let step = vm.run_turn(id, r#"(let ((inhibit-quit t))
+        (romacs--call-deadline 8 100)
+        (romacs-document-query "gate:inhibited" nil '(info))
+        (setq deferred-budget quit-flag quit-flag nil)
+        (romacs--call-deadline nil nil))"#).unwrap();
     let Step::Waiting(Wait::Poll { deadline: Some(due), .. }) = &step else { panic!("{step:?}") };
     std::thread::sleep(due.saturating_duration_since(std::time::Instant::now()));
     let step = vm.resume_turn(id, host_wait_or_due(&step)).unwrap();
@@ -244,7 +244,7 @@ fn an_inhibited_budget_wakes_the_wait_only_once() {
     assert!(matches!(step, Step::Waiting(Wait::Poll { deadline: None, .. })), "{step:?}");
     let mut step = step;
     while step != Step::Done { step = vm.resume_turn(id, host_wait(&step)).unwrap(); }
-    text(&mut vm, "(romacs--call-deadline nil nil)");
+    assert_eq!(text(&mut vm, "deferred-budget"), "t");
 }
 
 /// The host's side of a wait with a deadline: woken by its descriptor,
