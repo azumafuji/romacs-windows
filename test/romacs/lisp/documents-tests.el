@@ -368,6 +368,17 @@ database is not made, and the selected window and current buffer stay."
          (should (eq window (selected-window)))
          (should (eq current (current-buffer)))))))
 
+(ert-deftest documents-agent-picture-quit-removes-file ()
+  (let (path)
+    (cl-letf (((symbol-function 'romacs-agent-documents--query)
+               (lambda (_ query)
+                 (setq path (nth 3 query))
+                 (signal 'quit nil))))
+      (should (eq 'quit (condition-case nil (romacs-agent-documents--picture nil 1 200)
+                          (quit 'quit))))
+      (should (stringp path))
+      (should-not (file-exists-p path)))))
+
 (ert-deftest documents-agent-tools-read-a-file-without-visiting-it ()
   (documents-tests--with-pdf file
     (documents-tests--untouched file

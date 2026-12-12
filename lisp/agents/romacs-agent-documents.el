@@ -236,7 +236,7 @@ its file and (:width :height :area)."
   (let ((file (make-temp-file "romacs-page-" nil ".png")))
     (condition-case err
         (cons file (romacs-agent-documents--query source (list 'picture page width file rect)))
-      (error (delete-file file) (signal (car err) (cdr err))))))
+      ((error quit) (delete-file file) (signal (car err) (cdr err))))))
 
 (defun romacs-agent-documents--rect (arguments)
   "The area ARGUMENTS' rect names, (X0 Y0 X1 Y1) in points, or nil."
@@ -258,12 +258,14 @@ lines of words, each its text and box."
          (page (romacs-agent-documents--source-page source arguments))
          (rect (romacs-agent-documents--rect arguments))
          (width (max 100 (or (romacs-agent-documents--arg arguments "width") 1400)))
+         (label (romacs-agent-documents--label (romacs-agent-documents--labels source) page))
+         (lines (when (eq (romacs-agent-documents--arg arguments "words") t)
+                  (romacs-agent-documents--lines source page rect)))
          (made (romacs-agent-documents--picture source page width rect))
-         (answer (romacs-mcp--object "page" page "label" (romacs-agent-documents--label (romacs-agent-documents--labels source) page)
+         (answer (romacs-mcp--object "page" page "label" label
                                      "path" (car made) "width" (plist-get (cdr made) :width)
                                      "height" (plist-get (cdr made) :height) "area" (vconcat (plist-get (cdr made) :area)))))
-    (when (eq (romacs-agent-documents--arg arguments "words") t)
-      (puthash "lines" (romacs-agent-documents--lines source page rect) answer))
+    (when lines (puthash "lines" lines answer))
     answer))
 
 (defun romacs-agent-documents--ocr (source page labels)
