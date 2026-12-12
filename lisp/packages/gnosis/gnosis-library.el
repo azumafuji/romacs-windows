@@ -181,8 +181,11 @@ Names are upper case; empty values are left out."
 (defun gnosis-library--file-properties (node-file)
   "Return NODE-FILE's root drawer properties, reading it only when it changed.
 Return nil when NODE-FILE is unreadable."
-  (when-let* ((attributes (file-attributes node-file)))
-    (let ((stamp (cons (file-attribute-modification-time attributes)
+  (when-let* ((file (file-truename node-file))
+              ((file-regular-p file))
+              ((file-readable-p file))
+              (attributes (file-attributes file)))
+    (let ((stamp (list file (file-attribute-modification-time attributes)
                        (file-attribute-size attributes)))
           (cached (gethash node-file gnosis-library--cache)))
       (if (equal stamp (car cached))

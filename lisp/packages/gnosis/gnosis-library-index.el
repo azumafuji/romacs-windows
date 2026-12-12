@@ -53,7 +53,7 @@
         (if (equal stamp (cdr request))
             (isolate-await future)
           (gnosis-library--start key request))
-      (error (puthash key (error-message-string err) gnosis-library--jobs)))
+      (error (puthash key (cons (cdr request) (error-message-string err)) gnosis-library--jobs)))
     (run-hook-with-args 'gnosis-library-index-hook (cdr key))))
 
 (defun gnosis-library--start (key request)
@@ -95,12 +95,14 @@ request runs after the active job so an old index cannot overwrite it."
 (defun gnosis-library-index-error (id)
   "Return the last indexing error for source ID, if any."
   (let ((job (gethash (cons (gnosis-library--index-file) id) gnosis-library--jobs)))
-    (and (stringp job) job)))
+    (when (and (consp job)
+               (equal (car job) (gnosis-library--stamp (plist-get (gnosis-library-source id) :file))))
+      (cdr job))))
 
 (defun gnosis-library--status (stamp job old)
   (cond ((null stamp) 'missing)
-        ((stringp job) 'failed)
-        (job 'pending)
+        ((gnosis-library--job-p job) 'pending)
+        ((equal stamp (car-safe job)) 'failed)
         ((null old) 'unindexed)
         ((equal stamp old) 'ready)
         (t 'stale)))

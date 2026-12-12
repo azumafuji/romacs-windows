@@ -89,6 +89,8 @@
       (should (stringp (gnosis-library-index-error id)))
       (should-not (gnosis-library-search "page"))
       (gnosis-test-lecture--pdf "διάλεξη.pdf")
+      (should-not (gnosis-library-index-error id))
+      (should-not (eq 'failed (gnosis-library-index-status id)))
       (should (= 3 (isolate-await (gnosis-library-index id) 30)))
       (should-not (gnosis-library-index-error id))
       (should (eq 'ready (gnosis-library-index-status id))))))
