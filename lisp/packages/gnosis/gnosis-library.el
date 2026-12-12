@@ -26,6 +26,8 @@
 ;;   #+filetags: :library:anatomy:
 ;;
 ;; Notes go below, and links to the node are ordinary Gnosis backlinks.
+;; A node is a source only when it names its document; a relative path
+;; is read from the node file's directory.
 ;; The node index (nodes, node_tag) finds the sources, so the catalog
 ;; needs no table of its own; the drawer is read from disk, cached by
 ;; the node file's modification time.  The documents stay where they
@@ -203,8 +205,8 @@ ROW is (ID NODE-FILE TITLE TAGS)."
   (pcase-let ((`(,id ,node-file ,title ,tags) row))
     (append
      (list :id id
-           :file (when-let* ((file (cdr (assoc "LIBRARY_FILE" properties))))
-                   (expand-file-name file))
+           :file (expand-file-name (cdr (assoc "LIBRARY_FILE" properties))
+                                   (file-name-directory node-file))
            :title title)
      (cl-loop for (key . name) in (cdr gnosis-library--properties)
               for value = (cdr (assoc name properties))
@@ -229,10 +231,12 @@ With ID, only that source's.  A source is a root node with the library tag."
              collect (list id (expand-file-name file gnosis-nodes-dir) title tags))))
 
 (defun gnosis-library--sources-of (rows)
-  "Return the source plists of index ROWS whose node files are readable."
+  "Return the source plists of index ROWS whose nodes name a document.
+A library-tagged node without a LIBRARY_FILE property is an ordinary note."
   (cl-loop for row in rows
            for properties = (gnosis-library--file-properties (nth 1 row))
-           when properties collect (gnosis-library--source-plist row properties)))
+           when (assoc "LIBRARY_FILE" properties)
+           collect (gnosis-library--source-plist row properties)))
 
 (defun gnosis-library-sources ()
   "Return every library source as a plist, sorted by title.
