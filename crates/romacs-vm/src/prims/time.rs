@@ -429,14 +429,15 @@ fn numeric_zone(offset: i64) -> Zone {
 fn zone(cx: &mut Leaf<'_>, value: Value, seconds: i64) -> std::result::Result<Zone, Fault> {
     zone_rule(cx, value)?.at(seconds)
 }
-/// tzlookup: a zone fixed at one offset, or a TZif file's transitions.
-pub(crate) enum ZoneRule { Fixed(Zone), Posix(crate::posix_tz::PosixTz), Tzif(crate::tzfile::TzFile) }
+/// tzlookup: a zone fixed at one offset, a TZif file's transitions, or on Windows ICU's and Windows's (`host::ZoneTable`).
+pub(crate) enum ZoneRule { Fixed(Zone), Posix(crate::posix_tz::PosixTz), Tzif(crate::tzfile::TzFile), #[cfg(windows)] Windows(std::sync::Arc<crate::host::ZoneTable>) }
 impl ZoneRule {
     fn at(&self, seconds: i64) -> std::result::Result<Zone, Fault> {
         match self {
             ZoneRule::Fixed(zone) => Ok(zone.clone()),
             ZoneRule::Posix(tz) => Ok(posix_zone(tz.at(seconds))),
             ZoneRule::Tzif(file) => file.at(seconds).map(posix_zone).ok_or_else(|| Fault::Error("VM2 unsupported TZif rule or timestamp".into())),
+            #[cfg(windows)] ZoneRule::Windows(table) => { let crate::host::ZoneAt { offset, name, dst } = table.at(seconds); Ok(Zone { offset, name, dst }) }
         }
     }
 }
@@ -467,26 +468,24 @@ fn zone_rule(cx: &mut Leaf<'_>, value: Value) -> std::result::Result<std::sync::
         else if wall { None } else { Some(cx.string_text(value).map_err(|_| zone_fault(cx, value))?) };
     // tzset_internal: a leading colon is ignored.
     let rule = rule.map(|r| r.strip_prefix(':').map(str::to_owned).unwrap_or(r));
-    // With no rule the zone is /etc/localtime's: one stat a call sees the
-    // system's zone change, as a read of it each call did.
-    let file = if rule.is_none() { localtime_identity() } else { None };
+    // With no rule the zone is /etc/localtime's (Windows's setting): one stat
+    // (query) a call sees the system's zone change, as a read of it each call did.
+    let file = if rule.is_none() { crate::host::local_zone_identity() } else { None };
     if let Some(cached) = cx.cached_zone(rule.as_deref(), file) { return Ok(cached); }
     let zone = std::sync::Arc::new(read_zone(rule.as_deref())?);
     cx.cache_zone(rule, file, zone.clone());
     Ok(zone)
 }
 const LOCALTIME: &str = "/etc/localtime";
-/// /etc/localtime's modification time and inode, for `Vm::zone_cache`.
-fn localtime_identity() -> Option<(i64, i64, u64)> {
-    use std::os::unix::fs::MetadataExt;
-    crate::host::metadata(LOCALTIME).ok().map(|m| (m.mtime(), m.mtime_nsec(), m.ino()))
-}
 /// tzset_internal: the empty string is UTC; a readable zone file wins;
 /// with no file, nothing or the default file is UTC, and any other string
 /// is a POSIX rule.
 fn read_zone(rule: Option<&str>) -> std::result::Result<ZoneRule, Fault> {
     let utc = || ZoneRule::Fixed(Zone { offset: 0, name: "UTC".into(), dst: false });
     if rule == Some("") { return Ok(utc()); }
+    // Windows: a name ICU knows, or the system's zone; one that cannot be read is an error, never UTC.
+    #[cfg(windows)] { let zone = rule.map_or_else(|| crate::host::system_zone().map(Some), crate::host::named_zone);
+        if let Some(zone) = zone.map_err(|e| Fault::Error(format!("Time zone {} cannot be read: {}", rule.unwrap_or("of this computer"), crate::host::words(&e))))? { return Ok(ZoneRule::Windows(zone)); } }
     let path = match rule {
         None => std::path::PathBuf::from(LOCALTIME),
         Some(r) if r.starts_with('/') => std::path::PathBuf::from(r),

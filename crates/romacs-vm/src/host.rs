@@ -42,6 +42,10 @@ mod sys;
 #[cfg(windows)]
 #[path = "host/liveness_windows.rs"]
 mod liveness;
+// Time zones on Windows: ICU's past, Windows's own rules after it.
+#[cfg(windows)]
+#[path = "host/zone_windows.rs"]
+mod zone;
 
 pub use sys::Passwd;
 
@@ -91,6 +95,8 @@ pub use clock::{RandomSource, random_source};
 
 #[cfg(windows)]
 pub use liveness::{HeldLock, Liveness, LockText, hold_lock, lock_gone, lock_made_at, machine_name, make_lock, process_state, read_lock};
+#[cfg(windows)]
+pub use zone::{ZoneAt, ZoneTable, named_zone, system_zone};
 
 pub use inspect::{
     InspectAnswer, inspect_answer_since, inspect_enabled, inspect_generation, inspect_listen, inspect_pending, inspect_publish, inspect_raise,
@@ -294,6 +300,24 @@ pub(crate) fn modified_time(meta: &std::fs::Metadata) -> (i64, i64) {
     (meta.mtime(), meta.mtime_nsec())
 }
 
+/// The system's time zone, as a key for a cache of its rules
+/// (`Vm::zone_cache`): `/etc/localtime`'s modification time and inode.
+/// None where it cannot be read.
+// HOST(pure): a stat
+#[cfg(unix)]
+#[must_use]
+pub fn local_zone_identity() -> Option<(i64, i64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    metadata("/etc/localtime").ok().map(|m| (m.mtime(), m.mtime_nsec(), m.ino()))
+}
+/// The system's time zone, as a key for a cache of its rules
+/// (`Vm::zone_cache`): Windows's zone setting. None where it cannot be read.
+// HOST(pure): a system query
+#[cfg(windows)]
+#[must_use]
+pub fn local_zone_identity() -> Option<(i64, i64, u64)> {
+    zone::system_zone_identity().ok()
+}
 /// When META's file was last written, in seconds and nanoseconds since
 /// 1970: Windows's last write time, in steps of 100 nanoseconds.
 // HOST(pure): reads a stat in memory

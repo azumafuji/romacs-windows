@@ -6,7 +6,7 @@
 //! `Locale` is the only unsafe code here. glibc's locale objects
 //! (newlocale, `nl_langinfo_l`, `towlower_l`, `wcscoll_l`) have no safe crate:
 //! icu's collation is not glibc's, and `string-collate-lessp` answers in
-//! glibc's order.
+//! glibc's order. Windows has its own (`locale_info_windows.rs`).
 
 /// What `locale-info' asks for.
 pub(crate) enum Item { Codeset, Days, Months, Paper }
@@ -15,6 +15,13 @@ pub(crate) enum Item { Codeset, Days, Months, Paper }
 /// and height in millimeters.
 pub(crate) enum Info { Text(Vec<u8>), Texts(Vec<Vec<u8>>), Paper(i64, i64) }
 
+#[cfg(windows)]
+#[path = "locale_info_windows.rs"]
+mod windows;
+#[cfg(windows)]
+pub(crate) use windows::{collate, query};
+
+#[cfg(unix)]
 pub(crate) fn query(item: Item) -> Option<Info> {
     // setlocale keeps "C" for a locale the system does not have.
     let locale = Locale::new(libc::LC_ALL_MASK, c"").or_else(|_| Locale::new(libc::LC_ALL_MASK, c"C")).ok()?;
@@ -37,6 +44,7 @@ pub(crate) fn query(item: Item) -> Option<Info> {
 /// its first NUL as a wide string is, in LOCALE's collation (a locale name),
 /// else the environment's, as GNU's startup setlocale (LC_ALL, "") selects;
 /// IGNORE_CASE lowers both first (towlower). The error is GNU's message.
+#[cfg(unix)]
 pub(crate) fn collate(a: &[u32], b: &[u32], locale: Option<&std::ffi::CStr>, ignore_case: bool) -> Result<std::cmp::Ordering, String> {
     let mask = libc::LC_COLLATE_MASK | libc::LC_CTYPE_MASK;
     let name = locale.unwrap_or(c"");
@@ -59,14 +67,17 @@ pub(crate) fn collate(a: &[u32], b: &[u32], locale: Option<&std::ffi::CStr>, ign
 // SAFETY: these are glibc's own prototypes (wchar.h, wctype.h): wcscoll_l
 // takes two NUL-terminated wide strings and a locale, towlower_l a wide
 // character and a locale.
+#[cfg(unix)]
 unsafe extern "C" {
     fn wcscoll_l(a: *const libc::wchar_t, b: *const libc::wchar_t, locale: libc::locale_t) -> libc::c_int;
     fn towlower_l(c: u32, locale: libc::locale_t) -> u32;
 }
 
 /// A glibc locale object, never null, freed when dropped.
+#[cfg(unix)]
 struct Locale(libc::locale_t);
 
+#[cfg(unix)]
 impl Locale {
     /// newlocale(MASK, NAME): the categories of MASK from the locale NAME.
     fn new(mask: libc::c_int, name: &std::ffi::CStr) -> std::io::Result<Self> {
@@ -123,6 +134,7 @@ impl Locale {
     }
 }
 
+#[cfg(unix)]
 impl Drop for Locale {
     fn drop(&mut self) {
         // UNSAFE(no crate frees glibc locale objects: freelocale is a C call)
