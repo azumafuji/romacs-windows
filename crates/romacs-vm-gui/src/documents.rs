@@ -1,6 +1,7 @@
 //! The document engine (crates/romacs-documents) as the VM asks it
-//! (`romacs-document-query`): each question answered on the engine's
-//! threads, the caller waiting. Showing a document is the render thread's
+//! (`romacs-document-query`): each question, its open included, answered
+//! on a document worker of the VM's (romacs-vm's `document_host.rs`) while
+//! the asking turn is parked. Showing a document is the render thread's
 //! (romacs-display-runtime's `render_thread/documents.rs`).
 use romacs_display_protocol::document::{DocumentAnswer, DocumentQuery, LinkTarget, PageRect};
 use romacs_documents::{DocId, Engine, Target};
@@ -199,6 +200,7 @@ fn picture(
     let send = Box::new(move |pixels| { let _ = sender.send(pixels); });
     let handle = engine.render_with_limit(job, Some(PICTURE_MAX_EDGE), send);
     let pixels = recv_cancellable(&receiver, &|| handle.cancel(), cancelled, PICTURE_POLL, PICTURE_MAX_POLLS)?;
+    if cancelled() { return Err(DocumentHostError::Cancelled); }
     write_png(&pixels, file).map_err(DocumentHostError::Failed)?;
     Ok((pixels.width, pixels.height, pixels.area))
 }

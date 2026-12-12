@@ -39,6 +39,9 @@ pub(super) struct Turns {
     /// Waiting turns resumed after a fallback block saw them ready: how many,
     /// and the total and longest time from ready to resumed.
     buried: (u64, std::time::Duration, std::time::Duration),
+    /// The document questions turns' waits park on (prim/leaf/document.rs),
+    /// given up with the VM.
+    pub(super) documents: crate::document_host::Waits,
 }
 
 impl Turns {

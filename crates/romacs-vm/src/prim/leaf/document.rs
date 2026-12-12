@@ -3,7 +3,8 @@
 //! (`crate::document_host`). Lisp's values are checked and turned into the
 //! protocol's here; answers come back as plain lists.
 use super::{Fault, Leaf, Value};
-use crate::prim::Out;
+use crate::prim::{Next, Out, Step};
+use crate::quit::{Quit, WaitRecord};
 use romacs_display_protocol::document::{DocumentAnswer, DocumentChange, DocumentFit, DocumentMark, DocumentQuery, LinkTarget, PageRect};
 
 type R<T> = std::result::Result<T, Fault>;
@@ -112,24 +113,61 @@ impl Leaf<'_> {
         self.document_update(id, DocumentChange::Background(color))
     }
 
-    /// `romacs-document-query` PATH PASSWORD QUERY.
-    pub(crate) fn document_query(&mut self, path: Value, password: Value, query: Value) -> Out {
+    /// `romacs-document-query` PATH PASSWORD QUERY: the question, open
+    /// included, answered on a document worker (`document_host::start`)
+    /// while the turn parks on its ticket (`Step::Park`), so other turns
+    /// run meanwhile; where the engine may not park, the same wait is made
+    /// in place. An isolate worker, which must hold no thread and is off
+    /// the main VM already, asks in place.
+    pub(crate) fn document_query(&mut self, path: Value, password: Value, query: Value) -> Next {
         let path = self.string_text(path)?;
         let password = if password == Value::NIL { None } else { Some(self.string_text(password)?) };
         let query = self.doc_query(query)?;
+        if self.vm.isolate_has_parent() {
+            return self.document_query_in_place(&path, password.as_deref(), query).map(Step::Done);
+        }
+        let ticket = crate::document_host::start(path, password, query).map_err(|err| self.document_host_fault(err))?;
+        let id = self.vm.owner_turns.documents.keep(ticket);
+        self.document_round(id)
+    }
+
+    /// The query asked on this thread, as an isolate worker asks it.
+    fn document_query_in_place(&mut self, path: &str, password: Option<&str>, query: DocumentQuery) -> Out {
         let answer = self.quittable(|cx| {
             let stop = cx.native_stop();
-            match crate::document_host::query(&path, password.as_deref(), query.clone(), &|| stop.due()) {
+            match crate::document_host::query(path, password, query.clone(), &|| stop.due()) {
                 Ok(answer) => Ok(answer),
                 Err(crate::document_host::DocumentHostError::Cancelled) => {
                     cx.native_poll()?;
-                    crate::document_host::query(&path, password.as_deref(), query, &|| false)
-                        .map_err(|err| cx.document_host_fault(err))
+                    crate::document_host::query(path, password, query, &|| false).map_err(|err| cx.document_host_fault(err))
                 }
                 Err(err) => Err(cx.document_host_fault(err)),
             }
         })?;
         Ok(self.doc_answer(answer))
+    }
+
+    /// A round of the wait for query ID: a quit taken gives it up, an
+    /// answer in ends it, else a park on its ticket, quittable where a
+    /// quit can be taken (else it would wake for a press it cannot take).
+    fn document_round(&mut self, id: u64) -> Next {
+        if let Err(fault) = self.vm.quit_fault() {
+            self.vm.owner_turns.documents.give_up(id);
+            return Err(fault);
+        }
+        if let Some(answer) = self.vm.owner_turns.documents.answer(id) {
+            return answer.map(|answer| Step::Done(self.doc_answer(answer))).map_err(|err| self.document_host_fault(err));
+        }
+        let Some(fd) = self.vm.owner_turns.documents.fd(id) else {
+            return Err(error("Document query lost its ticket"));
+        };
+        let [_, inhibit, _] = self.vm.quit_variables();
+        let active = inhibit == Value::NIL && self.vm.native_quit_reached();
+        let quit = if active { Quit::Due } else { Quit::Never };
+        let id_value = Value::integer(i64::try_from(id).map_err(|_| error("Document query ids exhausted"))?).map_err(Fault::Error)?;
+        let saved = self.step_vec(&[id_value]);
+        let wait = WaitRecord::child(vec![(fd, libc::POLLIN)], None, quit, active).at("document");
+        Ok(Step::Park { wait: Box::new(wait), then: document_polled, saved })
     }
 
     fn document_host_fault(&mut self, err: crate::document_host::DocumentHostError) -> Fault {
@@ -270,6 +308,17 @@ impl Leaf<'_> {
         };
         self.cons(rect, tail)
     }
+}
+
+/// Query ID's park woke: its answer is in, a press woke it, or the wait
+/// failed.
+fn document_polled(cx: &mut Leaf<'_>, woke: Value, saved: &[Value]) -> Next {
+    let id = saved[0].integer_value().and_then(|n| u64::try_from(n).ok()).ok_or_else(|| error("Document query lost its ticket"))?;
+    if let Err(errno) = crate::park::woke_events(cx, woke) {
+        cx.vm.owner_turns.documents.give_up(id);
+        return Err(cx.file_errno("Waiting for the document engine", &std::io::Error::from_raw_os_error(errno)));
+    }
+    cx.document_round(id)
 }
 
 fn doc_natural(n: u32) -> Value {
