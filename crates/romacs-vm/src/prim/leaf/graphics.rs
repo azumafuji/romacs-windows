@@ -211,7 +211,7 @@ impl Leaf<'_> {
         let native = self.vm.top_geometry(self.vm.top_frame(frame)).map_err(Fault::Error)?;
         let ws = &self.vm.window_state;
         let stamp = [self.vm.frame(frame).map_err(Fault::Error)?.id, self.vm.display_state.face_revision, self.vm.display_state.version,
-                     u64::from(ws.line), u64::from(ws.column), u64::from(native.width), u64::from(native.height), u64::from(ws.device_scale.to_bits())];
+                     u64::from(ws.line), u64::from(ws.column), u64::from(native.width), u64::from(native.height), u64::from(native.device_scale.to_bits())];
         if let Some(env) = self.vm.images.env(&stamp) { return Ok(env); }
         let env = self.image_env_fresh(frame)?;
         self.vm.images.keep_env(stamp, env.clone());
@@ -247,7 +247,7 @@ impl Leaf<'_> {
         });
         let (font_ascent, font_descent) = font.map_or((i64::from(line), 0), |f| (f.ascent, f.descent));
         let frame = self.vm.frame(frame).map_err(Fault::Error)?.id;
-        let device_scale = self.vm.window_state.device_scale;
+        let device_scale = native.device_scale;
         Ok(ImageEnv { frame, foreground, background, font_size, font_height, font_width, font_family, font_ascent, font_descent, device_scale,
                       column, line, frame_pixels })
     }

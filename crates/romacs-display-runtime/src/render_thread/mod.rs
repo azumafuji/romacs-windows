@@ -34,6 +34,7 @@ mod legacy_frame_admission_test;
 mod lifecycle;
 mod media;
 mod models;
+mod monitors;
 mod documents;
 mod page_scenes;
 mod pointer_capture;

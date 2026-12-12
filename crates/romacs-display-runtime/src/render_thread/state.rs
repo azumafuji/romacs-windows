@@ -118,16 +118,9 @@ pub(super) struct RenderApp {
     pub(super) stats_lines: super::frame_stats::StatsLines,
     /// The evaluator's busy indicator (busy_toast.rs).
     pub(super) busy_toast: super::busy_toast::BusyToast,
-    /// How far the last scene from the evaluator got (`draw_fresh_scene').
-    pub(super) scene: SceneDraw,
-
     pub(super) requested_visual_config: VisualConfig,
 
     pub(super) frame_windows: GuiFrameWindowManager,
-    /// The child frames the last paint scene showed (core-free hosts).
-    pub(super) scene_children: Vec<u64>,
-
-
     pub(super) lifecycle_flags: RenderLifecycle,
     /// Demand-driven frame scheduler: owns per-window redraw coalescing and
     /// wake deadlines (frame scheduling plan, Stage 2).
@@ -276,10 +269,8 @@ impl RenderApp {
             key_repeats: super::key_repeat::KeyRepeats::default(),
             stats_lines: super::frame_stats::StatsLines::default(),
             busy_toast: super::busy_toast::BusyToast::default(),
-            scene: SceneDraw::Drawn,
             requested_visual_config,
             frame_windows,
-            scene_children: Vec::new(),
             lifecycle_flags: RenderLifecycle::new(),
             frame_coordinator: super::frame_sched::FrameCoordinator::new(),
             models: romacs_renderer_wgpu::model::ModelStore::new(),

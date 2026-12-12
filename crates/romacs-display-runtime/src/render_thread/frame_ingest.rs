@@ -13,14 +13,16 @@ struct CursorSyncOutcome {
 impl RenderApp {
     pub(super) fn ingest_paint(&mut self, scene: crate::thread_comm::PaintScene) {
         let crate::thread_comm::PaintScene { root: mut frame, children, text_animations, input } = scene;
-        if self.frame_windows.primary_window().and_then(|window| window.lifecycle.native())
-            .is_some_and(|native| !native.composites_alpha())
-        {
+        // Startup paints name the initial frame before the adoption command arrives.
+        let root = frame.frame_placement.frame().get();
+        let id = if root == crate::paint_host::INITIAL_FRAME && self.frame_windows.primary_frame_id().is_none() {
+            0
+        } else { root };
+        let Some(window) = self.frame_windows.get_mut(id) else { return };
+        if window.lifecycle.native().is_some_and(|native| !native.composites_alpha()) {
             frame.background_alpha = 1.0;
         }
-        let current = self.frame_windows.primary_window().and_then(|window| {
-            window.render.compositor.current_frame.as_ref()
-        });
+        let current = window.render.compositor.current_frame.as_ref();
         if crate::paint_host::validate_frame(&frame).is_err()
             || crate::paint_host::validate_children(&frame, &children).is_err()
             || current.is_some_and(|current| {
@@ -36,38 +38,32 @@ impl RenderApp {
         );
         // The frame names the animations drawn over it: the last frame's
         // are gone with it.
-        if let Some(window) = self.frame_windows.primary_window_mut() {
-            window.render.compositor.text_animations.replace(text_animations);
-        }
-        self.ingest_primary_paint(frame);
-        // The scene's children replace the last scene's: one gone is removed.
+        window.render.compositor.text_animations.replace(text_animations);
+        // A key's effect stays in every newer scene of this window until drawn.
+        let carried = matches!(window.scene, super::state::SceneDraw::Arrived { input: true });
+        window.scene = super::state::SceneDraw::Arrived { input: input || carried };
         let shown: Vec<u64> = children.iter().map(|c| c.frame_placement.frame().get()).collect();
-        for gone in std::mem::take(&mut self.scene_children) {
+        for gone in std::mem::take(&mut window.scene_children) {
             if !shown.contains(&gone) {
-                self.remove_child_frame(gone);
+                window.remove_child_frame(gone);
             }
         }
+        window.scene_children = shown;
+        self.ingest_root(id, frame);
         for child in children {
-            // A child removed by an earlier scene is marked hidden; this
-            // scene shows it again.
-            self.frame_windows.show_child_frame_in_top_level_windows(child.frame_placement.frame().get());
-            self.update_primary_child(child);
+            self.update_child(id, child);
         }
-        self.scene_children = shown;
-        // A key's effect stays in every newer scene until one draws.
-        let carried = matches!(self.scene, super::state::SceneDraw::Arrived { input: true });
-        self.scene = super::state::SceneDraw::Arrived { input: input || carried };
     }
 
-    fn ingest_primary_paint(&mut self, frame: romacs_display_protocol::frame_glyphs::FrameGlyphBuffer) {
+    fn ingest_root(&mut self, id: u64, frame: romacs_display_protocol::frame_glyphs::FrameGlyphBuffer) {
         let frame_id = frame.frame_placement.frame();
         let face_transition = self.render_policy.face_transition();
-        if let Some(primary_frame) = self
+        if let Some(root) = self
             .frame_windows
-            .primary_window_mut()
+            .get_mut(id)
             .map(|ws| &mut ws.render)
         {
-            let transitions = &mut primary_frame.compositor.face_transitions;
+            let transitions = &mut root.compositor.face_transitions;
             match face_transition {
                 Some(duration) => {
                     let now = romacs_display_protocol::frame_time::observe_platform_now().into_instant();
@@ -75,7 +71,7 @@ impl RenderApp {
                 }
                 None => transitions.settle(),
             }
-            let presentation = Self::ingest_top_level_render_frame(primary_frame, frame);
+            let presentation = Self::ingest_top_level_render_frame(root, frame);
             if let Some(activated) = presentation {
                 self.comms.send_input(
                     crate::thread_comm::InputEvent::PresentationActivated {
@@ -87,12 +83,12 @@ impl RenderApp {
         }
     }
 
-    /// Install or update FRAME, a child of the primary frame, in the
-    /// primary window: its open, resize and drift animations, and the
+    /// Install or update FRAME in its parent's window: its open, resize and drift animations, and the
     /// presentation events its activation or discard owes the producer.
-    fn update_primary_child(&mut self, frame: romacs_display_protocol::frame_glyphs::FrameGlyphBuffer) {
+    fn update_child(&mut self, parent: u64, frame: romacs_display_protocol::frame_glyphs::FrameGlyphBuffer) {
         let frame_id = frame.frame_placement.frame();
-        if let Some(ws) = self.frame_windows.primary_window_mut() {
+        if let Some(ws) = self.frame_windows.get_mut(parent) {
+            ws.show_child_frame(frame_id.get());
             let old_presentation = ws
                 .render
                 .compositor
@@ -167,27 +163,15 @@ impl RenderApp {
         render.compositor.current_frame.as_ref().is_some_and(|frame| frame.cursor_blinked_off)
     }
 
-    /// Tick the child frames' liveness counter and resync the primary frame's cursor
-    /// and IME anchor, once per loop wake. Frames arrive through
-    /// [`Self::ingest_paint`].
+    /// Reconcile each window's cursor and IME anchor with its scene.
     pub(super) fn refresh_frame_state(&mut self) {
         self.frame_windows.tick_top_level_child_frames();
-        if let Some(primary_frame) = self
-            .frame_windows
-            .primary_window_mut()
-            .map(|ws| &mut ws.render)
-        {
-            let cursor_sync = Self::sync_render_cursor(primary_frame);
-            let blinked_off = Self::cursor_blinked_off(primary_frame);
-            if let Some(cursor_sync) = cursor_sync {
-                self.update_ime_cursor_area_if_needed(&cursor_sync.target);
-            } else if !blinked_off {
-                if let Some(window_state) = self.frame_windows.primary_window_mut() {
-                    window_state.reset_ime_cursor_area()
-                };
-                if let Some(ws) = self.frame_windows.primary_window_mut() {
-                    ws.render.clear_ime_preedit()
-                };
+        for window in self.frame_windows.windows.values_mut() {
+            if let Some(sync) = Self::sync_render_cursor(&mut window.render) {
+                Self::update_frame_window_ime_cursor_area_if_needed(window, &sync.target);
+            } else if !Self::cursor_blinked_off(&window.render) {
+                window.reset_ime_cursor_area();
+                window.render.clear_ime_preedit();
             }
         }
     }

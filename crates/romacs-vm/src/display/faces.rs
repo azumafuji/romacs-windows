@@ -37,6 +37,10 @@ pub(crate) struct FaceTable {
     /// Which table this is: a window's text is laid out again when its
     /// buffer's remapping makes it another.
     pub(crate) id: u64,
+    /// The top-level frame whose faces it realizes, by id: that frame's own
+    /// lface vectors, whatever frame is selected when a face is first
+    /// shown; 0 for none (a VM without windows).
+    pub(crate) frame: u64,
     /// The host row height of its default face (the row floor), once asked.
     // CELL(Plain)
     pub(super) floor: std::cell::Cell<Option<(u64, u32)>>,
@@ -256,16 +260,35 @@ impl Vm {
         merged.insert(value.0, handle);
         handle
     }
-    /// The frame whose faces the display paints: a child frame shows its
-    /// top-level frame's (VM2-CHILD-FRAME), and the selected frame's
-    /// top-level frame is the one painted.
-    fn painted_frame(&self) -> Value {
-        self.selected_top_frame()
+    /// The top-level frame whose faces the display paints, by id: the one
+    /// `frame_snapshot_of` freezes while it does (`painting_frame`), else
+    /// the selected frame's (a child frame shows its top-level frame's,
+    /// VM2-CHILD-FRAME); 0 before there is one.
+    pub(crate) fn painted_frame_id(&self) -> u64 {
+        self.display_state.painted.unwrap_or_else(|| self.frame(self.selected_top_frame()).map_or(0, |f| f.id))
     }
-    /// The lface vector FACE paints from, without touching the tables.
-    fn painted_lface(&self, face: Value) -> Option<Value> {
+    /// PAINT run with the top-level frame whose id is FRAME the painted
+    /// one (`painted_frame_id`), and the one before after it. Nothing is
+    /// selected: no Lisp sees it, and no hook runs.
+    pub(crate) fn painting_frame<R>(&mut self, frame: u64, paint: impl FnOnce(&mut Vm) -> R) -> R {
+        let outer = self.display_state.painted.replace(frame);
+        let painted = paint(self);
+        self.display_state.painted = outer;
+        painted
+    }
+    /// The top-level frame whose faces WINDOW's text paints in, by id: the
+    /// frame being frozen (`painting_frame`), as GNU paints a frame's glyphs
+    /// from its own face cache whatever window they show (a minibuffer
+    /// another frame lends); else the one WINDOW shows in.
+    fn window_painted_frame(&self, window: Value) -> u64 {
+        if let Some(painted) = self.display_state.painted { return painted; }
+        let top = self.window(window).ok().map(|w| self.top_frame(w.frame));
+        top.and_then(|top| self.frame(top).ok()).map_or_else(|| self.painted_frame_id(), |f| f.id)
+    }
+    /// The lface vector FACE paints from in FRAME, without touching the tables.
+    fn painted_lface(&self, frame: Value, face: Value) -> Option<Value> {
         let tables = self.names.get("#:vm2-frame-face-tables").map(|&slot| self.var(slot))?;
-        let local = self.eq_hash_get(tables, self.painted_frame())?;
+        let local = self.eq_hash_get(tables, frame)?;
         self.eq_hash_get(local, face)
     }
     /// The definition the lface vector LFACE of the face NAME holds. A value
@@ -297,8 +320,10 @@ impl Vm {
         def
     }
     /// Give VIEW the faces NAMES and all they inherit, read from the lface
-    /// vectors. What is known already is not read again.
-    pub(super) fn define_faces(&self, view: &mut LiveView, names: Vec<std::sync::Arc<str>>) {
+    /// vectors of the top-level frame whose id is FRAME. What is known
+    /// already is not read again.
+    pub(super) fn define_faces(&self, view: &mut LiveView, frame: u64, names: Vec<std::sync::Arc<str>>) {
+        let frame = self.frame_of_id(frame).ok();
         let mut work = names;
         while let Some(name) = work.pop() {
             if view.known(&name) { continue; }
@@ -309,7 +334,7 @@ impl Vm {
                 work.push(alias);
                 continue;
             }
-            match symbol.and_then(|s| self.painted_lface(s)) {
+            match symbol.zip(frame).and_then(|(s, frame)| self.painted_lface(frame, s)) {
                 Some(lface) => {
                     let def = self.lface_definition(&name, lface);
                     work.extend(def.inherit().unwrap_or(&[]).iter().cloned());
@@ -332,14 +357,15 @@ impl Vm {
             }
         }
     }
-    /// A table of `default' under REMAP, the face height rounded as a font
-    /// rounds it first where ROUNDED: relative heights in a remapping
-    /// multiply what the frame shows (font.c POINT_TO_PIXEL, PIXEL_TO_POINT).
-    pub(super) fn face_table_for(&self, id: u64, remap: &std::sync::Arc<romacs_face::Remap>, rounded: bool) -> Result<FaceTable> {
+    /// A table of `default` under REMAP in the top-level frame whose id is
+    /// FRAME, the face height rounded as a font rounds it first where
+    /// ROUNDED: relative heights in a remapping multiply what the frame
+    /// shows (font.c POINT_TO_PIXEL, PIXEL_TO_POINT).
+    pub(super) fn face_table_for(&self, id: u64, frame: u64, remap: &std::sync::Arc<romacs_face::Remap>, rounded: bool) -> Result<FaceTable> {
         let mut view = LiveView::new(&self.display_state.base);
         let mut names = remap.names();
         names.push("default".into());
-        self.define_faces(&mut view, names);
+        self.define_faces(&mut view, frame, names);
         if rounded {
             view.bind(&romacs_face::Remap::empty()).map_err(|e| e.to_string())?;
             if let FaceSlot::Set(FaceValue::Height(romacs_face::Height::Absolute(height))) = view.realize("default").get(Attribute::Height) {
@@ -364,6 +390,7 @@ impl Vm {
             layered: Default::default(),
             view: std::cell::RefCell::new(view),
             id,
+            frame,
             floor: Default::default(),
             shown: std::cell::RefCell::default(),
         })
@@ -375,7 +402,7 @@ impl Vm {
         if let Some(known) = table.index.borrow().get(name) { return known.map(FaceHandle); }
         let handle = {
             let mut view = table.view.borrow_mut();
-            self.define_faces(&mut view, vec![name.into()]);
+            self.define_faces(&mut view, table.frame, vec![name.into()]);
             if !view.contains(name) { None }
             else if view.blank(name) { Some(0) }
             else {
@@ -397,7 +424,7 @@ impl Vm {
         if let Some(known) = table.over.borrow().get(base).and_then(|names| names.get(name)) { return known.map(FaceHandle); }
         let face = {
             let mut view = table.view.borrow_mut();
-            self.define_faces(&mut view, vec![base.into()]);
+            self.define_faces(&mut view, table.frame, vec![base.into()]);
             face_of_attrs(&view.realize_over(name, base), name).ok()
         };
         let handle = face.map(|face| table.add(face).0);
@@ -407,7 +434,7 @@ impl Vm {
     /// FACE_REF's face in TABLE, its faces read first.
     pub(super) fn realized_ref(&self, table: &FaceTable, face_ref: &romacs_face::FaceRef) -> romacs_face::Attrs {
         let mut view = table.view.borrow_mut();
-        self.define_faces(&mut view, face_ref.names());
+        self.define_faces(&mut view, table.frame, face_ref.names());
         view.realize_ref(face_ref)
     }
     /// The face table TABLE names.
@@ -431,33 +458,57 @@ impl Vm {
             table.showing(window, (own.id() == shown.table.id()).then_some(faces.len()));
         }
     }
-    /// The faces shown so far, with no remapping.
+    /// The faces shown so far in the painted frame (`painted_frame_id`),
+    /// with no remapping.
     pub(crate) fn display_faces(&mut self) -> Result<TableRef> {
-        if let Some(table) = &self.display_state.face_table
-            && self.table_serves(table) { return Ok(table.clone()); }
+        self.frame_faces(self.painted_frame_id())
+    }
+    /// The faces shown so far in the top-level frame whose id is FRAME,
+    /// with no remapping: each frame's own table, as a frame's faces may
+    /// differ from another's (`set-face-attribute` given a frame).
+    pub(crate) fn frame_faces(&mut self, frame: u64) -> Result<TableRef> {
+        let plain = &self.display_state.face_tables;
+        if let Some(at) = plain.iter().position(|table| self.display_state.table(table).frame == frame) {
+            let table = plain[at].clone();
+            if self.table_serves(&table) { return Ok(table); }
+            let full = self.display_state.face_tables.swap_remove(at);
+            self.display_state.release(full);
+        }
         self.display_state.table_ids += 1;
-        let id = self.display_state.table_ids;
-        let table = self.face_table_for(id, &romacs_face::Remap::empty(), false)?;
+        let table = self.face_table_for(self.display_state.table_ids, frame, &romacs_face::Remap::empty(), false)?;
         let table = self.display_state.adopt(table);
-        if let Some(full) = self.display_state.face_table.replace(table.clone()) { self.display_state.release(full); }
+        self.display_state.face_tables.push(table.clone());
         Ok(table)
+    }
+    /// READ over the painted frame's plain table (`painted_frame_id`), or
+    /// over a fresh one while it has none yet.
+    pub(super) fn with_painted_table<R>(&self, read: impl FnOnce(&FaceTable) -> R) -> Result<R> {
+        let frame = self.painted_frame_id();
+        let state = &self.display_state;
+        if let Some(table) = state.face_tables.iter().map(|table| state.table(table)).find(|table| table.frame == frame) {
+            return Ok(read(table));
+        }
+        Ok(read(&self.face_table_for(0, frame, &romacs_face::Remap::empty(), false)?))
     }
     /// The faces WINDOW shows BUFFER in: the plain table, or with the
     /// buffer's `face-remapping-alist' one realized through it (xfaces.c
     /// lookup_basic_face and get_lface_attributes remap every face, the
-    /// default one included), its `:filtered' faces as WINDOW's parameters
-    /// select them (filter_face_ref).  Realized once per face revision,
-    /// remapping and filter values, not per redisplay.
+    /// default one included), its `:filtered` faces as WINDOW's parameters
+    /// select them (`filter_face_ref`), in WINDOW's top-level frame's faces.
+    /// Realized once per face revision, frame, remapping and filter
+    /// values, not per redisplay.
     pub(crate) fn display_faces_for(&mut self, window: Value, buffer: Value) -> Result<TableRef> {
+        let frame = self.window_painted_frame(window);
         let alist = self.buffer_known(buffer, crate::known::Known::FaceRemappingAlist)?;
-        if alist == Value::NIL || alist == Value::UNBOUND { return self.plain_faces_for(buffer); }
+        if alist == Value::NIL || alist == Value::UNBOUND { return self.plain_faces_for(frame, buffer); }
         // A remapping the faces cannot read paints as none (VM2-FACE-REMAP).
-        let Ok(datum) = BoundedDatum::from_graph(&Graph(self), alist.0) else { return self.plain_faces_for(buffer) };
-        let Ok(remap) = romacs_face::Remap::from_alist(&datum) else { return self.plain_faces_for(buffer) };
+        let Ok(datum) = BoundedDatum::from_graph(&Graph(self), alist.0) else { return self.plain_faces_for(frame, buffer) };
+        let Ok(remap) = romacs_face::Remap::from_alist(&datum) else { return self.plain_faces_for(frame, buffer) };
         let parameters = remap.filter_parameters();
         let values: Vec<Option<romacs_face::Datum>> = parameters.iter().map(|name| self.window_parameter_datum(window, name)).collect();
         let revision = self.display_state.face_revision;
-        if let Some(at) = self.display_state.remapped.iter().position(|(r, d, v, _)| *r == revision && *d == datum && *v == values) {
+        let state = &self.display_state;
+        if let Some(at) = state.remapped.iter().position(|(r, d, v, t)| *r == revision && *d == datum && *v == values && state.table(t).frame == frame) {
             let table = self.display_state.remapped[at].3.clone();
             if self.table_serves(&table) { return Ok(table); }
             let (.., full) = self.display_state.remapped.remove(at);
@@ -472,7 +523,7 @@ impl Vm {
             remap.for_window(&|name, value| parameters.iter().position(|p| &**p == name).and_then(|i| values[i].as_ref()).is_some_and(|v| eq(v, value)))
         };
         self.display_state.table_ids += 1;
-        let table = self.face_table_for(self.display_state.table_ids, &remap, true)?;
+        let table = self.face_table_for(self.display_state.table_ids, frame, &remap, true)?;
         let table = self.display_state.adopt(table);
         self.display_state.remapped.insert(0, (revision, datum, values, table.clone()));
         for (.., old) in self.display_state.remapped.split_off(8.min(self.display_state.remapped.len())) {
@@ -480,26 +531,30 @@ impl Vm {
         }
         Ok(table)
     }
-    /// BUFFER's faces with no remapping: the shared table, or a terminal's
-    /// own, since any colour a program prints makes a row there.
-    fn plain_faces_for(&mut self, buffer: Value) -> Result<TableRef> {
+    /// BUFFER's faces with no remapping in the top-level frame whose id is
+    /// FRAME: the frame's shared table, or a terminal's own there, since
+    /// any colour a program prints makes a row there.
+    fn plain_faces_for(&mut self, frame: u64, buffer: Value) -> Result<TableRef> {
         let Some(session) = self.buffer_state(buffer).ok().and_then(|state| state.terminal) else {
-            return self.display_faces();
+            return self.frame_faces(frame);
         };
-        if let Some(table) = self.display_state.terminal_tables.get(&session)
+        if let Some(table) = self.display_state.terminal_tables.get(&(session, frame))
             && self.table_serves(table) {
             return Ok(table.clone());
         }
         self.display_state.table_ids += 1;
-        let table = self.face_table_for(self.display_state.table_ids, &romacs_face::Remap::empty(), false)?;
+        let table = self.face_table_for(self.display_state.table_ids, frame, &romacs_face::Remap::empty(), false)?;
         let table = self.display_state.adopt(table);
-        if let Some(full) = self.display_state.terminal_tables.insert(session, table.clone()) { self.display_state.release(full); }
+        if let Some(full) = self.display_state.terminal_tables.insert((session, frame), table.clone()) { self.display_state.release(full); }
         Ok(table)
     }
     /// SESSION no longer shows in BUFFER, which may be dead.
     pub(crate) fn terminal_ended(&mut self, session: u64, buffer: Value) {
         if let Ok(state) = self.buffer_state_mut(buffer) { state.terminal = None; }
-        if let Some(table) = self.display_state.terminal_tables.remove(&session) { self.display_state.release(table); }
+        let ended: Vec<(u64, u64)> = self.display_state.terminal_tables.keys().copied().filter(|&(own, _)| own == session).collect();
+        for key in ended {
+            if let Some(table) = self.display_state.terminal_tables.remove(&key) { self.display_state.release(table); }
+        }
     }
     /// The current buffer's default face in WINDOW where its
     /// `face-remapping-alist' remaps faces, else None.
@@ -527,13 +582,10 @@ impl Vm {
         let (_, value) = w.parameters.iter().find(|(key, _)| matches!(Graph(self).view(key.0), NodeView::Symbol(n) if n == name))?;
         BoundedDatum::from_graph(&Graph(self), value.0).ok().map(|d| (*d).clone())
     }
+    /// The face NAME in the painted frame (`with_painted_table`).
     pub(super) fn snapshot_face(&self, name: &str) -> Result<Face> {
-        let fresh;
-        let table = match &self.display_state.face_table {
-            Some(table) => self.display_state.table(table),
-            None => { fresh = self.face_table_for(0, &romacs_face::Remap::empty(), false)?; &fresh }
-        };
-        self.named(table, name).map(|handle| table.face(handle)).ok_or_else(|| "unknown face".into())
+        self.with_painted_table(|table| self.named(table, name).map(|handle| table.face(handle)))?
+            .ok_or_else(|| "unknown face".into())
     }
 }
 

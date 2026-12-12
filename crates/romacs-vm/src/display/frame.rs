@@ -172,9 +172,13 @@ impl Vm {
     }
     /// The selected top-level frame at the start of a host redisplay.
     pub(crate) fn freeze_host_frame(&mut self) -> (std::time::Instant, Result<romacs_layout_input::FrameSnapshot>) {
-        let native = self.ensure_windows().and_then(|()| self.top_geometry(self.selected_top_frame()));
-        let (width, height) = native.map_or((0, 0), |native| (native.width, native.height));
+        // REENTRY(show_new_peers, clean): no Lisp values are held across peer callbacks
+        let native = self.ensure_windows().and_then(|()| self.show_new_peers()).and_then(|()| self.top_geometry(self.selected_top_frame()));
         let started = crate::host::monotonic();
+        let (width, height) = match native {
+            Ok(native) => (native.width, native.height),
+            Err(error) => return (started, Err(error)),
+        };
         self.redisplay_begin();
         // REENTRY(frame_snapshot, clean): the dimensions and snapshot are plain data.
         (started, self.frame_snapshot(width, height))
@@ -183,15 +187,34 @@ impl Vm {
     /// frame's top-level frame, WIDTH by HEIGHT; no heap handles escape.
     pub fn frame_snapshot(&mut self, width: u32, height: u32) -> Result<romacs_layout_input::FrameSnapshot> {
         self.ensure_windows()?;
-        let frame = self.frame(self.selected_top_frame())?.id;
+        let mut frame = self.selected_root_id();
         self.publish_input_wishes()?;
-        self.frame_snapshot_of(frame, width, height)
+        self.prepare_redisplay()?;
+        let mut size = (width, height);
+        loop {
+            // REENTRY(frame_snapshot_of, clean): only a native id and dimensions survive the callbacks
+            let result = self.frame_snapshot_of(frame, size.0, size.1);
+            // A tab caption can delete the frame even on the first paint.
+            // Recompute only on actual removal, using the survivor's size.
+            if self.selected_root_id() == frame || self.root_size(frame).is_some() { return result; }
+            let survivor = self.frame(self.selected_top_frame())?;
+            frame = survivor.id;
+            size = (survivor.native.width, survivor.native.height);
+            self.publish_input_wishes()?;
+        }
     }
     /// Freeze every live leaf and the inactive minibuffer of the top-level
     /// frame whose id is FRAME, WIDTH by HEIGHT. The frame is named by its
-    /// id, and found again after each step that runs Lisp.
-    pub(crate) fn frame_snapshot_of(&mut self, frame: u64, width: u32, height: u32) -> Result<romacs_layout_input::FrameSnapshot> {
-        self.prepare_redisplay()?;
+    /// id, and found again after each step that runs Lisp. It paints in
+    /// FRAME's own faces (`painting_frame`), whichever frame is selected.
+    ///
+    /// # Errors
+    /// Returns an error if the frame disappears or its display data cannot be built.
+    pub fn frame_snapshot_of(&mut self, frame: u64, width: u32, height: u32) -> Result<romacs_layout_input::FrameSnapshot> {
+        self.painting_frame(frame, |vm| vm.frame_snapshot_in(frame, width, height))
+    }
+    /// `frame_snapshot_of`'s work, with FRAME the painted frame.
+    fn frame_snapshot_in(&mut self, frame: u64, width: u32, height: u32) -> Result<romacs_layout_input::FrameSnapshot> {
         let font_alternatives = self.font_alternative_state()?;
         let mut windows = self.frame_window_snapshots(frame, width, height)?;
         // The windows are laid out once more when the pane headers' row
@@ -213,7 +236,7 @@ impl Vm {
         chrome.busy_caption = Some(caption);
         chrome.busy_plate = echo_plate.or(Some((glass, chrome.style.layer_radius)));
         let no_font = self.no_font_display();
-        Ok(romacs_layout_input::FrameSnapshot { font_selection: self.display_state.font_selection_order, font_alternatives, fontsets: self.fontset_state(), width, height, windows, background_alpha, children: children?, tab_bar, chrome, pane_headers, no_font })
+        Ok(romacs_layout_input::FrameSnapshot { id: frame, font_selection: self.display_state.font_selection_order, font_alternatives, fontsets: self.fontset_state(), width, height, windows, background_alpha, children: children?, tab_bar, chrome, pane_headers, no_font })
     }
     /// Whether `inhibit-redisplay` holds every redisplay off.
     pub(crate) fn redisplay_inhibited(&mut self) -> Result<bool> {
@@ -424,11 +447,12 @@ impl Vm {
             _ => None,
         };
         let cursor_color = self.frame_colour_parameter(frame, "cursor-color")?;
+        // A peer may own this prompt even while another root is selected.
+        // Save its window id before formatting the child can run Lisp.
+        let mini = if hosts { Some(self.window(self.frame(self.top_frame(frame))?.minibuffer)?.id) } else { None };
         let mut windows = self.snapshot_leaves(self.leaf_ids(root)?, false)?;
-        // The hosted mini-window is placed in the top-level frame; drawn in this one.
-        if hosts {
+        if let Some(mini) = mini {
             *echo_plate = Some((background, radius as f32));
-            let mini = self.window(self.mini_window())?.id;
             let local = |n: u32, origin: i32| u32::try_from(i64::from(n) - i64::from(origin)).unwrap_or(0);
             windows.extend(self.snapshot_leaves(vec![mini], false)?.into_iter().map(|placed|
                 romacs_layout_input::PlacedWindowSnapshot { x: local(placed.x, x), y: local(placed.y, y), ..placed }));
@@ -608,12 +632,13 @@ impl Vm {
     pub fn display_default_face(&self) -> Result<Face> {
         self.snapshot_face("default")
     }
-    /// The terminal's sixteen base colours: the `ansi-color-*' faces'
+    /// The terminal's sixteen base colours: the `ansi-color-*` faces'
     /// foregrounds, Alacritty's where the theme holds no such face.
-    /// Cached per `face_revision` on `DisplayState`.
+    /// Cached per `face_revision` and painted frame on `DisplayState`.
     pub(super) fn terminal_ansi(&self) -> [[u8; 3]; 16] {
         const NAMES: [&str; 8] = ["black", "red", "green", "yellow", "blue", "magenta", "cyan", "white"];
-        if let Some(cached) = self.display_state.terminal_ansi_colors {
+        let frame = self.painted_frame_id();
+        if let Some(&(_, cached)) = self.display_state.terminal_ansi_colors.iter().find(|(own, _)| *own == frame) {
             return cached;
         }
         std::array::from_fn(|i| {
@@ -623,30 +648,28 @@ impl Vm {
     }
 
     pub(super) fn warm_terminal_ansi(&mut self) {
-        if self.display_state.terminal_ansi_colors.is_none() {
-            self.display_state.terminal_ansi_colors = Some(self.terminal_ansi());
+        let frame = self.painted_frame_id();
+        if !self.display_state.terminal_ansi_colors.iter().any(|(own, _)| *own == frame) {
+            let colors = self.terminal_ansi();
+            self.display_state.terminal_ansi_colors.push((frame, colors));
         }
     }
     /// The face NAME as painting realizes it: one that is no face paints
     /// in the default face (`painted_face').
     pub(crate) fn display_face(&self, name: &str) -> Result<Face> {
-        let fresh;
-        let table = match &self.display_state.face_table {
-            Some(table) => self.display_state.table(table),
-            None => { fresh = self.face_table_for(0, &romacs_face::Remap::empty(), false)?; &fresh }
-        };
-        Ok(table.face(self.named(table, name).unwrap_or(FaceHandle(0))))
+        self.with_painted_table(|table| table.face(self.named(table, name).unwrap_or(FaceHandle(0))))
     }
-    /// Once per face change, realize the badge's colours apart from the
-    /// window face table, so text snapshots need not carry its faces.
+    /// Once per face change and painted frame, realize the badge's colours
+    /// apart from the window face table, so text snapshots need not carry its faces.
     fn busy_badge_colors(&mut self) -> Result<[[u8; 3]; 2]> {
-        if let Some(colors) = self.display_state.busy_badge_colors { return Ok(colors); }
+        let frame = self.painted_frame_id();
+        if let Some(&(_, colors)) = self.display_state.busy_badge_colors.iter().find(|(own, _)| *own == frame) { return Ok(colors); }
         #[cfg(test)]
         BUSY_COLOR_RESOLUTIONS.with(|count| count.set(count.get() + 1));
-        let table = self.face_table_for(0, &romacs_face::Remap::empty(), false)?;
+        let table = self.face_table_for(0, frame, &romacs_face::Remap::empty(), false)?;
         let face = |name| table.face(self.named(&table, name).unwrap_or(FaceHandle(0)));
         let colors = [face("font-lock-comment-face").foreground, face("romacs-layer-glass").background];
-        self.display_state.busy_badge_colors = Some(colors);
+        self.display_state.busy_badge_colors.push((frame, colors));
         Ok(colors)
     }
     /// Commit scalar display mutations only after the frozen frame has painted.

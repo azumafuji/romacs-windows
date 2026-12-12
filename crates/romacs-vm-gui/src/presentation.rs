@@ -88,14 +88,14 @@ pub fn next_pass_input(
 ) -> PassInput {
     if live && vm.take_quit_key() {
         vm.clear_unread_events();
-        return PassInput::Host(crate::quit::quit_key(romacs_display_runtime::paint_host::INITIAL_FRAME));
+        return PassInput::Host(crate::quit::quit_key(vm.selected_root_id()));
     }
     if live && vm.unread_pending() {
-        if let Some(pos) = queue.iter().position(crate::quit::is_quit_char) {
-            vm.clear_unread_events();
-            return take_preempting(queue, pos).map_or(PassInput::Yield, PassInput::Host);
-        }
-        if let Some(pos) = queue.iter().position(is_window_close) {
+        let quit = queue.iter().position(|event| crate::quit::is_quit_char(event)
+            && crate::native::event_root(event).is_none_or(|id| vm.root_size(id).is_some()));
+        let terminal = || queue.iter().position(|event| is_window_close(event)
+            && crate::native::event_root(event).is_none_or(|id| vm.last_visible_root(id)));
+        if let Some(pos) = quit.or_else(terminal) {
             vm.clear_unread_events();
             return take_preempting(queue, pos).map_or(PassInput::Yield, PassInput::Host);
         }
@@ -153,8 +153,10 @@ impl Presentation {
         self.ready()
     }
 
-    pub fn after_batch<T>(&self, submit: impl FnOnce() -> T) -> Option<T> {
-        self.ready().then(submit)
+    /// With several native surfaces a compositor may never acknowledge
+    /// the selected one. Its newer scenes coalesce in its own mailbox.
+    pub fn after_batch(&self, peers: bool) -> bool {
+        self.pending() && (self.in_flight.is_none() || peers)
     }
 
     /// Keys one at a time (`Commands::dispatch'), for tests.
@@ -262,8 +264,10 @@ impl Presentation {
 
     pub fn submitted(&mut self, presentation: u64, now: Instant) {
         self.dirty = false;
-        self.in_flight = Some((presentation, now));
-        self.warned = false;
+        // Replacing an unacknowledged paint must not postpone idle
+        // auto-save or start a fresh stall warning on every timer tick.
+        let since = self.in_flight.map_or(now, |(_, oldest)| oldest);
+        self.in_flight = Some((presentation, since));
     }
 
     pub fn in_flight(&self) -> Option<(u64, Instant)> { self.in_flight }
@@ -435,7 +439,7 @@ mod tests {
         presentation.changed();
         pending.push_back(arrivals.next().unwrap());
         let mut submissions = 0;
-        let submitted = presentation.after_batch(|| {
+        let submitted = presentation.after_batch(false).then(|| {
             submissions += 1;
             assert_eq!(pending.len(), 1);
             2
@@ -443,6 +447,9 @@ mod tests {
         presentation.submitted(submitted, Instant::now());
         assert_eq!(submissions, 1);
         assert_eq!(presentation.in_flight().unwrap().0, 2);
+        presentation.changed();
+        assert!(!presentation.after_batch(false));
+        assert!(presentation.after_batch(true));
     }
 
     #[test]
@@ -566,6 +573,35 @@ mod tests {
         presentation.submitted(2, now);
         presentation.completed(2);
         assert!(!presentation.ready());
+    }
+
+    #[test]
+    fn a_dead_frame_does_not_discard_another_frames_unread_or_native_keys() {
+        let mut vm = workspace();
+        for event in [InputEvent::WindowClose { emacs_frame_id: 7 }, crate::quit::quit_key(7)] {
+            vm.eval_source("(setq unread-command-events (list ?a))").unwrap();
+            let mut queue = std::collections::VecDeque::from([native_key(98), event]);
+            let mut budget = UNREAD_PER_PASS;
+            let input = next_pass_input(&mut vm, true, &mut queue, &mut budget);
+            assert!(matches!(input, PassInput::Unread));
+            assert!(vm.unread_pending());
+            assert!(matches!(queue.front(), Some(InputEvent::Key { emacs_frame_id: 1, .. })));
+        }
+    }
+
+    #[test]
+    fn a_replaced_paint_preserves_the_oldest_unanswered_deadline() {
+        let mut live = Presentation::default();
+        let now = Instant::now();
+        let stall = Duration::from_secs(2);
+        live.submitted(1, now.checked_sub(stall).expect("two seconds before now"));
+        live.submitted(2, now);
+        assert!(live.stalled(stall), "a repainting timer must not postpone idle auto-save");
+        assert_eq!(live.stall_warning(stall).map(|(p, _)| p), Some(2));
+        live.submitted(3, now);
+        assert!(live.stall_warning(stall).is_none());
+        live.completed(3);
+        assert!(live.in_flight().is_none());
     }
 
     #[test]

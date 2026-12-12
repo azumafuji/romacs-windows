@@ -46,7 +46,7 @@ fn frame(headers: Vec<PaneHeaderSnapshot>) -> FrameSnapshot {
     let windows = vec![window(1, 0), window(2, 300)];
     let chrome = FrameChrome { border: Some([80; 3]), selected: 1, ..FrameChrome::default() };
     let pane_headers = PaneHeaders { faces: vec![face(ACTIVE, [220; 3]), face(INACTIVE, [180; 3]), face(ACTIVE, [128; 3])], headers };
-    FrameSnapshot { font_selection: FontSelectionState::default(), font_alternatives: FontAlternativeState::default(),
+    FrameSnapshot { id: 1, font_selection: FontSelectionState::default(), font_alternatives: FontAlternativeState::default(),
         fontsets: std::sync::Arc::new(FontsetState::default()), no_font: NoFont::default(), width: 600, height: 120, windows,
         background_alpha: 1.0, children: vec![], tab_bar: None, pane_headers: Some(pane_headers), chrome }
 }

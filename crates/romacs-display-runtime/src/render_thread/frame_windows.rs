@@ -53,13 +53,16 @@ fn request_ime_cursor_area(window: &dyn Window, position: Position, size: Size) 
     }
 }
 
-/// Per-window state for the primary GUI frame window.
+/// Per-window state for a native top-level frame.
 ///
 /// The native window is either still to be made ([`FrameLifecycle::Pending`],
 /// holding what it is made with) or live ([`FrameLifecycle::Active`]); the
 /// input state the window keeps across that edge lives here, once.
+#[expect(clippy::struct_excessive_bools, reason = "pointer capture, cursor hiding, IME and minimization are independent native window properties")]
 pub(crate) struct GuiFrameWindowState {
     pub(super) lifecycle: FrameLifecycle,
+    pub(super) scene: super::state::SceneDraw,
+    pub(super) scene_children: Vec<u64>,
     /// A scale notification is not yet a size observation. Keep it out of
     /// committed render geometry until the corresponding native size is known.
     pub(super) pending_scale_factor: Option<f64>,
@@ -73,6 +76,7 @@ pub(crate) struct GuiFrameWindowState {
     /// The `fullscreen` parameter last asked, replayed onto a made window;
     /// None leaves the window as the platform makes it.
     pub(super) fullscreen: Option<FrameFullscreen>,
+    pub(super) minimized: bool,
     pub render: GuiFrameRenderState,
 }
 
@@ -141,12 +145,15 @@ impl GuiFrameWindowState {
     pub(super) fn pending(frame: u64, width: u32, height: u32, title: String) -> Self {
         Self {
             lifecycle: FrameLifecycle::Pending { width, height, scale_factor: 1.0, title },
+            scene: super::state::SceneDraw::Drawn,
+            scene_children: Vec::new(),
             pending_scale_factor: None,
             mouse_hidden_for_typing: false,
             pointer_captured: false,
             ime_enabled: false,
             last_ime_cursor_area: None,
             fullscreen: None,
+            minimized: false,
             render: GuiFrameRenderState::new_without_device(frame),
         }
     }
@@ -244,6 +251,7 @@ impl GuiFrameWindowState {
     pub(super) fn replay_pending_native_state(&self, pixels: PixelPolicy, window: &dyn Window) {
         if let FrameLifecycle::Pending { title, .. } = &self.lifecycle {
             window.set_title(title);
+            if self.minimized { window.set_minimized(true); }
             apply_window_size_floor(pixels, window);
             if let Some(state) = self.fullscreen {
                 fullscreen::apply(state, window);
@@ -393,11 +401,9 @@ impl FrameKey {
     }
 }
 
-/// Owns the process's one native window, the primary, which every paint
-/// draws into; child frames are composed inside it as overlays. A server
-/// closes and makes the primary again as its frames come and go.
+/// Native roots, with one bootstrap window used to initialize the GPU.
+/// A root keeps its own surface, scene and child frames throughout its life.
 pub(crate) struct GuiFrameWindowManager {
-    /// The primary window, keyed by [`FrameKey`].
     pub windows: HashMap<FrameKey, GuiFrameWindowState>,
     /// Winit WindowId → Emacs frame_id (reverse mapping for event dispatch)
     pub winit_to_emacs: HashMap<WindowId, u64>,
@@ -405,8 +411,9 @@ pub(crate) struct GuiFrameWindowManager {
     pub primary_emacs_frame_id: Option<u64>,
     /// winit id of the primary process window.
     pub primary_winit_id: Option<WindowId>,
-    /// The request awaiting the primary window's readiness: its frame and id.
-    ready_reply: Option<(u64, u64)>,
+    /// One readiness request per root. A repeated request for the same
+    /// root supersedes its predecessor.
+    ready: HashMap<u64, u64>,
     /// Readiness answers to send, by request (`take_answers`).
     answers: Vec<(u64, Result<(), String>)>,
     /// The `fullscreen` state asked of a frame before it had a window.
@@ -420,7 +427,7 @@ impl GuiFrameWindowManager {
             winit_to_emacs: HashMap::new(),
             primary_emacs_frame_id: None,
             primary_winit_id: None,
-            ready_reply: None,
+            ready: HashMap::new(),
             answers: Vec::new(),
             fullscreen_ahead: HashMap::new(),
         }
@@ -449,7 +456,6 @@ impl GuiFrameWindowManager {
         self.settle_fullscreen(emacs_frame_id);
     }
 
-    #[cfg(test)]
     pub(crate) fn primary_frame_id(&self) -> Option<u64> {
         self.primary_emacs_frame_id
     }
@@ -479,17 +485,17 @@ impl GuiFrameWindowManager {
         self.sync_primary_mapping();
     }
 
-    pub(super) fn populate_primary_native(&mut self, pixels: PixelPolicy, native: GuiFrameNativeWindowState) {
-        let key = self.primary_frame_key();
-        if let Some(window_state) = self.windows.get_mut(&key) {
+    pub(super) fn populate_native(&mut self, frame: u64, pixels: PixelPolicy, native: GuiFrameNativeWindowState) {
+        let primary = self.is_primary_frame_id(frame);
+        if let Some(window_state) = self.get_mut(frame) {
             window_state.replay_pending_native_state(pixels, native.window.as_ref());
             let winit_id = native.window.id();
             let surface_state = native.surface_state();
             window_state.render.cursor.set_focused(native.window.has_focus());
-            self.primary_winit_id = Some(winit_id);
             window_state.lifecycle = FrameLifecycle::Active { native };
             window_state.render.set_surface_state(surface_state);
-            self.sync_primary_mapping();
+            if primary { self.primary_winit_id = Some(winit_id); }
+            self.winit_to_emacs.insert(winit_id, frame);
         }
     }
 
@@ -520,14 +526,13 @@ impl GuiFrameWindowManager {
         }
     }
 
-    /// Answer REQUEST once FRAME's window is active, or why it is not. One
-    /// request waits at a time: a later one answers the earlier.
+    /// A native window and its surface must both exist before replying.
     pub(crate) fn await_ready(&mut self, frame: u64, request: u64) {
         match self.get(frame) {
             Some(window) if window.lifecycle.is_active() => self.answers.push((request, Ok(()))),
             Some(_) => {
-                if let Some((superseded_frame, superseded)) = self.ready_reply.replace((frame, request)) {
-                    self.answers.push((superseded, Err(format!("Native window for frame {superseded_frame}: a later request superseded this one"))));
+                if let Some(superseded) = self.ready.insert(frame, request) {
+                    self.answers.push((superseded, Err(format!("Native window for frame {frame}: a later request superseded this one"))));
                 }
             }
             None => self.answers.push((request, Err(format!("Native window for frame {frame} was not realized")))),
@@ -540,7 +545,7 @@ impl GuiFrameWindowManager {
     }
 
     pub(super) fn reject_ready(&mut self, frame: u64, error: &str) {
-        if let Some((_, request)) = self.ready_reply.take_if(|(waiting, _)| *waiting == frame) {
+        if let Some(request) = self.ready.remove(&frame) {
             self.answers.push((request, Err(error.to_owned())));
         }
     }
@@ -564,7 +569,7 @@ impl GuiFrameWindowManager {
     /// Answer the waiting request, now that the GPU is up and this pass made
     /// any window it could: ready if its window is active, failed if not.
     pub(super) fn settle_ready(&mut self) {
-        if let Some((frame, request)) = self.ready_reply.take() {
+        for (frame, request) in std::mem::take(&mut self.ready) {
             let ready = self.get(frame).is_some_and(|window| window.lifecycle.is_active());
             let result = if ready {
                 Ok(())
@@ -579,7 +584,7 @@ impl GuiFrameWindowManager {
 
     /// Drop all windows and their wgpu surfaces (for clean shutdown).
     pub(crate) fn destroy_all(&mut self) {
-        if let Some((_, request)) = self.ready_reply.take() {
+        for (_, request) in self.ready.drain() {
             self.answers.push((request, Err("Native windows destroyed".to_owned())));
         }
         self.winit_to_emacs.clear();
@@ -682,20 +687,32 @@ impl GuiFrameWindowManager {
         });
     }
 
-    pub(super) fn remove_child_frame_from_top_level_windows(&mut self, frame_id: u64) -> bool {
-        let mut changed = false;
-        self.for_each_top_level_window_mut(|window_state| {
-            changed |= window_state.remove_child_frame(frame_id);
-        });
-        changed
+    /// A second root uses the existing device. Removing the bootstrap
+    /// window later leaves that device and all surviving surfaces intact.
+    pub(super) fn prepare_window(&mut self, id: u64, width: u32, height: u32, title: String) {
+        if self.primary_window().is_none() {
+            self.prepare_primary(id, width, height, title);
+        } else if let Some(window) = self.get_mut(id) {
+            window.set_title(title);
+        } else {
+            self.windows.insert(FrameKey::Adopted(id), GuiFrameWindowState::pending(id, width, height, title));
+            self.settle_fullscreen(id);
+        }
     }
 
-    pub(super) fn show_child_frame_in_top_level_windows(&mut self, frame_id: u64) -> bool {
-        let mut changed = false;
-        self.for_each_top_level_window_mut(|window_state| {
-            changed |= window_state.show_child_frame(frame_id);
-        });
-        changed
+    pub(super) fn retire(&mut self, id: u64) -> bool {
+        if self.is_primary_frame_id(id) {
+            let removed = self.take_primary_window().is_some();
+            self.clear_primary_mapping();
+            if let Some(next) = self.windows.values().min_by_key(|ws| (!ws.lifecycle.is_active(), ws.render.emacs_frame_id)) {
+                self.primary_emacs_frame_id = Some(next.render.emacs_frame_id);
+                self.primary_winit_id = next.window().map(|w| w.id());
+            }
+            return removed;
+        }
+        let Some(window) = self.windows.remove(&FrameKey::Adopted(id)) else { return false };
+        if let Some(native) = window.window() { self.winit_to_emacs.remove(&native.id()); }
+        true
     }
 
     /// Tick child frame counters. The removal path is `remove_child_frame`,

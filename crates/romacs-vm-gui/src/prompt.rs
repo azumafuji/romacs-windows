@@ -25,6 +25,7 @@ pub type Painted = (Rc<romacs_layout_input::FrameSnapshot>, Option<u64>, u64, Ve
 
 #[derive(Default)]
 pub struct Shared {
+    pub roots: crate::roots::Roots,
     /// Events received but not yet dispatched: the outer loop's one input
     /// queue (main.rs `queue`), which every read takes from and adds to.
     pub pending: VecDeque<InputEvent>,
@@ -62,6 +63,9 @@ pub struct Shared {
     pub pressed: bool,
     /// The window's title, and what it was last worked out on (title.rs).
     pub title: crate::title::Title,
+    /// Top-level frame id of the event `next_event` last returned
+    /// (`HostInput::event_frame`).
+    pub event_frame: Option<u64>,
 }
 
 /// A server's window: whether one shows, and the size the next is made at.
@@ -72,6 +76,14 @@ pub struct ServerWindow {
 }
 
 impl Shared {
+    pub fn painted_id(&self) -> u64 {
+        self.on_screen().map_or(romacs_display_runtime::paint_host::INITIAL_FRAME, |s| s.id)
+    }
+
+    pub fn snapshot_for(&self, id: u64) -> Option<&romacs_layout_input::FrameSnapshot> {
+        self.on_screen().filter(|s| s.id == id).or_else(|| self.roots.snapshot(id))
+    }
+
     pub fn on_launch(&mut self, first: u64, after: Option<impl FnOnce() + 'static>) {
         self.launch_reply = Some(Box::new(move || {
             crate::startup::mark_phase("first-paint");
@@ -162,6 +174,27 @@ pub fn closes(event: &InputEvent) -> bool {
 #[expect(clippy::cast_possible_truncation, reason = "a display scale factor fits in f32")]
 pub fn device_scale(scale_factor: f64) -> f32 { scale_factor as f32 }
 
+/// The painted top-level frame snapshot for pointer EVENT, if any.
+fn pointer_snapshot<'a>(shared: &'a Shared, event: &InputEvent) -> Option<&'a romacs_layout_input::FrameSnapshot> {
+    match event {
+        InputEvent::Tracked { event, .. } => pointer_snapshot(shared, event),
+        InputEvent::PositionedPointer(input) if input.position.target_frame_id != 0 => {
+            shared.snapshot_for(input.position.target_frame_id)
+        }
+        _ => None,
+    }
+}
+
+/// Top-level frame id of EVENT for `HostInput::event_frame`: for a pointer,
+/// only when it landed on a painted top-level frame (not a child overlay).
+fn event_frame_of(event: &InputEvent, painted: Option<&romacs_layout_input::FrameSnapshot>) -> Option<u64> {
+    match event {
+        InputEvent::Tracked { event, .. } => event_frame_of(event, painted),
+        InputEvent::PositionedPointer(_) => painted.map(|frame| frame.id),
+        _ => crate::native::event_root(event),
+    }
+}
+
 fn classify(event: &InputEvent, painted: Option<&romacs_layout_input::FrameSnapshot>, pressed: bool) -> Option<HostEvent> {
     match event {
         // A platform key keeps its ingress for the command step reading it.
@@ -170,6 +203,7 @@ fn classify(event: &InputEvent, painted: Option<&romacs_layout_input::FrameSnaps
             (event, _) => Some(event),
         },
         InputEvent::WindowClose { .. } => Some(HostEvent::Closed),
+        InputEvent::WindowFailed { .. } => Some(HostEvent::WindowFailed),
         &InputEvent::WindowFocus { focused, .. } => Some(HostEvent::Focus(focused)),
         // The read runs it as a special event (`romacs-model').
         InputEvent::Model { id, event } => Some(HostEvent::Model { id: *id, event: event.clone() }),
@@ -185,7 +219,7 @@ fn classify(event: &InputEvent, painted: Option<&romacs_layout_input::FrameSnaps
         )
         .map(HostEvent::Key),
         // A click on a bar is the loop's; one on a window is input.
-        event if crate::native::reaches_reader(event, painted, pressed) => crate::native::translate(event.clone()).map(HostEvent::Key),
+        event if crate::native::reaches_reader(event, painted, pressed) => crate::native::translate_pointer(event, painted).map(HostEvent::Key),
         _ => None,
     }
 }
@@ -229,13 +263,16 @@ pub fn run_special(vm: &mut romacs_vm::Vm, event: &InputEvent) -> Result<(), Str
 fn note(shared: &mut Shared, event: &HostEvent) {
     match *event {
         HostEvent::Closed => shared.closed = true,
-        HostEvent::Resize { width, height, .. } => shared.size = Some((width, height)),
+        HostEvent::Resize { width, height, .. } => {
+            if shared.event_frame.is_none_or(|id| id == shared.painted_id()) { shared.size = Some((width, height)); }
+        }
         HostEvent::Key(CommandEvent::Pointer(ref event)) | HostEvent::NativeKey(CommandEvent::Pointer(ref event), _) => match event.action {
             PointerAction::Press(_) => shared.pressed = true,
             PointerAction::Release(_) => shared.pressed = false,
             PointerAction::Wheel { .. } => {}
         },
-        HostEvent::Key(_) | HostEvent::NativeKey(..) | HostEvent::Background | HostEvent::Process | HostEvent::Timeout | HostEvent::Focus(_)
+        HostEvent::WindowFailed | HostEvent::Key(_) | HostEvent::NativeKey(..) | HostEvent::Background
+        | HostEvent::Process | HostEvent::Timeout | HostEvent::Focus(_)
         | HostEvent::Model { .. } | HostEvent::Document { .. } | HostEvent::KeyEdge(_) | HostEvent::SurfacePointer(_) | HostEvent::SurfaceStreamEnded { .. } => {}
     }
 }
@@ -247,6 +284,7 @@ fn next_event(shared: &std::cell::RefCell<Shared>, input: &crossbeam_channel::Re
               cutoff: Option<&InputCutoff>, native: &crossbeam_channel::Receiver<()>, timeout: Option<Duration>,
               processes: &[(std::os::fd::RawFd, i16)]) -> Result<HostEvent, String> {
     let deadline = timeout.map(|timeout| std::time::Instant::now() + timeout);
+    shared.borrow_mut().event_frame = None;
     loop {
         let queued = next_queued(&mut shared.borrow_mut());
         let event = match queued {
@@ -277,12 +315,18 @@ fn next_event(shared: &std::cell::RefCell<Shared>, input: &crossbeam_channel::Re
                 }
             },
         };
-        let classified = { let shared = shared.borrow(); classify(&event, shared.on_screen(), shared.pressed) };
+        let (classified, frame) = {
+            let shared = shared.borrow();
+            let painted = pointer_snapshot(&shared, &event);
+            (classify(&event, painted, shared.pressed), event_frame_of(&event, painted))
+        };
         if let Some(classified) = classified {
             if let HostEvent::NativeKey(_, ingress) = &classified {
                 romacs_vm_gui::watchdog::key_taken(*ingress);
             }
-            note(&mut shared.borrow_mut(), &classified);
+            let mut shared = shared.borrow_mut();
+            shared.event_frame = frame;
+            note(&mut shared, &classified);
             return Ok(classified);
         }
     }
@@ -315,6 +359,24 @@ fn forget_window(shared: &mut Shared) {
 }
 
 impl GuiHost {
+    /// A read may outlive several frame creations and deletions. Reconcile
+    /// here too, before returning to the input wait.
+    fn show_prompt(&self, frame: &HostFrame<'_>) -> Result<bool, String> {
+        let mut shared = self.shared.borrow_mut();
+        if !shared.window_shown() { return Ok(false); }
+        if frame.roots.is_none() && !shared.roots.active() { return Ok(true); }
+        let first = romacs_vm::NativeRoot {
+            id: romacs_display_runtime::paint_host::INITIAL_FRAME, width: frame.frame.width, height: frame.frame.height,
+            focused: false, visible: true, iconified: false,
+        };
+        let roots = frame.roots.as_deref().unwrap_or(std::slice::from_ref(&first));
+        shared.roots.reconcile(roots, &self.sender, &self.images)?;
+        if !shared.roots.visible(shared.painted_id()) { forget_window(&mut shared); }
+        Ok(shared.roots.visible(frame.frame.id))
+    }
+}
+
+impl GuiHost {
     /// Move every queued channel event into `pending`, in order. Each stays
     /// for whoever handles it: a prompt's read skips what it ignores
     /// (releases, activations), and the loop takes the clicks on its bars
@@ -337,12 +399,20 @@ fn take_arrivals(shared: &mut Shared, input: &crossbeam_channel::Receiver<InputE
 /// `input-pending-p`, which counts no special event and nothing a read
 /// skips. A closed frame is not repainted, so it counts too.
 fn input_waits(shared: &Shared) -> bool {
-    shared.closed || shared.pending.iter().any(|event| classify(event, shared.on_screen(), shared.pressed).is_some() && !special(event))
+    shared.closed || shared.pending.iter().any(|event| classify(event, pointer_snapshot(shared, event), shared.pressed).is_some() && !special(event))
 }
 
 /// Whether SHARED's queue holds a key press that ends idleness.
 fn key_waits(shared: &Shared) -> bool {
-    shared.closed || shared.pending.iter().any(|event| crate::timers::ends_idle(event, shared.on_screen()))
+    shared.closed || shared.pending.iter().any(|event| crate::timers::ends_idle(event, pointer_snapshot(shared, event)))
+}
+
+/// Where the pointer is over the frame currently shown on screen, or
+/// `INITIAL_FRAME` before the first paint.
+fn pointer_at(shared: &Shared, reported: Option<(u64, (i32, i32))>) -> Option<(i32, i32)> {
+    let (frame, at) = reported?;
+    let target = shared.on_screen().map_or(romacs_display_runtime::paint_host::INITIAL_FRAME, |shown| shown.id);
+    (frame == target).then_some(at)
 }
 
 impl GuiHost {
@@ -352,11 +422,11 @@ impl GuiHost {
     fn settle_drawn(&self) -> bool {
         let mut shared = self.shared.borrow_mut();
         let Some((presentation, _)) = shared.in_flight else { return false };
-        if self.sender.wait_for_render(romacs_display_runtime::paint_host::INITIAL_FRAME, presentation, Duration::ZERO).is_err() { return true; }
+        if self.sender.wait_for_render(shared.painted_id(), presentation, Duration::ZERO).is_err() { return true; }
         shared.in_flight = None;
         shared.settled = Some(presentation);
         if crate::diagnostics() {
-            crate::diagnostic_line(&serde_json::json!({"diagnostic":"prompt-drawn","presentation":presentation}));
+            crate::diagnostic_line(&serde_json::json!({"diagnostic":"prompt-drawn","frame":shared.painted_id(),"presentation":presentation}));
         }
         false
     }
@@ -375,45 +445,58 @@ impl HostInput for GuiHost {
         romacs_vm_gui::presentation::display_animates(&self.sender)
     }
 
+    fn monitors(&mut self) -> Vec<romacs_display_protocol::Monitor> {
+        self.sender.monitors()
+    }
+
     fn pointer(&mut self) -> Option<(i32, i32)> {
-        // The evaluator's host reads the pointer over the one frame it shows.
-        self.sender.pointer().and_then(|(frame, at)| (frame == romacs_display_runtime::paint_host::INITIAL_FRAME).then_some(at))
+        pointer_at(&self.shared.borrow(), self.sender.pointer())
+    }
+
+    fn top_level_frames(&mut self) -> bool {
+        true
+    }
+
+    fn event_frame(&mut self) -> Option<u64> {
+        self.shared.borrow().event_frame
+    }
+
+    fn keep_reading(&mut self) {
+        self.shared.borrow_mut().closed = false;
+    }
+
+    fn focus_frame(&mut self, frame: u64) {
+        let _ = self.sender.raise(frame);
     }
 
     fn take_key_repeats(&mut self) -> Option<romacs_display_protocol::key_repeat_log::KeyRepeatCounts> {
         Some(self.sender.take_key_repeats())
     }
 
-    fn native_window(&mut self, action: romacs_vm::NativeWindow) -> Option<bool> {
+    fn native_window(&mut self, root: u64, action: romacs_vm::NativeWindow) -> Option<bool> {
+        use romacs_vm::NativeWindow;
         let mut shared = self.shared.borrow_mut();
-        let Some(server) = shared.server.as_mut() else {
-            // A session that is its window shows it while it runs.
-            if action == romacs_vm::NativeWindow::Show { let _ = self.sender.raise(romacs_display_runtime::paint_host::INITIAL_FRAME); }
-            return Some(true);
-        };
-        let shown = server.shown;
-        match action {
-            romacs_vm::NativeWindow::Query => {}
-            romacs_vm::NativeWindow::Show if shown => { let _ = self.sender.raise(romacs_display_runtime::paint_host::INITIAL_FRAME); }
-            romacs_vm::NativeWindow::Show => {
+        let shown = shared.window_shown();
+        let result = match action {
+            NativeWindow::Show if shown => self.sender.raise(root),
+            NativeWindow::Hide if !shown || shared.server.is_none() => return Some(shown),
+            NativeWindow::Query => return Some(shown),
+            NativeWindow::Show => {
+                let server = shared.server.as_ref()?;
                 let (width, height) = server.size;
-                let made = self.sender.realize(romacs_display_runtime::paint_host::INITIAL_FRAME, width, height, server.title.clone())
-                    .and_then(|ready| ready.recv_timeout(Duration::from_secs(30)).map_err(|e| e.to_string())?);
-                match made {
-                    Ok(()) => {
-                        server.shown = true;
+                self.sender.realize(root, width, height, server.title.clone())
+                    .and_then(|ready| ready.recv_timeout(Duration::from_secs(30)).map_err(|e| e.to_string())?)
+                    .map(|()| {
+                        shared.roots.opened(root);
                         shared.closed = false;
-                        forget_window(&mut shared);
-                    }
-                    Err(error) => eprintln!("romacs: server window: {error}"),
-                }
+                    })
             }
-            romacs_vm::NativeWindow::Hide if !shown => {}
-            romacs_vm::NativeWindow::Hide => {
-                if let Err(error) = self.sender.hide(romacs_display_runtime::paint_host::INITIAL_FRAME) { eprintln!("romacs: server window: {error}"); }
-                server.shown = false;
-                forget_window(&mut shared);
-            }
+            NativeWindow::Hide => shared.roots.hide_all(&self.sender, &self.images),
+        };
+        if let Err(error) = result { eprintln!("romacs: native window: {error}"); }
+        else if let Some(server) = shared.server.as_mut() && server.shown != (action == NativeWindow::Show) {
+            server.shown = action == NativeWindow::Show;
+            forget_window(&mut shared);
         }
         Some(shared.window_shown())
     }
@@ -426,7 +509,7 @@ impl HostInput for GuiHost {
         // settled first, so the next batch of images goes on.
         self.settle_drawn();
         let shared = self.shared.borrow();
-        self.images.borrow().must_repaint(self.sender.as_ref()) && shared.in_flight.is_none() && shared.window_shown()
+        self.images.borrow().must_repaint(self.sender.as_ref(), shared.painted_id()) && shared.in_flight.is_none() && shared.window_shown()
     }
 
     fn input_pending(&mut self) -> bool {
@@ -444,15 +527,33 @@ impl HostInput for GuiHost {
         discard_pending(&mut self.shared.borrow_mut(), self.sender.input(), self.sender.input_cutoff(), cut);
     }
 
+    fn needs_peer(&mut self, id: u64) -> bool {
+        let shared = self.shared.borrow();
+        shared.window_shown() && shared.snapshot_for(id).is_none()
+    }
+
+    fn redisplay_peer(&mut self, snapshot: romacs_layout_input::FrameSnapshot, title: Option<String>) -> Result<Vec<romacs_vm::WindowEnd>, String> {
+        let id = snapshot.id;
+        self.shared.borrow_mut().roots.ensure(id, snapshot.width, snapshot.height, &self.sender)?;
+        if let Some(title) = title && self.shared.borrow_mut().roots.update_title(id, &title) {
+            crate::title::publish(&self.sender, id, title);
+        }
+        let presentation = crate::next_presentation(&self.shared)?;
+        let snapshot = Rc::new(snapshot);
+        let crate::PromptPaint { ends, tab_bar, .. } = crate::paint_prompt(&mut self.engine.borrow_mut(), &self.sender, &self.images, presentation, (None, &snapshot))?;
+        self.shared.borrow_mut().roots.first_scene(snapshot, presentation, ends.clone(), tab_bar);
+        Ok(ends)
+    }
+
     fn redisplay(&mut self, frame: HostFrame<'_>) -> Result<Vec<romacs_vm::WindowEnd>, String> {
         // As the loop's changed_frame: a redisplay that leaves the frame as
         // either loop last painted it, with nothing presented since,
         // submits no frame and answers that paint's window ends.
         // A server with no window shows nothing; the layout stays as it is.
-        if !self.shared.borrow().window_shown() { return Ok(Vec::new()); }
+        if !self.show_prompt(&frame)? { return Ok(Vec::new()); }
         self.shared.borrow_mut().end_loading();
         let unchanged = self.shared.borrow().unchanged(&frame.frame, frame.selected, &frame.text_animations);
-        if let Some(ends) = unchanged && !self.images.borrow().must_repaint(self.sender.as_ref()) {
+        if let Some(ends) = unchanged && !self.images.borrow().must_repaint(self.sender.as_ref(), frame.frame.id) {
             return Ok(ends);
         }
         let presentation = {
@@ -461,7 +562,7 @@ impl HostInput for GuiHost {
             shared.presentation
         };
         let snapshot = Rc::new(frame.frame.clone());
-        let (glyphs, ends, receipt) = crate::paint_prompt(&mut self.engine.borrow_mut(), &self.sender, &self.images, presentation, (&frame, &snapshot))?;
+        let crate::PromptPaint { glyphs, ends, receipt, .. } = crate::paint_prompt(&mut self.engine.borrow_mut(), &self.sender, &self.images, presentation, (Some(&frame), &snapshot))?;
         *frame.submission = Some(receipt);
         let submitted = std::time::Instant::now();
         // Handed to the renderer, never waited for: the evaluator goes on to
@@ -473,14 +574,14 @@ impl HostInput for GuiHost {
             self.settle_drawn();
             let mut shared = self.shared.borrow_mut();
             let since = shared.in_flight.map_or(submitted, |(_, since)| since);
-            let drawn = self.sender.wait_for_render(romacs_display_runtime::paint_host::INITIAL_FRAME, presentation, Duration::ZERO).is_ok();
+            let drawn = self.sender.wait_for_render(snapshot.id, presentation, Duration::ZERO).is_ok();
             shared.in_flight = (!drawn).then_some((presentation, since));
             if drawn { shared.settled = Some(presentation); }
             shared.painted = Some((snapshot, Some(frame.selected), presentation, ends.clone(), frame.text_animations.clone()));
             drawn
         };
         if crate::diagnostics() { crate::diagnostic_line(&serde_json::json!({"diagnostic":"prompt-paint","presentation":presentation,
-                "selected":frame.selected,"drawn":drawn,
+                "frame":frame.frame.id,"selected":frame.selected,"drawn":drawn,
                 "minibuffer":frame.frame.windows.iter().chain(frame.frame.children.iter().flat_map(|c| &c.windows))
                     .find(|w| w.snapshot.id == frame.minibuffer).map(|w| w.snapshot.text.utf8.clone()),
                 // Each child frame's other windows' text: the layers shown.
@@ -503,6 +604,7 @@ impl HostInput for GuiHost {
         // work (`PaintSender::on_render'): each read settles it, so nothing
         // polls for it.
         self.settle_drawn();
+        self.shared.borrow_mut().roots.retire(&self.sender)?;
         let launch = self.shared.borrow_mut().launch_wait()?;
         let wait = crate::timers::sooner(timeout, launch);
         let event = next_event(&self.shared, self.sender.input(), Some(self.sender.input_cutoff()), &self.native_ready, wait, &processes)?;
@@ -519,256 +621,4 @@ impl HostInput for GuiHost {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_startup_prompt_releases_the_launcher_before_reading_its_answer() {
-        let replies = Rc::new(std::cell::Cell::new(0));
-        let sent = replies.clone();
-        let mut shared = Shared {
-            launch_reply: Some(Box::new(move || { sent.set(sent.get() + 1); Ok(()) })),
-            in_flight: Some((7, std::time::Instant::now())),
-            ..Shared::default()
-        };
-        shared.settled = Some(7);
-        shared.in_flight = Some((8, std::time::Instant::now()));
-        assert_eq!(shared.launch_wait().unwrap(), None);
-        assert_eq!(replies.get(), 1);
-        shared.report_ready().unwrap();
-        assert_eq!(replies.get(), 1, "the outer loop cannot announce twice");
-    }
-
-    #[test]
-    fn a_closed_frame_answers_every_later_read_at_once() {
-        let mut shared = Shared::default();
-        shared.pending.push_back(InputEvent::WindowClose { emacs_frame_id: 0 });
-        shared.pending.push_back(InputEvent::WindowClose { emacs_frame_id: 0 });
-        let Next::Event(event) = next_queued(&mut shared) else { panic!("queued event first") };
-        assert_eq!(classify(&event, None, false), Some(HostEvent::Closed));
-        shared.closed = true; // what GuiHost::note records for that event
-        for _ in 0..3 {
-            assert!(matches!(next_queued(&mut shared), Next::Closed), "a later read must not wait");
-        }
-        assert_eq!(shared.pending.len(), 1, "nothing more is consumed once closed");
-        assert!(matches!(next_queued(&mut Shared::default()), Next::Wait));
-    }
-
-    /// Looking for input leaves every event queued, in order: a click on
-    /// a pane header is the loop's though no read returns it, and a key
-    /// release stays ahead of the key after it. Only what a read returns
-    /// is input. The look used to drop every event a prompt ignores.
-    #[test]
-    fn looking_for_input_keeps_every_event() {
-        use romacs_display_runtime::host_types::FrontendKey;
-        use romacs_display_runtime::thread_comm::{PointerAction, PointerPosition, PointerTarget, PositionedPointerInput};
-        let click = InputEvent::PositionedPointer(PositionedPointerInput {
-            position: PointerPosition { x: 17.0, y: 765.0, target_frame_id: 1 }, target: PointerTarget::Unpresented,
-            action: PointerAction::Button { button: 1, pressed: false, modifiers: 0 } });
-        let key = |pressed| InputEvent::Key { key: FrontendKey::Character('a'), modifiers: 0, pressed, emacs_frame_id: 1 };
-        let (sender, input) = crossbeam_channel::unbounded();
-        let mut shared = Shared::default();
-        sender.send(click).unwrap();
-        sender.send(key(false)).unwrap();
-        take_arrivals(&mut shared, &input, None);
-        assert!(!input_waits(&shared) && !key_waits(&shared), "a click and a release are no input");
-        sender.send(key(true)).unwrap();
-        take_arrivals(&mut shared, &input, None);
-        assert!(input_waits(&shared) && key_waits(&shared));
-        let kinds: Vec<_> = shared.pending.iter().map(|event| match event {
-            InputEvent::PositionedPointer(_) => "click",
-            InputEvent::Key { pressed: false, .. } => "release",
-            InputEvent::Key { pressed: true, .. } => "key",
-            _ => "other",
-        }).collect();
-        assert_eq!(kinds, ["click", "release", "key"]);
-    }
-
-    #[test]
-    fn a_key_taken_behind_a_click_meets_the_stall() {
-        use romacs_display_protocol::{frame_time::observe_platform_now, input_progress::InputDelivery};
-        use romacs_display_runtime::host_types::FrontendKey;
-        use romacs_display_runtime::thread_comm::{PointerAction, PointerPosition, PointerTarget, PositionedPointerInput};
-        // This starts the process-wide watchdog. Other prompt tests wait
-        // for input too, so run with its own queue and watchdog thread.
-        const CHILD: &str = "ROMACS_PROMPT_STALL_TEST_CHILD";
-        if std::env::var_os(CHILD).is_none() {
-            let output = std::process::Command::new(std::env::current_exe().unwrap())
-                .args(["--exact", "prompt::tests::a_key_taken_behind_a_click_meets_the_stall", "--nocapture"])
-                .env(CHILD, "1").output().unwrap();
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            assert!(output.status.success() && stdout.contains("1 passed"),
-                    "{stdout}\n{}", String::from_utf8_lossy(&output.stderr));
-            return;
-        }
-        let watchdog = std::time::Instant::now();
-        romacs_vm_gui::watchdog::start(Duration::from_millis(1), watchdog);
-        let ingress = observe_platform_now();
-        let (keys, input) = crossbeam_channel::unbounded();
-        keys.send(InputEvent::PositionedPointer(PositionedPointerInput {
-            position: PointerPosition { x: 17.0, y: 17.0, target_frame_id: 1 }, target: PointerTarget::Unpresented,
-            action: PointerAction::Button { button: 1, pressed: true, modifiers: 0 },
-        })).unwrap();
-        keys.send(InputEvent::Tracked {
-            event: Box::new(InputEvent::Key { key: FrontendKey::Character('a'), modifiers: 0, pressed: true, emacs_frame_id: 1 }),
-            delivery: InputDelivery::with_ingress(Some(ingress)),
-        }).unwrap();
-        std::thread::sleep(Duration::from_millis(2));
-        let event = next_event(&RefCell::new(Shared::default()), &input, None, &crossbeam_channel::never(), Some(Duration::ZERO), &[]);
-        assert!(matches!(event, Ok(HostEvent::NativeKey(_, at)) if at == ingress), "{event:?}");
-        let (lines, _) = romacs_vm::host::take_stalls(true);
-        let line: serde_json::Value = serde_json::from_str(&lines[0]).unwrap();
-        assert_eq!(line["met"], "key", "{lines:?}");
-        assert!(line["met_ms"].as_u64().unwrap() >= 2, "{line}");
-    }
-
-    /// A queued special event is not input: only an event a read returns is.
-    #[test]
-    fn special_events_are_not_pending_input() {
-        let model = InputEvent::Model { id: 3, event: romacs_display_protocol::model::ModelEvent::Readiness { current: true, rev: 1, req: 0 } };
-        let focus = InputEvent::WindowFocus { focused: true, emacs_frame_id: 0 };
-        assert!(special(&model) && special(&focus));
-        assert!(!special(&InputEvent::WindowClose { emacs_frame_id: 0 }));
-    }
-
-    /// A read that first gets an event a prompt ignores (a key release)
-    /// goes on watching its processes: output that arrives next ends the
-    /// read at once, not at its time limit.
-    #[test]
-    fn an_ignored_event_keeps_the_processes_watched() {
-        use romacs_display_runtime::host_types::FrontendKey;
-        use std::os::fd::AsRawFd;
-        // poll.h's POLLIN, as `Vm::process_wait_fds' gives it for output.
-        const POLLIN: i16 = 0x1;
-        let (keys, input) = crossbeam_channel::unbounded::<InputEvent>();
-        let (_terminals, terminal) = crossbeam_channel::bounded::<()>(1);
-        keys.send(InputEvent::Key { key: FrontendKey::Character('a'), modifiers: 0, pressed: false, emacs_frame_id: 0 }).unwrap();
-        let (mut writer, reader) = std::os::unix::net::UnixStream::pair().unwrap();
-        let wrote = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(100));
-            std::io::Write::write_all(&mut writer, b"output").unwrap();
-            writer
-        });
-        let shared = RefCell::new(Shared::default());
-        let start = std::time::Instant::now();
-        let event = next_event(&shared, &input, None, &terminal, Some(Duration::from_secs(3)), &[(reader.as_raw_fd(), POLLIN)]);
-        assert!(matches!(event, Ok(HostEvent::Process)), "{event:?}");
-        assert!(start.elapsed() < Duration::from_secs(1), "the read waited {:?}", start.elapsed());
-        drop(wrote.join());
-    }
-
-    /// A focus change during a Lisp read reaches the read as GNU's special
-    /// event instead of being dropped (keyboard.el runs its binding).
-    #[test]
-    fn focus_changes_reach_a_lisp_read() {
-        for focused in [true, false] {
-            let event = InputEvent::WindowFocus { focused, emacs_frame_id: 0 };
-            assert_eq!(classify(&event, None, false), Some(HostEvent::Focus(focused)));
-        }
-    }
-
-    /// A prompt's redisplay of the frame the loop just painted submits
-    /// nothing: the read after a prefix key repaints no copy of the screen.
-    /// A changed frame, another selected window or a presentation since
-    /// does submit.
-    #[test]
-    fn the_loops_unchanged_frame_is_not_repainted() {
-        let mut vm = romacs_vm::Vm::new();
-        vm.set_frame_geometry(1200, 800, 20, 10).unwrap();
-        crate::startup::initialize(&mut vm).unwrap();
-        let painted = crate::frame(&mut vm, false, 1200, 800).unwrap();
-        let selected = painted.selected.unwrap();
-        let mut shared = Shared { presentation: 7, in_flight: Some((7, std::time::Instant::now())), ..Shared::default() };
-        crate::record_painted(&mut shared, crate::Shown { frame: painted, ends: vec![], presentation: 7, tab_bar: vec![] });
-        let again = crate::frame(&mut vm, false, 1200, 800).unwrap();
-        assert_eq!(shared.unchanged(&again.snapshot, selected, &again.animations), Some(vec![]));
-        assert_eq!(shared.unchanged(&again.snapshot, selected + 1, &again.animations), None, "another selected window");
-        vm.eval_source("(insert \"x\")").unwrap();
-        let changed = crate::frame(&mut vm, false, 1200, 800).unwrap();
-        assert_eq!(shared.unchanged(&changed.snapshot, selected, &changed.animations), None, "a changed frame");
-        shared.presentation = 8;
-        assert_eq!(shared.unchanged(&again.snapshot, selected, &again.animations), None, "a presentation since");
-    }
-
-    /// A paint showing no window selected (Lisp selected one on a hidden
-    /// frame) still records the frame on screen, so clicks over it reach a
-    /// read; no prompt redisplay takes it for unchanged.
-    #[test]
-    fn a_paint_with_none_selected_stays_on_screen() {
-        let mut vm = romacs_vm::Vm::new();
-        vm.set_frame_geometry(1200, 800, 20, 10).unwrap();
-        crate::startup::initialize(&mut vm).unwrap();
-        let mut painted = crate::frame(&mut vm, false, 1200, 800).unwrap();
-        let selected = painted.selected.take().unwrap();
-        let again = crate::frame(&mut vm, false, 1200, 800).unwrap();
-        let mut shared = Shared { presentation: 7, in_flight: Some((7, std::time::Instant::now())), ..Shared::default() };
-        crate::record_painted(&mut shared, crate::Shown { frame: painted, ends: vec![], presentation: 7, tab_bar: vec![] });
-        assert!(shared.on_screen().is_some_and(|frame| crate::frames_alike(frame, &again.snapshot)));
-        assert_eq!(shared.unchanged(&again.snapshot, selected, &again.animations), None);
-    }
-
-    /// A native model's event during a Lisp read reaches the read, which
-    /// runs it as the special event `romacs-model`, instead of being dropped.
-    #[test]
-    fn model_events_reach_a_lisp_read() {
-        let event = romacs_display_protocol::model::ModelEvent::Readiness { current: true, rev: 2, req: 1 };
-        assert_eq!(classify(&InputEvent::Model { id: 3, event: event.clone() }, None, false), Some(HostEvent::Model { id: 3, event }));
-    }
-
-    /// A surface stream's end reaches a Lisp read as its special event, and
-    /// is no pending input.
-    #[test]
-    fn a_surface_stream_end_reaches_a_lisp_read() {
-        let reason = romacs_display_protocol::SurfaceStreamEnd::Closed;
-        let event = InputEvent::SurfaceStreamEnded { stream_id: 5, reason };
-        assert_eq!(classify(&event, None, false), Some(HostEvent::SurfaceStreamEnded { stream_id: 5, reason }));
-        assert!(special(&event) && surface_special(&event));
-    }
-
-    /// `discard-input` drops queued keys and clicks at or before the cutoff
-    /// while preserving window notifications and post-cutoff user input in order.
-    #[test]
-    fn discard_pending_drops_user_input_and_keeps_system_events() {
-        use romacs_display_protocol::input_progress::InputDelivery;
-        use romacs_display_runtime::host_types::FrontendKey;
-        use romacs_display_runtime::thread_comm::{PointerAction, PointerPosition, PointerTarget, PositionedPointerInput};
-        let (sender, input) = crossbeam_channel::unbounded();
-        let mut shared = Shared::default();
-        let cutoff = InputCutoff::default();
-        let cc = InputEvent::Tracked {
-            delivery: InputDelivery::new().with_generation(cutoff.current()),
-            event: Box::new(InputEvent::Key { key: FrontendKey::Character('c'), modifiers: 2, pressed: true, emacs_frame_id: 1 }),
-        };
-        let late_cc = InputEvent::Tracked {
-            delivery: InputDelivery::new().with_generation(cutoff.current()),
-            event: Box::new(InputEvent::Key { key: FrontendKey::Character('c'), modifiers: 2, pressed: true, emacs_frame_id: 1 }),
-        };
-        let click = InputEvent::PositionedPointer(PositionedPointerInput {
-            position: PointerPosition { x: 10.0, y: 10.0, target_frame_id: 1 }, target: PointerTarget::Unpresented,
-            action: PointerAction::Button { button: 1, pressed: true, modifiers: 0 },
-        });
-        shared.pending.push_back(cc);
-        shared.pending.push_back(InputEvent::WindowResize { width: 800, height: 600, scale_factor: 1.0, emacs_frame_id: 1 });
-        sender.send(click).unwrap();
-        sender.send(InputEvent::WindowFocus { focused: true, emacs_frame_id: 1 }).unwrap();
-        let cut = cutoff.discard_now();
-        let post_x = InputEvent::Tracked {
-            delivery: InputDelivery::new().with_generation(cutoff.current()),
-            event: Box::new(InputEvent::Key { key: FrontendKey::Character('x'), modifiers: 0, pressed: true, emacs_frame_id: 1 }),
-        };
-        sender.send(post_x).unwrap();
-        sender.send(InputEvent::WindowClose { emacs_frame_id: 1 }).unwrap();
-        discard_pending(&mut shared, &input, &cutoff, cut);
-        // A stale pre-cutoff key arriving late off the channel is still dropped.
-        sender.send(late_cc).unwrap();
-        take_arrivals(&mut shared, &input, Some(&cutoff));
-        let kept: Vec<_> = shared.pending.iter().map(|e| match e {
-            InputEvent::WindowResize { .. } => "resize",
-            InputEvent::WindowFocus { .. } => "focus",
-            InputEvent::WindowClose { .. } => "close",
-            InputEvent::Tracked { event, .. } if matches!(&**event, InputEvent::Key { key: FrontendKey::Character('x'), .. }) => "post-x",
-            _ => "other",
-        }).collect();
-        assert_eq!(kept, ["resize", "focus", "post-x", "close"]);
-    }
-}
+mod tests;

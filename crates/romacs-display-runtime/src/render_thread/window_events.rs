@@ -177,11 +177,11 @@ impl RenderApp {
             let result = self.render_frame_window_hinted(emacs_fid, &plan);
             let finished = romacs_display_protocol::frame_time::observe_platform_now();
             super::frame_stats::count_drawn(&plan, result);
-            if emacs_fid == self.frame_windows.primary_event_frame_id()
-                && self.scene != super::state::SceneDraw::Drawn
+            if let Some(window) = self.frame_windows.get_mut(emacs_fid)
+                && window.scene != super::state::SceneDraw::Drawn
             {
                 // A failed draw is the coordinator's to retry, at its pace.
-                self.scene = if result == super::frame_sched::SubmissionResult::Submitted {
+                window.scene = if result == super::frame_sched::SubmissionResult::Submitted {
                     self.frame_coordinator.scene_drawn(sched_id, finished, estimated_interval);
                     super::state::SceneDraw::Drawn
                 } else {
@@ -208,6 +208,7 @@ impl RenderApp {
                 window.render.mark_dirty();
             }
         }
+        if focused { self.want_monitors(); }
         if !focused { self.forget_held_keys(); }
         if !focused && let Some(window) = self.frame_windows.get_by_winit_mut(window_id) {
             window.render.cancel_pointer_interaction();
@@ -253,6 +254,7 @@ impl RenderApp {
                     self.comms.tell(crate::thread_comm::Fact::KeyRepeatTiming(crate::input_bridge::RepeatTiming::Held(held)));
                 }
             }
+            WindowEvent::Moved(_) | WindowEvent::ScaleFactorChanged { .. } => self.want_monitors(),
             WindowEvent::Focused(false) | WindowEvent::Destroyed => {
                 self.key_repeats.retire_window(window_id);
             }
@@ -291,10 +293,8 @@ impl RenderApp {
                 );
                 // A window already retired (DestroyWindow) is no frame's
                 // any more: its late Destroyed closes nothing.
-                if self.comms.keep_alive_without_frames {
-                    if is_primary {
-                        self.retire_primary_window();
-                    }
+                if self.comms.keep_alive_without_frames || self.frame_windows.count() > 1 {
+                    self.retire_window(emacs_fid);
                     if emacs_fid != 0 {
                         self.send_window_close(emacs_fid);
                     }

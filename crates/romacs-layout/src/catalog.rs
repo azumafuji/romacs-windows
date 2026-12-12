@@ -27,21 +27,22 @@ impl Store {
     }
 }
 
-/// A frame WIDTH by HEIGHT, stamped as PRESENTATION under CATALOG.
-pub(super) fn new_frame(width: u32, height: u32, presentation: u64, catalog: FontCatalogGeneration) -> Result<FrameGlyphBuffer, String> {
+/// Top-level frame ID, WIDTH by HEIGHT, stamped as PRESENTATION under CATALOG.
+pub(super) fn new_frame(id: u64, width: u32, height: u32, presentation: u64, catalog: FontCatalogGeneration) -> Result<FrameGlyphBuffer, String> {
     if width == 0 || height == 0 { return Err("invalid frame extent or presentation".into()); }
     let mut frame = FrameGlyphBuffer::with_size(width as f32, height as f32);
-    stamp(&mut frame, presentation, catalog)?;
+    stamp(&mut frame, id, presentation, catalog)?;
     Ok(frame)
 }
 
-/// FRAME as presentation PRESENTATION, its fonts resolved under CATALOG.
-pub(super) fn stamp(frame: &mut FrameGlyphBuffer, presentation: u64, catalog: FontCatalogGeneration) -> Result<(), String> {
-    if presentation == 0 { return Err("invalid frame extent or presentation".into()); }
+/// FRAME as top-level frame ID's presentation PRESENTATION, its fonts
+/// resolved under CATALOG.
+pub(super) fn stamp(frame: &mut FrameGlyphBuffer, id: u64, presentation: u64, catalog: FontCatalogGeneration) -> Result<(), String> {
+    if id == 0 || presentation == 0 { return Err("invalid frame id, extent or presentation".into()); }
     frame.presentation_id = PresentationId::new(presentation);
     frame.font_catalog_generation = catalog;
     frame.frame_placement = PresentedFramePlacement::new(
-        DisplayFrameId::new(1), frame.presentation_id, None,
+        DisplayFrameId::new(id), frame.presentation_id, None,
         ParentFrameRect::new(0.0, 0.0, frame.width, frame.height).map_err(|e| e.to_string())?, 0,
     );
     Ok(())

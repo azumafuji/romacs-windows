@@ -179,7 +179,7 @@ impl Store {
         let Some(frame) = frame else {
             let end = self.kept(columns, |kept| window::append_window(snapshot, None, kept, origin, padding, None, window::Paint::No))?;
             if self.check {
-                let mut whole = new_frame(snapshot.width.max(1), snapshot.height.max(1), 1, self.catalog)?;
+                let mut whole = new_frame(1, snapshot.width.max(1), snapshot.height.max(1), 1, self.catalog)?;
                 let oracle = whole::append_window(snapshot, &mut FrameGlyphBuilder::new(&mut whole), self.resolver()?, origin, padding, None, no_font)?;
                 if oracle != end { self.mismatch(&format!("window {} ends {end:?}, whole {oracle:?}", snapshot.id)); }
             }
@@ -276,8 +276,8 @@ impl LayoutEngine {
     /// is not laid out again: the last layout shows it, less those cursors.
     pub fn layout_frame(&mut self, snapshot: &Rc<FrameSnapshot>, presentation: u64, cursor: Option<(u64, Color)>) -> Result<(FrameGlyphBuffer, Vec<WindowEnd>), String> {
         self.store.adopt_catalog();
-        // A frame laid out under another font catalog is laid out again.
-        if self.last.as_ref().is_some_and(|last| last.frame.font_catalog_generation != self.store.catalog) { self.last = None; }
+        // A frame laid out under another font catalog, or another frame's, is laid out again.
+        if self.last.as_ref().is_some_and(|last| last.frame.font_catalog_generation != self.store.catalog || last.snapshot.id != snapshot.id) { self.last = None; }
         let reusable = self.last.as_ref().is_some_and(|last| last.cursor == cursor && last.snapshot.lays_out_like(snapshot));
         // A frame whose windows differ only in where point is, where point
         // moves no glyph, is the last one's windows with their cursors
@@ -310,7 +310,7 @@ impl LayoutEngine {
         }
         let last = self.last.as_ref().expect("laid out above");
         let mut frame = last.frame.clone();
-        stamp(&mut frame, presentation, self.store.catalog)?;
+        stamp(&mut frame, snapshot.id, presentation, self.store.catalog)?;
         frame.background_alpha = snapshot.background_alpha;
         frame.busy_logo_foreground = snapshot.chrome.focus.map(color);
         frame.busy_plate = snapshot.chrome.busy_plate.map(|(ink, radius)| (color(ink), radius));
@@ -410,7 +410,7 @@ impl LayoutEngine {
     }
     pub fn layout(&mut self, snapshot: &WindowSnapshot, presentation: u64) -> Result<FrameGlyphBuffer, String> {
         self.store.adopt_catalog();
-        let mut frame = new_frame(snapshot.width, snapshot.height, presentation, self.store.catalog)?;
+        let mut frame = new_frame(1, snapshot.width, snapshot.height, presentation, self.store.catalog)?;
         frame.background = color(snapshot.faces.first().ok_or("missing face")?.background);
         self.store.cache.begin();
         self.store.window(snapshot, Some(&mut frame), ((0.0, 0.0), ink::Room::default()), None, &NoFont::default(), &romacs_layout_input::OneColumn)?;
@@ -483,7 +483,7 @@ fn layout_frame_inner(shape: Shape<'_>, presentation: u64, cursor: Option<(u64, 
     let (snapshot, windows, busy_caption) = (shape.root, shape.windows, shape.chrome.and_then(|chrome| chrome.busy_caption));
     store.rules(snapshot.font_selection, &snapshot.font_alternatives, &snapshot.fontsets, &snapshot.no_font);
     let first = windows.first().ok_or("empty frame")?;
-    let mut frame = new_frame(shape.size.0, shape.size.1, presentation, store.catalog)?;
+    let mut frame = new_frame(snapshot.id, shape.size.0, shape.size.1, presentation, store.catalog)?;
     frame.background = color(first.snapshot.faces.first().ok_or("missing face")?.background);
     frame.busy_caption = busy_caption.map(|ink| (color(ink), FaceId::of_default()));
     let mut ends = Vec::with_capacity(windows.len());
@@ -576,7 +576,7 @@ fn resolve_icon<'r>(resolver: &'r mut FontResolver, request: &FontRequest, ch: c
 /// on its background, placed over the root frame at stacking Z. A child
 /// window has the cursor only when it is the selected window.
 fn layout_child(snapshot: &FrameSnapshot, child: &ChildFrameSnapshot, presentation: u64, z: i32, cursor: Option<(u64, Color)>, store: &mut Store) -> Result<(FrameGlyphBuffer, Vec<WindowEnd>), String> {
-    if child.id == 1 || child.windows.is_empty() { return Err("invalid child frame".into()); }
+    if child.id == 0 || child.id == snapshot.id || child.windows.is_empty() { return Err("invalid child frame".into()); }
     let cursor = cursor.filter(|(id, _)| child.windows.iter().any(|w| w.snapshot.id == *id))
         .map(|(id, root)| (id, child.cursor_color.map(color).unwrap_or(root)));
     let padding = if child.radius > 0 { child.border } else { 0 };
@@ -586,7 +586,7 @@ fn layout_child(snapshot: &FrameSnapshot, child: &ChildFrameSnapshot, presentati
     frame.border_width = child.border as f32;
     frame.border_color = color(child.border_color);
     frame.frame_placement = PresentedFramePlacement::new(
-        DisplayFrameId::new(child.id), frame.presentation_id, Some(DisplayFrameId::new(1)),
+        DisplayFrameId::new(child.id), frame.presentation_id, Some(DisplayFrameId::new(snapshot.id)),
         ParentFrameRect::new(child.x as f32, child.y as f32, frame.width, frame.height).map_err(|e| e.to_string())?, z,
     );
     hide_cursors_off(&mut frame, &child.windows);

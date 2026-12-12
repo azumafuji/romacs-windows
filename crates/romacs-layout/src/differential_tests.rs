@@ -178,7 +178,7 @@ fn frame(windows: Vec<WindowSnapshot>) -> FrameSnapshot {
         y += placed.snapshot.height;
         placed
     }).collect::<Vec<_>>();
-    FrameSnapshot { font_selection: FontSelectionState::default(), font_alternatives: FontAlternativeState::default(), fontsets: std::sync::Arc::default(), width, height: y.max(1),
+    FrameSnapshot { id: 1, font_selection: FontSelectionState::default(), font_alternatives: FontAlternativeState::default(), fontsets: std::sync::Arc::default(), width, height: y.max(1),
         windows, background_alpha: 1.0, children: vec![], tab_bar: None, chrome: FrameChrome::default(), pane_headers: None, no_font: NoFont::default() }
 }
 

@@ -6,7 +6,7 @@ use romacs_layout_input::{
 #[test]
 fn alternative_snapshot_skipped_round_trip_reaches_retained_resolver() {
     let mut engine = LayoutEngine::new().unwrap();
-    let mut snapshot = FrameSnapshot {
+    let mut snapshot = FrameSnapshot { id: 1,
         font_selection: FontSelectionState::default(),
         font_alternatives: FontAlternativeState::default(), fontsets: Default::default(), no_font: Default::default(),
         background_alpha: 1.0,

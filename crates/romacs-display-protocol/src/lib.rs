@@ -27,6 +27,7 @@ pub mod key_repeat_log;
 pub(crate) mod layer;
 pub mod meter;
 pub mod model;
+pub mod monitor;
 pub mod document;
 pub mod motion_spec;
 pub mod present_mapping;
@@ -50,6 +51,7 @@ pub use image::*;
 pub use present_mapping::*;
 pub use presentation_point::PresentationFramePoint;
 pub use fullscreen::FrameFullscreen;
+pub use monitor::Monitor;
 pub use surface_fit::{SurfaceFilter, SurfaceFit, SurfacePlacement, SurfacePresentation};
 pub use surface_stream::SurfaceStreamEnd;
 

@@ -81,14 +81,7 @@ impl RenderApp {
             queue,
         } = prepared;
         let adapter_info = adapter.get_info();
-        eprintln!(
-            "romacs: gpu {} backend={:?} type={:?} driver={} driver_info={}",
-            adapter_info.name,
-            adapter_info.backend,
-            adapter_info.device_type,
-            adapter_info.driver,
-            adapter_info.driver_info
-        );
+        report_adapter(&adapter_info);
         let off = romacs_renderer_wgpu::gpu_policy::disabled_features(
             &device.limits(),
             adapter.get_downlevel_capabilities().flags,
@@ -104,14 +97,6 @@ impl RenderApp {
         let backend_profile =
             super::render_quality::RenderBackendProfile::from_device_type(adapter_info.device_type);
         self.comms.tell(crate::thread_comm::Fact::AdapterChosen { software: adapter_info.device_type == wgpu::DeviceType::Cpu });
-        tracing::info!(
-            "wgpu adapter: {} (vendor={:04x}, device={:04x}, type={:?}, backend={:?})",
-            adapter_info.name,
-            adapter_info.vendor,
-            adapter_info.device,
-            adapter_info.device_type,
-            adapter_info.backend
-        );
         let device = Arc::new(device);
         let queue = Arc::new(queue);
 
@@ -173,7 +158,8 @@ impl RenderApp {
         self.renderer = Some(renderer);
         self.note_renderer_ready();
 
-        self.activate_primary(
+        self.activate_window(
+            self.frame_windows.primary_event_frame_id(),
             GuiFrameNativeWindowState {
                 window,
                 surface: Some(surface),
@@ -189,14 +175,14 @@ impl RenderApp {
 
     }
 
-    /// Make NATIVE the primary window's, tell the evaluator its size, and
+    /// Install FRAME's native window, tell the evaluator its size, and
     /// give it a glyph atlas on DEVICE.
-    fn activate_primary(&mut self, native: GuiFrameNativeWindowState, device: &wgpu::Device) {
+    fn activate_window(&mut self, frame: u64, native: GuiFrameNativeWindowState, device: &wgpu::Device) {
         let scale_factor = native.scale_factor;
         // Hints may have changed while the GPU was starting, after the
         // window was created; apply the next request regardless.
-        self.frame_windows.populate_primary_native(self.comms.pixel_policy, native);
-        let Some(state) = self.frame_windows.primary_window_mut() else { return };
+        self.frame_windows.populate_native(frame, self.comms.pixel_policy, native);
+        let Some(state) = self.frame_windows.get_mut(frame) else { return };
         if let FrameLifecycle::Active { native } = &state.lifecycle {
             // Reconcile native resize/scale changes received while adapter or
             // device acquisition was pending, including default-inset windows.
@@ -213,13 +199,40 @@ impl RenderApp {
         state.render.populate_glyph_atlas(device, scale_factor);
     }
 
-    /// Make the pending primary window on the running GPU: a server's
-    /// window asked for again after its last one closed. One attempt: a
-    /// failure drops the pending window, and its waiter hears why.
-    pub(super) fn realize_pending_primary(&mut self, event_loop: &dyn ActiveEventLoop) {
+    /// The bootstrap surface is already attached to the new device.
+    fn rebuild_surfaces(&mut self) -> Result<(), String> {
+        let primary = self.frame_windows.primary_event_frame_id();
+        let windows: Vec<_> = self.frame_windows.windows.values()
+            .filter(|ws| ws.render.emacs_frame_id != primary)
+            .filter_map(|ws| Some((ws.render.emacs_frame_id, ws.window()?.clone()))).collect();
+        for (frame, window) in windows {
+            let gpu = self.gpu.as_ref().ok_or("missing GPU")?;
+            let device = Arc::clone(&gpu.device);
+            match native_window_on(gpu, self.comms.pixel_policy, window) {
+                Ok(native) => self.activate_window(frame, native, &device),
+                Err(error) => {
+                    tracing::error!("Failed to rebuild surface for frame {frame}: {error}");
+                    self.send_window_close(frame);
+                    self.retire_window(frame);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Each pending root gets one independent surface on the shared device.
+    pub(super) fn realize_pending(&mut self, event_loop: &dyn ActiveEventLoop) {
+        let pending: Vec<_> = self.frame_windows.windows.values()
+            .filter(|ws| !ws.lifecycle.is_active()).map(|ws| ws.render.emacs_frame_id).collect();
+        for frame in pending {
+            self.realize_window(event_loop, frame);
+        }
+    }
+
+    fn realize_window(&mut self, event_loop: &dyn ActiveEventLoop, frame: u64) {
         let Some(gpu) = self.gpu.as_ref() else { return };
         let Some(FrameLifecycle::Pending { width, height, title, .. }) =
-            self.frame_windows.primary_window().map(|primary| &primary.lifecycle)
+            self.frame_windows.get(frame).map(|ws| &ws.lifecycle)
         else {
             return;
         };
@@ -235,19 +248,25 @@ impl RenderApp {
             .create_window(attrs)
             .map_err(|error| error.to_string())
             .and_then(|window| native_window_on(gpu, self.comms.pixel_policy, Arc::from(window)));
-        let frame = self.frame_windows.primary_event_frame_id();
         match made {
             Ok(native) => {
                 self.window_icon.apply(native.window.as_ref(), &event_loop.owned_display_handle());
-                tracing::info!("Created primary window for frame 0x{frame:x} on the running GPU");
-                self.activate_primary(native, &device);
+                tracing::info!("Created window for frame 0x{frame:x} on the running GPU");
+                self.activate_window(frame, native, &device);
             }
             Err(error) => {
-                tracing::error!("Failed to create window for frame 0x{frame:x}: {error}");
-                self.frame_windows.reject_ready(frame, &format!("Native window/surface creation failed for frame {frame}: {error}"));
-                self.retire_primary_window();
+                self.failed_window(frame, &error);
             }
         }
+    }
+
+    /// Wake the evaluator even during a read. No user asked to close
+    /// the editor, even when the previous window has just been hidden.
+    pub(super) fn failed_window(&mut self, frame: u64, error: &str) {
+        tracing::error!("Failed to create window for frame 0x{frame:x}: {error}");
+        self.frame_windows.reject_ready(frame, &format!("Native window/surface creation failed for frame {frame}: {error}"));
+        self.retire_window(frame);
+        self.comms.send_input(crate::thread_comm::InputEvent::WindowFailed { emacs_frame_id: frame });
     }
 
     /// Rebuild the entire GPU stack after the wgpu device was lost (a user
@@ -295,7 +314,7 @@ impl RenderApp {
 
         // New instance/adapter/device/queue + primary surface + renderer;
         // also re-registers the device-lost callback and repopulates the
-        // primary glyph atlas (cleared above). populate_primary_native is
+        // primary glyph atlas (cleared above). populate_native is
         // replace-safe: it re-keys the same winit window id, and the
         // window's IME/mouse state lives beside its lifecycle.
         self.init_wgpu(event_loop, primary_window);
@@ -311,6 +330,11 @@ impl RenderApp {
             return false;
         }
 
+        if let Err(error) = self.rebuild_surfaces() {
+            tracing::error!("device-loss recovery: {error}");
+            self.device_lost.mark_lost_now();
+            return false;
+        }
         // Everything re-renders from the kept CPU frames on the next pass.
         self.frame_windows.mark_top_level_dirty();
         self.frame_windows
@@ -445,4 +469,23 @@ pub(crate) fn run_render_loop_current_thread(
     if let Some(hook) = interrupt { hook.window_closed(); }
     let _ = exit_input.send(InputEvent::WindowClose { emacs_frame_id: 0 });
     result
+}
+
+fn report_adapter(adapter_info: &wgpu::AdapterInfo) {
+    eprintln!(
+            "romacs: gpu {} backend={:?} type={:?} driver={} driver_info={}",
+            adapter_info.name,
+            adapter_info.backend,
+            adapter_info.device_type,
+            adapter_info.driver,
+            adapter_info.driver_info
+        );
+    tracing::info!(
+            "wgpu adapter: {} (vendor={:04x}, device={:04x}, type={:?}, backend={:?})",
+            adapter_info.name,
+            adapter_info.vendor,
+            adapter_info.device,
+            adapter_info.device_type,
+            adapter_info.backend
+        );
 }

@@ -118,6 +118,7 @@ impl Vm {
         // VM and hold that window's owned text with it.
         let retired_id = self.window(v)?.id;
         self.display_state.forget_window(retired_id);
+        self.pane_headers.forget(retired_id);
         let (point, start, old) = (self.window(v)?.point, self.window(v)?.start, self.window(v)?.old_point);
         for marker in [point, start, old] {
             if marker != Value::NIL {

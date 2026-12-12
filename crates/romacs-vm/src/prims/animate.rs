@@ -38,6 +38,10 @@ fn shown_by_view(_: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next { Ok(Step:
 // `mouse_position_hook' finds it; nil with no pointer over the frame, or no display.
 defsubr! { name = "romacs--pointer", gnu = "romacs:display", effect = Reads,
 fn pointer(cx) { cx.pointer() }}
+// The latest native outputs as (NAME GEOMETRY ROOT-IDS) records. A
+// query requests a fresh observation without waiting for the compositor.
+defsubr! { name = "romacs--native-monitors", gnu = "romacs:display", effect = Reads,
+fn native_monitors(cx) { cx.native_monitors() }}
 // The host frame's native window, for a server session whose window comes
 // and goes (lisp/session/romacs-server.el): ACTION `show' makes it anew when it was
 // closed, else raises it; `hide' closes it and keeps the session; `query' only asks.

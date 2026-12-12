@@ -114,7 +114,7 @@ impl Windows<'_> {
             let (buffer, width, height) = { let w = self.get(window)?; (w.buffer, w.width, w.height) };
             let body_width = self.window_body_size(window, Value::TRUE, true)?;
             let body_height = self.window_body_size(window, Value::TRUE, false)?;
-            let scale = Self::int(i64::from(self.vm.window_state.device_scale.to_bits()))?;
+            let scale = Self::int(i64::from(self.vm.top_geometry(self.vm.top_frame(frame)).map_err(internal)?.device_scale.to_bits()))?;
             Ok([window, buffer, Self::int(i64::from(width))?, Self::int(i64::from(height))?, body_width, body_height, scale])
         }).collect()
     }

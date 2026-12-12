@@ -95,6 +95,43 @@ laziness, then parallelism. In practice:
   never edits a live buffer; it hands the main VM something ready to
   insert.
 
+* Working across frames
+
+Each visible top-level frame has a native window.  All frames use the
+same Lisp variables, functions, buffers and command loop.  For example,
+show a buffer in another window and keep the original frame selected:
+
+#+begin_src emacs-lisp
+(let ((buffer (current-buffer))
+      (peer (make-frame)))
+  (set-window-buffer (frame-selected-window peer) buffer)
+  peer)
+#+end_src
+
+An edit changes the buffer once.  Both views can show the change, each
+with its own size, scale and faces.  A child frame belongs to the window
+of its top-level parent.  Use =display-monitor-attributes-list= to find
+the frames on each output.  The call returns the latest report and asks
+for a refresh.  A frame awaiting its first location appears on the first
+output.  Reported geometry uses the full output as the work area.  It
+can be approximate on rotated displays and on fractionally scaled
+Wayland outputs without windows.
+
+Keep the buffer or frame you intend to update across a wait.  Check
+=buffer-live-p= or =frame-live-p= on return.  The user can close a
+window or use the same buffer in a different one while the command
+waits.  Use =with-current-buffer= for the update and let the user
+decide which window has focus.
+
+A write claim follows the buffer across all views.  During a wait
+such as =call-process= that does not read other processes, ordinary
+background delivery to that buffer through the default process filter
+waits too.  Bytes stay in the pipe, so a producer can block when it
+fills.  The output drains before its exit sentinel runs.  An explicit
+wait for that process can still read it.  A custom filter may write
+anywhere, so keep its updates short and account for reentry when
+waiting for output.
+
 * Evaluating a computation
 
 Interactive =eval-expression= can run a long numeric loop on a worker.

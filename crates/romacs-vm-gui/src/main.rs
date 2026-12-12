@@ -33,6 +33,7 @@ mod title;
 mod selected_window;
 mod trigger;
 mod prompt;
+mod roots;
 mod batch;
 mod user_init;
 use fonts::residency;
@@ -587,7 +588,7 @@ impl PartialEq for Frame {
 pub(crate) fn frames_alike(a: &romacs_layout_input::FrameSnapshot, b: &romacs_layout_input::FrameSnapshot) -> bool {
     let windows_alike = |a: &[romacs_layout_input::PlacedWindowSnapshot], b: &[romacs_layout_input::PlacedWindowSnapshot]| a.len() == b.len()
         && a.iter().zip(b).all(|(a, b)| (a.x, a.y, a.buffer_id) == (b.x, b.y, b.buffer_id) && paints_alike(&a.snapshot, &b.snapshot));
-    a.font_selection == b.font_selection
+    a.id == b.id && a.font_selection == b.font_selection
         && a.font_alternatives == b.font_alternatives && a.fontsets == b.fontsets && (a.width, a.height, a.background_alpha) == (b.width, b.height, b.background_alpha)
         && a.no_font == b.no_font
         && a.chrome == b.chrome
@@ -697,14 +698,6 @@ fn service_unread_yield(
     Ok(None)
 }
 
-/// A live frame: this redisplay's Lisp first, the window change functions a
-/// turn that may wait in WAITS (`Vm::run_redisplay_turn`).
-fn live_frame(vm: &mut Vm, waits: &mut romacs_vm_gui::turn_waits::TurnWaits, g1: bool, width: u32, height: u32) -> Result<Frame, String> {
-    let id = waits.next_id();
-    if let Some(wait) = vm.run_redisplay_turn(id)? { waits.park_lisp(id, wait); }
-    frame(vm, g1, width, height)
-}
-
 fn frame(vm: &mut Vm, g1: bool, width: u32, height: u32) -> Result<Frame, String> {
     let snapshot = snapshot(vm, g1, width, height)?;
     snapshot_dump::dump(&snapshot);
@@ -718,7 +711,7 @@ fn snapshot(vm: &mut Vm, g1: bool, width: u32, height: u32) -> Result<romacs_lay
         // Preserve G1's explicitly full-height legacy selected-window fixture.
         Ok(romacs_layout_input::FrameSnapshot { font_selection: vm.font_selection_state(),
             font_alternatives: vm.font_alternative_state()?, fontsets: vm.fontset_state(), no_font: Default::default(),
-            width: 400, height: 300,
+            id: 1, width: 400, height: 300,
             background_alpha: 1.0, children: vec![], tab_bar: None, chrome: Default::default(), pane_headers: None, windows: vec![romacs_layout_input::PlacedWindowSnapshot {
                 buffer_id: None,
                 x: 0, y: 0, snapshot: vm.display_snapshot(400, 300)?,
@@ -1310,6 +1303,8 @@ fn activate(sender: &PaintSender, presentation: u64, host: &std::cell::RefCell<p
 enum Wait {
     /// Every live paint. The evaluator never waits for drawing.
     No,
+    /// Nonselected window. Its paint has no input receipt.
+    Peer,
     /// The oracle transport promises a drawn frame within 30 seconds.
     Rendered,
 }
@@ -1345,6 +1340,11 @@ struct Paints<'a> {
     force_gc: bool, floor: Option<usize>,
 }
 
+fn hex(color: romacs_display_protocol::Color) -> String {
+    let channel = romacs_display_protocol::Color::linear_component_to_srgb_u8;
+    format!("#{:02x}{:02x}{:02x}", channel(color.r), channel(color.g), channel(color.b))
+}
+
 fn paint(engine: &mut romacs_layout::LayoutEngine, vm: &mut Vm, paints: Paints, presentation: u64, shown: Frame, wait: Wait,
          timings: &mut Option<latency::Paint>) -> Result<Shown, String> {
     let Paints { sender, images, host, force_gc, floor } = paints;
@@ -1358,15 +1358,6 @@ fn paint(engine: &mut romacs_layout::LayoutEngine, vm: &mut Vm, paints: Paints, 
     let layout_ns = layout_start.elapsed().as_nanos();
     let diagnostic_start = Instant::now();
     let resolved_fonts = frame.fonts.len();
-    let hex = |color: romacs_display_protocol::Color| {
-        let channel = romacs_display_protocol::Color::linear_component_to_srgb_u8;
-        format!(
-            "#{:02x}{:02x}{:02x}",
-            channel(color.r),
-            channel(color.g),
-            channel(color.b)
-        )
-    };
     if diagnostics() { crate::diagnostic_line(&json!({"diagnostic":"cursor-publication", "presentation":presentation,
         "cursors":frame.window_cursors.iter().map(|c| json!({"window":c.window_id.get(),"x":c.x,"y":c.y,"active":c.active,"color":hex(c.color)})).collect::<Vec<_>>(),
         // Point as a buffer byte: a window publishes its text from a base byte.
@@ -1385,16 +1376,20 @@ fn paint(engine: &mut romacs_layout::LayoutEngine, vm: &mut Vm, paints: Paints, 
     let tab_bar = romacs_layout::tab_bar_extents(&frame);
     let submit_start = Instant::now();
     images.borrow_mut().publish(sender, std::iter::once(&frame).chain(&children))?;
-    vm.typing_submitted(&submit_scene_receipt(sender, (vm.typing_picture(snapshot).as_ref(), vm.typing_awaits_frame()), &ends, (frame, children), &shown.animations, presentation)?);
+    if wait == Wait::Peer {
+        sender.submit_scene(frame, children, placed_animations(&shown.animations, &ends), false)?;
+    } else {
+        vm.typing_submitted(&submit_scene_receipt(sender, (vm.typing_picture(snapshot).as_ref(), vm.typing_awaits_frame()), &ends, (frame, children), &shown.animations, presentation)?);
+    }
     images.borrow_mut().retire_surfaces(sender)?;
     let submit_ns = submit_start.elapsed().as_nanos();
     let activation_start = Instant::now();
-    if wait != Wait::No { activate(sender, presentation, host)?; }
+    if wait == Wait::Rendered { activate(sender, presentation, host)?; }
     let activation_ns = activation_start.elapsed().as_nanos();
     let wait_start = Instant::now();
-    let render = || sender.wait_for_render(romacs_display_runtime::paint_host::INITIAL_FRAME, presentation, std::time::Duration::from_secs(30));
+    let render = || sender.wait_for_render(snapshot.id, presentation, std::time::Duration::from_secs(30));
     let diagnostic = match wait {
-        Wait::No => None,
+        Wait::No | Wait::Peer => None,
         Wait::Rendered => Some(render()?),
     };
     let wait_render_ns = wait_start.elapsed().as_nanos();
@@ -1403,7 +1398,7 @@ fn paint(engine: &mut romacs_layout::LayoutEngine, vm: &mut Vm, paints: Paints, 
         "buffer_versions":snapshot.windows.iter().map(|w|w.snapshot.buffer_version).collect::<Vec<_>>(),"resolved_fonts":resolved_fonts,
         "unresolved_face_text_total":diagnostic.map(|sample| sample.unresolved_face_text_total)})
     ); }
-    if SCENE_DUMPS.load(std::sync::atomic::Ordering::Relaxed) { crate::diagnostic_line(&json!({"diagnostic":"submitted-scene", "presentation":presentation,
+    if SCENE_DUMPS.load(std::sync::atomic::Ordering::Relaxed) { crate::diagnostic_line(&json!({"diagnostic":"submitted-scene","frame":snapshot.id, "presentation":presentation,
         "vscroll_px":snapshot.windows.first().map(|w|w.snapshot.vscroll_px),"glyphs":glyphs})
     ); }
     if tracing() {
@@ -1429,7 +1424,8 @@ fn paint(engine: &mut romacs_layout::LayoutEngine, vm: &mut Vm, paints: Paints, 
             diagnostic_ns: diagnostics_prepare_ns + diagnostics_write_ns + mode_line_start.unwrap().elapsed().as_nanos(),
             submit_ns, layout_apply_ns });
     }
-    Ok(record_painted(&mut host.borrow_mut(), Shown { frame: shown, ends, presentation, tab_bar }))
+    let shown = Shown { frame: shown, ends, presentation, tab_bar };
+    Ok(if wait == Wait::Peer { shown } else { record_painted(&mut host.borrow_mut(), shown) })
 }
 
 /// SHOWN, which the loop just painted, recorded as what a prompt's
@@ -1464,10 +1460,17 @@ fn tab_bar_click(shown: &Shown, event: &InputEvent) -> Option<String> {
         position, action: romacs_display_runtime::thread_comm::PointerAction::Button { button, pressed, .. }, ..
     }) = event else { return None };
     let height = shown.frame.snapshot.tab_bar.as_ref()?.height as f32;
-    if position.target_frame_id != 1 || position.y < 0.0 || position.y >= height || !(1..=3).contains(button) { return None; }
+    if position.target_frame_id != shown.frame.snapshot.id || position.y < 0.0 || position.y >= height || !(1..=3).contains(button) { return None; }
     let column = shown.tab_bar.iter().position(|&(x, width)| position.x >= x && position.x < x + width).unwrap_or(shown.tab_bar.len());
     let kind = if *pressed { "down-mouse" } else { "mouse" };
     Some(format!("(romacs--tab-bar-click {column} '{kind}-{button})"))
+}
+
+struct PromptPaint {
+    glyphs: usize,
+    ends: Vec<romacs_vm::WindowEnd>,
+    receipt: SubmissionReceipt,
+    tab_bar: Vec<(f32, f32)>,
 }
 
 /// Lay out and submit a frame for a prompt waiting inside a command
@@ -1478,9 +1481,9 @@ fn paint_prompt(
     sender: &PaintSender,
     images: &residency::Shared,
     presentation: u64,
-    (frame, snapshot): (&romacs_vm::HostFrame<'_>, &std::rc::Rc<romacs_layout_input::FrameSnapshot>),
-) -> Result<(usize, Vec<romacs_vm::WindowEnd>, SubmissionReceipt), String> {
-    let cursor = Some((frame.selected, cursor_colour(snapshot)));
+    (frame, snapshot): (Option<&romacs_vm::HostFrame<'_>>, &std::rc::Rc<romacs_layout_input::FrameSnapshot>),
+) -> Result<PromptPaint, String> {
+    let cursor = frame.map(|f| (f.selected, cursor_colour(snapshot)));
     let (glyphs, mut ends) = engine.layout_frame(snapshot, presentation, cursor)?;
     let (children, child_ends) = engine.layout_children(snapshot, presentation, cursor)?;
     ends.extend(child_ends);
@@ -1496,12 +1499,14 @@ fn paint_prompt(
         }).collect::<Vec<_>>()
     });
     images.borrow_mut().publish(sender, std::iter::once(&glyphs).chain(&children))?;
-    let receipt = submit_scene_receipt(sender, (frame.typing.as_ref(), frame.input), &ends, (glyphs, children), &frame.text_animations, presentation)?;
+    let tab_bar = if frame.is_none() { romacs_layout::tab_bar_extents(&glyphs) } else { Vec::new() };
+    let key = frame.map_or((None, false), |f| (f.typing.as_ref(), f.input));
+    let receipt = submit_scene_receipt(sender, key, &ends, (glyphs, children), frame.map_or(&[], |f| &f.text_animations[..]), presentation)?;
     images.borrow_mut().retire_surfaces(sender)?;
     if let Some(observed) = observed {
-        crate::diagnostic_line(&json!({"diagnostic":"submitted-scene","presentation":presentation,"glyphs":observed}));
+        crate::diagnostic_line(&json!({"diagnostic":"submitted-scene","frame":snapshot.id,"presentation":presentation,"glyphs":observed}));
     }
-    Ok((count, ends, receipt))
+    Ok(PromptPaint { glyphs: count, ends, receipt, tab_bar })
 }
 
 /// What the scene of FRAME and CHILDREN, laid out as ENDS, showed of the
@@ -1701,6 +1706,12 @@ fn evaluate(
     // GNU batch's initial frame.
     let (line_height, column_width) = romacs_layout::frame_metrics(&vm.display_default_face()?)?;
     vm.set_frame_geometry(width, height, line_height, column_width)?;
+    // A live GUI has a keyboard: prompts read it mid-command (prompt.rs).
+    let host = shared.clone();
+    let last_presentation = || host.borrow().presentation;
+    if live {
+        vm.set_host_input(Some(Box::new(prompt::GuiHost { shared: host.clone(), sender: sender.clone(), engine: engine.clone(), images: images.clone(), native_ready: native_ready.clone(), processes: vec![] })));
+    }
     if live {
         if launch != startup::Launch::GnuOnly && carry.is_none() {
             vm.eval_source(world::INTERPROGRAM)?;
@@ -1822,15 +1833,12 @@ fn evaluate(
             eprintln!("romacs: font family={} pixels={}", face.family, face.pixel_size);
         }
         let (lh, cw) = romacs_layout::frame_metrics(&face)?;
+        if vm.selected_root_id() != romacs_display_runtime::paint_host::INITIAL_FRAME {
+            (width, height) = vm.root_size(vm.selected_root_id()).unwrap_or((width, height));
+        }
         vm.set_frame_geometry(width, height, lh, cw)?;
     } else {
         vm.eval_source(if g1 { include_str!("../g1.el") } else { SCENE })?;
-    }
-    // A live GUI has a keyboard: prompts read it mid-command (prompt.rs).
-    let host = shared.clone();
-    let last_presentation = || host.borrow().presentation;
-    if live {
-        vm.set_host_input(Some(Box::new(prompt::GuiHost { shared: host.clone(), sender: sender.clone(), engine: engine.clone(), images: images.clone(), native_ready: native_ready.clone(), processes: vec![] })));
     }
     // A server listens before its first window, which a client asks for
     // (lisp/session/romacs-server.el); one that cannot listen ends here.
@@ -1845,7 +1853,9 @@ fn evaluate(
         }
         startup::mark_phase("server");
     }
+    let mut live_presentation = presentation::Presentation::default();
     let initial = frame(&mut vm, g1, width, height)?;
+    (width, height) = (initial.snapshot.width, initial.snapshot.height);
     startup::mark_phase("initial-frame");
     let mut paint_timings = None;
     host.borrow_mut().trace = tracing().then(latency::Trace::default);
@@ -1857,17 +1867,18 @@ fn evaluate(
     // The session's first paint takes the window from the launch screen.
     host.borrow_mut().end_loading();
     let paints = Paints { sender, images: &images, host: &host, force_gc, floor };
-    let mut previous = if serve.is_some() && !host.borrow().window_shown() {
-        Shown { frame: initial, ends: Vec::new(), presentation: last_presentation(), tab_bar: Vec::new() }
+    if live { roots::synchronize(&mut vm, paints, &mut live_presentation, (&mut width, &mut height))?; }
+    let shown = host.borrow().window_shown() && host.borrow().roots.visible(initial.snapshot.id);
+    let mut previous = if shown {
+        let id = if host.borrow().painted.is_some() { next_presentation(&host)? } else { last_presentation() };
+        paint(&mut engine.borrow_mut(), &mut vm, paints, id, initial, if live { Wait::No } else { Wait::Rendered }, &mut paint_timings)?
     } else {
-        paint(&mut engine.borrow_mut(), &mut vm, paints, last_presentation(), initial, if live { Wait::No } else { Wait::Rendered }, &mut paint_timings)?
+        Shown { frame: initial, ends: Vec::new(), presentation: last_presentation(), tab_bar: Vec::new() }
     };
     title::consider(&mut vm, sender, &host);
     let mut trigger = trigger::Trigger::new(&mut vm, host.borrow().window_shown())?;
-    let mut live_presentation = presentation::Presentation::default();
-    if live && host.borrow().window_shown() {
-        live_presentation.submitted(previous.presentation, Instant::now());
-    }
+    if live && shown { live_presentation.submitted(previous.presentation, Instant::now()); }
+    if live && host.borrow().roots.active() { live_presentation.changed(); }
     let first = previous.presentation;
     host.borrow_mut().on_launch(first, after_first_frame);
     if live_presentation.first_settled(first) { host.borrow_mut().report_ready()?; }
@@ -1930,7 +1941,14 @@ fn evaluate(
             let (received, command_start);
             // A command to run, and the host key starting it if one does.
             let translated: Option<Option<romacs_vm::CommandEvent>> = if let Some(event) = event {
+                let root = native::event_root(&event).filter(|id| *id != 0).unwrap_or_else(|| vm.selected_root_id());
+                if live && root != vm.selected_root_id() && vm.root_size(root).is_none()
+                    && !native::releases(&event) { continue; }
                 if prompt::closes(&event) {
+                    if live && root != 0 && roots::close(&mut vm, root)? {
+                        live_presentation.changed();
+                        continue;
+                    }
                     // A server's closed window may report its end twice.
                     if !host.borrow().window_shown() { continue; }
                     if !live || close_window(&mut vm, &host, Lent { live: &mut live_presentation, width: &mut width, height: &mut height })? {
@@ -1943,25 +1961,16 @@ fn evaluate(
                 // read_char's timer_stop_idle: Emacs is idle until a key arrives.
                 if live && timers::ends_idle(&event, Some(&previous.frame.snapshot)) { vm.timer_stop_idle(); }
                 command_start = Instant::now();
-                if live && let InputEvent::WindowResize { width: w, height: h, scale_factor, .. } = event {
-                    // A HiDPI output: images decode at its device pixels.
-                    if vm.set_device_scale(prompt::device_scale(scale_factor)) { live_presentation.changed(); }
-                    if w > 0 && h > 0 && (width, height) != (w, h) {
-                        width = w; height = h;
-                        if let Some(server) = host.borrow_mut().server.as_mut() { server.size = (w, h); }
-                        let (lh, cw) = romacs_layout::frame_metrics(&vm.display_default_face()?)?;
-                        vm.set_frame_geometry(width, height, lh, cw)?;
-                        // The repaint's redisplay runs `window-size-change-functions'
-                        // (`frame_snapshot'), as GNU's does.
-                        live_presentation.changed();
-                    }
+                if live && roots::window_event(&mut vm, &host, &event, root, (&mut width, &mut height))? {
+                    live_presentation.changed();
                     continue;
                 }
                 // A click on the tab bar runs its binding there and then; a
                 // window's press, a pane header's among them, ends in its release.
                 let held = host.borrow().pressed && native::releases(&event);
-                if live && !held && let Some(click) = tab_bar_click(&previous, &event) {
-                    if let Err(error) = vm.eval_source(&click) { echo::show(&mut vm, &error)?; }
+                let click = if live && !held { tab_bar_click(host.borrow().roots.shown(root, &previous), &event) } else { None };
+                if let Some(click) = click {
+                    if let Err(error) = vm.select_root(root).and_then(|()| vm.eval_source(&click)) { echo::show(&mut vm, &error)?; }
                     live_presentation.changed();
                     continue;
                 }
@@ -1974,19 +1983,10 @@ fn evaluate(
                     }
                     continue;
                 }
-                if live && let InputEvent::WindowFocus { focused, .. } = event {
-                    // keyboard.c's FOCUS_IN_EVENT and FOCUS_OUT_EVENT: special
-                    // events (frame.el handle-focus-in), which blink-cursor-mode
-                    // and other focus state follow.
-                    let event = if focused { "(list 'focus-in (selected-frame))" } else { "(list 'focus-out (selected-frame))" };
-                    if let Err(error) = vm.eval_source(&format!("(romacs--run-special-event {event})")) { echo::show(&mut vm, &error)?; }
-                    live_presentation.changed();
-                    continue;
-                }
                 // A key the command loop would only send to the selected
                 // terminal is handled now (`Vm::terminal_passthrough_key'):
                 // the keymaps decide, without the loop's cost per key.
-                if live && matches!(event, InputEvent::Key { pressed: true, .. })
+                if live && root == vm.selected_root_id() && matches!(event, InputEvent::Key { pressed: true, .. })
                     && let Some(key) = native::translate(event.clone()) {
                     let fast_start = Instant::now();
                     let fast = vm.terminal_passthrough_key(&key);
@@ -2004,7 +2004,7 @@ fn evaluate(
                 }
                 // The Lisp command loop reads the key itself, from the host
                 // keyboard's queue.
-                let (raw, key) = command_input(event, live, &previous.frame.snapshot, held);
+                let (raw, key) = command_input(event, live, &host.borrow().roots.shown(root, &previous).frame.snapshot, held);
                 if let (Some(_), Some(raw)) = (&key, raw) { queue(&host).push_front(tracked(raw, delivery)); }
                 key.map(Some)
             } else {
@@ -2034,7 +2034,7 @@ fn evaluate(
                 let command_ns = command_start.elapsed().as_nanos();
                 let snapshot_ns = if !live {
                     let snapshot_start = Instant::now();
-                    let next = if live { live_frame(&mut vm, &mut turn_waits, g1, width, height)? } else { frame(&mut vm, g1, width, height)? };
+                    let next = frame(&mut vm, g1, width, height)?;
                     title::consider(&mut vm, sender, &host);
                     let snapshot_ns = snapshot_start.elapsed().as_nanos();
                     let presentation = next_presentation(&host)?;
@@ -2076,60 +2076,40 @@ fn evaluate(
         if live {
             // A paint retired this pass lets the idle auto-save in, though a
             // repainting timer has already submitted the next.
-            let mut retired = false;
-            if let Some((in_flight, submitted)) = live_presentation.in_flight() {
-                if let Ok(diagnostic) = sender.wait_for_render(romacs_display_runtime::paint_host::INITIAL_FRAME, in_flight, std::time::Duration::ZERO) {
-                    live_presentation.completed(in_flight);
-                    if diagnostics() { crate::diagnostic_line(&json!({"diagnostic":"paint","presentation":diagnostic.presentation,
-                        "buffer_versions":previous.frame.snapshot.windows.iter().map(|w|w.snapshot.buffer_version).collect::<Vec<_>>(),
-                        "unresolved_face_text_total":diagnostic.unresolved_face_text_total})); }
-                    if tracing() {
-                        crate::diagnostic_line(&json!({"diagnostic":"latency-render","presentation":in_flight,
-                            "units":"ns","submit_to_render_observed_ns":submitted.elapsed().as_nanos(),
-                            "render_semantics":"renderer-successful-submit-not-compositor-present"}));
-                    }
-                    retired = true;
-                } else if let Some((undrawn, waited)) = live_presentation.stall_warning(presentation::render_stall()) {
-                    // A window the compositor does not draw (another workspace,
-                    // minimized) gets no frame callbacks; its paint renders when
-                    // it shows. Editing goes on, its paints coalesced meanwhile.
-                    eprintln!("romacs: render stalled: presentation {undrawn} undrawn for {:.1}s \
-                               (window hidden?); editing continues and repaints when it shows", waited.as_secs_f64());
-                }
-            }
+            roots::synchronize(&mut vm, paints, &mut live_presentation, (&mut width, &mut height))?;
+            let retired = roots::retire_selected(paints, &mut live_presentation, &previous);
             if live_presentation.first_settled(first) { host.borrow_mut().report_ready()?; }
             // Pixels landed, a parse a window waits on did, a spell check
             // changed what a window marks, a publication left images to
             // send, or the renderer lost its images (a device reset woke
             // this wait): paint again.
-            if vm.land_images()? || vm.land_treesit() || vm.land_spell() || images.borrow().must_repaint(sender.as_ref()) { live_presentation.changed(); }
-            if let Some(result) = live_presentation.after_batch(|| -> Result<_, String> {
-                // A server with no window paints nothing until one shows.
-                if !host.borrow().window_shown() { return Ok(None); }
+            if vm.land_images()? || vm.land_treesit() || vm.land_spell() || images.borrow().behind(sender.as_ref()) { live_presentation.changed(); }
+            if live_presentation.after_batch(host.borrow().roots.independent()) && host.borrow().window_shown() {
                 let snapshot_start = Instant::now();
-                vm.redisplay_begin();
-                vm.defer_parse()?;
-                let next = if live { live_frame(&mut vm, &mut turn_waits, g1, width, height)? } else { frame(&mut vm, g1, width, height)? };
-                title::consider(&mut vm, sender, &host);
-                let snapshot_ns = snapshot_start.elapsed().as_nanos();
-                // GNU's redisplay draws nothing when nothing changed: a timer
-                // such as show-paren's runs after every key.
-                let lost = images.borrow().must_repaint(sender.as_ref());
-                let Some(next) = changed_frame(&mut vm, &previous, next, last_presentation(), lost)? else {
-                    trigger.accept(&mut vm)?;
-                    vm.redisplay_done(snapshot_start.elapsed());
-                    return Ok(None)
-                };
-                trigger.changed(&mut vm, &live_presentation);
-                let presentation = next_presentation(&host)?;
-                previous = paint(&mut engine.borrow_mut(), &mut vm, paints, presentation, next, Wait::No, &mut paint_timings)?;
+                roots::prepare(&mut vm, &mut turn_waits, paints, &mut live_presentation, (&mut width, &mut height))?;
+                let root = vm.selected_root_id();
+                roots::peers(&mut vm, &host, &engine, paints)?;
+                let result = if host.borrow().roots.visible(root) {
+                    let Some(next) = roots::selected(&mut vm, paints, root, g1, width, height)? else {
+                        vm.redisplay_done(snapshot_start.elapsed());
+                        live_presentation.changed();
+                        continue;
+                    };
+                    let snapshot_ns = snapshot_start.elapsed().as_nanos();
+                    let lost = images.borrow().must_repaint(sender.as_ref(), next.snapshot.id);
+                    let painted_id = host.borrow().painted.as_ref().map_or(0, |p| p.2);
+                    if let Some(next) = changed_frame(&mut vm, &previous, next, painted_id, lost)? {
+                        trigger.changed(&mut vm, &live_presentation);
+                        let presentation = next_presentation(&host)?;
+                        previous = paint(&mut engine.borrow_mut(), &mut vm, paints, presentation, next, Wait::No, &mut paint_timings)?;
+                        Some((snapshot_start, snapshot_ns, presentation))
+                    } else { None }
+                } else { None };
                 trigger.accept(&mut vm)?;
                 // The evaluator's part: the frame's snapshot, layout and
                 // submission; the render thread draws it meanwhile.
                 vm.redisplay_done(snapshot_start.elapsed());
-                Ok(Some((snapshot_start, snapshot_ns, presentation)))
-            }) {
-                cycle_ended(result?, &mut live_presentation, &mut vm, &host, &mut paint_timings);
+                cycle_ended(result, &mut live_presentation, &mut vm, &host, &mut paint_timings);
             }
             pass_done(&mut vm, &mut host.borrow_mut().trace);
             // A frame left work for the next: built at once when nothing in
@@ -2181,7 +2161,7 @@ fn evaluate(
                 // A user signal `debug-on-event' names sets `quit-flag': its
                 // quit key runs into the debugger.
                 vm.take_debug_event();
-                if vm.take_quit_key() { queue(&host).push_back(quit::quit_key(romacs_display_runtime::paint_host::INITIAL_FRAME)); continue; }
+                if vm.take_quit_key() { queue(&host).push_back(quit::quit_key(vm.selected_root_id())); continue; }
                 // A live image's pass steps here first, while nothing else is due.
                 match live_image::wait(&mut vm, sender.input(), &native_ready, timers::sooner(timers::sooner(live_presentation.wait(presentation::render_stall()), idle.delay),
                     turn_waits.deadline().map(|deadline| deadline.saturating_duration_since(Instant::now()))), &processes) {
@@ -2215,10 +2195,10 @@ fn evaluate(
             });
         // An evaluation may mutate before signalling; its error must not hide that paint.
         vm.land_images()?;
-        let next = if live { live_frame(&mut vm, &mut turn_waits, g1, width, height)? } else { frame(&mut vm, g1, width, height)? };
+        let next = frame(&mut vm, g1, width, height)?;
         title::consider(&mut vm, sender, &host);
         // Asked apart: a borrow in the condition would outlive it into paint's publication.
-        let lost = images.borrow().must_repaint(sender.as_ref());
+        let lost = images.borrow().must_repaint(sender.as_ref(), next.snapshot.id);
         if let Some(next) = changed_frame(&mut vm, &previous, next, last_presentation(), lost)? {
             let presentation = next_presentation(&host)?;
             previous = paint(&mut engine.borrow_mut(), &mut vm, paints, presentation, next, Wait::Rendered, &mut paint_timings)?;

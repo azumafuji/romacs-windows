@@ -74,10 +74,9 @@ impl Vm {
         width: u32,
         height: u32,
     ) -> Result<Vec<romacs_layout_input::PlacedWindowSnapshot>> {
-        // REENTRY(resize_root_window, clean): its size is plain; the root window is read again from the frame after it
-        self.resize_root_window(frame, width, height)?;
+        // REENTRY(resize_root, clean): its size is plain; the frame is found again by its id after it
+        self.resize_root(frame, width, height)?;
         let root = self.frame_of_id(frame)?;
-        self.set_top_frame_geometry(root, width, height, self.window_state.line, self.window_state.column)?;
         let mut ids = vec![];
         self.frame_window_ids(root, &mut ids)?;
         let mini = self.frame(root)?.minibuffer;
@@ -449,12 +448,18 @@ impl Vm {
         Ok((format != Value::NIL && format != Value::UNBOUND).then_some(format))
     }
 
-    /// The display's device scale is SCALE (a HiDPI output's 2): images
-    /// realize anew at it. Whether it changed.
+    /// Set the selected frame's output scale. Whether it changed.
     pub fn set_device_scale(&mut self, scale: f32) -> bool {
+        self.set_root_scale(self.selected_root_id(), scale)
+    }
+
+    /// Each native window follows its own output. A late resize of a
+    /// deleted frame leaves the surviving windows alone.
+    pub fn set_root_scale(&mut self, id: u64, scale: f32) -> bool {
         let scale = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
-        if scale == self.window_state.device_scale { return false; }
-        self.window_state.device_scale = scale;
+        let Ok(native) = self.frame_of_id(id).and_then(|frame| self.top_geometry_mut(frame)) else { return false };
+        if native.device_scale.to_bits() == scale.to_bits() { return false; }
+        native.device_scale = scale;
         // Every window publishes again, its images decoded at the new scale.
         self.display_state.free_realized_faces();
         true
@@ -471,6 +476,21 @@ impl Vm {
     ) -> Result<()> {
         self.ensure_windows()?;
         self.set_top_frame_geometry(self.selected_top_frame(), width, height, line_height, column_width)
+    }
+
+    /// Lay the top-level frame whose id is ID out WIDTH by HEIGHT native
+    /// pixels, whichever frame is selected, at the canonical characters:
+    /// window.el resizes its root window first (`resize_root_window`).
+    ///
+    /// # Errors
+    /// Returns an error for an unknown or child frame, or if resizing its windows fails.
+    pub fn resize_root(&mut self, id: u64, width: u32, height: u32) -> Result<()> {
+        self.root_of_id(id)?;
+        let (line, column) = (self.window_state.line, self.window_state.column);
+        // REENTRY(resize_root_window, clean): its size is plain; the frame is found again by its id after it
+        self.resize_root_window(id, width, height)?;
+        let root = self.frame_of_id(id)?;
+        self.set_top_frame_geometry(root, width, height, line, column)
     }
 
     /// The canonical character cell: its height (the frame's line) and

@@ -96,14 +96,14 @@ impl Columns for OneColumn {
     fn columns(&self, _: char) -> u32 { 1 }
 }
 
-/// One owned publication for the complete singleton frame.
+/// One owned publication for top-level frame ID, the VM's frame id.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FrameSnapshot {
     pub font_selection: FontSelectionState,
     pub font_alternatives: FontAlternativeState,
     /// The fontsets characters resolve through.
     pub fontsets: std::sync::Arc<FontsetState>,
-    pub width: u32,
+    pub id: u64, pub width: u32,
     pub height: u32,
     pub windows: Vec<PlacedWindowSnapshot>,
     /// The opacity of every background the frame paints, as its
@@ -218,7 +218,7 @@ pub(crate) fn windows_lay_out_like(a: &[PlacedWindowSnapshot], b: &[PlacedWindow
 /// the windows are placed inside it, within BORDER.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ChildFrameSnapshot {
-    /// The display's identity for the frame, never the root frame's 1.
+    /// The display's identity for the frame, never its root frame's id.
     pub id: u64,
     pub x: i32,
     pub y: i32,

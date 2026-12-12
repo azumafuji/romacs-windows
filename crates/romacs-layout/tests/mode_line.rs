@@ -53,7 +53,7 @@ fn busy_logo_area_stops_at_the_per_window_mode_line() {
     let mut minibuffer = scene();
     minibuffer.id = 2;
     minibuffer.mode_line = None;
-    let mut snapshot = FrameSnapshot {
+    let mut snapshot = FrameSnapshot { id: 1,
         font_selection: Default::default(), font_alternatives: Default::default(),
         fontsets: Default::default(), no_font: Default::default(), width: 110, height: 130,
         background_alpha: 1.0, children: vec![], tab_bar: None, chrome: Default::default(),
@@ -81,7 +81,7 @@ fn busy_logo_areas_follow_all_windows_showing_the_owner() {
         snapshot.id = index as u64 + 1;
         PlacedWindowSnapshot { x: 100 * index as u32, y: 0, buffer_id: Some(id), snapshot }
     }).collect();
-    let mut snapshot = FrameSnapshot {
+    let mut snapshot = FrameSnapshot { id: 1,
         font_selection: Default::default(), font_alternatives: Default::default(),
         fontsets: Default::default(), no_font: Default::default(), width: 300, height: 65,
         background_alpha: 1.0, children: vec![], tab_bar: None, chrome: Default::default(),
@@ -286,7 +286,7 @@ fn header_line_is_top_anchored_and_its_faces_stay_the_windows() {
     header.mode_line = None;
     let mut below = scene();
     below.id = 2;
-    let frame_snapshot = romacs_layout_input::FrameSnapshot {
+    let frame_snapshot = romacs_layout_input::FrameSnapshot { id: 1,
         font_selection: romacs_layout_input::FontSelectionState::default(),
         font_alternatives: romacs_layout_input::FontAlternativeState::default(), fontsets: Default::default(), no_font: Default::default(),
         width: 100, height: 120,

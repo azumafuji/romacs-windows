@@ -23,7 +23,7 @@ pub fn is_discardable_user_input(event: &InputEvent) -> bool {
         InputEvent::Tracked { event, .. } => is_discardable_user_input(event),
         InputEvent::Key { .. } | InputEvent::PositionedPointer(_) => true,
         InputEvent::WindowResize { .. }
-        | InputEvent::WindowClose { .. }
+        | InputEvent::WindowClose { .. } | InputEvent::WindowFailed { .. }
         | InputEvent::WindowFocus { .. }
         | InputEvent::Document { .. }
         | InputEvent::Model { .. }

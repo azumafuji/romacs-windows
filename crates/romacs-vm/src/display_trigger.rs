@@ -76,6 +76,19 @@ impl Vm {
     pub fn display_acceptance(&mut self) -> Result<DisplayAcceptance> {
         Ok(DisplayAcceptance { stamps: self.frame_stamps()? })
     }
+    /// A peer uses the same invalidations, but its own window tree and
+    /// bands. Only the selected root prepares redisplay Lisp for the batch.
+    ///
+    /// # Errors
+    /// Returns an error if the frame or its displayed windows cannot be inspected.
+    pub fn peer_stale(&mut self, shown: &FrameSnapshot, accepted: &DisplayAcceptance) -> Result<bool> {
+        let mut now = self.frame_stamps()?;
+        now.frame = shown.id;
+        let mut then = accepted.clone();
+        then.stamps.frame = shown.id;
+        Ok(now.differs(&then.stamps).is_some() || self.stale_root(shown, &then)?.is_some())
+    }
+
     fn frame_stamps(&mut self) -> Result<FrameStamps> {
         // An in-place edit of the alternative families' alist bypasses its
         // setter: observing it invalidates, as a snapshot would.
@@ -130,6 +143,9 @@ impl Vm {
     /// cycle: the trigger expands no band.
     fn stale_shown(&mut self, shown: &FrameSnapshot, accepted: &DisplayAcceptance) -> Result<Option<&'static str>> {
         if let Some(why) = self.frame_stamps()?.differs(&accepted.stamps) { return Ok(Some(why)); }
+        self.stale_root(shown, accepted)
+    }
+    fn stale_root(&mut self, shown: &FrameSnapshot, accepted: &DisplayAcceptance) -> Result<Option<&'static str>> {
         let root = self.frame_of_id(accepted.stamps.frame)?;
         let mut lists = std::mem::take(&mut self.display_state.trigger);
         let found = self.stale_windows(root, shown, &mut lists);

@@ -10,6 +10,7 @@ mod mode_line;
 #[derive(Default)]
 pub(crate) struct HeaderParts(std::collections::HashMap<u64, pane_header::HeaderRecord>);
 impl HeaderParts {
+    pub(crate) fn forget(&mut self, id: u64) { self.0.remove(&id); }
     pub(crate) fn is_empty(&self) -> bool { self.0.is_empty() }
 }
 #[path = "pane_header/mod.rs"]
@@ -72,21 +73,28 @@ pub(super) struct DisplayState {
     tables: Vec<(TableRef, FaceTable)>,
     /// Tables a cache let go while something still held them.
     retired: Vec<u64>,
-    /// The faces shown so far, until a face changes.
-    face_table: Option<TableRef>,
-    /// Comment ink and glass background, cached until the theme faces change.
+    /// Each top-level frame's faces shown so far, until a face changes:
+    /// one table per frame painted, which knows its frame (`FaceTable::frame`).
+    face_tables: Vec<TableRef>,
+    /// The top-level frame being frozen, by id (`Vm::painting_frame`):
+    /// the frame whose faces display code without a window paints in.
     #[snapshot(fresh)]
-    busy_badge_colors: Option<[[u8; 3]; 2]>,
-    /// Terminal 16 base ANSI colours (`ansi-color-*'), cached until faces change.
+    painted: Option<u64>,
+    /// Comment ink and glass background by top-level frame id, cached
+    /// until the theme faces change.
     #[snapshot(fresh)]
-    terminal_ansi_colors: Option<[[u8; 3]; 16]>,
-    /// Face tables realized through a buffer's `face-remapping-alist', the
+    busy_badge_colors: Vec<(u64, [[u8; 3]; 2])>,
+    /// Terminal 16 base ANSI colours (`ansi-color-*`) by top-level frame
+    /// id, cached until faces change.
+    #[snapshot(fresh)]
+    terminal_ansi_colors: Vec<(u64, [[u8; 3]; 16])>,
+    /// Face tables realized through a buffer's `face-remapping-alist`, the
     /// latest first: the face revision, the alist's value, the values of
-    /// the window parameters its `:filtered' faces test, and the table.
+    /// the window parameters its `:filtered` faces test, and the table.
     remapped: Vec<(u64, BoundedDatum, Vec<Option<romacs_face::Datum>>, TableRef)>,
-    /// Each terminal's own table, by session: what its programs colour
-    /// stays out of every other buffer's.
-    terminal_tables: std::collections::HashMap<u64, TableRef>,
+    /// Each terminal's own table, by session and top-level frame id: what
+    /// its programs colour stays out of every other buffer's.
+    terminal_tables: std::collections::HashMap<(u64, u64), TableRef>,
     /// The last face table's id.
     table_ids: u64,
     pub(super) font_selection_order: romacs_layout_input::FontSelectionState,
@@ -208,11 +216,17 @@ pub(super) struct DisplayState {
 const _: fn() = || { fn send<T: Send>() {} send::<DisplayState>(); };
 
 impl DisplayState {
+    /// Release cached frame-specific palettes and invalidate the scene.
+    pub(super) fn frame_deleted(&mut self) {
+        self.faces_changed();
+        self.invalidate();
+    }
+
     /// A face changed: what faces realize may differ.
     pub(super) fn faces_changed(&mut self) {
-        self.busy_badge_colors = None;
-        self.terminal_ansi_colors = None;
-        let caches: Vec<TableRef> = self.face_table.take().into_iter()
+        self.busy_badge_colors.clear();
+        self.terminal_ansi_colors.clear();
+        let caches: Vec<TableRef> = self.face_tables.drain(..)
             .chain(self.remapped.drain(..).map(|(.., table)| table))
             .chain(self.terminal_tables.drain().map(|(_, table)| table))
             .collect();
@@ -385,8 +399,8 @@ impl DisplayState {
             fontsets: Default::default(),
             tables: Default::default(),
             retired: vec![],
-            face_table: None,
-            busy_badge_colors: None, terminal_ansi_colors: None,
+            face_tables: vec![], painted: None,
+            busy_badge_colors: vec![], terminal_ansi_colors: vec![],
             remapped: vec![],
             terminal_tables: Default::default(),
             table_ids: 0,

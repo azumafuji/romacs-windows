@@ -225,7 +225,7 @@ impl Vm {
                 // default face's (merge_face_ref's attribute filter).
                 .is_some_and(|face_ref| {
                     let mut view = table.view.borrow_mut();
-                    self.define_faces(&mut view, face_ref.names());
+                    self.define_faces(&mut view, table.frame, face_ref.names());
                     matches!(view.effective_ref(&face_ref).get(Attribute::Extend), FaceSlot::Set(FaceValue::Bool(true)))
                 })
         };

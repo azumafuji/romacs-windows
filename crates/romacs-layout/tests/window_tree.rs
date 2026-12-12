@@ -61,7 +61,7 @@ fn invalid_window_placement_is_rejected_not_drawn() {
 
     // Two windows sharing one id: `ends` would carry two entries for the same
     // window and the later would silently win.
-    let duplicate = romacs_layout_input::FrameSnapshot { font_selection: romacs_layout_input::FontSelectionState::default(),
+    let duplicate = romacs_layout_input::FrameSnapshot { id: 1, font_selection: romacs_layout_input::FontSelectionState::default(),
         font_alternatives: romacs_layout_input::FontAlternativeState::default(), fontsets: Default::default(), no_font: Default::default(),
         width: 400, height: 300,
         background_alpha: 1.0, children: vec![], tab_bar: None, chrome: Default::default(), pane_headers: None, windows: vec![
@@ -74,7 +74,7 @@ fn invalid_window_placement_is_rejected_not_drawn() {
 
     // A window taller than the frame: its glyphs would be placed outside the
     // presented surface.
-    let overflow = romacs_layout_input::FrameSnapshot { font_selection: romacs_layout_input::FontSelectionState::default(),
+    let overflow = romacs_layout_input::FrameSnapshot { id: 1, font_selection: romacs_layout_input::FontSelectionState::default(),
         font_alternatives: romacs_layout_input::FontAlternativeState::default(), fontsets: Default::default(), no_font: Default::default(),
         width: 400, height: 300,
         background_alpha: 1.0, children: vec![], tab_bar: None, chrome: Default::default(), pane_headers: None, windows: vec![romacs_layout_input::PlacedWindowSnapshot {
@@ -85,7 +85,7 @@ fn invalid_window_placement_is_rejected_not_drawn() {
             "placement extending past the frame must be rejected");
 
     // The honest control: the same windows, placed legally, do lay out.
-    let valid = romacs_layout_input::FrameSnapshot { font_selection: romacs_layout_input::FontSelectionState::default(),
+    let valid = romacs_layout_input::FrameSnapshot { id: 1, font_selection: romacs_layout_input::FontSelectionState::default(),
         font_alternatives: romacs_layout_input::FontAlternativeState::default(), fontsets: Default::default(), no_font: Default::default(),
         width: 400, height: 300,
         background_alpha: 1.0, children: vec![], tab_bar: None, chrome: Default::default(), pane_headers: None, windows: vec![

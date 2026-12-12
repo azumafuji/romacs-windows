@@ -123,7 +123,7 @@ impl ApplicationHandler for StartingApp {
         }
         // Readiness decided in this pass goes out with it.
         if let Phase::Preparing(app) | Phase::Running(app) = &mut self.phase {
-            app.send_answers();
+            app.send_answers(event_loop);
         }
     }
 }

@@ -76,9 +76,6 @@ impl Vm {
                 self.window_vscroll(window, pixels)
             }
             SetWindowVscroll => self.set_window_vscroll_primitive(start, n),
-            // The top-level frame's is the size it was last displayed at; a child frame's its own.
-            FramePixelWidth | FramePixelHeight if self.frame(argument)?.parent == Value::NIL => Value::integer(i64::from(
-                if p == FramePixelWidth { self.display_state.width } else { self.display_state.height })),
             FramePixelWidth => Value::integer(i64::from(self.frame_native(argument)?.0)),
             FramePixelHeight => Value::integer(i64::from(self.frame_native(argument)?.1)),
             _ => Err("unknown display primitive".into()),
@@ -431,6 +428,7 @@ impl Vm {
             font_selection: self.display_state.font_selection_order,
             font_alternatives: self.display_state.font_alternatives.clone(),
             fontsets: self.fontset_state(), width, height, background_alpha: 1.0,
+            id: { let frame = self.window(window)?.frame; self.frame(frame)?.id },
             children: vec![], tab_bar: None, chrome: Default::default(), pane_headers: None,
             windows: vec![romacs_layout_input::PlacedWindowSnapshot { buffer_id: None, x: 0, y: 0, snapshot }],
             no_font: self.no_font_display(),

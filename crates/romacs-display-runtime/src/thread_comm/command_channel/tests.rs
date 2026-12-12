@@ -468,7 +468,7 @@ fn paint_for(frame: u64, width: f32, input: bool) -> RenderCommand {
 }
 
 #[test]
-fn the_primary_paint_survives_a_saturated_channel() {
+fn every_root_paint_survives_a_saturated_channel() {
     let (tx, rx) = command_channel(1);
     let primary = crate::paint_host::INITIAL_FRAME;
     tx.try_send(asset(7)).unwrap();
@@ -478,14 +478,18 @@ fn the_primary_paint_survives_a_saturated_channel() {
     for width in 11_u16..=50 {
         tx.try_send(paint_for(primary, f32::from(width), false)).unwrap();
     }
-    assert!(matches!(tx.try_send(paint_for(primary + 1, 10.0, false)), Err(TrySendError::Full(_))));
+    tx.try_send(paint_for(primary + 1, 10.0, true)).unwrap();
+    tx.try_send(paint_for(primary + 1, 20.0, false)).unwrap();
     assert!(matches!(tx.try_send(asset(2)), Err(TrySendError::Full(_))));
-    assert_eq!(rx.len(), 3);
+    assert_eq!(rx.len(), 4);
     assert_eq!(asset_id(rx.try_recv().unwrap()), IMAGE_7);
     assert!(matches!(rx.try_recv().unwrap(), RenderCommand::Window(WindowCommand::SetFrameAlpha { .. })));
     let RenderCommand::Paint(scene) = rx.try_recv().unwrap() else { panic!("missing primary paint") };
     assert!(scene.input);
     assert_eq!(scene.root.width.to_bits(), 50.0_f32.to_bits());
+    let RenderCommand::Paint(peer) = rx.try_recv().unwrap() else { panic!("missing peer paint") };
+    assert!(peer.input);
+    assert_eq!(peer.root.width.to_bits(), 20.0_f32.to_bits());
 }
 
 #[test]
@@ -550,4 +554,34 @@ fn at_most_one_capture_waits_the_newest() {
         command => format!("capture {:?}", generation_of(Some(command))),
     }).collect();
     assert_eq!(queued, ["asset", "asset", "capture Some(100)"]);
+}
+
+#[test]
+fn a_saturated_channel_keeps_the_latest_window_request_and_state_per_root() {
+    let (tx, rx) = command_channel(1);
+    tx.try_send(asset(7)).unwrap();
+    let realize = |id, request| RenderCommand::Window(WindowCommand::RealizeFrame {
+        frame: FrameRef::Frame(id), width: 800, height: 600, title: String::new(),
+        visual: None, adopt_primary: false, request: Some(request),
+    });
+    for frame in [2, 3] {
+        assert!(tx.try_send_superseding(realize(frame, 10)).unwrap().is_none());
+        for id in 11..21 {
+            let replaced = tx.try_send_superseding(realize(frame, id)).unwrap();
+            assert!(matches!(replaced, Some(RenderCommand::Window(WindowCommand::RealizeFrame {
+                request: Some(previous), ..
+            })) if previous == id - 1));
+            tx.try_send(RenderCommand::Window(WindowCommand::SetMinimized { frame, minimized: id % 2 == 0 })).unwrap();
+        }
+    }
+    assert_eq!(rx.len(), 5);
+    assert_eq!(asset_id(rx.try_recv().unwrap()), IMAGE_7);
+    for id in [2, 3] {
+        assert!(matches!(rx.try_recv().unwrap(), RenderCommand::Window(WindowCommand::RealizeFrame {
+            frame: FrameRef::Frame(frame), request: Some(20), ..
+        }) if frame == id));
+        assert!(matches!(rx.try_recv().unwrap(), RenderCommand::Window(WindowCommand::SetMinimized {
+            frame, minimized: true,
+        }) if frame == id));
+    }
 }

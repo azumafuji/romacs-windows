@@ -290,25 +290,30 @@ theme's or user's tokens change."
 (defvar romacs-chrome--last-dim nil
   "Last effective `romacs-pane-dim' published by `romacs-chrome-apply'.")
 
+(defun romacs-chrome--frame-parameters ()
+  "Return the pane and header parameters for the current chrome options."
+  (let ((classic (bound-and-true-p romacs-classic-chrome)))
+    `((romacs-pane-header . ,(and (not classic) (bound-and-true-p romacs-pane-header-mode)
+                                 romacs-pane-header-style))
+      (romacs-pane-header-header-line . ,(if classic 'replace
+                                          (or (bound-and-true-p romacs-pane-header-header-line) 'embed)))
+      ,@(romacs-chrome--parameters classic))))
+
+(defun romacs-chrome--apply-frame (frame &optional params)
+  "Apply chrome PARAMS or the current options to a graphical root FRAME."
+  (when (and (not (frame-parent frame)) (window-system frame))
+    (modify-frame-parameters frame (or params (romacs-chrome--frame-parameters)))))
+
 (defun romacs-chrome-apply (&rest _)
-  "Apply the chrome options and the style in force to the root frame, on a
-window system only."
+  "Apply the current chrome options and style to all graphical root frames."
   (setq romacs-style--resolved (romacs-style-resolve))
-  (let* ((frame (romacs-chrome--root-frame))
-         (classic (bound-and-true-p romacs-classic-chrome))
-         (params (romacs-chrome--parameters classic))
+  (let* ((params (romacs-chrome--frame-parameters))
          (next-dim (cdr (assq 'romacs-pane-dim params))))
-    (when (window-system frame)
-      ;; The panes' headers, while `romacs-pane-header-mode' shows them (VM2-PANE-HEADER).
-      (modify-frame-parameters
-       frame `((romacs-pane-header . ,(and (not classic) (bound-and-true-p romacs-pane-header-mode)
-                                           romacs-pane-header-style))
-               (romacs-pane-header-header-line . ,(if classic 'replace
-                                                    (or (bound-and-true-p romacs-pane-header-header-line) 'embed)))
-               ,@params))
-      ;; Toasts shown keep clear of where the headers are now.
-      (when (and (bound-and-true-p romacs-layer--toasts) (fboundp 'romacs-layer--toast-stack))
-        (romacs-layer--toast-stack)))
+    (dolist (frame (frame-list))
+      (romacs-chrome--apply-frame frame params))
+    (when (and (window-system) (bound-and-true-p romacs-layer--toasts)
+               (fboundp 'romacs-layer--toast-stack))
+      (romacs-layer--toast-stack))
     (unless (equal romacs-chrome--last-dim next-dim)
       (setq romacs-chrome--last-dim next-dim)
       ;; A theme's `romacs-pane-dim' derives with its faces, once it settles.
@@ -394,6 +399,7 @@ window's edges know nothing of."
 
 (add-hook 'enable-theme-functions #'romacs-chrome--theme-changed)
 (add-hook 'disable-theme-functions #'romacs-chrome--theme-changed)
+(add-hook 'after-make-frame-functions #'romacs-chrome--apply-frame)
 (add-hook 'after-init-hook #'romacs-chrome-refresh)
 
 (provide 'romacs-chrome)

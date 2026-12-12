@@ -17,7 +17,7 @@ fn deferred_gui_native_ready_requires_realized_frame() {
     // The pass made no native window for it: its waiter hears so.
     windows.settle_ready();
     assert!(matches!(windows.take_answers()[..], [(2, Err(_))]));
-    assert!(windows.ready_reply.is_none());
+    assert!(windows.ready.is_empty());
 }
 
 #[test]
@@ -529,7 +529,7 @@ fn new_manager_is_empty() {
     let mgr = GuiFrameWindowManager::new();
     assert!(mgr.windows.is_empty());
     assert!(mgr.winit_to_emacs.is_empty());
-    assert!(mgr.ready_reply.is_none());
+    assert!(mgr.ready.is_empty());
 }
 
 #[test]
@@ -606,4 +606,20 @@ fn windows_map_key_is_frame_key() {
     let mgr = GuiFrameWindowManager::new();
     assert!(!mgr.windows.contains_key(&FrameKey::Pending));
     assert!(!mgr.windows.contains_key(&FrameKey::Adopted(0x1000)));
+}
+
+#[test]
+fn readiness_belongs_to_the_requested_root() {
+    let mut windows = GuiFrameWindowManager::new();
+    for frame in [7, 9] {
+        windows.prepare_window(frame, 320, 200, "root".into());
+        windows.await_ready(frame, frame + 10);
+    }
+    assert!(windows.take_answers().is_empty());
+    windows.reject_ready(7, "closed");
+    assert!(matches!(windows.take_answers()[..], [(17, Err(_))]));
+    assert!(windows.retire(7));
+    assert_eq!(windows.primary_event_frame_id(), 9);
+    windows.destroy_all();
+    assert!(matches!(windows.take_answers()[..], [(19, Err(_))]));
 }

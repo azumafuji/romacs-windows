@@ -70,11 +70,17 @@ impl Vm {
         let top = self.frame_of_id(frame)?;
         let style = self.frame(top)?.pane_header.style;
         if style == PaneHeaderStyle::None || !self.window_system_open() {
-            self.pane_headers.0.clear();
+            for placed in windows { self.pane_headers.forget(placed.snapshot.id); }
             return Ok(None);
         }
         let plan = self.pane_header_plan(top, windows, style)?;
-        self.pane_headers.0.retain(|id, _| plan.iter().any(|place| place.id == *id));
+        // The plan is a subsequence of this root's windows. A window
+        // without a band drops its own click target, never a peer's.
+        let mut planned = plan.iter().map(|place| place.id).peekable();
+        for window in windows {
+            let id = window.snapshot.id;
+            if planned.next_if_eq(&id).is_none() { self.pane_headers.forget(id); }
+        }
         let accent = if style == PaneHeaderStyle::Strip { self.display_face("romacs-pane-focus").ok().map(|f| f.foreground) } else { None };
         let mut out = PaneHeaders { faces: vec![], headers: Vec::with_capacity(plan.len()) };
         for place in plan {

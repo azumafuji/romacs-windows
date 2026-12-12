@@ -315,13 +315,17 @@ bound while a request is read, and the window frame is the server's."
   (error "Romacs has no text-terminal frames; use -c"))
 
 (defun romacs-server--kill-terminal (orig &optional arg)
-  "Around `save-buffers-kill-terminal': in a server, offer to save and
-close the window; the session goes on (`romacs --stop' ends it)."
-  (if (or (not romacs-server-name) romacs-server-exit-with-last-frame)
-      (funcall orig arg)
-    (save-some-buffers arg)
-    (romacs--native-window 'hide)
-    (run-hooks 'romacs-server-window-closed-hook)))
+  "Close this server frame.  Offer to save before hiding the last window."
+  (cond ((not romacs-server-name) (funcall orig arg))
+        ((catch 'peer
+           (dolist (frame (frame-list))
+             (when (and (not (eq frame (selected-frame))) (frame-visible-p frame)
+                        (not (frame-parent frame)) (not (frame-parameter frame 'delete-before)))
+               (throw 'peer t))))
+         (delete-frame))
+        (romacs-server-exit-with-last-frame (funcall orig arg))
+        (t (save-some-buffers arg)
+           (romacs-server-window-closed))))
 
 ;;; A newer build
 

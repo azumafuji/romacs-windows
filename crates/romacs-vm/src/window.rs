@@ -204,8 +204,6 @@ pub(super) struct WindowState {
     pub column: u32,
     /// The last frame identity or stacking rank handed out (`frame.rs`).
     pub next_frame: u64,
-    /// The display's device pixels per logical pixel (a HiDPI output's scale).
-    pub device_scale: f32,
     /// An owner's: its frames are laid out for its master's display, so
     /// they show fringes with no display open here (`owner/display.rs`).
     pub laid_for_display: bool,
@@ -213,7 +211,7 @@ pub(super) struct WindowState {
 
 impl Default for WindowState {
     fn default() -> Self {
-        Self { next: 1, select_count: 0, line: 20, column: 10, next_frame: 1, device_scale: 1.0, laid_for_display: false }
+        Self { next: 1, select_count: 0, line: 20, column: 10, next_frame: 1, laid_for_display: false }
     }
 }
 

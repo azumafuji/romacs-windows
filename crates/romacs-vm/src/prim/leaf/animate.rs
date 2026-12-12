@@ -67,15 +67,38 @@ impl Leaf<'_> {
 }
 
 impl Leaf<'_> {
-    /// `romacs--native-window': ACTION `query', `show' or `hide' asked of
-    /// the host; t when its window shows after the request, nil when it
-    /// does not or the host has no native windows.
+    /// One row per native output. The frame ids belong to the same
+    /// observation as the geometry, even if a window has moved since.
+    pub(crate) fn native_monitors(&mut self) -> Out {
+        let monitors = self.vm.monitor_outputs();
+        let mut rows = Value::NIL;
+        for m in monitors.into_iter().rev() {
+            let name = m.name.as_deref().map_or(Value::NIL, |name| self.string(name));
+            let mut ids = Value::NIL;
+            for id in m.frames.into_iter().rev() {
+                let id = i64::try_from(id).map_err(|e| Fault::Error(e.to_string()))?;
+                ids = self.cons(Value::integer(id).map_err(Fault::Error)?, ids);
+            }
+            let mut geometry = Value::NIL;
+            for n in [i64::from(m.height), i64::from(m.width), i64::from(m.y), i64::from(m.x)] {
+                geometry = self.cons(Value::integer(n).map_err(Fault::Error)?, geometry);
+            }
+            let row = self.list(&[name, geometry, ids]);
+            rows = self.cons(row, rows);
+        }
+        Ok(rows)
+    }
+
     /// (X . Y) of the pointer over the host frame, else nil.
     pub(crate) fn pointer(&mut self) -> Out {
         let Some((x, y)) = self.vm.with_host_input(|host| host.pointer()).flatten() else { return Ok(Value::NIL) };
         let [x, y] = [x, y].map(|n| Value::integer(i64::from(n)).expect("a pixel is a fixnum"));
         Ok(self.cons(x, y))
     }
+
+    /// `romacs--native-window': ACTION `query', `show' or `hide' asked of
+    /// the host; t when its window shows after the request, nil when it
+    /// does not or the host has no native windows.
     pub(crate) fn native_window(&mut self, action: Value) -> Out {
         let action = match self.symbol_name(action).ok().as_deref() {
             Some("query") => crate::NativeWindow::Query,
@@ -83,7 +106,8 @@ impl Leaf<'_> {
             Some("hide") => crate::NativeWindow::Hide,
             _ => return Err(crate::prim::Fault::Error("romacs--native-window: ACTION is query, show or hide".into())),
         };
-        let shown = self.vm.with_host_input(|host| host.native_window(action)).flatten();
+        let root = self.vm.selected_root_id();
+        let shown = self.vm.with_host_input(|host| host.native_window(root, action)).flatten();
         Ok(if shown == Some(true) { Value::TRUE } else { Value::NIL })
     }
 }

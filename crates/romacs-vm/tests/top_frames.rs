@@ -230,3 +230,105 @@ fn hiding_the_selected_top_level_frame_selects_another() {
                   (list (frame-visible-p F) (eq (selected-frame) G) (eq (selected-window) (frame-root-window G))))";
     assert_eq!(eval(&mut vm, read), "(nil t t)");
 }
+
+/// F, the initial frame, selected, and G, a second top-level frame, over
+/// a host with no input; G's id.
+fn roots() -> (Vm, u64) {
+    let mut vm = session(true);
+    vm.eval_source("(setq F (selected-frame) G (romacs--create-frame '((width . 30) (height . 8))))").unwrap();
+    let g = eval(&mut vm, "(frame-id G)").parse().unwrap();
+    (vm, g)
+}
+
+/// The native host's roots: every live top-level frame by id, hidden ones
+/// listed without a window, iconified ones with a minimized one.
+#[test]
+fn native_roots_list_every_top_level_frame() {
+    let vm = Vm::new();
+    assert_eq!((vm.selected_root_id(), vm.has_multiple_roots()), (1, false));
+    let (mut vm, g) = roots();
+    assert_eq!((vm.selected_root_id(), vm.has_multiple_roots()), (1, true));
+    let shown = |vm: &mut Vm| vm.native_roots().iter().map(|r| (r.id, r.visible, r.iconified)).collect::<Vec<_>>();
+    assert_eq!(shown(&mut vm), [(g, true, false), (1, true, false)]);
+    vm.eval_source("(make-frame-invisible G)").unwrap();
+    assert_eq!(shown(&mut vm), [(g, false, false), (1, true, false)]);
+    vm.eval_source("(iconify-frame G)").unwrap();
+    assert_eq!(shown(&mut vm), [(g, true, true), (1, true, false)]);
+    vm.eval_source("(make-frame-visible G) (select-frame G)").unwrap();
+    assert_eq!(vm.selected_root_id(), g);
+    vm.eval_source("(delete-frame G)").unwrap();
+    assert_eq!((vm.selected_root_id(), vm.has_multiple_roots(), shown(&mut vm)), (1, false, vec![(1, true, false)]));
+}
+
+/// A resize names its frame: the selected one keeps its size and stays
+/// selected; a child frame is not a root.
+#[test]
+fn resize_root_sizes_the_frame_it_names() {
+    let (mut vm, g) = roots();
+    let f = "(list (frame-native-width F) (frame-native-height F))";
+    let before = eval(&mut vm, f);
+    vm.resize_root(g, 500, 300).unwrap();
+    assert_eq!(eval(&mut vm, "(list (frame-native-width G) (frame-native-height G) (frame-pixel-width G) (frame-pixel-height G) (eq (selected-frame) F))"), "(500 300 500 300 t)");
+    assert_eq!(eval(&mut vm, f), before);
+    let root = vm.native_roots().into_iter().find(|r| r.id == g).unwrap();
+    assert_eq!((root.width, root.height), (500, 300));
+    let child: u64 = eval(&mut vm, "(frame-id (romacs--create-frame (list (cons 'parent-frame F) '(width . 10) '(height . 2))))").parse().unwrap();
+    assert!(vm.resize_root(child, 200, 100).is_err());
+}
+
+/// The focus moving to a root runs its focus event, as frame.el handles
+/// it: `frame-focus-state' follows, the hooks run, and focus-in queues the
+/// frame's `switch-frame' without selecting it yet.
+#[test]
+fn focus_root_runs_the_focus_event() {
+    let (mut vm, g) = roots();
+    vm.eval_source("(defun handle-focus-in (event) (interactive \"e\") (internal-handle-focus-in event)
+                      (modify-frame-parameters (nth 1 event) '((last-focus-update . t))) (run-hooks 'focus-in-hook))
+                    (defun handle-focus-out (event) (interactive \"e\")
+                      (modify-frame-parameters (nth 1 event) '((last-focus-update))) (run-hooks 'focus-out-hook))
+                    (setq seen nil focus-in-hook (list (lambda () (push 'in seen))) focus-out-hook (list (lambda () (push 'out seen))))").unwrap();
+    vm.focus_root(1, false).unwrap();
+    vm.focus_root(g, true).unwrap();
+    assert_eq!(eval(&mut vm, "(let ((e (romacs--take-unread-switch-frame))) (list (frame-parameter F 'last-focus-update) (frame-parameter G 'last-focus-update) seen (eq (selected-frame) F) (car-safe e) (eq (nth 1 e) G)))"),
+               "(nil t (in out) t switch-frame t)");
+    let focused: Vec<(u64, bool)> = vm.native_roots().iter().map(|r| (r.id, r.focused)).collect();
+    assert_eq!(focused, [(g, true), (1, false)]);
+}
+
+/// Closing one of two roots' windows is `handle-delete-frame`'s; closing
+/// the last runs no Lisp and leaves the session's end to the host.
+#[test]
+fn close_root_deletes_one_of_several_frames() {
+    let (mut vm, g) = roots();
+    vm.eval_source("(defun handle-delete-frame (event) (interactive \"e\") (delete-frame (car (car (cdr event))) t))").unwrap();
+    assert_eq!(vm.close_root(g), Ok(true));
+    assert_eq!(eval(&mut vm, "(list (frame-live-p G) (length (frame-list)))"), "(nil 1)");
+    assert_eq!(vm.close_root(1), Ok(false));
+    assert_eq!(eval(&mut vm, "(frame-live-p F)"), "pgtk");
+}
+
+#[test]
+fn queued_input_and_repeat_close_die_with_their_frame() {
+    let mut vm = two_frames(|a, b| vec![
+        (HostEvent::Closed, b), (key('x'), b), (HostEvent::Closed, b), (key('y'), a),
+    ]);
+    assert_eq!(eval(&mut vm, "(car (romacs--read-host-event))"), "delete-frame");
+    assert_eq!(eval(&mut vm, "(progn (delete-frame G) (list (read-event) (eq F (selected-frame))))"), "(121 t)");
+}
+
+#[test]
+fn a_peer_resize_during_a_read_changes_only_its_own_scale() {
+    let mut vm = two_frames(|a, b| vec![
+        (HostEvent::Resize { width: 800, height: 500, scale: 2.0 }, b), (key('z'), a),
+    ]);
+    assert_eq!(eval(&mut vm, "(read-event)"), "122");
+    assert_eq!(eval(&mut vm, "(list (= (romacs-device-scale F) 1) (= (romacs-device-scale G) 2) (eq F (selected-frame)))"), "(t t t)");
+}
+
+#[test]
+fn window_failure_during_a_prompt_is_never_a_request_to_quit() {
+    let mut vm = two_frames(|f, g| vec![(HostEvent::WindowFailed, g), (key('q'), f)]);
+    assert_eq!(eval(&mut vm, "(let ((e (read-event))) (list (car e) (eq (car (cdr e)) G) (eq (selected-frame) F)))"),
+               "(romacs-window-failed t t)");
+    assert_eq!(eval(&mut vm, "(read-event)"), "113");
+}

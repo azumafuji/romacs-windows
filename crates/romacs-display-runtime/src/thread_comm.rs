@@ -109,6 +109,8 @@ pub enum InputEvent {
         /// Emacs frame_id of the window that resized
         emacs_frame_id: u64,
     },
+    /// Creating the native window failed. This never requests shutdown.
+    WindowFailed { emacs_frame_id: u64 },
     WindowClose {
         /// Emacs frame_id of the window being closed
         emacs_frame_id: u64,
@@ -198,6 +200,9 @@ pub enum Fact {
     /// render node and its (fourcc, modifier) pairs. `None` without a
     /// device, or on one that cannot import DMA-BUFs.
     BrowserDisplay(Option<(u64, Vec<(u32, u64)>)>),
+    /// The monitors as the window system last reported them, each with
+    /// the native root frames on it (`render_thread::monitors`).
+    Monitors(Vec<romacs_display_protocol::Monitor>),
 }
 
 /// Frame reference in commands flowing from Emacs to the render thread.
@@ -238,12 +243,14 @@ pub(crate) enum LifecycleCommand {
 /// Window and chrome management commands.
 #[derive(Debug)]
 pub(crate) enum WindowCommand {
+    ReportMonitors,
     /// GNU's whole-frame active/inactive ALPHA for FRAME, with the lower
     /// LIMIT (`frame-alpha-lower-limit'): the display applies it now and
     /// on every focus change.
     SetFrameAlpha { frame: u64, alpha: [f32; 2], limit: f32 },
     /// Set a top-level frame's window title
     SetWindowTitle { frame: FrameRef, title: String },
+    SetMinimized { frame: u64, minimized: bool },
     /// Make a top-level frame's window fullscreen, maximized or neither.
     SetFullscreen { frame: FrameRef, state: romacs_display_protocol::FrameFullscreen },
     /// One bounded admission owns creation, readiness and independent rollback.
@@ -461,6 +468,7 @@ impl ThreadComms {
         let render = RenderComms {
             input_interrupt: None,
             busy_completion_watch: Arc::default(),
+            monitors_wanted: true,
             #[cfg(target_os = "linux")]
             external_bindings: Arc::default(),
             keep_alive_without_frames: false,
@@ -512,6 +520,9 @@ pub(crate) struct RenderComms {
     /// The embedder's quit for a busy evaluator, when it has one.
     pub input_interrupt: Option<Arc<dyn InputInterrupt>>,
     pub(crate) busy_completion_watch: Arc<std::sync::atomic::AtomicBool>,
+    /// A fresh `Fact::Monitors` is wanted: set by a query or a window's
+    /// activation, taken once per event-loop pass (`render_thread::monitors`).
+    pub(crate) monitors_wanted: bool,
     /// The (stream, producer)→surface bindings, which the session's
     /// sender sets as it binds (`PaintSender::bind_external_surface`).
     #[cfg(target_os = "linux")]
@@ -566,6 +577,7 @@ impl RenderComms {
                 PointerAction::Scroll { .. } => "positioned-pointer-scroll",
             },
             InputEvent::WindowResize { .. } => "window-resize",
+            InputEvent::WindowFailed { .. } => "window-failed",
             InputEvent::WindowClose { .. } => "window-close",
             InputEvent::WindowFocus { .. } => "window-focus",
             InputEvent::Model { .. } => "model",
@@ -669,7 +681,7 @@ impl RenderComms {
         terminal: bool,
     ) {
         // A close orders with the render facts before it on their stream.
-        if let InputEvent::WindowClose { emacs_frame_id } = event {
+        if let InputEvent::WindowClose { emacs_frame_id } | InputEvent::WindowFailed { emacs_frame_id } = event {
             self.tell(Fact::FrameClosed(emacs_frame_id));
         }
         let event = self.stamped(event, delivery);

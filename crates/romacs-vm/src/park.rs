@@ -216,7 +216,6 @@ impl Vm {
         // The one quit signal goes back to the turn, in place before its state is.
         std::mem::swap(&mut turn.mutator.quit, &mut self.mutator.quit);
         self.put_turn(turn);
-        if self.owner_turns.owner.is_some() { self.mutator.quit.resume_owner(id.0); }
         if let Some(deadline) = call_deadline { crate::host::call_deadline::resume(self.mutator.quit.clone(), deadline); }
         // It runs in its own window again, the user's selection kept to give
         // back; that window is the one it may park in (`turn_blocks_at`).
@@ -226,6 +225,7 @@ impl Vm {
             self.owner_turns.window_lost = true;
             Woke::Quit
         };
+        if self.owner_turns.owner.is_some() { self.mutator.quit.resume_owner(id.0, self.selected_root_id()); }
         self.mutator.turn_window = self.selected_window_id_peek();
         if let Some(busy) = busy.filter(|&busy| busy != outer) { self.restore_busy_state(busy); }
         let parked = self.mutator_rest.parked_engine.take().expect("a waiting turn's parked engine");
@@ -299,7 +299,7 @@ impl Vm {
             if let Some(owner) = self.owner_turns.owner.and_then(|owner| self.assign_busy_buffer_id(owner)) {
                 self.mutator.quit.set_waiting_owner(id.0, owner, site);
             }
-            self.mutator.quit.command_owner(None);
+            self.mutator.quit.command_owner(None, 0);
         } else {
             self.mutator.quit.end_waiting(id.0);
         }

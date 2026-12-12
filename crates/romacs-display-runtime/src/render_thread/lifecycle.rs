@@ -45,7 +45,7 @@ impl RenderApp {
     pub(super) fn handle_resumed(&mut self, event_loop: &dyn ActiveEventLoop) {
         self.note_first_resume();
         // With the GPU up, a pending primary is made on it instead
-        // (`realize_pending_primary`).
+        // (`realize_pending`).
         let needs_native = self
             .frame_windows
             .primary_window()
@@ -290,7 +290,7 @@ impl RenderApp {
             return;
         }
 
-        self.realize_pending_primary(event_loop);
+        self.realize_pending(event_loop);
         self.frame_windows.settle_ready();
 
         self.refresh_frame_state();
@@ -381,17 +381,17 @@ impl RenderApp {
         deadline
     }
 
-    /// Redraw the primary window when its face transitions are due a frame;
-    /// when the next one is due.
+    /// Advance each transition in its own window, waking at the earliest deadline.
     fn service_face_transitions(&mut self, now: std::time::Instant) -> Option<std::time::Instant> {
-        let window = self.frame_windows.primary_window_mut()?;
-        let compositor = &mut window.render.compositor;
-        if compositor.face_transitions.tick(now) {
-            compositor.current_scene_generation = super::frame_state::next_scene_generation();
-            window.render.mark_dirty();
-            window.request_redraw();
-        }
-        window.render.compositor.face_transitions.deadline()
+        self.frame_windows.windows.values_mut().filter_map(|window| {
+            let compositor = &mut window.render.compositor;
+            if compositor.face_transitions.tick(now) {
+                compositor.current_scene_generation = super::frame_state::next_scene_generation();
+                window.render.mark_dirty();
+                window.request_redraw();
+            }
+            window.render.compositor.face_transitions.deadline()
+        }).min()
     }
 
     /// Draw a scene the evaluator just sent, now. The platform holds a redraw
@@ -402,22 +402,29 @@ impl RenderApp {
     /// redraw already asked for still brings its tick, which this draw has
     /// served (`FrameCoordinator::tick_served_ahead`).
     fn draw_fresh_scene(&mut self, now: EventTime) {
+        let mut arrived = self.frame_windows.windows.values()
+            .filter(|ws| matches!(ws.scene, super::state::SceneDraw::Arrived { .. }))
+            .map(|ws| ws.render.emacs_frame_id);
+        let Some(first) = arrived.next() else { return };
+        // No allocation when only one root has changed.
+        let others: Vec<_> = arrived.collect();
+        self.draw_arrival(first, now);
+        for id in others { self.draw_arrival(id, now); }
+    }
+
+    fn draw_arrival(&mut self, frame: u64, now: EventTime) {
         use super::frame_sched::{Cadence, DemandReason, FrameDemand, Invalidation, NativeWindowId, SceneArrival};
         use super::state::SceneDraw;
-        let SceneDraw::Arrived { input } = self.scene else {
-            return;
-        };
-        let Some(window_state) = self.frame_windows.primary_window() else {
-            return;
-        };
+        let Some(window_state) = self.frame_windows.get_mut(frame) else { return };
+        let SceneDraw::Arrived { input } = window_state.scene else { return };
         let Some(window_id) = window_state.window().map(|window| window.id()) else {
             return;
         };
         let replaces_queued = window_state.lifecycle.native()
             .is_some_and(super::frame_windows::GuiFrameNativeWindowState::replaces_queued_images);
-        let id = NativeWindowId(self.frame_windows.primary_event_frame_id());
+        let id = NativeWindowId(frame);
         if !self.frame_coordinator.scene_slot_open(id, now, SceneArrival { input, replaces_queued }) {
-            self.scene = SceneDraw::Waiting;
+            window_state.scene = SceneDraw::Waiting;
             window_state.request_redraw();
             return;
         }
@@ -432,7 +439,7 @@ impl RenderApp {
             now,
         );
         self.draw_window(window_id);
-        if requested && self.scene == SceneDraw::Drawn {
+        if requested && self.frame_windows.get(frame).is_some_and(|ws| ws.scene == SceneDraw::Drawn) {
             self.frame_coordinator.tick_served_ahead(id);
         }
     }

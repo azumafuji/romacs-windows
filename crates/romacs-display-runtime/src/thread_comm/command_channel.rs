@@ -1,7 +1,7 @@
 //! Capacity-bounded command transport with CPU-only startup extraction.
 //! Shutdown is one independent coalescing bit; len includes that pending bit.
 //! A paint replaces a paint not yet taken (the newest frame is what draws),
-//! and carries the key it replaced (`PaintScene::input`). The primary frame
+//! and carries the key it replaced (`PaintScene::input`). Each native root
 //! may queue its one paint even when the ordinary slots are all in use.
 //!
 //! Deferred startup already applies window/configuration/clipboard commands
@@ -11,7 +11,7 @@
 #[cfg(test)]
 mod tests;
 
-use super::{LifecycleCommand, RenderCommand};
+use super::{LifecycleCommand, RenderCommand, WindowCommand};
 use crossbeam_channel::{SendError, TryRecvError, TrySendError};
 #[cfg(test)]
 use crossbeam_channel::{Receiver, Sender, bounded};
@@ -89,6 +89,10 @@ pub(crate) fn command_channel(capacity: usize) -> (CommandSender, CommandReceive
     )
 }
 
+fn monitor_request(command: &RenderCommand) -> bool {
+    matches!(command, RenderCommand::Window(super::WindowCommand::ReportMonitors))
+}
+
 impl CommandSender {
     pub fn try_send(&self, command: RenderCommand) -> Result<(), TrySendError<RenderCommand>> {
         self.admit(command, None).map(drop)
@@ -98,8 +102,8 @@ impl CommandSender {
     pub fn try_send_within(&self, command: RenderCommand, limit: usize) -> Result<(), TrySendError<RenderCommand>> {
         self.admit(command, Some(limit.min(self.shared.capacity))).map(drop)
     }
-    /// As `try_send`: a pointer capture still queued that COMMAND, a later
-    /// one, supersedes, if any; it is never taken.
+    /// Return the queued request this one supersedes so its caller
+    /// can retire the answer that will never come.
     pub fn try_send_superseding(&self, command: RenderCommand) -> Result<Option<RenderCommand>, TrySendError<RenderCommand>> {
         self.admit(command, None)
     }
@@ -108,6 +112,7 @@ impl CommandSender {
         if !pending.receiver_alive {
             return Err(TrySendError::Disconnected(command));
         }
+        if monitor_request(&command) && pending.queue.iter().any(monitor_request) { return Ok(None); }
         let mut replaced = None;
         if matches!(&command, RenderCommand::Lifecycle(LifecycleCommand::Shutdown)) {
             // Cancellation is one coalescing bit, independent of FIFO capacity.
@@ -121,22 +126,17 @@ impl CommandSender {
             let frame = paint_frame(&command);
             let superseded = frame
                 .and_then(|frame| pending.queue.iter().position(|queued| paint_frame(queued) == Some(frame)));
-            // The assets ahead of the editor's paint can fill the queue.
-            // Keep room for that one paint. Replacing a paint adds no
-            // entry, even above capacity. A producer's own limit still holds.
+            // Assets may fill every ordinary slot. Each root still has
+            // one paint. A producer's explicit limit always counts it.
             let full = match limit {
                 Some(limit) => pending.queue.len() - usize::from(superseded.is_some()) >= limit,
-                None => pending.queue.len() >= self.shared.capacity && superseded.is_none()
-                    && frame != Some(crate::paint_host::INITIAL_FRAME),
+                None => frame.is_none() && pending.queue.len() >= self.shared.capacity,
             };
             if full && !exempt_from_capacity(&command) {
                 return Err(TrySendError::Full(command));
             }
             if let Some(index) = superseded { carry_input(pending.queue.remove(index), &mut command); }
-            // At most one capture waits: the newer supersedes it.
-            if is_capture(&command) && let Some(index) = pending.queue.iter().position(is_capture) {
-                replaced = pending.queue.remove(index);
-            }
+            if frame.is_none() { replaced = supersede(&mut pending.queue, &command); }
             pending.queue.push_back(command);
             coalesce_exempt(&mut pending.queue);
         }
@@ -181,18 +181,32 @@ fn paint_frame(command: &RenderCommand) -> Option<u64> {
     }
 }
 
-/// Commands too small and rare to bound and never to be refused or kept
-/// waiting, though they keep their place in order: a frame's opacity
-/// setting (each setter counts, GNU's nil keeps the last scalar applied),
-/// a window's destruction and a pointer capture, which is queued before a
-/// quit key that comes after it, and so refused (`CommandReceiver::refuse_captures`).
-/// A producer of them never blocks on a render thread that may itself
-/// wait on the producer's input.
+/// Keep the latest request per native root. An untaken realization
+/// has no window yet, so only its reply needs retiring. Configuration
+/// carried by a realization must never be dropped.
+fn supersede(queue: &mut VecDeque<RenderCommand>, command: &RenderCommand) -> Option<RenderCommand> {
+    use WindowCommand::{RealizeFrame, SetMinimized, SetWindowTitle};
+    let index = match command {
+        RenderCommand::Window(RealizeFrame { frame, visual: None, .. }) => queue.iter().position(|old|
+            matches!(old, RenderCommand::Window(RealizeFrame { frame: id, visual: None, .. }) if id == frame)),
+        RenderCommand::Window(SetMinimized { frame, .. }) => queue.iter().position(|old|
+            matches!(old, RenderCommand::Window(SetMinimized { frame: id, .. }) if id == frame)),
+        RenderCommand::Window(SetWindowTitle { frame, .. }) => queue.iter().position(|old|
+            matches!(old, RenderCommand::Window(SetWindowTitle { frame: id, .. }) if id == frame)),
+        _ if is_capture(command) => queue.iter().position(is_capture),
+        _ => None,
+    };
+    queue.remove(index?)
+}
+
+/// A root's lifecycle and latest settings must reach it even under
+/// asset pressure. The queue bounds these by coalescing per root.
 fn exempt_from_capacity(command: &RenderCommand) -> bool {
-    matches!(
-        command,
-        RenderCommand::Window(super::WindowCommand::SetFrameAlpha { .. } | super::WindowCommand::DestroyWindow { .. })
-    ) || is_capture(command)
+    use WindowCommand::{DestroyWindow, RealizeFrame, SetFrameAlpha, SetMinimized, SetWindowTitle};
+    matches!(command, RenderCommand::Window(
+        DestroyWindow { .. } | RealizeFrame { visual: None, .. } | SetFrameAlpha { .. }
+        | SetMinimized { .. } | SetWindowTitle { .. }
+    )) || is_capture(command)
 }
 
 fn is_capture(command: &RenderCommand) -> bool {

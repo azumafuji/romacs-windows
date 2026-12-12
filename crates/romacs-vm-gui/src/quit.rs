@@ -14,7 +14,7 @@ pub struct QuitHook(pub Arc<QuitSignal>, pub Arc<InputCutoff>);
 
 impl InputInterrupt for QuitHook {
     fn interrupt(&self, event: &InputEvent) -> bool {
-        is_quit_char(event) && self.0.interrupt()
+        is_quit_char(event) && self.0.interrupt_from(crate::native::event_root(event))
     }
     fn input_generation(&self) -> u64 { self.1.current() }
     fn window_closed(&self) { self.0.close_terminal(); }

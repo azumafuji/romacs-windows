@@ -44,6 +44,8 @@ pub struct QuitSignal {
     since: AtomicU64,
     /// Opaque display id of the executing command, zero outside one.
     owner: AtomicU64,
+    /// Native root of the command, zero when there is no frame target.
+    command_root: AtomicU64,
     /// Commands that have parked at a wait (`park.rs`), by turn.
     // CELL(Plain)
     #[snapshot(fresh)]
@@ -147,8 +149,11 @@ const NON_COMMAND: u32 = 1 << 24;
 /// A second `C-g' arrived during the same non-command span: clear
 /// `inhibit-quit' and quit at the next safepoint.
 const FORCE_QUIT: u32 = 1 << 23;
+/// One press queued in a peer frame. A second there can force an
+/// escape, but a press in the owning frame is still a normal quit.
+const PEER_QUIT: u32 = 1 << 22;
 const BUSY_MODE_BITS: u32 = BUSY | DEFER_FIRST_QUIT | NON_COMMAND;
-const BUSY_BITS: u32 = BUSY_MODE_BITS | FORCE_QUIT;
+const BUSY_BITS: u32 = BUSY_MODE_BITS | FORCE_QUIT | PEER_QUIT;
 const PRESSES: u32 = 0xffff;
 
 /// Whether the evaluator is waiting for input, running a command (quits on
@@ -224,14 +229,7 @@ impl QuitSignal {
     /// A signal for an evaluator that is busy: in batch every evaluation may
     /// quit; a host with a keyboard marks its waits idle.
     pub fn new() -> Self {
-        Self { word: AtomicU32::new(BUSY), since: AtomicU64::new(0), owner: AtomicU64::new(0), waiting_owners: Default::default() }
-    }
-
-    /// The input thread's `C-g': counted, and true, when the evaluator is
-    /// busy; false when it waits for input (or on the first press of a
-    /// non-command span), which then reads the key itself.
-    pub fn interrupt(&self) -> bool {
-        wake::wake_if_taken(self, self.try_interrupt() == Interrupt::Taken)
+        Self { word: AtomicU32::new(BUSY), since: AtomicU64::new(0), owner: AtomicU64::new(0), command_root: AtomicU64::new(0), waiting_owners: Default::default() }
     }
 
     /// The terminal stops the running turn, including child cleanup.
@@ -241,7 +239,7 @@ impl QuitSignal {
 
     pub(super) fn terminal_closed(&self) -> bool { self.poll_word() & TURN_CLOSED != 0 }
 
-    fn try_interrupt(&self) -> Interrupt {
+    fn try_interrupt(&self, frame: Option<u64>) -> Interrupt {
         let mut outcome = Interrupt::Queued;
         let _ = self.word.try_update(Ordering::AcqRel, Ordering::Acquire, |word| {
             if word & BUSY == 0 {
@@ -252,9 +250,14 @@ impl QuitSignal {
                 outcome = Interrupt::Queued;
                 return Some(word & !DEFER_FIRST_QUIT);
             }
+            let peer = word & NON_COMMAND == 0 && self.other_root(frame);
+            if peer && word & PEER_QUIT == 0 {
+                outcome = Interrupt::Queued;
+                return Some(word | PEER_QUIT);
+            }
             outcome = Interrupt::Taken;
             let next = if word & PRESSES == PRESSES { word } else { word + 1 };
-            Some(if word & NON_COMMAND != 0 { next | FORCE_QUIT } else { next })
+            Some(if peer || word & NON_COMMAND != 0 { next | FORCE_QUIT } else { next })
         });
         outcome
     }
@@ -302,7 +305,7 @@ impl QuitSignal {
         let bits = state.to_bits();
         let previous = self.word.try_update(order, Ordering::Acquire, |word| {
             Some(if busy {
-                (word & !BUSY_MODE_BITS) | bits
+                (word & !(BUSY_MODE_BITS | PEER_QUIT)) | bits
             } else if keep_input {
                 let keep = DEADLINE | TURN_EXIT | TURN_CLOSED
                     | if word & FORCE_QUIT != 0 { FORCE_QUIT | PRESSES } else { 0 };

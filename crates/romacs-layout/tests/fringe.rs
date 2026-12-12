@@ -32,7 +32,7 @@ fn window(text: &str, wrap: LineWrap) -> WindowSnapshot {
 
 fn frame(snapshot: WindowSnapshot, tab_bar: Option<TabBarSnapshot>) -> FrameSnapshot {
     let y = tab_bar.as_ref().map_or(0, |t| t.height);
-    FrameSnapshot {
+    FrameSnapshot { id: 1,
         font_selection: Default::default(), font_alternatives: Default::default(), fontsets: Default::default(), no_font: Default::default(), width: 116, height: 200 + y,
         windows: vec![PlacedWindowSnapshot { buffer_id: None, x: 8, y, snapshot }], background_alpha: 1.0, children: vec![], tab_bar, chrome: Default::default(), pane_headers: None,
     }

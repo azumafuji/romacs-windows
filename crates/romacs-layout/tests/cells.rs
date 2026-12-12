@@ -22,7 +22,7 @@ fn rows(engine: &mut romacs_layout::LayoutEngine, text: &str, rule: &Rule) -> Ve
         vscroll_px: 0, hscroll: Hscroll::default(), tab_width: 8, wrap: LineWrap::default(),
         cursor_off: false, cursor: CursorKinds::default(), stretches: vec![], images: vec![], wrap_flips: vec![], line_numbers: None, faces: vec![face],
         chrome: WindowChrome::default() };
-    let frame = FrameSnapshot { font_selection: FontSelectionState::default(), font_alternatives: FontAlternativeState::default(), fontsets: std::sync::Arc::new(FontsetState::default()), no_font: NoFont::default(),
+    let frame = FrameSnapshot { id: 1, font_selection: FontSelectionState::default(), font_alternatives: FontAlternativeState::default(), fontsets: std::sync::Arc::new(FontsetState::default()), no_font: NoFont::default(),
         width: 10, height: 100, windows: vec![PlacedWindowSnapshot { buffer_id: None, x: 0, y: 0, snapshot }], background_alpha: 1.0, children: vec![], tab_bar: None,
         chrome: FrameChrome::default(), pane_headers: None };
     let ends = engine.lay_out(&frame, rule).unwrap();

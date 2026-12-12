@@ -56,7 +56,7 @@ impl Trigger {
                       sender: &PaintSender, host: &std::cell::RefCell<prompt::Shared>) -> Result<(), String> {
         // Lisp ran since a verification was asked for: no longer one.
         self.verifying = None;
-        if explicit || self.stale(vm, live, previous, sender, host)? { live.changed(); }
+        if explicit || self.stale(vm, live, previous, sender, host)? || crate::roots::peers_changed(vm, host) { live.changed(); }
         if self.verifying.is_some() { self.verifying = Some(live.changes()); }
         Ok(())
     }

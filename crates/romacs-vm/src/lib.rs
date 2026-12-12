@@ -183,7 +183,7 @@ mod tab_bar;
 mod overlay_order;
 mod window;
 mod fontsets;
-mod frame;
+mod frame; pub use frame::NativeRoot;
 mod hash;
 mod local_vars;
 mod properties;

@@ -165,14 +165,63 @@ else the record's KEY, on a graphic display only."
   "Return the visual class of DISPLAY."
   (romacs-display-get :visual-class))
 
+(defun romacs-frame--window-failed (event)
+  "Restore another frame when EVENT reports a failed native window.
+Keep a visible peer if possible.  Never treat a failed window as a
+request to quit, even if the command that made it hid its old frame."
+  (interactive "e")
+  (let ((failed (cadr event)) visible hidden)
+    (when (frame-live-p failed)
+      (dolist (peer (frame-list))
+        (unless (or (eq failed peer) (frame-parent peer)
+                    (frame-parameter peer 'delete-before))
+          (if (frame-visible-p peer) (setq visible peer) (setq hidden peer))))
+      (when (or visible hidden)
+        (unless visible (make-frame-visible hidden))
+        (delete-frame failed t))
+      (message "Could not open a native window"))))
+
+(define-key special-event-map [romacs-window-failed] #'romacs-frame--window-failed)
+
+(defun romacs-frame--monitor-attributes (monitors frames mm)
+  "Group FRAMES by native root on MONITORS, using MM for display dimensions.
+Until a root enters an output, list it and its children on the first one."
+  (let ((by-root (make-hash-table :test #'eql))
+        outputs)
+    (dolist (monitor monitors)
+      (let* ((name (car monitor))
+             (geometry (nth 1 monitor))
+             (members (list 'frames)))
+        (push `(,@(when name (list (cons 'name name)))
+                (geometry . ,geometry) (workarea . ,geometry)
+                (mm-size . ,mm) ,members)
+              outputs)
+        (dolist (id (nth 2 monitor)) (puthash id members by-root))))
+    (setq outputs (nreverse outputs))
+    (let ((first (assq 'frames (car outputs))))
+      (dolist (frame (reverse frames))
+        (let ((root frame))
+          (while (frame-parent root) (setq root (frame-parent root)))
+          (push frame (cdr (gethash (frame-id root) by-root first))))))
+    outputs))
+
 (defun display-monitor-attributes-list (&optional display)
-  "Return a list of physical monitor attributes on DISPLAY: one monitor."
-  (let ((geometry (list 0 0 (display-pixel-width display)
-                        (display-pixel-height display))))
-    `(((geometry . ,geometry)
-       (workarea . ,geometry)
-       (mm-size . (,(display-mm-width display) ,(display-mm-height display)))
-       (frames . ,(frames-on-display-list display))))))
+  "Return the latest monitor attributes for DISPLAY and request a refresh.
+Each monitor lists its geometry and frames, including child frames of its
+native windows.  The work area defaults to the whole monitor.  A frame with
+no location yet belongs to the first monitor.  Until the first native report,
+and in batch, use the display's geometry."
+  (let ((mm (list (display-mm-width display) (display-mm-height display)))
+        (frames (frames-on-display-list display))
+        (monitors (romacs--native-monitors)))
+    (if monitors
+        (romacs-frame--monitor-attributes monitors frames mm)
+      (let ((geometry (list 0 0 (display-pixel-width display)
+                            (display-pixel-height display))))
+        `(((geometry . ,geometry)
+           (workarea . ,geometry)
+           (mm-size . ,mm)
+           (frames . ,frames)))))))
 
 ;;;; faces.el: colors.
 

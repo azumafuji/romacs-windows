@@ -444,7 +444,7 @@ fn snapshot(face: &Face, (width, height): (u32, u32), cell: (u32, u32), shown: &
     }
     FrameSnapshot {
         font_selection: Default::default(), font_alternatives: Default::default(), fontsets: Default::default(), no_font: Default::default(), width, height,
-        background_alpha: 1.0, children: vec![], tab_bar: None, chrome: Default::default(), pane_headers: None, windows: vec![PlacedWindowSnapshot { buffer_id: None, x: 0, y: 0, snapshot: WindowSnapshot { underline_rules: Default::default(), band_stretches: Default::default(), header_line_rule: None,
+        id: 1, background_alpha: 1.0, children: vec![], tab_bar: None, chrome: Default::default(), pane_headers: None, windows: vec![PlacedWindowSnapshot { buffer_id: None, x: 0, y: 0, snapshot: WindowSnapshot { underline_rules: Default::default(), band_stretches: Default::default(), header_line_rule: None,
             id: 1, width, height, start_byte: 0, point_byte: 0, buffer_version: 0,
             text: TextSlice { extends: vec![], utf8, face_runs, raw: vec![] }, mode_line: None,
             mode_line_face: FaceHandle(0), header_line: None, header_line_face: FaceHandle(0), vscroll_px: 0, hscroll: Default::default(), tab_width: 8,

@@ -73,8 +73,9 @@ const SIDES: &[(&str, Side)] = &[
     ("input.input_pending", Through), ("input.key_pending", Through), ("input.redisplay", Through), ("input.next_event", Through),
     ("input.peek_input", Through), ("input.wait_turn_input", Through), ("input.wait_turn_arrival", Through),
     ("input.clipboard_text", Through), ("input.set_clipboard_text", Through), ("input.display_animates", Through),
-    ("input.native_window", Through), ("input.pointer", Through), ("input.take_key_repeats", Through),
+    ("input.native_window", Through), ("input.monitors", Through), ("input.pointer", Through), ("input.take_key_repeats", Through),
     ("input.top_level_frames", Through), ("input.focus_frame", Through), ("input.event_frame", Through),
+    ("input.needs_peer", Own), ("input.redisplay_peer", Through), ("input.keep_reading", Own),
     ("input.discard_input", Through),
     // prompt.rs: a list kept for the next wait, and the images' own flag;
     // the keys' latency records, a diagnostic written only under
@@ -103,6 +104,7 @@ const SIDES: &[(&str, Side)] = &[
     ("sender.set_surface_pointers", Cross), ("sender.capture_pointer", Cross), ("sender.release_pointer", Cross),
     ("sender.shutdown", Cross), ("sender.on_render", Cross), ("sender.create_model", Cross), ("sender.update_model", Cross),
     ("sender.create_document", Cross), ("sender.update_document", Cross), ("sender.free_surface", Cross),
+    ("sender.set_minimized", Cross), ("sender.monitors", Cross),
     // requests that block for the render thread's answer (a rendered
     // presentation, the clipboard, a window made):
     ("sender.wait_for_render", Cross), ("sender.clipboard_text", Cross), ("sender.set_clipboard_text", Cross),
@@ -240,6 +242,8 @@ impl HostInput for Counted<Box<dyn HostInput>> {
         fn input_pending(&mut self) -> bool;
         fn key_pending(&mut self) -> bool;
         fn redisplay(&mut self, frame: HostFrame) -> Result<Vec<WindowEnd>, String>;
+        fn needs_peer(&mut self, id: u64) -> bool;
+        fn redisplay_peer(&mut self, frame: romacs_layout_input::FrameSnapshot, title: Option<String>) -> Result<Vec<WindowEnd>, String>;
         fn next_event(&mut self, timeout: Option<Duration>) -> Result<HostEvent, String>;
         fn typing_settled(&mut self, outcomes: Vec<crate::KeyOutcome>) -> Vec<crate::KeyOutcome>;
         fn watch_processes(&mut self, fds: &[(std::os::fd::RawFd, i16)]);
@@ -247,12 +251,14 @@ impl HostInput for Counted<Box<dyn HostInput>> {
         fn clipboard_text(&mut self) -> Result<Option<String>, String>;
         fn set_clipboard_text(&mut self, text: &str) -> Result<(), String>;
         fn display_animates(&mut self) -> Option<bool>;
-        fn native_window(&mut self, action: NativeWindow) -> Option<bool>;
+        fn native_window(&mut self, root: u64, action: NativeWindow) -> Option<bool>;
+        fn monitors(&mut self) -> Vec<romacs_display_protocol::Monitor>;
         fn pointer(&mut self) -> Option<(i32, i32)>;
         fn take_key_repeats(&mut self) -> Option<romacs_display_protocol::key_repeat_log::KeyRepeatCounts>;
         fn top_level_frames(&mut self) -> bool;
         fn event_frame(&mut self) -> Option<u64>;
         fn focus_frame(&mut self, frame: u64);
+        fn keep_reading(&mut self);
         fn discard_input(&mut self);
     }
 }

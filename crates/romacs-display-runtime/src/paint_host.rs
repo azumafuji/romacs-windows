@@ -92,7 +92,8 @@ impl PaintHost {
                 }))
                 .map_err(|error| error.to_string())?;
         }
-        let (busy_completion_watch, external_bindings) = (render.busy_completion_watch.clone(), render.external_bindings.clone());
+        let (busy_completion_watch, external_bindings) =
+            (render.busy_completion_watch.clone(), render.external_bindings.clone());
         let browser_stream = external_bindings.new_stream();
         Ok((
             Self {
@@ -508,19 +509,35 @@ impl PaintSender {
             }
         }));
         let result = self.commands
-            .try_send(RenderCommand::Window(WindowCommand::RealizeFrame {
+            .try_send_superseding(RenderCommand::Window(WindowCommand::RealizeFrame {
                 frame: FrameRef::Frame(frame),
                 width,
                 height,
                 title,
                 visual: None,
-                adopt_primary: true,
+                adopt_primary: frame == INITIAL_FRAME,
                 request: Some(request),
             }))
             .map_err(|error| error.to_string());
-        if result.is_err() { self.facts.forget(request); }
+        match result {
+            Ok(Some(RenderCommand::Window(WindowCommand::RealizeFrame { request: Some(old), .. }))) => self.facts.forget(old),
+            Err(_) => self.facts.forget(request),
+            _ => {}
+        }
         self.proxy.wake_up();
-        result.map(|()| ready)
+        result.map(|_| ready)
+    }
+
+    /// The monitors and the native root frames on each, in the editor's
+    /// pixels, as the window system last reported them: never waits. Each
+    /// call requests a refresh if the queue has room. The render thread
+    /// reports at most once per pass (`render_thread::monitors`).
+    pub fn monitors(&self) -> Vec<romacs_display_protocol::Monitor> {
+        romacs_display_protocol::call_count::count("sender.monitors");
+        if self.commands.try_send(RenderCommand::Window(WindowCommand::ReportMonitors)).is_ok() {
+            self.proxy.wake_up();
+        }
+        self.facts.monitors()
     }
 
     /// The frame whose window the pointer is over, and where in it, if it
@@ -556,6 +573,18 @@ impl PaintSender {
         romacs_display_protocol::call_count::count("sender.set_fullscreen");
         let result = self.commands
             .send(RenderCommand::Window(WindowCommand::SetFullscreen { frame: FrameRef::Frame(frame), state }))
+            .map_err(|error| error.to_string());
+        self.proxy.wake_up();
+        result
+    }
+
+    /// Apply a change of FRAME's iconified state to its native window.
+    ///
+    /// # Errors
+    /// Returns an error if the window command cannot be queued.
+    pub fn set_minimized(&self, frame: u64, minimized: bool) -> Result<(), String> {
+        romacs_display_protocol::call_count::count("sender.set_minimized");
+        let result = self.commands.try_send(RenderCommand::Window(WindowCommand::SetMinimized { frame, minimized }))
             .map_err(|error| error.to_string());
         self.proxy.wake_up();
         result

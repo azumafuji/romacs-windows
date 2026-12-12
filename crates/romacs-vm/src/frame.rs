@@ -20,6 +20,7 @@ mod geometry;
 pub(super) use geometry::TopGeometry;
 pub(crate) use geometry::{PaneHeaderLineMode, PaneHeaderParams, PaneHeaderStyle};
 #[path = "frame_buffers.rs"] mod buffers;
+mod roots; pub use roots::NativeRoot;
 #[derive(Clone, romacs_snapshot::Snapshot)]
 // GC_PUBLIC: frame accessors
 pub(super) struct Frame {
@@ -77,7 +78,6 @@ pub(super) struct Frame {
     /// Its own buffer order, its `buffer-list` parameters (`frame_buffers.rs`).
     pub buffers: buffers::FrameBuffers,
 }
-
 impl Frame {
     /// A live frame showing ROOT over MINIBUFFER on TERMINAL, a child of
     /// PARENT unless it is nil, and visible if it is: one place yet.
@@ -390,7 +390,7 @@ impl Vm {
         (f.root, f.selected, f.buffers) = (Value::NIL, Value::NIL, buffers::FrameBuffers::NONE);
         let frames: Vec<Value> = self.frames().into_iter().filter(|&f| f != frame).collect();
         self.set_frames(&frames);
-        self.display_state.invalidate();
+        self.display_state.frame_deleted();
         Ok(())
     }
     /// frame.c candidate_frame: whether `next-frame' with MINIBUF accepts

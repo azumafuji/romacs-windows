@@ -189,14 +189,14 @@ impl Vm {
         if self.owner_turns.owner.is_none() {
             self.owner_turns.owner = Some(buffer);
             if self.owner_turns.publish_busy {
-                self.mutator.quit.command_owner(self.busy_buffer_id(buffer));
+                self.mutator.quit.command_owner(self.busy_buffer_id(buffer), self.selected_root_id());
             }
         }
     }
 
     pub(super) fn clear_command_owner(&mut self) {
         self.owner_turns.owner = None;
-        if self.owner_turns.publish_busy { self.mutator.quit.command_owner(None); }
+        if self.owner_turns.publish_busy { self.mutator.quit.command_owner(None, 0); }
     }
 
     /// The command turn waiting at a park (`park.rs`) whose buffer BUFFER is.

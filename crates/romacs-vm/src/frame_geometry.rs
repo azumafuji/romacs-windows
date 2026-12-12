@@ -4,6 +4,8 @@
 /// layout left it. Unused on a child frame, whose size is its own.
 #[derive(Clone, Copy, romacs_snapshot::Snapshot)]
 pub(crate) struct TopGeometry {
+    /// Device pixels per logical pixel on this root's current output.
+    pub device_scale: f32,
     pub width: u32,
     pub height: u32,
     /// The mini-window's height in lines (xdisp.c `resize_mini_window`).
@@ -19,7 +21,7 @@ pub(crate) struct TopGeometry {
 }
 impl Default for TopGeometry {
     fn default() -> Self {
-        Self { width: 640, height: 480, mini_lines: 1, mini_reserved: 0, text_area: [640, 480], header_height: 0 }
+        Self { device_scale: 1.0, width: 640, height: 480, mini_lines: 1, mini_reserved: 0, text_area: [640, 480], header_height: 0 }
     }
 }
 

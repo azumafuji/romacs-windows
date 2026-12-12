@@ -55,6 +55,8 @@ pub(crate) struct State {
     key_repeats: KeyRepeatLog,
     /// What the renderer's device imports of the browser's frames.
     browser_display: Option<(u64, Vec<(u32, u64)>)>,
+    /// The monitors and the root frames on each, as last reported.
+    monitors: Vec<romacs_display_protocol::Monitor>,
 }
 
 /// What answers a request when its reply comes: called once, on the bridge.
@@ -110,9 +112,11 @@ fn apply(state: &mut State, fact: Fact) -> Notice {
         Fact::FrameClosed(frame) => {
             state.rendered.remove(&frame);
             state.sizes.remove(&frame);
+            for monitor in &mut state.monitors { monitor.frames.retain(|on| *on != frame); }
             Notice::Nothing
         }
         Fact::BrowserDisplay(display) => { state.browser_display = display; Notice::Nothing }
+        Fact::Monitors(monitors) => { state.monitors = monitors; Notice::Nothing }
         Fact::Reply { .. } => Notice::Nothing,
     }
 }
@@ -171,6 +175,8 @@ impl Facts {
     pub(crate) fn browser_display(&self) -> Option<(u64, Vec<(u32, u64)>)> { self.state().browser_display.clone() }
 
     pub(crate) fn pointer(&self) -> Option<(u64, (i32, i32))> { self.state().pointer }
+
+    pub(crate) fn monitors(&self) -> Vec<romacs_display_protocol::Monitor> { self.state().monitors.clone() }
 
     pub(crate) fn window_size(&self, frame: u64) -> Option<(u32, u32)> { self.state().sizes.get(&frame).copied() }
 
@@ -375,6 +381,21 @@ mod tests {
         assert_eq!(kept.pointer(), Some((2, (5, 6))), "a late leave of the first window");
         kept.take(Fact::PointerOver { frame: 2, at: None });
         assert_eq!(kept.pointer(), None);
+    }
+
+    /// The latest report replaces the last whole; a closed frame leaves
+    /// the monitor it was on before the next report says so.
+    #[test]
+    fn monitors_are_the_latest_report_less_closed_frames() {
+        use romacs_display_protocol::Monitor;
+        let kept = Facts::default();
+        assert!(kept.monitors().is_empty(), "nothing reported yet");
+        let left = Monitor { name: Some("DP-1".into()), width: 1920, height: 1080, frames: vec![1, 3], ..Monitor::default() };
+        let right = Monitor { name: Some("DP-2".into()), x: 1920, width: 1280, height: 1024, frames: vec![2], ..Monitor::default() };
+        kept.take(Fact::Monitors(vec![left.clone()]));
+        kept.take(Fact::Monitors(vec![left.clone(), right.clone()]));
+        kept.take(Fact::FrameClosed(3));
+        assert_eq!(kept.monitors(), vec![Monitor { frames: vec![1], ..left }, right]);
     }
 
     #[test]

@@ -25,27 +25,8 @@ use crate::{CommandEvent, Result, Value, Vm, quit, threaded};
 /// terminal, which Romacs has none of.
 pub const QUIT_CHAR: i64 = 7;
 
-/// One redisplay request: the frozen frame, the selected window's id, and
-/// how long freezing the frame took (for latency traces).
-pub struct HostFrame<'a> {
-    pub frame: romacs_layout_input::FrameSnapshot,
-    pub selected: u64,
-    /// The minibuffer window's id: its snapshot is the frame's last
-    /// window, or a child frame's when one hosts it.
-    pub minibuffer: u64,
-    pub snapshot: std::time::Duration,
-    /// The pending command step's window in this frame (`Vm::typing_picture`),
-    /// for the host to say what it painted of it.
-    pub typing: Option<crate::TypingPicture>,
-    /// The frame is the first to show a native key's effect
-    /// (`Vm::typing_awaits_frame`): the host submits it as such.
-    pub input: bool,
-    /// The host's receipt for the scene it submitted, left None when it
-    /// submitted none: either settles the pending step (typing.rs).
-    pub submission: &'a mut Option<romacs_display_protocol::submission::SubmissionReceipt>,
-    /// The text animations drawn over this frame (`Vm::text_animations').
-    pub text_animations: Vec<(u64, romacs_display_protocol::text_animation::TextAnimation)>,
-}
+mod paint;
+pub use paint::HostFrame;
 
 /// What the host answers a read with.
 #[derive(Clone, Debug, PartialEq)]
@@ -59,6 +40,8 @@ pub enum HostEvent {
     Resize { width: u32, height: u32, scale: f32 },
     /// The frame is gone: the read signals `quit' so every level unwinds.
     Closed,
+    /// The host could not open this frame's native window.
+    WindowFailed,
     /// Native background state changed.
     Background,
     /// A descriptor `HostInput::watch_processes' named is ready: the read
@@ -95,6 +78,15 @@ pub trait HostInput {
     /// Paint `frame`; return the layout's window ends to commit
     /// (`Vm::display_apply_layout').
     fn redisplay(&mut self, frame: HostFrame<'_>) -> std::result::Result<Vec<crate::WindowEnd>, String>;
+    /// A frame Lisp just created may still lack its first scene when
+    /// another frame begins a read.
+    fn needs_peer(&mut self, _id: u64) -> bool { false }
+    ///
+    /// # Errors
+    /// Returns an error if the host cannot lay out or publish the peer.
+    fn redisplay_peer(&mut self, _frame: romacs_layout_input::FrameSnapshot, _title: Option<String>) -> Result<Vec<crate::WindowEnd>> {
+        Ok(Vec::new())
+    }
     /// Block until the next event, or until TIMEOUT passes (`Timeout').
     fn next_event(&mut self, timeout: Option<std::time::Duration>) -> std::result::Result<HostEvent, String>;
     /// The native keys the evaluator settled (typing.rs), handed over as a
@@ -136,9 +128,12 @@ pub trait HostInput {
     /// (`romacs--native-window'): whether one shows after the request is
     /// taken, None when the host has no native windows. A server session
     /// hides and shows it; a session that is its window only reports it.
-    fn native_window(&mut self, _action: NativeWindow) -> Option<bool> {
+    fn native_window(&mut self, _root: u64, _action: NativeWindow) -> Option<bool> {
         None
     }
+
+    /// The most recent native outputs and the root frames on each.
+    fn monitors(&mut self) -> Vec<romacs_display_protocol::Monitor> { Vec::new() }
 
     /// Where the pointer is over the host frame, in pixels: GNU's
     /// `mouse_position_hook'.  None with no pointer there, or no display.
@@ -158,6 +153,8 @@ pub trait HostInput {
     /// Ask the host to give the window of the top-level frame whose id is
     /// FRAME the input focus (`x-focus-frame'); the compositor may refuse.
     fn focus_frame(&mut self, _frame: u64) {}
+    /// The last close was a frame event. Further reads still have a window.
+    fn keep_reading(&mut self) {}
     /// What the host's display saw of native key repeat since the last
     /// take (`romacs--take-key-repeats`), None with no display.
     fn take_key_repeats(&mut self) -> Option<romacs_display_protocol::key_repeat_log::KeyRepeatCounts> {
@@ -183,6 +180,14 @@ pub enum NativeWindow {
 pub(crate) const HOST_INPUT_VARIABLE: &str = "romacs--host-input";
 
 impl Vm {
+
+    /// The latest display facts are available during prompt redisplay too.
+    pub(crate) fn monitor_outputs(&mut self) -> Vec<romacs_display_protocol::Monitor> {
+        self.ui(|ui| match &mut ui.host_wait {
+            Some(wait) => wait.host.monitors(),
+            None => ui.host_input.as_mut().map_or_else(Vec::new, |host| host.monitors()),
+        }).unwrap_or_default()
+    }
 
     /// Attach (Some) or detach (None) the host keyboard. While attached,
     /// `read-from-minibuffer' outside a keyboard macro reads its keys here.
@@ -323,12 +328,12 @@ impl Vm {
     /// compared by `eq': a collection that moves them leaves it as it was.
     fn window_change_signature(&mut self) -> Result<(Vec<u64>, Vec<Value>)> {
         let mut numbers = vec![self.display_state.face_revision, u64::from(self.window_state.line), u64::from(self.window_state.column),
-                               u64::from(self.window_system_open()), u64::from(self.window_state.device_scale.to_bits())];
+                               u64::from(self.window_system_open())];
         let mut objects = vec![self.frame_value_peek()];
         let lines = [self.known_slot(crate::known::Known::ModeLineFormat), self.known_slot(crate::known::Known::HeaderLineFormat)];
         for frame in self.frames() {
             let Ok(f) = self.frame(frame) else { continue };
-            numbers.extend([u64::from(f.dividers[0]), u64::from(f.dividers[1]), f.pane_header.style as u64, f.pane_header.header_line as u64]);
+            numbers.extend([u64::from(f.native.device_scale.to_bits()), u64::from(f.dividers[0]), u64::from(f.dividers[1]), f.pane_header.style as u64, f.pane_header.header_line as u64]);
             objects.extend([frame, f.selected]);
             let mut pending = vec![f.root, f.minibuffer];
             while let Some(window) = pending.pop() {
@@ -599,7 +604,7 @@ fn show_before_read<'b>(m: &mut Mx<'_, 'b, Vm>, mut gc: Gc<'_, 'b>) -> Result<Be
     let echoed = synchronize_echo(m, gc.by_ref())?;
     let paint_needed = echoed || !m.leaf((), |vm, ()| with_waiting(vm, |wait| wait.host.input_pending()));
     if paint_needed {
-        threaded::redisplay(m, gc.by_ref(), (), |vm, (), (started, frame)| paint(vm, started, frame))?;
+        threaded::redisplay(m, gc.by_ref(), (), |vm, (), (started, frame)| paint::paint(vm, started, frame))?;
     }
     if wait_state(m, gc.by_ref())? != before {
         m.leaf((), |vm, ()| ended(vm, HostEvent::Timeout));
@@ -639,38 +644,10 @@ fn land_images<'b>(m: &mut Mx<'_, 'b, Vm>, gc: Gc<'_, 'b>) -> Result<bool> {
     Ok(landed)
 }
 
-/// The frame frozen at START (`threaded::redisplay`), handed to the host to
-/// paint, and the layout it reports applied.
-fn paint(vm: &mut Vm, started: std::time::Instant, frame: Result<romacs_layout_input::FrameSnapshot>) -> Result<()> {
-    paint_with(vm, started, frame, |vm, frame| with_waiting(vm, |wait| wait.host.redisplay(frame)))
-}
-
-fn paint_with(vm: &mut Vm, started: std::time::Instant, frame: Result<romacs_layout_input::FrameSnapshot>,
-              submit: impl FnOnce(&mut Vm, HostFrame<'_>) -> Result<Vec<crate::WindowEnd>>) -> Result<()> {
-    let frame = frame?;
-    let snapshot = crate::host::monotonic().saturating_duration_since(started);
-    let selected = vm.selected_window_value()?;
-    let selected = vm.window(selected)?.id;
-    let minibuffer = vm.window(vm.mini_window())?.id;
-    let text_animations = vm.text_animations()?;
-    let typing = vm.typing_picture(&frame);
-    let input = vm.typing_awaits_frame();
-    let mut submission = None;
-    let painted = HostFrame { frame, selected, minibuffer, snapshot, text_animations, typing, input, submission: &mut submission };
-    let ends = submit(vm, painted)?;
-    match &submission { Some(receipt) => vm.typing_submitted(receipt), None => vm.typing_unchanged() }
-    hand_typing(vm);
-    vm.display_apply_layout(&ends)?;
-    vm.redisplay_done(crate::host::monotonic().saturating_duration_since(started));
-    Ok(())
-}
-
 /// The keys settled so far, to the host (`HostInput::typing_settled`).
 fn hand_typing(vm: &mut Vm) {
     let mut outcomes = vm.take_typing_outcomes();
-    if outcomes.is_empty() {
-        return;
-    }
+    if outcomes.is_empty() { return; }
     // In the wait, or given back by `finish'.
     vm.ui(|ui| {
         let host = match ui.host_wait.as_mut() { Some(wait) => Some(wait.host.as_mut()), None => ui.host_input.as_deref_mut() };
@@ -718,16 +695,16 @@ fn next_event(vm: &mut Vm, (): ()) -> Result<(Option<crate::threaded::Resize>, b
         vm.mutator.quit.set_busy_state(busy);
     }
     let event = event?;
-    if watching {
-        vm.see_buried_ready();
-        let own_ready = crate::subprocess::poll_now(&fds[..own]).is_ok_and(|events| events.iter().any(|&event| event != 0));
-        let own_due = deadline.is_some_and(|end| end <= crate::host::monotonic());
-        if matches!(event, HostEvent::Process) && !own_ready || matches!(event, HostEvent::Timeout) && !own_due {
-            return Ok((None, false));
-        }
+    if watching && only_buried_ready(vm, &fds[..own], deadline, &event) { return Ok((None, false)); }
+    if frame.is_some_and(|id| id != vm.selected_root_id() && vm.root_size(id).is_none()) {
+        if matches!(event, HostEvent::Closed) { with_waiting(vm, |wait| wait.host.keep_reading()); }
+        return Ok((None, false));
     }
     Ok(match event {
-        HostEvent::Resize { width, height, scale } => { vm.set_device_scale(scale); (Some((frame, width, height)), false) }
+        HostEvent::Resize { width, height, scale } => {
+            vm.set_root_scale(frame.unwrap_or_else(|| vm.selected_root_id()), scale);
+            (Some((frame, width, height)), false)
+        }
         // A completed background command ends the wait as a timeout does:
         // Lisp may run its callback between commands
         // (command_loop/idle.rs).
@@ -741,17 +718,13 @@ fn next_event(vm: &mut Vm, (): ()) -> Result<(Option<crate::threaded::Resize>, b
     })
 }
 
-/// The top-level frame whose id is FRAME, when its window closed while
-/// another visible top-level frame without a `delete-before' parameter
-/// remains: when frame.el's `handle-delete-frame' deletes it rather than
-/// ending the session, which closing the last window does as before.
-fn closed_among_others(vm: &mut Vm, frame: Option<u64>) -> Result<Option<Value>> {
-    let Some(closing) = frame.and_then(|id| vm.frame_of_id(id).ok()) else { return Ok(None) };
-    let delete_before = vm.intern("delete-before");
-    let others = vm.top_frames().into_iter().any(|f| f != closing && vm.frame(f).is_ok_and(|x| {
-        x.visible && !x.parameters.iter().any(|&(k, v)| k == delete_before && v != Value::NIL)
-    }));
-    Ok(others.then_some(closing))
+fn only_buried_ready(vm: &mut Vm, own: &[(std::os::fd::RawFd, i16)], deadline: Option<std::time::Instant>, event: &HostEvent) -> bool {
+    vm.see_buried_ready();
+    match event {
+        HostEvent::Process => !crate::subprocess::poll_now(own).is_ok_and(|events| events.iter().any(|&event| event != 0)),
+        HostEvent::Timeout => deadline.is_none_or(|end| end > crate::host::monotonic()),
+        _ => false,
+    }
 }
 
 /// EVENT ends the wait.
@@ -814,6 +787,7 @@ fn finish(vm: &mut Vm, (waited, out): (Result<()>, Out<'_>)) -> Result<()> {
         HostEvent::NativeKey(..) => unreachable!("a native key is a key above"),
         // make_lispy_focus_in / make_lispy_focus_out: (focus-in FRAME),
         // the frame whose window it is, else the selected one.
+        HostEvent::WindowFailed => vm.window_failure_event(frame.unwrap_or_else(|| vm.selected_root_id()))?,
         HostEvent::Focus(focused) => {
             let kind = vm.intern(if focused { "focus-in" } else { "focus-out" });
             let frame = frame.and_then(|id| vm.frame_of_id(id).ok()).unwrap_or_else(|| vm.frame_value_peek());
@@ -829,7 +803,8 @@ fn finish(vm: &mut Vm, (waited, out): (Result<()>, Out<'_>)) -> Result<()> {
         // A window of one of several visible top-level frames closed:
         // GNU's `(delete-frame (FRAME))' special event, which
         // `handle-delete-frame' answers by deleting it.
-        HostEvent::Closed if let Some(closing) = closed_among_others(vm, frame)? => {
+        HostEvent::Closed if let Some(closing) = frame.and_then(|id| vm.frame_of_id(id).ok()) && vm.other_frames(closing, false)? => {
+            vm.ui(|ui| { if let Some(host) = &mut ui.host_input { host.keep_reading(); } });
             let (head, inner) = (vm.intern("delete-frame"), vm.list_value(&[closing]));
             vm.list_value(&[head, inner])
         }

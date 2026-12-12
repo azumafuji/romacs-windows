@@ -345,7 +345,7 @@ fn a_boxed_run_shares_its_row_s_baseline_and_carries_over_rows() {
     assert_eq!(chars[0].2, chars[1].2, "one baseline: {chars:?}");
     // The cursor at the run's start covers its left side and its glyph.
     snapshot.point_byte = 1;
-    let placed = romacs_layout_input::FrameSnapshot {
+    let placed = romacs_layout_input::FrameSnapshot { id: 1,
         font_selection: Default::default(), font_alternatives: Default::default(), fontsets: Default::default(), width: 400, height: 300,
         windows: vec![romacs_layout_input::PlacedWindowSnapshot { buffer_id: None, x: 0, y: 0, snapshot: snapshot.clone() }], background_alpha: 1.0,
         children: vec![], tab_bar: None, chrome: Default::default(), pane_headers: None, no_font: Default::default(),

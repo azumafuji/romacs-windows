@@ -3,7 +3,9 @@
 //! makes of the tab bar keymap's captions, each character in its `face'
 //! property's named face over the `tab-bar' face, `tab-bar-lines' lines
 //! tall. The faces it publishes are the `tab-bar' face first, then those
-//! its characters use.
+//! its characters use, all the frame's own. Its row is the frame's own
+//! too: the Lisp that makes it runs with the frame selected, as xdisp.c
+//! `update_tab_bar` selects it (`with_frame_selected`).
 use crate::{data::Object, *};
 use romacs_layout_input::{FaceHandle, FaceRun, TabBarSnapshot, TextSlice};
 
@@ -16,10 +18,13 @@ impl Vm {
         if lines == 0 { return Ok(None); }
         // What may allocate comes first: the row is read with nothing
         // collecting after the call that returns it.
-        let table = self.display_faces()?;
+        let table = self.frame_faces(frame)?;
         let face = self.intern("face");
-        // REENTRY(call_prepared_source_raw, clean): no arguments; only the returned row is read after it, by reads that do not allocate
-        let row = match self.call_prepared_source_raw("(lambda () (romacs--tab-bar-string))", &[]) {
+        let row = self.with_frame_selected(frame, |vm| {
+            // REENTRY(call_prepared_source_raw, clean): no arguments; the frame and buffer to restore are rooted, and only the returned row is read after it, by reads that do not allocate
+            vm.call_prepared_source_raw("(lambda () (romacs--tab-bar-string))", &[])
+        });
+        let row = match row {
             Ok(row) => row,
             Err(error) => {
                 self.display_diagnostic(format!("tab bar: {error}"));

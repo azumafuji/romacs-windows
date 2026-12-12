@@ -995,8 +995,7 @@ Exit with current input if prefix ARG is given."
 
 ;;;; The minibuffer's layer (Romacs)
 
-(defvar romacs-complete--layer nil
-  "The child frame hosting the minibuffer window while the mode is on.")
+(defvar romacs-complete--layer nil "The child frame hosting the current prompt.")
 
 (defun romacs-complete--candidates-buffer ()
   "The buffer showing the candidates of the current minibuffer depth."
@@ -1008,28 +1007,25 @@ Exit with current input if prefix ARG is given."
                   buffer-display-table (romacs-layer-display-table)))
     buffer))
 
-(defun romacs-complete--frame ()
-  "The child frame that hosts the minibuffer window over the selected
-frame's top-level frame, made there once.  One made over another
-top-level frame goes, giving that frame its minibuffer window back."
-  (when (and (frame-live-p romacs-complete--layer)
-             (not (eq (romacs-layer--root-of romacs-complete--layer) (romacs-layer--root-frame))))
-    (delete-frame romacs-complete--layer)
-    (setq romacs-complete--layer nil))
-  (unless (frame-live-p romacs-complete--layer)
-    (let* ((root (romacs-layer--root-frame))
-           (after-make-frame-functions nil)
+(defun romacs-complete--host (root)
+  "Give top-level ROOT its own minibuffer layer, even before its first prompt."
+  (unless (or (frame-parent root) (romacs--minibuffer-host root))
+    (let* ((after-make-frame-functions nil)
            (frame (make-frame `((parent-frame . ,root) (romacs-popup-kind . palette)
-                                (minibuffer . ,(minibuffer-window root))
+                                (minibuffer . ,(minibuffer-window root)) (romacs-complete-host . t)
                                 (visibility . nil) (romacs-layer-interaction . focusable)
                                 ,@romacs-layer-frame-parameters)))
            (window (frame-root-window frame)))
       (set-window-buffer window (romacs-complete--candidates-buffer))
       (set-window-parameter window 'no-other-window t)
       (set-window-parameter window 'no-delete-other-windows t)
-      (setq romacs-complete--layer frame)))
+      (romacs--host-minibuffer frame))))
+
+(defun romacs-complete--frame ()
+  "The selected root's minibuffer layer, styled for the current prompt."
+  (setq romacs-complete--layer
+        (or (romacs--minibuffer-host) (romacs-complete--host (romacs-layer--root-frame))))
   (romacs-complete--look romacs-complete--layer)
-  (romacs--host-minibuffer romacs-complete--layer)
   romacs-complete--layer)
 
 (defun romacs-complete--panel-width (room column)
@@ -1501,8 +1497,11 @@ frame's top-right corner (`romacs-layer-toast').  Turning it on turns `fido-mode
     (advice-add 'romacs--cmd-error :before #'romacs-layer--note-command-error)
     (advice-add 'undefined :before #'romacs-layer--note-undefined)
     (add-hook 'rfn-eshadow-update-overlay-hook #'romacs-complete-directory-tidy)
+    (add-hook 'after-make-frame-functions #'romacs-complete--host)
+    (mapc #'romacs-complete--host (frame-list))
     (romacs-complete--frame))
    (t
+    (remove-hook 'after-make-frame-functions #'romacs-complete--host)
     (remove-hook 'minibuffer-setup-hook #'romacs-complete--minibuffer-setup)
     (remove-hook 'minibuffer-exit-hook #'romacs-complete--minibuffer-exit)
     (remove-hook 'window-size-change-functions #'romacs-complete--preview-resize)
@@ -1513,8 +1512,8 @@ frame's top-right corner (`romacs-layer-toast').  Turning it on turns `fido-mode
     (romacs-complete--hide-message)
     (romacs-complete--preview-clear)
     (romacs-complete--prompt-hooks-off)
-    (romacs--host-minibuffer nil)
-    (when (frame-live-p romacs-complete--layer) (delete-frame romacs-complete--layer))
+    (dolist (frame (frame-list))
+      (when (frame-parameter frame 'romacs-complete-host) (delete-frame frame)))
     (setq romacs-complete--layer nil))))
 
 ;; Do not show the mode's commands in M-X

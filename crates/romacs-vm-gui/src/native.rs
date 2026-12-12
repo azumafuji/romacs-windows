@@ -10,7 +10,7 @@ use romacs_display_runtime::backend::wgpu::{
     ROMACS_ALT_MASK as ALT, ROMACS_CTRL_MASK as CTRL, ROMACS_HYPER_MASK as HYPER, ROMACS_META_MASK as META,
     ROMACS_SHIFT_MASK as SHIFT, ROMACS_SUPER_MASK as SUPER,
 };
-use romacs_display_runtime::{host_types::FrontendKey, paint_host::INITIAL_FRAME};
+use romacs_display_runtime::host_types::FrontendKey;
 use romacs_display_runtime::thread_comm::{InputEvent, PointerAction, PositionedPointerInput, ScrollDelta};
 use romacs_vm::{CommandEvent, PointerAction as Action, PointerEvent};
 
@@ -23,11 +23,39 @@ const CHAR_BITS: [(u32, i64); 4] = [(ALT, 1 << 22), (SUPER, 1 << 23), (HYPER, 1 
 /// terminal sent the control character TAB, RET or ESC.
 const GUI_CONTROL_KEYS: [char; 3] = ['i', 'm', '['];
 
+fn unwrap_ref(mut event: &InputEvent) -> &InputEvent {
+    while let InputEvent::Tracked { event: inner, .. } = event {
+        event = inner;
+    }
+    event
+}
+
+/// The id of the top-level frame EVENT came from, None for sentinel 0 or an
+/// event without a frame (model, document, key edge, surface).
+#[must_use]
+pub fn event_root(event: &InputEvent) -> Option<u64> {
+    let id = match unwrap_ref(event) {
+        InputEvent::Key { emacs_frame_id, .. }
+        | InputEvent::WindowResize { emacs_frame_id, .. }
+        | InputEvent::WindowClose { emacs_frame_id } | InputEvent::WindowFailed { emacs_frame_id }
+        | InputEvent::WindowFocus { emacs_frame_id, .. }
+        | InputEvent::PresentationActivated { emacs_frame_id, .. } => *emacs_frame_id,
+        InputEvent::PositionedPointer(input) => input.position.target_frame_id,
+        InputEvent::Document { .. }
+        | InputEvent::Model { .. }
+        | InputEvent::KeyEdge(_)
+        | InputEvent::SurfaceStreamEnded { .. }
+        | InputEvent::SurfacePointer(_)
+        | InputEvent::Tracked { .. } => return None,
+    };
+    (id != 0).then_some(id)
+}
+
 pub fn translate(event: InputEvent) -> Option<CommandEvent> {
     let (key, modifiers) = match event {
         InputEvent::Tracked { event, .. } => return translate(*event),
         InputEvent::Key { key, modifiers, pressed: true, .. } => (key, modifiers),
-        InputEvent::PositionedPointer(input) => return pointer(&input),
+        InputEvent::PositionedPointer(input) => return pointer(&input, input.position.target_frame_id == 0),
         _ => return None,
     };
     match key {
@@ -36,14 +64,24 @@ pub fn translate(event: InputEvent) -> Option<CommandEvent> {
     }
 }
 
-/// A wheel notch or a left-button edge on the top-level frame as its
-/// event: the reader makes its position (`romacs--pointer-event'). A
-/// pixel-precise scroll, a pointer's motion, another button and a child
-/// frame's pointer make none yet.
-fn pointer(input: &PositionedPointerInput) -> Option<CommandEvent> {
+/// Translate pointer EVENT against PAINTED, the top-level frame it landed on:
+/// outside any painted top-level frame (including child overlays), only a
+/// left-button release translates, at `(-1, -1)`.
+#[must_use]
+pub fn translate_pointer(event: &InputEvent, painted: Option<&romacs_layout_input::FrameSnapshot>) -> Option<CommandEvent> {
+    let InputEvent::PositionedPointer(input) = unwrap_ref(event) else { return None };
+    let id = input.position.target_frame_id;
+    let outside = id == 0 || painted.is_none_or(|frame| id != frame.id);
+    pointer(input, outside)
+}
+
+/// A wheel notch or a left-button edge on a top-level frame as its event: the
+/// reader makes its position (`romacs--pointer-event`). A pixel-precise
+/// scroll, a pointer's motion, another button and a child frame's pointer
+/// make none yet.
+fn pointer(input: &PositionedPointerInput, outside: bool) -> Option<CommandEvent> {
     let position = input.position;
     // A release on a child frame still ends its press, outside every window.
-    let outside = position.target_frame_id != INITIAL_FRAME;
     if outside && !matches!(input.action, PointerAction::Button { button: 1, pressed: false, .. }) { return None; }
     let (x, y) = if outside { (-1, -1) } else { (position.x as i32, position.y as i32) };
     let (modifiers, action) = match input.action {
@@ -73,20 +111,23 @@ fn wheel(x: f32, y: f32) -> Option<Action> {
 /// Whether EVENT is a pointer's on the windows of PAINTED, the top-level
 /// frame on screen, their pane headers included: the tab bar's clicks are
 /// the loop's own, and nothing is on screen before its first paint.
+#[must_use]
 pub fn on_window(event: &InputEvent, painted: Option<&romacs_layout_input::FrameSnapshot>) -> bool {
-    let (InputEvent::PositionedPointer(input), Some(frame)) = (event, painted) else { return false };
+    let (InputEvent::PositionedPointer(input), Some(frame)) = (unwrap_ref(event), painted) else { return false };
     let tab_bar = frame.tab_bar.as_ref().is_some_and(|bar| input.position.y < bar.height as f32);
-    input.position.target_frame_id == INITIAL_FRAME && !tab_bar
+    input.position.target_frame_id != 0 && input.position.target_frame_id == frame.id && !tab_bar
 }
 
 /// Whether EVENT is a pointer's a read takes: one on the windows, and a
 /// button's release only of a press a read took (PRESSED), wherever it comes.
+#[must_use]
 pub fn reaches_reader(event: &InputEvent, painted: Option<&romacs_layout_input::FrameSnapshot>, pressed: bool) -> bool {
-    if releases(event) { pressed && painted.is_some() } else { on_window(event, painted) }
+    if releases(event) { pressed } else { on_window(event, painted) }
 }
 /// Whether EVENT is the left button's release.
+#[must_use]
 pub fn releases(event: &InputEvent) -> bool {
-    matches!(event, InputEvent::PositionedPointer(PositionedPointerInput {
+    matches!(unwrap_ref(event), InputEvent::PositionedPointer(PositionedPointerInput {
         action: PointerAction::Button { button: 1, pressed: false, .. }, ..
     }))
 }
@@ -245,6 +286,105 @@ mod tests {
         assert_eq!(chr('_', CTRL | SHIFT), code(31));
         assert_eq!(chr('A', CTRL | SHIFT), code((1 << 25) | 1));
         assert_eq!(chr('λ', CTRL), code((1 << 26) | 'λ' as i64));
+    }
+
+    fn pointer_event(target_frame_id: u64, x: f32, y: f32, action: PointerAction) -> InputEvent {
+        use romacs_display_runtime::thread_comm::{PointerPosition, PointerTarget};
+        InputEvent::PositionedPointer(PositionedPointerInput {
+            position: PointerPosition { x, y, target_frame_id },
+            target: PointerTarget::Presented { presentation: 1 },
+            action,
+        })
+    }
+
+    fn tracked(event: InputEvent) -> InputEvent {
+        InputEvent::Tracked {
+            delivery: romacs_display_protocol::input_progress::InputDelivery::new(),
+            event: Box::new(event),
+        }
+    }
+
+    fn snapshot(id: u64, tab_bar_height: Option<u32>) -> romacs_layout_input::FrameSnapshot {
+        romacs_layout_input::FrameSnapshot {
+            id,
+            font_selection: romacs_layout_input::FontSelectionState::default(),
+            font_alternatives: romacs_layout_input::FontAlternativeState::default(),
+            fontsets: std::sync::Arc::default(),
+            no_font: romacs_layout_input::NoFont::default(),
+            width: 800,
+            height: 600,
+            background_alpha: 1.0,
+            children: vec![],
+            tab_bar: tab_bar_height.map(|height| romacs_layout_input::TabBarSnapshot {
+                height,
+                face: romacs_layout_input::FaceHandle::default(),
+                faces: vec![],
+                text: romacs_layout_input::TextSlice { extends: vec![], utf8: String::new(), face_runs: vec![], raw: vec![] },
+            }),
+            chrome: romacs_layout_input::FrameChrome::default(),
+            pane_headers: None,
+            windows: vec![],
+        }
+    }
+
+    #[test]
+    fn event_root_extracts_frame_ids_across_tracked_and_window_events() {
+        let k = InputEvent::Key { key: FrontendKey::Character('a'), modifiers: 0, pressed: true, emacs_frame_id: 2 };
+        let p = pointer_event(4, 10.0, 20.0, PointerAction::Button { button: 1, pressed: true, modifiers: 0 });
+        let resize = InputEvent::WindowResize { width: 500, height: 400, scale_factor: 1.0, emacs_frame_id: 3 };
+        let close = InputEvent::WindowClose { emacs_frame_id: 5 };
+        let focus = InputEvent::WindowFocus { focused: true, emacs_frame_id: 6 };
+        let activated = InputEvent::PresentationActivated { presentation: 1, emacs_frame_id: 7 };
+        assert_eq!(event_root(&k), Some(2));
+        assert_eq!(event_root(&tracked(k)), Some(2));
+        assert_eq!(event_root(&p), Some(4));
+        assert_eq!(event_root(&tracked(p)), Some(4));
+        assert_eq!(event_root(&resize), Some(3));
+        assert_eq!(event_root(&close), Some(5));
+        assert_eq!(event_root(&tracked(focus)), Some(6));
+        assert_eq!(event_root(&activated), Some(7));
+        assert_eq!(event_root(&InputEvent::WindowClose { emacs_frame_id: 0 }), None);
+        assert_eq!(event_root(&pointer_event(0, 1.0, 2.0, PointerAction::Move { modifiers: 0 })), None);
+        assert_eq!(event_root(&InputEvent::SurfaceStreamEnded {
+            stream_id: 9,
+            reason: romacs_display_protocol::SurfaceStreamEnd::Closed,
+        }), None);
+    }
+
+    #[test]
+    fn pointer_routing_uses_frame_id_and_excludes_child_overlays() {
+        let frame2 = snapshot(2, Some(24));
+        let press = |fid, y| pointer_event(fid, 40.0, y, PointerAction::Button { button: 1, pressed: true, modifiers: 0 });
+        let release = |fid, y| pointer_event(fid, 40.0, y, PointerAction::Button { button: 1, pressed: false, modifiers: 0 });
+        let wheel = |fid| pointer_event(fid, 40.0, 50.0, PointerAction::Scroll { delta: ScrollDelta::Lines { x: 0.0, y: -1.0 }, modifiers: 0 });
+        assert!(on_window(&press(2, 50.0), Some(&frame2)));
+        assert!(on_window(&tracked(press(2, 50.0)), Some(&frame2)));
+        assert!(!on_window(&press(2, 10.0), Some(&frame2)), "tab bar is excluded");
+        assert!(!on_window(&press(3, 50.0), Some(&frame2)), "child overlay is excluded");
+        assert!(!on_window(&press(3, 50.0), None), "unmatched child overlay is excluded");
+        assert!(reaches_reader(&tracked(press(2, 50.0)), Some(&frame2), false));
+        assert!(!reaches_reader(&press(3, 50.0), Some(&frame2), false));
+        assert!(releases(&tracked(release(3, 50.0))));
+        assert!(reaches_reader(&tracked(release(3, 50.0)), None, true));
+        assert!(!reaches_reader(&tracked(release(3, 50.0)), None, false));
+        assert_eq!(
+            translate_pointer(&tracked(press(2, 50.0)), Some(&frame2)),
+            Some(CommandEvent::Pointer(PointerEvent { x: 40, y: 50, modifiers: String::new(), action: Action::Press(1) })),
+        );
+        assert_eq!(
+            translate_pointer(&wheel(2), Some(&frame2)),
+            Some(CommandEvent::Pointer(PointerEvent { x: 40, y: 50, modifiers: String::new(), action: Action::Wheel { direction: "down", lines: 1 } })),
+        );
+        assert_eq!(translate_pointer(&press(3, 50.0), Some(&frame2)), None);
+        assert_eq!(
+            translate_pointer(&tracked(release(3, 50.0)), None),
+            Some(CommandEvent::Pointer(PointerEvent { x: -1, y: -1, modifiers: String::new(), action: Action::Release(1) })),
+        );
+        assert_eq!(
+            translate(press(2, 50.0)),
+            Some(CommandEvent::Pointer(PointerEvent { x: 40, y: 50, modifiers: String::new(), action: Action::Press(1) })),
+        );
+        assert_eq!(translate(press(0, 50.0)), None);
     }
 }
 

@@ -163,12 +163,16 @@ inserts before it."
 
 (defun romacs-eval-chip--show (text anchor error)
   "Show TEXT in a chip after ANCHOR, (WINDOW . MARKER), tinted when
-ERROR.  Non-nil when shown; nothing when the position is not shown."
-  (romacs-eval-chip-hide)
-  (let ((window (car anchor)) (buffer (romacs-eval-chip--buffer)))
-    (when (and (window-live-p window) (stringp text) (not (equal text ""))
+ERROR.  Leave a background result to the echo area in the user's frame.
+Return non-nil only when the chip is shown."
+  (let ((window (car anchor)))
+    (when (and (not (romacs-turn-background-p))
+               (window-live-p window) (eq t (frame-visible-p (window-frame window)))
+               (stringp text) (not (equal text ""))
                (marker-buffer (cdr anchor)) (eq (window-buffer window) (marker-buffer (cdr anchor))))
-      (let ((chip (romacs-eval-chip--text text window))
+      (romacs-eval-chip-hide)
+      (let ((buffer (romacs-eval-chip--buffer))
+            (chip (romacs-eval-chip--text text window))
             (face (if error 'romacs-eval-chip-error 'romacs-eval-chip)))
         (with-current-buffer buffer
           (let ((inhibit-read-only t)) (erase-buffer) (insert (propertize chip 'face face)) (goto-char (point-min))))

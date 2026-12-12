@@ -928,7 +928,7 @@ pub(super) fn measure_inner(input: &MeasureInput, resolver: &mut FontResolver) -
     resolver.set_fontsets(input.fontsets.clone());
     if input.faces.is_empty() { return Err("missing face".into()); }
     validate_runs(&input.text, input.faces.len())?;
-    let mut frame = new_frame(1, 1, 1, romacs_display_protocol::font::FontCatalogGeneration::INITIAL)?;
+    let mut frame = new_frame(1, 1, 1, 1, romacs_display_protocol::font::FontCatalogGeneration::INITIAL)?;
     let face_text = face_text(input.faces.len(), &[(&input.text, 0)]);
     // A face no character uses answers no row height (0).
     let (metrics, _) = realize_faces(&input.faces, &face_text, |_| false, &mut frame, resolver, 0, Default::default(), &input.no_font)?;
