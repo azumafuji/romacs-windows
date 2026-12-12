@@ -159,6 +159,43 @@ raised: each sent field as it held it, the last of them marked :last."
 (ert-deftest romacs-agent-wire-claude-vector ()
   (romacs-agent-wire-tests--check 'claude romacs-agent-wire-tests--claude))
 
+(ert-deftest romacs-agent-wire-shell-action-titles ()
+  (cl-flet ((title (&rest fields)
+              (let* ((item (romacs-mcp--object "type" "commandExecution" "command" "rg --files"
+                                               "commandActions" (vector (apply #'romacs-mcp--object fields))))
+                     (input (cadr (romacs-agent--codex-tool item))))
+                (romacs-agent-shell-title input))))
+    (should (equal (title "type" "listFiles" "path" :null) "List files"))
+    (should (equal (title "type" "listFiles" "path" "lisp") "List lisp"))
+    (should (equal (title "type" "search" "query" "hello" "path" "lisp") "Search hello in lisp"))
+    (should (equal (title "type" "search" "query" :null) "rg --files"))
+    (should (equal (title "type" "unknown") "rg --files"))))
+
+(ert-deftest romacs-agent-wire-command-activity-keeps-the-raw-input ()
+  (let* ((command "/usr/bin/bash -lc 'cat lisp/agents/file.el'")
+         (action (romacs-mcp--object "type" "read" "command" "cat lisp/agents/file.el"
+                                     "name" "file.el" "path" "lisp/agents/file.el"))
+         (item (romacs-mcp--object "id" "a" "type" "commandExecution" "command" command
+                                   "commandActions" (vector action)))
+         (session (romacs-agent--make :harness 'codex :harness-session "parent")))
+    (cl-flet ((events (thread method)
+                (romacs-agent--decode-driver-record
+                 session 'out (romacs-mcp--object "method" method
+                                                  "params" (romacs-mcp--object "threadId" thread "item" item)))))
+      (let* ((started (romacs-agent-wire-tests--sent (events "parent" "item/started")))
+             (drawn (romacs-agent-wire-tests--draw (list started))))
+        (should (equal (gethash "command" (plist-get (car started) :input)) command))
+        (should (string-match-p "Read file.el" drawn))
+        (should-not (string-match-p "bash" drawn)))
+      (should (equal (plist-get (car (events "child" "item/started")) :activity) "Read file.el"))
+      (puthash "exitCode" 1 item)
+      (let ((event (car (last (events "parent" "item/completed")))))
+        (should (eq (plist-get event :state) 'failed))
+        (should (equal (gethash "command" (plist-get event :input)) command)))
+      (puthash "commandActions" (vector action (romacs-mcp--object "type" "unknown")) item)
+      (puthash "command" "/usr/bin/bash -lc 'cat lisp/agents/file.el && make'" item)
+      (should (equal (plist-get (car (events "child" "item/started")) :activity) "cat lisp/agents/file.el && make")))))
+
 (ert-deftest romacs-agent-wire-codex-vector ()
   (romacs-agent-wire-tests--check 'codex romacs-agent-wire-tests--codex))
 

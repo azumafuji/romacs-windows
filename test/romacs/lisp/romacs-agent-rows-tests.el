@@ -26,6 +26,30 @@
    ;; A harness's tool with no renderer keeps the chat's generic row.
    (should-not (romacs-agent-rows-get "NotebookRead"))))
 
+(ert-deftest romacs-agent-rows-shell-script-titles ()
+  (cl-flet ((draw (command)
+              (romacs-agent-rows-tests--draw "Bash" :row (romacs-agent-rows-tests--table "command" command))))
+    (let ((setup "unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE; set -eo pipefail; "))
+      (should (equal (draw (concat "/usr/bin/bash -lc '" setup "git status'")) "$ git status"))
+      (should (equal (draw (vector "bash" "-c" (concat setup "\nmake quick\nmake check"))) "$ make quick"))
+      (should (equal (draw (concat setup "\ngit diff")) "$ git diff")))
+    (should (equal (draw "/bin/sh -c 'set -euo pipefail\nrg '\\''some text'\\'' lisp'") "$ rg 'some text' lisp"))
+    (should (equal (draw "/bin/bash -lc 'rg '\"'\"'foo'\"'\"' src'") "$ rg 'foo' src"))
+    (should (equal (draw "bash -lc \"make check\"") "$ make check"))
+    (should (equal (draw "/usr/bin/bash -lc pwd") "$ pwd"))
+    (should (equal (draw "env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE git status") "$ git status"))
+    (should (equal (draw ["/usr/bin/python" "-c" "print(1)"]) "$ /usr/bin/python -c print(1)"))
+    (dolist (script '("bash -lc 'echo foo' && echo 'bar'" "bash -lc 'ls' arg" "bash -lc 'unfinished" "bash -lc \"echo $HOME\""
+                      "set -eo pipefail" "unset HOME; make check" "echo 'set -eo pipefail; echo yes'"))
+      (should (equal (draw script) (concat "$ " script))))))
+
+(ert-deftest romacs-agent-rows-shell-outcomes-still-match-raw-command ()
+  (let ((romacs-agent-rows-command-outcomes '(("\\`/usr/bin/bash" "ok" "matched"))))
+    (should (equal (romacs-agent-rows-tests--draw "Bash" :ended
+                                                  (romacs-agent-rows-tests--table "command" "/usr/bin/bash -lc 'make check'")
+                                                  "ok")
+                   "$ make check · matched"))))
+
 (ert-deftest romacs-agent-rows-harness-tools-are-one-line ()
   (let ((T #'romacs-agent-rows-tests--table) (draw #'romacs-agent-rows-tests--draw))
     ;; A file named without its directory.

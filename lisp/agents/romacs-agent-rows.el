@@ -30,6 +30,7 @@
 (require 'cl-lib)
 (require 'romacs-agent)
 (require 'romacs-agent-glyphs)
+(require 'romacs-agent-shell)
 (require 'romacs-icons)
 (require 'romacs-lexical)
 
@@ -677,26 +678,10 @@ past the bound COUNT is nil."
 (defun romacs-agent-rows--plural (n word)
   (format "%d %s%s" n word (if (= n 1) "" "s")))
 
-(defun romacs-agent-rows--command (command)
-  "COMMAND as a row says it: a string's first line, or an argument list
-\(Codex's) as words, a shell's `-c' script alone."
-  (cond ((stringp command) (romacs-agent-rows--line command))
-        ((and (vectorp command) (cl-every #'stringp command))
-         (let ((words (append command nil)))
-           (romacs-agent-rows--line
-            (if (and (= (length words) 3) (member (nth 1 words) '("-c" "-lc")))
-                (nth 2 words)
-              (string-join words " ")))))
-        (t "")))
-
 (defun romacs-agent-rows--shell (input)
-  "A shell call's row: its command, or, when that is longer than a row
-holds, the description its caller gave (RET shows the command)."
-  (let ((command (romacs-agent-rows--command (romacs-agent-rows--get input "command")))
-        (described (romacs-agent-rows--field input "description")))
-    (concat (romacs-agent-glyph-styled 'shell) " " (if (and described (> (string-width command) 60))
-                     (romacs-agent-rows--line described)
-                   (romacs-lexical-string 'shell command)))))
+  "Draw shell INPUT with syntax highlighting on literal commands."
+  (concat (romacs-agent-glyph-styled 'shell) " "
+          (romacs-agent-shell-title input (lambda (text) (romacs-lexical-string 'shell text)))))
 
 (defcustom romacs-agent-rows-command-outcomes
   '(("\\_<git\\(?: -C [^ ]+\\)? commit\\_>" "^\\[[^] ]+ \\([0-9a-f]\\{7,\\}\\)\\] \\(.*\\)$" ok "committed %s %s")
@@ -725,7 +710,7 @@ of three, (COMMAND OUTPUT FORMAT), says FORMAT alone, its mark in it."
  "Bash"
  :row #'romacs-agent-rows--shell
  :ended (lambda (input output)
-          (when-let* ((said (romacs-agent-rows--command-outcome (romacs-agent-rows--command (romacs-agent-rows--get input "command")) output)))
+          (when-let* ((said (romacs-agent-rows--command-outcome (romacs-agent-shell-command (romacs-agent-rows--get input "command")) output)))
             (concat (romacs-agent-rows--shell input) (romacs-agent-rows--dim " · ") said))))
 
 (defun romacs-agent-rows--read-span (input)
