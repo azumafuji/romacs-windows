@@ -3,6 +3,8 @@
     python3 -B -m unittest crates/romacs-vm-gui/harness/agentbench/test_agentbench.py
 """
 import json
+import os
+import signal
 from pathlib import Path
 import sys
 import unittest
@@ -172,7 +174,8 @@ class Processes(unittest.TestCase):
             self.assertEqual(watch.alive(), [])
             self.assertEqual(watch.seen, set())
         finally:
-            outsider.kill()
+            # Stop the private group. The child also holds the runner's pipe open.
+            os.killpg(outsider.pid, signal.SIGKILL)
             outsider.wait()
 
     def test_no_group_signal_after_the_leader_is_reaped(self):
