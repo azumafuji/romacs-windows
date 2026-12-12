@@ -445,8 +445,8 @@
           (should-error (call-interactively (local-key-binding (kbd "u")))
                         :type 'user-error))))))
 
-(ert-deftest gnosis-agent-mcp-consolidated-five-tool-surface ()
-  "MCP exposes exactly 5 consolidated `gnosis_*' tools and dispatches actions cleanly."
+(ert-deftest gnosis-agent-mcp-consolidated-tool-surface ()
+  "MCP exposes exactly 6 consolidated `gnosis_*' tools and dispatches actions cleanly."
   (gnosis-test-agent
     (require 'romacs-agent-gnosis)
     (let* ((names (sort (cl-remove-if-not (lambda (n) (string-prefix-p "gnosis_" n))
@@ -458,8 +458,9 @@
                      (romacs-mcp--arguments (plist-get tool :schema) args)
                      (json-parse-string (funcall (plist-get tool :handler) args)
                                         :object-type 'plist :false-object :false :null-object nil)))))
-      (should (equal names '("gnosis_cards" "gnosis_content" "gnosis_model"
+      (should (equal names '("gnosis_cards" "gnosis_content" "gnosis_library" "gnosis_model"
                              "gnosis_study" "gnosis_tutor")))
+      (should (zerop (plist-get (funcall call "gnosis_library" "action" "list") :total)))
       (gnosis-test--add-basic-thema "Capital of France?" "Paris" '("geo") nil 201)
       (let* ((started (funcall call "gnosis_study" "action" "start_practice"
                                "thema-ids" [201] "limit" 1))
@@ -503,7 +504,7 @@
         (should (equal (funcall invoke "gnosis_model" "status") '(gnosis-agent-model)))))))
 
 (ert-deftest gnosis-agent-mcp-rejects-unsupported-action-arguments ()
-  "All five consolidated `gnosis_*' tools reject arguments unsupported by their action."
+  "All six consolidated `gnosis_*' tools reject arguments unsupported by their action."
   (require 'romacs-agent-gnosis)
   (let ((required nil))
     (cl-letf (((symbol-function 'require)
@@ -517,6 +518,7 @@
                  ("gnosis_tutor" "status" "session-id" "s1" "goal" "g")
                  ("gnosis_tutor" "start" "questions" [] "goal" "g" "source" "s" "session-id" "s1")
                  ("gnosis_tutor" "save_question" "session-id" "s1" "question-id" "q1" "source" "s")
+                 ("gnosis_library" "list" "text" "x")
                  ("gnosis_content" "encounter" "limit" 5)
                  ("gnosis_content" "fetch" "ids" ["1"] "text" "x")
                  ("gnosis_content" "apply" "plan-token" "tok" "owner" "o")
