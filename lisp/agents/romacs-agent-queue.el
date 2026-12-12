@@ -165,9 +165,10 @@ Lisp caller's string can hold) goes to no harness and no store."
 
 (defun romacs-agent--validate-queue-group (session head)
   "Return (PARTS . STALE) for HEAD's turn in SESSION's queue, calling
-followers' validators.  A steer passing the queue's head goes alone."
-  (let ((queue (romacs-agent-queue session)) (parts (list head)) (stale nil))
-    (when (and (eq head (car queue)) (romacs-agent--joinable-p session head))
+followers' validators.  Results may pass a draft waiting for a new
+turn.  Start at HEAD so they still go as a batch, in order."
+  (let ((queue (memq head (romacs-agent-queue session))) (parts (list head)) (stale nil))
+    (when (and queue (romacs-agent--joinable-p session head))
       (let ((results (romacs-agent--results-p head)))
         ;; A validator can reorder items farther down the queue.
         (cl-loop for item in (cdr queue)

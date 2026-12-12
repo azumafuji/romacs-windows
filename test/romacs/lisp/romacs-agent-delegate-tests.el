@@ -421,6 +421,7 @@ own queue, PARENT attached, ready and running; `written' collects
 
 (ert-deftest romacs-agent-delegate-newly-steerable-turn-keeps-result-order ()
   (romacs-agent-delegate-tests--queued-wakes
+    (romacs-agent-send-later parent "user draft" nil nil nil nil t)
     (romacs-agent-delegate-tests--end a 5 "first")
     (romacs-agent-tools--flush parent)
     (romacs-agent-delegate-tests--end b 7 "stale")
@@ -431,7 +432,7 @@ own queue, PARENT attached, ready and running; `written' collects
     (romacs-agent-delegate-tests--end a 6 "second")
     (romacs-agent-tools--flush parent)
     (should (equal (mapcar #'romacs-agent-delegate-tests--results written) '(("first" "second"))))
-    (should-not (romacs-agent-queue parent))
+    (should (equal (mapcar #'romacs-agent-item-text (romacs-agent-queue parent)) '("user draft")))
     (should (= 6 (romacs-agent-tools--woken a)))))
 
 (ert-deftest romacs-agent-delegate-a-wake-enters-a-busy-parent-s-queue-at-once ()
