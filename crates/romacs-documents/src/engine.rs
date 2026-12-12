@@ -9,7 +9,7 @@ use std::sync::{Arc, Once, OnceLock};
 use mupdf::Page;
 
 use crate::queue::Lane;
-use crate::registry::{Entry, Source};
+use crate::registry::{Entry, Hold, IDLE_KEEP, Source};
 use crate::select::select;
 use crate::worker::{self, Handles, Job, Shared};
 use crate::{
@@ -33,13 +33,13 @@ impl Drop for Pool {
     }
 }
 
-/// A queued render, which [`JobHandle::cancel`] withdraws.
+/// Queued work, a render or a search, which [`JobHandle::cancel`] withdraws.
 #[derive(Clone, Debug)]
 pub struct JobHandle(Arc<AtomicBool>);
 
 impl JobHandle {
-    /// Withdraws the job: one not yet started never runs, and a cancelled
-    /// job never calls back.
+    /// Withdraws the work: what has not started never runs, and nothing
+    /// cancelled calls back.
     pub fn cancel(&self) {
         self.0.store(true, Ordering::Release);
     }
@@ -133,8 +133,22 @@ impl Engine {
     /// Opens the document at `path` on the calling thread, so an open never
     /// waits behind other documents' jobs; workers open their own handles
     /// when they first need one. The same path, file revision and password
-    /// give the same id while it stays open.
+    /// give the same id while it stays open, which it does until
+    /// [`Engine::close`].
     pub fn open(&self, path: &Path, password: Option<&str>) -> Result<DocInfo, Error> {
+        self.acquire(path, password, Hold::Pin)
+    }
+
+    /// Opens the document at `path` as [`Engine::open`] does, but only for
+    /// as long as the lease lives. A document nothing holds stays open
+    /// while it is among the few released last, so a reader asking one
+    /// question after another of it finds it warm.
+    pub fn lease(&self, path: &Path, password: Option<&str>) -> Result<Lease, Error> {
+        let info = self.acquire(path, password, Hold::Lease)?;
+        Ok(Lease { engine: self.clone(), info })
+    }
+
+    fn acquire(&self, path: &Path, password: Option<&str>, hold: Hold) -> Result<DocInfo, Error> {
         let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
         let revision = std::fs::metadata(&path).ok().and_then(|m| Some((m.len(), m.modified().ok()?)));
         let source = Source {
@@ -142,11 +156,18 @@ impl Engine {
             revision,
             password: password.map(str::to_owned),
         };
-        if let Some(info) = self.0.shared.registry.find(&source) {
+        let registry = &self.0.shared.registry;
+        if let Some(info) = registry.find(&source, hold) {
             return Ok(info);
         }
         let summary = catch_panic(|| mupdf_doc::summary(&mupdf_doc::open(&source)?))?;
-        Ok(self.0.shared.registry.register(source, summary).0)
+        Ok(registry.register(source, summary, hold).0)
+    }
+
+    fn release(&self, id: DocId) {
+        for gone in self.0.shared.registry.release(id, IDLE_KEEP) {
+            self.0.shared.drop_doc(gone);
+        }
     }
 
     /// Forgets `id` everywhere: its pending jobs never run, and each worker
@@ -215,6 +236,39 @@ impl Engine {
         self.page_query(id, page, move |page| mupdf_doc::search(page, &needle))
     }
 
+    /// Searches each of `pages` for `needle` as [`Engine::search`] does,
+    /// the pages queued at once for the pool to read in parallel; `done`
+    /// runs on a worker thread with each page's hits, in no set order,
+    /// unless the search is cancelled or its document closes first.
+    pub fn search_pages(
+        &self,
+        id: DocId,
+        pages: &[u32],
+        needle: &str,
+        done: impl Fn(u32, Result<Vec<Vec<Rect>>, Error>) + Send + Sync + 'static,
+    ) -> JobHandle {
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let needle: Arc<str> = Arc::from(needle);
+        let done = Arc::new(done);
+        for &page in pages {
+            let (flag, needle, done) = (Arc::clone(&cancelled), Arc::clone(&needle), Arc::clone(&done));
+            let work = Box::new(move |handles: &mut Handles| {
+                let hits = handles.guarded(id, |handles| {
+                    mupdf_doc::search(&mupdf_doc::load_page(handles.document(id)?, page)?, &needle)
+                });
+                if !flag.load(Ordering::Acquire) {
+                    done(page, hits);
+                }
+            });
+            let job = Job {
+                cancelled: Arc::clone(&cancelled),
+                work,
+            };
+            self.submit(Lane::Query, Some(id), job);
+        }
+        JobHandle(cancelled)
+    }
+
     /// The text between two points in reading order, one box per line.
     pub fn select(
         &self,
@@ -264,6 +318,26 @@ impl Engine {
         };
         self.submit(job.priority.into(), Some(job.doc), queued);
         JobHandle(cancelled)
+    }
+}
+
+/// A document held open by [`Engine::lease`] until this drops.
+pub struct Lease {
+    engine: Engine,
+    info: DocInfo,
+}
+
+impl Lease {
+    /// What the open learnt of the document.
+    #[must_use]
+    pub fn info(&self) -> &DocInfo {
+        &self.info
+    }
+}
+
+impl Drop for Lease {
+    fn drop(&mut self) {
+        self.engine.release(self.info.id);
     }
 }
 
