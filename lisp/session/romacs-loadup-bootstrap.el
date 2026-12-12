@@ -1,4 +1,4 @@
-;;; romacs-loadup-bootstrap.el --- GNU loadup as source, for package suites
+;;; romacs-loadup-bootstrap.el --- GNU loadup as source, for package suites  -*- lexical-binding: t -*-
 ;; SPDX-License-Identifier: GPL-3.0-or-later
 ;; Maintainer: Thanos Apollo <public@thanosapollo.org>
 
