@@ -29,6 +29,49 @@ keymap.  Formatting and geometry are pure functions from state to strings or
 rectangles; imperative shells apply buffer writes and child-frame updates at
 batch boundaries.
 
+* Vim editing with Evil
+
+Run =romacs-set-editing-style= to switch for the current session.  The
+default, =emacs=, leaves your own keybindings alone.  The =vim= style
+uses upstream Evil for modal editing.  The =hybrid= style keeps the same
+normal and visual states but uses Emacs bindings in insert state.
+
+Install Evil once from MELPA.  The NonGNU 1.15.0 release requires Calc,
+which Romacs does not ship.  If MELPA is missing, evaluate this first:
+
+#+begin_src emacs-lisp
+(require 'package)
+(add-to-list 'package-archives '("melpa" . "https://melpa.org/packages/"))
+(package-refresh-contents)
+#+end_src
+
+After the refresh finishes, run =package-install= and choose =evil=.
+To start in Vim style, add this to your init file:
+
+#+begin_src emacs-lisp
+(setq romacs-editing-style 'vim)
+#+end_src
+
+In normal or visual state, pause after Space to see the available
+commands.  Escape cancels a prefix.  In insert state, Space inserts
+text.  To change a binding, use =keymap-set= on the relevant map after
+=romacs-evil-leader= loads.
+
+| Prefix | Map                       | Examples                              |
+|--------+---------------------------+---------------------------------------|
+| SPC f  | romacs-evil-file-map      | f find file, s save, r recent files   |
+| SPC b  | romacs-evil-buffer-map    | b switch buffer, d kill buffer        |
+| SPC w  | romacs-evil-window-map    | v split right, s split below, w cycle |
+| SPC p  | romacs-evil-project-map   | f find file, s search project         |
+| SPC g  | romacs-evil-git-map       | s status, d diff, l log               |
+| SPC a  | romacs-evil-agent-map     | a start agent, s switch agent         |
+| SPC h  | romacs-evil-help-map      | f describe function, k describe key   |
+| SPC    | romacs-evil-leader-map    | SPC command palette, m mode menu      |
+
+Switching back to =emacs= removes the Romacs leader and restores the
+previous insert binding preference.  If you enabled Evil yourself before
+selecting a style, it stays enabled.
+
 * The 7+1 floating surface taxonomy
 
 All floating layers share =lisp/ui/romacs-layer.el= for child-frame lifecycle,

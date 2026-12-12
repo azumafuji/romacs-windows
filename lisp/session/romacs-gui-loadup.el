@@ -23,6 +23,7 @@ font such as Iosevka paints its own two columns wide."
   (setq truncate-string-ellipsis "…"))
 
 (require 'romacs-init-load)
+(require 'romacs-editing-style)
 (declare-function romacs--reevaluate-delayed-setting "romacs-loadup-bootstrap" (symbol))
 (declare-function romacs--messages-buffer-start "romacs-loadup-bootstrap" ())
 
@@ -170,6 +171,12 @@ start of `command-line-1' (startup.el:2736).  The GUI visits the file
 arguments next with `romacs-gui-visit-file-noselect', then calls
 `romacs-gui-loadup-command-line-1'."
   (remove-hook 'after-load-functions #'romacs-gui-loadup--init-loaded)
+  (unless (eq romacs-editing-style 'emacs)
+    (condition-case err
+        (romacs-set-editing-style romacs-editing-style)
+      (error
+       (setq romacs-editing-style 'emacs)
+       (display-warning 'initialization (error-message-string err)))))
   (romacs--after-init)
   (display-startup-echo-area-message))
 
