@@ -6,8 +6,8 @@
 
 (declare-function romacs-document-query "prims/document.rs" (path password query))
 
-(defun gnosis-library--stamp (file)
-  (let ((attrs (and file (file-attributes file))))
+(defun gnosis-library--file-stamp (file)
+  (let ((attrs (and (file-regular-p file) (file-attributes file))))
     (and attrs (format "%s:%s:%s" (nth 7 attrs) (nth 5 attrs) file))))
 
 (defun gnosis-library--extract (db file)
@@ -37,14 +37,14 @@
       SELECT ?,?,?+1,?+count(*) FROM extracted" (vector id stamp base base))))
 
 (defun gnosis-library--build (cache id file stamp)
-  (let ((db (sqlite-open cache)))
+  (let ((db (or (sqlite-open cache) (error "Cannot open library index %s" cache))))
     (unwind-protect
         (progn
           (sqlite-execute db "PRAGMA busy_timeout=10000")
           (sqlite-select db "PRAGMA journal_mode=WAL")
           (let ((count (gnosis-library--extract db file)))
             (sqlite-execute db "BEGIN IMMEDIATE")
-            (unless (equal stamp (gnosis-library--stamp file))
+            (unless (equal stamp (gnosis-library--file-stamp file))
               (error "Document changed while indexing %s" file))
             (gnosis-library--publish db id stamp)
             (sqlite-execute db "COMMIT")

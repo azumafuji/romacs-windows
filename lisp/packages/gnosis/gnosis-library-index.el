@@ -10,7 +10,6 @@
 (require 'gnosis-library)
 (require 'xdg)
 
-
 (defcustom gnosis-library-index-directory
   (expand-file-name "gnosis/library" (xdg-cache-home))
   "Directory for rebuildable search indexes containing extracted page text."
@@ -24,8 +23,11 @@
   (expand-file-name (concat (secure-hash 'sha256 (file-truename gnosis-nodes-dir)) ".sqlite")
                     gnosis-library-index-directory))
 
+(defun gnosis-library--stamp (file)
+  (and file (gnosis-library--file-stamp (file-truename file))))
+
 (defun gnosis-library--spawn (cache id file stamp)
-  (isolate-spawn 'gnosis-library--build cache id file stamp
+  (isolate-spawn 'gnosis-library--build cache id (file-truename file) stamp
                  :require '(gnosis-library-worker) :name "Gnosis library"))
 
 (defun gnosis-library--finish (key future)
@@ -52,10 +54,12 @@ Repeated requests share the same pending job."
 
 (defun gnosis-library--read (cache sql args)
   (when (file-exists-p cache)
-    (let ((db (sqlite-open cache t)))
+    (let ((db (or (sqlite-open cache) (error "Cannot open library index %s" cache))))
       (unwind-protect
-          (when (sqlite-select db "SELECT 1 FROM sqlite_master WHERE name='books'")
-            (sqlite-select db sql args))
+          (progn
+            (sqlite-execute db "PRAGMA busy_timeout=100")
+            (when (sqlite-select db "SELECT 1 FROM sqlite_master WHERE name='books'")
+              (sqlite-select db sql args)))
         (sqlite-close db)))))
 
 (defun gnosis-library--indexed-stamp (cache id)

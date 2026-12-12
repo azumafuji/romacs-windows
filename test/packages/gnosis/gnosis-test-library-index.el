@@ -71,5 +71,49 @@
       (should-not (gnosis-library-index-error id))
       (should (eq 'ready (gnosis-library-index-status id))))))
 
+(ert-deftest gnosis-library-index-symbolic-link ()
+  (gnosis-test-with-db
+    (let* ((gnosis-library-index-directory gnosis-dir)
+           (gnosis-nodes-dir (expand-file-name "notes" gnosis-dir))
+           (gnosis-journal-dir (expand-file-name "journal" gnosis-dir))
+           (file (gnosis-test-lecture--pdf))
+           (link (expand-file-name "link.pdf" gnosis-dir)))
+      (make-symbolic-link file link)
+      (let ((id (plist-get (gnosis-library-add link) :id)))
+        (should (= 3 (isolate-await (gnosis-library-index id) 30)))
+        (should (eq 'ready (gnosis-library-index-status id)))
+        (write-region "changed" nil file t 'silent)
+        (should (eq 'stale (gnosis-library-index-status id)))
+        (should-not (gnosis-library-search "page"))
+        (delete-file file)
+        (should (eq 'missing (gnosis-library-index-status id)))
+        (should-error (gnosis-library-index id) :type 'user-error)
+        (should-not (gnosis-library--stamp gnosis-dir))))))
+
+(ert-deftest gnosis-library-index-reopen-before-checkpoint ()
+  (gnosis-test-with-db
+    (let* ((file (gnosis-test-lecture--pdf))
+           (stamp (gnosis-library--stamp file))
+           (cache (expand-file-name "pages.sqlite" gnosis-dir))
+           (copy (expand-file-name "copy.sqlite" gnosis-dir))
+           (db (sqlite-open cache)))
+      (unwind-protect
+          (progn
+            (sqlite-select db "PRAGMA journal_mode=WAL")
+            (sqlite-execute db "CREATE TEMP TABLE extracted(page,label,body)")
+            (sqlite-execute db "INSERT INTO extracted VALUES(1,'i','Introduction')")
+            (sqlite-execute db "BEGIN IMMEDIATE")
+            (gnosis-library--publish db "book" stamp)
+            (sqlite-execute db "COMMIT")
+            (copy-file cache copy)
+            (copy-file (concat cache "-wal") (concat copy "-wal"))
+            (sqlite-execute db "BEGIN IMMEDIATE")
+            (should (equal stamp (gnosis-library--indexed-stamp cache "book"))))
+        (sqlite-close db))
+      (should (equal stamp (gnosis-library--indexed-stamp copy "book")))
+      (should (equal "i" (plist-get (car (gnosis-library--hits
+                                          copy "Introduction" (list (vector "book" stamp)) 1))
+                                    :label))))))
+
 (provide 'gnosis-test-library-index)
 ;;; gnosis-test-library-index.el ends here

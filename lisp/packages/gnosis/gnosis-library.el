@@ -161,7 +161,8 @@ Names are upper case; empty values are left out."
       (goto-char (car bounds))
       (let (properties)
         (while (re-search-forward gnosis-library--property-re (cdr bounds) t)
-          (when-let* ((value (match-string-no-properties 2)))
+          (when-let* ((value (match-string-no-properties 2))
+                      ((not (string-blank-p value))))
             (push (cons (upcase (match-string-no-properties 1)) value) properties)))
         (nreverse properties)))))
 
@@ -361,14 +362,14 @@ document labels them."
          (when current-prefix-arg (read-number "Page: "))))
   (let* ((source (gnosis-library--require-source id))
          (file (plist-get source :file)))
-    (unless (and file (file-readable-p file))
+    (unless (and file (file-regular-p file) (file-readable-p file))
       (user-error "Document of %s is missing at %s; use `gnosis-library-relocate'"
                   (plist-get source :title) file))
     (when page
       (require 'gnosis-lecture)
       (gnosis-lecture--check-page file page))
     (require 'documents)
-    (pop-to-buffer (find-file-noselect file))
+    (pop-to-buffer-same-window (find-file-noselect file))
     (when page
       (unless (and (derived-mode-p 'documents-mode) buffer-file-name
                    (file-equal-p buffer-file-name file))

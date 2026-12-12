@@ -277,5 +277,10 @@
       (gnosis-nodes-update-file note)
       (should (equal (gnosis-select 'source 'node-links `(= dest ,id) t) '("lecture-id"))))))
 
+(ert-deftest gnosis-test-library-empty-properties ()
+  (with-temp-buffer
+    (insert ":PROPERTIES:\n:LIBRARY_FILE:   \n:AUTHOR:  \n:YEAR: 2026\n:END:\n")
+    (should (equal '(("YEAR" . "2026")) (gnosis-library--read-drawer)))))
+
 (provide 'gnosis-test-library-catalog)
 ;;; gnosis-test-library-catalog.el ends here
