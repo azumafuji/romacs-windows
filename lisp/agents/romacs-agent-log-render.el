@@ -81,7 +81,7 @@ Keep the JSON view for other arguments or ambiguous control characters."
                  (cl-every (lambda (s) (and (stringp s) (not (string-match-p "[[:cntrl:]]" s))))
                            (delq nil (list cwd note))))
         (let* ((prefix (concat (romacs-agent-glyph 'shell) " "))
-               (continuation (concat "\n" (make-string (string-width prefix) ?\s))))
+               (continuation (concat "\n" (romacs-agent-glyph-hang prefix))))
           (concat (and note (not (equal note (plist-get event :description))) (concat note "\n"))
                   (propertize (concat prefix (string-replace "\n" continuation command)) 'face 'default)
                   (and cwd (concat "\n  in " cwd))))))))

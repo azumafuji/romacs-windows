@@ -67,6 +67,10 @@
                                      "edits" (vector (funcall T "old_string" "a" "new_string" "")
                                                      (funcall T "old_string" "b" "new_string" ""))))
                    "✎ a.el  /w  +0 −2"))
+    (should (equal (funcall draw "Grep" :ended (funcall T "pattern" "name") "app.ini:3:name=romacs\n")
+                   "⌕ name · name=romacs"))
+    (should (equal (funcall draw "Grep" :ended (funcall T "pattern" "x") (concat "a:" (make-string 80 ?x)))
+                   "⌕ x · 1 line"))
     ;; Nothing found is none.
     (should (equal (funcall draw "Grep" :ended (funcall T "pattern" "x") "No matches found") "⌕ x · 0 lines"))
     (should (equal (funcall draw "Glob" :ended (funcall T "pattern" "x") "No files found") "⌕ x · 0 files"))

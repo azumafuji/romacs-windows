@@ -485,7 +485,8 @@ Read only a bounded prefix.  RET shows the whole text."
   "Dim ROW at DEPTH while keeping the renderer's outcome faces.
 Mark FAILED calls in the error face."
   (let ((text (romacs-agent-log--one-line
-               (if failed (concat (romacs-agent-glyph 'denied) " " row) row)
+               (if failed (concat (romacs-agent-glyph 'denied) " "
+                                  (string-remove-prefix (concat (romacs-agent-glyph 'shell) " ") row)) row)
                (romacs-agent-log--row-limit (or depth 0)))))
     (add-face-text-property 0 (length text)
                             (if failed 'romacs-agent-log-tool-failed 'romacs-agent-log-tool)

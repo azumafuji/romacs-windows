@@ -608,10 +608,12 @@ and its usage after it).  RET still shows all of it."
     ""))
 
 (defun romacs-agent-rows--path (path &optional span)
-  "PATH as a row names it: the file, SPAN (its lines), then its directory."
-  (if (not (stringp path)) ""
-    (concat (file-name-nondirectory (directory-file-name path)) (or span "")
-            (romacs-agent-rows--directory path))))
+  "Keep short relative PATHs intact, otherwise lead with the file and SPAN."
+  (cond ((not (stringp path)) "")
+        ((and (not (file-name-absolute-p path)) (<= (string-width path) 48))
+         (concat path span))
+        (t (concat (file-name-nondirectory (directory-file-name path)) span
+                   (romacs-agent-rows--directory path)))))
 
 (defun romacs-agent-rows--count (text)
   "How many lines TEXT has that say something: none when it says it
@@ -816,10 +818,16 @@ of three, (COMMAND OUTPUT FORMAT), says FORMAT alone, its mark in it."
     (if (stringp where) (romacs-agent-rows--dim (concat "  in " (abbreviate-file-name where))) "")))
 
 (defun romacs-agent-rows--found (unit)
-  "A search's :ended: its row, then how many UNITs its output names."
+  "Show a single short grep match, otherwise count UNITs."
   (lambda (input output)
-    (concat (romacs-agent-rows--searched input)
-            (romacs-agent-rows--dim (concat " · " (romacs-agent-rows--plural (romacs-agent-rows--count output) unit))))))
+    (let* ((count (romacs-agent-rows--count output))
+           (line (and (= count 1) (equal unit "line") (romacs-agent-rows--field input "pattern")
+                      (romacs-agent-rows--line output)))
+           (hit (and line (string-match (rx string-start (+ (not ":")) ":" (? (+ digit) ":") (group (+ nonl))) line)
+                     (string-trim (match-string 1 line)))))
+      (concat (romacs-agent-rows--searched input)
+              (romacs-agent-rows--dim
+               (concat " · " (if (and hit (<= 1 (string-width hit) 40)) hit (romacs-agent-rows--plural count unit))))))))
 
 (defun romacs-agent-rows--searched (input)
   (concat (romacs-agent-glyph-styled 'search) " " (romacs-agent-rows--line (or (romacs-agent-rows--field input "pattern") ""))

@@ -193,7 +193,7 @@ raised: each sent field as it held it, the last of them marked :last."
       (let* ((started (romacs-agent-wire-tests--sent (events "parent" "item/started")))
              (drawn (romacs-agent-wire-tests--draw (list started))))
         (should (equal (gethash "command" (plist-get (car started) :input)) command))
-        (should (string-search (concat (romacs-agent-glyph 'read) " file.el  lisp/agents") drawn))
+        (should (string-search (concat (romacs-agent-glyph 'read) " lisp/agents/file.el") drawn))
         (should-not (string-match-p "bash" drawn)))
       (should (equal (plist-get (car (events "child" "item/started")) :activity) "Read lisp/agents/file.el"))
       (puthash "exitCode" 1 item)

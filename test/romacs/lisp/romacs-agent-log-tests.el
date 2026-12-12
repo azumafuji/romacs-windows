@@ -99,10 +99,10 @@ them inherits."
     (search-forward "$ make")
     (should (memq 'romacs-agent-log-tool (ensure-list (get-text-property (match-beginning 0) 'face))))
     (draw :type 'tool :state 'failed :id "b" :output "Build failed")
-    (should (string-match-p "^  ✗ \\$ make\n    ⎿ Build failed\n  · Wait for subagents\n"
+    (should (string-match-p "^  ✗ make\n    ⎿ Build failed\n  · Wait for subagents\n"
                             (romacs-agent-log-tests--transcript)))
     (goto-char (point-min))
-    (search-forward "✗ $ make")
+    (search-forward "✗ make")
     (should (memq 'romacs-agent-log-tool-failed (ensure-list (get-text-property (match-beginning 0) 'face))))
     (should (= (get-text-property (match-beginning 0) 'romacs-agent-log-seq) 2))
     (should (equal (cdr (get-text-property (match-beginning 0) 'romacs-agent-log-full)) "Build failed"))))
@@ -1582,7 +1582,7 @@ IDS, `started' and `ended', units of SEQ starting and ending `t9'."
       (should-not (string-match-p "a long report\\|{" text))
       (should (string-match-p "◧ n\\.txt  /a · 2 lines\n" text))
       (should-not (string-match-p "⎿ one" text))
-      (should (string-match-p "  ✗ \\$ make\n    ⎿ make: no rule\n" text))
+      (should (string-match-p "  ✗ make\n    ⎿ make: no rule\n" text))
       (goto-char (point-min))
       (search-forward "make: no rule")
       (should (memq 'romacs-agent-log-denied (ensure-list (get-text-property (match-beginning 0) 'face))))
