@@ -471,12 +471,13 @@ a subagent, else nil."
 
 (defun romacs-agent--claude-message-events (message parent streamed)
   "Decode a Claude assistant MESSAGE from PARENT, already STREAMED when non-nil."
-  (let ((id (gethash "id" message))
-        (usage (gethash "usage" message))
-        (text nil))
+  (let* ((id (gethash "id" message)) (text nil)
+         (usage (and (not parent) (gethash "usage" message)))
+         (speed (and (hash-table-p usage) (gethash "speed" usage))))
     (append
-     ;; The prompt this call sent: the context it fills.
-     (when (and (hash-table-p usage) (not parent))
+     (when (member speed '("standard" "fast" "ultrafast"))
+       (list (list :type 'handshake :state (list :speed speed))))
+     (when (hash-table-p usage)
        (list (list :type 'usage :context-used (+ (or (gethash "input_tokens" usage) 0)
                                                  (or (gethash "cache_read_input_tokens" usage) 0)
                                                  (or (gethash "cache_creation_input_tokens" usage) 0)))))
@@ -498,9 +499,7 @@ a subagent, else nil."
      (when text (list (list :type 'message-end :message id :parent parent))))))
 
 (defun romacs-agent--claude-assistant-events (line parent streamed)
-  "Decode a live Claude assistant LINE from PARENT, already STREAMED when non-nil.
-An API error's code (its `error') is kept for the turn's end, the next
-line (`romacs-agent--claude-result-events')."
+  "Decode Claude LINE from PARENT given STREAMED, keeping API errors until turn end."
   (let ((uuid (gethash "uuid" line))
         (message (gethash "message" line))
         (code (romacs-agent--value (gethash "error" line))))

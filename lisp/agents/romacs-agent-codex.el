@@ -627,7 +627,7 @@ Nil with none."
 (defun romacs-agent--codex-turn-completed-events (state reply params)
   "Decode completed turn PARAMS with driver STATE and last REPLY."
   (let* ((turn (gethash "turn" params)) (id (gethash "id" turn))
-         (current (equal id (plist-get state :turn)))
+         (current (or (null (plist-get state :turn)) (equal id (plist-get state :turn))))
          ;; The last few ended: an acknowledgement may come after its end.
          (patch (list :turn (unless current (plist-get state :turn))
                       :ended (seq-take (cons id (plist-get state :ended)) 8))))

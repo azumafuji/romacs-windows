@@ -599,6 +599,11 @@ journals what its harness writes."
       (events "item/reasoning/summaryTextDelta" "itemId" "r" "summaryIndex" 0 "delta" "Read")
       (events "turn/completed" "turn" (romacs-mcp--object "id" "t" "status" "interrupted"))
       (should-not (romacs-agent-message session))
+      (should-not (plist-get (romacs-agent-driver-state session) :thinking))
+      (events "item/started" "item" item)
+      (events "item/reasoning/summaryTextDelta" "itemId" "r" "delta" "Partial")
+      (events "turn/completed" "turn" (romacs-mcp--object "id" "late" "status" "interrupted"))
+      (should-not (romacs-agent-message session))
       (should-not (plist-get (romacs-agent-driver-state session) :thinking)))))
 
 (ert-deftest romacs-agent-codex-consecutive-summary-previews ()

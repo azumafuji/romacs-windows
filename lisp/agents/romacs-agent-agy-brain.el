@@ -16,6 +16,7 @@
 (require 'iso8601)
 (require 'json)
 (require 'seq)
+(require 'romacs-agent-shell)
 (require 'subr-x)
 
 (declare-function romacs-agent--value "romacs-agent-record" (value))
@@ -59,7 +60,7 @@
 its description, else its command's first line, else RAW-NAME."
   (let ((input (and (hash-table-p input) input)))
     (or (romacs-agent--agy-non-blank (and input (romacs-agent--value (gethash "description" input))))
-        (romacs-agent--agy-first-line (and input (romacs-agent--value (gethash "command" input))))
+        (and input (romacs-agent--agy-non-blank (romacs-agent-shell-command (gethash "command" input) t)))
         raw-name)))
 
 (defun romacs-agent--agy-keep-seen (seen ids)

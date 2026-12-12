@@ -2375,6 +2375,12 @@ reports not signed in, run without a display and with a failing browser."
         (should-not (string-match-p "Commands"
                                     (romacs-agent-log-activity-lines (romacs-agent-children-rows session) 80)))))))
 
+(ert-deftest romacs-agent-agy-background-command-uses-the-chat-title ()
+  (let ((input (romacs-mcp--object "command" "/usr/bin/bash -lc 'set -eo pipefail; make quick'")))
+    (should (equal (romacs-agent--agy-bg-title "run_command" input) "make quick"))
+    (puthash "description" "Check changes" input)
+    (should (equal (romacs-agent--agy-bg-title "run_command" input) "Check changes"))))
+
 (ert-deftest romacs-agent-agy-a-background-command-ends-with-its-turn ()
   ;; A turn interrupted while its command runs: its row ends with the turn.
   (require 'romacs-agent-ui)

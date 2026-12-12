@@ -185,9 +185,9 @@ raised: each sent field as it held it, the last of them marked :last."
       (let* ((started (romacs-agent-wire-tests--sent (events "parent" "item/started")))
              (drawn (romacs-agent-wire-tests--draw (list started))))
         (should (equal (gethash "command" (plist-get (car started) :input)) command))
-        (should (string-match-p "Read file.el" drawn))
+        (should (string-search (concat (romacs-agent-glyph 'read) " file.el  lisp/agents") drawn))
         (should-not (string-match-p "bash" drawn)))
-      (should (equal (plist-get (car (events "child" "item/started")) :activity) "Read file.el"))
+      (should (equal (plist-get (car (events "child" "item/started")) :activity) "Read lisp/agents/file.el"))
       (puthash "exitCode" 1 item)
       (let ((event (car (last (events "parent" "item/completed")))))
         (should (eq (plist-get event :state) 'failed))
@@ -330,5 +330,15 @@ raised: each sent field as it held it, the last of them marked :last."
             (should (plist-get worker :subagent))
             (should (equal (plist-get worker :title) "audit"))))
       (when romacs-agent-ui--children-timer (cancel-timer romacs-agent-ui--children-timer)))))
+
+(ert-deftest romacs-agent-wire-claude-speed-belongs-to-the-main-message ()
+  (let* ((usage (romacs-mcp--object "speed" "fast" "service_tier" "standard"))
+         (message (romacs-mcp--object "id" "m" "usage" usage "content" [])))
+    (should (member '(:type handshake :state (:speed "fast"))
+                    (romacs-agent--claude-message-events message nil t)))
+    (should-not (romacs-agent--claude-message-events message "worker" nil))
+    (remhash "speed" usage)
+    (should-not (seq-find (lambda (event) (eq (plist-get event :type) 'handshake))
+                          (romacs-agent--claude-message-events message nil t)))))
 
 ;;; romacs-agent-wire-tests.el ends here

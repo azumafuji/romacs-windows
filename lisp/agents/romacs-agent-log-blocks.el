@@ -462,11 +462,11 @@ renderer's, else its name and a brief.  FAILED leaves the fallback mark off."
                             ((stringp described) (concat " " brief))
                             (t (concat "(" brief ")"))))))))
 
-(defun romacs-agent-log--row-limit ()
+(defun romacs-agent-log--row-limit (depth)
   "Columns for a tool row, leaving room for its indent and the window edge."
   (let ((window (get-buffer-window (current-buffer) t)))
     (max 12 (- (min 240 romacs-agent-log-row-width (if window (1- (window-body-width window)) 240))
-               (length romacs-agent-log--tool-indent)))))
+               (length romacs-agent-log--tool-indent) (romacs-agent-log--indent-width depth)))))
 
 (defun romacs-agent-log--one-line (text limit)
   "Fit TEXT on one line of LIMIT columns, keeping a short outcome visible.
@@ -475,27 +475,27 @@ Read only a bounded prefix.  RET shows the whole text."
          (row (replace-regexp-in-string "[ \t]*[\n\r]+[ \t]*" " " (substring text 0 read) t t)))
     (if (and (= read (length text)) (<= (string-width row) limit))
         row
-      (let* ((tail (and (= read (length text)) (string-match " · [^·]+\\'" row) (substring row (match-beginning 0))))
-             (end (if (and tail (<= (string-width tail) (/ limit 2))) tail ""))
-             (ellipsis (truncate-string-ellipsis)))
-        (concat (truncate-string-to-width row (- limit (string-width end) (string-width ellipsis)))
-                ellipsis end)))))
+      (let* ((tail (substring text (max 0 (- (length text) limit))))
+             (outcome (and (string-match " · [^·\n\r]+\\'" tail) (substring tail (match-beginning 0))))
+             (end (if (and outcome (<= (string-width outcome) (/ limit 2))) outcome "")))
+        (concat (string-trim-right (truncate-string-to-width row (- limit (string-width end) 1)))
+                "…" end)))))
 
-(defun romacs-agent-log--style-tool-row (row &optional failed)
-  "Dim ROW while keeping the renderer's outcome faces.
+(defun romacs-agent-log--style-tool-row (row &optional failed depth)
+  "Dim ROW at DEPTH while keeping the renderer's outcome faces.
 Mark FAILED calls in the error face."
   (let ((text (romacs-agent-log--one-line
                (if failed (concat (romacs-agent-glyph 'denied) " " row) row)
-               (romacs-agent-log--row-limit))))
+               (romacs-agent-log--row-limit (or depth 0)))))
     (add-face-text-property 0 (length text)
                             (if failed 'romacs-agent-log-tool-failed 'romacs-agent-log-tool)
                             (not failed) text)
     text))
 
-(defun romacs-agent-log--call (name input)
-  "The first line of tool NAME with INPUT, indented within the turn."
+(defun romacs-agent-log--call (name input depth)
+  "The first line of tool NAME with INPUT at nesting DEPTH."
   (concat romacs-agent-log--tool-indent
-          (romacs-agent-log--style-tool-row (romacs-agent-log--call-row name input))))
+          (romacs-agent-log--style-tool-row (romacs-agent-log--call-row name input) nil depth)))
 
 (defun romacs-agent-log--replace-tool-row (block row &optional failed)
   "Replace BLOCK's row text with ROW, styling it for FAILED."
@@ -507,7 +507,7 @@ Mark FAILED calls in the error face."
            (body (+ at (length prefix)))
            (end (progn (goto-char at) (line-end-position))))
       (when (and (<= body end) (equal (buffer-substring-no-properties at body) prefix))
-        (let ((text (romacs-agent-log--style-tool-row row failed))
+        (let ((text (romacs-agent-log--style-tool-row row failed (romacs-agent-log-call-depth block)))
               (properties (list 'romacs-agent-log-seq (get-text-property at 'romacs-agent-log-seq)
                                 'romacs-agent-log-full (get-text-property at 'romacs-agent-log-full)
                                 'romacs-agent-log-tool (get-text-property at 'romacs-agent-log-tool))))
@@ -590,7 +590,7 @@ its call, in place of those shown before."
            (place (lambda () (copy-marker (if parent (romacs-agent-log-call-under parent) romacs-agent-log--end))))
            (start (funcall place)))
       (romacs-agent-log--put (romacs-agent-log--indent
-                              (propertize (romacs-agent-log--entry (romacs-agent-log--call name input) 'tool event)
+                              (propertize (romacs-agent-log--entry (romacs-agent-log--call name input depth) 'tool event)
                                           'romacs-agent-log-full (list input) 'romacs-agent-log-tool name)
                               depth)
                              parent)

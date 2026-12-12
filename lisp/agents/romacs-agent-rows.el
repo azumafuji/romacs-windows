@@ -680,8 +680,11 @@ past the bound COUNT is nil."
 
 (defun romacs-agent-rows--shell (input)
   "Draw shell INPUT with syntax highlighting on literal commands."
-  (concat (romacs-agent-glyph-styled 'shell) " "
-          (romacs-agent-shell-title input (lambda (text) (romacs-lexical-string 'shell text)))))
+  (cond ((gethash "file_path" input) (romacs-agent-rows--read input))
+        ((gethash "pattern" input) (romacs-agent-rows--searched input))
+        ((gethash "directory" input) (concat (romacs-agent-glyph-styled 'listing) " " (romacs-agent-rows--path (gethash "directory" input))))
+        (t (concat (romacs-agent-glyph-styled 'shell) " "
+                   (romacs-agent-shell-title input (lambda (text) (romacs-lexical-string 'shell text)))))))
 
 (defcustom romacs-agent-rows-command-outcomes
   '(("\\_<git\\(?: -C [^ ]+\\)? commit\\_>" "^\\[[^] ]+ \\([0-9a-f]\\{7,\\}\\)\\] \\(.*\\)$" ok "committed %s %s")

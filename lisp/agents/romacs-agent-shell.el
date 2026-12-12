@@ -32,11 +32,11 @@
                      (or (match-string 4 text) (match-string 3 text)
                          (replace-regexp-in-string (rx (or "'\\''" "'\"'\"'")) "'" (match-string 2 text) t t))
                    text)))
-    (cond ((and (string-match romacs-agent-shell--setup script) (< (match-end 0) (length script)))
-           (substring script (match-end 0)))
-          ((string-match (rx string-start "env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE " (group "git ")) script)
-           (substring script (match-beginning 1)))
-          (t script))))
+    (when (and (string-match romacs-agent-shell--setup script) (< (match-end 0) (length script)))
+      (setq script (substring script (match-end 0))))
+    (if (string-match (rx string-start "env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE " (group "git ")) script)
+        (substring script (match-beginning 1))
+      script)))
 
 (defun romacs-agent-shell--line (text)
   "First nonblank line of TEXT, reading at most 4096 characters."
@@ -56,18 +56,21 @@ With COMPACT, omit routine shell setup and the string's shell wrapper."
                        (string-join command " ")))
                     (t ""))))
     (romacs-agent-shell--line
-     (if compact (romacs-agent-shell--script (substring text 0 (min 4096 (length text)))) text))))
+     (if (and compact (<= (length text) 65536)) (romacs-agent-shell--script text) text))))
 
 (defun romacs-agent-shell-title (input &optional style)
   "Describe shell INPUT for a tool row or worker activity.
 Use a known action, a description for a long command, or the command
 itself, optionally passing just that command through STYLE."
-  (let* ((command (romacs-agent-shell-command (and (hash-table-p input) (gethash "command" input)) t))
-         (label (and (hash-table-p input)
-                     (or (gethash "summary" input)
-                         (and (> (string-width command) 60) (gethash "description" input)))))
-         (title (and (stringp label) (romacs-agent-shell--line label))))
-    (cond ((and title (not (string-empty-p title))) title)
+  (let* ((command (romacs-agent-shell-command (gethash "command" input) t))
+         (description (gethash "description" input))
+         (path (gethash "path" input)))
+    (cond ((gethash "file_path" input) (concat "Read " (gethash "file_path" input)))
+          ((gethash "pattern" input) (concat "Search " (gethash "pattern" input) (and path (concat " in " path))))
+          ((gethash "directory" input) (if (equal (gethash "directory" input) ".") "List files"
+                                         (concat "List " (gethash "directory" input))))
+          ((and (stringp description) (> (string-width command) 60) (not (string-blank-p description)))
+           (romacs-agent-shell--line description))
           ((string-empty-p command) "Running a command")
           (style (funcall style command))
           (t command))))

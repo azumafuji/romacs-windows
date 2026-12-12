@@ -68,6 +68,17 @@ Live, in a chat no window shows, the echo area says so too."
           ((plist-get event :plan) (format "%s presents its plan: proceed?" who))
           (t (format "%s wants to run %s:" who (romacs-agent-rows-name (plist-get event :tool)))))))
 
+(defun romacs-agent-log--ask-command (event)
+  "Show an exact shell command and its directory for a simple approval EVENT.
+Keep the JSON view for other arguments or control characters."
+  (when-let* (((equal (plist-get event :tool) "Bash"))
+              (input (plist-get event :input))
+              ((and (hash-table-p input) (= (hash-table-count input) 2)))
+              (command (gethash "command" input)) (cwd (gethash "cwd" input))
+              ((and (stringp command) (stringp cwd)
+                    (not (string-match-p "[[:cntrl:]]" (concat command cwd))))))
+    (concat (romacs-agent-glyph 'shell) " " command "\n  in " cwd)))
+
 (defun romacs-agent-log--ask-body (event)
   "What EVENT, a request, asks about: its questions and their options, a
 call's input, or nil for a plan, shown above it."
@@ -79,6 +90,7 @@ call's input, or nil for a plan, shown above it."
                                   (concat "\n    " (string-join options " · ")))))
                       questions "\n"))
           ((plist-get event :plan) nil)
+          ((romacs-agent-log--ask-command event))
           (t (let ((json (romacs-agent-log--json (plist-get event :input))))
                (pcase-let ((`(,shown . ,count) (romacs-agent-log--lines json 30)))
                  (if-let* ((more (romacs-agent-log--more count 30 json)))
@@ -462,9 +474,9 @@ working thread says it alone: busy or idle."
        (let ((question (when-let* ((ask (car pending)))
                          (get-text-property (romacs-agent-log-ask-start ask) 'romacs-agent-log-questions))))
          (cons 'waiting (substitute-command-keys
-                         (concat (romacs-agent-glyph 'asks) " waits on you: \\<romacs-agent-log-mode-map>\\[romacs-agent-log-allow] "
-                                 (if question "choose" "allow") " · \\[romacs-agent-log-deny] "
-                                 (if question "decline" "deny") " · \\[romacs-agent-log-next-ask] goes to it")))))
+                         (concat (romacs-agent-glyph 'asks) " waits on you · \\<romacs-agent-log-mode-map>"
+                                 (and question "\\[romacs-agent-log-allow] choose · \\[romacs-agent-log-deny] decline · ")
+                                 "\\[romacs-agent-log-next-ask] goes to it")))))
       ((and 'idle (guard (eq state 'idle)) (guard (romacs-agent-plan-offer-waits session)))
        (cons 'waiting (substitute-command-keys
                        (concat (romacs-agent-glyph 'asks) " plan ready: \\<romacs-agent-log-mode-map>\\[romacs-agent-log-allow] proceeds, leaving plan mode · type to keep planning"))))

@@ -885,12 +885,9 @@ another harness at its turn's end (`romacs-agent-renew-pending-switch')."
               :model (plist-get switch :model) :effort (plist-get switch :effort)))
       (romacs-agent-renew-pending-switch session)))
 
-;;; The chip: what a chat runs on
-;;
-;; The harness's glyph, the model and the effort, and what a switch waiting
-;; goes to: the chat's header and its composer both show it, and a click
-;; on it switches (`romacs-agent-chat-switch').  Made when what it says
-;; changes, never as it is drawn.
+;;; The model chip shared by chat header and composer
+
+(defface romacs-agent-speed '((t :inherit success :weight normal)) "A faster service tier reported by a harness.")
 
 (defvar-keymap romacs-agent-ui-chip-map
   :doc "Keys of a chat's chip: what it runs on."
@@ -915,18 +912,14 @@ another harness at its turn's end (`romacs-agent-renew-pending-switch')."
     (if (or (null short) (string-empty-p short)) "..." short)))
 
 (defun romacs-agent-ui--chip-side (glyph harness provider model effort face &optional whole)
-  "One side of a chip: GLYPH, MODEL of HARNESS under PROVIDER when given,
-and EFFORT: MODEL in FACE, EFFORT in its level's face; all of it in FACE
-when WHOLE.  A glyph not whole is the band's: one face run fewer
-\(`romacs-agent-ui--harness-icon')."
+  "Show GLYPH, PROVIDER, MODEL of HARNESS and EFFORT, using FACE throughout when WHOLE."
   (concat (and glyph (concat (if whole (propertize glyph 'face face) glyph) " "))
           (propertize (concat (and provider (concat provider " · "))
-                              (romacs-agent-ui--chip-model harness model)
-                              (and effort " · "))
-                      'face face)
+                              (romacs-agent-ui--chip-model harness model)) 'face face)
+          (and effort (propertize " · " 'face 'romacs-agent-dim))
           (and effort (if whole (propertize effort 'face face) (romacs-agent-ui--effort effort)))))
 
-(defun romacs-agent-ui--chip-help (harness provider model effort switch)
+(defun romacs-agent-ui--chip-help (harness provider model effort switch speed)
   "The chip's help: in full what it shows in short."
   (let ((said (lambda (harness provider model effort)
                 (format "%s%s: %s, effort %s"
@@ -936,7 +929,7 @@ when WHOLE.  A glyph not whole is the band's: one face run fewer
                               (t "Agent"))
                         (if provider (format " (%s)" provider) "")
                         (or model "not reported yet") (or effort "the harness's own")))))
-    (concat (funcall said harness provider model effort)
+    (concat (funcall said harness provider model effort) (and speed (concat ", speed " speed))
             (and switch (concat "\nNext, once it can: "
                                 (funcall said (plist-get switch :harness)
                                          (or (plist-get switch :provider)
@@ -956,7 +949,9 @@ SPEED, followed by any pending SWITCH (`romacs-agent-ui--switch-of')."
          ;; While a switch waits, what it leaves dims and where it goes reads first.
          (text (concat (romacs-agent-ui--chip-side (romacs-agent-ui--harness-icon harness) harness nil model effort
                                                    (if switch 'romacs-agent-model-was 'romacs-agent-model) switch)
-                       (and speed (propertize (concat " · " speed) 'face (if switch 'romacs-agent-model-was 'romacs-agent-model)))
+                       (when (and speed (not (equal speed "standard")))
+                         (concat (propertize " · " 'face 'romacs-agent-dim)
+                                 (propertize speed 'face (if switch 'romacs-agent-model-was 'romacs-agent-speed))))
                        (and switch
                             (concat (propertize " → " 'face 'romacs-agent-model-was)
                                     (romacs-agent-ui--chip-side
@@ -969,7 +964,7 @@ SPEED, followed by any pending SWITCH (`romacs-agent-ui--switch-of')."
                                           (or next-effort (and (not other) "default")))
                                      'romacs-agent-model-next t))))))
     (add-text-properties 0 (length text)
-                         (list 'help-echo (romacs-agent-ui--chip-help harness provider model effort switch)
+                         (list 'help-echo (romacs-agent-ui--chip-help harness provider model effort switch speed)
                                'mouse-face 'highlight 'keymap romacs-agent-ui-chip-map)
                          text)
     text))

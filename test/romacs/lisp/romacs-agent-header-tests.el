@@ -540,7 +540,8 @@ string, an overlay."
       (let ((normal (chip)))
         (dolist (label '("fast" "ultrafast" "standard"))
           (romacs-agent--apply-driver-state session (list :speed label))
-          (should (equal (chip) (concat normal " · " label))))
+          (should (equal (chip) (if (equal label "standard") normal (concat normal " · " label))))
+          (should (string-search (concat "speed " label) (get-text-property 0 'help-echo (chip)))))
         (romacs-agent--apply-driver-state session '(:speed nil))
         (should (equal (chip) normal))))))
 

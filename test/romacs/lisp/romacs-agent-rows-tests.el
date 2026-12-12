@@ -38,6 +38,8 @@
     (should (equal (draw "bash -lc \"make check\"") "$ make check"))
     (should (equal (draw "/usr/bin/bash -lc pwd") "$ pwd"))
     (should (equal (draw "env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE git status") "$ git status"))
+    (should (equal (draw (concat "bash -lc 'set -eo pipefail; env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE git status\n"
+                                 (make-string 5000 ?x) "'")) "$ git status"))
     (should (equal (draw ["/usr/bin/python" "-c" "print(1)"]) "$ /usr/bin/python -c print(1)"))
     (dolist (script '("bash -lc 'echo foo' && echo 'bar'" "bash -lc 'ls' arg" "bash -lc 'unfinished" "bash -lc \"echo $HOME\""
                       "set -eo pipefail" "unset HOME; make check" "echo 'set -eo pipefail; echo yes'"))
