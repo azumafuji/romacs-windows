@@ -182,6 +182,13 @@ def run(args, output, report):
             fio.wait(lambda: grab(env, output / 'start.png') != empty, args.timeout, 'the window drawn', process)
             first_paint = 'paint-submitted' in text()
             chord(env, 'logo', 'F2')
+            fio.wait(lambda: '(init)' in tl.records(state), args.timeout, 'user init', process)
+            # The first render can be withheld indefinitely.  The evaluator
+            # must dispatch the timer before the old 30-second render timeout.
+            started = time.monotonic()
+            fio.wait(lambda: ticks(state), 15, 'timer before the first render', process)
+            check('hidden from the start: timer ran before the first render', not paints(text()),
+                  {'seconds_after_init_observed': time.monotonic() - started})
             fio.wait(lambda: len(ticks(state)) >= 2 * args.stall + 4, args.timeout, 'ticks while hidden from the start', process)
             report['hidden_start'] = {'drawn': paints(text()), 'warnings': stalls(text()),
                                       'first_paint_before_hiding': first_paint}

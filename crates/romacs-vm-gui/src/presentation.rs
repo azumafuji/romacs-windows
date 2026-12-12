@@ -298,13 +298,22 @@ impl Presentation {
         }
     }
 
+    /// A launcher may send keys once the first paint has retired, or the
+    /// host has reported a hidden window. A prompt may have retired it
+    /// and already submitted a different paint.
+    pub fn first_settled(&self, first: u64) -> bool {
+        self.warned || self.in_flight.is_none_or(|(id, _)| id != first)
+    }
+
     /// How long to block for input while a paint is in flight: until it
     /// would count as stalled, so the stall is told when it begins. The
     /// paint's completion wakes the wait itself (`PaintSender::on_render`),
     /// so nothing polls for it; None otherwise, and once stalled (a hidden
     /// window may stay undrawn for hours): until input or a wake.
     pub fn wait(&self, stall: Duration) -> Option<Duration> {
-        self.in_flight.and_then(|(_, since)| stall.checked_sub(since.elapsed())).filter(|left| !left.is_zero())
+        // The deadline can pass between checking the stall and going idle.
+        if self.warned { return None; }
+        self.in_flight.map(|(_, since)| stall.saturating_sub(since.elapsed()))
     }
 }
 
@@ -499,6 +508,24 @@ mod tests {
         let snapshot = vm.frame_snapshot(1200, 800).unwrap();
         assert_eq!(snapshot.windows[0].snapshot.text.utf8, "!");
         assert_eq!(snapshot.windows[0].snapshot.point_byte, 1);
+    }
+
+    #[test]
+    fn startup_waits_for_the_first_paint_or_its_stall_without_losing_the_deadline() {
+        let mut live = Presentation::default();
+        assert!(live.first_settled(1), "server without a window");
+        live.submitted(1, Instant::now());
+        assert!(!live.first_settled(1));
+        assert_eq!(live.wait(Duration::ZERO), Some(Duration::ZERO));
+        live.stall_warning(Duration::ZERO);
+        assert!(live.first_settled(1));
+        assert_eq!(live.wait(Duration::ZERO), None);
+        live.completed(1);
+        live.submitted(2, Instant::now());
+        assert!(!live.first_settled(2));
+        live.completed(2);
+        live.lent_back(Some((3, Instant::now())));
+        assert!(live.first_settled(2), "a prompt settled it");
     }
 
     /// A window the compositor stops drawing: its paint stays in flight,

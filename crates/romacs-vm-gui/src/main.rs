@@ -1305,6 +1305,16 @@ fn reply(value: Json) -> Result<(), String> {
 fn queue(host: &std::cell::RefCell<prompt::Shared>) -> std::cell::RefMut<'_, std::collections::VecDeque<InputEvent>> {
     std::cell::RefMut::map(host.borrow_mut(), |shared| &mut shared.pending)
 }
+/// Launchers type on ready. Defer the reply, never the evaluator, until
+/// the first paint settles (possibly in a prompt) or its window stalls.
+fn report_ready(pending: &mut Option<(u64, Option<impl FnOnce()>)>, live: &presentation::Presentation) -> Result<(), String> {
+    if let Some((first, after)) = pending.take_if(|(first, _)| live.first_settled(*first)) {
+        startup::mark_phase("first-paint");
+        reply(json!({"ready":true,"presentation":first}))?;
+        if let Some(after) = after { after(); }
+    }
+    Ok(())
+}
 fn activate(sender: &PaintSender, presentation: u64, host: &std::cell::RefCell<prompt::Shared>) -> Result<(), String> {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     loop {
@@ -1326,19 +1336,10 @@ fn activate(sender: &PaintSender, presentation: u64, host: &std::cell::RefCell<p
 /// How a paint waits for its render before it says so.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Wait {
-    /// Submit only; the live loop sees the render later. Every live
-    /// paint: the evaluator never waits for drawing.
+    /// Every live paint. The evaluator never waits for drawing.
     No,
-    /// Rendered within 30 s, or an error: the oracle transport, a test
-    /// protocol that never runs live, whose reply to a command promises the
-    /// frame drawn.
+    /// The oracle transport promises a drawn frame within 30 seconds.
     Rendered,
-    /// The live session's first frame, at startup only: rendered within
-    /// 30 s, or left in flight undrawn (its window hidden as it starts). The
-    /// `ready' reply follows it, and launchers and harnesses type once ready:
-    /// keys sent before the window is up and focused are the compositor's
-    /// to drop. No wait after startup is of this kind.
-    Bounded,
 }
 
 /// `--gc-between-snapshot-and-paint`: collect before PRESENTATION's paint
@@ -1423,7 +1424,6 @@ fn paint(engine: &mut romacs_layout::LayoutEngine, vm: &mut Vm, paints: Paints, 
     let diagnostic = match wait {
         Wait::No => None,
         Wait::Rendered => Some(render()?),
-        Wait::Bounded => render().ok(),
     };
     let wait_render_ns = wait_start.elapsed().as_nanos();
     let diagnostic_write_start = Instant::now();
@@ -1877,7 +1877,6 @@ fn evaluate(
     startup::mark_phase("initial-frame");
     let mut paint_timings = None;
     host.borrow_mut().trace = tracing().then(latency::Trace::default);
-    let first_submitted = Instant::now();
     // A window asked for at the server's start is the session's first: it
     // gets the first paint, as a session's window does.
     let early = early_window.take().map(|ready| ready.recv_timeout(std::time::Duration::from_secs(30)).map_err(|e| e.to_string()).and_then(|r| r));
@@ -1889,20 +1888,16 @@ fn evaluate(
     let mut previous = if serve.is_some() && !host.borrow().window_shown() {
         Shown { frame: initial, ends: Vec::new(), presentation: last_presentation(), tab_bar: Vec::new() }
     } else {
-        paint(&mut engine.borrow_mut(), &mut vm, paints, last_presentation(), initial, if live { Wait::Bounded } else { Wait::Rendered }, &mut paint_timings)?
+        paint(&mut engine.borrow_mut(), &mut vm, paints, last_presentation(), initial, if live { Wait::No } else { Wait::Rendered }, &mut paint_timings)?
     };
     title::consider(&mut vm, sender, &host);
     let mut trigger = trigger::Trigger::new(&mut vm, host.borrow().window_shown())?;
     let mut live_presentation = presentation::Presentation::default();
     if live && host.borrow().window_shown() {
-        // In flight, drawn or not: the loop retires it when it sees it drawn
-        // (a `paint' line, and the first-paint phase), or tells it stalled
-        // when its window is hidden as it starts.
-        live_presentation.submitted(previous.presentation, first_submitted);
+        live_presentation.submitted(previous.presentation, Instant::now());
     }
-    startup::mark_phase("first-paint");
-    reply(json!({"ready":true,"presentation":last_presentation()}))?;
-    if let Some(after) = after_first_frame { after(); }
+    let mut launch_reply = Some((previous.presentation, after_first_frame));
+    report_ready(&mut launch_reply, &live_presentation)?;
     let (input_tx, input_rx) = std::sync::mpsc::sync_channel(1);
     // A live command's wait parks its turn, which this loop resumes when
     // the wait ends: other buffers stay live meanwhile.
@@ -2129,6 +2124,7 @@ fn evaluate(
                                (window hidden?); editing continues and repaints when it shows", waited.as_secs_f64());
                 }
             }
+            report_ready(&mut launch_reply, &live_presentation)?;
             // Pixels landed, a parse a window waits on did, a spell check
             // changed what a window marks, a publication left images to
             // send, or the renderer lost its images (a device reset woke
