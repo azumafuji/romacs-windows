@@ -44,7 +44,6 @@ pub trait DocumentHost: Send + Sync {
     ) -> Result<DocumentAnswer, DocumentHostError>;
 }
 
-// CELL(Plain): the embedder's engine, no Lisp value
 static HOST: OnceLock<Box<dyn DocumentHost>> = OnceLock::new();
 
 /// How many questions the workers answer at once. A search reads a batch
@@ -78,7 +77,6 @@ pub(crate) fn query(path: &str, password: Option<&str>, query: DocumentQuery, ca
 /// No engine is set, or no descriptor or worker could be made.
 pub(crate) fn start(path: String, password: Option<String>, query: DocumentQuery) -> Result<Ticket, DocumentHostError> {
     let host = host()?;
-    // CELL(Plain): the workers, no Lisp value
     static POOL: OnceLock<Option<Pool>> = OnceLock::new();
     POOL.get_or_init(|| Pool::new(host, WORKERS)).as_ref()
         .ok_or_else(|| DocumentHostError::Failed("No document worker could start".to_owned()))?
