@@ -164,9 +164,8 @@ Lisp caller's string can hold) goes to no harness and no store."
     t))
 
 (defun romacs-agent--validate-queue-group (session head)
-  "Return (PARTS . STALE) for HEAD's turn in SESSION's queue, calling
-followers' validators.  Results may pass a draft waiting for a new
-turn.  Start at HEAD so they still go as a batch, in order."
+  "Group HEAD and validate its followers as (PARTS . STALE) in SESSION.
+Start at HEAD so results passing a queued draft stay together."
   (let ((queue (memq head (romacs-agent-queue session))) (parts (list head)) (stale nil))
     (when (and queue (romacs-agent--joinable-p session head))
       (let ((results (romacs-agent--results-p head)))
