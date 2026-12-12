@@ -730,8 +730,7 @@ acknowledgement.  Close an unread peer."
     (setf (nth 5 entry) nil)
     (condition-case err (funcall cleanup)
       ((error quit) (message "MCP deferred cleanup: %s" (error-message-string err)))))
-  (when (and drop (not romacs-mcp--polling))
-    (setq romacs-mcp--deferred (delq entry romacs-mcp--deferred)) (romacs-mcp--schedule-deferred)))
+  (when (and drop (not romacs-mcp--polling)) (romacs-mcp--schedule-deferred)))
 
 (defun romacs-mcp--poll-clocked ()
   "The clock's pass: the deferred requests with no deadline."
@@ -776,12 +775,11 @@ acknowledgement.  Close an unread peer."
                    (not (romacs-mcp--live-p (plist-get request :peer) (plist-get request :generation))))
                (romacs-mcp--retire-deferred entry))
               (t (romacs-mcp--poll-one entry))))))
-  ;; Sweep the live list once.  Other turns may have admitted or retired entries.
-  (setq romacs-mcp--deferred (cl-remove :retired romacs-mcp--deferred :key #'caddr))
   (romacs-mcp--schedule-deferred))
 
 (defun romacs-mcp--schedule-deferred ()
-  "Time idle polls, leaving parked ones to their owners."
+  "Sweep retired entries once per pass.  Time only polls without an owner."
+  (setq romacs-mcp--deferred (cl-remove :retired romacs-mcp--deferred :key #'caddr))
   (let (clocked deadline)
     (dolist (entry romacs-mcp--deferred)
       (when (functionp (nth 2 entry))
@@ -807,7 +805,7 @@ Use DEADLINE and CLEANUP as in `romacs-mcp-defer'."
         (romacs-mcp--retire-deferred entry)
       (push entry romacs-mcp--deferred)
       (puthash (cons peer id) entry romacs-mcp--deferred-index)
-      (romacs-mcp--schedule-deferred))))
+      (when (or deadline (not romacs-mcp--deferred-timer)) (romacs-mcp--schedule-deferred)))))
 
 (defvar romacs-mcp-admission-paused nil
   "Non-nil holds every new request in its queue: none starts.  A restart
@@ -821,7 +819,7 @@ sets it once nothing is in flight, so none is cut off; clear it with
 
 (defun romacs-mcp-in-flight-p ()
   "Non-nil while a request is running, queued or awaiting a deferred answer."
-  (or romacs-mcp--active romacs-mcp--queue romacs-mcp--deferred))
+  (or romacs-mcp--active romacs-mcp--queue (> (hash-table-count romacs-mcp--deferred-index) 0)))
 
 ;;; Admission: a refilling bucket of VM time
 
@@ -1009,7 +1007,8 @@ must not act as if its answer were delivered."
                (romacs-mcp--unqueue request))
       (when-let* ((entry (gethash (cons peer target) romacs-mcp--deferred-index)))
         (setf (plist-get (car entry) :cancelled) t)
-        (romacs-mcp--retire-deferred entry t))
+        ;; The clock sweeps a burst of withdrawals together.  Unindex and clean up now.
+        (romacs-mcp--retire-deferred entry (or (nth 4 entry) (not romacs-mcp--deferred-timer))))
       ;; A subscription it gave up on: the client listens anew.  The held
       ;; subscriptions alone: a scan of the queue per withdrawal is quadratic.
       (dolist (listen romacs-mcp--subscriptions)

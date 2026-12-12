@@ -7,7 +7,7 @@ use crate::{BrowserTicket, Vm};
 use crate::prim::{Next, Step};
 use crate::quit::{Quit, WaitRecord};
 use std::os::fd::AsRawFd;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 type R<T> = std::result::Result<T, Fault>;
 
@@ -20,7 +20,7 @@ enum WaitingFor {
 pub(crate) struct BrowserWait {
     ticket: BrowserTicket,
     target: WaitingFor,
-    deadline: Option<Instant>,
+    deadline: Option<std::time::Instant>,
 }
 
 impl Vm {
@@ -67,7 +67,7 @@ impl BrowserWait {
 }
 
 impl Leaf<'_> {
-    fn browser_deadline(&self, timeout: Value) -> R<Option<Instant>> {
+    fn browser_deadline(&self, timeout: Value) -> R<Option<std::time::Instant>> {
         if timeout == Value::NIL { return Ok(None) }
         #[expect(clippy::cast_precision_loss, reason = "seconds of a timeout")]
         let seconds = timeout.integer_value().map(|n| n as f64).map_or_else(|| self.float_value(timeout), Ok)?;
@@ -87,7 +87,7 @@ impl Leaf<'_> {
         self.browser_load(super::browser::page_id(id)?, self.browser_deadline(timeout)?)
     }
 
-    fn browser_load(&mut self, page: u64, deadline: Option<Instant>) -> Next {
+    fn browser_load(&mut self, page: u64, deadline: Option<std::time::Instant>) -> Next {
         let ticket = self.vm.with_browser_host(|host| {
             let ticket = host.watch(page)?;
             let settled = host.settled(page);
