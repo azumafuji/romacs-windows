@@ -22,10 +22,14 @@
 (require 'romacs-agent)
 (require 'romacs-agent-driver)
 (require 'romacs-agent-codex-history)
+(require 'romacs-agent-codex-models)
 (require 'romacs-agent-glyphs)
 
 (defcustom romacs-agent-codex-program "codex"
-  "The Codex CLI executable."
+  "The Codex CLI executable.
+When left at the bare \"codex\" name, Romacs prefers Codex's auto-updated
+managed binary under `<codex-home>/packages/app-server-daemon/current/bin/codex'
+when executable; set an explicit path to pin a specific binary."
   :type 'string :group 'romacs-agent)
 
 (defcustom romacs-agent-codex-service-tier nil
@@ -72,7 +76,7 @@ the tier it was made on."
 a thread is its startup's to say."
   (let ((instance (romacs-agent--instance (romacs-agent-provider session) 'codex)))
     (append (romacs-agent--environment-words session)
-            (list (plist-get instance :program) "app-server")
+            (list (romacs-agent--codex-program instance) "app-server")
             ;; Romacs's tools, through the reconnecting relay.
             (romacs-agent--codex-mcp-words session)
             (plist-get instance :arguments))))
@@ -282,42 +286,6 @@ cleared in a live thread: `restart' then."
     (when (or (and (plist-get now :model) (not model)) (and (plist-get now :effort) (not effort)))
       'restart)))
 
-;;; The models it offers
-
-(defun romacs-agent--codex-models (result)
-  "The model rows of RESULT, `model/list''s: each by the model a turn
-names, its label, efforts and default effort."
-  (cl-loop for model across (or (romacs-agent--value (gethash "data" result)) [])
-           for id = (gethash "model" model)
-           for efforts = (romacs-agent--value (gethash "supportedReasoningEfforts" model))
-           when (stringp id)
-           collect (cons id (list :label (or (romacs-agent--value (gethash "displayName" model)) id)
-                                  :default-model (eq (gethash "isDefault" model) t)
-                                  :efforts (cl-loop for option across (or efforts [])
-                                                    collect (gethash "reasoningEffort" option))
-                                  :default-effort (romacs-agent--value (gethash "defaultReasoningEffort" model))))))
-
-(defun romacs-agent--codex-probed-models (line)
-  "What LINE says to the models probe, or nil: its `model/list''s rows,
-or why it, or the `initialize' before it, failed."
-  (let ((error (romacs-agent--codex-error line)))
-    (pcase (gethash "id" line)
-      ("initialize:1" (and error (list :error error)))
-      ("model/list:2" (if error (list :error error)
-                        (list :models (romacs-agent--codex-models (gethash "result" line))))))))
-
-(defun romacs-agent--codex-models-probe (instance)
-  "How INSTANCE's Codex is asked for its models with no session
-\(`:models-probe'): an `app-server' of its own, `initialize', then
-`model/list' of the models its picker shows."
-  (list :argv (append (list (plist-get instance :program) "app-server") (plist-get instance :arguments))
-        :input (mapconcat (lambda (object) (concat (json-serialize object) "\n"))
-                          (list (romacs-agent--codex-initialize 1)
-                                (romacs-mcp--object "method" "initialized")
-                                (romacs-agent--codex-request "model/list" 2 (romacs-mcp--object)))
-                          "")
-        :read #'romacs-agent--codex-probed-models))
-
 ;;; Its startup, and what it is owed
 
 (defun romacs-agent--codex-owed-line (session owed)
@@ -351,14 +319,6 @@ left to (`romacs-agent--codex-owed-turns')."
 steers): each (TEXT IMAGES), oldest first."
   (cl-loop for owed in (plist-get (romacs-agent-driver-state session) :owed)
            when (eq (car owed) :turn) collect (list (nth 2 owed) (nth 3 owed))))
-
-(defun romacs-agent--codex-initialize (number)
-  "Romacs's `initialize', its id NUMBER."
-  (romacs-agent--codex-request
-   "initialize" number
-   (romacs-mcp--object "clientInfo" (romacs-mcp--object "name" "romacs" "title" "Romacs" "version" emacs-version)
-                       "capabilities" (romacs-mcp--object "experimentalApi" t "requestAttestation" :false
-                                                          "optOutNotificationMethods" ["turn/diff/updated"]))))
 
 (defun romacs-agent--codex-startup-action (state)
   "Return the next Codex startup action from the echoed driver STATE."
@@ -952,6 +912,7 @@ thread: its rollout, wherever its day put it."
   :display "Codex" :icon 'codex :t3-driver "codex"
   :config-variable "CODEX_HOME" :config-default "~/.codex"
   :program-option 'romacs-agent-codex-program :arguments-option 'romacs-agent-codex-arguments
+  :program #'romacs-agent--codex-program
   :effort-option "reasoningEffort"
   :mode-kind #'romacs-agent--codex-mode-kind
   :modes romacs-agent--codex-modes

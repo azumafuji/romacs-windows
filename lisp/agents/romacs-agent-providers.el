@@ -155,17 +155,22 @@ whatever the editor's own environment and the user manager's say."
         (plist-get (cl-find-if enabled (car (romacs-agent--walk-instances enabled))) :name))
       (user-error "No agent provider: `romacs-agent-providers' names no enabled instance")))
 
+(defun romacs-agent--instance-program (instance)
+  "Executable for INSTANCE: its driver's `:program' resolver, else `:program'."
+  (let* ((harness (plist-get instance :harness))
+         (resolve (and harness (plist-get (cdr (gethash harness romacs-agent--driver-table)) :program))))
+    (if resolve (funcall resolve instance) (plist-get instance :program))))
+
 (defun romacs-agent--models-file (name)
   "Where the models instance NAME's harness reported are kept."
   (expand-file-name (concat "models/" (replace-regexp-in-string "[^[:alnum:]_.-]" "_" name) ".json")
                     (romacs-agent--state-root)))
 
 (defun romacs-agent--models-stamp (instance)
-  "What models kept for INSTANCE hold for: its program, resolved; nil when
-it is not found.  Not the file's time: a version manager's shim keeps its
-own while the harness behind it changes: an updated harness is asked
-again, as nothing is kept for it."
-  (when-let* ((found (executable-find (plist-get instance :program))))
+  "What models kept for INSTANCE hold for: its resolved program, or nil when
+it is not found."
+  (when-let* ((program (romacs-agent--instance-program instance))
+              (found (executable-find program)))
     (file-truename found)))
 
 (defun romacs-agent--models-stamp-matches-p (saved path)
@@ -179,24 +184,68 @@ again, as nothing is kept for it."
                   (equal saved (concat path " " (format-time-string
                                                  "%s.%N" (file-attribute-modification-time attrs)))))))))
 
-(defun romacs-agent--models-kept (instance)
-  "The rows INSTANCE's harness reported, if its present program did."
+(defun romacs-agent--models-record (instance)
+  "Cached model record for INSTANCE as `(:rows ROWS :fetched-at TIME)', or nil
+when missing or stamped for another executable."
   (when-let* ((kept (romacs-agent--read-json (romacs-agent--models-file (plist-get instance :name))))
               ((hash-table-p kept))
               ((romacs-agent--models-stamp-matches-p (gethash "stamp" kept) (romacs-agent--models-stamp instance)))
               ((vectorp (gethash "models" kept))))
-    (mapcar (lambda (row)
-              (cons (gethash "id" row)
-                    (append (list :label (gethash "label" row) :efforts (append (gethash "efforts" row) nil))
-                            (when (eq (gethash "defaultModel" row) t) (list :default-model t))
-                            (when-let* ((default (romacs-agent--value (gethash "defaultEffort" row))))
-                              (list :default-effort default)))))
-            (gethash "models" kept))))
+    (let ((fetched (romacs-agent--value (gethash "fetchedAt" kept))))
+      (list :fetched-at (and (numberp fetched) fetched)
+            :rows (mapcar (lambda (row)
+                            (cons (gethash "id" row)
+                                  (append (list :label (gethash "label" row) :efforts (append (gethash "efforts" row) nil))
+                                          (when (eq (gethash "defaultModel" row) t) (list :default-model t))
+                                          (when-let* ((default (romacs-agent--value (gethash "defaultEffort" row))))
+                                            (list :default-effort default)))))
+                          (gethash "models" kept))))))
+
+(defun romacs-agent--models-kept (instance)
+  "The rows INSTANCE's harness reported, if its present program did."
+  (plist-get (romacs-agent--models-record instance) :rows))
 
 (defvar romacs-agent--models-probes (make-hash-table :test #'equal)
   "Each instance's models asked for in this run, by its name: the probe's
 process while it runs (`romacs-agent--probe-models'), else the time its
 harness last answered or a session's reported them.")
+
+(defvar romacs-agent--models-timer nil
+  "Repeating timer refreshing stale model catalogs in interactive sessions.")
+
+(defcustom romacs-agent-models-refresh-interval 1800
+  "Seconds before a cached model list is re-probed in the background.
+Cached models stay immediately usable in pickers while stale entries are
+re-probed asynchronously (`romacs-agent--want-models').  In interactive
+sessions, a repeating timer checks for stale accounts at this interval
+once models have been requested.  Set to nil to disable age-based expiry
+and background polling."
+  :type '(choice (number :tag "Seconds") (const :tag "Never" nil))
+  :set (lambda (symbol value)
+         (set-default symbol value)
+         (when (fboundp 'romacs-agent--models-watch-reset)
+           (romacs-agent--models-watch-reset)))
+  :group 'romacs-agent)
+
+(defun romacs-agent--models-watch ()
+  "Arm the repeating background model refresh timer in interactive sessions
+when `romacs-agent-models-refresh-interval' is positive."
+  (when (and (numberp romacs-agent-models-refresh-interval)
+             (> romacs-agent-models-refresh-interval 0)
+             (not noninteractive)
+             (not romacs-agent--models-timer))
+    (setq romacs-agent--models-timer
+          (run-at-time romacs-agent-models-refresh-interval
+                       romacs-agent-models-refresh-interval
+                       #'romacs-agent--want-models))))
+
+(defun romacs-agent--models-watch-reset ()
+  "Cancel any active model refresh timer and re-arm it if one was active."
+  (let ((was-active (timerp romacs-agent--models-timer)))
+    (when was-active
+      (cancel-timer romacs-agent--models-timer)
+      (setq romacs-agent--models-timer nil))
+    (when was-active (romacs-agent--models-watch))))
 
 (defvar romacs-agent-models-changed-functions nil
   "Functions called with an instance once the models its harness reports
@@ -207,15 +256,17 @@ are kept: a picker open shows them.")
 A cache: one not written is reported, never in the way of the answer it
 came in."
   (with-demoted-errors "romacs-agent: keeping models: %S"
-    (let ((name (plist-get instance :name)))
+    (let ((name (plist-get instance :name))
+          (now (float-time)))
       (unless (process-live-p (gethash name romacs-agent--models-probes))
-        (puthash name (float-time) romacs-agent--models-probes))
+        (puthash name now romacs-agent--models-probes))
       (when-let* ((stamp (romacs-agent--models-stamp instance)))
         (let ((file (romacs-agent--models-file name)))
           (make-directory (file-name-directory file) t)
           (romacs-agent--write-json
            file (romacs-mcp--object
                  "stamp" stamp
+                 "fetchedAt" now
                  "models" (vconcat (mapcar (lambda (row)
                                              (romacs-mcp--object
                                               "id" (car row) "label" (plist-get (cdr row) :label)
@@ -248,7 +299,7 @@ it reports (`romacs-agent--keep-models'), then call DONE, when given, with
 asked, or a probe of it runs; the process otherwise.  One its driver
 will not ask now is not asked, DONE told why, and stays due."
   (let* ((name (plist-get instance :name))
-         (program (plist-get instance :program))
+         (program (romacs-agent--instance-program instance))
          (probe (plist-get (romacs-agent--driver-of (plist-get instance :harness)) :models-probe)))
     (when (and probe (stringp program) (executable-find program)
                (not (process-live-p (gethash name romacs-agent--models-probes))))
@@ -322,23 +373,88 @@ buffer should it not start."
 (defun romacs-agent--enabled-instances ()
   (cl-remove-if-not (lambda (i) (plist-get i :enabled)) (romacs-agent-instances)))
 
-(defun romacs-agent--models-due (instances asked)
-  "Those of INSTANCES to ask for their models: by ASKED
-\(`romacs-agent--models-probes'), not asked in this run, and with nothing
-kept for their present program (`romacs-agent--models-kept').  Sessions
-report their models as they start; a harness is otherwise asked only
-when asked to (`romacs-agent-refresh')."
-  (cl-remove-if (lambda (instance)
-                  (or (gethash (plist-get instance :name) asked)
-                      (romacs-agent--models-kept instance)))
-                instances))
+(defun romacs-agent--models-fresh-p (time ttl now)
+  "Whether timestamp TIME is still fresh at NOW under TTL seconds.
+A nil TTL treats any numeric TIME as fresh forever."
+  (and (numberp time) (or (null ttl) (< (- now time) ttl))))
+
+(defun romacs-agent--models-instance-due-p (instance asked ttl now)
+  "Whether INSTANCE should be probed for models at NOW given ASKED and TTL."
+  (let* ((entry (gethash (plist-get instance :name) asked))
+         (record (romacs-agent--models-record instance)))
+    (not (or (process-live-p entry)
+             (romacs-agent--models-fresh-p entry ttl now)
+             (and record (or (null ttl)
+                             (romacs-agent--models-fresh-p (plist-get record :fetched-at) ttl now)))))))
+
+(defun romacs-agent--models-due (instances asked &optional now)
+  "Those of INSTANCES to ask for their models at NOW: neither probed nor
+cached within `romacs-agent-models-refresh-interval' for their present
+program, nor currently being probed in ASKED."
+  (let ((now (or now (float-time)))
+        (ttl romacs-agent-models-refresh-interval))
+    (cl-remove-if-not (lambda (instance) (romacs-agent--models-instance-due-p instance asked ttl now))
+                      instances)))
 
 (defun romacs-agent--want-models (&optional instances)
   "Ask each of INSTANCES (every enabled one when nil) for its models in
 the background when it is due (`romacs-agent--models-due'): what is kept
-is shown meanwhile, and a picker open shows what it reports."
+is shown meanwhile, and a picker open shows what it reports.  Arms the
+periodic refresh timer in interactive sessions."
+  (romacs-agent--models-watch)
   (mapc #'romacs-agent--probe-models
         (romacs-agent--models-due (or instances (romacs-agent--enabled-instances)) romacs-agent--models-probes)))
+
+(defun romacs-agent--refresh-models-one (instance answer)
+  "Probe INSTANCE's harness for its models; pass its outcome (or nil when
+it cannot be asked) to ANSWER."
+  (let ((answered nil))
+    (cond ((process-live-p (gethash (plist-get instance :name) romacs-agent--models-probes))
+           (funcall answer (list :error "being asked already")))
+          ((or (romacs-agent--probe-models instance (lambda (outcome) (setq answered t) (funcall answer outcome)))
+               answered))
+          (t (funcall answer nil)))))
+
+(defun romacs-agent--refresh-models-line (result)
+  "Format one `(NAME . OUTCOME)' entry of `romacs-agent-refresh-models'."
+  (format "%s: %s" (propertize (car result) 'face 'bold)
+          (pcase (cdr result)
+            (`(:models ,rows) (format "%d models" (length rows)))
+            (`(:error ,why) (format "not asked: %s" why))
+            (_ "not asked"))))
+
+(defun romacs-agent--refresh-models-say (results)
+  "Report `romacs-agent-refresh-models' RESULTS in the echo area."
+  (message "%s" (if results (mapconcat #'romacs-agent--refresh-models-line results "; ")
+                  "No agent account is enabled")))
+
+;;;###autoload
+(defun romacs-agent-refresh-models (&optional done)
+  "Re-probe every enabled agent account for its available models now,
+bypassing `romacs-agent-models-refresh-interval', and update the cached
+catalog and any open picker.  When DONE is given, call it with
+\=((NAME . OUTCOME) ...) once every probe settles; interactively, report
+each account's model count in the echo area."
+  (interactive (list #'romacs-agent--refresh-models-say))
+  (romacs-agent--models-watch)
+  (let* ((instances (romacs-agent--enabled-instances))
+         (results (mapcar (lambda (i) (cons (plist-get i :name) nil)) instances))
+         (pending 1)
+         (settle (lambda () (when (and (zerop (cl-decf pending)) done) (funcall done results))))
+         (answer (lambda (name)
+                   (cl-incf pending)
+                   (let ((once nil))
+                     (lambda (outcome)
+                       (unless once
+                         (setq once t)
+                         (setcdr (assoc name results) outcome)
+                         (funcall settle)))))))
+    (when (called-interactively-p 'interactive)
+      (message "Refreshing models for %d agent accounts..." (length instances)))
+    (dolist (instance instances)
+      (romacs-agent--refresh-models-one instance (funcall answer (plist-get instance :name))))
+    (funcall settle)
+    results))
 
 (defun romacs-agent--models (instance)
   "The models INSTANCE offers, each (ID . PLIST): its own :models, what
