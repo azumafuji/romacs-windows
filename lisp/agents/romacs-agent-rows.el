@@ -815,7 +815,7 @@ of three, (COMMAND OUTPUT FORMAT), says FORMAT alone, its mark in it."
 (defun romacs-agent-rows--where (input)
   "Where a search looked: its path or glob, dim, or nothing."
   (let ((where (or (romacs-agent-rows--field input "path") (romacs-agent-rows--field input "glob"))))
-    (if (stringp where) (romacs-agent-rows--dim (concat "  in " (abbreviate-file-name where))) "")))
+    (if (stringp where) (romacs-agent-rows--dim (concat " in " (abbreviate-file-name where))) "")))
 
 (defun romacs-agent-rows--found (unit)
   "Show a single short grep match, otherwise count UNITs."
@@ -830,8 +830,8 @@ of three, (COMMAND OUTPUT FORMAT), says FORMAT alone, its mark in it."
                (concat " · " (if (and hit (<= 1 (string-width hit) 40)) hit (romacs-agent-rows--plural count unit))))))))
 
 (defun romacs-agent-rows--searched (input)
-  (concat (romacs-agent-glyph-styled 'search) " " (romacs-agent-rows--line (or (romacs-agent-rows--field input "pattern") ""))
-          (romacs-agent-rows--where input)))
+  (let ((query (romacs-agent-rows--line (or (romacs-agent-rows--field input "pattern") ""))))
+    (concat (romacs-agent-glyph-styled 'search) " " (propertize query 'face 'bold) (romacs-agent-rows--where input))))
 
 (romacs-agent-rows-define "Grep" :row #'romacs-agent-rows--searched :ended (romacs-agent-rows--found "line"))
 (romacs-agent-rows-define "Glob" :row #'romacs-agent-rows--searched :ended (romacs-agent-rows--found "file"))

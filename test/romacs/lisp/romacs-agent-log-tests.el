@@ -107,6 +107,11 @@ them inherits."
     (should (= (get-text-property (match-beginning 0) 'romacs-agent-log-seq) 2))
     (should (equal (cdr (get-text-property (match-beginning 0) 'romacs-agent-log-full)) "Build failed"))))
 
+(ert-deftest romacs-agent-log-failure-reason-belongs-to-the-turn ()
+  (romacs-agent-log-tests--with
+    (draw :type 'done :duration 2 :error t :reason "Check failed")
+    (should (string-match-p "✻ 2s.* · Check failed\n" (romacs-agent-log-tests--transcript)))))
+
 (ert-deftest romacs-agent-log-a-tool-row-keeps-outcome-emphasis ()
   (romacs-agent-log-tests--with
     (draw :type 'tool :state 'started :id "m" :name "mcp__build__check")
@@ -248,7 +253,7 @@ them inherits."
           (deliver '(:type task :id "a" :task "worker" :state started :background t :subagent t))
           (deliver '(:type tool :id "r" :parent "a" :state started :name "Read"))
           (deliver '(:type task :id "a" :state progress :activity "Reading guide.org"))
-          (should (string-match-p "Read the docs  ·  Reading guide.org" (chrome)))
+          (should (string-match-p "Read the docs · Reading guide.org" (chrome)))
           (should (equal (cdr (romacs-agent-log-activity-bounds)) romacs-agent-log--divider))
           (should (< (car (romacs-agent-log-activity-bounds)) romacs-agent-log--divider))
           (should (= (length romacs-agent-log-activity--threads) 1))
@@ -269,12 +274,12 @@ them inherits."
           (draw :type 'delta :text "Parent output")
           (setf (romacs-agent-state session) 'idle)
           (deliver '(:type done :duration 1))
-          (should (string-match-p "Read the docs  ·  Reading guide.org" (chrome)))
+          (should (string-match-p "Read the docs · Reading guide.org" (chrome)))
           (should (string-match-p "Parent output" (romacs-agent-log-tests--transcript)))
           (let ((romacs-agent-log-separator-rows-function (lambda () "A different queue\n")))
             (romacs-agent-log--separator t)
             (deliver '(:type task :id "a" :state progress :activity "Checking the result"))
-            (should (string-match-p "Read the docs  ·  Checking the result" (chrome)))
+            (should (string-match-p "Read the docs · Checking the result" (chrome)))
             (should (string-suffix-p "A different queue\n❯ " (chrome))))
           (deliver '(:type task :id "a" :state completed :summary "Finished reading"))
           (should-not (romacs-agent-log-activity-bounds))
@@ -786,13 +791,13 @@ IDS, `started' and `ended', units of SEQ starting and ending `t9'."
         (should (equal (substring-no-properties (romacs-agent-menu--title)) "Agent · lane chat"))
         ;; A settled one is hidden; one waiting on the user comes first.
         (should (equal (romacs-agent-menu--workers) '("c3" "c1")))
-        (should (string-suffix-p "asks  ·  Needs approval" (romacs-agent-menu--worker-label 0)))
-        (should (string-suffix-p "builds  ·  Working" (romacs-agent-menu--worker-label 1)))
+        (should (string-suffix-p "asks · Needs approval" (romacs-agent-menu--worker-label 0)))
+        (should (string-suffix-p "builds · Working" (romacs-agent-menu--worker-label 1)))
         (should-not (romacs-agent-menu--worker-label 2))
         ;; A long title is what a cut row loses, its state never.
         (setf (romacs-agent-title (nth 0 children)) (make-string 60 ?x))
         (romacs-agent-ui--summarize-children session)
-        (should (string-suffix-p "  ·  Working" (romacs-agent-menu--worker-label 1)))
+        (should (string-suffix-p " · Working" (romacs-agent-menu--worker-label 1)))
         (setf (romacs-agent-title (nth 0 children)) "builds")
         ;; A digit opens the worker it showed, even if the rows have shifted.
         (let (shown)

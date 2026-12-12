@@ -92,7 +92,7 @@
     (should (equal (funcall draw "Write" :row (funcall T "file_path" "/w/n.el" "content" "1\n2\n3\n"))
                    "✎ n.el  /w  written · 3 lines"))
     (should (equal (funcall draw "Grep" :row (funcall T "pattern" "defun x" "path" "/w/lisp"))
-                   "⌕ defun x  in /w/lisp"))
+                   "⌕ defun x in /w/lisp"))
     (should (equal (funcall draw "Grep" :ended (funcall T "pattern" "defun x") "a.el:1\nb.el:2\n")
                    "⌕ defun x · 2 lines"))
     (should (equal (funcall draw "Glob" :ended (funcall T "pattern" "**/*.el") "a.el\n")
