@@ -800,8 +800,6 @@ fn main() {
         // So nothing touches it concurrently.
         unsafe { std::env::set_var("RADV_PERFTEST", perftest) };
     }
-    // Documents' questions (`romacs-document-query') go to the engine.
-    romacs_vm::set_document_host(Box::new(documents::Host));
     // Its workers, and itself as one, are this build (`ROMACS_BUILD_ID`,
     // build.rs): a worker whose hello names another is refused.
     romacs_vm::isolate_set_build_id(env!("ROMACS_BUILD_ID"));
@@ -828,6 +826,7 @@ fn run() -> Result<Option<exit::Exit>, String> {
     if argv.first().map(String::as_str) == Some("--server-exited") { std::process::exit(client::exited(&argv)); }
     if argv.first().map(String::as_str) == Some("--restart-supervise") { std::process::exit(restart::supervise(&argv)); }
     romacs_vm::host::catch_user_signals().map_err(|e| format!("user signals: {e}"))?;
+    romacs_vm::set_document_host(Box::new(documents::Host::new(argv.first().is_some_and(|a| a == "--isolate"))));
     grammars::register();
     // Fontconfig's configuration loads and the bundled fonts register on a
     // helper while the window and the world open; each font resolver waits

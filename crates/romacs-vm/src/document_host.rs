@@ -46,9 +46,8 @@ pub trait DocumentHost: Send + Sync {
 
 static HOST: OnceLock<Box<dyn DocumentHost>> = OnceLock::new();
 
-/// How many questions the workers answer at once. A search reads a batch
-/// of pages on threads of its own, so few: a slow question leaves the
-/// others workers to run on.
+/// How many questions the workers answer at once. Each can queue a batch
+/// of pages on the shared engine, so keep the number small.
 const WORKERS: usize = 4;
 
 /// Make HOST the process's document engine; a second call is ignored.

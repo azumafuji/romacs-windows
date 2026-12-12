@@ -13,7 +13,15 @@ use std::sync::mpsc::RecvTimeoutError;
 use std::time::Duration;
 
 /// The process's engine, as the VM's document host.
-pub struct Host;
+pub struct Host(Engine);
+
+impl Host {
+    /// Isolates extract pages sequentially, with parallelism across books.
+    /// A session shares the viewer's pool. Both start threads on demand.
+    pub fn new(isolate: bool) -> Self {
+        Self(if isolate { Engine::with_workers(1) } else { Engine::global().clone() })
+    }
+}
 
 /// Pages a search queues on the engine at once, so other questions are
 /// not left behind a whole book.
@@ -37,7 +45,7 @@ impl romacs_vm::DocumentHost for Host {
         query: DocumentQuery,
         cancelled: &dyn Fn() -> bool,
     ) -> Result<DocumentAnswer, DocumentHostError> {
-        let engine = Engine::global();
+        let engine = &self.0;
         let lease = engine
             .lease(Path::new(path), password)
             .map_err(|e| DocumentHostError::Failed(e.to_string()))?;
@@ -50,7 +58,7 @@ impl romacs_vm::DocumentHost for Host {
 }
 
 fn answer(
-    engine: &'static Engine,
+    engine: &Engine,
     id: DocId,
     pages: u32,
     title: Option<String>,
@@ -113,7 +121,7 @@ pub fn target(target: Target) -> LinkTarget {
 /// parallel by the engine's pool; a cancel withdraws the batch's pages
 /// not yet read.
 fn search(
-    engine: &'static Engine,
+    engine: &Engine,
     id: DocId,
     pages: std::ops::RangeInclusive<u32>,
     text: &str,
