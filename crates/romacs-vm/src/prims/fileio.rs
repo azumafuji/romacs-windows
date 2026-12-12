@@ -187,11 +187,9 @@ pub(super) fn file_name_bytes(cx: &Leaf<'_>, value: Value) -> std::result::Resul
     cx.file_name_bytes(value)
 }
 
-/// VALUE as the host path: a name with raw-byte characters names the file
-/// whose name has those bytes.
-pub(super) fn file_name_path(cx: &Leaf<'_>, value: Value) -> std::result::Result<std::path::PathBuf, Fault> {
-    use std::os::unix::ffi::OsStringExt;
-    Ok(std::ffi::OsString::from_vec(file_name_bytes(cx, value)?).into())
+/// VALUE as the host path (`filename::host_path`).
+pub(super) fn file_name_path(cx: &mut Leaf<'_>, value: Value) -> std::result::Result<std::path::PathBuf, Fault> {
+    super::filename::host_path(cx, value)
 }
 
 /// DECODE_FILE under a UTF-8 `file-name-coding-system': the Lisp string
@@ -888,14 +886,14 @@ fn locate_next(cx: &mut Leaf<'_>, saved: &[Value]) -> Next {
 
 /// A result still relative expands against the buffer's directory.
 fn locate_expanded(cx: &mut Leaf<'_>, expanded: Value, saved: &[Value]) -> Next {
-    if cx.string_bytes(expanded)?.first() == Some(&b'/') { return locate_absolute(cx, expanded, saved); }
+    if super::expand_file_name::rooted(&cx.string_bytes(expanded)?) { return locate_absolute(cx, expanded, saved); }
     let directory = var(cx, "default-directory")?;
     super::expand_file_name::expanding(cx, expanded, directory, locate_absolute, saved.to_vec())
 }
 
 /// Try each suffix on an absolute EXPANDED; skip an element left relative.
 fn locate_absolute(cx: &mut Leaf<'_>, expanded: Value, saved: &[Value]) -> Next {
-    if cx.string_bytes(expanded)?.first() != Some(&b'/') { return locate_next(cx, saved); }
+    if !super::expand_file_name::rooted(&cx.string_bytes(expanded)?) { return locate_next(cx, saved); }
     // openp drops a leading `/:' before trying the suffixes.
     let text = cx.string_text(expanded)?;
     let base = match text.strip_prefix("/:") { Some(rest) if text.len() > 2 => rest.to_owned(), _ => text };

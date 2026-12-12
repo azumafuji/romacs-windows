@@ -371,7 +371,7 @@ pub fn lisp_env(list: EnvList, name: &[u8]) {
     if building() {
         let form = match list { EnvList::Process => "process", EnvList::Initial => "initial", EnvList::Explicit => "explicit" };
         // A name that is none of the system's names no variable.
-        let value = super::file_path(name.to_vec()).ok().and_then(|name| env_var(name.as_os_str()));
+        let value = super::os_string(name).and_then(|name| env_var(&name));
         env_read(form, name, value.as_ref());
     }
 }

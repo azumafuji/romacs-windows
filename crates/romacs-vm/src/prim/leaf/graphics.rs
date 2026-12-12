@@ -587,7 +587,8 @@ impl Leaf<'_> {
                 let home = crate::prim::prims::expand_file_name::home_directory(self)?;
                 crate::host::file_path(home).map_err(|e| Fault::Error(e.to_string()))?.join(rest)
             } else { name.into() };
-            return Ok(crate::host::probe(crate::host::Probe::IsFile, &path).then(|| path.to_string_lossy().into_owned()));
+            // Lisp's own form of the name, `c:/x' and not `\\?\C:\x', on Windows; refused when it is not text.
+            return crate::host::probe(crate::host::Probe::IsFile, &path).then(|| crate::host::exact_text(path.as_os_str())).transpose().map_err(Fault::Error);
         }
         let mut dirs = vec![];
         let data = self.intern("data-directory");

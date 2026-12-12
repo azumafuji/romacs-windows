@@ -79,8 +79,8 @@ pub(crate) enum Predicate {
     Choice(&'static [&'static str]),
 }
 
-/// EMACS_CONFIGURATION: this host's triple in config.guess's spelling.
-const HOST_CONFIGURATION: &str = if cfg!(target_arch = "x86_64") {
+/// EMACS_CONFIGURATION: this host's triple in config.guess's spelling, Rust's on Windows.
+const HOST_CONFIGURATION: &str = if cfg!(windows) { "x86_64-pc-windows-msvc" } else if cfg!(target_arch = "x86_64") {
     "x86_64-pc-linux-gnu"
 } else if cfg!(target_arch = "aarch64") {
     "aarch64-unknown-linux-gnu"
@@ -316,7 +316,7 @@ pub(crate) static C_SPECIALS: &[CVariable] = &[
     CVariable { name: "overline-margin", gnu: "xdisp.c:39296", kind: Kind::Int(2) },
     CVariable { name: "overriding-terminal-local-map", gnu: "keyboard.c:14128", kind: Kind::Lisp(Init::Nil) },
     CVariable { name: "parse-sexp-ignore-comments", gnu: "syntax.c:3769", kind: Kind::Bool(false) },
-    CVariable { name: "path-separator", gnu: "emacs.c:3548", kind: Kind::Lisp(Init::Str(":")) },
+    CVariable { name: "path-separator", gnu: "emacs.c:3548", kind: Kind::Lisp(Init::Str(if cfg!(windows) { ";" } else { ":" })) },
     CVariable { name: "pgtk-lost-selection-functions", gnu: "pgtkselect.c:1919", kind: Kind::Lisp(Init::Nil) },
     CVariable { name: "pgtk-use-im-context-on-new-connection", gnu: "pgtkim.c:306", kind: Kind::Lisp(Init::True) },
     CVariable { name: "polling-period", gnu: "keyboard.c:13892", kind: Kind::Lisp(Init::Float(2.0)) },
@@ -599,7 +599,7 @@ pub(crate) static C_VARIABLES: &[CVariable] = &[
     CVariable { name: "minibuffer-local-map", gnu: "keymap.c:3362", kind: Kind::Lisp(Init::List(&[Init::Symbol("keymap")])) },
     // Census (first failure of a file at 6eb76ddc, WARM and COLD counts):
     // 19/19 files.
-    CVariable { name: "system-type", gnu: "emacs.c:3500", kind: Kind::Lisp(Init::Symbol("gnu/linux")) },
+    CVariable { name: "system-type", gnu: "emacs.c:3500", kind: Kind::Lisp(Init::Symbol(if cfg!(windows) { "windows-nt" } else { "gnu/linux" })) },
     CVariable { name: "system-name", gnu: "editfns.c:4858", kind: Kind::Lisp(Init::SystemName) },
     // GNU expands "../" against the build-time PATH_DUMPLOADSEARCH's first
     // entry (the source lisp directory). Preserve that build source root,
@@ -1485,7 +1485,7 @@ impl Vm {
                 self.make_lisp_string(text.as_bytes().to_vec(), !text.is_ascii())
             }
             Init::SystemName => prim::prims::sysname::initial_value(self),
-            Init::SourceDirectory => match crate::host::source_directory().and_then(|dir| dir.to_str().map(|d| format!("{}/", d.trim_end_matches('/')))) {
+            Init::SourceDirectory => match crate::host::source_directory().and_then(|dir| String::from_utf8(crate::host::lisp_name(dir.as_os_str())).ok().map(|d| format!("{}/", d.trim_end_matches('/')))) {
                 Some(text) => self.make_lisp_string(text.as_bytes().to_vec(), !text.is_ascii()),
                 None => Value::NIL,
             },
@@ -1508,17 +1508,17 @@ impl Vm {
             }
             Init::CommandLineMax => Value::integer(crate::host::command_line_max()).expect("a length is a fixnum"),
             Init::RuntimeFile(name, slash) => {
-                let text = format!("{}{}", crate::host::runtime_root().join(name).display(), if slash { "/" } else { "" });
-                self.make_lisp_string(text.as_bytes().to_vec(), !text.is_ascii())
+                let bytes = [crate::host::lisp_name(crate::host::runtime_root().join(name).as_os_str()), if slash { b"/".to_vec() } else { Vec::new() }];
+                self.file_name_string(bytes.concat())
             }
             Init::Invocation(name) => {
                 let exe = crate::host::current_exe().unwrap_or_default();
-                let text = if name {
-                    exe.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+                let bytes = if name {
+                    exe.file_name().map(crate::host::lisp_name).unwrap_or_default()
                 } else {
-                    exe.parent().map(|d| format!("{}/", d.display())).unwrap_or_default()
+                    exe.parent().map(|d| [crate::host::lisp_name(d.as_os_str()), b"/".to_vec()].concat()).unwrap_or_default()
                 };
-                self.make_lisp_string(text.as_bytes().to_vec(), !text.is_ascii())
+                self.file_name_string(bytes)
             }
             Init::UserIdentity(name) => prim::prims::user_identity::initial_value(self, name),
             Init::NilVector(n) => self.allocate_object(data::Object::Vector(vec![Value::NIL; n])),
@@ -1776,11 +1776,11 @@ impl Vm {
     /// does not walk the buffer list N times; only when two buffers visit
     /// one truename can the answer differ from GNU's first in list order.
     pub(crate) fn visit_with_truename(&self, truename: &std::path::Path) -> Option<Value> {
-        use std::os::unix::ffi::OsStrExt;
+        let truename = crate::host::lisp_name(truename.as_os_str());
         let Some(Fwd::Buffer(i)) = Forwarded::lookup("buffer-file-name") else { return None };
         let visits = |buffer: &Value| {
             let Some(locals) = buffer.index(0).ok().and_then(|n| n.checked_sub(1)).and_then(|n| self.per_buffer(n)) else { return false };
-            locals.3.as_deref().is_some_and(|saved| std::path::Path::new(std::ffi::OsStr::from_bytes(saved)) == truename)
+            locals.3.as_deref().is_some_and(|saved| *saved == *truename)
                 && locals.get(i).and_then(|name| self.file_name_bytes(name)).is_some()
         };
         let current = self.buffer_cell();
@@ -1798,10 +1798,9 @@ impl Vm {
         };
         let buffer = self.current_buffer_object()?;
         if name == "buffer-file-name" {
-            use std::os::unix::ffi::{OsStrExt, OsStringExt};
-            let path = self.file_name_bytes(value).map(|bytes| std::path::PathBuf::from(std::ffi::OsString::from_vec(bytes)));
+            let path = self.file_name_bytes(value).and_then(|bytes| crate::host::file_path(bytes).ok());
             let identity = path.as_ref().and_then(file_identity);
-            let truename = path.map(|path| crate::host::canonicalize(&path).unwrap_or(path).into_os_string().as_bytes().to_vec());
+            let truename = path.map(|path| crate::host::lisp_name(crate::host::canonicalize(&path).unwrap_or(path).as_os_str()));
             let locals = self.per_buffer_mut(buffer).expect("live buffer");
             locals.2 = identity;
             locals.3 = truename;

@@ -24,6 +24,7 @@ pub mod call_deadline;
 mod clock;
 mod env;
 mod error;
+pub(crate) mod file_names;
 mod fs;
 mod identity;
 mod inspect;
@@ -70,7 +71,7 @@ pub use fs::{
 #[cfg(unix)]
 pub use fs::{directory_flags, filesystem_type, open_child_input, posix_acl, random_source, set_posix_acl};
 #[cfg(windows)]
-pub use fs::{NO_FOLLOW, access_rules, set_access_rules, set_umask, umask};
+pub use fs::{NO_FOLLOW, access_rules, case_sensitive, set_access_rules, set_umask, umask};
 
 #[cfg(unix)]
 pub use identity::{egid, euid, gid, uid};
@@ -159,16 +160,96 @@ pub(crate) fn file_path(name: Vec<u8>) -> io::Result<std::path::PathBuf> {
     Ok(<std::ffi::OsString as std::os::unix::ffi::OsStringExt>::from_vec(name).into())
 }
 
-/// The path Lisp's file name NAME, its bytes, names. Windows names files in
-/// Unicode and Lisp in bytes, which are UTF-8 for any name it can hold.
+/// The path Lisp's file name NAME, its bytes, names: WTF-8 bytes, read by
+/// `file_names::to_windows`, an absolute name given as `\\?\` and its own
+/// form, which Windows takes as written.
 ///
 /// # Errors
-/// NAME is no UTF-8: it is refused, never changed into another file's name.
+/// `InvalidInput` when NAME names no file Windows can be given, saying why:
+/// never another file's name in its place.
 // HOST(pure): makes a path in memory
 #[cfg(windows)]
 pub(crate) fn file_path(name: Vec<u8>) -> io::Result<std::path::PathBuf> {
-    String::from_utf8(name).map(Into::into)
-        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "File name is not valid Unicode"))
+    use std::os::windows::ffi::OsStringExt;
+    crate::host::file_names::to_windows(&name)
+        .map(|units| std::ffi::OsString::from_wide(&units).into())
+        .map_err(|why| io::Error::new(io::ErrorKind::InvalidInput, why.to_string()))
+}
+
+/// The bytes of Lisp's file name for the host path PATH, which
+/// `file_path` gives back: on Unix its bytes.
+// HOST(pure): reads a path in memory
+#[cfg(unix)]
+pub(crate) fn lisp_name(path: &std::ffi::OsStr) -> Vec<u8> {
+    std::os::unix::ffi::OsStrExt::as_bytes(path).to_vec()
+}
+
+/// The bytes of Lisp's file name for the host path PATH, which
+/// `file_path` gives back: its units in WTF-8, `/` for `\`, without the
+/// `\\?\` of a drive's or a share's path (`file_names::from_windows`).
+// HOST(pure): reads a path in memory
+#[cfg(windows)]
+pub(crate) fn lisp_name(path: &std::ffi::OsStr) -> Vec<u8> {
+    use std::os::windows::ffi::OsStrExt;
+    crate::host::file_names::from_windows(&path.encode_wide().collect::<Vec<_>>())
+}
+
+/// The bytes of the host string TEXT, an environment variable's name or
+/// value: on Unix its bytes, on Windows its UTF-16 units in WTF-8 (never
+/// Rust's own inner form, which is not promised).
+// HOST(pure): reads a string in memory
+#[cfg(unix)]
+pub(crate) fn os_bytes(text: &std::ffi::OsStr) -> Vec<u8> {
+    std::os::unix::ffi::OsStrExt::as_bytes(text).to_vec()
+}
+
+/// The bytes of the host string TEXT, an environment variable's name or
+/// value: on Unix its bytes, on Windows its UTF-16 units in WTF-8 (never
+/// Rust's own inner form, which is not promised).
+// HOST(pure): reads a string in memory
+#[cfg(windows)]
+pub(crate) fn os_bytes(text: &std::ffi::OsStr) -> Vec<u8> {
+    use std::os::windows::ffi::OsStrExt;
+    crate::host::file_names::wtf8(&text.encode_wide().collect::<Vec<_>>())
+}
+
+/// The host string whose bytes BYTES are (`os_bytes`): on Unix those
+/// bytes; on Windows the units their WTF-8 spells, or None when they are
+/// no WTF-8, so none of the system's strings.
+// HOST(pure): makes a string in memory
+#[cfg(unix)]
+#[expect(clippy::unnecessary_wraps, reason = "Windows refuses some bytes")]
+pub(crate) fn os_string(bytes: &[u8]) -> Option<std::ffi::OsString> {
+    Some(<std::ffi::OsString as std::os::unix::ffi::OsStringExt>::from_vec(bytes.to_vec()))
+}
+
+/// The host string whose bytes BYTES are (`os_bytes`): on Unix those
+/// bytes; on Windows the units their WTF-8 spells, or None when they are
+/// no WTF-8, so none of the system's strings.
+// HOST(pure): makes a string in memory
+#[cfg(windows)]
+pub(crate) fn os_string(bytes: &[u8]) -> Option<std::ffi::OsString> {
+    use std::os::windows::ffi::OsStringExt;
+    crate::host::file_names::units(bytes).map(|units| std::ffi::OsString::from_wide(&units))
+}
+
+/// PATH's Lisp name (`lisp_name`) as text, bytes that are no UTF-8
+/// replaced as `to_string_lossy` replaces them: for the names Romacs keeps
+/// as text, on Linux as before.
+// HOST(pure): reads a path in memory
+pub(crate) fn lisp_text(path: &std::ffi::OsStr) -> String {
+    String::from_utf8_lossy(&lisp_name(path)).into_owned()
+}
+
+/// PATH's Lisp name (`lisp_name`) as text, or an error naming it when it
+/// is no UTF-8: for the names Romacs keeps as text and then uses to find a
+/// file, where a replaced character would name another one.
+///
+/// # Errors
+/// The name is no UTF-8, on Windows a lone surrogate's bytes.
+// HOST(pure): reads a path in memory
+pub(crate) fn exact_text(path: &std::ffi::OsStr) -> Result<String, String> {
+    String::from_utf8(lisp_name(path)).map_err(|_| format!("File name is not UTF-8 text, which this use needs: {}", lisp_text(path)))
 }
 
 /// PATH as display text, for messages.

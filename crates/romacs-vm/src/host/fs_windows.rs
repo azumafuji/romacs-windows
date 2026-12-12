@@ -18,8 +18,8 @@ use windows_sys::Win32::Foundation::ERROR_SHARING_VIOLATION;
 use windows_sys::Win32::Storage::FileSystem::{
     FILE_APPEND_DATA, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_READONLY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_EXECUTE,
     FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_READ_ATTRIBUTES,
-    FILE_READ_DATA, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_WRITE_ATTRIBUTES, FILE_WRITE_DATA, READ_CONTROL,
-    WRITE_DAC,
+    FILE_CASE_SENSITIVE_INFO, FILE_READ_DATA, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_WRITE_ATTRIBUTES,
+    FILE_WRITE_DATA, FileCaseSensitiveInfo, GetFileInformationByHandleEx, READ_CONTROL, WRITE_DAC,
 };
 
 use super::super::error::{c_error, c_number};
@@ -229,6 +229,7 @@ impl OpenOptions {
     // HOST(acquisition): opens PATH, which may create it
     pub fn open(&self, path: impl AsRef<Path>) -> io::Result<File> {
         let path = path.as_ref();
+        if self.make != Make::No { creatable(path)?; }
         if self.make == Make::No || !shuts(self.mode) { return self.std.open(path); }
         let writing = if self.append { FILE_GENERIC_WRITE & !FILE_WRITE_DATA } else { FILE_GENERIC_WRITE };
         let made = identity::make_private(path, if self.read { writing | FILE_GENERIC_READ } else { writing }, ALL);
@@ -249,7 +250,42 @@ pub(super) fn write(path: &Path, data: &[u8]) -> io::Result<()> {
     io::Write::write_all(&mut OpenOptions::new().write(true).create(true).truncate(true).open(path)?, data)
 }
 
+/// FILE_CS_FLAG_CASE_SENSITIVE_DIR (winnt.h): the directory tells names
+/// apart by case.
+const CASE_SENSITIVE_DIR: u32 = 1;
+
+/// Whether the directory DIR tells names apart by case, as a directory can
+/// be set to on NTFS, and as WSL makes its own; most do not.
+///
+/// # Errors
+/// The open's and the query's, as on a disk that keeps no such mark.
+// HOST(pure): a stat, a listing or a path query
+pub fn case_sensitive(dir: &Path) -> io::Result<bool> {
+    use std::os::windows::io::AsRawHandle;
+    let dir = open(dir, FILE_READ_ATTRIBUTES, false)?;
+    let mut info = FILE_CASE_SENSITIVE_INFO { Flags: 0 };
+    let size = std::mem::size_of::<FILE_CASE_SENSITIVE_INFO>() as u32;
+    // UNSAFE(std has no case rule of a directory: GetFileInformationByHandleEx is a system call)
+    // SAFETY: DIR keeps its handle open; INFO is a live struct of the size given.
+    if unsafe { GetFileInformationByHandleEx(dir.as_raw_handle(), FileCaseSensitiveInfo, (&raw mut info).cast(), size) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(info.Flags & CASE_SENSITIVE_DIR != 0)
+}
+
+/// An error when Romacs should not make the last name of PATH, saying
+/// why (`file_names::creatable`): a name that is there may still be opened
+/// and deleted. The null device's path passes: it is opened, never made.
+pub(super) fn creatable(path: &Path) -> io::Result<()> {
+    let units: Vec<u16> = path.as_os_str().encode_wide().collect();
+    if units.starts_with(&[0x5c, 0x5c, 0x2e, 0x5c]) { return Ok(()); }
+    let Some(name) = path.file_name() else { return Ok(()) };
+    crate::host::file_names::creatable(&crate::host::file_names::wtf8(&name.encode_wide().collect::<Vec<_>>()))
+        .map_err(|why| io::Error::new(io::ErrorKind::InvalidInput, why.to_string()))
+}
+
 pub(super) fn create_dir(path: &Path, mode: u32) -> io::Result<()> {
+    creatable(path)?;
     if shuts(mode) { identity::make_private_dir(path) } else { std::fs::create_dir(path) }
 }
 
@@ -258,7 +294,6 @@ pub(super) fn create_dir(path: &Path, mode: u32) -> io::Result<()> {
 /// (`identity::hold_private_dir`). One that was made and is not private is
 /// an error, though it is there by now.
 pub(super) fn create_dir_all(path: &Path) -> io::Result<()> {
-    if !shuts(0o777) { return std::fs::create_dir_all(path); }
     if path.is_dir() { return Ok(()); }
     if let Some(parent) = path.parent().filter(|parent| !parent.as_os_str().is_empty()) { create_dir_all(parent)?; }
     match create_dir(path, 0o777) {
@@ -270,6 +305,7 @@ pub(super) fn create_dir_all(path: &Path) -> io::Result<()> {
 /// A new file named TEMPLATE with its trailing XXXXXX replaced, this user's
 /// alone, and that name.
 pub(super) fn temp_file(template: &Path) -> io::Result<(PathBuf, File)> {
+    creatable(template)?;
     const LETTERS: &[u8; 36] = b"abcdefghijklmnopqrstuvwxyz0123456789";
     let mut name: Vec<u16> = template.as_os_str().encode_wide().collect();
     let Some(stem) = name.len().checked_sub(6).filter(|&stem| name[stem..].iter().all(|&unit| unit == u16::from(b'X'))) else {

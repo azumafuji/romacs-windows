@@ -231,7 +231,8 @@ have fast storage with limited space, such as a RAM disk."
   :type '(choice (const nil) directory))
 
 ;; The system null device. (Should reference NULL_DEVICE from C.)
-(defvar null-device "/dev/null" "The system null device.")
+(defvar null-device (if (eq system-type 'windows-nt) "//./NUL" "/dev/null")
+  "The system null device.")
 
 (declare-function msdos-long-file-names "msdos.c")
 (declare-function w32-long-file-name "w32proc.c")
@@ -861,7 +862,14 @@ See Info node `(elisp)Standard File Names' for more details."
 	(setq start (match-end 0)))
       name))
    ((eq system-type 'windows-nt)
-    (w32-convert-standard-filename filename))
+    ;; As GNU's `w32-convert-standard-filename', which Romacs does not
+    ;; load: what no Windows name may hold becomes !, a drive's colon kept.
+    (let ((name (copy-sequence filename))
+	  (start (if (and (> (length filename) 1) (eq (aref filename 1) ?:)) 2 0)))
+      (while (string-match "[?*:<>|\"\000-\037]" name start)
+	(aset name (match-beginning 0) ?!)
+	(setq start (match-end 0)))
+      name))
    ((eq system-type 'ms-dos)
     (dos-convert-standard-filename filename))
    (t filename)))
@@ -1556,7 +1564,7 @@ containing it, until no links are left at any level.
   ;; walked natively (LISP-NATIVE-TRUENAME); the walk returns nil to leave
   ;; a name to the algorithm below, which also answers inside a handler's
   ;; own call, where some operations' handlers are inhibited.
-  (or (and (null counter) (null prev-dirs) (not (eq system-type 'windows-nt))
+  (or (and (null counter) (null prev-dirs)
            (null inhibit-file-name-operation) (null inhibit-file-name-handlers)
            (let ((name (file-truename--local-name filename)))
              (and name
@@ -1600,7 +1608,10 @@ the walk's to resolve after any link, as GNU resolves them."
         (t
          ;; Joined without `file-name-as-directory', which asks for a file
          ;; name handler too: the caller asks once, of the joined name.
-         (let ((dir (cond ((string-prefix-p "/" default-directory) default-directory)
+         (let ((dir (cond ((or (string-prefix-p "/" default-directory)
+                              (and (eq system-type 'windows-nt)
+                                   (string-match-p "\\`[a-zA-Z]:/" default-directory)))
+                          default-directory)
                           ;; `~' alone reads HOME, as `expand-file-name' does
                           ;; when HOME is an absolute name already normal.
                           ((and (or (string-prefix-p "~/" default-directory)
@@ -1631,7 +1642,9 @@ PREV-DIRS as `file-truename' takes them."
     ;; `w32-long-file-name' - this returns the exact name of a file as
     ;; it is stored on disk (expanding short name aliases with the full
     ;; name in the process).
-    (if (eq system-type 'windows-nt)
+    ;; Romacs has no `w32-long-file-name': its native walk above gives
+    ;; the name as it is on the disk.
+    (if (and (eq system-type 'windows-nt) (fboundp 'w32-long-file-name))
 	(unless (string-match "[[*?]" filename)
 	  ;; If filename exists, use its long name.  If it doesn't
 	  ;; exist, the recursion below on the directory of filename

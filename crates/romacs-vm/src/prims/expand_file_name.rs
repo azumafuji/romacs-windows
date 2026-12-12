@@ -43,7 +43,23 @@ fn recurse(cx: &mut Leaf<'_>, name: Value, default: Value, then: crate::prim::Th
     Ok(Step::Call { f, args: vec![name, default], then, saved })
 }
 
-fn root(cx: &mut Leaf<'_>) -> Value { cx.make_string(b"/".to_vec(), false) }
+/// The root a directory that is no string stands for: `/`; on Windows the
+/// root of the directory Romacs started in, as GNU reads the process's
+/// drive there, else `/`, which names no file.
+fn root(cx: &mut Leaf<'_>) -> Value {
+    let root = match crate::environment::startup_directory() {
+        Some(dir) if cfg!(windows) => [&dir[..crate::host::file_names::root_length(dir)], b"/"].concat(),
+        _ => b"/".to_vec(),
+    };
+    cx.make_string(root, false)
+}
+
+/// Whether NAME is absolute whatever directory it is read in, as a
+/// default directory must be: it begins with `/'; on Windows it has a
+/// drive or a share (`file_names::rooted`), as `/x` and `c:x` have not.
+pub(super) fn rooted(name: &[u8]) -> bool {
+    if cfg!(windows) { crate::host::file_names::rooted(name) } else { name.first() == Some(&b'/') }
+}
 
 defsubr! { name = "expand-file-name", gnu = "fileio.c:994", effect = Global,
 fn expand_file_name(cx, name: Value; optional default_directory: Value) -> Step {
@@ -54,14 +70,14 @@ fn expand_file_name(cx, name: Value; optional default_directory: Value) -> Step 
         if let Some(dir) = unread_directory(cx, name)? { return finish(cx, name, dir, true); }
         let dir = var(cx, "default-directory")?;
         if stringp(cx, dir) {
-            if cx.string_bytes(dir)?.first() == Some(&b'/') {
+            if rooted(&cx.string_bytes(dir)?) {
                 check_name(cx, dir)?;
                 default = dir;
             } else {
                 // A relative or `~' buffer directory expands against an
                 // absolute invocation-directory, else the root.
                 let invocation = var(cx, "invocation-directory")?;
-                let absdir = if stringp(cx, invocation) && cx.string_bytes(invocation)?.first() == Some(&b'/') {
+                let absdir = if stringp(cx, invocation) && rooted(&cx.string_bytes(invocation)?) {
                     invocation
                 } else { root(cx) };
                 return recurse(cx, dir, absdir, with_default, vec![name]);
@@ -83,7 +99,7 @@ fn unread_directory(cx: &mut Leaf<'_>, name: Value) -> std::result::Result<Optio
     let dir = cx.untracked_variable("default-directory")?;
     if !stringp(cx, dir) { return Ok(None); }
     let bytes = cx.string_bytes(dir)?;
-    if bytes.first() != Some(&b'/') || !bytes.is_ascii() || bytes.contains(&0) { return Ok(None); }
+    if !rooted(&bytes) || !bytes.is_ascii() || bytes.contains(&0) { return Ok(None); }
     let operation = cx.intern("expand-file-name");
     Ok((find_file_name_handler(cx, dir, operation)? == Value::NIL).then_some(dir))
 }
@@ -94,7 +110,7 @@ fn with_default(cx: &mut Leaf<'_>, default: Value, saved: &[Value]) -> Next {
     if let Some(call) = handled(cx, default, name, default)? { return call; }
     // A relative DEFAULT-DIRECTORY is itself expanded first; the EQ test
     // avoids infinite recursion.
-    if !cx.eq(default, name) && cx.string_bytes(default)?.first() != Some(&b'/') {
+    if !cx.eq(default, name) && !rooted(&cx.string_bytes(default)?) {
         return recurse(cx, default, Value::NIL, reexpanded, vec![name]);
     }
     finish(cx, name, default, false)
@@ -145,11 +161,13 @@ fn canonical_value(cx: &mut Leaf<'_>, name: Value, default: Value) -> std::resul
             multibyte = true;
         }
     }
-    let home = if nm.first() == Some(&b'~') && matches!(nm.get(1), None | Some(b'/')) {
+    let home_next = |c: Option<&u8>| matches!(c, None | Some(b'/')) || (cfg!(windows) && c == Some(&b'\\'));
+    let home = if nm.first() == Some(&b'~') && home_next(nm.get(1)) {
         let home = home_directory(cx)?;
         Some(home_bytes(cx, home, &mut multibyte)?)
     } else { None };
-    Ok(match canonical(nm, dir, home.as_deref(), &mut |name| user_home(cx, name)) {
+    let rules = if cfg!(windows) { crate::host::file_names::expand } else { canonical };
+    Ok(match rules(nm, dir, home.as_deref(), &mut |name| user_home(cx, name)) {
         None => (name, true),
         // GNU would make an ill-formed multibyte string here, from a
         // multibyte HOME and a unibyte non-ASCII NAME.
@@ -167,6 +185,7 @@ fn canonical_value(cx: &mut Leaf<'_>, name: Value, default: Value) -> std::resul
 /// Emacs started in (emacs_wd, environment::startup_directory), as
 /// splice_dir_file joins them.
 pub(crate) fn home_directory(cx: &mut Leaf<'_>) -> std::result::Result<Vec<u8>, Fault> {
+    if cfg!(windows) { return windows_home(cx); }
     let c_string = |mut bytes: Vec<u8>| { if let Some(nul) = bytes.iter().position(|&b| b == 0) { bytes.truncate(nul) } bytes };
     let home = match super::environment::egetenv(cx, "HOME")? {
         Some(home) => c_string(home),
@@ -191,6 +210,33 @@ pub(crate) fn home_directory(cx: &mut Leaf<'_>) -> std::result::Result<Vec<u8>, 
     if spliced.last().is_some_and(|&b| b != b'/') { spliced.push(b'/'); }
     spliced.extend_from_slice(&home);
     Ok(spliced)
+}
+
+/// The home directory on Windows: HOME when it is set and not empty, else
+/// USERPROFILE, written as Lisp writes names. Either must name a drive's
+/// or a share's directory: a HOME that is set to anything else is an
+/// error, as no other home would be the one meant, and so is no home.
+fn windows_home(cx: &mut Leaf<'_>) -> std::result::Result<Vec<u8>, Fault> {
+    use crate::host::file_names::{Kind, kind, lisp_form};
+    let home = super::environment::egetenv(cx, "HOME")?.filter(|home| !home.is_empty());
+    let (variable, value) = match home {
+        Some(home) => ("HOME", Some(home)),
+        None => ("USERPROFILE", super::environment::egetenv(cx, "USERPROFILE")?.filter(|home| !home.is_empty())),
+    };
+    let Some(value) = value else {
+        return Err(Fault::Error("Neither HOME nor USERPROFILE names a home directory".into()));
+    };
+    if value.contains(&0) || !matches!(kind(&value), Kind::Drive | Kind::Unc | Kind::VerbatimDrive | Kind::VerbatimUnc) {
+        return Err(Fault::Error(format!("{variable} is not an absolute Windows directory: {}", String::from_utf8_lossy(&value))));
+    }
+    Ok(lisp_form(&value))
+}
+
+/// Whether LOGIN is this user's own login, the only one Windows names a
+/// home for here, as GNU's `getpwnam` there knows no other.
+#[cfg(windows)]
+pub(super) fn own_login(login: &[u8]) -> bool {
+    !login.is_empty() && crate::host::own_account().is_ok_and(|account| account.name.as_bytes().eq_ignore_ascii_case(login))
 }
 
 /// fileio.c:1395: HOME's bytes as build_string makes them, decoded with
@@ -234,7 +280,15 @@ fn well_formed(mut bytes: &[u8]) -> bool {
     true
 }
 
+/// GNU `user_homedir`: the absolute home of login NAME, on Windows only
+/// this user's own (`own_login`).
+#[cfg(windows)]
+fn user_home(cx: &mut Leaf<'_>, name: &[u8]) -> Option<Vec<u8>> {
+    own_login(name).then(|| home_directory(cx).ok()).flatten()
+}
+
 /// GNU user_homedir: the absolute home of login NAME.
+#[cfg(unix)]
 fn user_home(cx: &mut Leaf<'_>, name: &[u8]) -> Option<Vec<u8>> {
     if name.is_empty() { return None; }
     let home = cx.account_by_name(std::str::from_utf8(name).ok()?)?.home?;

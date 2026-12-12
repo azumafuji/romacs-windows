@@ -84,12 +84,15 @@ fn env_find(cx, env: Value, variable: Value) {
 /// What entry BYTES gives NAME: `Some(None)` for a bare NAME (unset),
 /// `Some(Some(VALUE))` for NAME=VALUE, None for another variable.  The
 /// byte after NAME is tested before the compare, as GNU's `getenv_internal_1`.
+/// On Windows names are the same whatever the case of their ASCII letters,
+/// as Windows and GNU's `getenv_internal_1` there compare them.
 #[inline]
 fn entry_value<'a>(bytes: &'a [u8], name: &[u8]) -> Option<Option<&'a [u8]>> {
     let n = name.len();
+    let same = |key: &[u8]| if cfg!(windows) { key.eq_ignore_ascii_case(name) } else { key == name };
     match bytes.get(n) {
-        None if bytes == name => Some(None),
-        Some(b'=') if &bytes[..n] == name => Some(Some(&bytes[n + 1..])),
+        None if same(bytes) => Some(None),
+        Some(b'=') if same(&bytes[..n]) => Some(Some(&bytes[n + 1..])),
         _ => None,
     }
 }

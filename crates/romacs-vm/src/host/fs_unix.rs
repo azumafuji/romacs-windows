@@ -73,6 +73,12 @@ pub(super) fn clone_file(dest: &File, source: &File) -> bool {
     false
 }
 
+/// Unix makes any name a path can hold.
+#[expect(clippy::unnecessary_wraps, reason = "Windows refuses some names")]
+pub(super) fn creatable(_: &Path) -> io::Result<()> {
+    Ok(())
+}
+
 pub(super) fn create_dir(path: &Path, mode: u32) -> io::Result<()> {
     use std::os::unix::fs::DirBuilderExt;
     std::fs::DirBuilder::new().mode(mode).create(path)

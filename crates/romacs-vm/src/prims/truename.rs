@@ -9,10 +9,12 @@
 //! or ending in a slash (it keeps them), a NUL, and a name or target that
 //! is not UTF-8 text.
 use super::{Step, Value};
+#[cfg(unix)]
 use std::os::unix::ffi::OsStrExt;
 
 /// The most links a walk follows before it leaves the name to the Lisp
 /// algorithm.
+#[cfg(unix)]
 const MOST_LINKS: usize = 3;
 /// GNU's budget of loop steps (COUNTER), shared by its levels. A level
 /// costs a step per pass, and each link starts its level again, walking the
@@ -20,6 +22,7 @@ const MOST_LINKS: usize = 3;
 /// (COMPONENTS + 1) steps, the name's components and every target's seen
 /// together. A walk that might spend more is GNU's to answer, its error
 /// included.
+#[cfg(unix)]
 const GNU_STEPS: usize = 100;
 
 defsubr! { name = "romacs--file-truename-local", gnu = "files.el:1393", effect = Global,
@@ -32,6 +35,13 @@ fn file_truename_local(cx, filename: Value) -> Step {
         if view.multibyte { std::str::from_utf8(view.bytes).is_ok() } else { view.bytes.is_ascii() }
     };
     let path = super::fileio::file_name_bytes(cx, filename)?;
+    #[cfg(windows)]
+    {
+        let _ = text;
+        Ok(Step::Done(windows_truename(&path).map_or(Value::NIL, |name| super::fileio::file_name_value(cx, &name))))
+    }
+    #[cfg(unix)]
+    {
     if !text || path.first() != Some(&b'/') {
         return Ok(Step::Done(Value::NIL));
     }
@@ -50,15 +60,18 @@ fn file_truename_local(cx, filename: Value) -> Step {
             cx.cons(true_name, list)
         }
     }))
+    }
 }}
 
 /// The link target of the host path P, or None when P names no link.
+#[cfg(unix)]
 fn read_link(p: &[u8]) -> Option<Vec<u8>> {
     crate::host::read_link(std::ffi::OsStr::from_bytes(p)).ok().map(|t| t.as_os_str().as_bytes().to_vec())
 }
 
 /// A walk's answer: the true name, and the name each followed link made,
 /// its target spliced in where the link stood.
+#[cfg(unix)]
 #[derive(Debug, PartialEq)]
 struct Walk {
     true_name: Vec<u8>,
@@ -67,6 +80,7 @@ struct Walk {
 
 /// The true name of the absolute PATH, LINK giving each name's link
 /// target; None when the walk is left to the Lisp algorithm.
+#[cfg(unix)]
 fn truename(path: &[u8], link: impl Fn(&[u8]) -> Option<Vec<u8>>) -> Option<Walk> {
     if path.starts_with(b"//") || path.contains(&0) || std::str::from_utf8(path).is_err() {
         return None;
@@ -116,6 +130,7 @@ fn truename(path: &[u8], link: impl Fn(&[u8]) -> Option<Vec<u8>>) -> Option<Walk
 }
 
 /// NAME joined under the directory RESOLVED.
+#[cfg(unix)]
 fn joined(resolved: &[u8], name: &[u8]) -> Vec<u8> {
     let mut out = resolved.to_vec();
     if out.last() != Some(&b'/') {
@@ -126,11 +141,13 @@ fn joined(resolved: &[u8], name: &[u8]) -> Vec<u8> {
 }
 
 /// PATH's non-empty components, in order.
+#[cfg(unix)]
 fn components(path: &[u8]) -> impl DoubleEndedIterator<Item = Vec<u8>> + '_ {
     path.split(|&b| b == b'/').filter(|part| !part.is_empty()).map(<[u8]>::to_vec)
 }
 
 /// RESOLVED, a true name, made its parent; the root is its own parent.
+#[cfg(unix)]
 fn parent(resolved: &mut Vec<u8>) {
     match resolved.iter().rposition(|&b| b == b'/') {
         Some(0) | None => resolved.truncate(1),
@@ -138,7 +155,38 @@ fn parent(resolved: &mut Vec<u8>) {
     }
 }
 
-#[cfg(test)]
+/// The true name of the absolute Windows name NAME, Lisp's bytes: the
+/// longest part of it that exists, as Windows names it on its disk once
+/// links are followed (the spelling of each part and long names for short
+/// ones), and the rest as written. None when NAME is not a drive's or a
+/// share's, or not even its root is there.
+#[cfg(windows)]
+fn windows_truename(name: &[u8]) -> Option<Vec<u8>> {
+    use crate::host::file_names::{Kind, expand, kind, root_length};
+    if !matches!(kind(name), Kind::Drive | Kind::Unc) { return None; }
+    let name = expand(name, b"", None, &mut |_| None).unwrap_or_else(|| name.to_vec());
+    let root = root_length(&name);
+    let closed = name.len() > root + 1 && name.last() == Some(&b'/');
+    let mut known = if closed { name[..name.len() - 1].to_vec() } else { name };
+    let mut rest: Vec<Vec<u8>> = Vec::new();
+    loop {
+        if let Some(found) = crate::host::file_path(known.clone()).ok().and_then(|path| crate::host::canonicalize(path).ok()) {
+            let mut out = crate::host::lisp_name(found.as_os_str());
+            for part in rest.iter().rev() {
+                if out.last() != Some(&b'/') { out.push(b'/'); }
+                out.extend_from_slice(part);
+            }
+            if closed && out.last() != Some(&b'/') { out.push(b'/'); }
+            return Some(out);
+        }
+        if known.len() <= root + 1 { return None; }
+        let cut = known.iter().rposition(|&b| b == b'/')?;
+        rest.push(known[cut + 1..].to_vec());
+        known.truncate(if cut == root { cut + 1 } else { cut });
+    }
+}
+
+#[cfg(all(test, unix))]
 mod tests {
     use super::truename;
 

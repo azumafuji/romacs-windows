@@ -29,7 +29,15 @@ it was in, as text; nil when it loaded.")
 when it names an absolute directory, else under ~/.config."
   (let ((config (getenv-internal "XDG_CONFIG_HOME")))
     (file-name-as-directory
-     (expand-file-name "romacs" (if (and config (string-prefix-p "/" config)) config "~/.config")))))
+     (expand-file-name "romacs" (if (and config (romacs-init--absolute-p config)) config "~/.config")))))
+
+(defun romacs-init--absolute-p (name)
+  "Whether NAME is absolute as Rust's `Path::is_absolute' tells, as the GUI
+reads XDG_CONFIG_HOME (crates/romacs-vm-gui/src/user_init.rs): beginning with
+/, and on Windows with a drive and a separator, or with two separators."
+  (if (eq system-type 'windows-nt)
+      (string-match-p "\\`\\(?:[a-zA-Z]:[/\\\\]\\|[/\\\\][/\\\\]\\)" name)
+    (string-prefix-p "/" name)))
 
 (defun romacs-init-load (file)
   "Load the user's init FILE: nil when it loaded, else the error that

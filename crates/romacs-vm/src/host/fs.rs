@@ -2,7 +2,7 @@
 //! file write effects: what is recorded, refused and counted of each. How
 //! it is asked is its system's side's (`fs_unix.rs`, `fs_windows.rs`).
 use serde_json::{Value as Json, json};
-use std::ffi::{CStr, OsStr, OsString};
+use std::ffi::{CStr, OsString};
 use std::fs::{File, FileType, Metadata};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -25,7 +25,7 @@ pub use side::{OpenOptions, inotify_add_watch, inotify_init, inotify_read, inoti
 #[cfg(unix)]
 pub use side::{directory_flags, filesystem_type, open_child_input, posix_acl, random_source, set_posix_acl};
 #[cfg(windows)]
-pub use side::{NO_FOLLOW, access_rules, set_access_rules, set_umask, umask};
+pub use side::{NO_FOLLOW, access_rules, case_sensitive, set_access_rules, set_umask, umask};
 #[cfg(windows)]
 pub(super) use side::is;
 pub(super) use side::stat_facts;
@@ -190,11 +190,11 @@ pub fn open_input(path: impl AsRef<Path>, flags: i32) -> io::Result<Input> {
 /// authinfo or netrc file (auth-source's defaults and their variants, a
 /// `.gpg' one too), a file in a password-store tree, or in a GnuPG home.
 fn credential_path(path: &Path) -> bool {
-    let name = path.file_name().map_or(&b""[..], OsStr::as_encoded_bytes);
-    let bare = name.strip_prefix(b".").or_else(|| name.strip_prefix(b"_")).unwrap_or(name);
+    let name = path.file_name().map(super::os_bytes).unwrap_or_default();
+    let bare = name.strip_prefix(b".").or_else(|| name.strip_prefix(b"_")).unwrap_or(&name);
     let file = [&b"authinfo"[..], b"netrc"].iter()
         .any(|stem| bare.strip_prefix(*stem).is_some_and(|rest| rest.is_empty() || rest[0] == b'.'));
-    let tree = path.components().any(|c| matches!(c.as_os_str().as_encoded_bytes(), b".password-store" | b"password-store" | b".gnupg"));
+    let tree = path.components().any(|c| matches!(&super::os_bytes(c.as_os_str())[..], b".password-store" | b"password-store" | b".gnupg"));
     // The GnuPG home a credential read is under: no Lisp value depends on it.
     let gnupg = std::env::var_os("GNUPGHOME").is_some_and(|home| !home.is_empty() && path.starts_with(home));
     file || tree || gnupg
@@ -528,6 +528,7 @@ pub fn rename(from: impl AsRef<Path>, to: impl AsRef<Path>) -> io::Result<()> {
     wrote(from.as_ref());
     wrote(to.as_ref());
     gate(|| format!("rename {} {}", bytes(from.as_ref()), bytes(to.as_ref())))?;
+    side::creatable(to.as_ref())?;
     crate::host_calls::counted("rename", || std::fs::rename(&from, &to))
 }
 
@@ -571,6 +572,7 @@ pub fn create_dir_all(path: impl AsRef<Path>) -> io::Result<()> {
 pub fn hard_link(original: impl AsRef<Path>, link: impl AsRef<Path>) -> io::Result<()> {
     wrote(link.as_ref());
     gate(|| format!("link {}", bytes(link.as_ref())))?;
+    side::creatable(link.as_ref())?;
     crate::host_calls::counted("link", || std::fs::hard_link(&original, &link))
 }
 
@@ -578,6 +580,7 @@ pub fn hard_link(original: impl AsRef<Path>, link: impl AsRef<Path>) -> io::Resu
 pub fn symlink(target: impl AsRef<Path>, link: impl AsRef<Path>) -> io::Result<()> {
     wrote(link.as_ref());
     gate(|| format!("symlink {}", bytes(link.as_ref())))?;
+    side::creatable(link.as_ref())?;
     crate::host_calls::counted("symlink", || side::symlink(target.as_ref(), link.as_ref()))
 }
 
@@ -607,6 +610,7 @@ pub fn chmod(path: &CStr, mode: u32, nofollow: bool) -> io::Result<()> {
 pub fn rename_noreplace(from: &CStr, to: &CStr) -> io::Result<()> {
     wrote(&side::named(to)?);
     gate(|| format!("rename {}", String::from_utf8_lossy(to.to_bytes())))?;
+    side::creatable(&side::named(to)?)?;
     crate::host_calls::counted("rename", || side::rename_noreplace(from, to))
 }
 

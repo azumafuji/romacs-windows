@@ -1865,8 +1865,9 @@ The default status is as follows:
 
   (set-default-coding-systems nil)
   (setq default-sendmail-coding-system 'utf-8)
-  (setq default-file-name-coding-system (if (memq system-type
-                                                  '(windows-nt ms-dos))
+  ;; Romacs names files on Windows in UTF-8 (WTF-8 for what is no
+  ;; Unicode), as on other systems: Latin-1 would lose most names.
+  (setq default-file-name-coding-system (if (eq system-type 'ms-dos)
                                             'iso-latin-1-unix
                                           'utf-8-unix))
   ;; Preserve eol-type from existing default-process-coding-systems.
@@ -2086,7 +2087,9 @@ See `set-language-info-alist' for use in programs."
 	 (eol-type
           (coding-system-eol-type
            (or (default-value 'buffer-file-coding-system)
-               (if (memq system-type '(windows-nt ms-dos)) 'dos 'unix)))))
+               ;; Romacs writes new files with LF on Windows too; a
+               ;; file read keeps the line ends it has.
+               (if (eq system-type 'ms-dos) 'dos 'unix)))))
     (when priority
       (set-default-coding-systems
        (if (memq eol-type '(0 1 2 unix dos mac))

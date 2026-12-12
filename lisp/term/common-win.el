@@ -396,7 +396,9 @@ the operating system.")
       x-colors
     (or frame (setq frame (selected-frame)))
     (let (defined-colors)
-      (dolist (this-color (if (eq system-type 'windows-nt)
+      ;; The w32 window system's own colour table, where it is there: an
+      ;; Emacs on Windows need not have that window system.
+      (dolist (this-color (if (and (eq system-type 'windows-nt) (boundp 'w32-color-map))
 			      (or (mapcar 'car w32-color-map) x-colors)
 			    x-colors))
 	(and (color-supported-p this-color frame t)

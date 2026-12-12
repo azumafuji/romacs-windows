@@ -7,11 +7,10 @@ impl Leaf<'_> {
     /// The directory a relative charset map name expands against:
     /// `default-directory', else the working directory.
     fn charset_map_base(&mut self) -> std::result::Result<std::path::PathBuf, Fault> {
-        use std::os::unix::ffi::OsStringExt;
         let default_symbol = self.intern("default-directory");
         let default = self.variable_value(default_symbol)?.unwrap_or(Value::NIL);
         if matches!(self.kind(default), Kind::String | Kind::Bytes) {
-            return Ok(std::path::PathBuf::from(std::ffi::OsString::from_vec(self.string_view(default)?.bytes().to_vec())));
+            return crate::host::file_path(self.string_view(default)?.bytes().to_vec()).map_err(|e| Fault::Error(e.to_string()));
         }
         crate::host::current_dir().map_err(|e| Fault::Error(e.to_string()))
     }
@@ -21,7 +20,7 @@ impl Leaf<'_> {
         self.vm.declare_special_name("charset-map-path");
         if self.vm.var(slot) == Value::UNBOUND {
             let directory = crate::host::runtime_root().join("etc/charsets");
-            let path = self.string(&directory.to_string_lossy());
+            let path = self.vm.file_name_string(crate::host::lisp_name(directory.as_os_str()));
             let paths = self.cons(path, Value::NIL);
             self.vm.set_var(slot, paths);
         }
@@ -29,13 +28,12 @@ impl Leaf<'_> {
     }
     fn charset_map_entries(&mut self, map: Value, min: u32, max: u32) -> std::result::Result<Vec<crate::charset::map::Entry>, Fault> {
         if matches!(self.kind(map), Kind::String | Kind::Bytes) {
-            use std::os::unix::ffi::OsStringExt;
-            let filename = std::ffi::OsString::from_vec(self.string_view(map)?.bytes().to_vec());
+            let filename = crate::host::file_path(self.string_view(map)?.bytes().to_vec()).map_err(|e| Fault::Error(e.to_string()))?.into_os_string();
             let mut tail = self.charset_map_path();
             let mut directories = Vec::new();
             while let Some((head, rest)) = self.pair(tail) {
                 if head == Value::NIL { directories.push(std::path::PathBuf::new()); }
-                else { directories.push(std::path::PathBuf::from(std::ffi::OsString::from_vec(self.string_view(head)?.bytes().to_vec()))); }
+                else { directories.push(crate::host::file_path(self.string_view(head)?.bytes().to_vec()).map_err(|e| Fault::Error(e.to_string()))?); }
                 tail = rest;
             }
             if std::path::Path::new(&filename).is_absolute() { directories = vec![std::path::PathBuf::new()]; }

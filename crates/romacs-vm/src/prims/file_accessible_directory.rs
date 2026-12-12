@@ -11,6 +11,13 @@ fn file_accessible_directory_p(cx, filename: Value) -> Step {
 
 fn accessible_expanded(cx: &mut Leaf<'_>, expanded: Value, _: &[Value]) -> Next {
     if let Some(call) = super::fileio::handler(cx, expanded, "file-accessible-directory-p", vec![expanded])? { return call; }
+    if cfg!(windows) {
+        // The name as Windows is given it (`file_name_path'), which has no
+        // `/.': whether it is a directory. Which rights make one accessible
+        // there is not asked yet.
+        let path = super::fileio::file_name_path(cx, expanded)?;
+        return Ok(Step::Done(if crate::host::probe(crate::host::Probe::IsDir, &path) { Value::TRUE } else { Value::NIL }));
+    }
     let path = cx.string_text(expanded)?;
     // GNU appends /./ before checking existence. The kernel must traverse the
     // directory, enforcing search permission without requiring read access.

@@ -30,7 +30,8 @@ impl Leaf<'_> {
     }
 }
 
+/// PATH as the C string the host's path calls take: Lisp's bytes for it,
+/// which they read back (`host::lisp_name`).
 fn c_path(path: &std::ffi::OsStr) -> std::io::Result<std::ffi::CString> {
-    use std::os::unix::ffi::OsStrExt;
-    std::ffi::CString::new(path.as_bytes()).map_err(|_| std::io::Error::from_raw_os_error(libc::EINVAL))
+    std::ffi::CString::new(crate::host::lisp_name(path)).map_err(|_| std::io::Error::from_raw_os_error(libc::EINVAL))
 }

@@ -6,7 +6,7 @@
 use std::fs::{File, OpenOptions};
 use std::io;
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
-use std::os::windows::ffi::OsStringExt;
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
 use windows_sys::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, ERROR_NO_TOKEN, HANDLE, LocalFree};
@@ -413,6 +413,7 @@ impl std::ops::Deref for HeldDir {
 /// `PermissionDenied`, with why, when it is none of these; the calls' own.
 // HOST(acquisition): opens a directory, held until it is dropped
 pub fn hold_private_dir(dir: &Path) -> io::Result<HeldDir> {
+    on_disk(dir)?;
     let held = OpenOptions::new()
         // The rights to read and write it are what makes the sharing count:
         // a handle that only asks of it keeps nobody from renaming it.
@@ -455,9 +456,15 @@ const HELD: &[u8] = br"\\?\Volume{";
 /// Whether the open FILE is the one PATH says, when PATH begins at a held
 /// directory: an error when a link on the way led elsewhere. While FILE is
 /// open its directory is not empty, so that none comes there after.
+///
+/// The paths are compared exactly: a directory may tell names apart by
+/// case, and there `sub` and `SUB` are two places. A path held names are
+/// joined to comes from Windows (`own_path`) and the names are Romacs's
+/// own, so a difference in case alone is refused, never taken for the
+/// same file.
 // HOST(pure): a stat, a listing or a path query
 pub(in super::super) fn placed(file: &File, path: &Path) -> io::Result<()> {
-    if !path.as_os_str().as_encoded_bytes().starts_with(HELD) || own_path(file)?.as_os_str().eq_ignore_ascii_case(path.as_os_str()) {
+    if !crate::host::os_bytes(path.as_os_str()).starts_with(HELD) || own_path(file)?.as_os_str() == path.as_os_str() {
         return Ok(());
     }
     Err(io::Error::new(io::ErrorKind::PermissionDenied, "not in the directory that was checked (a link?)"))
@@ -472,6 +479,7 @@ pub(in super::super) fn placed(file: &File, path: &Path) -> io::Result<()> {
 // HOST(acquisition): makes a file or directory name
 pub(in super::super) fn make_private(path: &Path, rights: u32, share: u32) -> io::Result<File> {
     use super::super::sys;
+    on_disk(path)?;
     let file = sys::create_new(path, rights | READ_CONTROL | DELETE, share, &mut private_rules(false)?)?;
     if let Err(why) = private(&file).and_then(|()| placed(&file, path)) {
         let _ = sys::delete(&file);
@@ -491,8 +499,24 @@ pub(in super::super) fn make_private(path: &Path, rights: u32, share: u32) -> io
 /// left, and the error says what is wrong with it.
 // HOST(acquisition): makes a file or directory name
 pub(in super::super) fn make_private_dir(path: &Path) -> io::Result<()> {
+    on_disk(path)?;
     super::super::sys::create_dir(path, &mut private_rules(true)?)?;
     private_dir_at(path)
+}
+
+/// An error unless PATH names a file on a disk: a drive's, a share's or a
+/// held volume's path, or a relative one, with no stream (`name:stream`)
+/// and no device. Private files are only ever such files.
+fn on_disk(path: &Path) -> io::Result<()> {
+    use crate::host::file_names::{Kind, forward, kind, root_length, wtf8};
+    let name = forward(&wtf8(&path.as_os_str().encode_wide().collect::<Vec<_>>()));
+    let plain = match kind(&name) {
+        Kind::Device => name.starts_with(b"//?/Volume{"),
+        Kind::Drive | Kind::Unc | Kind::VerbatimDrive | Kind::VerbatimUnc | Kind::Relative => true,
+        Kind::DriveRelative | Kind::RootRelative | Kind::Home => false,
+    };
+    if plain && !name[root_length(&name)..].contains(&b':') { return Ok(()); }
+    Err(io::Error::new(io::ErrorKind::PermissionDenied, "a private file is only made on a disk, with no stream and no device"))
 }
 
 /// Whether the directory at PATH is a directory itself, this user's alone,

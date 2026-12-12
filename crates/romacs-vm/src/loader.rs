@@ -189,7 +189,7 @@ impl Vm {
     pub fn set_load_path(&mut self, paths: &[PathBuf]) -> Result<()> {
         let values = paths
             .iter()
-            .map(|p| self.literal(&Form::String(p.to_string_lossy().into_owned())))
+            .map(|p| self.literal(&Form::String(crate::host::exact_text(p.as_os_str())?)))
             .collect::<Result<Vec<_>>>()?;
         let value = self.list_value(&values);
         let slot = self.slot("load-path");
@@ -579,9 +579,9 @@ impl Vm {
         // signals (error "Recursive load" FILE . LOADS-IN-PROGRESS).
         if self.loader.active.iter().filter(|active| **active == path).count() > 3 {
             let text = |vm: &mut Self, s: String| vm.literal(&Form::String(s));
-            let mut data = vec![text(self, "Recursive load".into())?, text(self, path.to_string_lossy().into_owned())?];
+            let mut data = vec![text(self, "Recursive load".into())?, text(self, crate::host::lisp_text(path.as_os_str()))?];
             for active in self.loader.active.clone().iter().rev() {
-                data.push(text(self, active.to_string_lossy().into_owned())?);
+                data.push(text(self, crate::host::lisp_text(active.as_os_str()))?);
             }
             let condition = self.intern("error");
             let data = self.list_value(&data);
@@ -951,7 +951,7 @@ fn eval_file_forms<'b>(m: &mut Mx<'_, 'b, Vm>, mut gc: Gc<'_, 'b>, path: &Path, 
         counted = at + begin;
         let step = m.leaf((step_file, ordinal, at + begin, line), |vm, (file, ordinal, byte, line)| vm.loader.enter_step(file, ordinal, byte, line));
         let site = crate::host::enter_site(|| crate::host::Site {
-            file: path.to_string_lossy().into_owned(), line,
+            file: crate::host::lisp_text(path.as_os_str()), line,
             head: form_source().trim_start().lines().next().unwrap_or("").chars().take(80).collect(),
         });
         let evaluated = eval_toplevel(m, gc.by_ref(), (&form, 0), true, 0, out);
@@ -1345,7 +1345,7 @@ fn expanded_path(path: &Path) -> Result<String> {
             other => parts.push(other),
         }
     }
-    Ok(parts.iter().collect::<std::path::PathBuf>().to_string_lossy().into_owned())
+    crate::host::exact_text(parts.iter().collect::<std::path::PathBuf>().as_os_str())
 }
 /// Source text as GNU internal multibyte bytes, or None when it names no
 /// coding system and is not UTF-8, so the coding priority must decide.

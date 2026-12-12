@@ -39,9 +39,8 @@ fn find_buffer_visiting(cx, filename: Value) -> Step {
     let Some(expanded) = super::expand_file_name::expand(cx, filename, Value::NIL)? else { return lisp(cx) };
     // Visits are compared as host bytes (ENCODE_FILE): a raw-named visit
     // is found by its raw name.
-    use std::os::unix::ffi::OsStrExt;
+    let bytes = super::fileio::file_name_bytes(cx, expanded)?;
     let path = super::fileio::file_name_path(cx, expanded)?;
-    let bytes = path.as_os_str().as_bytes().to_vec();
     if selected(cx, expanded, "get-file-buffer")? { return lisp(cx); }
     let visits = cx.file_visits();
     if let Some((buffer, _, _, _)) = visits.iter().find(|(_, name, _, _)| *name == bytes) {
@@ -49,15 +48,17 @@ fn find_buffer_visiting(cx, filename: Value) -> Step {
     }
     if selected(cx, expanded, "file-truename")? { return lisp(cx); }
     // GNU files.el checks the saved truename before the inode fallback.
-    let truename = crate::host::canonicalize(&path).unwrap_or_else(|_| path.clone());
-    let true_value = super::fileio::file_name_value(cx, truename.as_os_str().as_bytes());
+    let truename = crate::host::lisp_name(crate::host::canonicalize(&path).unwrap_or_else(|_| path.clone()).as_os_str());
+    let true_value = super::fileio::file_name_value(cx, &truename);
     for operation in ["file-truename", "abbreviate-file-name", "file-attributes"] {
         if selected(cx, true_value, operation)? { return lisp(cx); }
     }
-    let as_path = |bytes: &[u8]| std::path::PathBuf::from(std::ffi::OsStr::from_bytes(bytes));
+    // A visit's name as the host path, and its true name as Lisp's bytes.
+    let as_path = |bytes: &[u8]| crate::host::file_path(bytes.to_vec()).ok();
+    let true_of = |bytes: &[u8]| as_path(bytes).and_then(|path| crate::host::canonicalize(path).ok())
+        .map_or_else(|| bytes.to_vec(), |path| crate::host::lisp_name(path.as_os_str()));
     if let Some((buffer, _, _, _)) = visits.iter().find(|(_, name, _, saved)| {
-        saved.as_deref().map(as_path) == Some(truename.clone())
-            && crate::host::canonicalize(as_path(name)).unwrap_or_else(|_| as_path(name)) == truename
+        saved.as_deref() == Some(&truename[..]) && true_of(name) == truename
     }) {
         return Ok(Step::Done(*buffer));
     }
@@ -67,7 +68,7 @@ fn find_buffer_visiting(cx, filename: Value) -> Step {
             let candidate = super::fileio::file_name_value(cx, &name);
             let saved = super::fileio::file_name_value(cx, saved.as_deref().unwrap_or(&name));
             if selected(cx, candidate, "file-exists-p")? || selected(cx, saved, "file-attributes")? { return lisp(cx); }
-            if crate::forwarded::file_identity(as_path(&name)) == identity { return Ok(Step::Done(buffer)); }
+            if as_path(&name).and_then(crate::forwarded::file_identity) == identity { return Ok(Step::Done(buffer)); }
         }
     }
     Ok(Step::Done(Value::NIL))

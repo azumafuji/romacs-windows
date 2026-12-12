@@ -25,6 +25,37 @@ fn directory_error(cx: &mut Leaf<'_>, operation: &str, path: Value, error: std::
     Fault::Signal(cx.intern(condition), data)
 }
 
+/// VALUE as the host path: a name with raw-byte characters names the file
+/// whose name has those bytes. On Windows a name no Windows file can have
+/// (`file_names::to_windows`) signals `file-error` with why, and never
+/// stands for another file.
+pub(super) fn host_path(cx: &mut Leaf<'_>, value: Value) -> std::result::Result<std::path::PathBuf, Fault> {
+    let bytes = super::fileio::file_name_bytes(cx, value)?;
+    crate::host::file_path(bytes).map_err(|why| {
+        let why = cx.string(&why.to_string());
+        let data = cx.cons(value, Value::NIL);
+        let data = cx.cons(why, data);
+        let what = cx.string("Invalid file name");
+        let data = cx.cons(what, data);
+        Fault::Signal(cx.intern("file-error"), data)
+    })
+}
+
+/// The directory a missing PATH would be made in, as GNU's
+/// `file-writable-p` asks of it: up to PATH's last slash; on Windows its
+/// parent.
+pub(super) fn containing(path: &std::path::Path) -> std::borrow::Cow<'_, std::path::Path> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let bytes = path.as_os_str().as_bytes();
+        let slash = bytes.iter().rposition(|&b| b == b'/').unwrap_or(0);
+        std::borrow::Cow::Borrowed(std::path::Path::new(std::ffi::OsStr::from_bytes(&bytes[..=slash])))
+    }
+    #[cfg(windows)]
+    { std::borrow::Cow::Borrowed(path.parent().unwrap_or(path)) }
+}
+
 /// File names decode as UTF-8 only; other file-name codings are refused.
 pub(super) fn utf8_file_names(cx: &mut Leaf<'_>, operation: &str) -> std::result::Result<(), Fault> {
     for variable in ["file-name-coding-system", "default-file-name-coding-system"] {
@@ -97,13 +128,12 @@ fn list_directory(cx: &mut Leaf<'_>, directory: Value, file: Value, saved: &[Val
         .into_iter().map(Ok).chain(entries.map(|entry| entry.map(|e| e.file_name())));
     // Materializing the iterator would read entries beyond COUNT; GNU stops
     // after the first additional matching entry.
-    let mut matched: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
+    let mut matched: Vec<(Vec<u8>, std::ffi::OsString)> = Vec::new();
     for name in names {
-        use std::os::unix::ffi::OsStrExt;
         let os_name = name.map_err(|e| directory_error(cx, "Reading directory", directory, e))?;
         // DECODE_FILE: a name that is not UTF-8 keeps its bytes as raw-byte
-        // characters.
-        let name = crate::text::octets_as_multibyte(os_name.as_bytes()).0;
+        // characters (on Windows a lone surrogate's WTF-8 bytes).
+        let name = crate::text::octets_as_multibyte(&crate::host::lisp_name(&os_name)).0;
         if pattern != Value::NIL {
             let value = cx.make_string(name.clone(), !name.is_ascii());
             if cx.string_match_case_sensitive_no_data(pattern, value)?.is_none() { continue; }
@@ -115,7 +145,7 @@ fn list_directory(cx: &mut Leaf<'_>, directory: Value, file: Value, saved: &[Val
             full.extend_from_slice(&name);
             full
         } else { name };
-        matched.push((shown, os_name.as_bytes().to_vec()));
+        matched.push((shown, os_name));
     }
     // Fsort with string-lessp: by character codes, raw bytes last.
     let chars = |bytes: &[u8]| crate::lstring::StrView { bytes, chars: 0, multibyte: true }.chars().collect::<Vec<_>>();
@@ -126,11 +156,7 @@ fn list_directory(cx: &mut Leaf<'_>, directory: Value, file: Value, saved: &[Val
         let mut value = cx.make_string(shown, multibyte);
         if attrs != Value::NIL {
             // dired.c file_attributes: fstatat on the directory's entry.
-            use std::os::unix::ffi::{OsStrExt, OsStringExt};
-            let mut entry = directory_file.as_os_str().as_bytes().to_vec();
-            entry.push(b'/');
-            entry.extend_from_slice(&os_name);
-            let attributes = super::savejourney::native_attributes(cx, &std::path::PathBuf::from(std::ffi::OsString::from_vec(entry)), id_format)?;
+            let attributes = super::savejourney::native_attributes(cx, &directory_file.join(&os_name), id_format)?;
             value = cx.cons(value, attributes);
         }
         result = cx.cons(value, result);
@@ -255,10 +281,12 @@ fn completion_candidates(cx: &mut Leaf<'_>, file: Value, path: &std::path::Path,
     // before decoding, as file_name_completion compares them.
     let prefix = cx.file_name_bytes(file)?;
     let prefix_chars = cx.string_view(file)?.chars;
-    use std::os::unix::ffi::OsStrExt;
-    let host_bytes = path.as_os_str().as_bytes();
-    let directory_file = if host_bytes == b"/" { host_bytes } else { host_bytes.strip_suffix(b"/").unwrap_or(host_bytes) };
-    let entries = crate::host::read_dir(std::path::Path::new(std::ffi::OsStr::from_bytes(directory_file))).map_err(|e| directory_error(cx, "Opening directory", directory, e))?;
+    let host_bytes = crate::host::lisp_name(path.as_os_str());
+    // A root keeps its slash: `/', and on Windows `c:/' and `//s/h/'.
+    let root = host_bytes == b"/" || (cfg!(windows) && crate::host::file_names::root_length(&host_bytes) + 1 >= host_bytes.len());
+    let directory_file = if root { &host_bytes[..] } else { host_bytes.strip_suffix(b"/").unwrap_or(&host_bytes) };
+    let entries = crate::host::file_path(directory_file.to_vec()).and_then(crate::host::read_dir)
+        .map_err(|e| directory_error(cx, "Opening directory", directory, e))?;
     // Rust omits the dot entries, which GNU sees first on Linux file systems.
     let dots = [".", ".."].map(|name| Ok((std::ffi::OsString::from(name), Some(true))));
     let entries = entries.map(|entry| entry.map(|e| (e.file_name(), e.file_type().ok().filter(|t| !std::fs::FileType::is_symlink(t)).as_ref().map(std::fs::FileType::is_dir))));
@@ -268,7 +296,7 @@ fn completion_candidates(cx: &mut Leaf<'_>, file: Value, path: &std::path::Path,
     let mut out = vec![];
     for entry in dots.into_iter().chain(entries) {
         let (name, directoryp) = entry.map_err(|e| directory_error(cx, "Reading directory", directory, e))?;
-        let os_name = std::os::unix::ffi::OsStringExt::into_vec(name);
+        let os_name = crate::host::lisp_name(&name);
         if os_name.len() < prefix.len() || (!fold && !os_name.starts_with(&prefix)) { continue; }
         // DECODE_FILE: a name that is not UTF-8 keeps its bytes as raw-byte
         // characters.
@@ -281,10 +309,10 @@ fn completion_candidates(cx: &mut Leaf<'_>, file: Value, path: &std::path::Path,
         // NAME/ resolves.
         let directoryp = directoryp.unwrap_or_else(|| {
             let mut probe = directory_file.to_vec();
-            probe.push(b'/');
+            if probe.last() != Some(&b'/') { probe.push(b'/'); }
             probe.extend_from_slice(&os_name);
             probe.push(b'/');
-            cx.filesave_access(std::ffi::OsStr::from_bytes(&probe), libc::F_OK).is_ok()
+            crate::host::file_path(probe).is_ok_and(|probe| cx.filesave_access(probe.as_os_str(), libc::F_OK).is_ok())
         });
         let matched = !regexps || {
             if matcher.is_none() {
@@ -390,6 +418,12 @@ fn strip_embedded_absolute(
     multibyte: bool,
 ) -> std::result::Result<Value, Fault> {
     let bytes = cx.string_bytes(filename)?;
+    if cfg!(windows) {
+        // As GNU there: `/' for `\', a small drive letter, then the search.
+        let shown = crate::host::file_names::lisp_form(&bytes);
+        let start = crate::host::file_names::embedded_start(&shown).map_err(|()| refusal("named-user embedded filename lookup"))?;
+        return Ok(if shown[start..] == bytes[..] { filename } else { cx.make_string(shown[start..].to_vec(), multibyte) });
+    }
     let mut start = 0;
     for i in 1..bytes.len() {
         if bytes[i - 1] != b'/' {
@@ -417,26 +451,36 @@ fn file_name_absolute_p(cx, filename: Value) {
 }}
 
 /// GNU file_name_absolute_p: NAME starts with `/', `~' alone or before a
-/// slash, or `~' and a login with an absolute home.
+/// slash, or `~' and a login with an absolute home. On Windows also with
+/// `\\` or a drive and a separator (`file_names::absolute`), not `c:x`.
 pub(super) fn absolute(cx: &mut Leaf<'_>, name: &[u8]) -> bool {
+    let separator = |b: &u8| *b == b'/' || (cfg!(windows) && *b == b'\\');
     match name {
-        [b'/', ..] | [b'~'] | [b'~', b'/', ..] => true,
+        [b'~'] => true,
+        [b'~', next, ..] if separator(next) => true,
         [b'~', rest @ ..] => user_homedir(cx, rest),
+        _ if cfg!(windows) => crate::host::file_names::absolute(name),
+        [b'/', ..] => true,
         _ => false,
     }
 }
 
 /// GNU user_homedir: NAME, up to its first slash, is a login whose home
-/// directory is absolute.
+/// directory is absolute. On Windows only this user's own login is known,
+/// as GNU's `getpwnam` there knows no other.
 fn user_homedir(cx: &mut Leaf<'_>, name: &[u8]) -> bool {
-    let login = name.split(|&b| b == b'/').next().unwrap_or(&[]);
-    std::str::from_utf8(login).ok().and_then(|name| cx.account_by_name(name))
+    let login = name.split(|&b| b == b'/' || (cfg!(windows) && b == b'\\')).next().unwrap_or(&[]);
+    #[cfg(windows)]
+    { let _ = cx; super::expand_file_name::own_login(login) }
+    #[cfg(unix)]
+    { std::str::from_utf8(login).ok().and_then(|name| cx.account_by_name(name))
         .and_then(|account| account.home)
-        .is_some_and(|home| home.starts_with('/'))
+        .is_some_and(|home| home.starts_with('/')) }
 }
 
 defsubr! { name = "directory-name-p", gnu = "fileio.c:703", effect = Pure,
 fn directory_name_p(cx, name: Value) {
     let view = cx.string_view(name).map_err(|_| Fault::Wrong("stringp", name))?;
-    Ok(if view.bytes().last() == Some(&b'/') { Value::TRUE } else { Value::NIL })
+    let separator = |b: &u8| *b == b'/' || (cfg!(windows) && *b == b'\\');
+    Ok(if view.bytes().last().is_some_and(separator) { Value::TRUE } else { Value::NIL })
 }}

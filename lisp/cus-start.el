@@ -909,8 +909,10 @@ since it could result in memory overflow and make Emacs crash."
 		 (cond
 		  ((string-prefix-p "dos-" sym-name)
                    (eq system-type 'ms-dos))
+		  ;; The w32 window system defines them (`w32' is provided by
+		  ;; w32term.c); an Emacs on Windows need not have it.
 		  ((string-prefix-p "w32-" sym-name)
-                   (eq system-type 'windows-nt))
+                   (and (eq system-type 'windows-nt) (featurep 'w32)))
 		  ((string-prefix-p "ns-" sym-name)
 		   (featurep 'ns))
                   ((string-prefix-p "haiku-" sym-name)

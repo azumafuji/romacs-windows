@@ -156,11 +156,7 @@ fn file_writable_expanded(cx: &mut Leaf<'_>, expanded: Value, _: &[Value]) -> Ne
     let writable = match cx.filesave_access(path.as_os_str(), libc::W_OK) {
         Ok(()) => true,
         Err(e) if e.raw_os_error() == Some(libc::ENOENT) => {
-            use std::os::unix::ffi::OsStrExt;
-            let bytes = path.as_os_str().as_bytes();
-            let slash = bytes.iter().rposition(|&b| b == b'/').unwrap_or(0);
-            let dir = std::ffi::OsStr::from_bytes(&bytes[..=slash]);
-            cx.filesave_access(dir, libc::W_OK | libc::X_OK).is_ok()
+            cx.filesave_access(super::filename::containing(&path).as_os_str(), libc::W_OK | libc::X_OK).is_ok()
         }
         Err(_) => false,
     };
@@ -280,9 +276,8 @@ fn across_devices(cx: &mut Leaf<'_>, file: Value, newname: Value, ok: Value, sou
         }
     };
     let link = if kind == "symlink" {
-        use std::os::unix::ffi::OsStrExt as _;
         let target = host::read_link(source).map_err(|e| errno(cx, "Renaming", &[file, newname], e))?;
-        super::fileio::file_name_value(cx, target.as_os_str().as_bytes())
+        super::fileio::file_name_value(cx, &crate::host::lisp_name(target.as_os_str()))
     } else { Value::NIL };
     let kind = cx.intern(kind);
     let subr = |name| crate::prim::subr_named(name).ok_or_else(|| Fault::Error(format!("no primitive {name}")));

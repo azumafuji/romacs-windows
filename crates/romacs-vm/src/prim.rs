@@ -2651,7 +2651,7 @@ impl Vm {
     /// (`get_homedir'): the home directory, joined to REST. None for any
     /// other name, `~user' included. No file name handler is asked.
     pub(crate) fn expand_home_name(&mut self, name: &str) -> crate::Result<Option<String>> {
-        let Some(rest) = name.strip_prefix('~').filter(|rest| rest.is_empty() || rest.starts_with('/')) else { return Ok(None) };
+        let Some(rest) = name.strip_prefix('~').filter(|rest| rest.is_empty() || rest.starts_with('/') || (cfg!(windows) && rest.starts_with('\\'))) else { return Ok(None) };
         let home = no_collection(self, |vm| prims::expand_file_name::home_directory(&mut Leaf::new(vm)));
         let home = match home {
             Ok(home) => home,
@@ -2663,7 +2663,7 @@ impl Vm {
         };
         let mut joined = String::from_utf8_lossy(&home).into_owned();
         if joined.is_empty() { joined.push('/'); }
-        if joined.ends_with('/') && rest.starts_with('/') { joined.pop(); }
+        if joined.ends_with('/') && rest.starts_with(['/', '\\']) { joined.pop(); }
         joined.push_str(rest);
         Ok(Some(joined))
     }

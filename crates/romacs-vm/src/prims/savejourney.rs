@@ -139,8 +139,24 @@ fn symlink_expanded(cx: &mut Leaf<'_>, filename: Value, _: &[Value]) -> Next {
         Ok(target) => target,
         Err(_) => return Ok(Step::Done(Value::NIL)),
     };
-    use std::os::unix::ffi::OsStrExt;
-    Ok(Step::Done(super::fileio::file_name_value(cx, target.as_os_str().as_bytes())))
+    Ok(Step::Done(super::fileio::file_name_value(cx, &crate::host::lisp_name(target.as_os_str()))))
+}
+
+/// Whether BYTE parts a file name: `/`, and on Windows `\` too.
+fn separator(byte: u8) -> bool {
+    if cfg!(windows) { crate::host::file_names::is_separator(byte) } else { byte == b'/' }
+}
+
+/// Where NAME's directory part ends, past its last separator; on Windows
+/// also past a drive (`file_names::directory_end`).
+fn directory_end(name: &[u8], nondirectory: bool) -> Option<usize> {
+    if cfg!(windows) { crate::host::file_names::directory_end(name, nondirectory) } else { name.iter().rposition(|&b| b == b'/').map(|i| i + 1) }
+}
+
+/// NAME as the directory functions give it: on Windows with `/` for `\`
+/// and a small drive letter, as GNU's do there.
+fn shown(name: Vec<u8>) -> Vec<u8> {
+    if cfg!(windows) { crate::host::file_names::lisp_form(&name) } else { name }
 }
 
 defsubr! { name = "file-symlink-p", gnu = "fileio.c:3162", effect = Global,
@@ -161,7 +177,7 @@ fn file_name_nondirectory(cx, filename: Value) -> Step {
     }
     let multibyte = cx.string_view(filename)?.is_multibyte();
     let bytes = cx.string_bytes(filename)?;
-    let start = bytes.iter().rposition(|&b| b == b'/').map_or(0, |i| i + 1);
+    let start = directory_end(&bytes, true).unwrap_or(0);
     let bytes = bytes[start..].to_vec();
     Ok(Step::Done(cx.make_string(bytes, multibyte)))
 }}
@@ -192,7 +208,7 @@ fn file_name_concat(cx, directory: Value; rest components) {
         } else {
             out.extend_from_slice(&bytes);
         }
-        if i < last && out.last() != Some(&b'/') { out.push(b'/'); }
+        if i < last && !out.last().is_some_and(|&b| separator(b)) { out.push(b'/'); }
     }
     Ok(cx.make_string(out, multibyte))
 }}
@@ -208,8 +224,8 @@ fn file_name_as_directory(cx, file: Value) -> Step {
     let multibyte = cx.string_view(file)?.is_multibyte();
     let mut bytes = cx.string_bytes(file)?.to_vec();
     if bytes.is_empty() { bytes.extend_from_slice(b"./"); }
-    else if bytes.last() != Some(&b'/') { bytes.push(b'/'); }
-    Ok(Step::Done(cx.make_string(bytes, multibyte)))
+    else if !bytes.last().is_some_and(|&b| separator(b)) { bytes.push(b'/'); }
+    Ok(Step::Done(cx.make_string(shown(bytes), multibyte)))
 }}
 
 fn directory_file_returned(cx: &mut Leaf<'_>, value: Value, _: &[Value]) -> Next {
@@ -227,10 +243,12 @@ fn directory_file_name(cx, directory: Value) -> Step {
     }
     let multibyte = cx.string_view(directory)?.is_multibyte();
     let mut bytes = cx.string_bytes(directory)?.to_vec();
-    if !(bytes.len() == 2 && bytes[0] == b'/') {
-        while bytes.len() > 1 && bytes.last() == Some(&b'/') { bytes.pop(); }
+    // On Windows the slash after a drive stays: `c:/', not `c:'.
+    let drive_root = |bytes: &[u8]| cfg!(windows) && bytes.len() > 2 && bytes[bytes.len() - 2] == b':';
+    if !(bytes.len() == 2 && separator(bytes[0])) {
+        while bytes.len() > 1 && !drive_root(&bytes) && bytes.last().is_some_and(|&b| separator(b)) { bytes.pop(); }
     }
-    Ok(Step::Done(cx.make_string(bytes, multibyte)))
+    Ok(Step::Done(cx.make_string(shown(bytes), multibyte)))
 }}
 
 fn directory_returned(cx: &mut Leaf<'_>, value: Value, _: &[Value]) -> Next {
@@ -248,10 +266,10 @@ fn file_name_directory(cx, filename: Value) -> Step {
     let view = cx.string_view(filename)?;
     let multibyte = view.is_multibyte();
     let bytes = cx.string_bytes(filename)?;
-    let Some(end) = bytes.iter().rposition(|&b| b == b'/') else {
+    let Some(end) = directory_end(&bytes, false) else {
         return Ok(Step::Done(Value::NIL));
     };
-    let bytes = bytes[..=end].to_vec();
+    let bytes = shown(bytes[..end].to_vec());
     Ok(Step::Done(cx.make_string(bytes, multibyte)))
 }}
 
@@ -295,14 +313,21 @@ fn folds_case(path: &std::path::Path) -> bool {
     classify_case(crate::host::filesystem_type(&directory), || crate::host::directory_flags(&directory))
 }
 
-#[cfg(not(target_os = "linux"))]
+// On Windows the directory is asked whether it tells names apart by case
+// (`host::case_sensitive`); most do not, and a failure answers GNU's t.
+#[cfg(windows)]
+fn folds_case(path: &std::path::Path) -> bool {
+    containing_directory(path).is_none_or(|directory| !crate::host::case_sensitive(&directory).unwrap_or(false))
+}
+
+#[cfg(not(any(target_os = "linux", windows)))]
 fn folds_case(_: &std::path::Path) -> bool {
-    cfg!(windows)
+    false
 }
 
 /// PATH when it is a directory, else the directory its name is in: the
 /// nearest that exists, as GNU's walk up the tree finds on trouble.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 fn containing_directory(mut path: &std::path::Path) -> Option<std::path::PathBuf> {
     loop {
         match crate::host::entry_type(path) {
