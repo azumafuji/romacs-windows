@@ -508,3 +508,30 @@ fn an_unused_stale_callback_cannot_keep_replaying_an_expansion() {
         assert_eq!(shown(vm, "(list (mr-c) (mr-c) (mr-c) mr-runs)"), "(2 2 2 2)");
     });
 }
+
+#[test]
+fn refresh_exposes_the_defining_files_dialect_and_restores_the_callers() {
+    with_gnu(|vm| {
+        load(vm, "mr-dialect.el", "
+(defmacro mr-dialect () (if lexical-binding 1 0))
+(defun mr-lex () (mr-dialect))");
+        let dynamic = file("mr-dynamic.el", "");
+        std::fs::write(&dynamic, ";;; -*- lexical-binding: nil -*-\n(defun mr-dyn () (mr-dialect))").unwrap();
+        vm.load_file(&dynamic).unwrap();
+        assert_eq!(shown(vm, "(list (mr-lex) (mr-dyn))"), "(1 0)");
+        shown(vm, "(defvar mr-seen nil)
+            (add-variable-watcher 'lexical-binding
+              (lambda (_symbol value operation _where)
+                (when (eq operation 'let)
+                  (push value mr-seen)
+                  (garbage-collect))))");
+        shown(vm, "(defmacro mr-dialect () (if lexical-binding 2 3))");
+        assert_eq!(shown(vm, "(let ((lexical-binding nil)) (setq mr-seen nil)
+            (list (mr-lex) lexical-binding (and (memq t mr-seen) t)))"), "(2 nil t)");
+        assert_eq!(shown(vm, "(let ((lexical-binding t)) (setq mr-seen nil)
+            (list (mr-dyn) lexical-binding (and (memq nil mr-seen) t)))"), "(3 t t)");
+        shown(vm, "(defmacro mr-dialect () (error \"broken\"))");
+        assert_eq!(shown(vm, "(let ((lexical-binding nil))
+            (condition-case nil (mr-lex) (error (list 'caught lexical-binding))))"), "(caught nil)");
+    });
+}

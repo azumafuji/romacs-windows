@@ -192,6 +192,32 @@ impl Vm {
         result.map(|id| (id, compiled))
     }
 
+    /// Expander Lisp reads the source dialect, even if a different buffer
+    /// or a dynamically bound caller caused this body to be compiled.
+    fn with_source_dialect<T>(&mut self, build: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
+        let lexical = !self.mutator.dynamic_scope;
+        if lexical && self.buffer_cell() == Value::NIL {
+            return build(self);
+        }
+        let slot = self.known_slot(crate::known::Known::LexicalBinding);
+        let value = if lexical { Value::TRUE } else { Value::NIL };
+        if self.variable_value(slot)? == value {
+            return build(self);
+        }
+        let mark = self.mutator.dynamic.len();
+        // REENTRY(bind_variable, held): compile_lazy_request holds collection across watchers
+        let result = self.bind_variable(slot, value).and_then(|()| build(self));
+        let count = self.mutator.dynamic.len() - mark;
+        if result.is_ok() {
+            // REENTRY(unbind, held): compile_lazy_request holds collection across watchers
+            self.unbind(count)?;
+        } else {
+            // REENTRY(unwind, held): compile_lazy_request holds collection across watchers
+            self.unwind(count);
+        }
+        result
+    }
+
     /// Compile a lazily held body (R215) as request-owned code, so its nested
     /// closures are retired by the collector like any other request's.
     pub(super) fn compile_lazy_request(
@@ -204,7 +230,11 @@ impl Vm {
         let previous = self.request_code.compiling;
         let start = self.request_code.compiled.len();
         self.request_code.compiling = true;
-        let result = self.function(args, body, outer, local_specials);
+        // Watchers on lexical-binding can run before the builder opens
+        // and after it closes. Keep the borrowed lazy body fixed throughout.
+        self.mutator.gc_holds += 1;
+        let result = self.with_source_dialect(|vm| vm.function(args, body, outer, local_specials));
+        self.mutator.gc_holds -= 1;
         if result.is_err() {
             self.request_code.since_collection += 1;
         }
