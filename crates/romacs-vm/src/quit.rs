@@ -21,6 +21,7 @@
 //! `inhibit-quit' first, GNU's forced quit for a graphical frame.
 use crate::{Known, Value, Vm, threaded::Escape};
 #[path = "quit_wake.rs"] mod wake;
+#[path = "quit_activity.rs"] mod activity;
 
 /// `quit-flag', `inhibit-quit' and `throw-on-input', the variables the
 /// evaluator's quit polls read, resolved as the VM starts.
@@ -41,6 +42,8 @@ pub struct QuitSignal {
     /// wrote it reads it: a host shares its own signal
     /// (`Vm::share_quit_signal`) before it runs a command.
     since: AtomicU64,
+    /// Opaque display id of the executing command, zero outside one.
+    owner: AtomicU64,
     /// Commands that have parked at a wait (`park.rs`), by turn.
     // CELL(Plain)
     #[snapshot(fresh)]
@@ -53,6 +56,7 @@ pub struct QuitSignal {
 struct Waiting {
     owner: u64,
     since: u64,
+    computing: bool,
 }
 
 /// How long a quittable wait blocks between looks at the press count.
@@ -204,9 +208,13 @@ pub(super) fn clock() -> u64 {
     clock_at(EventTime::from_observed_instant(crate::host::monotonic()))
 }
 
-fn clock_at(now: EventTime) -> u64 {
+fn epoch(now: EventTime) -> EventTime {
     static EPOCH: std::sync::OnceLock<EventTime> = std::sync::OnceLock::new();
-    u64::try_from(now.saturating_since(*EPOCH.get_or_init(|| now)).as_nanos()).unwrap_or(u64::MAX)
+    *EPOCH.get_or_init(|| now)
+}
+
+fn clock_at(now: EventTime) -> u64 {
+    u64::try_from(now.saturating_since(epoch(now)).as_nanos()).unwrap_or(u64::MAX)
 }
 
 impl QuitSignal {
@@ -221,36 +229,7 @@ impl QuitSignal {
     /// A signal for an evaluator that is busy: in batch every evaluation may
     /// quit; a host with a keyboard marks its waits idle.
     pub fn new() -> Self {
-        Self { word: AtomicU32::new(BUSY), since: AtomicU64::new(0), waiting_owners: Default::default() }
-    }
-
-    /// Command TURN, parked at a wait, owns buffer OWNER (a busy buffer id)
-    /// until it ends (`end_waiting`), since it first parked, however often
-    /// it runs on and parks again.
-    pub(super) fn set_waiting_owner(&self, turn: u64, owner: u64) {
-        if let Ok(mut owners) = self.waiting_owners.lock() {
-            owners.entry(turn).or_insert(Waiting { owner, since: clock() }).owner = owner;
-        }
-    }
-
-    /// Command TURN has ended: it waits no more.
-    pub(super) fn end_waiting(&self, turn: u64) {
-        if let Ok(mut owners) = self.waiting_owners.lock() { owners.remove(&turn); }
-    }
-
-    /// The commands that have parked at a wait and not ended.
-    fn parked(&self) -> Vec<Waiting> {
-        self.waiting_owners.lock().map(|waiting| waiting.values().copied().collect()).unwrap_or_default()
-    }
-
-    /// Buffers with a command that has parked at a wait and not ended, as
-    /// stable opaque IDs.
-    pub fn busy_owners(&self) -> Vec<u64> {
-        let mut owners: Vec<u64> = self.parked().into_iter().map(|waiting| waiting.owner).collect();
-        // Several turns wait in one buffer: a key's and the command it waits for.
-        owners.sort_unstable();
-        owners.dedup();
-        owners
+        Self { word: AtomicU32::new(BUSY), since: AtomicU64::new(0), owner: AtomicU64::new(0), waiting_owners: Default::default() }
     }
 
     /// The input thread's `C-g': counted, and true, when the evaluator is
@@ -1155,13 +1134,13 @@ mod tests {
         signal.set_busy(false);
         let sample = EventTime::from_observed_instant(crate::host::monotonic());
         assert_eq!(signal.busy_mark_for_at(sample), None, "idle, nothing parked");
-        signal.set_waiting_owner(7, 31);
+        signal.set_waiting_owner(7, 31, "process");
         let first = signal.waiting_owners.lock().unwrap()[&7].since;
         let later = sample.plus(Duration::from_secs(2));
         assert!(signal.busy_mark_for_at(later).is_some_and(|age| age >= Duration::from_secs(1)), "parked: marked");
         assert_eq!(signal.busy_owners(), vec![31]);
         signal.set_busy(true);
-        signal.set_waiting_owner(7, 31);
+        signal.set_waiting_owner(7, 31, "process");
         signal.set_busy(false);
         assert_eq!(signal.waiting_owners.lock().unwrap()[&7].since, first, "run on and parked again: since its first park");
         assert_eq!(signal.busy_owners(), vec![31]);

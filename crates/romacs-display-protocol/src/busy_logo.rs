@@ -2,6 +2,14 @@
 
 use std::time::Duration;
 
+/// One buffer's activity. None names work that began outside a command.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BusyMark {
+    pub owner: Option<u64>,
+    pub since: crate::frame_time::EventTime,
+    pub computing: bool,
+}
+
 const PERIOD: u128 = 1_600_000_000;
 const BURST: u128 = 150_000_000;
 const STEP: u128 = 16_666_667;

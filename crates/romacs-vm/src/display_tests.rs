@@ -159,3 +159,16 @@ fn set_window_vscroll_initializes_selected_window_before_validating_amount() {
         "set-window-vscroll must initialize the selected window before validating VSCROLL"
     );
 }
+
+#[test]
+fn busy_badge_can_target_a_command_before_its_first_park() {
+    let mut vm = Vm::new();
+    vm.install_lisp_prelude().unwrap();
+    let signal = std::sync::Arc::new(crate::QuitSignal::new());
+    vm.share_quit_signal(signal.clone());
+    vm.ensure_windows().unwrap();
+    let frame = vm.frame_snapshot(640, 480).unwrap();
+    let owner = vm.window(vm.selected_window_peek()).unwrap().buffer;
+    let id = vm.busy_buffer_id(owner).expect("visible owner has a display id before input");
+    assert!(frame.windows.iter().any(|placed| placed.buffer_id == Some(id)));
+}

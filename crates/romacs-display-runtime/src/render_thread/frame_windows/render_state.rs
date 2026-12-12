@@ -72,7 +72,8 @@ enum GuiFramePresentState {
 pub(crate) struct OverlayState {
     /// The start of the visible busy mark (busy_toast.rs).
     pub busy_since: Option<romacs_display_protocol::frame_time::EventTime>,
-    pub busy_owners: Vec<u64>,
+    pub busy_second: Option<romacs_display_protocol::frame_time::EventTime>,
+    pub busy_marks: Vec<romacs_display_protocol::busy_logo::BusyMark>,
     pub busy_glitched: bool,
     pub busy_motion: bool,
     pub busy_plate: romacs_renderer_wgpu::renderer::BusyPlateCache,
@@ -161,7 +162,8 @@ impl GuiFrameRenderState {
             present_state: GuiFramePresentState::Suspended,
             overlays: OverlayState {
                 busy_since: None,
-                busy_owners: Vec::new(),
+                busy_second: None,
+                busy_marks: Vec::new(),
                 busy_glitched: false,
                 busy_motion: false,
                 busy_plate: Default::default(),

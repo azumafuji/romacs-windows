@@ -500,12 +500,8 @@ pub trait InputInterrupt: Send + Sync {
     fn input_generation(&self) -> u64 { 0 }
     /// The last native window requested a close.
     fn window_closed(&self) {}
-    /// How long the busy mark's work has run, while it does: the
-    /// evaluator's span since it last left a wait for input, or a command
-    /// parked at a wait since it first parked (`busy_owners`).
-    fn busy_for_at(&self, now: romacs_display_protocol::frame_time::EventTime) -> Option<std::time::Duration>;
-    /// Opaque buffer IDs of running and parked commands.
-    fn busy_owners(&self) -> Vec<u64> { Vec::new() }
+    /// One clock per busy buffer, sampled after arming the completion watch.
+    fn busy_marks(&self, now: romacs_display_protocol::frame_time::EventTime) -> Vec<romacs_display_protocol::busy_logo::BusyMark>;
 }
 
 /// Render thread communication handle
@@ -581,13 +577,8 @@ impl RenderComms {
         }
     }
 
-    /// How long the evaluator has been busy, while it is (`InputInterrupt`).
-    pub(crate) fn evaluator_busy_for(&self, now: romacs_display_protocol::frame_time::EventTime) -> Option<std::time::Duration> {
-        self.input_interrupt.as_ref().and_then(|hook| hook.busy_for_at(now))
-    }
-
-    pub(crate) fn evaluator_busy_owners(&self) -> Vec<u64> {
-        self.input_interrupt.as_ref().map_or_else(Vec::new, |hook| hook.busy_owners())
+    pub(crate) fn busy_marks(&self, now: romacs_display_protocol::frame_time::EventTime) -> Vec<romacs_display_protocol::busy_logo::BusyMark> {
+        self.input_interrupt.as_ref().map_or_else(Vec::new, |hook| hook.busy_marks(now))
     }
 
     /// Tell the evaluator's input bridge FACT.  Never blocks: the bridge

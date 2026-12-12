@@ -188,7 +188,7 @@ impl Vm {
             let buffer_id = if busy_badge {
                 let window = self.window(v)?;
                 let (buffer, mini) = (window.buffer, window.mini);
-                if mini { None } else { self.busy_buffer_id(buffer) }
+                if mini { None } else { self.assign_busy_buffer_id(buffer) }
             } else {
                 None
             };

@@ -7,6 +7,14 @@ use super::super::vertex::{GlyphVertex, RectVertex};
 use super::WgpuRenderer;
 use romacs_display_protocol::types::{Color, FaceId};
 
+/// One shaped span in a `BadgeLine`. When `slot` is set, the span reserves at
+/// least `slot`'s width and vertical bounds and right-aligns `text` inside it.
+pub(super) struct BadgePiece<'a> {
+    pub text: &'a str,
+    pub ink: Color,
+    pub slot: Option<&'a str>,
+}
+
 /// One line in the existing overlay glyph atlas. Positions and bounds are
 /// in device pixels relative to the line's left edge and baseline.
 pub(super) struct BadgeLine {
@@ -26,6 +34,30 @@ impl BadgeLine {
     }
 }
 
+#[derive(Clone, Copy)]
+struct RunExtent {
+    left_overhang: f32,
+    right: f32,
+    top: f32,
+    bottom: f32,
+}
+
+impl RunExtent {
+    fn of(handle: GlyphAtlasHandle) -> Self {
+        let (metrics, rect) = (handle.entry.metrics(), handle.entry.rect());
+        Self {
+            left_overhang: (-metrics.bearing_x).max(0.0),
+            right: handle.advance_width.max(metrics.bearing_x + rect.width() as f32),
+            top: -metrics.bearing_y,
+            bottom: rect.height() as f32 - metrics.bearing_y,
+        }
+    }
+
+    fn width(self) -> f32 {
+        self.left_overhang + self.right
+    }
+}
+
 /// The face text asked for with none draws in, with the face id and size
 /// bits its glyph keys carry.
 fn default_face_key(atlas: &WgpuGlyphAtlas) -> (Option<std::sync::Arc<romacs_display_protocol::Face>>, FaceId, u32) {
@@ -36,29 +68,56 @@ fn default_face_key(atlas: &WgpuGlyphAtlas) -> (Option<std::sync::Arc<romacs_dis
 }
 
 impl WgpuRenderer {
+    fn shape_badge_run(
+        &self,
+        atlas: &mut WgpuGlyphAtlas,
+        face: &romacs_display_protocol::Face,
+        text: &str,
+    ) -> Option<GlyphAtlasHandle> {
+        // The composed atlas retains the shaped runs and pins the
+        // pages on a cache hit, even across a long still interval.
+        atlas.get_or_create_composed_atlas(
+            &self.device, &self.queue, text, face.id, face.font_size.to_bits(),
+            Some(face), SubpixelRequest::Disabled,
+        )
+    }
+
     pub(super) fn shape_badge_line(
         &self,
         atlas: &mut WgpuGlyphAtlas,
         face: &romacs_display_protocol::Face,
-        pieces: [(&str, Color); 3],
+        pieces: &[BadgePiece<'_>],
+        gap: f32,
     ) -> Option<BadgeLine> {
-        let mut line = BadgeLine { glyphs: Vec::new(), width: 0.0, top: 0.0, bottom: 0.0 };
-        let gap = (face.font_size * self.scale_factor * 0.42).round().max(1.0);
-        for (text, ink) in pieces {
-            // The composed atlas retains the shaped runs and pins the
-            // pages on a cache hit, even across a long still interval.
-            let handle = atlas.get_or_create_composed_atlas(
-                &self.device, &self.queue, text, face.id, face.font_size.to_bits(),
-                Some(face), SubpixelRequest::Disabled,
-            )?;
-            let (metrics, rect) = (handle.entry.metrics(), handle.entry.rect());
-            let origin = line.width - metrics.bearing_x.min(0.0);
-            line.top = line.top.min(-metrics.bearing_y);
-            line.bottom = line.bottom.max(rect.height() as f32 - metrics.bearing_y);
-            line.glyphs.push((handle, origin, [ink.r, ink.g, ink.b, 1.0]));
-            line.width = (origin + metrics.bearing_x + rect.width() as f32).max(origin) + gap;
+        if pieces.is_empty() {
+            return None;
         }
-        line.width -= gap;
+        let mut line = BadgeLine {
+            glyphs: Vec::with_capacity(pieces.len()),
+            width: 0.0,
+            top: f32::INFINITY,
+            bottom: f32::NEG_INFINITY,
+        };
+        for (index, piece) in pieces.iter().enumerate() {
+            if index > 0 {
+                line.width += gap;
+            }
+            let handle = self.shape_badge_run(atlas, face, piece.text)?;
+            let actual = RunExtent::of(handle);
+            let (slot_w, origin, top, bottom) = match piece.slot {
+                Some(template) => {
+                    let template = RunExtent::of(self.shape_badge_run(atlas, face, template)?);
+                    let slot_w = template.width().max(actual.width()).ceil();
+                    let origin = (line.width + slot_w - actual.right).max(line.width + actual.left_overhang);
+                    (slot_w, origin, actual.top.min(template.top), actual.bottom.max(template.bottom))
+                }
+                None => (actual.width(), line.width + actual.left_overhang, actual.top, actual.bottom),
+            };
+            line.top = line.top.min(top);
+            line.bottom = line.bottom.max(bottom);
+            line.glyphs.push((handle, origin, [piece.ink.r, piece.ink.g, piece.ink.b, 1.0]));
+            line.width += slot_w;
+        }
         Some(line)
     }
 

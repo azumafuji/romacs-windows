@@ -36,6 +36,9 @@ fn busy_logo_changes_only_during_a_burst_and_restores_the_still_pixels() {
     frame.busy_logo_foreground = Some(Color::rgb(0.0, 1.0, 1.0));
     frame.busy_logo_text_area = Some(Rect::new(4.0, 4.0, 68.0, 44.0));
     let start = observe_platform_now();
+    render.overlays.busy_marks.push(romacs_display_protocol::busy_logo::BusyMark {
+        owner: None, since: start, computing: true,
+    });
     let at = |ms| FrameSample::new(start.plus(Duration::from_millis(ms)), Duration::ZERO);
     for scale in [1.0, 1.25, 1.0] {
         renderer.set_scale_factor(scale);
@@ -78,6 +81,9 @@ fn busy_logo_plate_covers_cut_cells_on_both_edges() {
     frame.busy_logo_text_area = Some(Rect::new(4.0, 4.0, 68.0, 44.0));
     let start = observe_platform_now();
     render.overlays.busy_since = Some(start);
+    render.overlays.busy_marks.push(romacs_display_protocol::busy_logo::BusyMark {
+        owner: None, since: start, computing: true,
+    });
     let sample = FrameSample::new(start, Duration::ZERO);
     let empty = capture(&mut renderer, &mut render, &frame, sample);
     frame.presentation_id = romacs_display_protocol::PresentationId::new(1);
