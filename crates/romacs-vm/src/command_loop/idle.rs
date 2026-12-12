@@ -92,8 +92,9 @@ fn dispatch<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, own: &RootFrame, read: bo
         call_quiet(m, gc.by_ref(), own, Known::RomacsIsolateIdle, read)?;
         dispatched |= answered(m, own);
     }
-    // Page events (browser_host.rs): one atomic load when none wait.
-    if m.leaf((), |vm, ()| vm.browser_events_pending() && fboundp_at(vm, Known::RomacsBrowserDispatch)) {
+    // Like timers, page hooks run as turns in the outer GUI loop. A
+    // recursive read has to deliver them here while that loop is stopped.
+    if m.leaf(read, |vm, read| (read || !vm.host_parks()) && vm.browser_events_pending() && fboundp_at(vm, Known::RomacsBrowserDispatch)) {
         call_quiet(m, gc.by_ref(), own, Known::RomacsBrowserDispatch, read)?;
         dispatched |= answered(m, own);
     }

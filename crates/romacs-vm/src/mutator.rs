@@ -357,6 +357,10 @@ pub(crate) struct MutatorRest {
     /// is on top of `suspended`, until it resumes (`park.rs`).
     // GC_CLASS(Free)
     pub(crate) parked_engine: Option<Box<threaded::ParkedEngine>>,
+    /// The browser ticket this turn alone is waiting on. Its continuation
+    /// takes it back before running any more Lisp.
+    // GC_CLASS(Free)
+    pub(crate) browser_wait: Option<Box<crate::prim::BrowserWait>>,
     /// The compiled regexp patterns this mutator's searches use
     /// (`regexp.rs`): their SIMD searchers hold function pointers, and a
     /// pattern whose syntax table a collection may move goes at every

@@ -303,6 +303,9 @@ fn run_order_case(label: &str, mode: &str, start: fn(&Path) -> Option<(DisplaySe
 
     let a = s.wait_kv("a-result", Duration::from_secs(10));
     let b = s.wait_kv("b-result", Duration::from_secs(10));
+    if mode == "browser-event" {
+        assert_eq!(s.wait_file("second-load", Duration::from_secs(5)), "ordered", "{label}: overlapping event hooks");
+    }
     s.send(Key::F8);
     let sync = s.wait_kv("sync-done", Duration::from_secs(10));
     s.shutdown();
@@ -399,6 +402,21 @@ fn wayland_io_control_edits_b_before_a_ends() {
 }
 
 #[test]
+fn wayland_browser_call_allows_editing_b_before_a_ends() {
+    run_order_case("wayland", "browser-call", start_wayland);
+}
+
+#[test]
+fn wayland_browser_load_allows_editing_b_before_a_ends() {
+    run_order_case("wayland", "browser-load", start_wayland);
+}
+
+#[test]
+fn wayland_browser_event_allows_editing_b_without_reordering_loads() {
+    run_order_case("wayland", "browser-event", start_wayland);
+}
+
+#[test]
 fn wayland_worker_await_allows_editing_b_before_a_ends() {
     run_order_case("wayland", "worker-order", start_wayland);
 }
@@ -421,6 +439,21 @@ fn wayland_resumed_cpu_quit_targets_b_and_spares_a() {
 #[test]
 fn x11_io_control_edits_b_before_a_ends() {
     run_order_case("x11", "io-order", start_x11);
+}
+
+#[test]
+fn x11_browser_call_allows_editing_b_before_a_ends() {
+    run_order_case("x11", "browser-call", start_x11);
+}
+
+#[test]
+fn x11_browser_load_allows_editing_b_before_a_ends() {
+    run_order_case("x11", "browser-load", start_x11);
+}
+
+#[test]
+fn x11_browser_event_allows_editing_b_without_reordering_loads() {
+    run_order_case("x11", "browser-event", start_x11);
 }
 
 #[test]

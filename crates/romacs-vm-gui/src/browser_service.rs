@@ -621,7 +621,7 @@ mod tests {
     use super::*;
     use romacs_vm::BrowserEventKind;
     use std::time::Instant;
-
+    mod turns;
     fn open() -> BrowserOpen {
         BrowserOpen { url: "about:blank".into(), width: 8, height: 8, scale: 1.0, hidden: false, cef_path: vec![], profile: None, helper: None }
     }

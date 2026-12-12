@@ -340,12 +340,6 @@ fn rooted_writer<T>(vm: &mut Vm, run: impl FnOnce(&mut Vm) -> T) -> T {
     vm.mutator.rooted_write = rooted;
     out
 }
-/// WAIT blocked on where it is (`Vm::block`), a wait that could not park.
-/// Its caller has rooted every Value it holds and its engine is suspended.
-/// The poll's events, one per descriptor, or its errno.
-pub(crate) fn block<'b>(m: &mut Mx<'_, 'b, Vm>, gc: Gc<'_, 'b>, wait: &crate::quit::WaitRecord) -> std::result::Result<Vec<i16>, i32> {
-    m.request(&EngineKey, gc, |vm| vm.block(wait), (), |_, (), ready| ready.map_err(|e| e.raw_os_error().unwrap_or(libc::EIO)))
-}
 
 /// Bind SLOT's variable to the value rooted in FRAME at I, as `let` does.
 pub(crate) fn bind_from<'b>(m: &mut Mx<'_, 'b, Vm>, gc: Gc<'_, 'b>, slot: usize, frame: &RootFrame, i: usize) -> Result<()> {
@@ -481,6 +475,14 @@ pub(super) fn block_engine<'b>(m: &mut Orch<'_, 'b, '_>, _gc: Gc<'_, 'b>) -> std
     let e = m.raw(&EngineKey);
     let wait = e.park.take().expect("a parked step's wait");
     e.code_suspended(|vm| vm.block(&wait)).map_err(|e| e.raw_os_error().unwrap_or(libc::EIO))
+}
+
+/// No continuation was installed. Undo a wait registered by its leaf
+/// before the Lisp caller can catch the depth or register-space error.
+#[cold]
+pub(super) fn refused_step(e: &mut Engine<'_>, parking: bool) -> Continue<'static> {
+    if parking { e.vm.abandon_wait(); }
+    Continue::Stop
 }
 
 /// A variable write whose watchers may run Lisp, and so collect.

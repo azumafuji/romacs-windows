@@ -47,10 +47,24 @@ impl Vm {
     /// # Errors
     /// As `run_turn`'s.
     pub fn run_timer_turn(&mut self, id: TurnId) -> Result<Option<Step>> {
+        self.run_background_turn(id, "(romacs--timer-run-ripe)")
+    }
+
+    /// Deliver one queued batch of page events as a turn. A page hook can
+    /// itself wait for a browser reply. None when no batch was delivered.
+    ///
+    /// # Errors
+    /// As `run_turn`'s.
+    pub fn run_browser_turn(&mut self, id: TurnId) -> Result<Option<Step>> {
+        if !self.browser_events_pending() { return Ok(None); }
+        self.run_background_turn(id, "(and (fboundp 'romacs--browser-dispatch) (romacs--browser-dispatch))")
+    }
+
+    fn run_background_turn(&mut self, id: TurnId, source: &str) -> Result<Option<Step>> {
         self.begin_turn()?;
         let outer = self.mutator.quit.busy_state();
         self.claims_run(id);
-        let outcome = self.run_parkable("(romacs--timer-run-ripe)");
+        let outcome = self.run_parkable(source);
         match self.settle_turn(id, outer)? {
             Some(wait) => Ok(Some(Step::Waiting(wait))),
             // REENTRY(finish_request, collector): t or nil, plain

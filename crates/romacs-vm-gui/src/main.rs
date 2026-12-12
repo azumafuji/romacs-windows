@@ -627,24 +627,6 @@ fn changed_frame(vm: &mut Vm, shown: &Shown, next: Frame, presentation: u64, for
     Ok(None)
 }
 
-/// The ripe timers, each a turn of its own that may wait in WAITS
-/// (`Vm::run_timer_turn`), at most `TIMER_TURNS` a pass so that input is
-/// read between them: whether any ran.
-fn timer_turns(vm: &mut Vm, waits: &mut romacs_vm_gui::turn_waits::TurnWaits) -> Result<bool, String> {
-    const TIMER_TURNS: usize = 16;
-    let mut ran = false;
-    for _ in 0..TIMER_TURNS {
-        let id = waits.next_id();
-        match vm.run_timer_turn(id)? {
-            None => break,
-            Some(romacs_core::Step::Waiting(wait)) => waits.park_lisp(id, wait),
-            Some(romacs_core::Step::Done) => {}
-        }
-        ran = true;
-    }
-    Ok(ran)
-}
-
 /// Service ready process output and ripe non-idle timers when an unread batch
 /// yields its budget, without entering Emacs idle mode or blocking.
 fn service_non_idle(vm: &mut Vm, waits: &mut romacs_vm_gui::turn_waits::TurnWaits) -> Result<bool, String> {
@@ -653,7 +635,7 @@ fn service_non_idle(vm: &mut Vm, waits: &mut romacs_vm_gui::turn_waits::TurnWait
     // Ensure a process filter cannot leave idleness active before running ordinary timers.
     vm.timer_stop_idle();
     let timer_ran = if vm.next_timer_deadline()?.is_some_and(|left| left.is_zero()) {
-        timer_turns(vm, waits)?
+        timers::timer_turns(vm, waits)?
     } else {
         false
     };
@@ -1211,7 +1193,7 @@ mod send_end_tests {
         // Once unread drains and the normal idle path runs, the idle timer fires.
         vm.clear_unread_events();
         let _ = timers::idle(&mut vm, false).unwrap();
-        assert!(timer_turns(&mut vm, &mut waits).unwrap());
+        assert!(timers::timer_turns(&mut vm, &mut waits).unwrap());
         assert_eq!(printed(&mut vm, "probe"), "(idle ordinary)");
     }
 }
@@ -2166,9 +2148,7 @@ fn evaluate(
                 // ordinary key (like GNU's inhibit-quit), and a second C-g
                 // while the same pass is still running force-quits it.
                 let Some(idle) = run_non_command(&mut vm, &host, lent, sender, |vm| {
-                    let idle = timers::idle(vm, auto_save)?;
-                    let ran = timer_turns(vm, &mut turn_waits)?;
-                    Ok(timers::Idle { ran: idle.ran || ran, ..idle })
+                    timers::idle_turns(vm, &mut turn_waits, auto_save)
                 })? else {
                     return shutdown_editor(&mut vm, sender, exit::Exit::new("window-close", "", 0));
                 };

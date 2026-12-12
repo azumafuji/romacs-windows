@@ -16,7 +16,7 @@ pub(crate) use signal_handlers::{Guarded, member as conditions_member};
 use signal_handlers::{prepare_signal, release_control, speculative, DEBUGGER_HELPER};
 #[path = "threaded_lend.rs"]
 mod lend;
-pub(crate) use lend::{bind_from, block, call_frame, call_frame_guarded, call_frame_keeping_escape, call_source, compile_rooted, eval_text, expand_toplevel, redisplay, resize, Resize, run_function, toplevel, unbind_to, unwind_replacing_to, unwind_to, write_from};
+pub(crate) use lend::{bind_from, call_frame, call_frame_guarded, call_frame_keeping_escape, call_source, compile_rooted, eval_text, expand_toplevel, redisplay, resize, Resize, run_function, toplevel, unbind_to, unwind_replacing_to, unwind_to, write_from};
 #[cfg(test)]
 pub(crate) use lend::test_requests::collect_now;
 use crate::brand::{orchestrate, Gc, Plain};
@@ -4069,7 +4069,7 @@ fn take_step<'x>(
     let offset = if resuming {
         base
     } else {
-        if !depth_room(e) { return Continue::Stop; }
+        if !depth_room(e) { return lend::refused_step(e, parking.is_some()); }
         let width = if pc.is_k(0) {
             // Current frame is a continuation activation, so its count registers hold fixnums.
             k_width(e.reg(K_SAVED_N), e.reg(K_ARGS_N))
@@ -4082,11 +4082,11 @@ fn take_step<'x>(
     let width = K_SAVED + saved.len() + args.len();
     let Some(need) = offset.checked_add(width).and_then(|end| end.checked_add(WINDOW)) else {
         fail(e, "register storage exhausted");
-        return Continue::Stop;
+        return lend::refused_step(e, parking.is_some());
     };
     if need > e.vm.mutator.stack.len() && grow_registers(e, e.regs, need).is_none() {
         fail(e, "register storage exhausted");
-        return Continue::Stop;
+        return lend::refused_step(e, parking.is_some());
     }
     if !resuming {
         e.vm.mutator_rest.frames.push(Frame {

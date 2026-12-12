@@ -1,0 +1,1 @@
+Browser calls and page hooks may park, requiring ordered event delivery and reentrant deferred polling in Lisp.

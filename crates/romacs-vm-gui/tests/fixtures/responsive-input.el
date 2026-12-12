@@ -123,8 +123,65 @@
   (resp-run-coop-loop progress 60 0.025 2.5 nil (lambda () (> resp-b-quit-count 0)))
   resp-b-selected)
 
+(when (string-prefix-p "browser-" resp-mode)
+  (require 'romacs-browser))
+
+(defun resp-browser-open ()
+  (let* ((dir (expand-file-name "cef" resp-dir))
+         (helper (expand-file-name "test/romacs/lisp/romacs-browser-resources/stub-helper.py"
+                                   (getenv "ROMACS_RUNTIME_ROOT")))
+         (options (list :cef-path (list dir) :helper helper
+                        :profile (expand-file-name "profile" resp-dir))))
+    (make-directory dir)
+    (dolist (name '("libcef.so" "icudtl.dat" "STUB-SLOW"))
+      (write-region "" nil (expand-file-name name dir) nil 'silent))
+    (romacs-browser--open "about:blank" 800 600 1.0 t options)))
+
+(defvar resp-page nil)
+(defvar resp-loads 0)
+
+(defun resp-browser-event (page type _state)
+  (when (and (eq page resp-page) (eq type 'load-finished))
+    (setq resp-loads (1+ resp-loads))
+    (if (= resp-loads 1)
+        (resp-cmd-a)
+      (resp-write-whole "second-load" (if resp-a-finished "ordered" "overtook")))))
+
+(defun resp-start-events ()
+  (interactive)
+  (add-hook 'romacs-browser-page-functions #'resp-browser-event)
+  (setq resp-page (resp-browser-open)))
+
+(defun resp-browser (progress)
+  (let ((page (or resp-page (resp-browser-open))))
+    (resp-write-whole "a-ready" "browser\n")
+    (pcase resp-mode
+      ("browser-call"
+       (let ((answer (romacs-browser-call page "Runtime.evaluate" '(:expression "1+1") 8)))
+         (unless (equal 2 (plist-get (plist-get answer :result) :value))
+           (error "Wrong browser reply %S" answer))))
+      ("browser-load"
+       (let ((state (romacs-browser-wait-load page 8)))
+         (unless (and (equal (plist-get state :title) "about:blank")
+                      (not (plist-get state :dead)) (not (plist-get state :loading)))
+           (error "Wrong load result %S" state))))
+      ("browser-event"
+       ;; Another load finishes while this hook waits on an unanswered call.
+       (romacs-browser-navigate page "about:blank#second")
+       (condition-case err
+           (progn (romacs-browser-call page "Runtime.evaluate"
+                                       '(:expression "new Promise(()=>{})" :awaitPromise t) 2)
+                  (error "Unexpected reply"))
+         (error (unless (string-match-p "Timed out waiting for the browser" (error-message-string err))
+                  (signal (car err) (cdr err)))))))
+    (setcar progress 1)
+    (setcdr progress 1)))
+
 (defun resp-run-mode (progress)
   (cond
+   ((string-prefix-p "browser-" resp-mode)
+    (resp-browser progress)
+    nil)
    ((equal resp-mode "io-order")
     (setcar progress 1)
     (setcdr progress 1)
@@ -244,7 +301,7 @@
         resp-win-b (split-window-right))
   (set-window-buffer resp-win-b resp-buf-b)
   (select-window resp-win-a)
-  (global-set-key [f7] #'resp-cmd-a)
+  (global-set-key [f7] (if (equal resp-mode "browser-event") #'resp-start-events #'resp-cmd-a))
   (global-set-key [f8] #'resp-cmd-sync)
   (global-set-key [f9] #'resp-cmd-exit)
   (setq command-error-function #'resp-command-error)

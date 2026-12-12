@@ -61,6 +61,37 @@ pub fn idle(vm: &mut Vm, auto_save: bool) -> Result<Idle, String> {
     Ok(Idle { ran: round.ran, message: round.message, delay })
 }
 
+/// The host gives page hooks one batch and timers their usual budget.
+/// Both can park without either starving the other.
+pub fn idle_turns(vm: &mut Vm, waits: &mut romacs_vm_gui::turn_waits::TurnWaits, auto_save: bool) -> Result<Idle, String> {
+    let mut pass = idle(vm, auto_save)?;
+    let id = waits.next_id();
+    if let Some(step) = vm.run_browser_turn(id)? {
+        if let romacs_core::Step::Waiting(wait) = step { waits.park_lisp(id, wait); }
+        pass.ran = true;
+    }
+    pass.ran |= timer_turns(vm, waits)?;
+    Ok(pass)
+}
+
+/// The ripe timers, each a turn of its own that may wait in WAITS
+/// (`Vm::run_timer_turn`), at most `TIMER_TURNS` a pass so that input is
+/// read between them: whether any ran.
+pub fn timer_turns(vm: &mut Vm, waits: &mut romacs_vm_gui::turn_waits::TurnWaits) -> Result<bool, String> {
+    const TIMER_TURNS: usize = 16;
+    let mut ran = false;
+    for _ in 0..TIMER_TURNS {
+        let id = waits.next_id();
+        match vm.run_timer_turn(id)? {
+            None => break,
+            Some(romacs_core::Step::Waiting(wait)) => waits.park_lisp(id, wait),
+            Some(romacs_core::Step::Done) => {}
+        }
+        ran = true;
+    }
+    Ok(ran)
+}
+
 /// Whether EVENT is input that ends idleness: a key press that is an event
 /// (not a lone modifier). Releases, resizes and focus changes are not, as GNU
 /// resumes idling after such events. By reference: a tracked event's receipt

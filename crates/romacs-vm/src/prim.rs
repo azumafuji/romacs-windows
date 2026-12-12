@@ -282,6 +282,7 @@ pub(crate) struct PrimDesc {
 pub(crate) use leaf::graphics::{IMAGE_ERROR_LOG, ImageEnv};
 pub(crate) use leaf::inotify::{Record as InotifyRecord, records as inotify_records};
 pub(crate) use leaf::agent_log::AgentLogs;
+pub(crate) use leaf::browser_wait::BrowserWait;
 mod leaf {
     use super::super::*;
     use super::Fault;
@@ -2187,9 +2188,8 @@ mod leaf {
     mod surface;
     mod document;
     mod browser;
-    mod browser_wait;
+    pub(crate) mod browser_wait;
     pub(crate) use browser::page_id as browser_page;
-    pub(crate) use browser_wait::{browser_call, browser_wait};
     mod effects;
     mod clipboard;
     mod keyboard;

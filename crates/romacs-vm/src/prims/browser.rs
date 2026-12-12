@@ -90,19 +90,19 @@ fn romacs_browser_page_state(cx, id: Value) { cx.browser_page_state(id) }}
 
 // Call the DevTools METHOD with PARAMS-JSON, a JSON object, on page ID and
 // wait for its result's JSON, at most TIMEOUT seconds (nil: no limit).
-// Nothing else runs meanwhile; C-g quits the wait and drops the request.
+// Other turns can run while this one waits. C-g gives up the request.
 // Signals an error with the browser's message when the call fails.
 defsubr! { name = "romacs-browser--call", gnu = "romacs:browser", effect = Global,
-fn romacs_browser_call(call, id: Value, method: Value, params: Value; optional timeout: Value) -> Reader {
-    crate::prim::leaf::browser_call(call)
+fn romacs_browser_call(cx, id: Value, method: Value, params: Value; optional timeout: Value) -> Step {
+    cx.browser_call(id, method, params, timeout)
 }}
 
 // Wait until page ID's current load ends (finished, failed, or the page is
 // dead), at most TIMEOUT seconds, and return its state as
-// `romacs-browser-page-state' does.  C-g quits the wait.
+// `romacs-browser-page-state' does. Other turns can run. C-g quits the wait.
 defsubr! { name = "romacs-browser--wait", gnu = "romacs:browser", effect = Global,
-fn romacs_browser_wait(call, id: Value; optional timeout: Value) -> Reader {
-    crate::prim::leaf::browser_wait(call)
+fn romacs_browser_wait(cx, id: Value; optional timeout: Value) -> Step {
+    cx.browser_wait(id, timeout)
 }}
 
 // The page events queued since the last call, each (ID TYPE . PLIST),

@@ -1,164 +1,123 @@
-//! The browser's synchronous calls, lent from their engine: a `DevTools` call
-//! waits for its reply (`romacs-browser--call`), a load wait for the page's
-//! load to end (`romacs-browser--wait`). Each waits on a descriptor the
-//! browser host makes readable (`BrowserTicket`), at a lend
-//! (`threaded::block`), pumping nothing: no timer, filter or page hook runs
-//! in the caller's extent. A C-g, or the call's budget spent, ends the wait
-//! with `quit`, the request given up (a late reply is dropped); TIMEOUT
-//! ends it with an error. Under `inhibit-quit` the wait hears no press and
-//! ends only by its answer or its TIMEOUT. Between waits it holds no Value:
-//! what it asks is plain data, and its tickets are descriptors.
+//! A browser request or load watch belongs to the turn that sent it. Its
+//! descriptor wakes the same continuation whether the engine parks or has
+//! to block in place. A call is sent once. A load watches afresh on each
+//! wake, before checking the page, so it cannot miss a change.
 use super::{Fault, Leaf, Value};
-use crate::prim::{ReadCall, land};
+use crate::{BrowserTicket, Vm};
+use crate::prim::{Next, Step};
 use crate::quit::{Quit, WaitRecord};
-use crate::{BrowserHost, Vm, threaded::block};
-use std::os::fd::{AsRawFd, OwnedFd};
-use std::time::Duration;
+use std::os::fd::AsRawFd;
+use std::time::{Duration, Instant};
 
 type R<T> = std::result::Result<T, Fault>;
 
-/// What a wait asks: the page, and for a `DevTools` call its method and
-/// parameters (else the page's load to end). Plain data, as a leaf takes.
-type Ask = (u64, Option<(String, String)>);
-
-/// A request or watch in flight: its id, and its descriptor.
-type Ticket = (u64, OwnedFd);
-
-/// What a look found.
-enum Found {
-    /// The call's result, JSON.
-    Json(String),
-    /// The page's load ended.
-    Settled,
-    Failed(String),
-    /// Nothing yet: wait on the ticket.
-    Pending(Ticket),
+enum WaitingFor {
+    Reply,
+    Load(u64),
 }
 
-/// TIMEOUT, nil or seconds, as a deadline.
-fn deadline(cx: &Leaf<'_>, timeout: Value) -> R<Option<std::time::Instant>> {
-    if timeout == Value::NIL { return Ok(None) }
-    #[expect(clippy::cast_precision_loss, reason = "seconds of a timeout")]
-    let seconds = timeout.integer_value().map(|n| n as f64).map_or_else(|| cx.float_value(timeout), Ok)?;
-    let duration = Duration::try_from_secs_f64(seconds.max(0.0)).map_err(|_| Fault::Wrong("numberp", timeout))?;
-    Ok(crate::quit::deadline_after(Some(duration)))
+/// Native state only. The absolute deadline survives every wake.
+pub(crate) struct BrowserWait {
+    ticket: BrowserTicket,
+    target: WaitingFor,
+    deadline: Option<Instant>,
 }
 
-/// The call's arguments in the registers from START, ARGC of them: what it
-/// asks (a `DevTools` call when CALL), and its deadline.
-fn ask(vm: &mut Vm, (start, argc): (usize, usize), call: bool) -> R<(Ask, Option<std::time::Instant>)> {
-    let values: Vec<Value> = (0..4).map(|i| if i < argc { vm.mutator.stack[start + i] } else { Value::NIL }).collect();
-    let cx = Leaf::new(vm);
-    let page = super::browser::page_id(values[0])?;
-    if !call { return Ok(((page, None), deadline(&cx, values[1])?)) }
-    let (method, params) = (cx.string_text(values[1])?, cx.string_text(values[2])?);
-    Ok(((page, Some((method, params))), deadline(&cx, values[3])?))
-}
-
-/// ASK's answer if it is in, else the ticket to wait on. A call's request
-/// is sent at its first look (REQUEST None); a load is watched first, so a
-/// change between the look and the wait wakes it.
-fn look(host: &mut dyn BrowserHost, (page, call): &Ask, request: Option<Ticket>) -> Found {
-    let Some((method, params)) = call else {
-        let ticket = match host.watch(*page) { Ok(ticket) => ticket, Err(e) => return Found::Failed(e) };
-        return match host.settled(*page) {
-            Ok(false) => Found::Pending((ticket.id, ticket.ready)),
-            settled => {
-                host.unwatch(ticket.id);
-                settled.map_or_else(Found::Failed, |_| Found::Settled)
-            }
-        };
-    };
-    let ticket = match request {
-        Some(ticket) => ticket,
-        None => match host.call(*page, method, params) { Ok(ticket) => (ticket.id, ticket.ready), Err(e) => return Found::Failed(e) },
-    };
-    match host.take_reply(ticket.0) {
-        Some(Ok(json)) => Found::Json(json),
-        Some(Err(message)) => Found::Failed(message),
-        None => Found::Pending(ticket),
+impl Vm {
+    /// Browser waits register with a peer before the engine accepts
+    /// the park. Other waits have no such outstanding registration.
+    pub(crate) fn abandon_wait(&mut self) {
+        if let Some(wait) = self.mutator_rest.browser_wait.take() { wait.retire(self); }
     }
 }
 
-/// Retire ASK's TICKET: a call's request given up (CANCEL), its late reply
-/// dropped, or a load's watch ended.
-fn retire(vm: &mut Vm, (_, call): &Ask, id: u64, cancel: bool) {
-    let _ = vm.with_browser_host(|host| if call.is_none() { host.unwatch(id) } else if cancel { host.cancel(id) });
-}
-
-/// A look, and what the wait does after it: the outcome, or the ticket to
-/// wait on and whether a press ends the wait. A quit or the deadline
-/// passed gives the request up.
-fn step(vm: &mut Vm, ask: &Ask, request: Option<Ticket>, deadline: Option<std::time::Instant>) -> std::result::Result<(Ticket, bool), crate::prim::Out> {
-    let found = vm.with_browser_host(|host| look(host, ask, request)).unwrap_or_else(Found::Failed);
-    let ticket = match found {
-        Found::Json(json) => {
-            let multibyte = !json.is_ascii();
-            return Err(Ok(Leaf::new(vm).make_string(json.into_bytes(), multibyte)));
-        }
-        Found::Settled => return Err(state(vm, ask.0)),
-        Found::Failed(message) => return Err(Err(Fault::Error(message))),
-        Found::Pending(ticket) => ticket,
-    };
-    if let Err(fault) = vm.quit_fault() {
-        retire(vm, ask, ticket.0, true);
-        return Err(Err(fault));
-    }
-    if deadline.is_some_and(|end| end <= crate::host::monotonic()) {
-        retire(vm, ask, ticket.0, true);
-        return Err(Err(Fault::Error("Timed out waiting for the browser".into())));
-    }
-    // A press ends the wait only where a quit can be taken: outside
-    // `inhibit-quit`, while the evaluator is busy (else it would spin).
-    let [_, inhibit, _] = vm.quit_variables();
-    Ok((ticket, inhibit == Value::NIL && vm.native_quit_reached()))
-}
-
-/// PAGE's state plist.
-fn state(vm: &mut Vm, page: u64) -> crate::prim::Out {
-    let state = vm.with_browser_host(|host| host.page_state(page)).map_err(Fault::Error)?.map_err(Fault::Error)?;
-    Ok(Leaf::new(vm).browser_state_plist(&state))
-}
-
-/// The wait of a call whose arguments are CALL's: a `DevTools` call when
-/// DEVTOOLS, else a load wait. Whether it signalled.
-fn wait(call: ReadCall<'_, '_, '_, '_>, devtools: bool) -> bool {
-    let ReadCall { m, mut gc, start, argc, out } = call;
-    let asked = m.leaf(((start, argc), devtools, out), |vm, (place, devtools, out)| ask(vm, place, devtools).map_err(|f| land(vm, out, Err(f))));
-    let (ask, deadline) = match asked {
-        Ok(asked) => asked,
-        Err(signalled) => return signalled,
-    };
-    let mut request = None;
-    loop {
-        let stepped = m.leaf((&ask, request.take(), deadline, out), |vm, (ask, request, deadline, out)| {
-            step(vm, ask, request, deadline).map_err(|outcome| land(vm, out, outcome))
+impl BrowserWait {
+    fn retire(&self, vm: &mut Vm) {
+        let _ = vm.with_browser_host(|host| match self.target {
+            WaitingFor::Reply => host.cancel(self.ticket.id),
+            WaitingFor::Load(_) => host.unwatch(self.ticket.id),
         });
-        let (ticket, quittable) = match stepped {
-            Ok(next) => next,
-            Err(signalled) => return signalled,
-        };
-        let left = deadline.map(|end| end.saturating_duration_since(crate::host::monotonic()));
-        let quit = if quittable { Quit::Due } else { Quit::Never };
-        let record = WaitRecord::child(vec![(ticket.1.as_raw_fd(), libc::POLLIN)], left, quit, quittable).at("browser");
-        if let Err(errno) = block(m, gc.by_ref(), &record) {
-            return m.leaf((&ask, ticket.0, errno, out), |vm, (ask, id, errno, out)| {
-                retire(vm, ask, id, true);
-                let fault = Leaf::new(vm).file_errno("Waiting for the browser", &std::io::Error::from_raw_os_error(errno));
-                land(vm, out, Err(fault))
-            });
+    }
+
+    fn park(self, cx: &mut Leaf<'_>) -> Next {
+        if let Err(fault) = cx.vm.stop_at_wait().and_then(|()| cx.vm.quit_fault()) {
+            self.retire(cx.vm);
+            return Err(fault);
         }
-        // A call waits on its request again; a load watches afresh.
-        if ask.1.is_some() {
-            request = Some(ticket);
-        } else {
-            m.leaf((&ask, ticket.0), |vm, (ask, id)| retire(vm, ask, id, false));
+        if self.deadline.is_some_and(|end| end <= crate::host::monotonic()) {
+            self.retire(cx.vm);
+            return Err(Fault::Error("Timed out waiting for the browser".into()));
         }
+        let active = cx.vm.quit_variables()[1] == Value::NIL && cx.vm.native_quit_reached();
+        let quit = if active { Quit::Due } else { Quit::Never };
+        let fds = vec![(self.ticket.ready.as_raw_fd(), libc::POLLIN)];
+        let mut wait = WaitRecord::child(fds, None, quit, active).at("browser");
+        wait.deadline = self.deadline;
+        cx.vm.mutator_rest.browser_wait = Some(Box::new(self));
+        Ok(Step::Park { wait: Box::new(wait), then: polled, saved: Vec::new() })
+    }
+
+    fn reply(self, cx: &mut Leaf<'_>) -> Next {
+        let result = cx.vm.with_browser_host(|host| host.take_reply(self.ticket.id)).map_err(Fault::Error)?;
+        let Some(answer) = result else { return self.park(cx) };
+        let json = answer.map_err(Fault::Error)?;
+        let multibyte = !json.is_ascii();
+        Ok(Step::Done(cx.make_string(json.into_bytes(), multibyte)))
     }
 }
 
-/// `romacs-browser--call` ID METHOD PARAMS-JSON &optional TIMEOUT.
-pub(crate) fn browser_call(call: ReadCall<'_, '_, '_, '_>) -> bool { wait(call, true) }
+impl Leaf<'_> {
+    fn browser_deadline(&self, timeout: Value) -> R<Option<Instant>> {
+        if timeout == Value::NIL { return Ok(None) }
+        #[expect(clippy::cast_precision_loss, reason = "seconds of a timeout")]
+        let seconds = timeout.integer_value().map(|n| n as f64).map_or_else(|| self.float_value(timeout), Ok)?;
+        let duration = Duration::try_from_secs_f64(seconds.max(0.0)).map_err(|_| Fault::Wrong("numberp", timeout))?;
+        Ok(crate::quit::deadline_after(Some(duration)))
+    }
 
-/// `romacs-browser--wait` ID &optional TIMEOUT.
-pub(crate) fn browser_wait(call: ReadCall<'_, '_, '_, '_>) -> bool { wait(call, false) }
+    pub(crate) fn browser_call(&mut self, id: Value, method: Value, params: Value, timeout: Value) -> Next {
+        let page = super::browser::page_id(id)?;
+        let (method, params) = (self.string_text(method)?, self.string_text(params)?);
+        let deadline = self.browser_deadline(timeout)?;
+        let ticket = self.vm.with_browser_host(|host| host.call(page, &method, &params)).flatten().map_err(Fault::Error)?;
+        BrowserWait { ticket, target: WaitingFor::Reply, deadline }.reply(self)
+    }
+
+    pub(crate) fn browser_wait(&mut self, id: Value, timeout: Value) -> Next {
+        self.browser_load(super::browser::page_id(id)?, self.browser_deadline(timeout)?)
+    }
+
+    fn browser_load(&mut self, page: u64, deadline: Option<Instant>) -> Next {
+        let ticket = self.vm.with_browser_host(|host| {
+            let ticket = host.watch(page)?;
+            let settled = host.settled(page);
+            if matches!(settled, Ok(false)) { return Ok(Some(ticket)) }
+            host.unwatch(ticket.id);
+            settled.map(|_| None)
+        }).flatten().map_err(Fault::Error)?;
+        if let Some(ticket) = ticket {
+            return BrowserWait { ticket, target: WaitingFor::Load(page), deadline }.park(self);
+        }
+        let state = self.vm.with_browser_host(|host| host.page_state(page)).flatten().map_err(Fault::Error)?;
+        Ok(Step::Done(self.browser_state_plist(&state)))
+    }
+}
+
+fn polled(cx: &mut Leaf<'_>, woke: Value, _: &[Value]) -> Next {
+    let wait = cx.vm.mutator_rest.browser_wait.take().ok_or_else(|| Fault::Error("Lost browser ticket".into()))?;
+    let result = crate::park::woke_events(cx, woke)
+        .map_err(|errno| cx.file_errno("Waiting for the browser", &std::io::Error::from_raw_os_error(errno)))
+        .and_then(|_| cx.vm.stop_at_wait())
+        .and_then(|()| cx.vm.quit_fault());
+    if let Err(fault) = result {
+        wait.retire(cx.vm);
+        return Err(fault);
+    }
+    match wait.target {
+        WaitingFor::Reply => wait.reply(cx),
+        WaitingFor::Load(page) => {
+            wait.retire(cx.vm);
+            cx.browser_load(page, wait.deadline)
+        }
+    }
+}
