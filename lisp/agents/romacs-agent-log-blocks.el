@@ -462,27 +462,31 @@ renderer's, else its name and a brief.  FAILED leaves the fallback mark off."
                             ((stringp described) (concat " " brief))
                             (t (concat "(" brief ")"))))))))
 
-(defconst romacs-agent-log--row-chars 240
-  "The most characters a call's row holds, whatever its renderer says:
-RET shows the rest.")
+(defun romacs-agent-log--row-limit ()
+  "Columns for a tool row, leaving room for its indent and the window edge."
+  (let ((window (get-buffer-window (current-buffer) t)))
+    (max 12 (- (min 240 romacs-agent-log-row-width (if window (1- (window-body-width window)) 240))
+               (length romacs-agent-log--tool-indent)))))
 
 (defun romacs-agent-log--one-line (text limit)
-  "TEXT on one line, cut to LIMIT characters.
+  "Fit TEXT on one line of LIMIT columns, keeping a short outcome visible.
 Read only a bounded prefix.  RET shows the whole text."
-  (and text
-       (let* ((read (min (length text) (* 2 limit)))
-              (row (replace-regexp-in-string "[ \t]*[\n\r]+[ \t]*" " " (substring text 0 read) t t))
-              (ellipsis (truncate-string-ellipsis)))
-         (if (or (< read (length text)) (> (length row) limit))
-             (concat (substring row 0 (min (length row) (- limit (length ellipsis)))) ellipsis)
-           row))))
+  (let* ((read (min (length text) 480))
+         (row (replace-regexp-in-string "[ \t]*[\n\r]+[ \t]*" " " (substring text 0 read) t t)))
+    (if (and (= read (length text)) (<= (string-width row) limit))
+        row
+      (let* ((tail (and (= read (length text)) (string-match " · [^·]+\\'" row) (substring row (match-beginning 0))))
+             (end (if (and tail (<= (string-width tail) (/ limit 2))) tail ""))
+             (ellipsis (truncate-string-ellipsis)))
+        (concat (truncate-string-to-width row (- limit (string-width end) (string-width ellipsis)))
+                ellipsis end)))))
 
 (defun romacs-agent-log--style-tool-row (row &optional failed)
   "Dim ROW while keeping the renderer's outcome faces.
 Mark FAILED calls in the error face."
   (let ((text (romacs-agent-log--one-line
                (if failed (concat (romacs-agent-glyph 'denied) " " row) row)
-               (- romacs-agent-log--row-chars (length romacs-agent-log--tool-indent)))))
+               (romacs-agent-log--row-limit))))
     (add-face-text-property 0 (length text)
                             (if failed 'romacs-agent-log-tool-failed 'romacs-agent-log-tool)
                             (not failed) text)

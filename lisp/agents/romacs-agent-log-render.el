@@ -471,7 +471,7 @@ working thread says it alone: busy or idle."
       ((guard (romacs-agent-composer-slash-doing (current-buffer)))
        (romacs-agent-composer-slash-doing (current-buffer)))
       ;; Busy or idle, the thread's motion says; what runs, its row does.
-      ('working (cons 'working nil))
+      ('working (cons 'working (and (plist-get (romacs-agent-driver-state session) :thinking) "Thinking")))
       ;; A turn that failed and is not yet seen: said so, until the next.
       ('failed (cons 'failed "failed"))
       (_ (cons 'idle (unless (or (eq state 'idle) (romacs-agent--background-waiting-p session))

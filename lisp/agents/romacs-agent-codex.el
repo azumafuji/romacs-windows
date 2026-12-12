@@ -424,6 +424,14 @@ harness's (`romacs-agent-mode-kind')."
           ((equal sandbox "workspaceWrite") 'edits)
           ((member approval '("untrusted" "on-request" "granular")) 'ask))))
 
+(defun romacs-agent--codex-speed (settings)
+  "The speed label from Codex SETTINGS, absent when the tier is unknown."
+  (when (hash-table-p settings)
+    (pcase (gethash "serviceTier" settings)
+      ((or "priority" "fast") "fast")
+      ("ultrafast" "ultrafast")
+      ("default" "standard"))))
+
 (defun romacs-agent--codex-answer (state model interrupted id object &optional mode)
   "Decode the answer OBJECT for request ID, with driver STATE.
 MODEL is the configured fallback.  INTERRUPTED says a prior turn was cut.
@@ -442,7 +450,7 @@ MODE, when non-nil, is the session's configured `:mode' override."
               (selected-model (or (romacs-agent--value (gethash "model" result)) model))
               (effort (romacs-agent--value (gethash "reasoningEffort" result))))
          (append (list (list :type 'handshake :state
-                             (append (list :thread thread)
+                             (append (list :thread thread :speed (romacs-agent--codex-speed result))
                                      (and (stringp effort) (list :reported-effort (cons selected-model effort)))))
                        (append (list :type 'session :harness-session thread :model selected-model)
                                (when-let* ((reported (or mode (romacs-agent--codex-mode result))))
@@ -765,7 +773,11 @@ not a model's own."
       ("model/rerouted" (list (list :type 'status :text (format "Model rerouted to %s" (gethash "toModel" params)))))
       ((or "warning" "configWarning" "deprecationNotice")
        (list (list :type 'status :text (or (gethash "message" params) (gethash "summary" params)))))
-      ((or "thread/status/changed" "thread/settings/updated" "thread/compacted" "thread/readState/changed"
+      ("thread/settings/updated"
+       (let ((settings (gethash "threadSettings" params)))
+         (when (and (hash-table-p settings) (gethash "serviceTier" settings))
+           (list (list :type 'handshake :state (list :speed (romacs-agent--codex-speed settings)))))))
+      ((or "thread/status/changed" "thread/compacted" "thread/readState/changed"
            "mcpServer/startupStatus/updated" "remoteControl/status/changed" "skills/changed" "turn/diff/updated"
            "item/fileChange/outputDelta" "item/fileChange/patchUpdated" "item/reasoning/textDelta" "item/plan/delta"
            "hook/started" "hook/completed" "turn/moderationMetadata")

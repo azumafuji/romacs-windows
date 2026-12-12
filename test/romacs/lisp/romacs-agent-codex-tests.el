@@ -718,5 +718,21 @@ journals what its harness writes."
                                                                             "model" "gpt-5")))))
       (should (member '(:type title :title "Resumed Name") events)))))
 
+(ert-deftest romacs-agent-codex-thread-speed-follows-reported-settings ()
+  (let ((session (romacs-agent--make :id "c" :harness 'codex)))
+    (romacs-agent-codex-tests--events
+     session (romacs-mcp--object "id" "thread/resume:1" "result"
+                                 (romacs-mcp--object "thread" (romacs-mcp--object "id" "parent")
+                                                     "serviceTier" "priority")))
+    (should (equal (plist-get (romacs-agent-driver-state session) :speed) "fast"))
+    (pcase-dolist (`(,thread ,tier ,expected)
+                   '(("child" "default" "fast") ("parent" "ultrafast" "ultrafast")
+                     ("parent" "default" "standard") ("parent" :null nil)))
+      (romacs-agent-codex-tests--events
+       session (romacs-mcp--object "method" "thread/settings/updated" "params"
+                                   (romacs-mcp--object "threadId" thread "threadSettings"
+                                                       (romacs-mcp--object "serviceTier" tier))))
+      (should (equal (plist-get (romacs-agent-driver-state session) :speed) expected)))))
+
 (provide 'romacs-agent-codex-tests)
 ;;; romacs-agent-codex-tests.el ends here

@@ -2159,6 +2159,27 @@ none when dropped.")
                     (kill-buffer buf)))))))
       (delete-directory warm-restart-directory t))))
 
+(ert-deftest romacs-agent-log-tool-row-fits-and-keeps-outcome ()
+  (romacs-agent-log-tests--with
+    (let* ((romacs-agent-log-row-width 42)
+           (command (concat "cat " (make-string 50 ?界)))
+           (input (romacs-agent-log-tests--input "command" command)))
+      (draw :type 'tool :state 'started :name "Bash" :input input :id "c")
+      (draw :type 'tool :state 'completed :output "one\ntwo" :id "c")
+      (goto-char (point-min))
+      (let ((line (buffer-substring (point) (line-end-position))))
+        (should (<= (string-width line) 42))
+        (should (string-suffix-p " · 2 lines" line))
+        (search-forward "cat")
+        (should (equal (gethash "command" (car (get-text-property (point) 'romacs-agent-log-full))) command))))))
+
+(ert-deftest romacs-agent-log-shows-thinking-only-while-working ()
+  (romacs-agent-log-tests--with
+    (romacs-agent--apply-driver-state session '(:thinking "r"))
+    (should (equal (romacs-agent-log--doing session) '(working . "Thinking")))
+    (setf (romacs-agent-state session) 'idle)
+    (should (equal (romacs-agent-log--doing session) '(idle)))))
+
 (provide 'romacs-agent-log-tests)
 (ert-deftest romacs-agent-log-display-takes-the-selected-window ()
   ;; An agent buffer takes the selected window by default, never a new

@@ -855,7 +855,7 @@ its SUMMARY's (`romacs-agent-summary'), when given."
     (list :harness (romacs-agent-harness session) :provider (romacs-agent-provider session)
           :mode (romacs-agent-mode-kind session) :mode-said (romacs-agent-permission-mode session)
           :model (romacs-agent-model session) :effort (romacs-agent-ui--current-effort session)
-          :switch (romacs-agent-ui--switch-of session)
+          :switch (romacs-agent-ui--switch-of session) :speed (plist-get (romacs-agent-driver-state session) :speed)
           :workers (romacs-agent-children-summary session)
           :share (romacs-agent-ui--context-share (romacs-agent-context-used session)
                                                  (romacs-agent-context-window session))
@@ -946,10 +946,9 @@ when WHOLE.  A glyph not whole is the band's: one face run fewer
             (substitute-command-keys
              "\n\\<romacs-agent-log-mode-map>mouse-1 or \\[romacs-agent-chat-switch]: switch model or harness"))))
 
-(defun romacs-agent-ui--chip-text (harness provider model effort switch)
-  "The chip for a session of HARNESS under PROVIDER on MODEL at EFFORT,
-and SWITCH waiting (`romacs-agent-ui--switch-of'): \"✳ opus-5-5 · high\",
-\"→ ◎ gpt-6-sol · high\" after it while a switch waits."
+(defun romacs-agent-ui--chip-text (harness provider model effort switch &optional speed)
+  "The chip for HARNESS under PROVIDER on MODEL at EFFORT and reported
+SPEED, followed by any pending SWITCH (`romacs-agent-ui--switch-of')."
   (let* ((next-harness (plist-get switch :harness))
          (other (and switch (not (eq next-harness harness))))
          (next-provider (plist-get switch :provider))
@@ -957,6 +956,7 @@ and SWITCH waiting (`romacs-agent-ui--switch-of'): \"✳ opus-5-5 · high\",
          ;; While a switch waits, what it leaves dims and where it goes reads first.
          (text (concat (romacs-agent-ui--chip-side (romacs-agent-ui--harness-icon harness) harness nil model effort
                                                    (if switch 'romacs-agent-model-was 'romacs-agent-model) switch)
+                       (and speed (propertize (concat " · " speed) 'face (if switch 'romacs-agent-model-was 'romacs-agent-model)))
                        (and switch
                             (concat (propertize " → " 'face 'romacs-agent-model-was)
                                     (romacs-agent-ui--chip-side
@@ -978,7 +978,7 @@ and SWITCH waiting (`romacs-agent-ui--switch-of'): \"✳ opus-5-5 · high\",
   "The chip of INPUTS (`romacs-agent-ui--header-inputs'), made again only
 when what it reads of them changed (`romacs-agent-ui--chip')."
   (let ((key (list (plist-get inputs :harness) (plist-get inputs :provider) (plist-get inputs :model)
-                   (plist-get inputs :effort) (plist-get inputs :switch) (plist-get inputs :glyphs))))
+                   (plist-get inputs :effort) (plist-get inputs :switch) (plist-get inputs :speed) (plist-get inputs :glyphs))))
     (unless (equal key (car romacs-agent-ui--chip))
       (setq romacs-agent-ui--chip (cons key (apply #'romacs-agent-ui--chip-text (butlast key)))))
     (cdr romacs-agent-ui--chip)))

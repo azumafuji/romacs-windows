@@ -127,6 +127,9 @@ instances) is derived again when it changes.")
       values and the object as read-only and returns a list of events.
   Decoder events include:
       `handshake' events (:state PLIST) fold into its startup state.
+      For the shared chat UI, :speed is the reported service tier's short
+      display name and :thinking the active reasoning item.  Clear each
+      with nil when it no longer applies.  Only public summaries are text.
       `done' ends a turn: :error, :text, :reason, :limit (refused at
       its usage limit) and :failure `authentication' (its account's
       sign-in refused, `romacs-agent-sign-in-refuse').

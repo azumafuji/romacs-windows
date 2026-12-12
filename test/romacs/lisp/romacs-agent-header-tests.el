@@ -534,5 +534,15 @@ string, an overlay."
       (setf (romacs-agent-options session) '(:plan t))
       (should (equal (shown session) '("plan" romacs-agent-mode-plan))))))
 
+(ert-deftest romacs-agent-header-reports-harness-speed-separately ()
+  (romacs-agent-header-tests--with
+    (cl-flet ((chip () (romacs-agent-ui--chip (romacs-agent-ui--header-inputs session))))
+      (let ((normal (chip)))
+        (dolist (label '("fast" "ultrafast" "standard"))
+          (romacs-agent--apply-driver-state session (list :speed label))
+          (should (equal (chip) (concat normal " · " label))))
+        (romacs-agent--apply-driver-state session '(:speed nil))
+        (should (equal (chip) normal))))))
+
 (provide 'romacs-agent-header-tests)
 ;;; romacs-agent-header-tests.el ends here

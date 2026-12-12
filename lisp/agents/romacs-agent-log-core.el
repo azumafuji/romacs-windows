@@ -36,9 +36,8 @@ window of ordinary width.  RET on it shows all of it."
   :type 'natnum :group 'romacs-agent)
 
 (defcustom romacs-agent-log-row-width 96
-  "How many columns a row under a chat's transcript takes at most, a
-thread at work or a message that waits, whichever window shows it: a
-narrower one wraps the row under its title, or truncates it."
+  "Maximum columns for a chat's tool, worker and queued message rows.
+A narrower window may wrap or truncate a row."
   :type 'natnum :group 'romacs-agent)
 
 (defcustom romacs-agent-log-thinking-display 'summary
