@@ -931,8 +931,9 @@ SPEED, followed by any pending SWITCH (`romacs-agent-ui--switch-of')."
          (text (concat (romacs-agent-ui--chip-side (romacs-agent-ui--harness-icon harness) harness nil model effort
                                                    (if switch 'romacs-agent-model-was 'romacs-agent-model) switch)
                        (when (and speed (not (equal speed "standard")))
-                         (concat (propertize " · " 'face 'romacs-agent-dim)
-                                 (propertize speed 'face (if switch 'romacs-agent-model-was 'romacs-agent-speed))))
+                         (let ((face (if switch 'romacs-agent-model-was 'romacs-agent-speed)))
+                           (concat " " (romacs-agent-ui--glyph 'speed "speed" face)
+                                   (propertize (concat " " speed) 'face face))))
                        (and switch
                             (concat (propertize " → " 'face 'romacs-agent-model-was)
                                     (romacs-agent-ui--chip-side

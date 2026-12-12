@@ -72,6 +72,7 @@
     (approval "✋" "A session that needs an approval")
     (question "❓" "A session that asks the user")
     (failure "✗" "A session failed, or never started")
+    (speed "»" "A faster service tier")
     (working "🛠️" "A session working")
     (threads "🧵" "Threads live under a session")
     (watching "⏳" "A session waiting on a watched job")

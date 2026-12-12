@@ -182,7 +182,12 @@
     (romacs-agent-log-width-tests--check-state 'idle nil nil)
     (setf (romacs-agent-failed session) t)
     (romacs-agent-log--separator)
-    (romacs-agent-log-width-tests--check-state 'failed "failed" 'romacs-agent-log-denied)
+    (let ((romacs-agent-glyphs nil))
+      (romacs-agent-log--separator)
+      (romacs-agent-log-width-tests--check-state 'failed "failed" 'romacs-agent-log-denied))
+    (let ((romacs-agent-glyphs t))
+      (romacs-agent-log--separator)
+      (romacs-agent-log-width-tests--check-state 'failed nil nil))
     (puthash "width-ask" t (romacs-agent-approvals session))
     (draw :type 'approval :request-id "width-ask" :tool "Bash"
           :input (romacs-agent-log-tests--input "command" "true"))

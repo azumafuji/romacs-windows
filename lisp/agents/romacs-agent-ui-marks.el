@@ -63,7 +63,7 @@ colour, which no theme's syntax faces can make read as an error.")
   "A chat's header: its harness plans and changes nothing.")
 (defface romacs-agent-mode-unknown '((t :inherit shadow))
   "A chat's header: its harness's permission mode not known.")
-(defface romacs-agent-speed '((t :inherit success :weight normal)) "A faster service tier reported by a harness.")
+(defface romacs-agent-speed '((t :weight normal)) "A faster service tier reported by a harness.")
 
 ;;; A state's mark
 

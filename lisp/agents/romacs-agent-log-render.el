@@ -48,6 +48,8 @@
 (declare-function romacs-agent-ui-chip-of "romacs-agent-ui" (chat))
 (declare-function romacs-agent-ui--header-inputs "romacs-agent-ui" (session &optional summary))
 
+(defvar romacs-agent-glyphs)
+
 ;;; Approvals and events
 
 (defun romacs-agent-log--ask (session event)
@@ -489,8 +491,8 @@ working thread says it alone: busy or idle."
        (romacs-agent-composer-slash-doing (current-buffer)))
       ;; Busy or idle, the thread's motion says; what runs, its row does.
       ('working (cons 'working (and (plist-get (romacs-agent-driver-state session) :thinking) "Thinking")))
-      ;; A turn that failed and is not yet seen: said so, until the next.
-      ('failed (cons 'failed "failed"))
+      ;; The broken thread and header already mark the failed turn.
+      ('failed (cons 'failed (unless (bound-and-true-p romacs-agent-glyphs) "failed")))
       (_ (cons 'idle (unless (or (eq state 'idle) (romacs-agent--background-waiting-p session))
                        (format "%s" state)))))))
 

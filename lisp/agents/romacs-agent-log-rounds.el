@@ -37,9 +37,6 @@ user, what waits on them, on every view of agents.")
 (defface romacs-agent-log-other-mark '((t :inherit romacs-working-running))
   "The mark of what came from elsewhere, and the bar it is quoted behind:
 the theme's colour for work.")
-(defface romacs-agent-log-other '((t :inherit romacs-agent-log-note))
-  "The text of what came from elsewhere: dim, never the user's or the
-agent's own.")
 (defface romacs-agent-log-other-head '((t :inherit romacs-working-running :weight bold))
   "Whom a message from elsewhere is from: the theme's colour for work.")
 

@@ -76,6 +76,9 @@ all reasoning; `hide' hides reasoning blocks completely."
 (defface romacs-agent-log-output '((t :inherit shadow))
   "A tool's output, and its input's lines.")
 
+(defface romacs-agent-log-other '((t :inherit romacs-agent-log-note))
+  "Earlier narration and messages from peers, between tools and replies.")
+
 (defface romacs-agent-log-header-key '((t :inherit help-key-binding :weight bold))
   "A key the header names: the theme's key colour, bold, readable on the
 header line.")
@@ -84,7 +87,7 @@ header line.")
   "Make a tool's output, a chat's dim words, its thinking and its rules
 the theme's dim colour raised to 4.5:1 on its background, read, never
 hidden; and a key the header names the theme's key colour raised to
-4.5:1 on the header line: each as its default spec.  A theme's or the
+4.5:1 on the header line.  Earlier prose uses 6.5:1.  A theme's or the
 user's own spec still wins."
   (let ((colour (romacs-color-legible (face-foreground 'shadow nil t))))
     ;; A tool's output, every dim word of a chat's rows, its thinking and
@@ -94,6 +97,10 @@ user's own spec still wins."
                                       (romacs-agent-log-thinking :slant italic)))
       (when (facep face)
         (face-spec-set face (if colour `((t :foreground ,colour ,@more)) `((t :inherit shadow ,@more))) 'face-defface-spec))))
+  (let ((prose (romacs-color-legible (face-foreground 'shadow nil t) nil 6.5)))
+    (face-spec-set 'romacs-agent-log-other
+                   (if prose `((t :foreground ,prose)) '((t :inherit romacs-agent-log-note)))
+                   'face-defface-spec))
   (let* ((key (face-foreground 'help-key-binding nil t))
          (colour (and key (romacs-color-legible key (face-background 'header-line nil t)))))
     (face-spec-set 'romacs-agent-log-header-key
