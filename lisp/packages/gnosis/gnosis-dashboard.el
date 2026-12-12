@@ -42,6 +42,8 @@
 (defvar gnosis-weak-severe-threshold)
 (autoload 'gnosis-inbox "gnosis-inbox" "Review agent drafts waiting in the inbox." t)
 (autoload 'gnosis-inbox-count "gnosis-inbox")
+(autoload 'gnosis-library "gnosis-library-ui"
+  "Show the Gnosis library: add, organize, index and search documents." t)
 
 (defface gnosis-face-dashboard-header
   '((t :inherit (bold font-lock-constant-face)))
@@ -156,7 +158,7 @@ Read live from the dashboard's active maps; nil when unbound."
      (gnosis-practice-topic . "practice") (gnosis-dashboard-themata-map . "themata")
      (gnosis-dashboard-nodes-map . "nodes"))
     ((gnosis-inbox . "inbox") (gnosis-dashboard-output-weak . "weak")
-     (gnosis-dashboard-history . "history") (gnosis-dashboard-menu . "menu")))
+     (gnosis-library . "library") (gnosis-dashboard-history . "history") (gnosis-dashboard-menu . "menu")))
   "What the dashboard hints at: lines of (COMMAND-OR-MAP . WHAT).
 Each shows with its key, read live; unbound ones are left out.")
 
@@ -373,6 +375,7 @@ Refuse to replace an unrelated buffer named *Gnosis History*."
   "n" ("Nodes" :keymap gnosis-dashboard-nodes-map)
   "t" ("Themata" :keymap gnosis-dashboard-themata-map)
   "H" ("History" gnosis-dashboard-history)
+  "l" ("Library" gnosis-library)
   :group "Actions"
   "r" ("Review" gnosis-review)
   "a" ("Add thema" gnosis-add-thema)
