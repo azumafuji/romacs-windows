@@ -260,8 +260,12 @@ class Romacs(Arm):
         self.definitions, self.instructions = listing([self.relay, '--socket', self.socket], a.env)
         with RomacsMcp.connect(self.socket, self.relay, a.env) as client:
             self.isolation(client, base_url)
-        build = json.loads((self.launcher.parent.parent / 'build.json').read_text())
+        record = self.launcher.parent.parent / 'build.json'
+        build = json.loads(record.read_text()) if record.is_file() else {}
+        with self.launcher.with_name('romacs-vm-gui').open('rb') as binary:
+            digest = hashlib.file_digest(binary, 'sha256').hexdigest()
         self.version = {'binary_commit': build.get('commit'), 'binary': str(self.launcher),
+                        'binary_sha256': digest,
                         'lisp': str(self.lisp), 'lisp_commit': git(self.lisp, 'rev-parse', 'HEAD'),
                         'lisp_dirty': bool(git(self.lisp, 'status', '--porcelain', '--', '.')),
                         'cef': self.cef}

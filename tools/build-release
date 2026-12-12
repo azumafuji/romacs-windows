@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# Build the packages named in the first column, including their companion binaries.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+packages=()
+while read -r package _; do
+    packages+=(-p "$package")
+done < tools/lib/release-binaries
+exec cargo build --release --locked "${packages[@]}"

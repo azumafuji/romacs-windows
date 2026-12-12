@@ -48,6 +48,7 @@ esac
 cef_dir=$data_home/romacs/cef
 cef_marker=.romacs-installer-managed
 launcher=$bin/romacs
+companions=(romacs-mcp romacs-relay)
 install_lock=$HOME/.local/.romacs-install.lock
 desktop_path=applications/romacs.desktop
 icon_path=icons/hicolor/scalable/apps/romacs.svg
@@ -549,15 +550,14 @@ fetch_release() {
     ok "Verified $name.tar.gz ($size) against SHA256SUMS"
 }
 
-# True when the launcher path is this installer's link.
-launcher_is_ours() {
-    [ -L "$launcher" ] && [ "$(readlink "$launcher")" = "$prefix/bin/romacs" ]
+link_is_ours() {
+    [ -L "$bin/$1" ] && [ "$(readlink "$bin/$1")" = "$prefix/bin/$1" ]
 }
 
-# Refuse to replace a `romacs' this installer didn't put there.
-check_launcher() {
-    [ ! -e "$launcher" ] && [ ! -L "$launcher" ] && return 0
-    launcher_is_ours || die "$(tilde "$launcher") already exists and isn't this installer's; move it and run this again."
+check_link() {
+    local path=$bin/$1
+    [ ! -e "$path" ] && [ ! -L "$path" ] && return 0
+    link_is_ours "$1" || die "$(tilde "$path") already exists and isn't this installer's; move it and run this again."
 }
 
 # LAUNCHER as one Exec argument of a desktop entry (Desktop Entry spec, "The
@@ -635,13 +635,20 @@ lock_install() {
 # older release remains.  Nothing counts until `release_committed': a
 # failure or Ctrl-C before it rolls back (`rollback_release').
 place_release() {
-    local i
+    local i helper
     lock_install
+    check_link romacs
     prepare_desktop_move
     mkdir -p -- "$opt" "$bin" "${desktop_file%/*}" "${icon_file%/*}"
     staging=$(mktemp -d "$opt/.romacs-new.XXXXXX")
     tar -xzf "$1" -C "$staging" || die "couldn't unpack the release; nothing was installed."
     [ -x "$staging/$name/bin/romacs" ] || die "the archive holds no bin/romacs; nothing was installed."
+    for helper in "${companions[@]}"; do
+        if [ -x "$staging/$name/bin/$helper" ] || link_is_ours "$helper"; then
+            check_link "$helper"
+            integration+=("$bin/$helper")
+        fi
+    done
     for i in "${!integration[@]}"; do
         if [ -e "${integration[i]}" ] || [ -L "${integration[i]}" ]; then
             cp -P -- "${integration[i]}" "$staging/saved.$i"
@@ -651,6 +658,13 @@ place_release() {
     placing=1
     mv -T -- "$staging/$name" "$prefix" || die "couldn't place the new release."
     ln -sfn -- "$prefix/bin/romacs" "$launcher"
+    for helper in "${companions[@]}"; do
+        if [ -x "$prefix/bin/$helper" ]; then
+            ln -sfn -- "$prefix/bin/$helper" "$bin/$helper"
+        elif link_is_ours "$helper"; then
+            rm -f -- "$bin/$helper"
+        fi
+    done
     # Each is written beside its destination and renamed into place: one
     # that is a symlink is replaced, never written through.
     icon_tmp=$(mktemp "${icon_file%/*}/.romacs-install.XXXXXX")
@@ -1023,7 +1037,8 @@ remove_desktop_files() {
 
 uninstall() {
     lock_install
-    if ! launcher_is_ours && [ ! -e "$prefix" ]; then
+    local helper
+    if ! link_is_ours romacs && [ ! -e "$prefix" ]; then
         if other_arch_installed || [ ! -f "$cef_dir/$cef_marker" ]; then
             ok "Romacs isn't installed in $(tilde "$opt"); nothing to remove."
             return 0
@@ -1036,7 +1051,9 @@ uninstall() {
             rm -rf -- "$cef_dir"
         fi
     fi
-    if launcher_is_ours; then rm -f -- "$launcher"; fi
+    for helper in romacs "${companions[@]}"; do
+        if link_is_ours "$helper"; then rm -f -- "$bin/$helper"; fi
+    done
     rm -rf -- "$prefix"
     ok 'Removed Romacs; your init and data stay where they were.'
 }
@@ -1082,7 +1099,8 @@ main() {
     fi
     check_platform
     detect_distro
-    check_launcher
+    local program
+    for program in romacs "${companions[@]}"; do check_link "$program"; done
     print_banner
     print_summary
     check_tools

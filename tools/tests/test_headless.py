@@ -97,6 +97,29 @@ class HeadlessPureTests(unittest.TestCase):
         spaced_argv = hl.build_systemd_argv('romacs-headless-s1.service', spaced, Path('/tools'), env, 1800)
         self.assertEqual(spaced_argv[-1], "'/tmp/review cache/s1/launch.sh'")
 
+    def test_resolve_binary_beside_installed_launcher(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            launcher = home / '.local/bin/romacs'
+            launcher.parent.mkdir(parents=True)
+            binary = home / 'release/bin/romacs-vm-gui'
+            binary.parent.mkdir(parents=True)
+            binary.touch()
+            binary.with_name('romacs').touch()
+            launcher.symlink_to(binary.with_name('romacs'))
+            self.assertEqual(hl.resolve_binary(None, {'HOME': tmp, 'PATH': ''}, None), (binary, None))
+
+    def test_installed_bin_asks_a_wrapper_for_its_runtime(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            launcher = root / 'romacs'
+            launcher.write_text('#!/bin/sh\n[ "$2" = --batch ] || exit 1\necho "$HOME/release/bin/"\n')
+            launcher.chmod(0o755)
+            directory = root / 'release/bin'
+            directory.mkdir(parents=True)
+            (directory / 'romacs-vm-gui').touch()
+            self.assertEqual(hl.installed_bin({'HOME': tmp, 'PATH': tmp}), directory)
+
     def test_resolve_runtime_root_allows_local_cargo_binary(self):
         with tempfile.TemporaryDirectory() as tmp:
             cargo_bin = Path(tmp) / 'target/gate/romacs-vm-gui'

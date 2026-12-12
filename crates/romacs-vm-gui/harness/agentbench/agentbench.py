@@ -32,6 +32,9 @@ HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 REPO = HERE.parents[3]
+sys.path.insert(0, str(REPO / 'tools/lib'))
+
+import headless  # noqa: E402
 
 import arms as arms_lib  # noqa: E402
 from fixture_server import FixtureServer  # noqa: E402
@@ -80,8 +83,7 @@ def parse_args(argv=None):
     p.add_argument('--max-load', type=float, default=8.0)
     p.add_argument('--load-wait', type=int, default=600,
                    help='seconds to wait for the load before a session before stopping the run')
-    p.add_argument('--romacs', default=os.path.expanduser('~/.local/state/romacs/current/bin/romacs'),
-                   help='the Romacs launcher (its build.json beside bin/)')
+    p.add_argument('--romacs', help='the installed Romacs launcher')
     p.add_argument('--lisp', default=str(REPO / 'lisp'), help='the Lisp tree the Romacs arm loads')
     p.add_argument('--out', default=os.environ.get('ROMACS_AGENTBENCH_OUT', '~/.cache/claude-scratch/agentbench'))
     return p.parse_args(argv)
@@ -172,6 +174,8 @@ def run_sessions(args, tasks, arms, server, fixtures, run_dir, meta, sessions):
 
 
 def run_benchmark(args):
+    if not args.romacs and 'romacs' in args.arms.split(','):
+        args.romacs = str(headless.installed_bin(os.environ) / 'romacs')
     tasks = select_tasks(args)
     wait_for_load(args.max_load, args.load_wait)
     before = session.snapshot()

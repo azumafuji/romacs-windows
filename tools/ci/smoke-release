@@ -34,7 +34,7 @@ fi
 prefix=${prefixes[0]}
 
 export HOME=$work/home XDG_CACHE_HOME=$work/cache XDG_CONFIG_HOME=$work/config \
-    XDG_DATA_HOME=$work/data XDG_RUNTIME_DIR=$work/run TMPDIR=$work/tmp
+    XDG_STATE_HOME=$work/state XDG_DATA_HOME=$work/data XDG_RUNTIME_DIR=$work/run TMPDIR=$work/tmp
 unset ROMACS_RUNTIME_ROOT ROMACS_LISP_DIR WAYLAND_DISPLAY DISPLAY
 
 bash "$repo/tools/check-installed-runtime.sh" "$prefix" "$repo"
@@ -42,8 +42,8 @@ for notice in COPYING NOTICE; do
     cmp "$repo/$notice" "$prefix/$notice"
 done
 
-for helper in romacs-vm-gui romacs-keeper romacs-mcp romacs-agent-host romacs-browser romacs-mail romacs-remote; do
-    if [ ! -x "$prefix/bin/$helper" ]; then
+for helper in romacs-vm-gui romacs-keeper romacs-mcp romacs-agent-host romacs-browser romacs-mail romacs-remote romacs-relay romacs-attach-tool; do
+    if [ ! -f "$prefix/bin/$helper" ] || [ ! -x "$prefix/bin/$helper" ]; then
         echo "smoke-release: FAIL missing executable $prefix/bin/$helper" >&2
         exit 1
     fi
@@ -67,6 +67,8 @@ if [ "$actual" != "$expected" ]; then
     exit 1
 fi
 echo "smoke-release: --batch evaluates GNU Lisp from $prefix/share/romacs"
+
+timeout 120 python3 -B "$repo/tools/ci/smoke-companions.py" "$prefix"
 
 # The default face falls back to some system font without Iosevka; nothing
 # else says so.  (The icon font is in the binary: crates/romacs-icon-font.)

@@ -73,7 +73,7 @@ jobs:
           if [ -n "${{ matrix.jemalloc_lg_page }}" ]; then
             export JEMALLOC_SYS_WITH_LG_PAGE="${{ matrix.jemalloc_lg_page }}"
           fi
-          cargo build --release --locked -p romacs-vm-gui -p romacs-keeper -p romacs-mcp -p romacs-browser -p romacs-mail -p romacs-remote
+          tools/build-release
 
       - name: Package
         run: tools/package-release "romacs-${{ matrix.arch }}-linux" target/release dist

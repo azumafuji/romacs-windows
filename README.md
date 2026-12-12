@@ -145,6 +145,10 @@ back to booting from source).  The installer
 checks the download against its `SHA256SUMS`, installs under `~/.local`, and
 asks before using `sudo`, only to add missing system libraries.
 
+The installer links `romacs`, `romacs-mcp` (editor tools over stdio) and
+`romacs-relay` (remote agent sessions) in `~/.local/bin`. The editor finds
+`romacs-attach-tool` beside its binary. Installing starts no services.
+
 Options go after `bash -s --`.  `--uninstall` removes Romacs and leaves
 your init and data:
 
@@ -160,9 +164,11 @@ On Linux with a Wayland or X11 session, install the Rust toolchain specified in
 From the repository root:
 
 ```sh
-cargo build --release --locked -p romacs-vm-gui
 tools/romacs
 ```
+
+The launcher builds the editor and its companion programs. To build without
+starting the editor, run `tools/build-release`.
 
 To register this checkout with your desktop and show its icon in the dock,
 run `python3 tools/install-desktop`. Keep the checkout in place while using

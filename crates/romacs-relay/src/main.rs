@@ -394,15 +394,7 @@ fn login_name() -> String {
 /// say.
 const SERVICE_PLACES: [&str; 5] = ["XDG_RUNTIME_DIR", "XDG_STATE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME"];
 
-/// The `romacs-vm-gui` beside this relay, as it was invoked (a `current`
-/// link kept, so the unit runs the build installed when it starts).
-fn vm_beside_relay() -> Result<PathBuf, String> {
-    let invoked = std::env::args_os().next().map(PathBuf::from).filter(|path| path.is_absolute());
-    let relay = match invoked { Some(path) => path, None => std::env::current_exe().map_err(|e| e.to_string())? };
-    let vm = relay.with_file_name("romacs-vm-gui");
-    if !vm.is_file() { return Err(format!("{}: no romacs-vm-gui beside the relay to start the service with", vm.display())) }
-    Ok(vm)
-}
+mod installation;
 
 /// The command that starts the headless service on VM as a user unit, with
 /// PLACES, each a name and its value, or none to unset it.
@@ -469,7 +461,7 @@ fn run_within(command: &[String]) -> String {
 /// the service never answers.
 fn start_service() -> Result<String, String> {
     let places: Vec<(&str, Option<String>)> = SERVICE_PLACES.iter().map(|name| (*name, std::env::var(name).ok())).collect();
-    let command = start_command(&vm_beside_relay()?, &places);
+    let command = start_command(&installation::vm_beside_relay()?, &places);
     run_within(&["systemctl", "--user", "reset-failed", SERVICE_UNIT].map(str::to_owned));
     Ok(run_within(&command))
 }

@@ -198,6 +198,23 @@ def read_build_commit(binary: Path) -> str | None:
     return None
 
 
+def installed_bin(env: dict[str, str]) -> Path:
+    """Locate the installed editor through a launcher symlink or shell wrapper."""
+    home = Path(env.get('HOME') or Path.home())
+    launcher = Path(shutil.which('romacs', path=env.get('PATH', '')) or home / '.local/bin/romacs')
+    directory = launcher.resolve().parent
+    if not (directory / 'romacs-vm-gui').is_file() and os.access(launcher, os.X_OK):
+        try:
+            path = subprocess.check_output(
+                [launcher, '-Q', '--batch', '--eval', '(princ invocation-directory)'],
+                env=env, text=True, timeout=30).strip()
+            if Path(path).is_absolute() and (Path(path) / 'romacs-vm-gui').is_file():
+                return Path(path)
+        except (OSError, subprocess.SubprocessError):
+            pass
+    return directory
+
+
 def resolve_binary(explicit: str | None, env: dict[str, str], repo_root: Path | None) -> tuple[Path, str | None]:
     if explicit:
         path = Path(explicit).expanduser().resolve()
@@ -209,8 +226,7 @@ def resolve_binary(explicit: str | None, env: dict[str, str], repo_root: Path | 
         if not path.is_file():
             raise FileNotFoundError(f'ROMACS_HEADLESS_BINARY not found: {path}')
         return path, read_build_commit(path)
-    home = Path(env.get('HOME') or str(Path.home()))
-    candidates = [home / '.local/state/romacs/current/romacs-vm-gui']
+    candidates = [installed_bin(env) / 'romacs-vm-gui']
     if repo_root is not None:
         candidates += [repo_root / 'target/release/romacs-vm-gui', repo_root / 'target/gate/romacs-vm-gui']
     for candidate in candidates:

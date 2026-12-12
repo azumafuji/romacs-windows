@@ -42,6 +42,10 @@ let
     "romacs-keeper"
     "-p"
     "romacs-remote"
+    "-p"
+    "romacs-relay"
+    "-p"
+    "romacs-attach"
   ];
   cargoBuildArgs = lib.concatStringsSep " " ([ "--locked" ] ++ cargoPackages);
   runtimeLibs = dependencies.productionBuildInputs productionCapabilities;
@@ -176,7 +180,7 @@ craneLib.buildPackage (
     postInstall = ''
       # Helpers the editor finds beside its own binary (invocation-directory),
       # as tools/package-release ships them; none goes through the wrapper.
-      for helper in romacs-keeper romacs-mcp romacs-agent-host romacs-mail romacs-remote; do
+      for helper in romacs-keeper romacs-mcp romacs-agent-host romacs-mail romacs-remote romacs-relay romacs-attach-tool; do
         install -m 0755 "target/release/$helper" "$out/bin/$helper"
       done
       # Stand-ins for romacs-keeper's integration tests, not programs.
