@@ -45,7 +45,11 @@ impl Leaf<'_> {
         Ok(self.process(v)?.get(slot))
     }
     pub(crate) fn set_process_slot(&mut self, v: Value, slot: Slot, value: Value) -> Out {
-        self.process(v)?;
+        let process = self.process(v)?;
+        // A pending exit might now drain to an unclaimed destination.
+        if matches!(slot, Slot::Buffer | Slot::Filter) && process.tick != process.update_tick && process.get(slot) != value {
+            self.process_ticks_raise();
+        }
         self.process_mut(v).set(slot, value);
         Ok(value)
     }
@@ -332,11 +336,12 @@ impl Leaf<'_> {
     }
     /// status_notify's per-process test: true, and acknowledged, when PROC's
     /// tick moved.
-    pub(crate) fn process_changed(&mut self, proc: Value) -> bool {
+    pub(crate) fn process_changed(&mut self, proc: Value, incidental: bool) -> bool {
         let p = self.process_mut(proc);
-        if p.tick == p.update_tick {
+        if p.tick == p.update_tick || (incidental && self.defer_notification(proc)) {
             return false;
         }
+        let p = self.process_mut(proc);
         p.update_tick = p.tick;
         true
     }
@@ -571,7 +576,10 @@ impl Leaf<'_> {
                 owners.push((proc, Wake::Child));
             }
         }
-        fds.into_iter().zip(owners).filter(|((fd, _), _)| Some(*fd) == shared || !self.vm.held_by_parked_turn(*fd)).unzip()
+        fds.into_iter().zip(owners).filter(|((fd, _), (proc, wake))| {
+            (Some(*fd) == shared || !self.vm.held_by_parked_turn(*fd))
+                && (!matches!(wake, Wake::Read) || *proc == wait_proc || *proc == send_proc || self.output_holder(*proc).is_none())
+        }).unzip()
     }
     /// What the wait selected: a finished connection, else the readable
     /// process to read, chosen as wait_reading_process_output chooses.
@@ -624,18 +632,6 @@ impl Leaf<'_> {
         let local = local.map_or(Value::NIL, |a| self.address_lisp(&a));
         let connect = self.sym("connect");
         Some(self.list(&[connect, proc, fixnum(errno.into()), remote, local]))
-    }
-    /// A zero-timeout poll of every reading channel: is any input waiting?
-    pub(crate) fn process_input_pending(&mut self) -> Result<bool> {
-        let procs = self.process_values();
-        if procs.into_iter().any(|p| self.channel_mut(p).filter(|c| c.reading).and_then(|c| c.tls.as_deref_mut()).is_some_and(|s| s.active && s.plaintext_pending())) {
-            return Ok(true);
-        }
-        let fds: Vec<(RawFd, i16)> = self.process_values().into_iter()
-            .filter_map(|p| self.channel(p).filter(|c| c.reading).and_then(|c| c.infd.as_ref()).map(|fd| (fd.as_raw_fd(), libc::POLLIN)))
-            .collect();
-        let revents = sp::poll_now(&fds).map_err(|e| self.file_errno("Failed select", &e))?;
-        Ok(revents.iter().any(|&r| r != 0))
     }
 
     /// read_process_output's read and decode: (NBYTES . TEXT), NBYTES < 0

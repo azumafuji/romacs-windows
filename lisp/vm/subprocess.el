@@ -1005,7 +1005,7 @@ status not yet notified stays pending; in the master, GNU's loss."
         (progn
           (while procs
             (let ((proc (pop procs)))
-              (when (and (not held) (romacs--proc-changed proc))
+              (when (and (not held) (romacs--proc-changed proc (not (or (eq proc deleting) (eq proc wait-proc)))))
                 (setq current proc stage 'draining)
                 (setq got (max got (romacs--status-drain proc deleting wait-proc)))
                 (if (romacs--process-spent-p)

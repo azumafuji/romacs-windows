@@ -1,0 +1,1 @@
+romacs--proc-changed accepts an incidental notification flag so output and status stay ordered across a parked write claim.

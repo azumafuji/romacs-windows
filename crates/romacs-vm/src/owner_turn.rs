@@ -1,5 +1,6 @@
 //! The turns a host parks at their waits (`park.rs`): each one's state taken
 //! out of the VM, kept by its id until the host resumes it.
+use std::os::fd::RawFd;
 use crate::{Value, Vm, binding_exchange::ParkedBindings, command_loop::{Store, stream::CommandKeys}, known::Known, loader::LoadActive,
     macro_record::MacroActive, mutator::{Mutator, MutatorRest}, quit::WaitRecord};
 
@@ -59,6 +60,30 @@ impl Turns {
     }
 }
 
+/// An ordinary process wait pumps every channel. JUST-THIS-ONE
+/// reserves the named channel without admitting any other output.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum ProcessPoll {
+    All(Option<RawFd>),
+    Only(RawFd),
+}
+
+impl ProcessPoll {
+    fn reserved(self) -> Option<RawFd> {
+        match self {
+            Self::All(fd) => fd,
+            Self::Only(fd) => Some(fd),
+        }
+    }
+}
+
+impl WaitRecord {
+    pub(crate) fn selecting(mut self, named: Option<RawFd>, just_this: bool) -> Self {
+        self.processes = if just_this { named.map(ProcessPoll::Only) } else { Some(ProcessPoll::All(named)) };
+        self
+    }
+}
+
 pub(super) struct ParkedTurn {
     pub(super) mutator: Mutator,
     pub(super) rest: MutatorRest,
@@ -72,6 +97,9 @@ pub(super) struct ParkedTurn {
     current: Value,
     quit_flag: Value,
     wait: Option<WaitRecord>,
+    /// A process that would drain into a buffer this turn holds still
+    /// owes a status notification. Revisit it when the turn resumes.
+    pub(super) deferred_status: bool,
     /// When a fallback block saw its wait ready, which it then stayed buried
     /// under until resumed (`Vm::watch_buried`).
     ready_at: Option<std::time::Instant>,
@@ -110,6 +138,7 @@ impl Vm {
             current,
             quit_flag: self.var(self.known_captured(Known::QuitFlag)),
             wait: wait.cloned(),
+            deferred_status: false,
             ready_at: None,
             busy: None,
             selection: self.selection_now(),
@@ -130,6 +159,7 @@ impl Vm {
     /// PARKED's state back in the VM, the pair it replaces among the spares
     /// (`take_turn`).
     pub(super) fn put_turn(&mut self, mut parked: ParkedTurn) {
+        if parked.deferred_status { self.subprocesses.tick += 1; }
         self.mutator.backtrace.hand_off_tokens(&mut parked.mutator.backtrace);
         self.mutator = parked.mutator;
         let rest = std::mem::replace(&mut self.mutator_rest, parked.rest);
@@ -292,10 +322,10 @@ impl Vm {
         *longest = (*longest).max(buried);
     }
 
-    /// Whether a parked turn reserves FD (`WaitRecord::held`), so its
+    /// Whether a parked turn reserves FD (`ProcessPoll::reserved`), so its
     /// output wakes the named waiters instead of going to an idle poll.
     pub(crate) fn held_by_parked_turn(&self, fd: std::os::fd::RawFd) -> bool {
-        self.owner_turns.all().any(|turn| turn.wait.as_ref().is_some_and(|wait| wait.held == Some(fd)))
+        self.owner_turns.all().any(|turn| turn.process_poll().and_then(ProcessPoll::reserved) == Some(fd))
     }
 
     /// Waiting turns kept buried by a fallback block: how many, and the
@@ -306,6 +336,18 @@ impl Vm {
 }
 
 impl ParkedTurn {
+    fn process_poll(&self) -> Option<ProcessPoll> {
+        self.wait.as_ref()?.processes
+    }
+
+    pub(super) fn pumps_output(&self, channel: Option<RawFd>) -> bool {
+        match self.process_poll() {
+            Some(ProcessPoll::All(_)) => true,
+            Some(ProcessPoll::Only(fd)) => channel == Some(fd),
+            None => false,
+        }
+    }
+
     /// The buffer its command runs for, if a command's.
     pub(super) fn owner(&self) -> Option<Value> {
         self.owner

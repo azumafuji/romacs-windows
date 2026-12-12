@@ -85,9 +85,8 @@ pub(crate) struct WaitRecord {
     /// A claim's wait: until the buffer is handed to the turn
     /// (`turn_claims.rs`), with no descriptors.
     pub(crate) buffer: Option<romacs_core::BufferId>,
-    /// The descriptor reserved for parked waits naming this process:
-    /// ordinary polls must leave its output to them (`Vm::held_by_parked_turn`).
-    pub(crate) held: Option<std::os::fd::RawFd>,
+    /// Which process output the parked waiter would admit and reserve.
+    pub(crate) processes: Option<crate::owner_turn::ProcessPoll>,
     /// Keeps a shared wake in FDS alive until the last waiter resumes.
     pub(crate) wake: Option<std::sync::Arc<std::os::fd::OwnedFd>>,
     /// What waits, for the count of waits a host turn blocked on in place
@@ -112,20 +111,16 @@ impl WaitRecord {
     /// FDS for at most TIMEOUT, ended by a press or a debug event:
     /// a process wait's (`romacs--proc-select').
     pub(crate) fn input(fds: Vec<(std::os::fd::RawFd, i16)>, timeout: Option<Duration>) -> Self {
-        Self { fds, deadline: deadline_after(timeout), quit: Quit::Pressed, debug_events: true, buffer: None, held: None, wake: None, site: "process" }
+        Self { fds, deadline: deadline_after(timeout), quit: Quit::Pressed, debug_events: true, buffer: None, processes: None, wake: None, site: "process" }
     }
     /// A child's wait for FDS, at most TIMEOUT (`call-process`'s): QUIT
     /// ends it, and a debug event too when DEBUG_EVENTS.
     pub(crate) fn child(fds: Vec<(std::os::fd::RawFd, i16)>, timeout: Option<Duration>, quit: Quit, debug_events: bool) -> Self {
-        Self { fds, deadline: deadline_after(timeout), quit, debug_events, buffer: None, held: None, wake: None, site: "call-process" }
+        Self { fds, deadline: deadline_after(timeout), quit, debug_events, buffer: None, processes: None, wake: None, site: "call-process" }
     }
     /// Until BUFFER is claimed for the waiting turn, or a C-g quits it.
     pub(crate) fn claim(buffer: romacs_core::BufferId) -> Self {
-        Self { fds: Vec::new(), deadline: None, quit: Quit::Pressed, debug_events: false, buffer: Some(buffer), held: None, wake: None, site: "claim" }
-    }
-    /// The same wait, holding HELD while its turn is parked.
-    pub(crate) fn holding(self, held: Option<std::os::fd::RawFd>) -> Self {
-        Self { held, ..self }
+        Self { fds: Vec::new(), deadline: None, quit: Quit::Pressed, debug_events: false, buffer: Some(buffer), processes: None, wake: None, site: "claim" }
     }
     /// The same wait, counted as SITE's.
     pub(crate) fn at(self, site: &'static str) -> Self {

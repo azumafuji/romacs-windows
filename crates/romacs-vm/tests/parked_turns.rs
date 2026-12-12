@@ -1278,3 +1278,169 @@ fn shared_wake(competing: bool) {
     if competing { text(&mut vm, "(delete-process t-other)"); }
     text(&mut vm, "(delete-process t-cat)");
 }
+
+/// A shell line that waits, at most 30 s, for the file PATH.
+fn gate(path: &std::path::Path) -> String {
+    format!("i=0; while [ ! -e '{}' ] && [ $i -lt 3000 ]; do sleep 0.01; i=$((i+1)); done; ", path.display())
+}
+
+/// Wait, at most 20 s, for the file PATH a child writes.
+fn await_file(path: &std::path::Path) {
+    let end = Instant::now() + std::time::Duration::from_secs(20);
+    while !path.exists() {
+        assert!(Instant::now() < end, "{} never came", path.display());
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+/// Whether child PID has exited: a zombie, or reaped.
+fn exited(pid: &str) -> bool {
+    std::fs::read_to_string(format!("/proc/{pid}/stat"))
+        .map_or(true, |stat| stat.rsplit(')').next().is_some_and(|rest| rest.trim_start().starts_with('Z')))
+}
+
+/// Run the host's idle rounds until the form DONE is non-nil, at most 20 s.
+fn idle_until(vm: &mut Vm, done: &str) {
+    let end = Instant::now() + std::time::Duration::from_secs(20);
+    loop {
+        text(vm, "(let ((n 0)) (while (and (romacs--process-idle) (< (setq n (1+ n)) 100))))");
+        if text(vm, done) != "nil" { return; }
+        assert!(Instant::now() < end, "never: {done}");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+/// Command A parks in `call-process', holding t-A, while P, a process
+/// whose default filter writes t-A, prints and exits. GNU's call-process
+/// reads only its own child (callproc.c), so no filter or sentinel runs
+/// under it: neither the host's idle round nor another turn's unnamed
+/// `accept-process-output' puts P's output or status into t-A, though both
+/// run Q's Lisp filter into an unrelated buffer meanwhile. Once A ends,
+/// P's output lands, then its sentinel runs. FAST picks the default
+/// filter's quiet insertion or its Lisp path.
+fn held_through_call_process(fast: bool, redirect: Option<&str>) {
+    use romacs_vm::{CommandEvent, CommandStep};
+    let dir = tempfile::tempdir().unwrap();
+    let file = |name: &str| dir.path().join(name);
+    let a_script = gate(&file("a-go"));
+    let (mut vm, keys, _) = host_in_a(&format!(
+        "(setq t-before (point-max)) (call-process \"sh\" nil nil nil \"-c\" {a_script:?}) (setq t-after (point-max))"));
+    let p_script = format!("{}echo out; : > '{}'; exit 0", gate(&file("p-go")), file("p-ack").display());
+    let q_script = format!("{}printf q1; : > '{}'; {}printf q2; : > '{}'; exec sleep 30",
+        gate(&file("q-go1")), file("q-ack1").display(), gate(&file("q-go2")), file("q-ack2").display());
+    text(&mut vm, &format!("(progn (setq fast-read-process-output {} t-log nil t-before nil t-after nil)
+        (setq t-p (make-process :name \"p\" :buffer \"t-A\" :command (list \"sh\" \"-c\" {p_script:?})
+                                :connection-type 'pipe :noquery t
+                                :sentinel (lambda (_ e) (push (cons e (with-current-buffer \"t-A\" (buffer-string))) t-log))))
+        (setq t-q (make-process :name \"q\" :buffer (get-buffer-create \"t-Q\") :command (list \"sh\" \"-c\" {q_script:?})
+                                :connection-type 'pipe :noquery t :sentinel #'ignore
+                                :filter (lambda (p s) (with-current-buffer (process-buffer p) (goto-char (point-max)) (insert s))))))",
+        if fast { "t" } else { "nil" }));
+    keys.press(CommandEvent::Named("f12".into()));
+    let parked = vm.run_command_turn(TurnId(1)).unwrap();
+    assert!(matches!(parked, CommandStep::Waiting(Wait::Poll { .. })), "A parks in call-process");
+    let held = "(list (with-current-buffer \"t-A\" (point-max)) (with-current-buffer \"t-A\" (buffer-string)) t-log)";
+    let untouched = r#"(4 "xyz" nil)"#;
+
+    // P's output is in its pipe and P has exited before anything reads.
+    std::fs::write(file("p-go"), "").unwrap();
+    await_file(&file("p-ack"));
+    let pid = text(&mut vm, "(process-id t-p)");
+    let end = Instant::now() + std::time::Duration::from_secs(20);
+    while !exited(&pid) {
+        assert!(Instant::now() < end, "P never exited");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+
+    // The host's idle round: Q's output goes through, P's waits.
+    std::fs::write(file("q-go1"), "").unwrap();
+    await_file(&file("q-ack1"));
+    idle_until(&mut vm, "(string-search \"q1\" (with-current-buffer \"t-Q\" (buffer-string)))");
+    assert_eq!(text(&mut vm, held), untouched, "the idle round left t-A to A: {}", text(&mut vm, "(romacs-turn-claim-throughs)"));
+
+    // Another turn's unnamed wait: the same.
+    std::fs::write(file("q-go2"), "").unwrap();
+    await_file(&file("q-ack2"));
+    let mut step = vm.run_turn(TurnId(20), "(while (not (string-search \"q2\" (with-current-buffer \"t-Q\" (buffer-string)))) (accept-process-output nil 0.05))").unwrap();
+    let end = Instant::now() + std::time::Duration::from_secs(20);
+    while let Step::Waiting(Wait::Poll { fds: waited, .. }) = &step {
+        assert!(Instant::now() < end, "the unnamed wait never read Q");
+        let polled = romacs_vm::poll_now(waited).unwrap();
+        if polled.iter().all(|&events| events == 0) { std::thread::sleep(std::time::Duration::from_millis(5)); }
+        step = vm.resume_turn(TurnId(20), Woke::Polled(polled)).unwrap();
+    }
+    assert_eq!(step, Step::Done);
+    assert_eq!(text(&mut vm, "(with-current-buffer \"t-Q\" (buffer-string))"), r#""q1q2""#);
+    assert_eq!(text(&mut vm, held), untouched, "the unnamed wait left t-A to A: {}", text(&mut vm, "(romacs-turn-claim-throughs)"));
+
+    if let Some(redirect) = redirect {
+        assert_eq!(text(&mut vm, "(romacs--proc-ticks-pending)"), "nil");
+        text(&mut vm, redirect);
+        assert_eq!(text(&mut vm, "(romacs--proc-ticks-pending)"), "t", "revisit P on redirection");
+        idle_until(&mut vm, "t-log");
+        assert_eq!(text(&mut vm, r#"(with-current-buffer "t-free" (buffer-string))"#), r#""out\n""#);
+        assert_eq!(text(&mut vm, held), r#"(4 "xyz" (("finished\n" . "xyz")))"#);
+    }
+
+    // A's child ends: A runs on and releases t-A.
+    std::fs::write(file("a-go"), "").unwrap();
+    let ended = polled_until(&mut vm, 1, parked, |_| false);
+    assert!(matches!(ended, CommandStep::Ended(_)), "A finished: {ended:?}");
+    assert_eq!(text(&mut vm, "(list t-before t-after)"), "(4 4)", "nothing wrote t-A under A's call-process");
+
+    // A redirected process must not deliver twice on release.
+    let expected = if redirect.is_some() {
+        r#"("!xyz" (("finished\n" . "xyz")))"#
+    } else {
+        r#"("!xyzout\n" (("finished\n" . "!xyzout\n")))"#
+    };
+    idle_until(&mut vm, "t-log");
+    assert_eq!(text(&mut vm, "(list (with-current-buffer \"t-A\" (buffer-string)) t-log)"), expected);
+    text(&mut vm, "(delete-process t-q)");
+}
+
+#[test]
+fn a_call_process_wait_keeps_its_buffer_from_quiet_process_output() {
+    held_through_call_process(true, None);
+}
+
+#[test]
+fn a_call_process_wait_keeps_its_buffer_from_lisp_filtered_output() {
+    held_through_call_process(false, None);
+}
+
+#[test]
+fn a_call_process_wait_releases_pending_output_on_buffer_change() {
+    held_through_call_process(true, Some(r#"(set-process-buffer t-p (get-buffer-create "t-free"))"#));
+}
+
+#[test]
+fn a_call_process_wait_releases_pending_output_on_filter_change() {
+    held_through_call_process(false, Some(r#"(set-process-filter t-p
+        (lambda (_ bytes) (with-current-buffer (get-buffer-create "t-free") (insert bytes))))"#));
+}
+
+/// Only Q is selected by A. P stays live, so status-notify has no exit
+/// to drain. Its readable pipe must not keep waking the idle host.
+#[test]
+fn an_exclusive_process_wait_keeps_unrelated_output_off_its_buffer() {
+    use romacs_vm::{CommandEvent, CommandStep};
+    let (mut vm, keys, _) = host_in_a("(accept-process-output t-q 30 nil t)");
+    text(&mut vm, r#"(setq t-q (make-process :name "q" :command '("cat") :connection-type 'pipe :noquery t))"#);
+    keys.press(CommandEvent::Named("f12".into()));
+    let step = vm.run_command_turn(TurnId(1)).unwrap();
+    assert!(matches!(step, CommandStep::Waiting(Wait::Poll { .. })));
+    let dir = tempfile::tempdir().unwrap();
+    let ack = dir.path().join("written");
+    text(&mut vm, &format!(r#"(setq t-p (make-process :name "p" :buffer "t-A" :connection-type 'pipe :noquery t
+        :command (list "sh" "-c" "printf out; : > \"$1\"; exec sleep 30" "p" {ack:?})))"#));
+    await_file(&ack);
+    text(&mut vm, "(romacs--process-idle)");
+    assert_eq!(text(&mut vm, r#"(with-current-buffer "t-A" (buffer-string))"#), r#""xyz""#);
+    assert!(romacs_vm::poll_now(&vm.process_wait_fds()).unwrap().iter().all(|&ev| ev == 0));
+    text(&mut vm, r#"(process-send-string t-q "ok\n")"#);
+    let ended = polled_until(&mut vm, 1, step, |_| false);
+    assert!(matches!(ended, CommandStep::Ended(_)));
+    idle_until(&mut vm, r#"(equal (with-current-buffer "t-A" (buffer-string)) "!xyzout")"#);
+    text(&mut vm, "(progn (delete-process t-p) (delete-process t-q))");
+}

@@ -528,9 +528,9 @@ defsubr! { name = "romacs--proc-ticks-acknowledge", gnu = "process.c:7859", effe
 fn proc_ticks_acknowledge(cx) { cx.process_ticks_acknowledge(); Ok(Value::NIL) }}
 
 defsubr! { name = "romacs--proc-changed", gnu = "process.c:7867", effect = Global,
-fn proc_changed(cx, process: Value) {
+fn proc_changed(cx, process: Value; optional incidental: Value) {
     check_process(cx, process)?;
-    Ok(if cx.process_changed(process) { Value::TRUE } else { Value::NIL })
+    Ok(if cx.process_changed(process, incidental != Value::NIL) { Value::TRUE } else { Value::NIL })
 }}
 
 // Mark PROCESS's status as changed, as GNU's `p->tick = ++process_tick' does: the next
