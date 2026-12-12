@@ -238,7 +238,7 @@ impl Vm {
         };
         // Stable order is essential: HashMap iteration order is not a closure ABI.
         let mut names: Vec<_> = outer.keys().cloned().collect();
-        names.sort();
+        if keep_captures && self.mutator.lazy_regime { names.sort_by_key(|name| outer[name].reg); } else { names.sort(); }
         for name in &names {
             let reg = b.reg();
             b.env.insert(name.clone(), Binding { reg, ..outer[name] });
@@ -367,9 +367,10 @@ impl Vm {
     /// Compile in place, preserving the ID and capture layout. The builder
     /// holds collection during expansion. A failed expansion stays lazy.
     pub(crate) fn force_lazy(&mut self, id: usize) -> Result<()> {
-        let Some(lazy) = self.functions.get(id).and_then(|f| f.lazy.clone()) else {
+        let Some(original) = self.functions.get(id).and_then(|f| f.lazy.clone()) else {
             return Ok(());
         };
+        let lazy = self.source_binders(&original);
         // A body `eval' compiles keeps each quoted object itself, as GNU's
         // interpreter evaluates the very structure it was handed.
         let body = if lazy.evaluated { self.eval_datum_form(lazy.body)? } else { self.expansion_form(lazy.body, 0)? };
@@ -411,7 +412,7 @@ impl Vm {
         }
         let mut function = self.take_compiled_function(compiled);
         // Expansion can reenter this very function and finish it first.
-        if !self.functions[id].lazy.as_ref().is_some_and(|body| Arc::ptr_eq(body, &lazy)) {
+        if !self.functions[id].lazy.as_ref().is_some_and(|body| Arc::ptr_eq(body, &original)) {
             return Ok(());
         }
         function.capture_mutations = vec![true; names.len()];
@@ -797,8 +798,8 @@ impl Vm {
             Form::Sym(s) => Ok(self.lookup(b, s)),
             Form::Generated(id) => {
                 let r = b.reg();
-                if let Some(binding) = b.env.get(&Name::Generated(*id)) {
-                    b.emit(if binding.cell { Op::ReadCell(r, binding.reg) } else { Op::Move(r, binding.reg) });
+                if let Some(&binding) = b.env.get(&Name::Generated(*id)) {
+                    self.read_binding(b, &Name::Generated(*id), binding, r);
                 } else {
                     let symbol = self.generated_symbol(*id);
                     b.emit(Op::Global(r, symbol.index(7)? - 1));

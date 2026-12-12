@@ -3,6 +3,8 @@ use std::path::{Path, PathBuf};
 
 #[test]
 fn ordered_real_ert_dependency_frontier() {
+    // VM2-BCALL1: the source call in easy-mmode.el names the missing
+    // macro before evaluating its emacs-lisp-docstring-fill-column argument.
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../lisp");
     let mut vm = Vm::new();
     vm.record_load_steps(true);
@@ -15,7 +17,7 @@ fn ordered_real_ert_dependency_frontier() {
         .load_file(&root.join("emacs-lisp/cl-lib.el"))
         .unwrap_err();
     assert!(
-        error.contains(" form 95: ") && error.contains("(void-variable emacs-lisp-docstring-fill-column)"),
+        error.contains(" form 95: ") && error.ends_with("(void-function bound-and-true-p)"),
         "ORDERED_CL_LIB_FRONTIER: {error}"
     );
     let report = vm.load_report();

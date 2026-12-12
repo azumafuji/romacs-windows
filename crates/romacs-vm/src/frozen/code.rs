@@ -784,7 +784,7 @@ impl Vm {
         let mut params = self.functions[id].params.clone();
         if let Some(params) = &mut params { function_codec::fill_objects(self, params, &mut params_objects.into_iter())?; }
         let flag = |i: u8| lazy.flags & (1 << i) != 0;
-        let body = LazyBody {
+        let body = LazyBody { binders: self.binder_slots(&args, &lazy.names),
             body: placed.resolve(lazy.body)?, args, names: lazy.names, cells: lazy.cells, lates: lazy.lates, shadows: lazy.shadows,
             local_specials: lazy.local_specials.into(), pending_specials: lazy.pending_specials, dynamic_scope: flag(0), deferred: flag(1),
             evaluated: flag(2), file_level: flag(3), interpreting: flag(4),

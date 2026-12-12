@@ -59,6 +59,33 @@ impl Bindings {
 }
 
 impl Vm {
+    /// Generated names already have identity. For ordinary names keep the
+    /// slot seen by the retained syntax, without interning unused binders.
+    pub(super) fn binder_slots(&self, args: &[Form], names: &[Name]) -> Box<[usize]> {
+        args.iter().map(|arg| arg.sym().ok()).chain(names.iter().map(Name::source))
+            .map(|name| name.and_then(|s| self.names.get(s)).copied().unwrap_or(usize::MAX))
+            .collect()
+    }
+
+    /// The datum reader recovers a generated name for an uninterned symbol.
+    /// Apply the same change to the binders outside that datum. Keep the
+    /// published capture order even when the new names sort differently.
+    pub(super) fn source_binders(&self, source: &Arc<LazyBody>) -> Arc<LazyBody> {
+        let mut result = source.clone();
+        for (index, slot) in source.binders.iter().enumerate() {
+            if *slot == usize::MAX { continue; }
+            let Some(&id) = self.generated_slots.get(slot) else { continue };
+            let body = Arc::make_mut(&mut result);
+            if index < body.args.len() {
+                body.args[index] = Form::Generated(id);
+            } else {
+                body.names[index - body.args.len()] = Name::Generated(id);
+            }
+            body.binders[index] = usize::MAX;
+        }
+        result
+    }
+
     /// Save a body with the exact capture order its closure will supply.
     /// A later expansion may read or write any binding visible here.
     pub(super) fn lambda_source(
@@ -67,6 +94,7 @@ impl Vm {
     ) -> Result<LazyBody> {
         Ok(LazyBody {
             body: self.node_list_literal(body)?,
+            binders: self.binder_slots(args, names),
             args: args.to_vec(),
             names: names.to_vec(),
             cells: names.iter().map(|n| outer[n].cell).collect(),

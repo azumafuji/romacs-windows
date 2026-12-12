@@ -253,7 +253,6 @@ impl Vm {
         Ok(symbol)
     }
     fn new_own_symbol(&mut self, text: String, name: Value, home: Home) -> Value {
-        let id = expand::generated_id();
         let slot = if let Some(slot) = self.obarray_free_slots.pop() {
             self.allocation.consed.reused_symbols += 1;
             self.slots.set_home(slot, home);
@@ -264,12 +263,19 @@ impl Vm {
             self.symbol_names.push(String::new());
             slot
         };
-        self.generated_slots.insert(slot, id);
-        self.generated_symbols.insert(id, slot);
+        self.assign_symbol_identity(slot);
         self.symbol_names[slot] = text;
         self.slots.set_name(slot, name);
         Value::reference(slot + 1, 7)
     }
+    /// Syntax retained for future expansion must keep naming this symbol
+    /// after a new symbol takes its spelling in the initial obarray.
+    pub(super) fn assign_symbol_identity(&mut self, slot: usize) {
+        let id = expand::generated_id();
+        self.generated_slots.insert(slot, id);
+        self.generated_symbols.insert(id, slot);
+    }
+
     pub(super) fn obarray_unintern(&mut self, table: Value, symbol: Value) -> bool {
         let initial = matches!(self.object_if(table), Some(Object::Obarray(t)) if t.initial);
         if initial {
@@ -278,7 +284,7 @@ impl Vm {
             if let Some(&slot) = self.names.get(&name).filter(|&&slot| Value::reference(slot + 1, 7) == symbol && self.in_initial_obarray(slot)) {
                 self.names.remove(&name);
                 self.special_changes += 1;
-                self.set_initial_obarray(slot, false);
+                self.detach_initial_symbol(slot);
                 return true;
             }
             return false;
@@ -295,7 +301,7 @@ impl Vm {
             // through `Vm::slot`), so the variable keeps its obarray.
             self.known_slot(crate::known::Known::Obarray);
             let slots = self.names.take_slots();
-            for slot in slots { self.set_initial_obarray(slot, false); }
+            for slot in slots { self.detach_initial_symbol(slot); }
             return Ok(());
         }
         if let Object::Obarray(t) = self.object_mut(table).map_err(prim::Fault::Error)? { t.clear(); }

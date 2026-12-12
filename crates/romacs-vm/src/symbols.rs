@@ -54,9 +54,10 @@ impl Vm {
         Ok(())
     }
 
-    /// Record whether `names` maps SLOT's name to SLOT.
-    pub(crate) fn set_initial_obarray(&mut self, slot: usize, interned: bool) {
-        self.slots.set_home(slot, if interned { slots::Home::Initial } else { slots::Home::Kept });
+    /// SLOT lost its name in the initial obarray, but code still owns it.
+    pub(crate) fn detach_initial_symbol(&mut self, slot: usize) {
+        self.assign_symbol_identity(slot);
+        self.slots.set_home(slot, slots::Home::Kept);
         // A void symbol's interning changes no command.
         if self.slots.get(slot).is_some_and(|s| !matches!(s.function, Value::NIL | Value::UNBOUND)) {
             self.command_set.changed(slot);

@@ -365,11 +365,16 @@ impl Vm {
         &mut self, names: &[Name], outer: &NameMap<Name, Binding>, specials: &LocalSpecials,
         code: Option<&[Op]>,
     ) -> CaptureLayout {
+        // A forced body can have renamed binders in its fixed register order.
+        let sorted = names.is_sorted();
         let slots = names.iter().map(|name| {
             let exposed = !matches!(name, Name::Generated(id) if !self.generated_symbols.contains_key(id));
             let binding = outer[name];
             let binding = if binding.late {
-                let shadow = binding.shadow.and_then(|id| names.binary_search(&Name::Generated(id)).ok());
+                let shadow = binding.shadow.and_then(|id| {
+                    let key = Name::Generated(id);
+                    if sorted { names.binary_search(&key).ok() } else { outer.get(&key).map(|b| b.reg) }
+                });
                 CaptureBinding::Late { shadow }
             } else {
                 CaptureBinding::Lexical
@@ -534,6 +539,7 @@ impl Vm {
         let mut names: Vec<_> = outer.keys().cloned().collect();
         names.sort();
         let lazy = LazyBody {
+            binders: self.binder_slots(&args, &names),
             body,
             args,
             names: names.clone(),

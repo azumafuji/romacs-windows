@@ -535,3 +535,36 @@ fn refresh_exposes_the_defining_files_dialect_and_restores_the_callers() {
             (condition-case nil (mr-lex) (error (list 'caught lexical-binding))))"), "(caught nil)");
     });
 }
+
+#[test]
+fn refresh_keeps_the_original_callee_after_unintern_and_gc() {
+    with_gnu(|vm| {
+        load(vm, "mr-unintern.el", "
+(defun mr-target () 1)
+(defmacro mr-offset () 2)
+(defun mr-user () (+ (mr-offset) (mr-target)))");
+        assert_eq!(shown(vm, "(mr-user)"), "3");
+        shown(vm, "(advice-add 'mr-target :override (lambda () 10))");
+        shown(vm, "(unintern \"mr-target\" obarray)");
+        shown(vm, "(defun mr-target () 100) (defmacro mr-offset () 4)");
+        vm.collect_garbage();
+        assert_eq!(shown(vm, "(list (mr-user) (mr-target))"), "(14 100)");
+    });
+}
+
+#[test]
+fn refresh_keeps_uninterned_parameters_and_ordered_captures() {
+    with_gnu(|vm| {
+        load(vm, "mr-binders.el", "
+(defmacro mr-value () 1)
+(defun mr-arg (mr-x) (+ mr-x (mr-value)))
+(defvar mr-saved
+  (let ((mr-a 10) (mr-z 40))
+    (lambda () (list (setq mr-a (+ mr-a (mr-value))) mr-z))))");
+        assert_eq!(shown(vm, "(list (mr-arg 10) (funcall mr-saved))"), "(11 (11 40))");
+        shown(vm, "(unintern \"mr-x\" obarray) (unintern \"mr-a\" obarray)");
+        shown(vm, "(setq mr-x 100 mr-a 200) (defmacro mr-value () 2)");
+        vm.collect_garbage();
+        assert_eq!(shown(vm, "(list (mr-arg 10) (funcall mr-saved) mr-a mr-x)"), "(12 (13 40) 200 100)");
+    });
+}

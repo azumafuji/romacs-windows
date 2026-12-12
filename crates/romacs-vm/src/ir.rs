@@ -233,6 +233,9 @@ pub(crate) struct PendingBody {
 /// capture vector, one register per visible lexical binding in `names` order.
 #[derive(Clone, Debug, romacs_snapshot::Snapshot)]
 pub(crate) struct LazyBody {
+    /// Original initial-obarray slots for arguments then captures. These
+    /// slots stay allocated after unintern, unlike a spelling's new owner.
+    pub(crate) binders: Box<[usize]>,
     pub(crate) body: Value,
     pub(crate) args: Vec<Form>,
     pub(crate) names: Vec<Name>,

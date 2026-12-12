@@ -3203,6 +3203,16 @@ fn rest_list_from_stack(vm: &mut Vm, from: usize, len: usize) -> Value {
     }
     tail
 }
+/// Resolve stable anchor FUNCTION to its live execution version from a running
+/// engine: cheap `Vm::current_code` when fresh, else `deferred` compilation.
+#[inline]
+fn live_code(e: &mut Engine<'_>, function: usize) -> Option<usize> {
+    if e.vm.needs_compile(function) {
+        lend::deferred(e, function)
+    } else {
+        Some(e.vm.current_code(function))
+    }
+}
 #[inline(never)]
 fn resolve_entry(mut e: Eng<'_, '_>, pc: Pc<'_>, target: Value, start: usize, argc: usize) -> Value {
     let en: &mut Engine<'_> = &mut e;
@@ -3211,7 +3221,7 @@ fn resolve_entry(mut e: Eng<'_, '_>, pc: Pc<'_>, target: Value, start: usize, ar
         let Some(closure) = en.vm.closures.get(target.payload() as usize) else {
             return fail(en, "invalid closure reference");
         };
-        let Some(function) = lend::live_code(en, closure.function) else {
+        let Some(function) = live_code(en, closure.function) else {
             return Value::UNBOUND;
         };
         let simple_arity = simple_arity(&en.vm.functions[function]);
@@ -4608,7 +4618,7 @@ fn t2_enter_closure(mut e: Eng<'_, '_>, pc: Pc<'_>, target: Value, start: usize,
     };
     // A lazy or stale function's width is fixed only once resolved, so the
     // room is made after, once resolving and lowering have fixed it.
-    let Some(function) = lend::live_code(en, closure.function) else {
+    let Some(function) = live_code(en, closure.function) else {
         return Value::UNBOUND;
     };
     if en.code.get(function).is_none_or(Code::is_none)

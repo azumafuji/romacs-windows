@@ -2,6 +2,8 @@ use romacs_vm::Vm;
 
 #[test]
 fn custom_loads_and_files_frontier_is_pinned() {
+    // VM2-BCALL1: the source call in easy-mmode.el names the missing
+    // macro before evaluating its emacs-lisp-docstring-fill-column argument.
     let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
     let mut vm = Vm::new();
     vm.record_load_steps(true);
@@ -17,7 +19,7 @@ fn custom_loads_and_files_frontier_is_pinned() {
         assert_eq!(completed, expected, "CUSTOM_BOOTSTRAP_FRONTIER_MOVED {relative}: {result:?}");
         if relative == "lisp/files.el" {
             let error = result.unwrap_err();
-            assert!(error.contains(" form 50: ") && error.ends_with("(void-variable emacs-lisp-docstring-fill-column)"), "CUSTOM_FILES_FRONTIER_MOVED: {error}");
+            assert!(error.contains(" form 50: ") && error.ends_with("(void-function bound-and-true-p)"), "CUSTOM_FILES_FRONTIER_MOVED: {error}");
             assert!(report["steps"].as_array().unwrap().iter().any(|s| s["file"] == canonical && s["status"] == "error" && s["source"].as_str().unwrap().starts_with("(define-minor-mode auto-save-visited-mode")), "CUSTOM_FILES_FRONTIER_MOVED: {error}");
         } else {
             assert!(result.is_ok(), "CUSTOM_BOOTSTRAP_LOAD_FAILED: {result:?}");
