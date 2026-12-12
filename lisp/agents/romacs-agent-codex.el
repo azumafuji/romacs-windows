@@ -614,16 +614,40 @@ owed lines."
   "The events of ITEM, started or COMPLETED; ID, when given, names it."
   (let ((id (or id (gethash "id" item))) (type (gethash "type" item)))
     (romacs-agent--codex-decode-item type id item completed
-                                    (romacs-agent--codex-item-shown-p session type id))))
+                                    (romacs-agent--codex-shown session type id))))
 
-(defun romacs-agent--codex-item-shown-p (session type id)
-  "Whether SESSION has already shown an item of TYPE under ID."
-  (gethash id (if (member type '("agentMessage" "reasoning"))
-                  (romacs-agent-streamed session)
-                (romacs-agent-tools session))))
+(defun romacs-agent--codex-shown (session type id)
+  "What SESSION has already shown for the item of TYPE under ID."
+  (pcase type
+    ("reasoning" (let ((stream (romacs-agent-message session)))
+                   (and (consp stream) (equal (car stream) id) stream)))
+    ("agentMessage" (gethash id (romacs-agent-streamed session)))
+    (_ (gethash id (romacs-agent-tools session)))))
+
+(defun romacs-agent--codex-summary-delta (params stream)
+  "Emit the public summary delta in PARAMS.  STREAM is (ID PART . CHUNKS),
+with the chunks newest first until completion."
+  (when-let* ((delta (gethash "delta" params))
+              ((and (stringp delta) (not (string-empty-p delta)))))
+    (let* ((part (gethash "summaryIndex" params 0))
+           (text (if (and stream (not (equal part (cadr stream)))) (concat "\n\n" delta) delta))
+           (next (cl-list* (gethash "itemId" params) part text (cddr stream))))
+      (list (list :type 'record-state :state (list :message next))
+            (list :type 'thinking :text text)))))
+
+(defun romacs-agent--codex-summary-end (id item stream)
+  "Finish ITEM's public summary under ID, adding only what STREAM lacks."
+  (let* ((parts (romacs-agent--value (gethash "summary" item)))
+         (full (string-join (seq-filter (lambda (s) (and (stringp s) (not (string-empty-p s)))) parts) "\n\n"))
+         (seen (apply #'concat (reverse (cddr stream)))))
+    (append (when stream '((:type record-state :state (:message nil))))
+            (when (and (> (length full) (length seen)) (string-prefix-p seen full))
+              (list (list :type 'thinking :text (substring full (length seen)))))
+            (when (or stream (not (string-empty-p full)))
+              (list (list :type 'message-end :message id))))))
 
 (defun romacs-agent--codex-decode-item (type id item completed shown)
-  "Decode ITEM of TYPE by ID, with its COMPLETED and SHOWN flags."
+  "Decode ITEM of TYPE by ID, given whether COMPLETED and what was SHOWN."
   (pcase type
     ("agentMessage"
      (when completed
@@ -631,14 +655,7 @@ owed lines."
          (list (list :type 'record-state :state (list :reply text))
                (list :type 'delta :text (if shown "\n" (concat text "\n")) :message id)
                (list :type 'message-end :message id)))))
-    ("reasoning"
-     (when (and completed (not shown))
-       (let ((text (mapconcat #'identity (append (or (romacs-agent--value (gethash "summary" item))
-                                                     (romacs-agent--value (gethash "content" item))
-                                                     (and (stringp (gethash "text" item)) (list (gethash "text" item))))
-                                                 nil)
-                              "\n\n")))
-         (unless (string-empty-p text) (list (list :type 'thinking :text text))))))
+    ("reasoning" (when completed (romacs-agent--codex-summary-end id item shown)))
     ("contextCompaction" (when completed (list (list :type 'status :text "Context compacted"))))
     ;; A plan proposed (plan mode): the completed item is the plan, no
     ;; request; proceeding with it is leaving plan mode (:proceed).
@@ -696,12 +713,14 @@ Nil with none."
 
 (defun romacs-agent--codex-turn-completed-events (state reply params)
   "Decode completed turn PARAMS with driver STATE and last REPLY."
-  (let* ((turn (gethash "turn" params)) (id (gethash "id" turn)))
-    ;; The last few ended: an acknowledgement may come after its end.
-    (list (list :type 'handshake
-                :state (list :turn (unless (equal id (plist-get state :turn)) (plist-get state :turn))
-                             :ended (seq-take (cons id (plist-get state :ended)) 8)))
-          (romacs-agent--codex-done turn reply (plist-get state :window)))))
+  (let* ((turn (gethash "turn" params)) (id (gethash "id" turn))
+         (current (equal id (plist-get state :turn)))
+         ;; The last few ended: an acknowledgement may come after its end.
+         (patch (list :turn (unless current (plist-get state :turn))
+                      :ended (seq-take (cons id (plist-get state :ended)) 8))))
+    (append (when current '((:type record-state :state (:message nil))))
+            (list (list :type 'handshake :state (if current (plist-put patch :thinking nil) patch))
+                  (romacs-agent--codex-done turn reply (plist-get state :window))))))
 
 (defun romacs-agent--codex-rate-limits-events (params)
   "Decode Codex account usage PARAMS into a `rate-limit' patch of its
@@ -732,22 +751,21 @@ not a model's own."
       ("turn/started" (romacs-agent--codex-turn-started-events state params))
       ("turn/completed" (romacs-agent--codex-turn-completed-events state (plist-get context :reply) params))
       ((or "item/started" "item/completed")
-       (let ((item (gethash "item" params)))
-         (romacs-agent--codex-decode-item (gethash "type" item) (gethash "id" item) item
-                                         (equal method "item/completed") (plist-get context :shown))))
+       (let* ((item (gethash "item" params)) (type (gethash "type" item)) (id (gethash "id" item))
+              (completed (equal method "item/completed")))
+         (append (when (and (equal type "reasoning") (or (not completed) (equal id (plist-get state :thinking))))
+                   (list (list :type 'handshake :state (list :thinking (unless completed id)))))
+                 (romacs-agent--codex-decode-item type id item completed (plist-get context :shown)))))
       ("item/agentMessage/delta"
        (let ((id (gethash "itemId" params)))
          (list (list :type 'record-state :state (list :streamed id))
                (list :type 'delta :text (gethash "delta" params) :message id))))
-      ("item/reasoning/summaryTextDelta"
-       (list (list :type 'record-state :state (list :streamed (gethash "itemId" params)))
-             (list :type 'thinking :text (gethash "delta" params))))
+      ("item/reasoning/summaryTextDelta" (romacs-agent--codex-summary-delta params (plist-get context :shown)))
       ("item/commandExecution/outputDelta" (list (list :type 'tool-output :id (gethash "itemId" params) :text (gethash "delta" params))))
       ("item/mcpToolCall/progress"
        (when-let* ((message (romacs-agent--value (gethash "message" params))))
          (list (list :type 'tool-output :id (gethash "itemId" params) :text (concat message "\n")))))
-      ("item/reasoning/summaryPartAdded"
-       (when (> (gethash "summaryIndex" params 0) 0) (list (list :type 'thinking :text "\n\n"))))
+      ("item/reasoning/summaryPartAdded" nil)
       ("turn/plan/updated" (list (list :type 'status :text (romacs-agent--codex-plan params (plist-get context :marks)))))
       ("account/rateLimits/updated" (romacs-agent--codex-rate-limits-events params))
       ("thread/tokenUsage/updated" (romacs-agent--codex-token-usage-events state params))
@@ -829,9 +847,12 @@ not a model's own."
   (pcase method
     ((or "turn/started" "thread/tokenUsage/updated") (list :state (romacs-agent-driver-state session)))
     ("turn/completed" (list :state (romacs-agent-driver-state session) :reply (romacs-agent-reply session)))
+    ("item/reasoning/summaryTextDelta"
+     (list :shown (romacs-agent--codex-shown session "reasoning" (gethash "itemId" params))))
     ((or "item/started" "item/completed")
      (let ((item (gethash "item" params)))
-       (list :shown (romacs-agent--codex-item-shown-p session (gethash "type" item) (gethash "id" item)))))
+       (list :state (romacs-agent-driver-state session)
+             :shown (romacs-agent--codex-shown session (gethash "type" item) (gethash "id" item)))))
     ("serverRequest/resolved"
      (let ((id (romacs-agent--codex-approval-id (plist-get (romacs-agent-driver-state session) :run)
                                               (gethash "requestId" params))))
@@ -850,8 +871,7 @@ not a model's own."
      ;; Its ids count from item_0 every run.
      (let* ((item (gethash "item" line))
             (id (format "%d:%s" (romacs-agent-turns session) (gethash "id" item))))
-       (list :id id :shown (romacs-agent--codex-item-shown-p session
-                                                           (romacs-agent--codex-exec-item-type item) id))))))
+       (list :id id :shown (romacs-agent--codex-shown session (romacs-agent--codex-exec-item-type item) id))))))
 
 (defun romacs-agent--codex-decode-context (session direction line)
   "Read the values needed to decode Codex LINE in DIRECTION."

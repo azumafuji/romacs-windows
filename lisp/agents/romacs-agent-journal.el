@@ -40,7 +40,7 @@ none at all."
        (cl-every (lambda (event)
                    (let ((type (plist-get event :type)) (state (plist-get event :state)))
                      (or (memq type romacs-agent--increments)
-                         (and (eq type 'record-state) (eq (car state) :streamed) (null (cddr state))))))
+                         (and (eq type 'record-state) (memq (car state) '(:streamed :message)) (null (cddr state))))))
                  events)))
 
 (defun romacs-agent--compaction-input-p (prompt text)
