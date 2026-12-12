@@ -114,7 +114,7 @@
            (a (gnosis-library-add (gnosis-test-library--doc docs "a.pdf") '(:title "Alpha")))
            (plain (expand-file-name "plain.org" gnosis-nodes-dir)))
       (with-temp-file plain
-        (insert ":PROPERTIES:\n:ID: plain-id\n:END:\n#+title: Plain\n#+filetags: :anatomy:\n"))
+        (insert ":PROPERTIES:\n:ID: plain-id\n:END:\n#+title: Plain\n#+filetags: :library:\n"))
       (gnosis-nodes-update-file plain)
       ;; A heading with an ID inherits the library file tag but is a note, not a source.
       (with-temp-buffer
@@ -129,6 +129,23 @@
       (should (null (gnosis-library-source "plain-id")))
       (should (null (gnosis-library-source "chapter-id")))
       (should (null (gnosis-library-source "no-such-id"))))))
+
+(ert-deftest gnosis-test-library-relative-path-and-rebuild ()
+  "A relative path is the node's; a forced index rebuild keeps the catalog."
+  (gnosis-test-library--with-vault
+    (let* ((doc (gnosis-test-library--doc docs "a.pdf"))
+           (source (gnosis-library-add doc '(:title "A" :tags ("anatomy"))))
+           (node-file (plist-get source :node-file))
+           (default-directory temporary-file-directory))
+      (gnosis-test-library--replace
+       node-file (concat ":LIBRARY_FILE: " (abbreviate-file-name doc))
+       (concat ":LIBRARY_FILE: "
+               (file-relative-name doc (file-name-directory node-file))))
+      (should (equal (plist-get (gnosis-library-source (plist-get source :id)) :file) doc))
+      (let ((before (gnosis-library-sources)))
+        (gnosis-nodes-db-sync 'force)
+        (should (equal (gnosis-library-sources) before))
+        (should (equal (plist-get (car before) :tags) '("anatomy")))))))
 
 (ert-deftest gnosis-test-library-metadata-edited-in-org ()
   "Metadata edited in the node's Org text is what the catalog returns."
