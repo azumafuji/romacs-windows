@@ -121,8 +121,9 @@ With ACTIVITY-FACE, make room for the inactive state word before the title."
     (concat (propertize (concat prefix (propertize name 'face face)
                                  (when (and activity (> action 2))
                                    (concat (propertize "  ·  " 'face 'romacs-agent-log-note)
-                                           (propertize (romacs-agent-log-activity--clip activity action)
-                                                       'face (or activity-face 'romacs-agent-log-note)))))
+                                           (let ((text (romacs-agent-log-activity--clip activity action)))
+                                             (add-face-text-property 0 (length text) (or activity-face 'romacs-agent-log-note) t text)
+                                             text))))
                         'help-echo (if activity (concat title " · " activity) title)
                         'wrap-prefix (make-string (string-width (or prefix "")) ?\s)))))
 
@@ -130,7 +131,7 @@ With ACTIVITY-FACE, make room for the inactive state word before the title."
   "Draw the native subagent ROW within WIDTH columns, titled DEFAULT
 \(\"Subagent\") when it has no title."
   (concat (romacs-agent-log-activity--line (or (plist-get row :title) default "Subagent")
-                                  (or (plist-get row :activity) "Working")
+                                  (or (plist-get row :activity-row) (plist-get row :activity) "Working")
                                   (romacs-agent-log-activity--animation (plist-get row :tool) width
                                                                         'romacs-agent-log-subagent)
                                   width 'romacs-agent-log-subagent)

@@ -475,10 +475,9 @@ a subagent, else nil."
          (usage (and (not parent) (gethash "usage" message)))
          (speed (and (hash-table-p usage) (gethash "speed" usage))))
     (append
-     (when (member speed '("standard" "fast" "ultrafast"))
-       (list (list :type 'handshake :state (list :speed speed))))
      (when (hash-table-p usage)
-       (list (list :type 'usage :context-used (+ (or (gethash "input_tokens" usage) 0)
+       (list (list :type 'handshake :state (list :speed (and (member speed '("standard" "fast" "ultrafast")) speed)))
+             (list :type 'usage :context-used (+ (or (gethash "input_tokens" usage) 0)
                                                  (or (gethash "cache_read_input_tokens" usage) 0)
                                                  (or (gethash "cache_creation_input_tokens" usage) 0)))))
      (cl-loop for block across (gethash "content" message)

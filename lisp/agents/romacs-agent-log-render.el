@@ -80,9 +80,11 @@ Keep the JSON view for other arguments or ambiguous control characters."
                  (= (hash-table-count input) (+ 1 (if cwd 1 0) (if note 1 0)))
                  (cl-every (lambda (s) (and (stringp s) (not (string-match-p "[[:cntrl:]]" s))))
                            (delq nil (list cwd note))))
-        (concat (and note (not (equal note (plist-get event :description))) (concat note "\n"))
-                (romacs-agent-glyph 'shell) " " command
-                (and cwd (concat "\n  in " cwd)))))))
+        (let* ((prefix (concat (romacs-agent-glyph 'shell) " "))
+               (continuation (concat "\n" (make-string (string-width prefix) ?\s))))
+          (concat (and note (not (equal note (plist-get event :description))) (concat note "\n"))
+                  (propertize (concat prefix (string-replace "\n" continuation command)) 'face 'default)
+                  (and cwd (concat "\n  in " cwd))))))))
 
 (defun romacs-agent-log--ask-body (event)
   "What EVENT, a request, asks about: its questions and their options, a
@@ -119,9 +121,11 @@ call's input, or nil for a plan, shown above it."
             (if why (concat "\n  " (propertize why 'face 'romacs-agent-log-note)) "")
             ;; Its question and choices in the text's own face: the
             ;; decision reads first, after the heading.
-            (if body (concat "\n" (propertize (replace-regexp-in-string "^" "  " body)
-                                               'face (if (plist-get event :questions) 'default 'romacs-agent-log-output)))
-              "")
+            (when body
+              (let ((text (replace-regexp-in-string "^" "  " body)))
+                (add-face-text-property 0 (length text)
+                                        (if (plist-get event :questions) 'default 'romacs-agent-log-output) t text)
+                (concat "\n" text)))
             "\n" (propertize (concat "  " (romacs-agent-log--ask-keys event) "\n") 'romacs-agent-log-keys t))))
 
 (defun romacs-agent-log--ask-block (event)
@@ -515,8 +519,10 @@ face, which each window showing it extends to that window's edge."
 (defun romacs-agent-log--write-separator (divider rows)
   "Write DIVIDER and ROWS below the live activity, preserving the composer."
   (let* ((marker (romacs-agent-log--divider-marker))
-         (start (marker-position marker))
          (end (marker-position romacs-agent-log--end))
+         (bounds (romacs-agent-log-activity-bounds))
+         (start (if bounds (marker-position (cdr bounds)) end))
+         (gap (if (eq (car romacs-agent-log--state) 'waiting) "\n" ""))
          (old (- romacs-agent-log--input start))
          (prompt (if romacs-agent-log--floating
                      rows
@@ -524,11 +530,11 @@ face, which each window showing it extends to that window's edge."
                                             'face (if romacs-agent-log--sending 'romacs-agent-compose-sending
                                                     'romacs-agent-log-prompt))))))
     (goto-char start)
-    (insert (romacs-agent-log--separator-field (concat divider prompt)))
+    (insert (romacs-agent-log--separator-field (concat gap divider prompt)))
     (delete-region (point) (+ (point) old))
     (set-marker romacs-agent-log--input (point))
-    (set-marker marker start)
-    (when-let* ((bounds (romacs-agent-log-activity-bounds))) (set-marker (cdr bounds) start))
+    (set-marker marker (+ start (length gap)))
+    (when bounds (set-marker (cdr bounds) start))
     (set-marker romacs-agent-log--end end)
     (when romacs-agent-log--floating
       (romacs-agent-composer-refresh-header (current-buffer)))))
@@ -542,7 +548,8 @@ face, which each window showing it extends to that window's edge."
                                                    romacs-agent-log-row-width))
             (end (marker-position romacs-agent-log--end)))
         (romacs-agent-log--writing
-          (romacs-agent-log-activity-set (romacs-agent-log--separator-field text) end)
+          (romacs-agent-log-activity-set
+           (romacs-agent-log--separator-field (if (string-empty-p text) text (concat text "\n"))) end)
           (set-marker romacs-agent-log--end end))))))
 
 (defun romacs-agent-log--separator (&optional force)

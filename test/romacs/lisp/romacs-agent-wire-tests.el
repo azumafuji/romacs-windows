@@ -346,7 +346,10 @@ raised: each sent field as it held it, the last of them marked :last."
                     (romacs-agent--claude-message-events message nil t)))
     (should-not (romacs-agent--claude-message-events message "worker" nil))
     (remhash "speed" usage)
-    (should-not (seq-find (lambda (event) (eq (plist-get event :type) 'handshake))
-                          (romacs-agent--claude-message-events message nil t)))))
+    (should (member '(:type handshake :state (:speed nil))
+                    (romacs-agent--claude-message-events message nil t)))
+    (puthash "speed" "unknown" usage)
+    (should (member '(:type handshake :state (:speed nil))
+                    (romacs-agent--claude-message-events message nil t)))))
 
 ;;; romacs-agent-wire-tests.el ends here

@@ -255,7 +255,9 @@ while SESSION replays, as its catching up does (`romacs-agent-ui--caught-up')."
     (pcase (plist-get event :state)
       ('started
        (cond ((plist-get (romacs-agent-ui-worker session parent) :subagent)
-              (romacs-agent-ui--track-task session (list :id parent :state 'progress :activity name :time time)))
+              (romacs-agent-ui--track-task
+               session (list :id parent :state 'progress :activity name :time time
+                             :name name :input (plist-get event :input))))
              ((and (stringp id) (not row) (not parent))
               (when-let* ((meta (romacs-agent-ui--subagent-meta session event)))
                 (romacs-agent-ui--track-task
@@ -289,6 +291,16 @@ whose row runs it.  A task's event finds its row by it, not by a scan.")
   (when-let* ((task (plist-get row :task)))
     (remhash task (romacs-agent-ui--task-tools session))))
 
+(defun romacs-agent-ui--progress-row (row event)
+  "Keep EVENT's plain activity on ROW and draw any tool like a chat call."
+  (let* ((name (plist-get event :name))
+         (input (plist-get event :input))
+         (text (and name (hash-table-p input)
+                    (romacs-agent-log--call-row (romacs-agent-rows-name name) input))))
+    (setq row (plist-put row :activity-row text))
+    (setq row (plist-put row :activity (plist-get event :activity)))
+    (plist-put row :time (or (plist-get event :time) (plist-get row :time)))))
+
 (defun romacs-agent-ui--task-row (row event)
   "Return worker ROW with the lifecycle change described by EVENT.
 A row that starts keeps the record it started at, :since.  An end only
@@ -301,6 +313,7 @@ harness's own report of it."
        (when (plist-get event :subagent)
          (setq row (plist-put (plist-put row :subagent t) :hidden nil)))
        (unless (equal (plist-get row :state) "running")
+         (setq row (plist-put row :activity-row nil))
          (setq row (plist-put (plist-put (plist-put (plist-put row :activity nil) :started (plist-get event :time))
                                          :since (plist-get event :seq))
                               :inferred nil)))
@@ -312,8 +325,7 @@ harness's own report of it."
       ('backgrounded (plist-put row :hidden nil))
       ('progress
        (if (equal (plist-get row :state) "running")
-           (plist-put (plist-put row :activity (plist-get event :activity))
-                      :time (or (plist-get event :time) (plist-get row :time)))
+           (romacs-agent-ui--progress-row row event)
          row))
       ;; Ended once: a second notice of its end (its status update, then
       ;; its notification) leaves it as it ended.
@@ -533,7 +545,7 @@ turn of its session starts, a completion never (its session's turn tells it)."
   '((approval approval "Needs approval" romacs-agent-approval)
     (question question "Asks you" romacs-agent-approval)
     (failed failure "Failed" romacs-agent-error)
-    (subagents working "Working" romacs-agent-running)
+    (subagents delegate "Working" romacs-agent-running)
     (threads threads "Threads live" romacs-agent-running))
   "What a session's header counts of its workers, as (KIND GLYPH WORD
 FACE), GLYPH its mark's role (`romacs-agent-glyph-alist'): what wants

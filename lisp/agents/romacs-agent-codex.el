@@ -627,13 +627,12 @@ Nil with none."
 (defun romacs-agent--codex-turn-completed-events (state reply params)
   "Decode completed turn PARAMS with driver STATE and last REPLY."
   (let* ((turn (gethash "turn" params)) (id (gethash "id" turn))
-         (current (or (null (plist-get state :turn)) (equal id (plist-get state :turn))))
-         ;; The last few ended: an acknowledgement may come after its end.
-         (patch (list :turn (unless current (plist-get state :turn))
-                      :ended (seq-take (cons id (plist-get state :ended)) 8))))
-    (append (when current '((:type record-state :state (:message nil))))
-            (list (list :type 'handshake :state (if current (plist-put patch :thinking nil) patch))
-                  (romacs-agent--codex-done turn reply (plist-get state :window))))))
+         (active (plist-get state :turn)) (ended (plist-get state :ended)))
+    ;; A turn may finish before its start is acknowledged.
+    (unless (or (and id (member id ended)) (and active id (not (equal id active))))
+      (list '(:type record-state :state (:message nil))
+            (list :type 'handshake :state (list :turn nil :ended (seq-take (cons id ended) 8) :thinking nil))
+            (romacs-agent--codex-done turn reply (plist-get state :window))))))
 
 (defun romacs-agent--codex-rate-limits-events (params)
   "Decode Codex account usage PARAMS into a `rate-limit' patch of its

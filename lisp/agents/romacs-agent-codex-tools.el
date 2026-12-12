@@ -114,13 +114,17 @@
   (when-let* (((equal method "item/started"))
               (item (gethash "item" params))
               ((hash-table-p item))
-              (activity (pcase (gethash "type" item)
-                          ("commandExecution" (romacs-agent-shell-title (romacs-agent--codex-shell-input item)))
-                          ("reasoning" "Thinking")
-                          ("agentMessage" "Writing a reply")
-                          ((or "fileChange" "webSearch" "mcpToolCall" "dynamicToolCall")
-                           (car (romacs-agent--codex-tool item))))))
-    (list (romacs-agent--codex-agent-event thread 'progress nil activity))))
+              (kind (gethash "type" item)))
+    (let* ((tool (and (member kind '("commandExecution" "fileChange" "webSearch" "mcpToolCall" "dynamicToolCall"))
+                      (romacs-agent--codex-tool item)))
+           (activity (pcase kind
+                       ("commandExecution" (romacs-agent-shell-title (cadr tool)))
+                       ("reasoning" "Thinking")
+                       ("agentMessage" "Writing a reply")
+                       (_ (car tool)))))
+      (when activity
+        (list (append (romacs-agent--codex-agent-event thread 'progress nil activity)
+                      (when tool (list :name (car tool) :input (cadr tool)))))))))
 
 (provide 'romacs-agent-codex-tools)
 ;;; romacs-agent-codex-tools.el ends here

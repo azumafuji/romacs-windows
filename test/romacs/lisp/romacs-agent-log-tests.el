@@ -173,7 +173,7 @@ them inherits."
     (remhash "cwd" input)
     (puthash "description" "Run checks" input)
     (puthash "command" "make quick\nmake check" input)
-    (should (equal (romacs-agent-log--ask-body event) "Run checks\n$ make quick\nmake check"))
+    (should (equal (romacs-agent-log--ask-body event) "Run checks\n$ make quick\n  make check"))
     (puthash "extra" "keep me" input)
     (should (string-search "keep me" (romacs-agent-log--ask-body event)))))
 
