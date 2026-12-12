@@ -63,9 +63,8 @@ def environment(binary, home):
         directory = home / key.lower()
         directory.mkdir()
         env[key] = str(directory)
-    if (binary.parent / (binary.name + '.worlds')).is_dir():
-        env.setdefault('ROMACS_RUNTIME_ROOT', str(binary.parent))
-    else:
+    # An installed host finds share/romacs beside bin/ or a tree around the executable.
+    if not (binary.parent / (binary.name + '.worlds')).is_dir():
         env.setdefault('ROMACS_LISP_DIR', str(ROOT / 'lisp'))
     return env
 

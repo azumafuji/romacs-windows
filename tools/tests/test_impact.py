@@ -97,6 +97,10 @@ class Select(unittest.TestCase):
         self.assertTrue(self.select(*names, 'tools/unmapped')['everything'])
         self.assertTrue(self.select('crates/romacs-display-runtime/assets/romacs.desktop')['filter'])
 
+    def test_lint_runner_has_a_quick_suite_only(self):
+        self.assertEqual(impact.python_files(['tools/romacs-lint'], quick=True), ['tools/tests/test_romacs_lint.py'])
+        self.assertTrue(self.select('tools/romacs-lint')['everything'])
+
     def test_install_checks_both_consumers_and_host_tests_use_their_owner(self):
         self.assertEqual(impact.python_files(['tools/install.sh']),
                          ['tools/tests/test_cef_packaging.py', 'tools/tests/test_install.py'])

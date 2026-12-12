@@ -316,7 +316,8 @@ The gates, small and whole for each side:
 
 - During edits, `make quick` selects Python suites, lints runtime Lisp and
   runs unit targets of changed Rust crates and directly affected test files.
-  Use `BASE=REV` to narrow the diff. This gives focused feedback only.
+  Use `BASE=REV` to narrow the diff. For Lisp, point `ROMACS_TEST_BINARY`
+  at a prebuilt host. This gives focused feedback only.
   An empty or unmapped selection is incomplete. Use a named test or the
   small gate for those changes.
 - Rust, small: `make gate-small`. The Rust tests the change since beta, or since

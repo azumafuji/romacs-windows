@@ -210,6 +210,7 @@ PYTHON_ONLY = {
 # These paths still reach everything for acceptance.
 QUICK_TOOLS = {
     'Makefile': ('test_module_ert', 'test_gate_changed'),
+    'tools/romacs-lint': ('test_romacs_lint',),
     'tools/dev-check': ('test_dev_check',),
     'tools/gate': ('gate_test', 'gate_vm_test', 'test_gate_changed', 'test_gate_features'),
     'tools/lib/impact.py': ('test_impact', 'test_gate_changed', 'test_dev_check'),
