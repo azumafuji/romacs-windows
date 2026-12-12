@@ -5,6 +5,7 @@ use crate::brand::{Gc, Mx};
 use crate::gc::RootFrame;
 use std::path::{Path, PathBuf};
 
+mod cookie;
 mod history;
 /// What a readevalloop sets for its forms, as it was: `Vm::enter_regime`.
 #[derive(romacs_snapshot::Snapshot)]
@@ -646,9 +647,8 @@ impl Vm {
         self.set_rooted(values, LOAD_HISTORY, history);
         Ok(())
     }
-    /// Enter a source load of PATH: among the loads in progress, in its regime.
-    /// What it replaces goes back with `Self::leave_regime`.
-    fn enter_source_regime(&mut self, path: &Path, explicit: bool) {
+    /// Enter PATH's source regime, restored by `Self::leave_regime`.
+    fn enter_source_regime(&mut self, path: &Path, explicit: bool, dynamic: bool) {
         self.loader.active.push(path.to_owned());
         // GNU readevalloop (src/lread.c:2183-2188) decides ONCE per load:
         // forms are eagerly macroexpanded only if `internal-macroexpand-for-
@@ -661,7 +661,6 @@ impl Vm {
         // GNU's readevalloop interprets a file it reads as source: its
         // `let's decide as they bind (VM2-LATE-SPECIAL1).
         let interpreting = self.gnu_interprets(path, explicit);
-        let dynamic = self.mutator.dynamic_scope;
         self.enter_regime(lazy, interpreting, dynamic);
     }
     /// Enter a readevalloop's regime: LAZY when its forms are not expanded
@@ -885,9 +884,7 @@ fn load_file<'b>(m: &mut Mx<'_, 'b, Vm>, mut gc: Gc<'_, 'b>, path: &Path, compil
     result
 }
 /// Each public variable binds as a `let` does, in pinned GNU's order: Fload's
-/// `lexical-binding` (lread.c:1323), bound t only in a source load inside a
-/// compiled one, which binds it nil: VM2 reads every file lexically
-/// (VM2-LEXBIND1), elsewhere under its default t; then its
+/// `lexical-binding` (lread.c:1323), selected by the file header; then its
 /// `lread--unescaped-character-literals`, then `load-with-code-conversion`'s
 /// `load-in-progress` (held over the after-load forms) and file names, then
 /// readevalloop's. GNU's bindings of the reading buffer (`standard-input`,
@@ -895,14 +892,15 @@ fn load_file<'b>(m: &mut Mx<'_, 'b, Vm>, mut gc: Gc<'_, 'b>, path: &Path, compil
 fn load_source<'b>(m: &mut Mx<'_, 'b, Vm>, mut gc: Gc<'_, 'b>, (named, path): (&str, &Path), (source, explicit): (&[u8], bool), values: &RootFrame, out: Out<'_>) -> Result<()> {
     file_shorthands(m, gc.by_ref(), source, (values, LOAD_SHORTHANDS))?;
     let (outer, history_slot) = m.leaf((), |vm, ()| (vm.mutator.dynamic.len(), vm.slot("current-load-list")));
-    let inner = match bind_source_load(m, gc.by_ref(), values) {
+    let lexical = cookie::lexical(source).unwrap_or(false);
+    let inner = match bind_source_load(m, gc.by_ref(), values, lexical) {
         Ok(inner) => inner,
         Err(error) => {
             crate::threaded::unwind_to(m, gc, outer);
             return Err(error);
         }
     };
-    m.leaf((path, explicit), |vm, (path, explicit)| vm.enter_source_regime(path, explicit));
+    m.leaf((path, explicit, lexical), |vm, (path, explicit, lexical)| vm.enter_source_regime(path, explicit, !lexical));
     let evaluated = eval_file_forms(m, gc.by_ref(), path, source, history_slot, out);
     m.leaf((), |vm, ()| vm.leave_regime());
     let result = leave_bindings(m, gc.by_ref(), inner, evaluated);
@@ -913,9 +911,11 @@ fn load_source<'b>(m: &mut Mx<'_, 'b, Vm>, mut gc: Gc<'_, 'b>, (named, path): (&
     m.leaf((), |vm, ()| { vm.loader.active.pop(); });
     result
 }
-fn bind_source_load<'b>(m: &mut Mx<'_, 'b, Vm>, mut gc: Gc<'_, 'b>, values: &RootFrame) -> Result<usize> {
-    if m.leaf((), |vm, ()| vm.loader.in_artifact > 0) {
-        bind_named(m, gc.by_ref(), values, &[("lexical-binding", LOAD_T)])?;
+fn bind_source_load<'b>(m: &mut Mx<'_, 'b, Vm>, mut gc: Gc<'_, 'b>, values: &RootFrame, lexical: bool) -> Result<usize> {
+    // Before the first buffer, the default is already lexical. Avoid
+    // materialising *scratch* solely to shadow that default with itself.
+    if !lexical || m.leaf((), |vm, ()| vm.buffer_cell() != Value::NIL || vm.loader.in_artifact > 0) {
+        bind_named(m, gc.by_ref(), values, &[("lexical-binding", if lexical { LOAD_T } else { LOAD_NIL })])?;
     }
     bind_named(m, gc.by_ref(), values, &[("lread--unescaped-character-literals", LOAD_NIL), ("load-in-progress", LOAD_T)])?;
     let inner = m.leaf((), |vm, ()| vm.mutator.dynamic.len());

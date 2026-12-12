@@ -86,6 +86,12 @@ its `romacs-native-form' property (subr.el `save-match-data').")
        (eval expanded (romacs-compile--lexenv))
        expanded))))
 
+(defun romacs-compile--source-reason (buffer)
+  "Return why BUFFER must load from source, or nil to compile it."
+  (with-current-buffer buffer
+    (cond (no-byte-compile (format "no-byte-compile: %S" no-byte-compile))
+          ((not (eq (romacs-lexical-cookie) 'lex)) "lexical-binding: nil"))))
+
 (defun romacs-compile--begin (file)
   "Visit FILE for compiling, as `byte-compile-file' does (bytecomp.el:2240).
 Return nil, or why the file is not compiled."
@@ -144,8 +150,7 @@ Return nil, or why the file is not compiled."
           byte-compile-bound-variables nil
           byte-compile-const-variables nil
           overriding-plist-environment nil)
-    (when-let* ((reason (buffer-local-value 'no-byte-compile buffer)))
-      (format "no-byte-compile: %S" reason))))
+    (romacs-compile--source-reason buffer)))
 
 (defun romacs-compile--next ()
   "Read and walk the next top-level form.

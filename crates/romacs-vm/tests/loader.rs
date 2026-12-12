@@ -202,3 +202,30 @@ fn nil_and_relative_load_path_entries_follow_default_directory() {
     assert!(vm.eval_source("(and (eq rel-nil 'yes) (eq rel-sub 'yes))").unwrap().is_t());
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn source_cookie_selects_the_dialect_and_unwinds_across_loads() {
+    let dir = scratch("dialect");
+    std::fs::write(dir.join("dynamic.el"), r#";;; -*- mode: emacs-lisp; lexical-binding: nil; -*-
+        (setq before-inner lexical-binding)
+        (load "lexical.el")
+        (load "plain.el")
+        (setq after-inner lexical-binding)
+        (defun update-pending (&optional pending-funcs)
+          (set 'pending-funcs (cons 'new (symbol-value 'pending-funcs)))
+          pending-funcs)"#).unwrap();
+    std::fs::write(dir.join("lexical.el"), ";;; -*- lexical-binding: t -*-\n\
+        (setq inner (list lexical-binding (let ((local-x 1)) (boundp 'local-x))))").unwrap();
+    std::fs::write(dir.join("plain.el"), "(setq plain (list lexical-binding (let ((local-y 1)) (boundp 'local-y))))").unwrap();
+    std::fs::write(dir.join("broken.el"), ";;; -*- lexical-binding: nil -*-\n(car 1)").unwrap();
+    let mut vm = Vm::new();
+    vm.set_load_path(std::slice::from_ref(&dir)).unwrap();
+    vm.set_collection_floor(1);
+    vm.load_file(&dir.join("dynamic.el")).unwrap();
+    assert!(vm.load_file(&dir.join("broken.el")).is_err());
+    let result = vm.eval_source("(list before-inner inner plain after-inner lexical-binding
+        (update-pending) (update-pending '(old)) (boundp 'pending-funcs)
+        (let ((outer-x 1)) (boundp 'outer-x)))").unwrap();
+    assert_eq!(result.display().unwrap(), "(nil (t nil) (nil t) nil t (new) (new old) nil nil)");
+    std::fs::remove_dir_all(dir).unwrap();
+}

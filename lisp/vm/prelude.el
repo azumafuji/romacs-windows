@@ -614,7 +614,7 @@ code's match data and current buffer, as for a process filter."
 
 ;;; Evaluating buffer text: lread.c readevalloop
 
-(defun romacs--lexical-cookie ()
+(defun romacs-lexical-cookie ()
   "lread.c lisp_file_lexical_cookie: `lex', `dyn' or nil, from the
 `lexical-binding' file variable on the line at point (the next one after
 a #! line).  Point is unchanged."
@@ -742,7 +742,7 @@ lread.c Feval_buffer over `romacs--readevalloop'."
         (if (local-variable-p 'lexical-binding buf)
             (romacs--readevalloop buf filename printflag nil nil nil)
           (let ((lexical-binding
-                 (let ((cookie (save-current-buffer (set-buffer buf) (romacs--lexical-cookie))))
+                 (let ((cookie (save-current-buffer (set-buffer buf) (romacs-lexical-cookie))))
                    (cond ((eq cookie 'lex) t)
                          ((eq cookie 'dyn) nil)
                          ((and (boundp 'internal--get-default-lexical-binding-function)

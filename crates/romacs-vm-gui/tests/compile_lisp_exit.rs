@@ -60,5 +60,12 @@ fn a_compile_that_fails_exits_two_fresh_or_held_and_others_exit_zero() {
     let (code, said, held) = compile(&store, &tree, &skipped);
     assert_eq!((code, held), (Some(0), Some(false)), "a file that asks to load as source: {said}");
     assert!(said.contains("t-exit-skipped.el: no-byte-compile"), "it loads as source by its own word: {said}");
+    let dynamic = root.join("lib/t-exit-dynamic.el");
+    std::fs::write(&dynamic, ";;; -*- lexical-binding: nil; -*-\n(defun read-dynamic (x) (symbol-value 'x))").unwrap();
+    for cached in [false, true] {
+        let (code, said, held) = compile(&store, &tree, &dynamic);
+        assert_eq!((code, held), (Some(0), Some(cached)), "{said}");
+        assert!(said.contains("t-exit-dynamic.el: lexical-binding: nil"), "{said}");
+    }
     let _ = std::fs::remove_dir_all(&root);
 }
