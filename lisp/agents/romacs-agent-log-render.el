@@ -48,8 +48,6 @@
 (declare-function romacs-agent-ui-chip-of "romacs-agent-ui" (chat))
 (declare-function romacs-agent-ui--header-inputs "romacs-agent-ui" (session &optional summary))
 
-(defvar romacs-agent-glyphs)
-
 ;;; Approvals and events
 
 (defun romacs-agent-log--ask (session event)
@@ -305,7 +303,8 @@ why it failed; what it cost RET on it shows, never the rule."
           (facts (delq nil (list (and (plist-get event :interrupted) "interrupted")
                                  (when-let* ((s (plist-get event :duration))) (format "%ds" (round s)))
                                  (when-let* ((time (plist-get event :time))) (format-time-string "%H:%M" time))
-                                 (and reason (propertize reason 'face 'romacs-agent-log-denied)))))
+                                 (and (stringp reason) (not (string-blank-p reason))
+                                      (propertize reason 'face 'romacs-agent-log-denied 'romacs-agent-log-failure t)))))
           (text (concat " " (string-join facts " · "))))
      (add-face-text-property 0 (length text) 'romacs-agent-log-rule t text)
      (propertize (concat (romacs-agent-glyph-styled 'turn-end) text)
@@ -491,8 +490,12 @@ working thread says it alone: busy or idle."
        (romacs-agent-composer-slash-doing (current-buffer)))
       ;; Busy or idle, the thread's motion says; what runs, its row does.
       ('working (cons 'working (and (plist-get (romacs-agent-driver-state session) :thinking) "Thinking")))
-      ;; The broken thread and header already mark the failed turn.
-      ('failed (cons 'failed (unless (bound-and-true-p romacs-agent-glyphs) "failed")))
+      ;; Keep the word unless the transcript ends with the failure itself.
+      ('failed
+       (let ((end romacs-agent-log--end))
+         (cons 'failed (unless (and end (<= (+ (point-min) 2) end (point-max))
+                                    (get-text-property (- end 2) 'romacs-agent-log-failure))
+                         "failed"))))
       (_ (cons 'idle (unless (or (eq state 'idle) (romacs-agent--background-waiting-p session))
                        (format "%s" state)))))))
 
