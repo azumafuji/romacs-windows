@@ -70,36 +70,6 @@ fork), said by no one: the quietest row.")
 ;; `romacs-agent-dim' (`romacs-agent-ui-marks') derived with the chat's
 ;; other dim faces, now they are defined.
 (romacs-agent-log--derive)
-(defface romacs-agent-model '((t :inherit font-lock-type-face))
-  "The model in a chat's header.")
-(defface romacs-agent-model-next '((t :inherit romacs-agent-model :slant italic))
-  "The model a session switches to once its turn ends.")
-(defface romacs-agent-model-was '((t :inherit shadow))
-  "The model a session runs on while a switch away from it waits.")
-(defface romacs-agent-effort '((t :weight bold))
-  "A reasoning effort; each level's face inherits it.")
-(defface romacs-agent-effort-default '((t :inherit shadow))
-  "No effort named: the harness's own.")
-(defface romacs-agent-effort-low '((t :inherit (romacs-agent-effort success))) "Effort low.")
-(defface romacs-agent-effort-medium '((t :inherit (romacs-agent-effort font-lock-constant-face))) "Effort medium.")
-(defface romacs-agent-effort-high '((t :inherit (romacs-agent-effort font-lock-keyword-face))) "Effort high.")
-(defface romacs-agent-effort-xhigh '((t :inherit (romacs-agent-effort warning))) "Effort xhigh.")
-(defface romacs-agent-effort-max '((t :inherit (romacs-agent-effort error))) "Effort max.")
-(defface romacs-agent-effort-ultra '((t :inherit (romacs-agent-effort error) :underline t)) "Effort ultra.")
-(defface romacs-agent-context '((t :inherit font-lock-number-face))
-  "Context tokens in a chat's header.")
-(defface romacs-agent-mode-bypass '((t :inherit error :weight normal))
-  "A chat's header: its harness asks nothing.")
-(defface romacs-agent-mode-auto '((t :inherit warning :weight normal))
-  "A chat's header: a reviewer answers what its harness asks.")
-(defface romacs-agent-mode-ask '((t :inherit success :weight normal))
-  "A chat's header: its harness asks the user.")
-(defface romacs-agent-mode-edits '((t :inherit font-lock-builtin-face))
-  "A chat's header: its harness edits files unasked, and asks the rest.")
-(defface romacs-agent-mode-plan '((t :inherit font-lock-keyword-face :weight bold))
-  "A chat's header: its harness plans and changes nothing.")
-(defface romacs-agent-mode-unknown '((t :inherit shadow))
-  "A chat's header: its harness's permission mode not known.")
 (defface romacs-agent-section '((t :inherit font-lock-function-name-face :weight bold))
   "A project heading on the home page.")
 (defface romacs-agent-delegate '((t :inherit romacs-working-running))
@@ -898,8 +868,6 @@ another harness at its turn's end (`romacs-agent-renew-pending-switch')."
       (romacs-agent-renew-pending-switch session)))
 
 ;;; The model chip shared by chat header and composer
-
-(defface romacs-agent-speed '((t :inherit success :weight normal)) "A faster service tier reported by a harness.")
 
 (defvar-keymap romacs-agent-ui-chip-map
   :doc "Keys of a chat's chip: what it runs on."
