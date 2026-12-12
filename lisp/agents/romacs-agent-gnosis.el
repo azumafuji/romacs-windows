@@ -8,7 +8,8 @@
 ;; approval inbox (gnosis-inbox.el) exposed as five action-dispatched
 ;; MCP tools: `gnosis_study', `gnosis_tutor', `gnosis_content',
 ;; `gnosis_cards', and `gnosis_model'.  Each tool lazily loads only its
-;; own Gnosis domain library on first call.
+;; own Gnosis domain library on first call.  The document library's
+;; `gnosis_library' lives in romacs-agent-gnosis-library.el.
 ;;
 ;; All API v1 safety and authority invariants hold verbatim: native
 ;; human answering owns acceptance, nothing here grades or writes
@@ -18,9 +19,10 @@
 
 ;;; Code:
 (require 'cl-lib)
-(require 'romacs-mcp)
+(require 'romacs-agent-gnosis-mcp)
 (require 'romacs-agent-context)
 (require 'romacs-agent-gnosis-rows)
+(require 'romacs-agent-gnosis-library)
 
 (defvar gnosis-review--running)
 (defvar gnosis-nodes-dir)
@@ -105,27 +107,9 @@
 
 ;;; JSON arguments to the API's types
 
-(defun romacs-agent-gnosis--arg (arguments name)
-  "Return ARGUMENTS' NAME, translating JSON null to nil."
-  (let ((value (gethash name arguments)))
-    (unless (eq value :null) value)))
-
-(defun romacs-agent-gnosis--req-string (arguments name)
-  "Return required string field NAME from ARGUMENTS, or signal `user-error'."
-  (let ((value (romacs-agent-gnosis--arg arguments name)))
-    (unless (stringp value) (user-error "%s must be a string" name))
-    value))
-
 (defun romacs-agent-gnosis--session (arguments)
   "Return required session-id string from ARGUMENTS."
   (romacs-agent-gnosis--req-string arguments "session-id"))
-
-(defun romacs-agent-gnosis--list (value predicate what)
-  "Convert JSON array VALUE to a list whose elements satisfy PREDICATE.
-WHAT names the field in error messages."
-  (cond ((memq value '(nil :null)) nil)
-        ((and (vectorp value) (cl-every predicate value)) (append value nil))
-        (t (user-error "%s must be an array" what))))
 
 (defun romacs-agent-gnosis--reverse-plist (plist)
   "Return PLIST with key/value pairs in reverse order."
@@ -191,58 +175,14 @@ KEYS lists allowed fields; WHAT names the field in error messages."
     :tags :aliases :rubric :kind :source :page :span :agent :reason
     :target :target-revision :image :regions :region :resource :policy :attribution))
 
-;;; Results and registration
-
-(defun romacs-agent-gnosis--json (result)
-  "Serialize API v1 RESULT plist to a UTF-8 JSON string."
-  (decode-coding-string (json-serialize result :false-object :false :null-object nil) 'utf-8))
+;;; Paged results
 
 (defun romacs-agent-gnosis--paged (result key)
   "Serialize RESULT with its continuation at KEY replaced by a token."
   (romacs-agent-gnosis--json
    (plist-put (copy-sequence result) key (romacs-agent-gnosis--token (plist-get result key)))))
 
-(defun romacs-agent-gnosis--schema (actions properties)
-  "Return closed object schema for ACTIONS enum and extra PROPERTIES."
-  (let ((props (apply #'romacs-mcp--object
-                      "instance" (romacs-mcp--object "type" "string")
-                      "action" (romacs-mcp--object "type" "string" "enum" (vconcat actions))
-                      (cl-loop for (name . type) in properties
-                               append (list name (romacs-mcp--object "type" type))))))
-    (romacs-mcp--object "type" "object" "properties" props
-                        "required" ["action"] "additionalProperties" :false)))
-
-(defun romacs-agent-gnosis--check-action-args (tool action arguments action-args)
-  "Validate ACTION for TOOL and reject keys in ARGUMENTS outside ACTION-ARGS."
-  (let ((entry (or (assoc action action-args) (user-error "Unknown %s action: %s" tool action)))
-        bad)
-    (maphash (lambda (key _)
-               (unless (or (member key '("action" "instance")) (member key (cdr entry)))
-                 (push key bad)))
-             arguments)
-    (when bad
-      (user-error "Unsupported argument%s for %s action %s: %s"
-                  (if (cdr bad) "s" "") tool action (mapconcat #'identity (sort bad #'string<) ", ")))))
-
-(defun romacs-agent-gnosis--register (name description action-args properties handler)
-  "Register consolidated Gnosis MCP tool NAME with ACTION-ARGS and HANDLER.
-ACTION-ARGS maps each action name to its list of allowed argument keys."
-  (romacs-mcp-register-tool
-   name description (romacs-agent-gnosis--schema (mapcar #'car action-args) properties)
-   (lambda (arguments)
-     (romacs-mcp--instance arguments)
-     (let ((action (romacs-agent-gnosis--req-string arguments "action")))
-       (romacs-agent-gnosis--check-action-args name action arguments action-args)
-       (let ((value (funcall handler action arguments)))
-         (if (stringp value) value (romacs-agent-gnosis--json value)))))))
-
 ;;; Study tool (lazy-loads only the Gnosis library each action needs)
-
-(defun romacs-agent-gnosis--pos-limit (arguments)
-  "Return optional positive integer `limit' from ARGUMENTS, or nil."
-  (when-let* ((limit (romacs-agent-gnosis--arg arguments "limit")))
-    (unless (and (integerp limit) (> limit 0)) (user-error "limit must be a positive integer"))
-    limit))
 
 (defun romacs-agent-gnosis--filter-weak-by-tag (nodes tag)
   "Filter weak NODES to items carrying TAG, recomputing counts and scores."
@@ -737,7 +677,8 @@ plan-token), card_save (save plan-token idempotently)."
 Keep notes as Org files with stable `[[id:...][...]]' links. Stage flashcards for learner \
 approval via `gnosis_cards` (`action: \"propose\"`, check duplicates first with `action: \"check\"`; \
 never `create` unless explicitly asked); the learner reviews drafts in `M-x gnosis-inbox`. \
-Use `gnosis_study` (`action: \"schedule\"` for what is due), `gnosis_content`, `gnosis_model`, and `romacs_context` for live study state."
+Use `gnosis_study` (`action: \"schedule\"` for what is due), `gnosis_content`, `gnosis_model`, \
+`gnosis_library` (textbooks: search pages, cite them, read them with `document_read`), and `romacs_context` for live study state."
   "Static directory note injected for agent sessions in `gnosis-nodes-dir'.")
 
 ;;;###autoload
