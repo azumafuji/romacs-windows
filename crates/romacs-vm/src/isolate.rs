@@ -26,6 +26,8 @@ use crate::frozen::{Backing, INLINE_LIMIT};
 use std::collections::VecDeque;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
 
+mod wait;
+
 const HEADER: usize = 10;
 /// A packet buffer: the header, an inline frozen encoding, and slack for
 /// hello.
@@ -359,6 +361,8 @@ impl PoolMemory {
 
 #[derive(Default)]
 pub(crate) struct Isolates {
+    /// The current waiters own this wake (isolate/wait.rs).
+    awaiting: std::sync::Weak<OwnedFd>,
     workers: HashMap<u64, Worker>,
     /// In a spawner, from its first use (`isolate_pool_memory').
     pool_memory: Option<std::sync::Arc<PoolMemory>>,
@@ -784,24 +788,6 @@ impl Vm {
         // The pipe is the process's: only its own mutator drains it.
         if !self.mutator.process_signals { return None; }
         self.isolates.parent.as_ref().and(crate::host::isolate_wake_fd())
-    }
-
-    /// The descriptors a wait on the isolates needs: every peer's socket
-    /// and every live worker's pidfd, readable when something happened.
-    pub(crate) fn isolate_fds(&self) -> Vec<(RawFd, i16)> {
-        let mut fds = Vec::new();
-        if let Some(parent) = &self.isolates.parent && !parent.closed {
-            fds.push((parent.socket.as_raw_fd(), libc::POLLIN));
-        }
-        if let Some(wake) = self.worker_wake_fd() {
-            fds.push((wake, libc::POLLIN));
-        }
-        fds.extend(self.isolates.forked.values().map(|pidfd| (pidfd.as_raw_fd(), libc::POLLIN)));
-        for worker in self.isolates.workers.values() {
-            if !worker.peer.closed { fds.push((worker.peer.socket.as_raw_fd(), libc::POLLIN)); }
-            if worker.status.is_none() && let Some(pidfd) = &worker.pidfd { fds.push((pidfd.as_raw_fd(), libc::POLLIN)); }
-        }
-        fds
     }
 
     /// Wait up to TIMEOUT (None: as long as it takes) for a frame or a

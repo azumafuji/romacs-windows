@@ -166,6 +166,14 @@ impl Vm {
         }
     }
 
+    /// Recompute before swapping windows on every resume: the user may
+    /// have switched buffers in the same window, or back to this command.
+    fn resumes_in_background(&mut self, id: TurnId) -> bool {
+        if self.owner_turns.waiting[&id].owner().is_none() { return false; }
+        let Ok(window) = self.window(self.selected_window_peek()) else { return false };
+        self.waiting_quit_target(window.buffer) != Some(id)
+    }
+
     /// Turn ID back in place and run on from its wait with WOKE: the host's
     /// busy state it replaced, and what the run came to.
     fn resume_parked(&mut self, id: TurnId, woke: Woke) -> Result<(BusyState, Result<Value>)> {
@@ -177,9 +185,17 @@ impl Vm {
             (Woke::Polled(_), Some(_)) => return Err("the turn waits on a claim, not a poll".into()),
             _ => {}
         }
+        let background = self.resumes_in_background(id);
         let mut turn = self.owner_turns.waiting.remove(&id).expect("looked up above");
         let outer = self.mutator.quit.busy_state();
-        let busy = turn.busy.take();
+        // Defer one press for the selected buffer. A second press in a
+        // stuck background slice still interrupts, just as for a timer.
+        let busy = match turn.busy.take() {
+            idle @ (Some(BusyState::Idle) | None) => idle,
+            Some(_) if background => Some(BusyState::NonCommand { defer_first: true }),
+            Some(_) if turn.owner().is_some() => Some(BusyState::Command),
+            other => other,
+        };
         let call_deadline = turn.call_deadline.take();
         self.record_buried(&turn);
         let own = turn.selection;
@@ -191,7 +207,7 @@ impl Vm {
         // back; that window is the one it may park in (`turn_blocks_at`).
         // With its window gone and none to stand in, it wakes as a C-g does,
         // each wait's own cleanup run, and its quit look signals the loss.
-        let woke = if self.swap_in_selection(own) { woke } else {
+        let woke = if self.swap_in_selection(own, background) { woke } else {
             self.owner_turns.window_lost = true;
             Woke::Quit
         };

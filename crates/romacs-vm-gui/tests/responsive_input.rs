@@ -1,0 +1,444 @@
+//! Focused two-buffer cooperative `(romacs-yield)` and quit regressions on
+//! isolated Wayland (`labwc` + `wtype`) and X11 (`Xvfb` + `x11rb` XTEST) displays.
+//!
+//! Never touches or inherits the host's live display.
+
+#![cfg(target_os = "linux")]
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use romacs_infra::display::DisplaySession;
+use x11rb::connection::Connection;
+use x11rb::protocol::xproto::{self, ConnectionExt as _, InputFocus};
+use x11rb::protocol::xtest::ConnectionExt as _;
+use x11rb::rust_connection::RustConnection;
+
+#[path = "support/display_test.rs"]
+mod display_test;
+
+const XK_CONTROL_L: u32 = 0xffe3;
+const XK_F7: u32 = 0xffc4;
+const XK_F8: u32 = 0xffc5;
+const XK_F9: u32 = 0xffc6;
+
+#[derive(Clone, Copy)]
+enum Key {
+    F7,
+    F8,
+    F9,
+    OtherWindow,
+    LetterZ,
+    CtrlG,
+}
+
+struct Guard(Child);
+
+impl Guard {
+    fn wait_bounded(&mut self, timeout: Duration) {
+        let deadline = Instant::now() + timeout;
+        loop {
+            if let Some(status) = self.0.try_wait().expect("wait for editor") {
+                assert!(status.success(), "editor failed on shutdown: {status}");
+                return;
+            }
+            assert!(Instant::now() < deadline, "editor failed to exit");
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
+
+impl Drop for Guard {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+struct X11Keys {
+    conn: RustConnection,
+    screen: usize,
+    min_keycode: u8,
+    per_keycode: usize,
+    keysyms: Vec<u32>,
+    focused: bool,
+}
+
+impl X11Keys {
+    fn connect(session: &DisplaySession) -> Self {
+        let (display, authority) = display_test::x11_display_and_authority(session);
+        let (conn, screen) = display_test::connect_x11(display, &authority).expect("connect isolated Xvfb");
+        conn.xtest_get_version(2, 2).expect("query XTEST").reply().expect("XTEST available on Xvfb");
+        let min_keycode = conn.setup().min_keycode;
+        let count = conn.setup().max_keycode - min_keycode + 1;
+        let map = conn.get_keyboard_mapping(min_keycode, count).expect("keyboard mapping").reply().expect("keyboard mapping reply");
+        Self { conn, screen, min_keycode, per_keycode: usize::from(map.keysyms_per_keycode), keysyms: map.keysyms, focused: false }
+    }
+
+    fn keycode(&self, keysym: u32) -> u8 {
+        assert!(self.per_keycode > 0, "empty X11 keymap");
+        let offset = self.keysyms
+            .chunks_exact(self.per_keycode)
+            .position(|chunk| chunk[0] == keysym)
+            .unwrap_or_else(|| panic!("X11 keymap missing unshifted keysym {keysym:#x}"));
+        self.min_keycode + u8::try_from(offset).expect("keycode offset")
+    }
+
+    fn focus(&mut self, width: u32) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            if let Ok(win) = display_test::find_viewable_window(&self.conn, self.screen, width) {
+                self.conn.set_input_focus(InputFocus::PARENT, win, x11rb::CURRENT_TIME).expect("focus").check().expect("focus check");
+                let _ = self.conn.get_input_focus().expect("sync").reply();
+                self.focused = true;
+                return;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        panic!("X11: no single viewable {width}px editor window to focus");
+    }
+
+    fn fake_key(&self, keycode: u8, pressed: bool) {
+        let kind = if pressed { xproto::KEY_PRESS_EVENT } else { xproto::KEY_RELEASE_EVENT };
+        self.conn.xtest_fake_input(kind, keycode, x11rb::CURRENT_TIME, x11rb::NONE, 0, 0, 0).expect("XTEST FakeInput").check().expect("XTEST check");
+        let _ = self.conn.get_input_focus().expect("sync").reply();
+        thread::sleep(Duration::from_millis(6));
+    }
+
+    fn tap(&self, keysym: u32) {
+        let code = self.keycode(keysym);
+        self.fake_key(code, true);
+        self.fake_key(code, false);
+    }
+
+    fn ctrl(&self, keysym: u32) {
+        let ctrl = self.keycode(XK_CONTROL_L);
+        self.fake_key(ctrl, true);
+        self.tap(keysym);
+        self.fake_key(ctrl, false);
+    }
+
+    fn send(&mut self, key: Key, width: u32) {
+        if !self.focused {
+            self.focus(width);
+        }
+        match key {
+            Key::F7 => self.tap(XK_F7),
+            Key::F8 => self.tap(XK_F8),
+            Key::F9 => self.tap(XK_F9),
+            Key::OtherWindow => {
+                self.ctrl(u32::from(b'x'));
+                self.tap(u32::from(b'o'));
+            }
+            Key::LetterZ => self.tap(u32::from(b'z')),
+            Key::CtrlG => self.ctrl(u32::from(b'g')),
+        }
+    }
+}
+
+enum Keys {
+    Wayland { wtype: PathBuf, _seat_holder: Guard },
+    X11(Box<X11Keys>),
+}
+
+impl Keys {
+    fn send(&mut self, root: &Path, session: &DisplaySession, key: Key, width: u32) {
+        match self {
+            Self::Wayland { wtype, .. } => {
+                let args: &[&str] = match key {
+                    Key::F7 => &["-k", "F7"],
+                    Key::F8 => &["-k", "F8"],
+                    Key::F9 => &["-k", "F9"],
+                    Key::OtherWindow => &["-M", "ctrl", "x", "-m", "ctrl", "-d", "20", "o"],
+                    Key::LetterZ => &["z"],
+                    Key::CtrlG => &["-M", "ctrl", "g", "-m", "ctrl"],
+                };
+                let out = session.isolated_command(root, "timeout").expect("wtype cmd").arg("10").arg(wtype).args(args).output().expect("run wtype");
+                let stderr = String::from_utf8_lossy(&out.stderr);
+                assert!(out.status.success() && stderr.trim().is_empty(), "wtype {args:?} failed ({}): {}", out.status, stderr.trim());
+            }
+            Self::X11(x) => x.send(key, width),
+        }
+    }
+}
+
+fn start_wayland(root: &Path) -> Option<(DisplaySession, Keys)> {
+    let config = concat!(
+        "<labwc_config><core><xwayland>no</xwayland><gap>0</gap></core>",
+        "<windowRules><windowRule identifier=\"*\" serverDecoration=\"no\">",
+        "<action name=\"Maximize\"/></windowRule></windowRules></labwc_config>",
+    );
+    let (session, wtype) = display_test::start_labwc_or_skip(root, config)?;
+    let holder = session
+        .isolated_command(root, &wtype.to_string_lossy())
+        .expect("wtype seat holder")
+        .args(["-s", "45000", "-k", "Shift_L"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn wtype seat holder");
+    thread::sleep(Duration::from_millis(200));
+    Some((session, Keys::Wayland { wtype, _seat_holder: Guard(holder) }))
+}
+
+fn start_x11(root: &Path) -> Option<(DisplaySession, Keys)> {
+    let session = display_test::start_xvfb_or_skip(root)?;
+    let keys = X11Keys::connect(&session);
+    Some((session, Keys::X11(Box::new(keys))))
+}
+
+struct Session {
+    _dir: tempfile::TempDir,
+    root: PathBuf,
+    display: DisplaySession,
+    keys: Keys,
+    editor: Guard,
+    log: PathBuf,
+    width: u32,
+}
+
+impl Session {
+    fn launch(mode: &str, start: fn(&Path) -> Option<(DisplaySession, Keys)>) -> Option<Self> {
+        let dir = tempfile::tempdir_in("/tmp").expect("tempdir");
+        let root = dir.path().to_path_buf();
+        let (display, keys) = start(&root)?;
+        let fixture = romacs_infra::crate_root!().join("tests/fixtures/responsive-input.el");
+        let log = root.join("editor.log");
+        let file = std::fs::File::create(&log).expect("editor log");
+        let child = display
+            .isolated_command(&root, display_test::editor_binary().to_str().expect("editor path"))
+            .expect("editor cmd")
+            .args(["-Q", "--loadup", "--geometry", "800x600", "-l"])
+            .arg(fixture)
+            .env("ROMACS_RUNTIME_ROOT", romacs_infra::workspace_root())
+            .env("ROMACS_WORLD", "off")
+            .env("ROMACS_RESP_DIR", &root)
+            .env("ROMACS_RESP_MODE", mode)
+            .stdout(file.try_clone().expect("clone log"))
+            .stderr(file)
+            .spawn()
+            .expect("spawn romacs-vm-gui");
+        let mut session = Self { _dir: dir, root, display, keys, editor: Guard(child), log, width: 0 };
+        session.width = session.wait_file("ready", Duration::from_secs(25)).trim().parse().expect("frame width");
+        Some(session)
+    }
+
+    fn send(&mut self, key: Key) {
+        self.keys.send(&self.root, &self.display, key, self.width);
+    }
+
+    fn wait_file(&mut self, name: &str, timeout: Duration) -> String {
+        let path = self.root.join(name);
+        let deadline = Instant::now() + timeout;
+        while Instant::now() < deadline {
+            if let Ok(text) = std::fs::read_to_string(&path) {
+                return text;
+            }
+            if let Ok(Some(status)) = self.editor.0.try_wait() {
+                let log = std::fs::read_to_string(&self.log).unwrap_or_default();
+                panic!("editor exited ({status}) while waiting for {name}\n{log}");
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        let log = std::fs::read_to_string(&self.log).unwrap_or_default();
+        panic!("timed out after {timeout:?} waiting for {name}\n{log}");
+    }
+
+    fn wait_marker_before_a_ends(&mut self, label: &str, mode: &str, name: &str, timeout: Duration) {
+        let marker = self.root.join(name);
+        let result = self.root.join("a-result");
+        let deadline = Instant::now() + timeout;
+        while Instant::now() < deadline {
+            if marker.exists() {
+                assert!(!result.exists(), "{label}/{mode}: A ended before keys were injected");
+                return;
+            }
+            if let Ok(raw) = std::fs::read_to_string(&result) {
+                let a = parse_kv(&raw);
+                self.shutdown();
+                panic!("{label}/{mode}: A ended before writing {name}: {a:?}");
+            }
+            if let Ok(Some(status)) = self.editor.0.try_wait() {
+                let log = std::fs::read_to_string(&self.log).unwrap_or_default();
+                panic!("{label}/{mode}: editor exited ({status}) waiting for {name}\n{log}");
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        let log = std::fs::read_to_string(&self.log).unwrap_or_default();
+        panic!("{label}/{mode}: timed out after {timeout:?} waiting for {name}\n{log}");
+    }
+
+    fn wait_kv(&mut self, name: &str, timeout: Duration) -> BTreeMap<String, String> {
+        parse_kv(&self.wait_file(name, timeout))
+    }
+
+    fn shutdown(&mut self) {
+        self.send(Key::F9);
+        self.editor.wait_bounded(Duration::from_secs(5));
+    }
+}
+
+fn parse_kv(text: &str) -> BTreeMap<String, String> {
+    text.lines().filter_map(|line| line.split_once('=').map(|(k, v)| (k.to_owned(), v.to_owned()))).collect()
+}
+
+fn kv_u64(map: &BTreeMap<String, String>, key: &str) -> u64 {
+    map.get(key).and_then(|v| v.parse().ok()).unwrap_or_else(|| panic!("missing integer {key:?} in {map:?}"))
+}
+
+fn kv_str<'a>(map: &'a BTreeMap<String, String>, key: &str) -> &'a str {
+    map.get(key).unwrap_or_else(|| panic!("missing key {key:?} in {map:?}"))
+}
+
+fn run_order_case(label: &str, mode: &str, start: fn(&Path) -> Option<(DisplaySession, Keys)>) {
+    let Some(mut s) = Session::launch(mode, start) else { return };
+    s.send(Key::F7);
+    s.wait_marker_before_a_ends(label, mode, "a-ready", Duration::from_secs(10));
+
+    s.send(Key::OtherWindow);
+    s.send(Key::LetterZ);
+
+    let a = s.wait_kv("a-result", Duration::from_secs(10));
+    let b = s.wait_kv("b-result", Duration::from_secs(10));
+    s.send(Key::F8);
+    let sync = s.wait_kv("sync-done", Duration::from_secs(10));
+    s.shutdown();
+
+    let (a_seq, b_seq) = (kv_u64(&a, "a_seq"), kv_u64(&b, "b_seq"));
+    assert_eq!(kv_str(&a, "outcome"), "finished", "{label}/{mode}: A must finish\nA={a:?}\nB={b:?}");
+    assert_eq!(kv_str(&a, "error"), "none", "{label}/{mode}: unexpected error\nA={a:?}");
+    assert!(kv_u64(&a, "chunks") >= 1 && kv_u64(&a, "iters") > 0, "{label}/{mode}: A must run work\nA={a:?}");
+    assert_eq!(kv_str(&a, "dyn_intact"), "t", "{label}/{mode}: A dynamic binding corrupted\nA={a:?}");
+    assert_eq!(kv_str(&a, "buf_a_ok"), "t", "{label}/{mode}: buffer A not intact\nA={a:?}");
+    assert_eq!(kv_str(&a, "selected_buf_in_a"), "*resp-A*", "{label}/{mode}: A resumed in wrong window\nA={a:?}");
+    assert_eq!(kv_str(&b, "b_text"), "z", "{label}/{mode}: B did not receive letter\nB={b:?}");
+    assert_eq!(kv_str(&b, "selected_buf_at_b_edit"), "*resp-B*", "{label}/{mode}: B not selected\nB={b:?}");
+    assert_eq!(kv_str(&b, "dyn_at_b_edit"), "outer", "{label}/{mode}: A dynamic binding leaked into B\nB={b:?}");
+    assert_eq!(kv_str(&b, "a_finished_at_b_edit"), "nil", "{label}/{mode}: B edited only AFTER A finished\nA={a:?}\nB={b:?}");
+    assert!(b_seq < a_seq, "{label}/{mode}: expected b_seq ({b_seq}) < a_seq ({a_seq})\nA={a:?}\nB={b:?}");
+    assert_eq!(kv_str(&a, "b_text_at_a_end"), "z", "{label}/{mode}: A missed B's edit\nA={a:?}\nB={b:?}");
+    assert_eq!(kv_str(&sync, "selected_buf"), "*resp-B*", "{label}/{mode}: user selection not preserved\nSYNC={sync:?}");
+    assert_eq!(kv_str(&sync, "dyn_after"), "outer", "{label}/{mode}: dynamic binding not unwound\nSYNC={sync:?}");
+    assert_eq!(kv_str(&sync, "quit_flag"), "nil", "{label}/{mode}: stale quit-flag\nSYNC={sync:?}");
+    assert_eq!(kv_u64(&sync, "quit_error_count"), 0, "{label}/{mode}: unexpected quit\nSYNC={sync:?}");
+    assert_eq!(kv_str(&sync, "a_text"), "A-init|A-begin|A-end|", "{label}/{mode}: buffer A mismatch\nSYNC={sync:?}");
+    assert_eq!(kv_str(&sync, "b_text"), "z", "{label}/{mode}: buffer B mismatch\nSYNC={sync:?}");
+}
+
+fn run_coop_quit_case(label: &str, start: fn(&Path) -> Option<(DisplaySession, Keys)>) {
+    let Some(mut s) = Session::launch("coop-quit", start) else { return };
+    s.send(Key::F7);
+    s.wait_marker_before_a_ends(label, "coop-quit", "a-ready", Duration::from_secs(10));
+
+    s.send(Key::CtrlG);
+    let a = s.wait_kv("a-result", Duration::from_secs(10));
+    s.wait_file("quit-reported", Duration::from_secs(10));
+
+    s.send(Key::LetterZ);
+    s.send(Key::F8);
+    let sync = s.wait_kv("sync-done", Duration::from_secs(10));
+    s.shutdown();
+
+    assert_eq!(kv_str(&a, "outcome"), "quit", "{label}/coop-quit: A must quit cleanly\nA={a:?}\nSYNC={sync:?}");
+    assert_eq!(kv_str(&a, "error"), "none", "{label}/coop-quit: unexpected error\nA={a:?}");
+    assert_eq!(kv_str(&a, "cleanup_ran"), "t", "{label}/coop-quit: unwind-protect cleanup did not run\nA={a:?}");
+    assert_eq!(kv_str(&a, "dyn_in_cleanup"), "in-a", "{label}/coop-quit: dynamic binding lost before cleanup\nA={a:?}");
+    assert_eq!(kv_str(&a, "buf_in_cleanup"), "*resp-A*", "{label}/coop-quit: cleanup ran in wrong buffer\nA={a:?}");
+    assert!(kv_u64(&a, "chunks") >= 1 && kv_u64(&a, "iters") > 0, "{label}/coop-quit: A must yield before quit\nA={a:?}");
+    assert_eq!(kv_str(&sync, "selected_buf"), "*resp-A*", "{label}/coop-quit: selection left A\nSYNC={sync:?}");
+    assert_eq!(kv_str(&sync, "dyn_after"), "outer", "{label}/coop-quit: dynamic binding leaked after quit\nSYNC={sync:?}");
+    assert_eq!(kv_str(&sync, "quit_flag"), "nil", "{label}/coop-quit: stale quit-flag left set\nSYNC={sync:?}");
+    assert_eq!(kv_u64(&sync, "quit_error_count"), 1, "{label}/coop-quit: expected exact-once quit\nSYNC={sync:?}");
+    assert_eq!(kv_str(&sync, "a_text"), "A-init|A-begin|A-cleanup|z", "{label}/coop-quit: cleanup/post-quit edit mismatch\nSYNC={sync:?}");
+    assert_eq!(kv_str(&sync, "b_text"), "", "{label}/coop-quit: buffer B modified unexpectedly\nSYNC={sync:?}");
+}
+
+fn run_resumed_cpu_quit_case(label: &str, start: fn(&Path) -> Option<(DisplaySession, Keys)>) {
+    let Some(mut s) = Session::launch("resumed-cpu-quit", start) else { return };
+    s.send(Key::F7);
+    s.wait_marker_before_a_ends(label, "resumed-cpu-quit", "a-sleeping", Duration::from_secs(10));
+
+    s.send(Key::OtherWindow);
+    s.wait_file("b-selected", Duration::from_secs(10));
+    s.wait_marker_before_a_ends(label, "resumed-cpu-quit", "a-resumed-cpu", Duration::from_secs(10));
+
+    s.send(Key::CtrlG);
+    let a = s.wait_kv("a-result", Duration::from_secs(12));
+    s.send(Key::F8);
+    let sync = s.wait_kv("sync-done", Duration::from_secs(10));
+    let b_quit = std::fs::read_to_string(s.root.join("b-quit")).ok().map(|raw| parse_kv(&raw));
+    s.shutdown();
+
+    assert_eq!(kv_str(&a, "b_selected_seen"), "t", "{label}: A missed B selection before resuming\nA={a:?}\nSYNC={sync:?}");
+    assert_eq!(kv_str(&a, "outcome"), "finished", "{label}: C-g aborted resumed A instead of targeting B\nA={a:?}\nB_QUIT={b_quit:?}\nSYNC={sync:?}");
+    assert_eq!(kv_str(&a, "error"), "none", "{label}: unexpected error\nA={a:?}");
+    assert!(kv_u64(&a, "chunks") >= 2 && kv_u64(&a, "iters") > 0, "{label}: A must yield repeatedly after nonyielding CPU stretch\nA={a:?}");
+    assert_eq!(kv_str(&a, "dyn_intact"), "t", "{label}: A dynamic binding corrupted\nA={a:?}");
+    assert_eq!(kv_str(&a, "buf_a_ok"), "t", "{label}: buffer A not intact\nA={a:?}");
+    assert_eq!(kv_str(&a, "selected_buf_in_a"), "*resp-A*", "{label}: A resumed in wrong window\nA={a:?}");
+    assert_eq!(kv_str(&sync, "selected_buf"), "*resp-B*", "{label}: selection left B\nSYNC={sync:?}");
+    assert_eq!(kv_str(&sync, "dyn_after"), "outer", "{label}: dynamic binding not unwound\nSYNC={sync:?}");
+    assert_eq!(kv_str(&sync, "a_text"), "A-init|A-begin|A-end|", "{label}: buffer A altered after A ended\nSYNC={sync:?}");
+    assert_eq!(kv_str(&sync, "b_text"), "", "{label}: buffer B modified unexpectedly\nSYNC={sync:?}");
+    assert_eq!(kv_u64(&sync, "b_kq_pre_count"), 1, "{label}: expected exact-once keyboard-quit in B\nB_QUIT={b_quit:?}\nSYNC={sync:?}");
+    assert_eq!(kv_u64(&sync, "b_quit_count"), 1, "{label}: expected exact-once quit error in B\nB_QUIT={b_quit:?}\nSYNC={sync:?}");
+    assert_eq!(kv_u64(&sync, "quit_error_count"), 1, "{label}: leaked extra quit outside B\nB_QUIT={b_quit:?}\nSYNC={sync:?}");
+    assert_eq!(kv_str(&sync, "quit_flag"), "nil", "{label}: stale quit-flag left set\nSYNC={sync:?}");
+    let b_quit = b_quit.unwrap_or_else(|| panic!("{label}: missing b-quit marker\nA={a:?}\nSYNC={sync:?}"));
+    assert_eq!(kv_str(&b_quit, "selected_buf"), "*resp-B*", "{label}: b-quit recorded wrong buffer\nB_QUIT={b_quit:?}");
+    assert_eq!(kv_str(&b_quit, "a_finished_at_b_quit"), "nil", "{label}: B quit ran only after A finished\nA={a:?}\nB_QUIT={b_quit:?}");
+    assert!(kv_u64(&b_quit, "b_quit_seq") < kv_u64(&a, "a_seq"), "{label}: expected b_quit_seq < a_seq\nA={a:?}\nB_QUIT={b_quit:?}");
+}
+
+#[test]
+fn wayland_io_control_edits_b_before_a_ends() {
+    run_order_case("wayland", "io-order", start_wayland);
+}
+
+#[test]
+fn wayland_worker_await_allows_editing_b_before_a_ends() {
+    run_order_case("wayland", "worker-order", start_wayland);
+}
+
+#[test]
+fn wayland_coop_yield_allows_editing_b_before_a_ends() {
+    run_order_case("wayland", "coop-order", start_wayland);
+}
+
+#[test]
+fn wayland_coop_yield_quit_unwinds_and_cleans_up_a() {
+    run_coop_quit_case("wayland", start_wayland);
+}
+
+#[test]
+fn wayland_resumed_cpu_quit_targets_b_and_spares_a() {
+    run_resumed_cpu_quit_case("wayland", start_wayland);
+}
+
+#[test]
+fn x11_io_control_edits_b_before_a_ends() {
+    run_order_case("x11", "io-order", start_x11);
+}
+
+#[test]
+fn x11_worker_await_allows_editing_b_before_a_ends() {
+    run_order_case("x11", "worker-order", start_x11);
+}
+
+#[test]
+fn x11_coop_yield_allows_editing_b_before_a_ends() {
+    run_order_case("x11", "coop-order", start_x11);
+}
+
+#[test]
+fn x11_coop_yield_quit_unwinds_and_cleans_up_a() {
+    run_coop_quit_case("x11", start_x11);
+}
+
+#[test]
+fn x11_resumed_cpu_quit_targets_b_and_spares_a() {
+    run_resumed_cpu_quit_case("x11", start_x11);
+}

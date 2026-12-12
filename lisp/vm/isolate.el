@@ -304,15 +304,15 @@ while a lifecycle batch's effects run, once they are done
       (romacs--isolate-notify resolved))))
 
 (defun romacs--isolate-mark-resolved (future state value)
-  "Resolve FUTURE as STATE with VALUE, running none of its callbacks:
-\(FUTURE . CALLBACKS), them in order, for `romacs--isolate-notify'; nil
-when it was resolved already."
+  "Resolve FUTURE as STATE with VALUE, waking the turns parked on isolate
+waits, running none of its callbacks: \(FUTURE . CALLBACKS), them in
+order, for `romacs--isolate-notify'; nil when it was resolved already."
   (when (eq (aref future 3) 'pending)
     (aset future 3 state)
     (aset future 4 value)
-    (let ((callbacks (aref future 5)))
-      (aset future 5 nil)
-      (cons future (reverse callbacks)))))
+    (romacs--isolate-wake)
+    (prog1 (cons future (reverse (aref future 5)))
+      (aset future 5 nil))))
 
 (defun romacs--isolate-notify (resolved)
   "Run the callbacks RESOLVED, from `romacs--isolate-mark-resolved', names."
@@ -1071,11 +1071,11 @@ child it forks is), else nil."
 
 ;;;; Waiting and delivery
 
-(defun romacs--isolate-pump (timeout)
-  "Wait up to TIMEOUT for isolate traffic and deliver what has arrived,
-including frames an earlier wait read and nobody delivered; non-nil if
-anything came now."
-  (let ((came (romacs--isolate-wait timeout)))
+(defun romacs--isolate-pump (timeout &optional park)
+  "Wait up to TIMEOUT for traffic and deliver it and any earlier frames.
+Return non-nil if anything came now.  With PARK, let a host turn park
+during the wait."
+  (let ((came (romacs--isolate-wait timeout nil park)))
     ;; The deadlines are checked, and their wake set, whatever a callback
     ;; the dispatch ran signals.
     (unwind-protect (romacs--isolate-dispatch)
@@ -1257,7 +1257,7 @@ zygote that lingers (`romacs--isolate-lingering-p') has no such time."
 (defun isolate-await (future &optional timeout)
   "Wait for FUTURE: its frozen value, or its worker's error re-signalled.
 With TIMEOUT seconds, `isolate-timeout' when it has not resolved by then.
-Isolate traffic and timers are pumped meanwhile, never the keyboard."
+The host can run other commands while this turn waits for the worker."
   (let ((end (and timeout (+ (float-time) timeout))))
     (while (and (eq (aref future 3) 'pending)
                 (or (null end) (< (float-time) end)))
@@ -1266,7 +1266,7 @@ Isolate traffic and timers are pumped meanwhile, never the keyboard."
       (romacs--isolate-pump (min (if end (max 0 (- end (float-time))) 0.5) 0.5
                                  (if romacs--isolate-next-deadline
                                      (max 0 (- romacs--isolate-next-deadline (float-time)))
-                                   0.5)))
+                                   0.5)) t)
       (when (fboundp 'romacs--timer-check) (romacs--timer-check))))
   (romacs--isolate-future-value future))
 

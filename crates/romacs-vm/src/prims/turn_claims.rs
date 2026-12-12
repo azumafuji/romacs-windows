@@ -1,6 +1,7 @@
 //! The host turns' buffer claims and fallback blocks seen from Lisp
 //! (`crate::turn_claims`, `crate::owner_turn`). Not in GNU.
 use crate::Value;
+use crate::prim::{Leaf, Next, Step};
 
 // An alist of (SITE . N), SITE interned, in site order.
 fn site_counts(cx: &mut crate::prim::Leaf<'_>, counts: Vec<(&'static str, u64)>) -> std::result::Result<Value, crate::prim::Fault> {
@@ -73,3 +74,36 @@ fn turn_waits(cx) {
     }
     Ok(list)
 }}
+
+// (romacs-turn-background-p): non-nil if the command resumed while
+// keyboard input belonged to another turn or buffer.
+defsubr! { name = "romacs-turn-background-p", gnu = "romacs:turns", effect = Reads,
+#[expect(clippy::unnecessary_wraps, reason = "the primitive ABI requires Out even for an infallible predicate")]
+fn turn_background_p(cx) {
+    Ok(if cx.vm_mut().owner_turns.swapped.is_some_and(|s| s.background) { Value::TRUE } else { Value::NIL })
+}}
+
+// (romacs-yield): let the host run other turns between chunks of a command.
+// Finish shared updates before yielding.  The command keeps its buffer
+// write claims.  Return t on resumption, or nil if unable to yield.
+defsubr! { name = "romacs-yield", gnu = "romacs:turns", effect = Global,
+fn yield_command(cx) -> Step {
+    let vm = cx.vm_mut();
+    if !vm.may_park() || !vm.mutator.quit.busy() || vm.owner_turns.owner.is_none() || vm.turn_blocks_at().is_some()
+        || vm.mutator.quit_unwinding || vm.aftermath_held() || vm.mutator.gc_holds != 0
+        || vm.quit_variables()[1] != Value::NIL {
+        return Ok(Step::Done(Value::NIL));
+    }
+    vm.stop_at_wait()?;
+    vm.quit_fault()?;
+    // The host takes ready waits once per pass. A zero deadline gives
+    // input and redisplay a turn without sleeping or consuming a key.
+    let wait = crate::quit::WaitRecord::input(Vec::new(), Some(std::time::Duration::ZERO)).at("yield");
+    Ok(Step::Park { wait: Box::new(wait), then: yielded, saved: Vec::new() })
+}}
+
+fn yielded(cx: &mut Leaf<'_>, _: Value, _: &[Value]) -> Next {
+    cx.vm_mut().stop_at_wait()?;
+    cx.vm_mut().quit_fault()?;
+    Ok(Step::Done(Value::TRUE))
+}

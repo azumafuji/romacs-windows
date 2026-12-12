@@ -1,5 +1,7 @@
 //! Isolates from a leaf (`crate::isolate`).
 use super::*;
+use crate::prim::{Next, Step};
+use std::time::Duration;
 
 type Out = std::result::Result<Value, Fault>;
 
@@ -15,6 +17,8 @@ impl Leaf<'_> {
             strings.push(std::ffi::OsString::from(String::from_utf8_lossy(self.string_view(arg)?.bytes()).into_owned()));
         }
         let id = self.vm.isolate_start(&program, &strings).map_err(Fault::Error)?;
+        // A parked wait's descriptors lack the new worker's.
+        self.vm.isolate_wake_waits();
         Value::integer(id as i64).map_err(Fault::Error)
     }
 
@@ -26,13 +30,36 @@ impl Leaf<'_> {
     }
 
     /// With PROCESSES, a process's descriptor ready ends the wait too (an
-    /// owner's loop: `romacs--isolate-serve`).
-    pub(crate) fn isolate_wait(&mut self, timeout: Option<std::time::Duration>, processes: bool) -> Out {
+    /// owner's loop: `romacs--isolate-serve`). With PARK, the main VM's
+    /// wait that can block, for its workers alone, parks its turn
+    /// after a look finds nothing, so other turns run
+    /// while the workers compute.
+    pub(crate) fn isolate_wait(&mut self, timeout: Option<Duration>, processes: bool, park: bool) -> Next {
         // A C-g the last round's timers held under `inhibit-quit' quits
         // now, as at the top of a process wait's round (`process_select').
         self.vm.quit_fault()?;
-        let extra = if processes { self.vm.process_fds() } else { Vec::new() };
-        Ok(if self.vm.isolate_wait(timeout, &extra).map_err(Fault::Error)? { Value::TRUE } else { Value::NIL })
+        if !park || processes || timeout.is_some_and(|t| t.is_zero()) || self.vm.isolate_has_parent()
+            || !self.vm.may_park() || !self.vm.mutator.quit.busy() || self.vm.turn_blocks_at().is_some() {
+            let extra = if processes { self.vm.process_fds() } else { Vec::new() };
+            return self.isolate_wait_here(timeout, &extra).map(Step::Done);
+        }
+        if self.isolate_wait_here(Some(Duration::ZERO), &[])? != Value::NIL { return Ok(Step::Done(Value::TRUE)); }
+        self.vm.stop_at_wait()?;
+        let wait = self.vm.isolate_await_wait(timeout).map_err(Fault::Error)?;
+        Ok(Step::Park { wait: Box::new(wait), then: isolate_polled, saved: Vec::new() })
+    }
+
+    /// The wait made here, t if it read news, which wakes the parked waits
+    /// (`isolate::wait`): it may have read what one waits for.
+    fn isolate_wait_here(&mut self, timeout: Option<Duration>, extra: &[(std::os::fd::RawFd, i16)]) -> Out {
+        let news = self.vm.isolate_wait(timeout, extra).map_err(Fault::Error)?;
+        if news { self.vm.isolate_wake_waits(); }
+        Ok(if news { Value::TRUE } else { Value::NIL })
+    }
+
+    /// Wake the parked isolate waits (`isolate::wait`).
+    pub(crate) fn isolate_wake(&mut self) {
+        self.vm.isolate_wake_waits();
     }
 
     /// Worker ID's next frame, or nil.
@@ -64,6 +91,8 @@ impl Leaf<'_> {
     }
 
     pub(crate) fn isolate_close(&mut self, id: u64) -> bool {
+        // A parked wait's descriptors may name the closed worker's.
+        self.vm.isolate_wake_waits();
         self.vm.isolate_close(id)
     }
 
@@ -126,6 +155,7 @@ impl Leaf<'_> {
 
     pub(crate) fn isolate_fork_request(&mut self, zygote: u64) -> Out {
         let id = self.vm.isolate_fork_request(zygote).map_err(Fault::Error)?;
+        self.vm.isolate_wake_waits();
         Value::integer(id as i64).map_err(Fault::Error)
     }
 
@@ -195,4 +225,13 @@ impl Leaf<'_> {
     pub(crate) fn isolate_pool_memory(&mut self) -> u64 {
         self.vm.isolate_pool_memory()
     }
+}
+
+/// A descriptor may have closed or been drained while the command was
+/// parked. Check the current workers without blocking. The Lisp await
+/// loop dispatches results and rechecks the future and its deadline.
+fn isolate_polled(cx: &mut Leaf<'_>, _: Value, _: &[Value]) -> Next {
+    cx.vm.stop_at_wait()?;
+    cx.vm.quit_fault()?;
+    cx.isolate_wait_here(Some(Duration::ZERO), &[]).map(Step::Done)
 }

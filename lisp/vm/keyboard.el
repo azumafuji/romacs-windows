@@ -490,20 +490,24 @@ they are C in GNU, so its top frame is the primitive that called them."
 In batch, print it to stderr and exit; a `minibuffer-quit' rings the bell
 and is printed to standard output instead.  Interactively, ring the bell
 and show it in the echo area; *Messages* logs it with SIGNAL, the function
-that signalled, as print_error_message logs its caller."
+that signalled, as print_error_message logs its caller.
+Preserve pending input when a background command fails."
   (or (stringp context) (signal 'wrong-type-argument (list 'stringp context)))
   (let ((text (concat context (error-message-string data)))
         (minibuffer-quit (memq 'minibuffer-quit (get (car-safe data) 'error-conditions))))
+    (unless noninteractive
+      (if (or minibuffer-quit (romacs-turn-background-p))
+          (ding t)
+        (discard-input)
+        (ding)))
     (cond ((and noninteractive (not minibuffer-quit))
            (message "%s" text) (kill-emacs -1))
           (noninteractive (ding t) (princ text t))
           ((and signal (symbolp signal))
-           (if minibuffer-quit (ding t) (discard-input) (ding))
            (let ((inhibit-message t))
              (message "%s" (concat context (symbol-name signal) ": " (error-message-string data))))
            (let ((message-log-max nil)) (message "%s" text)))
-          (t (if minibuffer-quit (ding t) (discard-input) (ding))
-             (message "%s" text))))
+          (t (message "%s" text))))
   nil)
 
 (defun romacs--command-loop-steps ()

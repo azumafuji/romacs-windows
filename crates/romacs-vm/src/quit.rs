@@ -84,6 +84,8 @@ pub(crate) struct WaitRecord {
     /// The descriptor reserved for parked waits naming this process:
     /// ordinary polls must leave its output to them (`Vm::held_by_parked_turn`).
     pub(crate) held: Option<std::os::fd::RawFd>,
+    /// Keeps a shared wake in FDS alive until the last waiter resumes.
+    pub(crate) wake: Option<std::sync::Arc<std::os::fd::OwnedFd>>,
     /// What waits, for the count of waits a host turn blocked on in place
     /// (`Vm::turn_blocks`).
     pub(crate) site: &'static str,
@@ -106,16 +108,16 @@ impl WaitRecord {
     /// FDS for at most TIMEOUT, ended by a press or a debug event:
     /// a process wait's (`romacs--proc-select').
     pub(crate) fn input(fds: Vec<(std::os::fd::RawFd, i16)>, timeout: Option<Duration>) -> Self {
-        Self { fds, deadline: deadline_after(timeout), quit: Quit::Pressed, debug_events: true, buffer: None, held: None, site: "process" }
+        Self { fds, deadline: deadline_after(timeout), quit: Quit::Pressed, debug_events: true, buffer: None, held: None, wake: None, site: "process" }
     }
     /// A child's wait for FDS, at most TIMEOUT (`call-process`'s): QUIT
     /// ends it, and a debug event too when DEBUG_EVENTS.
     pub(crate) fn child(fds: Vec<(std::os::fd::RawFd, i16)>, timeout: Option<Duration>, quit: Quit, debug_events: bool) -> Self {
-        Self { fds, deadline: deadline_after(timeout), quit, debug_events, buffer: None, held: None, site: "call-process" }
+        Self { fds, deadline: deadline_after(timeout), quit, debug_events, buffer: None, held: None, wake: None, site: "call-process" }
     }
     /// Until BUFFER is claimed for the waiting turn, or a C-g quits it.
     pub(crate) fn claim(buffer: romacs_core::BufferId) -> Self {
-        Self { fds: Vec::new(), deadline: None, quit: Quit::Pressed, debug_events: false, buffer: Some(buffer), held: None, site: "claim" }
+        Self { fds: Vec::new(), deadline: None, quit: Quit::Pressed, debug_events: false, buffer: Some(buffer), held: None, wake: None, site: "claim" }
     }
     /// The same wait, holding HELD while its turn is parked.
     pub(crate) fn holding(self, held: Option<std::os::fd::RawFd>) -> Self {
@@ -616,11 +618,7 @@ impl Vm {
     /// to the stop. Report a spent call budget so its owner bounds cleanup.
     pub(crate) fn native_poll_child(&mut self) -> (Option<crate::prim::Fault>, bool) {
         if crate::host::inspect_pending() { self.with_site_leaf(|vm| vm.inspect_capture()); }
-        if self.session_stopping_at_wait() {
-            if self.terminal_stopping() { self.note_owner_terminal_closed(); }
-            self.mutator.mark_quit();
-            return (Some(crate::prim::Fault::Signal(self.intern("quit"), Value::NIL)), true);
-        }
+        if let Err(fault) = self.stop_at_wait() { return (Some(fault), true); }
         if !self.mutator.native_quit || !self.native_quit_reached() { return (None, false); }
         crate::gap_probe::safepoint(Some(self));
         if !self.quit_poll_due() && !crate::host::user_signal_waiting(self.debug_event_mask()) {

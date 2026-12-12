@@ -1,0 +1,1 @@
+romacs--isolate-wait takes PARK, which romacs--isolate-pump passes so an await's turn parks; isolate.el wakes parked waits through the new romacs--isolate-wake.

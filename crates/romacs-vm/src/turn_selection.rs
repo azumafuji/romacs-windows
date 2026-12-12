@@ -24,6 +24,8 @@ pub(crate) struct Selection {
 pub(crate) struct Swapped {
     user: Selection,
     own: Option<u64>,
+    /// Input belongs to another buffer for this resumption.
+    pub(super) background: bool,
 }
 
 impl Vm {
@@ -87,11 +89,11 @@ impl Vm {
     /// give back (`swap_out_selection`). False when its window went and no
     /// other shows its buffer: the user's stays selected, and the turn
     /// must not run on in it.
-    pub(crate) fn swap_in_selection(&mut self, own: Option<Selection>) -> bool {
+    pub(crate) fn swap_in_selection(&mut self, own: Option<Selection>, background: bool) -> bool {
         let Some(user) = self.selection_now() else { return true };
         let window = own.map(|own| self.own_window(own, user));
         if let Some(Some(window)) = window { self.select_quietly(window); }
-        self.owner_turns.swapped = Some(Swapped { user, own: self.selected_window_id_peek() });
+        self.owner_turns.swapped = Some(Swapped { user, background, own: self.selected_window_id_peek() });
         !matches!(window, Some(None))
     }
 

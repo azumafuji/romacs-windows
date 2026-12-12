@@ -117,6 +117,15 @@ laziness, then parallelism. In practice:
 
 * Keeping the main VM's own work bounded
 
+- *Yield between complete chunks.* A command that needs the live VM can
+  call =(romacs-yield)= after each bounded batch.  The host can handle
+  input and redisplay before the command resumes.  Other commands can
+  read shared state and change globals, so finish updates before yielding
+  and recheck assumptions on return.  The command keeps its buffer write
+  claims.  The call returns t on resumption or nil when it cannot park
+  (including batch evaluation, an active minibuffer, =save-window-excursion=
+  and =inhibit-quit=).  Keep making progress in either case.  For independent
+  CPU work, send a snapshot to a worker instead.
 - *Yield in the timer pass.* When input is pending, stop running ripe
   timers after a small budget (8 ms) and continue them in order on the
   next pass. A flood queued as one timer per item then waits behind a key

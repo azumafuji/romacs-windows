@@ -24,16 +24,26 @@ fn isolate_post(cx, isolate: Value, kind: Value, generation: Value, value: Value
     Ok(Value::NIL)
 }}
 
-// (romacs--isolate-wait TIMEOUT &optional PROCESSES): wait up to TIMEOUT
-// seconds (nil: as long as it takes, 0: look) for a frame or a worker's
-// death, or with PROCESSES for any process's output or status too; t if
-// any.
+// (romacs--isolate-wait TIMEOUT &optional PROCESSES PARK): wait up to
+// TIMEOUT seconds (nil: as long as it takes, 0: look) for a frame or a
+// worker's death, or with PROCESSES for any process's output or status
+// too; t if any. With PARK, the main VM's turn parks at a wait that can
+// block (`romacs--isolate-pump', an await's boundary).
 defsubr! { name = "romacs--isolate-wait", gnu = "romacs:isolate", effect = Global,
-fn isolate_wait(cx, timeout: Value; optional processes: Value) {
+fn isolate_wait(cx, timeout: Value; optional processes: Value, park: Value) -> Step {
     let timeout = if timeout == Value::NIL { None } else {
         Some(cx.float_value(timeout).or_else(|_| timeout.integer_value().map(|n| n as f64).ok_or_else(|| Fault::Wrong("numberp", timeout)))?)
     };
-    cx.isolate_wait(timeout.map(|s| std::time::Duration::from_secs_f64(s.max(0.0))), processes != Value::NIL)
+    cx.isolate_wait(timeout.map(|s| std::time::Duration::from_secs_f64(s.max(0.0))), processes != Value::NIL, park != Value::NIL)
+}}
+
+// (romacs--isolate-wake): wake the turns parked on isolate waits, each to
+// look again: a future resolved where no frame was read for it.
+defsubr! { name = "romacs--isolate-wake", gnu = "romacs:isolate", effect = Global,
+#[expect(clippy::unnecessary_wraps, reason = "the primitive ABI requires Out even for an infallible notification")]
+fn isolate_wake(cx) {
+    cx.isolate_wake();
+    Ok(Value::NIL)
 }}
 
 // (romacs--isolate-take ID): the next frame from peer ID as (KIND

@@ -47,7 +47,7 @@ wgpu.workspace = true
 romacs-vm-gui-test-build = { path = "../romacs-vm-gui-test-build" }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
-x11rb = "0.13.2"
+x11rb = { version = "0.13.2", features = ["xtest"] }
 
 [lints]
 workspace = true

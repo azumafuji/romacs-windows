@@ -141,14 +141,18 @@ toast that outlasts their typing."
   (let ((inhibit-message (fboundp 'romacs-layer-notify))) (message "%s" text))
   (when (fboundp 'romacs-layer-notify) (romacs-layer-notify text kind)))
 
+(defun romacs-package--bindings ()
+  "Package settings passed to a worker."
+  (cl-loop for s in romacs-package--settings
+           when (boundp s) collect (cons s (symbol-value s))))
+
 (defun romacs-package--spawn (command args &optional prefix)
   "Run COMMAND on ARGS in a worker VM, with the prefix argument PREFIX: its future."
   (isolate-spawn 'romacs-package--job command (mapcar #'romacs-package--crossing args)
                  :name (symbol-name command)
                  :require '(romacs-package package-vc)
                  :bindings (cons (cons 'current-prefix-arg prefix)
-                                 (cl-loop for s in romacs-package--settings
-                                          when (boundp s) collect (cons s (symbol-value s))))))
+                                 (romacs-package--bindings))))
 
 (defvar romacs-package--queue nil
   "The (COMMAND PREFIX . ARGS) waiting for a worker; one runs at a time, as they share
@@ -200,6 +204,22 @@ left, and say how it went."
     (romacs-package--next)
     nil))
 
+(defvar romacs-package--refreshes nil
+  "Pending archive refreshes by worker settings, including the package directory.")
+
+(defun romacs-package--refresh ()
+  "Share a cold archive fetch until the worker finishes, even if a waiter quits."
+  (let ((settings (romacs-package--bindings)))
+    (or (cdr (assoc settings romacs-package--refreshes))
+        (let* ((future (romacs-package--spawn 'package-refresh-contents nil))
+               (entry (cons (copy-tree settings) future)))
+          (push entry romacs-package--refreshes)
+          (isolate-on-done
+           future (lambda (_)
+                    (setq romacs-package--refreshes
+                          (delq entry romacs-package--refreshes))))
+          future))))
+
 (defun romacs-package--archives-initialize (original)
   "`package--archives-initialize': a session with no lists yet fetches them in a
 worker, whose errors are the caller's, and goes on when it has them."
@@ -207,7 +227,7 @@ worker, whose errors are the caller's, and goes on when it has them."
     (unless package--initialized (package-initialize))
     (unless package-archive-contents
       (message "Fetching the package lists...")
-      (romacs-package--settled (isolate-await (romacs-package--spawn 'package-refresh-contents nil)))))
+      (romacs-package--settled (isolate-await (romacs-package--refresh)))))
   (funcall original))
 
 (dolist (command '(package-install package-upgrade package-upgrade-all package-vc-install

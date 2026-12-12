@@ -170,16 +170,21 @@ impl Vm {
         self.owner_turns.waiting.iter().find(|(_, turn)| turn.owner == Some(buffer)).map(|(&id, _)| id)
     }
 
+    /// The same target for a queued quit and one arriving during a resume.
+    pub(super) fn waiting_quit_target(&mut self, buffer: Value) -> Option<romacs_core::TurnId> {
+        buffer.index(0).ok().and_then(|index| index.checked_sub(1))
+            .and_then(|index| self.claim_holder(index))
+            .filter(|holder| self.owner_turns.waiting.contains_key(holder))
+            .or_else(|| self.waiting_turn_of(buffer))
+    }
+
     /// C-g in BUFFER, a waiting command turn's (LAST its key): the host
     /// resumes with `Woke::Quit` (`Vm::take_turn_quits`) the turn writing
     /// it, else the first waiting for it. The keys queued behind it run
     /// after, as GNU's `cmd_error' leaves type-ahead alone (keyboard.c).
     pub(crate) fn route_waiting_quit(&mut self, buffer: Value, last: Value) -> bool {
         if last.integer_value() != Some(crate::QUIT_CHAR) { return false; }
-        let holder = buffer.index(0).ok().and_then(|index| index.checked_sub(1))
-            .and_then(|index| self.claim_holder(index))
-            .filter(|holder| self.owner_turns.waiting.contains_key(holder));
-        let Some(id) = holder.or_else(|| self.waiting_turn_of(buffer)) else { return false };
+        let Some(id) = self.waiting_quit_target(buffer) else { return false };
         if !self.owner_turns.quits.contains(&id) { self.owner_turns.quits.push(id); }
         true
     }
@@ -187,6 +192,14 @@ impl Vm {
     pub(crate) fn session_stopping_at_wait(&self) -> bool {
         (self.owner_turns.closed || self.terminal_stopping())
             && !self.mutator.quit_unwinding && !self.aftermath_held()
+    }
+
+    /// Stop at a host wait even if the close event has not been admitted yet.
+    pub(crate) fn stop_at_wait(&mut self) -> std::result::Result<(), crate::prim::Fault> {
+        if !self.session_stopping_at_wait() { return Ok(()); }
+        if self.terminal_stopping() { self.note_owner_terminal_closed(); }
+        self.mutator.mark_quit();
+        Err(crate::prim::Fault::Signal(self.intern("quit"), Value::NIL))
     }
 
     pub(crate) fn terminal_stopping(&self) -> bool { self.mutator.quit.terminal_closed() }

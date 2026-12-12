@@ -198,6 +198,8 @@ impl Keys {
 }
 
 impl romacs_vm::HostInput for Keys {
+    fn discard_input(&mut self) { self.0.lock().unwrap().clear(); }
+
     fn input_pending(&mut self) -> bool { !self.0.lock().unwrap().is_empty() }
 
     fn redisplay(&mut self, _: romacs_vm::HostFrame<'_>) -> Result<Vec<romacs_vm::WindowEnd>, String> { Ok(Vec::new()) }
@@ -328,6 +330,156 @@ fn typed(keys: &str) -> Vec<romacs_vm::CommandEvent> {
 fn events_turn(vm: &mut Vm, keys: &Keys, id: u64, events: Vec<romacs_vm::CommandEvent>) -> bool {
     for event in events { keys.press(event); }
     matches!(vm.run_command_turn(TurnId(id)).unwrap(), romacs_vm::CommandStep::Ended(_))
+}
+
+/// A lets B run only at the explicit boundary. The prefix updates shared
+/// state and runs past an evaluator poll with B's keys already queued.
+#[test]
+fn a_command_yields_between_complete_chunks() {
+    use romacs_vm::CommandEvent;
+    let (mut vm, keys, signal) = host_in_a(
+        "(let ((n 0) (s1-special 'inner))
+           (insert \"a\")
+           (setq t-phase 'partial)
+           (while (< n 20000) (setq n (1+ n)))
+           (setq t-phase n)
+           (setq t-result (list (romacs-yield) n s1-special)))");
+    text(&mut vm, "(progn (setq t-b-window (split-window) t-result nil)
+                         (set-window-buffer t-b-window (get-buffer-create \"t-B\"))
+                         (global-set-key [f11] (lambda () (interactive) (select-window t-b-window))))");
+    keys.press(CommandEvent::Named("f12".into()));
+    keys.press(CommandEvent::Named("f11".into()));
+    keys.press(CommandEvent::Character(i64::from(b'b')));
+    let step = step_of(vm.run_command_turn(TurnId(1)).unwrap());
+    assert!(matches!(&step, Ok(Wait::Poll { fds, deadline: Some(at) }) if fds.is_empty() && *at <= Instant::now()),
+            "yield returns to the host ready to resume: {step:?}");
+    assert_eq!(text(&mut vm, "(list t-phase s1-special t-result)"), "(20000 outer nil)");
+    assert!(events_turn(&mut vm, &keys, 2, vec![]));
+    assert!(events_turn(&mut vm, &keys, 3, vec![]));
+    assert_eq!(text(&mut vm, "(list (buffer-name) (buffer-string) t-result)"), "(\"t-B\" \"b\" nil)");
+    text(&mut vm, "(garbage-collect)");
+    assert_eq!(step_of(vm.resume_command_turn(TurnId(1), Woke::Polled(vec![])).unwrap()), Err(None));
+    assert_eq!(text(&mut vm, "(list t-result (eq (selected-window) t-b-window)
+                                    (with-current-buffer \"t-A\" (buffer-string)))"),
+               "((t 20000 inner) t \"a!xyz\")");
+    assert!(signal.busy_owners().is_empty());
+}
+
+#[test]
+fn a_yield_keeps_the_claim_until_the_last_chunk() {
+    let (mut vm, keys, signal) = waiting_in_a(
+        "(insert \"a\") (romacs-yield) (insert \"b\") (romacs-yield)");
+    let a = key_turn(&mut vm, &keys, 2, romacs_vm::CommandEvent::Character(i64::from(b'x'))).unwrap();
+    let next = vm.resume_command_turn(TurnId(1), Woke::Polled(vec![])).unwrap();
+    assert!(matches!(next, romacs_vm::CommandStep::Waiting(Wait::Poll { .. })));
+    assert!(vm.take_handed_turns().is_empty());
+    assert_eq!(text(&mut vm, "(buffer-string)"), "\"abxyz\"");
+    assert_eq!(step_of(vm.resume_command_turn(TurnId(1), Woke::Polled(vec![])).unwrap()), Err(None));
+    assert_eq!(vm.take_handed_turns(), vec![(TurnId(2), a)]);
+    assert_eq!(step_of(vm.resume_command_turn(TurnId(2), Woke::Claimed(a)).unwrap()), Err(None));
+    assert_eq!(text(&mut vm, "(buffer-string)"), "\"ab!xxyz\"");
+    assert!(signal.busy_owners().is_empty());
+}
+
+/// Error reporting drops type-ahead for a failed foreground command.
+/// A background failure must leave the selected buffer's input alone.
+#[test]
+fn a_resumed_error_only_discards_its_own_input() {
+    use romacs_vm::CommandEvent;
+    for (background, explicit) in [(true, false), (false, false), (true, true)] {
+        let (mut vm, keys, _) = waiting_in_a(
+            "(romacs-yield) (when t-explicit (discard-input)) (error \"failed\")");
+        text(&mut vm, "(setq command-error-function #'command-error-default-function noninteractive nil)");
+        text(&mut vm, if explicit { "(setq t-explicit t)" } else { "(setq t-explicit nil)" });
+        if background { text(&mut vm, "(switch-to-buffer (get-buffer-create \"t-B\"))"); }
+        keys.press(CommandEvent::Character(romacs_vm::QUIT_CHAR));
+        keys.press(CommandEvent::Character(i64::from(b'x')));
+        let step = vm.resume_command_turn(TurnId(1), Woke::Polled(vec![])).unwrap();
+        assert_eq!(step_of(step), Err(Some("error".into())));
+        let pending = keys.0.lock().unwrap();
+        if background && !explicit {
+            assert!(matches!(pending.front(), Some(CommandEvent::Character(romacs_vm::QUIT_CHAR))));
+            assert_eq!(pending.len(), 2);
+        } else {
+            assert!(pending.is_empty());
+        }
+    }
+}
+
+/// Press C-g inside the resumed command, at its explicit input check.
+/// The host queues a press for the selected buffer unless interrupt takes it.
+struct PressOnCheck {
+    signal: std::sync::Arc<romacs_vm::QuitSignal>,
+    presses: usize,
+    answers: std::sync::mpsc::Sender<bool>,
+}
+
+impl romacs_vm::HostInput for PressOnCheck {
+    fn input_pending(&mut self) -> bool {
+        for _ in 0..std::mem::take(&mut self.presses) {
+            self.answers.send(self.signal.interrupt()).unwrap();
+        }
+        false
+    }
+    fn redisplay(&mut self, _: romacs_vm::HostFrame<'_>) -> Result<Vec<romacs_vm::WindowEnd>, String> { Ok(Vec::new()) }
+    fn next_event(&mut self, _: Option<std::time::Duration>) -> Result<romacs_vm::HostEvent, String> {
+        Ok(romacs_vm::HostEvent::Timeout)
+    }
+}
+
+#[test]
+fn a_resumed_command_defers_quit_only_while_another_buffer_is_selected() {
+    for force in [false, true] {
+        let (mut vm, _, signal) = waiting_in_a(
+            "(romacs-yield) (input-pending-p) (romacs-yield) (input-pending-p) (romacs-yield)");
+        text(&mut vm, "(switch-to-buffer (get-buffer-create \"t-B\"))");
+        let (answers, seen) = std::sync::mpsc::channel();
+        vm.set_host_input(Some(Box::new(PressOnCheck { signal: signal.clone(), presses: if force { 2 } else { 1 }, answers: answers.clone() })));
+        let step = step_of(vm.resume_command_turn(TurnId(1), Woke::Polled(vec![])).unwrap());
+        assert!(!seen.try_recv().unwrap(), "the first press belongs to B");
+        if !force {
+            assert!(step.is_ok(), "A ran to its next yield: {step:?}");
+            text(&mut vm, "(switch-to-buffer \"t-A\")");
+            vm.set_host_input(Some(Box::new(PressOnCheck { signal: signal.clone(), presses: 1, answers })));
+        }
+        let end = if force { step } else { step_of(vm.resume_command_turn(TurnId(1), Woke::Polled(vec![])).unwrap()) };
+        assert!(seen.try_recv().unwrap(), "a second press in a stuck slice or a first in A must interrupt");
+        assert_eq!(end, Err(Some("quit".into())));
+        assert!(signal.busy_owners().is_empty());
+    }
+}
+
+#[test]
+fn a_yield_checks_quit_before_the_next_chunk() {
+    let (mut vm, keys, signal) = waiting_in_a(
+        "(unwind-protect (progn (insert \"a\") (romacs-yield) (insert \"bad\")) (setq t-cleaned t))");
+    assert_eq!(key_turn(&mut vm, &keys, 2, romacs_vm::CommandEvent::Character(7)), None);
+    assert_eq!(vm.take_turn_quits(), vec![TurnId(1)]);
+    assert_eq!(step_of(vm.resume_command_turn(TurnId(1), Woke::Quit).unwrap()), Err(Some("quit".into())));
+    assert_eq!(text(&mut vm, "(list t-cleaned (buffer-string) quit-flag)"), "(t \"axyz\" nil)");
+    assert!(signal.busy_owners().is_empty());
+}
+
+#[test]
+fn a_yield_stops_at_terminal_close_before_another_edit() {
+    let (mut vm, _, signal) = waiting_in_a(
+        "(unwind-protect (progn (romacs-yield) (insert \"bad\")) (setq t-cleaned t))");
+    signal.close_terminal();
+    // Closing also stops the command's error report. The quit reaches the host.
+    let stopped = vm.resume_command_turn(TurnId(1), Woke::Polled(vec![]));
+    assert_eq!(stopped.err().as_deref(), Some("(quit)"));
+    assert_eq!(text(&mut vm, "(list t-cleaned (buffer-string))"), "(t \"xyz\")");
+    assert!(signal.busy_owners().is_empty());
+}
+
+#[test]
+fn a_yield_without_a_parkable_turn_returns_nil() {
+    let (mut vm, keys, _) = host_in_a(
+        "(setq t-result (list (save-window-excursion (romacs-yield)) (let ((inhibit-quit t)) (romacs-yield))))");
+    assert_eq!(text(&mut vm, "(romacs-yield)"), "nil");
+    text(&mut vm, "(defun romacs-turn-end (_kind _outcome) (setq t-at-end (romacs-yield)))");
+    assert_eq!(key_step(&mut vm, &keys, 1, "f12"), Err(None));
+    assert_eq!(text(&mut vm, "(list t-result t-at-end)"), "((nil nil) nil)");
 }
 
 /// In A (left as `waiting_in_a' leaves it, its wait over): M-! RET of a
