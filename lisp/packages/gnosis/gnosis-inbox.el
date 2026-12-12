@@ -790,10 +790,18 @@ Return `gnosis-inbox-add' results."
 ;;; Approval
 
 (defun gnosis-inbox--citation (entry)
-  "Return the lecture citation link for ENTRY, or nil."
+  "Return the lecture citation link for ENTRY, or nil.
+A catalogued source is cited by its library ID, any other by path."
   (let ((source (plist-get entry :source)))
     (when (and (equal (plist-get entry :kind) "lecture") (stringp source))
-      (gnosis-lecture--citation source (plist-get entry :page)))))
+      (gnosis-lecture--source-citation source (plist-get entry :page)))))
+
+(defun gnosis-inbox--cites-source-p (parathema source)
+  "Return non-nil when PARATHEMA already links SOURCE.
+Count a path link to SOURCE and a citation of its library source."
+  (or (string-search (url-hexify-string source) parathema)
+      (when-let* ((id (gnosis-library-cite-source-for-file source)))
+        (gnosis-library-cite-cites-p parathema id))))
 
 (defun gnosis-inbox--effective-thema (entry)
   "Return ENTRY's thema as it will be saved, with its source cited.
@@ -802,9 +810,7 @@ Append a lecture citation to Parathema unless it already links SOURCE."
          (parathema (or (nth 5 thema) ""))
          (citation (gnosis-inbox--citation entry)))
     (when (and citation
-               (not (string-match-p
-                     (regexp-quote (url-hexify-string (plist-get entry :source)))
-                     parathema)))
+               (not (gnosis-inbox--cites-source-p parathema (plist-get entry :source))))
       (setf (nth 5 thema)
             (concat (string-trim-right parathema)
                     (if (string-empty-p (string-trim parathema)) "" "\n\n")

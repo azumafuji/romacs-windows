@@ -68,7 +68,7 @@ A `gnosis-cite' link parses as fuzzy until its type is registered."
     (if (equal type "id")
         path
       (let ((raw (if (equal type "fuzzy") path (concat type ":" path))))
-        (when (string-match "\\`gnosis-cite:\\([^:\n]+\\)" raw)
+        (when (string-match "\\`gnosis-cite:\\([^:\n]+\\)\\(?:::\\|\\'\\)" raw)
           (match-string 1 raw))))))
 
 (defun gnosis-org-collect-id-links (&optional parsed-data)

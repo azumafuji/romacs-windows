@@ -77,10 +77,16 @@ out absent fields; the title falls back to the document's file name."
   (or (gnosis-library-source id)
       (signal 'gnosis-library-cite-error (list (format "No library source %s" id)))))
 
+(defun gnosis-library-cite--check-id (id)
+  "Signal unless ID is a string a citation link path can hold."
+  (unless (and (stringp id) (string-match-p "\\`[^:\n]+\\'" id))
+    (user-error "Not a library source ID: %S" id)))
+
 (defun gnosis-library-citation (id page)
   "Return an Org link citing physical PAGE of library source ID.
 PAGE may be nil to cite the whole source.  The link names the source by
 ID, so relocating its document keeps the citation valid."
+  (gnosis-library-cite--check-id id)
   (gnosis-library-cite--check-page page)
   (org-link-make-string
    (concat "gnosis-cite:" (gnosis-library-cite--path id page))
@@ -159,7 +165,8 @@ Default to the catalogued document shown in a window, at its current page."
          (label (completing-read (if default (format "Source (default %s): " default)
                                    "Source: ")
                                  candidates nil t nil nil default))
-         (id (cdr (assoc label candidates)))
+         (id (or (cdr (assoc label candidates))
+                 (user-error "No library source selected")))
          (page (read-number "Physical page (1-based): "
                             (if (equal id (car visible)) (cdr visible) 1))))
     (gnosis-library-cite--check-page page)
@@ -200,6 +207,11 @@ An uncatalogued source keeps its ID as the label, so viewing reports it."
                         (gnosis-library-cite-description source page)
                       id))
             (cons 'cite (gnosis-library-cite--path id page))))))
+
+(defun gnosis-library-cite-cites-p (text id)
+  "Return non-nil when TEXT holds a citation link of library source ID."
+  (string-match-p (concat "\\[\\[gnosis-cite:" (regexp-quote id) "\\(?:::[0-9]+\\)?\\]")
+                  text))
 
 (defun gnosis-library-backlinks (id)
   "Return the nodes and themata that link or cite library source ID.
