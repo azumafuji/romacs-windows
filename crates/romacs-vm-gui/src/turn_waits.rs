@@ -43,12 +43,23 @@ impl TurnWaits {
         self.waits.is_empty()
     }
 
-    /// Every waiting turn's descriptors, for the host's own wait.
+    /// One poll entry per descriptor, even when several commands wait
+    /// on the same process. Each must see the same sample before any reads.
     pub fn fds(&self) -> Vec<(RawFd, i16)> {
-        self.waits.values().flat_map(|wait| match wait {
-            Wait::Poll { fds, .. } => fds.clone(),
-            Wait::Buffer(_) => Vec::new(),
-        }).collect()
+        let mut masks = BTreeMap::new();
+        for wait in self.waits.values() {
+            if let Wait::Poll { fds, .. } = wait {
+                for &(fd, mask) in fds { *masks.entry(fd).or_default() |= mask; }
+            }
+        }
+        masks.into_iter().collect()
+    }
+
+    fn poll(&self) -> BTreeMap<RawFd, i16> {
+        let fds = self.fds();
+        if fds.is_empty() { return BTreeMap::new(); }
+        let events = romacs_vm::poll_now(&fds).unwrap_or_else(|_| vec![libc::POLLERR; fds.len()]);
+        fds.into_iter().map(|(fd, _)| fd).zip(events).collect()
     }
 
     /// The earliest deadline among the waits.
@@ -70,14 +81,14 @@ impl TurnWaits {
         let quit = self.waits.keys().filter(|id| quits.contains(id)).map(|&id| (id, Woke::Quit));
         let mut ready: Vec<(TurnId, Woke)> = quit.collect();
         ready.extend(claimed.filter(|(id, _)| !quits.contains(id)));
+        let sample = self.poll();
         ready.extend(self.waits.iter().filter_map(|(&id, wait)| {
             if quits.contains(&id) { return None; }
             let Wait::Poll { fds, deadline } = wait else { return None };
-            let events = if fds.is_empty() { Vec::new() } else {
-                romacs_vm::poll_now(fds).unwrap_or_else(|_| vec![libc::POLLERR; fds.len()])
-            };
+            let always = libc::POLLERR | libc::POLLHUP | libc::POLLNVAL;
+            let events: Vec<_> = fds.iter().map(|(fd, mask)| sample[fd] & (mask | always)).collect();
             (events.iter().any(|&event| event != 0) || deadline.is_some_and(|deadline| deadline <= now))
-                .then(|| (id, Woke::Polled(if events.is_empty() { vec![0; fds.len()] } else { events })))
+                .then_some((id, Woke::Polled(events)))
         }));
         for (id, _) in &ready { self.waits.remove(id); }
         ready
@@ -93,6 +104,29 @@ impl TurnWaits {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn shared_process_readiness_reaches_each_turn_in_its_own_descriptor_order() {
+        use std::io::Write;
+        use std::os::fd::AsRawFd;
+        use std::os::unix::net::UnixStream;
+        let (reader, mut writer) = UnixStream::pair().unwrap();
+        let fd = reader.as_raw_fd();
+        let mut waits = TurnWaits::default();
+        let (a, b) = (waits.next_id(), waits.next_id());
+        let read = (fd, libc::POLLIN);
+        let write = (fd, libc::POLLOUT);
+        waits.park(a, Wait::Poll { fds: vec![read], deadline: None });
+        waits.park(b, Wait::Poll { fds: vec![write, read], deadline: None });
+        assert_eq!(waits.fds(), vec![(fd, libc::POLLIN | libc::POLLOUT)]);
+        assert_eq!(waits.take_ready(Instant::now(), &[], &[]), vec![(b, Woke::Polled(vec![libc::POLLOUT, 0]))]);
+        waits.park(b, Wait::Poll { fds: vec![write, read], deadline: None });
+        writer.write_all(b"x").unwrap();
+        assert_eq!(waits.take_ready(Instant::now(), &[], &[]), vec![
+            (a, Woke::Polled(vec![libc::POLLIN])),
+            (b, Woke::Polled(vec![libc::POLLOUT, libc::POLLIN])),
+        ]);
+    }
 
     #[test]
     fn a_claim_wakes_only_the_turn_waiting_for_that_buffer_in_handed_order() {
