@@ -245,6 +245,29 @@ pub(super) fn delete(file: &File) -> io::Result<()> {
     status(unsafe { FileSystem::SetFileInformationByHandle(file.as_raw_handle(), FileSystem::FileDispositionInfo, (&raw const gone).cast(), size) })
 }
 
+/// The attributes of the open FILE and its reparse point's tag, 0 where it
+/// has none.
+pub(super) fn attribute_tag(file: &File) -> io::Result<(u32, u32)> {
+    let mut info = FileSystem::FILE_ATTRIBUTE_TAG_INFO::default();
+    let size = size_of_val(&info) as u32;
+    // UNSAFE(std tells no reparse point's tag: GetFileInformationByHandleEx is a system call)
+    // SAFETY: FILE keeps its handle open; INFO is a live local of the size given, which the call fills.
+    status(unsafe { FileSystem::GetFileInformationByHandleEx(file.as_raw_handle(), FileSystem::FileAttributeTagInfo, (&raw mut info).cast(), size) })?;
+    Ok((info.FileAttributes, info.ReparseTag))
+}
+
+/// Delete the open FILE, opened with the right to: its name gone at once
+/// where the file system can (POSIX semantics), so that a file can be made
+/// there next, though another program still holds it open; else `delete`.
+pub(super) fn delete_now(file: &File) -> io::Result<()> {
+    let gone = FileSystem::FILE_DISPOSITION_INFO_EX { Flags: FileSystem::FILE_DISPOSITION_FLAG_DELETE | FileSystem::FILE_DISPOSITION_FLAG_POSIX_SEMANTICS };
+    let size = size_of_val(&gone) as u32;
+    // UNSAFE(std deletes by name: SetFileInformationByHandle is a system call)
+    // SAFETY: FILE keeps its handle open; GONE is a live local of the size given, only read.
+    status(unsafe { FileSystem::SetFileInformationByHandle(file.as_raw_handle(), FileSystem::FileDispositionInfoEx, (&raw const gone).cast(), size) })
+        .or_else(|_| delete(file))
+}
+
 /// The bytes this user may still take of the volume DIR is on, all of it,
 /// and what is free.
 pub(super) fn disk_space(dir: &Path) -> io::Result<[u64; 3]> {
@@ -381,12 +404,24 @@ pub(super) fn os_release() -> Option<String> {
 /// empty one: no name stands for "unknown", as two machines would share it
 /// (a file lock judges by it whose process to look for).
 pub(super) fn host_name() -> io::Result<String> {
+    computer_name(SystemInformation::ComputerNameDnsHostname)
+}
+
+/// This machine's own DNS host name, never a cluster's virtual one, which
+/// `_CLUSTER_NETWORK_NAME_` in the environment gives `host_name`: the
+/// namespace of this Windows's processes, for its file locks.
+pub(super) fn physical_host_name() -> io::Result<String> {
+    computer_name(SystemInformation::ComputerNamePhysicalDnsHostname)
+}
+
+/// The computer's name in FORMAT; an error when Windows gives none.
+fn computer_name(format: SystemInformation::COMPUTER_NAME_FORMAT) -> io::Result<String> {
     let mut name = vec![0u16; 64];
     loop {
         let mut length = name.len() as u32;
         // UNSAFE(std has no host name: GetComputerNameExW is a system call)
         // SAFETY: NAME is a live buffer of LENGTH units, of which the call fills LENGTH and says so there.
-        let told = unsafe { SystemInformation::GetComputerNameExW(SystemInformation::ComputerNameDnsHostname, name.as_mut_ptr(), &mut length) };
+        let told = unsafe { SystemInformation::GetComputerNameExW(format, name.as_mut_ptr(), &mut length) };
         if told != 0 {
             name.truncate(length as usize);
             return host_name_of(&name);

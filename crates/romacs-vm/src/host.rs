@@ -38,6 +38,10 @@ mod sys;
 #[cfg(windows)]
 #[path = "host/sys_windows.rs"]
 mod sys;
+// An editor's file lock on Windows: its owner's liveness, the lock held by handle.
+#[cfg(windows)]
+#[path = "host/liveness_windows.rs"]
+mod liveness;
 
 pub use sys::Passwd;
 
@@ -84,6 +88,9 @@ pub use identity::{
 
 #[cfg(windows)]
 pub use clock::{RandomSource, random_source};
+
+#[cfg(windows)]
+pub use liveness::{HeldLock, Liveness, LockText, hold_lock, lock_gone, lock_made_at, machine_name, make_lock, process_state, read_lock};
 
 pub use inspect::{
     InspectAnswer, inspect_answer_since, inspect_enabled, inspect_generation, inspect_listen, inspect_pending, inspect_publish, inspect_raise,
