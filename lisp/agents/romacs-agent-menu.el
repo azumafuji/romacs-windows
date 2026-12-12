@@ -548,6 +548,7 @@ the session, the view."
   ">" ("Send it later" romacs-agent-log-queue-later :inapt-if (lambda () (romacs-agent-log-queue-not-here-p 1)))
   :group ("Runs on" :if #'romacs-agent-log--commands-p)
   "m" (#'romacs-agent-menu--model-label romacs-agent-chat-switch)
+  "M" ("Refresh models" romacs-agent-refresh-models)
   "E" (#'romacs-agent-menu--effort-label romacs-agent-chat-effort)
   "P" (#'romacs-agent-menu--mode-label romacs-agent-chat-permission-mode)
   "H" ("Switch harness or model" romacs-agent-chat-handoff)

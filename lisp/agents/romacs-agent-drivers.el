@@ -65,6 +65,8 @@ instances) is derived again when it changes.")
       directory it uses while that is unset;
   :program-option, :arguments-option
       the options holding its program and its extra arguments;
+  :program (INSTANCE)   optional: resolve the executable to run and stamp
+      for INSTANCE, defaulting to INSTANCE's `:program';
   :effort-option NAME   the MCP model option for effort, reasoningEffort
       or effort (default); targets accept both spellings;
   :mode-kind (MODE)   optional: what its permission MODE, as its

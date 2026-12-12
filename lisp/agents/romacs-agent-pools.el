@@ -290,16 +290,6 @@ nil when its harness cannot say."
 
 ;;; Asking every account again
 
-(defun romacs-agent--refresh-models (instance answer)
-  "Ask INSTANCE's harness for its models (`romacs-agent--probe-models');
-ANSWER with its outcome, or nil when it cannot be asked now."
-  (let ((answered nil))
-    (cond ((process-live-p (gethash (plist-get instance :name) romacs-agent--models-probes))
-           (funcall answer (list :error "being asked already")))
-          ((or (romacs-agent--probe-models instance (lambda (outcome) (setq answered t) (funcall answer outcome)))
-               answered))
-          (t (funcall answer nil)))))
-
 (defun romacs-agent--refresh-line (result)
   "RESULT, one account's of `romacs-agent-refresh', as a line."
   (let ((name (car result)) (usage (plist-get (cdr result) :usage)) (models (plist-get (cdr result) :models)))
@@ -321,14 +311,12 @@ ANSWER with its outcome, or nil when it cannot be asked now."
 (defun romacs-agent--refresh-say (results)
   (message "%s" (if results (mapconcat #'romacs-agent--refresh-line results "\n") "No agent account is enabled")))
 
-(define-obsolete-function-alias 'romacs-agent-refresh-models #'romacs-agent-refresh "0.0.22")
-
 ;;;###autoload
 (defun romacs-agent-refresh (&optional done)
-  "Ask every enabled account, now, what Romacs otherwise learns only from
-its sessions: its usage (`romacs-agent--ask-usage'), and its models, kept
-for the pickers.  For a change Romacs is not told of: a usage limit
-reset or lifted, a new model.  Neither is asked on a timer.
+  "Ask every enabled account, now, for its usage (`romacs-agent--ask-usage')
+and its models (`romacs-agent-refresh-models'), kept for the pickers.
+For a change Romacs has not seen yet: a usage limit reset or lifted, or
+a newly released model.
 
 Each harness asks without renewing the account's sign-in (its :usage and
 :models-probe): one whose sign-in is due to renew says so, and its next
@@ -356,7 +344,7 @@ account's is said."
     (dolist (instance instances)
       (let ((name (plist-get instance :name)))
         (romacs-agent--ask-usage instance (funcall answer name :usage))
-        (romacs-agent--refresh-models instance (funcall answer name :models))))
+        (romacs-agent--refresh-models-one instance (funcall answer name :models))))
     (funcall settle)
     results))
 
