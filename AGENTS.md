@@ -92,9 +92,10 @@ possible; say so where you do.
   Generate checks from source or read trunk-owned records.
 
 - Optimize for useful capabilities, easy modification, and a short feedback loop.
-- A build or fix request authorizes focused edits, checks, review, and a local
-  commit. Questions, explanations, and reviews remain read-only unless changes
-  are requested.
+- For a build or fix, make focused edits, check and review them, then land
+  signed commits on local `beta` unless the user asks to hold the work.
+  Questions, explanations, and reviews remain read-only unless changes are
+  requested.
 - In Lisp the user sees, use faces, not bare strings: mode-line and status text
   in named faces that inherit theme faces.
 - Key hints: UI text names commands, never keys. A hint line, header, message,
@@ -421,6 +422,10 @@ runner.
 - Finish verified, reviewed work with focused signed local commits. Stage only
   owned paths. Push, publication, activation, service restarts, and real mail
   require explicit authorization.
+- Before loading Romacs changes into the user's session or switching their
+  live build, verify the revision with `git merge-base --is-ancestor REV beta`.
+  Use the landed files or a build of that revision. Keep worktree edits and
+  pre-landing tests in isolated sessions.
 - Report what changed, what actually ran, its result, and any remaining limit.
 
 ## Landing work
