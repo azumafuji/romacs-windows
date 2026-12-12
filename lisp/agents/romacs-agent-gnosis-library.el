@@ -73,6 +73,12 @@ A nil TAG or TITLE matches every source; both compare ignoring case."
     (append (romacs-agent-gnosis-library--source-json source)
             (romacs-agent-gnosis-library--status id (gethash id statuses)))))
 
+(defun romacs-agent-gnosis-library--id (arguments)
+  "Return ARGUMENTS' required source id, refusing an empty one."
+  (let ((id (romacs-agent-gnosis--req-string arguments "id")))
+    (when (string-empty-p (string-trim id)) (user-error "id must not be empty"))
+    id))
+
 (defun romacs-agent-gnosis-library--known (id)
   "Return the catalog plist of source ID, or signal `user-error'."
   (romacs-agent-gnosis-library--need 'gnosis-library)
@@ -96,18 +102,19 @@ Each answers its index status, asked for the page of sources at once."
 
 (defun romacs-agent-gnosis-library--source (arguments)
   "Answer ARGUMENTS' source id: its catalog fields, index status and backlinks."
-  (let* ((id (romacs-agent-gnosis--req-string arguments "id"))
+  (let* ((id (romacs-agent-gnosis-library--id arguments))
          (source (romacs-agent-gnosis-library--known id)))
     (romacs-agent-gnosis-library--need 'gnosis-library-index 'gnosis-library-cite)
     (let ((links (gnosis-library-backlinks id)))
       (append (romacs-agent-gnosis-library--source-json source)
               (romacs-agent-gnosis-library--status id)
               (list :backlinks (list :nodes (vconcat (plist-get links :nodes))
-                                     :themata (vconcat (plist-get links :themata))))))))
+                                     :themata (vconcat (mapcar #'number-to-string
+                                                               (plist-get links :themata)))))))))
 
 (defun romacs-agent-gnosis-library--index (arguments)
   "Queue background indexing of ARGUMENTS' source id and answer its status."
-  (let ((id (romacs-agent-gnosis--req-string arguments "id")))
+  (let ((id (romacs-agent-gnosis-library--id arguments)))
     (romacs-agent-gnosis-library--known id)
     (romacs-agent-gnosis-library--need 'gnosis-library-index)
     (gnosis-library-index id)
@@ -128,14 +135,16 @@ Each answers its index status, asked for the page of sources at once."
           :snippet (plist-get hit :snippet))))
 
 (defun romacs-agent-gnosis-library--search (arguments)
-  "Answer hits of ARGUMENTS' literal text, scoped to optional ids, up to limit."
-  (let ((text (romacs-agent-gnosis--req-string arguments "text"))
-        (ids (romacs-agent-gnosis--list (gethash "ids" arguments) #'stringp "ids"))
-        (limit (or (romacs-agent-gnosis--pos-limit arguments) romacs-agent-gnosis-library--search-limit))
-        (files (make-hash-table :test #'equal)))
+  "Answer hits of ARGUMENTS' literal text, scoped to optional ids, up to limit.
+An explicit empty ids array scopes the search to no source: no hits."
+  (let* ((text (romacs-agent-gnosis--req-string arguments "text"))
+         (scope (gethash "ids" arguments))
+         (ids (romacs-agent-gnosis--list scope #'stringp "ids"))
+         (limit (or (romacs-agent-gnosis--pos-limit arguments) romacs-agent-gnosis-library--search-limit))
+         (files (make-hash-table :test #'equal)))
     (when (string-empty-p (string-trim text)) (user-error "text must not be empty"))
     (romacs-agent-gnosis-library--need 'gnosis-library 'gnosis-library-index 'gnosis-library-cite)
-    (let ((hits (gnosis-library-search text ids limit)))
+    (let ((hits (unless (equal scope []) (gnosis-library-search text ids limit))))
       (list :total (length hits)
             :hits (vconcat (mapcar (lambda (hit) (romacs-agent-gnosis-library--hit hit files)) hits))))))
 
@@ -152,12 +161,13 @@ Each answers its index status, asked for the page of sources at once."
  "Browse and search the Gnosis document library (read-only catalog; never opens, shows or focuses \
 anything). Actions: list (sources {id, title, author, year, edition, identifier, tags, file, node-file, \
 status, error}; optional tag such as a course or exam, title substring, limit default 50), source (one \
-source by id: its fields, status, error, and backlinks {nodes: Org node IDs, themata: thema IDs}), index \
-(queue background text indexing of source id; answers its status), search \
-(literal phrase in indexed text; optional ids array scopes it to those sources, limit default 20; each hit \
-has id, page (physical, 1-based), label (printed page label or null), snippet, citation (Org link) and \
-file). status is ready|pending|missing|stale|failed|unindexed; error is a failed source's reason. Search \
-finds only ready sources: index the others first. Read a hit's page with document_read: file, pages \"PAGE\"."
+source by id: its fields, status, error, and backlinks {nodes: Org node IDs, themata: thema IDs as \
+decimal strings, for gnosis_content fetch}), index (queue background text indexing of source id; answers \
+its status), search (literal phrase in indexed text; optional ids array scopes it to those sources, an \
+empty one to none; limit default 20; each hit has id, page (physical, 1-based), label (printed page label \
+or null), snippet, citation (Org link) and file). status is ready|pending|missing|stale|failed|unindexed; \
+error is a failed source's reason. Search finds only ready sources: index the others first. Read a hit's \
+page with document_read: file, pages \"PAGE\"."
  '(("list" "tag" "title" "limit") ("source" "id") ("index" "id") ("search" "text" "ids" "limit"))
  '(("tag" . "string") ("title" . "string") ("limit" . "integer") ("id" . "string")
    ("text" . "string") ("ids" . "array"))
