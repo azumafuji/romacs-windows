@@ -460,11 +460,8 @@ impl Leaf<'_> {
         }
         Ok(Select::Wait(fds, crate::quit::deadline_after(timeout)))
     }
-    /// The select's answer once its wait on WAITED (`process_select_prepare')
-    /// returned READY, its events or errno. The descriptors are asked again
-    /// of the processes as they are now: an owner's readiness counts only for
-    /// a descriptor, with its events, that the wait watched and the owner
-    /// still holds, so one closed or reused meanwhile is no news.
+    /// Match WAITED and READY against the descriptors and interests
+    /// the processes still hold when this turn resumes.
     pub(crate) fn process_select_finish(&mut self, wait_proc: Value, just_this: bool, read_kbd: bool, send_proc: Value,
                                         waited: &[(RawFd, i16)], ready: std::result::Result<Vec<i16>, i32>) -> Out {
         let revents = ready.map_err(|errno| self.file_errno("Failed select", &std::io::Error::from_raw_os_error(errno)))?;
@@ -481,7 +478,8 @@ impl Leaf<'_> {
                 }
             }
         }
-        let (fds, owners) = self.select_set(wait_proc, just_this, send_proc, self.process_read_fd(wait_proc));
+        let named = self.process_read_fd(wait_proc);
+        let (fds, owners) = self.select_set(wait_proc, just_this, send_proc, named);
         let ready: Vec<i16> = if waited.starts_with(&fds) {
             revents[..fds.len()].to_vec()
         } else {
@@ -489,15 +487,17 @@ impl Leaf<'_> {
         };
         self.vm.subprocesses.activity += 1;
         self.reap_children();
+        // A peer will drain the same wake. Reading something else and
+        // parking again would leave this turn asleep on an empty pipe.
+        if named.is_some_and(|fd| self.vm.held_by_parked_turn(fd))
+            && owners.iter().zip(&ready).any(|(&(p, wake), &r)| p == wait_proc && matches!(wake, Wake::Read) && r != 0) {
+            return Ok(wait_proc);
+        }
         self.process_select_woken(&ready, &owners)
     }
-    /// What the poll's REVENTS woke for OWNERS: queued writes flushed, and
-    /// process_select's answer.  Output ready is read before the send's
-    /// process is answered `writable', as GNU's wait reads it while a send
-    /// waits: the send's last bytes are not written yet.  A :nowait
-    /// connection finished in the same poll is answered before both, and
-    /// its output can then come after the send returns (a known limit: no
-    /// caller relies on that order).
+    /// Flush queued writes. A finished :nowait connection takes precedence
+    /// over ordinary output, which in turn precedes a send's writable event
+    /// (the send's last bytes are still pending).
     fn process_select_woken(&mut self, revents: &[i16], owners: &[(Value, Wake)]) -> Out {
         let mut writable = false;
         let mut readable = Vec::new();

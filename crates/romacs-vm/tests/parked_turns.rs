@@ -1073,17 +1073,30 @@ fn a_parked_wait_naming_its_process_keeps_its_output() {
 /// before either runs, then resumes them one at a time in either order.
 #[test]
 fn parked_turns_share_one_process_wake() {
+    shared_wake(false);
+}
+
+#[test]
+fn a_shared_wake_wins_over_unrelated_output_in_the_same_poll() {
+    shared_wake(true);
+}
+
+fn shared_wake(competing: bool) {
     let mut vm = bootstrap(true, false, 0);
     text(&mut vm, r#"(setq t-got nil t-cat
         (make-process :name "shared" :command '("cat") :connection-type 'pipe
                       :noquery t :filter (lambda (_ s) (push s t-got))))"#);
+    if competing {
+        text(&mut vm, r#"(setq process-prioritize-lower-fds t t-other
+            (make-process :name "other" :command '("cat") :connection-type 'pipe :noquery t))"#);
+    }
     let (a, b, c) = (TurnId(1), TurnId(2), TurnId(3));
     let park = |vm: &mut Vm, id, form| {
         let Step::Waiting(Wait::Poll { fds, .. }) = vm.run_turn(id, form).unwrap() else { panic!("expected poll") };
         fds
     };
-    let first = park(&mut vm, a, "(setq t-a (accept-process-output t-cat nil nil t))");
-    let second = park(&mut vm, b, "(setq t-b (accept-process-output t-cat))");
+    let first = park(&mut vm, a, "(setq t-a (accept-process-output t-cat))");
+    let second = park(&mut vm, b, "(setq t-b (accept-process-output t-cat nil nil t))");
     park(&mut vm, c, "(setq t-c (condition-case nil (accept-process-output t-cat) (quit 'quit)))");
     text(&mut vm, r#"(process-send-string t-cat "x")"#);
     let end = Instant::now() + std::time::Duration::from_secs(5);
@@ -1096,6 +1109,13 @@ fn parked_turns_share_one_process_wake() {
         (accept-process-output t-cat 0)
         (save-window-excursion (accept-process-output t-cat 0.01)))").unwrap(), Step::Done);
     assert_eq!(text(&mut vm, "(list t-direct t-got)"), "(nil nil)");
+    if competing {
+        text(&mut vm, r#"(process-send-string t-other "y")"#);
+        while romacs_vm::poll_now(&first).unwrap().iter().filter(|&&ev| ev != 0).count() < 2 {
+            assert!(Instant::now() < end, "both pipes should be readable");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
     let wakes = [(a, first), (b, second)].map(|(id, fds)| (id, romacs_vm::poll_now(&fds).unwrap()));
     for (id, events) in wakes {
         assert!(events.iter().any(|&ev| ev != 0), "turn {id:?} missed the wake");
@@ -1103,5 +1123,6 @@ fn parked_turns_share_one_process_wake() {
     }
     assert_eq!(vm.resume_turn(c, Woke::Quit).unwrap(), Step::Done);
     assert_eq!(text(&mut vm, "(list t-a t-b t-c t-got)"), r#"(t t quit ("x"))"#);
+    if competing { text(&mut vm, "(delete-process t-other)"); }
     text(&mut vm, "(delete-process t-cat)");
 }
