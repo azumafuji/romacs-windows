@@ -743,6 +743,34 @@ fn daemon_socket_protocol_single_instance_and_error_resilience() {
     handle.stop();
 }
 
+fn socket_reply(reader: &mut impl BufRead, id: Value) -> Value {
+    // A rescan can broadcast after sync returns. Notifications omit id, while
+    // malformed requests get an explicit JSON null id.
+    for line in reader.lines() {
+        let frame: Value = serde_json::from_str(&line.unwrap()).unwrap();
+        assert_eq!(frame["jsonrpc"], "2.0");
+        if let Some(reply_id) = frame.get("id") {
+            assert_eq!(reply_id, &id, "{frame}");
+            return frame;
+        }
+        assert!(matches!(frame["method"].as_str(), Some("status" | "changed" | "arrived")), "{frame}");
+        assert!(frame["params"].is_object() && frame.get("error").is_none() && frame.get("result").is_none());
+    }
+    panic!("missing reply for {id}");
+}
+
+#[test]
+fn raw_socket_reply_distinguishes_notifications_from_null_ids() {
+    use romacs_mail::model::MailError;
+    use romacs_mail::proto::{format_error_line, format_event_line};
+
+    let status = format_event_line("status", &json!({}));
+    let error = format_error_line(&Value::Null, &MailError::Invalid("bad request".into()));
+    let mut reader = Cursor::new(status + &error);
+    let reply = socket_reply(&mut reader, Value::Null);
+    assert_eq!(reply["error"]["data"]["kind"], "invalid");
+}
+
 fn assert_socket_error_resilience(socket_path: &Path) {
     let mut raw = UnixStream::connect(socket_path).unwrap();
     let mut raw_reader = BufReader::new(raw.try_clone().unwrap());
@@ -751,26 +779,19 @@ fn assert_socket_error_resilience(socket_path: &Path) {
 
     raw.write_all(b"{not valid json\n").unwrap();
     raw.flush().unwrap();
-    let mut err_line = String::new();
-    raw_reader.read_line(&mut err_line).unwrap();
-    let err_val: Value = serde_json::from_str(&err_line).unwrap();
+    let err_val = socket_reply(&mut raw_reader, Value::Null);
     assert_eq!(err_val["error"]["data"]["kind"], "invalid");
 
     let huge = format!("{}\n", "a".repeat(MAX_LINE_BYTES + 64));
     raw.write_all(huge.as_bytes()).unwrap();
     raw.flush().unwrap();
-    err_line.clear();
-    raw_reader.read_line(&mut err_line).unwrap();
-    let over_val: Value = serde_json::from_str(&err_line).unwrap();
+    let over_val = socket_reply(&mut raw_reader, Value::Null);
     assert_eq!(over_val["error"]["data"]["kind"], "invalid");
 
     raw.write_all(b"{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"status\",\"params\":{}}\n")
         .unwrap();
     raw.flush().unwrap();
-    let mut ok_line = String::new();
-    raw_reader.read_line(&mut ok_line).unwrap();
-    let ok_val: Value = serde_json::from_str(&ok_line).unwrap();
-    assert_eq!(ok_val["id"], 7);
+    let ok_val = socket_reply(&mut raw_reader, json!(7));
     assert_eq!(ok_val["result"]["index"]["messages"], 1);
 }
 
