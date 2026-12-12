@@ -1,13 +1,27 @@
 #!/usr/bin/env python3
-"""Install a checkout launcher, desktop entry and application icon.
+"""Register Romacs with the desktop.
 
-The checkout must remain at its current location. Existing unrelated files
-are refused unless --replace is given.
+By default, link the launcher to this checkout and keep the checkout in place.
+With --runtime, keep the existing PREFIX/bin/romacs launcher and register
+the desktop assets of an unpacked build. Existing destinations require --replace.
 """
 import argparse
 import os
 from pathlib import Path
 import tempfile
+
+
+DEVELOPER_ACTIONS = """Keywords=emacs;lisp;elisp;editor;
+Actions=GnuLisp;Latency;
+
+[Desktop Action GnuLisp]
+Name=romacs on GNU's own lisp/
+Exec=romacs --gnu-lisp
+
+[Desktop Action Latency]
+Name=romacs with latency tracing
+Exec=romacs --trace-latency
+"""
 
 
 def exec_quote(path):
@@ -29,18 +43,17 @@ def install_link(source, destination):
         os.replace(link, destination)
 
 
-def install(prefix, applications, replace=False):
-    root = Path(__file__).resolve().parent.parent
-    launcher = prefix.absolute() / "bin/romacs"
-    desktop = applications.absolute() / "romacs.desktop"
-    icon = desktop.parent.parent / "icons/hicolor/scalable/apps/romacs.svg"
-    if not replace and any(p.exists() or p.is_symlink() for p in (launcher, desktop, icon)):
-        raise FileExistsError("install destinations exist; inspect them before using --replace")
-    contents = (root / "assets/romacs.desktop").read_text()
-    command = exec_quote(launcher)
-    contents = contents.replace("Exec=romacs", "Exec=" + command)
-    install_link(root / "tools/romacs", launcher)
-    install_link(root / "crates/romacs-display-runtime/assets/window-icon.svg", icon)
+def desktop_assets(runtime, launcher):
+    if runtime is None:
+        assets = Path(__file__).resolve().parents[1] / "crates/romacs-display-runtime/assets"
+        return assets / "romacs.desktop", assets / "window-icon.svg"
+    if not launcher.is_file() or not os.access(launcher, os.X_OK):
+        raise FileNotFoundError(f"expected an executable launcher at {launcher}")
+    share = runtime.absolute() / "share"
+    return share / "applications/romacs.desktop", share / "icons/hicolor/scalable/apps/romacs.svg"
+
+
+def write_entry(desktop, contents):
     desktop.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(mode="w", dir=desktop.parent, delete=False) as pending:
         pending.write(contents)
@@ -50,6 +63,26 @@ def install(prefix, applications, replace=False):
         os.replace(temporary, desktop)
     finally:
         temporary.unlink(missing_ok=True)
+
+
+def install(prefix, applications, replace=False, *, runtime=None):
+    launcher = prefix.absolute() / "bin/romacs"
+    desktop = applications.absolute() / "romacs.desktop"
+    icon = desktop.parent.parent / "icons/hicolor/scalable/apps/romacs.svg"
+    targets = (desktop, icon) if runtime is not None else (launcher, desktop, icon)
+    if not replace and any(p.exists() or p.is_symlink() for p in targets):
+        raise FileExistsError("install destinations exist; inspect them before using --replace")
+    entry, artwork = desktop_assets(runtime, launcher)
+    if not artwork.is_file():
+        raise FileNotFoundError(artwork)
+    if artwork.parent.resolve() == icon.parent.resolve() or entry.parent.resolve() == desktop.parent.resolve():
+        raise ValueError("the desktop destination overlaps the runtime assets")
+    contents = entry.read_text().rstrip() + "\n" + DEVELOPER_ACTIONS
+    contents = contents.replace("Exec=romacs", "Exec=" + exec_quote(launcher))
+    if runtime is None:
+        install_link(Path(__file__).resolve().with_name("romacs"), launcher)
+    install_link(artwork, icon)
+    write_entry(desktop, contents)
     print(launcher)
     print(desktop)
     print(icon)
@@ -59,13 +92,17 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--prefix", type=Path, default=Path.home() / ".local")
     parser.add_argument("--applications-dir", type=Path)
+    parser.add_argument("--runtime", type=Path, help="unpacked build or symlink to it")
     parser.add_argument("--replace", action="store_true")
     args = parser.parse_args()
     data = Path(os.environ.get("XDG_DATA_HOME", ""))
     if not data.is_absolute():
         data = Path.home() / ".local/share"
     applications = args.applications_dir or data / "applications"
-    install(args.prefix, applications, args.replace)
+    try:
+        install(args.prefix, applications, args.replace, runtime=args.runtime)
+    except (OSError, ValueError) as error:
+        parser.error(str(error))
 
 
 if __name__ == "__main__":

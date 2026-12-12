@@ -168,4 +168,9 @@ To register this checkout with your desktop and show its icon in the dock,
 run `python3 tools/install-desktop`. Keep the checkout in place while using
 its launcher.
 
+If you already have a launcher at `~/.local/bin/romacs` for an unpacked
+build, `python3 tools/install-desktop --runtime DIR` registers its desktop
+entry and icon without replacing the launcher. Pass a stable symlink to
+the build as `DIR` to keep the icon in sync when switching builds.
+
 See [NOTICE](NOTICE) for Romacs's relation to GNU Emacs.
