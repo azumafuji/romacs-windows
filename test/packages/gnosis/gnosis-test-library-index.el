@@ -49,6 +49,28 @@
       (should (eq 'missing (gnosis-library-index-status b)))
       (should-not (gnosis-library-search "page")))))
 
+(ert-deftest gnosis-library-index-relocate-pending ()
+  (gnosis-test-with-db
+    (let* ((gnosis-library-index-directory gnosis-dir)
+           (gnosis-nodes-dir (expand-file-name "notes" gnosis-dir))
+           (gnosis-journal-dir (expand-file-name "journal" gnosis-dir))
+           (a (gnosis-test-lecture--pdf))
+           (b (gnosis-test-lecture--pdf "moved.pdf"))
+           (id (plist-get (gnosis-library-add a) :id))
+           (gnosis-library--jobs (make-hash-table :test #'equal))
+           done job)
+      ;; Hold the completion callback until the relocation has been queued.
+      (cl-letf (((symbol-function 'gnosis-library--finish)
+                 (lambda (&rest args) (setq done args))))
+        (setq job (gnosis-library-index id))
+        (should (= 3 (isolate-await job 30)))
+        (gnosis-library-relocate id b)
+        (should (eq job (gnosis-library-index id))))
+      (apply #'gnosis-library--finish done)
+      (should (= 3 (isolate-await (gnosis-library-index id) 30)))
+      (should (eq 'ready (gnosis-library-index-status id)))
+      (should (= 3 (length (gnosis-library-search "page")))))))
+
 (ert-deftest gnosis-library-index-recover ()
   (require 'gnosis-library)
   (gnosis-test-with-db

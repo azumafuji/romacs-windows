@@ -30,27 +30,36 @@
   (isolate-spawn 'gnosis-library--build cache id (file-truename file) stamp
                  :require '(gnosis-library-worker) :name "Gnosis library"))
 
-(defun gnosis-library--finish (key future)
-  (remhash key gnosis-library--jobs)
-  (condition-case err
-      (isolate-await future)
-    (error (puthash key (error-message-string err) gnosis-library--jobs)))
-  (run-hook-with-args 'gnosis-library-index-hook (cdr key)))
+(defun gnosis-library--finish (key stamp future)
+  (let ((request (cdr (gethash key gnosis-library--jobs))))
+    (remhash key gnosis-library--jobs)
+    (condition-case err
+        (if (equal stamp (cdr request))
+            (isolate-await future)
+          (gnosis-library--start key request))
+      (error (puthash key (error-message-string err) gnosis-library--jobs)))
+    (run-hook-with-args 'gnosis-library-index-hook (cdr key))))
+
+(defun gnosis-library--start (key request)
+  (let* ((stamp (cdr request))
+         (future (gnosis-library--spawn (car key) (cdr key) (car request) stamp)))
+    (puthash key (cons future request) gnosis-library--jobs)
+    (isolate-on-done future (lambda (done) (gnosis-library--finish key stamp done)))))
 
 (defun gnosis-library-index (id)
-  "Queue extraction of source ID in a worker and return its future.
-Repeated requests share the same pending job."
+  "Queue extraction of source ID and return the active worker's future.
+Repeated requests share a job.  If the document changes, the latest
+request runs after the active job so an old index cannot overwrite it."
   (let* ((cache (gnosis-library--index-file))
          (key (cons cache id))
          (job (gethash key gnosis-library--jobs))
          (file (plist-get (gnosis-library-source id) :file))
-         (stamp (and file (gnosis-library--stamp file))))
+         (stamp (gnosis-library--stamp file)))
     (unless stamp (user-error "Missing library source %s" id))
-    (if (isolate-future-p job) job
+    (if (consp job)
+        (progn (setcdr job (cons file stamp)) (car job))
       (make-directory (file-name-directory cache) t)
-      (let ((future (gnosis-library--spawn cache id file stamp)))
-        (puthash key future gnosis-library--jobs)
-        (isolate-on-done future (lambda (done) (gnosis-library--finish key done)))))))
+      (gnosis-library--start key (cons file stamp)))))
 
 (defun gnosis-library--read (cache sql args)
   (when (file-exists-p cache)

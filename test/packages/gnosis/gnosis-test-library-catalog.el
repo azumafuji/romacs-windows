@@ -73,6 +73,8 @@
       (should (string-match-p ":LIBRARY_FILE: " (gnosis-test-library--text node-file)))
       (should (equal (gnosis-select 'title 'nodes `(= id ,id) t) '("Gray's Anatomy")))
       (should (member "library" (gnosis-select 'tag 'node-tag `(= node-id ,id) t)))
+      (should-not (gnosis-library-source nil))
+      (should-not (gnosis-library-source ""))
       (should (equal (gnosis-library-source id) source))
       ;; Only the node is written: the document is not copied.
       (should (equal (directory-files docs nil "\\`[^.]") '("anatomy.pdf")))

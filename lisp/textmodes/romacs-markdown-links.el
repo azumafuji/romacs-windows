@@ -27,6 +27,7 @@
 (declare-function documents-open-link "documents" (path &optional argument))
 (declare-function gnosis-nodes-select "gnosis-nodes" (value table &optional restrictions flatten))
 (declare-function gnosis-nodes-goto-id "gnosis-nodes" (&optional id))
+(declare-function gnosis-library-cite-open "gnosis-library-cite" (path &optional argument validate))
 (declare-function gnosis-lecture-open "gnosis-lecture" (path &optional argument validate))
 (declare-function gnosis-model-explore-open "gnosis-model-explore" (resource &key view labels highlight))
 (declare-function org-id-open "org-id" (link arg))
@@ -381,6 +382,11 @@ Select another window first when OTHER-WINDOW is non-nil."
        (require 'org-id)
        (org-id-open id nil)))))
 
+(defun romacs-markdown--open-gnosis-cite-link (rest other-window)
+  "Open citation REST in the selected window or another if OTHER-WINDOW."
+  (require 'gnosis-library-cite)
+  (romacs-markdown--in-target-window other-window (lambda () (gnosis-library-cite-open rest))))
+
 (defun romacs-markdown--open-gnosis-lecture-link (rest other-window)
   "Open `gnosis-lecture:' link payload REST, in another window when OTHER-WINDOW."
   (require 'gnosis-lecture)
@@ -403,6 +409,7 @@ Select another window first when OTHER-WINDOW is non-nil."
        (gnosis-model-explore-open resource :highlight (and target (list target)))))))
 
 (romacs-markdown-register-link-handler "id" #'romacs-markdown--open-id-link)
+(romacs-markdown-register-link-handler "gnosis-cite" #'romacs-markdown--open-gnosis-cite-link)
 (romacs-markdown-register-link-handler "gnosis-lecture" #'romacs-markdown--open-gnosis-lecture-link)
 (romacs-markdown-register-link-handler "gnosis-model" #'romacs-markdown--open-gnosis-model-link)
 
@@ -468,7 +475,7 @@ Runs `romacs-markdown-follow-link-functions' first.  Opens `file://'
 URLs and local paths (resolved against BASE-DIR or `default-directory')
 in Emacs, jumping to `#page=N' via `documents-open-link' or `#L<N>' /
 `:LINE[:COL]' anchors; dispatches registered URI schemes through
-`romacs-markdown-link-handlers' (`id:', `gnosis-lecture:',
+`romacs-markdown-link-handlers' (`id:', `gnosis-cite:', `gnosis-lecture:',
 `gnosis-model:'); opens other URI schemes with `browse-url'.  Uses
 another window when OTHER-WINDOW is non-nil."
   (when (string-empty-p dest)

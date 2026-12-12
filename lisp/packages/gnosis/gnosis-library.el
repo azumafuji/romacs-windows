@@ -249,7 +249,8 @@ Each has :id :file :title :author :year :edition :identifier :tags
 
 (defun gnosis-library-source (id)
   "Return the library source with node ID as a plist, or nil if there is none."
-  (car (gnosis-library--sources-of (gnosis-library--rows id))))
+  (when (and (stringp id) (not (string-empty-p id)))
+    (car (gnosis-library--sources-of (gnosis-library--rows id)))))
 
 (defun gnosis-library--require-source (id)
   "Return the library source ID, or signal a `user-error'."
