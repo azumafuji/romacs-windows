@@ -106,9 +106,6 @@ weight and underline, no background, so it holds under the row band."
   "The optional fields some source drawn has: of :author, :tags and :year.
 A column none has is left out, its room the titles'.")
 
-(defvar-local gnosis-library-ui--note-width 0
-  "The widest status note of the sources drawn, 0 when all are searchable.")
-
 (defvar-local gnosis-library-ui--width 80
   "The width the list was last drawn at, which its empty state fills to.")
 
@@ -237,12 +234,14 @@ the exceptions say what is wrong and the command that mends it.")
   (pcase-let ((`(,_ ,note ,face) (assq status gnosis-library-ui--statuses)))
     (and note (romacs-key-hint note face))))
 
-(defun gnosis-library-ui--cell-note (row)
-  "ROW's status note; a failure's full error on hover."
-  (when-let* ((note (plist-get row :note)))
-    (if-let* ((error (plist-get row :error)))
-        (propertize note 'help-echo error)
-      note)))
+(defun gnosis-library-ui--cell-byline (row)
+  "ROW's status note when it needs action, a failure's full error on
+hover; else its author.  One slot, so a note never moves with its title."
+  (if-let* ((note (plist-get row :note)))
+      (if-let* ((error (plist-get row :error)))
+          (propertize note 'help-echo error)
+        note)
+    (gnosis-library-ui--cell-author row)))
 
 (defun gnosis-library-ui--cell-title (row)
   "ROW's title, and its edition when known."
@@ -273,20 +272,30 @@ the exceptions say what is wrong and the command that mends it.")
   (propertize (mapconcat #'identity (plist-get (plist-get row :source) :tags) " · ")
               'face 'gnosis-library-ui-muted))
 
+(defconst gnosis-library-ui--byline-width 22
+  "Columns of the slot holding a source's author or status note.")
+
 (defun gnosis-library-ui--source-columns (width)
   "The source columns a line WIDTH wide has room for, most useful first:
-the mark gutter and title always, so every title starts in one column."
-  (let ((notes gnosis-library-ui--note-width)
-        (has (lambda (key) (memq key gnosis-library-ui--fields))))
+the mark gutter and title always, so every title starts in one column,
+then the author or status slot, present whatever the statuses are, so
+no column moves as indexing starts or ends."
+  (let ((has (lambda (key) (memq key gnosis-library-ui--fields))))
     (append (list (cons #'gnosis-library-ui--cell-mark 1)
                   (cons #'gnosis-library-ui--cell-title 'fill))
-            (when (and (> notes 0) (>= width 60)) (list (cons #'gnosis-library-ui--cell-note notes)))
-            (when (and (>= width 70) (funcall has :author))
-              (list (cons #'gnosis-library-ui--cell-author (min 22 (/ width 6)))))
+            (when (>= width 70)
+              (list (cons #'gnosis-library-ui--cell-byline gnosis-library-ui--byline-width)))
             (when (and (>= width 90) (funcall has :tags))
               (list (cons #'gnosis-library-ui--cell-tags (min 26 (/ width 5)))))
             (when (and (>= width 110) (funcall has :year))
               (list (cons #'gnosis-library-ui--cell-year 4))))))
+
+(defun gnosis-library-ui--align-title (line)
+  "LINE with the space after its mark stretched to the title's column, so
+a mark the font draws narrower or wider never moves the title."
+  (when (and (> (length line) 2) (eq (aref line 2) ?\s))
+    (put-text-property 2 3 'display '(space :align-to 3) line))
+  line)
 
 (defun gnosis-library-ui--spill (columns row)
   "COLUMNS for ROW, the empty cells right after its title left out: the
@@ -322,8 +331,9 @@ their place."
 (defun gnosis-library-ui--line (row width)
   "ROW as a line WIDTH wide."
   (pcase (plist-get row :kind)
-    ('source (romacs-list-cells (gnosis-library-ui--spill (gnosis-library-ui--source-columns width) row)
-                                row width " "))
+    ('source (gnosis-library-ui--align-title
+              (romacs-list-cells (gnosis-library-ui--spill (gnosis-library-ui--source-columns width) row)
+                                 row width " ")))
     ('group (gnosis-library-ui--group-line row width))
     ('hit (romacs-list-cells (list (cons #'gnosis-library-ui--cell-page 10)
                                    (cons #'gnosis-library-ui--cell-snippet 'fill))
@@ -418,8 +428,6 @@ indexed so one search finds them across everything you read."))
     (setq gnosis-library-ui--fields
           (seq-filter (lambda (key) (seq-some (lambda (s) (plist-get s key)) visible))
                       '(:author :tags :year)))
-    (setq gnosis-library-ui--note-width
-          (apply #'max 0 (mapcar (lambda (row) (string-width (or (plist-get row :note) ""))) rows)))
     (setq gnosis-library-ui--tally
           (list :total (length sources) :shown (length visible)
                 :ready (cl-count-if (lambda (s) (eq (gethash (plist-get s :id) statuses) 'ready)) visible)
@@ -448,7 +456,11 @@ indexed so one search finds them across everything you read."))
 
 (defun gnosis-library-ui--select ()
   "Put point on a row when the draw left it on none, as when an empty
-list fills: the first hit of a search, else the first source."
+list fills: the first hit of a search, else the first source.  A list
+with no row highlights no line."
+  (let ((rows (and (text-property-not-all (point-min) (point-max) 'romacs-list-row nil) t)))
+    (unless (eq rows (bound-and-true-p hl-line-mode))
+      (hl-line-mode (if rows 1 -1))))
   (unless (romacs-list-row)
     (if gnosis-library-ui--search
         (gnosis-library-ui--first-hit)

@@ -292,6 +292,41 @@
       (should (> (funcall column "xtag") (funcall column "Ann")))
       (should (string-search (concat "Long" (make-string 70 ?T)) (buffer-string))))))
 
+(defun gnosis-test-library-ui--column (text)
+  "The display column TEXT starts at on its line."
+  (goto-char (point-min))
+  (search-forward text)
+  (string-width (buffer-substring (line-beginning-position) (match-beginning 0))))
+
+(ert-deftest gnosis-test-library-ui-columns-hold-while-indexing ()
+  "Titles, notes and tags keep their columns as indexing starts and ends;
+the title follows a stretch, never the mark's drawn width."
+  (gnosis-test-library-ui--with (gnosis-test-library-ui--books)
+    (setq gnosis-test-library-ui--statuses '(("p" . pending) ("h" . failed)))
+    (gnosis-library-ui--draw 114)
+    (let ((tags (gnosis-test-library-ui--column "physiology"))
+          (slot (gnosis-test-library-ui--column "Gray")))
+      (should (= slot (gnosis-test-library-ui--column "indexing…")))
+      (should (= slot (gnosis-test-library-ui--column "unreadable")))
+      (dolist (title '("Anatomy" "Physiology" "Histology"))
+        (gnosis-test-library-ui--column title)
+        (should (equal '(space :align-to 3) (get-text-property (+ 2 (line-beginning-position)) 'display))))
+      (setq gnosis-test-library-ui--statuses nil)
+      (gnosis-library-ui--draw 114)
+      (should (= tags (gnosis-test-library-ui--column "physiology")))
+      (should (= slot (gnosis-test-library-ui--column "Guyton"))))))
+
+(ert-deftest gnosis-test-library-ui-empty-highlights-nothing ()
+  "An empty list highlights no line; once it fills, its row is highlighted."
+  (gnosis-test-library-ui--with nil
+    (should-not (bound-and-true-p hl-line-mode))
+    (setq gnosis-test-library-ui--sources (gnosis-test-library-ui--books))
+    (gnosis-library-ui--redraw)
+    (should hl-line-mode)
+    (setq gnosis-test-library-ui--sources nil)
+    (gnosis-library-ui--redraw)
+    (should-not hl-line-mode)))
+
 (ert-deftest gnosis-test-library-ui-index-hook-redraws ()
   "A finished indexing job redraws the shown library."
   (gnosis-test-library-ui--with (gnosis-test-library-ui--books)
