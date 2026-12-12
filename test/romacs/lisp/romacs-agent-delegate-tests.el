@@ -423,13 +423,15 @@ own queue, PARENT attached, ready and running; `written' collects
   (romacs-agent-delegate-tests--queued-wakes
     (romacs-agent-delegate-tests--end a 5 "first")
     (romacs-agent-tools--flush parent)
+    (romacs-agent-delegate-tests--end b 7 "stale")
+    (romacs-agent-tools--flush parent)
+    (romacs-agent-tools--mark-answered b 7)
+    (should-not written)
     (setf (romacs-agent-driver-state parent) '(:ready t :thread "thread" :turn "active"))
     (romacs-agent-delegate-tests--end a 6 "second")
     (romacs-agent-tools--flush parent)
-    (should-not written)
-    (setf (romacs-agent-state parent) 'idle)
-    (romacs-agent--dispatch parent)
     (should (equal (mapcar #'romacs-agent-delegate-tests--results written) '(("first" "second"))))
+    (should-not (romacs-agent-queue parent))
     (should (= 6 (romacs-agent-tools--woken a)))))
 
 (ert-deftest romacs-agent-delegate-a-wake-enters-a-busy-parent-s-queue-at-once ()

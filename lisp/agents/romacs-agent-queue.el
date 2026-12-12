@@ -83,14 +83,14 @@ back, never to a harness stopped or ended."
 
 (defun romacs-agent--goes-p (session item)
   "Whether ITEM goes to SESSION's open harness now: a new turn when none
-is under way, a waiting message when the open turn is parked on
-background workers (`romacs-agent--background-waiting-p'), delegated
-tasks' results too: a parked turn ends only once its workers do, or
-when a message comes (Antigravity's), so they would wait as long as a
-build runs.  Else a steer of the turn it was sent into, still running."
+is under way, a delegated result for a running turn, any waiting
+message when parked on background workers, or an explicit steer of
+the turn it was sent into.  The driver decides when it can steer."
   (or (romacs-agent--per-turn-p session)
       (not (romacs-agent--turn-under-way-p session))
-      (and (romacs-agent--background-waiting-p session)
+      (and (or (romacs-agent--background-waiting-p session)
+               (and (eq (romacs-agent-state session) 'running)
+                    (romacs-agent--results-p item)))
            (romacs-agent--steerable-p session)
            (not (romacs-agent--cwd-gone-p session)))
       (romacs-agent--steer-p session item)))

@@ -2338,11 +2338,13 @@ reports not signed in, run without a display and with a failing browser."
                 "content" (romacs-mcp--object "type" "text" "text" "Build moved to the background."))
         (update "sessionUpdate" "agent_message_chunk"
                 "content" (romacs-mcp--object "type" "text" "text" "Waiting on the --release build now."))
-        ;; Two children's results come while the turn still works: they wait.
+        ;; Two results arrive before the attachment catches up.
+        (setf (romacs-agent-caught-up session) nil)
         (dolist (id '("m-1" "m-2"))
           (romacs-agent--admit session (romacs-agent-item (concat "Delegated task " id) :kind 'next
                                                           :messages (list (funcall message id)))))
         (should (= (length (romacs-agent-queue session)) 2))
+        (setf (romacs-agent-caught-up session) t)
         (update "sessionUpdate" "usage_update" "used" 312014 "size" 1048576)
         (should (romacs-agent--background-waiting-p session))
         ;; The build runs: a worker of the session, a line of its chat.
