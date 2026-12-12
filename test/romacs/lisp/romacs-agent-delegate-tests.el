@@ -13,6 +13,7 @@
       (romacs-mcp-tools (copy-alist romacs-mcp-tools)))
   (require 'romacs-agent)
   (require 'romacs-agent-tools)
+  (require 'romacs-agent-codex)
   (require 'romacs-agent-claude))
 (require 'romacs-agent-test-attached)
 
@@ -348,10 +349,10 @@ recorded in a private directory; `delivered' collects what wakes it."
       (romacs-agent-tools--deliver parent "Delegated task x completed" #'ignore))
     (should (equal (mapcar #'romacs-agent-item-text admitted) '("Delegated task x completed")))))
 
-;; romacs#311: a wake goes in its parent's queue at once, a turn of its
-;; own after the one at work, never batched outside it till that ends.
+;; romacs#311: admit results at once. A driver without an active turn ID
+;; keeps them together for the next turn.
 
-(ert-deftest romacs-agent-delegate-a-working-parent-is-woken-after ()
+(ert-deftest romacs-agent-delegate-a-working-parent-is-offered-results ()
   (romacs-agent-delegate-tests--family ((a nil))
     (let ((kinds nil))
       (cl-letf (((symbol-function 'romacs-agent-tools--deliver)
@@ -361,7 +362,7 @@ recorded in a private directory; `delivered' collects what wakes it."
         (romacs-agent--summary-stale (romacs-agent-id parent))
         (romacs-agent-delegate-tests--end a 5 "A done")
         (romacs-agent-tools--flush parent)
-        ;; Queued now, while it works: as a turn after it.
+        ;; Delivery lets the active driver decide when to take the result.
         (should (= (length delivered) 1))
         (should (equal kinds '(next)))
         (should-not (gethash (romacs-agent-id parent) romacs-agent-tools--pending))))))
@@ -385,13 +386,51 @@ own queue, PARENT attached, ready and running; `written' collects
   `(let ((deliver (symbol-function 'romacs-agent-tools--deliver)))
      (romacs-agent-delegate-tests--family ((a nil) (b nil))
        (romacs-agent-test-attach parent t)
-       (setf (romacs-agent-state parent) 'running)
+       (setf (romacs-agent-state parent) 'running
+             (romacs-agent-harness parent) 'codex
+             (romacs-agent-driver-state parent) '(:ready t :thread "thread"))
        (romacs-agent--summary-stale (romacs-agent-id parent))
        (let ((written nil) (romacs-agent-tools--copies (make-hash-table :test #'equal)))
          (cl-letf (((symbol-function 'romacs-agent-tools--deliver) deliver)
                    ((symbol-function 'romacs-agent--input)
                     (lambda (_task text &optional _images messages &rest _) (push (cons text messages) written))))
            ,@body)))))
+
+(ert-deftest romacs-agent-delegate-busy-codex-receives-results-once ()
+  (let ((deliver (symbol-function 'romacs-agent-tools--deliver)) lines)
+    (romacs-agent-delegate-tests--family ((a nil))
+      (romacs-agent-test-attach parent t)
+      (setf (romacs-agent-harness parent) 'codex
+            (romacs-agent-state parent) 'running
+            (romacs-agent-driver-state parent) '(:ready t :thread "thread" :turn "active"))
+      (cl-letf (((symbol-function 'romacs-agent-tools--deliver) deliver)
+                ((symbol-function 'romacs-agent--line)
+                 (lambda (_ object &optional _journal) (push object lines))))
+        (dotimes (i 21)
+          (romacs-agent-delegate-tests--end a (+ i 5) (format "Report %d" i) (= i 12))
+          (romacs-agent-tools--flush parent)
+          (should-not (romacs-agent-queue parent)))
+        (should (= (length lines) 21))
+        (dolist (line lines)
+          (should (equal "turn/steer" (gethash "method" line)))
+          (should (equal "active" (gethash "expectedTurnId" (gethash "params" line)))))
+        (should (= 25 (romacs-agent-tools--woken a)))
+        (setf (romacs-agent-state parent) 'idle)
+        (romacs-agent--dispatch parent)
+        (should (= (length lines) 21))))))
+
+(ert-deftest romacs-agent-delegate-newly-steerable-turn-keeps-result-order ()
+  (romacs-agent-delegate-tests--queued-wakes
+    (romacs-agent-delegate-tests--end a 5 "first")
+    (romacs-agent-tools--flush parent)
+    (setf (romacs-agent-driver-state parent) '(:ready t :thread "thread" :turn "active"))
+    (romacs-agent-delegate-tests--end a 6 "second")
+    (romacs-agent-tools--flush parent)
+    (should-not written)
+    (setf (romacs-agent-state parent) 'idle)
+    (romacs-agent--dispatch parent)
+    (should (equal (mapcar #'romacs-agent-delegate-tests--results written) '(("first" "second"))))
+    (should (= 6 (romacs-agent-tools--woken a)))))
 
 (ert-deftest romacs-agent-delegate-a-wake-enters-a-busy-parent-s-queue-at-once ()
   (romacs-agent-delegate-tests--queued-wakes

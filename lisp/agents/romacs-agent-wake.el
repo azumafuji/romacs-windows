@@ -381,9 +381,20 @@ which the chat reads."
             (append (mapcar (lambda (end) (romacs-agent-tools--wake-message (summary (car end)) (cdr end))) ends)
                     (mapcar (lambda (copy) (romacs-agent-tools--copy-message (car copy) (cdr copy))) copies))))))
 
+(defun romacs-agent-tools--wake-kind (parent)
+  "Send results into PARENT's running turn when its driver accepts them.
+Keep the next-turn batch if a prior result is waiting.  Overtaking it
+could count an earlier end of the same child as delivered."
+  (if (and (eq (romacs-agent-state parent) 'running)
+           (not (romacs-agent--per-turn-p parent))
+           (romacs-agent--steerable-p parent)
+           (not (cl-some #'romacs-agent--results-p (romacs-agent-queue parent))))
+      'now
+    'next))
+
 (defun romacs-agent-tools--flush (parent)
-  "Wake PARENT with the ends waiting for it, queued at once as a turn of
-its own after any it is at work on; ends of \"all\" tasks wait for the
+  "Wake PARENT with the ends waiting for it, queued at once.
+A running turn takes them if it can.  Ends of \"all\" tasks wait for the
 last.  Its tasks' copies ride it, given back should it go unwanted."
   (let* ((id (romacs-agent-id parent))
          (hold (romacs-agent-tools--all-pending-p parent))
@@ -411,7 +422,6 @@ last.  Its tasks' copies ride it, given back should it go unwanted."
                     (lambda () (dolist (end (car state)) (romacs-agent-tools--mark-woken (car end) (cadr end))))
                     (lambda () (romacs-agent-tools--wake-still parent item state))
                     (cdr content)
-                    ;; A turn of its own, after the one running.
                     'next))))))
 
 (defun romacs-agent-tools--wake-still (parent item state)
@@ -442,7 +452,8 @@ ends still wanted wait with its copies for the next wake."
 
 (defun romacs-agent-tools--deliver (session text delivered &optional valid messages kind)
   "Give SESSION's harness TEXT as its next message, then call DELIVERED;
-KIND as `romacs-agent-item' says (`now' by default: into a turn running).
+KIND as `romacs-agent-item' says (default `now').  Queued child results
+can go straight into an active turn (`romacs-agent-tools--wake-kind').
 A per-turn harness takes it as its next turn (queued behind a running
 one); another once its supervisor is attached.  VALID, when given, is
 asked first: nil drops the message.  MESSAGES say whose it is
@@ -455,6 +466,8 @@ asked first: nil drops the message.  MESSAGES say whose it is
       (error (romacs-agent--raise session (list :type 'error :text (error-message-string err))))))
   ;; No sender keeps it: kept for the resume, should it be refused.
   (let ((item (romacs-agent-item text :messages messages :delivered delivered :valid valid :kind (or kind 'now))))
+    (when (and (eq kind 'next) (romacs-agent--results-p item))
+      (setf (romacs-agent-item-kind item) (romacs-agent-tools--wake-kind session)))
     (romacs-agent--admit session item nil t)
     item))
 

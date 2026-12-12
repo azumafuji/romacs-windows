@@ -187,10 +187,10 @@
     ;; Idle with a message queued: waiting on it, which goes by itself.
     (8 "parent" ,(romacs-agent-tools-summary-tests--id 2) "status" "waiting" "waitingOn" (("queuedMessages" . 1))
        "queued" [(("firstLine" . "Queued") ("from" . :null) ("messageNumber" . :null) ("sentAt" . :null))]
-       "stateKey" "queued" "next" "Only its failure wakes you, so end your turn now: do not wait on it or poll it.")
+       "stateKey" "queued" "next" "Only its failure wakes you. Continue independent work or end your turn. Do not poll.")
     (9 "title" "Row only" "model" "stored-model")
     (10 "cost" 1.25 "cwd" "/var/tmp/remote" "harness" "codex" "model" "remote-model"
-        "next" "Its end wakes you with its result, so end your turn now: do not wait on it or poll it."
+        "next" "Its end wakes you with its result. Continue independent work or end your turn. Do not poll."
         "provider" "remote-codex" "state" "running" "status" "running" "title" "Remote task"
         "stateKey" "working" "activity" "working"))
   "Captured changes from the idle task's fields, by fixture number.")
