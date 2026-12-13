@@ -243,6 +243,30 @@
          (romacs-animate-redraw 'romacs-landing)
          (should (equal (window-margins child) '(2 . 1))))))))
 
+(ert-deftest romacs-landing-split-ignores-an-unrelated-matching-margin ()
+  (romacs-landing-tests--visit
+   (lambda ()
+     (let* ((other (split-window-right (- (/ (window-body-width) 2) 2)))
+            (left (- (window-body-width other) (window-body-width))))
+       (set-window-margins nil left 0)
+       (romacs-animate-redraw 'romacs-landing)
+       (should (= (car (window-margins other)) left))
+       (let ((child (split-window-right)))
+         (romacs-animate-redraw 'romacs-landing)
+         (delete-other-windows child)
+         (romacs-animate-redraw 'romacs-landing)
+         (should (= (or (car (window-margins child)) 0) left)))))))
+
+(ert-deftest romacs-landing-changing-pane-order-does-not-redraw-the-mark ()
+  (romacs-landing-tests--visit
+   (lambda ()
+     (let ((other (split-window-below)))
+       (romacs-animate-redraw 'romacs-landing)
+       (select-window other)
+       (goto-char (+ (point-min) 3))
+       (romacs-landing--refresh-style)
+       (should (= (point) (+ (point-min) 3)))))))
+
 (ert-deftest romacs-landing-keeps-each-panes-focused-button ()
   (romacs-landing-tests--visit
    (lambda ()

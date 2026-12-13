@@ -252,14 +252,18 @@ The renderer measures the animation offset from the first text glyph."
               (get-buffer-window-list (current-buffer) 'nomini 'visible)))
 
 (defvar-local romacs-landing--margins nil
-  "Entries (WINDOW ORIGINAL APPLIED) for panes padded by this launcher.")
+  "Entries (WINDOW ORIGINAL APPLIED EDGES) for panes padded by this launcher.")
 
 (defun romacs-landing--inherited-margin (window left)
-  "A newly split WINDOW inherits its sibling's padding along with LEFT."
+  "Find the padded pane split to create WINDOW with left margin LEFT."
   (when (and (> left 0) (not (memq window (nth 5 romacs-landing--drawn))))
-    (cl-loop for sibling in (list (window-prev-sibling window) (window-next-sibling window))
-             for saved = (assq sibling romacs-landing--margins)
-             when (eql left (nth 2 saved)) return saved)))
+    (pcase-let ((`(,x ,y ,right ,bottom) (window-pixel-edges window)))
+      (cl-loop for entry in romacs-landing--margins
+               for (source _ applied (x0 y0 x1 y1)) = entry
+               when (and (= applied left) (window-live-p source)
+                         (eq (window-frame source) (window-frame window))
+                         (<= x0 x right x1) (<= y0 y bottom y1))
+               return entry))))
 
 (defun romacs-landing--pane (window)
   "Return WINDOW, its unpadded width and its original left margin.
@@ -286,7 +290,8 @@ An externally changed margin becomes the new baseline."
         (unless (= left (or (car margins) 0))
           (set-window-margins window left (cdr margins)))
         (when (> left base)
-          (push (list window base left) romacs-landing--margins))))
+          (push (list window base left (window-pixel-edges window))
+                romacs-landing--margins))))
     (max 1 (1- width))))
 
 (defun romacs-landing--frame (_dt)
@@ -341,7 +346,8 @@ An externally changed margin becomes the new baseline."
                   (panes (romacs-landing--panes)))
         (when (or (not (eq (nth 3 drawn) romacs-editing-style))
                   (not (eql romacs-landing--key-generation (romacs--keymap-generation)))
-                  (not (equal panes (nth 5 drawn))))
+                  (not (= (length panes) (length (nth 5 drawn))))
+                  (not (cl-subsetp panes (nth 5 drawn) :test #'eq)))
           (with-selected-window (car panes)
             (romacs-animate-redraw 'romacs-landing)))))))
 
