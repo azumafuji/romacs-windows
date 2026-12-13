@@ -338,6 +338,7 @@ pub fn start_xwayland(
 
 /// The files an X server on display NUMBER would make below TMP: its
 /// socket and its lock.
+#[cfg(target_os = "linux")]
 fn x_display_files(tmp: &Path, number: u32) -> [PathBuf; 2] {
     [tmp.join(format!(".X11-unix/X{number}")), tmp.join(format!(".X{number}-lock"))]
 }
