@@ -1654,3 +1654,108 @@ fn a_late_command_counts_as_the_predecessor_when_a_key_overtakes_it() {
     assert_eq!(polled(&mut vm, 1), Err(None));
     assert_eq!(text(&mut vm, "(list t-outer-seen last-command)"), "((inside inner (4)) t-other)");
 }
+
+/// A top-level progn can expand into more top-level forms. The compiler
+/// sees a declaration only after its turn and the request runs just once.
+#[test]
+fn eval_buffer_resumes_between_nested_top_level_forms() {
+    let mut vm = bootstrap(true, true, 0);
+    text(&mut vm, r#"(progn
+        (setq t-steps nil)
+        (with-current-buffer (get-buffer-create "t-source")
+          (insert ";; -*- lexical-binding: t -*-\n(progn
+                    (push 'first t-steps)
+                    (progn (defvar t-special)
+                           (let ((t-special 'inside)) (sleep-for 0.02)
+                                (push (symbol-value 't-special) t-steps)))
+                    (push 'third t-steps))
+                   (push 'last t-steps)")))"#);
+    let id = TurnId(25);
+    let step = vm.run_turn(id, r#"(eval-buffer "t-source")"#).unwrap();
+    assert!(matches!(step, Step::Waiting(_)), "wait during eval-buffer: {step:?}");
+    let mut other = Box::new(vm);
+    assert_eq!(text(&mut other, "(list t-steps (boundp 't-special) eval-buffer-list)"), "((first) nil nil)");
+    assert_eq!(other.run_turn(TurnId(26), "(push 'peer t-steps)").unwrap(), Step::Done);
+    finish(&mut other, id, step);
+    assert_eq!(text(&mut other, "(list t-steps (boundp 't-special) eval-buffer-list)"),
+               "((last third inside peer first) nil nil)");
+}
+
+#[test]
+fn eval_buffer_abandons_pending_forms_on_every_escape() {
+    let mut vm = bootstrap(true, true, 0);
+    for (ending, expected) in [("(throw 'away 82)", "82"), ("(signal 'arith-error '(56))", "(arith-error 56)"), ("nil", "quit")] {
+        let form = format!(r#"(progn
+            (setq t-steps nil)
+            (with-temp-buffer
+              (insert "(progn (push 'first t-steps)
+                               (unwind-protect (progn (sleep-for 0.02) {ending})
+                                 (push 'cleanup t-steps))
+                               (push 'wrong t-steps))")
+              (setq t-result (condition-case e (catch 'away (eval-buffer))
+                               (quit 'quit) (arith-error e)))))"#);
+        let id = TurnId(27);
+        let step = vm.run_turn(id, &form).unwrap();
+        assert!(matches!(step, Step::Waiting(_)), "{step:?}");
+        text(&mut vm, "(garbage-collect)");
+        if expected == "quit" {
+            assert_eq!(vm.resume_turn(id, Woke::Quit).unwrap(), Step::Done);
+        } else {
+            finish(&mut vm, id, step);
+        }
+        assert_eq!(text(&mut vm, "(list t-result t-steps eval-buffer-list quit-flag)"),
+                   format!("({expected} (cleanup first) nil nil)"));
+    }
+}
+
+#[test]
+fn a_resumed_top_level_request_keeps_its_eval_depth() {
+    let mut vm = bootstrap(true, true, 0);
+    text(&mut vm, "(progn (defun t-deep (n) (setq t-n n) (t-deep (1+ n)))
+                     (defun t-limit (wait) (when wait (sleep-for 0.01))
+                       (let ((max-lisp-eval-depth 200)) (condition-case nil (t-deep 0) (excessive-lisp-nesting t-n)))))");
+    let run = "(setq t-r (car (romacs--eval-toplevel '(t-limit t-wait) t t)))";
+    text(&mut vm, "(setq t-wait nil)");
+    let depth = text(&mut vm, run);
+    text(&mut vm, "(setq t-wait t)");
+    let id = TurnId(28);
+    let step = vm.run_turn(id, run).unwrap();
+    assert!(matches!(step, Step::Waiting(_)), "{step:?}");
+    finish(&mut vm, id, step);
+    assert_eq!(text(&mut vm, "t-r"), depth);
+}
+
+#[test]
+fn eval_buffer_errors_reach_the_same_lisp_handler_in_a_turn() {
+    let mut vm = bootstrap(true, true, 0);
+    for source in ["(prog2 1)", "(progn (setq t-ran 1) (prog2 1))", "(progn (setq t-ran 2) (setq x))"] {
+        let run = format!(r#"(progn (setq t-ran 0)
+          (setq t-result (condition-case e
+            (with-temp-buffer (insert ";; -*- lexical-binding: t -*-\n{source}") (eval-buffer) 'unexpected)
+            (error (list (car e) (cdr e) t-ran)))))"#);
+        let expected = text(&mut vm, &run);
+        assert!(expected.starts_with('('), "{source}: {expected}");
+        text(&mut vm, "(setq t-result nil)");
+        assert_eq!(vm.run_turn(TurnId(29), &run).unwrap(), Step::Done);
+        assert_eq!(text(&mut vm, "t-result"), expected);
+        assert_eq!(vm.run_turn(TurnId(30), "(setq t-next (romacs--eval-toplevel '(+ 1 2) t t))").unwrap(), Step::Done);
+        assert_eq!(text(&mut vm, "(car t-next)"), "3");
+    }
+}
+
+#[test]
+fn expanding_sibling_forms_keeps_the_callers_depth() {
+    let mut vm = bootstrap(true, true, 0);
+    text(&mut vm, "(progn
+      (defun t-deep (n) (setq t-n n) (t-deep (1+ n)))
+      (defmacro t-reach ()
+        (let ((max-lisp-eval-depth 200))
+          (condition-case nil (t-deep 0)
+            (excessive-lisp-nesting (push t-n t-depths)))) nil))");
+    let run = "(progn (setq t-depths nil)
+      (romacs--eval-toplevel '(progn (t-reach) (t-reach)) t t) t-depths)";
+    let expected = text(&mut vm, run);
+    assert_eq!(text(&mut vm, "(and (= 2 (length t-depths)) (apply '= t-depths))"), "t", "{expected}");
+    assert_eq!(vm.run_turn(TurnId(31), run).unwrap(), Step::Done);
+    assert_eq!(text(&mut vm, "t-depths"), expected);
+}

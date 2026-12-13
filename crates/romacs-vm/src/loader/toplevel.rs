@@ -215,3 +215,79 @@ fn compile_form<'b>(m: &mut Mx<'_, 'b, Vm>, mut gc: Gc<'_, 'b>, form: TopForm<'_
     });
     compiled.map_err(|error| m.leaf(error, Vm::eager_expansion_failure))
 }
+
+/// A walk between calls. A VM can move between host turns, so only
+/// continuation registers keep its Lisp data across a request.
+pub(crate) struct Paused {
+    parents: Vec<(usize, bool, usize, usize)>,
+    scope: Option<usize>,
+    declaration: Option<String>,
+    pub(crate) entry: usize,
+}
+
+impl Cursor {
+    fn save(self, m: &mut Mx<'_, '_, Vm>, args: &RootFrame, entry: usize) -> RootFrame {
+        let (frames, parents): (Vec<_>, Vec<_>) = self.parents.into_iter().map(|p| {
+            (p.frame, (p.steps, p.source, p.depth, p.scope))
+        }).unzip();
+        let data = (parents, self.scope, self.declaration, entry);
+        m.leaf((args, frames, data), |vm, (args, frames, (parents, scope, declaration, entry))| {
+            let mut saved = vm.rooted_values(args)[..3].to_vec();
+            for frame in &frames { saved.extend_from_slice(vm.rooted_values(frame)); }
+            for frame in frames.into_iter().rev() { vm.drop_frame(frame); }
+            vm.mutator_rest.walks.push(Paused { parents, scope, declaration, entry });
+            vm.root_frame(&saved)
+        })
+    }
+
+    fn restore(m: &mut Mx<'_, '_, Vm>, args: &RootFrame) -> Result<Self> {
+        let (frames, scope, declaration) = m.leaf(args, |vm, args| {
+            let walk = vm.mutator_rest.walks.pop().ok_or("missing top-level walk".to_owned())?;
+            let frames = walk.parents.into_iter().enumerate().map(|(i, meta)| {
+                let at = 3 + i * 3;
+                let values = [vm.rooted(args, at), vm.rooted(args, at + 1), vm.rooted(args, at + 2)];
+                (vm.root_frame(&values), meta)
+            }).collect::<Vec<_>>();
+            Ok::<_, String>((frames, walk.scope, walk.declaration))
+        })?;
+        let parents = frames.into_iter().map(|(frame, (steps, source, depth, scope))| {
+            Children { frame, steps, source, depth, scope }
+        }).collect();
+        Ok(Self { parents, scope, declaration })
+    }
+}
+
+/// One collecting lend, up to the next top-level request or the end of
+/// this form. A failed request closes the same scopes as a failed expansion.
+pub(crate) fn prepare<'b>(m: &mut Mx<'_, 'b, Vm>, gc: Gc<'_, 'b>, args: &RootFrame, out: Out<'_>, resume: Option<bool>) -> Result<Option<(usize, RootFrame)>> {
+    let mut cursor = if resume.is_some() {
+        Cursor::restore(m, args)?
+    } else {
+        m.leaf(args, Vm::enter_toplevel_form)?;
+        Cursor::default()
+    };
+    let next = match resume {
+        None => cursor.descend(m, gc, (args, 0), false, out),
+        Some(false) => cursor.advance(m, gc, (args, 0), out),
+        Some(true) => Ok(None),
+    };
+    if let Ok(Some(entry)) = next {
+        return Ok(Some((entry, cursor.save(m, args, entry))));
+    }
+    cursor.close(m);
+    m.leaf((args, out), Vm::leave_toplevel_form);
+    next.map(|_| None)
+}
+
+impl Vm {
+    /// A failed activation has no guard to close its top-level walk.
+    pub(crate) fn refuse_toplevel(&mut self) {
+        if let Some(walk) = self.mutator_rest.walks.pop() {
+            if let Some(scope) = walk.parents.first().map(|p| p.3).or(walk.scope) {
+                self.close_scope(scope);
+            }
+            self.leave_regime();
+            self.request_code.released.push(walk.entry);
+        }
+    }
+}

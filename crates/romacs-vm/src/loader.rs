@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 mod cookie;
 mod history;
-mod toplevel;
+pub(crate) mod toplevel;
 mod forms;
 use toplevel::eval_toplevel;
 /// What a readevalloop sets for its forms, as it was: `Vm::enter_regime`.

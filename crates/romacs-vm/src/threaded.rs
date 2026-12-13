@@ -3726,6 +3726,7 @@ enum Continue<'x> {
     /// A reading generated primitive (`read_body`): at the instruction, the
     /// primitive on the ARGC arguments at register offset START.
     Read(Box<(Pc<'x>, Imm, usize, usize)>),
+    ResumeLoad(bool),
     /// A call retried at the instruction (`retry`): the function rooted at
     /// the frame's first index, the START and ARGC arguments, and whether
     /// the call came from a continuation's activation.
@@ -3813,6 +3814,7 @@ fn continue_lent(e: Eng<'_, '_>, to: Continue<'_>) -> Value {
         Continue::Collect(pc) => orchestrate(e, pc, collect_explicit, continue_at),
         Continue::CollectIdle(pc) => orchestrate(e, pc, collect_idle, continue_at),
         Continue::Read(read) => orchestrate(e, read, read_body, continue_at),
+        Continue::ResumeLoad(unwinding) => orchestrate(e, unwinding, lend::resume_load, continue_at),
         Continue::Retry(retry) => retry_call(e, retry),
         Continue::Drain(pc) => orchestrate(e, pc, drained, continue_at),
         Continue::DrainAfter(pc) => orchestrate(e, pc, drained_after, continue_at),
@@ -3946,18 +3948,14 @@ fn generated_step<'x>(e: &mut Engine<'_>, pc: Pc<'x>, target: Value, start: usiz
     if matches!(prim::generated(target), Some(prim::PrimDesc { body: prim::Body::Reader(_), .. })) {
         return Continue::Read(Box::new((pc, Imm::new(e.vm, target).expect("a primitive"), base + start, argc)));
     }
-    // A leaf that runs Lisp (`Vm::leaf_lisp`: `eval`'s expansion, a
-    // watcher) nests at this engine's depth, as a lend does: published
-    // for the call, the old one back after it.
+    // Nested Lisp inherits the engine's depth for the duration of the leaf.
     let saved_depth = e.swap_eval_depth();
     let step = {
         let _native = crate::stall_sample::NativeGuard::enter(target.0);
         e.vm.call_generated(target, base + start, argc)
     };
     e.vm.mutator.eval_depth = saved_depth;
-    // A poll the call asked for (`Vm::poll_requested`) is `leave_native`'s,
-    // which every way out of the step reaches: its value, a collection, an
-    // escape (`route_escape`), or a call step's last continuation.
+    // Every exit reaches `leave_native`, which handles any requested poll.
     take_step(e, pc, target, step)
 }
 /// A reading generated primitive (`read`, `read-from-string`): its body
@@ -4022,6 +4020,7 @@ fn take_step<'x>(
             leave_native(e);
             return Continue::CollectIdle(pc);
         }
+        Ok(prim::Step::ResumeLoad { unwinding }) => return Continue::ResumeLoad(unwinding),
         Ok(prim::Step::Safepoint) => {
             leave_native(e);
             e.set_reg(pc.a(), Value::NIL);
@@ -4070,8 +4069,6 @@ fn take_step<'x>(
         }
     };
     let resuming = pc.is_k(1);
-    debug_assert!(!(resuming && protected.is_some_and(|protect| protect.free_level)),
-        "a free-level protect opens its own activation (`count_level`)");
     let base = e.frame_base();
     let offset = if resuming {
         base
@@ -4111,10 +4108,12 @@ fn take_step<'x>(
         e.regs = e.vm.mutator.stack.as_mut_ptr().wrapping_add(offset);
         e.function = K_FUNCTION;
         e.dynamic = e.vm.mutator.dynamic.len() - bound;
-        if protected.is_some_and(|protect| protect.free_level) {
-            count_level(e, false);
-            lend::admit_request(e, &saved);
-        }
+    }
+    // A resumed file walk replaces one request by another. Each landing
+    // has already restored the level for the request it just finished.
+    if protected.is_some_and(|protect| protect.free_level) {
+        count_level(e, false);
+        if !resuming { lend::admit_request(e, &saved); }
     }
     let index = match protected {
         Some(protect) => ((e.vm.mutator_rest.continuations.protect_index(protect) + 1) << K_PROTECT_SHIFT)
@@ -5388,12 +5387,13 @@ impl Vm {
 // ARGS it owns, live in `reentrant_step`, so this handler keeps its sibling-call
 // dispatch: a frame kept here per call grew the native stack with every `eval`
 // a Lisp loop made (eval-buffer's readevalloop, one per top-level form).
-/// eval, load, require, macroexpand, autoload-do-load, the host read and the
-/// mode line format run Lisp with this frame suspended. The arguments are
-/// rooted copies (FRAME), the value goes to the call's register.
+/// Run a native Lisp caller with this frame suspended and its arguments rooted.
 #[inline(never)]
 fn loader_body<'x, 'a, 'b>(mut m: Orch<'_, 'b, 'a>, mut gc: Gc<'_, 'b>, (pc, call): (Pc<'x>, Box<(Primitive, usize, usize)>)) -> Continue<'x> {
     let (p, start, argc) = *call;
+    if p == Primitive::EvalToplevel && m.leaf((), |e, ()| e.vm.may_park()) {
+        return lend::start_load(&mut m, gc, pc, start, argc);
+    }
     let (frame, saved_depth) = m.leaf((start, argc), |e, (start, argc)| {
         let args = e.vm.mutator.stack[start..start + argc].to_vec();
         let frame = e.vm.root_frame(&args);
@@ -5417,22 +5417,7 @@ fn loader_body<'x, 'a, 'b>(mut m: Orch<'_, 'b, 'a>, mut gc: Gc<'_, 'b>, (pc, cal
                 true
             }
             Err(error) => {
-                // An `eval` form's own signal or throw crosses back unchanged;
-                // nothing has allocated since its engine stored it.
-                if let Some(escape) = e.vm.mutator.propagated_escape.take() {
-                    e.escape = Some(escape);
-                    e.escape_hooked = std::mem::take(&mut e.vm.mutator.propagated_escape_hooked);
-                    e.failed_eval_depth = e.vm.mutator.propagated_eval_depth.take();
-                    return false;
-                }
-                if error == "native stack exhausted while compiling Lisp" {
-                    native_stack_failure(e, &error);
-                    return false;
-                }
-                if let Some((condition, data)) = e.vm.primitive_condition(p, start, argc, &error) {
-                    e.escape = Some(Escape::Signal(condition, data));
-                }
-                e.error = Some(error);
+                lend::loader_error(e, p, start, argc, error);
                 false
             }
         }
