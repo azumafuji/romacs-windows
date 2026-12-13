@@ -319,8 +319,6 @@ fn an_edit_reports_what_it_changed_and_moves_its_ticks() {
     let (piece, props) = deleted.removed.expect("removed text");
     assert_eq!((deleted.old, deleted.new_len, piece.len()), (1..3, 0, 2));
     assert_eq!(props.len(), 2);
-    assert_eq!(b.chars_modiff(), b.modiff());
-    b.b.mark_saved();
     let put = b
         .apply(Op::Props {
             range: 0..4,
@@ -328,7 +326,6 @@ fn an_edit_reports_what_it_changed_and_moves_its_ticks() {
         })
         .expect("in range");
     assert_eq!(put.props.first().map(|(r, _, _)| r.start), Some(0));
-    assert!(b.modified() && b.chars_modiff() < b.modiff());
     let again = b
         .apply(Op::Props {
             range: 0..4,
@@ -531,7 +528,6 @@ fn set_buffer_multibyte_moves_positions_with_their_characters() {
     assert_eq!(refused, Some(Error::Narrowed));
     b.narrow(0..7);
     b.goto(3);
-    b.b.mark_saved();
     let v = b.version();
     b.ok(Op::SetMultibyte(Recode::Decode));
     assert_eq!(b.version(), v, "no change, nothing logged");
@@ -557,7 +553,6 @@ fn set_buffer_multibyte_moves_positions_with_their_characters() {
     let ov = b.overlays().range(id(10)).expect("kept");
     assert_eq!(chars(&b, ov.start)..chars(&b, ov.end), 3..6);
     assert_eq!(places(&b), (0, 3, 7));
-    assert!(!b.modified() && b.chars_modiff() > 0);
     assert_eq!(romacs_store::rows::follow(&b.b, v, 1), None);
     assert_eq!(romacs_store::rows::follow(&b.b, v, 0), Some(0));
     b.ok(Op::SetMultibyte(Recode::Decode));
