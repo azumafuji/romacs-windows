@@ -3832,6 +3832,7 @@ dependencies = [
  "flate2",
  "foldhash",
  "fsrs",
+ "getrandom 0.4.3",
  "icu_casemap",
  "icu_locale_core",
  "icu_normalizer",

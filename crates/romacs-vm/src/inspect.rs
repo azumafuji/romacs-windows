@@ -355,6 +355,8 @@ pub(crate) mod tests {
     /// the Lisp after it, while `stall_sample::current_native()` names the
     /// stuck primitive immediately (for both named calls and direct primitive
     /// objects via `funcall`).
+    // Linux's: the sampler reads the thread's state from /proc.
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_stall_sample_blames_the_loop_a_poll_would_miss() {
         if !crate::alone_tests::in_child() { return; }
@@ -391,6 +393,8 @@ pub(crate) mod tests {
     }
 
     /// A blocked evaluator thread reports state `S` and a kernel `wchan`.
+    // Linux's: the sampler reads the thread's state from /proc.
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_blocked_evaluator_reports_waiting_state() {
         let _turn = inspection();
@@ -426,8 +430,12 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let fifo = dir.join("slow.fifo");
+        #[cfg(target_os = "linux")]
         rustix::fs::mknodat(rustix::fs::CWD, &fifo, rustix::fs::FileType::Fifo,
             rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR, 0).unwrap();
+        // macOS's rustix has no mknodat.
+        #[cfg(target_os = "macos")]
+        assert!(std::process::Command::new("mkfifo").args(["-m", "600"]).arg(&fifo).status().unwrap().success());
         let reader_fd = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open(&fifo).unwrap();
         let mut vm = Vm::new();
         vm.install_lisp_prelude().unwrap();

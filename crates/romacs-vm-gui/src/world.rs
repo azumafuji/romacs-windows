@@ -408,6 +408,8 @@ mod tests {
         assert_eq!(default_store(env(&[])), None);
     }
 
+    // A world key needs world images, which macOS lacks (`host::open_own_executable`).
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_builder_gets_the_recipe_and_an_absolute_store_whatever_the_launch_was_given() {
         let scratch = std::env::temp_dir().join(format!("romacs-gui-world-{}", std::process::id()));
@@ -428,6 +430,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&scratch);
     }
 
+    // A world key needs world images, which macOS lacks (`host::open_own_executable`).
+    #[cfg(target_os = "linux")]
     #[test]
     fn deleting_or_restoring_a_lisp_subdir_changes_the_world_key() {
         let scratch = std::env::temp_dir().join(format!("romacs-world-subdirs-{}", std::process::id()));
