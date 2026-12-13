@@ -661,6 +661,7 @@ a file's line, the full review dashboard, or toggle a section."
 
 (keymap-popup-define vc-status-mode-map
   "Status"
+  :description "VC status"
   :parent vc-change-files-mode-map
   :group "Stage"
   "s" ("Stage" vc-status-stage)

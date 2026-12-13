@@ -46,7 +46,7 @@ at each.")
 
 (defface romacs-landing-emacs '((t :inherit romacs-landing-mark))
   "Light and selection for Emacs editing." :group 'romacs-faces)
-(defface romacs-landing-vim '((t :inherit romacs-ui-info))
+(defface romacs-landing-vim '((t :inherit romacs-ui-hue-4))
   "Light and selection for Vim editing." :group 'romacs-faces)
 (defface romacs-landing-hybrid '((t :inherit font-lock-keyword-face))
   "Light and selection for hybrid editing." :group 'romacs-faces)
@@ -78,7 +78,7 @@ at each.")
              (if-let* ((key (where-is-internal 'romacs-evil-leader (list romacs-evil-prefix-map) t))
                        (hint (propertize (romacs-key-hint-description key) 'face 'help-key-binding))
                        (full (concat "In files, " hint " opens the leader menu in Normal state")))
-                 (if (<= (string-width full) width) full (concat "In files, " hint " leads"))
+                 (if (<= (string-width full) width) full (concat "Normal mode leader  " hint))
                "Vim modes and motions"))
             (_ (if (< width 40) "Vim + Emacs insert keys" "Vim motions, Emacs keys while inserting"))))
          (line (copy-sequence text)))
@@ -103,9 +103,9 @@ at each.")
 
 (defun romacs-landing--tab (style compact selected)
   "STYLE as a button that previews it, highlighted if SELECTED, its name
-short if COMPACT; ● marks the active style."
-  (let* ((active (eq (car style) romacs-editing-style))
-         (pad (make-string (if compact 1 (if active 2 3)) ?\s))
+short if COMPACT.  On home, mark the active style with a dot."
+  (let* ((active (and (not romacs-landing--preview) (eq (car style) romacs-editing-style)))
+         (pad (if compact " " "  "))
          (label (concat pad (when active "● ") (romacs-landing--label style compact) pad)))
     (make-text-button
      (propertize label 'face (if selected (list 'romacs-landing-choice (nth 2 style))
@@ -148,11 +148,10 @@ whichever fits in WIDTH, or nil when neither does."
          (actions (concat apply-style (if (< width 36) " " "   ") cancel))
          (cycle (romacs-key-hints '((romacs-landing-next . "next")) 'default))
          (stack (> (+ (string-width cycle) (string-width actions) 3) width)))
-    (list (propertize (if choices
-                          "Editing style"
-                        (concat "● " (romacs-landing--label
-                                      (assq romacs-editing-style romacs-landing--styles) t)
-                                " active"))
+    (list (propertize (concat (when (>= width 36) "Editing style   ·   ")
+                              "● " (romacs-landing--label
+                                    (assq romacs-editing-style romacs-landing--styles) t)
+                              " active")
                       'face 'romacs-landing-word)
           ""
           (or choices (romacs-landing--tab style t t))

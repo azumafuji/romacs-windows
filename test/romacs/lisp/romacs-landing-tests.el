@@ -53,6 +53,7 @@
        (search-forward "Hybrid")
        (button-activate (button-at (1- (point)))))
      (should (eq romacs-landing--preview 'hybrid))
+     (should (string-match-p "● Emacs active" (buffer-string)))
      (dolist (width '(28 38 80))
        (let ((controls (romacs-landing--controls width 14)))
          (dolist (text '("Hybrid" "●" "next" "save" "cancel"))
@@ -133,7 +134,7 @@
     (should-not (string-match-p "leader" (romacs-landing--describe 'vim 111)))
     (keymap-set romacs-evil-prefix-map "C-c l" 'romacs-evil-leader)
     (should (string-match-p "C-c l opens the leader" (romacs-landing--describe 'vim 111)))
-    (should (string-match-p "In files, C-c l leads" (romacs-landing--describe 'vim 27)))
+    (should (string-match-p "Normal mode leader  C-c l" (romacs-landing--describe 'vim 27)))
     (should (eq loaded (featurep 'evil)))))
 
 (provide 'romacs-landing-tests)
