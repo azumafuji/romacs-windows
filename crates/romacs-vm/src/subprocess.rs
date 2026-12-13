@@ -541,7 +541,6 @@ fn send_or_write(fd: BorrowedFd<'_>, buf: &[u8]) -> rustix::io::Result<usize> {
     }
 }
 
-/// Poll FDS (descriptor, events) for at most TIMEOUT; the revents of each.
 /// A thread waiting, for a host's blocking wait, until one of a set of
 /// process descriptors (`Vm::process_wait_fds') is ready, which it reports
 /// once through READY; dropping it ends the wait.  The descriptors must

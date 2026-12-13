@@ -205,7 +205,7 @@ pub(super) struct WindowState {
     /// The last frame identity or stacking rank handed out (`frame.rs`).
     pub next_frame: u64,
     /// An owner's: its frames are laid out for its master's display, so
-    /// they show fringes with no display open here (`owner/display.rs`).
+    /// they show fringes with no display open here (`display_host.rs`).
     pub laid_for_display: bool,
 }
 
