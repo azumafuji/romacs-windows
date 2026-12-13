@@ -294,14 +294,45 @@ non-character rings the bell (`ding'; VM2 has none without it)."
           (setq undo-auto--this-command-amalgamating nil))))
   nil)
 
+(defun romacs--overwrite-extent (c n)
+  "What cmds.c internal_self_insert overwrites with N copies of C at point,
+which is before the accessible end: (CHARS . SPACES), the characters
+after point it replaces and the spaces it appends to keep the rest of the
+line in its columns, or nil to insert.  Binary `overwrite-mode' replaces
+N characters.  Textual replaces the characters up to N times C's width
+past the current column, and inserts a newline, before a newline, a
+character of no width, and before a tab C does not fill.  A wide
+character it stops inside is replaced too, padded with spaces."
+  (if (eq overwrite-mode 'overwrite-mode-binary)
+      (if (> n 0) (cons n 0))
+    (let ((width (if (and (/= c ?\n) (/= (char-after) ?\n)) (char-width c) 0)))
+      (if (/= width 0)
+          (let ((pos (point))
+                (column (current-column)))
+            (if (<= n (/ (- most-positive-fixnum column) width))
+                (let* ((target (+ column (* n width)))
+                       (actual (move-to-column target))
+                       (chars (- (point) pos))
+                       (spaces 0))
+                  (if (> actual target)
+                      ;; Keep a tab rather than pad what it spanned.
+                      (if (eq (char-before) ?\t)
+                          (setq chars (1- chars))
+                        (setq spaces (- actual target))))
+                  (goto-char pos)
+                  (if (/= chars 0) (cons chars spaces)))))))))
+
 (defun romacs--internal-self-insert (c n)
   "cmds.c internal_self_insert: insert N copies of C, overwriting under
-`overwrite-mode', after expanding an abbrev, then auto-fill and
-`post-self-insert-hook'.  The value is 2 when this did things that
-call for an undo boundary, 1 when it might not have been simple."
-  (let ((hairy (if (or before-change-functions after-change-functions) 1 0)))
-    (if (and overwrite-mode (< (point) (point-max)))
-        (error "VM2 overwrite-mode self-insert is not implemented"))
+`overwrite-mode' (`romacs--overwrite-extent') as one replacement, after
+expanding an abbrev, then auto-fill and `post-self-insert-hook'.  The
+value is 2 when this did things that call for an undo boundary, 1 when
+it might not have been simple."
+  (let ((hairy (if (or before-change-functions after-change-functions) 1 0))
+        (overwrite nil))
+    (when (and overwrite-mode (< (point) (point-max)))
+      (setq overwrite (romacs--overwrite-extent c n))
+      (setq hairy 2))
     (catch 'romacs--no-self-insert
       (if (and abbrev-mode (/= (char-syntax c) ?w) (not buffer-read-only)
                (> (point) (point-min)) (= (char-syntax (preceding-char)) ?w))
@@ -312,13 +343,22 @@ call for an undo boundary, 1 when it might not have been simple."
                      (get (symbol-function sym) 'no-self-insert))
                 (throw 'romacs--no-self-insert (setq hairy 1)))
             (if (/= tick (buffer-modified-tick)) (setq hairy 2))))
-      (if (> n 0) (insert-and-inherit (make-string n c)))
+      (if overwrite
+          ;; GNU's replace_range clips the end to the accessible text.
+          (let ((string (make-string n c))
+                (end (min (+ (point) (car overwrite)) (point-max))))
+            (if (/= (cdr overwrite) 0)
+                (setq string (concat string (make-string (cdr overwrite) ?\s))))
+            (romacs--replace-range (point) end string nil)
+            (forward-char n))
+        (if (> n 0) (insert-and-inherit (make-string n c))))
       (when (and (if (char-table-p auto-fill-chars)
                      (aref auto-fill-chars c)
                    (memq c '(?\s ?\n)))
+                 auto-fill-function
                  ;; GNU's repetition loop counts N down to 0: only a
-                 ;; single insertion fills.
-                 auto-fill-function (= n 1))
+                 ;; single insertion fills, and any replacement does.
+                 (if overwrite (> n 0) (= n 1)))
         (if (= c ?\n) (forward-char -1))
         (let ((result (if (fboundp 'internal-auto-fill) (internal-auto-fill)
                         (funcall auto-fill-function))))
