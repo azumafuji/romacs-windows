@@ -121,12 +121,12 @@ Nil keeps it breathing while the buffer has focus."
            (done-fg (romacs-ui-faces--on (romacs-color-mix fg bg 0.50) (list bg) 2.8))
            (marker-fg (romacs-ui-faces--on (romacs-color-mix fg bg 0.55) (list bg band) 2.6))
            (label-fg (romacs-ui-faces--on (romacs-color-mix fg bg 0.45) (list bg band) 3.8)))
-      (romacs-ui-faces--set 'romacs-org-chrome-src-band `(:background ,band :extend t))
-      (romacs-ui-faces--set 'romacs-org-chrome-callout-info `(:background ,info-band :extend t))
-      (romacs-ui-faces--set 'romacs-org-chrome-done-item `(:foreground ,done-fg))
-      (romacs-ui-faces--set 'romacs-org-chrome-emphasis-marker
-                            `(:foreground ,marker-fg :weight normal :slant normal :underline nil :strike-through nil))
-      (romacs-ui-faces--set 'romacs-org-chrome-meta-label `(:foreground ,label-fg :weight normal))))
+      (romacs-faces-derive 'romacs-org-chrome-src-band `(:background ,band :extend t))
+      (romacs-faces-derive 'romacs-org-chrome-callout-info `(:background ,info-band :extend t))
+      (romacs-faces-derive 'romacs-org-chrome-done-item `(:foreground ,done-fg))
+      (romacs-faces-derive 'romacs-org-chrome-emphasis-marker
+                          `(:foreground ,marker-fg :weight normal :slant normal :underline nil :strike-through nil))
+      (romacs-faces-derive 'romacs-org-chrome-meta-label `(:foreground ,label-fg :weight normal))))
   (let ((pill-spec '((t :inherit romacs-ui-pill-muted :height 0.83 :weight normal))))
     (unless (equal pill-spec (get 'romacs-org-chrome-fold-badge 'face-defface-spec))
       (face-spec-set 'romacs-org-chrome-fold-badge pill-spec 'face-defface-spec)))

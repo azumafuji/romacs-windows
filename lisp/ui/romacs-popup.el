@@ -86,11 +86,6 @@ it or the glass is no colour the frame knows."
   (romacs-color-legible color (or (face-background 'romacs-popup nil t) (face-background 'default nil t))
                         (or contrast romacs-popup-key-contrast)))
 
-(defun romacs-popup--set-spec (face spec)
-  "Make SPEC FACE's default spec, unless it is already."
-  (unless (equal spec (get face 'face-defface-spec))
-    (face-spec-set face spec 'face-defface-spec)))
-
 (defun romacs-popup--key-spec (&rest _)
   "Make `romacs-popup-key' the theme's accent (`romacs-layer-glow') and
 `romacs-popup-also' its dim text, each legible on the menu's glass
@@ -109,11 +104,13 @@ one) gives its keys its link colour, else the text's.  Run from
          ;; face its inherited colour.
          (key (romacs-popup--floor accent))
          (also (romacs-popup--floor (face-foreground 'romacs-popup-dim nil t))))
-    (romacs-popup--set-spec 'romacs-popup-key `((t :inherit romacs-layer-glow :weight bold ,@(and key (list :foreground key)))))
-    (romacs-popup--set-spec 'romacs-popup-also `((t :inherit romacs-popup-dim ,@(and also (list :foreground also)))))
-    (let ((rule (or (face-foreground 'romacs-popup-dim nil t) (face-foreground 'shadow nil t))))
-      (romacs-popup--set-spec 'romacs-popup-drawer-footer
-                              `((t :inherit romacs-popup :box nil ,@(and rule (list :overline rule))))))))
+    (romacs-faces-derive 'romacs-popup-key (list :inherit 'romacs-layer-glow :weight 'bold :foreground key))
+    (romacs-faces-derive 'romacs-popup-also (list :inherit 'romacs-popup-dim :foreground also))
+    ;; Not `romacs-faces-derive': it would drop `:box nil', a value here.
+    (let* ((rule (or (face-foreground 'romacs-popup-dim nil t) (face-foreground 'shadow nil t)))
+           (spec `((t :inherit romacs-popup :box nil ,@(and rule (list :overline rule))))))
+      (unless (equal spec (get 'romacs-popup-drawer-footer 'face-defface-spec))
+        (face-spec-set 'romacs-popup-drawer-footer spec 'face-defface-spec)))))
 
 ;; Whenever the chrome has derived the glow and the glass.
 (add-hook 'romacs-chrome-faces-functions #'romacs-popup--key-spec)

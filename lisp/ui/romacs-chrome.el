@@ -268,9 +268,7 @@ face still wins \(faces.el `face-spec-recalc').  Run once a theme is
 enabled or disabled (`romacs-chrome--theme-changed'), at startup and
 after the init."
   (pcase-dolist (`(,face . ,attributes) (romacs-chrome-derived-faces))
-    (let ((spec `((t ,@attributes))))
-      (when (and (facep face) (not (equal spec (get face 'face-defface-spec))))
-        (face-spec-set face spec 'face-defface-spec))))
+    (romacs-faces-derive face attributes))
   (let ((romacs-chrome--deriving t)) (romacs-chrome--style-sync))
   (run-hooks 'romacs-chrome-faces-functions))
 
