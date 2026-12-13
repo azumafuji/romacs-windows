@@ -42,7 +42,6 @@ pub(crate) enum Effect {
 
 /// Every way a leaf may fail. Each maps to GNU's condition AND data, so no
 /// primitive formats a string that `route_escape` must later guess from.
-#[allow(dead_code)]
 pub(crate) enum Fault {
     /// `(wrong-type-argument PREDICATE VALUE)`, GNU `wrong_type_argument`.
     Wrong(&'static str, Value),
@@ -293,7 +292,6 @@ mod leaf {
     pub(crate) struct Leaf<'a> {
         vm: &'a mut Vm,
     }
-    #[allow(dead_code)]
     /// The encoding facts and annotations a concat source already holds.
     pub(crate) struct ConcatPart<'a> {
         pub(crate) bytes: &'a [u8],
