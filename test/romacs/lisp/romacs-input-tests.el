@@ -678,7 +678,7 @@ in `menu', a menu shown in `window' taking keys, its map binding x y.
            (cl-letf (((symbol-function 'romacs-popup-hide) (lambda (buffer) (push buffer hidden))))
              (select-window input)
              (romacs-popup-take-keys menu)
-             (romacs-popup--menu-key (kbd "C-h"))
+             (romacs-floater--menu-key (kbd "C-h"))
              ,@body))
        (when romacs-floater--keys-exit (funcall romacs-floater--keys-exit))
        (setf (romacs-input-session-frame session) nil)

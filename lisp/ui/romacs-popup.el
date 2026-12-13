@@ -1283,27 +1283,11 @@ less the one a fringe-less window keeps for its continuation glyph."
 ;;
 ;; `romacs-popup-display-buffer' shows any buffer as a menu that takes keys.
 
-(defvaralias 'romacs-popup--keys-buffer 'romacs-floater--keys-buffer)
-(defvaralias 'romacs-popup--keys-exit 'romacs-floater--keys-exit)
-(defvaralias 'romacs-popup--keys-map 'romacs-floater--keys-map)
-(defalias 'romacs-popup--keys-window #'romacs-floater--keys-window)
-(defalias 'romacs-popup--keys-done #'romacs-floater--keys-done)
-(defalias 'romacs-popup--keys-restore #'romacs-floater--keys-restore)
-(defalias 'romacs-popup--menu-command #'romacs-floater--menu-command)
-(defalias 'romacs-popup--outside-mouse-p #'romacs-floater--outside-mouse-p)
-(defalias 'romacs-popup--menu-key #'romacs-floater--menu-key)
-
 (defun romacs-popup-take-keys (buffer &optional on-exit)
   "Make the menu showing BUFFER take the keys its local map binds
 \(`romacs-floater-take-keys'), hidden by `romacs-popup-hide' on its
 exit, then ON-EXIT, if given."
   (romacs-floater-take-keys buffer on-exit #'romacs-popup-hide))
-
-(defun romacs-popup-menu-key ()
-  "Run the key just typed in the menu taking keys, or hide it and replay it."
-  (declare (completion ignore))
-  (interactive)
-  (romacs-floater--menu-key (this-command-keys-vector)))
 
 ;;;###autoload
 (defun romacs-popup-display-buffer (buffer alist)
