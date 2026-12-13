@@ -1,6 +1,10 @@
 ;;; romacs-agent-settle.el --- Retire completed agent work  -*- lexical-binding: t; -*-
 ;; SPDX-License-Identifier: GPL-3.0-or-later
 
+;;; Commentary:
+;; Retire a completed session after its reply has been delivered.
+;; Keep sessions with pending work or undelivered results active.
+
 ;;; Code:
 
 (require 'romacs-agent-core)
