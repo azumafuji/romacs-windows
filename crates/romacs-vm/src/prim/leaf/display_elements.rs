@@ -352,8 +352,9 @@ impl<'l, 'a> Source<'l, 'a> {
         self.leaf.skip_hidden(self.view.buffer, self.view.window, (p, self.view.zv), ellipsis)
     }
 
-    /// The overlays at P that apply to the window, with their start and end.
-    fn overlays_at(&mut self, p: i64) -> R<Vec<(Value, i64, i64)>> {
+    /// Overlay boundaries at P in descending tree order: later starts first,
+    /// then older insertions first for overlays sharing a start.
+    fn overlays_at(&mut self, p: i64) -> R<Vec<(Value, i64, i64, u64)>> {
         let lo = self.leaf.buffer_byte(self.view.buffer, (p - 1).max(self.view.begv))?;
         let hi = self.leaf.buffer_byte(self.view.buffer, (p + 1).min(self.view.zv))?;
         let mut found = vec![];
@@ -363,24 +364,20 @@ impl<'l, 'a> Source<'l, 'a> {
         for overlay in found {
             if !self.leaf.vm.overlay_applies_to(overlay, self.view.window) { continue; }
             if let Some((start, end)) = self.leaf.vm.overlay_positions(overlay).map_err(Fault::Error)?
-                && (start == p || end == p) && !out.iter().any(|(o, _, _)| *o == overlay) {
-                out.push((overlay, start, end));
+                && (start == p || end == p) && !out.iter().any(|(o, _, _, _)| *o == overlay) {
+                let inserted = self.leaf.vm.overlay(overlay).map_err(Fault::Error)?.inserted;
+                out.push((overlay, start, end, inserted));
             }
         }
+        out.sort_by_key(|&(_, start, _, inserted)| (std::cmp::Reverse(start), inserted));
         Ok(out)
     }
 
-    /// load_overlay_strings at P, overlays in ITREE_DESCENDING order: by
-    /// decreasing start, then by when the itree last inserted each, which
-    /// move-overlay and insertion before a front-advance start change and
-    /// VM2 does not record. So two overlays showing strings here must not
-    /// share a start. An overlay over invisible text shows both strings at
-    /// either end.
+    /// load_overlay_strings at P. An overlay over invisible text shows
+    /// both strings at either end.
     fn overlay_string_list(&mut self, p: i64) -> R<Vec<Value>> {
-        let mut overlays = self.overlays_at(p)?;
-        overlays.sort_by_key(|&(_, start, _)| std::cmp::Reverse(start));
         let mut entries = vec![];
-        for (overlay, start, end) in overlays {
+        for (overlay, start, end, _) in self.overlays_at(p)? {
             let property = self.leaf.vm.overlay_property(overlay, self.syms.invisible).map_err(Fault::Error)?;
             let invisible = self.leaf.invisible_kind(property)? != 0;
             let priority = self.leaf.vm.overlay_property(overlay, self.syms.priority).map_err(Fault::Error)?
@@ -390,9 +387,6 @@ impl<'l, 'a> Source<'l, 'a> {
                 let string = self.leaf.vm.overlay_property(overlay, key).map_err(Fault::Error)?;
                 if shows && self.nonempty_string(string) { entries.push(OverlayEntry { overlay, string, priority, after, start }); }
             }
-        }
-        if entries.iter().any(|a| entries.iter().any(|b| a.overlay != b.overlay && a.start == b.start)) {
-            return Err(unsupported("of strings from overlays that share a start"));
         }
         Ok(display_order(entries))
     }

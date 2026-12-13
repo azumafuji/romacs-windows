@@ -1,4 +1,21 @@
 use romacs_vm::Vm;
+
+#[test]
+fn same_start_overlay_strings_keep_link_targets_hidden() {
+    let mut vm = Vm::new();
+    vm.eval_source(r#"
+        (insert (propertize "[[url][" 'invisible t) "link" (propertize "]]" 'invisible t) "\nbody")
+        (setq first (make-overlay 15 19) second (make-overlay 15 19))
+        (overlay-put first 'before-string "A")
+        (overlay-put second 'before-string "B")
+    "#).unwrap();
+    assert_eq!(vm.display_snapshot(640, 480).unwrap().text.utf8, "link\nABbody");
+    vm.eval_source("(move-overlay first 16 19) (move-overlay first 15 19)").unwrap();
+    assert_eq!(vm.display_snapshot(640, 480).unwrap().text.utf8, "link\nBAbody");
+    vm.eval_source("(overlay-put second 'priority 1)").unwrap();
+    assert_eq!(vm.display_snapshot(640, 480).unwrap().text.utf8, "link\nABbody");
+}
+
 #[test]
 fn native_face_names_use_the_shared_color_resolver() {
     let mut vm = Vm::new();
