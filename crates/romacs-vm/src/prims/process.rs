@@ -202,19 +202,6 @@ fn proc_setup_decoder(cx, process: Value) {
     Ok(Value::NIL)
 }}
 
-// The default filter's check of its TEXT before it changes the buffer:
-// the error, without the coding system, that inserting TEXT at position
-// AT of a multibyte buffer would signal (a five-byte character, text.rs
-// `Unheld'), or nil.  A string flagged UTF-8 is held without a scan.
-defsubr! { name = "romacs--unheld-text", gnu = "romacs:process", effect = Pure,
-fn unheld_text(cx, text: Value, at: Value) {
-    let at = at.integer_value().and_then(|n| usize::try_from(n).ok()).ok_or_else(|| Fault::Wrong("natnump", at))?;
-    Ok(match cx.unheld_text(text, at)? {
-        None => Value::NIL,
-        Some(message) => cx.make_string(message.into_bytes(), true),
-    })
-}}
-
 defsubr! { name = "set-process-sentinel", gnu = "process.c:1464", effect = Global,
 fn set_process_sentinel(cx, process: Value, sentinel: Value) {
     check_process(cx, process)?;
