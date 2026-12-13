@@ -16,6 +16,8 @@ const PRELUDE: &str = "(defmacro kt-case (&rest body)
      (unwind-protect (progn ,@body)
        (use-global-map global-map)
        (with-current-buffer \"*scratch*\" (erase-buffer)))))
+(defun kt-points (&rest keys)
+  (mapcar (lambda (key) (execute-kbd-macro (kbd key)) (point)) keys))
 (defvar kt-log nil)
 (defun kt-method (key)
   (push (list key input-method-previous-message input-method-use-echo-area input-method-exit-on-first-char
@@ -296,6 +298,42 @@ const CASES: &[&str] = &[
     ("greek-polytonic" "a'e[") ("greek-polytonic" ":a;w") ("bulgarian-phonetic" "abvgd shch")
     ("TeX" "\\alpha x^2 \\to \\sum") ("latin-1-prefix" "'a\"o~n") ("latin-postfix" "a'o\"n~")
     ("chinese-py" "ni hao ") ("chinese-py" "ni1hao2") ("german-postfix" "ae ue oe") ("rfc1345" "&a:")))"#,
+    // A descriptive link hides the brackets and destination. Raw Lisp
+    // motion sees the URL, but the command loop adjusts each landing.
+    r#"(let ((buffer-invisibility-spec '(link)))
+  (insert (propertize "[" 'invisible 'link) "label"
+          (propertize "](https://example.org/path)" 'invisible 'link) ", 91")
+  (put-text-property (point-min) (point-max) 'rear-nonsticky t)
+  (goto-char 2)
+  (list (save-excursion (forward-word 2) (point))
+        (kt-points "M-f" "M-f" "M-f")
+        (progn (goto-char (point-max)) (kt-points "M-b" "M-b" "M-b" "M-b"))))"#,
+    // A fold with an ellipsis has two visible edges.
+    r#"(let ((buffer-invisibility-spec '((fold . t))))
+  (insert "a1234b")
+  (let ((ov (make-overlay 2 6)))
+    (overlay-put ov 'invisible 'fold)
+    (goto-char 2)
+    (unwind-protect (kt-points "C-f" "C-b") (delete-overlay ov))))"#,
+    // A command can opt out for itself only.
+    r#"(let ((buffer-invisibility-spec '(hidden)))
+  (insert "a" (propertize "1234" 'invisible 'hidden) "b")
+  (global-set-key "x" (lambda () (interactive) (setq disable-point-adjustment t) (forward-char)))
+  (goto-char 2)
+  (list (kt-points "x" "C-f") disable-point-adjustment))"#,
+    // A global opt-out survives command boundaries. Adjacent invisible
+    // properties form one run, also across multibyte characters.
+    r#"(let ((buffer-invisibility-spec '(a b)))
+  (insert "α" (propertize "βγ" 'invisible 'a) (propertize "δε" 'invisible 'b) "ζη")
+  (goto-char 2)
+  (list (let ((global-disable-point-adjustment t)) (kt-points "C-f" "C-f"))
+        (kt-points "C-f" "C-b")))"#,
+    // Post-command Lisp sees the raw position before adjustment.
+    r#"(let* ((buffer-invisibility-spec t) seen
+           (post-command-hook (list (lambda () (setq seen (point))))))
+  (insert "a" (propertize "1234" 'invisible t) "bc")
+  (goto-char 2)
+  (list (kt-points "C-f") seen))"#,
     // A batch read with nothing queued waits while a timer or a process
     // filter can still queue input, as batch GNU's kbd_buffer_get_event does.
     r"(progn (run-at-time 0.05 nil (lambda () (setq unread-command-events (list ?a)))) (read-event))",

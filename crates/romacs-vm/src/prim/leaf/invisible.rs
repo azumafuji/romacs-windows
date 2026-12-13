@@ -147,7 +147,7 @@ impl Leaf<'_> {
     /// invisible with an ellipsis. The whole PROPERTY is matched first,
     /// then each element of a list, both with eq; the first match wins.
     pub(crate) fn invisible_kind(&mut self, property: Value) -> std::result::Result<u8, Fault> {
-        let symbol = self.intern("buffer-invisibility-spec");
+        let symbol = self.known_symbol(crate::known::Known::BufferInvisibilitySpec);
         let spec = self.variable_value(symbol)?.unwrap_or(Value::NIL);
         if spec == Value::TRUE {
             return Ok(u8::from(property != Value::NIL));

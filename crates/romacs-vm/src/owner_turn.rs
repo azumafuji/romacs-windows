@@ -1,7 +1,7 @@
 //! The turns a host parks at their waits (`park.rs`): each one's state taken
 //! out of the VM, kept by its id until the host resumes it.
 use std::os::fd::RawFd;
-use crate::{Value, Vm, binding_exchange::ParkedBindings, command_loop::{Store, stream::CommandKeys}, known::Known, loader::LoadActive,
+use crate::{Value, Vm, binding_exchange::ParkedBindings, command_loop::{CommandVariables, Store, stream::CommandKeys}, known::Known, loader::LoadActive,
     macro_record::MacroActive, mutator::{Mutator, MutatorRest}, quit::WaitRecord};
 
 #[derive(Default)]
@@ -92,7 +92,7 @@ pub(super) struct ParkedTurn {
     macros: MacroActive,
     input: CommandKeys,
     typing: Vec<crate::typing::Active>,
-    command_variables: [Value; 9],
+    command_variables: CommandVariables,
     owner: Option<Value>,
     current: Value,
     quit_flag: Value,
@@ -118,7 +118,7 @@ impl Vm {
     /// The running turn's state taken out of the VM, a fresh pair in its
     /// place: mutator and rest, bindings, loader, macro, typing, keys and
     /// command context.
-    pub(super) fn take_turn(&mut self, bindings: ParkedBindings, current: Value, command_variables: [Value; 9], wait: Option<&WaitRecord>) -> ParkedTurn {
+    pub(super) fn take_turn(&mut self, bindings: ParkedBindings, current: Value, command_variables: CommandVariables, wait: Option<&WaitRecord>) -> ParkedTurn {
         let mut next = Mutator::new();
         next.process_signals = false;
         next.current_stream = self.mutator.current_stream;
@@ -150,7 +150,7 @@ impl Vm {
     pub(super) fn fresh_turn_context(&mut self) {
         self.set_var(self.known_captured(Known::QuitFlag), Value::NIL);
         let zero = Value::integer(0).unwrap_or(Value::NIL);
-        let reset = self.restore_turn_command_variables([Value::NIL, Value::NIL, zero, zero, Value::NIL, Value::NIL, Value::NIL, Value::NIL, Value::NIL]);
+        let reset = self.restore_turn_command_variables([Value::NIL, Value::NIL, zero, zero, Value::NIL, Value::NIL, Value::NIL, Value::NIL, Value::NIL, Value::NIL]);
         debug_assert!(reset.is_ok(), "a fresh turn's command context accepts its defaults");
         let slot = self.slot("#:vm2-match-buffer");
         self.set_var(slot, Value::NIL);
