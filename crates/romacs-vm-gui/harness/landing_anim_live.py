@@ -114,11 +114,15 @@ def main():
 
     tool = lambda name: str(a.tools / name) if a.tools else name
 
+    swaybg = None
+
     def backdrop(s):
         # Behind a translucent frame, before it maps; the session stops it.
-        if shutil.which(tool('swaybg'), path=s.env['PATH']):
+        nonlocal swaybg
+        swaybg = shutil.which(tool('swaybg'), path=s.env['PATH'])
+        if swaybg:
             with (a.output / 'backdrop.log').open('w') as out:
-                s.processes.append(subprocess.Popen([tool('swaybg'), '-c', BACKDROP], env=s.env, stdout=out, stderr=out))
+                s.processes.append(subprocess.Popen([swaybg, '-c', BACKDROP], env=s.env, stdout=out, stderr=out))
 
     # The compositor's own renderer on a real GPU (gles2), when asked:
     # Romacs then draws with the host's GPU instead of a software one.
@@ -478,10 +482,11 @@ def main():
                 return shot(f'alpha-{percent}')
 
             opaque = frame_alpha(100)
-            # The lit mark and its glow inside the frame's border, short of
-            # the message corner; then the wordmark below them.
-            _, _, _, lit_y1 = bounds(opaque, f'{WIDTH - 200}x{HEIGHT - 140}+20+20', 'r > 0.35 && r > g + 0.16')
-            wx0, _, wx1, wy1 = bounds(opaque, f'{WIDTH - 40}x{HEIGHT - 120 - lit_y1}+20+{lit_y1}',
+            # Amber launcher labels also pass the red test. Search only
+            # the scene the renderer placed, then measure the word below the R.
+            bottom = max((rect[1] + rect[3] for _, rect in drawn().values() if rect), default=HEIGHT - 120)
+            _, _, _, lit_y1 = bounds(opaque, f'{WIDTH - 200}x{bottom - 20}+20+20', 'r > 0.35 && r > g + 0.16')
+            wx0, _, wx1, wy1 = bounds(opaque, f'{WIDTH - 40}x{max(1, bottom - lit_y1)}+20+{lit_y1}',
                                       'r > 0.75 && g > 0.75 && b > 0.75')
             # The placement ends a little below the wordmark, past the glow:
             # a row there crosses its left and right edges and a column its
@@ -506,9 +511,9 @@ def main():
                     lit = red(path, whole)
                     check(f'alpha-background {percent}: the mark is lit', lit > 0.04, lit)
                 pages[percent] = pixels(path, f'1x1+20+{HEIGHT // 2}')[0]
-            if backdrop is None or opaque_alpha:
+            if swaybg is None or opaque_alpha:
                 report['skipped'] = report.get('skipped', []) + [
-                    'backdrop: ' + ('no swaybg' if backdrop is None else 'the surface composites opaque')]
+                    'backdrop: ' + ('no swaybg' if swaybg is None else 'the surface composites opaque')]
             else:
                 check('below 100 the backdrop shows through the page', pages[70] != pages[100], pages)
             frame_alpha(100)

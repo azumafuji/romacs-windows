@@ -1,6 +1,6 @@
 //! The Romacs mark, a red brush R with a blue crescent
 //! (crates/romacs-display-runtime/assets/window-icon.svg), over the
-//! wordmark's Iosevka ExtraBold outlines (assets/wordmark.svg), drawn as
+//! wordmark's geometric outlines (assets/wordmark.svg), drawn as
 //! braille cells: each cell's 2 by 4 dots are those the outlines cover,
 //! filled even-odd.  A band of light sweeps across the letters every
 //! [`SWEEP`] seconds and faint dots drift up behind them.  Braille
@@ -199,7 +199,7 @@ pub fn placement(view: View) -> Placement {
     // Heights in cells: the mark, a gap, the wordmark; within the width.
     let mut mark_h = height * 0.66;
     mark_h = mark_h.min(width * 0.85 * mh / mw);
-    let word_h = (mark_h * 0.2).min(width * 0.6 * wh / ww);
+    let word_h = (mark_h * 0.9).min(width * 0.78) * wh / ww;
     let gap = mark_h * 0.12;
     let top = (height - (mark_h + gap + word_h)) / 2.0;
     let centred = |w: f64, h: f64, y: f64| ((width - w) / 2.0, y, w, h);

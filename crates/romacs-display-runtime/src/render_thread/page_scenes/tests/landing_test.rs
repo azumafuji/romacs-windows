@@ -480,19 +480,19 @@ mod gpu {
         let g = geometry_of();
         let at = |gpu: &mut Gpu, policy, t| frame(gpu, &g, &scene_at(&g, policy, t), true).expect("a picture");
         let still = at(&mut gpu, Policy::Reduced, 0.0);
-        let raining = at(&mut gpu, Policy::On, 0.9);
+        let dots = at(&mut gpu, Policy::On, 0.38);
         let solid = at(&mut gpu, Policy::On, 1.8);
         let turned = at(&mut gpu, Policy::On, 6.0);
         let later = at(&mut gpu, Policy::On, 6.5);
         if let Some(dir) = std::env::var_os("ROMACS_LANDING_FRAMES") {
-            for (name, picture) in [("still", &still), ("raining", &raining), ("solid", &solid), ("turned", &turned)] {
+            for (name, picture) in [("still", &still), ("dots", &dots), ("solid", &solid), ("turned", &turned)] {
                 write_png(&PathBuf::from(&dir).join(format!("software-{name}.png")), picture);
             }
         }
         assert_eq!(still.differs(&at(&mut gpu, Policy::Reduced, 0.0)), 0, "a still frame is stable");
         assert!(still.red() > 0.08, "the lit R fills its place: {:.3}", still.red());
-        assert!(raining.ink() > 0.01 && raining.red() < solid.red(),
-                "dots before the solid: ink {:.3}, red {:.3} then {:.3}", raining.ink(), raining.red(), solid.red());
+        assert!(dots.ink() > 0.01 && dots.red() < solid.red(),
+                "dots before the solid: ink {:.3}, red {:.3} then {:.3}", dots.ink(), dots.red(), solid.red());
         assert!(turned.differs(&later) > 2000, "the loop moves");
         let path = reference("landing-still");
         if std::env::var_os("ROMACS_SCENE_BLESS").is_some() {

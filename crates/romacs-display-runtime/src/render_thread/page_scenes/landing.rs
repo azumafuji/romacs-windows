@@ -59,8 +59,8 @@ fn ribbon(colours: LogoColours) -> f32 {
 }
 
 /// The turn: yaw and pitch in degrees, each swinging between two values.
-const YAW: (f32, f32) = (17.0, -17.0);
-const PITCH: (f32, f32) = (-5.0, 9.0);
+const YAW: (f32, f32) = (12.0, -7.0);
+const PITCH: (f32, f32) = (-6.0, 4.0);
 /// How far the wordmark rises as it fades in, in logical pixels.
 const RISE: f64 = 14.0;
 
@@ -164,7 +164,7 @@ pub(crate) fn scene(g: &Geometry, colours: LogoColours, policy: Policy) -> Diff 
         animate: (policy == Policy::On).then_some(Animate::Motion { spec, repeat }),
     };
     let forever = |alternate| Repeat::Forever { alternate };
-    let reveal = tween(2400, Some(UnitBezier::new(0.75, 0.0, 0.25, 1.0)), TransitionEasing::Linear);
+    let reveal = tween(1520, Some(UnitBezier::new(0.52, 0.0, 0.45, 1.0)), TransitionEasing::Linear);
     Diff {
         base: Rev(0),
         ops: vec![
@@ -173,7 +173,7 @@ pub(crate) fn scene(g: &Geometry, colours: LogoColours, policy: Policy) -> Diff 
             set(MARK, Prop::Uniform(0), YAW.1, tween(9000, None, TransitionEasing::EaseInOutCubic), forever(true)),
             set(MARK, Prop::Uniform(1), PITCH.1, tween(13000, None, TransitionEasing::EaseInOutCubic), forever(true)),
             set(MARK, Prop::Uniform(2), 1.0, tween(7000, None, TransitionEasing::Linear), forever(false)),
-            set(MARK, Prop::Uniform(3), 1.0, tween(3000, Some(UnitBezier::new(0.25, 0.0, 0.4, 1.0)), TransitionEasing::Linear), Repeat::Once),
+            set(MARK, Prop::Uniform(3), 1.0, tween(2050, Some(UnitBezier::new(0.25, 0.38, 0.48, 1.0)), TransitionEasing::Linear), Repeat::Once),
             set(WORDMARK, Prop::Opacity, 1.0, reveal, Repeat::Once),
             set(WORDMARK, Prop::Y, g.word.y0 as f32, reveal, Repeat::Once),
         ],
@@ -281,7 +281,10 @@ fn mark_outlines() -> (BezPath, BezPath) {
     let to_object = Affine::scale_non_uniform(2.0 / bounds.height(), -2.0 / bounds.height())
         * Affine::translate(-bounds.center().to_vec2());
     r.apply_affine(to_object);
-    crescent.apply_affine(to_object);
+    // Leave room between the two bevels as the mark turns.
+    let centre = crescent.bounding_box().center().to_vec2();
+    let inset = Affine::translate(centre) * Affine::scale_non_uniform(0.98, 0.89) * Affine::translate(-centre);
+    crescent.apply_affine(Affine::translate((-0.035, 0.0)) * to_object * inset);
     (r, crescent)
 }
 
@@ -326,7 +329,7 @@ pub(crate) fn field_wgsl() -> &'static str {
     static SOURCE: OnceLock<String> = OnceLock::new();
     SOURCE.get_or_init(|| {
         let (r, crescent) = mark_outlines();
-        let (r, crescent) = (segments(&r, 0.0015), segments(&crescent, 0.0015));
+        let (r, crescent) = (segments(&r, 0.00055), segments(&crescent, 0.00055));
         let all: Vec<String> = r.iter().chain(&crescent)
             .map(|[ax, ay, bx, by]| format!("vec4<f32>({ax:.5}, {ay:.5}, {bx:.5}, {by:.5})"))
             .collect();
