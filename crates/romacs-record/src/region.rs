@@ -301,7 +301,7 @@ mod tests {
     fn resizable() -> OwnedFd {
         #[cfg(target_os = "linux")]
         let fd = rustix::fs::memfd_create(c"unsealed", rustix::fs::MemfdFlags::CLOEXEC | rustix::fs::MemfdFlags::ALLOW_SEALING).unwrap();
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(target_os = "macos")]
         let fd = {
             let path = std::env::temp_dir().join(format!("romacs-record-unsealed-{}", std::process::id()));
             let file = std::fs::File::create_new(&path).unwrap();

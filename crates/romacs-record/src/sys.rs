@@ -5,11 +5,9 @@
 //! send never raises SIGPIPE (`MSG_NOSIGNAL`), and received descriptors are
 //! close-on-exec as they arrive (`MSG_CMSG_CLOEXEC`).
 //!
-//! Elsewhere (macOS) a region is a POSIX shared memory object, unlinked
+//! On macOS a region is a POSIX shared memory object, unlinked
 //! once open: the kernel sizes it once, to whole pages, and refuses every
-//! later resize, which is the seal the reader needs. (A system whose shared
-//! memory reports a file type, or can be resized, fails `is_fixed`: its
-//! regions are refused, never trusted.) The socket is set not
+//! later resize, which is the seal the reader needs. The socket is set not
 //! to raise SIGPIPE before each send (`SO_NOSIGPIPE`), and received
 //! descriptors are made close-on-exec just after the receive: a fork and
 //! exec on another thread between the two may pass one on.
@@ -33,7 +31,7 @@ pub(crate) fn fixed_file(len: u64) -> io::Result<OwnedFd> {
 #[cfg(target_os = "linux")]
 const SEALS: rustix::fs::SealFlags = rustix::fs::SealFlags::SHRINK.union(rustix::fs::SealFlags::GROW).union(rustix::fs::SealFlags::SEAL);
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "macos")]
 pub(crate) fn fixed_file(len: u64) -> io::Result<OwnedFd> {
     let fd = shared_memory()?;
     // The first size is the only one: the kernel refuses any later resize.
@@ -44,7 +42,7 @@ pub(crate) fn fixed_file(len: u64) -> io::Result<OwnedFd> {
 /// A new, unnamed POSIX shared memory object, closed on exec (`shm_open`
 /// sets `FD_CLOEXEC` itself). Its name exists only between the open and the
 /// unlink; one a crashed process left is skipped.
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "macos")]
 fn shared_memory() -> io::Result<OwnedFd> {
     use rustix::fs::Mode;
     use rustix::shm::OFlags;
@@ -73,7 +71,7 @@ pub(crate) fn is_fixed(fd: BorrowedFd<'_>) -> bool {
 
 /// A shared memory object is the one kind of file whose mode has no type,
 /// and once it has a size it keeps it.
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "macos")]
 pub(crate) fn is_fixed(fd: BorrowedFd<'_>) -> bool {
     rustix::fs::fstat(fd).is_ok_and(|stat| rustix::fs::FileType::from_raw_mode(stat.st_mode) == rustix::fs::FileType::Unknown && stat.st_size > 0)
 }
@@ -84,7 +82,7 @@ pub(crate) fn send(socket: &UnixStream, bytes: &[IoSlice<'_>], control: &mut Sen
     rustix::net::sendmsg(socket, bytes, control, SendFlags::NOSIGNAL)
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "macos")]
 pub(crate) fn send(socket: &UnixStream, bytes: &[IoSlice<'_>], control: &mut SendAncillaryBuffer<'_, '_, '_>) -> rustix::io::Result<usize> {
     rustix::net::sockopt::set_socket_nosigpipe(socket, true)?;
     rustix::net::sendmsg(socket, bytes, control, SendFlags::empty())
@@ -103,11 +101,11 @@ pub(crate) const CONTROL_LEN: usize = 64;
 /// 64-bit descriptors, so the data is at most 1030 bytes: 254 descriptors.
 /// One receive on a stream socket takes one message's control data, never
 /// two.
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "macos")]
 pub(crate) const CONTROL_LEN: usize = 1032;
 
 /// The most descriptors one message carries on macOS.
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "macos")]
 pub(crate) const MOST_FDS: usize = 254;
 
 /// Whether a receive brought descriptors no record may carry: TRUNCATED, as
@@ -120,7 +118,7 @@ pub(crate) fn overflowed(truncated: bool, _: usize) -> bool {
 
 /// macOS's room holds every descriptor a message carries, so too many is
 /// counted, not truncated.
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "macos")]
 pub(crate) fn overflowed(truncated: bool, arrived: usize) -> bool {
     truncated || arrived > crate::channel::MAX_FDS
 }
@@ -128,18 +126,5 @@ pub(crate) fn overflowed(truncated: bool, arrived: usize) -> bool {
 /// The flags of a receive.
 #[cfg(target_os = "linux")]
 pub(crate) const RECEIVE_FLAGS: RecvFlags = RecvFlags::CMSG_CLOEXEC;
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "macos")]
 pub(crate) const RECEIVE_FLAGS: RecvFlags = RecvFlags::empty();
-
-/// Make the descriptors a receive brought close-on-exec, where the receive
-/// did not.
-#[cfg(target_os = "linux")]
-pub(crate) fn close_on_exec(_: &[OwnedFd]) {}
-
-/// Setting a flag on a descriptor this process owns cannot fail.
-#[cfg(not(target_os = "linux"))]
-pub(crate) fn close_on_exec(fds: &[OwnedFd]) {
-    for fd in fds {
-        let _ = rustix::io::fcntl_setfd(fd, rustix::io::FdFlags::CLOEXEC);
-    }
-}

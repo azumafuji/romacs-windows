@@ -25,7 +25,7 @@ struct Control([MaybeUninit<u8>; crate::sys::CONTROL_LEN]);
 
 // The macro's room allows for an unaligned buffer; this one is aligned.
 const _: () = assert!(rustix::cmsg_space!(ScmRights(MAX_FDS)) <= std::mem::size_of::<Control>() + std::mem::align_of::<Control>());
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "macos")]
 const _: () = assert!(rustix::cmsg_space!(ScmRights(crate::sys::MOST_FDS)) <= std::mem::size_of::<Control>() + std::mem::align_of::<Control>());
 
 impl Control {
@@ -83,7 +83,8 @@ pub fn send_all(socket: &UnixStream, mut bytes: &[u8], mut fds: &[BorrowedFd<'_>
 /// The socket's own error; `WouldBlock` on a nonblocking socket with
 /// nothing to read; `InvalidData` when the peer sent more descriptors than
 /// fit, after which the connection is unusable: FDS gains none of that
-/// receive's descriptors.
+/// receive's descriptors. On macOS, failure to set close-on-exec also
+/// discards the entire batch and leaves the connection unusable.
 pub fn receive(socket: &UnixStream, buffer: &mut [u8], fds: &mut Vec<OwnedFd>) -> io::Result<usize> {
     let mut space = Control::new();
     let mut control = RecvAncillaryBuffer::new(&mut space.0);
@@ -94,11 +95,14 @@ pub fn receive(socket: &UnixStream, buffer: &mut [u8], fds: &mut Vec<OwnedFd>) -
         RecvAncillaryMessage::ScmRights(rights) => Some(rights),
         _ => None,
     }).flatten().collect();
-    crate::sys::close_on_exec(&arrived);
     // Some descriptors were discarded, or more came than records carry:
     // which ones the records meant is lost. Dropping ARRIVED closes them.
     if crate::sys::overflowed(received.flags.contains(ReturnFlags::CTRUNC), arrived.len()) {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "the peer sent more descriptors than one receive carries"));
+    }
+    #[cfg(target_os = "macos")]
+    for fd in &arrived {
+        rustix::io::fcntl_setfd(fd, rustix::io::FdFlags::CLOEXEC)?;
     }
     fds.extend(arrived);
     Ok(received.bytes)
@@ -179,7 +183,7 @@ mod tests {
     /// A peer that sends more descriptors than records carry, up to the
     /// most one message holds. (No system but Linux sends credentials to
     /// overflow the buffer with.) Every one that arrived is closed again.
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "macos")]
     #[test]
     fn truncated_descriptors_are_an_error_and_none_is_kept() {
         for count in [MAX_FDS + 1, 2 * MAX_FDS, 32, crate::sys::MOST_FDS] {
@@ -199,7 +203,7 @@ mod tests {
 
     /// How many of this process's open descriptors are SOCKET, read from
     /// /dev/fd by inode, so that other tests' descriptors do not count.
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "macos")]
     fn open_copies(socket: &UnixStream) -> usize {
         use std::os::fd::AsRawFd;
         use std::os::unix::fs::MetadataExt;
