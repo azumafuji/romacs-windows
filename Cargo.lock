@@ -3345,9 +3345,9 @@ version = "0.2.0"
 dependencies = [
  "base64 0.22.1",
  "image",
- "libc",
  "romacs-display-protocol",
  "romacs-imaging",
+ "rustix",
  "serde_json",
  "sha2",
  "tempfile",
