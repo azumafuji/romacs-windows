@@ -16,8 +16,9 @@ pub(super) struct OpenFile {
 }
 
 impl OpenFile {
-    pub(super) fn enter<'b>(m: &mut Mx<'_, 'b, Vm>, mut gc: Gc<'_, 'b>, path: &Path, compiled: bool, explicit: bool) -> Result<(Self, forms::Input)> {
-        let (named, path) = m.leaf(path, Vm::admitted_load)?;
+    pub(super) fn enter<'b>(m: &mut Mx<'_, 'b, Vm>, mut gc: Gc<'_, 'b>, path: &Path, compiled: bool, explicit: bool) -> Result<forms::Admission<(Self, forms::Input)>> {
+        let (named, path, busy) = m.leaf(path, Vm::admitted_load)?;
+        if let Some(id) = busy { return Ok(forms::Admission::Busy(id)); }
         let (artifact, source) = m.leaf((path.as_path(), compiled), Vm::load_input)?;
         let (values, scope) = m.leaf(named.as_str(), |vm, named| Ok::<_, String>((vm.load_values(named)?, vm.open_detached_scope())))?;
         let (outer, history) = m.leaf((), |vm, ()| (vm.mutator.dynamic.len(), vm.slot("current-load-list")));
@@ -29,7 +30,7 @@ impl OpenFile {
         };
         m.leaf(values, Vm::drop_frame);
         match bound {
-            Ok(input) => Ok((file, input)),
+            Ok(input) => Ok(forms::Admission::Ready((file, input))),
             Err(error) => {
                 crate::threaded::unwind_to(m, gc, outer);
                 if compiled_file { Self::pop_path(m); }

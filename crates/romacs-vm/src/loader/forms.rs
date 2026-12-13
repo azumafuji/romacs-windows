@@ -4,6 +4,12 @@ use super::{Primitive, OpenFile, toplevel::Cursor, Value, Gc, Mx, Out, Path, Res
 use crate::compiled_lisp::Compiled;
 use std::sync::Arc;
 
+/// A peer can own the resolved path even if it used another name.
+pub(crate) enum Admission<T> {
+    Ready(T),
+    Busy(usize),
+}
+
 pub(super) enum Input {
     Source(Vec<u8>),
     Compiled(Box<Compiled>, Arc<Vec<usize>>),
@@ -210,10 +216,10 @@ const MATCH: usize = 2;
 
 /// A recursive require in the same turn borrows its outer claim. A
 /// waiter already holds its handoff, even on a cache hit or open error.
-fn start<'b>(m: &mut Mx<'_, 'b, Vm>, gc: Gc<'_, 'b>, args: &RootFrame, out: Out<'_>, p: Primitive) -> Result<Option<Pending>> {
+fn start<'b>(m: &mut Mx<'_, 'b, Vm>, gc: Gc<'_, 'b>, args: &RootFrame, out: Out<'_>, p: Primitive) -> Result<Admission<Option<Pending>>> {
     let mut result = open_file(m, gc, args, out, p);
     if p == Primitive::Require {
-        let loading = matches!(result, Ok(Some(_)));
+        let loading = matches!(result, Ok(Admission::Ready(Some(_))));
         let feature = m.leaf((args, loading), |vm, (args, loading)| {
             let slot = vm.feature_slot(*vm.rooted_values(args).first()?)?;
             if vm.mutator_rest.walks.iter().any(|walk| walk.file.as_ref().is_some_and(|f| f.feature == Some(slot))) {
@@ -222,12 +228,15 @@ fn start<'b>(m: &mut Mx<'_, 'b, Vm>, gc: Gc<'_, 'b>, args: &RootFrame, out: Out<
             vm.feature_loading(slot, loading);
             Some(slot)
         });
-        if let Ok(Some(pending)) = &mut result { pending.feature = feature; }
+        if let Ok(Admission::Ready(Some(pending))) = &mut result { pending.feature = feature; }
+    }
+    if let Ok(Admission::Ready(Some(pending))) = &result {
+        m.leaf(pending.file.report, |vm, file| vm.file_loading(file, true));
     }
     result
 }
 
-fn open_file<'b>(m: &mut Mx<'_, 'b, Vm>, mut gc: Gc<'_, 'b>, args: &RootFrame, out: Out<'_>, p: Primitive) -> Result<Option<Pending>> {
+fn open_file<'b>(m: &mut Mx<'_, 'b, Vm>, mut gc: Gc<'_, 'b>, args: &RootFrame, out: Out<'_>, p: Primitive) -> Result<Admission<Option<Pending>>> {
     let (queue, target) = if p == Primitive::Load {
         (None, m.leaf(args, Vm::load_target))
     } else {
@@ -235,7 +244,7 @@ fn open_file<'b>(m: &mut Mx<'_, 'b, Vm>, mut gc: Gc<'_, 'b>, args: &RootFrame, o
         let target = m.leaf((args, out, auto), |vm, (args, out, auto)| {
             if auto { vm.autoload_target(args, out) } else { vm.require_target(args, out) }
         })?;
-        let Some((file, noerror, suffix)) = target else { return Ok(None) };
+        let Some((file, noerror, suffix)) = target else { return Ok(Admission::Ready(None)) };
         let (mark, target) = m.leaf((file, noerror, suffix, out.0), |vm, (file, noerror, suffix, scratch)| {
             let [file] = vm.release_frame(file);
             let (mark, saved) = vm.enter_autoload_queue()?;
@@ -251,14 +260,18 @@ fn open_file<'b>(m: &mut Mx<'_, 'b, Vm>, mut gc: Gc<'_, 'b>, args: &RootFrame, o
         None => Ok(None),
     });
     let (open, input) = match opened {
-        Ok(Some(pair)) => pair,
+        Ok(Some(Admission::Ready(pair))) => pair,
+        Ok(Some(Admission::Busy(id))) => {
+            finish_queue(m, gc, queue, out, Ok(()))?;
+            return Ok(Admission::Busy(id));
+        }
         other => {
             finish_queue(m, gc, queue, out, other.map(drop))?;
-            return Ok(None);
+            return Ok(Admission::Ready(None));
         }
     };
     let file = File::new(m, &open.path, input);
-    Ok(Some(Pending { open, file, current: None, queue, feature: None }))
+    Ok(Admission::Ready(Some(Pending { open, file, current: None, queue, feature: None })))
 }
 
 fn finish_queue<'b>(m: &mut Mx<'_, 'b, Vm>, gc: Gc<'_, 'b>, queue: Option<Queue>, out: Out<'_>, result: Result<()>) -> Result<()> {
@@ -272,7 +285,7 @@ fn finish_queue<'b>(m: &mut Mx<'_, 'b, Vm>, gc: Gc<'_, 'b>, queue: Option<Queue>
     Ok(())
 }
 
-pub(crate) fn prepare<'b>(m: &mut Mx<'_, 'b, Vm>, mut gc: Gc<'_, 'b>, args: &RootFrame, out: Out<'_>, p: Primitive, resume: Option<bool>) -> Result<Option<(usize, RootFrame)>> {
+pub(crate) fn prepare<'b>(m: &mut Mx<'_, 'b, Vm>, mut gc: Gc<'_, 'b>, args: &RootFrame, out: Out<'_>, p: Primitive, resume: Option<bool>) -> Result<Admission<Option<(usize, RootFrame)>>> {
     let (mut pending, argc, mut cursor) = if resume.is_some() {
         let pending = Pending::resume_file(m)?;
         let argc = m.leaf((args, out.0, pending.queue.is_some()), |vm, (args, scratch, queued)| {
@@ -282,7 +295,11 @@ pub(crate) fn prepare<'b>(m: &mut Mx<'_, 'b, Vm>, mut gc: Gc<'_, 'b>, args: &Roo
         });
         (pending, argc, Cursor::restore(m, args)?)
     } else {
-        let Some(pending) = start(m, gc.by_ref(), args, out, p)? else { return Ok(None) };
+        let pending = match start(m, gc.by_ref(), args, out, p)? {
+            Admission::Ready(Some(pending)) => pending,
+            Admission::Ready(None) => return Ok(Admission::Ready(None)),
+            Admission::Busy(id) => return Ok(Admission::Busy(id)),
+        };
         (pending, m.leaf(args, |vm, args| vm.rooted_values(args).len()), Cursor::default())
     };
     // A resumed form only visits the saved progn tails. Its outer
@@ -293,7 +310,7 @@ pub(crate) fn prepare<'b>(m: &mut Mx<'_, 'b, Vm>, mut gc: Gc<'_, 'b>, args: &Roo
         Some(true) => Err("nonlocal exit".into()),
     };
     let result = loop {
-        if let Ok(Some(entry)) = next { return pending.save(m, cursor, args, argc, entry, out); }
+        if let Ok(Some(entry)) = next { return pending.save(m, cursor, args, argc, entry, out).map(Admission::Ready); }
         cursor.close(m);
         if pending.current.is_none() { break next.map(drop); }
         if let Err(error) = pending.finish(m, next.map(drop)) { break Err(error); }
@@ -303,6 +320,7 @@ pub(crate) fn prepare<'b>(m: &mut Mx<'_, 'b, Vm>, mut gc: Gc<'_, 'b>, args: &Roo
     let completion = pending.queue.map(|queue| (queue, pending.open.path.clone()));
     let left = pending.open.leave(m, gc.by_ref(), result);
     let result = finish_queue(m, gc, pending.queue, out, left);
+    m.leaf(pending.file.report, release_file);
     if let Some(slot) = pending.feature {
         m.leaf(slot, |vm, slot| vm.feature_loading(slot, false));
     }
@@ -319,5 +337,13 @@ pub(crate) fn prepare<'b>(m: &mut Mx<'_, 'b, Vm>, mut gc: Gc<'_, 'b>, args: &Roo
             None => m.leaf(out, |vm, out| vm.set_rooted(out.0, out.1, Value::TRUE)),
         }
     }
-    Ok(None)
+    Ok(Admission::Ready(None))
+}
+
+/// An inner load borrows the outer claim. A handoff that resolved to
+/// another file, or needed no load at all, has no walk left to keep it.
+pub(crate) fn release_file(vm: &mut Vm, id: usize) {
+    if !vm.mutator_rest.walks.iter().any(|w| w.file.as_ref().is_some_and(|p| p.file.report == id)) {
+        vm.file_loading(id, false);
+    }
 }

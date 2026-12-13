@@ -82,7 +82,7 @@ impl Vm {
     }
     /// GNU `Findirect_function (FUNNAME, Qnil)`: the end of the alias chain,
     /// a macro reconstructed as `(macro . F)` from VM2's slot flag.
-    fn autoload_indirect(&mut self, funname: Value) -> Result<Value> {
+    pub(super) fn autoload_indirect(&mut self, funname: Value) -> Result<Value> {
         let mut v = funname;
         let mut steps = 0;
         while v.tag() == 7 && v != Value::UNBOUND && v != Value::NIL {

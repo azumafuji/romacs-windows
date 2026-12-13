@@ -24,6 +24,8 @@ pub enum ClaimKey {
     Buffer(BufferId),
     /// A feature being required, by symbol slot.
     Feature(usize),
+    /// A canonical library path, by its index in the VM's load report.
+    File(usize),
 }
 
 /// What a turn waits on when it gives the core back.

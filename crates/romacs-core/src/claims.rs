@@ -1,4 +1,4 @@
-//! Buffer and feature claims: one holder per key, the others queued in
+//! Buffer, feature and file claims: one holder per key, the others queued in
 //! the order they asked (`CORE-SEAM.md` §3, step 4).
 
 use std::collections::{BTreeMap, VecDeque};
@@ -47,6 +47,14 @@ impl Claims {
             queued: VecDeque::new(),
         });
         claim.holder == turn
+    }
+
+    /// Only files being loaded, independent of the number of buffers
+    /// claimed or libraries loaded previously.
+    pub fn loading_files(&self) -> impl Iterator<Item = (usize, TurnId)> + '_ {
+        self.held.range(ClaimKey::File(0)..=ClaimKey::File(usize::MAX)).filter_map(|(key, claim)| {
+            if let ClaimKey::File(id) = key { Some((*id, claim.holder)) } else { None }
+        })
     }
 
     /// Whether no key is claimed.

@@ -38,7 +38,7 @@ pub(super) struct Loader {
     active: Vec<PathBuf>,
     /// Every file a step was entered in, once, in first-step order.
     pub(super) files: Vec<PathBuf>,
-    /// The steps entered and not yet finished, outermost first.
+    /// Steps still in progress, in entry order across turns.
     entered: Vec<Entered>,
     /// Steps entered so far: the next one's token.
     tokens: usize,
@@ -574,7 +574,7 @@ impl Vm {
     /// found it, expanded but not resolved through symlinks (`hist_file_name`,
     /// lread.c:1452): that name is `load-file-name`, its `load-history` entry and
     /// the after-load argument. The canonical path detects recursion and reads.
-    fn admitted_load(&mut self, path: &Path) -> Result<(String, PathBuf)> {
+    fn admitted_load(&mut self, path: &Path) -> Result<(String, PathBuf, Option<usize>)> {
         if path.extension().is_some_and(|s| s == "elc") {
             return Err("compiled .elc input is not supported".into());
         }
@@ -597,7 +597,8 @@ impl Vm {
             self.mutator.propagated_escape = Some(threaded::Escape::Signal(condition, data));
             return Err(format!("Recursive load: {}", path.display()));
         }
-        Ok((named, path))
+        let busy = self.loading_file(&path);
+        Ok((named, path, busy))
     }
     /// The compiled form of PATH to load, recorded in a compile process,
     /// with the route the load takes (`compiled_lisp::Route`).
@@ -869,7 +870,9 @@ pub(crate) fn load_discarding<'b>(m: &mut Mx<'_, 'b, Vm>, gc: Gc<'_, 'b>, path: 
 /// detached scope of the macro record: what it expands is no part of a
 /// compile that triggered it.
 fn load_file<'b>(m: &mut Mx<'_, 'b, Vm>, mut gc: Gc<'_, 'b>, path: &Path, compiled: bool, explicit: bool, out: Out<'_>) -> Result<()> {
-    let (file, input) = OpenFile::enter(m, gc.by_ref(), path, compiled, explicit)?;
+    let forms::Admission::Ready((file, input)) = OpenFile::enter(m, gc.by_ref(), path, compiled, explicit)? else {
+        return Err("Another turn is loading this file".into());
+    };
     let result = forms::run(m, gc.by_ref(), &file.path, input, file.history, out);
     file.leave(m, gc, result)
 }

@@ -45,7 +45,7 @@ pub(crate) struct TurnClaims {
 }
 
 impl TurnClaims {
-    /// One wait graph includes both kinds of resource. The youngest
+    /// One wait graph includes buffer, feature and file claims. The youngest
     /// turn in a cycle signals on retry and releases its claims on unwind.
     fn enqueue(&mut self, key: ClaimKey, turn: TurnId) -> bool {
         let _ = self.claims.claim(key, turn);
@@ -234,22 +234,48 @@ impl Vm {
         Err(Fault::Signal(self.known_symbol(crate::known::Known::BufferLockCycle), data))
     }
 
+    pub(crate) fn wait_for_file(&mut self, file: usize) -> Result<(), Fault> {
+        let turn = self.turn_claims.running.filter(|_| self.turn_blocks_at().is_none())
+            .ok_or_else(|| Fault::Error("Another turn is loading this file".into()))?;
+        if self.turn_claims.enqueue(ClaimKey::File(file), turn) { return Ok(()); }
+        Err(self.file_cycle(file))
+    }
+
+    fn file_cycle(&mut self, file: usize) -> Fault {
+        let name = self.loader.files[file].to_string_lossy().into_owned();
+        let Ok(value) = self.literal(&crate::Form::String(name.clone())) else { return Fault::Error(name) };
+        let data = self.list_value(&[value]);
+        Fault::Signal(self.known_symbol(crate::known::Known::BufferLockCycle), data)
+    }
+
     /// Quit can be caught by a command which waits again. Withdraw it
     /// immediately and pass on any feature granted before the quit.
-    fn abandon_claim(&mut self, saved: &[Value]) {
+    fn abandon_claim(&mut self) {
         let Some(turn) = self.turn_claims.running else { return };
         self.turn_claims.claims.withdraw(turn);
         self.turn_claims.cycled.remove(&turn);
-        if saved[0] == Value::NIL && let Some(slot) = self.feature_slot(saved[2]) {
-            self.feature_loading(slot, false);
-        }
     }
 
     /// The first protected request opens a claim. Its last return or
     /// escape hands it on after the undo queue and file bindings close.
     pub(crate) fn feature_loading(&mut self, slot: usize, active: bool) {
         let Some(turn) = self.turn_claims.running else { return };
-        let key = ClaimKey::Feature(slot);
+        self.loading_claim(ClaimKey::Feature(slot), turn, active);
+    }
+
+    pub(crate) fn loading_file(&self, path: &std::path::Path) -> Option<usize> {
+        self.turn_claims.claims.loading_files().find_map(|(id, owner)| {
+            (Some(owner) != self.turn_claims.running && self.loader.files[id] == path).then_some(id)
+        })
+    }
+
+    pub(crate) fn file_loading(&mut self, file: usize, active: bool) {
+        if let Some(turn) = self.turn_claims.running {
+            self.loading_claim(ClaimKey::File(file), turn, active);
+        }
+    }
+
+    fn loading_claim(&mut self, key: ClaimKey, turn: TurnId, active: bool) {
         if active {
             let granted = self.turn_claims.claims.grant(key, turn);
             debug_assert!(granted);
@@ -290,12 +316,37 @@ pub(crate) fn park_for_claim(buffer: u64, written: u64, target: Value, args: &[V
     Step::Park { wait: Box::new(crate::quit::WaitRecord::claim(ClaimKey::Buffer(BufferId(buffer)))), then: claimed, saved }
 }
 
-/// A require retry has no buffer to validate. Preserve its original
-/// arguments through the same continuation used by buffer writes.
-pub(crate) fn park_for_feature(slot: usize, target: Value, args: &[Value]) -> Step {
-    let mut saved = vec![Value::NIL, target];
-    saved.extend_from_slice(args);
-    Step::Park { wait: Box::new(crate::quit::WaitRecord::claim(ClaimKey::Feature(slot))), then: claimed, saved }
+/// A load claim retries in the existing loader activation. The last
+/// register records a resolved file id, or nil for a feature claim.
+pub(crate) fn park_for_load(key: ClaimKey, mut saved: Vec<Value>) -> Step {
+    let file = match key {
+        ClaimKey::File(file) => {
+            let Ok(id) = Value::integer(file as i64) else { unreachable!("file index fits a fixnum") };
+            id
+        }
+        ClaimKey::Feature(_) => Value::NIL,
+        ClaimKey::Buffer(_) => unreachable!("a loader waits for a feature or a file"),
+    };
+    saved.push(file);
+    Step::Park { wait: Box::new(crate::quit::WaitRecord::claim(key)), then: load_ready, saved }
+}
+
+fn load_ready(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
+    let file = saved.last().and_then(|v| v.integer_value()).map(|n| n as usize);
+    let vm = cx.vm_mut();
+    if vm.poll_quit().is_err() {
+        vm.abandon_claim();
+        if let Some(id) = file {
+            vm.file_loading(id, false);
+        } else if let Some(slot) = vm.feature_slot(saved[0]) {
+            vm.feature_loading(slot, false);
+        }
+        return Err(Fault::Escape);
+    }
+    if let Some(file) = file && vm.turn_claims.running.is_some_and(|id| vm.turn_claims.cycled.remove(&id)) {
+        return Err(vm.file_cycle(file));
+    }
+    Ok(Step::RetryLoad)
 }
 
 /// The claim is the turn's, or a C-g quits it: the primitive runs again,
@@ -303,11 +354,11 @@ pub(crate) fn park_for_feature(slot: usize, target: Value, args: &[Value]) -> St
 /// as writing a killed buffer does: the retry never lands in another.
 fn claimed(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
     if cx.vm_mut().poll_quit().is_err() {
-        cx.vm_mut().abandon_claim(saved);
+        cx.vm_mut().abandon_claim();
         return Err(Fault::Escape);
     }
     let written = saved[0].integer_value().and_then(|id| u64::try_from(id).ok());
-    if saved[0] != Value::NIL && !written.is_some_and(|id| cx.vm_mut().buffer_with_id_live(id)) {
+    if !written.is_some_and(|id| cx.vm_mut().buffer_with_id_live(id)) {
         return Err(Fault::Error("Selecting deleted buffer".into()));
     }
     Ok(Step::Call { f: saved[1], args: saved[2..].to_vec(), then: crate::prim::prims::returned, saved: Vec::new() })

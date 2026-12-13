@@ -2051,24 +2051,27 @@ fn the_younger_load_unwinds_a_cycle_between_a_buffer_and_a_feature() {
         r#"(t-cycle cycle "ab")"#);
 }
 
-fn cancel_feature_waiter(handed: bool) {
+fn cancel_load_waiter(handed: bool, file: bool) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("t-cancel.el");
     let mut vm = bootstrap(true, true, 0);
     std::fs::write(&path, "(sleep-for 0.02) (provide 't-cancel)").unwrap();
     let load = format!("(require 't-cancel {:?})", path.to_str().unwrap());
-    let a = vm.run_turn(TurnId(71), &load).unwrap();
+    let owner = if file { format!("(load {:?} nil t)", path.to_str().unwrap()) } else { load.clone() };
+    let a = vm.run_turn(TurnId(71), &owner).unwrap();
     let b = vm.run_turn(TurnId(72), &format!("(condition-case nil {load} (quit (sleep-for 0.02)))")).unwrap();
     let c = vm.run_turn(TurnId(73), &load).unwrap();
-    assert!(matches!((b,c), (Step::Waiting(Wait::Claim(_)), Step::Waiting(Wait::Claim(_)))));
+    let Step::Waiting(Wait::Claim(expected)) = b else { panic!("expected a load claim") };
+    assert!(matches!((file, expected), (true, ClaimKey::File(_)) | (false, ClaimKey::Feature(_))));
+    assert_eq!(c, Step::Waiting(Wait::Claim(expected)));
     if handed {
         finish(&mut vm, TurnId(71), a.clone());
-        assert!(matches!(vm.take_handed_turns()[..], [(TurnId(72), ClaimKey::Feature(_))]));
+        assert_eq!(vm.take_handed_turns(), [(TurnId(72), expected)]);
     }
     let later = vm.resume_turn(TurnId(72), Woke::Quit).unwrap();
     assert!(matches!(later, Step::Waiting(Wait::Poll { .. })));
     if !handed { finish(&mut vm, TurnId(71), a); }
-    let [(id, key)] = vm.take_handed_turns()[..] else { panic!("hand the feature to the third turn") };
+    let [(id, key)] = vm.take_handed_turns()[..] else { panic!("hand the claim to the third turn") };
     assert_eq!(id, TurnId(73));
     assert_eq!(vm.resume_turn(id, Woke::Claimed(key)).unwrap(), Step::Done);
     finish(&mut vm, TurnId(72), later);
@@ -2076,10 +2079,16 @@ fn cancel_feature_waiter(handed: bool) {
 }
 
 #[test]
-fn cancelling_a_feature_waiter_that_catches_quit_leaves_the_queue() { cancel_feature_waiter(false); }
+fn cancelling_a_feature_waiter_that_catches_quit_leaves_the_queue() { cancel_load_waiter(false, false); }
 
 #[test]
-fn cancelling_a_feature_waiter_after_handoff_passes_the_claim_on() { cancel_feature_waiter(true); }
+fn cancelling_a_feature_waiter_after_handoff_passes_the_claim_on() { cancel_load_waiter(true, false); }
+
+#[test]
+fn cancelling_a_file_waiter_that_catches_quit_leaves_the_queue() { cancel_load_waiter(false, true); }
+
+#[test]
+fn cancelling_a_file_waiter_after_handoff_passes_the_claim_on() { cancel_load_waiter(true, true); }
 
 #[test]
 fn a_feature_wait_closing_a_cycle_names_the_feature() {
@@ -2195,4 +2204,78 @@ fn cancelling_an_implicit_autoload_restores_the_original_for_a_retry() {
     assert!(matches!(second, Step::Waiting(_)));
     finish(&mut vm, TurnId(95), second);
     assert_eq!(text(&mut vm, "(list t-runs t-result)"), "(2 2)");
+}
+
+/// Peer autoload and require names can differ while the source is one
+/// file. A successful load satisfies both, a failed one leaves a retry.
+fn sharing_a_library(peer: &str, abort: bool, result: &str) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("t-shared.el");
+    let alias = dir.path().join("t-alias.el");
+    std::os::unix::fs::symlink(&path, &alias).unwrap();
+    std::fs::write(&path, "(setq t-runs (1+ t-runs))
+        (when (= t-runs 1) (sleep-for 0.02))
+        (defun t-auto (x) (list x t-runs))
+        (provide 't-peer) (provide 't-owner)").unwrap();
+    let mut vm = bootstrap(true, true, 0);
+    text(&mut vm, &format!("(progn (setq t-runs 0 t-observed nil t-path {:?})
+        (autoload 't-auto {:?}))", alias.to_str().unwrap(), alias.with_extension("").to_str().unwrap()));
+    let load = format!("(condition-case nil (require 't-owner {:?}) (quit nil))", path.to_str().unwrap());
+    let a = vm.run_turn(TurnId(101), &load).unwrap();
+    assert!(matches!(a, Step::Waiting(Wait::Poll { .. })));
+    let b = vm.run_turn(TurnId(102), &format!("(setq t-observed {peer})")).unwrap();
+    assert_eq!(text(&mut vm, "(list t-runs t-observed)"), "(1 nil)", "{b:?}");
+    assert!(matches!(b, Step::Waiting(Wait::Claim(_))));
+    text(&mut vm, "(garbage-collect)");
+    if abort {
+        assert_eq!(vm.resume_turn(TurnId(101), Woke::Quit).unwrap(), Step::Done);
+    } else {
+        finish(&mut vm, TurnId(101), a);
+    }
+    let [(TurnId(102), key)] = vm.take_handed_turns()[..] else { panic!("file handed to waiter") };
+    assert_eq!(vm.resume_turn(TurnId(102), Woke::Claimed(key)).unwrap(), Step::Done);
+    assert_eq!(text(&mut vm, "(list t-runs t-observed (romacs--loads-in-progress))"), result);
+}
+
+#[test]
+fn an_autoload_waits_for_a_peer_loading_the_same_file() {
+    sharing_a_library("(t-auto 'once)", false, "(1 (once 1) nil)");
+    sharing_a_library("(t-auto 'retry)", true, "(2 (retry 2) nil)");
+}
+
+#[test]
+fn requiring_a_second_feature_waits_for_a_peer_loading_the_same_file() {
+    sharing_a_library("(require 't-peer t-path)", false, "(1 t-peer nil)");
+    sharing_a_library("(require 't-peer t-path)", true, "(2 t-peer nil)");
+}
+
+#[test]
+fn an_explicit_load_waits_for_a_peer_loading_the_same_file_then_loads_again() {
+    sharing_a_library("(load t-path nil t)", false, "(2 t nil)");
+}
+
+#[test]
+fn the_first_macro_after_file_handoff_expands_at_the_callers_depth() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("t-depth.el");
+    std::fs::write(&path, "(t-reach) (sleep-for 0.02) (t-reach)").unwrap();
+    let mut vm = bootstrap(true, true, 0);
+    text(&mut vm, "(progn
+      (defvar t-n 0) (defvar t-depths nil)
+      (defun t-deep (n) (setq t-n n) (t-deep (1+ n)))
+      (defmacro t-reach ()
+        (let ((max-lisp-eval-depth 200))
+          (condition-case nil (t-deep 0)
+            (excessive-lisp-nesting (push t-n t-depths)))) nil))");
+    let run = format!("(load {:?} nil t)", path.to_str().unwrap());
+    let a = vm.run_turn(TurnId(103), &run).unwrap();
+    let b = vm.run_turn(TurnId(104), &run).unwrap();
+    assert!(matches!(b, Step::Waiting(Wait::Claim(ClaimKey::File(_)))));
+    finish(&mut vm, TurnId(103), a);
+    let [(TurnId(104), key)] = vm.take_handed_turns()[..] else { panic!("no file handoff") };
+    let b = vm.resume_turn(TurnId(104), Woke::Claimed(key)).unwrap();
+    assert!(matches!(b, Step::Waiting(Wait::Poll { .. })));
+    finish(&mut vm, TurnId(104), b);
+    let depths = text(&mut vm, "t-depths");
+    assert_eq!(text(&mut vm, "(and (= 4 (length t-depths)) (apply '= t-depths))"), "t", "{depths}");
 }

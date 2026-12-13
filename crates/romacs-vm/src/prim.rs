@@ -118,6 +118,7 @@ pub(crate) enum Step {
     Safepoint,
     /// Continue a top-level walk under a fresh collection permission.
     ResumeLoad { unwinding: bool },
+    RetryLoad,
     /// Return this value from the primitive.
     Done(Value),
     /// Establish non-unwinding signal handlers for the dynamic extent of BODY.
@@ -3035,7 +3036,7 @@ mod tests {
             Body::Reader(_) => unreachable!("the arity fixtures declare no reading primitive"),
             Body::Call(f) => match f(&mut cx, args)? {
                 Step::Done(v) => Ok(v),
-                Step::Call { .. } | Step::Protected { .. } | Step::Again { .. } | Step::Handle { .. } | Step::Park { .. } | Step::Collect | Step::CollectIdle | Step::Safepoint | Step::ResumeLoad { .. } => panic!("expected immediate test result"),
+                Step::Call { .. } | Step::Protected { .. } | Step::Again { .. } | Step::Handle { .. } | Step::Park { .. } | Step::Collect | Step::CollectIdle | Step::Safepoint | Step::ResumeLoad { .. } | Step::RetryLoad => panic!("expected immediate test result"),
             },
         }
     }

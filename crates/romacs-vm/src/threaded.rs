@@ -3726,7 +3726,7 @@ enum Continue<'x> {
     /// A reading generated primitive (`read_body`): at the instruction, the
     /// primitive on the ARGC arguments at register offset START.
     Read(Box<(Pc<'x>, Imm, usize, usize)>),
-    ResumeLoad(bool),
+    ResumeLoad(Option<bool>),
     /// A call retried at the instruction (`retry`): the function rooted at
     /// the frame's first index, the START and ARGC arguments, and whether
     /// the call came from a continuation's activation.
@@ -4020,7 +4020,8 @@ fn take_step<'x>(
             leave_native(e);
             return Continue::CollectIdle(pc);
         }
-        Ok(prim::Step::ResumeLoad { unwinding }) => return Continue::ResumeLoad(unwinding),
+        Ok(prim::Step::ResumeLoad { unwinding }) => return Continue::ResumeLoad(Some(unwinding)),
+        Ok(prim::Step::RetryLoad) => return Continue::ResumeLoad(None),
         Ok(prim::Step::Safepoint) => {
             leave_native(e);
             e.set_reg(pc.a(), Value::NIL);
