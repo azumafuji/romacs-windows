@@ -190,7 +190,7 @@ pub(crate) static C_SPECIALS: &[CVariable] = &[
     CVariable { name: "display-raw-bytes-as-hex", gnu: "xdisp.c:39451", kind: Kind::Bool(false) },
     CVariable { name: "double-click-fuzz", gnu: "keyboard.c:13909", kind: Kind::Int(3) },
     CVariable { name: "double-click-time", gnu: "keyboard.c:13899", kind: Kind::Lisp(Init::Fixnum(500)) },
-    CVariable { name: "dynamic-library-suffixes", gnu: "lread.c:5603", kind: Kind::Lisp(Init::List(&[Init::Str(".so"), Init::Str("")])) },
+    CVariable { name: "dynamic-library-suffixes", gnu: "lread.c:5603", kind: Kind::Lisp(Init::List(if cfg!(windows) { &[Init::Str(".dll"), Init::Str("")] } else { &[Init::Str(".so"), Init::Str("")] })) },
     CVariable { name: "echo-keystrokes", gnu: "keyboard.c:13880", kind: Kind::Lisp(Init::Fixnum(1)) },
     CVariable { name: "echo-keystrokes-help", gnu: "keyboard.c:13886", kind: Kind::Bool(true) },
     CVariable { name: "ebrowse-program-name", gnu: "callproc.c:2218", kind: Kind::Lisp(Init::Str("ebrowse")) },

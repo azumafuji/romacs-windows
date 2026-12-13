@@ -28,9 +28,10 @@ pub(crate) struct Language(tree_sitter::Language);
 /// A grammar library, open for the rest of the session: GNU never closes
 /// one, even when its symbol is missing.
 #[derive(Clone, Copy)]
-pub(crate) struct Library(&'static libloading::os::unix::Library);
+pub(crate) struct Library(&'static crate::foreign::native::Library);
 
 /// dynlib_open (`RTLD_LAZY | RTLD_GLOBAL`): the library, or dlerror's message.
+#[cfg(unix)]
 pub(crate) fn open_library(path: &[u8]) -> Result<Library, String> {
     use libloading::os::unix::{Library as Dl, RTLD_GLOBAL, RTLD_LAZY};
     use std::os::unix::ffi::OsStrExt;
@@ -45,6 +46,14 @@ pub(crate) fn open_library(path: &[u8]) -> Result<Library, String> {
     }
 }
 
+/// dynlib_open on Windows: the grammar library at PATH, found as a foreign
+/// library is (`foreign::native::load`: never through the current folder
+/// or PATH), or what was found, in words.
+#[cfg(windows)]
+pub(crate) fn open_library(path: &[u8]) -> Result<Library, String> {
+    crate::foreign::native::load(path).map(|library| Library(Box::leak(Box::new(library))))
+}
+
 /// dynlib_open of each name GNU tries for STEMS, in its order: the
 /// first library that opens and its file name, else None with every
 /// attempt's message in ERRORS.
@@ -55,11 +64,14 @@ pub(crate) fn open_first(stems: &[Vec<u8>], suffixes: &[Vec<u8>], errors: &mut V
             let mut plain = stem.clone();
             plain.extend_from_slice(suffix);
             let mut candidates = vec![plain.clone()];
-            for version in (MIN_ABI_VERSION..=ABI_VERSION).rev() {
-                candidates.push([&plain[..], format!(".{version}.0").as_bytes()].concat());
+            // A shared object's versions: GNU on Windows tries the plain name alone.
+            if cfg!(unix) {
+                for version in (MIN_ABI_VERSION..=ABI_VERSION).rev() {
+                    candidates.push([&plain[..], format!(".{version}.0").as_bytes()].concat());
+                }
+                candidates.push([&plain[..], b".0"].concat());
+                candidates.push([&plain[..], b".0.0"].concat());
             }
-            candidates.push([&plain[..], b".0"].concat());
-            candidates.push([&plain[..], b".0.0"].concat());
             for candidate in candidates {
                 match open_library(&candidate) {
                     Ok(handle) => return Some((handle, candidate)),
@@ -80,11 +92,17 @@ pub(crate) fn language_symbol(library: Library, name: &[u8]) -> Result<(Language
     let symbol: *mut std::ffi::c_void = match unsafe { library.0.get::<*mut std::ffi::c_void>(name.as_bytes_with_nul()) } {
         Ok(symbol) => *symbol,
         Err(libloading::Error::DlSymUnknown) => std::ptr::null_mut(),
+        // Windows: "the procedure could not be found" (127).
+        #[cfg(windows)]
+        Err(error) if crate::foreign::native::os_code(&error) == Some(127) => std::ptr::null_mut(),
         Err(error) => return Err(error.to_string()),
     };
     if symbol.is_null() {
         return Err(format!("undefined symbol: {}", name.to_string_lossy()));
     }
+    // Windows: a forwarded export's code is in another module than the grammar library's, kept too.
+    #[cfg(windows)]
+    crate::foreign::native::keep(symbol.expose_provenance())?;
     let filename = library_file(symbol);
     // SAFETY: a grammar library's `tree_sitter_LANG' takes nothing and
     // returns its static TSLanguage, and the library is never closed.
@@ -94,6 +112,7 @@ pub(crate) fn language_symbol(library: Library, name: &[u8]) -> Result<(Language
 
 /// The file of the loaded library holding ADDRESS (dladdr, which
 /// libloading lacks).
+#[cfg(unix)]
 fn library_file(address: *const std::ffi::c_void) -> Option<String> {
     let mut info = std::mem::MaybeUninit::<libc::Dl_info>::zeroed();
     // SAFETY: dladdr fills INFO when it returns nonzero; its file name is
@@ -103,6 +122,27 @@ fn library_file(address: *const std::ffi::c_void) -> Option<String> {
         let name = info.assume_init().dli_fname;
         (!name.is_null()).then(|| CStr::from_ptr(name).to_string_lossy().into_owned())
     }
+}
+
+/// Windows: the file of the loaded module holding ADDRESS, as Lisp names
+/// files (`host::lisp_name`), as text as Linux's is; None when its name is
+/// no text (a lone surrogate, which Windows names may hold): as text it
+/// would be another file's name, and Lisp is given it to open.
+#[cfg(windows)]
+fn library_file(address: *const std::ffi::c_void) -> Option<String> {
+    use std::os::windows::ffi::OsStringExt;
+    use windows_sys::Win32::System::LibraryLoader::{GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, GetModuleFileNameW, GetModuleHandleExW};
+    let mut module = std::ptr::null_mut();
+    let mut name = vec![0_u16; 32_768];
+    // UNSAFE(no crate finds the module of an address: GetModuleHandleExW and GetModuleFileNameW are system calls)
+    // SAFETY: ADDRESS is in a library that is never closed (`Library`), so its module stays; NAME holds the length given.
+    let n = unsafe {
+        let flags = GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT;
+        if GetModuleHandleExW(flags, address.cast(), &raw mut module) == 0 { return None; }
+        GetModuleFileNameW(module, name.as_mut_ptr(), 32_768)
+    };
+    name.truncate(usize::try_from(n).ok().filter(|&n| n > 0 && n < 32_768)?);
+    String::from_utf8(crate::host::lisp_name(&std::ffi::OsString::from_wide(&name))).ok()
 }
 
 impl Language {

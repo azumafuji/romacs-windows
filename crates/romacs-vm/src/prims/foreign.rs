@@ -6,11 +6,20 @@ use super::Value;
 // file name, a list of them of which the first that opens is used, or nil
 // for Romacs itself.  It returns RESULT and takes TYPES, a list or vector
 // of types, one for each of ARGUMENTS; `&rest' among them is C's `...'.
-// The value is (VALUE . ERRNO).  A type is :void, :int8 to :uint64,
-// :char, :uchar, :bool, :short, :ushort, :int, :uint, :long, :ulong,
-// :size, :ssize, :float, :double, :pointer (an address, nil the null one),
-// :string (a C string), :bytes (a string's bytes, for the call alone) or
-// (:struct TYPE...), a list.  A wrong signature can end Romacs.
+// The value is (VALUE . ERRNO).  ERRNO is the system's error number as
+// the call left it: `errno' on GNU/Linux; on Windows, Windows's last
+// error (GetLastError), not the C runtime's `errno', which its own
+// `_errno' function gives.  It means something only when the function
+// called says it set it: a call that succeeds need not clear it, so it
+// may be an earlier call's.  A type is :void, :int8 to :uint64, :char,
+// :uchar, :bool, :short, :ushort, :int, :uint, :long (4 bytes on Windows,
+// 8 on GNU/Linux), :ulong, :size, :ssize, :float, :double, :pointer (an
+// address, nil the null one), :string (a C string), :bytes (a string's
+// bytes, for the call alone) or (:struct TYPE...), a list.  A wrong
+// signature can end Romacs.  On Windows each C runtime owns its memory,
+// FILE pointers and descriptors: give one only to functions of the
+// runtime it came from (`free' what that runtime's `malloc' made), never
+// to another's function of the same name.
 defsubr! { name = "foreign-call", gnu = "romacs:foreign", effect = Global,
 fn foreign_call(cx, function: Value, result: Value, types: Value; rest arguments) {
     let (value, errno) = cx.foreign_call(function, result, types, arguments)?;
