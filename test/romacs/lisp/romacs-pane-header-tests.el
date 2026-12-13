@@ -21,6 +21,26 @@
 (defvar romacs-pane-header--seg-test-signalling)
 (defvar romacs-classic-chrome)
 
+(defvar romacs-pane-header--seg-editing)
+
+(ert-deftest romacs-pane-header-follows-local-evil-state ()
+  (require 'evil)
+  (let ((was (bound-and-true-p romacs-pane-header-mode)))
+    (unwind-protect
+        (with-temp-buffer
+          (rename-buffer (generate-new-buffer-name "State indicator"))
+          (romacs-pane-header-mode 1)
+          (should-not romacs-pane-header--seg-editing)
+          (evil-local-mode 1)
+          (dolist (state '(normal visual insert motion emacs))
+            (evil-change-state state)
+            (should (equal (string-trim romacs-pane-header--seg-editing)
+                           (upcase (symbol-name state))))
+            (should (get-text-property 0 'face romacs-pane-header--seg-editing)))
+          (evil-local-mode -1)
+          (should-not romacs-pane-header--seg-editing))
+      (unless was (romacs-pane-header-mode -1)))))
+
 (ert-deftest romacs-pane-header-a-failing-segment-leaves-its-hook-alone ()
   (let ((file (make-temp-file "romacs-pane-header" nil ".txt" "one\n"))
         (saved romacs-pane-header-segments)

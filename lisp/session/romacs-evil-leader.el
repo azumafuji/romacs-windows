@@ -3,30 +3,50 @@
 ;; SPDX-License-Identifier: GPL-3.0-or-later
 
 ;;; Commentary:
-;; These are ordinary prefixes so a sequence can be typed straight
-;; through or explored with the same prefix menus as the rest of Romacs.
+;; Native prefix keymaps for the Evil Space leader so sequences can be
+;; typed straight through without waiting for a menu, or explored with
+;; the same grouped prefix popups as the rest of Romacs.
+;;
+;; Extensions can add commands and submenus with `keymap-popup-add-entry'.
 
 ;;; Code:
 
 (require 'keymap-popup)
 
-(defun romacs-evil--prefix (bindings)
+(declare-function project-current "project" (&optional maybe-prompt directory))
+(declare-function project-find-file "project" (&optional include-all))
+
+(defun romacs-evil-find-file (&optional include-all)
+  "Find a file in the current project, or fall back to `find-file'.
+When inside a project, pass prefix argument INCLUDE-ALL to
+`project-find-file'; otherwise invoke `find-file' interactively."
+  (interactive "P")
+  (require 'project)
+  (if (project-current nil)
+      (project-find-file include-all)
+    (call-interactively #'find-file)))
+
+(defun romacs-evil-leader-prefix (bindings &rest opts)
   "Make a prefix map with BINDINGS as its popup descriptions.
-Bind submaps directly so typing through a prefix never opens a menu."
+Bind submaps directly so typing through a prefix never opens a menu.
+OPTS are passed to `keymap-popup-attach'."
   (let ((map (make-sparse-keymap))
         (rest bindings))
     (while rest
-      (let ((key (pop rest))
-            (entry (pop rest)))
-        (unless (eq key :group)
-          (keymap-set map key (if (eq (cadr entry) :keymap)
-                                  (nth 2 entry)
-                                (cadr entry))))))
+      (let ((key (pop rest)))
+        (cond
+         ((eq key :row))
+         ((eq key :group) (pop rest))
+         (t
+          (let ((entry (pop rest)))
+            (keymap-set map key (if (eq (cadr entry) :keymap)
+                                    (nth 2 entry)
+                                  (cadr entry))))))))
     (keymap-set map "<escape>" #'ignore)
-    (keymap-popup-attach map bindings)))
+    (apply #'keymap-popup-attach map bindings opts)))
 
 (defvar romacs-evil-file-map
-  (romacs-evil--prefix
+  (romacs-evil-leader-prefix
    '(:group "Files"
      "f" ("Find file" find-file)
      "s" ("Save file" save-buffer)
@@ -34,7 +54,7 @@ Bind submaps directly so typing through a prefix never opens a menu."
   "Files under the Evil leader.")
 
 (defvar romacs-evil-buffer-map
-  (romacs-evil--prefix
+  (romacs-evil-leader-prefix
    '(:group "Buffers"
      "b" ("Switch buffer" switch-to-buffer)
      "n" ("Next buffer" next-buffer)
@@ -43,7 +63,7 @@ Bind submaps directly so typing through a prefix never opens a menu."
   "Buffers under the Evil leader.")
 
 (defvar romacs-evil-window-map
-  (romacs-evil--prefix
+  (romacs-evil-leader-prefix
    '(:group "Windows"
      "s" ("Split below" split-window-below)
      "v" ("Split right" split-window-right)
@@ -53,7 +73,7 @@ Bind submaps directly so typing through a prefix never opens a menu."
   "Windows under the Evil leader.")
 
 (defvar romacs-evil-project-map
-  (romacs-evil--prefix
+  (romacs-evil-leader-prefix
    '(:group "Projects"
      "p" ("Switch project" project-switch-project)
      "f" ("Find file" project-find-file)
@@ -62,7 +82,7 @@ Bind submaps directly so typing through a prefix never opens a menu."
   "Projects under the Evil leader.")
 
 (defvar romacs-evil-git-map
-  (romacs-evil--prefix
+  (romacs-evil-leader-prefix
    '(:group "Version control"
      "s" ("Status" vc-status)
      "d" ("Diff" vc-diff)
@@ -70,14 +90,14 @@ Bind submaps directly so typing through a prefix never opens a menu."
   "Version control under the Evil leader.")
 
 (defvar romacs-evil-agent-map
-  (romacs-evil--prefix
+  (romacs-evil-leader-prefix
    '(:group "Agents"
      "a" ("Start agent" romacs-agent-start)
      "s" ("Switch agent" romacs-agent-switch)))
   "Agents under the Evil leader.")
 
 (defvar romacs-evil-help-map
-  (romacs-evil--prefix
+  (romacs-evil-leader-prefix
    '(:group "Help"
      "k" ("Describe key" describe-key)
      "f" ("Describe function" describe-function)
@@ -86,8 +106,15 @@ Bind submaps directly so typing through a prefix never opens a menu."
   "Help under the Evil leader.")
 
 (defvar romacs-evil-leader-map
-  (romacs-evil--prefix
-   `(:group "Navigate"
+  (romacs-evil-leader-prefix
+   `(:group "Quick"
+     "SPC" ("Project file" romacs-evil-find-file)
+     ":" ("Commands" execute-extended-command)
+     "." ("Find file" find-file)
+     "," ("Switch buffer" switch-to-buffer)
+     "/" ("Search project" project-find-regexp)
+     "`" ("Last buffer" mode-line-other-buffer)
+     :group "Navigate"
      "f" ("Files" :keymap ,romacs-evil-file-map)
      "b" ("Buffers" :keymap ,romacs-evil-buffer-map)
      "w" ("Windows" :keymap ,romacs-evil-window-map)
@@ -96,10 +123,13 @@ Bind submaps directly so typing through a prefix never opens a menu."
      "g" ("Version control" :keymap ,romacs-evil-git-map)
      "a" ("Agents" :keymap ,romacs-evil-agent-map)
      :group "Discover"
-     "SPC" ("Commands" execute-extended-command)
      "m" ("Mode menu" romacs-mode-menu)
-     "h" ("Help" :keymap ,romacs-evil-help-map)))
-  "Leader for normal and visual states.")
+     "h" ("Help" :keymap ,romacs-evil-help-map))
+   :description "Leader")
+  "Leader for normal, visual and motion states.")
+
+(defalias 'romacs-evil-leader romacs-evil-leader-map
+  "Open the editing style's leader prefix.")
 
 (provide 'romacs-evil-leader)
 ;;; romacs-evil-leader.el ends here

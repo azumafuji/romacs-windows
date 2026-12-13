@@ -1102,15 +1102,15 @@ FN receives a group plist and returns a new group plist."
 
 ;;;###autoload
 (defun keymap-popup-add-entry (keymap key description command &optional group)
-  "Add KEY binding with DESCRIPTION and COMMAND to KEYMAP.
-GROUP is the group name to add to (nil or missing means the first group).
-Updates both the keymap and the popup descriptions.  The destination
-group's :if predicate governs direct dispatch; :inapt-if remains
-popup-only.  Equivalent key spellings replace the same entry."
+  "Bind KEY to COMMAND in KEYMAP and show DESCRIPTION in its popup.
+A keymap as COMMAND creates a prefix with a submenu.  GROUP defaults
+to the first group.  Its :if governs dispatch, :inapt-if only the popup.
+Equivalent key spellings replace the same entry."
   (let ((descs (keymap-popup--meta keymap 'descriptions)))
     (or descs (user-error "No descriptions in keymap"))
-    (let* ((entry (keymap-popup--parse-entry
-                   key (list description command) 'runtime))
+    (let* ((spec (if (and (consp command) (keymapp command))
+                     (list description :keymap command) (list description command)))
+           (entry (keymap-popup--parse-entry key spec 'runtime))
            (rows (keymap-popup--remove-key-from-rows descs key))
            (target (or (and group
                             (cl-loop for row in rows

@@ -156,6 +156,14 @@ your init and data:
 curl -fsSL https://thanosapollo.org/romacs/install.sh | bash -s -- --uninstall
 ```
 
+## Editing style
+
+Romacs starts with **Enlightened (Emacs)**. For Vim editing, choose **Evil (Vim)**
+on the welcome screen and press Return. Close the screen with `q` and pause
+after Space in Normal state to explore the leader menu. Evil ships with
+Romacs and works offline. See [editing styles and keymaps](doc/ui.org#vim-editing-with-evil)
+for Hybrid, project shortcuts and custom bindings.
+
 ## Build and run
 
 On Linux with a Wayland or X11 session, install the Rust toolchain specified in
