@@ -29,7 +29,7 @@ impl WgpuRenderer {
             draw.target,
             &draw.parameters,
             placement.source.bind_group(),
-            super::paint::BlitPlacement::NativeContent(background),
+            background,
         );
     }
 
@@ -46,16 +46,5 @@ impl WgpuRenderer {
             target,
             parameters,
         }
-    }
-}
-
-impl DrawContext<'_, '_> {
-    pub fn blit_retained(&mut self, source: &wgpu::BindGroup) {
-        self.renderer.paint_blit(
-            self.target,
-            &self.parameters,
-            source,
-            super::paint::BlitPlacement::Retained,
-        );
     }
 }
