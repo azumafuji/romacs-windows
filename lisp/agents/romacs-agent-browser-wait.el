@@ -300,7 +300,8 @@ was: a navigation that became a download, or none."
 (defun romacs-agent-browser--settle (watch head now)
   "Whether WATCH's page, whose document's HEAD is as it is at NOW, has
 settled: t, else when to look again, a `float-time', or `capped' at
-WATCH's :settle-by.  It has once its document had no change for
+WATCH's :settle-by.  Wait while the document is empty or busy.
+Otherwise it settles once its document had no change for
 `romacs-agent-browser--quiet' milliseconds; a load that left the
 document as it was, once a download started; a page a click routed
 \(`romacs-agent-browser--routed-p'), once its title is no longer the one
@@ -314,7 +315,8 @@ as a router's is, has not settled after it."
         (by (plist-get watch :settle-by)))
     (cond ((>= now by) 'capped)
           ((< quiet romacs-agent-browser--quiet) (min by (+ now (/ (- romacs-agent-browser--quiet quiet) 1000.0))))
-          ((or (and (romacs-agent-browser--same-document-p watch head) (not (plist-get watch :downloaded)))
+          ((or (plist-get head :pending)
+               (and (romacs-agent-browser--same-document-p watch head) (not (plist-get watch :downloaded)))
                (and (romacs-agent-browser--routed-p watch head)
                     (equal (plist-get head :title) (plist-get (plist-get watch :before) :title))
                     (< quiet (+ romacs-agent-browser--quiet romacs-agent-browser--title-wait))))

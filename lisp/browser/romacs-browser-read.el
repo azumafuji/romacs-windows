@@ -56,7 +56,7 @@
   const ROLES = ['button', 'link', 'checkbox', 'radio', 'switch', 'tab', 'menuitem', 'menuitemcheckbox', 'menuitemradio',
                  'option', 'treeitem', 'combobox', 'textbox', 'searchbox', 'slider', 'spinbutton'];
   const SELECTOR = 'a[href], area[href], button, input:not([type=hidden]), textarea, select, summary, ' +
-    '[contenteditable=\"\"], [contenteditable=true], [onclick], [tabindex]:not([tabindex=\"-1\"]), ' +
+    '[contenteditable=\"\"], [contenteditable=true], [onclick], [aria-haspopup], [aria-expanded], [tabindex]:not([tabindex=\"-1\"]), ' +
     ROLES.map((r) => `[role=${r}]`).join(', ');
   const TEXT_ROLES = new Set(ROLES);
   const SETTABLE = /^(date|datetime-local|month|week|time|number|range|color)$/;
@@ -67,6 +67,7 @@
                                                    : el.getClientRects().length > 0;
   const shown = (el) => drawn(el, true) || (!!el.closest('dialog[open]') && drawn(el, false));
   const buttonLike = (el) => el.tagName === 'INPUT' && /^(button|submit|reset|image)$/.test(el.type);
+  const fileInput = (el) => el.tagName === 'INPUT' && el.type === 'file';
   const field = (el) => /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName) && !buttonLike(el);
   const textField = (el) => el.tagName === 'TEXTAREA' || el.isContentEditable ||
     (el.tagName === 'INPUT' && !buttonLike(el) && !SETTABLE.test(el.type) && !/^(checkbox|radio|file)$/.test(el.type));
@@ -98,7 +99,12 @@
     if (buttonLike(el) && squash(el.value || el.alt)) return squash(el.value || el.alt);
     const label = el.labels && el.labels.length ? labelText(el.labels[0]) : '';
     if (label) return label;
-    if (/^(A|AREA|BUTTON|SUMMARY)$/.test(el.tagName) || TEXT_ROLES.has(el.getAttribute('role'))) {
+    if (el.matches('nav a, [role=navigation] a, [role=option], [role=menuitem]')) {
+      const text = squash(el.innerText);
+      if (text) return text;
+    }
+    if (/^(A|AREA|BUTTON|SUMMARY)$/.test(el.tagName) || TEXT_ROLES.has(el.getAttribute('role')) ||
+        el.matches('[aria-haspopup], [aria-expanded], [onclick]')) {
       const text = firstLine(el.innerText);
       if (text) return text;
     }
@@ -116,6 +122,7 @@
               options: [...el.options].slice(0, 20).map((o) => clip(squash(o.text), 40))};
     if (el.tagName === 'INPUT' && /^(checkbox|radio)$/.test(el.type)) return {checked: el.checked};
     if (el.tagName === 'INPUT' && el.type === 'password') return {value: el.value ? `(${el.value.length} characters)` : ''};
+    if (fileInput(el)) return {value: el.files.length + ' selected'};
     if (field(el)) return {value: clip(squash(el.value), 100)};
     if (el.isContentEditable) return {value: clip(squash(el.innerText), 100)};
     const checked = el.getAttribute('aria-checked');
@@ -157,7 +164,7 @@
   const items = (plain) => {
     const out = [], hrefs = new Set();
     for (const el of document.querySelectorAll(SELECTOR)) {
-      if (!shown(el)) continue;
+      if (!fileInput(el) && !shown(el)) continue;
       const r = role(el), n = clip(name(el), 80);
       if (!n && !field(el) && !el.isContentEditable) continue;
       let href = null, here = false;
@@ -199,8 +206,9 @@
       item.unique = counts.get(keyOf(item)) === 1 &&
         (item.href ? !item.here : item.role === 'button' && !!(item.context || item.dialog));
     }
-    const rank = (item) => item.dialog ? 0 : root === document.body || root.contains(item.el) ? 1 : 2;
-    return [0, 1, 2].flatMap((r) => out.filter((item) => rank(item) === r));
+    const rank = (item) => item.dialog ? 0 : item.el.closest('[role=listbox], [role=menu]') ? 1 :
+      root === document.body || root.contains(item.el) ? 2 : 3;
+    return [0, 1, 2, 3].flatMap((r) => out.filter((item) => rank(item) === r));
   };
   const DIALOGS = 'dialog[open], [aria-modal=true], [role=dialog], [role=alertdialog]';
   const dialog = () => {
@@ -277,6 +285,12 @@
     remember(ref, item);
     let text = `${ref} ${item.role}`;
     if (item.name) text += ` ${item.name}`;
+    if (fileInput(item.el)) {
+      if (item.el.accept) text += ' ' + clip(squash(item.el.accept), 80);
+      if (item.el.webkitdirectory) text += ' [directory]';
+      else if (item.el.multiple) text += ' [multiple]';
+      if (!shown(item.el)) text += ' [hidden]';
+    }
     if (item.context) text += ` (${item.context})`;
     if (item.href) text += ` -> ${clip(short(item.href), 120)}`;
     if ('checked' in s) text += s.checked ? ' [x]' : ' [ ]';
@@ -402,7 +416,8 @@
   const elementMatches = (out, o, list) => {
     const each = tokens(o.find).map((w) => pattern(w, o.word, 'iu')), pool = each.length ? list : [];
     const has = (s) => each.every((re) => re.test(s)), some = (s) => each.some((re) => re.test(s));
-    const named = pool.filter((item) => item.context ? (!item.name || some(item.name)) && has(`${item.name} ${item.context}`)
+    const named = pool.filter((item) => fileInput(item.el) ? has(`${item.name} file ${item.el.accept}`) :
+                                        item.context ? (!item.name || some(item.name)) && has(`${item.name} ${item.context}`)
                                                       : has(item.name));
     pack(out, named.length ? named : pool.filter((item) => item.href && has(`${item.name} ${item.href}`)).slice(0, o.hrefLimit),
          o.from, o.budget);
@@ -441,12 +456,12 @@
     }
     return lines.join('\\n');
   };
-  const STATES = ['open', 'hidden', 'class', 'disabled', 'value', 'aria-hidden', 'aria-expanded', 'aria-pressed',
+  const SHOWING = ['open', 'hidden', 'aria-hidden', 'aria-busy'];
+  const STATES = [...SHOWING, 'class', 'disabled', 'value', 'aria-expanded', 'aria-pressed',
                   'aria-checked', 'aria-selected', 'aria-disabled'];
   let mutations = 0, last = performance.now();
   const loaded = performance.getEntriesByType('navigation')[0];
   if (loaded && loaded.loadEventEnd > 0) last = loaded.loadEventEnd;
-  const SHOWING = ['open', 'hidden', 'aria-hidden'];
   new MutationObserver((records) => {
     const real = records.filter((r) => r.type !== 'attributes' || r.target.getAttribute(r.attributeName) !== r.oldValue);
     mutations += real.length;
@@ -460,6 +475,9 @@
   const head = (focus) => {
     const top = dialog();
     const out = {url: location.href, title: document.title, mutations, quiet: Math.round(performance.now() - last), token};
+    if ([...document.querySelectorAll('[aria-busy=true]')].some(shown) ||
+        (location.href !== 'about:blank' && document.body && !document.querySelector(SELECTOR) &&
+         !document.querySelector('img, video, canvas, svg, iframe') && !document.body.innerText.trim())) out.pending = true;
     if (top) { out.dialog = dialogName(top); out.dialogId = dialogId(top); }
     if (focus) out.focus = focused();
     return out;
@@ -553,6 +571,14 @@
       if (doc) out.textLength = doc.text.length;
       return out;
     },
+    upload(ref, count) {
+      const el = elementOf(ref);
+      if (!el) throw Error('File input is gone: take a new browser_snapshot');
+      if (!fileInput(el) || el.webkitdirectory || disabled(el) || el.matches(':disabled'))
+        throw Error('Upload needs an enabled file input for individual files');
+      if (count > 1 && !el.multiple) throw Error('This input accepts only one file');
+      return el;
+    },
     act(ref, action, value) {
       const el = elementOf(ref);
       if (!el) return {gone: true};
@@ -635,6 +661,15 @@ them, paged as above."
     (cl-loop for (key value) on options by #'cddr
              do (puthash (substring (symbol-name key) 1) (if (null value) :null value) object))
     object))
+
+(defun romacs-browser-read-upload (page ref files)
+  "Select FILES, a vector of local paths, in PAGE's file input REF."
+  (let* ((id (romacs-browser-world-call page romacs-browser--read-world "upload"
+                                        (list ref (length files)) nil nil t t))
+         (object (list :objectId (or id (user-error "No file input at ref %s" ref)))))
+    (unwind-protect
+        (romacs-browser-call page "DOM.setFileInputFiles" (append object (list :files files)) 10)
+      (ignore-errors (romacs-browser-call page "Runtime.releaseObject" object 1)))))
 
 (defun romacs-browser-read-act (page ref action &optional value)
   "Do ACTION to PAGE's element REF as the user's own act, and return what

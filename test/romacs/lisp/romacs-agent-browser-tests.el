@@ -457,6 +457,52 @@ alist (NAME . HTML), on the system's CEF; skip without it."
          (romacs--browser-dispatch)
          (delete-directory dir t)))))
 
+(ert-deftest romacs-agent-browser-upload-on-cef ()
+  "Upload by ref even when a drop area hides its input."
+  (romacs-agent-browser-tests--on-cef
+      '(("upload.html" . "<title>Upload</title><p>Drop files</p><input hidden type=file accept='.txt'
+onchange='document.title=this.files[0].name'><input type=file webkitdirectory><button>Other</button>")
+        ("sample.txt" . "hello"))
+    (let* ((open (romacs-agent-browser-tests--call #'romacs-agent-browser--open
+                                                  "url" (funcall url "upload.html") "include" "elements"))
+           (lines (gethash "elements" open))
+           (file (expand-file-name "sample.txt" dir))
+           (ref (romacs-agent-browser-tests--ref lines "file .*\\.txt"))
+           (upload (lambda (id paths)
+                     (romacs-agent-browser-tests--call #'romacs-agent-browser--act "page" (gethash "page" open)
+                                                       "action" "upload" "ref" id "files" paths))))
+      (should (natnump ref))
+      (should-error (funcall upload ref ["relative.txt"]) :type 'user-error)
+      (should-error (funcall upload (romacs-agent-browser-tests--ref lines "file .*directory") (vector file)))
+      (should-error (funcall upload ref []) :type 'user-error)
+      (should-error (funcall upload ref (vector dir)) :type 'user-error)
+      (should-error (funcall upload ref (vector file file)))
+      (should-error (funcall upload (romacs-agent-browser-tests--ref lines "button Other") (vector file)))
+      (should (equal (gethash "title" (funcall upload ref (vector file))) "sample.txt")))))
+
+(ert-deftest romacs-agent-browser-async-controls-on-cef ()
+  "Wait for a busy region and find portalled choices and nested navigation."
+  (romacs-agent-browser-tests--on-cef
+      '(("busy.html" . "<title>App</title><nav><a href='/settings'>Settings<br>Manage account</a></nav>
+<main aria-busy=true><div aria-haspopup=listbox aria-expanded=false hidden>Projects</div></main>
+<script>setTimeout(()=>{document.querySelector('main').removeAttribute('aria-busy');
+document.querySelector('div').hidden=false},450)</script>"))
+    (let* ((open (romacs-agent-browser-tests--call #'romacs-agent-browser--open
+                                                  "url" (funcall url "busy.html") "include" "elements"))
+           (page (gethash "page" open))
+           (find (lambda (words ms)
+                   (romacs-agent-browser-tests--call #'romacs-agent-browser--snapshot
+                                                     "page" page "find" words "include" "elements" "waitMs" ms))))
+      (should (string-match-p "Projects" (gethash "elements" open)))
+      (should (= 1 (gethash "elementCount" (funcall find "Manage account" 0))))
+      (should-error (funcall find "Projects" -1) :type 'user-error)
+      (should-error (funcall find "Projects" 10001) :type 'user-error)
+      (romacs-agent-browser-tests--value
+       page "setTimeout(()=>document.body.insertAdjacentHTML('beforeend',
+'<div role=listbox><div role=option>Production</div></div>'),350)")
+      (should (string-match-p "option Production" (gethash "elements" (funcall find "Production" 2000))))
+      (should (eq t (gethash "timedOut" (funcall find "missing" 100)))))))
+
 (defconst romacs-agent-browser-tests--one
   (concat "<!doctype html><title>One</title><main><h1>One</h1><p>first page, long enough to be the main part of "
           "this document, as a reader takes the part a page marks main for its text.</p>"
