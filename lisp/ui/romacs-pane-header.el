@@ -79,6 +79,8 @@
   "Another pane's modified glyph: a softer amber.")
 (defface romacs-pane-header-state '((t :inherit bold))
   "An editor state (macro, overwrite, recursive edit).")
+(defface romacs-pane-header-insert '((t :inherit romacs-ui-success :weight bold))
+  "The active pane's Insert state.")
 (defface romacs-pane-header-state-pill '((t))
   "The pill an editor state shows on.")
 (defface romacs-pane-header-error '((t :inherit error))
@@ -451,7 +453,7 @@ the headers stale when it changed: every buffer's when ALL or not LOCAL."
   (when-let* ((state (bound-and-true-p evil-state)))
     (propertize (concat " " (upcase (symbol-name state)) " ")
                 'face (pcase state
-                        ('insert 'romacs-pane-header-ok)
+                        ('insert 'romacs-pane-header-insert)
                         ('visual 'font-lock-keyword-face)
                         ('emacs 'romacs-pane-header-dim)
                         (_ 'romacs-pane-header-state)))))

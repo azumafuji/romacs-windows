@@ -25,6 +25,7 @@
 ;;; Code:
 
 (require 'romacs-animate)
+(require 'romacs-ui-faces)
 (require 'romacs-key-hint)
 (require 'button)
 (require 'romacs-editing-style)
@@ -45,7 +46,7 @@ at each.")
 
 (defface romacs-landing-emacs '((t :inherit romacs-landing-mark))
   "Light and selection for Emacs editing." :group 'romacs-faces)
-(defface romacs-landing-vim '((t :inherit font-lock-type-face))
+(defface romacs-landing-vim '((t :inherit romacs-ui-info))
   "Light and selection for Vim editing." :group 'romacs-faces)
 (defface romacs-landing-hybrid '((t :inherit font-lock-keyword-face))
   "Light and selection for hybrid editing." :group 'romacs-faces)
@@ -104,7 +105,7 @@ at each.")
   "STYLE as a button that previews it, highlighted if SELECTED, its name
 short if COMPACT; ● marks the active style."
   (let* ((active (eq (car style) romacs-editing-style))
-         (pad (make-string (+ (if compact 0 2) (if active 0 1)) ?\s))
+         (pad (make-string (if compact 1 (if active 2 3)) ?\s))
          (label (concat pad (when active "● ") (romacs-landing--label style compact) pad)))
     (make-text-button
      (propertize label 'face (if selected (list 'romacs-landing-choice (nth 2 style))

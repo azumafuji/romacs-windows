@@ -616,7 +616,7 @@ live replacements for any curated entry shadowed by a different command."
          (hint (concat (propertize (substitute-command-keys "\\[keyboard-quit]")
                                    'face 'keymap-popup-key)
                        "  " (propertize "Dismiss" 'face 'romacs-popup-also)))
-         (width (max body-width (+ (string-width left) 3 (string-width hint))))
+         (width (max body-width (+ (string-width left) 7 (string-width hint))))
          (gap (propertize (make-string (max 2 (- width (string-width left) (string-width hint))) ?\s)
                           'display `(space :align-to (- right ,(1+ (string-width hint))))))
          (rule (if (display-graphic-p)
@@ -635,7 +635,7 @@ live replacements for any curated entry shadowed by a different command."
          (footer (when can-page
                    (concat (propertize (format "  %d/%d · " (1+ index) count) 'face 'romacs-popup-also)
                            (propertize (key-description (vector help-char)) 'face 'keymap-popup-key)
-                           (propertize (if (< (1+ index) count) " more bindings" " curated")
+                           (propertize (if (< (1+ index) count) " next" " first")
                                        'face 'romacs-popup-also)))))
     (concat header (if (display-graphic-p) "\n" "\n\n") (string-join page "\n")
             (if footer (concat "\n\n" footer) ""))))

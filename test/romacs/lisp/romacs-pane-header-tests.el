@@ -23,6 +23,27 @@
 
 (defvar romacs-pane-header--seg-editing)
 
+(ert-deftest romacs-pane-header-evil-echo-follows-pane-indicator ()
+  (require 'evil)
+  (require 'romacs-editing-style)
+  (let ((was (default-value 'evil-echo-state))
+        (header romacs-pane-header-mode))
+    (unwind-protect
+        (progn
+          (setq-default evil-echo-state t)
+          (romacs-pane-header-mode 1)
+          (romacs-set-editing-style 'vim)
+          (should-not (default-value 'evil-echo-state))
+          (romacs-pane-header-mode -1)
+          (should (default-value 'evil-echo-state))
+          (romacs-pane-header-mode 1)
+          (should-not (default-value 'evil-echo-state))
+          (romacs-set-editing-style 'emacs)
+          (should (default-value 'evil-echo-state)))
+      (romacs-set-editing-style 'emacs)
+      (romacs-pane-header-mode (if header 1 -1))
+      (setq-default evil-echo-state was))))
+
 (ert-deftest romacs-pane-header-follows-local-evil-state ()
   (require 'evil)
   (let ((was (bound-and-true-p romacs-pane-header-mode)))

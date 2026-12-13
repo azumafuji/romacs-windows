@@ -19,6 +19,8 @@
 (defvar evil-state)
 (defvar evil-previous-state)
 (defvar evil-mode)
+(defvar evil-echo-state)
+(defvar romacs-pane-header-segments)
 (defvar evil-emacs-state-modes)
 (defvar evil-buffer-regexps)
 (defvar evil-disable-insert-state-bindings)
@@ -35,7 +37,7 @@ Rebind the prefix here to change both the active maps and the preview."
   "Disable Evil on the landing screen, which has its own Space command.")
 
 (defvar romacs-editing-style--saved nil
-  "Previous Evil mode, insert option and modes added to Emacs state.
+  "Previous Evil mode, insert option, added Emacs modes and echo preference.
 Non-nil also activates the Romacs leader in Evil's minor mode maps.")
 
 (defvar-local romacs-editing-style--prior-state nil)
@@ -71,6 +73,13 @@ Non-nil also activates the Romacs leader in Evil's minor mode maps.")
             (evil-change-state state)
             (setq evil-previous-state nil)))))))
 
+(defun romacs-editing-style--sync-echo ()
+  "Let the pane state indicator replace Evil's duplicate echo message."
+  (when (nth 3 romacs-editing-style--saved)
+    (setq-default evil-echo-state
+                  (not (and (bound-and-true-p romacs-pane-header-mode)
+                            (assq 'editing romacs-pane-header-segments))))))
+
 (defun romacs-editing-style--enable ()
   "Install the leader and let Romacs views keep their own bindings."
   (require 'evil)
@@ -86,8 +95,10 @@ Non-nil also activates the Romacs leader in Evil's minor mode maps.")
     ;; Give any buffer-specific rules in the user's init priority.
     (add-to-list 'evil-buffer-regexps romacs-editing-style--landing t)
     (setq romacs-editing-style--saved
-          (list evil-mode evil-disable-insert-state-bindings modes)
+          (list evil-mode evil-disable-insert-state-bindings modes (default-value 'evil-echo-state))
           evil-emacs-state-modes (append modes evil-emacs-state-modes))
+    (add-hook 'romacs-pane-header-mode-hook #'romacs-editing-style--sync-echo)
+    (romacs-editing-style--sync-echo)
     (if evil-mode (romacs-editing-style--update-buffers modes)
       (evil-mode 1)))
   (romacs-evil-views-enable romacs-evil-prefix-map))
@@ -95,8 +106,10 @@ Non-nil also activates the Romacs leader in Evil's minor mode maps.")
 (defun romacs-editing-style--disable ()
   "Remove the leader and restore the settings Romacs took over."
   (when romacs-editing-style--saved
-    (pcase-let ((`(,active ,insert ,modes) romacs-editing-style--saved))
+    (pcase-let ((`(,active ,insert ,modes ,echo) romacs-editing-style--saved))
       (romacs-evil-views-disable)
+      (remove-hook 'romacs-pane-header-mode-hook #'romacs-editing-style--sync-echo)
+      (when echo (setq-default evil-echo-state echo))
       (setq romacs-editing-style--saved nil
             evil-buffer-regexps (delq romacs-editing-style--landing evil-buffer-regexps))
       (if active (romacs-editing-style--restore-buffers) (evil-mode -1))
