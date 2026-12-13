@@ -1102,24 +1102,17 @@ fn daemon_send_refuses_disallowed_and_keeps_serving_concurrently() {
     .unwrap();
 
     let sock = run.join("romacs/services/mail.sock");
-    let mut child = std::process::Command::new(bin)
-        .arg("serve")
-        .env("HOME", &home)
-        .env("XDG_RUNTIME_DIR", &run)
-        .env("XDG_DATA_HOME", &data)
-        .env("ROMACS_MAIL_ALLOW_RCPT", "allowed@example.org")
-        .spawn()
-        .expect("spawn romacs-mail serve");
-
-    let mut connected = false;
-    for _ in 0..100 {
-        if sock.exists() && UnixStream::connect(&sock).is_ok() {
-            connected = true;
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    }
-    assert!(connected, "daemon socket did not appear");
+    let mut child = KillOnDrop(
+        std::process::Command::new(bin)
+            .arg("serve")
+            .env("HOME", &home)
+            .env("XDG_RUNTIME_DIR", &run)
+            .env("XDG_DATA_HOME", &data)
+            .env("ROMACS_MAIL_ALLOW_RCPT", "allowed@example.org")
+            .spawn()
+            .expect("spawn romacs-mail serve"),
+    );
+    wait_for_daemon(&mut child.0, &sock);
 
     let mut client = MailClient::connect(&sock).expect("connect");
     assert!(client.hello().capabilities.iter().any(|c| c == "send"));
@@ -1170,8 +1163,35 @@ fn daemon_send_refuses_disallowed_and_keeps_serving_concurrently() {
     assert_concurrent_send_and_status(&sock, &slow_spool);
 
     let _ = smtp_thread.join();
-    let _ = child.kill();
-    let _ = child.wait();
+}
+
+/// A spawned daemon, killed and reaped when dropped, so a failing test
+/// leaves no process behind.
+struct KillOnDrop(std::process::Child);
+
+impl Drop for KillOnDrop {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// Wait until the daemon `child` accepts connections on `sock`.  The bound
+/// is generous: the first run of a freshly linked binary can take seconds
+/// to start (macOS scans it before it runs).  A daemon that exits fails at
+/// once.
+fn wait_for_daemon(child: &mut std::process::Child, sock: &Path) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while std::time::Instant::now() < deadline {
+        if UnixStream::connect(sock).is_ok() {
+            return;
+        }
+        if let Some(status) = child.try_wait().expect("poll daemon") {
+            panic!("daemon exited before its socket appeared: {status}");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    panic!("daemon socket did not appear within 30 s");
 }
 
 fn assert_concurrent_send_and_status(sock: &Path, slow_spool: &Path) {
