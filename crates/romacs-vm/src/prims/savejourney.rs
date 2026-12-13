@@ -214,12 +214,16 @@ fn shown(name: Vec<u8>) -> Vec<u8> {
 /// `Fcopy_file`).
 pub(super) struct Kept {
     /// FILE's mode bits, those the copy was made with, and the umask.
+    #[cfg_attr(windows, expect(dead_code, reason = "Unix mode bits: Windows's copy_modes copies the source's access rules instead"))]
     pub mode: u32,
+    #[cfg_attr(windows, expect(dead_code, reason = "Unix mode bits: Windows's copy_modes copies the source's access rules instead"))]
     pub new_mask: u32,
+    #[cfg_attr(windows, expect(dead_code, reason = "the Unix umask: Windows's copy_modes copies the source's access rules instead"))]
     pub realmask: u32,
     /// Whether the copy's name had a file, which keeps its own modes.
     pub existed: bool,
     /// PRESERVE-UID-GID, PRESERVE-PERMISSIONS.
+    #[cfg_attr(windows, expect(dead_code, reason = "Windows never changes a copy's owner (Task 007-C Group 3), so copy_modes does not read it"))]
     pub owner: bool,
     pub permissions: bool,
 }

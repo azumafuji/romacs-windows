@@ -2,7 +2,9 @@
 //! (user_db), names from the launch environment as getenv sees it.
 use super::*;
 
-use crate::user_db::{self, Account};
+use crate::user_db::Account;
+#[cfg(unix)]
+use crate::user_db;
 
 /// getenv: the launch environment, which Lisp's setenv does not change.
 fn launch_env(vm: &mut Vm, name: &str) -> Option<Vec<u8>> {
