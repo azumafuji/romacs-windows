@@ -58,7 +58,8 @@ def directories(root):
 
 
 def is_suite(path):
-    return b'(ert-deftest' in path.read_bytes()
+    return any(b'(ert-deftest' in line and not line.lstrip().startswith(b';')
+               for line in path.read_bytes().splitlines())
 
 
 def suites_under(directory):

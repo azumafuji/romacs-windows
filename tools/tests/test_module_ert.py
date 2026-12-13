@@ -391,6 +391,8 @@ signal.pause()
 
     def test_package_selection_keeps_suites_and_leaves_support_to_require(self):
         select = runpy.run_path(str(ROOT / 'tools/test-ert'))
+        evil = select['module_suites']('evil', select['directories'](ROOT))
+        self.assertEqual([path.name for path in evil], ['evil-editing-tests.el'])
         names = {path.name for path in select['module_suites']('gnosis', select['directories'](ROOT))}
         self.assertIn('gnosis-test-agent-romacs.el', names)
         self.assertIn('gnosis-test-demo.el', names)
