@@ -53,6 +53,8 @@ at each.")
   "Light and selection for hybrid editing." :group 'romacs-faces)
 (defface romacs-landing-choice '((t :weight bold :inverse-video t))
   "Highlighted editing style." :group 'romacs-faces)
+(defface romacs-landing-experimental '((t :inherit romacs-ui-muted :weight normal))
+  "Quiet note for experimental editing styles." :group 'romacs-faces)
 
 (defconst romacs-landing--styles
   '((emacs "Emacs" romacs-landing-emacs)
@@ -117,13 +119,25 @@ short if COMPACT.  On home, mark the active style with a dot."
      'help-echo (concat "Preview " (romacs-landing--label style nil)))))
 
 (defun romacs-landing--tabs (styles selected width)
-  "STYLES as tabs with SELECTED highlighted, full names or else short ones,
-whichever fits in WIDTH, or nil when neither does."
-  (seq-find (lambda (row) (<= (string-width row) width))
-            (mapcar (lambda (compact)
-                      (mapconcat (lambda (style) (romacs-landing--tab style compact (eq style selected)))
-                                 styles (if compact " " "  ")))
-                    '(nil t))))
+  "Return the rows for STYLES with SELECTED highlighted within WIDTH.
+Use one shared caption when Hybrid is present or the window is narrow."
+  (let* ((hybrid (assq 'hybrid styles))
+         (row (seq-find (lambda (line) (<= (string-width line) width))
+                        (mapcar (lambda (compact)
+                                  (mapconcat (lambda (style)
+                                               (romacs-landing--tab style compact (eq style selected)))
+                                             styles (if compact " " "  ")))
+                                '(nil t))))
+         (inline (when (and row (not hybrid) (>= width 48))
+                   (concat (if (eq (car selected) 'vim) row (string-trim-right row))
+                           (propertize " · Experimental" 'face 'romacs-landing-experimental)))))
+    (if (and inline (<= (string-width inline) width))
+        (list inline)
+      (list (or row (romacs-landing--tab selected t t))
+            (propertize (concat (cond ((not hybrid) "Vim")
+                                      ((< width 29) "Vim/Hybrid") (t "Vim and Hybrid"))
+                                " · Experimental")
+                        'face 'romacs-landing-experimental)))))
 
 (defun romacs-landing--home (width)
   (let* ((active (assq romacs-editing-style romacs-landing--styles))
@@ -132,7 +146,7 @@ whichever fits in WIDTH, or nil when neither does."
          (title (if (< width 32) "Style" "Editing style")))
     (list (romacs-landing--action 'romacs-landing-edit-style title 'romacs-landing-word)
           ""
-          (or (romacs-landing--tabs shown active width) (romacs-landing--tab active t t))
+          (romacs-landing--tabs shown active width)
           ""
           (romacs-landing--describe romacs-editing-style width)
           ""
@@ -159,7 +173,7 @@ whichever fits in WIDTH, or nil when neither does."
                               " active")
                       'face 'romacs-landing-word)
           ""
-          (or choices (romacs-landing--tab style t t))
+          choices
           ""
           (romacs-landing--describe (car style) width)
           (if (< room 0) cycle "")
@@ -171,7 +185,8 @@ whichever fits in WIDTH, or nil when neither does."
   (let* ((lines (if romacs-landing--preview
                     (romacs-landing--picker width)
                   (romacs-landing--home width)))
-         (body (if (< height 16) (delete "" lines) lines)))
+         (rows (flatten-tree lines))
+         (body (if (< height 16) (delete "" rows) rows)))
     (mapconcat (lambda (line) (romacs-landing--center line width)) body "\n")))
 
 (defvar-keymap romacs-landing-style-map

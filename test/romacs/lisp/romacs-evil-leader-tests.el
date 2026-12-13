@@ -87,6 +87,19 @@ Return (TITLE PAGES TEXT)."
                             (" `" . mode-line-other-buffer)
                             (" m" . romacs-mode-menu)
                             (" aa" . romacs-agent-start)
+                            (" ab" . romacs-agents)
+                            (" aS" . romacs-agent-switch-all)
+                            (" ot" . romacs-term)
+                            (" od" . dired)
+                            (" om" . romacs-mail)
+                            (" ob" . romacs-browser)
+                            (" oa" . org-agenda)
+                            (" oc" . calendar)
+                            (" cd" . xref-find-definitions)
+                            (" cr" . xref-find-references)
+                            (" ci" . imenu)
+                            (" cc" . compile)
+                            (" cC" . recompile)
                             (" ff" . find-file)))
               (should (eq (key-binding (car pair)) (cdr pair))))
             (should (keymapp (key-binding " ")))
@@ -95,6 +108,32 @@ Return (TITLE PAGES TEXT)."
             (should (eq (key-binding " :") 'execute-extended-command))
             (should (eq (key-binding "  ") 'romacs-evil-find-file)))
         (romacs-set-editing-style saved-style)))))
+
+(ert-deftest romacs-evil-leader-focuses-windows-by-direction ()
+  (save-window-excursion
+    (with-temp-buffer
+      (rename-buffer (generate-new-buffer-name "Evil windows"))
+      (switch-to-buffer (current-buffer))
+      (text-mode)
+      (let ((style romacs-editing-style)
+            (left (selected-window)))
+        (unwind-protect
+            (progn
+              (romacs-set-editing-style 'vim)
+              (delete-other-windows)
+              (let ((right (split-window-right)))
+                (execute-kbd-macro " wl")
+                (should (eq right (selected-window)))
+                (execute-kbd-macro " wh")
+                (should (eq left (selected-window))))
+              (let ((below (split-window-below)))
+                (execute-kbd-macro " wj")
+                (should (eq below (selected-window)))
+                (execute-kbd-macro " wk")
+                (should (eq left (selected-window))))
+              (execute-kbd-macro " wo")
+              (should (one-window-p)))
+          (romacs-set-editing-style style))))))
 
 (ert-deftest romacs-evil-leader-popup-layout-fits-viewport ()
   (pcase-let* ((`(,title ,pages ,text)
@@ -110,7 +149,7 @@ Return (TITLE PAGES TEXT)."
     (dolist (label '("Quick" "Project file" "Commands" "Find file"
                      "Switch buffer" "Search project" "Last buffer"
                      "Navigate" "Files ›" "Buffers ›" "Windows ›"
-                     "Work" "Projects ›" "Version control ›" "Agents ›"
+                     "Open ›" "Code ›" "Work" "Projects ›" "Version control ›" "Agents ›"
                      "Discover" "Mode menu" "Help ›"))
       (should (string-search label text))))
   (pcase-let* ((`(,_ ,pages ,text)

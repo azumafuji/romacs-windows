@@ -664,11 +664,20 @@ known to n and p."
   "COMMAND's key in MAP (the transcript's), as `substitute-command-keys' says it."
   (substitute-command-keys (format "\\<%s>\\[%s]" (or map 'romacs-agent-log-transcript-map) command)))
 
+(defvar-local romacs-agent-log-navigation-predicate nil
+  "Function returning non-nil when navigation owns printable chat keys.")
+
+(defun romacs-agent-log--navigating-p ()
+  (and romacs-agent-log-navigation-predicate
+       (funcall romacs-agent-log-navigation-predicate)))
+
 (defun romacs-agent-log--keys (&rest pairs)
   "PAIRS of COMMAND and WORD as the keys an approval offers, each the
 key its block binds the command to."
-  (mapconcat (lambda (pair) (concat (romacs-agent-log--key (car pair) 'romacs-agent-log-ask-map) " " (cadr pair)))
-             (seq-partition pairs 2) "  "))
+  (let ((map (if (romacs-agent-log--navigating-p)
+                 'romacs-agent-log-mode-map 'romacs-agent-log-ask-map)))
+    (mapconcat (lambda (pair) (concat (romacs-agent-log--key (car pair) map) " " (cadr pair)))
+               (seq-partition pairs 2) "  ")))
 
 (defun romacs-agent-log--json (value)
   "VALUE, a tool's input, as indented JSON text."
