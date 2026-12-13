@@ -32,7 +32,8 @@ batch boundaries.
 * Vim editing with Evil
 
 The welcome screen offers three editing styles. Click a style or press
-=e= for *Enlightened (Emacs)*, =v= for *Evil (Vim)* or =h= for *Hybrid*.
+=E= for *Enlightened (Emacs)*, =V= for *Evil (Vim)* or =H= for *Hybrid*.
+Use Shift for these shortcuts so ordinary Vim motions cannot switch styles.
 The choice takes effect immediately and Romacs saves it for next time.
 The dot marks the active style.
 
