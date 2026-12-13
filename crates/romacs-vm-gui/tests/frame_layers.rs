@@ -64,8 +64,8 @@ fn frame_commands_move_between_top_level_frames() {
 
 /// A buffer's layer is a child of the selected frame's top-level frame:
 /// asked for over another frame, the one it had goes and a new one is made
-/// there; the completion layer moves the same way, giving the first frame
-/// its minibuffer window back.
+/// there. Each root keeps its own completion host so an inactive root
+/// cannot draw the same echo again in its bottom minibuffer line.
 #[test]
 fn layers_follow_the_selected_top_level_frame() {
     on_loadup(|vm| {
@@ -79,8 +79,12 @@ fn layers_follow_the_selected_top_level_frame() {
         assert_eq!(printed(vm, "(progn (select-frame F) (setq C1 (romacs-complete--frame))
             (list (eq (frame-parent C1) F) (eq (romacs--minibuffer-host) C1)))"), "(t t)");
         assert_eq!(printed(vm, "(progn (select-frame G) (setq C2 (romacs-complete--frame))
-            (list (eq (frame-parent C2) G) (frame-live-p C1) (eq (romacs--minibuffer-host) C2)
-                  (progn (select-frame F) (romacs--minibuffer-host))))"), "(t nil t nil)");
+            (list (eq (frame-parent C2) G) (not (eq C1 C2)) (eq (romacs--minibuffer-host) C2)
+                  (progn (select-frame F) (eq (romacs--minibuffer-host) C1))
+                  (eq (romacs-complete--frame) C1) (eq (frame-parent C1) F)))"), "(t t t t t t)");
+        assert_eq!(printed(vm, "(progn (romacs-complete-mode -1)
+            (list (frame-live-p C1) (frame-live-p C2)
+                  (romacs--minibuffer-host F) (romacs--minibuffer-host G)))"), "(nil nil nil nil)");
     });
 }
 

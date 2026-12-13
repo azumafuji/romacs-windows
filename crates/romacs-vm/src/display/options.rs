@@ -200,7 +200,14 @@ impl Vm {
         let window = self.selected_window_value()?;
         Ok(self.window(window)?.id)
     }
+    /// The single-window display uses the full surface as its viewport.
+    /// Keep its top-level frame's pixel queries in sync with that surface.
     pub fn display_snapshot(&mut self, width: u32, height: u32) -> Result<WindowSnapshot> {
+        let frame = self.selected_frame_value()?;
+        if self.frame(frame)?.parent == Value::NIL && self.frame_native(frame)? != (width, height) {
+            let (line, column) = self.canonical_cell();
+            self.set_frame_geometry(width, height, line, column)?;
+        }
         let window = self.selected_window_value()?;
         self.snapshot_window(window, width, height)
     }
