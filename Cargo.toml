@@ -107,7 +107,7 @@ mupdf = { version = "0.8.0", default-features = false, features = ["base14-fonts
 libc = "0.2"
 # use-libc-auxv: aux values (the page size, the vDSO) from libc, not by
 # reading and checking the vDSO's header, which valgrind does not map.
-rustix = { version = "1", features = ["event", "fs", "use-libc-auxv"] }
+rustix = { version = "1.1.6", features = ["event", "fs", "use-libc-auxv"] }
 
 # Crypto
 sha2 = "0.11"
