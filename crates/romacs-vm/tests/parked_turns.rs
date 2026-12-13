@@ -1464,6 +1464,19 @@ fn cancelling_a_parked_prompt_releases_input_and_idle_time() {
     prompt_with_peer("", "", "nil");
 }
 
+/// A stuck in-place read would otherwise hang the test indefinitely.
+fn rescue_prompt(keys: &Keys) -> (std::sync::mpsc::Sender<()>, std::thread::JoinHandle<()>) {
+    use romacs_vm::CommandEvent;
+    let rescue = keys.clone();
+    let (send, receive) = std::sync::mpsc::channel::<()>();
+    let rescue = std::thread::spawn(move || {
+        if receive.recv_timeout(std::time::Duration::from_secs(5)).is_err() {
+            rescue.press(CommandEvent::Character(13));
+        }
+    });
+    (send, rescue)
+}
+
 fn prompt_with_peer(input: &str, answer: &str, quit: &str) {
     use romacs_vm::{CommandEvent, CommandStep};
     let (mut vm, keys, signal) = waiting_in_a(
@@ -1487,13 +1500,7 @@ fn prompt_with_peer(input: &str, answer: &str, quit: &str) {
                              (setq t-other (list (read-string "Keep: ") t-dynamic (buffer-name)))))))"#);
     keys.press(CommandEvent::Named("f11".into()));
     keys.press(CommandEvent::Character(113));
-    let rescue = keys.clone();
-    let (send, receive) = std::sync::mpsc::channel::<()>();
-    let rescue = std::thread::spawn(move || {
-        if receive.recv_timeout(std::time::Duration::from_secs(5)).is_err() {
-            rescue.press(CommandEvent::Character(13));
-        }
-    });
+    let (send, rescue) = rescue_prompt(&keys);
     let outcome = vm.run_command_turn(TurnId(2)).unwrap();
     assert!(matches!(outcome, CommandStep::Waiting(_)), "{outcome:?}");
     assert_eq!(vm.parked_prompt(), Some(TurnId(2)));
@@ -2333,4 +2340,49 @@ fn an_after_load_hook_parks_before_require_returns_and_releases_the_feature() {
           load-in-progress s1-special (romacs--loads-in-progress))"),
           if cancel { "(1 (a t) stopped nil nil nil outer nil)" } else { "(1 (a t) t-after t-after t nil outer nil)" });
     }
+}
+
+/// A's point adjustment setting travels across both waits. B keeps
+/// the keyboard while its unfinished library owns an early provide.
+#[test]
+fn requiring_a_library_that_is_reading_from_the_minibuffer() {
+    use romacs_vm::{CommandEvent, CommandStep};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("t-question.el");
+    std::fs::write(&path, r#"(provide 't-question)
+        (setq t-runs (1+ t-runs) t-answer (read-string "Answer: "))"#).unwrap();
+    let (mut vm, keys) = two_windows(
+        "(setq disable-point-adjustment t) (sleep-for 0.02)
+         (setq t-before (list (minibuffer-depth) disable-point-adjustment load-in-progress))
+         (require 't-question)
+         (setq t-seen (list t-answer disable-point-adjustment (minibuffer-depth)))");
+    text(&mut vm, &format!("(progn (setq t-runs 0 t-answer nil)
+        (defun t-other-command () (interactive)
+            (setq t-peer-setting disable-point-adjustment)
+            (require 't-question {:?}))
+        (global-set-key [f11] 't-other-command))", path.to_str().unwrap()));
+    keys.press(CommandEvent::Named("f11".into()));
+    keys.press(CommandEvent::Character(113));
+    let (send, rescue) = rescue_prompt(&keys);
+    assert!(matches!(vm.run_command_turn(TurnId(2)).unwrap(), CommandStep::Waiting(_)));
+    assert_eq!(vm.parked_prompt(), Some(TurnId(2)));
+    let Ok(Wait::Claim(feature @ ClaimKey::Feature(_))) = polled(&mut vm, 1) else {
+        panic!("A must wait for the rest of B's library");
+    };
+    assert_eq!(text(&mut vm, "(list t-before t-peer-setting t-answer)"), "((1 t nil) nil nil)");
+    text(&mut vm, "(garbage-collect)");
+    for key in typed("z\r") { keys.press(key); }
+    assert_eq!(polled(&mut vm, 2), Err(None));
+    send.send(()).unwrap();
+    rescue.join().unwrap();
+    assert_eq!(vm.parked_prompt(), None);
+    // GNU leaves exit-minibuffer as the last command after a read in
+    // the command body. A's late return must preserve all three cells.
+    let last = "(exit-minibuffer exit-minibuffer exit-minibuffer)";
+    assert_eq!(text(&mut vm, LAST_COMMANDS), last);
+    assert_eq!(vm.take_handed_turns(), [(TurnId(1), feature)]);
+    assert_eq!(step_of(vm.resume_command_turn(TurnId(1), Woke::Claimed(feature)).unwrap()), Err(None));
+    assert_eq!(text(&mut vm, LAST_COMMANDS), last);
+    assert_eq!(text(&mut vm, "(list t-runs t-seen (romacs--loads-in-progress))"),
+               r#"(1 ("qz" t 0) nil)"#);
 }
