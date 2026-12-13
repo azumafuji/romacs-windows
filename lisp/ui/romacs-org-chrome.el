@@ -3,11 +3,8 @@
 ;; Maintainer: Thanos Apollo <public@thanosapollo.org>
 
 ;;; Commentary:
-;; Bold, calm Romacs UI chrome for Org buffers: fixed-axis GPU SDF
-;; heading markers, fold line-count pills, a visible muted
-;; `#+title:' keyword, continuous 3px GPU left rails with reveal-at-point block
-;; caps, dimmed emphasis markers, dimmed done checklist items, and
-;; prose pathway arrows.  GPU motion lives in `romacs-org-motion'.
+;; Org heading markers, fold badges, block rails, and prose styling.
+;; GPU motion lives in `romacs-org-motion'.
 
 ;;; Code:
 
@@ -182,34 +179,24 @@ Nil keeps it breathing while the buffer has focus."
 
 (defvar-local romacs-org-chrome--title-overlays nil
   "Overlays styling the `#+title:' masthead in this buffer.")
-
 (defvar-local romacs-org-chrome--heading-overlays nil
   "Overlays styling Org headings in this buffer.")
-
 (defvar-local romacs-org-chrome--block-overlays nil
   "Overlays styling Org blocks in this buffer.")
-
 (defvar-local romacs-org-chrome--reveal-range nil
   "List (BEG-MARKER END-MARKER INVISIBLE) of emphasis markers revealed at point.")
-
 (defvar-local romacs-org-chrome--active-l1 nil
   "Marker at the start of the active level-1 heading, or nil.")
-
 (defvar-local romacs-org-chrome--active-l1-end nil
   "Marker at the next level-1 heading after point's cached section, or nil.")
-
 (defvar-local romacs-org-chrome--revealed-cap nil
   "The `#+end_*' cap overlay currently showing its raw text, or nil.")
-
 (defvar-local romacs-org-chrome--beacon-settled nil
   "Non-nil once the current active section's entry beacon has settled.")
-
 (defvar-local romacs-org-chrome--refresh-timer nil
   "Idle timer coalescing chrome refreshes after buffer edits.")
-
 (defvar-local romacs-org-chrome--saved-ellipsis nil
   "Saved `buffer-display-table' slot 4 value restored when chrome turns off.")
-
 (defvar-local romacs-org-chrome--meta-remap nil
   "Face-remap cookie unifying `org-document-info-keyword' across themes.")
 
