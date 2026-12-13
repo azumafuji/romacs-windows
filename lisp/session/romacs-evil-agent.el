@@ -65,13 +65,19 @@ since leader commands would act on the floating window."
 
 ;;; Yielding the transcript's keys
 
+(defun romacs-evil-agent--leaving-emacs ()
+  "Show explicit approval chords when leaving Emacs state for navigation."
+  ;; Returning to the previous state exits before Evil sets evil-next-state.
+  (let ((romacs-agent-log-navigation-predicate (and evil-local-mode #'always)))
+    (romacs-agent-log-refresh-approval-keys)))
+
 (define-minor-mode romacs-evil-agent-chat-mode
   "Vim navigation in a floating agent chat, in Normal state."
   :lighter nil
-  (dolist (hook '(evil-emacs-state-entry-hook evil-emacs-state-exit-hook))
-    (if romacs-evil-agent-chat-mode
-        (add-hook hook #'romacs-agent-log-refresh-approval-keys nil t)
-      (remove-hook hook #'romacs-agent-log-refresh-approval-keys t)))
+  (pcase-dolist (`(,hook . ,fn)
+                 '((evil-emacs-state-entry-hook . romacs-agent-log-refresh-approval-keys)
+                   (evil-emacs-state-exit-hook . romacs-evil-agent--leaving-emacs)))
+    (if romacs-evil-agent-chat-mode (add-hook hook fn nil t) (remove-hook hook fn t)))
   (if romacs-evil-agent-chat-mode
       (progn
         (setq-local romacs-agent-composer-resume-hint romacs-evil-agent--resume-hint
