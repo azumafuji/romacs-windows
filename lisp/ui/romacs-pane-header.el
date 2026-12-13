@@ -448,8 +448,8 @@ the headers stale when it changed: every buffer's when ALL or not LOCAL."
     (map-keymap (lambda (ev b) (when (and b (not (consp ev))) (push (key-description (vector ev)) keys))) map)
     (concat (unless (string-empty-p g) (concat g " ")) (string-join (nreverse keys) " ") " ")))
 
-(defun romacs-pane-header--editing-state ()
-  "Show the local Evil state in the focused pane when one is active."
+(defun romacs-pane-header-editing-state ()
+  "Return the styled name of the current Evil state, or nil."
   (when-let* ((state (bound-and-true-p evil-state)))
     (propertize (concat " " (upcase (symbol-name state)) " ")
                 'face (pcase state
@@ -556,7 +556,7 @@ its middle, or at its end where it starts with `*' or holds a space."
 
 (defcustom romacs-pane-header-segments
   '(tab right-align
-    (editing :function romacs-pane-header--editing-state :on (evil-state) :priority 95)
+    (editing :function romacs-pane-header-editing-state :on (evil-state) :priority 95)
     state selection
     (search :function romacs-pane-header--search :on (lazy-count-update-hook isearch-mode-end-hook) :priority 90)
     (repeat :var romacs-pane-header-repeat :priority 60)

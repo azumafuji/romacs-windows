@@ -8,6 +8,10 @@
 
 ;;; Code:
 
+(declare-function romacs-evil-agent-enable "romacs-evil-agent" (&optional preserve))
+(declare-function romacs-evil-agent-disable "romacs-evil-agent" ())
+(declare-function romacs-evil-navigation-sync "romacs-evil-navigation" ())
+(declare-function romacs-evil-views-emacs-state-modes "romacs-evil-views" ())
 (declare-function romacs-evil-views-enable "romacs-evil-views" (prefix))
 (declare-function romacs-evil-views-disable "romacs-evil-views" ())
 (declare-function evil-mode "evil-core" (&optional arg))
@@ -22,6 +26,7 @@
 (defvar evil-echo-state)
 (defvar romacs-pane-header-segments)
 (defvar evil-emacs-state-modes)
+(defvar evil-motion-state-modes)
 (defvar evil-buffer-regexps)
 (defvar evil-disable-insert-state-bindings)
 (defvar-keymap romacs-evil-prefix-map
@@ -37,7 +42,7 @@ Rebind the prefix here to change both the active maps and the preview."
   "Disable Evil on the landing screen, which has its own Space command.")
 
 (defvar romacs-editing-style--saved nil
-  "Previous Evil mode, insert option, added Emacs modes and echo preference.
+  "Previous Evil mode, insert option, added Emacs modes, echo and Motion modes.
 Non-nil also activates the Romacs leader in Evil's minor mode maps.")
 
 (defvar-local romacs-editing-style--prior-state nil)
@@ -54,7 +59,7 @@ Non-nil also activates the Romacs leader in Evil's minor mode maps.")
       (when (bound-and-true-p evil-local-mode)
         (if (and (apply #'derived-mode-p modes)
                  (null evil-previous-state)
-                 (eq evil-state 'normal)
+                 (memq evil-state '(normal motion))
                  (eq (evil-initial-state-for-buffer) 'emacs))
             (progn
               (setq romacs-editing-style--prior-state evil-state)
@@ -62,14 +67,18 @@ Non-nil also activates the Romacs leader in Evil's minor mode maps.")
               (evil-change-state 'emacs))
           (evil-normalize-keymaps))))))
 
-(defun romacs-editing-style--restore-buffers ()
-  "Undo the initial state change in views still in Emacs state."
+(defun romacs-editing-style--restore-buffers (modes)
+  "Restore initial states in existing views and those opened under MODES."
   (dolist (buffer (buffer-list))
     (with-current-buffer buffer
-      (when romacs-editing-style--prior-state
-        (let ((state romacs-editing-style--prior-state))
-          (romacs-editing-style--forget-state)
-          (when (and (bound-and-true-p evil-local-mode) (eq evil-state 'emacs))
+      (let ((prior romacs-editing-style--prior-state))
+        (when prior (romacs-editing-style--forget-state))
+        (when (and (bound-and-true-p evil-local-mode) (eq evil-state 'emacs))
+          (when-let* ((state (or prior
+                                 (and (null evil-previous-state) modes
+                                      (apply #'derived-mode-p modes)
+                                      (evil-initial-state-for-buffer))))
+                      ((not (eq state 'emacs))))
             (evil-change-state state)
             (setq evil-previous-state nil)))))))
 
@@ -85,36 +94,55 @@ Non-nil also activates the Romacs leader in Evil's minor mode maps.")
   (require 'evil)
   (require 'romacs-evil-leader)
   (require 'romacs-evil-views)
+  (require 'romacs-evil-agent)
+  (require 'romacs-evil-navigation)
   (dolist (state '(normal visual motion))
     (set-keymap-parent (evil-get-minor-mode-keymap state 'romacs-editing-style--saved)
                        romacs-evil-prefix-map))
-  (let ((modes (seq-remove #'evil-initial-state
-                           '(romacs-agent-composer-mode romacs-agent-log-mode
-                             romacs-input-mode romacs-term-mode
-                             special-mode dired-mode))))
+  (let* ((motion (seq-intersection (romacs-evil-views-emacs-state-modes)
+                                   evil-motion-state-modes))
+         (modes (append (seq-difference motion evil-emacs-state-modes)
+                        (seq-remove #'evil-initial-state
+                                    '(romacs-agent-composer-mode romacs-agent-log-mode
+                                      romacs-input-mode romacs-term-mode
+                                      special-mode dired-mode)))))
     ;; Give any buffer-specific rules in the user's init priority.
     (add-to-list 'evil-buffer-regexps romacs-editing-style--landing t)
     (setq romacs-editing-style--saved
-          (list evil-mode evil-disable-insert-state-bindings modes (default-value 'evil-echo-state))
+          (list evil-mode evil-disable-insert-state-bindings modes
+                (default-value 'evil-echo-state) evil-motion-state-modes)
+          evil-motion-state-modes (seq-difference evil-motion-state-modes motion)
           evil-emacs-state-modes (append modes evil-emacs-state-modes))
     (add-hook 'romacs-pane-header-mode-hook #'romacs-editing-style--sync-echo)
     (romacs-editing-style--sync-echo)
-    (if evil-mode (romacs-editing-style--update-buffers modes)
+    (if evil-mode (romacs-editing-style--update-buffers (append modes motion))
       (evil-mode 1)))
-  (romacs-evil-views-enable romacs-evil-prefix-map))
+  (romacs-evil-views-enable romacs-evil-prefix-map)
+  (romacs-evil-agent-enable (car romacs-editing-style--saved))
+  (romacs-evil-navigation-sync))
 
 (defun romacs-editing-style--disable ()
   "Remove the leader and restore the settings Romacs took over."
   (when romacs-editing-style--saved
-    (pcase-let ((`(,active ,insert ,modes ,echo) romacs-editing-style--saved))
+    (pcase-let ((`(,active ,insert ,modes ,echo ,motion) romacs-editing-style--saved))
       (romacs-evil-views-disable)
       (remove-hook 'romacs-pane-header-mode-hook #'romacs-editing-style--sync-echo)
       (when echo (setq-default evil-echo-state echo))
       (setq romacs-editing-style--saved nil
             evil-buffer-regexps (delq romacs-editing-style--landing evil-buffer-regexps))
-      (if active (romacs-editing-style--restore-buffers) (evil-mode -1))
+      (romacs-evil-navigation-sync)
       (dolist (mode modes)
         (setq evil-emacs-state-modes (remq mode evil-emacs-state-modes)))
+      (let* ((removed (seq-intersection (romacs-evil-views-emacs-state-modes) motion))
+             (expected (seq-difference motion removed)))
+        (if (equal expected evil-motion-state-modes)
+            (setq evil-motion-state-modes motion)
+          (dolist (mode removed)
+            (unless (evil-initial-state mode)
+              (add-to-list 'evil-motion-state-modes mode))))
+        (romacs-evil-agent-disable)
+        (if active (romacs-editing-style--restore-buffers (append modes removed))
+          (evil-mode -1)))
       (setopt evil-disable-insert-state-bindings insert))))
 
 (defun romacs-editing-style--set (symbol style)

@@ -21,6 +21,7 @@
 (require 'romacs-icons)
 (require 'romacs-agent-glyphs)
 (require 'romacs-agent-log-attach)
+(require 'romacs-agent-composer-slash)
 
 (defvar romacs-agent-log--floating)
 (defvar romacs-agent-log--session)
@@ -37,6 +38,7 @@
 (declare-function romacs-agent-context-used "romacs-agent-core" (session))
 (declare-function romacs-agent-context-window "romacs-agent-core" (session))
 (declare-function romacs-agent-compacting "romacs-agent-core" (session))
+(declare-function romacs-agent--run-hook "romacs-agent-core" (hook &rest args))
 (declare-function romacs-agent-mode-kind-of "romacs-agent-drivers" (harness mode &optional plan))
 (declare-function romacs-agent--background-waiting-p "romacs-agent-drivers" (session))
 (declare-function romacs-agent-log--running-p "romacs-agent-log-draft" (&optional session))
@@ -96,95 +98,9 @@ opens a floating glass child frame anchored at the chat window's bottom."
   "Romacs R mark in the floating action/draft pill."
   :group 'romacs-agent)
 
-(defface romacs-agent-composer-slash-compact '((t :inherit (romacs-agent-mode-plan bold)))
-  "Highlight face for the /compact slash command."
-  :group 'romacs-agent)
-
-(defface romacs-agent-composer-slash-clear '((t :inherit (romacs-working-waiting bold)))
-  "Highlight face for the /clear slash command."
-  :group 'romacs-agent)
-
 (defface romacs-agent-composer-mode-plan '((t :inherit romacs-input-badge))
   "Contrast-floored non-error accent face for `plan' mode in the composer."
   :group 'romacs-agent)
-
-;;; Slash command UI registry
-
-(defvar romacs-agent-composer-slash-commands nil
-  "UI metadata for slash commands recognized by the floating composer.
-Alist of NAME (string without leading `/') to a plist:
-  :verb            action word shown in the RET key hint
-  :summary         short description shown in the composer header
-  :face            face for the /NAME token and header badge
-  :rim             face for the floating card rim and outer glow
-  :queueable       non-nil when the C-c C-q queue hint applies
-  :status          label while the command runs in-flight
-  :deferred-status label when queued to run after the current turn
-  :done            label on completion settle
-  :fail            label on failure settle")
-
-(defun romacs-agent-composer-define-slash (name &rest spec)
-  "Register UI recognition SPEC for slash command /NAME."
-  (setf (alist-get name romacs-agent-composer-slash-commands nil nil #'equal) spec))
-
-(romacs-agent-composer-define-slash
- "compact"
- :verb "compact"
- :summary "compress context"
- :face 'romacs-agent-composer-slash-compact
- :rim 'romacs-agent-mode-plan
- :queueable t
- :status "compacting context"
- :done "context compacted"
- :fail "compaction failed")
-
-(romacs-agent-composer-define-slash
- "clear"
- :verb "clear"
- :summary "new conversation"
- :face 'romacs-agent-composer-slash-clear
- :rim 'romacs-working-waiting
- :queueable nil
- :status "clearing conversation"
- :deferred-status "clears after this turn"
- :done "fresh conversation"
- :fail "clear failed")
-
-(defun romacs-agent-composer-slash-spec (name)
-  "UI plist registered for slash command NAME, or nil."
-  (and (stringp name)
-       (alist-get name romacs-agent-composer-slash-commands nil nil #'equal)))
-
-(defun romacs-agent-composer-slash-match (text-or-buffer)
-  "Match a registered slash command at the start of TEXT-OR-BUFFER.
-Returns (NAME BEG END . SPEC) where BEG..END bounds the `/NAME' token
-\(buffer positions for a buffer, 0-based indices for a string), or nil."
-  (cond
-   ((bufferp text-or-buffer)
-    (when (buffer-live-p text-or-buffer)
-      (with-current-buffer text-or-buffer
-        (save-excursion
-          (save-restriction
-            (widen)
-            (goto-char (point-min))
-            (skip-chars-forward " \t\n\r")
-            (when (eq (char-after) ?/)
-              (let ((beg (point)))
-                (forward-char 1)
-                (let ((name-beg (point)))
-                  (skip-chars-forward "[:alnum:]-")
-                  (let ((end (point)))
-                    (when (and (> end name-beg)
-                               (or (eobp) (memq (char-after) '(?\s ?\t ?\n ?\r))))
-                      (let* ((name (buffer-substring-no-properties name-beg end))
-                             (spec (romacs-agent-composer-slash-spec name)))
-                        (when spec (cons name (cons beg (cons end spec)))))))))))))))
-   ((stringp text-or-buffer)
-    (when (string-match "\\`[ \t\n\r]*\\(/\\([[:alnum:]-]+\\)\\)\\(?:[ \t\n\r]\\|\\'\\)" text-or-buffer)
-      (let* ((name (match-string 2 text-or-buffer))
-             (spec (romacs-agent-composer-slash-spec name)))
-        (when spec
-          (cons name (cons (match-beginning 1) (cons (match-end 1) spec)))))))))
 
 ;;; Pure formatting and domain helpers
 
@@ -285,6 +201,9 @@ so the card and its collapsed pill keep one consistent rim color."
         (put-text-property 0 end 'face 'shadow chip)
         chip))))
 
+(defvar-local romacs-agent-composer-editing-state-function nil
+  "Function returning a styled modal state for the composer header.")
+
 (defun romacs-agent-composer--header (session width running editing sending &optional slash fx chip)
   "Build the 1-line Romacs HUD header for SESSION at WIDTH columns: the
 mark, CHIP (what the chat runs on, `romacs-agent-ui-chip-of'), its state,
@@ -295,7 +214,9 @@ and the keys that fit."
          (badge (romacs-agent-composer--mode-badge session))
          (status (unless slash-badge
                    (romacs-agent-composer--status-label running editing sending fx)))
-         (meta (string-join (delq nil (list slash-badge status badge))
+         (state (when romacs-agent-composer-editing-state-function
+                  (funcall romacs-agent-composer-editing-state-function)))
+         (meta (string-join (delq nil (list state slash-badge status badge))
                             (propertize " · " 'face 'romacs-agent-composer-hint)))
          (left (if (string-empty-p meta) mark (concat mark "  " meta)))
          (room (max 0 (- width (string-width left) 5)))
@@ -323,8 +244,14 @@ row); non-image file chips occupy 1 text row per wrapped line."
                  (rows (max 1 (ceiling (max 1 (1+ w)) (float cols)))))
             (if has-thumb (1+ (* rows 2)) rows)))))))
 
-(defun romacs-agent-composer--draft-pill (text-or-count &optional slash)
-  "Return the saved-draft pill text for TEXT-OR-COUNT and optional SLASH."
+(defvar-local romacs-agent-composer-resume-hint
+  " · type or \\<romacs-agent-log-transcript-map>\\[romacs-agent-log-composer] to resume "
+  "A chat's draft pill hint: a `romacs-key-hint' template saying how the
+draft resumes.  An editing style sets it in the chats it takes over.")
+
+(defun romacs-agent-composer--draft-pill (text-or-count &optional slash hint)
+  "Return the saved-draft pill text for TEXT-OR-COUNT and optional SLASH,
+ending in HINT, a `romacs-key-hint' template, or the default resume hint."
   (let ((count (if (integerp text-or-count)
                    text-or-count
                  (length (string-trim (or text-or-count ""))))))
@@ -337,7 +264,7 @@ row); non-image file chips occupy 1 text row per wrapped line."
                                  'face 'romacs-agent-composer-draft-pill))))
         (concat " " (romacs-agent-composer--mark 'romacs-agent-composer-pill-mark) " " lead
                 (romacs-input-format-hint
-                 " · type or \\<romacs-agent-log-transcript-map>\\[romacs-agent-log-composer] to resume "))))))
+                 (or hint (default-value 'romacs-agent-composer-resume-hint))))))))
 
 (defun romacs-agent-composer--context-pct (session)
   "Integer context usage percentage for SESSION, or nil when unknown."
@@ -460,6 +387,10 @@ row); non-image file chips occupy 1 text row per wrapped line."
 (defun romacs-agent-composer-active-p ()
   "Whether floating glass composers are active in this display."
   (and romacs-agent-composer-floating (romacs-input-active-p)))
+
+(defun romacs-agent-composer-floating-p (chat)
+  "Whether CHAT, a chat buffer, composes in a floating composer."
+  (and (buffer-live-p chat) (buffer-local-value 'romacs-agent-log--floating chat)))
 
 (defun romacs-agent-composer-visible-p (chat)
   "Whether CHAT's floating composer is currently visible."
@@ -684,7 +615,8 @@ Separate command from `romacs-agent-composer-dismiss' so key hints show
            (slash (and (> count 0) (romacs-agent-composer-slash-match comp)))
            (fx-label (and fx (romacs-agent-composer--fx-pill fx)))
            (draft-label (and (not fx-label) (> count 0)
-                             (romacs-agent-composer--draft-pill count slash))))
+                             (romacs-agent-composer--draft-pill
+                              count slash (buffer-local-value 'romacs-agent-composer-resume-hint chat)))))
       (cond (fx-label (cons fx-label (romacs-agent-composer--fx-rim fx)))
             (draft-label (cons draft-label (and slash (plist-get (cdddr slash) :rim))))))))
 
@@ -870,13 +802,19 @@ When WIDTH is non-nil, return the formatted header string for WIDTH columns."
           (romacs-input-session-max-lines s) romacs-agent-composer-max-lines)
     (romacs-input-fit s window force)))
 
+(defvar romacs-agent-composer-open-functions nil
+  "Functions called with the composer buffer each time it opens.")
+
 (defun romacs-agent-composer-open (chat &optional window initial-char)
-  "Open and focus CHAT's floating glass composer over WINDOW.
+  "Open and focus CHAT's floating glass composer over WINDOW, then run
+`romacs-agent-composer-open-functions'.
 When INITIAL-CHAR is non-nil (a character or string), insert it at point."
   (let ((s (romacs-agent-composer--ensure-session chat)))
     (setf (romacs-input-session-min-lines s) romacs-agent-composer-min-lines
           (romacs-input-session-max-lines s) romacs-agent-composer-max-lines)
-    (romacs-input-open s window initial-char)))
+    (prog1 (romacs-input-open s window initial-char)
+      (romacs-agent--run-hook 'romacs-agent-composer-open-functions
+                              (romacs-input-session-buffer s)))))
 
 (defun romacs-agent-composer-hide (chat &optional return-focus)
   "Hide CHAT's floating composer, optionally returning focus to its chat window.

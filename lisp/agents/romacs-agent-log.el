@@ -643,6 +643,18 @@ it out."
 
 ;;; Keys and mode
 
+(defun romacs-agent-log--typing-command (command)
+  "Yield COMMAND to a modal navigation map, including on approval rows."
+  (unless (romacs-agent-log--navigating-p) command))
+
+(defun romacs-agent-log--text-key (map key command)
+  "Bind KEY in text-property MAP, yielding printable keys to navigation."
+  (keymap-set map key
+              (if (or (= (length key) 1) (equal key "SPC")
+                      (equal key "<remap> <self-insert-command>"))
+                  `(menu-item "" ,command :filter romacs-agent-log--typing-command)
+                command)))
+
 (dolist (binding
          '(("<remap> <self-insert-command>" . romacs-agent-log-type)
            ("<remap> <yank>" . romacs-agent-log-yank-to-composer)
@@ -665,15 +677,15 @@ it out."
            ("u" . romacs-agent-chat-rollback)
            ("D" . romacs-agent-chat-diff)
            ("g" . romacs-agent-log-composer)))
-  (keymap-set romacs-agent-log-transcript-map (car binding) (cdr binding)))
+  (romacs-agent-log--text-key romacs-agent-log-transcript-map (car binding) (cdr binding)))
 
-(keymap-set romacs-agent-log-plan-map "y" #'romacs-agent-log-proceed)
+(romacs-agent-log--text-key romacs-agent-log-plan-map "y" #'romacs-agent-log-proceed)
 
 (dolist (binding
          '(("y" . romacs-agent-log-allow)
            ("!" . romacs-agent-log-allow-always)
            ("d" . romacs-agent-log-deny)))
-  (keymap-set romacs-agent-log-ask-map (car binding) (cdr binding)))
+  (romacs-agent-log--text-key romacs-agent-log-ask-map (car binding) (cdr binding)))
 
 (dolist (binding
          `(("RET" . romacs-agent-log-send)
@@ -691,6 +703,7 @@ it out."
            ("C-c C-a" . romacs-agent-chat-attach)
            ("C-c C-y" . romacs-agent-log-allow)
            ("C-c C-d" . romacs-agent-log-deny)
+           ("C-c !" . romacs-agent-log-allow-always)
            ("C-c C-p" . romacs-agent-log-next-ask)
            ("C-c C-n" . romacs-agent-chat-new)
            ("C-c C-r" . romacs-agent-chat-rename)

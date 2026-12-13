@@ -137,6 +137,9 @@ Defaults to nil so the web page fills the entire viewport."
 ;;;###autoload
 (define-key ctl-x-map "w" romacs-browser-prefix-map)
 
+(defvar romacs-browser-navigation-map (make-sparse-keymap)
+  "Additional navigation keys active only in the browser's Normal state.")
+
 (defvar romacs-browser-mode-map
   (let ((map (make-sparse-keymap)))
     (dolist (binding
@@ -161,12 +164,9 @@ Defaults to nil so the web page fills the entire viewport."
                ("C-c C-j" . romacs-browser-passthrough)
                ("C-c C-a" . romacs-browser-toggle-adblock)
                ("C-c C-d" . romacs-browser-toggle-dark-mode)
-               ("C-+" . romacs-browser-zoom-in)
-               ("C-=" . romacs-browser-zoom-in)
-               ("C--" . romacs-browser-zoom-out)
-               ("C-0" . romacs-browser-zoom-reset)
-               ("C-y" . romacs-browser-yank)
-               ("M-y" . romacs-browser-yank-from-kill-ring)
+               ("C-+" . romacs-browser-zoom-in) ("C-=" . romacs-browser-zoom-in)
+               ("C--" . romacs-browser-zoom-out) ("C-0" . romacs-browser-zoom-reset)
+               ("C-y" . romacs-browser-yank) ("M-y" . romacs-browser-yank-from-kill-ring)
                ("M-w" . romacs-browser-kill-ring-save)
                ("C-w" . romacs-browser-kill-region)
                ("<remap> <yank>" . romacs-browser-yank)
@@ -188,7 +188,7 @@ Defaults to nil so the web page fills the entire viewport."
                    "<prior>" "<next>" "<home>" "<end>" "<delete>"
                    "<f5>" "<f6>" "<f7>" "<f8>" "<f9>" "<f12>"))
       (define-key map (kbd key) 'romacs-browser-send-key))
-    (romacs-browser-bind-pointer map))
+    (make-composed-keymap (list romacs-browser-navigation-map (romacs-browser-bind-pointer map))))
   "Keys of a browser buffer in Normal: bound keys are commands, C-q sends
 the next key as is, and unbound keys go to the page.")
 
