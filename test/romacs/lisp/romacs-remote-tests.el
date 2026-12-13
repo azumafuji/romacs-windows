@@ -137,6 +137,19 @@ directory name, and COPY-CONTENTS puts the children straight in, as GNU."
           (should-not (file-exists-p (concat rdir "c/a"))))
       (ignore-errors (delete-directory tmp t)))))
 
+(ert-deftest romacs-remote-test-file-in-directory-p-self ()
+  "A remote directory counts as inside itself, as in GNU."
+  (let* ((tmp (make-temp-file "romacs-remote-ert-" t))
+         (rdir (concat "/mock:local:" tmp)))
+    (unwind-protect
+        (progn
+          (make-directory (concat rdir "/sub"))
+          (should (file-in-directory-p rdir rdir))
+          (should (file-in-directory-p (concat rdir "/") rdir))
+          (should (file-in-directory-p (concat rdir "/sub") rdir))
+          (should-not (file-in-directory-p (concat rdir "x") rdir)))
+      (ignore-errors (delete-directory tmp t)))))
+
 (ert-deftest romacs-remote-test-mock-process-file-and-async-process ()
   "Synchronous `process-file' and multiplexed async `make-process' over `/mock:'."
   (let* ((tmp (make-temp-file "romacs-remote-proc-" t))
