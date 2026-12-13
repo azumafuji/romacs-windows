@@ -321,6 +321,19 @@ const CASES: &[&str] = &[
   (global-set-key "x" (lambda () (interactive) (setq disable-point-adjustment t) (forward-char)))
   (goto-char 2)
   (list (kt-points "x" "C-f") disable-point-adjustment))"#,
+    // A global opt-out survives command boundaries. Adjacent invisible
+    // properties form one run, also across multibyte characters.
+    r#"(let ((buffer-invisibility-spec '(a b)))
+  (insert "α" (propertize "βγ" 'invisible 'a) (propertize "δε" 'invisible 'b) "ζη")
+  (goto-char 2)
+  (list (let ((global-disable-point-adjustment t)) (kt-points "C-f" "C-f"))
+        (kt-points "C-f" "C-b")))"#,
+    // Post-command Lisp sees the raw position before adjustment.
+    r#"(let* ((buffer-invisibility-spec t) seen
+           (post-command-hook (list (lambda () (setq seen (point))))))
+  (insert "a" (propertize "1234" 'invisible t) "bc")
+  (goto-char 2)
+  (list (kt-points "C-f") seen))"#,
     // A batch read with nothing queued waits while a timer or a process
     // filter can still queue input, as batch GNU's kbd_buffer_get_event does.
     r"(progn (run-at-time 0.05 nil (lambda () (setq unread-command-events (list ?a)))) (read-event))",

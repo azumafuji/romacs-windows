@@ -22,6 +22,7 @@ use crate::prim::{Fault, ReadCall, land};
 use crate::{Value, Vm, threaded};
 
 pub(crate) mod stream;
+mod adjust;
 mod dispatch;
 mod idle;
 mod keyremap;
@@ -44,11 +45,11 @@ use stream::Act;
 
 impl Vm {
     /// The in-flight command variables parked with its keys.
-    pub(crate) fn turn_command_variables(&mut self) -> [Value; 9] {
+    pub(crate) fn turn_command_variables(&mut self) -> CommandVariables {
         TURN_COMMAND_VARIABLES.map(|name| get(self, name))
     }
 
-    pub(crate) fn restore_turn_command_variables(&mut self, values: [Value; 9]) -> crate::Result<()> {
+    pub(crate) fn restore_turn_command_variables(&mut self, values: CommandVariables) -> crate::Result<()> {
         for (name, value) in TURN_COMMAND_VARIABLES.into_iter().zip(values) {
             put_raw(self, name, value)?;
         }
@@ -214,9 +215,11 @@ fn var(vm: &mut Vm, name: impl Named) -> Value {
     }
 }
 
-const TURN_COMMAND_VARIABLES: [Known; 9] = [Known::DeactivateMark, Known::ThisCommandKeysShiftTranslated,
+pub(crate) type CommandVariables = [Value; TURN_COMMAND_VARIABLES.len()];
+const TURN_COMMAND_VARIABLES: [Known; 10] = [Known::DeactivateMark, Known::ThisCommandKeysShiftTranslated,
     Known::RomacsCommandLoopLevel, Known::RomacsMinibufLevel, Known::ThisCommand,
-    Known::RealThisCommand, Known::ThisOriginalCommand, Known::CurrentPrefixArg, Known::LastCommandEvent];
+    Known::RealThisCommand, Known::ThisOriginalCommand, Known::CurrentPrefixArg, Known::LastCommandEvent,
+    Known::DisablePointAdjustment];
 
 /// The input-stream cell the variable at SLOT is, when its redirect is that
 /// cell's: not while a world build tracks it, nor before its first access

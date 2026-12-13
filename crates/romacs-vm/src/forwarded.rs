@@ -176,7 +176,6 @@ pub(crate) static C_SPECIALS: &[CVariable] = &[
     CVariable { name: "delete-frame-choose-selected", gnu: "frame.c:7798", kind: Kind::Lisp(Init::Symbol("mru")) },
     CVariable { name: "delete-frame-functions", gnu: "frame.c:7509", kind: Kind::Lisp(Init::Nil) },
     CVariable { name: "disable-inhibit-text-conversion", gnu: "keyboard.c:14475", kind: Kind::Bool(false) },
-    CVariable { name: "disable-point-adjustment", gnu: "keyboard.c:14289", kind: Kind::Lisp(Init::Nil) },
     CVariable { name: "display-fill-column-indicator", gnu: "xdisp.c:39218", kind: Kind::Bool(false) },
     CVariable { name: "display-fill-column-indicator-character", gnu: "xdisp.c:39237", kind: Kind::Lisp(Init::Nil) },
     CVariable { name: "display-fill-column-indicator-column", gnu: "xdisp.c:39227", kind: Kind::Lisp(Init::True) },
@@ -853,9 +852,10 @@ pub(crate) static C_VARIABLES: &[CVariable] = &[
     // No shipped Lisp sets it (VM2-DEFVAR-INERT).
     CVariable { name: "buffer-access-fontify-functions", gnu: "editfns.c:4834", kind: Kind::Lisp(Init::Nil) },
     CVariable { name: "symbols-with-pos-enabled", gnu: "data.c:4386", kind: Kind::Bool(false) }, // read on `eq''s miss (symbols/with_pos.rs)
-    // Set A (command-loop DESIGN §2.1): the input stream's context cells,
-    // `command_loop::stream::CELL_COUNT` of them, kept last so no other
-    // variable's place moves.
+    CVariable { name: "disable-point-adjustment", gnu: "keyboard.c:14289", kind: Kind::Lisp(Init::Nil) },
+    CVariable { name: "global-disable-point-adjustment", gnu: "keyboard.c:14301", kind: Kind::Lisp(Init::Nil) },
+    // Set A (command-loop DESIGN §2.1): keep the input stream's context
+    // cells last so no other variable's place moves.
     CVariable { name: "this-command", gnu: "keyboard.c:13832", kind: Kind::Stream(StreamClass::Global) },
     CVariable { name: "real-this-command", gnu: "keyboard.c:13838", kind: Kind::Stream(StreamClass::Global) },
     CVariable { name: "this-original-command", gnu: "keyboard.c:13857", kind: Kind::Stream(StreamClass::Global) },
