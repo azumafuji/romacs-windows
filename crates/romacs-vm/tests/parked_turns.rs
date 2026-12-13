@@ -2297,3 +2297,40 @@ fn an_early_provide_during_load_keeps_require_waiting_for_the_file() {
     assert_eq!(vm.resume_turn(TurnId(106), Woke::Claimed(key)).unwrap(), Step::Done);
     assert_eq!(text(&mut vm, "t-observed"), "(t-early 42)");
 }
+
+#[test]
+fn an_after_load_hook_parks_before_require_returns_and_releases_the_feature() {
+    for cancel in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t-after.el");
+        std::fs::write(&path, "(provide 't-after)").unwrap();
+        let mut vm = bootstrap(true, true, 0);
+        text(&mut vm, "(progn
+          (setq t-runs 0 t-return nil t-hook-end nil)
+          (add-hook 'after-load-functions
+            (lambda (path)
+              (when (equal (file-name-nondirectory path) \"t-after.el\")
+                (setq t-runs (1+ t-runs))
+                (unwind-protect (sleep-for 0.02)
+                  (setq t-hook-end (list s1-special load-in-progress)))))))");
+        let run = format!("(let ((s1-special 'a))
+          (setq t-return (condition-case nil (require 't-after {:?}) (quit 'stopped))))", path.to_str().unwrap());
+        let a = vm.run_turn(TurnId(110), &run).unwrap();
+        assert!(matches!(a, Step::Waiting(Wait::Poll { .. })), "{a:?}");
+        assert_eq!(text(&mut vm, "(list t-runs t-return t-hook-end s1-special load-in-progress)"),
+            "(1 nil nil outer nil)");
+        let b = vm.run_turn(TurnId(111), "(setq t-b (require 't-after nil t))").unwrap();
+        assert!(matches!(b, Step::Waiting(Wait::Claim(ClaimKey::Feature(_)))));
+        text(&mut vm, "(garbage-collect)");
+        if cancel {
+            assert_eq!(vm.resume_turn(TurnId(110), Woke::Quit).unwrap(), Step::Done);
+        } else {
+            finish(&mut vm, TurnId(110), a);
+        }
+        let [(TurnId(111), key)] = vm.take_handed_turns()[..] else { panic!("no feature handoff") };
+        assert_eq!(vm.resume_turn(TurnId(111), Woke::Claimed(key)).unwrap(), Step::Done);
+        assert_eq!(text(&mut vm, "(list t-runs t-hook-end t-return t-b (featurep 't-after)
+          load-in-progress s1-special (romacs--loads-in-progress))"),
+          if cancel { "(1 (a t) stopped nil nil nil outer nil)" } else { "(1 (a t) t-after t-after t nil outer nil)" });
+    }
+}

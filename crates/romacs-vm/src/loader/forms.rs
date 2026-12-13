@@ -156,9 +156,17 @@ fn read_failed(m: &mut Mx<'_, '_, Vm>, file: usize, path: &Path, source: &[u8], 
 pub(crate) struct Pending {
     open: OpenFile,
     file: File,
-    current: Option<(usize, Position)>,
+    phase: Phase,
     pub(super) queue: Option<Queue>,
     features: Vec<usize>,
+}
+
+/// After-load runs outside the reader bindings, still inside the
+/// require or autoload queue. It has no step in the file report.
+enum Phase {
+    Reading,
+    Form(usize, Position),
+    AfterLoad,
 }
 
 #[derive(Clone, Copy)]
@@ -173,6 +181,11 @@ impl Queue {
     }
 }
 
+fn take_form(vm: &mut Vm, (scratch, form): (&RootFrame, RootFrame)) {
+    vm.set_rooted(scratch, 1, vm.rooted(&form, 0));
+    vm.drop_frame(form);
+}
+
 impl Pending {
     fn save(self, m: &mut Mx<'_, '_, Vm>, cursor: Cursor, args: &RootFrame, argc: usize, entry: usize, out: Out<'_>) -> Result<Option<(usize, RootFrame)>> {
         let saved = cursor.save(m, args, argc, entry, self.queue.map(|_| (out.0, MATCH)));
@@ -184,15 +197,16 @@ impl Pending {
         let report = self.file.report;
         let Some((form, position)) = self.file.read(m, gc.by_ref(), &self.open.path)? else {
             complete(m, self.open.history)?;
-            return Ok(None);
+            self.phase = Phase::AfterLoad;
+            self.open.finish_forms(m, gc.by_ref(), Ok(()))?;
+            let Some(call) = m.leaf(self.open.named.as_str(), super::after_load_form)? else { return Ok(None) };
+            m.leaf((out.0, call), take_form);
+            return cursor.descend(m, gc, (out.0, 1), false, out);
         };
-        self.current = Some((position.enter(m, report), position));
+        self.phase = Phase::Form(position.enter(m, report), position);
         match form {
             Form::Source(form) => {
-                m.leaf((out.0, form), |vm, (scratch, form)| {
-                    let [value] = vm.release_frame(form);
-                    vm.set_rooted(scratch, 1, value);
-                });
+                m.leaf((out.0, form), take_form);
                 cursor.descend(m, gc, (out.0, 1), true, out)
             }
             Form::Unit(compiled, slots, index) => {
@@ -202,7 +216,7 @@ impl Pending {
     }
 
     fn finish(&mut self, m: &mut Mx<'_, '_, Vm>, result: Result<()>) -> Result<()> {
-        let Some((step, position)) = self.current.take() else { return result };
+        let Phase::Form(step, position) = std::mem::replace(&mut self.phase, Phase::Reading) else { return result };
         match result {
             Ok(()) => { m.leaf(step, |vm, step| vm.loader.step_ok(step)); Ok(()) }
             Err(error) => Err(self.file.failed(m, &self.open.path, &position, step, error)),
@@ -282,7 +296,7 @@ fn open_file<'b>(m: &mut Mx<'_, 'b, Vm>, mut gc: Gc<'_, 'b>, args: &RootFrame, o
         }
     };
     let file = File::new(m, &open.path, input);
-    Ok(Admission::Ready(Some(Pending { open, file, current: None, queue, features: Vec::new() })))
+    Ok(Admission::Ready(Some(Pending { open, file, phase: Phase::Reading, queue, features: Vec::new() })))
 }
 
 fn finish_queue<'b>(m: &mut Mx<'_, 'b, Vm>, gc: Gc<'_, 'b>, queue: Option<Queue>, out: Out<'_>, result: Result<()>) -> Result<()> {
@@ -323,12 +337,16 @@ pub(crate) fn prepare<'b>(m: &mut Mx<'_, 'b, Vm>, mut gc: Gc<'_, 'b>, args: &Roo
     let result = loop {
         if let Ok(Some(entry)) = next { return pending.save(m, cursor, args, argc, entry, out).map(Admission::Ready); }
         cursor.close(m);
-        if pending.current.is_none() { break next.map(drop); }
+        if !matches!(pending.phase, Phase::Form(..)) { break next.map(drop); }
         if let Err(error) = pending.finish(m, next.map(drop)) { break Err(error); }
         cursor = Cursor::default();
         next = pending.next(m, gc.by_ref(), &mut cursor, out);
     };
     let completion = pending.queue.map(|queue| (queue, pending.open.path.clone()));
+    let result = match pending.phase {
+        Phase::AfterLoad => result,
+        _ => pending.open.finish_forms(m, gc.by_ref(), result),
+    };
     let left = pending.open.leave(m, gc.by_ref(), result);
     let result = finish_queue(m, gc, pending.queue, out, left);
     m.leaf(pending.file.report, release_file);

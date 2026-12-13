@@ -238,7 +238,7 @@ impl Vm {
     pub fn recording_load_steps(&self) -> bool {
         self.loader.record
     }
-    /// The steps entered and not yet finished, outermost first, as
+    /// The steps entered and not yet finished, in entry order across turns, as
     /// (FILE LINE ORDINAL BYTE).
     pub(crate) fn loads_entered(&self) -> impl Iterator<Item = (&Path, usize, usize, usize)> {
         self.loader.entered.iter().map(|e| (self.loader.files[e.file].as_path(), e.line, e.ordinal, e.byte))
@@ -876,6 +876,7 @@ fn load_file<'b>(m: &mut Mx<'_, 'b, Vm>, mut gc: Gc<'_, 'b>, path: &Path, compil
         return Err("Another turn is loading this file".into());
     };
     let result = forms::run(m, gc.by_ref(), &file.path, input, file.history, out);
+    let result = file.finish_forms(m, gc.by_ref(), result).and_then(|()| after_load(m, gc.by_ref(), &file.named));
     file.leave(m, gc, result)
 }
 
@@ -888,25 +889,21 @@ fn finished_form(vm: &mut Vm, (entry, out): (usize, Out<'_>), outcome: Result<Va
 }
 /// lread.c:1538: the eval-after-load forms for the file NAMED.
 fn after_load<'b>(m: &mut Mx<'_, 'b, Vm>, gc: Gc<'_, 'b>, named: &str) -> Result<()> {
-    let hooked = m.leaf((), |vm, ()| {
-        let hook_slot = vm.slot("do-after-load-evaluation");
-        let hook = vm.slots[hook_slot].function;
-        hook != Value::UNBOUND && hook != Value::NIL
-    });
-    if !hooked {
-        return Ok(());
-    }
-    let call = m.leaf(named, |vm, named| {
-        let head = vm.known_symbol(Known::DoAfterLoadEvaluation);
-        let name = vm.literal(&Form::String(named.to_owned()))?;
-        let tail = vm.alloc_cons(name, Value::NIL);
-        let call = vm.alloc_cons(head, tail);
-        Ok::<_, String>(vm.root_frame(&[call, Value::NIL]))
-    })?;
+    let Some(call) = m.leaf(named, after_load_form)? else { return Ok(()) };
     let evaluated = eval_toplevel(m, gc, (&call, 0), false, (&call, 1));
     m.leaf(call, Vm::drop_frame);
     evaluated
 }
+fn after_load_form(vm: &mut Vm, named: &str) -> Result<Option<RootFrame>> {
+    let slot = vm.slot("do-after-load-evaluation");
+    if matches!(vm.slots[slot].function, Value::UNBOUND | Value::NIL) { return Ok(None); }
+    let head = vm.known_symbol(Known::DoAfterLoadEvaluation);
+    let name = vm.literal(&Form::String(named.to_owned()))?;
+    let tail = vm.alloc_cons(name, Value::NIL);
+    let call = vm.alloc_cons(head, tail);
+    Ok(Some(vm.root_frame(&[call, Value::NIL])))
+}
+
 /// `load-with-code-conversion`'s `read-symbol-shorthands` for SOURCE (mule.el),
 /// stored at OUT: what `hack-read-symbol-shorthands-function` finds with the
 /// file's text in a temporary buffer, nil while that function is unset. A file

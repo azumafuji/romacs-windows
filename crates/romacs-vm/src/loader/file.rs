@@ -1,5 +1,5 @@
 //! The bindings and cleanup of a file load, shared across the two input formats.
-use super::{Gc, Mx, Path, PathBuf, Result, RootFrame, Vm, after_load, bind_named, cookie,
+use super::{Gc, Mx, Path, PathBuf, Result, RootFrame, Vm, bind_named, cookie,
     file_shorthands, forms, leave_bindings, LOAD_DYNVARS, LOAD_FILE, LOAD_HISTORY, LOAD_NIL,
     LOAD_SHORTHANDS, LOAD_T};
 use crate::Value;
@@ -77,20 +77,22 @@ impl OpenFile {
         Ok(forms::Input::Compiled(Box::new(compiled), slots))
     }
 
-    pub(super) fn leave<'b>(self, m: &mut Mx<'_, 'b, Vm>, mut gc: Gc<'_, 'b>, result: Result<()>) -> Result<()> {
-        let result = if let Some(inner) = self.source_inner {
+    pub(super) fn finish_forms<'b>(&self, m: &mut Mx<'_, 'b, Vm>, gc: Gc<'_, 'b>, result: Result<()>) -> Result<()> {
+        if let Some(inner) = self.source_inner {
             m.leaf((), |vm, ()| vm.leave_regime());
-            leave_bindings(m, gc.by_ref(), inner, result)
+            leave_bindings(m, gc, inner, result)
         } else {
             m.leaf((), |vm, ()| {
                 vm.loader.in_artifact -= 1;
                 vm.leave_file_specials();
             });
-            let result = leave_bindings(m, gc.by_ref(), self.outer, result);
+            let result = leave_bindings(m, gc, self.outer, result);
             Self::pop_path(m);
             result
-        };
-        let result = result.and_then(|()| after_load(m, gc.by_ref(), &self.named));
+        }
+    }
+
+    pub(super) fn leave<'b>(self, m: &mut Mx<'_, 'b, Vm>, gc: Gc<'_, 'b>, result: Result<()>) -> Result<()> {
         let result = if self.source_inner.is_some() {
             let result = leave_bindings(m, gc, self.outer, result);
             Self::pop_path(m);
