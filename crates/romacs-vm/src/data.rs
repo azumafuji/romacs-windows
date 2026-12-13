@@ -1163,13 +1163,13 @@ impl Vm {
                 Ok(self.allocate_object(Object::String(Box::new(LispString::new(s)))))
             }
             Form::Vector(a) => {
-                let values = a.iter().map(|f| self.literal(f)).collect::<Result<_>>()?;
+                let values = a.iter().map(|f| self.literal_step(f)).collect::<Result<_>>()?;
                 Ok(self.allocate_object(Object::Vector(values)))
             }
             Form::Dotted(a, tail) => {
-                let mut tail = self.literal(tail)?;
+                let mut tail = self.literal_step(tail)?;
                 for item in a.iter().rev() {
-                    let value = self.literal(item)?;
+                    let value = self.literal_step(item)?;
                     tail = self.alloc_cons(value, tail);
                 }
                 Ok(tail)
@@ -1177,7 +1177,7 @@ impl Vm {
             Form::List(a) => {
                 let values = a
                     .iter()
-                    .map(|f| self.literal(f))
+                    .map(|f| self.literal_step(f))
                     .collect::<Result<Vec<_>>>()?;
                 Ok(self.list_value(&values))
             }

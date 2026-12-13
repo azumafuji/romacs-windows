@@ -66,7 +66,7 @@ impl std::fmt::Display for GeneratedName {
     }
 }
 
-#[derive(Clone, Debug, romacs_snapshot::Snapshot)]
+#[derive(Debug, romacs_snapshot::Snapshot)]
 pub enum Form {
     Int(i64),
     Float(f64),
@@ -90,6 +90,48 @@ pub enum Form {
 }
 // SAFETY: a form's objects are rooted handles (`FormObject`), never raw Values.
 unsafe impl crate::brand::Plain for Form {}
+/// A clone grows the native stack as the form nests (`eval_depth::grown`):
+/// the compiler's rewrites clone whole operands (`expand.rs`), which overflowed
+/// a stack when a deep `and` or `or` chain was compiled. Leaves clone in place.
+impl Clone for Form {
+    fn clone(&self) -> Self {
+        match self {
+            Self::Int(n) => Self::Int(*n),
+            Self::Float(n) => Self::Float(*n),
+            Self::Sym(name) => Self::Sym(name.clone()),
+            Self::Generated(id) => Self::Generated(*id),
+            Self::String(text) => Self::String(text.clone()),
+            Self::Bytes(bytes) => Self::Bytes(bytes.clone()),
+            Self::Object(object) => Self::Object(object.clone()),
+            Self::List(items) => crate::eval_depth::grown(|| Self::List(items.clone())),
+            Self::Vector(items) => crate::eval_depth::grown(|| Self::Vector(items.clone())),
+            Self::Dotted(items, tail) => crate::eval_depth::grown(|| Self::Dotted(items.clone(), tail.clone())),
+        }
+    }
+}
+impl Form {
+    /// Whether the form holds no other: not a list, a vector or a dotted list.
+    pub(crate) fn is_leaf(&self) -> bool {
+        !matches!(self, Self::List(_) | Self::Vector(_) | Self::Dotted(..))
+    }
+    /// Drop the form by a loop over its subforms, where `drop` recurses once a
+    /// level: for a form the compiler made, which can nest deeper than any
+    /// stack (`Vm::expr_owned`). Leaves drop at once, so the loop holds only
+    /// the subforms that hold others.
+    pub(crate) fn discard(self) {
+        let mut pending = vec![self];
+        while let Some(form) = pending.pop() {
+            match form {
+                Self::List(items) | Self::Vector(items) => pending.extend(items.into_iter().filter(|f| !f.is_leaf())),
+                Self::Dotted(items, tail) => {
+                    pending.extend(items.into_iter().filter(|f| !f.is_leaf()));
+                    pending.push(*tail);
+                }
+                _ => {}
+            }
+        }
+    }
+}
 impl Form {
     pub fn from_json(v: serde_json::Value) -> Result<Self> {
         match v {

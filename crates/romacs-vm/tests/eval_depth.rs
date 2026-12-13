@@ -187,8 +187,8 @@ fn gnu_loadup_limits_are_sustained_and_then_signal() {
 
 #[test]
 fn compiler_moderate_nesting_compiles_in_child() {
-    // Compiler recursion is refused on remaining bytes (see
-    // compiler_remaining_stack_guard_is_recoverable), not grown.
+    // Compiler recursion grows within a bounded allowance, then is refused
+    // on remaining bytes (see compiler_remaining_stack_guard_is_recoverable).
     let out = std::process::Command::new(std::env::current_exe().unwrap())
         .args(["--exact", &own_test::name(module_path!(), "compiler_native_stack_worker"), "--nocapture"])
         .env("ROMACS_DEPTH_COMPILER_CHILD", "1").output().unwrap();

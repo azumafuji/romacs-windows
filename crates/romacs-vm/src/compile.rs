@@ -426,15 +426,13 @@ impl Vm {
 
     pub(crate) fn expr(&mut self, b: &mut Builder, f: &Form) -> Result<usize> {
         // GNU macro output can be much deeper than the reader's source
-        // nesting. Protect recursive Rust compilation independently of the
-        // Lisp evaluation budget (syntax traversal is not a Lisp call).
-        if !eval_depth::native_stack_room() {
-            return Err("native stack exhausted while compiling Lisp".into());
-        }
-        self.expr_inner(b, f)
+        // nesting. Each step has native stack, grown within the compile's
+        // bound (`compile_step`), not the Lisp evaluation budget.
+        if eval_depth::compile_room() { self.expr_inner(b, f) } else { self.expr_stepped(b, f) }
     }
 
-    fn expr_inner(&mut self, b: &mut Builder, f: &Form) -> Result<usize> {
+    /// `expr` with no stack check: call `expr`, which makes room for it.
+    pub(crate) fn expr_inner(&mut self, b: &mut Builder, f: &Form) -> Result<usize> {
         // A deferred call reached: its expansion signals here, at its reach.
         // With no function yet, it compiles as a call that signals
         // void-function before any argument runs (`reached_head'); the calls
@@ -503,7 +501,7 @@ impl Vm {
         // REENTRY(expand_macro, held): an open compiler builder holds collection
         let (expanded, quit) = self.quit_watched(|vm| vm.expanding_alone(|vm| vm.expand_macro(f)));
         match expanded {
-            Ok(Some(expansion)) => self.expr(b, &expansion),
+            Ok(Some(expansion)) => self.expr_owned(b, expansion),
             Ok(None) => self.expr_unexpanded(b, f),
             Err(_) => self.expansion_failed(b, f, quit),
         }
@@ -712,7 +710,7 @@ impl Vm {
         }
         // REENTRY(expand_macro, held): an open compiler builder holds collection
         if let Some(expanded) = self.expand_macro(f)? {
-            return self.expr(b, &expanded);
+            return self.expr_owned(b, expanded);
         }
         self.expr_unexpanded(b, f)
     }
@@ -736,7 +734,7 @@ impl Vm {
             quote(Form::Sym(condition.into())),
             quote(Form::List(data)),
         ]);
-        self.expr(b, &signal)
+        self.expr_owned(b, signal)
     }
 
     /// GNU `eval_sub` (src/eval.c) passes a non-symbol head through `function`:
@@ -749,12 +747,12 @@ impl Vm {
                 let function = Form::List(vec![Form::Sym("function".into()), a[0].clone()]);
                 let mut call = vec![Form::Sym("funcall".into()), function];
                 call.extend(a[1..].iter().cloned());
-                self.expr(b, &Form::List(call))
+                self.expr_owned(b, Form::List(call))
             }
             Form::Object(object) if object.value(self).is_ok_and(|v| matches!(v.tag(), 4 | 6)) => {
                 let mut call = vec![Form::Sym("funcall".into()), a[0].clone()];
                 call.extend(a[1..].iter().cloned());
-                self.expr(b, &Form::List(call))
+                self.expr_owned(b, Form::List(call))
             }
             head => {
                 let quote = |f: Form| Form::List(vec![Form::Sym("quote".into()), f]);
@@ -763,7 +761,7 @@ impl Vm {
                     quote(Form::Sym("invalid-function".into())),
                     quote(Form::List(vec![head.clone()])),
                 ]);
-                self.expr(b, &signal)
+                self.expr_owned(b, signal)
             }
         }
     }
@@ -771,7 +769,7 @@ impl Vm {
     /// F, no call of a Lisp macro, compiled.
     pub(crate) fn expr_unexpanded(&mut self, b: &mut Builder, f: &Form) -> Result<usize> {
         if let Some(expanded) = expand::expand(f)? {
-            return self.expr(b, &expanded);
+            return self.expr_owned(b, expanded);
         }
         let emit_const = |b: &mut Builder, value: Value| {
             let r = b.reg();
@@ -789,7 +787,7 @@ impl Vm {
             // evaluates to itself; one with position asks the flag as it runs.
             Form::Object(object) => {
                 let value = object.value(self)?;
-                if let Some(form) = self.positioned_form(value)? { return self.expr(b, &form); }
+                if let Some(form) = self.positioned_form(value)? { return self.expr_owned(b, form); }
                 emit_const(b, value)
             }
             Form::Sym(s) if s == "nil" || s == "t" => emit_const(b, if s == "nil" { Value::NIL } else { Value::TRUE }),

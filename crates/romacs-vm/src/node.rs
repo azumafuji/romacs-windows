@@ -156,7 +156,7 @@ impl Vm {
             Node::F(form) => self.expr_unexpanded(b, form),
             Node::V(_) => {
                 let form = self.node_form(whole)?;
-                self.expr(b, &form)
+                self.expr_owned(b, form)
             }
         }
     }
@@ -178,10 +178,9 @@ impl Vm {
     /// macro gets its arguments as they are and its expansion compiles as a
     /// datum in turn. The regimes that defer or interpret (`expr_inner`),
     /// and the shapes only the tree compiler handles, convert that node.
-    pub(crate) fn expr_value(&mut self, b: &mut Builder, value: Value) -> Result<usize> {
-        if !eval_depth::native_stack_room() {
-            return Err("native stack exhausted while compiling Lisp".into());
-        }
+    pub(crate) fn expr_value(&mut self, b: &mut Builder, value: Value) -> Result<usize> { if eval_depth::compile_room() { self.expr_datum(b, value) } else { self.expr_datum_stepped(b, value) } }
+    /// `expr_value` with no stack check: call `expr_value`, which makes room for it.
+    pub(crate) fn expr_datum(&mut self, b: &mut Builder, value: Value) -> Result<usize> {
         if self.mutator.strict_root || self.mutator.defer_expansion_errors {
             return self.expr_converted(b, Node::V(value));
         }
@@ -283,7 +282,7 @@ impl Vm {
             for &item in rest {
                 aliased.push(self.node_form(item)?);
             }
-            return self.expr(b, &Form::List(aliased));
+            return self.expr_owned(b, Form::List(aliased));
         }
         match head {
             "save-excursion" => self.save_excursion(b, rest),
@@ -600,7 +599,7 @@ impl Vm {
             && !args.iter().any(|&a| self.node_is_number(a))
         {
             let inner = Form::List(vec![Form::Sym(head.into()), self.node_form(args[0])?, self.node_form(args[1])?]);
-            return self.expr(b, &Form::List(vec![Form::Sym(head.into()), inner, self.node_form(args[2])?]));
+            return self.expr_owned(b, Form::List(vec![Form::Sym(head.into()), inner, self.node_form(args[2])?]));
         }
         let sealed = target.is_none() && sealed::target(head, args.len()).is_some();
         if target.is_none() && !sealed {
@@ -937,7 +936,7 @@ impl Vm {
             for &arg in args {
                 aliased.push(self.node_form(arg)?);
             }
-            return self.expr(b, &Form::List(aliased));
+            return self.expr_owned(b, Form::List(aliased));
         }
         let void = self.function_void(slot);
         if self.mutator.defer_expansion_errors && void

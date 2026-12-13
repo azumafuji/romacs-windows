@@ -16,6 +16,88 @@ pub(super) fn native_stack_room() -> bool {
     stacker::remaining_stack().is_some_and(|bytes| bytes >= NATIVE_STACK_HEADROOM)
 }
 
+/// What a compile signals when its native stack runs out.
+pub(super) const COMPILE_EXHAUSTED: &str = "native stack exhausted while compiling Lisp";
+/// The room a compile keeps before each step over a form, and the segment it
+/// grows by when less is left: the reader's, which are the evaluator's nested
+/// callbacks' (`threaded_lend`).
+const COMPILE_RED_ZONE: usize = 512 * 1024;
+const COMPILE_SEGMENT: usize = 2 * 1024 * 1024;
+/// The native stack a compile counts on below where it began, on any thread:
+/// more than Linux's 8 MiB main thread left a top-level form (7.9 MiB), so
+/// what compiled there still does, the steps' own checks counted. A compile
+/// that begins with less grows segments up to this (Linux's main thread one,
+/// Windows's 1 MiB one six); past it, the room left decides, as before.
+const COMPILE_STACK: usize = 9 * 1024 * 1024;
+
+thread_local! {
+    /// The segments the compile open on this thread may still grow; None
+    /// while none is open. Kept per thread, as the stack it counts is.
+    static COMPILE_SEGMENTS: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
+/// Puts the allowance back as it was when it drops, unwinding too.
+struct Allowance(Option<usize>);
+impl Drop for Allowance {
+    fn drop(&mut self) {
+        COMPILE_SEGMENTS.set(self.0);
+    }
+}
+
+/// Whether a step of the open compile can run in place: one is open on this
+/// thread and more than the red zone is left. Most steps can, and run with no
+/// frame of `compile_step`'s, as they did before it.
+#[inline(never)]
+pub(super) fn compile_room() -> bool {
+    COMPILE_SEGMENTS.get().is_some() && stacker::remaining_stack().is_some_and(|room| room >= COMPILE_RED_ZONE)
+}
+
+/// RUN, one step of a compile's recursion over a form (`expr`, `expr_value`),
+/// with native stack for it, where `compile_room` says no. A step
+/// that finds less than the red zone left grows a segment while the compile's
+/// allowance lasts; once it is spent, steps run on the room left and refuse
+/// below the headroom, as each step did before. The outermost step sets the
+/// allowance: the segments that bring its room up to `COMPILE_STACK`, or none
+/// when it begins below the headroom, which refuses at once as before. A
+/// compile begun inside it (a macro's expander evaluating) shares it, so a
+/// thread's compiles hold that many segments at most: a cyclic or runaway
+/// form ends at the refusal, in bounded memory. Growing enters no Lisp and
+/// collects nothing.
+#[cold]
+#[inline(never)]
+pub(super) fn compile_step<T>(run: impl FnOnce() -> Result<T>) -> Result<T> {
+    let Some(room) = stacker::remaining_stack() else { return Err(COMPILE_EXHAUSTED.into()) };
+    let open = COMPILE_SEGMENTS.get();
+    // Made only for the outermost step: a guard made and dropped would put None back.
+    let _close = if open.is_none() { Some(Allowance(None)) } else { None };
+    let segments = || if room < NATIVE_STACK_HEADROOM { 0 } else { COMPILE_STACK.saturating_sub(room).div_ceil(COMPILE_SEGMENT - COMPILE_RED_ZONE) };
+    let left = open.unwrap_or_else(segments);
+    if room >= COMPILE_RED_ZONE || left == 0 {
+        if room < NATIVE_STACK_HEADROOM {
+            return Err(COMPILE_EXHAUSTED.into());
+        }
+        COMPILE_SEGMENTS.set(Some(left));
+        return run();
+    }
+    COMPILE_SEGMENTS.set(Some(left - 1));
+    let _back = Allowance(Some(left));
+    stacker::grow(COMPILE_SEGMENT, run)
+}
+
+/// The room a walk over a form's tree (a clone, a literal) keeps before each
+/// level: a level's frame is a few KiB at most, and a smaller zone than a
+/// compile step's grows less often at a form that is wide where room is short.
+const TREE_RED_ZONE: usize = 128 * 1024;
+
+/// RUN, one level of a walk over a form's tree (a form's clone, `literal`),
+/// with `TREE_RED_ZONE` free: grown when less is left, by the compile's
+/// segment. A tree is finite and is no Lisp, so the walk ends by itself, in
+/// stack its own depth bounds: it takes no allowance and never refuses. Its
+/// callers walk leaves in place.
+pub(crate) fn grown<T>(run: impl FnOnce() -> T) -> T {
+    stacker::maybe_grow(TREE_RED_ZONE, COMPILE_SEGMENT, run)
+}
+
 /// The current native stack pointer, read without a call so the threaded
 /// handlers keep their sibling calls.
 #[inline(always)]
@@ -54,6 +136,33 @@ pub(super) fn native_stack_floor_from(room: usize) -> usize {
 }
 
 impl Vm {
+    /// `literal` of an element of a form it converts, as a quoted constant or
+    /// a lambda's held body is converted whole: a list or vector a level of
+    /// the walk (`grown`), a leaf in place.
+    pub(super) fn literal_step(&mut self, f: &Form) -> Result<Value> {
+        if f.is_leaf() { self.literal(f) } else { grown(|| self.literal(f)) }
+    }
+    /// `expr` of F, a form the compiler made for this step (an expansion, a
+    /// rewrite, a datum's tree, a call it built), then F dropped by a loop
+    /// (`Form::discard`): a form the compiler made can nest deeper than any
+    /// stack (a `cond` of many clauses becomes as deep a chain of `if`), and
+    /// a refusal returns through every step with little room left.
+    pub(crate) fn expr_owned(&mut self, b: &mut Builder, f: Form) -> Result<usize> {
+        let compiled = self.expr(b, &f);
+        f.discard();
+        compiled
+    }
+    /// `expr_inner` of F as a step `compile_room` refused to run in place,
+    /// its closure out of `expr`'s frame, which every level of a compile holds.
+    #[inline(never)]
+    pub(crate) fn expr_stepped(&mut self, b: &mut Builder, f: &Form) -> Result<usize> {
+        compile_step(|| self.expr_inner(b, f))
+    }
+    /// `expr_datum` of VALUE as such a step, as `expr_stepped` for `expr_value`.
+    #[inline(never)]
+    pub(crate) fn expr_datum_stepped(&mut self, b: &mut Builder, value: Value) -> Result<usize> {
+        compile_step(|| self.expr_datum(b, value))
+    }
     /// The current buffer's object index and its local value of
     /// `max-lisp-eval-depth`, if it has one: GNU swaps that binding into the
     /// C variable at set-buffer, so evaluation reads it.
@@ -153,6 +262,164 @@ impl Vm {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A compile on a small thread (256 KiB; Windows's main thread has
+    /// 1 MiB), called from Rust so that no engine grows the stack first: a
+    /// form 250 levels deep compiles and runs on grown segments (`expr`); a
+    /// constant quoted 20,000 deep, more than one segment holds in any build,
+    /// converts (`literal`, which had no check at all), and a form that deep clones
+    /// (`Form::clone`, as `and` rewrites clone an operand); a datum compiled
+    /// as it is (`expr_value`) that contains itself, or nests 100,000 deep,
+    /// ends at the refusal once the compile's segments are spent, as does an
+    /// `or` chain 2,000 deep, whose rewrites' deep copies are dropped as the
+    /// refusal returns with little room (`expr_owned`), and a `cond` of
+    /// 100,000 clauses, which the rewrite makes an `if` chain that deep, more
+    /// than a recursive drop could. After each refusal the allowance is back:
+    /// the deep form compiles again, and so does a small one. A compile
+    /// entered with less than the headroom left still refuses at once
+    /// (`tests/eval_depth.rs` holds that too). The test's own deep forms
+    /// drop by a loop (`Form::discard`).
+    #[test]
+    fn compile_grows_within_its_bound_on_a_small_thread() {
+        let seen = std::thread::Builder::new().stack_size(256 << 10).spawn(|| {
+            let mut vm = Vm::new();
+            let nested = |n: usize| (0..n).fold(Form::Int(0), |inner, _| Form::List(vec![Form::Sym("+".into()), Form::Int(1), inner]));
+            let ran = |vm: &mut Vm, compiled: Result<usize>| match compiled.and_then(|f| vm.execute_raw(f)) {
+                Ok(value) => {
+                    let (mut value, mut depth) = (value, 0);
+                    while let Some((car, _)) = vm.cons_pair_if(value) {
+                        (value, depth) = (car, depth + 1);
+                    }
+                    if depth > 0 { depth.to_string() } else { vm.display(value).unwrap() }
+                }
+                Err(e) => format!("VM-ERROR {e}"),
+            };
+            let compiled = vm.compile(&nested(250));
+            let mut seen = vec![ran(&mut vm, compiled)];
+            let quoted = Form::List(vec![Form::Sym("quote".into()), (0..20_000).fold(Form::Int(0), |inner, _| Form::List(vec![inner]))]);
+            let compiled = vm.compile(&quoted);
+            seen.push(ran(&mut vm, compiled));
+            let copy = quoted.clone();
+            let (mut form, mut depth) = (&copy, 0);
+            while let Form::List(items) = form {
+                (form, depth) = (items.last().unwrap(), depth + 1);
+            }
+            seen.push(depth.to_string());
+            quoted.discard();
+            copy.discard();
+            let (cycle, _) = vm.read_source_raw("#1=(+ 1 #1#)").unwrap().unwrap();
+            let compiled = vm.compile_request(crate::node::Node::V(cycle)).map(|(f, _)| f);
+            seen.push(ran(&mut vm, compiled));
+            let compiled = vm.compile(&nested(250));
+            seen.push(ran(&mut vm, compiled));
+            let (plus, one) = (vm.intern("+"), Value::integer(1).unwrap());
+            let deep = (0..100_000).fold(Value::integer(0).unwrap(), |inner, _| {
+                let tail = vm.alloc_cons(inner, Value::NIL);
+                let tail = vm.alloc_cons(one, tail);
+                vm.alloc_cons(plus, tail)
+            });
+            let compiled = vm.compile_request(crate::node::Node::V(deep)).map(|(f, _)| f);
+            seen.push(ran(&mut vm, compiled));
+            for n in [250, 5] {
+                let compiled = vm.compile(&nested(n));
+                seen.push(ran(&mut vm, compiled));
+            }
+            let or = (0..2000).fold(Form::Int(7), |inner, _| Form::List(vec![Form::Sym("or".into()), Form::Sym("nil".into()), inner]));
+            let compiled = vm.compile(&or);
+            seen.push(ran(&mut vm, compiled));
+            or.discard();
+            let clauses = (0..100_000).map(|_| Form::List(vec![Form::Sym("nil".into()), Form::Int(1)]));
+            let cond = Form::List(std::iter::once(Form::Sym("cond".into())).chain(clauses).collect());
+            let compiled = vm.compile(&cond);
+            seen.push(ran(&mut vm, compiled));
+            let compiled = compiled_low(&mut vm);
+            seen.push(ran(&mut vm, compiled));
+            let compiled = vm.compile(&nested(5));
+            seen.push(ran(&mut vm, compiled));
+            seen
+        }).unwrap().join().unwrap();
+        let refused = format!("VM-ERROR {COMPILE_EXHAUSTED}");
+        assert_eq!(seen, ["250", "20000", "20001", &refused, "250", &refused, "250", "5", &refused, &refused, &refused, "5"]);
+    }
+
+    /// The segments a step grew come back when it returns: on a small thread
+    /// (256 KiB), two forms side by side, each nested three quarters as deep
+    /// as one compile holds (found by search, so whatever the build's frames),
+    /// both compile; twice that depth does not. Were the first form's segments
+    /// not given back, the second would have a quarter of them, and refuse.
+    #[test]
+    fn a_steps_segments_come_back_when_it_returns() {
+        let (deep, both, twice) = std::thread::Builder::new().stack_size(256 << 10).spawn(|| {
+            let mut vm = Vm::new();
+            let (mut low, mut high) = (64, 128);
+            while high < 1 << 20 && compiles(&mut vm, high) {
+                (low, high) = (high, high * 2);
+            }
+            while high - low > low / 16 {
+                let middle = (low + high) / 2;
+                if compiles(&mut vm, middle) { low = middle } else { high = middle }
+            }
+            let deep = low * 3 / 4;
+            let pair = Form::List(vec![Form::Sym("progn".into()), plus_chain(deep), plus_chain(deep)]);
+            let both = vm.compile(&pair).and_then(|f| vm.execute_raw(f)).and_then(|value| vm.display(value));
+            pair.discard();
+            (deep, both, compiles(&mut vm, 2 * deep))
+        }).unwrap().join().unwrap();
+        assert_eq!((both, twice), (Ok(deep.to_string()), false));
+    }
+
+    /// (+ 1 (+ 1 ... 0)), N levels.
+    fn plus_chain(n: usize) -> Form {
+        (0..n).fold(Form::Int(0), |inner, _| Form::List(vec![Form::Sym("+".into()), Form::Int(1), inner]))
+    }
+
+    /// Whether `plus_chain` N compiles.
+    fn compiles(vm: &mut Vm, n: usize) -> bool {
+        let form = plus_chain(n);
+        let compiled = vm.compile(&form).is_ok();
+        form.discard();
+        compiled
+    }
+
+    /// A step refused inside an open compile leaves the compile's allowance
+    /// as it was: on a 12 MiB thread a compile has room enough to need no
+    /// segment (an allowance of 0), and a step taken with less than the
+    /// headroom left refuses; the steps after it share the same allowance,
+    /// not a fresh one.
+    #[test]
+    fn a_refused_step_keeps_the_open_allowance() {
+        let seen = std::thread::Builder::new().stack_size(12 << 20).spawn(|| {
+            let inside = compile_step(|| {
+                let open = COMPILE_SEGMENTS.get();
+                let refused = low(&|| compile_step(|| Ok(())));
+                Ok((open, refused, COMPILE_SEGMENTS.get()))
+            });
+            (inside, COMPILE_SEGMENTS.get())
+        }).unwrap().join().unwrap();
+        assert_eq!(seen, (Ok((Some(0), Err(COMPILE_EXHAUSTED.into()), Some(0))), None));
+    }
+
+    /// RUN below a recursion of 16 KiB frames, with less than the headroom left.
+    #[inline(never)]
+    fn low<T>(run: &dyn Fn() -> T) -> T {
+        let mut ballast = [0u8; 16 * 1024];
+        std::hint::black_box(&mut ballast);
+        let done = if stacker::remaining_stack().is_some_and(|room| room <= 96 * 1024) { run() } else { low(run) };
+        std::hint::black_box(&ballast);
+        done
+    }
+
+    /// `compile` of 42 called with less than the headroom left, below a
+    /// recursion of 16 KiB frames.
+    #[inline(never)]
+    fn compiled_low(vm: &mut Vm) -> Result<usize> {
+        let mut ballast = [0u8; 16 * 1024];
+        std::hint::black_box(&mut ballast);
+        let low = stacker::remaining_stack().is_some_and(|room| room <= 96 * 1024);
+        let compiled = if low { vm.compile(&Form::Int(42)) } else { compiled_low(vm) };
+        std::hint::black_box(&ballast);
+        compiled
+    }
 
     fn number(vm: &mut Vm, name: &str) -> i64 {
         let slot = vm.slot(name);
