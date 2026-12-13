@@ -46,6 +46,14 @@ pub(super) fn surface_values(scene: &romacs_scene::scene::Scene) -> SurfaceValue
     std::array::from_fn(|i| [value(i as u8), if i == 7 { value(8) } else { 0.0 }, 0.0, 0.0])
 }
 
+fn mark_uniforms(g: &Geometry, colours: LogoColours) -> Vec<f32> {
+    vec![
+        YAW.0, PITCH.0, 0.0, 0.0,
+        g.dot.width as f32, g.dot.height as f32, g.margin as f32,
+        packed(key_light(colours.mark)), ribbon(colours),
+    ]
+}
+
 fn ribbon(colours: LogoColours) -> f32 {
     colours.ribbon.map_or(-1.0, |rgb| packed(rgb.map(|c| f32::from(c) / 255.0)))
 }
@@ -129,18 +137,10 @@ pub(crate) fn scene(g: &Geometry, colours: LogoColours, policy: Policy) -> Diff 
             c.height = Dim::Px(r.height() as f32);
         })
     };
-    let mut uniforms = vec![0.0; 9];
-    uniforms[0] = YAW.0;
-    uniforms[1] = PITCH.0;
-    uniforms[4] = g.dot.width as f32;
-    uniforms[5] = g.dot.height as f32;
-    uniforms[6] = g.margin as f32;
-    uniforms[7] = packed(key_light(colours.mark));
-    uniforms[8] = ribbon(colours);
     let mark = at(
         NodeSpec::new(MARK.0, Kind::Shader(ShaderNode {
             source: mark_wgsl().into(),
-            uniforms,
+            uniforms: mark_uniforms(g, colours),
             fps: 0,
             channels: Vec::new(),
         })),

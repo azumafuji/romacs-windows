@@ -104,11 +104,11 @@ fn ribbons_extend_the_sides_and_recolour_without_restarting_the_mark() {
     assert_eq!(centre(g), centre(plain));
     assert!(g.mark.width() > plain.mark.width());
     let before = scene_at(&g, Policy::On, 1.0);
-    assert_eq!(surface_values(&before)[7][1], -1.0);
+    assert_eq!(surface_values(&before)[7][1].to_bits(), (-1.0_f32).to_bits());
     let colours = LogoColours { ribbon: Some([0x12, 0x34, 0x56]), ..Default::default() };
     let after = before.apply(&recolour(colours, before.rev()), Policy::On).expect("recolour");
-    assert_eq!(surface_values(&after)[7][1], 0x12_34_56 as f32);
-    assert_eq!(uniform(&before, 3), uniform(&after, 3));
+    assert_eq!(surface_values(&after)[7][1].to_bits(), 1_193_046_f32.to_bits());
+    assert_eq!(uniform(&before, 3).to_bits(), uniform(&after, 3).to_bits());
 }
 
 #[test]
