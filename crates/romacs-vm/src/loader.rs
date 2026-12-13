@@ -257,10 +257,7 @@ impl Vm {
         let present = self.feature_present(feature).map_err(prim::Fault::Error)?;
         self.autoload_note_provide();
         if !present {
-            let slot = self.slot("features");
-            let old = self.var(slot);
-            let cell_value = self.alloc_cons(feature, old);
-            self.set_var(slot, cell_value);
+            self.publish_feature(feature);
             self.live_image_feature_loaded();
         }
         if subfeature != Value::NIL {
@@ -271,6 +268,14 @@ impl Vm {
         let entry = self.alloc_cons(provide, feature);
         self.attach_load_history(entry).map_err(prim::Fault::Error)
     }
+    fn publish_feature(&mut self, feature: Value) {
+        forms::note_provide(self, feature);
+        let slot = self.slot("features");
+        let old = self.var(slot);
+        let cell_value = self.alloc_cons(feature, old);
+        self.set_var(slot, cell_value);
+    }
+
     fn feature_present(&mut self, feature: Value) -> Result<bool> {
         if !matches!(feature.tag(), 7) && feature != Value::NIL && feature != Value::TRUE {
             return Err("symbol required".into());
@@ -395,10 +400,7 @@ impl Vm {
         // fns.c:3751: recorded whether or not FEATURE is present.
         self.autoload_note_provide();
         if !present {
-            let slot = self.slot("features");
-            let old = self.var(slot);
-            let cell_value = self.alloc_cons(args[0], old);
-            self.set_var(slot, cell_value);
+            self.publish_feature(args[0]);
         }
         if subfeature != Value::NIL {
             let key = self.intern("subfeatures");

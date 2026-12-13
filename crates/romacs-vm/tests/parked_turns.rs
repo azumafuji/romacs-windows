@@ -2279,3 +2279,21 @@ fn the_first_macro_after_file_handoff_expands_at_the_callers_depth() {
     let depths = text(&mut vm, "t-depths");
     assert_eq!(text(&mut vm, "(and (= 4 (length t-depths)) (apply '= t-depths))"), "t", "{depths}");
 }
+
+#[test]
+fn an_early_provide_during_load_keeps_require_waiting_for_the_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("t-multi.el");
+    std::fs::write(&path, "(provide 't-early) (sleep-for 0.02) (setq t-final 42)").unwrap();
+    let mut vm = bootstrap(true, true, 0);
+    text(&mut vm, "(setq t-final nil t-observed nil)");
+    let a = vm.run_turn(TurnId(105), &format!("(load {:?} nil t)", path.to_str().unwrap())).unwrap();
+    assert!(matches!(a, Step::Waiting(Wait::Poll { .. })));
+    let b = vm.run_turn(TurnId(106), "(setq t-observed (list (require 't-early) t-final))").unwrap();
+    assert_eq!(text(&mut vm, "t-observed"), "nil", "{b:?}");
+    assert!(matches!(b, Step::Waiting(Wait::Claim(ClaimKey::Feature(_)))));
+    finish(&mut vm, TurnId(105), a);
+    let [(TurnId(106), key)] = vm.take_handed_turns()[..] else { panic!("no feature handoff") };
+    assert_eq!(vm.resume_turn(TurnId(106), Woke::Claimed(key)).unwrap(), Step::Done);
+    assert_eq!(text(&mut vm, "t-observed"), "(t-early 42)");
+}

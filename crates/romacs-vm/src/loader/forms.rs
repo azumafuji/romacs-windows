@@ -158,7 +158,7 @@ pub(crate) struct Pending {
     file: File,
     current: Option<(usize, Position)>,
     pub(super) queue: Option<Queue>,
-    feature: Option<usize>,
+    features: Vec<usize>,
 }
 
 #[derive(Clone, Copy)]
@@ -214,6 +214,17 @@ impl Pending {
 // the progn tails in the continuation whenever a file request runs.
 const MATCH: usize = 2;
 
+/// A file may provide several features, even under a plain load or
+/// autoload. Keep a peer's require behind the rest of the same file.
+pub(super) fn note_provide(vm: &mut Vm, feature: Value) {
+    if !vm.may_park() { return; }
+    let Some(slot) = vm.feature_slot(feature) else { return };
+    if vm.feature_claimed(slot) { return; }
+    let Some(file) = vm.mutator_rest.walks.iter_mut().rev().find_map(|walk| walk.file.as_mut()) else { return };
+    file.features.push(slot);
+    vm.feature_loading(slot, true);
+}
+
 /// A recursive require in the same turn borrows its outer claim. A
 /// waiter already holds its handoff, even on a cache hit or open error.
 fn start<'b>(m: &mut Mx<'_, 'b, Vm>, gc: Gc<'_, 'b>, args: &RootFrame, out: Out<'_>, p: Primitive) -> Result<Admission<Option<Pending>>> {
@@ -222,13 +233,13 @@ fn start<'b>(m: &mut Mx<'_, 'b, Vm>, gc: Gc<'_, 'b>, args: &RootFrame, out: Out<
         let loading = matches!(result, Ok(Admission::Ready(Some(_))));
         let feature = m.leaf((args, loading), |vm, (args, loading)| {
             let slot = vm.feature_slot(*vm.rooted_values(args).first()?)?;
-            if vm.mutator_rest.walks.iter().any(|walk| walk.file.as_ref().is_some_and(|f| f.feature == Some(slot))) {
+            if vm.mutator_rest.walks.iter().any(|walk| walk.file.as_ref().is_some_and(|f| f.features.contains(&slot))) {
                 return None;
             }
             vm.feature_loading(slot, loading);
             Some(slot)
         });
-        if let Ok(Admission::Ready(Some(pending))) = &mut result { pending.feature = feature; }
+        if let Ok(Admission::Ready(Some(pending))) = &mut result { pending.features.extend(feature); }
     }
     if let Ok(Admission::Ready(Some(pending))) = &result {
         m.leaf(pending.file.report, |vm, file| vm.file_loading(file, true));
@@ -271,7 +282,7 @@ fn open_file<'b>(m: &mut Mx<'_, 'b, Vm>, mut gc: Gc<'_, 'b>, args: &RootFrame, o
         }
     };
     let file = File::new(m, &open.path, input);
-    Ok(Admission::Ready(Some(Pending { open, file, current: None, queue, feature: None })))
+    Ok(Admission::Ready(Some(Pending { open, file, current: None, queue, features: Vec::new() })))
 }
 
 fn finish_queue<'b>(m: &mut Mx<'_, 'b, Vm>, gc: Gc<'_, 'b>, queue: Option<Queue>, out: Out<'_>, result: Result<()>) -> Result<()> {
@@ -321,7 +332,7 @@ pub(crate) fn prepare<'b>(m: &mut Mx<'_, 'b, Vm>, mut gc: Gc<'_, 'b>, args: &Roo
     let left = pending.open.leave(m, gc.by_ref(), result);
     let result = finish_queue(m, gc, pending.queue, out, left);
     m.leaf(pending.file.report, release_file);
-    if let Some(slot) = pending.feature {
+    for slot in pending.features {
         m.leaf(slot, |vm, slot| vm.feature_loading(slot, false));
     }
     if resume != Some(true) {

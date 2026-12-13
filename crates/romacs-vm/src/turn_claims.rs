@@ -215,6 +215,10 @@ impl Vm {
         self.sympos_bare(name).index_if(7)?.checked_sub(1)
     }
 
+    pub(crate) fn feature_claimed(&self, slot: usize) -> bool {
+        self.turn_claims.claims.holder(ClaimKey::Feature(slot)).is_some()
+    }
+
     pub(crate) fn peer_loading(&self, slot: usize) -> bool {
         self.turn_claims.claims.holder(ClaimKey::Feature(slot)).is_some_and(|id| Some(id) != self.turn_claims.running)
     }
