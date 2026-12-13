@@ -134,7 +134,7 @@
     (should-not (string-match-p "leader" (romacs-landing--describe 'vim 111)))
     (keymap-set romacs-evil-prefix-map "C-c l" 'romacs-evil-leader)
     (should (string-match-p "C-c l opens the leader" (romacs-landing--describe 'vim 111)))
-    (should (string-match-p "Normal mode leader  C-c l" (romacs-landing--describe 'vim 27)))
+    (should (string-match-p "C-c l leader in files" (romacs-landing--describe 'vim 27)))
     (should (eq loaded (featurep 'evil)))))
 
 (provide 'romacs-landing-tests)
