@@ -107,11 +107,13 @@ class Transport(unittest.TestCase):
             for f in [p.stdin, p.stdout, p.stderr]:
                 if f and not f.closed:
                     f.close()
+        # The relay has exited. Let its peers finish reading EOF before closing them.
+        for t in self.threads:
+            t.join(3)
         for s in self.sockets:
             s.close()
         self.listener.close()
         for t in self.threads:
-            t.join(3)
             self.assertFalse(t.is_alive(), "fixture worker leaked")
         self.tmp.cleanup()
         if self.errors:

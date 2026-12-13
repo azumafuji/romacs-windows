@@ -288,7 +288,7 @@ impl Input {
     // HOST(pure): a stat, a listing or a path query
     pub fn has_acl(&self) -> bool {
         crate::host_calls::counted("has-acl", || [c"system.posix_acl_access", c"system.nfs4_acl"].iter().any(|attribute| {
-            rustix::fs::fgetxattr(&self.0, *attribute, &mut [0u8; 0][..]).is_ok()
+            rustix::fs::fgetxattr_query(&self.0, *attribute).is_ok()
         }))
     }
 
@@ -521,7 +521,7 @@ pub fn posix_acl(path: &Path) -> io::Result<Option<Vec<u8>>> {
     let result = (|| {
         let name = path_c_string(path)?;
         loop {
-            let size = match rustix::fs::getxattr(&*name, NAME, &mut [0u8; 0][..]) {
+            let size = match rustix::fs::getxattr_query(&*name, NAME) {
                 Ok(size) => size,
                 Err(rustix::io::Errno::NODATA) => return Ok(None),
                 Err(error) => return Err(os(error)),
