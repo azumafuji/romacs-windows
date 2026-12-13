@@ -8,10 +8,10 @@
 
 ;;; Code:
 
-(declare-function evil-mode "ext:evil-core" (&optional arg))
-(declare-function evil-initial-state "ext:evil-core" (mode &optional default follow-parent checked-modes))
-(declare-function evil-define-minor-mode-key "ext:evil-core" (state mode key def &rest bindings))
-(declare-function evil-normalize-keymaps "ext:evil-core" (&optional state))
+(declare-function evil-mode "evil-core" (&optional arg))
+(declare-function evil-initial-state "evil-core" (mode &optional default follow-parent checked-modes))
+(declare-function evil-define-minor-mode-key "evil-core" (state mode key def &rest bindings))
+(declare-function evil-normalize-keymaps "evil-core" (&optional state))
 (defvar evil-mode)
 (defvar evil-emacs-state-modes)
 (defvar evil-buffer-regexps)
@@ -27,12 +27,7 @@ Non-nil also activates the Romacs leader in Evil's minor mode maps.")
 
 (defun romacs-editing-style--enable ()
   "Install the leader and let Romacs views keep their own bindings."
-  (condition-case err
-      (unless (require 'evil nil t)
-        (user-error "Install ‘evil’ from MELPA before selecting a Vim style"))
-    (file-missing
-     (user-error "Cannot load Evil (%s). Install the MELPA build"
-                 (error-message-string err))))
+  (require 'evil)
   (require 'romacs-evil-leader)
   (evil-define-minor-mode-key '(normal visual) 'romacs-editing-style--saved
     " " romacs-evil-leader-map)
@@ -82,7 +77,7 @@ Non-nil also activates the Romacs leader in Evil's minor mode maps.")
 (defcustom romacs-editing-style 'emacs
   "Editing style to apply at startup.
 Use ‘vim’ for Evil or ‘hybrid’ for Evil with Emacs insert bindings.
-Both require the optional Evil package.  ‘emacs’ leaves existing user
+Both load the bundled Evil package.  ‘emacs’ leaves existing user
 bindings alone.  Use `romacs-set-editing-style' to switch immediately."
   :type '(choice (const emacs) (const vim) (const hybrid))
   :initialize #'custom-initialize-default

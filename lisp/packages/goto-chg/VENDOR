@@ -1,0 +1,6 @@
+Upstream: https://github.com/emacs-evil/goto-chg
+Version: 1.7.5 (MELPA 20240407.1110)
+Commit: 72f556524b88e9d30dc7fc5b0dc32078c166fda7
+License: GPL-3.0-or-later (LICENSE)
+Local changes: none. Import goto-chg.el and LICENSE.
+Evil calls goto-last-change and goto-last-change-reverse for its change list.

@@ -36,17 +36,9 @@ default, =emacs=, leaves your own keybindings alone.  The =vim= style
 uses upstream Evil for modal editing.  The =hybrid= style keeps the same
 normal and visual states but uses Emacs bindings in insert state.
 
-Install Evil once from MELPA.  The NonGNU 1.15.0 release requires Calc,
-which Romacs does not ship.  If MELPA is missing, evaluate this first:
-
-#+begin_src emacs-lisp
-(require 'package)
-(add-to-list 'package-archives '("melpa" . "https://melpa.org/packages/"))
-(package-refresh-contents)
-#+end_src
-
-After the refresh finishes, run =package-install= and choose =evil=.
-To start in Vim style, add this to your init file:
+Romacs ships Evil and goto-chg.  Both styles work offline without package
+installation.  Emacs editing stays the default.  To start in Vim style,
+add this to your init file:
 
 #+begin_src emacs-lisp
 (setq romacs-editing-style 'vim)
@@ -67,6 +59,9 @@ text.  To change a binding, use =keymap-set= on the relevant map after
 | SPC a  | romacs-evil-agent-map     | a start agent, s switch agent         |
 | SPC h  | romacs-evil-help-map      | f describe function, k describe key   |
 | SPC    | romacs-evil-leader-map    | SPC command palette, m mode menu      |
+
+Dired, VC status, the agent composer and the terminal keep their own
+bindings.  The leader is active in normal and visual states only.
 
 Switching back to =emacs= removes the Romacs leader and restores the
 previous insert binding preference.  If you enabled Evil yourself before

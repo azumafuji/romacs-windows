@@ -3,6 +3,7 @@
 ;; SPDX-License-Identifier: GPL-3.0-or-later
 
 (require 'ert)
+(require 'romacs-bundled-autoloads)
 (require 'romacs-editing-style)
 
 (ert-deftest romacs-editing-style-default-is-independent-of-evil ()
@@ -10,8 +11,9 @@
   (should-not (featurep 'evil))
   (romacs-set-editing-style 'emacs)
   (should-error (romacs-set-editing-style 'unknown) :type 'user-error)
-  (let ((load-path nil))
-    (should-error (romacs-set-editing-style 'vim) :type 'user-error))
+  (should (autoloadp (symbol-function 'evil-mode)))
+  (should (autoloadp (symbol-function 'goto-last-change)))
+  (should-not (featurep 'goto-chg))
   (should-not (featurep 'evil))
   (should-not romacs-editing-style--saved)
   (should (eq romacs-editing-style 'emacs)))
@@ -32,17 +34,29 @@
                                                   'split-window-right)
                  "Split right")))
 
-;; Also run this file with upstream Evil and goto-chg on the load path.
-(ert-deftest romacs-editing-style-upstream-evil ()
-  (skip-unless (locate-library "evil"))
+(ert-deftest romacs-editing-style-vim-and-hybrid ()
+  (dolist (name '("evil" "goto-chg"))
+    (should (string-suffix-p (format "/lisp/packages/%s/%s.el" name name)
+                             (locate-library name))))
   (with-temp-buffer
     (rename-buffer (generate-new-buffer-name "Modal editing"))
+    (switch-to-buffer (current-buffer))
     (text-mode)
     (unwind-protect
         (progn
           (romacs-set-editing-style 'vim)
           (should (eq evil-state 'normal))
           (should (eq (key-binding " fs") 'save-buffer))
+          (insert "one two three\nfour five six\n")
+          (goto-char (point-min))
+          (buffer-enable-undo)
+          (setq buffer-undo-list nil)
+          (execute-kbd-macro (vconcat "wciwHELLO" [escape] "j0"))
+          (should (equal (buffer-string) "one HELLO three\nfour five six\n"))
+          (should (= (line-number-at-pos) 2))
+          (execute-kbd-macro "g;")
+          (should (featurep 'goto-chg))
+          (should (looking-back "HELLO" (line-beginning-position)))
           (evil-insert-state)
           (should (eq (key-binding " ") 'self-insert-command))
           (should (eq (key-binding "\C-w") 'evil-delete-backward-word))
