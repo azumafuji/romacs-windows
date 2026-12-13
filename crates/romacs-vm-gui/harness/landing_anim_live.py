@@ -30,12 +30,9 @@ setting may reach the display late), so a host at load 20 judges as an
 idle one does.
 
 scroll: M-> then M-<, C-v then M-v, and C-u 0 C-l on the logo's fifth line
-then M-<, each with the logo turning.  The landing is the logo alone,
-sized to the window, so M-> scrolls it by the line or two its controls
-take below the window (GNU's end-of-buffer: point at the end, the window
-start moving only as far as point's line needs: Romacs's
-`scroll-conservatively' 101, not GNU's default 0, which recentres and
-scroll_invisible_live covers); whether a window
+then M-<, each with the logo turning.  The launcher fits the window.
+A landing hook adds a few lines below it so these commands actually scroll;
+whether a window
 scrolled is read from the rows the evaluator's scene shows in it.  Under ROMACS_DIAGNOSTICS=1 the
 render thread says how each window draws its animation (a scene and its
 placement, cells, or hidden) whenever that changes.  Back at the top the
@@ -129,7 +126,13 @@ def main():
     stderr_path = a.output / 'binary.stderr'
     try:
         # *scratch*'s rows are read as text: no line-number column.
-        with live.session(a.binary, a.output, prefix='landing-anim-', init=live.NO_LINE_NUMBERS, size=f'{WIDTH}x{HEIGHT}',
+        init = live.NO_LINE_NUMBERS + r"""
+(add-hook 'romacs-landing-hook
+          (lambda ()
+            (let ((inhibit-read-only t))
+              (dotimes (i 6) (insert (format "\nRecent file %d" (1+ i)))))))
+"""
+        with live.session(a.binary, a.output, prefix='landing-anim-', init=init, size=f'{WIDTH}x{HEIGHT}',
                           env={'ROMACS_LAYER_ANIMATION': '1'}, tools=a.tools and str(a.tools), compositor_env=wlr,
                           before_launch=backdrop) as session:
             env, proc = session.env, session.process

@@ -158,9 +158,11 @@ curl -fsSL https://thanosapollo.org/romacs/install.sh | bash -s -- --uninstall
 
 ## Editing style
 
-Romacs starts with **Enlightened (Emacs)**. Choose the experimental
-**Evil (Vim)** style on the welcome screen and press Return. Close the screen with `q` and pause
-after Space in Normal state to explore the leader menu. In an agent chat,
+Romacs starts with **Enlightened (Emacs)**. On the welcome screen, press
+`v` for **Evil (Vim)**, `h` for **Hybrid**, or `e` to return to Emacs. Clicking a
+style works too. Each choice takes effect immediately and is saved for next time.
+Both Vim styles are experimental. Press Space in Normal state to explore
+the leader menu. In an agent chat,
 press `i` to write and Escape twice to return to the transcript. Evil ships with
 Romacs and works offline. See [editing styles and keymaps](doc/ui.org#vim-editing-with-evil)
 for Hybrid, project shortcuts and custom bindings.

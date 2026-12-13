@@ -31,18 +31,18 @@ batch boundaries.
 
 * Vim editing with Evil
 
-Choose *Enlightened (Emacs)* or *Evil (Vim)* on the landing screen.
-Click a style to preview it, or press =e= and use =TAB= or the arrow
-keys. The dot marks the active style. The highlight and light ribbons
-follow the preview. Press =RET= to apply and remember it, or =Esc= to
-cancel. Press =C-;= (Show keys) to open the floating menu for the
-landing screen or picker. Close the landing screen with =q= to start
-editing.
+The welcome screen offers three editing styles. Click a style or press
+=e= for *Enlightened (Emacs)*, =v= for *Evil (Vim)* or =h= for *Hybrid*.
+The choice takes effect immediately and Romacs saves it for next time.
+The dot marks the active style.
+
+From the same screen, open a file with =f=, switch projects with =o= or
+start an agent with =a=. Press =C-;= for the floating menu of commands
+or =q= to close the welcome screen.
 
 Enlightened is the default and keeps your Emacs bindings. Evil brings
-Vim motions, operators and a Space leader. The picker also offers
-*Hybrid*, which uses Emacs bindings in Insert and the same navigation as
-Evil elsewhere. Both modal styles are experimental. The focused pane
+Vim motions, operators and a Space leader. *Hybrid* uses Emacs bindings
+in Insert and the same navigation as Evil elsewhere. Both modal styles are experimental. The focused pane
 shows the current Evil state.
 Romacs ships Evil and goto-chg, so both modal styles work offline.
 
@@ -59,8 +59,11 @@ the saved choice. Init files still use =emacs=, =vim= and =hybrid=.
 
 In Normal, Visual or Motion state, press Space and pause to see the
 menu, or type the whole sequence straight through. Escape cancels a
-prefix. Space still inserts text in Insert. The landing screen, floating
-composer and minibuffer keep their own Space bindings.
+prefix. Space still inserts text in Insert. On the welcome screen, Space
+opens the leader in Evil and Hybrid. Use =p= to pause or resume the
+animation in those styles, or Space in Enlightened. Press =r= to
+restart the animation. The floating composer and minibuffer keep their
+own Space bindings.
 
 | Keys    | Action                                               |
 |---------+------------------------------------------------------|
