@@ -29,6 +29,25 @@
         (with-current-buffer keymap-popup--buffer-name (buffer-string)))
     (keymap-popup-dismiss)))
 
+(ert-deftest keymap-popup-declarations-test-add-submenu ()
+  "A runtime submenu has both native prefix dispatch and popup navigation."
+  (keymap-popup-declarations-test--with-popup
+    (let ((map (make-sparse-keymap)) (child (make-sparse-keymap)))
+      (keymap-popup-attach map '("a" ("Action" ignore)))
+      (keymap-set child "f" #'forward-char)
+      (keymap-popup-attach child '("f" ("Forward" forward-char)))
+      (keymap-popup-add-entry map "n" "Navigate" child)
+      (should (eq (keymap-lookup map "n f") #'forward-char))
+      (should (string-search "Navigate" (keymap-popup-declarations-test--text map)))
+      (keymap-popup map)
+      (execute-kbd-macro "n")
+      (with-current-buffer keymap-popup--buffer-name
+        (should (string-search "Forward" (buffer-string))))
+      (keymap-popup-dismiss)
+      (keymap-popup-add-entry map "n" "Next" #'next-line)
+      (should (eq (keymap-lookup map "n") #'next-line))
+      (should-not (string-search "Navigate" (keymap-popup-declarations-test--text map))))))
+
 (ert-deftest keymap-popup-declarations-test-add-group-predicate ()
   "Adds, replacements, moves and fallback all use the destination predicate."
   (keymap-popup-declarations-test--with-popup

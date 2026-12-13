@@ -31,33 +31,45 @@ batch boundaries.
 
 * Vim editing with Evil
 
-On the landing screen press =e= or click *Editing style*.  Use the arrow
-keys or =TAB= to preview a style.  The dot marks the active style.  The
-highlight and the light ribbons follow your preview.  Reduced motion
-keeps the artwork still.  Press =RET= to apply and remember your choice
-or =Esc= to cancel.
+Choose *Enlightened (Emacs)* or *Evil (Vim)* on the landing screen.
+Click a style to preview it, or press =e= and use =TAB= or the arrow
+keys. The dot marks the active style. The highlight and light ribbons
+follow the preview. Press =RET= to apply and remember it, or =Esc= to
+cancel. Press =C-;= (Show keys) to open the floating menu for the
+landing screen or picker. Close the landing screen with =q= to start
+editing.
 
-=romacs-save-editing-style= stores the choice in the file =editing-style=
-under =user-emacs-directory=.  Your init file takes precedence, and =-Q=
-ignores the saved choice.
+Enlightened is the default and keeps your Emacs bindings. Evil brings
+Vim motions, operators and a Space leader. The picker also offers
+*Hybrid*, which uses Emacs bindings in Insert and the same navigation as
+Evil elsewhere. The focused pane shows the current Evil state.
+Romacs ships Evil and goto-chg, so both modal styles work offline.
 
-Run =romacs-set-editing-style= to switch for the current session.  The
-default, =emacs=, leaves your own keybindings alone.  The =vim= style
-uses upstream Evil for modal editing.  The =hybrid= style keeps the same
-normal and visual states but uses Emacs bindings in insert state.
-
-Romacs ships Evil and goto-chg.  Both styles work offline without package
-installation.  Emacs editing stays the default.  To start in Vim style,
-add this to your init file:
+Use =romacs-set-editing-style= to switch for the session.
+=romacs-save-editing-style= also writes the choice to =editing-style=
+in =user-emacs-directory=. Your init takes precedence and =-Q= ignores
+the saved choice. Init files still use =emacs=, =vim= and =hybrid=.
 
 #+begin_src emacs-lisp
 (setq romacs-editing-style 'vim)
 #+end_src
 
-In normal or visual state, pause after Space to see the available
-commands.  Escape cancels a prefix.  In insert state, Space inserts
-text.  To change a binding, use =keymap-set= on the relevant map after
-=romacs-evil-leader= loads.
+** Leader keys
+
+In Normal, Visual or Motion state, press Space and pause to see the
+menu, or type the whole sequence straight through. Escape cancels a
+prefix. Space still inserts text in Insert. The landing screen, agent
+composer, terminal and minibuffer keep their own keys.
+
+| Keys    | Action                                               |
+|---------+------------------------------------------------------|
+| SPC SPC | Find a project file, or any file outside a project   |
+| SPC .   | Find any file                                        |
+| SPC ,   | Switch buffers                                       |
+| SPC `   | Return to the last buffer                            |
+| SPC /   | Search the project                                   |
+| SPC :   | Run a command (previously on SPC SPC)                |
+| SPC m   | Open the current mode's menu                         |
 
 | Prefix | Map                       | Examples                              |
 |--------+---------------------------+---------------------------------------|
@@ -68,14 +80,44 @@ text.  To change a binding, use =keymap-set= on the relevant map after
 | SPC g  | romacs-evil-git-map       | s status, d diff, l log               |
 | SPC a  | romacs-evil-agent-map     | a start agent, s switch agent         |
 | SPC h  | romacs-evil-help-map      | f describe function, k describe key   |
-| SPC    | romacs-evil-leader-map    | SPC command palette, m mode menu      |
 
-Dired, VC status, the agent composer and the terminal keep their own
-bindings.  The leader is active in normal and visual states only.
+Dired and VC status stay in Emacs state with the leader available.
+Use =j= and =k= to move down and up, =g= to refresh and =q= to quit.
+In VC status =x= replaces =k= for Discard. In Dired use =J= to jump
+to a file and =K= to hide marked lines from the listing. Editable
+Dired switches back to editing keys.
 
-Switching back to =emacs= removes the Romacs leader and restores the
-previous insert binding preference.  If you enabled Evil yourself before
+Switching to Enlightened removes the Romacs leader and restores the
+previous insert binding preference. If you enabled Evil yourself before
 selecting a style, it stays enabled.
+
+** Extending the leader
+
+The root is =romacs-evil-leader-map=. Each group above is a native prefix
+map. Use =keymap-popup-add-entry= to bind a command or a new submenu and
+label it in the popup. Use =keymap-popup-remove-entry= to remove both.
+This example adds a file command and a notes menu when the leader loads.
+
+#+begin_src emacs-lisp
+(with-eval-after-load 'romacs-evil-leader
+  (keymap-popup-add-entry romacs-evil-file-map "d" "Directory" #'dired)
+  (keymap-popup-add-entry
+   romacs-evil-leader-map "n" "Notes"
+   (romacs-evil-leader-prefix
+    '(:group "Notes"
+      "a" ("Agenda" org-agenda)
+      "c" ("Capture" org-capture)))
+   "Work"))
+#+end_src
+
+To move the entire leader, change =romacs-evil-prefix-map=. This map
+also drives the preview and navigation in Dired and VC status.
+
+#+begin_src emacs-lisp
+(with-eval-after-load 'romacs-editing-style
+  (keymap-unset romacs-evil-prefix-map "SPC")
+  (keymap-set romacs-evil-prefix-map "," 'romacs-evil-leader))
+#+end_src
 
 * The 7+1 floating surface taxonomy
 
