@@ -1701,7 +1701,7 @@ fn evaluate(
     }
     // The frame's geometry is this process's: a world holds the chain's on
     // GNU batch's initial frame.
-    let (line_height, column_width) = romacs_layout::frame_metrics(&vm.display_default_face()?)?;
+    let (line_height, column_width) = measure::frame_cell(&vm, &engine)?;
     vm.set_frame_geometry(width, height, line_height, column_width)?;
     // A live GUI has a keyboard: prompts read it mid-command (prompt.rs).
     let host = shared.clone();
@@ -1827,7 +1827,7 @@ fn evaluate(
         } else {
             eprintln!("romacs: font family={} pixels={}", face.family, face.pixel_size);
         }
-        let (lh, cw) = romacs_layout::frame_metrics(&face)?;
+        let (lh, cw) = engine.borrow_mut().frame_metrics(&face)?;
         if vm.selected_root_id() != romacs_display_runtime::paint_host::INITIAL_FRAME {
             (width, height) = vm.root_size(vm.selected_root_id()).unwrap_or((width, height));
         }
@@ -1956,7 +1956,7 @@ fn evaluate(
                 // read_char's timer_stop_idle: Emacs is idle until a key arrives.
                 if live && timers::ends_idle(&event, Some(&previous.frame.snapshot)) { vm.timer_stop_idle(); }
                 command_start = Instant::now();
-                if live && roots::window_event(&mut vm, &host, &event, root, (&mut width, &mut height))? {
+                if live && roots::window_event(&mut vm, &host, &engine, &event, root, (&mut width, &mut height))? {
                     live_presentation.changed();
                     continue;
                 }
