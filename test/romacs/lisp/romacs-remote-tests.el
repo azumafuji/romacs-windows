@@ -166,6 +166,35 @@ directory name, and COPY-CONTENTS puts the children straight in, as GNU."
             (should (eql done 0))))
       (ignore-errors (delete-directory tmp t)))))
 
+(ert-deftest romacs-remote-test-shell-command-output-targets ()
+  "Remote `shell-command' follows GNU's output rules: a non-buffer
+OUTPUT-BUFFER inserts at point (so `shell-command-to-string' works),
+nil fills *Shell Command Output*, and a trailing `&' starts a process."
+  (let* ((tmp (make-temp-file "romacs-remote-proc-" t))
+         (default-directory (concat "/mock:local:" tmp "/")))
+    (unwind-protect
+        (progn
+          (should (equal (shell-command-to-string "echo x") "x\n"))
+          (with-temp-buffer
+            (insert "ab")
+            (goto-char 2)
+            (should (eql 0 (shell-command "echo y" '(4))))
+            (should (equal (buffer-string) "ay\nb"))
+            (should (eql (point) 2))
+            (should (eql (mark t) 4)))
+          (should (eql 0 (shell-command "echo z")))
+          (should (equal (with-current-buffer "*Shell Command Output*" (buffer-string)) "z\n"))
+          (let ((proc (cl-letf (((symbol-function 'romacs-remote--process-file)
+                                 (lambda (&rest _) (error "Synchronous run"))))
+                        (shell-command "echo w &")))
+                (deadline (+ (float-time) 3.0)))
+            (should (processp proc))
+            (while (and (process-live-p proc) (< (float-time) deadline))
+              (accept-process-output proc 0.05))
+            (should (string-match-p "\\`w\r?\n" (with-current-buffer "*Async Shell Command*"
+                                                 (buffer-string))))))
+      (ignore-errors (delete-directory tmp t)))))
+
 (ert-deftest romacs-remote-test-dashboard-renders ()
   "Interactive `romacs-remote' dashboard renders without error."
   (save-window-excursion
