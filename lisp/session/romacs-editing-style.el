@@ -60,33 +60,31 @@ Non-nil also activates the Romacs leader in Evil's minor mode maps.")
   (remove-hook 'evil-emacs-state-exit-hook #'romacs-editing-style--forget-state t))
 
 (defun romacs-editing-style--local-states (buffers)
-  "Return (BUFFER STATE PREVIOUS POINT MARK ACTIVE VISUAL) for Evil BUFFERS.
+  "Return (BUFFER STATE PREVIOUS POINT VISUAL) for live BUFFERS that run Evil.
 VISUAL is (TYPE MARK POINT) of a Visual selection, else nil."
   (let (states)
     (dolist (buffer buffers (nreverse states))
       (when (buffer-live-p buffer)
         (with-current-buffer buffer
           (when (bound-and-true-p evil-local-mode)
-            (push (list buffer evil-state evil-previous-state (point) (mark t) mark-active
+            (push (list buffer evil-state evil-previous-state (point)
                         (and (eq evil-state 'visual)
                              (list (evil-visual-type) (marker-position evil-visual-mark)
                                    (marker-position evil-visual-point))))
                   states)))))))
 
 (defun romacs-editing-style--resume-states (states)
-  "Run Evil in each live buffer of STATES with its saved states, point and mark.
+  "Run Evil in each live buffer of STATES with its saved states and point.
 `evil-mode' resets or ends them, so Insert moves point and Visual drops
 its selection."
-  (pcase-dolist (`(,buffer ,state ,previous ,point ,mark ,active ,visual) states)
+  (pcase-dolist (`(,buffer ,state ,previous ,point ,visual) states)
     (when (buffer-live-p buffer)
       (with-current-buffer buffer
         (unless evil-local-mode (evil-local-mode 1))
         (pcase visual
-          (`(,type ,mark ,point) (evil-visual-make-selection mark point type))
-          (_ (evil-change-state state)
-             (set-marker (mark-marker) mark)
-             (setq mark-active active)
-             (goto-char point)))
+          (`(,type ,visual-mark ,visual-point)
+           (evil-visual-make-selection visual-mark visual-point type))
+          (_ (evil-change-state state) (goto-char point)))
         (setq evil-previous-state previous)))))
 
 (defun romacs-editing-style--toggle-evil (arg states)
