@@ -136,8 +136,7 @@ def judge(mode, sid):
         if not [x for x in L.get('rows', []) if x[0] == 'ModeLine']:
             return ('BLOCKED', ev + '; NO cursor is painted for any window, and no mode line either: '
                     'layout draws a cursor only in a window that has a mode line (romacs-layout '
-                    'layout_frame_inner); traced for --gnu-lisp to a void mode-line-format, '
-                    'see evidence/loadup/LOADUP.md')
+                    'layout_frame_inner); traced for --gnu-lisp to a void mode-line-format')
         return ('BLOCKED', ev + '; NO cursor is painted for any window (cause not traced)')
     obs = obs_for(r, rung, specs)
     if sid == 'look':

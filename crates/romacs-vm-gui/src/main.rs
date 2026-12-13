@@ -824,7 +824,7 @@ fn run() -> Result<Option<exit::Exit>, String> {
     let mut quick = false;
     // Default: VM2's workspace. Running loadup.el by default was measured and
     // reverted: launch-to-ready 0.13s -> 0.95s (median of 5) with zero journey steps gained
-    // and zero journey keys taken over by GNU (evidence/loadup/LOADUP.md).
+    // and zero journey keys taken over by GNU.
     let mut launch = startup::Launch::Workspace;
     let mut world_store = None;
     let mut world_reset = None;
