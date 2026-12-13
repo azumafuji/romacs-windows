@@ -230,7 +230,7 @@
   "Handle `file-in-directory-p' for FILE and DIR."
   (let ((f (file-truename (expand-file-name file)))
         (d (file-name-as-directory (file-truename (expand-file-name dir)))))
-    (string-prefix-p d f)))
+    (string-prefix-p d (file-name-as-directory f))))
 
 (defun romacs-remote--directory-files (directory &optional full match nosort count)
   "Handle `directory-files' for remote DIRECTORY."

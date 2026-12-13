@@ -153,7 +153,7 @@ Returns a list of byte strings encoded for APP-CURSOR and KITTY-FLAGS."
 Signals `user-error' if BUFFER is not running."
   (with-current-buffer buffer
     (let* ((session romacs-term-session)
-           (state (romacs-agent-term-wait--term-state session)))
+           (state (romacs-term-attention-safe-state session)))
       (unless (and session (or (plist-get state :running) (romacs-term-running-p)))
         (user-error "Terminal %s is not running" (buffer-name buffer)))
       (cons session state))))
@@ -174,7 +174,7 @@ Signals `user-error' if BUFFER is not running."
   "Convert attention ENTRY plist into a `term_list' JSON hash table."
   (let* ((buf (plist-get entry :buffer))
          (session (buffer-local-value 'romacs-term-session buf))
-         (state (romacs-agent-term-wait--term-state session))
+         (state (romacs-term-attention-safe-state session))
          (dims (romacs-agent-term--dimensions buf state)))
     (with-current-buffer buf
       (romacs-mcp--object

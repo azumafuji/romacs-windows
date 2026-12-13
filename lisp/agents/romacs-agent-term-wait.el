@@ -22,8 +22,6 @@
 (require 'romacs-term-events)
 (require 'romacs-term-attention)
 
-(declare-function romacs--term-state "terminal.rs" (session))
-
 (defconst romacs-agent-term-wait--sources '("visible" "recent" "recent-unwrapped" "last-output")
   "Allowed `source' values for `term_read' and `term_wait'.")
 
@@ -189,18 +187,13 @@ Applies native SGR-8 HIDDEN-RANGES and `romacs-term-hidden'/`invisible' spans."
                 (romacs-agent-term-wait--redact-concealed (point-min) (point-max) hidden)
                 (or (plist-get state :rows) 24)))))))
 
-(defun romacs-agent-term-wait--term-state (session)
-  "Return `romacs--term-state' plist for SESSION, or nil when unavailable."
-  (when (and session (fboundp 'romacs--term-state))
-    (ignore-errors (romacs--term-state session))))
-
 (defun romacs-agent-term-read-snapshot (buffer source lines)
   "Read terminal BUFFER text according to SOURCE and line limit LINES.
 Returns a plist `(:text STR :lines N :note STR-OR-NIL)'."
   (with-current-buffer buffer
     (save-restriction
       (widen)
-      (let* ((state (romacs-agent-term-wait--term-state romacs-term-session))
+      (let* ((state (romacs-term-attention-safe-state romacs-term-session))
              (note nil)
              (text (pcase source
                      ("visible"

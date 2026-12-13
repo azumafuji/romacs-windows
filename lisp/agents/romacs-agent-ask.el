@@ -260,7 +260,7 @@ or nil when it is not in view."
 (defun romacs-agent-ask--show (buffer &optional place)
   "Show BUFFER's layer, sized to its text and the frame, taking keys,
 clear of PLACE, the question's row in its chat, (WINDOW . POSITION)."
-  (let* ((root (romacs-layer--root-frame))
+  (let* ((root (romacs-chrome-root-frame))
          (size (romacs-agent-ask-size (with-current-buffer buffer (buffer-string))
                                       (min 100 (max 30 (- (frame-width root) 8)))))
          (most (max 6 (- (frame-text-lines root) 6)))
