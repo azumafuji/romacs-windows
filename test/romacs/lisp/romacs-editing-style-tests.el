@@ -407,7 +407,7 @@ Return captured warnings as a list of (TYPE MESSAGE)."
          (kill-buffer local)
          (kill-buffer plain))))))
 
-(defun romacs-editing-style-tests--counted-insert (local)
+(defun romacs-editing-style-tests--counted-insert (local &optional hooks)
   "Switch from another pane with a pending counted insert, optionally LOCAL."
   (require 'evil)
   (should-not evil-mode)
@@ -423,6 +423,8 @@ Return captured warnings as a list of (TYPE MESSAGE)."
           (if local (evil-local-mode 1) (romacs-set-editing-style 'vim))
           (execute-kbd-macro "3iX")
           (select-window other)
+          (when hooks
+            (add-hook 'evil-insert-state-exit-hook #'ignore nil t))
           (dolist (style (if local '(vim hybrid emacs) '(emacs)))
             (romacs-set-editing-style style)
             (should (equal (buffer-string) "")))
@@ -440,6 +442,10 @@ Return captured warnings as a list of (TYPE MESSAGE)."
 (ert-deftest romacs-editing-style-vim-disable-never-replays-in-another-pane ()
   (romacs-editing-style-tests--call-with-env
    (lambda (_dir) (romacs-editing-style-tests--counted-insert nil))))
+
+(ert-deftest romacs-editing-style-vim-disable-from-pane-with-local-hooks ()
+  (romacs-editing-style-tests--call-with-env
+   (lambda (_dir) (romacs-editing-style-tests--counted-insert nil t))))
 
 (ert-deftest romacs-editing-style-vim-failed-save-keeps-live-states ()
   (romacs-editing-style-tests--call-with-env
