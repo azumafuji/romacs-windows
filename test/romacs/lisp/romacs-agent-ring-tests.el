@@ -167,6 +167,7 @@ def prompt(obj):
         return
     if text == 'detached-finish':
         pending[text] = [user]
+        (control / 'detached-prompt.done').touch()
         return
     if text in ('mid', 'ordinal'):
         reply = assistant('m-' + text, [{'type': 'text', 'text': 'reply-' + text}], current)
@@ -196,7 +197,8 @@ while True:
         marker.unlink()
         command(marker.stem)
     if select.select([sys.stdin], [], [], 0.02)[0]:
-        line = sys.stdin.readline()
+        # Do not read the next prompt into a buffer select cannot see.
+        line = sys.stdin.buffer.raw.readline()
         if not line:
             break
         obj = json.loads(line)
@@ -513,6 +515,10 @@ while True:
                    (>= (romacs-agent-seq session) (gethash "seq" (plist-get snap :meta))))))
           5 "prompt recorded")
          (romacs-agent-ring-tests--drop session)
+         ;; The host can record input before the harness consumes it.
+         (romacs-agent-ring-tests--wait
+          (lambda () (file-exists-p (expand-file-name "detached-prompt.done" control)))
+          5 "detached prompt received")
          (romacs-agent-ring-tests--action control "finish-detached")
          (romacs-agent-ring-tests--wait (lambda () (romacs-agent-ring-tests--snap-has session "reply-detached-finish")) 5 "retained")
          (romacs-agent--connect session 0 t)
