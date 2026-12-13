@@ -1935,8 +1935,13 @@ or a marker object pointing nowhere."
 (defvar calc-multiplication-has-precedence)
 (defun evil--eval-expr (input)
   "Eval INPUT and return stringified result, if of a suitable type.
-If INPUT starts with a number, +, -, or . use `calc-eval' instead."
-  (let* ((calcable-p (string-match-p "\\`[[:space:]]*[0-9+.-]" input))
+Use Calc or Calculator for arithmetic.  Keep Lisp forms like (1- 2)."
+  (let* ((calcable-p
+          (or (string-match-p (rx bos (* space) (or digit (any "+.-"))) input)
+              (and (string-match-p (rx bos (* space) (+ "(" (* space))
+                                       (? (any "+-")) (or digit ".")) input)
+                   (not (string-match-p (rx bos (* space) "(1" (any "+-") space)
+                                        input)))))
          (result (if calcable-p
                      (let ((calc-multiplication-has-precedence nil))
                        (if (fboundp 'calc-eval) (calc-eval input)
