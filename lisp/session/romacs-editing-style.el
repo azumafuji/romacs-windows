@@ -78,11 +78,42 @@ Non-nil also activates the Romacs leader in Evil's minor mode maps.")
   "Editing style to apply at startup.
 Use ‘vim’ for Evil or ‘hybrid’ for Evil with Emacs insert bindings.
 Both load the bundled Evil package.  ‘emacs’ leaves existing user
-bindings alone.  Use `romacs-set-editing-style' to switch immediately."
+bindings alone.  Use `romacs-set-editing-style' to switch for this
+session or `romacs-save-editing-style' to persist a default."
   :type '(choice (const emacs) (const vim) (const hybrid))
   :initialize #'custom-initialize-default
   :set #'romacs-editing-style--set
   :group 'editing)
+
+(defun romacs-editing-style--read ()
+  "Read the persisted editing style from `user-emacs-directory', or nil."
+  (let ((path (expand-file-name "editing-style" user-emacs-directory)))
+    (when (or (file-exists-p path) (file-symlink-p path))
+      (when (file-directory-p path) (error "Editing style preference is a directory: %s" path))
+      (let ((text (with-temp-buffer
+                    (set-buffer-multibyte nil)
+                    (insert-file-contents-literally path nil 0 65)
+                    (when (> (buffer-size) 64) (error "Editing style preference is too large: %s" path))
+                    (string-trim (decode-coding-string (buffer-string) 'utf-8)))))
+        (pcase text
+          ("emacs" 'emacs) ("vim" 'vim) ("hybrid" 'hybrid)
+          (_ (error "Invalid editing style preference %S in %s" text path)))))))
+
+(defun romacs-editing-style--write (style)
+  "Atomically write STYLE to `editing-style' in `user-emacs-directory'."
+  (let* ((path (expand-file-name "editing-style" user-emacs-directory))
+         (dir (file-name-directory path)) (temp nil))
+    (when (file-directory-p path) (error "Editing style preference is a directory: %s" path))
+    (unless (file-directory-p dir) (with-file-modes #o700 (make-directory dir t)))
+    (unwind-protect
+        (let ((coding-system-for-write 'utf-8-unix) (create-lockfiles nil)
+              (write-region-inhibit-fsync nil))
+          (with-file-modes #o600
+            (setq temp (make-temp-file (expand-file-name ".editing-style-" dir)))
+            (write-region (concat (symbol-name style) "\n") nil temp nil 'silent))
+          (rename-file temp path t)
+          (setq temp nil))
+      (when (and temp (file-exists-p temp)) (ignore-errors (delete-file temp))))))
 
 ;;;###autoload
 (defun romacs-set-editing-style (style)
@@ -91,6 +122,30 @@ bindings alone.  Use `romacs-set-editing-style' to switch immediately."
    (list (intern (completing-read "Editing style: " '("emacs" "vim" "hybrid")
                                   nil t nil nil (symbol-name romacs-editing-style)))))
   (romacs-editing-style--set 'romacs-editing-style style))
+
+;;;###autoload
+(defun romacs-save-editing-style (style)
+  "Switch to editing STYLE immediately and persist it in `user-emacs-directory'.
+Restore the previous selection if writing fails; never edit user init."
+  (interactive
+   (list (intern (completing-read "Editing style: " '("emacs" "vim" "hybrid")
+                                  nil t nil nil (symbol-name romacs-editing-style)))))
+  (let ((previous romacs-editing-style))
+    (romacs-set-editing-style style)
+    (condition-case err (romacs-editing-style--write style)
+      ((error quit)
+       (ignore-errors (romacs-set-editing-style previous))
+       (signal (car err) (cdr err))))
+    style))
+
+(defun romacs-editing-style-load-default ()
+  "Load the persisted default into `romacs-editing-style' unless `-Q' is active.
+Warn and leave `romacs-editing-style' unchanged on read or format errors."
+  (unless inhibit-x-resources
+    (condition-case err
+        (when-let* ((style (romacs-editing-style--read)))
+          (set-default 'romacs-editing-style style))
+      (error (display-warning 'initialization (error-message-string err)) nil))))
 
 (provide 'romacs-editing-style)
 ;;; romacs-editing-style.el ends here

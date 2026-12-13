@@ -2,9 +2,58 @@
 
 ;; SPDX-License-Identifier: GPL-3.0-or-later
 
+(require 'cl-lib)
 (require 'ert)
 (require 'romacs-bundled-autoloads)
 (require 'romacs-editing-style)
+
+(defun romacs-editing-style-tests--ensure-gui-loadup ()
+  "Load `romacs-gui-loadup' definitions without running interactive startup."
+  (unless (featurep 'romacs-gui-loadup)
+    (cl-letf (((symbol-function 'romacs--dumping) (lambda () t)))
+      (require 'romacs-gui-loadup))))
+
+(defun romacs-editing-style-tests--call-with-env (fn)
+  "Run FN in an isolated `user-emacs-directory' and restore editing style state."
+  (let* ((root (make-temp-file "romacs-editing-style-" t))
+         (dir (file-name-as-directory (expand-file-name "config" root)))
+         (saved-style (default-value 'romacs-editing-style))
+         (user-emacs-directory dir)
+         (user-init-file (expand-file-name "init.el" dir))
+         (inhibit-x-resources nil))
+    (unwind-protect
+        (funcall fn dir)
+      (when romacs-editing-style--saved
+        (romacs-set-editing-style 'emacs))
+      (set-default 'romacs-editing-style saved-style)
+      (when (file-directory-p root)
+        (ignore-errors (set-file-modes dir #o700))
+        (dolist (entry (ignore-errors (directory-files dir t "\\`[^.]")))
+          (ignore-errors (set-file-modes entry #o600)))
+        (delete-directory root t)))))
+
+(defun romacs-editing-style-tests--read-raw (path)
+  "Return the exact UTF-8 contents of PATH."
+  (with-temp-buffer
+    (insert-file-contents path)
+    (buffer-string)))
+
+(defun romacs-editing-style-tests--run-startup (init-fn)
+  "Run `romacs-gui-loadup-before-init', INIT-FN, and `romacs-gui-loadup-after-init'.
+Return captured warnings as a list of (TYPE MESSAGE)."
+  (romacs-editing-style-tests--ensure-gui-loadup)
+  (let ((warnings nil)
+        (after-load-functions after-load-functions))
+    (cl-letf (((symbol-function 'display-warning)
+               (lambda (type message &rest _)
+                 (push (list type message) warnings)))
+              ((symbol-function 'romacs--after-init) #'ignore)
+              ((symbol-function 'display-startup-echo-area-message) #'ignore)
+              ((symbol-function 'romacs-startup-progress) #'ignore))
+      (romacs-gui-loadup-before-init)
+      (when init-fn (funcall init-fn))
+      (romacs-gui-loadup-after-init))
+    (nreverse warnings)))
 
 (ert-deftest romacs-editing-style-default-is-independent-of-evil ()
   (should (eq romacs-editing-style 'emacs))
@@ -17,6 +66,120 @@
   (should-not (featurep 'evil))
   (should-not romacs-editing-style--saved)
   (should (eq romacs-editing-style 'emacs)))
+
+(ert-deftest romacs-editing-style-save-emacs-without-loading-evil-or-touching-init ()
+  (romacs-editing-style-tests--call-with-env
+   (lambda (dir)
+     (make-directory dir t)
+     (let ((init (expand-file-name "init.el" dir))
+           (pref (expand-file-name "editing-style" dir))
+           (init-text ";; user init stays untouched\n(setq foo 1)\n"))
+       (write-region init-text nil init nil 'silent)
+       (should (eq (romacs-save-editing-style 'emacs) 'emacs))
+       (should (equal (romacs-editing-style-tests--read-raw pref) "emacs\n"))
+       (should (eq (romacs-editing-style--read) 'emacs))
+       (should (equal (romacs-editing-style-tests--read-raw init) init-text))
+       (should-not (featurep 'evil))
+       (should-not (featurep 'goto-chg))))))
+
+(ert-deftest romacs-editing-style-startup-respects-absent-explicit-init-and-quick ()
+  (romacs-editing-style-tests--call-with-env
+   (lambda (dir)
+     (let ((pref (expand-file-name "editing-style" dir)))
+       (should-not (file-exists-p dir))
+       (should (null (romacs-editing-style-tests--run-startup nil)))
+       (should-not (file-exists-p dir))
+       (should (eq romacs-editing-style 'emacs))
+       (should-not (featurep 'evil))
+       (make-directory dir t)
+       (write-region "emacs\n" nil pref nil 'silent)
+       (should (null (romacs-editing-style-tests--run-startup nil)))
+       (should (eq romacs-editing-style 'emacs))
+       (should-not (featurep 'evil))
+       (write-region "vim\n" nil pref nil 'silent)
+       (dolist (override (list (lambda ()
+                                 (should (eq romacs-editing-style 'vim))
+                                 (setq romacs-editing-style 'emacs))
+                               (lambda ()
+                                 (should (eq romacs-editing-style 'vim))
+                                 (setopt romacs-editing-style 'emacs))
+                               (lambda ()
+                                 (should (eq romacs-editing-style 'vim))
+                                 (romacs-set-editing-style 'emacs))))
+         (set-default 'romacs-editing-style 'emacs)
+         (should (null (romacs-editing-style-tests--run-startup override)))
+         (should (eq romacs-editing-style 'emacs))
+         (should-not (featurep 'evil)))
+       (let ((inhibit-x-resources t))
+         (set-default 'romacs-editing-style 'emacs)
+         (should (null (romacs-editing-style-tests--run-startup nil)))
+         (should (eq romacs-editing-style 'emacs))
+         (write-region "bogus\n" nil pref nil 'silent)
+         (should (null (romacs-editing-style-tests--run-startup nil)))
+         (should (eq romacs-editing-style 'emacs))
+         (should-not (featurep 'evil)))))))
+
+(ert-deftest romacs-editing-style-startup-warns-on-corrupt-or-unsafe-preference ()
+  (romacs-editing-style-tests--call-with-env
+   (lambda (dir)
+     (make-directory dir t)
+     (let ((pref (expand-file-name "editing-style" dir))
+           (eval-probe nil))
+       (dolist (bad (list ""
+                          "   \n"
+                          "unknown\n"
+                          "vim hybrid\n"
+                          "\u200bvim\n"
+                          "\ufeffvim\n"
+                          "(setq eval-probe t)\n"
+                          (make-string 100 ?v)))
+         (set-default 'romacs-editing-style 'emacs)
+         (write-region bad nil pref nil 'silent)
+         (let ((warnings (romacs-editing-style-tests--run-startup nil)))
+           (should (= (length warnings) 1))
+           (should (eq (caar warnings) 'initialization))
+           (should (eq romacs-editing-style 'emacs))
+           (should-not eval-probe)
+           (should-not (featurep 'evil))))
+       (delete-file pref)
+       (make-directory pref)
+       (let ((warnings (romacs-editing-style-tests--run-startup nil)))
+         (should (= (length warnings) 1))
+         (should (eq (caar warnings) 'initialization))
+         (should (eq romacs-editing-style 'emacs)))
+       (delete-directory pref)
+       (make-symbolic-link (expand-file-name "missing" dir) pref)
+       (let ((warnings (romacs-editing-style-tests--run-startup nil)))
+         (should (= (length warnings) 1))
+         (should (eq (caar warnings) 'initialization))
+         (should (eq romacs-editing-style 'emacs)))
+       (delete-file pref)
+       (unless (zerop (user-uid))
+         (write-region "vim\n" nil pref nil 'silent)
+         (set-file-modes pref #o000)
+         (unwind-protect
+             (let ((warnings (romacs-editing-style-tests--run-startup nil)))
+               (should (= (length warnings) 1))
+               (should (eq (caar warnings) 'initialization))
+               (should (eq romacs-editing-style 'emacs)))
+           (set-file-modes pref #o600)))
+       (should-not (featurep 'evil))))))
+
+(ert-deftest romacs-editing-style-save-invalid-or-failed-emacs-does-not-load-evil ()
+  (romacs-editing-style-tests--call-with-env
+   (lambda (dir)
+     (make-directory dir t)
+     (let ((pref (expand-file-name "editing-style" dir)))
+       (write-region "vim\n" nil pref nil 'silent)
+       (should-error (romacs-save-editing-style 'unknown) :type 'user-error)
+       (should (equal (romacs-editing-style-tests--read-raw pref) "vim\n"))
+       (should (eq romacs-editing-style 'emacs))
+       (cl-letf (((symbol-function 'rename-file)
+                  (lambda (&rest _) (error "Simulated rename failure"))))
+         (should-error (romacs-save-editing-style 'emacs)))
+       (should (equal (romacs-editing-style-tests--read-raw pref) "vim\n"))
+       (should-not (directory-files dir nil "\\`\\.editing-style-"))
+       (should-not (featurep 'evil))))))
 
 (ert-deftest romacs-editing-style-leader-has-live-prefixes ()
   (require 'romacs-evil-leader)
@@ -69,5 +232,99 @@
       (romacs-set-editing-style 'emacs))
     (should-not evil-mode)
     (should-not (key-binding " fs"))))
+
+(ert-deftest romacs-editing-style-vim-save-switches-and-rolls-back-on-write-failure ()
+  (romacs-editing-style-tests--call-with-env
+   (lambda (dir)
+     (make-directory dir t)
+     (let ((pref (expand-file-name "editing-style" dir))
+           (init (expand-file-name "init.el" dir))
+           (init-text "(setq user-kept t)\n"))
+       (write-region init-text nil init nil 'silent)
+       (should (eq (romacs-save-editing-style 'vim) 'vim))
+       (should (eq romacs-editing-style 'vim))
+       (should evil-mode)
+       (should-not evil-disable-insert-state-bindings)
+       (should (equal (romacs-editing-style-tests--read-raw pref) "vim\n"))
+       (should (equal (romacs-editing-style-tests--read-raw init) init-text))
+       ;; Session-only switch does not overwrite persisted preference.
+       (romacs-set-editing-style 'hybrid)
+       (should (eq romacs-editing-style 'hybrid))
+       (should evil-disable-insert-state-bindings)
+       (should (equal (romacs-editing-style-tests--read-raw pref) "vim\n"))
+       ;; Write failure rolls back live style and preserves old file.
+       (cl-letf (((symbol-function 'rename-file)
+                  (lambda (&rest _) (error "Simulated rename failure"))))
+         (should-error (romacs-save-editing-style 'emacs)))
+       (should (eq romacs-editing-style 'hybrid))
+       (should evil-mode)
+       (should evil-disable-insert-state-bindings)
+       (should (equal (romacs-editing-style-tests--read-raw pref) "vim\n"))
+       (should-not (directory-files dir nil "\\`\\.editing-style-"))
+       ;; Rollback from vim back to emacs when directory is read-only.
+       (romacs-set-editing-style 'emacs)
+       (should-not evil-mode)
+       (unless (zerop (user-uid))
+         (set-file-modes dir #o500)
+         (unwind-protect
+             (progn
+               (should-error (romacs-save-editing-style 'vim) :type 'file-error)
+               (should (eq romacs-editing-style 'emacs))
+               (should-not evil-mode)
+               (should (equal (romacs-editing-style-tests--read-raw pref) "vim\n")))
+           (set-file-modes dir #o700)))
+       ;; Target path is a directory: rolls back live style.
+       (delete-file pref)
+       (make-directory pref)
+       (should-error (romacs-save-editing-style 'hybrid))
+       (should (eq romacs-editing-style 'emacs))
+       (should-not evil-mode)
+       (delete-directory pref)
+       ;; Successful save to hybrid and back to emacs.
+       (should (eq (romacs-save-editing-style 'hybrid) 'hybrid))
+       (should (equal (romacs-editing-style-tests--read-raw pref) "hybrid\n"))
+       (should evil-mode)
+       (should evil-disable-insert-state-bindings)
+       (should (eq (romacs-save-editing-style 'emacs) 'emacs))
+       (should (equal (romacs-editing-style-tests--read-raw pref) "emacs\n"))
+       (should-not evil-mode)))))
+
+(ert-deftest romacs-editing-style-vim-startup-activates-persisted-modal-and-init-overrides ()
+  (romacs-editing-style-tests--call-with-env
+   (lambda (dir)
+     (make-directory dir t)
+     (let ((pref (expand-file-name "editing-style" dir)))
+       ;; Persisted vim activates after init (not before init).
+       (write-region "vim\n" nil pref nil 'silent)
+       (should (null (romacs-editing-style-tests--run-startup
+                      (lambda ()
+                        (should (eq romacs-editing-style 'vim))
+                        (should-not evil-mode)))))
+       (should (eq romacs-editing-style 'vim))
+       (should evil-mode)
+       (should-not evil-disable-insert-state-bindings)
+       (romacs-set-editing-style 'emacs)
+       ;; Persisted hybrid with surrounding whitespace activates hybrid.
+       (write-region "  hybrid \r\n" nil pref nil 'silent)
+       (should (null (romacs-editing-style-tests--run-startup nil)))
+       (should (eq romacs-editing-style 'hybrid))
+       (should evil-mode)
+       (should evil-disable-insert-state-bindings)
+       (romacs-set-editing-style 'emacs)
+       ;; Explicit init overrides persisted vim with hybrid.
+       (write-region "vim\n" nil pref nil 'silent)
+       (should (null (romacs-editing-style-tests--run-startup
+                      (lambda () (setq romacs-editing-style 'hybrid)))))
+       (should (eq romacs-editing-style 'hybrid))
+       (should evil-mode)
+       (should evil-disable-insert-state-bindings)
+       (romacs-set-editing-style 'emacs)
+       ;; Explicit init overrides persisted emacs with vim.
+       (write-region "emacs\n" nil pref nil 'silent)
+       (should (null (romacs-editing-style-tests--run-startup
+                      (lambda () (setq romacs-editing-style 'vim)))))
+       (should (eq romacs-editing-style 'vim))
+       (should evil-mode)
+       (should-not evil-disable-insert-state-bindings)))))
 
 ;;; romacs-editing-style-tests.el ends here
