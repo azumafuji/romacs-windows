@@ -167,6 +167,15 @@ press `i` to write and Escape twice to return to the transcript. Evil ships with
 Romacs and works offline. See [editing styles and keymaps](doc/ui.org#vim-editing-with-evil)
 for Hybrid, project shortcuts and custom bindings.
 
+## Development
+
+`master` is the public development branch. For a stable build, use a
+[tagged release](https://github.com/romacs-org/romacs/releases/latest).
+
+Branch from `master` and open pull requests against it. I integrate changes
+locally on `beta` and run that build myself before advancing `master`.
+Your commits may be on `beta` for a while before they show up here.
+
 ## Build and run
 
 On Linux with a Wayland or X11 session, install the Rust toolchain specified in

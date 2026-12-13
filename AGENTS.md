@@ -430,11 +430,22 @@ runner.
 
 ## Landing work
 
-- `beta` is the development branch. `master` holds releases only: a release
-  fast-forwards it to a fully checked `beta` commit and tags it.
-- Never commit to `beta`, and never move `master` outside a release. A local
-  reference-transaction hook allows only forward moves of `beta`
-  (`tools/hooks/`, installed by `tools/git-setup`).
+- `master` is public development and the base for external pull requests.
+  `beta` is the maintainer's integration and daily-driver branch. Keep personal
+  patches elsewhere. In a new maintainer clone, create `beta` from `master`
+  before running `tools/git-setup`. Contributors branch from `master`.
+- Never commit directly to either branch. Both move forward only. Integrate
+  external PR heads locally on a branch from `beta`, preserving their commits.
+  Review and run the affected checks before landing on `beta`.
+- Promotion and release are separate, each requiring explicit authorization.
+  For promotion, run `python3 tools/gate full` on the exact frozen `beta` tree,
+  check the receipt, then fast-forward `master` with
+  ROMACS_LAND=1 git update-ref refs/heads/master CHECKED_REV OLD_MASTER.
+  Push only `master` to GitHub. If either branch moved, recheck the candidate.
+  The reference-transaction hook in `tools/hooks/` enforces the local moves.
+- To release, verify the workspace version on the checked `master` commit,
+  sign a matching version tag and push that tag explicitly. A push of a
+  tag matching v* triggers the release workflow.
 - The main checkout is parked at `beta`'s commit (detached) and never edited;
   the hook moves it along with `beta`. Work on your own branch in its own
   worktree, started from `beta`, and merge `beta` in as it moves. When your

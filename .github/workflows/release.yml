@@ -3,8 +3,7 @@
 # A pushed `v*` tag, which must name the workspace version, builds and
 # smoke-tests romacs-x86_64-linux.tar.gz and romacs-aarch64-linux.tar.gz,
 # combines their SHA256SUMS, and creates a permanent release marked latest.
-# A push to master, which holds releases only, publishes nothing: its release
-# is its tag.
+# Only a version tag publishes a release. Advancing master publishes source.
 name: release
 
 on:
