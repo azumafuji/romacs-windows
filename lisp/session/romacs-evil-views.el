@@ -69,14 +69,6 @@ Preserves native `g' and `G' bindings."
   "j" #'next-line
   "k" #'previous-line)
 
-(defvar-keymap romacs-evil-views-window-map
-  :doc "Evil window prefix layered onto read-only views where `C-w' is free."
-  "C-w" 'evil-window-map)
-
-(defvar-keymap romacs-evil-views-search-map
-  :doc "Forward search layered onto read-only views where `/' is free."
-  "/" #'isearch-forward)
-
 (defvar-keymap romacs-evil-views-bottom-map
   :doc "View navigation adding `G' for end-of-buffer where `G' is free."
   :parent romacs-evil-views-map
@@ -240,25 +232,28 @@ precedence over `evil-emacs-state-modes' and `special-mode'."
          (not (seq-some (lambda (pair) (not (memq (cdr pair) ignored)))
                         (minor-mode-key-binding key))))))
 
-(defun romacs-evil-views--compose (base)
-  "Layer compatible window and search bindings onto BASE when locally free."
-  (let (extras)
-    (when (romacs-evil-views--free-key-p "/")
-      (push romacs-evil-views-search-map extras))
-    (when (romacs-evil-views--free-key-p (kbd "C-w"))
-      (push romacs-evil-views-window-map extras))
-    (if extras
-        (make-composed-keymap (cons base extras))
-      base)))
+(defun romacs-evil-views--fallback-map (menu)
+  "Yield to bindings added after entering a view.
+For MENU resolve the bindings now, since a filtered nil entry in a
+composed popup map would hide the underlying native command."
+  (let ((map (make-sparse-keymap)))
+    (pcase-dolist (`(,key . ,command) '(("\C-w" . evil-window-map) ("/" . isearch-forward)))
+      (if menu
+          (when (romacs-evil-views--free-key-p key) (define-key map key command))
+        (define-key map key
+                    `(menu-item "" ,command :filter
+                                ,(lambda (binding)
+                                   (and (romacs-evil-views--free-key-p key) binding))))))
+    map))
 
-(defun romacs-evil-views--lookup ()
-  "Return the navigation keymap for the current read-only view, or nil."
+(defun romacs-evil-views--lookup (&optional menu)
+  "Return the current read-only view's navigation map, resolving keys for MENU."
   (when (and (eq (bound-and-true-p evil-state) 'emacs)
              buffer-read-only)
     (when-let* ((entry (seq-find (lambda (item) (derived-mode-p (car item)))
                                  romacs-evil-view-maps))
                 (sym (cdr entry)))
-      (romacs-evil-views--compose (symbol-value sym)))))
+      (make-composed-keymap (list (symbol-value sym) (romacs-evil-views--fallback-map menu))))))
 
 (defun romacs-evil-views--enter ()
   "Enable or update view navigation in Evil's Emacs state, or leave it."
@@ -276,8 +271,8 @@ precedence over `evil-emacs-state-modes' and `special-mode'."
 
 (defun romacs-evil-views--menu ()
   "Resolve an annotated mode menu through this view's navigation keys."
-  (romacs-mode-menu-major-keymap
-   (alist-get 'romacs-evil-views--active minor-mode-overriding-map-alist)))
+  (when-let* ((map (romacs-evil-views--lookup t)))
+    (romacs-mode-menu-major-keymap map)))
 
 (defun romacs-evil-views-enable (prefix)
   "Use PREFIX and modal view keys in current and future views."
