@@ -1708,8 +1708,6 @@ fn evaluate(
     let last_presentation = || host.borrow().presentation;
     if live {
         vm.set_host_input(Some(Box::new(prompt::GuiHost { shared: host.clone(), sender: sender.clone(), engine: engine.clone(), images: images.clone(), native_ready: native_ready.clone(), processes: vec![] })));
-    }
-    if live {
         if launch != startup::Launch::GnuOnly && carry.is_none() {
             vm.eval_source(world::INTERPROGRAM)?;
         }
@@ -1743,7 +1741,7 @@ fn evaluate(
         // (the evaluator is busy to the input thread until its first wait).
         // Each step goes on past a quit; Romacs's own defaults before them
         // are not quit (a C-g then waits as a key).
-        if live { vm.enter_busy(); }
+        vm.enter_busy();
         if load_user_init && launch != startup::Launch::GnuOnly && let Some(path) = user_init::path() {
             // `load-path' before the packages and the init add to it: a
             // directory they add may shadow a library loaded already
@@ -1789,7 +1787,7 @@ fn evaluate(
         };
         // The startup Lisp a C-g could quit has run: one typed late waits
         // for the first read.
-        if live { leave_evaluator_busy(&mut vm, sender); }
+        leave_evaluator_busy(&mut vm, sender);
         // As GNU's command loop reports an error that ends `command-line-1';
         // else startup's own message is shown, as GNU's first redisplay
         // shows it before the command loop's first timer runs.
