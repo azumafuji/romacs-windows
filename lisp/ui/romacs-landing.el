@@ -93,6 +93,7 @@ at each.")
   "Make LABEL invoke COMMAND immediately, preserving its key hint."
   (add-face-text-property 0 (length label) 'romacs-landing-word t label)
   (make-text-button label nil 'follow-link t 'mouse-face 'highlight
+                    'romacs-landing-command command
                     'action (lambda (_) (romacs-landing--invoke command))))
 
 (defun romacs-landing--entry (command label width &optional active)
@@ -142,10 +143,10 @@ at each.")
    (nth 2 (romacs-landing--style))))
 
 (defun romacs-landing--hint (command label)
-  "Prefer a direct key to a sequence under the leader for COMMAND."
+  "Prefer the active global menu shortcut to a sequence under the leader."
   (let ((key (and (eq command 'romacs-mode-menu)
-                  (seq-find (lambda (k) (and (= (length k) 1) (eq (key-binding k) command)))
-                            (where-is-internal command)))))
+                  (seq-find (lambda (k) (eq (key-binding k) command))
+                            (where-is-internal command (current-global-map))))))
     (when-let* ((binding (or key (romacs-key-hint-key command))))
       (let ((hint (concat (propertize (romacs-key-hint-description binding) 'face 'romacs-landing-key)
                           " " (propertize label 'face 'romacs-ui-muted))))
@@ -183,7 +184,8 @@ at each.")
                (append lines (when (< width 31)
                                (list (propertize "Vim/Hybrid · Experimental"
                                                  'face 'romacs-landing-experimental)))
-                       (list "" tail))
+                       (when (>= height 21) (list ""))
+                       (list tail))
                "\n")))
 
 (defun romacs-landing--replace (text)
@@ -195,13 +197,17 @@ were relative to the text after it."
          (end (marker-position romacs-landing--end))
          (delta (- (length text) (- end (point-min))))
          (point (point))
+         (command (get-text-property point 'romacs-landing-command))
          (start (and window (window-start window))))
     (save-excursion
       (goto-char (point-min))
       (delete-region (point-min) end)
       (insert text)
       (set-marker romacs-landing--end (point)))
-    (goto-char (if (> point end) (+ point delta) (point-min)))
+    (goto-char (or (and (> point end) (+ point delta))
+                   (and command (text-property-any (point-min) romacs-landing--end
+                                                   'romacs-landing-command command))
+                   (point-min)))
     (when (and start (> start end))
       (set-window-start window (+ start delta) t))
     (set-buffer-modified-p nil)))
@@ -220,7 +226,8 @@ were relative to the text after it."
   "Return (TOP ROWS) to centre the mark and CONTROLS in HEIGHT lines."
   (let* ((body (+ 2 (cl-count ?\n controls)))
          (budget (- height body))
-         (rows (romacs-landing--logo-rows (- budget (if (< height 24) 1 3)) windows))
+         (margin (cond ((< height 21) 0) ((< height 32) 1) (t 3)))
+         (rows (romacs-landing--logo-rows (- budget margin) windows))
          (top (max 0 (/ (- budget rows) 2))))
     (list (if romacs-landing--showing-keys 0 top) rows)))
 
@@ -269,16 +276,19 @@ frame that shows it (romacs-animate)."
         (romacs-animate-redraw 'romacs-landing)))))
 
 (defun romacs-landing--cleanup ()
+  (remove-hook 'post-command-hook #'romacs-landing--refresh-style)
   (remove-hook 'romacs-floater-show-functions #'romacs-landing--open-keys)
   (remove-hook 'romacs-floater-hide-functions #'romacs-landing--close-keys)
   (remove-hook 'after-delete-frame-functions #'romacs-landing--close-keys))
 
 (defun romacs-landing--refresh-style (&rest _)
-  "Keep the logo and bindings in sync with the applied editing style."
-  (when (and romacs-landing--drawn
-             (or (not (eq (nth 3 romacs-landing--drawn) romacs-editing-style))
-                 (not (eql romacs-landing--key-generation (romacs--keymap-generation)))))
-    (romacs-animate-redraw 'romacs-landing)))
+  "Refresh a visible launcher after a style or binding change in any pane."
+  (when-let* ((owner (romacs-animate-buffer 'romacs-landing)))
+    (with-current-buffer owner
+      (when (and romacs-landing--drawn
+                 (or (not (eq (nth 3 romacs-landing--drawn) romacs-editing-style))
+                     (not (eql romacs-landing--key-generation (romacs--keymap-generation)))))
+        (romacs-animate-redraw 'romacs-landing)))))
 
 (defun romacs-landing--element (_window)
   "What the display draws in a window that shows the landing
@@ -402,9 +412,10 @@ then run `romacs-landing-hook'."
     (setq-local romacs-pane-header nil)
     (add-hook 'romacs-floater-show-functions #'romacs-landing--open-keys)
     (add-hook 'romacs-floater-hide-functions #'romacs-landing--close-keys)
-    (add-hook 'after-delete-frame-functions #'romacs-landing--close-keys)
-    (add-hook 'kill-buffer-hook #'romacs-landing--cleanup nil t))
-  (dolist (hook '(post-command-hook window-selection-change-functions window-buffer-change-functions))
+    (add-hook 'after-delete-frame-functions #'romacs-landing--close-keys))
+  (add-hook 'kill-buffer-hook #'romacs-landing--cleanup nil t)
+  (add-hook 'post-command-hook #'romacs-landing--refresh-style)
+  (dolist (hook '(window-selection-change-functions window-buffer-change-functions))
     (add-hook hook #'romacs-landing--refresh-style nil t))
   (romacs-animate-start 'romacs-landing (current-buffer) 25 #'romacs-landing--frame
                         #'romacs-landing--element)
