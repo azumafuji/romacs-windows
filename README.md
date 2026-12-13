@@ -172,6 +172,7 @@ for Hybrid, project shortcuts and custom bindings.
 `master` is the public development branch. For a stable build, use a
 [tagged release](https://github.com/romacs-org/romacs/releases/latest).
 
+Report bugs and propose changes in [GitHub Issues](https://github.com/romacs-org/romacs/issues).
 Branch from `master` and open pull requests against it. I integrate changes
 locally on `beta` and run that build myself before advancing `master`.
 Your commits may be on `beta` for a while before they show up here.
