@@ -3727,7 +3727,11 @@ enum Continue<'x> {
     /// A reading generated primitive (`read_body`): at the instruction, the
     /// primitive on the ARGC arguments at register offset START.
     Read(Box<(Pc<'x>, Imm, usize, usize)>),
-    ResumeLoad(Option<bool>),
+    // Keep payloads pointer-sized. A small enum here forces a stack return
+    // even in two words, preventing tail dispatch from cold_lent.
+    ResumeLoad,
+    UnwindLoad,
+    RetryLoad,
     /// A call retried at the instruction (`retry`): the function rooted at
     /// the frame's first index, the START and ARGC arguments, and whether
     /// the call came from a continuation's activation.
@@ -3815,7 +3819,9 @@ fn continue_lent(e: Eng<'_, '_>, to: Continue<'_>) -> Value {
         Continue::Collect(pc) => orchestrate(e, pc, collect_explicit, continue_at),
         Continue::CollectIdle(pc) => orchestrate(e, pc, collect_idle, continue_at),
         Continue::Read(read) => orchestrate(e, read, read_body, continue_at),
-        Continue::ResumeLoad(unwinding) => orchestrate(e, unwinding, lend::resume_load, continue_at),
+        Continue::ResumeLoad => orchestrate(e, Some(false), lend::resume_load, continue_at),
+        Continue::UnwindLoad => orchestrate(e, Some(true), lend::resume_load, continue_at),
+        Continue::RetryLoad => orchestrate(e, None, lend::resume_load, continue_at),
         Continue::Retry(retry) => retry_call(e, retry),
         Continue::Drain(pc) => orchestrate(e, pc, drained, continue_at),
         Continue::DrainAfter(pc) => orchestrate(e, pc, drained_after, continue_at),
@@ -4021,8 +4027,8 @@ fn take_step<'x>(
             leave_native(e);
             return Continue::CollectIdle(pc);
         }
-        Ok(prim::Step::ResumeLoad { unwinding }) => return Continue::ResumeLoad(Some(unwinding)),
-        Ok(prim::Step::RetryLoad) => return Continue::ResumeLoad(None),
+        Ok(prim::Step::ResumeLoad { unwinding }) => return if unwinding { Continue::UnwindLoad } else { Continue::ResumeLoad },
+        Ok(prim::Step::RetryLoad) => return Continue::RetryLoad,
         Ok(prim::Step::Safepoint) => {
             leave_native(e);
             e.set_reg(pc.a(), Value::NIL);
