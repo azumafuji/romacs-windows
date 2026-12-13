@@ -74,6 +74,10 @@ since leader commands would act on the floating window."
   (let ((romacs-agent-log-navigation-predicate (and evil-local-mode #'always)))
     (romacs-agent-log-refresh-approval-keys)))
 
+(defun romacs-evil-agent--editing-p ()
+  "Return non-nil during an edit or selection that must stay with its owner."
+  (memq evil-state '(visual insert replace)))
+
 (define-minor-mode romacs-evil-agent-chat-mode
   "Vim navigation in a floating agent chat, in Normal state."
   :lighter nil
@@ -86,7 +90,8 @@ since leader commands would act on the floating window."
       (progn
         (setq-local romacs-agent-composer-resume-hint romacs-evil-agent--resume-hint
                     romacs-agent-log-navigation-predicate #'romacs-evil-agent--navigating-p)
-        (evil-change-state 'normal))
+        (unless (romacs-evil-agent--editing-p)
+          (evil-change-state 'normal)))
     (kill-local-variable 'romacs-agent-composer-resume-hint)
     (kill-local-variable 'romacs-agent-log-navigation-predicate)
     (romacs-evil-agent--restore-state))
@@ -197,7 +202,8 @@ PRESERVE names buffers whose Evil states to restore, or t for all."
                      ;; Style setup may have just moved a view to Emacs state.
                      (if-let* ((prior (bound-and-true-p romacs-editing-style--prior-state)))
                          (cons prior nil)
-                       (cons evil-state evil-previous-state)))))
+                       (if (romacs-evil-agent--editing-p) 'user
+                         (cons evil-state evil-previous-state))))))
         (romacs-evil-agent--setup)
         (when (and saved (or romacs-evil-agent-chat-mode romacs-evil-agent-composer-mode))
           (setq romacs-evil-agent--saved-state saved))))))

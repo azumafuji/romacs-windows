@@ -465,6 +465,38 @@ Normal state is not repeated by dot."
         (unless active (evil-mode -1))
         (when (buffer-live-p chat) (kill-buffer chat))))))
 
+(ert-deftest romacs-evil-agent-keeps-user-visual-selection ()
+  (require 'evil)
+  (should-not evil-mode)
+  (save-window-excursion
+    (dolist (style '(vim hybrid))
+      (let ((chat (romacs-evil-agent-tests--chat t))
+            (pane (selected-window))
+            (other (split-window)))
+        (unwind-protect
+            (progn
+              (switch-to-buffer chat)
+              (let ((inhibit-read-only t))
+                (goto-char (point-min))
+                (insert (propertize "first line\nsecond line\n"
+                                    'keymap romacs-agent-log-transcript-map))
+                (goto-char (point-min)))
+              (evil-local-mode 1)
+              (evil-normal-state)
+              (execute-kbd-macro "Vj")
+              (let ((selection (list (point) (mark) evil-visual-selection)))
+                (dolist (target (list style 'emacs))
+                  (select-window other)
+                  (romacs-set-editing-style target)
+                  (select-window pane)
+                  (should (eq evil-state 'visual))
+                  (should (equal (list (point) (mark) evil-visual-selection) selection))))
+              (execute-kbd-macro "y")
+              (should (equal (current-kill 0) "first line\nsecond line\n")))
+          (romacs-set-editing-style 'emacs)
+          (delete-window other)
+          (kill-buffer chat))))))
+
 (ert-deftest romacs-evil-agent-style-off-keeps-a-state-the-user-chose ()
   "Under Evil the user enabled, a chat the user moved to Emacs state
 under the Vim style stays there after it; an untouched chat returns to
