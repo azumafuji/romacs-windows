@@ -1817,13 +1817,13 @@ fn evaluate(
         startup::mark_phase("finish-loadup");
         eprintln!("romacs: {}", started.status());
         if let Some(loadup) = started.loadup.as_ref().filter(|_| diagnostics()) {
-            for line in loadup.table().lines() { eprintln!("romacs-loadup: {line}"); }
+            for line in loadup.table().lines() { romacs_vm_gui::stderr::line(&format!("romacs-loadup: {line}")); }
         }
         // Per journey key: whose command it runs. The journey judge reads these
         // so a reply can never pass a stand-in off as GNU's command.
         for (key, gnu, romacs) in startup::STAND_INS.into_iter().filter(|_| diagnostics()) {
             if let Some(b) = started.bindings.iter().find(|b| b.key == key) {
-                eprintln!("romacs-binding: {key}\t{gnu}\t{}", if b.gnu_defined { gnu } else { romacs });
+                romacs_vm_gui::stderr::line(&format!("romacs-binding: {key}\t{gnu}\t{}", if b.gnu_defined { gnu } else { romacs }));
             }
         }
         let face = vm.display_default_face()?;
