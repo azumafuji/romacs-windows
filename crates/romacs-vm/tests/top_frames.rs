@@ -127,6 +127,51 @@ fn a_key_from_another_frame_is_read_after_its_switch_frame() {
                "(switch-frame t 97 98 t t)");
 }
 
+fn select_child(vm: &mut Vm) {
+    vm.eval_source("(setq C (romacs--create-frame `((parent-frame . ,F) (width . 20) (height . 4))))
+                    (select-frame C)").unwrap();
+}
+
+/// Typing in the transcript selects its floating composer. Both receive
+/// keys from F's native window. Only a key from G should switch frames.
+#[test]
+fn typing_continues_in_the_selected_child_of_the_host_window() {
+    let mut vm = two_frames(|f, g| vec![(key('a'), f), (key('b'), f), (key('c'), g)]);
+    assert_eq!(eval(&mut vm, "(read-event)"), "97");
+    select_child(&mut vm);
+    assert_eq!(eval(&mut vm, "(list (read-event) (eq last-event-frame F) (eq (selected-frame) C))"), "(98 t t)");
+    assert_eq!(eval(&mut vm, "(let ((e (read-event))) (list (car-safe e) (eq (nth 1 e) G) (read-event)))"),
+               "(switch-frame t 99)");
+}
+
+#[test]
+fn explicit_focus_redirect_targets_the_parent_even_with_its_child_selected() {
+    let mut vm = two_frames(|_, g| vec![(key('a'), g)]);
+    vm.eval_source("(redirect-frame-focus G F)").unwrap();
+    select_child(&mut vm);
+    assert_eq!(eval(&mut vm, "(equal (read-event) (list 'switch-frame F))"), "t");
+    assert_eq!(eval(&mut vm, "(read-event)"), "97");
+}
+
+#[test]
+fn regaining_native_focus_keeps_the_selected_child() {
+    let mut vm = two_frames(|_, _| vec![]);
+    select_child(&mut vm);
+    vm.eval_source("(internal-handle-focus-in (list 'focus-in F))").unwrap();
+    assert_eq!(eval(&mut vm, "(list (romacs--take-unread-switch-frame) (eq last-event-frame F))"), "(nil t)");
+}
+
+#[test]
+fn returning_focus_before_a_pending_switch_preserves_the_child() {
+    let mut vm = two_frames(|_, _| vec![]);
+    select_child(&mut vm);
+    vm.eval_source("(internal-handle-focus-in (list 'focus-in G))
+                    (internal-handle-focus-in (list 'focus-in F))").unwrap();
+    assert_eq!(eval(&mut vm, "(let ((e (romacs--take-unread-switch-frame)))
+                                (when e (handle-switch-frame e))
+                                (eq (selected-frame) C))"), "t");
+}
+
 /// read_filtered_event's NO-SWITCH-FRAME: `read-char' reads the key and
 /// leaves the `switch-frame' for the next read.
 #[test]

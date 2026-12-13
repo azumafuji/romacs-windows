@@ -297,29 +297,29 @@ impl Vm {
         let head = self.intern("switch-frame");
         self.list_value(&[head, frame])
     }
-    /// kbd_buffer_get_event for an event from the frame whose id is ID: its
-    /// focus frame (`redirect-frame-focus'), else it, becomes the last
-    /// event's; when that is neither the last event's nor the selected
-    /// frame, the `switch-frame' event that is read before it.
+    /// A native window supplies input for its selected child, too. Record
+    /// the source in `last-event-frame', but keep that child selected even
+    /// when a focus change replaces an unread switch.
+    fn record_event_frame(&mut self, source: Value, redirect: Option<Value>, replace: bool) -> Option<Value> {
+        let frame = redirect.unwrap_or(source);
+        let changed = frame != self.last_event_frame();
+        self.set_last_event_frame(frame);
+        if !changed && !replace { return None; }
+        let selected = self.frame_value_peek();
+        let target = if redirect.is_none() && frame == self.selected_top_frame() { selected } else { frame };
+        (replace || target != selected).then(|| self.switch_frame_event(target))
+    }
+    /// kbd_buffer_get_event: apply `redirect-frame-focus' before the key.
     pub(crate) fn note_event_frame(&mut self, id: u64) -> Option<Value> {
         let frame = self.frame_of_id(id).ok()?;
         let focus = self.frame(frame).map_or(Value::NIL, |f| f.focus);
-        let frame = if focus != Value::NIL && self.frame(focus).is_ok_and(|f| f.live) { focus } else { frame };
-        let switching = frame != self.last_event_frame() && frame != self.frame_value_peek();
-        self.set_last_event_frame(frame);
-        switching.then(|| self.switch_frame_event(frame))
+        let redirect = (focus != Value::NIL && self.frame(focus).is_ok_and(|f| f.live)).then_some(focus);
+        self.record_event_frame(frame, redirect, false)
     }
-    /// keyboard.c Finternal_handle_focus_in for FRAME: the focus moving to
-    /// a frame neither the last event's nor selected queues its
-    /// `switch-frame' (`unread_switch_frame'), as one already queued is
-    /// replaced.
+    /// keyboard.c Finternal_handle_focus_in: replace any unread switch.
     pub(crate) fn handle_focus_in(&mut self, frame: Value) {
-        let switching = frame != self.last_event_frame() && frame != self.frame_value_peek();
-        self.set_last_event_frame(frame);
         let slot = self.slot(UNREAD_SWITCH_FRAME);
-        if switching || !matches!(self.var(slot), Value::NIL | Value::UNBOUND) {
-            let event = self.switch_frame_event(frame);
-            let slot = self.slot(UNREAD_SWITCH_FRAME);
+        if let Some(event) = self.record_event_frame(frame, None, self.unread_switch_frame_waits_at(slot)) {
             self.set_var(slot, event);
         }
     }
