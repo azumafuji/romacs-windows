@@ -5,7 +5,8 @@
 ;;; Commentary:
 ;; Keep native single-key actions in curated read-only views by staying in
 ;; Evil's Emacs state and overlaying minimal Vim navigation (`j', `k',
-;; the leader prefix, `G' where unbound, and `gg' where `g' is unbound).
+;; the leader prefix, `G' where unbound, `gg' where `g' is unbound, and
+;; `C-w' / `/' where the view does not bind them to native actions).
 ;;
 ;; Excluded surfaces: agent transcripts (`romacs-agent-log-mode',
 ;; `romacs-agent-history-mode'), composers, terminals (`romacs-term-mode'),
@@ -67,6 +68,14 @@
 Preserves native `g' and `G' bindings."
   "j" #'next-line
   "k" #'previous-line)
+
+(defvar-keymap romacs-evil-views-window-map
+  :doc "Evil window prefix layered onto read-only views where `C-w' is free."
+  "C-w" 'evil-window-map)
+
+(defvar-keymap romacs-evil-views-search-map
+  :doc "Forward search layered onto read-only views where `/' is free."
+  "/" #'isearch-forward)
 
 (defvar-keymap romacs-evil-views-bottom-map
   :doc "View navigation adding `G' for end-of-buffer where `G' is free."
@@ -223,6 +232,25 @@ precedence over `evil-emacs-state-modes' and `special-mode'."
 
 (defvar-local romacs-evil-views--active nil)
 
+(defun romacs-evil-views--free-key-p (key)
+  "Return non-nil when KEY has no substantive local or minor-mode binding."
+  (let ((romacs-evil-views--active nil)
+        (ignored '(nil undefined self-insert-command)))
+    (and (memq (local-key-binding key) ignored)
+         (not (seq-some (lambda (pair) (not (memq (cdr pair) ignored)))
+                        (minor-mode-key-binding key))))))
+
+(defun romacs-evil-views--compose (base)
+  "Layer compatible window and search bindings onto BASE when locally free."
+  (let (extras)
+    (when (romacs-evil-views--free-key-p "/")
+      (push romacs-evil-views-search-map extras))
+    (when (romacs-evil-views--free-key-p (kbd "C-w"))
+      (push romacs-evil-views-window-map extras))
+    (if extras
+        (make-composed-keymap (cons base extras))
+      base)))
+
 (defun romacs-evil-views--lookup ()
   "Return the navigation keymap for the current read-only view, or nil."
   (when (and (eq (bound-and-true-p evil-state) 'emacs)
@@ -230,7 +258,7 @@ precedence over `evil-emacs-state-modes' and `special-mode'."
     (when-let* ((entry (seq-find (lambda (item) (derived-mode-p (car item)))
                                  romacs-evil-view-maps))
                 (sym (cdr entry)))
-      (symbol-value sym))))
+      (romacs-evil-views--compose (symbol-value sym)))))
 
 (defun romacs-evil-views--enter ()
   "Enable or update view navigation in Evil's Emacs state, or leave it."
