@@ -12,6 +12,7 @@
 //! host draws it while a first start prepares its world.
 use std::sync::{Arc, Mutex, OnceLock};
 
+pub mod landing;
 pub mod working;
 
 /// One cell: its character and, unless it is empty, its colour as RGB.
@@ -165,6 +166,7 @@ fn bounds(polygons: &[Polygon]) -> (f64, f64, f64, f64) {
 /// of the shape most of them belong to (0 none).
 struct Layout {
     view: View,
+    placement: Placement,
     cells: Vec<(u8, u32)>,
     /// The lit cells' extent: first and last column and row.
     extent: (f64, f64, f64, f64),
@@ -258,7 +260,7 @@ fn lay_out(view: View) -> Layout {
     }).collect::<Vec<_>>();
     let lit = cells.iter().enumerate().filter(|(_, (bits, _))| *bits != 0).map(|(i, _)| ((i % view.cols) as f64, (i / view.cols) as f64));
     let extent = lit.fold((f64::MAX, f64::MIN, f64::MAX, f64::MIN), |(c0, c1, r0, r1), (c, r)| (c0.min(c), c1.max(c), r0.min(r), r1.max(r)));
-    Layout { view, cells, extent }
+    Layout { view, placement: placed, cells, extent }
 }
 
 /// A braille cell's dots, column, row and bit (drawille's layout).

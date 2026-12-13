@@ -281,3 +281,17 @@ fn a_skipped_child_frame_stops_its_overlays_until_it_is_drawn_again() {
     animations.painted_child(&child).expect("drawn again");
     assert_eq!(animations.deadline(later), Some(later), "back in view: a still first frame, then on");
 }
+
+#[test]
+fn the_braille_entrance_respects_pause_and_reduced_motion() {
+    let mut animation = logo(true, 0);
+    animation.cols = 80;
+    animation.rows = 28;
+    let sparks = animation.cells(0.35);
+    animation.moving = false;
+    assert_eq!(animation.cells(0.35), sparks);
+    animation.still = true;
+    let view = romacs_logo::View { cols: 80, rows: 28, cell_aspect: 0.5 };
+    assert_eq!(animation.cells(0.35), romacs_logo::frame(view, 0.0));
+    assert_ne!(animation.cells(0.35), sparks);
+}

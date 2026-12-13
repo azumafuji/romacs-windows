@@ -58,3 +58,15 @@ fn a_block_needs_a_text_cell_of_its_own_window() {
     assert_eq!(block(&frame(2, 6, 12), &logo(1, 0)), None, "another window's text");
     assert_eq!(block(&frame(1, 6, 12), &logo(1, -6)), None, "scrolled out of view");
 }
+
+#[test]
+fn pointer_tilt_tracks_the_mark_and_holds_while_paused() {
+    let mut tilt = Tilt::default();
+    let mark = Rect::new(100.0, 100.0, 400.0, 300.0);
+    let at = Some(Point::new(375.0, 145.0));
+    let pose = tilt.sample(0.04, at, mark);
+    assert!(pose[0] > 0.0 && pose[0] < 8.0 && pose[1] < 0.0);
+    assert_eq!(tilt.sample(0.04, None, mark), pose);
+    let away = tilt.sample(0.08, Some(Point::new(30.0, 40.0)), mark);
+    assert!(away[0] > 0.0 && away[0] < pose[0]);
+}

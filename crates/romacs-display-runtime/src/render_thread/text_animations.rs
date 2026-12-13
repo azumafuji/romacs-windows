@@ -143,7 +143,8 @@ impl TextAnimations {
 
     /// Bring the scene of every animation to its motion time in FRAME, where
     /// GPU allows it; the others are drawn as cells.
-    pub(crate) fn prepare_scenes(&mut self, frame: &FrameGlyphBuffer, gpu: bool, renderer: &mut WgpuRenderer) {
+    pub(crate) fn prepare_scenes(&mut self, frame: &FrameGlyphBuffer, gpu: bool,
+                                 pointer: Option<romacs_display_protocol::types::Point>, renderer: &mut WgpuRenderer) {
         self.dynamic = gpu;
         for running in self.running.values_mut() {
             if !gpu || !running.animation.kind.scened() {
@@ -151,7 +152,7 @@ impl TextAnimations {
                 continue;
             }
             let scene = running.scene.get_or_insert_with(PageScene::new);
-            if !scene.failed { scene.prepare(frame, &running.animation, running.moved, renderer); }
+            if !scene.failed { scene.prepare(frame, &running.animation, running.moved, pointer, renderer); }
         }
     }
 

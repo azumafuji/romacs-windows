@@ -154,10 +154,12 @@ impl TextAnimation {
                     rows: self.rows as usize,
                     cell_aspect,
                 };
-                if view.valid() {
-                    romacs_logo::frame(view, moved)
-                } else {
+                if !view.valid() {
                     vec![]
+                } else if self.still {
+                    romacs_logo::frame(view, 0.0)
+                } else {
+                    romacs_logo::landing::moving_frame(view, moved)
                 }
             }
             TextAnimationKind::Working { work, beats, colour, bead, .. } => {

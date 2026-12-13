@@ -1,8 +1,8 @@
 // The *Romacs* landing's mark as a lit object: the R and its crescent
 // extruded into a slab with rounded edges, ray marched through the distance
-// field in iChannel0 (landing_field.wgsl). A diagonal wave fuses the
-// braille dots into crimson enamel and sapphire. Once the wave clears,
-// the mark rocks back and settles into a slow turn under a strip light.
+// field in iChannel0 (landing_field.wgsl). A spiral of sparks
+// contracts onto the outline. The crescent rings out through the metal
+// and sets the ribbons moving, then the mark settles under a strip light.
 //
 // Ideas, not code: extruded and rounded distance fields after Inigo
 // Quilez's distance-function notes (iquilezles.org/articles/distfunctions),
@@ -75,11 +75,48 @@ fn gaussian(x: f32) -> f32 {
     return exp(-x * x);
 }
 
-// How much of a braille dot of RADIUS logical pixels at q's lattice point
-// covers q, which is in lattice units of PITCH.
-fn dot_cover(q: vec2<f32>, pitch: vec2<f32>, radius: f32, scale: f32) -> f32 {
-    let off = (fract(q) - 0.5) * pitch;
-    return clamp((radius - length(off)) * scale + 0.5, 0.0, 1.0);
+// Work backwards from the screen to the lattice the sparks settle on.
+// A radial twist unwinds as the cloud contracts. One cell per fragment,
+// independent of the number of sparks or how often the scene was paused.
+fn whirl(s: vec2<f32>, pixel: f32, pitch: f32, t: f32) -> vec4<f32> {
+    let loose = 1.0 - smoothstep(0.0, 0.46, t);
+    let radius = length(s);
+    let angle = loose * (4.7 - 2.85 * radius);
+    let axis = vec2<f32>(cos(angle), sin(angle));
+    let local = vec2<f32>(dot(s, axis), dot(s, vec2<f32>(-axis.y, axis.x))) / (1.0 + loose * 0.20);
+    let cell = local / pitch;
+    let id = floor(cell);
+    let seed = fract(vec3<f32>(id.xyx) * vec3<f32>(0.1031, 0.1030, 0.0973));
+    let hash = seed + dot(seed, seed.yzx + 33.33);
+    let random = fract((hash.xxy + hash.yzz) * hash.zyx);
+    let centre = 0.5 + (random.xy - 0.5) * 0.62;
+    let grain = field((id + centre) * pitch);
+    let off = length(fract(cell) - centre) * pitch;
+    let size = (0.22 + random.z * random.z * 1.14) * pixel;
+    let core = 1.0 - smoothstep(size * 0.4, size + pixel, off);
+    let dust = core + 0.22 * gaussian(off / (size * 2.4));
+    let edge = exp(-abs(grain.d) * 24.0);
+    let density = 1.0 - smoothstep(-0.02, 0.05 + loose * 0.22, grain.d);
+    let colour = mix(vec3<f32>(1.0, 0.072, 0.028), vec3<f32>(0.02, 0.54, 1.0), grain.m);
+    let fire = mix(colour, key_light(), random.z * random.z * 0.86);
+    let alpha = min(1.0, density * (dust * (0.65 + edge) + edge * 0.15));
+    return vec4<f32>(fire * alpha, alpha);
+}
+
+// Two wavefronts and a short diffraction flare at the sapphire. The same
+// travelling phase bends the ribbons and lights the bevel as it passes.
+const STRIKE = vec2<f32>(0.34, 0.42);
+
+fn resonance(delta: vec2<f32>, wave: f32, t: f32, pixel: f32) -> vec4<f32> {
+    let ring = gaussian(wave / max(0.012, pixel * 1.5)) + 0.33 * gaussian((wave - 0.17) * 70.0);
+    let bloom = gaussian(wave * 11.0) * 0.32;
+    let flash = gaussian((t - 0.49) * 25.0);
+    let ray = gaussian(delta.y * 85.0) * exp(-abs(delta.x) * 1.55);
+    let star = flash * (ray + 1.5 * exp(-length(delta) * 6.0));
+    let echo = (0.62 * ring + bloom) * smoothstep(0.45, 0.5, t) * (1.0 - smoothstep(0.52, 0.87, t));
+    let colour = mix(vec3<f32>(0.018, 0.39, 1.0), vec3<f32>(0.82, 0.97, 1.0), min(1.0, star + 0.48 * ring));
+    let alpha = min(1.0, echo + star);
+    return vec4<f32>(colour * alpha, alpha);
 }
 
 fn shade(p: vec3<f32>, h: f32, r: f32, eye: vec3<f32>, yaw: f32, pitch: f32,
@@ -167,7 +204,7 @@ fn mainImage(fragCoord: vec2<f32>) -> vec4<f32> {
     let pitch_px = max(vec2<f32>(u_u4(), u_u5()), vec2<f32>(1.0));
     let assembled = clamp(u_u3(), 0.0, 1.0);
     let phase = fract(u_u2());
-    let shape = smoothstep(0.56, 1.0, assembled);
+    let shape = smoothstep(0.38, 0.91, assembled);
     let kick = sin(3.14159265 * shape);
     let yaw = radians(u_u0() * shape - 23.0 * kick);
     let pitch = radians(u_u1() * shape + 9.0 * kick);
@@ -179,30 +216,33 @@ fn mainImage(fragCoord: vec2<f32>) -> vec4<f32> {
     let near = field(front.xy);
     let r = min(mix(ROUND, 0.010, near.m), h);
 
-    // One moving front controls dot growth, solid coverage and edge light.
-    let wave = mix(-1.85, 1.85, smoothstep(0.0, 0.79, assembled)) - dot(s, vec2<f32>(0.8, 0.6));
-    let ignition = gaussian(wave * 15.0) * (1.0 - smoothstep(0.80, 0.85, assembled));
-    let solid = smoothstep(-0.15, 0.05, wave);
-    let trace = smoothstep(-1.95, -0.25, wave) * (1.0 - solid);
-    let outline = (0.38 + 0.52 * trace) * (1.0 - solid);
-    let aura = outline * gaussian(near.d / max(pixel * 1.6, 0.007))
-        + ignition * solid * 0.32 * exp(-abs(near.d) * 48.0);
-    var out = vec4<f32>(tone(mix(RED, BLUE, near.m) + key_light() * ignition * 0.25) * aura, aura);
-
+    let extent = size / (2.0 * k);
+    let delta = s - STRIKE;
+    let wave = (assembled - 0.47) * 8.0 - length(delta);
+    let pulse = gaussian(wave * 7.0) * (1.0 - smoothstep(0.75, 0.9, assembled));
+    let fuse = assembled + 0.07 * (s.y - s.x) - near.m * 0.05;
+    let solid = smoothstep(0.30, 0.47, fuse);
+    let ignition = gaussian((fuse - 0.405) * 27.0);
+    var out = vec4<f32>(0.0);
     if u_u7().y >= 0.0 {
         let accent = unpack_rgb(u32(u_u7().y));
         let ink = accent / max(max(accent.r, max(accent.g, accent.b)), 0.4);
-        let streams = ribbons(s, pixel, phase, size / (2.0 * k), ink);
-        out = over(out, streams * smoothstep(0.04, 0.82, assembled));
+        let ripple = pulse * sin(wave * 15.0);
+        let bent = s - vec2<f32>(0.0, ripple * 0.24);
+        let streams = ribbons(bent, pixel, phase, extent, mix(ink, BLUE, pulse));
+        out = streams * smoothstep(-0.24, 0.16, wave);
     }
-
-    // The outline lights up first, then the dots fuse behind it.
-    if solid < 1.0 && near.d < 0.0 {
-        let swell = smoothstep(-0.4, 0.0, wave);
-        let radius = mix(0.20, 0.71, swell) * min(pitch_px.x, pitch_px.y);
-        let dots = dot_cover(q / pitch_px, pitch_px, radius, scale);
-        let cover = dots * (0.46 + 0.54 * trace) * (1.0 - solid);
-        out = over(vec4<f32>(tone(mix(RED, BLUE, near.m)) * cover, cover), out);
+    if assembled < 0.9 {
+        let fade = 1.0 - smoothstep(0.81, 1.0, max(abs(s.x / extent.x), abs(s.y / extent.y)));
+        if assembled < 0.53 {
+            let pitch = max(4.0 * pixel, 1.35 * min(pitch_px.x, pitch_px.y) / k);
+            let sparks = whirl(s, pixel, pitch, assembled);
+            out = over(sparks * fade * (1.0 - smoothstep(0.30, 0.53, assembled)), out);
+        }
+        let edge = exp(-abs(near.d) * 53.0) * ignition;
+        let rim = mix(vec3<f32>(1.0, 0.22, 0.035), BLUE, near.m);
+        out = over(vec4<f32>(rim * edge, edge), out);
+        out = over(resonance(delta, wave, assembled, pixel) * fade, out);
     }
 
     // The solid: march the slab within its bounds.
@@ -238,7 +278,7 @@ fn mainImage(fragCoord: vec2<f32>) -> vec4<f32> {
             if cover > 0.0 {
                 let p = origin + ray * select(closest_t, t, hit);
                 let lit = shade(p, h, r, -eye_ray, yaw, pitch, phase, ignition);
-                out = over(vec4<f32>(tone(lit) * cover, cover), out);
+                out = over(vec4<f32>(tone(lit + pulse * (0.045 + near.m * 0.9) * vec3<f32>(0.21, 0.74, 1.0)) * cover, cover), out);
             }
         }
     }

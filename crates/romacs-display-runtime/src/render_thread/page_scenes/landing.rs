@@ -1,10 +1,10 @@
 //! The *Romacs* landing as a scene: the mark as a lit, turning object (a
 //! `shader` node, landing_mark.wgsl, reading the mark's distance field from
-//! landing_field.wgsl) and the wordmark as a vector `path` under it, over
+//! landing_field.wgsl) and the wordmark as six vector paths under it, over
 //! nothing: the placement is transparent where neither draws, so the page's
 //! own background shows through at the frame's opacity.  Every motion is a property motion the host
 //! samples: the mark's assembly, its turn and its light cycle are uniforms
-//! with motions, the wordmark rises in on its opacity and position.  Under
+//! with motions, the letters rise in succession.  Under
 //! reduced motion they all snap to their targets, which are the still frame.
 //!
 //! Pure: geometry in, a diff and WGSL out.  The mark and wordmark outlines
@@ -26,7 +26,11 @@ use romacs_scene::prop::{Prop, Value};
 
 /// The mark's shader node.
 pub(crate) const MARK: NodeId = NodeId(2);
-pub(crate) const WORDMARK: NodeId = NodeId(3);
+const WORDMARK: NodeId = NodeId(3);
+
+fn letters() -> impl Iterator<Item = NodeId> {
+    (0..6).map(|i| NodeId(WORDMARK.0 + i))
+}
 
 /// Eight surface slots. The last carries the two independently variable
 /// colours from the scene as a single vector.
@@ -146,17 +150,6 @@ pub(crate) fn scene(g: &Geometry, colours: LogoColours, policy: Policy) -> Diff 
         })),
         g.mark,
     );
-    let word = at(
-        NodeSpec::new(WORDMARK.0, Kind::Path(PathNode {
-            data: Arc::new(wordmark(g.word.size())),
-            fill: rgb(colours.word),
-            rule: FillRule::EvenOdd,
-            ..PathNode::default()
-        })),
-        g.word + kurbo::Vec2::new(0.0, RISE),
-    )
-    .with(|c| c.opacity = 0.0);
-    let insert = |index, node| Op::Insert { parent: NodeId::ROOT, index, node };
     let set = |id, prop, value: f32, spec, repeat| Op::Set {
         id,
         prop,
@@ -164,20 +157,24 @@ pub(crate) fn scene(g: &Geometry, colours: LogoColours, policy: Policy) -> Diff 
         animate: (policy == Policy::On).then_some(Animate::Motion { spec, repeat }),
     };
     let forever = |alternate| Repeat::Forever { alternate };
-    let reveal = tween(1520, Some(UnitBezier::new(0.52, 0.0, 0.45, 1.0)), TransitionEasing::Linear);
-    Diff {
-        base: Rev(0),
-        ops: vec![
-            insert(0, mark),
-            insert(1, word),
-            set(MARK, Prop::Uniform(0), YAW.1, tween(9000, None, TransitionEasing::EaseInOutCubic), forever(true)),
-            set(MARK, Prop::Uniform(1), PITCH.1, tween(13000, None, TransitionEasing::EaseInOutCubic), forever(true)),
-            set(MARK, Prop::Uniform(2), 1.0, tween(7000, None, TransitionEasing::Linear), forever(false)),
-            set(MARK, Prop::Uniform(3), 1.0, tween(2050, Some(UnitBezier::new(0.25, 0.38, 0.48, 1.0)), TransitionEasing::Linear), Repeat::Once),
-            set(WORDMARK, Prop::Opacity, 1.0, reveal, Repeat::Once),
-            set(WORDMARK, Prop::Y, g.word.y0 as f32, reveal, Repeat::Once),
-        ],
+    let mut ops = vec![
+        Op::Insert { parent: NodeId::ROOT, index: 0, node: mark },
+        set(MARK, Prop::Uniform(0), YAW.1, tween(9000, None, TransitionEasing::EaseInOutCubic), forever(true)),
+        set(MARK, Prop::Uniform(1), PITCH.1, tween(13000, None, TransitionEasing::EaseInOutCubic), forever(true)),
+        set(MARK, Prop::Uniform(2), 1.0, tween(7000, None, TransitionEasing::Linear), forever(false)),
+        set(MARK, Prop::Uniform(3), 1.0, tween(romacs_logo::landing::ENTRANCE_MS, None, TransitionEasing::Linear), Repeat::Once),
+    ];
+    for (id, data) in letters().zip(wordmark(g.word.size())) {
+        let path = PathNode { data, fill: rgb(colours.word), rule: FillRule::EvenOdd, ..PathNode::default() };
+        let node = at(NodeSpec::new(id.0, Kind::Path(path)), g.word + kurbo::Vec2::new(0.0, RISE))
+            .with(|c| c.opacity = 0.0);
+        let i = id.0 - WORDMARK.0;
+        let rise = tween(1870 + 145 * u64::from(i), Some(UnitBezier::new(0.84, 0.0, 0.76, 1.0)), TransitionEasing::CubicBezier);
+        ops.push(Op::Insert { parent: NodeId::ROOT, index: i + 1, node });
+        ops.push(set(id, Prop::Opacity, 1.0, rise, Repeat::Once));
+        ops.push(set(id, Prop::Y, g.word.y0 as f32, rise, Repeat::Once));
     }
+    Diff { base: Rev(0), ops }
 }
 
 /// The diff that moves the scene SCENE_REV built for other geometry onto
@@ -187,36 +184,37 @@ pub(crate) fn refit(g: &Geometry, colours: LogoColours, scene_rev: Rev) -> Diff 
     let set = |id, prop, value| Op::Set { id, prop, value: Some(value), animate: None };
     let px = |v: f64| Value::Dim(Dim::Px(v as f32));
     let num = |v: f64| Value::Num(v as f32);
-    Diff {
-        base: scene_rev,
-        ops: vec![
-            set(MARK, Prop::X, num(g.mark.x0)),
-            set(MARK, Prop::Y, num(g.mark.y0)),
-            set(MARK, Prop::Width, px(g.mark.width())),
-            set(MARK, Prop::Height, px(g.mark.height())),
-            set(MARK, Prop::Uniform(4), num(g.dot.width)),
-            set(MARK, Prop::Uniform(5), num(g.dot.height)),
-            set(MARK, Prop::Uniform(6), num(g.margin)),
-            set(WORDMARK, Prop::PathData, Value::Path(Arc::new(wordmark(g.word.size())))),
-            set(WORDMARK, Prop::X, num(g.word.x0)),
-            set(WORDMARK, Prop::Y, num(g.word.y0)),
-            set(WORDMARK, Prop::Width, px(g.word.width())),
-            set(WORDMARK, Prop::Height, px(g.word.height())),
-        ].into_iter().chain(recolour(colours, scene_rev).ops).collect(),
+    let mut ops = vec![
+        set(MARK, Prop::X, num(g.mark.x0)),
+        set(MARK, Prop::Y, num(g.mark.y0)),
+        set(MARK, Prop::Width, px(g.mark.width())),
+        set(MARK, Prop::Height, px(g.mark.height())),
+        set(MARK, Prop::Uniform(4), num(g.dot.width)),
+        set(MARK, Prop::Uniform(5), num(g.dot.height)),
+        set(MARK, Prop::Uniform(6), num(g.margin)),
+    ];
+    for (id, data) in letters().zip(wordmark(g.word.size())) {
+        ops.extend([
+            set(id, Prop::PathData, Value::Path(data)),
+            set(id, Prop::X, num(g.word.x0)),
+            set(id, Prop::Y, num(g.word.y0)),
+            set(id, Prop::Width, px(g.word.width())),
+            set(id, Prop::Height, px(g.word.height())),
+        ]);
     }
+    ops.extend(recolour(colours, scene_rev).ops);
+    Diff { base: scene_rev, ops }
 }
 
 /// The scene in COLOURS and nothing else changed, so every motion runs on.
 pub(crate) fn recolour(colours: LogoColours, scene_rev: Rev) -> Diff {
     let set = |id, prop, value| Op::Set { id, prop, value: Some(value), animate: None };
-    Diff {
-        base: scene_rev,
-        ops: vec![
-            set(MARK, Prop::Uniform(7), Value::Num(packed(key_light(colours.mark)))),
-            set(MARK, Prop::Uniform(8), Value::Num(ribbon(colours))),
-            set(WORDMARK, Prop::Fill, Value::Color(rgb(colours.word))),
-        ],
-    }
+    let mut ops = vec![
+        set(MARK, Prop::Uniform(7), Value::Num(packed(key_light(colours.mark)))),
+        set(MARK, Prop::Uniform(8), Value::Num(ribbon(colours))),
+    ];
+    ops.extend(letters().map(|id| set(id, Prop::Fill, Value::Color(rgb(colours.word)))));
+    Diff { base: scene_rev, ops }
 }
 
 /// The distance field's surface size in logical pixels.
@@ -254,20 +252,15 @@ pub(crate) fn packed(rgb: [f32; 3]) -> f32 {
 }
 
 /// The wordmark's outlines scaled into a box of SIZE, from its top left.
-fn wordmark(size: Size) -> BezPath {
-    let mut path = BezPath::new();
-    for d in romacs_logo::wordmark_paths() {
-        if let Ok(p) = BezPath::from_svg(d) {
-            path.extend(p);
-        }
-    }
-    let bounds = path.bounding_box();
-    if bounds.height() <= 0.0 {
-        return BezPath::new();
-    }
-    let scale = size.height / bounds.height();
-    path.apply_affine(Affine::scale(scale) * Affine::translate(-bounds.origin().to_vec2()));
-    path
+/// Keep the spacing of the source artwork by scaling every letter about
+/// the same origin. Each gets its own opacity and vertical motion.
+fn wordmark(size: Size) -> impl Iterator<Item = Arc<BezPath>> {
+    let paths = romacs_logo::wordmark_paths().into_iter()
+        .map(|d| BezPath::from_svg(d).unwrap_or_default()).collect::<Vec<_>>();
+    let bounds = paths.iter().map(Shape::bounding_box).reduce(|a, b| a.union(b)).unwrap_or_default();
+    let transform = Affine::scale(size.height / bounds.height().max(f64::EPSILON))
+        * Affine::translate(-bounds.origin().to_vec2());
+    paths.into_iter().map(move |p| Arc::new(transform * p))
 }
 
 /// The mark's outlines in object space: its height spans y -1 to 1, y up,

@@ -134,6 +134,21 @@ fn the_mark_assembles_then_turns_and_the_wordmark_rises_in() {
 }
 
 #[test]
+fn the_six_letters_arrive_in_order_and_snap_together_under_reduced_motion() {
+    let g = geometry_of();
+    let ringing = scene_at(&g, Policy::On, 1.72);
+    let still = scene_at(&g, Policy::Reduced, 0.0);
+    let end = scene_at(&g, Policy::On, 3.0);
+    let alpha: Vec<_> = letters().map(|id| opacity(&ringing, id)).collect();
+    assert!(alpha.windows(2).all(|pair| pair[0] > pair[1]), "{alpha:?}");
+    for id in letters() {
+        assert_eq!(opacity(&still, id), 1.0);
+        assert_eq!(opacity(&end, id), 1.0);
+        assert_eq!(end.value(id, Prop::Y), still.value(id, Prop::Y));
+    }
+}
+
+#[test]
 fn reduced_motion_is_the_still_frame_at_once() {
     let g = geometry_of();
     let still = scene_at(&g, Policy::Reduced, 0.0);
@@ -162,7 +177,8 @@ fn the_placement_draws_the_mark_then_the_wordmark_over_nothing() {
     }).collect();
     assert_eq!(kinds, [
         format!("sample {:?}", romacs_scene::draw::Source::Surface(MARK_SURFACE)),
-        "path".to_owned(),
+        "path".to_owned(), "path".to_owned(), "path".to_owned(),
+        "path".to_owned(), "path".to_owned(), "path".to_owned(),
     ]);
     assert_eq!(root.clear, Color::TRANSPARENT, "no backdrop: the frame shows through");
     let drawn = root.items[0].transform.transform_rect_bbox(Rect::from_origin_size((0.0, 0.0), g.mark.size()));
@@ -555,7 +571,7 @@ mod gpu {
                                                      std::sync::Arc::new(queue.clone()), w, h, FORMAT, 1.0);
         let mut atlas = WgpuGlyphAtlas::new(&device);
         let mut scene = PageScene::new();
-        scene.prepare(&page_frame, &animation, 0.0, &mut renderer);
+        scene.prepare(&page_frame, &animation, 0.0, None, &mut renderer);
         renderer.process_shader_surfaces();
         scene.draw(&mut renderer, &mut atlas);
         let at = block(&page_frame, &animation).expect("a block");
@@ -656,7 +672,7 @@ mod gpu {
         // scenes brought up to date and drawn, the frame painted.
         let mut show = |top: i32| {
             animations.replace(vec![(1, animation(top))]);
-            animations.prepare_scenes(&frame, true, &mut renderer);
+            animations.prepare_scenes(&frame, true, None, &mut renderer);
             renderer.process_shader_surfaces();
             animations.draw_scenes(&mut renderer, &mut atlas);
             let mut painted = frame.clone();
@@ -689,21 +705,23 @@ mod gpu {
             return;
         };
         let Some(mut gpu) = gpu(false).or_else(|| gpu(true)) else { return };
-        let g = geometry(romacs_logo::View { cols: 180, rows: 48, cell_aspect: 0.5 }, Size::new(10.0, 20.0), false)
+        let g = geometry(romacs_logo::View { cols: 180, rows: 48, cell_aspect: 0.5 }, Size::new(10.0, 20.0), true)
             .expect("a landing fits");
+        let colours = LogoColours { ribbon: Some([245, 180, 77]), ..Default::default() };
+        let at = |policy, time| scene_with(&g, policy, time, colours);
         let mut times: Vec<f64> = (0..=60).map(|i| f64::from(i) / 20.0).collect();
         times.extend((0..12).map(|i| 4.0 + f64::from(i) * 0.75));
         for (i, t) in times.iter().enumerate() {
-            let picture = frame(&mut gpu, &g, &scene_at(&g, Policy::On, *t), true).expect("a picture");
+            let picture = frame(&mut gpu, &g, &at(Policy::On, *t), true).expect("a picture");
             write_png(&dir.join(format!("frame-{i:03}-t{:05.2}.png", t)), &picture);
         }
-        let still = frame(&mut gpu, &g, &scene_at(&g, Policy::Reduced, 0.0), true).expect("a picture");
+        let still = frame(&mut gpu, &g, &at(Policy::Reduced, 0.0), true).expect("a picture");
         write_png(&dir.join("reduced-still.png"), &still);
     }
 
     /// GPU time per landing frame at 2560x1440 on the hardware adapter
     /// against the 1 ms budget: the mark surface and the scene pass, the
-    /// best of three batches of 120 frames of the turning loop submitted
+    /// best of three batches each of the 168-frame entrance and 120 frames of the loop submitted
     /// back to back (wall time, so an upper bound), then the scene pass's
     /// own timestamps.  Prints both.
     #[test]
@@ -725,15 +743,20 @@ mod gpu {
             frame(&mut gpu, &g, &at(5.0 + f64::from(i) / 60.0), false);
         }
         wait(&gpu.device);
-        let frames = 120;
-        let per_frame = (0..3).map(|batch| {
-            let start = std::time::Instant::now();
-            for i in 0..frames {
-                frame(&mut gpu, &g, &at(7.0 + f64::from(batch * frames + i) / 60.0), false);
-            }
-            wait(&gpu.device);
-            start.elapsed().as_secs_f64() * 1e3 / f64::from(frames)
-        }).fold(f64::MAX, f64::min);
+        let mut measure = |frames: i32, time: fn(i32, i32) -> f64| {
+            (0..3).map(|batch| {
+                let start = std::time::Instant::now();
+                for i in 0..frames {
+                    frame(&mut gpu, &g, &at(time(batch, i)), false);
+                }
+                wait(&gpu.device);
+                start.elapsed().as_secs_f64() * 1e3 / f64::from(frames)
+            }).fold(f64::MAX, f64::min)
+        };
+        let entrance = measure(168, |_, i| f64::from(i) / 60.0);
+        let per_frame = measure(120, |batch, i| 7.0 + f64::from(batch * 120 + i) / 60.0);
+        eprintln!("landing entrance: {entrance:.3} ms per frame (mark + placement, wall, pipelined)");
+        assert!(entrance < 1.0, "entrance exceeds the 1 ms budget");
         let mut pass_ns = u64::MAX;
         for i in 0..10 {
             frame(&mut gpu, &g, &at(8.0 + f64::from(i) / 60.0), false);

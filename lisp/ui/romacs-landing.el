@@ -10,10 +10,10 @@
 ;; (`romacs--logo-frame') and registers it with lisp/ui/romacs-animate.el as
 ;; a display element in every window of the frame that shows it.  On a GPU
 ;; the display draws the element as a scene over those cells
-;; (render_thread/page_scenes in romacs-display-runtime): a diagonal wave lights
-;; the outline and fuses braille dots into a turning crimson R and blue
-;; crescent, a band of light crosses it, and the wordmark rises in as a
-;; vector.  Elsewhere the render thread sweeps light across the braille
+;; (render_thread/page_scenes in romacs-display-runtime): sparks spiral
+;; into the R, the crescent sends a wave through the ribbons and the
+;; letters rise in succession.  The mark tilts toward the pointer.
+;; Elsewhere braille dots spiral into place and a ring lights the
 ;; letters.  Either way no Lisp runs per frame.  Where motion is off
 ;; (`romacs-animation', `romacs-animate-motion-p') it stands still, on a
 ;; GPU in its posed, lit still frame.  The launcher's buttons and the floating

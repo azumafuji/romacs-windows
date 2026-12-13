@@ -157,7 +157,7 @@ fn a_dismissed_childs_ghost_keeps_its_animations_frozen_mark() {
     let badge = TextAnimation { window: 7, top: 0, cols: 2, rows: 1, anchor: Some(3), rise: Some((16.0, 16.0)), row_byte: Some(3),
                                 fps: 30, moving: true, still: false, kind: mark };
     render.compositor.text_animations.replace(vec![(1, badge)]);
-    render.compositor.text_animations.prepare_scenes(&root, true, &mut renderer);
+    render.compositor.text_animations.prepare_scenes(&root, true, None, &mut renderer);
     render.compositor.child_frames.set_motion(true);
     assert!(render.update_child_frame(card));
     let start = observe_platform_now();

@@ -22,7 +22,7 @@ use std::time::Duration;
 use kurbo::{Rect, Size};
 use romacs_display_protocol::frame_glyphs::{FrameGlyph, FrameGlyphBuffer, GlyphRowRole};
 use romacs_display_protocol::text_animation::{LogoColours, TextAnimation, TextAnimationKind};
-use romacs_display_protocol::types::{FaceId, SurfaceId};
+use romacs_display_protocol::types::{FaceId, Point, SurfaceId};
 use romacs_renderer_wgpu::shader_surface::SurfaceShaderLanguage;
 use romacs_renderer_wgpu::{WgpuGlyphAtlas, WgpuRenderer};
 use romacs_scene::draw::{DrawList, Source};
@@ -106,10 +106,37 @@ pub(crate) struct Surfaces {
     placement: u32,
 }
 
+/// A low-pass filter on the animation clock. A repaint while paused
+/// samples the same tilt, even if the pointer has crossed the window.
+#[derive(Default)]
+struct Tilt {
+    time: f64,
+    angles: [f32; 2],
+}
+
+impl Tilt {
+    fn sample(&mut self, moved: f64, pointer: Option<Point>, mark: Rect) -> [f32; 2] {
+        let dt = moved - self.time;
+        self.time = moved;
+        let target = pointer.map_or([0.0; 2], |p| {
+            let at = kurbo::Point::new(f64::from(p.x), f64::from(p.y));
+            if !mark.contains(at) { return [0.0; 2]; }
+            let offset = (at - mark.center()) / mark.height();
+            [(offset.x * 17.0).clamp(-8.0, 8.0) as f32, (offset.y * 12.0) as f32]
+        });
+        let weight = 1.0 - (-dt.max(0.0) * 8.0).exp() as f32;
+        for (angle, goal) in self.angles.iter_mut().zip(target) {
+            *angle += weight * (goal - *angle);
+        }
+        self.angles
+    }
+}
+
 /// One animation's scene and what it last drew.
 pub(crate) struct PageScene {
     surfaces: Surfaces,
     built: Option<Built>,
+    tilt: Tilt,
     scene: Scene,
     /// The mark's uniforms as its surface has them.
     uniforms: Option<landing::SurfaceValues>,
@@ -130,6 +157,7 @@ impl PageScene {
         Self {
             surfaces: Surfaces { field: next_surface(), mark: next_surface(), placement: next_surface() },
             built: None,
+            tilt: Tilt::default(),
             scene: Scene::new(SceneId(0), 0),
             uniforms: None,
             mark_size: None,
@@ -151,7 +179,7 @@ impl PageScene {
     /// and its shader surfaces up to date; the list to draw once they have
     /// rendered is kept for [`Self::draw`].
     pub(crate) fn prepare(&mut self, frame: &FrameGlyphBuffer, animation: &TextAnimation, moved: f64,
-                          renderer: &mut WgpuRenderer) {
+                          pointer: Option<Point>, renderer: &mut WgpuRenderer) {
         self.pending = None;
         // Only the logo has a scene: any other kind is drawn as its cells.
         let TextAnimationKind::Logo { epoch, colours, .. } = animation.kind else { self.shown = None; return };
@@ -164,6 +192,38 @@ impl PageScene {
         // With motion off the scene shows its targets: the still frame.
         let policy = if animation.still { Policy::Reduced } else { Policy::On };
         let built = Built { geometry, colours, policy, epoch };
+        self.sync(built, moved, renderer);
+        if self.failed { return; }
+        self.scene = self.scene.tick(seconds(moved), true);
+        if !self.ensure_surfaces(&geometry, renderer) {
+            return;
+        }
+        let mut uniforms = landing::surface_values(&self.scene);
+        if policy == Policy::On {
+            let mark = geometry.mark + (block.origin.to_vec2() + geometry.placement.origin().to_vec2());
+            let over = pointer.filter(|&p| block.clip.is_none_or(|clip| clip.contains(p)));
+            let [yaw, pitch] = self.tilt.sample(moved, over, mark);
+            uniforms[0][0] += yaw;
+            uniforms[1][0] += pitch;
+        }
+        if self.uniforms != Some(uniforms) {
+            for (i, value) in uniforms.iter().enumerate() {
+                if self.uniforms.is_none_or(|u| u[i] != *value) {
+                    renderer.set_surface_uniform(self.surfaces.mark, &format!("u{i}"), *value);
+                }
+            }
+        }
+        let solved = layout::solve(&self.scene, geometry.placement.size(), &BTreeMap::new(), &mut NoText);
+        let list = lower::lower(&self.scene, &solved, &mut Marks(self.surfaces.mark));
+        if self.uniforms != Some(uniforms) || self.drawn.as_ref() != Some(&list) {
+            self.pending = Some(list);
+        }
+        self.uniforms = Some(uniforms);
+        self.shown = self.drawn.as_ref().or(self.pending.as_ref()).map(|_| geometry.placement);
+    }
+
+    fn sync(&mut self, built: Built, moved: f64, renderer: &mut WgpuRenderer) {
+        let Built { geometry, colours, policy, .. } = built;
         match self.built {
             Some(b) if b == built => {}
             // New geometry or colours: the same scene, refitted by a
@@ -197,27 +257,9 @@ impl PageScene {
                 renderer.free_scene_placement(self.surfaces.placement);
                 self.built = Some(built);
                 self.drawn = None;
+                self.tilt = Tilt::default();
             }
         }
-        self.scene = self.scene.tick(seconds(moved), true);
-        if !self.ensure_surfaces(&geometry, renderer) {
-            return;
-        }
-        let uniforms = landing::surface_values(&self.scene);
-        if self.uniforms != Some(uniforms) {
-            for (i, value) in uniforms.iter().enumerate() {
-                if self.uniforms.is_none_or(|u| u[i] != *value) {
-                    renderer.set_surface_uniform(self.surfaces.mark, &format!("u{i}"), *value);
-                }
-            }
-        }
-        let solved = layout::solve(&self.scene, geometry.placement.size(), &BTreeMap::new(), &mut NoText);
-        let list = lower::lower(&self.scene, &solved, &mut Marks(self.surfaces.mark));
-        if self.uniforms != Some(uniforms) || self.drawn.as_ref() != Some(&list) {
-            self.pending = Some(list);
-        }
-        self.uniforms = Some(uniforms);
-        self.shown = self.drawn.as_ref().or(self.pending.as_ref()).map(|_| geometry.placement);
     }
 
     /// Draw the list [`Self::prepare`] kept, now that its shader surfaces
@@ -344,12 +386,14 @@ impl super::RenderApp {
         let (Some(renderer), Some(window)) = (self.renderer.as_mut(), self.frame_windows.primary_window_mut()) else {
             return;
         };
+        let (x, y) = window.render.mouse_pos;
+        let pointer = window.render.pointer_inside.then_some(Point::new(x, y));
         let compositor = &mut window.render.compositor;
         for scene in compositor.text_animations.take_retired() {
             scene.free(renderer);
         }
         if let Some(frame) = compositor.current_frame.as_ref() {
-            compositor.text_animations.prepare_scenes(frame, gpu, renderer);
+            compositor.text_animations.prepare_scenes(frame, gpu, pointer, renderer);
         }
     }
 
