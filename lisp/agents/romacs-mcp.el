@@ -416,9 +416,9 @@ without `items'."
   "Return a tool result that POLL supplies later, for a handler to return.
 The endpoint answers other requests meanwhile and the command loop keeps
 running.  POLL is called with no arguments until it returns non-nil, a
-list whose car is the tool's value.  An error POLL signals is the tool's
-error.  A closed or cancelled request stops polling.  Call CLEANUP, when
-given, with no arguments when the request retires.
+list (VALUE [SENT]).  Call SENT after sending VALUE to the live peer.
+A poll error fails the tool.  Closing or cancelling stops polling.
+Call CLEANUP with no arguments when the request retires.
 Without DEADLINE a timer calls POLL every 0.05 seconds: for a poll that
 watches the clock or steps through work.  With DEADLINE (a `float-time'),
 POLL waits for what it watches to change: it is called when
@@ -676,11 +676,9 @@ peer again does not run them twice.")
       (json-serialize response :false-object :false :null-object :null)
     (error nil)))
 
-(defun romacs-mcp--wire (response)
-  "Return RESPONSE as one line of JSON within `romacs-mcp--output-limit'.
-If RESPONSE cannot be encoded, for example because it contains raw
-bytes, or exceeds the limit, return a fixed-size error for its ID
-instead, or for a null ID if even that error would not fit."
+(defun romacs-mcp--wire (response &optional report)
+  "Encode RESPONSE as a line, substituting an error if too big or invalid.
+With REPORT return (LINE . ORIGINAL-P) instead."
   (let* ((json (romacs-mcp--encode response))
          (message (cond ((null json) "Response cannot be encoded as JSON")
                         ((>= (string-bytes json) romacs-mcp--output-limit)
@@ -695,16 +693,14 @@ instead, or for a null ID if even that error would not fit."
                     (romacs-mcp--object
                      "jsonrpc" "2.0" "id" :null
                      "error" (romacs-mcp--object "code" -32603 "message" message))))))
-    (concat json "\n")))
+    (let ((line (concat json "\n"))) (if report (cons line (not message)) line))))
 
 (defun romacs-mcp--send (request response)
-  "Bound serialization and sending RESPONSE for the exact REQUEST lifetime.
-A response that cannot be encoded or exceeds the output limit is replaced
-by an error for the same request.  Normal send return is not delivery
-acknowledgement.  Close an unread peer."
+  "Send RESPONSE while REQUEST lives.  Return true for the original only.
+A successful send does not acknowledge receipt.  Close an unread peer."
   (let* ((peer (plist-get request :peer))
          (generation (plist-get request :generation))
-         (wire (romacs-mcp--wire response)))
+         (wire (romacs-mcp--wire response t)))
     (when (and (not (plist-get request :cancelled)) (romacs-mcp--live-p peer generation))
       (let ((timer (run-at-time
                     romacs-mcp-send-timeout nil
@@ -714,9 +710,9 @@ acknowledgement.  Close an unread peer."
         (process-put peer 'send-timer timer)
         (unwind-protect
             (condition-case nil
-                (progn (process-send-string peer wire)
-                       (romacs-mcp--live-p peer generation))
-              (error (romacs-mcp--close peer)))
+                (progn (process-send-string peer (car wire))
+                       (and (cdr wire) (not (plist-get request :cancelled)) (romacs-mcp--live-p peer generation)))
+              (error (romacs-mcp--close peer) nil))
           (cancel-timer timer)
           (when (eq timer (process-get peer 'send-timer))
             (process-put peer 'send-timer nil)))))))
@@ -760,8 +756,9 @@ acknowledgement.  Close an unread peer."
       (unless (eq (nth 2 entry) :retired) (setf (nth 2 entry) poll)))
     (when (and done (not (eq (nth 2 entry) :retired)))
       (romacs-mcp--retire-deferred entry)
-      (romacs-mcp--send request (romacs-mcp--object "jsonrpc" "2.0" "id" id
-                                                    "result" (romacs-mcp--result (car done) failed modern))))))
+      (let ((result (romacs-mcp--result (car done) failed modern)))
+        (when (and (romacs-mcp--send request (romacs-mcp--object "jsonrpc" "2.0" "id" id "result" result)) (cadr done))
+          (funcall (cadr done)))))))
 
 (defun romacs-mcp--poll-deferred (&optional which)
   "Poll clocked requests for WHICH `clock', deadlines for `woken', all for nil."

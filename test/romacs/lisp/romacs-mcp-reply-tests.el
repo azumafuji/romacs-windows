@@ -134,6 +134,30 @@ Return nil if the server closes the connection without replying."
       (romacs-mcp-stop)
       (delete-directory root t))))
 
+(ert-deftest romacs-mcp-deferred-commits-only-the-original-sent-reply ()
+  (dolist (case '(ok closed retired oversized))
+    (let* ((peer (make-pipe-process :name "wait" :noquery t))
+           (romacs-mcp--peers (list peer))
+           (request (list :peer peer :generation romacs-mcp--generation))
+           (sent nil) (committed nil) entry
+           (poll (lambda ()
+                   (pcase case
+                     ('closed (delete-process peer))
+                     ('retired (romacs-mcp--retire-deferred entry)))
+                   (list (if (eq case 'oversized) (make-string romacs-mcp--output-limit ?x) "ok")
+                         (lambda () (setq committed t))))))
+      (unwind-protect
+          (cl-letf (((symbol-function 'process-send-string)
+                     (lambda (_ wire) (setq sent (json-parse-string wire)))))
+            (setq entry (list request 1 poll t nil nil))
+            (romacs-mcp--poll-one entry)
+            (should (eq committed (eq case 'ok)))
+            (pcase case
+              ('ok (should (gethash "result" sent)))
+              ('oversized (should (gethash "error" sent)))
+              (_ (should-not sent))))
+        (when (process-live-p peer) (delete-process peer))))))
+
 (ert-deftest romacs-mcp-wire-never-exceeds-the-output-limit ()
   ;; Admission bounds IDs, but the encoder must hold the limit on its own:
   ;; an oversized or unencodable response with an oversized ID still

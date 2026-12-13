@@ -382,6 +382,12 @@ which the chat reads."
             (append (mapcar (lambda (end) (romacs-agent-tools--wake-message (summary (car end)) (cdr end))) ends)
                     (mapcar (lambda (copy) (romacs-agent-tools--copy-message (car copy) (cdr copy))) copies))))))
 
+(defun romacs-agent-tools--wait-sent (child seq parent)
+  "Retire CHILD's result SEQ after sending the wait reply to PARENT."
+  (when (equal parent (plist-get (romacs-agent-options child) :parent))
+    (romacs-agent-tools--answer child seq)
+    (romacs-agent-settle-delivered child seq parent)))
+
 (defun romacs-agent-tools--delivered-ends (parent ends)
   "Record the ENDS written to PARENT before retiring successful tasks."
   (dolist (end ends)
