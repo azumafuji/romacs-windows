@@ -23,8 +23,12 @@
 (declare-function evil-initial-state-for-buffer "evil-core" (&optional buffer))
 (declare-function evil-change-state "evil-core" (state &optional message))
 (declare-function evil-local-mode "evil-core" (&optional arg))
+(declare-function evil-visual-type "evil-states" (&optional selection))
+(declare-function evil-visual-make-selection "evil-states" (mark point &optional type message))
 (defvar evil-state)
 (defvar evil-previous-state)
+(defvar evil-visual-mark)
+(defvar evil-visual-point)
 (defvar evil-mode)
 (defvar evil-echo-state)
 (defvar romacs-pane-header-segments)
@@ -56,24 +60,34 @@ Non-nil also activates the Romacs leader in Evil's minor mode maps.")
   (remove-hook 'evil-emacs-state-exit-hook #'romacs-editing-style--forget-state t))
 
 (defun romacs-editing-style--local-states (buffers)
-  "Return (BUFFER STATE PREVIOUS POINT) for live BUFFERS that run Evil."
+  "Return (BUFFER STATE PREVIOUS POINT MARK ACTIVE VISUAL) for Evil BUFFERS.
+VISUAL is (TYPE MARK POINT) of a Visual selection, else nil."
   (let (states)
     (dolist (buffer buffers (nreverse states))
       (when (buffer-live-p buffer)
         (with-current-buffer buffer
           (when (bound-and-true-p evil-local-mode)
-            (push (list buffer evil-state evil-previous-state (point)) states)))))))
+            (push (list buffer evil-state evil-previous-state (point) (mark t) mark-active
+                        (and (eq evil-state 'visual)
+                             (list (evil-visual-type) (marker-position evil-visual-mark)
+                                   (marker-position evil-visual-point))))
+                  states)))))))
 
 (defun romacs-editing-style--resume-states (states)
-  "Run Evil in each live buffer of STATES with its saved states and point.
-Toggling global Evil resets or ends them, moving point out of Insert."
-  (pcase-dolist (`(,buffer ,state ,previous ,point) states)
+  "Run Evil in each live buffer of STATES with its saved states, point and mark.
+`evil-mode' resets or ends them, so Insert moves point and Visual drops
+its selection."
+  (pcase-dolist (`(,buffer ,state ,previous ,point ,mark ,active ,visual) states)
     (when (buffer-live-p buffer)
       (with-current-buffer buffer
         (unless evil-local-mode (evil-local-mode 1))
-        (evil-change-state state)
-        (setq evil-previous-state previous)
-        (goto-char point)))))
+        (pcase visual
+          (`(,type ,mark ,point) (evil-visual-make-selection mark point type))
+          (_ (evil-change-state state)
+             (set-marker (mark-marker) mark)
+             (setq mark-active active)
+             (goto-char point)))
+        (setq evil-previous-state previous)))))
 
 (defun romacs-editing-style--toggle-evil (arg states)
   "Call `evil-mode' with ARG, then resume STATES even if that fails."

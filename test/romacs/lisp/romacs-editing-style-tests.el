@@ -363,6 +363,42 @@ Return captured warnings as a list of (TYPE MESSAGE)."
          (kill-buffer local)
          (kill-buffer plain))))))
 
+(ert-deftest romacs-editing-style-vim-keeps-buffer-local-visual-selection ()
+  (require 'evil)
+  (should-not evil-mode)
+  (let ((local (generate-new-buffer "Local Visual"))
+        (plain (generate-new-buffer "Other pane"))
+        (windows (current-window-configuration)))
+    (romacs-editing-style-tests--call-with-env
+     (lambda (_dir)
+       (unwind-protect
+           (let ((pane (selected-window))
+                 (other (split-window)))
+             (with-current-buffer plain (text-mode))
+             (set-window-buffer other plain)
+             (switch-to-buffer local)
+             (text-mode)
+             (insert "one\ntwo\nthree\n")
+             (goto-char (point-min))
+             (evil-local-mode 1)
+             (execute-kbd-macro "Vj")
+             (let ((selection (list (point) (mark t) evil-visual-selection
+                                    (region-beginning) (region-end))))
+               (dolist (style '(vim emacs))
+                 (select-window other)
+                 (romacs-set-editing-style style)
+                 (select-window pane)
+                 (should (eq evil-state 'visual))
+                 (should (equal (list (point) (mark t) evil-visual-selection
+                                      (region-beginning) (region-end))
+                                selection)))
+               (execute-kbd-macro "y")
+               (should (equal (current-kill 0) "one\ntwo\n"))
+               (should (eq evil-state 'normal))))
+         (set-window-configuration windows)
+         (kill-buffer local)
+         (kill-buffer plain))))))
+
 (ert-deftest romacs-editing-style-vim-failed-save-keeps-live-states ()
   (romacs-editing-style-tests--call-with-env
    (lambda (dir)
