@@ -529,6 +529,19 @@ as it is: a rebuild would close the columns."
 
 ;;;; Romacs Org Chrome (Headings, Blocks, Study Polish)
 
+(ert-deftest romacs-org-chrome-reinitializing-org-removes-old-overlays ()
+  "Re-entering Org must not leave the previous decoration behind."
+  (require 'romacs-org-chrome)
+  (romacs-org-modern-tests--with-mode t
+    (romacs-org-modern-tests--in-org
+      (let ((old (cl-remove-if-not
+                  (lambda (ov) (overlay-get ov 'romacs-org-chrome))
+                  (overlays-in (point-min) (point-max)))))
+        (should old)
+        (org-mode)
+        (should romacs-org-chrome-mode)
+        (should-not (cl-some #'overlay-buffer old))))))
+
 (ert-deftest romacs-org-chrome-narrowed-refresh-keeps-whole-document ()
   "Refresh and cycle in a subtree without losing the rest of the chrome."
   (require 'romacs-org-chrome)

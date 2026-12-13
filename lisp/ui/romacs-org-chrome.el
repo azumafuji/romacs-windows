@@ -755,6 +755,7 @@ A structural edit also drops the cached active level-1 section."
     (face-remap-remove-relative romacs-org-chrome--meta-remap)
     (setq romacs-org-chrome--meta-remap nil))
   (font-lock-remove-keywords nil romacs-org-chrome--polish-keywords)
+  (remove-hook 'change-major-mode-hook #'romacs-org-chrome--teardown t)
   (remove-hook 'org-cycle-hook #'romacs-org-chrome--on-cycle t)
   (remove-hook 'org-after-todo-state-change-hook #'romacs-org-chrome--on-todo-change t)
   (remove-hook 'org-checkbox-statistics-hook #'romacs-org-chrome--on-checkbox t)
@@ -786,6 +787,7 @@ A structural edit also drops the cached active level-1 section."
         (when romacs-org-chrome-study-polish
           (font-lock-add-keywords nil romacs-org-chrome--polish-keywords 'append)
           (font-lock-flush))
+        (add-hook 'change-major-mode-hook #'romacs-org-chrome--teardown nil t)
         (add-hook 'org-cycle-hook #'romacs-org-chrome--on-cycle 90 t)
         (add-hook 'org-after-todo-state-change-hook #'romacs-org-chrome--on-todo-change nil t)
         (add-hook 'org-checkbox-statistics-hook #'romacs-org-chrome--on-checkbox nil t)
