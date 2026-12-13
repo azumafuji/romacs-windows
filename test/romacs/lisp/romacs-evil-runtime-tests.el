@@ -30,6 +30,9 @@
                        "alpha butter and jam"))))))
 
 (ert-deftest romacs-evil-expression-register-evaluates-arithmetic-and-lisp ()
+  (with-temp-buffer
+    (emacs-lisp-mode)
+    (should (equal (evil--eval-expr "(1- 2) ; c\n") "1")))
   (dolist (example '(("1+2" . "3") ("2 + 3*4" . "14") ("2*(3+4)" . "14")
                      ("(1+2)*3" . "9") ("(-2+1)*2" . "-2")
                      ("(1- 2)" . "1") ("(- 5 3)" . "2")
@@ -46,6 +49,8 @@
                     ("(1- 2) ; Lisp comment" . "1")
                     ("9007199254740993+0" . "9007199254740993")
                     ("2^60+1" . "1152921504606846977")
+                    ("9007199254740993/1" . "9007199254740993")
+                    ("18014398509481986/2" . "9007199254740993")
                     ("3/2" . "1.5") ("2^-3" . "0.125")
                     ("( 1- 2)" . "1") ("2^60" . "1152921504606846976")
                     ("1000000000000000+1" . "1000000000000001")))
@@ -72,7 +77,7 @@
 (ert-deftest romacs-evil-arithmetic-leaves-calculator-alone ()
   (require 'calculator)
   (let ((calculator-stack '(42)) (calculator-last-opXY '(+ 1 2)))
-    (dolist (input '("1 2" "(1+2" "1+2)" "1+(2" "1+" "1*foo"))
+    (dolist (input '("1 2" "0/0" "1/0" "(1+2" "1+2)" "1+(2" "1+" "1*foo"))
       (should-error (evil--eval-expr input) :type 'user-error))
     (should (equal "10" (evil--eval-expr "2*(2+3)")))
     (should (equal calculator-stack '(42)))

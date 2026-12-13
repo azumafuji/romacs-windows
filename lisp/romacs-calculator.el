@@ -35,6 +35,13 @@
     (forward-char))
    (t (user-error "Expected a number at column %d" (current-column)))))
 
+(defun romacs-calculator--divide (x y)
+  "Keep exact integer quotients and use decimal division for fractions."
+  (when (zerop y) (user-error "Division by zero"))
+  (if (and (integerp x) (integerp y) (zerop (% x y)))
+      (/ x y)
+    (/ (float x) y)))
+
 (defun romacs-calculator--operation ()
   (cond
    ((eq (char-after) ?\))
@@ -45,9 +52,9 @@
    ((looking-at "[-+*/%^]")
     (let ((op (romacs-calculator--operator (match-string 0) 2)))
       (unless (eq (char-after) ?^) (calculator-reduce-stack (calculator-op-prec op)))
-      ;; Calculator normally parses everything as floats.  Preserve
-      ;; integers until division needs a fractional result.
-      (when (eq (char-after) ?/) (setcar calculator-stack (float (car calculator-stack))))
+      (when (eq (char-after) ?/)
+        (setq op (copy-sequence op))
+        (setf (nth 2 op) 'romacs-calculator--divide))
       (push op calculator-stack)))
    (t (user-error "Expected an operator at column %d" (current-column))))
   (forward-char))
