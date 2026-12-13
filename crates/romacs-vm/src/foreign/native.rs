@@ -269,9 +269,13 @@ mod windows {
     /// What `file_path` refuses of any file name (a device or volume, as
     /// `//./x` and `//?/GLOBALROOT/...`; an exact name with a `.`, `..` or
     /// empty part; a name relative to a drive; a character no name holds;
-    /// `:` before the last part), the null device, a folder's name; and a
-    /// part ending in a dot, or a last one in a space, which Windows's loader
-    /// drops even from a `\\?\` name, so would load another file (shown).
+    /// `:` before the last part), the null device, a folder's name; a
+    /// named stream (`a.txt:lib.dll`: a `:` left in the last part once
+    /// `file_path` took the name, which a drive's then never is), as no
+    /// library is loaded from a stream, though Group 1 lets other file
+    /// operations name one; and a part ending in a dot, or a last one in a
+    /// space, which Windows's loader drops even from a `\\?\` name, so would
+    /// load another file (shown).
     pub(super) fn exact(name: &[u8]) -> Result<PathBuf, String> {
         use crate::host::file_names::{self, Kind};
         let whole = if file_names::absolute(name) { name.to_vec() } else {
@@ -286,7 +290,10 @@ mod windows {
         if dotted || last.ends_with(b" ") {
             return Err("a part ends in a dot, or the name in a space, which Windows's loader would read without it".into());
         }
-        crate::host::file_path(whole).map_err(|e| e.to_string())
+        let path = crate::host::file_path(whole.clone()).map_err(|e| e.to_string())?;
+        // Group 1's checks passed: no drive's colon is left in the last part, so one there names a stream.
+        if last.contains(&b':') { return Err("a named stream, which no library is loaded from".into()); }
+        Ok(path)
     }
 
     /// The exact FILE as the loader must be given it: a last part without
@@ -458,5 +465,23 @@ mod windows {
         // pin takes no reference to give back.
         let pinned = unsafe { GetModuleHandleExW(flags, std::ptr::with_exposed_provenance::<u16>(address), &raw mut module) } != 0;
         if pinned { Ok(()) } else { Err(format!("the module holding the address found could not be kept loaded: {}", std::io::Error::last_os_error())) }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::exact;
+
+        #[test]
+        fn a_library_in_a_named_stream_is_refused_and_a_drives_colon_is_not() {
+            let stream = "a named stream, which no library is loaded from";
+            assert_eq!(exact(b"c:/x/a.txt:lib.dll").err().as_deref(), Some(stream));
+            assert_eq!(exact(b"//?/C:/x/a.txt:lib.dll").err().as_deref(), Some(stream));
+            assert!(exact(b"c:/x/lib.dll").is_ok());
+            assert!(exact(b"//?/C:/x/lib.dll").is_ok());
+            // Group 1 reads `//?/C:` as a device, and says so first.
+            assert!(exact(b"//?/C:").err().is_some_and(|e| e.contains("device")));
+            // A colon in a part that `..` takes away names no stream.
+            assert!(exact(b"c:/x/a.txt:s/../lib.dll").is_ok());
+        }
     }
 }
