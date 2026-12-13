@@ -214,7 +214,9 @@ completes it (`romacs-agent--completed-turn'), its parent not told."
   (romacs-agent-task-status-tests--with
     (puthash "child" (list (list :unit "romacs-dev-check-1.service")) romacs-agent-watch--watches)
     (push '(3 "done" nil) (romacs-agent-ends child))
-    (let ((ack (car (funcall (cadr (romacs-agent-tools--wait child 600000 (float-time)))))))
+    (let* ((romacs-mcp-deferred-finish-function nil)
+           (ack (car (funcall (cadr (romacs-agent-tools--wait child 600000 (float-time)))))))
+      (funcall romacs-mcp-deferred-finish-function t)
       (should (equal (gethash "status" ack) "waiting"))
       (should (equal (gethash "result" ack) "done")))))
 
