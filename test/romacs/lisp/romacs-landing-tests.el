@@ -146,10 +146,15 @@
    (lambda ()
      (let ((keymap-popup-backend #'keymap-popup-backend-side-window))
        (cl-flet ((menu ()
-                   (romacs-mode-menu)
-                   (unwind-protect
-                       (with-current-buffer (keymap-popup--popup-buffer) (buffer-string))
-                     (keymap-popup-dismiss))))
+                   (let ((before (buffer-string)))
+                     (romacs-mode-menu)
+                     (unwind-protect
+                         (progn
+                           (should-not (string-match-p "Hybrid\\|Evil (Vim)" (buffer-string)))
+                           (should (string-suffix-p "Extra content" (buffer-string)))
+                           (with-current-buffer (keymap-popup--popup-buffer) (buffer-string)))
+                       (keymap-popup-dismiss)
+                       (should (equal (buffer-string) before))))))
          (let ((home (menu)))
            (should (string-match-p "Editing style" home))
            (should (string-match-p "Pause" home))
@@ -162,9 +167,28 @@
          (let ((picker (menu)))
            (should (string-match-p "Save style" picker))
            (should (string-match-p "Cancel" picker))
-           (should-not (string-match-p "Tutorial" picker)))
+           (should-not (string-match-p "Tutorial" picker))
+           (should-not (string-match-p "Animation" picker)))
          (execute-kbd-macro "q"))))
    'romacs-startup-screen-close))
+
+(ert-deftest romacs-landing-keys-dismiss-before-the-view-changes ()
+  (romacs-landing-tests--visit
+   (lambda ()
+     (let ((keymap-popup-persistent t)
+           (keymap-popup-backend #'keymap-popup-backend-side-window))
+       (unwind-protect
+           (progn
+             (romacs-mode-menu)
+             (execute-kbd-macro "e")
+             (should-not (keymap-popup--popup-buffer))
+             (should (string-match-p "Hybrid" (buffer-string)))
+             (romacs-mode-menu)
+             (execute-kbd-macro "q")
+             (should-not (keymap-popup--popup-buffer))
+             (should-not romacs-landing--preview)
+             (should (string-match-p "Editing style" (buffer-string))))
+         (keymap-popup-dismiss))))))
 
 (ert-deftest romacs-landing-leader-resolved-live ()
   (let ((loaded (featurep 'evil))

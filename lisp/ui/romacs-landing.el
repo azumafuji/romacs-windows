@@ -60,6 +60,7 @@ at each.")
     (hybrid "Hybrid" romacs-landing-hybrid))
   "Style, compact label and ribbon face in preview order.")
 
+(defvar-local romacs-landing--showing-keys nil)
 (defvar-local romacs-landing--preview nil)
 (defvar-local romacs-landing--home-map nil)
 
@@ -255,16 +256,29 @@ frame that shows it (romacs-animate)."
       (let* ((cols (max 1 (min 400 (1- (apply #'min (mapcar #'window-body-width windows))))))
              (height (floor (apply #'min (mapcar (lambda (w) (window-body-height w t)) windows))
                             (default-line-height)))
-             (controls (romacs-landing--controls cols height))
+             (controls (unless romacs-landing--showing-keys
+                         (romacs-landing--controls cols height)))
              ;; Leave room for the larger picker even when closed.  On tall
              ;; frames reserve a little more for leading and font scaling.
              (reserve (if (< height 16) 6 (+ 9 (/ height 24))))
-             (rows (max 1 (min 200 (- height reserve))))
+             ;; Narrow menus stack their two groups in one column.
+             (menu (if romacs-landing--showing-keys (if (< cols 48) 14 10) 0))
+             (rows (max 1 (min 200 (- height (max menu reserve)))))
              (aspect (max 0.05 (min 2.0 (/ (float (frame-char-width)) (frame-char-height))))))
         (setq romacs-landing--drawn (list cols rows aspect romacs-editing-style))
         (romacs-landing--replace
          (concat (romacs--logo-frame cols rows aspect)
                  (if (< height 16) "\n" "\n\n") controls))))))
+
+(defun romacs-landing--open-keys ()
+  "Leave the space below the logo clear for the floating menu."
+  (setq romacs-landing--showing-keys t)
+  (romacs-animate-redraw 'romacs-landing))
+
+(defun romacs-landing--close-keys ()
+  "Restore the landing controls after the keys menu closes."
+  (setq romacs-landing--showing-keys nil)
+  (romacs-animate-redraw 'romacs-landing))
 
 (defun romacs-landing--refresh-style ()
   "Reflect changes made outside the picker, including via the command menu."
@@ -308,10 +322,11 @@ the logo's motion.  The display places it wherever the window scrolls."
 
 (keymap-popup-annotate romacs-landing-style-map
   :description "Editing style"
+  :persistent nil
   :exit-key "C-g"
   :group "Preview"
-  romacs-landing-previous "Previous style"
   romacs-landing-next "Next style"
+  romacs-landing-previous "Previous style"
   :group "Choice"
   romacs-landing-apply "Save style"
   romacs-landing-cancel "Cancel")
@@ -321,13 +336,14 @@ the logo's motion.  The display places it wherever the window scrolls."
   (let ((map (make-sparse-keymap)))
     (set-keymap-parent map (make-composed-keymap romacs-landing-map parent))
     (keymap-popup-annotate map
-      :description (lambda () (concat "Romacs   " (cadr (romacs-landing--style))))
+      :description (lambda () (concat "Romacs · " (cadr (romacs-landing--style))))
       :exit-key "C-g"
+      :persistent nil
       :group ("Welcome" :if (lambda () (not romacs-landing--preview)))
       romacs-landing-edit-style "Editing style"
       help-with-tutorial "Tutorial"
       romacs-startup-screen-close "Close"
-      :group "Animation"
+      :group ("Animation" :if (lambda () (not romacs-landing--preview)))
       romacs-landing-pause (lambda () (if (romacs-animate-paused-p 'romacs-landing)
                                          "Resume" "Pause"))
       romacs-landing-restart "Restart")
@@ -356,6 +372,8 @@ then run `romacs-landing-hook'."
     (insert "\n\n")
     (set-buffer-modified-p nil))
   (setq cursor-type nil)
+  (add-hook 'keymap-popup-open-hook #'romacs-landing--open-keys 90 t)
+  (add-hook 'keymap-popup-exit-hook #'romacs-landing--close-keys nil t)
   (add-hook 'post-command-hook #'romacs-landing--refresh-style nil t)
   (romacs-animate-start 'romacs-landing (current-buffer) 25 #'romacs-landing--frame
                         #'romacs-landing--element)
