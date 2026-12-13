@@ -325,7 +325,7 @@ pub(crate) fn park_for_claim(buffer: u64, written: u64, target: Value, args: &[V
 pub(crate) fn park_for_load(key: ClaimKey, mut saved: Vec<Value>) -> Step {
     let file = match key {
         ClaimKey::File(file) => {
-            let Ok(id) = Value::integer(file as i64) else { unreachable!("file index fits a fixnum") };
+            let Some(id) = i64::try_from(file).ok().and_then(|n| Value::integer(n).ok()) else { unreachable!("file index fits a fixnum") };
             id
         }
         ClaimKey::Feature(_) => Value::NIL,
@@ -336,7 +336,7 @@ pub(crate) fn park_for_load(key: ClaimKey, mut saved: Vec<Value>) -> Step {
 }
 
 fn load_ready(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
-    let file = saved.last().and_then(|v| v.integer_value()).map(|n| n as usize);
+    let file = saved.last().and_then(|v| v.integer_value()).and_then(|n| usize::try_from(n).ok());
     let vm = cx.vm_mut();
     if vm.poll_quit().is_err() {
         vm.abandon_claim();

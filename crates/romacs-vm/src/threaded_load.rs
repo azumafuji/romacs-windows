@@ -1,5 +1,9 @@
 //! Top-level requests on the calling engine.
-use super::*;
+use super::{
+    Continue, Engine, EngineKey, Gc, K_F, K_PRIM, K_RES, K_SAVED, K_SAVED_N,
+    Mx, Orch, Pc, Primitive, Result, RootFrame, Value, Vm, depth_room, fail,
+    k_count, loader_error, over_vm, prim, release_requests, take_step,
+};
 use romacs_core::ClaimKey;
 use crate::loader::forms::Admission;
 
@@ -63,8 +67,8 @@ pub(in crate::threaded) fn resume_load<'b>(mut m: Orch<'_, 'b, '_>, gc: Gc<'_, '
 }
 
 fn load_step<'x>(e: &mut Engine<'_>, mut gc: Gc<'_, '_>, pc: Pc<'x>, p: Primitive, start: usize, argc: usize, resume: Option<bool>) -> Continue<'x> {
-    let args = e.vm.mutator.stack[start..start + argc].to_vec();
-    let frame = e.vm.root_frame(&args);
+    let inputs = e.vm.mutator.stack[start..start + argc].to_vec();
+    let frame = e.vm.root_frame(&inputs);
     let value = if resume == Some(false) { e.reg(K_RES) } else { Value::NIL };
     let out = e.vm.root_frame(&[value, Value::NIL, Value::NIL]);
     let outer = e.vm.mutator.dynamic.len();
@@ -197,6 +201,7 @@ const RETRY: prim::Protect = prim::Protect {
 };
 const AUTOLOAD: prim::Protect = prim::Protect { then: retry_loaded, frame: crate::step_call::CallFrame::Internal, ..RETRY };
 
+#[expect(clippy::unnecessary_wraps, reason = "a protected call's continuation returns Next")]
 fn retry_loaded(cx: &mut prim::Leaf<'_>, _: Value, saved: &[Value]) -> prim::Next {
     let function = saved[0];
     cx.vm_mut().refresh_macro_captures(function);

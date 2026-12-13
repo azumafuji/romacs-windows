@@ -8,12 +8,12 @@ use super::{Gc, Known, Mx, Out, Result, RootFrame, Value, Vm, eval_depth, finish
 /// neither a macro call nor a `progn` (`compile_form`).
 type TopForm<'f> = (&'f RootFrame, usize);
 /// What a top-level form with no expansion is, by its head's identity (an
-/// uninterned `progn' is no `progn'), as `Vm::top_shape` answers:
-/// `(progn ...)', each child a top-level form;
+/// uninterned `progn` is no `progn`), as `Vm::top_shape` answers:
+/// `(progn ...)`, each child a top-level form;
 const TOP_PROGN: u8 = 1;
-/// `(prog2 A B ...)' before subr.el defines `prog2': A, then `(prog1 B ...)';
+/// `(prog2 A B ...)` before subr.el defines `prog2`: A, then `(prog1 B ...)`;
 const TOP_PROG2: u8 = 2;
-/// `(defvar NAME)', NAME special in the rest of the file; else a plain form.
+/// `(defvar NAME)`, NAME special in the rest of the file; else a plain form.
 const TOP_DECLARATION: u8 = 3;
 const TOP_OTHER: u8 = 0;
 
@@ -232,17 +232,17 @@ impl Paused {
 }
 
 impl Cursor {
-    pub(super) fn save(self, m: &mut Mx<'_, '_, Vm>, args: &RootFrame, argc: usize, entry: usize, extra: Option<Out<'_>>) -> RootFrame {
+    pub(super) fn save(self, m: &mut Mx<'_, '_, Vm>, args: &RootFrame, arity: usize, entry: usize, extra: Option<Out<'_>>) -> RootFrame {
         let (frames, parents): (Vec<_>, Vec<_>) = self.parents.into_iter().map(|p| {
             (p.frame, (p.steps, p.source, p.depth, p.scope))
         }).unzip();
         let data = (parents, self.scope, self.declaration, entry);
-        m.leaf((args, (argc, extra), frames, data), |vm, (args, (argc, extra), frames, (parents, scope, declaration, entry))| {
-            let mut saved = vm.rooted_values(args)[..argc].to_vec();
+        m.leaf((args, (arity, extra), frames, data), |vm, (args, (arity, extra), frames, (parents, scope, declaration, entry))| {
+            let mut saved = vm.rooted_values(args)[..arity].to_vec();
             for frame in &frames { saved.extend_from_slice(vm.rooted_values(frame)); }
             if let Some((frame, i)) = extra { saved.push(vm.rooted(frame, i)); }
             for frame in frames.into_iter().rev() { vm.drop_frame(frame); }
-            vm.mutator_rest.walks.push(Paused { parents, scope, declaration, entry, argc, file: None });
+            vm.mutator_rest.walks.push(Paused { parents, scope, declaration, entry, argc: arity, file: None });
             vm.root_frame(&saved)
         })
     }

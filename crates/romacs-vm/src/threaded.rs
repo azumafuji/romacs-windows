@@ -985,7 +985,8 @@ pub(crate) struct Frame {
 /// `NO_MARK` at or above `DERIVED` as signed `i32`, so `ret` tests for any
 /// `leave_return` work (`< DERIVED` native mark or `EXIT_FLAG` bit 31) in
 /// one signed compare.
-const NO_MARK: usize = (EXIT_FLAG - 1) as usize;
+const UNLISTED: u32 = EXIT_FLAG - 1;
+const NO_MARK: usize = UNLISTED as usize;
 const DERIVED: u32 = 1 << 30;
 const EXIT_FLAG: u32 = 1 << 31;
 impl Frame {
@@ -993,7 +994,7 @@ impl Frame {
     /// if it recorded one), and whether it recorded none, its entry read by `call`; None for a continuation's.
     #[inline]
     pub(crate) fn floor(&self) -> Option<(usize, bool)> {
-        (self.mark != NO_MARK as u32).then_some(((self.mark & !(DERIVED | EXIT_FLAG)) as usize, self.mark & DERIVED != 0))
+        (self.mark != UNLISTED).then_some(((self.mark & !(DERIVED | EXIT_FLAG)) as usize, self.mark & DERIVED != 0))
     }
     /// The callee's binding base when it was entered.
     pub(crate) fn entry_dynamic(&self) -> usize {
@@ -4027,27 +4028,7 @@ fn take_step<'x>(
             e.set_reg(pc.a(), Value::NIL);
             return Continue::PollAfter(pc);
         }
-        Ok(prim::Step::Done(value)) => {
-            leave_native(e);
-            if pc.is_k(1) && e.controls.len() > e.controls_base
-                && e.controls.last().is_some_and(|c| matches!(c.kind, ControlKind::HandlerBind { .. })) {
-                let control = e.controls.pop().unwrap();
-                release_control(e, &control);
-            }
-            // An unwound cleanup's end (`Protect::unwound`): its escape
-            // goes on, as `Op::ResumeExit` resumes a protect region's.
-            if pc.is_k(1) && e.controls.len() > e.controls_base
-                && e.controls.last().is_some_and(Control::is_cleanup) {
-                let Some(Control { kind: ControlKind::Resume { exit, diagnostic, marks }, .. }) = e.controls.pop() else { unreachable!("a cleanup's record resumes") };
-                e.vm.mutator.cleanup_ends(marks);
-                e.escape = Some(exit);
-                e.escape_hooked = true;
-                e.error = diagnostic;
-                return Continue::Stop;
-            }
-            e.set_reg(pc.a(), value);
-            return step_after(e, pc);
-        }
+        Ok(prim::Step::Done(value)) => return finish_step(e, pc, value),
         Ok(prim::Step::Call { f, args, then, saved }) => (f, args, then, saved),
         Ok(prim::Step::Protected { f, args, protect, saved }) => {
             protected = Some(protect);
@@ -4150,6 +4131,29 @@ fn take_step<'x>(
     } else {
         step_at(e, Pc::k_call())
     }
+}
+/// A completed continuation may still owe a handler exit or an unwind.
+#[inline]
+fn finish_step<'x>(e: &mut Engine<'_>, pc: Pc<'x>, value: Value) -> Continue<'x> {
+    leave_native(e);
+    if pc.is_k(1) && e.controls.len() > e.controls_base
+        && e.controls.last().is_some_and(|c| matches!(c.kind, ControlKind::HandlerBind { .. })) {
+        let control = e.controls.pop().unwrap();
+        release_control(e, &control);
+    }
+    // An unwound cleanup's end (`Protect::unwound`): its escape
+    // goes on, as `Op::ResumeExit` resumes a protect region's.
+    if pc.is_k(1) && e.controls.len() > e.controls_base
+        && e.controls.last().is_some_and(Control::is_cleanup) {
+        let Some(Control { kind: ControlKind::Resume { exit, diagnostic, marks }, .. }) = e.controls.pop() else { unreachable!("a cleanup's record resumes") };
+        e.vm.mutator.cleanup_ends(marks);
+        e.escape = Some(exit);
+        e.escape_hooked = true;
+        e.error = diagnostic;
+        return Continue::Stop;
+    }
+    e.set_reg(pc.a(), value);
+    step_after(e, pc)
 }
 /// Where a step continues once its Values are in registers or handler storage:
 /// PC, after any writes it queued.

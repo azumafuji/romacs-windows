@@ -542,7 +542,7 @@ pub(super) fn internal_call(e: &mut Engine<'_>, kind: crate::step_call::CallFram
     let mark = match kind {
         CallFrame::Retry => {
             let Some(frame) = e.vm.mutator_rest.frames.last_mut() else { unreachable!("admitted retry") };
-            std::mem::replace(&mut frame.mark, NO_MARK as u32) as usize
+            std::mem::replace(&mut frame.mark, UNLISTED) as usize
         }
         CallFrame::Eval => {
             // Arm the trial after admission so refusal leaves no budget.

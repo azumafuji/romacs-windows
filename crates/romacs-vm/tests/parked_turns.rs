@@ -1670,7 +1670,7 @@ fn load_library(dir: &std::path::Path, wait: &str) -> String {
     format!("{:?}", dir.join("t-lib").display().to_string())
 }
 
-/// `ffap-c++-path's defvar: `g++ -v' read through `call-process' into a
+/// Like `ffap-c++-path`, read `g++ -v` through `call-process` into a
 /// temporary buffer. Here a shell child that waits, at most 30 s, for
 /// DIR/go, then logs its run to DIR/runs.
 fn compiler_probe(dir: &std::path::Path) -> String {
@@ -1680,7 +1680,7 @@ fn compiler_probe(dir: &std::path::Path) -> String {
 
 /// Resume turn ID from STEP until it ends, its polls answered as the host
 /// would and a collection before each resume; at most 20 s. A call-process
-/// wait need not carry the deadline `host_wait' needs.
+/// wait need not carry the deadline `host_wait` needs.
 fn run_out(vm: &mut Vm, id: TurnId, mut step: Step) {
     let end = Instant::now() + std::time::Duration::from_secs(20);
     while let Step::Waiting(Wait::Poll { fds, .. }) = &step {
@@ -1698,7 +1698,7 @@ fn run_out(vm: &mut Vm, id: TurnId, mut step: Step) {
 /// its own and sees none of A's load state, a moving collection runs, then
 /// RELEASE lets WAIT end and A resumes: its load completes in its own
 /// bindings, its effects, cleanup and feature exactly once, CALL returning
-/// RETURNED and the `defvar' VALUE.
+/// RETURNED and the `defvar` VALUE.
 fn parked_in_load(dir: &std::path::Path, wait: &str, value: &str, call: &str, returned: &str, release: impl FnOnce()) {
     let lib = load_library(dir, wait);
     std::fs::write(dir.join("t-other.el"), ";;; -*- lexical-binding: t -*-
@@ -1735,8 +1735,8 @@ fn parked_in_load(dir: &std::path::Path, wait: &str, value: &str, call: &str, re
                "(1 t t)", "one load-history entry, with A's definitions made after B's load");
 }
 
-/// The real path: Org requires ffap, whose `ffap-c++-path' defvar runs
-/// `g++ -v' through `call-process' as the file loads.
+/// The real path: Org requires ffap, whose `ffap-c++-path` defvar runs
+/// `g++ -v` through `call-process` as the file loads.
 #[test]
 fn a_require_parked_in_call_process_loads_once_in_its_own_load_state() {
     let dir = tempfile::tempdir().unwrap();
@@ -1908,7 +1908,7 @@ fn a_failed_parked_require_keeps_a_peers_features_and_functions() {
       (defalias 't-a2 'cons)
       (provide 't-after)
       (error \"stop\")").unwrap();
-    let run = format!(r#"(setq t-result (condition-case e (require 't-rollback {:?}) (error e)))"#, path.to_str().unwrap());
+    let run = format!("(setq t-result (condition-case e (require 't-rollback {:?}) (error e)))", path.to_str().unwrap());
     let id = TurnId(35);
     let step = vm.run_turn(id, &run).unwrap();
     assert!(matches!(step, Step::Waiting(_)), "{step:?}");

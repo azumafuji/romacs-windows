@@ -187,10 +187,24 @@ fn take_form(vm: &mut Vm, (scratch, form): (&RootFrame, RootFrame)) {
 }
 
 impl Pending {
-    fn save(self, m: &mut Mx<'_, '_, Vm>, cursor: Cursor, args: &RootFrame, argc: usize, entry: usize, out: Out<'_>) -> Result<Option<(usize, RootFrame)>> {
-        let saved = cursor.save(m, args, argc, entry, self.queue.map(|_| (out.0, MATCH)));
+    fn close<'b>(self, m: &mut Mx<'_, 'b, Vm>, mut gc: Gc<'_, 'b>, out: Out<'_>, result: Result<()>) -> Result<()> {
+        let result = match self.phase {
+            Phase::AfterLoad => result,
+            _ => self.open.finish_forms(m, gc.by_ref(), result),
+        };
+        let left = self.open.leave(m, gc.by_ref(), result);
+        let result = finish_queue(m, gc, self.queue, out, left);
+        m.leaf(self.file.report, release_file);
+        for slot in self.features {
+            m.leaf(slot, |vm, slot| vm.feature_loading(slot, false));
+        }
+        result
+    }
+
+    fn save(self, m: &mut Mx<'_, '_, Vm>, cursor: Cursor, args: &RootFrame, arity: usize, entry: usize, out: Out<'_>) -> (usize, RootFrame) {
+        let saved = cursor.save(m, args, arity, entry, self.queue.map(|_| (out.0, MATCH)));
         self.suspend_file(m);
-        Ok(Some((entry, saved)))
+        (entry, saved)
     }
 
     fn next<'b>(&mut self, m: &mut Mx<'_, 'b, Vm>, mut gc: Gc<'_, 'b>, cursor: &mut Cursor, out: Out<'_>) -> Result<Option<usize>> {
@@ -311,14 +325,14 @@ fn finish_queue<'b>(m: &mut Mx<'_, 'b, Vm>, gc: Gc<'_, 'b>, queue: Option<Queue>
 }
 
 pub(crate) fn prepare<'b>(m: &mut Mx<'_, 'b, Vm>, mut gc: Gc<'_, 'b>, args: &RootFrame, out: Out<'_>, p: Primitive, resume: Option<bool>) -> Result<Admission<Option<(usize, RootFrame)>>> {
-    let (mut pending, argc, mut cursor) = if resume.is_some() {
+    let (mut pending, arity, mut cursor) = if resume.is_some() {
         let pending = Pending::resume_file(m)?;
-        let argc = m.leaf((args, out.0, pending.queue.is_some()), |vm, (args, scratch, queued)| {
+        let arity = m.leaf((args, out.0, pending.queue.is_some()), |vm, (args, scratch, queued)| {
             let n = vm.rooted_values(args).len();
             if queued { vm.set_rooted(scratch, MATCH, vm.rooted(args, n - 1)); }
             vm.mutator_rest.walks.last().map_or(n, |walk| walk.argc)
         });
-        (pending, argc, Cursor::restore(m, args)?)
+        (pending, arity, Cursor::restore(m, args)?)
     } else {
         let pending = match start(m, gc.by_ref(), args, out, p)? {
             Admission::Ready(Some(pending)) => pending,
@@ -335,7 +349,7 @@ pub(crate) fn prepare<'b>(m: &mut Mx<'_, 'b, Vm>, mut gc: Gc<'_, 'b>, args: &Roo
         Some(true) => Err("nonlocal exit".into()),
     };
     let result = loop {
-        if let Ok(Some(entry)) = next { return pending.save(m, cursor, args, argc, entry, out).map(Admission::Ready); }
+        if let Ok(Some(entry)) = next { return Ok(Admission::Ready(Some(pending.save(m, cursor, args, arity, entry, out)))); }
         cursor.close(m);
         if !matches!(pending.phase, Phase::Form(..)) { break next.map(drop); }
         if let Err(error) = pending.finish(m, next.map(drop)) { break Err(error); }
@@ -343,24 +357,15 @@ pub(crate) fn prepare<'b>(m: &mut Mx<'_, 'b, Vm>, mut gc: Gc<'_, 'b>, args: &Roo
         next = pending.next(m, gc.by_ref(), &mut cursor, out);
     };
     let completion = pending.queue.map(|queue| (queue, pending.open.path.clone()));
-    let result = match pending.phase {
-        Phase::AfterLoad => result,
-        _ => pending.open.finish_forms(m, gc.by_ref(), result),
-    };
-    let left = pending.open.leave(m, gc.by_ref(), result);
-    let result = finish_queue(m, gc, pending.queue, out, left);
-    m.leaf(pending.file.report, release_file);
-    for slot in pending.features {
-        m.leaf(slot, |vm, slot| vm.feature_loading(slot, false));
-    }
+    let result = pending.close(m, gc, out, result);
     if resume != Some(true) {
         result?;
         match completion {
             Some((Queue::Require(_), path)) =>
                 m.leaf((args, out, path.as_path()), |vm, (args, out, path)| vm.require_finished(args, out, path))?,
             Some((Queue::Autoload(_, ignore), path)) =>
-                m.leaf((args, out, (argc, ignore), path.as_path()), |vm, (args, out, (argc, ignore), path)| {
-                    let result = vm.finish_autoload(args, argc, ignore, path);
+                m.leaf((args, out, (arity, ignore), path.as_path()), |vm, (args, out, (arity, ignore), path)| {
+                    let result = vm.finish_autoload(args, arity, ignore, path);
                     super::stored(vm, out, result)
                 })?,
             None => m.leaf(out, |vm, out| vm.set_rooted(out.0, out.1, Value::TRUE)),
