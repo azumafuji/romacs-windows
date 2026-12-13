@@ -149,10 +149,10 @@ whichever fits in WIDTH, or nil when neither does."
          (apply-style (romacs-landing--action 'romacs-landing-apply "save" 'romacs-landing-word))
          (cancel (romacs-landing--action 'romacs-landing-cancel "cancel" 'default))
          (actions (concat apply-style (if (< width 36) " " "   ") cancel))
-         (cycle (romacs-key-hints '((romacs-landing-next . "next")
-                                    (romacs-mode-menu . "show keys"))
-                                  'default width "   "))
-         (stack (> (+ (string-width cycle) (string-width actions) 3) width)))
+         (cycle (romacs-key-hints '((romacs-landing-next . "next")) 'default))
+         (row (concat cycle "   " actions))
+         (room (- width (string-width row)))
+         (help (romacs-key-hints '((romacs-mode-menu . "show keys")) 'default (max 0 (- room 3)))))
     (list (propertize (concat (when (>= width 36) "Editing style   ")
                               "● " (romacs-landing--label
                                     (assq romacs-editing-style romacs-landing--styles) t)
@@ -162,8 +162,10 @@ whichever fits in WIDTH, or nil when neither does."
           (or choices (romacs-landing--tab style t t))
           ""
           (romacs-landing--describe (car style) width)
-          (if stack cycle "")
-          (if stack actions (concat cycle "   " actions)))))
+          (if (< room 0) cycle "")
+          (cond ((< room 0) actions)
+                ((string-empty-p help) row)
+                (t (concat help "   " row))))))
 
 (defun romacs-landing--controls (width height)
   (let* ((lines (if romacs-landing--preview
@@ -323,7 +325,12 @@ the logo's motion.  The display places it wherever the window scrolls."
   "The logo's keys in *Romacs*, over the startup screen's.")
 
 (keymap-popup-annotate romacs-landing-style-map
-  :description (lambda () (concat "Style · " (cadr (romacs-landing--style))))
+  :description (lambda ()
+                 (let ((style (romacs-landing--style)))
+                   (if (eq (car style) romacs-editing-style)
+                       (concat "Style · " (cadr style))
+                     (concat (cadr (assq romacs-editing-style romacs-landing--styles))
+                             " → " (cadr style)))))
   :persistent nil
   :exit-key "C-g"
   :group "Preview"
