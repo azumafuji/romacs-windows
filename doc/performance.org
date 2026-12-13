@@ -242,6 +242,43 @@ usual behavior.  For larger jobs over actual buffer contents, use
   request a deadline with a watchdog that re-requests once and then fails
   by name.
 
+* Waiting while a library loads
+
+When a command can park, it can do so inside a top-level form in
+=eval-buffer=, a source file, a Romacs-compiled library or an autoload.
+This also works in after-load hooks.  For example, loading =ffap= can
+run a compiler to find C++ headers.  While =call-process= waits, another
+command can edit an unrelated buffer.  When the process exits, the first
+command resumes inside the form with its own dynamic bindings.  Earlier
+forms do not run again.
+
+A nested evaluator, such as one running a macro expander, cannot park.
+A blocking call there can still stall the editor.  If a file or feature
+belongs to another turn, a caller that cannot park signals an error
+instead of waiting.
+
+- *Use =require= to depend on a library.* A parkable turn requiring
+  a feature held by another turn waits for the load to finish, even if
+  the library called =provide= early.  After a failed require the waiter
+  can try loading it.  A second explicit =load= in a parkable turn waits
+  its turn and then loads the file again.  Different paths to the same
+  canonical file share the claim.
+- *Publish complete definitions.* Other turns can read global variables,
+  call functions already defined and see an early =provide= with
+  =featurep=.  Put =provide= at the end of the file.  Use =unwind-protect=
+  to clean up resources on error or quit.  A failed =require= or autoload
+  can undo redefinitions and feature announcements.  A plain =load= has
+  no such rollback.  Writes to files persist in either case.
+- *Avoid circular dependencies.* Each resource has its own queue.
+  One wait graph spans files, features and buffers.  The youngest turn
+  in a cycle signals =buffer-lock-cycle=.  For a load wait the error
+  data names the file or feature.
+- *Inspect unfinished forms.* The internal debugging aid
+  =(romacs--loads-in-progress)= reports =(FILE LINE ORDINAL BYTE)= for
+  each active top-level file form, including suspended and compiled
+  forms, in entry order across turns.  The final form leaves this list
+  before after-load hooks run.
+
 * Starting workers and subprocesses
 
 - Prepare a worker once per feature set and fork a child per job (a
