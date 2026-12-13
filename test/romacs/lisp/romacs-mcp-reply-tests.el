@@ -134,6 +134,33 @@ Return nil if the server closes the connection without replying."
       (romacs-mcp-stop)
       (delete-directory root t))))
 
+(ert-deftest romacs-mcp-deferred-commits-only-the-original-sent-reply ()
+  (dolist (case '(ok closed retired oversized callback-error))
+    (let* ((peer (make-pipe-process :name "wait" :noquery t))
+           (romacs-mcp--peers (list peer))
+           (request (list :peer peer :generation romacs-mcp--generation))
+           (sent nil) (committed :unset) entry
+           (poll (lambda ()
+                   (pcase case
+                     ('closed (delete-process peer))
+                     ('retired (romacs-mcp--retire-deferred entry)))
+                   (setq romacs-mcp-deferred-finish-function
+                         (lambda (ok)
+                           (setq committed ok)
+                           (when (eq case 'callback-error) (error "Test write failure"))))
+                   (list (if (eq case 'oversized) (make-string romacs-mcp--output-limit ?x) "ok")))))
+      (unwind-protect
+          (cl-letf (((symbol-function 'process-send-string)
+                     (lambda (_ wire) (setq sent (json-parse-string wire)))))
+            (setq entry (list request 1 poll t nil nil))
+            (romacs-mcp--poll-one entry)
+            (should (eq committed (and (memq case '(ok callback-error)) t)))
+            (pcase case
+              ((or 'ok 'callback-error) (should (gethash "result" sent)))
+              ('oversized (should (gethash "error" sent)))
+              (_ (should-not sent))))
+        (when (process-live-p peer) (delete-process peer))))))
+
 (ert-deftest romacs-mcp-wire-never-exceeds-the-output-limit ()
   ;; Admission bounds IDs, but the encoder must hold the limit on its own:
   ;; an oversized or unencodable response with an oversized ID still

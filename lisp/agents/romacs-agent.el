@@ -574,6 +574,18 @@ neither callback runs after it."
 
 (add-hook 'romacs-agent-event-functions #'romacs-agent--ask-event)
 
+(autoload 'romacs-agent-settle--written "romacs-agent-settle")
+(autoload 'romacs-agent-tools--settle "romacs-agent-settle")
+(add-hook 'romacs-agent-dequeued-functions #'romacs-agent-settle--written)
+
+(romacs-mcp-register-tool
+ "romacs_settle"
+ "Only when the user ends a chat message with /settle on its own line, call once the task is complete, \
+just before your final reply. Schedules your own root chat to close after that reply is recorded. \
+Pending work, a new message or a failed turn keeps it open. Recoverable from the board."
+ (romacs-mcp--schema '(("instance" . "string")) nil)
+ #'romacs-agent-tools--settle)
+
 (romacs-mcp-register-method
  "romacs/hello"
  (lambda (peer params)
