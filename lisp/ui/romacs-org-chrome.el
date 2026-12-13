@@ -160,12 +160,6 @@ Nil keeps it breathing while the buffer has focus."
   "GPU SDF node display spec of KIND (`filled', `ring', `match') in FACE."
   (list 'tree :width width :step step :lane 0 :node kind :node-face face))
 
-(defun romacs-org-chrome--rail-glyph (face)
-  "Continuous 3px GPU left rail in FACE, or `▌' when non-graphic."
-  (if (display-graphic-p)
-      (propertize "▌" 'face face 'display '(space :width 1 :rule rail))
-    (propertize "▌" 'face face)))
-
 (defun romacs-org-chrome-heading-marker (level folded active _motion)
   "Return fallback propertized marker string for LEVEL, FOLDED, and ACTIVE."
   (let ((face (romacs-org-chrome--level-face level)))
@@ -415,7 +409,7 @@ Quotes and source blocks use neutral theme surfaces rather than violet.")
 Keeps `#+begin_' and `#+end_' lines directly editable in place, using a
 quiet rail-only bottom cap on `#+end_' that reveals raw text at point."
   (pcase-let* ((`(,band . ,rail) (romacs-org-chrome--block-faces type))
-               (prefix (concat (romacs-org-chrome--rail-glyph rail) " ")))
+               (prefix (concat (romacs-ui-rail rail) " ")))
     (add-face-text-property 0 (length prefix) band t prefix)
     (romacs-org-chrome--style-block-body beg (min (point-max) (1+ end-eol)) band prefix)
     (when (< beg beg-eol)
