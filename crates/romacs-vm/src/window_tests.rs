@@ -676,6 +676,7 @@ fn g3a_geometry_and_layout_end_journal() {
         "(progn (set-buffer (get-buffer-create \"ends\")) (insert \"Ωabcdef\") (set-window-buffer nil (current-buffer)))",
     );
     let snapshot = vm.display_snapshot(800, 576).unwrap();
+    yes(&mut vm, "(and (= (frame-pixel-height) 600) (= (window-pixel-height) 576))");
     vm.display_apply_layout(&[crate::WindowEnd { id: snapshot.id, end: 4, visible_end: 0, body_height: 0.0, rows: vec![], origin_y: 0.0, point: None }]).unwrap();
     yes(&mut vm, "(= (window-end nil) 4)");
     // UPDATE answers a current end as recorded; a stale one lays the window
