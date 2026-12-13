@@ -666,22 +666,6 @@ another place is another machine's: let go of, its relay with it."
                                          (mapcar (lambda (x) (if (stringp x) (copy-sequence x) x)) place)))
                romacs-agent-remote--sources))))
 
-(defun romacs-agent-remote-connect (&optional socket host)
-  "Show another machine's agent sessions on the board: HOST, a name of
-`romacs-agent-remote-hosts' (the first by default), or, given SOCKET, the
-service whose socket it is, named HOST, else by its file name.  Its
-service is connected afresh, the editor not waiting, and each chat of it
-shown is followed afresh once it is.  Machines connected before stay so.
-The source."
-  (let* ((name (or host socket (car (car (romacs-agent-remote--hosts)))
-                   (user-error "No machine named: set `romacs-agent-machines'")))
-         (place (or socket (cdr (assoc name (romacs-agent-remote--hosts)))
-                    (user-error "No machine %s in `romacs-agent-machines'" name)))
-         (source (romacs-agent-remote--host-source name place)))
-    (setq romacs-agent-remote--source source romacs-agent-board-source source)
-    (romacs-agent-remote--open source)
-    source))
-
 (defun romacs-agent-remote-source (name)
   "The source of NAME, another machine (`romacs-agent-remote--hosts'),
 connecting it in the background unless it is connected or connecting;
