@@ -93,16 +93,58 @@ fn parse(argv: &[String], cwd: &Path) -> Result<Request, String> {
     Ok(request)
 }
 
-/// `$XDG_RUNTIME_DIR', else a private directory GNU's server.el would use.
+/// `$XDG_RUNTIME_DIR', else the private directory GNU's server.el would
+/// use (`romacs_keeper::run::runtime_base`), the effective uid's, as
+/// `user-uid` gives it to `romacs-server-directory`.
 fn runtime_dir() -> PathBuf {
-    std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_else(|| {
-        let uid = std::os::unix::fs::MetadataExt::uid(&std::fs::metadata("/proc/self").expect("/proc/self"));
-        PathBuf::from(format!("/tmp/romacs{uid}"))
-    })
+    let var = |name| std::env::var_os(name).map(PathBuf::from);
+    romacs_keeper::run::runtime_base(var("XDG_RUNTIME_DIR"), var("TMPDIR"), rustix::process::geteuid().as_raw())
 }
 
 pub fn socket_path(name: &str) -> PathBuf {
     runtime_dir().join("romacs").join(name).join("server.sock")
+}
+
+/// Refuse a server socket under a directory another user could have made
+/// or changed: without `$XDG_RUNTIME_DIR', each directory from the
+/// runtime directory down to SOCKET's must be a real directory, the
+/// effective uid's, mode 700, as romacs-server.el makes them.
+fn verify_private_dirs(socket: &Path) -> Result<(), String> {
+    if std::env::var_os("XDG_RUNTIME_DIR").is_some() { return Ok(()) }
+    let base = runtime_dir();
+    let uid = rustix::process::geteuid().as_raw();
+    for dir in [base.clone(), base.join("romacs"), socket.parent().map(Path::to_path_buf).unwrap_or_default()] {
+        let st = match rustix::fs::lstat(&dir) {
+            Ok(st) => st,
+            Err(rustix::io::Errno::NOENT) => return Ok(()),
+            Err(error) => return Err(format!("{}: {error}", dir.display())),
+        };
+        let directory = rustix::fs::FileType::from_raw_mode(st.st_mode) == rustix::fs::FileType::Directory;
+        if !directory || st.st_uid != uid || st.st_mode & 0o077 != 0 {
+            return Err(format!("{} is not a private directory of this user", dir.display()));
+        }
+    }
+    Ok(())
+}
+
+/// Refuse a server that runs as another user, where its socket is not
+/// under `$XDG_RUNTIME_DIR', the system's own private directory.
+fn verify_peer(stream: &UnixStream) -> Result<(), String> {
+    if std::env::var_os("XDG_RUNTIME_DIR").is_some() { return Ok(()) }
+    let uid = peer_uid(stream).map_err(|e| format!("server credentials: {e}"))?;
+    if uid == rustix::process::geteuid().as_raw() { Ok(()) } else { Err(format!("the server runs as uid {uid}")) }
+}
+
+/// The uid of the process at the other end of STREAM.
+#[cfg(target_os = "linux")]
+fn peer_uid(stream: &UnixStream) -> std::io::Result<u32> {
+    Ok(rustix::net::sockopt::socket_peercred(stream)?.uid.as_raw())
+}
+
+/// The uid of the process at the other end of STREAM (`getpeereid`).
+#[cfg(target_os = "macos")]
+fn peer_uid(stream: &UnixStream) -> std::io::Result<u32> {
+    romacs_keeper::peer_uid(std::os::fd::AsFd::as_fd(stream))
 }
 
 fn unit(name: &str) -> String { format!("romacs-server-{name}") }
@@ -275,8 +317,9 @@ fn start_timeout() -> Duration {
 /// whether this client started it.
 fn connect(request: &Request) -> Result<(UnixStream, bool), String> {
     let socket = socket_path(&request.name);
+    verify_private_dirs(&socket)?;
     match UnixStream::connect(&socket) {
-        Ok(stream) => return Ok((stream, false)),
+        Ok(stream) => return verify_peer(&stream).map(|()| (stream, false)),
         Err(error) if !request.start || !matches!(error.kind(),
             std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused) =>
             return Err(format!("{}: {error}", socket.display())),
@@ -285,7 +328,10 @@ fn connect(request: &Request) -> Result<(UnixStream, bool), String> {
     start(request)?;
     let deadline = Instant::now() + start_timeout();
     while Instant::now() < deadline {
-        if let Ok(stream) = UnixStream::connect(&socket) { return Ok((stream, true)); }
+        if let Ok(stream) = UnixStream::connect(&socket) {
+            verify_private_dirs(&socket)?;
+            return verify_peer(&stream).map(|()| (stream, true));
+        }
         std::thread::sleep(Duration::from_millis(25));
     }
     Err(format!("server {} did not start within {}s\n{}", request.name, start_timeout().as_secs(), unit_log(&request.name)))
@@ -374,6 +420,18 @@ pub fn main(argv: &[String]) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Without `$XDG_RUNTIME_DIR` (macOS sets none), the socket is under
+    /// the directory `romacs-server-directory` names: romacsUID under
+    /// `$TMPDIR`, else under /tmp.
+    #[test]
+    fn a_socket_without_a_runtime_dir_is_under_the_temporary_directory_by_uid() {
+        if std::env::var_os("XDG_RUNTIME_DIR").is_none() {
+            let uid = rustix::process::geteuid().as_raw();
+            let temporary = std::env::var_os("TMPDIR").map_or_else(|| PathBuf::from("/tmp"), PathBuf::from);
+            assert_eq!(socket_path("work"), temporary.join(format!("romacs{uid}/romacs/work/server.sock")));
+        }
+    }
 
     #[test]
     fn a_servers_end_fills_its_session_record() {
