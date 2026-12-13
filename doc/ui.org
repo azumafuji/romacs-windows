@@ -35,7 +35,9 @@ Choose *Enlightened (Emacs)* or *Evil (Vim)* on the landing screen.
 Click a style to preview it, or press =e= and use =TAB= or the arrow
 keys. The dot marks the active style. The highlight and light ribbons
 follow the preview. Press =RET= to apply and remember it, or =Esc= to
-cancel. Close the landing screen with =q= to start editing.
+cancel. Press =C-;= (Show keys) to open the floating menu for the
+landing screen or picker. Close the landing screen with =q= to start
+editing.
 
 Enlightened is the default and keeps your Emacs bindings. Evil brings
 Vim motions, operators and a Space leader. The picker also offers

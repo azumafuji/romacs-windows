@@ -24,6 +24,7 @@
 
 ;;; Code:
 
+(require 'keymap-popup)
 (require 'romacs-animate)
 (require 'romacs-ui-faces)
 (require 'romacs-key-hint)
@@ -127,8 +128,7 @@ whichever fits in WIDTH, or nil when neither does."
   (let* ((active (assq romacs-editing-style romacs-landing--styles))
          (shown (seq-filter (lambda (style) (or (not (eq (car style) 'hybrid)) (eq style active)))
                             romacs-landing--styles))
-         (title (if (< width 32) "Style" "Editing style"))
-         (motion (if (romacs-animate-paused-p 'romacs-landing) "resume" "pause")))
+         (title (if (< width 32) "Style" "Editing style")))
     (list (romacs-landing--action 'romacs-landing-edit-style title 'romacs-landing-word)
           ""
           (or (romacs-landing--tabs shown active width) (romacs-landing--tab active t t))
@@ -136,8 +136,10 @@ whichever fits in WIDTH, or nil when neither does."
           (romacs-landing--describe romacs-editing-style width)
           ""
           (romacs-key-hints
-           `((romacs-startup-screen-close . "close") (help-with-tutorial . "tutorial")
-             (romacs-landing-pause . ,motion) (romacs-landing-restart . "restart"))
+           `((romacs-mode-menu . "show keys") (romacs-startup-screen-close . "close")
+             (help-with-tutorial . "tutorial")
+             (romacs-landing-pause . ,(romacs-key-hint-label 'romacs-landing-pause))
+             (romacs-landing-restart . "restart"))
            'default width "   "))))
 
 (defun romacs-landing--picker (width)
@@ -304,6 +306,33 @@ the logo's motion.  The display places it wherever the window scrolls."
     map)
   "The logo's keys in *Romacs*, over the startup screen's.")
 
+(keymap-popup-annotate romacs-landing-style-map
+  :description "Editing style"
+  :exit-key "C-g"
+  :group "Preview"
+  romacs-landing-previous "Previous style"
+  romacs-landing-next "Next style"
+  :group "Choice"
+  romacs-landing-apply "Save style"
+  romacs-landing-cancel "Cancel")
+
+(defun romacs-landing--home-keymap (parent)
+  "Describe the landing commands together with the startup keys in PARENT."
+  (let ((map (make-sparse-keymap)))
+    (set-keymap-parent map (make-composed-keymap romacs-landing-map parent))
+    (keymap-popup-annotate map
+      :description (lambda () (concat "Romacs   " (cadr (romacs-landing--style))))
+      :exit-key "C-g"
+      :group ("Welcome" :if (lambda () (not romacs-landing--preview)))
+      romacs-landing-edit-style "Editing style"
+      help-with-tutorial "Tutorial"
+      romacs-startup-screen-close "Close"
+      :group "Animation"
+      romacs-landing-pause (lambda () (if (romacs-animate-paused-p 'romacs-landing)
+                                         "Resume" "Pause"))
+      romacs-landing-restart "Restart")
+    map))
+
 (defun romacs-landing--command-p (_symbol buffer)
   "Whether BUFFER shows the logo these commands act on."
   (buffer-local-value 'romacs-landing--end buffer))
@@ -319,7 +348,7 @@ the logo's motion.  The display places it wherever the window scrolls."
 startup screen, whose keymap becomes the parent of `romacs-landing-map';
 then run `romacs-landing-hook'."
   (buffer-disable-undo)
-  (setq romacs-landing--home-map (make-composed-keymap romacs-landing-map (current-local-map)))
+  (setq romacs-landing--home-map (romacs-landing--home-keymap (current-local-map)))
   (use-local-map romacs-landing--home-map)
   (let ((inhibit-read-only t))
     (goto-char (point-min))

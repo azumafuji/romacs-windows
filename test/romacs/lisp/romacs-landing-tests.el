@@ -3,15 +3,16 @@
 
 (require 'ert)
 (require 'romacs-landing)
+(require 'romacs-mode-menu)
 
-(defun romacs-landing-tests--visit (check)
+(defun romacs-landing-tests--visit (check &optional close)
   (let ((romacs-landing-hook (list (lambda () (insert "Extra content")))))
     (save-window-excursion
       (with-temp-buffer
         (rename-buffer "*Romacs*")
         (switch-to-buffer (current-buffer))
         (use-local-map (let ((map (make-sparse-keymap)))
-                         (keymap-set map "q" #'quit-window)
+                         (keymap-set map "q" (or close #'quit-window))
                          map))
         (romacs-landing)
         (setq buffer-read-only t)
@@ -20,7 +21,7 @@
                    (funcall check)
                    (should (string-suffix-p "Extra content" (buffer-string)))
                    (should-not (buffer-modified-p))
-                   (should (eq (key-binding "q") #'quit-window)))
+                   (should (eq (key-binding "q") (or close #'quit-window))))
           (romacs-animate-stop 'romacs-landing))))))
 
 (ert-deftest romacs-landing-browse-and-cancel ()
@@ -125,6 +126,45 @@
        (should (eq romacs-landing--preview 'vim))
        (should (eq romacs-editing-style current))
        (execute-kbd-macro "q")))))
+
+(ert-deftest romacs-landing-show-keys-follows-the-mode-menu-binding ()
+  (let ((was-on romacs-mode-menu-mode))
+    (unwind-protect
+        (romacs-landing-tests--visit
+         (lambda ()
+           (dolist (key '("C-;" "C-c l"))
+             (let ((romacs-mode-menu-key (if (equal key "C-;") romacs-mode-menu-key key)))
+               (romacs-mode-menu-mode 1)
+               (pcase-dolist (`(,width ,height) romacs-landing-tests--sizes)
+                 (let ((controls (romacs-landing--controls width height)))
+                   (romacs-landing-tests--fits controls width)
+                   (should (string-match-p (concat key " show keys") controls))))))))
+      (romacs-mode-menu-mode (if was-on 1 -1)))))
+
+(ert-deftest romacs-landing-mode-menu-tracks-motion-and-preview ()
+  (romacs-landing-tests--visit
+   (lambda ()
+     (let ((keymap-popup-backend #'keymap-popup-backend-side-window))
+       (cl-flet ((menu ()
+                   (romacs-mode-menu)
+                   (unwind-protect
+                       (with-current-buffer (keymap-popup--popup-buffer) (buffer-string))
+                     (keymap-popup-dismiss))))
+         (let ((home (menu)))
+           (should (string-match-p "Editing style" home))
+           (should (string-match-p "Pause" home))
+           (should (string-match-p "Close" home))
+           (should-not (string-match-p "Save style" home)))
+         (execute-kbd-macro " ")
+         (should (string-match-p "Resume" (menu)))
+         (should (string-match-p "SPC resume" (romacs-landing--controls 111 49)))
+         (execute-kbd-macro "e")
+         (let ((picker (menu)))
+           (should (string-match-p "Save style" picker))
+           (should (string-match-p "Cancel" picker))
+           (should-not (string-match-p "Tutorial" picker)))
+         (execute-kbd-macro "q"))))
+   'romacs-startup-screen-close))
 
 (ert-deftest romacs-landing-leader-resolved-live ()
   (let ((loaded (featurep 'evil))
