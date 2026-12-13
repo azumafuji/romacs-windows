@@ -545,7 +545,7 @@ face, which each window showing it extends to that window's edge."
          (bounds (romacs-agent-log-activity-bounds))
          (start (if bounds (marker-position (cdr bounds)) end))
          (gap (if (eq (car romacs-agent-log--state) 'waiting) "\n" ""))
-         (old (- romacs-agent-log--input start))
+         (old (- (if romacs-agent-log--floating (point-max) romacs-agent-log--input) start))
          (prompt (if romacs-agent-log--floating
                      rows
                    (concat rows (propertize (concat (romacs-agent-glyph 'composer) " ")
@@ -586,10 +586,12 @@ more (`romacs-agent-log--offer-moved')."
       (setq romacs-agent-log--state doing romacs-agent-log--rows rows)
       (let ((on (get-text-property (point) 'romacs-agent-log-queued)))
         (romacs-agent-log--writing
-          (save-excursion
-            ;; The new one put before the old one goes: a point in the
-            ;; composer stays there, one at the transcript's end stays there.
-            (romacs-agent-log--write-separator (romacs-agent-log--divider-text doing) rows))
+          (save-restriction
+            (widen)
+            (save-excursion
+              ;; The new one put before the old one goes: a point in the
+              ;; composer stays there, one at the transcript's end stays there.
+              (romacs-agent-log--write-separator (romacs-agent-log--divider-text doing) rows)))
           (romacs-agent-log-attach-place))
       ;; Point on a queued row stays on it while it waits.
       (when-let* ((on) (at (text-property-any romacs-agent-log--end romacs-agent-log--input 'romacs-agent-log-queued on)))

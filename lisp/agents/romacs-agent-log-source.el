@@ -99,8 +99,7 @@ when the harness transcript drawn above them has more above it
 \=(HANDLE . HARNESS), HANDLE a `romacs--harness-log-open' handle; nil when
 none is.")
 (defvar-local romacs-agent-log--filled nil
-  "Whether the chat has drawn its session's records: a restored chat does
-when a window first shows it.")
+  "Nil before first display, `filling' while drawing the records, then t.")
 
 (defun romacs-agent-log--buffer-name (session)
   "SESSION's chat buffer name: *subagent: TITLE* when another session

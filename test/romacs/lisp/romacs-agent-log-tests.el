@@ -713,6 +713,59 @@ IDS, `started' and `ended', units of SEQ starting and ending `t9'."
       (romacs-agent-log--separator)
       (should (= (point) (point-max) romacs-agent-log--input)))))
 
+(ert-deftest romacs-agent-log-restored-chat-floating-divider-ends-the-view ()
+  (cl-letf (((symbol-function 'romacs-agent-composer-active-p) (lambda () t)))
+    (let* ((source (romacs-agent-log-tests--source))
+           (session (romacs-agent--make :id "S-tail" :harness 'codex :state 'idle))
+           (chat (romacs-agent-log-chat session t source)))
+      (unwind-protect
+          (with-current-buffer chat
+            (romacs-agent-log--edit-draft (lambda () (insert "draft")))
+            (romacs-agent-log--writing
+              (goto-char (point-max))
+              (insert (romacs-agent-log--sealed "old transcript\n")))
+            (romacs-agent-log--shown nil)
+            (should (= romacs-agent-log--input (point-max)))
+            (should (string-search "from the source" (buffer-string)))
+            (should-not (string-search "old transcript" (buffer-string)))
+            (should (equal (romacs-agent-log--draft-raw) "draft")))
+        (kill-buffer chat)))))
+
+(ert-deftest romacs-agent-log-restored-chat-fills-once-across-window-callbacks ()
+  (let* ((session (romacs-agent--make :id "S-reenter" :harness 'codex :state 'idle))
+         (chat (romacs-agent-log-chat session t))
+         (first t))
+    (unwind-protect
+        (with-current-buffer chat
+          (romacs-agent-log--edit-draft (lambda () (goto-char (point-max)) (insert "draft")))
+          (cl-letf (((symbol-function 'romacs-agent-log-source-fill)
+                     (lambda (_source s)
+                       (when first
+                         (setq first nil)
+                         (romacs-agent-log--shown nil))
+                       (romacs-agent-log-draw s '(:type input :text "restored")))))
+            (romacs-agent-log--shown nil))
+          (should (equal romacs-agent-log--prompts '("restored")))
+          (should (equal (romacs-agent-log--draft-raw) "draft")))
+      (kill-buffer chat))))
+
+(ert-deftest romacs-agent-log-restored-chat-retries-partial-fill ()
+  (let* ((session (romacs-agent--make :id "S-retry" :harness 'codex :state 'idle))
+         (chat (romacs-agent-log-chat session t))
+         (first t))
+    (unwind-protect
+        (with-current-buffer chat
+          (romacs-agent-log--edit-draft (lambda () (goto-char (point-max)) (insert "draft")))
+          (cl-letf (((symbol-function 'romacs-agent-log-source-fill)
+                     (lambda (_source s)
+                       (romacs-agent-log-draw s '(:type input :text "restored"))
+                       (when first (setq first nil) (error "Interrupted fill")))))
+            (should-error (romacs-agent-log--shown nil))
+            (romacs-agent-log--shown nil))
+          (should (equal romacs-agent-log--prompts '("restored")))
+          (should (equal (romacs-agent-log--draft-raw) "draft")))
+      (kill-buffer chat))))
+
 (ert-deftest romacs-agent-log-a-restored-chat-opens-on-its-last-line ()
   ;; A restored chat holds its separator alone until a window first shows
   ;; it; desktop puts its point back before then, at that text's end.

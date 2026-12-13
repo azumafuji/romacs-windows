@@ -230,7 +230,7 @@ checked against it each time they are drawn."
              (romacs-agent-remote--reconcile session)
              (romacs-agent-log--separator) (romacs-agent-log--header-show))
             (`(pending ,_)
-             (when romacs-agent-log--filled (romacs-agent-log--sync-asks session))
+             (when (eq romacs-agent-log--filled t) (romacs-agent-log--sync-asks session))
              (romacs-agent-log--separator))
             (`(failed ,error)
              (setq romacs-agent-remote--earlier nil)

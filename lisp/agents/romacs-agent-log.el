@@ -55,7 +55,7 @@ not filled yet while SESSION replays (`romacs-agent--replaying-p')."
   (when-let* ((buffer (gethash (romacs-agent-id session) romacs-agent-log--chats))
               ((buffer-live-p buffer)))
     (with-current-buffer buffer
-      (cond (romacs-agent-log--filled (romacs-agent-log--draw-live session event))
+      (cond ((eq romacs-agent-log--filled t) (romacs-agent-log--draw-live session event))
             ;; Not drawn yet: its fill will draw this.  A copy a journal
             ;; is replayed into names the same chat, and says nothing here;
             ;; nor a replay, whose end's batch draws headers once.
@@ -169,8 +169,14 @@ where the chat reads and acts on SESSION, this editor by default
 (defun romacs-agent-log--ensure-filled ()
   "Draw the chat when it is not; non-nil when it drew it now."
   (unless romacs-agent-log--filled
-    (romacs-agent-log-source-fill romacs-agent-log--source romacs-agent-log--session)
-    (setq romacs-agent-log--filled t)
+    (setq romacs-agent-log--filled 'filling)
+    (unwind-protect
+        (progn
+          (romacs-agent-log-source-fill romacs-agent-log--source romacs-agent-log--session)
+          (setq romacs-agent-log--filled t))
+      (when (eq romacs-agent-log--filled 'filling)
+        (unwind-protect (romacs-agent-log--clear)
+          (setq romacs-agent-log--filled nil))))
     (when (romacs-agent-log--commands-p)
       (romacs-agent-ui--summarize-children romacs-agent-log--session))
     (romacs-agent-log--separator t)
