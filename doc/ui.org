@@ -32,7 +32,8 @@ batch boundaries.
 * Vim editing with Evil
 
 The welcome screen offers three editing styles. Click a style or press
-=e= for *Enlightened (Emacs)*, =v= for *Evil (Vim)* or =h= for *Hybrid*.
+=E= for *Enlightened (Emacs)*, =V= for *Evil (Vim)* or =H= for *Hybrid*.
+Use Shift for these shortcuts so ordinary Vim motions cannot switch styles.
 The choice takes effect immediately and Romacs saves it for next time.
 The dot marks the active style.
 
@@ -45,6 +46,13 @@ Vim motions, operators and a Space leader. *Hybrid* uses Emacs bindings
 in Insert and the same navigation as Evil elsewhere. Both modal styles are experimental. The focused pane
 shows the current Evil state.
 Romacs ships Evil and goto-chg, so both modal styles work offline.
+
+In a file, use =u= to undo and =C-r= or =:redo= to redo. Press =K= to
+look up a Lisp symbol, ask the current mode for help or open a system
+manual page. =C-w f= opens the file at point in another window.
+In Vim Insert state, =C-x C-n= and =C-x C-p= complete lines. The
+expression register (~C-r =~) accepts arithmetic with parentheses,
+addition, subtraction, multiplication, division, remainder and powers.
 
 Use =romacs-set-editing-style= to switch for the session.
 =romacs-save-editing-style= also writes the choice to =editing-style=
@@ -59,7 +67,7 @@ the saved choice. Init files still use =emacs=, =vim= and =hybrid=.
 
 In Normal, Visual or Motion state, press Space and pause to see the
 menu, or type the whole sequence straight through. Escape cancels a
-prefix. Space still inserts text in Insert. On the welcome screen, Space
+prefix or a standard minibuffer prompt. Space still inserts text in Insert. On the welcome screen, Space
 opens the leader in Evil and Hybrid. Use =p= to pause or resume the
 animation in those styles, or Space in Enlightened. Press =r= to
 restart the animation. The floating composer and minibuffer keep their
@@ -100,13 +108,17 @@ Inline chats keep their existing typing behavior.
 
 On approval rows, =y= yanks in Normal and Visual state. Use =C-c C-y=
 to allow, =C-c C-d= to deny, or =C-c != to allow for the session.
+Dot repeat cannot answer another request or resend a message.
 The agent menu is available on =SPC m= in the transcript.
 
 ** Workspace navigation
 
 Read-only views such as the agent board, Mail, Help, Info, compilation
 and search results, Ibuffer and VC keep their native actions in Emacs
-state. Use =j= and =k= to move, and Space for the leader. On the board,
+state. Use =j= and =k= to move, and Space for the leader. Where a view
+has no binding of its own, =C-w= opens the window prefix and =/= starts
+incremental search. In Terminal Attention, =K= asks before closing a
+running terminal. On the board,
 =K= stops an agent. In Mail, =J= jumps to a saved search and =K= jumps
 to a tag where supported. In VC changes and rebase plans, =x= reverts
 or drops the current item.

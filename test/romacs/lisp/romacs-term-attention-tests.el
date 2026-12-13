@@ -21,6 +21,7 @@
     (with-current-buffer buf
       (romacs-term-mode)
       (setq-local romacs-term-session session)
+      (setq-local kill-buffer-query-functions '(romacs-term--kill-query))
       (setq-local default-directory "/tmp/"))
     buf))
 
@@ -226,12 +227,59 @@
           (romacs-list-goto b-blk)
           (romacs-term-attention-visit)
           (should (eq (window-buffer (selected-window)) b-blk))
-          ;; Back to list: `k' kills the terminal at point and refreshes.
+          ;; Back to list: `k' confirms before killing a running terminal.
           (set-buffer list-buf)
           (romacs-list-goto b-blk)
+          (let (prompts)
+            (cl-letf (((symbol-function 'yes-or-no-p)
+                       (lambda (prompt) (push prompt prompts) nil)))
+              (romacs-term-attention-kill))
+            (should (= (length prompts) 1))
+            (should (buffer-live-p b-blk))
+            (should (cl-find b-blk (romacs-list-shown-rows) :key (lambda (r) (plist-get r :id))))
+            (cl-letf (((symbol-function 'yes-or-no-p)
+                       (lambda (prompt) (push prompt prompts) t)))
+              (romacs-term-attention-kill))
+            (should (= (length prompts) 2))
+            (should-not (buffer-live-p b-blk))
+            (should-not (cl-find b-blk (romacs-list-shown-rows) :key (lambda (r) (plist-get r :id))))))))))
+
+(ert-deftest romacs-term-attention-kill-confirms-running-not-exited ()
+  "`romacs-term-attention-kill' reuses `romacs-term--kill-query' for running terms."
+  (romacs-term-attention-tests--with-terms
+      ((b-run  "*term-kill-run*"  503)
+       (b-exit "*term-kill-exit*" 504))
+    (set-window-buffer (selected-window) b-run)
+    (romacs-term-attention-list)
+    (let ((list-buf (get-buffer romacs-term-attention-buffer-name))
+          (prompts nil))
+      (with-current-buffer list-buf
+        (cl-letf (((symbol-function 'romacs--term-running-p)
+                   (lambda (sess) (eql sess 503)))
+                  ((symbol-function 'yes-or-no-p)
+                   (lambda (prompt) (push prompt prompts) nil)))
+          ;; Running terminal: declining keeps it alive and listed.
+          (romacs-list-goto b-run)
           (romacs-term-attention-kill)
-          (should-not (buffer-live-p b-blk))
-          (should-not (cl-find b-blk (romacs-list-shown-rows) :key (lambda (r) (plist-get r :id)))))))))
+          (should (= (length prompts) 1))
+          (should (string-search "*term-kill-run*" (car prompts)))
+          (should (buffer-live-p b-run))
+          (should (cl-find b-run (romacs-list-shown-rows) :key (lambda (r) (plist-get r :id))))
+          ;; Exited terminal: killed immediately without prompting.
+          (romacs-list-goto b-exit)
+          (romacs-term-attention-kill)
+          (should (= (length prompts) 1))
+          (should-not (buffer-live-p b-exit))
+          (should-not (cl-find b-exit (romacs-list-shown-rows) :key (lambda (r) (plist-get r :id)))))
+        (cl-letf (((symbol-function 'romacs--term-running-p)
+                   (lambda (sess) (eql sess 503)))
+                  ((symbol-function 'yes-or-no-p)
+                   (lambda (prompt) (push prompt prompts) t)))
+          (romacs-list-goto b-run)
+          (romacs-term-attention-kill)
+          (should (= (length prompts) 2))
+          (should-not (buffer-live-p b-run))
+          (should-not (cl-find b-run (romacs-list-shown-rows) :key (lambda (r) (plist-get r :id)))))))))
 
 (ert-deftest romacs-term-attention-list-updates-on-open-and-kill-buffer ()
   "Opening a terminal adds its row; killing it removes the dead row immediately."

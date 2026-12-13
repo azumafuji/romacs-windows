@@ -1935,12 +1935,27 @@ or a marker object pointing nowhere."
 (defvar calc-multiplication-has-precedence)
 (defun evil--eval-expr (input)
   "Eval INPUT and return stringified result, if of a suitable type.
-If INPUT starts with a number, +, -, or . use `calc-eval' instead."
-  (let* ((calcable-p (string-match-p "\\`[[:space:]]*[0-9+.-]" input))
+Use Calc or Calculator for arithmetic.  Keep Lisp forms like (1- 2)."
+  (let* ((number (string-match-p (rx bos (* space) (or digit (any "+.-"))) input))
+         (lisp (unless number
+                 (condition-case nil (read-from-string input)
+                   (end-of-file (user-error "Incomplete expression")))))
+         ;; Evaluate a Lisp form only if it consumes the whole input.
+         ;; (- 2) * 3 is arithmetic, although (- 2) alone is valid Lisp.
+         (complete (and lisp
+                        (string-match-p
+                         (rx bos (* (or (any " \t\n\r\f") (seq ";" (* nonl)))) eos)
+                         (substring input (cdr lisp)))))
+         (calcable-p (or (not complete)
+                         (and (not (memq (car-safe (car lisp)) '(1+ 1-)))
+                              (string-match-p (rx bos (* space) (+ "(" (* space))
+                                                  (? (any "+-")) (or digit ".")) input))))
          (result (if calcable-p
                      (let ((calc-multiplication-has-precedence nil))
-                       (calc-eval input))
-                   (eval (car (read-from-string input)) t))))
+                       (if (fboundp 'calc-eval) (calc-eval input)
+                         (require 'romacs-calculator)
+                         (romacs-calculator-eval input)))
+                   (eval (car lisp) t))))
     (cond
      ((stringp result) result)
      ((or (numberp result) (symbolp result))

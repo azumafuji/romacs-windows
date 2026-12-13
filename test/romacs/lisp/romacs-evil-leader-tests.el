@@ -160,6 +160,12 @@ Return (TITLE PAGES TEXT)."
     (should (string-search "Start agent" text))
     (should (string-search "Switch agent" text))))
 
+(ert-deftest romacs-evil-leader-dismisses-at-every-depth ()
+  (dolist (key '("C-g" "h C-g" "f C-g" "w C-g" "<escape>" "h <escape>"))
+    (should (eq (keymap-lookup romacs-evil-leader-map key) #'ignore)))
+  (let ((custom (romacs-evil-leader-prefix '("C-g" ("Quit" keyboard-quit)))))
+    (should (eq (keymap-lookup custom "C-g") #'keyboard-quit))))
+
 (ert-deftest romacs-evil-leader-extension-add-entry-and-prefix ()
   (let* ((git-map (copy-keymap romacs-evil-git-map))
          (notes-find (lambda () (interactive) 'note))

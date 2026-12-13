@@ -437,12 +437,12 @@ session, also invoke `notifications-notify'."
   (romacs-term-attention--redraw t))
 
 (defun romacs-term-attention-kill ()
-  "Kill the terminal buffer on the current line and refresh the list."
+  "Kill the terminal buffer on the current line and refresh the list.
+Honors the terminal buffer's kill confirmation when its process is running."
   (interactive nil romacs-term-attention-mode)
   (let ((buf (romacs-term-attention--current-buffer)))
-    (let ((romacs-term--closing t))
-      (kill-buffer buf))
-    (romacs-term-attention--redraw t)))
+    (when (kill-buffer buf)
+      (romacs-term-attention--redraw t))))
 
 (defvar-keymap romacs-term-attention-mode-map
   :doc "Keymap for `romacs-term-attention-mode'."

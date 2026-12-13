@@ -13,6 +13,9 @@
 ;; chat's.  Approval actions keep their explicit control chords so
 ;; yanking never answers a request.  Inline chats, questions and
 ;; other agent views keep their Emacs state and keys.
+;;
+;; Dot repeat never acts on an agent: an action is not recorded, and
+;; keys a repeat replays in a chat or composer never reach one.
 
 ;;; Code:
 
@@ -71,18 +74,24 @@ since leader commands would act on the floating window."
   (let ((romacs-agent-log-navigation-predicate (and evil-local-mode #'always)))
     (romacs-agent-log-refresh-approval-keys)))
 
+(defun romacs-evil-agent--editing-p ()
+  "Return non-nil during an edit or selection that must stay with its owner."
+  (memq evil-state '(visual insert replace)))
+
 (define-minor-mode romacs-evil-agent-chat-mode
   "Vim navigation in a floating agent chat, in Normal state."
   :lighter nil
   (pcase-dolist (`(,hook . ,fn)
                  '((evil-emacs-state-entry-hook . romacs-agent-log-refresh-approval-keys)
+                   (evil-emacs-state-entry-hook . romacs-evil-agent--user-chose-state)
                    (evil-emacs-state-exit-hook . romacs-evil-agent--leaving-emacs)))
     (if romacs-evil-agent-chat-mode (add-hook hook fn nil t) (remove-hook hook fn t)))
   (if romacs-evil-agent-chat-mode
       (progn
         (setq-local romacs-agent-composer-resume-hint romacs-evil-agent--resume-hint
                     romacs-agent-log-navigation-predicate #'romacs-evil-agent--navigating-p)
-        (evil-change-state 'normal))
+        (unless (romacs-evil-agent--editing-p)
+          (evil-change-state 'normal)))
     (kill-local-variable 'romacs-agent-composer-resume-hint)
     (kill-local-variable 'romacs-agent-log-navigation-predicate)
     (romacs-evil-agent--restore-state))
@@ -105,6 +114,9 @@ since leader commands would act on the floating window."
     (if romacs-evil-agent-composer-mode
         (add-hook hook #'romacs-evil-agent--refresh-header nil t)
       (remove-hook hook #'romacs-evil-agent--refresh-header t)))
+  (if romacs-evil-agent-composer-mode
+      (add-hook 'evil-emacs-state-entry-hook #'romacs-evil-agent--user-chose-state nil t)
+    (remove-hook 'evil-emacs-state-entry-hook #'romacs-evil-agent--user-chose-state t))
   (if romacs-evil-agent-composer-mode
       (when (fboundp 'romacs-pane-header-editing-state)
         (setq-local romacs-agent-composer-editing-state-function
@@ -135,13 +147,19 @@ A failure is only reported: it must never stop a state change."
 ;;; Buffers
 
 (defvar romacs-editing-style--prior-state)
-(defvar-local romacs-evil-agent--saved-state nil)
+(defvar-local romacs-evil-agent--saved-state nil
+  "The state and previous state to restore on teardown, or `user'.")
+
+(defun romacs-evil-agent--user-chose-state ()
+  "Leave the chat's state to the user, who chose Emacs state in it."
+  (setq romacs-evil-agent--saved-state 'user))
 
 (defun romacs-evil-agent--restore-state ()
-  "Restore an existing chat's prior state or a new chat's initial state."
+  "Restore an existing chat's prior state or a new chat's initial state,
+unless the user has chosen its state since."
   (let ((saved romacs-evil-agent--saved-state))
     (kill-local-variable 'romacs-evil-agent--saved-state)
-    (when (bound-and-true-p evil-local-mode)
+    (when (and (bound-and-true-p evil-local-mode) (not (eq saved 'user)))
       (evil-change-state (or (car saved) (evil-initial-state-for-buffer)))
       (when saved (setq evil-previous-state (cdr saved))))))
 
@@ -173,17 +191,19 @@ A failure is only reported: the buffer keeps its Emacs keys."
 
 (defun romacs-evil-agent-enable (&optional preserve)
   "Give floating agent chats Vim keys in current and future buffers.
-When PRESERVE is non-nil, remember existing Evil states for teardown."
+PRESERVE names buffers whose Evil states to restore, or t for all."
   (romacs-evil-agent--install-maps)
   (add-hook 'romacs-agent-composer-open-functions #'romacs-evil-agent--composer-opened)
   (add-hook 'after-change-major-mode-hook #'romacs-evil-agent--setup 90)
   (dolist (buffer (buffer-list))
     (with-current-buffer buffer
-      (let ((saved (when (and preserve (bound-and-true-p evil-local-mode))
+      (let ((saved (when (and (or (eq preserve t) (memq buffer preserve))
+                              (bound-and-true-p evil-local-mode))
                      ;; Style setup may have just moved a view to Emacs state.
                      (if-let* ((prior (bound-and-true-p romacs-editing-style--prior-state)))
                          (cons prior nil)
-                       (cons evil-state evil-previous-state)))))
+                       (if (romacs-evil-agent--editing-p) 'user
+                         (cons evil-state evil-previous-state))))))
         (romacs-evil-agent--setup)
         (when (and saved (or romacs-evil-agent-chat-mode romacs-evil-agent-composer-mode))
           (setq romacs-evil-agent--saved-state saved))))))

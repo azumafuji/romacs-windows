@@ -29,6 +29,8 @@
 (require 'romacs-editing-style)
 
 (declare-function romacs-agent-start "romacs-agent" (cwd &optional prompt title provider options known))
+(declare-function evil-local-mode "evil-core" (&optional arg))
+(defvar evil-buffer-regexps)
 (defvar romacs-pane-header)
 (defvar romacs-floater-show-functions)
 (defvar romacs-floater-hide-functions)
@@ -408,9 +410,9 @@ the logo's motion.  The display places it wherever the window scrolls."
   "f" #'find-file
   "o" #'project-switch-project
   "a" #'romacs-agent-start
-  "e" #'romacs-landing-use-emacs
-  "v" #'romacs-landing-use-vim
-  "h" #'romacs-landing-use-hybrid)
+  "E" #'romacs-landing-use-emacs
+  "V" #'romacs-landing-use-vim
+  "H" #'romacs-landing-use-hybrid)
 
 (defvar-keymap romacs-landing-modal-map
   :doc "Keep the workspace leader available while the landing screen has focus."
@@ -459,6 +461,8 @@ the logo's motion.  The display places it wherever the window scrolls."
   "Put the logo and its controls at the top of the current buffer, the
 startup screen, whose keymap becomes the parent of `romacs-landing-map';
 then run `romacs-landing-hook'."
+  (setq-local evil-buffer-regexps '(("")))
+  (when (bound-and-true-p evil-local-mode) (evil-local-mode -1))
   (buffer-disable-undo)
   (setq romacs-landing--parent (current-local-map))
   (use-local-map (romacs-landing--home-keymap))

@@ -42,6 +42,8 @@ OPTS are passed to `keymap-popup-attach'."
             (keymap-set map key (if (eq (cadr entry) :keymap)
                                     (nth 2 entry)
                                   (cadr entry))))))))
+    (unless (keymap-lookup map "C-g")
+      (keymap-set map "C-g" #'ignore))
     (keymap-set map "<escape>" #'ignore)
     (apply #'keymap-popup-attach map bindings opts)))
 

@@ -6,6 +6,7 @@
 (require 'ert)
 (require 'romacs-bundled-autoloads)
 (require 'romacs-editing-style)
+(declare-function romacs-evil-lookup "romacs-evil-defaults" ())
 
 (defun romacs-editing-style-tests--ensure-gui-loadup ()
   "Load `romacs-gui-loadup' definitions without running interactive startup."
@@ -265,7 +266,9 @@ Return captured warnings as a list of (TYPE MESSAGE)."
           (evil-normal-state)
           (should (eq (key-binding " wv") 'split-window-right))
           (should (eq (evil-initial-state 'romacs-agent-composer-mode) 'emacs))
-          (should (evil-disabled-buffer-p "*Romacs*")))
+          (should (eq evil-lookup-func #'romacs-evil-lookup))
+          (should (eq evil-redo-function #'undo-redo))
+          (should-not (evil-disabled-buffer-p "*Romacs*")))
       (romacs-set-editing-style 'emacs))
     (should-not evil-mode)
     (should-not (key-binding " fs"))))
@@ -325,6 +328,201 @@ Return captured warnings as a list of (TYPE MESSAGE)."
        (should (eq (romacs-save-editing-style 'emacs) 'emacs))
        (should (equal (romacs-editing-style-tests--read-raw pref) "emacs\n"))
        (should-not evil-mode)))))
+
+(ert-deftest romacs-editing-style-vim-keeps-buffer-local-evil ()
+  (require 'evil)
+  (should-not evil-mode)
+  (let ((local (generate-new-buffer "Local Evil"))
+        (plain (generate-new-buffer "No Evil")))
+    (romacs-editing-style-tests--call-with-env
+     (lambda (_dir)
+       (unwind-protect
+           (progn
+             (with-current-buffer plain (text-mode))
+             (with-current-buffer local
+               (text-mode)
+               (insert "abc")
+               (evil-local-mode 1)
+               (evil-insert-state)
+               (setq evil-previous-state 'replace)
+               (set-marker (mark-marker) 2)
+               (setq mark-active nil))
+             (romacs-set-editing-style 'vim)
+             (should evil-mode)
+             (with-current-buffer plain (should evil-local-mode))
+             (with-current-buffer local
+               (should (eq evil-state 'insert))
+               (should (eq evil-previous-state 'replace))
+               (should (= (point) 4))
+               (should (= (mark t) 2))
+               (should-not mark-active)
+               (evil-emacs-state)
+               (activate-mark))
+             (romacs-set-editing-style 'emacs)
+             (should-not evil-mode)
+             (with-current-buffer plain (should-not evil-local-mode))
+             (with-current-buffer local
+               (should evil-local-mode)
+               (should (eq evil-state 'emacs))
+               (should (eq evil-previous-state 'insert))
+               (should (= (point) 4))
+               (should (= (mark t) 2))
+               (should mark-active)))
+         (kill-buffer local)
+         (kill-buffer plain))))))
+
+(ert-deftest romacs-editing-style-vim-keeps-buffer-local-visual-selection ()
+  (require 'evil)
+  (should-not evil-mode)
+  (let ((local (generate-new-buffer "Local Visual"))
+        (plain (generate-new-buffer "Other pane"))
+        (windows (current-window-configuration)))
+    (romacs-editing-style-tests--call-with-env
+     (lambda (_dir)
+       (unwind-protect
+           (let ((pane (selected-window))
+                 (other (split-window)))
+             (with-current-buffer plain (text-mode))
+             (set-window-buffer other plain)
+             (switch-to-buffer local)
+             (text-mode)
+             (insert "one\ntwo\nthree\n")
+             (goto-char (point-min))
+             (evil-local-mode 1)
+             (execute-kbd-macro "Vj")
+             (let ((selection (list (point) (mark t) evil-visual-selection
+                                    (region-beginning) (region-end))))
+               (dolist (style '(vim emacs))
+                 (select-window other)
+                 (romacs-set-editing-style style)
+                 (select-window pane)
+                 (should (eq evil-state 'visual))
+                 (should (equal (list (point) (mark t) evil-visual-selection
+                                      (region-beginning) (region-end))
+                                selection)))
+               (execute-kbd-macro "y")
+               (should (equal (current-kill 0) "one\ntwo\n"))
+               (should (eq evil-state 'normal))))
+         (set-window-configuration windows)
+         (kill-buffer local)
+         (kill-buffer plain))))))
+
+(defun romacs-editing-style-tests--counted-insert (local &optional hooks)
+  "Switch from another pane with a pending counted insert, optionally LOCAL."
+  (require 'evil)
+  (should-not evil-mode)
+  (save-window-excursion
+    (with-temp-buffer
+      (let ((other-buffer (current-buffer))
+            (other (split-window))
+            (pane (selected-window)))
+        (set-window-buffer other other-buffer)
+        (with-temp-buffer
+          (switch-to-buffer (current-buffer))
+          (text-mode)
+          (if local (evil-local-mode 1) (romacs-set-editing-style 'vim))
+          (execute-kbd-macro "3iX")
+          (select-window other)
+          (when hooks
+            (add-hook 'evil-insert-state-exit-hook #'ignore nil t))
+          (dolist (style (if local '(vim hybrid emacs) '(emacs)))
+            (romacs-set-editing-style style)
+            (should (equal (buffer-string) "")))
+          (select-window pane)
+          (should (equal (buffer-string) "X"))
+          (when local
+            (should (eq evil-state 'insert))
+            (execute-kbd-macro (kbd "Y <escape>"))
+            (should (equal (buffer-string) "XYXYXY"))))))))
+
+(ert-deftest romacs-editing-style-vim-independent-counted-insert ()
+  (romacs-editing-style-tests--call-with-env
+   (lambda (_dir) (romacs-editing-style-tests--counted-insert t))))
+
+(ert-deftest romacs-editing-style-vim-disable-never-replays-in-another-pane ()
+  (romacs-editing-style-tests--call-with-env
+   (lambda (_dir) (romacs-editing-style-tests--counted-insert nil))))
+
+(ert-deftest romacs-editing-style-vim-disable-from-pane-with-local-hooks ()
+  (romacs-editing-style-tests--call-with-env
+   (lambda (_dir) (romacs-editing-style-tests--counted-insert nil t))))
+
+(ert-deftest romacs-editing-style-vim-failed-save-keeps-live-states ()
+  (romacs-editing-style-tests--call-with-env
+   (lambda (dir)
+     (make-directory dir t)
+     (let ((pref (expand-file-name "editing-style" dir))
+           (insert (generate-new-buffer "Insert pane"))
+           (motion (generate-new-buffer "Motion pane"))
+           (disabled 0))
+       (unwind-protect
+           (progn
+             (romacs-save-editing-style 'vim)
+             (with-current-buffer insert (text-mode) (evil-insert-state))
+             (with-current-buffer motion (text-mode) (evil-motion-state))
+             (let ((disable (symbol-function 'romacs-editing-style--disable)))
+               (cl-letf (((symbol-function 'romacs-editing-style--disable)
+                          (lambda () (cl-incf disabled) (funcall disable))))
+                 (cl-letf (((symbol-function 'rename-file)
+                            (lambda (&rest _) (error "Simulated rename failure"))))
+                   (should-error (romacs-save-editing-style 'emacs)))
+                 (unless (zerop (user-uid))
+                   (set-file-modes dir #o500)
+                   (unwind-protect
+                       (should-error (romacs-save-editing-style 'emacs) :type 'file-error)
+                     (set-file-modes dir #o700)))))
+             (should (zerop disabled))
+             (should (eq romacs-editing-style 'vim))
+             (should evil-mode)
+             (with-current-buffer insert (should (eq evil-state 'insert)))
+             (with-current-buffer motion (should (eq evil-state 'motion)))
+             (should (equal (romacs-editing-style-tests--read-raw pref) "vim\n"))
+             (should-not (directory-files dir nil "\\`\\.editing-style-")))
+         (kill-buffer insert)
+         (kill-buffer motion))))))
+
+;; Activation precedes the write only when no modal style is live; Emacs
+;; teardown follows the write, so its failure leaves the new preference.
+(ert-deftest romacs-editing-style-vim-failed-activation-keeps-preference ()
+  (require 'romacs-evil-views)
+  (let ((local (generate-new-buffer "Local Evil"))
+        (plain (generate-new-buffer "No Evil")))
+    (romacs-editing-style-tests--call-with-env
+     (lambda (dir)
+       (make-directory dir t)
+       (let ((pref (expand-file-name "editing-style" dir)))
+         (unwind-protect
+             (progn
+               (with-current-buffer plain (text-mode))
+               (with-current-buffer local
+                 (text-mode)
+                 (evil-local-mode 1)
+                 (evil-insert-state)
+                 (setq evil-previous-state 'replace))
+               (cl-letf (((symbol-function 'romacs-evil-views-enable)
+                          (lambda (_) (error "Simulated activation failure"))))
+                 (should-error (romacs-save-editing-style 'vim))
+                 (should-not (file-exists-p pref))
+                 (write-region "emacs\n" nil pref nil 'silent)
+                 (should-error (romacs-save-editing-style 'hybrid))
+                 (should (equal (romacs-editing-style-tests--read-raw pref) "emacs\n")))
+               (should (eq romacs-editing-style 'emacs))
+               (should-not romacs-editing-style--saved)
+               (should-not evil-mode)
+               (with-current-buffer plain (should-not evil-local-mode))
+               (with-current-buffer local
+                 (should evil-local-mode)
+                 (should (eq evil-state 'insert))
+                 (should (eq evil-previous-state 'replace)))
+               (romacs-save-editing-style 'vim)
+               (cl-letf (((symbol-function 'romacs-editing-style--disable)
+                          (lambda () (error "Simulated teardown failure"))))
+                 (should-error (romacs-save-editing-style 'emacs)))
+               (should (eq romacs-editing-style 'vim))
+               (should (equal (romacs-editing-style-tests--read-raw pref) "emacs\n"))
+               (should-not (directory-files dir nil "\\`\\.editing-style-")))
+           (kill-buffer local)
+           (kill-buffer plain)))))))
 
 (ert-deftest romacs-editing-style-vim-startup-activates-persisted-modal-and-init-overrides ()
   (romacs-editing-style-tests--call-with-env
