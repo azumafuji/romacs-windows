@@ -1940,12 +1940,14 @@ Use Calc or Calculator for arithmetic.  Keep Lisp forms like (1- 2)."
          (lisp (unless number
                  (condition-case nil (read-from-string input)
                    (end-of-file (user-error "Incomplete expression")))))
-         ;; (1- 2) is Lisp, but (1- 2) * 3 is arithmetic.
-         (call (and (memq (car-safe (car lisp)) '(1+ 1-))
-                    (string-match-p (rx bos (* (or (any " \t\n\r\f") (seq ";" (* nonl)))) eos)
-                                    (substring input (cdr lisp)))))
-         (calcable-p (or number
-                         (and (not call)
+         ;; Evaluate a Lisp form only if it consumes the whole input.
+         ;; (- 2) * 3 is arithmetic, although (- 2) alone is valid Lisp.
+         (complete (and lisp
+                        (string-match-p
+                         (rx bos (* (or (any " \t\n\r\f") (seq ";" (* nonl)))) eos)
+                         (substring input (cdr lisp)))))
+         (calcable-p (or (not complete)
+                         (and (not (memq (car-safe (car lisp)) '(1+ 1-)))
                               (string-match-p (rx bos (* space) (+ "(" (* space))
                                                   (? (any "+-")) (or digit ".")) input))))
          (result (if calcable-p

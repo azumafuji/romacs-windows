@@ -42,6 +42,11 @@
       (/ x y)
     (/ (float x) y)))
 
+(defun romacs-calculator--remainder (x y)
+  "Return the remainder with the sign of X, keeping fractional operands."
+  (when (zerop y) (user-error "Division by zero"))
+  (mod x (if (< x 0) (- (abs y)) (abs y))))
+
 (defun romacs-calculator--operation ()
   (cond
    ((eq (char-after) ?\))
@@ -52,9 +57,11 @@
    ((looking-at "[-+*/%^]")
     (let ((op (romacs-calculator--operator (match-string 0) 2)))
       (unless (eq (char-after) ?^) (calculator-reduce-stack (calculator-op-prec op)))
-      (when (eq (char-after) ?/)
+      (when (memq (char-after) '(?/ ?%))
         (setq op (copy-sequence op))
-        (setf (nth 2 op) 'romacs-calculator--divide))
+        (setf (nth 2 op) (if (eq (char-after) ?/)
+                             'romacs-calculator--divide
+                           'romacs-calculator--remainder)))
       (push op calculator-stack)))
    (t (user-error "Expected an operator at column %d" (current-column))))
   (forward-char))
