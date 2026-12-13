@@ -290,11 +290,38 @@ spaces displayed as one stretch to TARGET."
       (when out (push "" out))
       (dolist (line lines) (push line out)))))
 
+(defun romacs-grid--key-stop (line)
+  "Return the first alignment stop on LINE, or nil for headings."
+  (when-let* ((pos (text-property-not-all 0 (length line) 'romacs-grid-align nil line)))
+    (get-text-property pos 'romacs-grid-align line)))
+
+(defun romacs-grid--shift-key (line stop)
+  "Right-align LINE's key at STOP, leaving unmarked lines alone."
+  (if-let* ((old (romacs-grid--key-stop line))
+            ((< old stop)))
+      (let* ((out (concat (make-string (- stop old) ?\s) line))
+             (pos (text-property-not-all 0 (length out) 'romacs-grid-align nil out))
+             (end (next-single-property-change pos 'romacs-grid-align out (length out))))
+        (put-text-property pos end 'romacs-grid-align stop out)
+        out)
+    line))
+
+(defun romacs-grid--stack (blocks width)
+  "Share a key column across stacked BLOCKS when all labels fit WIDTH."
+  (let ((lines (romacs-grid--spaced blocks)))
+    (when (cdr blocks)
+      (let ((stop 0) (room width))
+        (dolist (line lines)
+          (when-let* ((at (romacs-grid--key-stop line)))
+            (setq stop (max stop at)
+                  room (min room (+ at (- width (string-width line)))))))
+        (when (and (> stop 0) (<= stop room))
+          (setq lines (mapcar (lambda (line) (romacs-grid--shift-key line stop)) lines)))))
+    (vconcat lines)))
+
 (defun romacs-grid--band-lines (band widths)
   "BAND's lines, its columns WIDTHS wide, `romacs-grid-gap' apart."
-  (let* ((columns (mapcar (lambda (column)
-                            (vconcat (romacs-grid--spaced column)))
-                          band))
+  (let* ((columns (cl-mapcar #'romacs-grid--stack band widths))
          (height (apply #'max 0 (mapcar #'length columns))))
     (cl-loop for row below height
              collect (let ((x 0) (line ""))

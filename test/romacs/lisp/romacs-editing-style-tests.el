@@ -183,7 +183,7 @@ Return captured warnings as a list of (TYPE MESSAGE)."
 
 (ert-deftest romacs-editing-style-leader-has-live-prefixes ()
   (require 'romacs-evil-leader)
-  (dolist (binding '((" " . execute-extended-command) ("m" . romacs-mode-menu)
+  (dolist (binding '((":" . execute-extended-command) ("m" . romacs-mode-menu)
                      ("ff" . find-file) ("fs" . save-buffer)
                      ("bb" . switch-to-buffer) ("wv" . split-window-right)
                      ("pf" . project-find-file) ("gs" . vc-status)
@@ -196,6 +196,43 @@ Return captured warnings as a list of (TYPE MESSAGE)."
   (should (equal (keymap-popup-command-description romacs-evil-window-map
                                                   'split-window-right)
                  "Split right")))
+
+(ert-deftest romacs-editing-style-prompts-use-the-same-names ()
+  (dolist (entry '(("Enlightened (Emacs)" . emacs) ("Evil (Vim)" . vim) ("Hybrid" . hybrid)))
+    (let ((romacs-editing-style (cdr entry)))
+      (cl-letf (((symbol-function 'completing-read)
+                 (lambda (_ choices _pred match _initial _history current)
+                   (should match)
+                   (should (assoc (car entry) choices))
+                   (should (equal current (car entry)))
+                   current)))
+        (should (eq (romacs-editing-style--choose) (cdr entry)))))))
+
+(ert-deftest romacs-editing-style-vim-leader-follows-state-and-respects-existing-evil ()
+  (require 'evil)
+  (with-temp-buffer
+    (rename-buffer (generate-new-buffer-name "Modal states"))
+    (switch-to-buffer (current-buffer))
+    (text-mode)
+    (unwind-protect
+        (progn
+          (evil-mode 1)
+          (evil-motion-state)
+          (let ((previous (key-binding " ")))
+            (romacs-set-editing-style 'vim)
+            (should (eq (key-binding " ff") 'find-file))
+            (evil-visual-state)
+            (should (eq (key-binding " :") 'execute-extended-command))
+            (evil-insert-state)
+            (should (eq (key-binding " ") 'self-insert-command))
+            (evil-emacs-state)
+            (should (eq (key-binding " ") 'self-insert-command))
+            (evil-motion-state)
+            (romacs-set-editing-style 'emacs)
+            (should evil-mode)
+            (should (eq (key-binding " ") previous))))
+      (romacs-set-editing-style 'emacs)
+      (evil-mode -1))))
 
 (ert-deftest romacs-editing-style-vim-and-hybrid ()
   (dolist (name '("evil" "goto-chg"))

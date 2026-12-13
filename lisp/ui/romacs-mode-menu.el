@@ -285,9 +285,9 @@ Returns records (KEY-STR LABEL PREFIX-P BUCKET BINDING)."
   "Return the universal dismiss key (`C-g') for fallback menus."
   "C-g")
 
-(defun romacs-mode-menu--fallback-keymap ()
-  "Build a grouped `keymap-popup' keymap from the current buffer's local map."
-  (let* ((local (or (current-local-map) (current-global-map)))
+(defun romacs-mode-menu--fallback-keymap (&optional map)
+  "Build a grouped menu from MAP or the current buffer's local map."
+  (let* ((local (or map (current-local-map) (current-global-map)))
          (entries (romacs-mode-menu--collect-entries local))
          (specs (append (romacs-mode-menu--bucket-specs entries 'actions "Actions")
                         (romacs-mode-menu--bucket-specs entries 'mode "Mode (C-c)")
@@ -338,15 +338,28 @@ Returns records (KEY-STR LABEL PREFIX-P BUCKET BINDING)."
       (keymap-popup (symbol-value resolved)) t)
      ((commandp resolved) (call-interactively resolved) t)
      ((functionp resolved)
-      (let ((res (funcall resolved)))
-        (when (keymapp res) (keymap-popup res)))
-      t))))
+      (when-let* ((map (funcall resolved))
+                  ((keymapp map)))
+        (keymap-popup map)
+        t)))))
 
 (defun romacs-mode-menu--local-annotated-p (map)
   "Return non-nil when keymap MAP carries `keymap-popup' descriptions."
   (and (keymapp map)
        (keymap-popup--descriptions-present-p
         (keymap-popup--collect-descriptions map))))
+
+(defun romacs-mode-menu-major-keymap (overlay)
+  "Return the current mode's menu with OVERLAY bindings taking precedence.
+Use the registered major-mode map or the local map.  Group unannotated
+local bindings after applying OVERLAY so the labels reflect the view."
+  (let* ((target (romacs-mode-menu--registered-major))
+         (registered (and target (romacs-mode-menu--target-keymap target)))
+         (map (make-composed-keymap overlay (or registered (current-local-map)))))
+    (cond (registered map)
+          (target nil)
+          ((romacs-mode-menu--local-annotated-p map) map)
+          (t (romacs-mode-menu--fallback-keymap map)))))
 
 ;;;###autoload
 (defun romacs-mode-menu ()
@@ -603,7 +616,7 @@ live replacements for any curated entry shadowed by a different command."
          (hint (concat (propertize (substitute-command-keys "\\[keyboard-quit]")
                                    'face 'keymap-popup-key)
                        "  " (propertize "Dismiss" 'face 'romacs-popup-also)))
-         (width (max body-width (+ (string-width left) 3 (string-width hint))))
+         (width (max body-width (+ (string-width left) 7 (string-width hint))))
          (gap (propertize (make-string (max 2 (- width (string-width left) (string-width hint))) ?\s)
                           'display `(space :align-to (- right ,(1+ (string-width hint))))))
          (rule (if (display-graphic-p)
@@ -622,7 +635,7 @@ live replacements for any curated entry shadowed by a different command."
          (footer (when can-page
                    (concat (propertize (format "  %d/%d · " (1+ index) count) 'face 'romacs-popup-also)
                            (propertize (key-description (vector help-char)) 'face 'keymap-popup-key)
-                           (propertize (if (< (1+ index) count) " more bindings" " curated")
+                           (propertize (if (< (1+ index) count) " next" " first")
                                        'face 'romacs-popup-also)))))
     (concat header (if (display-graphic-p) "\n" "\n\n") (string-join page "\n")
             (if footer (concat "\n\n" footer) ""))))

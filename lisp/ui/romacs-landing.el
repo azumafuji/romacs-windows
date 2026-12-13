@@ -16,13 +16,17 @@
 ;; vector.  Elsewhere the render thread sweeps light across the braille
 ;; letters.  Either way no Lisp runs per frame.  Where motion is off
 ;; (`romacs-animation', `romacs-animate-motion-p') it stands still, on a
-;; GPU in its posed, lit still frame.  The style picker changes the
-;; ribbons' colour without restarting the motion or switching bindings
-;; until the user saves their choice.
+;; GPU in its posed, lit still frame.  Under the logo the two main
+;; editing styles, Enlightened (Emacs) and Evil (Vim), sit side by side;
+;; choosing one opens the style picker on it, which also offers Hybrid.
+;; The picker changes the ribbons' colour without restarting the motion
+;; or switching bindings until the user saves their choice.
 
 ;;; Code:
 
+(require 'keymap-popup)
 (require 'romacs-animate)
+(require 'romacs-ui-faces)
 (require 'romacs-key-hint)
 (require 'button)
 (require 'romacs-editing-style)
@@ -43,7 +47,7 @@ at each.")
 
 (defface romacs-landing-emacs '((t :inherit romacs-landing-mark))
   "Light and selection for Emacs editing." :group 'romacs-faces)
-(defface romacs-landing-vim '((t :inherit success))
+(defface romacs-landing-vim '((t :inherit romacs-ui-hue-4))
   "Light and selection for Vim editing." :group 'romacs-faces)
 (defface romacs-landing-hybrid '((t :inherit font-lock-keyword-face))
   "Light and selection for hybrid editing." :group 'romacs-faces)
@@ -51,15 +55,37 @@ at each.")
   "Highlighted editing style." :group 'romacs-faces)
 
 (defconst romacs-landing--styles
-  '((emacs "Emacs" romacs-landing-emacs "Traditional Emacs keybindings")
-    (vim "Vim (Evil)" romacs-landing-vim "Vim editing with a leader menu")
-    (hybrid "Hybrid" romacs-landing-hybrid "Vim navigation, Emacs insert keys")))
+  '((emacs "Emacs" romacs-landing-emacs)
+    (vim "Vim" romacs-landing-vim)
+    (hybrid "Hybrid" romacs-landing-hybrid))
+  "Style, compact label and ribbon face in preview order.")
 
+(defvar-local romacs-landing--showing-keys nil)
 (defvar-local romacs-landing--preview nil)
 (defvar-local romacs-landing--home-map nil)
 
 (defun romacs-landing--style ()
   (assq (or romacs-landing--preview romacs-editing-style) romacs-landing--styles))
+
+(defun romacs-landing--label (style short)
+  "Return STYLE's display name, using the compact label when SHORT."
+  (if short (cadr style) (car (rassq (car style) romacs-editing-style-names))))
+
+(defun romacs-landing--describe (value width)
+  "Describe editing style VALUE with a live key hint that fits WIDTH."
+  (let* ((text
+          (pcase value
+            ('emacs (romacs-key-hint "\\[execute-extended-command] runs any command"))
+            ('vim
+             (if-let* ((key (where-is-internal 'romacs-evil-leader (list romacs-evil-prefix-map) t))
+                       (hint (propertize (romacs-key-hint-description key) 'face 'help-key-binding))
+                       (full (concat "In files, " hint " opens the leader menu in Normal state")))
+                 (if (<= (string-width full) width) full (concat hint " leader in files"))
+               "Vim modes and motions"))
+            (_ (if (< width 40) "Vim + Emacs insert keys" "Vim motions, Emacs keys while inserting"))))
+         (line (copy-sequence text)))
+    (add-face-text-property 0 (length line) 'romacs-landing-word t line)
+    line))
 
 (defun romacs-landing--center (text width)
   (let ((line (truncate-string-to-width text width nil nil "…")))
@@ -77,52 +103,69 @@ at each.")
     (make-text-button hint nil 'action (lambda (_) (call-interactively command))
                       'keymap romacs-landing--button-map 'follow-link t 'help-echo label)))
 
+(defun romacs-landing--tab (style compact selected)
+  "STYLE as a button that previews it, highlighted if SELECTED, its name
+short if COMPACT.  On home, mark the active style with a dot."
+  (let* ((active (and (not romacs-landing--preview) (eq (car style) romacs-editing-style)))
+         (pad (if compact " " "  "))
+         (label (concat pad (when active "● ") (romacs-landing--label style compact) pad)))
+    (make-text-button
+     (propertize label 'face (if selected (list 'romacs-landing-choice (nth 2 style))
+                               'romacs-landing-word))
+     nil 'action (lambda (_) (romacs-landing--select (car style)))
+     'keymap romacs-landing--button-map 'follow-link t
+     'help-echo (concat "Preview " (romacs-landing--label style nil)))))
+
+(defun romacs-landing--tabs (styles selected width)
+  "STYLES as tabs with SELECTED highlighted, full names or else short ones,
+whichever fits in WIDTH, or nil when neither does."
+  (seq-find (lambda (row) (<= (string-width row) width))
+            (mapcar (lambda (compact)
+                      (mapconcat (lambda (style) (romacs-landing--tab style compact (eq style selected)))
+                                 styles (if compact " " "  ")))
+                    '(nil t))))
+
 (defun romacs-landing--home (width)
-  (let* ((style (romacs-landing--style))
-         (title (if (< width 32) "Style" "Editing style"))
-         (badge (propertize (concat "  " (nth 1 style) "  › ")
-                            'face (list 'romacs-landing-choice (nth 2 style))))
-         (motion (if (romacs-animate-paused-p 'romacs-landing) "resume" "pause")))
-    (list (romacs-landing--action 'romacs-landing-edit-style title 'romacs-landing-word
-                                  (concat "   " badge))
+  (let* ((active (assq romacs-editing-style romacs-landing--styles))
+         (shown (seq-filter (lambda (style) (or (not (eq (car style) 'hybrid)) (eq style active)))
+                            romacs-landing--styles))
+         (title (if (< width 32) "Style" "Editing style")))
+    (list (romacs-landing--action 'romacs-landing-edit-style title 'romacs-landing-word)
+          ""
+          (or (romacs-landing--tabs shown active width) (romacs-landing--tab active t t))
+          ""
+          (romacs-landing--describe romacs-editing-style width)
           ""
           (romacs-key-hints
-           `((romacs-startup-screen-close . "close") (help-with-tutorial . "tutorial")
-             (romacs-landing-pause . ,motion) (romacs-landing-restart . "restart"))
-           'shadow width "   "))))
-
-(defun romacs-landing--tab (style compact)
-  (pcase-let ((`(,value ,name ,face ,_) style))
-    (let ((selected (eq value romacs-landing--preview)))
-      (make-text-button
-       (propertize (concat (unless compact "  ")
-                           (if (eq value romacs-editing-style) "● " "  ") name
-                           (if compact " " "   "))
-                   'face (if selected (list 'romacs-landing-choice face) 'romacs-landing-word))
-       nil 'action (lambda (_) (romacs-landing--select value))
-       'keymap romacs-landing--button-map 'follow-link t 'help-echo (concat "Preview " name)))))
+           `((romacs-mode-menu . "show keys") (romacs-startup-screen-close . "close")
+             (help-with-tutorial . "tutorial")
+             (romacs-landing-pause . ,(romacs-key-hint-label 'romacs-landing-pause))
+             (romacs-landing-restart . "restart"))
+           'default width "   "))))
 
 (defun romacs-landing--picker (width)
   (let* ((style (romacs-landing--style))
-         (compact (< width 48))
-         (choices (mapconcat (lambda (item) (romacs-landing--tab item compact))
-                             romacs-landing--styles (if compact " " "  ")))
+         (choices (romacs-landing--tabs romacs-landing--styles style width))
          (apply-style (romacs-landing--action 'romacs-landing-apply "save" 'romacs-landing-word))
-         (cancel (romacs-landing--action 'romacs-landing-cancel "cancel" 'shadow))
+         (cancel (romacs-landing--action 'romacs-landing-cancel "cancel" 'default))
          (actions (concat apply-style (if (< width 36) " " "   ") cancel))
-         (cycle (romacs-key-hints '((romacs-landing-next . "next")) 'shadow))
-         (single (> (string-width choices) width))
-         (stack (> (+ (string-width cycle) (string-width actions) 3) width)))
-    (list (propertize (if single
-                          (concat "● " (nth 1 (assq romacs-editing-style romacs-landing--styles))
-                                  " active")
-                        "Editing style") 'face 'romacs-landing-word)
+         (cycle (romacs-key-hints '((romacs-landing-next . "next")) 'default))
+         (row (concat cycle "   " actions))
+         (room (- width (string-width row)))
+         (help (romacs-key-hints '((romacs-mode-menu . "show keys")) 'default (max 0 (- room 3)))))
+    (list (propertize (concat (when (>= width 36) "Editing style   ")
+                              "● " (romacs-landing--label
+                                    (assq romacs-editing-style romacs-landing--styles) t)
+                              " active")
+                      'face 'romacs-landing-word)
           ""
-          (if single (romacs-landing--tab style t) choices)
+          (or choices (romacs-landing--tab style t t))
           ""
-          (propertize (nth 3 style) 'face 'romacs-landing-word)
-          (if stack cycle "")
-          (if stack actions (concat cycle "   " actions)))))
+          (romacs-landing--describe (car style) width)
+          (if (< room 0) cycle "")
+          (cond ((< room 0) actions)
+                ((string-empty-p help) row)
+                (t (concat help "   " row))))))
 
 (defun romacs-landing--controls (width height)
   (let* ((lines (if romacs-landing--preview
@@ -217,16 +260,29 @@ frame that shows it (romacs-animate)."
       (let* ((cols (max 1 (min 400 (1- (apply #'min (mapcar #'window-body-width windows))))))
              (height (floor (apply #'min (mapcar (lambda (w) (window-body-height w t)) windows))
                             (default-line-height)))
-             (controls (romacs-landing--controls cols height))
+             (controls (unless romacs-landing--showing-keys
+                         (romacs-landing--controls cols height)))
              ;; Leave room for the larger picker even when closed.  On tall
              ;; frames reserve a little more for leading and font scaling.
              (reserve (if (< height 16) 6 (+ 9 (/ height 24))))
-             (rows (max 1 (min 200 (- height reserve))))
+             ;; Narrow menus stack their two groups in one column.
+             (menu (if romacs-landing--showing-keys (if (< cols 48) 14 10) 0))
+             (rows (max 1 (min 200 (- height (max menu reserve)))))
              (aspect (max 0.05 (min 2.0 (/ (float (frame-char-width)) (frame-char-height))))))
         (setq romacs-landing--drawn (list cols rows aspect romacs-editing-style))
         (romacs-landing--replace
          (concat (romacs--logo-frame cols rows aspect)
                  (if (< height 16) "\n" "\n\n") controls))))))
+
+(defun romacs-landing--open-keys ()
+  "Leave the space below the logo clear for the floating menu."
+  (setq romacs-landing--showing-keys t)
+  (romacs-animate-redraw 'romacs-landing))
+
+(defun romacs-landing--close-keys ()
+  "Restore the landing controls after the keys menu closes."
+  (setq romacs-landing--showing-keys nil)
+  (romacs-animate-redraw 'romacs-landing))
 
 (defun romacs-landing--refresh-style ()
   "Reflect changes made outside the picker, including via the command menu."
@@ -268,6 +324,40 @@ the logo's motion.  The display places it wherever the window scrolls."
     map)
   "The logo's keys in *Romacs*, over the startup screen's.")
 
+(keymap-popup-annotate romacs-landing-style-map
+  :description (lambda ()
+                 (let ((style (romacs-landing--style)))
+                   (if (eq (car style) romacs-editing-style)
+                       (concat "Style · " (cadr style))
+                     (concat (cadr (assq romacs-editing-style romacs-landing--styles))
+                             " → " (cadr style)))))
+  :persistent nil
+  :exit-key "C-g"
+  :group "Preview"
+  romacs-landing-next "Next style"
+  romacs-landing-previous "Previous style"
+  :group "Choice"
+  romacs-landing-apply "Save style"
+  romacs-landing-cancel "Cancel")
+
+(defun romacs-landing--home-keymap (parent)
+  "Describe the landing commands together with the startup keys in PARENT."
+  (let ((map (make-sparse-keymap)))
+    (set-keymap-parent map (make-composed-keymap romacs-landing-map parent))
+    (keymap-popup-annotate map
+      :description (lambda () (concat "Romacs · " (cadr (romacs-landing--style))))
+      :exit-key "C-g"
+      :persistent nil
+      :group ("Welcome" :if (lambda () (not romacs-landing--preview)))
+      romacs-landing-edit-style "Editing style"
+      help-with-tutorial "Tutorial"
+      romacs-startup-screen-close "Close"
+      :group ("Animation" :if (lambda () (not romacs-landing--preview)))
+      romacs-landing-pause (lambda () (if (romacs-animate-paused-p 'romacs-landing)
+                                         "Resume" "Pause"))
+      romacs-landing-restart "Restart")
+    map))
+
 (defun romacs-landing--command-p (_symbol buffer)
   "Whether BUFFER shows the logo these commands act on."
   (buffer-local-value 'romacs-landing--end buffer))
@@ -283,7 +373,7 @@ the logo's motion.  The display places it wherever the window scrolls."
 startup screen, whose keymap becomes the parent of `romacs-landing-map';
 then run `romacs-landing-hook'."
   (buffer-disable-undo)
-  (setq romacs-landing--home-map (make-composed-keymap romacs-landing-map (current-local-map)))
+  (setq romacs-landing--home-map (romacs-landing--home-keymap (current-local-map)))
   (use-local-map romacs-landing--home-map)
   (let ((inhibit-read-only t))
     (goto-char (point-min))
@@ -291,6 +381,8 @@ then run `romacs-landing-hook'."
     (insert "\n\n")
     (set-buffer-modified-p nil))
   (setq cursor-type nil)
+  (add-hook 'keymap-popup-open-hook #'romacs-landing--open-keys 90 t)
+  (add-hook 'keymap-popup-exit-hook #'romacs-landing--close-keys nil t)
   (add-hook 'post-command-hook #'romacs-landing--refresh-style nil t)
   (romacs-animate-start 'romacs-landing (current-buffer) 25 #'romacs-landing--frame
                         #'romacs-landing--element)
