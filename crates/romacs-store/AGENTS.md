@@ -9,7 +9,7 @@ data, edited by serializable ops and transactions.
   VM roots while a copy lives; `Value` says when the store clones one.
 - A Lisp marker or overlay is a handle to an `AnchorId`. The VM keeps the
   handle; the position lives here.
-- Readers (snapshots, `Shown`) never mutate a node; a write copies its path.
+- Readers (snapshots) never mutate a node; a write copies its path.
 
 ## Contracts
 
