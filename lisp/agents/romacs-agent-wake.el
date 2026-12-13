@@ -14,6 +14,7 @@
 (require 'romacs-agent)
 (require 'romacs-agent-summary)
 (require 'romacs-agent-incoming)
+(autoload 'romacs-agent-settle-delivered "romacs-agent-settle")
 
 (defun romacs-agent-tools--woken-file (session)
   (expand-file-name "woken" (romacs-agent-dir session)))
@@ -381,6 +382,12 @@ which the chat reads."
             (append (mapcar (lambda (end) (romacs-agent-tools--wake-message (summary (car end)) (cdr end))) ends)
                     (mapcar (lambda (copy) (romacs-agent-tools--copy-message (car copy) (cdr copy))) copies))))))
 
+(defun romacs-agent-tools--delivered-ends (parent ends)
+  "Record the ENDS written to PARENT before retiring successful tasks."
+  (dolist (end ends)
+    (romacs-agent-tools--mark-woken (car end) (cadr end))
+    (romacs-agent-settle-delivered (car end) (cadr end) parent)))
+
 (defun romacs-agent-tools--flush (parent)
   "Wake PARENT with the ends waiting for it, queued at once.
 A running turn takes them if it can.  Ends of \"all\" tasks wait for the
@@ -408,7 +415,7 @@ last.  Its tasks' copies ride it, given back should it go unwanted."
         (setq item (romacs-agent-tools--deliver
                     parent (car content)
                     ;; Delivered only once the parent's harness has it.
-                    (lambda () (dolist (end (car state)) (romacs-agent-tools--mark-woken (car end) (cadr end))))
+                    (lambda () (romacs-agent-tools--delivered-ends id (car state)))
                     (lambda () (romacs-agent-tools--wake-still parent item state))
                     (cdr content)
                     ;; The queue joins results until the driver can accept them.
