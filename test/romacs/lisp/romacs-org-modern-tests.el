@@ -558,6 +558,22 @@ as it is: a rebuild would close the columns."
                                    (overlays-in (point-min) (point-max)))))
           (kill-buffer clone))))))
 
+(ert-deftest romacs-org-chrome-mode-change-inside-narrowed-emphasis ()
+  "A restriction inside revealed emphasis must not prevent changing mode."
+  (require 'romacs-org-chrome)
+  (let ((org-hide-emphasis-markers t))
+    (romacs-org-modern-tests--with-mode t
+      (with-temp-buffer
+        (insert "Some *bold* text.\n")
+        (org-mode)
+        (font-lock-ensure)
+        (goto-char 8)
+        (run-hooks 'post-command-hook)
+        (should romacs-org-chrome--reveal-range)
+        (narrow-to-region (point) (point-max))
+        (fundamental-mode)
+        (should (eq major-mode 'fundamental-mode))))))
+
 (ert-deftest romacs-org-chrome-narrowed-refresh-keeps-whole-document ()
   "Refresh and cycle in a subtree without losing the rest of the chrome."
   (require 'romacs-org-chrome)

@@ -749,15 +749,15 @@ A structural edit also drops the cached active level-1 section."
 
 (defun romacs-org-chrome--leave ()
   "Remove chrome before a mode change discards its buffer-local state."
-  (if (buffer-base-buffer)
-      ;; A clone has its own overlays but inherits handles to the base
-      ;; buffer's overlays, markers and timers.  Leave those alone.
-      (save-restriction
-        (widen)
+  (save-restriction
+    (widen)
+    (if (buffer-base-buffer)
+        ;; A clone has its own overlays but inherits handles to the base
+        ;; buffer's overlays, markers and timers.  Leave those alone.
         (dolist (ov (overlays-in (point-min) (point-max)))
           (when (overlay-get ov 'romacs-org-chrome)
-            (delete-overlay ov))))
-    (romacs-org-chrome--teardown)))
+            (delete-overlay ov)))
+      (romacs-org-chrome--teardown))))
 
 (defun romacs-org-chrome--teardown ()
   "Remove all hooks, timers, markers, and overlays owned by Org chrome."
