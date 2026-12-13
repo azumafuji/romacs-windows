@@ -93,11 +93,6 @@ impl TurnWaits {
         for (id, _) in &ready { self.waits.remove(id); }
         ready
     }
-
-    /// Every waiting turn, taken out to be quit: the session ends.
-    pub fn take_all(&mut self) -> Vec<TurnId> {
-        std::mem::take(&mut self.waits).into_keys().collect()
-    }
 }
 
 #[cfg(test)]
@@ -141,7 +136,8 @@ mod tests {
         assert_eq!(waits.take_ready(now, &[], &handed), vec![(c, Woke::Claimed(x))],
             "a stale handoff and a poll's turn stay");
         assert_eq!(waits.take_ready(now, &[b], &[]), vec![(b, Woke::Quit)]);
-        assert_eq!(waits.take_all(), vec![a]);
+        assert_eq!(waits.take_ready(now, &[a], &[]), vec![(a, Woke::Quit)]);
+        assert!(waits.is_empty());
     }
 
     #[test]
@@ -155,7 +151,7 @@ mod tests {
         assert_eq!(waits.deadline(), Some(now));
         assert_eq!(waits.take_ready(now, &[c], &[]), vec![(c, Woke::Quit), (a, Woke::Polled(Vec::new()))]);
         assert!(waits.take_ready(now, &[c], &[]).is_empty(), "each is taken once");
-        assert_eq!(waits.take_all(), vec![b]);
+        assert_eq!(waits.take_ready(now + Duration::from_secs(60), &[], &[]), vec![(b, Woke::Polled(Vec::new()))]);
         assert!(waits.is_empty());
     }
 }
