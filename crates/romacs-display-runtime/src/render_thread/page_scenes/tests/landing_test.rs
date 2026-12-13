@@ -481,8 +481,29 @@ mod gpu {
         let still = at(teal, Policy::Reduced, 0.0);
         assert_eq!(still.differs(&at(teal, Policy::Reduced, 30.0)), 0);
         assert!(still.differs(&at([240, 150, 0], Policy::Reduced, 0.0)) > 1000);
+        // The themed wings already feed the spiral before the bell rings.
+        assert!(at(teal, Policy::On, 0.6).differs(&at([240, 150, 0], Policy::On, 0.6)) > 1000);
         assert!(at(teal, Policy::On, 5.0).differs(&at(teal, Policy::On, 6.0)) > 1000);
         assert_eq!(still.at(0, 0)[3], 0);
+    }
+
+    /// The strike gilds the R. With no ribbons the only amber in the
+    /// scene is the setting, so the count is independent of the theme.
+    #[test]
+    fn the_gold_follows_the_sapphire_strike() {
+        let Some(mut gpu) = gpu(true) else {
+            eprintln!("SKIP: no software (lavapipe) Vulkan adapter");
+            return;
+        };
+        let g = geometry_of();
+        let mut gold = |seconds| {
+            let picture = frame(&mut gpu, &g, &scene_at(&g, Policy::On, seconds), true).expect("a picture");
+            picture.rgba.chunks_exact(4).filter(|p| {
+                p[0] > 145 && p[1] > 95 && p[1] > p[2].saturating_add(32) && p[0] > p[1]
+            }).count()
+        };
+        let (before, during, after) = (gold(1.2), gold(1.6), gold(2.4));
+        assert!(before < during && during < after && after > 1000, "{before} -> {during} -> {after}");
     }
 
     /// Software frames at moments of the open and the loop: the dots, the

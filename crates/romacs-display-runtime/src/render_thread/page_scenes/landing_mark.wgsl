@@ -2,7 +2,7 @@
 // extruded into a slab with rounded edges, ray marched through the distance
 // field in iChannel0 (landing_field.wgsl). A spiral of sparks
 // contracts onto the outline. The crescent rings out through the metal
-// and sets the ribbons moving, then the mark settles under a strip light.
+// and gilds the edges as it releases the ribbons.
 //
 // Ideas, not code: extruded and rounded distance fields after Inigo
 // Quilez's distance-function notes (iquilezles.org/articles/distfunctions),
@@ -17,7 +17,7 @@
 // MARK_HALF.  The output is straight alpha.
 
 const FIELD_RANGE: f32 = 0.35;
-const DEPTH: f32 = 0.18;
+const DEPTH: f32 = 0.14;
 const ROUND: f32 = 0.022;
 const CAMERA: f32 = 7.0;
 const STEPS: i32 = 48;
@@ -43,7 +43,9 @@ fn field(p: vec2<f32>) -> Field {
     let uv = vec2<f32>(p.x / FIELD_HALF.x, -p.y / FIELD_HALF.y) * 0.5 + 0.5;
     let t = textureSampleLevel(iChannel0, iChannel0Sampler, uv, 0.0);
     let n = t.gb * 2.0 - 1.0;
-    return Field((t.r - 0.5) * 2.0 * FIELD_RANGE, n / max(length(n), 1e-4), t.a);
+    let packed = t.r * 2.0 - 1.0;
+    let distance = FIELD_RANGE * packed / (4.0 - 3.0 * abs(packed));
+    return Field(distance, n / max(length(n), 1e-4), t.a);
 }
 
 // Object to view: yaw about y, then pitch about x.
@@ -119,8 +121,49 @@ fn resonance(delta: vec2<f32>, wave: f32, t: f32, pixel: f32) -> vec4<f32> {
     return vec4<f32>(colour * alpha, alpha);
 }
 
+// Shape the studio reflections along the calligraphic strokes in object
+// space. The reflected view slides them over the enamel as the R turns.
+fn enamel(p: vec2<f32>, ray: vec3<f32>, depth: f32) -> vec3<f32> {
+    let x = p.x + 0.095 * ray.x;
+    let y = p.y + 0.075 * ray.y;
+    let shoulder = y - 0.936 + 0.23 * (x - 0.04) * (x - 0.04);
+    let crown = gaussian(shoulder * 28.0) * gaussian((x + 0.04) * 1.65);
+    let stem = x + 0.58 - 0.23 * y - 0.12 * y * y;
+    let pen = gaussian(stem * 18.0) * gaussian((y - 0.13) * 2.2);
+    let foot = y + 0.88 - 0.87 * (x - 0.86) * (x - 0.86);
+    let kick = gaussian(foot * 19.0) * gaussian((x - 0.44) * 3.8);
+    let flash = gaussian((depth - 0.04) * 108.0);
+    let serif = gaussian((p.y - 0.818 - 0.1 * x) * 47.0) * gaussian((x + 0.58) * 7.0);
+    let line = serif + crown + 0.99 * pen + kick + 0.27 * flash * (1.0 - smoothstep(0.0, 0.6, y));
+    let rim = gaussian((depth - 0.048) * 34.0);
+    let bounce = 0.091 + 0.23 * rim + 0.15 * gaussian((p.y - p.x - 0.15) * 2.7);
+    return RED * bounce + vec3<f32>(0.72, 0.014, 0.042) * line
+        + key_light() * (0.52 * pow(min(line, 1.0), 12.0));
+}
+
+fn sapphire(p: vec2<f32>, ray: vec3<f32>, depth: f32) -> vec3<f32> {
+    let y = p.y + 0.054 * ray.y;
+    let lens = smoothstep(0.0, 0.061, depth);
+    let x = p.x + 0.12 * ray.x;
+    let sky = gaussian((y + 0.38 * x - 0.745) * 24.0);
+    let caustic = gaussian((y - 0.56 * x - 0.069) * 16.0);
+    let rim = gaussian((depth - 0.011) * 110.0);
+    return vec3<f32>(0.001, 0.004, 0.047) + BLUE * (0.11 * rim + 0.11 * lens + sky + caustic)
+        + vec3<f32>(0.65, 0.91, 1.0) * pow(sky, 6.0) * lens
+        + vec3<f32>(0.01, 0.86, 1.0) * caustic * (0.04 + lens * lens);
+}
+
+// Alternate dark and bright studio reflections across the narrow setting.
+fn gold(p: vec2<f32>, ray: vec3<f32>, depth: f32) -> vec3<f32> {
+    let band = 0.6 * ray.x + ray.y + 1.7 * p.y - p.x;
+    let glint = gaussian((abs(band) - 0.68) * 5.0);
+    let lip = gaussian((depth - 0.013) * 250.0);
+    return vec3<f32>(1.0, 0.39, 0.092) * (0.09 + 0.36 * abs(sin(3.0 * band)) + 0.88 * glint)
+        + vec3<f32>(1.0, 0.75, 0.38) * (glint * glint + 0.48 * lip);
+}
+
 fn shade(p: vec3<f32>, h: f32, r: f32, eye: vec3<f32>, yaw: f32, pitch: f32,
-         phase: f32, ignition: f32) -> vec3<f32> {
+         wave: f32, ignition: f32, pixel: f32) -> vec3<f32> {
     let f = field(p.xy);
     let w = profile(f, p.z, h, r);
     var g = vec2<f32>(0.0, 1.0);
@@ -130,23 +173,15 @@ fn shade(p: vec3<f32>, h: f32, r: f32, eye: vec3<f32>, yaw: f32, pitch: f32,
         g = vec2<f32>(1.0, 0.0);
     }
     let side = select(-1.0, 1.0, p.z >= 0.0);
-    let n = turn(normalize(vec3<f32>(f.n * g.x, side * g.y)), yaw, pitch);
-    // A broad satin reflection splits into two narrow highlights on the glass.
-    let reflection = reflect(-eye, n);
-    let tilt = dot(reflection.xy, vec2<f32>(0.4, -0.3));
-    let diagonal = p.x - p.y + 0.55 + tilt;
-    let foot = gaussian((p.x - p.y - 1.47 + tilt * 0.6) * 4.0);
-    let satin = gaussian(diagonal * 3.2) + 0.78 * foot;
-    let glass = gaussian((abs(p.y - 0.43 + 0.22 * tilt) - 0.33) * 9.0);
-    let base = mix(RED * (0.68 + 0.20 * p.y + 0.72 * satin),
-                   BLUE * (0.32 + 1.65 * glass), f.m);
-    let sheen = mix(vec3<f32>(0.24, 0.075, 0.09) * satin * satin,
-                    vec3<f32>(0.11, 0.47, 0.72) * glass * glass, f.m);
-    let bevel = pow(max(dot(n, normalize(eye + vec3<f32>(-0.45, 0.6, 0.66))), 0.0), 80.0);
-    let sweep = gaussian((p.x - p.y + 2.0 - phase * 11.0) * 6.0);
-    let light = key_light() * (0.55 * bevel + sweep * (0.055 + 0.32 * g.x))
-        + mix(vec3<f32>(0.6, 0.1, 0.12), BLUE, f.m) * ignition;
-    return base * (0.27 + 0.73 * g.y) + sheen * g.y + light;
+    let depth = max(0.0, -f.d);
+    let ray = reflect(-eye, turn(vec3<f32>(0.0, 0.0, 1.0), yaw, pitch));
+    let bevel = turn(normalize(vec3<f32>(f.n * g.x, side * g.y)), yaw, pitch);
+    let metal = gold(p.xy, reflect(-eye, bevel), depth);
+    let setting = 1.0 - smoothstep(0.018 - pixel, 0.018 + pixel, depth);
+    let gilded = smoothstep(-0.15, 0.08, wave) * setting;
+    let ruby = mix(enamel(p.xy, ray, depth) * (0.32 + 0.68 * g.y), metal, gilded);
+    let light = mix(vec3<f32>(0.6, 0.04, 0.08), BLUE, f.m) * ignition;
+    return mix(ruby, sapphire(p.xy, ray, depth), f.m) + light;
 }
 
 fn tone(c: vec3<f32>) -> vec3<f32> {
@@ -227,10 +262,17 @@ fn mainImage(fragCoord: vec2<f32>) -> vec4<f32> {
     if u_u7().y >= 0.0 {
         let accent = unpack_rgb(u32(u_u7().y));
         let ink = accent / max(max(accent.r, max(accent.g, accent.b)), 0.4);
-        let ripple = pulse * sin(wave * 15.0);
-        let bent = s - vec2<f32>(0.0, ripple * 0.24);
+        // Draw both wings inward to wind up the spiral. The strike sends
+        // a taller crest back along them, then the weave falls quiet.
+        let incoming = abs(s.x) + 6.0 * assembled - 2.45;
+        let pull = gaussian(incoming * 2.3);
+        let ripple = pulse * sin(wave * 11.0) - 0.68 * pull * sin(incoming * 6.0);
+        let bent = s - vec2<f32>(0.0, ripple * 0.48);
         let streams = ribbons(bent, pixel, phase, extent, mix(ink, BLUE, pulse));
-        out = streams * smoothstep(-0.24, 0.16, wave);
+        let draw = 0.62 * smoothstep(-0.24, 0.16, wave);
+        let strength = max(0.93 * pull, draw + 0.3 * pulse);
+        let crest = mix(streams.rgb, vec3<f32>(streams.a), 0.33 * max(pulse, pull));
+        out = vec4<f32>(crest, streams.a) * strength;
     }
     if assembled < 0.9 {
         let fade = 1.0 - smoothstep(0.68, 0.96, max(abs(s.x / extent.x), abs(s.y / extent.y)));
@@ -241,7 +283,7 @@ fn mainImage(fragCoord: vec2<f32>) -> vec4<f32> {
         }
         let trace = smoothstep(0.19, 0.32, assembled) * (1.0 - solid);
         let edge = exp(-abs(near.d) * 53.0) * max(ignition, 0.62 * trace);
-        let rim = mix(vec3<f32>(1.0, 0.22, 0.035), BLUE, near.m);
+        let rim = mix(vec3<f32>(1.0, 0.042, 0.095), BLUE, near.m);
         out = over(vec4<f32>(rim * edge, edge), out);
         out = over(resonance(delta, wave, assembled, pixel) * fade, out);
     }
@@ -278,7 +320,7 @@ fn mainImage(fragCoord: vec2<f32>) -> vec4<f32> {
             let cover = (1.0 - smoothstep(0.25 * pixel, 1.65 * pixel, closest)) * solid;
             if cover > 0.0 {
                 let p = origin + ray * select(closest_t, t, hit);
-                let lit = shade(p, h, r, -eye_ray, yaw, pitch, phase, ignition);
+                let lit = shade(p, h, r, -eye_ray, yaw, pitch, wave, ignition, pixel);
                 out = over(vec4<f32>(tone(lit + pulse * (0.045 + near.m * 0.9) * vec3<f32>(0.21, 0.74, 1.0)) * cover, cover), out);
             }
         }
