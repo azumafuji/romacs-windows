@@ -215,6 +215,15 @@ impl Default for WindowState {
     }
 }
 
+/// What [`Vm::decode_window`] asks of its window: live (showing a buffer),
+/// valid (not deleted), or any window object at all.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum WindowReq {
+    Live,
+    Valid,
+    Any,
+}
+
 impl Vm {
     pub(super) fn window(&self, v: Value) -> Result<&Window> {
         match self.object_if(v) {
@@ -426,11 +435,17 @@ impl Vm {
         Ok(self.window_root_peek(SELECTED))
     }
 
-    pub(super) fn decode_window(&mut self, v: Value, live: bool, dead_ok: bool) -> Result<Value> {
+    /// V as a window meeting REQ; nil is the selected window.
+    pub(super) fn decode_window(&mut self, v: Value, req: WindowReq) -> Result<Value> {
         self.ensure_windows()?;
         let v = if v == Value::NIL { self.window_root_peek(SELECTED) } else { v };
         let w = self.window(v)?;
-        if (live && !w.live()) || (!dead_ok && w.dead) {
+        let ok = match req {
+            WindowReq::Live => w.live(),
+            WindowReq::Valid => !w.dead,
+            WindowReq::Any => true,
+        };
+        if !ok {
             return Err("live/valid window required".into());
         }
         Ok(v)
