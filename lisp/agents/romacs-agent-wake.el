@@ -382,11 +382,22 @@ which the chat reads."
             (append (mapcar (lambda (end) (romacs-agent-tools--wake-message (summary (car end)) (cdr end))) ends)
                     (mapcar (lambda (copy) (romacs-agent-tools--copy-message (car copy) (cdr copy))) copies))))))
 
-(defun romacs-agent-tools--wait-sent (child seq parent)
-  "Retire CHILD's result SEQ after sending the wait reply to PARENT."
-  (when (equal parent (plist-get (romacs-agent-options child) :parent))
-    (romacs-agent-tools--answer child seq)
-    (romacs-agent-settle-delivered child seq parent)))
+(defvar romacs-agent-tools--wait-claims (make-hash-table :test #'eq)
+  "Children whose wait replies are in flight.  Their wakes stay ordered.")
+
+(defun romacs-agent-tools--claim-end (child seq parent)
+  "Reserve CHILD's end SEQ for the current wait by PARENT until send."
+  (when (and (equal parent (plist-get (romacs-agent-options child) :parent))
+             (romacs-agent-tools--wanted-p child seq)
+             (not (gethash child romacs-agent-tools--wait-claims)))
+    (setq romacs-mcp-deferred-finish-function
+          (lambda (sent)
+            (unwind-protect
+                (when (and sent (equal parent (plist-get (romacs-agent-options child) :parent)))
+                  (romacs-agent-tools--answer child seq)
+                  (romacs-agent-settle-delivered child seq parent))
+              (remhash child romacs-agent-tools--wait-claims))))
+    (puthash child seq romacs-agent-tools--wait-claims)))
 
 (defun romacs-agent-tools--delivered-ends (parent ends)
   "Record the ENDS written to PARENT before retiring successful tasks."
@@ -435,7 +446,8 @@ wanted, rebuilt in its place should a wait have answered one, so each
 child's ends still go in order.  Else it is dropped, and, once, the
 ends still wanted wait with its copies for the next wake."
   (let ((wanted (cl-remove-if-not (lambda (end) (romacs-agent-tools--wanted-p (car end) (cadr end))) (car state))))
-    (if (and wanted (romacs-agent--goes-on-p parent) (or item (equal wanted (car state))))
+    (if (and wanted (romacs-agent--goes-on-p parent) (or item (equal wanted (car state)))
+             (not (cl-some (lambda (end) (gethash (car end) romacs-agent-tools--wait-claims)) wanted)))
         (progn
           (unless (equal wanted (car state))
             (let ((content (romacs-agent-tools--wake-content wanted (cdr state))))

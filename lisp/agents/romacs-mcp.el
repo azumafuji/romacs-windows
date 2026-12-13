@@ -412,18 +412,16 @@ without `items'."
            (sort (copy-sequence (romacs-mcp--available-tools))
                  (lambda (a b) (string-lessp (car a) (car b)))))))
 
+(defvar romacs-mcp-deferred-finish-function nil
+  "Set by a poll to receive whether its original result went to a live peer.
+Called once as that poll unwinds, even on cancellation or error.")
+
 (defun romacs-mcp-defer (poll &optional deadline cleanup)
-  "Return a tool result that POLL supplies later, for a handler to return.
-The endpoint answers other requests meanwhile and the command loop keeps
-running.  POLL is called with no arguments until it returns non-nil, a
-list (VALUE [SENT]).  Call SENT after sending VALUE to the live peer.
-A poll error fails the tool.  Closing or cancelling stops polling.
-Call CLEANUP with no arguments when the request retires.
-Without DEADLINE a timer calls POLL every 0.05 seconds: for a poll that
-watches the clock or steps through work.  With DEADLINE (a `float-time'),
-POLL waits for what it watches to change: it is called when
-`romacs-mcp-deferred-wake' says something did, and at DEADLINE, and no
-timer runs meanwhile."
+  "Answer later with the car of POLL's first non-nil result or its error.
+Call POLL with no arguments every 0.05 seconds, or with a DEADLINE
+(a `float-time'), at that time and on `romacs-mcp-deferred-wake'.
+Closing or cancelling stops polling.  Call CLEANUP with no arguments
+when the request retires."
   (unless (functionp poll) (error "Invalid deferred MCP poll"))
   (list 'romacs-mcp--deferred poll deadline cleanup))
 
@@ -739,26 +737,30 @@ A successful send does not acknowledge receipt.  Close an unread peer."
 (defun romacs-mcp--poll-one (entry)
   "Own ENTRY across waits.  Coalesce wakes until its poll returns."
   (pcase-let ((`(,request ,id ,poll ,modern . ,_) entry)
-              (romacs-mcp--polling entry) (failed nil) (done nil))
+              (romacs-mcp--polling entry) (romacs-mcp-deferred-finish-function nil)
+              (failed nil) (done nil) (sent nil))
     (unwind-protect
-        (while (and (not done) (or (eq (nth 2 entry) poll) (eq (nth 2 entry) :again)))
-          (setf (nth 2 entry) :running)
-          (setq done
-                (condition-case failure (with-local-quit (funcall poll))
-                  ((error quit)
-                   (setq failed t)
-                   (let ((params (gethash "params" (plist-get request :message))))
-                     (when (hash-table-p params)
-                       (romacs-mcp--failed (plist-get request :peer) (gethash "name" params)
-                                           (gethash "arguments" params) (error-message-string failure)
-                                           (eq (car failure) 'user-error))))
-                   (list (error-message-string failure))))))
-      (unless (eq (nth 2 entry) :retired) (setf (nth 2 entry) poll)))
-    (when (and done (not (eq (nth 2 entry) :retired)))
-      (romacs-mcp--retire-deferred entry)
-      (let ((result (romacs-mcp--result (car done) failed modern)))
-        (when (and (romacs-mcp--send request (romacs-mcp--object "jsonrpc" "2.0" "id" id "result" result)) (cadr done))
-          (funcall (cadr done)))))))
+        (progn
+          (while (and (not done) (or (eq (nth 2 entry) poll) (eq (nth 2 entry) :again)))
+            (setf (nth 2 entry) :running)
+            (setq done
+                  (condition-case failure (with-local-quit (funcall poll))
+                    ((error quit)
+                     (setq failed t)
+                     (let ((params (gethash "params" (plist-get request :message))))
+                       (when (hash-table-p params)
+                         (romacs-mcp--failed (plist-get request :peer) (gethash "name" params)
+                                             (gethash "arguments" params) (error-message-string failure)
+                                             (eq (car failure) 'user-error))))
+                     (list (error-message-string failure))))))
+          (when (and done (not (eq (nth 2 entry) :retired)))
+            (romacs-mcp--retire-deferred entry)
+            (let ((result (romacs-mcp--result (car done) failed modern)))
+              (setq sent (romacs-mcp--send request (romacs-mcp--object "jsonrpc" "2.0" "id" id "result" result))))))
+      (unless (eq (nth 2 entry) :retired) (setf (nth 2 entry) poll))
+      (when romacs-mcp-deferred-finish-function
+        (condition-case err (funcall romacs-mcp-deferred-finish-function (and sent (not failed)))
+          ((error quit) (message "MCP deferred finish: %s" (error-message-string err))))))))
 
 (defun romacs-mcp--poll-deferred (&optional which)
   "Poll clocked requests for WHICH `clock', deadlines for `woken', all for nil."
