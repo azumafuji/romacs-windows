@@ -31,6 +31,16 @@ batch boundaries.
 
 * Vim editing with Evil
 
+On the landing screen press =e= or click *Editing style*.  Use the arrow
+keys or =TAB= to preview a style.  The dot marks the active style.  The
+highlight and the light ribbons follow your preview.  Reduced motion
+keeps the artwork still.  Press =RET= to apply and remember your choice
+or =Esc= to cancel.
+
+=romacs-save-editing-style= stores the choice in the file =editing-style=
+under =user-emacs-directory=.  Your init file takes precedence, and =-Q=
+ignores the saved choice.
+
 Run =romacs-set-editing-style= to switch for the current session.  The
 default, =emacs=, leaves your own keybindings alone.  The =vim= style
 uses upstream Evil for modal editing.  The =hybrid= style keeps the same

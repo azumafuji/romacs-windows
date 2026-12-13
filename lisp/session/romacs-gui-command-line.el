@@ -156,9 +156,9 @@ It applies only to a buffer with the startup screen's keys."
   "The startup screen, the buffer NAME, built if it is not live.
 As GNU's startup screen did, it starts in
 `command-line-default-directory'; its keys are
-`romacs-startup-screen-map'.  It is the animated logo
-\(lisp/ui/romacs-landing.el), whose keys (SPC, r, t) come first, and
-nothing else; without the logo, one title line."
+`romacs-startup-screen-map'.  The animated logo and editing style
+picker add their own keys in `romacs-landing-map'.  Without the logo
+the screen has one title line."
   (or (get-buffer name)
       (with-current-buffer (get-buffer-create name)
         (setq default-directory command-line-default-directory)
