@@ -246,25 +246,46 @@ were relative to the text after it."
 The renderer measures the animation offset from the first text glyph."
   (apply #'concat (make-list top "⠀\n")))
 
-(defun romacs-landing--pane-width (window)
-  "Return the width available before centring the launcher in WINDOW."
-  (+ (window-body-width window) (or (car (window-margins window)) 0)))
+(defun romacs-landing--panes ()
+  "Return the visible top-level panes that share this launcher."
+  (seq-remove (lambda (w) (frame-parent (window-frame w)))
+              (get-buffer-window-list (current-buffer) 'nomini 'visible)))
+
+(defvar-local romacs-landing--margins nil
+  "Entries (WINDOW ORIGINAL APPLIED) for panes padded by this launcher.")
+
+(defun romacs-landing--pane (window)
+  "Return WINDOW, its unpadded width and its original left margin.
+An externally changed margin becomes the new baseline."
+  (let* ((left (or (car (window-margins window)) 0))
+         (saved (assq window romacs-landing--margins))
+         (base (if (eql left (nth 2 saved)) (cadr saved) left)))
+    (list window (+ (window-body-width window) (- left base)) base)))
 
 (defun romacs-landing--centre (windows)
   "Centre the shared launcher in WINDOWS and return its column count."
-  (let ((width (min 401 (apply #'min (mapcar #'romacs-landing--pane-width windows)))))
-    (dolist (window windows)
-      (let* ((margins (window-margins window))
-             (left (/ (- (romacs-landing--pane-width window) width) 2)))
+  (let* ((panes (mapcar #'romacs-landing--pane windows))
+         (width (min 401 (apply #'min (mapcar #'cadr panes)))))
+    (setq romacs-landing--margins
+          (seq-filter (lambda (entry)
+                        (let ((w (car entry)))
+                          (and (not (memq w windows)) (window-live-p w)
+                               (eq (window-buffer w) (current-buffer)))))
+                      romacs-landing--margins))
+    (pcase-dolist (`(,window ,available ,base) panes)
+      (let ((margins (window-margins window))
+            (left (+ base (/ (- available width) 2))))
         (unless (= left (or (car margins) 0))
-          (set-window-margins window left (cdr margins)))))
+          (set-window-margins window left (cdr margins)))
+        (when (> left base)
+          (push (list window base left) romacs-landing--margins))))
     (max 1 (1- width))))
 
 (defun romacs-landing--frame (_dt)
   "Draw the still frame to fit every pane displaying the launcher."
   (unless (eq (nth 3 romacs-landing--drawn) romacs-editing-style)
     (romacs-landing--bind-style))
-  (let ((windows (get-buffer-window-list (current-buffer) 'nomini t)))
+  (let ((windows (romacs-landing--panes)))
     (when windows
       (let* ((cols (romacs-landing--centre windows))
              (height (floor (apply #'min (mapcar (lambda (w) (window-body-height w t)) windows))
@@ -311,7 +332,7 @@ The renderer measures the animation offset from the first text glyph."
       (when (and romacs-landing--drawn
                  (or (not (eq (nth 3 romacs-landing--drawn) romacs-editing-style))
                      (not (eql romacs-landing--key-generation (romacs--keymap-generation)))))
-        (when-let* ((pane (get-buffer-window owner t)))
+        (when-let* ((pane (car (romacs-landing--panes))))
           (with-selected-window pane
             (romacs-animate-redraw 'romacs-landing)))))))
 

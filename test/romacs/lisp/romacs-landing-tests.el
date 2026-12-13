@@ -215,6 +215,20 @@
        (romacs-animate-redraw 'romacs-landing)
        (should-not (car (window-margins other)))))))
 
+(ert-deftest romacs-landing-respects-existing-pane-margins ()
+  (romacs-landing-tests--visit
+   (lambda ()
+     (let ((other (split-window-right (/ (window-body-width) 3))))
+       (set-window-margins other 3 2)
+       (romacs-animate-redraw 'romacs-landing)
+       (should (> (car (window-margins other)) 3))
+       (delete-other-windows other)
+       (romacs-animate-redraw 'romacs-landing)
+       (should (equal (window-margins other) '(3 . 2)))
+       (set-window-margins other 5 1)
+       (romacs-animate-redraw 'romacs-landing)
+       (should (equal (window-margins other) '(5 . 1)))))))
+
 (ert-deftest romacs-landing-keeps-each-panes-focused-button ()
   (romacs-landing-tests--visit
    (lambda ()
