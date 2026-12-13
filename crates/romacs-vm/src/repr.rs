@@ -200,6 +200,11 @@ impl Imm {
 impl Value {
     pub const NIL: Self = Self(0);
     pub const TRUE: Self = Self(2);
+    /// t for true, nil for false.
+    #[inline(always)]
+    pub const fn from_bool(b: bool) -> Self {
+        if b { Self::TRUE } else { Self::NIL }
+    }
     pub(crate) const UNBOUND: Self = Self(7);
     pub const MAX_FIXNUM: i64 = (1i64 << 61) - 1;
     pub const MIN_FIXNUM: i64 = -(1i64 << 61);
