@@ -5391,8 +5391,8 @@ impl Vm {
 #[inline(never)]
 fn loader_body<'x, 'a, 'b>(mut m: Orch<'_, 'b, 'a>, mut gc: Gc<'_, 'b>, (pc, call): (Pc<'x>, Box<(Primitive, usize, usize)>)) -> Continue<'x> {
     let (p, start, argc) = *call;
-    if p == Primitive::EvalToplevel && m.leaf((), |e, ()| e.vm.may_park()) {
-        return lend::start_load(&mut m, gc, pc, start, argc);
+    if matches!(p, Primitive::EvalToplevel | Primitive::Load | Primitive::Require) && m.leaf((), |e, ()| e.vm.may_park()) {
+        return lend::start_load(&mut m, gc, pc, p, start, argc);
     }
     let (frame, saved_depth) = m.leaf((start, argc), |e, (start, argc)| {
         let args = e.vm.mutator.stack[start..start + argc].to_vec();

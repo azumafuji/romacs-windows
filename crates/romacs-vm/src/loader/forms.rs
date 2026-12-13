@@ -1,6 +1,6 @@
 //! One file's read-eval loop. Both source and compiled files advance
 //! one top-level form at a time and finish the same load report entry.
-use super::{Gc, Mx, Out, Path, Result, RootFrame, Vm, decode_source, eval_toplevel, finished_form};
+use super::{Primitive, OpenFile, toplevel::Cursor, Value, Gc, Mx, Out, Path, Result, RootFrame, Vm, decode_source, eval_toplevel, finished_form};
 use crate::compiled_lisp::Compiled;
 use std::sync::Arc;
 
@@ -32,8 +32,8 @@ enum Form<'a> {
 }
 
 pub(super) fn run<'b>(m: &mut Mx<'_, 'b, Vm>, mut gc: Gc<'_, 'b>, path: &Path, input: Input, history_slot: usize, out: Out<'_>) -> Result<()> {
-    let report = m.leaf(path, |vm, path| vm.loader.file_index(path));
-    let mut file = File { input, report, index: 0, line: 1, byte: 0, end: 0 };
+    let mut file = File::new(m, path, input);
+    let report = file.report;
     while let Some((form, position)) = file.read(m, gc.by_ref(), path)? {
         let step = position.enter(m, report);
         let evaluated = match form {
@@ -61,6 +61,10 @@ pub(super) fn run<'b>(m: &mut Mx<'_, 'b, Vm>, mut gc: Gc<'_, 'b>, path: &Path, i
             Err(e) => return Err(file.failed(m, path, &position, step, e)),
         }
     }
+    complete(m, history_slot)
+}
+
+fn complete(m: &mut Mx<'_, '_, Vm>, history_slot: usize) -> Result<()> {
     m.leaf(history_slot, |vm, history_slot| {
         vm.loader.completed_files += 1;
         vm.build_load_history(history_slot)
@@ -74,6 +78,11 @@ impl Position {
 }
 
 impl File {
+    fn new(m: &mut Mx<'_, '_, Vm>, path: &Path, input: Input) -> Self {
+        let report = m.leaf(path, |vm, path| vm.loader.file_index(path));
+        Self { input, report, index: 0, line: 1, byte: 0, end: 0 }
+    }
+
     fn read<'b>(&mut self, m: &mut Mx<'_, 'b, Vm>, gc: Gc<'_, 'b>, path: &Path) -> Result<Option<(Form<'_>, Position)>> {
         let index = self.index;
         let source = match &self.input {
@@ -134,4 +143,137 @@ fn read_failed(m: &mut Mx<'_, '_, Vm>, file: usize, path: &Path, source: &[u8], 
         vm.loader.step_failed(step, error, String::new());
     });
     format!("{}: line {line} form {ordinal}: reader: {error}", path.display())
+}
+
+/// Only file bytes, compiled input and offsets survive a call here. The
+/// binding stack carries the Lisp variables, the walk carries progn tails.
+pub(crate) struct Pending {
+    open: OpenFile,
+    file: File,
+    current: Option<(usize, Position)>,
+    pub(super) queue: Option<usize>,
+}
+
+impl Pending {
+    fn save(self, m: &mut Mx<'_, '_, Vm>, cursor: Cursor, args: &RootFrame, argc: usize, entry: usize, out: Out<'_>) -> Result<Option<(usize, RootFrame)>> {
+        let saved = cursor.save(m, args, argc, entry, self.queue.map(|_| (out.0, MATCH)));
+        self.suspend_file(m);
+        Ok(Some((entry, saved)))
+    }
+
+    fn next<'b>(&mut self, m: &mut Mx<'_, 'b, Vm>, mut gc: Gc<'_, 'b>, cursor: &mut Cursor, out: Out<'_>) -> Result<Option<usize>> {
+        let report = self.file.report;
+        let Some((form, position)) = self.file.read(m, gc.by_ref(), &self.open.path)? else {
+            complete(m, self.open.history)?;
+            return Ok(None);
+        };
+        self.current = Some((position.enter(m, report), position));
+        match form {
+            Form::Source(form) => {
+                m.leaf((out.0, form), |vm, (scratch, form)| {
+                    let [value] = vm.release_frame(form);
+                    vm.set_rooted(scratch, 1, value);
+                });
+                cursor.descend(m, gc, (out.0, 1), true, out)
+            }
+            Form::Unit(compiled, slots, index) => {
+                m.leaf((compiled, slots, index), |vm, (compiled, slots, index)| vm.install_compiled_unit(compiled, slots, index)).map(Some)
+            }
+        }
+    }
+
+    fn finish(&mut self, m: &mut Mx<'_, '_, Vm>, result: Result<()>) -> Result<()> {
+        let Some((step, position)) = self.current.take() else { return result };
+        match result {
+            Ok(()) => { m.leaf(step, |vm, step| vm.loader.step_ok(step)); Ok(()) }
+            Err(error) => Err(self.file.failed(m, &self.open.path, &position, step, error)),
+        }
+    }
+}
+
+// The last scratch slot carries require's saved match data. It follows
+// the progn tails in the continuation whenever a file request runs.
+const MATCH: usize = 2;
+
+fn start<'b>(m: &mut Mx<'_, 'b, Vm>, mut gc: Gc<'_, 'b>, args: &RootFrame, out: Out<'_>, p: Primitive) -> Result<Option<Pending>> {
+    let (queue, target) = if p == Primitive::Require {
+        let Some((file, noerror, suffix)) = m.leaf((args, out), |vm, (args, out)| vm.require_target(args, out))? else {
+            return Ok(None);
+        };
+        m.leaf((file, noerror, suffix, out.0), |vm, (file, noerror, suffix, scratch)| {
+            let [file] = vm.release_frame(file);
+            let (mark, saved) = vm.enter_autoload_queue()?;
+            let [data] = vm.release_frame(saved);
+            vm.set_rooted(scratch, MATCH, data);
+            Ok::<_, String>((Some(mark), vm.queued_source(file, noerror, suffix)))
+        })?
+    } else {
+        (None, m.leaf(args, Vm::load_target))
+    };
+    let opened = target.and_then(|found| match found {
+        Some((path, suffixed)) => OpenFile::enter(m, gc.by_ref(), &path, suffixed, !suffixed).map(Some),
+        None => Ok(None),
+    });
+    let (open, input) = match opened {
+        Ok(Some(pair)) => pair,
+        other => {
+            finish_queue(m, gc, queue, out, other.map(drop))?;
+            return Ok(None);
+        }
+    };
+    let file = File::new(m, &open.path, input);
+    Ok(Some(Pending { open, file, current: None, queue }))
+}
+
+fn finish_queue<'b>(m: &mut Mx<'_, 'b, Vm>, gc: Gc<'_, 'b>, queue: Option<usize>, out: Out<'_>, result: Result<()>) -> Result<()> {
+    let Some(mark) = queue else { return result };
+    let restored = m.leaf((out.0, result.is_err()), |vm, (scratch, failed)| {
+        let data = vm.root_frame(&[vm.rooted(scratch, MATCH)]);
+        vm.leave_autoload_queue(data, failed)
+    });
+    super::leave_bindings(m, gc, mark, result)?;
+    if !restored { return Err("set-match-data failed restoring an autoload's match data".into()); }
+    Ok(())
+}
+
+pub(crate) fn prepare<'b>(m: &mut Mx<'_, 'b, Vm>, mut gc: Gc<'_, 'b>, args: &RootFrame, out: Out<'_>, p: Primitive, resume: Option<bool>) -> Result<Option<(usize, RootFrame)>> {
+    let (mut pending, argc, mut cursor) = if resume.is_some() {
+        let pending = Pending::resume_file(m)?;
+        let argc = m.leaf((args, out.0, pending.queue.is_some()), |vm, (args, scratch, queued)| {
+            let n = vm.rooted_values(args).len();
+            if queued { vm.set_rooted(scratch, MATCH, vm.rooted(args, n - 1)); }
+            vm.mutator_rest.walks.last().map_or(n, |walk| walk.argc)
+        });
+        (pending, argc, Cursor::restore(m, args)?)
+    } else {
+        let Some(pending) = start(m, gc.by_ref(), args, out, p)? else { return Ok(None) };
+        (pending, m.leaf(args, |vm, args| vm.rooted_values(args).len()), Cursor::default())
+    };
+    // A resumed form only visits the saved progn tails. Its outer
+    // expression has already been compiled and cannot be re-entered.
+    let mut next = match resume {
+        None => pending.next(m, gc.by_ref(), &mut cursor, out),
+        Some(false) => cursor.advance(m, gc.by_ref(), (out.0, 1), out),
+        Some(true) => Err("nonlocal exit".into()),
+    };
+    let result = loop {
+        if let Ok(Some(entry)) = next { return pending.save(m, cursor, args, argc, entry, out); }
+        cursor.close(m);
+        if pending.current.is_none() { break next.map(drop); }
+        if let Err(error) = pending.finish(m, next.map(drop)) { break Err(error); }
+        cursor = Cursor::default();
+        next = pending.next(m, gc.by_ref(), &mut cursor, out);
+    };
+    let path = pending.queue.map(|_| pending.open.path.clone());
+    let left = pending.open.leave(m, gc.by_ref(), result);
+    let result = finish_queue(m, gc, pending.queue, out, left);
+    if resume != Some(true) {
+        result?;
+        if let Some(path) = path {
+            m.leaf((args, out, path.as_path()), |vm, (args, out, path)| vm.require_finished(args, out, path))?;
+        } else {
+            m.leaf(out, |vm, out| vm.set_rooted(out.0, out.1, Value::TRUE));
+        }
+    }
+    Ok(None)
 }

@@ -30,7 +30,7 @@ struct Children {
 /// A head expansion opens another scope on the same form. Closing the
 /// original scope closes all the expansions above it as well.
 #[derive(Default)]
-struct Cursor {
+pub(super) struct Cursor {
     parents: Vec<Children>,
     scope: Option<usize>,
     declaration: Option<String>,
@@ -51,7 +51,7 @@ pub(super) fn eval_toplevel<'b>(m: &mut Mx<'_, 'b, Vm>, mut gc: Gc<'_, 'b>, form
 impl Cursor {
     /// Find the next request, skipping empty progns. OUT holds nil for an
     /// empty progn and otherwise the value of its last child.
-    fn descend<'b>(&mut self, m: &mut Mx<'_, 'b, Vm>, mut gc: Gc<'_, 'b>, root: TopForm<'_>, mut source: bool, out: Out<'_>) -> Result<Option<usize>> {
+    pub(super) fn descend<'b>(&mut self, m: &mut Mx<'_, 'b, Vm>, mut gc: Gc<'_, 'b>, root: TopForm<'_>, mut source: bool, out: Out<'_>) -> Result<Option<usize>> {
         let mut depth = self.parents.last().map_or(0, |p| p.depth + 1);
         loop {
             let form = self.parents.last().map_or(root, |p| (&p.frame, 1));
@@ -80,7 +80,7 @@ impl Cursor {
         }
     }
 
-    fn advance<'b>(&mut self, m: &mut Mx<'_, 'b, Vm>, mut gc: Gc<'_, 'b>, root: TopForm<'_>, out: Out<'_>) -> Result<Option<usize>> {
+    pub(super) fn advance<'b>(&mut self, m: &mut Mx<'_, 'b, Vm>, mut gc: Gc<'_, 'b>, root: TopForm<'_>, out: Out<'_>) -> Result<Option<usize>> {
         if let Some(name) = self.declaration.take()
             && let Some((dynvars, declared)) = m.leaf(name.as_str(), Vm::declared_file_special)?
         {
@@ -112,7 +112,7 @@ impl Cursor {
         }
     }
 
-    fn close(mut self, m: &mut Mx<'_, '_, Vm>) {
+    pub(super) fn close(mut self, m: &mut Mx<'_, '_, Vm>) {
         if let Some(scope) = self.scope { m.leaf(scope, Vm::close_scope); }
         while !self.parents.is_empty() { self.leave_parent(m); }
     }
@@ -223,28 +223,35 @@ pub(crate) struct Paused {
     scope: Option<usize>,
     declaration: Option<String>,
     pub(crate) entry: usize,
+    pub(crate) argc: usize,
+    pub(crate) file: Option<Box<super::forms::Pending>>,
+}
+
+impl Paused {
+    pub(crate) fn queue_mark(&self) -> Option<usize> { self.file.as_ref()?.queue }
 }
 
 impl Cursor {
-    fn save(self, m: &mut Mx<'_, '_, Vm>, args: &RootFrame, entry: usize) -> RootFrame {
+    pub(super) fn save(self, m: &mut Mx<'_, '_, Vm>, args: &RootFrame, argc: usize, entry: usize, extra: Option<Out<'_>>) -> RootFrame {
         let (frames, parents): (Vec<_>, Vec<_>) = self.parents.into_iter().map(|p| {
             (p.frame, (p.steps, p.source, p.depth, p.scope))
         }).unzip();
         let data = (parents, self.scope, self.declaration, entry);
-        m.leaf((args, frames, data), |vm, (args, frames, (parents, scope, declaration, entry))| {
-            let mut saved = vm.rooted_values(args)[..3].to_vec();
+        m.leaf((args, (argc, extra), frames, data), |vm, (args, (argc, extra), frames, (parents, scope, declaration, entry))| {
+            let mut saved = vm.rooted_values(args)[..argc].to_vec();
             for frame in &frames { saved.extend_from_slice(vm.rooted_values(frame)); }
+            if let Some((frame, i)) = extra { saved.push(vm.rooted(frame, i)); }
             for frame in frames.into_iter().rev() { vm.drop_frame(frame); }
-            vm.mutator_rest.walks.push(Paused { parents, scope, declaration, entry });
+            vm.mutator_rest.walks.push(Paused { parents, scope, declaration, entry, argc, file: None });
             vm.root_frame(&saved)
         })
     }
 
-    fn restore(m: &mut Mx<'_, '_, Vm>, args: &RootFrame) -> Result<Self> {
+    pub(super) fn restore(m: &mut Mx<'_, '_, Vm>, args: &RootFrame) -> Result<Self> {
         let (frames, scope, declaration) = m.leaf(args, |vm, args| {
             let walk = vm.mutator_rest.walks.pop().ok_or("missing top-level walk".to_owned())?;
             let frames = walk.parents.into_iter().enumerate().map(|(i, meta)| {
-                let at = 3 + i * 3;
+                let at = walk.argc + i * 3;
                 let values = [vm.rooted(args, at), vm.rooted(args, at + 1), vm.rooted(args, at + 2)];
                 (vm.root_frame(&values), meta)
             }).collect::<Vec<_>>();
@@ -272,22 +279,9 @@ pub(crate) fn prepare<'b>(m: &mut Mx<'_, 'b, Vm>, gc: Gc<'_, 'b>, args: &RootFra
         Some(true) => Ok(None),
     };
     if let Ok(Some(entry)) = next {
-        return Ok(Some((entry, cursor.save(m, args, entry))));
+        return Ok(Some((entry, cursor.save(m, args, 3, entry, None))));
     }
     cursor.close(m);
     m.leaf((args, out), Vm::leave_toplevel_form);
     next.map(|_| None)
-}
-
-impl Vm {
-    /// A failed activation has no guard to close its top-level walk.
-    pub(crate) fn refuse_toplevel(&mut self) {
-        if let Some(walk) = self.mutator_rest.walks.pop() {
-            if let Some(scope) = walk.parents.first().map(|p| p.3).or(walk.scope) {
-                self.close_scope(scope);
-            }
-            self.leave_regime();
-            self.request_code.released.push(walk.entry);
-        }
-    }
 }

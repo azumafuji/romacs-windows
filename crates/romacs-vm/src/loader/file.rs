@@ -7,12 +7,12 @@ use crate::Value;
 /// The dynamic extent of a load. Source keeps its outer bindings until
 /// after-load finishes. Compiled input drops all bindings before that call.
 pub(super) struct OpenFile {
-    named: String,
+    pub(super) named: String,
     pub(super) path: PathBuf,
-    scope: usize,
+    pub(super) scope: usize,
     pub(super) history: usize,
-    outer: usize,
-    source_inner: Option<usize>,
+    pub(super) outer: usize,
+    pub(super) source_inner: Option<usize>,
 }
 
 impl OpenFile {

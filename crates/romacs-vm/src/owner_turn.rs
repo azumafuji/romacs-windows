@@ -108,6 +108,7 @@ pub(super) struct ParkedTurn {
     pub(super) rest: MutatorRest,
     bindings: ParkedBindings,
     loader: LoadActive,
+    pub(super) queues: Option<Box<crate::autoload::parked::ParkedQueues>>,
     macros: MacroActive,
     input: CommandKeys,
     typing: Vec<crate::typing::Active>,
@@ -146,6 +147,7 @@ impl Vm {
         let mut input = CommandKeys::default();
         self.store_stream(Store::Park(&mut input, self.owner_turns.owner.and(self.running_turn())));
         ParkedTurn {
+            queues: self.parked_queues(),
             mutator: std::mem::replace(&mut self.mutator, next),
             rest: std::mem::replace(&mut self.mutator_rest, nested),
             bindings, input,
@@ -189,6 +191,7 @@ impl Vm {
         self.typing.restore_active(parked.typing);
         self.owner_turns.owner = parked.owner;
         self.set_var(self.known_captured(Known::QuitFlag), parked.quit_flag);
+        if let Some(queues) = parked.queues { self.resume_queues(&queues); }
         assert!(self.restore_bindings(parked.bindings).is_ok(), "parked pair and bindings belong together");
         let restored = self.restore_turn_command_variables(parked.command_variables);
         debug_assert!(restored.is_ok(), "unwatched command cells accept the saved values");
@@ -406,6 +409,7 @@ impl ParkedTurn {
         self.command_variables.iter_mut().for_each(&mut *visit);
         visit(&mut self.current);
         visit(&mut self.quit_flag);
+        if let Some(queues) = &mut self.queues { queues.visit_roots(visit); }
         if let Some(owner) = &mut self.owner { visit(owner); }
         let mutator = &mut self.mutator;
         visit(&mut mutator.command_point.1);

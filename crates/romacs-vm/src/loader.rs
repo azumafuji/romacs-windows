@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 mod cookie;
 mod history;
 pub(crate) mod toplevel;
-mod forms;
+pub(crate) mod forms;
 mod file;
 use file::OpenFile;
 use toplevel::eval_toplevel;

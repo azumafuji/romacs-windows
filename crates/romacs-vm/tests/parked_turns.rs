@@ -1655,6 +1655,103 @@ fn a_late_command_counts_as_the_predecessor_when_a_key_overtakes_it() {
     assert_eq!(text(&mut vm, "(list t-outer-seen last-command)"), "((inside inner (4)) t-other)");
 }
 
+/// What a load binds, and what a turn running outside it sees of it.
+const LOAD_STATE: &str = "(list load-in-progress load-file-name current-load-list s1-special (featurep 't-lib) (boundp 't-lib-value))";
+
+/// Write DIR/t-lib.el, a library whose top level runs WAIT as a `defvar's
+/// value between once-only effects; return its path, less `.el', quoted.
+fn load_library(dir: &std::path::Path, wait: &str) -> String {
+    std::fs::write(dir.join("t-lib.el"), format!(";;; -*- lexical-binding: t -*-
+(setq t-lib-runs (1+ t-lib-runs))
+(defvar t-lib-value (unwind-protect {wait} (setq t-lib-unwound (1+ t-lib-unwound))))
+(setq t-lib-seen (list load-in-progress (file-name-nondirectory load-file-name) s1-special))
+(provide 't-lib)
+")).unwrap();
+    format!("{:?}", dir.join("t-lib").display().to_string())
+}
+
+/// `ffap-c++-path's defvar: `g++ -v' read through `call-process' into a
+/// temporary buffer. Here a shell child that waits, at most 30 s, for
+/// DIR/go, then logs its run to DIR/runs.
+fn compiler_probe(dir: &std::path::Path) -> String {
+    let child = format!("{}echo run >> '{}'; printf 'c++ 12.3'", gate(&dir.join("go")), dir.join("runs").display());
+    format!("(with-temp-buffer (and (eq 0 (call-process \"sh\" nil t nil \"-c\" {child:?})) (buffer-string)))")
+}
+
+/// Resume turn ID from STEP until it ends, its polls answered as the host
+/// would and a collection before each resume; at most 20 s. A call-process
+/// wait need not carry the deadline `host_wait' needs.
+fn run_out(vm: &mut Vm, id: TurnId, mut step: Step) {
+    let end = Instant::now() + std::time::Duration::from_secs(20);
+    while let Step::Waiting(Wait::Poll { fds, .. }) = &step {
+        assert!(Instant::now() < end, "turn {} never ended", id.0);
+        let polled = romacs_vm::poll_now(fds).unwrap();
+        if polled.iter().all(|&events| events == 0) { std::thread::sleep(std::time::Duration::from_millis(5)); }
+        text(vm, "(garbage-collect)");
+        step = vm.resume_turn(id, Woke::Polled(polled)).unwrap();
+    }
+    assert_eq!(step, Step::Done);
+}
+
+/// Turn A's CALL (LIB its library's path) parks at WAIT in the middle of
+/// the library's top level. Turn B, an ordinary turn, loads a library of
+/// its own and sees none of A's load state, a moving collection runs, then
+/// RELEASE lets WAIT end and A resumes: its load completes in its own
+/// bindings, its effects, cleanup and feature exactly once, CALL returning
+/// RETURNED and the `defvar' VALUE.
+fn parked_in_load(dir: &std::path::Path, wait: &str, value: &str, call: &str, returned: &str, release: impl FnOnce()) {
+    let lib = load_library(dir, wait);
+    std::fs::write(dir.join("t-other.el"), ";;; -*- lexical-binding: t -*-
+(setq t-other-seen (list load-in-progress (file-name-nondirectory load-file-name) s1-special (featurep 't-lib)))
+").unwrap();
+    let other = format!("{:?}", dir.join("t-other").display().to_string());
+    let mut vm = bootstrap(true, true, 0);
+    text(&mut vm, "(setq t-lib-runs 0 t-lib-unwound 0)");
+    let outside = text(&mut vm, LOAD_STATE);
+    assert!(outside.ends_with(" outer nil nil)"), "{outside}");
+    let a = TurnId(1);
+    let call = call.replace("LIB", &lib);
+    let parked = vm.run_turn(a, &format!("(setq t-a (let ((s1-special 'a)) (list {call} s1-special)))")).unwrap();
+    assert!(matches!(parked, Step::Waiting(Wait::Poll { .. })), "A parked mid-load: {parked:?}");
+    assert_eq!(text(&mut vm, "(list t-lib-runs t-lib-unwound)"), "(1 0)", "A stopped at its wait");
+
+    let b = vm.run_turn(TurnId(2), &format!("(setq t-b (progn (load {other} nil t) {LOAD_STATE}))")).unwrap();
+    assert_eq!(b, Step::Done, "B is an ordinary turn");
+    assert_eq!(text(&mut vm, "(list t-b t-other-seen)"), format!(r#"({outside} (t "t-other.el" outer nil))"#),
+               "B loaded in its own load state, outside A's");
+    text(&mut vm, "(garbage-collect)");
+
+    release();
+    run_out(&mut vm, a, parked);
+    assert_eq!(text(&mut vm, "(list t-a t-lib-value t-lib-seen t-lib-runs t-lib-unwound)"),
+               format!(r#"(({returned} a) {value} (t "t-lib.el" a) 1 1)"#), "A's load ran on in its own bindings");
+    assert_eq!(text(&mut vm, LOAD_STATE), outside.replace(" outer nil nil)", " outer t t)"), "A's load bindings unwound");
+    assert_eq!(text(&mut vm, &format!("(progn (require 't-lib {lib}) (list t-lib-runs t-lib-unwound))")), "(1 1)",
+               "a later require finds the feature");
+    assert_eq!(text(&mut vm, "(let ((n 0)) (dolist (f features n) (when (eq f 't-lib) (setq n (1+ n)))))"), "1");
+    assert_eq!(text(&mut vm, r#"(let (found) (dolist (entry load-history)
+                                  (when (and (stringp (car entry)) (string-suffix-p "/t-lib.el" (car entry))) (push entry found)))
+                                (list (length found) (and (memq 't-lib-value (cdar found)) t) (and (member '(provide . t-lib) (cdar found)) t)))"#),
+               "(1 t t)", "one load-history entry, with A's definitions made after B's load");
+}
+
+/// The real path: Org requires ffap, whose `ffap-c++-path' defvar runs
+/// `g++ -v' through `call-process' as the file loads.
+#[test]
+fn a_require_parked_in_call_process_loads_once_in_its_own_load_state() {
+    let dir = tempfile::tempdir().unwrap();
+    let go = dir.path().join("go");
+    parked_in_load(dir.path(), &compiler_probe(dir.path()), r#""c++ 12.3""#, "(require 't-lib LIB)", "t-lib",
+                   || std::fs::write(&go, "").unwrap());
+    assert_eq!(std::fs::read_to_string(dir.path().join("runs")).unwrap(), "run\n", "the child ran once");
+}
+
+#[test]
+fn a_load_parked_in_sleep_for_loads_once_in_its_own_load_state() {
+    let dir = tempfile::tempdir().unwrap();
+    parked_in_load(dir.path(), "(progn (sleep-for 0.02) 'slept)", "slept", "(load LIB nil t)", "t", || ());
+}
+
 /// A top-level progn can expand into more top-level forms. The compiler
 /// sees a declaration only after its turn and the request runs just once.
 #[test]
@@ -1758,4 +1855,139 @@ fn expanding_sibling_forms_keeps_the_callers_depth() {
     assert_eq!(text(&mut vm, "(and (= 2 (length t-depths)) (apply '= t-depths))"), "t", "{expected}");
     assert_eq!(vm.run_turn(TurnId(31), run).unwrap(), Step::Done);
     assert_eq!(text(&mut vm, "t-depths"), expected);
+}
+
+#[test]
+fn a_failed_parked_require_closes_its_queue_and_report() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut vm = bootstrap(true, true, 0);
+    text(&mut vm, "(defalias 't-alias 'cdr)");
+    let path = dir.path().join("t-bad.el");
+    for (ending, expected) in [("(throw 'away 82)", "82"), ("(signal 'arith-error '(56))", "(arith-error 56)"), ("nil", "quit")] {
+        std::fs::write(&path, format!(";;; -*- lexical-binding: t -*-
+          (defalias 't-alias 'car)
+          (provide 't-before)
+          (progn (push 'first t-steps)
+                 (unwind-protect (progn (sleep-for 0.02) {ending})
+                   (push 'cleanup t-steps))
+                 (push 'wrong t-steps))
+          (provide 't-bad)")).unwrap();
+        let run = format!(r#"(progn
+          (setq t-steps nil)
+          (string-match "x" "abcx")
+          (setq t-result (condition-case e (catch 'away (require 't-bad {:?}))
+                           (quit 'quit) (arith-error e))))"#, path.to_str().unwrap());
+        let id = TurnId(34);
+        let step = vm.run_turn(id, &run).unwrap();
+        assert!(matches!(step, Step::Waiting(_)), "{step:?}");
+        assert_eq!(text(&mut vm, "(length (romacs--loads-in-progress))"), "1");
+        text(&mut vm, "(garbage-collect)");
+        if expected == "quit" {
+            assert_eq!(vm.resume_turn(id, Woke::Quit).unwrap(), Step::Done);
+        } else {
+            finish(&mut vm, id, step);
+        }
+        assert_eq!(text(&mut vm, "(list t-result t-steps (symbol-function 't-alias) (featurep 't-before)
+           (featurep 't-bad) load-in-progress (romacs--loads-in-progress) quit-flag (match-data))"),
+           format!("({expected} (cleanup first) cdr nil nil nil nil nil (3 4))"));
+    }
+}
+
+#[test]
+fn a_failed_parked_require_keeps_a_peers_features_and_functions() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut vm = bootstrap(true, true, 0);
+    text(&mut vm, "(progn (defalias 't-a1 'cdr) (defalias 't-a2 'cdr) (defalias 't-a3 'cdr))");
+    let path = dir.path().join("t-rollback.el");
+    std::fs::write(&path, ";;; -*- lexical-binding: t -*-
+      (defalias 't-a1 'car)
+      (defalias 't-a2 'car)
+      (defalias 't-a3 'car)
+      (provide 't-before)
+      (sleep-for 0.02)
+      (defalias 't-a2 'cons)
+      (provide 't-after)
+      (error \"stop\")").unwrap();
+    let run = format!(r#"(setq t-result (condition-case e (require 't-rollback {:?}) (error e)))"#, path.to_str().unwrap());
+    let id = TurnId(35);
+    let step = vm.run_turn(id, &run).unwrap();
+    assert!(matches!(step, Step::Waiting(_)), "{step:?}");
+    assert_eq!(vm.run_turn(TurnId(36), "(progn (provide 't-peer)
+      (defalias 't-a1 'last) (defalias 't-a2 'last) (garbage-collect))").unwrap(), Step::Done);
+    finish(&mut vm, id, step);
+    assert_eq!(text(&mut vm, "(list t-result (symbol-function 't-a1) (symbol-function 't-a2)
+       (symbol-function 't-a3) (featurep 't-peer) (featurep 't-before) (featurep 't-after))"),
+       r#"((error "stop") last last cdr t nil nil)"#);
+}
+
+#[test]
+fn two_overlapping_failed_requires_roll_back_both_features() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut vm = bootstrap(true, true, 0);
+    for id in [37, 38] {
+        let path = dir.path().join(format!("t-{id}.el"));
+        std::fs::write(&path, format!("(provide 't-before-{id}) (sleep-for 60) (provide 't-{id})")).unwrap();
+        let run = format!("(condition-case nil (require 't-{id} {:?}) (quit nil))", path.to_str().unwrap());
+        assert!(matches!(vm.run_turn(TurnId(id), &run).unwrap(), Step::Waiting(_)));
+    }
+    text(&mut vm, "(garbage-collect)");
+    assert_eq!(text(&mut vm, "(list (featurep 't-before-37) (featurep 't-before-38))"), "(t t)");
+    assert_eq!(vm.resume_turn(TurnId(37), Woke::Quit).unwrap(), Step::Done);
+    assert_eq!(text(&mut vm, "(list (featurep 't-before-37) (featurep 't-before-38))"), "(nil t)");
+    assert_eq!(vm.resume_turn(TurnId(38), Woke::Quit).unwrap(), Step::Done);
+    assert_eq!(text(&mut vm, "(list (featurep 't-before-37) (featurep 't-before-38))"), "(nil nil)");
+}
+
+fn unwind_definitions(order: &[u64], successful_peer: Option<&str>) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut vm = bootstrap(true, true, 0);
+    text(&mut vm, "(defalias 't-overlap 'cdr)");
+    for (id, name) in (41..).zip(["car", "last", "cons"]).take(order.len()) {
+        let path = dir.path().join(format!("t-{id}.el"));
+        std::fs::write(&path, format!("(defalias 't-overlap '{name}) (sleep-for 60) (provide 't-{id})")).unwrap();
+        let run = format!("(condition-case nil (require 't-{id} {:?}) (quit nil))", path.to_str().unwrap());
+        assert!(matches!(vm.run_turn(TurnId(id), &run).unwrap(), Step::Waiting(_)));
+    }
+    if let Some(name) = successful_peer {
+        text(&mut vm, &format!("(fset 't-overlap '{name})"));
+    }
+    for &id in order {
+        text(&mut vm, "(garbage-collect)");
+        assert_eq!(vm.resume_turn(TurnId(id), Woke::Quit).unwrap(), Step::Done);
+    }
+    assert_eq!(text(&mut vm, "(symbol-function 't-overlap)"), successful_peer.unwrap_or("cdr"), "{order:?}");
+}
+
+#[test]
+fn overlapping_definitions_unwind_oldest_first() { unwind_definitions(&[41, 42], None); }
+
+#[test]
+fn overlapping_definitions_unwind_newest_first() { unwind_definitions(&[42, 41], None); }
+
+#[test]
+fn overlapping_definitions_unwind_middle_first() { unwind_definitions(&[42, 41, 43], None); }
+
+#[test]
+fn overlapping_definitions_keep_an_identical_peer_write() { unwind_definitions(&[42, 41], Some("last")); }
+
+#[test]
+fn overlapping_definitions_unwind_through_a_second_write_by_the_first_load() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut vm = bootstrap(true, true, 0);
+    text(&mut vm, "(defalias 't-overlap 'cdr)");
+    let mut begin = |id, source| {
+        let path = dir.path().join(format!("t-{id}.el"));
+        std::fs::write(&path, source).unwrap();
+        let run = format!("(condition-case nil (require 't-{id} {:?}) (quit nil))", path.to_str().unwrap());
+        vm.run_turn(TurnId(id), &run).unwrap()
+    };
+    let a = begin(41, "(defalias 't-overlap 'car) (sleep-for 0.02) (defalias 't-overlap 'cons) (sleep-for 60)");
+    let b = begin(42, "(defalias 't-overlap 'last) (sleep-for 60)");
+    assert!(matches!(b, Step::Waiting(_)));
+    assert!(matches!(vm.resume_turn(TurnId(41), host_wait(&a)).unwrap(), Step::Waiting(_)));
+    assert_eq!(text(&mut vm, "(symbol-function 't-overlap)"), "cons");
+    assert_eq!(vm.resume_turn(TurnId(42), Woke::Quit).unwrap(), Step::Done);
+    assert_eq!(text(&mut vm, "(progn (garbage-collect) (symbol-function 't-overlap))"), "cons");
+    assert_eq!(vm.resume_turn(TurnId(41), Woke::Quit).unwrap(), Step::Done);
+    assert_eq!(text(&mut vm, "(symbol-function 't-overlap)"), "cdr");
 }
