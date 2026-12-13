@@ -491,6 +491,13 @@ pub(super) fn select_in_place(cx: &mut Leaf<'_>, (wait_proc, just_this, read_kbd
     cx.process_select_finish(wait_proc, just_this, read_kbd, send_proc, &wait.fds, ready)
 }
 
+/// The time a select waits for SECONDS (`process_select_prepare`): 0 to
+/// 10^7 seconds, NaN none, as `sleep-for` and `accept-process-output` make
+/// it before they come here; never a panic.
+pub(crate) fn select_timeout(seconds: f64) -> std::time::Duration {
+    std::time::Duration::try_from_secs_f64(seconds.clamp(0.0, 1e7)).unwrap_or(std::time::Duration::ZERO)
+}
+
 /// The select's SECONDS: nil (forever) or a number.
 pub(super) fn select_seconds(cx: &Leaf<'_>, seconds: Value) -> std::result::Result<Option<f64>, Fault> {
     if seconds == Value::NIL { return Ok(None) }
@@ -743,7 +750,9 @@ fn lookup_nil(_: &mut Leaf<'_>, _: Value, _: &[Value]) -> Next { Ok(Step::Done(V
 
 #[cfg(test)]
 mod tests {
+    use super::select_timeout;
     use crate::Vm;
+    use std::time::Duration;
 
     fn printed(vm: &mut Vm, source: &str) -> String {
         match vm.eval_source_raw(source) {
@@ -773,5 +782,20 @@ mod tests {
         assert_eq!(caught(&mut vm, r#"(network-lookup-address-info "a" nil 'fast)"#), "\"Unsupported hints value\"");
         assert!(caught(&mut vm, r#"(network-lookup-address-info "café.example")"#).starts_with("\"Non-ASCII hostname"));
         assert_eq!(printed(&mut vm, "(condition-case e (network-lookup-address-info 1) (wrong-type-argument (car e)))"), "wrong-type-argument");
+    }
+
+    /// A select's seconds become its wait whatever float they are: NaN once
+    /// panicked in `Duration::from_secs_f64`.
+    #[test]
+    fn a_selects_seconds_become_a_wait_never_a_panic() {
+        assert_eq!(select_timeout(f64::NAN), Duration::ZERO);
+        assert_eq!(select_timeout(f64::INFINITY), Duration::from_secs(10_000_000));
+        assert_eq!(select_timeout(f64::NEG_INFINITY), Duration::ZERO);
+        assert_eq!(select_timeout(-2.5), Duration::ZERO);
+        assert_eq!(select_timeout(0.0), Duration::ZERO);
+        assert_eq!(select_timeout(1.5), Duration::from_millis(1_500));
+        assert_eq!(select_timeout(1e9), Duration::from_secs(10_000_000));
+        let mut vm = Vm::new();
+        assert_eq!(printed(&mut vm, "(romacs--proc-select nil nil 0.0e+NaN)"), "nil");
     }
 }

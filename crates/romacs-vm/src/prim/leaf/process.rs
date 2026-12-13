@@ -459,7 +459,7 @@ impl Leaf<'_> {
         // counted, so it does not wait for it. A reader's wait (GNU's
         // READ_KBD -1) leaves it to read_char.
         let held = !read_kbd && self.vm.quit_held();
-        let timeout = if held { Some(0.0) } else { seconds }.map(|s| std::time::Duration::from_secs_f64(s.clamp(0.0, 1e7)));
+        let timeout = if held { Some(0.0) } else { seconds }.map(crate::prim::prims::process::select_timeout);
         // A worker's interrupt or termination is its quit before the wait
         // blocks (one an `inhibit-quit' since unbound held) and once it ended
         // the wait; one still held leaves the events to dispatch.
