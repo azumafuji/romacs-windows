@@ -678,7 +678,7 @@ replacement prompt branching from the first."
                                              :dir leg-dir :harness-session id1)))
             (romacs-agent--write-json (expand-file-name "manifest.json" leg-dir)
                                       (romacs-mcp--object "id" "s2" "harness" "claude" "configDir" claude-dir "harnessSession" id1))
-            (should (equal (romacs-agent--session-segments legacy)
+            (should (equal (romacs-agent--derive-legacy-segments legacy)
                            (list (list :harness 'claude :config-dir claude-dir :id id1))))
             (should (equal (romacs-agent-history-segment-logs legacy)
                            (cons 'claude (list log1))))
@@ -693,7 +693,7 @@ replacement prompt branching from the first."
                                       (romacs-mcp--object "id" "s2r" "harness" "claude" "configDir" claude-dir "harnessSession" id2))
             (romacs-agent-history-tests--append-journal
              ren-j 1 "note" (romacs-mcp--object "type" "renew" "from" id1 "to" id2))
-            (should (equal (romacs-agent--session-segments renewed)
+            (should (equal (romacs-agent--derive-legacy-segments renewed)
                            (list (list :harness 'claude :config-dir claude-dir :id id1)
                                  (list :harness 'claude :config-dir claude-dir :id id2))))
             (should (equal (romacs-agent-history-segment-logs renewed)
@@ -708,7 +708,7 @@ replacement prompt branching from the first."
               (romacs-agent-history-tests--append-journal
                (expand-file-name "journal.jsonl" null-dir) 1 "note"
                (romacs-mcp--object "type" "renew" "from" id1 "to" :null))
-              (should-not (romacs-agent--session-segments null-s))))
+              (should-not (romacs-agent--derive-legacy-segments null-s))))
           ;; Switched harness without recorded segments cannot be derived.
           (let* ((sw-dir (expand-file-name "s3" root))
                  (_ (make-directory sw-dir t))
@@ -717,7 +717,7 @@ replacement prompt branching from the first."
             (romacs-agent--write-json (expand-file-name "manifest.json" sw-dir)
                                       (romacs-mcp--object "id" "s3" "harness" "claude"
                                                           "startHarness" "codex" "harnessSession" id1))
-            (should-not (romacs-agent--session-segments switched))
+            (should-not (romacs-agent--derive-legacy-segments switched))
             (should-not (romacs-agent-history-segment-logs switched)))
           ;; Missing log file falls back (nil).
           (let* ((miss-dir (expand-file-name "s4" root))
