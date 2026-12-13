@@ -271,6 +271,7 @@ impl Session {
             std::fs::write(journey.join("journey-target.txt"), "orig-line\n").expect("journey target");
             std::fs::write(journey.join("other-entry.txt"), "other\n").expect("journey distractor");
         }
+        let probe_bin = (mode == "ffap-order").then(|| write_gxx_probe(&root));
         let (display, keys) = start(&root)?;
         let fixture = romacs_infra::crate_root!().join("tests/fixtures/responsive-input.el");
         let log = root.join("editor.log");
@@ -286,7 +287,11 @@ impl Session {
             .env("ROMACS_RESP_MODE", mode)
             .stdout(file.try_clone().expect("clone log"))
             .stderr(file);
-        if mode.starts_with("journey-") {
+        if let Some(bin) = probe_bin {
+            let path = std::env::var("PATH").unwrap_or_default();
+            cmd.env("PATH", format!("{}:{path}", bin.display()));
+        }
+        if mode.starts_with("journey-") || mode == "ffap-order" {
             cmd.arg("--trace-scene");
         }
         let child = cmd.spawn().expect("spawn romacs-vm-gui");
@@ -440,6 +445,71 @@ fn run_order_case(label: &str, mode: &str, start: fn(&Path) -> Option<(DisplaySe
     assert_eq!(kv_u64(&sync, "quit_error_count"), 0, "{label}/{mode}: unexpected quit\nSYNC={sync:?}");
     assert_eq!(kv_str(&sync, "a_text"), "A-init|A-begin|A-end|", "{label}/{mode}: buffer A mismatch\nSYNC={sync:?}");
     assert_eq!(kv_str(&sync, "b_text"), "z", "{label}/{mode}: buffer B mismatch\nSYNC={sync:?}");
+}
+
+const GXX_INCLUDE: &str = "/romacs-test/ffap/include/c++/14";
+
+/// A private `g++` that records each run, then waits for the driver's gate
+/// (bounded) before printing `g++ -v` style output on stderr like GCC does.
+fn write_gxx_probe(root: &Path) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt as _;
+    let bin = root.join("bin");
+    std::fs::create_dir_all(&bin).expect("probe bin dir");
+    let script = format!(
+        r#"#!/bin/sh
+cd "$ROMACS_RESP_DIR" || exit 2
+printf '%s\n' "$*" >> probe-runs
+: > probe-started
+n=0
+while [ ! -e gate ]; do
+  n=$((n + 1))
+  [ "$n" -gt 800 ] && exit 3
+  sleep 0.05
+done
+printf 'Using built-in specs.\nConfigured with: ../configure --prefix=/usr --with-gxx-include-dir={GXX_INCLUDE} --enable-languages=c,c++\nThread model: posix\ngcc version 14.2.1 (GCC)\n' >&2
+exit 0
+"#
+    );
+    let gxx = bin.join("g++");
+    std::fs::write(&gxx, script).expect("write g++ probe");
+    std::fs::set_permissions(&gxx, std::fs::Permissions::from_mode(0o755)).expect("chmod g++ probe");
+    bin
+}
+
+/// `(require 'ffap)` blocks in its `ffap-c++-path` defvar on `g++ -v`; an edit
+/// typed in B must paint before the driver lets the probe answer.
+fn run_ffap_case(label: &str, start: fn(&Path) -> Option<(DisplaySession, Keys)>) {
+    let Some(mut s) = Session::launch("ffap-order", start) else { return };
+    let gxx = s.root.join("bin/g++");
+    s.send(Key::F7);
+    s.wait_marker_before_a_ends(label, "ffap-order", "probe-started", Duration::from_secs(15));
+    assert_eq!(Path::new(&s.wait_file("ffap-pre", Duration::from_secs(5))), gxx);
+
+    s.send(Key::OtherWindow);
+    s.send(Key::Text("bpaint"));
+    assert!(s.wait_scene_paint("bpaint", Duration::from_secs(10)) > 0);
+    let b = s.wait_kv("b-result", Duration::from_secs(5));
+    let runs = s.root.join("probe-runs");
+    assert!(!s.root.join("a-result").exists(), "{label}: A ended before the gate opened");
+    assert!(!s.root.join("ffap-post").exists(), "{label}: ffap loaded before the gate opened");
+    assert_eq!(std::fs::read_to_string(&runs).expect("probe runs"), "-v\n", "{label}: probe not waiting at the gate");
+    std::fs::write(s.root.join("gate"), "").expect("open gate");
+
+    let a = s.wait_kv("a-result", Duration::from_secs(15));
+    let post = s.wait_kv("ffap-post", Duration::from_secs(5));
+    s.send(Key::F8);
+    let sync = s.wait_kv("sync-done", Duration::from_secs(10));
+    s.shutdown();
+
+    assert_eq!(std::fs::read_to_string(&runs).expect("probe runs"), "-v\n", "{label}: g++ probe must run exactly once");
+    check("ffap-post", &post, &[("feature", "t"), ("loads", "1"), ("include_dir", GXX_INCLUDE), ("c_path_tail", "t")]);
+    check("A", &a, &[("outcome", "finished"), ("error", "none"), ("dyn_intact", "t"), ("buf_a_ok", "t"),
+                      ("selected_buf_in_a", "*resp-A*"), ("b_text_at_a_end", "bpaint")]);
+    check("B", &b, &[("selected_buf_at_b_edit", "*resp-B*"), ("a_finished_at_b_edit", "nil"), ("dyn_at_b_edit", "outer")]);
+    assert!(kv_u64(&b, "b_seq") < kv_u64(&a, "a_seq"), "{label}: B edit must precede A's end\nA={a:?}\nB={b:?}");
+    check("sync", &sync, &[("selected_buf", "*resp-B*"), ("dyn_after", "outer"), ("quit_flag", "nil"),
+                          ("quit_error_count", "0"), ("processes", "0"),
+                          ("a_text", "A-init|A-begin|A-end|"), ("b_text", "bpaint")]);
 }
 
 fn run_coop_quit_case(label: &str, start: fn(&Path) -> Option<(DisplaySession, Keys)>) {
@@ -663,6 +733,16 @@ fn wayland_coop_yield_quit_unwinds_and_cleans_up_a() {
 #[test]
 fn wayland_resumed_cpu_quit_targets_b_and_spares_a() {
     run_resumed_cpu_quit_case("wayland", start_wayland);
+}
+
+#[test]
+fn wayland_ffap_gxx_probe_paints_b_before_gate() {
+    run_ffap_case("wayland", start_wayland);
+}
+
+#[test]
+fn x11_ffap_gxx_probe_paints_b_before_gate() {
+    run_ffap_case("x11", start_x11);
 }
 
 #[test]

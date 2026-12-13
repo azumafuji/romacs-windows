@@ -299,6 +299,31 @@
     (setcar progress 1)
     (setcdr progress 1)))
 
+;; The g++ on PATH is the driver's gated shell probe; ffap stays unmodified.
+(defvar resp-ffap-loads 0)
+
+(defun resp-ffap-count-load (file)
+  (when (string-match-p "/ffap\\.elc?\\(?:\\.gz\\)?\\'" file)
+    (setq resp-ffap-loads (1+ resp-ffap-loads))))
+
+(defun resp-ffap (progress)
+  (when (featurep 'ffap)
+    (error "Expected a first require of ffap"))
+  (resp-write-whole "ffap-pre" (executable-find "g++"))
+  (add-hook 'after-load-functions #'resp-ffap-count-load)
+  (unwind-protect
+      (require 'ffap)
+    (remove-hook 'after-load-functions #'resp-ffap-count-load))
+  (resp-write-whole
+   "ffap-post"
+   (resp-kv `(("feature" . ,(resp-bool (featurep 'ffap)))
+              ("loads" . ,resp-ffap-loads)
+              ("include_dir" . ,(car ffap-c++-path))
+              ("c_path_tail" . ,(resp-bool (equal (cdr ffap-c++-path) ffap-c-path))))))
+  (setcar progress 1)
+  (setcdr progress 1)
+  nil)
+
 (defun resp-run-mode (progress)
   (cond
    ((string-prefix-p "browser-" resp-mode)
@@ -310,6 +335,8 @@
       (while (and (not (eq resp-stage 'journey-returned)) (< (float-time) deadline))
         (sleep-for 0.2)))
     (eq resp-stage 'journey-returned))
+   ((equal resp-mode "ffap-order")
+    (resp-ffap progress))
    ((equal resp-mode "io-order")
     (setcar progress 1)
     (setcdr progress 1)
@@ -419,6 +446,7 @@
       ("journey_file_text" . ,(if (buffer-live-p resp-journey-buf)
                                   (resp-encode (with-current-buffer resp-journey-buf (buffer-string)))
                                 ""))
+      ("processes" . ,(length (process-list)))
       ("values_after" . ,(resp-encode (prin1-to-string values)))))))
 
 (defun resp-cmd-exit ()
