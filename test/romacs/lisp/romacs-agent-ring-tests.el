@@ -885,6 +885,7 @@ from pathlib import Path
 log, control, native = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]
 past = 'prior-a'
 turns = {}
+prompts = set()
 
 def emit(out):
     print(json.dumps(out, separators=(',', ':')), flush=True)
@@ -1031,6 +1032,8 @@ emit({'type': 'system', 'subtype': 'init', 'session_id': native, 'model': 'claud
 while True:
     for marker in sorted(control.glob('*.json')):
         spec = json.loads(marker.read_text())
+        if spec['op'] == 'begin' and spec['uuid'] not in prompts:
+            break
         marker.unlink()
         handle(spec)
         (control / (marker.stem + '.done')).touch()
@@ -1038,6 +1041,9 @@ while True:
         line = sys.stdin.readline()
         if not line:
             break
+        message = json.loads(line)
+        if message.get('type') == 'user':
+            prompts.add(message['uuid'])
 "
   "Seeded interleaving harness for late, prefix, thinking, multi-block,
 large unevidenced, tool/approval, split JSONL, and interrupted-stream turns.")
