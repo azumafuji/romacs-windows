@@ -1,0 +1,65 @@
+;;; romacs-calculator.el --- Evaluate arithmetic with Calculator  -*- lexical-binding: t -*-
+
+;; SPDX-License-Identifier: GPL-3.0-or-later
+
+;;; Commentary:
+;; Use Calculator's precedence and reduction rules without opening its UI
+;; or changing an interactive calculation.
+
+;;; Code:
+
+(require 'calculator)
+
+(defconst romacs-calculator--number
+  (rx (or (seq (+ digit) (? "." (* digit))) (seq "." (+ digit)))
+      (? (any "eE") (? (any "+-")) (+ digit))))
+
+(defun romacs-calculator--operator (key arity)
+  (or (seq-some (lambda (entry)
+                  (let ((op (if (eq (car entry) 'nobind) (cdr entry) entry)))
+                    (and (equal (car op) key) (equal (nth 3 op) arity) op)))
+                (or calculator-initial-operators calculator-operators))
+      (user-error "Unexpected operator %s" key)))
+
+(defun romacs-calculator--operand ()
+  (cond
+   ((looking-at romacs-calculator--number)
+    (push (calculator-string-to-number (match-string 0)) calculator-stack)
+    (goto-char (match-end 0)))
+   ((looking-at "[-+(]")
+    (push (romacs-calculator--operator (match-string 0) -1) calculator-stack)
+    (forward-char))
+   (t (user-error "Expected a number at column %d" (current-column)))))
+
+(defun romacs-calculator--operation ()
+  (cond
+   ((eq (char-after) ?\))
+    (calculator-reduce-stack 0)
+    (unless (equal (car-safe (cadr calculator-stack)) "(")
+      (user-error "Unmatched closing parenthesis"))
+    (setcdr calculator-stack (cddr calculator-stack)))
+   ((looking-at "[-+*/%^]")
+    (let ((op (romacs-calculator--operator (match-string 0) 2)))
+      (unless (eq (char-after) ?^) (calculator-reduce-stack (calculator-op-prec op)))
+      (push op calculator-stack)))
+   (t (user-error "Expected an operator at column %d" (current-column))))
+  (forward-char))
+
+(defun romacs-calculator-eval (expression)
+  "Return the decimal result of arithmetic EXPRESSION as a string.
+Accept numbers, parentheses and the operators +, -, *, /, %, and ^."
+  (with-temp-buffer
+    (insert expression)
+    (goto-char (point-min))
+    (let (calculator-stack calculator-last-opXY calculator-input-radix)
+      (while (progn (skip-chars-forward " \t\n") (not (eobp)))
+        (if (numberp (car calculator-stack))
+            (romacs-calculator--operation)
+          (romacs-calculator--operand)))
+      (unless (numberp (car calculator-stack)) (user-error "Incomplete expression"))
+      (calculator-reduce-stack 0)
+      (when (cdr calculator-stack) (user-error "Unmatched opening parenthesis"))
+      (format "%.12g" (car calculator-stack)))))
+
+(provide 'romacs-calculator)
+;;; romacs-calculator.el ends here

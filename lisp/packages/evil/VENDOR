@@ -4,7 +4,10 @@ Commit: 76e094309f615594ced89afa7b32c2051715b402
 License: GPL-3.0-or-later (COPYING)
 Local changes: Evil colors the cursor by state using evil-cursor-faces,
 respects hidden cursors and Emacs state, and restores cursor settings
-when disabled. Keep these changes when refreshing the package.
+when disabled. Whole-line completion falls back to dabbrev when
+Hippie Expand is absent. Numeric expression registers use the bundled
+Calculator via romacs-calculator when Calc is absent. Keep these changes
+when refreshing the package.
 
 Import the top-level Lisp files except evil-tests.el
 and evil-test-helpers.el. Keep the upstream headers and COPYING.

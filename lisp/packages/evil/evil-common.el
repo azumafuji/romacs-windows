@@ -1939,7 +1939,9 @@ If INPUT starts with a number, +, -, or . use `calc-eval' instead."
   (let* ((calcable-p (string-match-p "\\`[[:space:]]*[0-9+.-]" input))
          (result (if calcable-p
                      (let ((calc-multiplication-has-precedence nil))
-                       (calc-eval input))
+                       (if (fboundp 'calc-eval) (calc-eval input)
+                         (require 'romacs-calculator)
+                         (romacs-calculator-eval input)))
                    (eval (car (read-from-string input)) t))))
     (cond
      ((stringp result) result)

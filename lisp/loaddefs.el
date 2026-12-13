@@ -9468,6 +9468,11 @@ Return value:
   * otherwise, nil
 
 (fn E)" t)
+(autoload 'ffap-other-window "ffap"
+"Like `ffap', but put buffer in another window.
+Only intended for interactive use.
+
+(fn FILENAME)" t)
 (autoload 'dired-at-point "ffap"
 "Start Dired, defaulting to file at point.  See `ffap'.
 If `dired-at-point-require-prefix' is set, the prefix meaning is reversed.

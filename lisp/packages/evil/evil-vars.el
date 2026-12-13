@@ -722,12 +722,19 @@ in insert state."
   :type 'function
   :group 'evil)
 
+(defvar hippie-expand-try-functions-list)
+(defvar dabbrev-abbrev-char-regexp)
+(defvar dabbrev-abbrev-skip-leading-regexp)
 (defcustom evil-complete-next-line-func
   #'(lambda (arg)
-      (let ((hippie-expand-try-functions-list
-             '(try-expand-line
-               try-expand-line-all-buffers)))
-        (hippie-expand arg)))
+      (if (fboundp 'hippie-expand)
+          (let ((hippie-expand-try-functions-list
+                 '(try-expand-line try-expand-line-all-buffers)))
+            (hippie-expand arg))
+        (require 'dabbrev)
+        (let ((dabbrev-abbrev-char-regexp ".")
+              (dabbrev-abbrev-skip-leading-regexp "[ \t]"))
+          (dabbrev-expand arg))))
   "Minibuffer completion function used by \
 \\<evil-insert-state-map>\\[evil-complete-next-line]."
   :type 'function

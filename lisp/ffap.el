@@ -1943,6 +1943,7 @@ Return value:
 ;; at least two new user variables.
 ;; So instead, we just fake it with a slow save-window-excursion.
 
+;;;###autoload
 (defun ffap-other-window (filename)
   "Like `ffap', but put buffer in another window.
 Only intended for interactive use."

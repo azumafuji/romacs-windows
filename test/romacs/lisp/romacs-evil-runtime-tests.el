@@ -1,0 +1,49 @@
+;;; romacs-evil-runtime-tests.el --- Evil's bundled dependencies  -*- lexical-binding: t -*-
+;; SPDX-License-Identifier: GPL-3.0-or-later
+
+(require 'ert)
+(require 'romacs-editing-style)
+(require 'evil)
+
+(ert-deftest romacs-evil-file-in-other-window-is-ready-before-ffap ()
+  (save-window-excursion
+    (with-temp-buffer
+      (switch-to-buffer (current-buffer))
+      (text-mode)
+      (evil-local-mode 1)
+      (dolist (key '("C-w f" "C-w C-f"))
+        (let ((command (key-binding (kbd key))))
+          (should (eq command 'ffap-other-window))
+          (should (commandp command)))))))
+
+(ert-deftest romacs-evil-insert-extends-the-whole-line ()
+  (save-window-excursion
+    (dolist (key '("C-x C-n" "C-x C-p"))
+      (with-temp-buffer
+        (switch-to-buffer (current-buffer))
+        (text-mode)
+        (evil-local-mode 1)
+        (insert "alpha butter and jam\nbeta brown sugar\nalpha b")
+        (evil-insert-state)
+        (execute-kbd-macro (kbd key))
+        (should (equal (buffer-substring (line-beginning-position) (point-max))
+                       "alpha butter and jam"))))))
+
+(ert-deftest romacs-evil-expression-register-evaluates-arithmetic-and-lisp ()
+  (dolist (example '(("1+2" . "3") ("2 + 3*4" . "14") ("2*(3+4)" . "14")
+                     ("1/4" . "0.25") ("-2+1" . "-1") ("2^8" . "256")
+                     ("2^3^2" . "512") ("-2^2" . "-4") ("0.1+.2" . "0.3")
+                     ("(+ 1 2)" . "3") ("\"text\"" . "text")))
+    (should (equal (evil--eval-expr (car example)) (cdr example)))))
+
+(ert-deftest romacs-evil-arithmetic-leaves-calculator-alone ()
+  (require 'calculator)
+  (let ((calculator-stack '(42)) (calculator-last-opXY '(+ 1 2)))
+    (dolist (input '("1 2" "1+2)" "1+(2" "1+" "1*foo"))
+      (should-error (evil--eval-expr input) :type 'user-error))
+    (should (equal "10" (evil--eval-expr "2*(2+3)")))
+    (should (equal calculator-stack '(42)))
+    (should (equal calculator-last-opXY '(+ 1 2)))))
+
+(provide 'romacs-evil-runtime-tests)
+;;; romacs-evil-runtime-tests.el ends here
