@@ -225,7 +225,8 @@ is this answer's to give, in place of its wake: its result goes with
 the record, cut as a wake's.  The wait ends within the session relay's
 reply timeout, counted from the request's ARRIVED time, which would
 otherwise withdraw the call (and retire this wait) and drop its answer."
-  (let ((deadline (min (+ (float-time) (/ (or timeout-ms 600000) 1000.0))
+  (let ((parent (plist-get (romacs-agent-options child) :parent))
+        (deadline (min (+ (float-time) (/ (or timeout-ms 600000) 1000.0))
                        (+ arrived (max 1 (- romacs-agent-reply-timeout 5))))))
     (romacs-mcp-defer
      (lambda ()
@@ -234,11 +235,10 @@ otherwise withdraw the call (and retire this wait) and drop its answer."
          ;; Waiting on its watches alone, its turn is over: its result too.
          (cond ((or (member status '("completed" "failed" "limited"))
                     (and (equal status "waiting") (not (romacs-agent-tools--at-work-p summary))))
-                (let ((new (romacs-agent-tools--wanted-p child seq)))
-                  (when new (romacs-agent-tools--answer child seq))
-                  (list (romacs-agent-tools--ack
-                         child (and new (romacs-agent-tools--wake-result
-                                         (romacs-agent-id child) (or (romacs-agent-summary-reply summary) "")))))))
+                (let ((result (when (romacs-agent-tools--claim-end child seq parent)
+                                (romacs-agent-tools--wake-result (romacs-agent-id child)
+                                                                 (or (romacs-agent-summary-reply summary) "")))))
+                  (list (romacs-agent-tools--ack child result))))
                ((and (member status '("cancelled" "waiting"))
                      (not (romacs-agent-tools--goes-by-itself-p summary status)))
                 (list (romacs-agent-tools--ack child)))
@@ -255,10 +255,8 @@ asks the woken deferred requests again (`romacs-mcp-defer')."
 
 (defun romacs-agent-tools--delegated (child arguments arrived prompted)
   "What romacs_delegate_task ARGUMENTS, arrived at ARRIVED, answer with
-its task CHILD: its record once started (PROMPTED as
-`romacs-agent-tools--started' says), or its end for mode wait.  One
-cancelled, taken over again, is sent nothing: its record at once, its
-note saying so."
+CHILD: its record once started (PROMPTED as `romacs-agent-tools--started'
+says), or its end for mode wait.  A cancelled task returns its record at once."
   (if (romacs-agent-summary-cancelled (romacs-agent-summary-held child))
       (let ((ack (romacs-agent-tools--ack child)))
         (puthash "note" (format "Task %s is cancelled: nothing was sent to it." (romacs-agent-id child)) ack)

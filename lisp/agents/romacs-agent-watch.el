@@ -88,6 +88,11 @@ stopped or settled (`romacs-agent-settled-p')."
               ((not (romacs-agent-watch--stopped-p session))))
     unit))
 
+(defun romacs-agent-watch-active-p (session)
+  "Whether SESSION has a watch, including a recurring checkpoint."
+  (and (gethash (romacs-agent-id session) romacs-agent-watch--watches)
+       (not (romacs-agent-watch--stopped-p session))))
+
 (defun romacs-agent-watch-waits (session)
   "What SESSION waits on of its watches, as (:units UNITS :files FILES),
 each key only with some; nil when it watches neither.  Interval watches

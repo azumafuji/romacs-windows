@@ -5,6 +5,25 @@ each one a chat buffer, kept by a supervisor that outlives the editor, so a
 session survives a restart.  ~C-x C-a n~ starts one, and ~C-x C-a a~ shows
 every session on the agent board.
 
+* Settle a finished task
+
+To let an agent close its chat when it finishes, end your message with
+~/settle~ on a line of its own.
+
+#+begin_example
+Fix the failing test and run the suite.
+/settle
+#+end_example
+
+The agent calls ~romacs_settle~ before its final reply.  Romacs waits for
+a successful, nonempty reply and checks again for pending work.  A new
+user message replaces the permission.  A restart forgets it.  You can
+bring the conversation back from Settled on the agent board.
+
+A delegated task settles after its successful result goes to its parent
+through a wake or a waiting delegation.  Sending it another message
+brings it back.
+
 * Accounts and usage limits
 
 Each harness has a pool of the accounts set up for it, in priority order.

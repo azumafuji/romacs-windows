@@ -536,7 +536,7 @@ held."
 (ert-deftest romacs-agent-catch-up-redraws-and-wakes-once-it-is-over ()
   "A delegated session replayed in many drain turns redraws nothing, wakes
 no parent and writes no manifest while it replays, and redraws once when
-it catches up."
+it catches up.  Retiring the delivered task can redraw it once more."
   (romacs-agent-cold-tests--with (:options (:parent "p0000000-1111-4111-8111-111111111111" :wake "all"))
     (romacs-agent-cold-tests--turns session (mapcar #'number-to-string (number-sequence 1 10)))
     (romacs-agent-cold-tests--legacy dir)
@@ -549,7 +549,10 @@ it catches up."
                                    2 "drop settled")
     (romacs-agent-cold-tests--parent 'idle)
     (let* ((redraws nil) (scheduled 0) (writes 0) (slices 0) (records 0) (delivered nil)
-           (hook (lambda () (push (if (and session (romacs-agent-caught-up session)) 'after 'during) redraws)))
+           (hook (lambda ()
+                   (push (cond ((not (and session (romacs-agent-caught-up session))) 'during)
+                               ((romacs-agent-settled-p session) 'settled)
+                               (t 'after)) redraws)))
            (romacs-agent-ui-changed-hook (cons hook romacs-agent-ui-changed-hook))
            (romacs-agent--drain-turn 0))
       (cl-letf* ((record (symbol-function 'romacs-agent--record))
@@ -576,10 +579,11 @@ it catches up."
         (romacs-agent-cold-tests--wait (lambda () (romacs-agent-caught-up session)) 10 "catch-up")
         (romacs-agent-cold-tests--wait (lambda () (memq 'after redraws)) 2 "the redraw")
         (romacs-agent-cold-tests--wait (lambda () delivered) 3 "the parent's wake")
-        (accept-process-output nil 0.3))
+        (romacs-agent-cold-tests--wait (lambda () (memq 'settled redraws)) 3 "the settlement redraw"))
       (should (> records 50))
       (should (> slices 10))
-      (should (equal redraws '(after)))
+      (should (romacs-agent-settled-p session))
+      (should (equal redraws '(settled after)))
       (should (= scheduled 0))
       (should (equal delivered '(after)))
       (should (= writes 0))
