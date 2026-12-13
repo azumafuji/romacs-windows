@@ -14,6 +14,7 @@
 ;; `load-path' order, with GNU's own scraper, `loaddefs-generate--parse-file',
 ;; as package.el scans an installed package: the file's own directory holds
 ;; the output, so each autoload names its library by bare load name.
+;; The main library of each package supplies its version to package.el.
 ;; Romacs's runtime files are those in its subsystem directories, every
 ;; `romacs-' file elsewhere on the load-path, and the files lisp/bundled.json
 ;; `files' names (tools/lib/lisp_layout.py is_scanned holds the same rule);
@@ -51,11 +52,10 @@
   (cl-remove-if-not #'file-directory-p
                     (directory-files dir t directory-files-no-dot-files-regexp)))
 
-(defun romacs-bundled-autoloads--path (root)
+(defun romacs-bundled-autoloads--path (root layout)
   "The load-path directories under ROOT, the runtime root, in order: lisp/,
 GNU's directories, Romacs's subsystem directories, then each package."
-  (let* ((layout (romacs-bundled-autoloads--layout root))
-         (lisp (expand-file-name "lisp" root))
+  (let* ((lisp (expand-file-name "lisp" root))
          (own (append (alist-get 'directories layout) (alist-get 'off_path layout)
                       (list (alist-get 'packages layout))))
          (packages (expand-file-name (alist-get 'packages layout) lisp)))
@@ -68,16 +68,16 @@ GNU's directories, Romacs's subsystem directories, then each package."
             (and (file-directory-p packages)
                  (romacs-bundled-autoloads--subdirectories packages)))))
 
-(defun romacs-bundled-autoloads--scan (root)
+(defun romacs-bundled-autoloads--scan (root &optional layout)
   "((DIR . FILES) ...): the directories under ROOT with files to scan, in
 `load-path' order: all of a Romacs directory's or a package's files, and in
 the others only `romacs-' files and those lisp/bundled.json `files' names."
-  (let* ((layout (romacs-bundled-autoloads--layout root))
+  (let* ((layout (or layout (romacs-bundled-autoloads--layout root)))
          (lisp (expand-file-name "lisp" root))
          (own (mapcar (lambda (name) (expand-file-name name lisp)) (alist-get 'directories layout)))
          (packages (expand-file-name (alist-get 'packages layout) lisp))
          (named (mapcar (lambda (file) (expand-file-name file root)) (alist-get 'files layout))))
-    (cl-loop for dir in (romacs-bundled-autoloads--path root)
+    (cl-loop for dir in (romacs-bundled-autoloads--path root layout)
              for whole = (or (member dir own) (equal (file-name-directory (directory-file-name dir))
                                                      (file-name-as-directory packages)))
              for files = (cl-remove-if-not
@@ -101,14 +101,26 @@ in the order they follow GNU's `load-path' in."
           (string< (file-name-sans-extension (file-name-nondirectory a))
                    (file-name-sans-extension (file-name-nondirectory b))))))
 
-(defun romacs-bundled-autoloads--forms (dir files)
+(defun romacs-bundled-autoloads--parse (file output main)
+  "Read FILE's cookies for OUTPUT and register only the MAIN library's version."
+  (let ((defs (loaddefs-generate--parse-file file output)))
+    ;; Package data mode skips the cookie syntax check.  Use it only for
+    ;; the version, keeping the usual package scan for all autoloads.
+    (if (equal file main)
+        (append defs (loaddefs-generate--parse-file file output 'only))
+      defs)))
+
+(defun romacs-bundled-autoloads--forms (dir files &optional packages)
   "The autoload forms of FILES, DIR's, in their loaddefs file's order.
+For an immediate child of PACKAGES, include its main library's version.
 A form written to another file (`generated-autoload-file') is left out,
 as package.el leaves it."
   (let ((output (expand-file-name "=loaddefs.el" dir))
+        (main (and packages (equal (file-name-directory dir) packages)
+                   (expand-file-name (concat (file-name-nondirectory dir) ".el") dir)))
         (forms nil))
     (dolist (file files)
-      (dolist (def (reverse (loaddefs-generate--parse-file file output)))
+      (dolist (def (reverse (romacs-bundled-autoloads--parse file output main)))
         (when (equal (expand-file-name (car def)) output)
           (let ((form (nth 2 def)))
             (if (not (stringp form))
@@ -144,9 +156,12 @@ notices would go to; the notices are not shown either."
            (before-change-functions nil)
            (message-log-max nil)
            (inhibit-message t)
-           (scan (romacs-bundled-autoloads--scan root))
+           (layout (romacs-bundled-autoloads--layout root))
+           (packages (file-name-as-directory
+                      (expand-file-name (alist-get 'packages layout) (expand-file-name "lisp" root))))
+           (scan (romacs-bundled-autoloads--scan root layout))
            (loaddefs--load-error-files (apply #'append (mapcar #'cdr scan))))
-      (apply #'append (mapcar (lambda (entry) (romacs-bundled-autoloads--forms (car entry) (cdr entry)))
+      (apply #'append (mapcar (lambda (entry) (romacs-bundled-autoloads--forms (car entry) (cdr entry) packages))
                               scan)))))
 
 (dolist (form (romacs-bundled-autoloads-forms
