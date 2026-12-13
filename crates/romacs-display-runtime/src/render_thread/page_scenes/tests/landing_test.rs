@@ -136,6 +136,7 @@ fn the_mark_assembles_then_turns_and_the_wordmark_rises_in() {
 #[test]
 fn the_six_letters_arrive_in_order_and_snap_together_under_reduced_motion() {
     let g = geometry_of();
+    assert!(opacity(&scene_at(&g, Policy::On, 1.0), WORDMARK) < 0.03);
     let ringing = scene_at(&g, Policy::On, 1.72);
     let still = scene_at(&g, Policy::Reduced, 0.0);
     let end = scene_at(&g, Policy::On, 3.0);

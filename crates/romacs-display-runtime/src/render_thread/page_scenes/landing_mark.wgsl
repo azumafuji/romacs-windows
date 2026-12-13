@@ -79,7 +79,7 @@ fn gaussian(x: f32) -> f32 {
 // A radial twist unwinds as the cloud contracts. One cell per fragment,
 // independent of the number of sparks or how often the scene was paused.
 fn whirl(s: vec2<f32>, pixel: f32, pitch: f32, t: f32) -> vec4<f32> {
-    let loose = 1.0 - smoothstep(0.0, 0.46, t);
+    let loose = 1.0 - smoothstep(0.0, 0.33, t);
     let radius = length(s);
     let angle = loose * (4.7 - 2.85 * radius);
     let axis = vec2<f32>(cos(angle), sin(angle));
@@ -108,12 +108,12 @@ fn whirl(s: vec2<f32>, pixel: f32, pitch: f32, t: f32) -> vec4<f32> {
 const STRIKE = vec2<f32>(0.34, 0.42);
 
 fn resonance(delta: vec2<f32>, wave: f32, t: f32, pixel: f32) -> vec4<f32> {
-    let ring = gaussian(wave / max(0.012, pixel * 1.5)) + 0.33 * gaussian((wave - 0.17) * 70.0);
-    let bloom = gaussian(wave * 11.0) * 0.32;
+    let ring = gaussian(wave / max(0.007, pixel * 1.1)) + 0.18 * gaussian((wave - 0.17) * 100.0);
+    let bloom = gaussian(wave * 17.0) * 0.18;
     let flash = gaussian((t - 0.49) * 25.0);
     let ray = gaussian(delta.y * 85.0) * exp(-abs(delta.x) * 1.55);
     let star = flash * (ray + 1.5 * exp(-length(delta) * 6.0));
-    let echo = (0.62 * ring + bloom) * smoothstep(0.45, 0.5, t) * (1.0 - smoothstep(0.52, 0.87, t));
+    let echo = (0.62 * ring + bloom) * smoothstep(0.45, 0.5, t) * (1.0 - smoothstep(0.52, 0.81, t));
     let colour = mix(vec3<f32>(0.018, 0.39, 1.0), vec3<f32>(0.82, 0.97, 1.0), min(1.0, star + 0.48 * ring));
     let alpha = min(1.0, echo + star);
     return vec4<f32>(colour * alpha, alpha);
@@ -233,13 +233,14 @@ fn mainImage(fragCoord: vec2<f32>) -> vec4<f32> {
         out = streams * smoothstep(-0.24, 0.16, wave);
     }
     if assembled < 0.9 {
-        let fade = 1.0 - smoothstep(0.81, 1.0, max(abs(s.x / extent.x), abs(s.y / extent.y)));
+        let fade = 1.0 - smoothstep(0.68, 0.96, max(abs(s.x / extent.x), abs(s.y / extent.y)));
         if assembled < 0.53 {
             let pitch = max(4.0 * pixel, 1.35 * min(pitch_px.x, pitch_px.y) / k);
             let sparks = whirl(s, pixel, pitch, assembled);
-            out = over(sparks * fade * (1.0 - smoothstep(0.30, 0.53, assembled)), out);
+            out = over(sparks * fade * (1.0 - smoothstep(0.25, 0.45, assembled)), out);
         }
-        let edge = exp(-abs(near.d) * 53.0) * ignition;
+        let trace = smoothstep(0.19, 0.32, assembled) * (1.0 - solid);
+        let edge = exp(-abs(near.d) * 53.0) * max(ignition, 0.62 * trace);
         let rim = mix(vec3<f32>(1.0, 0.22, 0.035), BLUE, near.m);
         out = over(vec4<f32>(rim * edge, edge), out);
         out = over(resonance(delta, wave, assembled, pixel) * fade, out);

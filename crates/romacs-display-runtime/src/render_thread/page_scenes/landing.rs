@@ -169,7 +169,7 @@ pub(crate) fn scene(g: &Geometry, colours: LogoColours, policy: Policy) -> Diff 
         let node = at(NodeSpec::new(id.0, Kind::Path(path)), g.word + kurbo::Vec2::new(0.0, RISE))
             .with(|c| c.opacity = 0.0);
         let i = id.0 - WORDMARK.0;
-        let rise = tween(1870 + 145 * u64::from(i), Some(UnitBezier::new(0.84, 0.0, 0.76, 1.0)), TransitionEasing::CubicBezier);
+        let rise = tween(1870 + 145 * u64::from(i), Some(UnitBezier::new(0.96, 0.0, 0.66, 0.0)), TransitionEasing::CubicBezier);
         ops.push(Op::Insert { parent: NodeId::ROOT, index: i + 1, node });
         ops.push(set(id, Prop::Opacity, 1.0, rise, Repeat::Once));
         ops.push(set(id, Prop::Y, g.word.y0 as f32, rise, Repeat::Once));
