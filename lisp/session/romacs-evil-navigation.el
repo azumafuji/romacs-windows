@@ -54,8 +54,24 @@
     (when (eq (keymap-parent map) motions)
       (set-keymap-parent map nil))))
 
+(defvar romacs-evil-navigation--escape-map nil)
+
+(defun romacs-evil-navigation--escape ()
+  "Let Escape cancel ordinary prompts while keeping explicit bindings."
+  (if romacs-editing-style--saved
+      (unless (or (lookup-key minibuffer-local-map [escape])
+                  (global-key-binding [escape])
+                  (bound-and-true-p evil-want-minibuffer))
+        (setq romacs-evil-navigation--escape-map minibuffer-local-map)
+        (keymap-set minibuffer-local-map "<escape>" #'abort-minibuffers))
+    (when-let* ((map romacs-evil-navigation--escape-map))
+      (when (eq (lookup-key map [escape]) #'abort-minibuffers)
+        (keymap-unset map "<escape>" t))
+      (setq romacs-evil-navigation--escape-map nil))))
+
 (defun romacs-evil-navigation-sync ()
-  "Match navigation in loaded browsers and terminals to the editing style."
+  "Match navigation in prompts, browsers and terminals to the editing style."
+  (romacs-evil-navigation--escape)
   (when (boundp 'romacs-browser-navigation-map)
     (romacs-evil-navigation--sync romacs-browser-navigation-map romacs-evil-browser-map))
   (when (boundp 'romacs-term-navigation-map)
