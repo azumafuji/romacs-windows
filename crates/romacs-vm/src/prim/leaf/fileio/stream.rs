@@ -32,6 +32,10 @@ fn slice_gnu_len(slice: romacs_store::Slice<'_>, multibyte: bool) -> usize {
 }
 
 /// Wait until FILE is writable or `stall_limit` elapses without progress.
+/// Unix only: a nonblocking descriptor (a FIFO's) says it would block, and
+/// poll(2) waits on it. On Windows rustix's poll takes sockets alone, and a
+/// file write never says it would block.
+#[cfg(unix)]
 fn poll_output_writable(
     file: &std::fs::File,
     stalled_since: &mut Option<std::time::Instant>,
@@ -41,7 +45,7 @@ fn poll_output_writable(
     let since = *stalled_since.get_or_insert(now);
     let elapsed = now.saturating_duration_since(since);
     if elapsed >= stall_limit {
-        return Err(std::io::Error::from_raw_os_error(libc::ETIMEDOUT));
+        return Err(crate::host::c_error(libc::ETIMEDOUT));
     }
     let timeout_ms = stall_limit.saturating_sub(elapsed).as_millis().clamp(1, 100) as i32;
     let mut fds = [rustix::event::PollFd::new(file, rustix::event::PollFlags::OUT)];
@@ -53,10 +57,16 @@ fn poll_output_writable(
     }
 }
 
-/// Write vectored slices BUFS to FILE with 1 s stall timeout on nonblocking descriptors.
+/// Write vectored slices BUFS to FILE with 1 s stall timeout on nonblocking
+/// descriptors (Unix). On Windows a write that says it would block is
+/// returned as it came, after what was written: never waited on, as no poll
+/// takes a file there, so it has no stall bound (a write is quit on neither
+/// system; Unix's bound is the 1 s without progress).
 fn write_output_vectored(file: &mut std::fs::File, mut bufs: &mut [std::io::IoSlice<'_>]) -> std::io::Result<()> {
     use std::io::Write as _;
+    #[cfg(unix)]
     const STALL_LIMIT: std::time::Duration = std::time::Duration::from_secs(1);
+    #[cfg(unix)]
     let mut stalled_since: Option<std::time::Instant> = None;
     std::io::IoSlice::advance_slices(&mut bufs, 0);
     while !bufs.is_empty() {
@@ -65,9 +75,11 @@ fn write_output_vectored(file: &mut std::fs::File, mut bufs: &mut [std::io::IoSl
             Ok(0) => return Err(std::io::Error::from(std::io::ErrorKind::WriteZero)),
             Ok(n) => {
                 std::io::IoSlice::advance_slices(&mut bufs, n);
-                stalled_since = None;
+                #[cfg(unix)]
+                { stalled_since = None; }
             }
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            #[cfg(unix)]
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                 poll_output_writable(file, &mut stalled_since, STALL_LIMIT)?;
             }

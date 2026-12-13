@@ -348,8 +348,8 @@ fn select(cx: &mut Leaf<'_>, wait: Wait) -> Faulty<Flow> {
         }
         Select::Wait(fds, deadline) => {
             let mut saved = wait.save(cx)?;
-            for &(fd, events) in &fds {
-                saved.extend([fixnum(i64::from(fd))?, fixnum(i64::from(events))?]);
+            for &(source, events) in &fds {
+                saved.extend([fixnum(romacs_core::turn::source_number(source))?, fixnum(i64::from(events))?]);
             }
             // Its process's output is this wait's alone while it is parked.
             let held = cx.process_read_fd(wait.wait_proc);
@@ -362,14 +362,31 @@ fn select(cx: &mut Leaf<'_>, wait: Wait) -> Faulty<Flow> {
 /// wait's saved state.
 fn polled(cx: &mut Leaf<'_>, woke: Value, saved: &[Value]) -> Next {
     let wait = Wait::load(saved);
-    let int = |v: Value| v.integer_value().unwrap_or(-1);
-    let fds: Vec<(std::os::fd::RawFd, i16)> = saved[Wait::SAVED..].chunks_exact(2)
-        .map(|pair| (i32::try_from(int(pair[0])).unwrap_or(-1), i16::try_from(int(pair[1])).unwrap_or(0)))
-        .collect();
+    let fds = saved_sources(&saved[Wait::SAVED..])?;
     let ready = crate::park::woke_events(cx, woke);
     let ready = cx.process_select_finish(wait.wait_proc, wait.just != 0, wait.read_kbd, wait.send_proc, &fds, ready)?;
     let flow = after_select(cx, wait, ready)?;
     resume(cx, flow)
+}
+
+// Every key is a fixnum, so a parked select saves its sources exactly.
+const _: () = assert!(romacs_core::turn::SourceKey::MAX < Value::MAX_FIXNUM.cast_unsigned());
+
+/// The sources and events a parked select saved (`select`), as they were:
+/// one that names no source, events past an `i16`, or half a pair is an
+/// error, never a stand-in a poll would skip.
+fn saved_sources(saved: &[Value]) -> Faulty<Vec<(crate::subprocess::endpoint::WaitSource, i16)>> {
+    if !saved.len().is_multiple_of(2) {
+        return Err(Fault::Error(format!("A parked wait saved {} values for its sources, not pairs", saved.len())));
+    }
+    let integer = |v: Value| v.integer_value().ok_or(Fault::Wrong("fixnump", v));
+    saved.chunks_exact(2).map(|pair| {
+        let (number, events) = (integer(pair[0])?, integer(pair[1])?);
+        let source = romacs_core::turn::source_from_number(number)
+            .ok_or_else(|| Fault::Error(format!("A parked wait saved {number}, which names no source")))?;
+        let events = i16::try_from(events).map_err(|_| Fault::Error(format!("A parked wait saved {events} as a source's events")))?;
+        Ok((source, events))
+    }).collect()
 }
 
 fn drained_wait(cx: &mut Leaf<'_>, got: Value, saved: &[Value]) -> Next {
@@ -475,4 +492,28 @@ fn finish(cx: &mut Leaf<'_>, mut wait: Wait) -> Next {
         if nbytes != wait.prev_nbytes { wait.got = nbytes - wait.prev_nbytes; }
     }
     Ok(Step::Done(if wait.boolean { flag(wait.got > 0) } else { fixnum(wait.got)? }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Fault, Value, saved_sources};
+    use crate::subprocess::endpoint::READABLE;
+
+    fn int(n: i64) -> Value {
+        Value::integer(n).unwrap()
+    }
+
+    #[test]
+    fn a_parked_selects_sources_come_back_exactly_or_not_at_all() {
+        // A descriptor on Unix, a key on Windows (slot 5, generation 1).
+        let n = if cfg!(unix) { 5 } else { (1 << 24) | 5 };
+        let source = romacs_core::turn::source_from_number(n).unwrap();
+        assert_eq!(saved_sources(&[int(n), int(i64::from(READABLE))]).ok(), Some(vec![(source, READABLE)]));
+        assert_eq!(saved_sources(&[]).ok(), Some(vec![]));
+        assert!(matches!(saved_sources(&[int(n)]), Err(Fault::Error(_))), "half a pair");
+        assert!(matches!(saved_sources(&[Value::NIL, int(1)]), Err(Fault::Wrong("fixnump", _))), "no integer");
+        assert!(matches!(saved_sources(&[int(-1), int(1)]), Err(Fault::Error(_))), "-1 is no stand-in");
+        assert!(matches!(saved_sources(&[int(1 << 56), int(1)]), Err(Fault::Error(_))), "past a source's range on both");
+        assert!(matches!(saved_sources(&[int(n), int(1 << 20)]), Err(Fault::Error(_))), "events past an i16");
+    }
 }

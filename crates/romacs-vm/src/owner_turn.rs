@@ -236,9 +236,9 @@ impl Vm {
     }
 
     /// What a fallback block also watches, to see waiting turns become ready
-    /// beneath it: the descriptors and the nearest deadline of each not yet
+    /// beneath it: the sources and the nearest deadline of each not yet
     /// seen ready. A claim's wait ends only between turns.
-    pub(crate) fn watch_buried(&self) -> (Vec<(std::os::fd::RawFd, i16)>, Option<std::time::Instant>) {
+    pub(crate) fn watch_buried(&self) -> (Vec<(crate::subprocess::endpoint::WaitSource, i16)>, Option<std::time::Instant>) {
         let unseen = self.owner_turns.all().filter(|turn| turn.ready_at.is_none())
             .filter_map(|turn| turn.wait.as_ref().filter(|wait| wait.buffer.is_none()));
         unseen.fold((Vec::new(), None), |(mut fds, deadline), wait| {
@@ -268,10 +268,10 @@ impl Vm {
         *longest = (*longest).max(buried);
     }
 
-    /// Whether FD is a parked turn's own (`WaitRecord::held`): only that
-    /// turn's wait reads it, so its output wakes the turn rather than going
-    /// to whatever wait runs meanwhile.
-    pub(crate) fn held_by_parked_turn(&self, fd: std::os::fd::RawFd) -> bool {
+    /// Whether FD, a source, is a parked turn's own (`WaitRecord::held`):
+    /// only that turn's wait reads it, so its output wakes the turn rather
+    /// than going to whatever wait runs meanwhile.
+    pub(crate) fn held_by_parked_turn(&self, fd: crate::subprocess::endpoint::WaitSource) -> bool {
         self.owner_turns.all().any(|turn| turn.wait.as_ref().is_some_and(|wait| wait.held == Some(fd)))
     }
 

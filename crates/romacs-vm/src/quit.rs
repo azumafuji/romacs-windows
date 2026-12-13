@@ -70,8 +70,8 @@ pub(crate) enum Quit {
 /// so a scheduler can keep a parked turn's record while other turns run.
 #[derive(Clone, Debug)]
 pub(crate) struct WaitRecord {
-    /// The descriptors waited on, each with its poll events.
-    pub(crate) fds: Vec<(std::os::fd::RawFd, i16)>,
+    /// The sources waited on (Unix fds, Windows keys), each with its events.
+    pub(crate) fds: Vec<(crate::subprocess::endpoint::WaitSource, i16)>,
     /// None waits for ever; one already passed is a zero poll.
     pub(crate) deadline: Option<std::time::Instant>,
     pub(crate) quit: Quit,
@@ -80,10 +80,10 @@ pub(crate) struct WaitRecord {
     /// A claim's wait: until the buffer is handed to the turn
     /// (`turn_claims.rs`), with no descriptors.
     pub(crate) buffer: Option<romacs_core::BufferId>,
-    /// The descriptor only this wait reads while its turn is parked: the
+    /// The source only this wait reads while its turn is parked: the
     /// output of the process it waits for, which no other wait reads
     /// meanwhile (`Vm::held_by_parked_turn`), as GNU's `waiting_thread`.
-    pub(crate) held: Option<std::os::fd::RawFd>,
+    pub(crate) held: Option<crate::subprocess::endpoint::WaitSource>,
     /// What waits, for the count of waits a host turn blocked on in place
     /// (`Vm::turn_blocks`).
     pub(crate) site: &'static str,
@@ -105,12 +105,12 @@ pub(crate) fn past() -> std::time::Instant {
 impl WaitRecord {
     /// FDS for at most TIMEOUT, ended by a press or a debug event:
     /// a process wait's (`romacs--proc-select').
-    pub(crate) fn input(fds: Vec<(std::os::fd::RawFd, i16)>, timeout: Option<Duration>) -> Self {
+    pub(crate) fn input(fds: Vec<(crate::subprocess::endpoint::WaitSource, i16)>, timeout: Option<Duration>) -> Self {
         Self { fds, deadline: deadline_after(timeout), quit: Quit::Pressed, debug_events: true, buffer: None, held: None, site: "process" }
     }
     /// A child's wait for FDS, at most TIMEOUT (`call-process`'s): QUIT
     /// ends it, and a debug event too when DEBUG_EVENTS.
-    pub(crate) fn child(fds: Vec<(std::os::fd::RawFd, i16)>, timeout: Option<Duration>, quit: Quit, debug_events: bool) -> Self {
+    pub(crate) fn child(fds: Vec<(crate::subprocess::endpoint::WaitSource, i16)>, timeout: Option<Duration>, quit: Quit, debug_events: bool) -> Self {
         Self { fds, deadline: deadline_after(timeout), quit, debug_events, buffer: None, held: None, site: "call-process" }
     }
     /// Until BUFFER is claimed for the waiting turn, or a C-g quits it.
@@ -118,7 +118,7 @@ impl WaitRecord {
         Self { fds: Vec::new(), deadline: None, quit: Quit::Pressed, debug_events: false, buffer: Some(buffer), held: None, site: "claim" }
     }
     /// The same wait, holding HELD while its turn is parked.
-    pub(crate) fn holding(self, held: Option<std::os::fd::RawFd>) -> Self {
+    pub(crate) fn holding(self, held: Option<crate::subprocess::endpoint::WaitSource>) -> Self {
         Self { held, ..self }
     }
     /// The same wait, counted as SITE's.
@@ -973,7 +973,7 @@ impl Vm {
 
     /// subprocess::poll of FDS for at most TIMEOUT, ended by a press or a
     /// debug event (`WaitRecord::input').
-    pub(crate) fn poll_quittable(&mut self, fds: &[(std::os::fd::RawFd, i16)], timeout: Option<std::time::Duration>)
+    pub(crate) fn poll_quittable(&mut self, fds: &[(crate::subprocess::endpoint::WaitSource, i16)], timeout: Option<std::time::Duration>)
                                  -> std::io::Result<Vec<i16>> {
         self.block(&WaitRecord::input(fds.to_vec(), timeout))
     }
@@ -1006,7 +1006,7 @@ impl Vm {
             Quit::Due => quit.due() || quit.terminal_closed(),
         };
         let wake = self.worker_wake_fd();
-        let set: Vec<_> = fds.iter().copied().chain(wake.map(|fd| (fd, libc::POLLIN))).collect();
+        let set: Vec<_> = fds.iter().copied().chain(wake.map(|fd| (fd, crate::subprocess::endpoint::READABLE))).collect();
         let turn_quit = self.mutator.quit.clone();
         let may_stop = !self.mutator.quit_unwinding && !self.aftermath_held();
         let mut stop = || pending() || (may_stop && turn_quit.terminal_closed())

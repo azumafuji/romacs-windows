@@ -45,7 +45,9 @@ pub(crate) const WRITABLE: i16 = libc::POLLOUT;
 #[cfg(unix)]
 pub(crate) const BROKEN: i16 = libc::POLLERR | libc::POLLHUP;
 /// The event a wait asks of a source it reads, and the one of a source it
-/// writes: bits of Romacs's own, which no Windows call is given.
+/// writes: bits of Romacs's own, which no Windows call is given. (1, 2 and 4
+/// are also WSAPoll's `POLLERR`, `POLLHUP` and `POLLNVAL`: a waiter that
+/// asks WSAPoll translates them, never passes them on.)
 #[cfg(windows)]
 pub(crate) const READABLE: i16 = 1;
 #[cfg(windows)]
@@ -53,6 +55,18 @@ pub(crate) const WRITABLE: i16 = 2;
 /// The events of a source whose other end failed or went.
 #[cfg(windows)]
 pub(crate) const BROKEN: i16 = 4;
+/// The event of a source a wait named that is gone: closed on Unix
+/// (poll(2)'s `POLLNVAL`), a key no registration holds on Windows. A wait
+/// answering it wakes its turn, which asks the sources' owners again.
+#[cfg(unix)]
+#[expect(dead_code, reason = "poll(2) sets it and a nonzero answer wakes; nothing names it until a Windows registry answers it")]
+pub(crate) const INVALID: i16 = libc::POLLNVAL;
+/// The event of a source a wait named that is gone: closed on Unix
+/// (poll(2)'s `POLLNVAL`), a key no registration holds on Windows. A wait
+/// answering it wakes its turn, which asks the sources' owners again.
+#[cfg(windows)]
+#[expect(dead_code, reason = "the Windows waiter's registry answers it; it comes with the first source (Task 007-D1)")]
+pub(crate) const INVALID: i16 = 8;
 
 #[cfg(windows)]
 impl From<Endpoint> for std::fs::File {
