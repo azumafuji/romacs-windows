@@ -751,27 +751,36 @@ fn assert_socket_error_resilience(socket_path: &Path) {
 
     raw.write_all(b"{not valid json\n").unwrap();
     raw.flush().unwrap();
-    let mut err_line = String::new();
-    raw_reader.read_line(&mut err_line).unwrap();
-    let err_val: Value = serde_json::from_str(&err_line).unwrap();
+    let err_val = read_reply(&mut raw_reader);
     assert_eq!(err_val["error"]["data"]["kind"], "invalid");
 
     let huge = format!("{}\n", "a".repeat(MAX_LINE_BYTES + 64));
     raw.write_all(huge.as_bytes()).unwrap();
     raw.flush().unwrap();
-    err_line.clear();
-    raw_reader.read_line(&mut err_line).unwrap();
-    let over_val: Value = serde_json::from_str(&err_line).unwrap();
+    let over_val = read_reply(&mut raw_reader);
     assert_eq!(over_val["error"]["data"]["kind"], "invalid");
 
     raw.write_all(b"{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"status\",\"params\":{}}\n")
         .unwrap();
     raw.flush().unwrap();
-    let mut ok_line = String::new();
-    raw_reader.read_line(&mut ok_line).unwrap();
-    let ok_val: Value = serde_json::from_str(&ok_line).unwrap();
+    let ok_val = read_reply(&mut raw_reader);
     assert_eq!(ok_val["id"], 7);
     assert_eq!(ok_val["result"]["index"]["messages"], 1);
+}
+
+/// The next reply on a raw connection.  Events (lines with no `id`) are
+/// broadcast to every client whenever they happen, so they may come first:
+/// a `sync` earlier in the test queues a rescan whose `status` event can
+/// reach this connection at any point.
+fn read_reply(reader: &mut BufReader<UnixStream>) -> Value {
+    loop {
+        let mut line = String::new();
+        assert_ne!(reader.read_line(&mut line).unwrap(), 0, "daemon closed the socket");
+        let val: Value = serde_json::from_str(&line).unwrap();
+        if val.get("id").is_some() {
+            return val;
+        }
+    }
 }
 
 #[test]
