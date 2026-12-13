@@ -100,12 +100,6 @@ fn isolate_frames(cx, isolate: Value) {
     Value::integer(cx.isolate_frames(id(cx, isolate)?) as i64).map_err(Fault::Error)
 }}
 
-// (romacs--isolate-ids): the ids of the workers this VM spawned.
-defsubr! { name = "romacs--isolate-ids", gnu = "romacs:isolate", effect = Reads,
-fn isolate_ids(cx) {
-    cx.isolate_ids()
-}}
-
 // (romacs--isolate-parent-p): t in a worker, which has a parent peer 0.
 defsubr! { name = "romacs--isolate-parent-p", gnu = "romacs:isolate", effect = Reads,
 fn isolate_parent_p(cx) {
