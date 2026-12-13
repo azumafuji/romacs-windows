@@ -991,7 +991,7 @@ impl Reader<'_, '_, '_, '_, '_> {
         }
         self.space();
         let opening = self.next()?;
-        match opening {
+        stacker::maybe_grow(super::READ_STACK_RED_ZONE, super::READ_STACK_SEGMENT, || match opening {
             40 => self.sequence(false, depth),
             91 => self.sequence(true, depth),
             41 | 93 => Err(self.syntax(&char::from_u32(opening).unwrap().to_string())),
@@ -1014,7 +1014,7 @@ impl Reader<'_, '_, '_, '_, '_> {
             63 => self.character_literal(),
             34 => self.string_form(),
             first => self.atom(first),
-        }
+        })
     }
 
     /// A list, or a vector when VECTOR, its opening read.
@@ -1097,11 +1097,11 @@ impl Reader<'_, '_, '_, '_, '_> {
             let symbol = self.m.leaf((name, !uninterned), build::symbol);
             self.located(symbol, start)
         }
-        // #! starts an executable file's first line: skip it.
-        33 => {
+        33 => loop { // #! starts an executable file's first line: skip it, and any such lines after it, in a loop
             while self.peek().is_some_and(|c| c != 10) { self.next()?; }
-            self.form_inner(depth)
-        }
+            self.space();
+            if self.peek() != Some(35) { break self.form_inner(depth); } else if self.next()? == 35 && self.peek() != Some(33) { break self.hash_form(depth); }
+        },
         _ => Err("unsupported # reader syntax".into()),
     }
     }
@@ -1343,6 +1343,60 @@ mod tests {
             Ok(r#"("first" ["second" ("third")] (quote "fourth") . "tail")"#.to_owned()),
             "partial reader forms must be forwarded"
         );
+    }
+
+    /// The reader on a small thread (256 KiB; Windows's main thread, 1 MiB,
+    /// once overflowed at about 200 levels), called from Rust so that no
+    /// engine grows the stack first: every depth its limit allows reads on a
+    /// grown stack (`form_inner`), the next is its error, 20,000 `#!` lines
+    /// read (skipped in a loop, once a recursion each), and the VM goes on.
+    #[test]
+    fn deep_reads_grow_the_stack_on_a_small_thread() {
+        let seen = std::thread::Builder::new().stack_size(256 << 10).spawn(|| {
+            let mut vm = Vm::new();
+            let mut seen = vec![];
+            for (n, inner) in [(200, ""), (257, ""), (256, "x"), (258, "")] {
+                seen.push(match vm.read_source_raw(&format!("{}{inner}{}", "(".repeat(n), ")".repeat(n))) {
+                    Ok(Some((mut d, _))) => {
+                        let mut k = 0;
+                        while let Some((car, _)) = vm.cons_pair_if(d) {
+                            k += 1;
+                            d = car;
+                        }
+                        k.to_string()
+                    }
+                    Ok(None) => "none".to_owned(),
+                    Err(e) => format!("VM-ERROR {e}"),
+                });
+            }
+            let (value, _) = vm.read_source_raw(&format!("{}42", "#!\n".repeat(20_000))).unwrap().unwrap();
+            seen.push(vm.display(value).unwrap());
+            seen.push(evaluated(&mut vm, "(+ 1 2)"));
+            seen
+        }).unwrap().join().unwrap();
+        assert_eq!(&seen[..3], ["199", "256", "256"]);
+        assert!(seen[3].contains("reader nesting limit exceeded"), "{}", seen[3]);
+        assert_eq!(&seen[4..], ["42", "3"]);
+    }
+
+    /// A datum as deep as the reader allows becomes a form on a small thread
+    /// (256 KiB) too (`grown_datum_form`), where `eval` of code read 250 deep
+    /// once overflowed Windows's main thread; the VM goes on.
+    #[test]
+    fn deep_datums_become_forms_on_a_small_thread() {
+        let seen = std::thread::Builder::new().stack_size(256 << 10).spawn(|| {
+            let mut vm = Vm::new();
+            let deep = format!("{}0{}", "(+ 1 ".repeat(256), ")".repeat(256));
+            let (value, _) = vm.read_source_raw(&deep).unwrap().unwrap();
+            let mut form = vm.eval_datum_form(value).unwrap();
+            let mut depth = 0;
+            while let crate::Form::List(mut items) = form {
+                depth += 1;
+                form = items.pop().unwrap();
+            }
+            (depth, evaluated(&mut vm, "(+ 1 2)"))
+        }).unwrap().join().unwrap();
+        assert_eq!(seen, (256, "3".to_owned()));
     }
 
     /// SOURCE's value, printed, or the VM's error.

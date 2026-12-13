@@ -14,6 +14,17 @@ mod chunk;
 mod parse;
 use parse::Input;
 
+/// The native stack a read keeps free before it reads a form, and the
+/// segment it grows by when less is left (`stacker::maybe_grow` in
+/// `parse.rs`'s `form_inner`, and in `grown_datum_form` as a read datum
+/// becomes a form). A level of nesting costs some kilobytes of native stack,
+/// so the depths the reader allows (to 256) can need more than a thread has
+/// (Windows's main thread has 1 MiB). The values are the evaluator's nested
+/// callbacks' (`threaded_lend`).
+/// Growing the stack enters no Lisp and collects nothing.
+const READ_STACK_RED_ZONE: usize = 512 * 1024;
+const READ_STACK_SEGMENT: usize = 2 * 1024 * 1024;
+
 /// What a read hands its THEN at once: the datum, with the offsets it began
 /// and ended at (None when only whitespace and comments were left); or the
 /// error's text, with GNU's `(CONDITION . DATA)` when known.
@@ -110,24 +121,36 @@ impl Vm {
     }
 
     pub(super) fn source_form(&self, value: Value, depth: usize) -> Result<Form> {
-        self.datum_form(value, depth, Datum::Source)
+        self.grown_datum_form(value, depth, Datum::Source)
     }
     /// Like `source_form`, but an object with no source spelling becomes
     /// `Form::Object` instead of an error: GNU evaluates the object itself
     /// (src/eval.c eval_sub). Object constants own traced roots until every
     /// clone of the form is dropped. These VM-local handles are not persistent.
     pub(super) fn expansion_form(&self, value: Value, depth: usize) -> Result<Form> {
-        self.datum_form(value, depth, Datum::Expansion)
+        self.grown_datum_form(value, depth, Datum::Expansion)
     }
     /// Like `expansion_form`, for the datum `eval' evaluates: every
     /// `(quote X)' in it carries X itself, so the form reads and writes the
     /// identical structure (src/eval.c eval_sub returns the quoted object).
     pub(super) fn eval_datum_form(&self, value: Value) -> Result<Form> {
-        self.datum_form(value, 0, Datum::Eval(0))
+        self.grown_datum_form(value, 0, Datum::Eval(0))
     }
     /// VALUE quoted as `eval' quotes it: the identical object.
     pub(super) fn eval_quoted_form(&self, value: Value) -> Form {
         Form::List(vec![Form::Sym("quote".into()), Form::Object(crate::handle::FormObject::new(self, value))])
+    }
+    /// `datum_form` at DEPTH. While DEPTH is within the reader's (to 256),
+    /// the native stack grows when less than the red zone is left, as in
+    /// `form_inner`, so a datum read that deep converts on a small thread
+    /// too. Past it the stack's own room bounds the depth, as `datum_form`
+    /// checks: that check is what stops a cycle through cars (`#1=(#1#)`),
+    /// which growing without the cap would follow until memory ran out.
+    fn grown_datum_form(&self, value: Value, depth: usize, mode: Datum) -> Result<Form> {
+        if depth > 256 {
+            return self.datum_form(value, depth, mode);
+        }
+        stacker::maybe_grow(READ_STACK_RED_ZONE, READ_STACK_SEGMENT, || self.datum_form(value, depth, mode))
     }
     fn datum_form(&self, value: Value, depth: usize, mode: Datum) -> Result<Form> {
         // eval.c's SYMBOLP: a symbol with position is a variable or function
@@ -177,7 +200,7 @@ impl Vm {
                 Object::Vector(_) if mode == Datum::Eval(0) && !self.spellable(value, depth, &mut std::collections::HashSet::new(), true) => Ok(Form::Object(crate::handle::FormObject::new(self, value))),
                 Object::Vector(a) => Ok(Form::Vector(
                     a.iter()
-                        .map(|v| self.datum_form(*v, depth + 1, mode))
+                        .map(|v| self.grown_datum_form(*v, depth + 1, mode))
                         .collect::<Result<_>>()?,
                 )),
                 _ if objects => Ok(Form::Object(crate::handle::FormObject::new(self, value))),
@@ -206,7 +229,7 @@ impl Vm {
                     && !self.spellable(datum, depth + 1, &mut std::collections::HashSet::new(), false)
                 {
                     return Ok(Form::List(vec![
-                        self.datum_form(head, depth + 1, mode)?,
+                        self.grown_datum_form(head, depth + 1, mode)?,
                         Form::Object(crate::handle::FormObject::new(self, datum)),
                     ]));
                 }
@@ -222,7 +245,7 @@ impl Vm {
                 let mut tail = value;
                 while tail.tag() == 3 {
                     let (car, cdr) = self.cons_pair(tail)?;
-                    values.push(self.datum_form(car, depth + 1, mode)?);
+                    values.push(self.grown_datum_form(car, depth + 1, mode)?);
                     // `(a . ,x)' reads as (a \, x): what follows is the operand.
                     if let Datum::Eval(level) = mode && level > 0 && values.len() > 1 && (symbol_is(",", car) || symbol_is(",@", car)) {
                         mode = Datum::Eval(level - 1);
@@ -237,7 +260,7 @@ impl Vm {
                 } else {
                     Ok(Form::Dotted(
                         values,
-                        Box::new(self.datum_form(tail, depth + 1, mode)?),
+                        Box::new(self.grown_datum_form(tail, depth + 1, mode)?),
                     ))
                 }
             }
