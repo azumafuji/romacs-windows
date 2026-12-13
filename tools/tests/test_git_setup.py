@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """tools/git-setup, on a fixture repository: the retired merge drivers it
-removes, and the hook that lets beta only move forward and master only at a
-release, and the hook that refuses commits in the parked main checkout."""
+removes, and the hook that lets beta only move forward and master only on
+promotion, and the hook that refuses commits in the parked main checkout."""
 import os
 from pathlib import Path
 import shutil
@@ -78,10 +78,12 @@ class GitSetupTests(unittest.TestCase):
         run(self.root, sys.executable, 'tools/git-setup')                 # once more: nothing left to remove
 
     def test_setup_installs_the_hook_that_moves_beta_only_forward(self):
+        git(self.root, 'branch', '-M', 'master')
         run(self.root, sys.executable, 'tools/git-setup', 'setup')
         base = git(self.root, 'rev-parse', 'HEAD').stdout.strip()
         self.assertEqual(self.session('branch', 'beta', base)[0], 0)
         git(self.root, 'checkout', '-q', '-b', 'lane')
+        intermediate = self.commit('First part')
         ahead = self.commit('Lane work')
         self.assertEqual(self.session('update-ref', 'refs/heads/beta', ahead, base)[0], 0)  # forward
         code, said = self.session('update-ref', 'refs/heads/beta', ahead, base)         # beta moved meanwhile
@@ -100,11 +102,13 @@ class GitSetupTests(unittest.TestCase):
         self.assertIn('never deleted', said)
         self.assertEqual(self.session('update-ref', 'refs/heads/lane', apart)[0], 0)      # any other branch moves
         master = 'refs/heads/master'
-        self.assertEqual(self.session('branch', '-f', 'master', base, land='1')[0], 0)
         code, said = self.session('update-ref', master, ahead)
         self.assertNotEqual(code, 0)
-        self.assertIn('only at a release', said)
+        self.assertIn('promote', said)
+        for ref, target in [(master, intermediate), (master, apart), (master, '0' * 40), ('refs/heads/beta', base)]:
+            self.assertNotEqual(self.session('update-ref', ref, target, land='1')[0], 0)
         self.assertEqual(self.session('update-ref', master, ahead, land='1')[0], 0)
+        self.assertNotEqual(self.session('update-ref', master, base, land='1')[0], 0)
         self.assertEqual(self.session('pack-refs', '--all')[0], 0)                      # storage only
         self.assertEqual(self.session('gc', '-q')[0], 0)
         self.assertEqual(git(self.root, 'rev-parse', 'beta').stdout.strip(), ahead)

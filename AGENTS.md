@@ -275,7 +275,7 @@ possible; say so where you do.
   slow keys, what runs on the main VM and in worker VMs, handing results
   over, and bounding the main VM's own work.
 - When Elisp behaves differently from what GNU would do, or a GNU idiom breaks
-  (for example a synchronous process wait), file a tracker issue labelled
+  (for example a synchronous process wait), file a GitHub issue labelled
   `agent-friction`: what you expected, what Romacs did, and the form.
 
 ## Testing loop
@@ -430,11 +430,23 @@ runner.
 
 ## Landing work
 
-- `beta` is the development branch. `master` holds releases only: a release
-  fast-forwards it to a fully checked `beta` commit and tags it.
-- Never commit to `beta`, and never move `master` outside a release. A local
-  reference-transaction hook allows only forward moves of `beta`
-  (`tools/hooks/`, installed by `tools/git-setup`).
+- `master` is public development and the base for external pull requests.
+  `beta` is the maintainer's integration and daily-driver branch. Keep personal
+  patches elsewhere. In a new maintainer clone, create `beta` from `master`
+  before running `tools/git-setup`. Contributors branch from `master`.
+- Never commit directly to either branch. Both move forward only. Integrate
+  external PR heads locally on a branch from `beta`, preserving their commits.
+  Review and run the affected checks before landing on `beta`.
+- Promotion and release are separate, each requiring explicit authorization.
+  For promotion, run `python3 tools/gate full` on the exact frozen `beta` tree,
+  check the receipt, then fast-forward `master` with
+  ROMACS_LAND=1 git update-ref refs/heads/master CHECKED_REV OLD_MASTER.
+  Push only `master` to the canonical remote and verify the GitHub mirror.
+  If either branch moved, recheck the candidate.
+  The reference-transaction hook in `tools/hooks/` enforces the local moves.
+- To release, verify the workspace version on the checked `master` commit,
+  sign a matching version tag and push that tag explicitly to GitHub. A
+  tag matching v* triggers the release workflow.
 - The main checkout is parked at `beta`'s commit (detached) and never edited;
   the hook moves it along with `beta`. Work on your own branch in its own
   worktree, started from `beta`, and merge `beta` in as it moves. When your
@@ -447,10 +459,10 @@ runner.
 - To land, with signed commits: merge `beta` into the branch, run the dev-check,
   fix what fails, then move `beta` forward to the branch with `git update-ref`
   (giving `beta`'s old commit, so a moved `beta` refuses).
-- Work is tracked as issues in the tracker's `romacs` repository. A commit
-  that finishes issue N, or the merge that lands it, carries a line holding
-  only `Closes romacs#N` (`Fixes` and `Resolves` also work, and one line may
-  name several issues); the push of `beta` closes the issue and records that
-  commit. A slice that leaves the issue open names it in prose, "part of
-  romacs#N", which closes nothing. Close by hand only what no commit finishes:
-  not planned, a duplicate, or no longer reproducible, with the reason.
+- Track new public work in GitHub Issues for romacs-org/romacs. When a
+  commit finishes an issue, put Closes romacs-org/romacs#N on its own line.
+  GitHub closes it when the commit reaches `master`. For partial work, say
+  "part of romacs-org/romacs#N" in prose.
+- Keep existing Tracker issues in their original namespace. Use Closes
+  romacs#N only for a completed Tracker issue. Never assume that the same
+  number on the two services refers to the same work.

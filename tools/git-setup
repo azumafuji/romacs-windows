@@ -2,7 +2,7 @@
 """Set up a Romacs repository's local Git: once per repository.
 
 Installs the hooks (tools/hooks/): reference-transaction, which moves beta only
-forward and master only at a release, and pre-commit, which refuses commits in
+forward and master only to beta on promotion, and pre-commit, which refuses commits in
 the parked main checkout; unless core.hooksPath points Git elsewhere. Removes
 the merge drivers earlier versions installed for ledgers that are gone. Turns on
 rerere, so a conflict resolved once is resolved the same way at the next merge.

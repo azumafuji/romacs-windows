@@ -1,7 +1,7 @@
 #!/bin/sh
 # Any session lands on beta itself: merge beta into its branch, check, then
 # move beta forward (git update-ref refs/heads/beta NEW OLD).  beta only moves
-# forward and is never deleted.  master moves only at a release, which sets
+# forward and is never deleted.  master only advances to beta on promotion with
 # ROMACS_LAND=1.  Once beta has moved, the main checkout, parked at beta's
 # commit, follows it.  `tools/git-setup` installs this hook.
 zero=0000000000000000000000000000000000000000
@@ -35,7 +35,6 @@ case "$1" in
   prepared) ;;
   *) exit 0 ;;
 esac
-[ "${ROMACS_LAND:-}" = 1 ] && exit 0
 # Packing refs (git pack-refs, run by gc and maintenance) moves a ref between
 # storage files, never to another commit.
 # xargs -0 keeps the parent's arguments whole: a value never reads as the command.
@@ -50,19 +49,19 @@ command=$(xargs -0 sh -c 'shift
 [ "$command" = pack-refs ] && exit 0
 while read -r old new ref; do
   case "$ref" in
-    refs/heads/master)
-      # An update that leaves master where it is (git stash, a reset to it) passes.
-      [ "$new" = "$(git rev-parse -q --verify refs/heads/master)" ] && continue
-      echo "romacs: master moves only at a release (ROMACS_LAND=1)." >&2
-      exit 1 ;;
-    refs/heads/beta)
-      case "$new" in $zero|"") echo "romacs: beta is never deleted." >&2; exit 1 ;; esac
-      # No expected value given: judge against beta as it is now.
-      case "$old" in $zero|"") old=$(git rev-parse -q --verify refs/heads/beta) || continue ;; esac
+    refs/heads/master|refs/heads/beta)
+      branch=${ref#refs/heads/}
+      case "$new" in $zero|"") echo "romacs: $branch is never deleted." >&2; exit 1 ;; esac
+      # Without an expected value, compare to the current tip.
+      case "$old" in $zero|"") old=$(git rev-parse -q --verify "$ref") || old= ;; esac
       [ "$old" = "$new" ] && continue
-      git merge-base --is-ancestor "$old" "$new" 2>/dev/null || {
-        echo "romacs: beta only moves forward; merge beta into your branch and retry." >&2
+      if [ "$branch" = master ]; then
+        [ "${ROMACS_LAND:-}" = 1 ] && [ "$new" = "$(git rev-parse -q --verify refs/heads/beta)" ] || {
+          echo "romacs: promote the checked beta tip to master with ROMACS_LAND=1." >&2
+          exit 1; }
+      fi
+      [ -z "$old" ] || git merge-base --is-ancestor "$old" "$new" 2>/dev/null || {
+        echo "romacs: $branch only moves forward." >&2
         exit 1; } ;;
   esac
 done
-exit 0
