@@ -575,9 +575,8 @@ with the chunks newest first until completion."
     ("plan" (when (and completed (stringp (gethash "text" item)))
               (list (list :type 'plan :text (gethash "text" item) :proceed t))))
     ("subAgentActivity"
-     (when-let* (((or completed (equal (gethash "kind" item) "started")))
-                 (event (romacs-agent--codex-activity-event item)))
-       (list event)))
+     (when (or completed (equal (gethash "kind" item) "started"))
+       (romacs-agent--codex-activity-events item)))
     ("collabAgentToolCall"
      (append (romacs-agent--codex-tool-events id item completed shown)
              (and completed (romacs-agent--codex-collab-events item))))

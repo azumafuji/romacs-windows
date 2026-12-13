@@ -191,13 +191,24 @@ runs."
     (romacs-agent-log--tick-start)))
 
 (defun romacs-agent-log--headers-refresh ()
-  "Make the header of every shown chat say what its session says now: run
-after a batch of events remade sessions' states (their workers')."
-  (dolist (window (window-list-1 nil 'nomini 'visible))
-    (with-current-buffer (window-buffer window)
-      (when (derived-mode-p 'romacs-agent-log-mode)
-        (romacs-agent-log--activity-refresh)
-        (romacs-agent-log--header-show)))))
+  "Refresh the activity view and header of every shown chat, and of any
+buried chat that still displays live activity."
+  (let ((seen nil))
+    (dolist (window (window-list-1 nil 'nomini 'visible))
+      (let ((buffer (window-buffer window)))
+        (when (and (not (memq buffer seen))
+                   (with-current-buffer buffer (derived-mode-p 'romacs-agent-log-mode)))
+          (push buffer seen)
+          (with-current-buffer buffer
+            (romacs-agent-log--activity-refresh)
+            (romacs-agent-log--header-show)))))
+    (dolist (buffer (buffer-list))
+      (when (and (not (memq buffer seen))
+                 (buffer-local-value 'romacs-agent-log--input buffer)
+                 (with-current-buffer buffer (romacs-agent-log-activity-bounds)))
+        (with-current-buffer buffer
+          (romacs-agent-log--activity-refresh)
+          (romacs-agent-log--header-show))))))
 
 (add-hook 'romacs-agent-ui-changed-hook #'romacs-agent-log--headers-refresh)
 

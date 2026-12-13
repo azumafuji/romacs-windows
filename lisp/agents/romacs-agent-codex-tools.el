@@ -102,33 +102,51 @@
                for event = (romacs-agent--codex-agent-event id state title)
                when event collect event))))
 
-(defun romacs-agent--codex-activity-event (item)
-  "The worker lifecycle event of an app-server activity ITEM, if known."
-  (let* ((kind (gethash "kind" item))
-         (title (romacs-agent--value (gethash "agentPath" item)))
-         (state (pcase kind ("started" 'started) ("interacted" 'progress)
-                            ("interrupted" 'stopped) ("completed" 'completed)))
-         (event (romacs-agent--codex-agent-event (gethash "agentThreadId" item) state
-                                                 (and (stringp title) (file-name-nondirectory title))
-                                                 (and (eq state 'progress) "Message sent"))))
-    (if (and event (memq state '(completed stopped))) (plist-put event :summary title) event)))
+(defun romacs-agent--codex-activity-events (item)
+  "Worker lifecycle events of an app-server activity ITEM, if known."
+  (let* ((id (gethash "agentThreadId" item))
+         (kind (gethash "kind" item))
+         (path (romacs-agent--value (gethash "agentPath" item)))
+         (title (and (stringp path) (file-name-nondirectory path))))
+    (pcase kind
+      ("started" (when-let* ((event (romacs-agent--codex-agent-event id 'started title)))
+                   (list event)))
+      ("interacted" (when-let* ((start (romacs-agent--codex-agent-event id 'started title))
+                                (progress (romacs-agent--codex-agent-event id 'progress title "Message sent")))
+                      (list start progress)))
+      ((or "interrupted" "completed")
+       (when-let* ((event (romacs-agent--codex-agent-event id (if (equal kind "interrupted") 'stopped 'completed) title)))
+         (list (plist-put event :summary path)))))))
+
+(defun romacs-agent--codex-child-status (thread params)
+  "Lifecycle event for child THREAD's `thread/status/changed' PARAMS."
+  (when-let* ((status (gethash "status" params))
+              ((hash-table-p status))
+              (state (pcase (gethash "type" status)
+                       ("idle" 'completed)
+                       ("notLoaded" 'stopped)
+                       ("systemError" 'failed)))
+              (event (romacs-agent--codex-agent-event thread state)))
+    (list event)))
 
 (defun romacs-agent--codex-child-progress (thread method params)
-  "A progress event for worker THREAD's app-server METHOD and PARAMS."
-  (when-let* (((equal method "item/started"))
-              (item (gethash "item" params))
-              ((hash-table-p item))
-              (kind (gethash "type" item)))
-    (let* ((tool (and (member kind '("commandExecution" "fileChange" "webSearch" "mcpToolCall" "dynamicToolCall"))
-                      (romacs-agent--codex-tool item)))
-           (activity (pcase kind
-                       ("commandExecution" (romacs-agent-shell-title (cadr tool)))
-                       ("reasoning" "Thinking")
-                       ("agentMessage" "Writing a reply")
-                       (_ (car tool)))))
-      (when activity
-        (list (append (romacs-agent--codex-agent-event thread 'progress nil activity)
-                      (when tool (list :name (car tool) :input (cadr tool)))))))))
+  "Progress or lifecycle events for worker THREAD's METHOD and PARAMS."
+  (pcase method
+    ("thread/status/changed" (romacs-agent--codex-child-status thread params))
+    ("item/started"
+     (when-let* ((item (gethash "item" params))
+                 ((hash-table-p item))
+                 (kind (gethash "type" item)))
+       (let* ((tool (and (member kind '("commandExecution" "fileChange" "webSearch" "mcpToolCall" "dynamicToolCall"))
+                         (romacs-agent--codex-tool item)))
+              (activity (pcase kind
+                          ("commandExecution" (romacs-agent-shell-title (cadr tool)))
+                          ("reasoning" "Thinking")
+                          ("agentMessage" "Writing a reply")
+                          (_ (car tool)))))
+         (when activity
+           (list (append (romacs-agent--codex-agent-event thread 'progress nil activity)
+                         (when tool (list :name (car tool) :input (cadr tool)))))))))))
 
 (provide 'romacs-agent-codex-tools)
 ;;; romacs-agent-codex-tools.el ends here

@@ -289,6 +289,30 @@ them inherits."
           (should (equal (buffer-substring-no-properties romacs-agent-log--input (point-max)) "draft"))
           (should (= (- (point) romacs-agent-log--input) 3)))))))
 
+(ert-deftest romacs-agent-log-clears-buried-chat-activity-when-workers-end ()
+  (romacs-agent-log-tests--with
+    (let ((romacs-agent-ui--children-changed (make-hash-table :test #'eq))
+          (romacs-agent-ui--children-timer 'coalesced)
+          (chat (current-buffer))
+          (other (generate-new-buffer " *other-buffer*")))
+      (unwind-protect
+          (save-window-excursion
+            (switch-to-buffer chat)
+            (romacs-agent-ui-track-workers
+             session '(:type task :id "sub-1" :task "sub-1" :state started :subagent t :background t :title "workspace_review"))
+            (romacs-agent-ui--children-flush)
+            (setq romacs-agent-ui--children-timer 'coalesced)
+            (should (romacs-agent-log-activity-bounds))
+            (should (= (length romacs-agent-log-activity--threads) 1))
+            (switch-to-buffer other)
+            (romacs-agent-ui-track-workers session '(:type status :text "asleep"))
+            (romacs-agent-ui--children-flush)
+            (setq romacs-agent-ui--children-timer 'coalesced)
+            (with-current-buffer chat
+              (should-not (romacs-agent-log-activity-bounds))
+              (should-not romacs-agent-log-activity--threads)))
+        (when (buffer-live-p other) (kill-buffer other))))))
+
 (ert-deftest romacs-agent-log-opens-an-inline-delegated-thread ()
   (romacs-agent-log-tests--with
     (let* ((romacs-agent--sessions (make-hash-table :test #'equal))
