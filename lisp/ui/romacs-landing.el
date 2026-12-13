@@ -38,7 +38,7 @@
 after them, where further landing content goes.")
 
 (defvar-local romacs-landing--drawn nil
-  "The last rendered (COLS ROWS ASPECT ACTIVE-STYLE START).")
+  "The last rendered (COLS ROWS ASPECT ACTIVE-STYLE START WINDOWS).")
 
 (defvar-local romacs-landing--epoch 0
   "How many times the logo was restarted; the display restarts its motion
@@ -254,11 +254,19 @@ The renderer measures the animation offset from the first text glyph."
 (defvar-local romacs-landing--margins nil
   "Entries (WINDOW ORIGINAL APPLIED) for panes padded by this launcher.")
 
+(defun romacs-landing--inherited-margin (window left)
+  "A newly split WINDOW inherits its sibling's padding along with LEFT."
+  (when (and (> left 0) (not (memq window (nth 5 romacs-landing--drawn))))
+    (cl-loop for sibling in (list (window-prev-sibling window) (window-next-sibling window))
+             for saved = (assq sibling romacs-landing--margins)
+             when (eql left (nth 2 saved)) return saved)))
+
 (defun romacs-landing--pane (window)
   "Return WINDOW, its unpadded width and its original left margin.
 An externally changed margin becomes the new baseline."
   (let* ((left (or (car (window-margins window)) 0))
-         (saved (assq window romacs-landing--margins))
+         (saved (or (assq window romacs-landing--margins)
+                    (romacs-landing--inherited-margin window left)))
          (base (if (eql left (nth 2 saved)) (cadr saved) left)))
     (list window (+ (window-body-width window) (- left base)) base)))
 
@@ -297,7 +305,7 @@ An externally changed margin becomes the new baseline."
              (aspect (max 0.05 (min 2.0 (/ (float (frame-char-width)) (frame-char-height))))))
         (setq romacs-landing--key-generation (romacs--keymap-generation)
               romacs-landing--drawn (list cols rows aspect romacs-editing-style
-                                           (+ (point-min) (length margin))))
+                                           (+ (point-min) (length margin)) windows))
         (romacs-landing--replace
          (concat margin (romacs--logo-frame cols rows aspect) "\n\n"
                  (unless romacs-landing--showing-keys controls)) windows)))))
@@ -326,14 +334,15 @@ An externally changed margin becomes the new baseline."
   (remove-hook 'after-delete-frame-functions #'romacs-landing--close-keys))
 
 (defun romacs-landing--refresh-style (&rest _)
-  "Refresh a visible launcher after a style or binding change in any pane."
+  "Refresh the launcher when its visible panes, style or shortcuts change."
   (when-let* ((owner (romacs-animate-buffer 'romacs-landing)))
     (with-current-buffer owner
-      (when (and romacs-landing--drawn
-                 (or (not (eq (nth 3 romacs-landing--drawn) romacs-editing-style))
-                     (not (eql romacs-landing--key-generation (romacs--keymap-generation)))))
-        (when-let* ((pane (car (romacs-landing--panes))))
-          (with-selected-window pane
+      (when-let* ((drawn romacs-landing--drawn)
+                  (panes (romacs-landing--panes)))
+        (when (or (not (eq (nth 3 drawn) romacs-editing-style))
+                  (not (eql romacs-landing--key-generation (romacs--keymap-generation)))
+                  (not (equal panes (nth 5 drawn))))
+          (with-selected-window (car panes)
             (romacs-animate-redraw 'romacs-landing)))))))
 
 (defun romacs-landing--element (_window)

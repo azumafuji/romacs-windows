@@ -229,6 +229,20 @@
        (romacs-animate-redraw 'romacs-landing)
        (should (equal (window-margins other) '(5 . 1)))))))
 
+(ert-deftest romacs-landing-removes-inherited-padding-after-a-split ()
+  (romacs-landing-tests--visit
+   (lambda ()
+     (let ((other (split-window-right (/ (window-body-width) 3))))
+       (set-window-margins other 2 1)
+       (romacs-animate-redraw 'romacs-landing)
+       (select-window other)
+       (let ((child (split-window-below)))
+         (should (> (car (window-margins child)) 2))
+         (romacs-animate-redraw 'romacs-landing)
+         (delete-other-windows child)
+         (romacs-animate-redraw 'romacs-landing)
+         (should (equal (window-margins child) '(2 . 1))))))))
+
 (ert-deftest romacs-landing-keeps-each-panes-focused-button ()
   (romacs-landing-tests--visit
    (lambda ()
