@@ -438,7 +438,7 @@ fn merged_env(extra: &[(String, String)]) -> Vec<Vec<u8>> {
 fn current_umask() -> u32 {
     let prev = rustix::process::umask(rustix::fs::Mode::from_raw_mode(0o022));
     rustix::process::umask(prev);
-    prev.bits()
+    crate::sys::mode_bits(prev)
 }
 
 fn pts_name(master: &OwnedFd) -> Option<String> {

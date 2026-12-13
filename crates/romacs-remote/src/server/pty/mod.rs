@@ -16,7 +16,6 @@ use std::time::{Duration, Instant};
 use crossbeam_channel::Sender;
 use romacs_keeper::spawn::{self, Pidfd};
 use romacs_remote_proto::msg::{ErrorCode, Event, Frame, PtyInfo, Response, RpcError};
-use rustix::pipe::{PipeFlags, pipe_with};
 use rustix::process::Signal;
 use rustix::termios::{Winsize, tcgetpgrp, tcsetwinsize};
 
@@ -311,8 +310,7 @@ impl PtyRegistry {
     fn spawn(&self, spec: OpenSpec) -> Result<(PersistentPty, OwnedFd), RpcError> {
         let program = default_program(&spec.program);
         let cwd = resolve_cwd(&spec.cwd);
-        let (wake_rx, wake_tx) = pipe_with(PipeFlags::CLOEXEC | PipeFlags::NONBLOCK)
-            .map_err(|e| RpcError::from_io(&e.into()))?;
+        let (wake_rx, wake_tx) = crate::sys::pipe(true).map_err(|e| RpcError::from_io(&e))?;
         let child = proc::spawn_pty(&program, &spec.args, &cwd, &spec.env, (spec.cols, spec.rows))?;
         rustix::io::ioctl_fionbio(&child.master, true).map_err(|e| RpcError::from_io(&e.into()))?;
         let pty = PersistentPty {

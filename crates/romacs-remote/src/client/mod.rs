@@ -9,7 +9,7 @@ pub mod transport;
 
 use std::collections::{HashMap, VecDeque};
 use std::fs::File;
-use std::io::{self, Read, Write};
+use std::io::{Read, Write};
 use std::os::fd::OwnedFd;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
@@ -525,8 +525,7 @@ impl RemoteManager {
 }
 
 fn make_cloexec_pipe() -> Result<(OwnedFd, OwnedFd), RpcError> {
-    rustix::pipe::pipe_with(rustix::pipe::PipeFlags::CLOEXEC)
-        .map_err(|e| RpcError::from_io(&io::Error::from(e)))
+    crate::sys::pipe(false).map_err(|e| RpcError::from_io(&e))
 }
 
 fn spawn_stdin_forwarder(conn: Arc<RemoteConn>, proc_id: u64, in_r: OwnedFd) {
