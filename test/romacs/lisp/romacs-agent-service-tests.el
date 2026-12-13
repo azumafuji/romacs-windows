@@ -1283,7 +1283,7 @@ connected the way a machine is, and the one the board shows."
            ("lap" :ssh "me@laptop" :system "laptop.lan" :providers (("claude" . "~/.claude")))))
         (romacs-agent-providers '(("fallback" . "~/.fallback")))
         (romacs-agent-default-provider "fallback")
-        (romacs-agent-remote-hosts nil) (romacs-agent-remote-host nil)
+        (romacs-agent-remote-hosts nil)
         (romacs-agent-remote-relay-command "romacs-relay"))
     (cl-letf (((symbol-function 'system-name) (romacs-agent-machines-tests--here "desk")))
       (should (equal (car (romacs-agent-machine-here)) "desk"))
@@ -1319,7 +1319,7 @@ connected the way a machine is, and the one the board shows."
   ;; One machine: c starts here without asking; others: asked, this one
   ;; first and offered by default.
   (require 'romacs-agent-remote)
-  (let ((romacs-agent-machines nil) (romacs-agent-remote-hosts nil) (romacs-agent-remote-host nil)
+  (let ((romacs-agent-machines nil) (romacs-agent-remote-hosts nil)
         (romacs-agent-board-source romacs-agent-log-local) (asked nil))
     (should (eq (romacs-agent-board--read-machine) romacs-agent-log-local))
     (let ((romacs-agent-machines '(("desk") ("lap"))))
