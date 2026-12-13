@@ -631,7 +631,7 @@ Record each chat shown in `shown' as (SESSION ACTION)."
 
 (ert-deftest romacs-agent-board-drawer-placement-and-toggle ()
   (require 'romacs-popup)
-  (cl-letf (((symbol-function 'romacs-layer--root-frame) (lambda () (selected-frame)))
+  (cl-letf (((symbol-function 'romacs-chrome-root-frame) (lambda (&rest _) (selected-frame)))
             ((symbol-function 'frame-internal-border-width) (lambda (_) 6))
             ((symbol-function 'frame-native-width) (lambda (_) 2000))
             ((symbol-function 'frame-char-width) (lambda (_) 10))

@@ -36,7 +36,7 @@
 (require 'romacs-markdown-code)
 
 (defvar romacs-agent-ui-changed-hook)
-(declare-function romacs-layer--root-frame "romacs-layer" ())
+(declare-function romacs-chrome-root-frame "romacs-chrome" (&optional frame-or-window))
 (declare-function romacs-agents "romacs-agent-board" ())
 (declare-function romacs-agent-ui--summarize-children "romacs-agent-ui" (session))
 (declare-function romacs-agent-menu--session "romacs-agent-menu" ())
@@ -230,7 +230,7 @@ by `romacs-agent-display-function'."
   (when (and (not action) (frame-parent (selected-frame)))
     (let ((win (and (fboundp 'romacs-agent-composer--anchor-window)
                     (romacs-agent-composer--anchor-window))))
-      (select-frame-set-input-focus (romacs-layer--root-frame))
+      (select-frame-set-input-focus (romacs-chrome-root-frame))
       (when win (select-window win))))
   (if action (pop-to-buffer buffer action) (funcall romacs-agent-display-function buffer)))
 
