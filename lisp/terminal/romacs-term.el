@@ -138,8 +138,10 @@ changing this outside Customize.")
     (define-key map [127] 'romacs-term-send-key)
     map)
   "Keys in free mode that snap back to the cursor and send to the program.")
+(defvar romacs-term-navigation-map (make-sparse-keymap)
+  "Additional navigation keys active only in a terminal window's free mode.")
 (defvar romacs-term--away
-  (list 'keymap romacs-term-away-map romacs-term-mode-map romacs-term-yank-map)
+  (list 'keymap romacs-term-navigation-map romacs-term-away-map romacs-term-mode-map romacs-term-yank-map)
   "Local keymap for free mode.")
 
 (defun romacs-term--route-map (route)

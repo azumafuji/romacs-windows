@@ -142,6 +142,27 @@ call's input, or nil for a plan, shown above it."
     (push (romacs-agent-log-ask--make :id id :start start :end (copy-marker romacs-agent-log--end))
           romacs-agent-log--asks)))
 
+(defun romacs-agent-log-refresh-approval-keys ()
+  "Refresh only the key rows of pending approvals in this chat."
+  (when romacs-agent-log--asks
+    (save-excursion
+      (save-restriction
+        (widen)
+        (romacs-agent-log--writing
+          (dolist (ask romacs-agent-log--asks)
+            (when-let* ((start (romacs-agent-log-ask-start ask))
+                        (end (romacs-agent-log-ask-end ask))
+                        (at (text-property-any start end 'romacs-agent-log-keys t)))
+              (let* ((props (text-properties-at at))
+                     (event (list :questions (plist-get props 'romacs-agent-log-questions)
+                                  :plan (plist-get props 'romacs-agent-log-plan)))
+                     (row (concat "  " (romacs-agent-log--ask-keys event))))
+                ;; Keep the newline so point and window markers stay on this request.
+                (add-text-properties 0 (length row) props row)
+                (goto-char at)
+                (delete-region at (line-end-position))
+                (insert row)))))))))
+
 (defun romacs-agent-log--settle-ask (id)
   "The approval block of request ID answered: no longer a warning."
   (when-let* ((ask (romacs-agent-log--ask-of id)))

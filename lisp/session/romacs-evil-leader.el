@@ -68,8 +68,14 @@ OPTS are passed to `keymap-popup-attach'."
      "s" ("Split below" split-window-below)
      "v" ("Split right" split-window-right)
      "w" ("Other window" other-window)
+     "o" ("Only window" delete-other-windows)
      "=" ("Balance" balance-windows)
-     "d" ("Close window" delete-window)))
+     "d" ("Close window" delete-window)
+     :group "Focus"
+     "h" ("Left" evil-window-left)
+     "j" ("Down" evil-window-down)
+     "k" ("Up" evil-window-up)
+     "l" ("Right" evil-window-right)))
   "Windows under the Evil leader.")
 
 (defvar romacs-evil-project-map
@@ -93,8 +99,31 @@ OPTS are passed to `keymap-popup-attach'."
   (romacs-evil-leader-prefix
    '(:group "Agents"
      "a" ("Start agent" romacs-agent-start)
-     "s" ("Switch agent" romacs-agent-switch)))
+     "s" ("Switch agent" romacs-agent-switch)
+     "S" ("Switch (with subagents)" romacs-agent-switch-all)
+     "b" ("Agent board" romacs-agents)))
   "Agents under the Evil leader.")
+
+(defvar romacs-evil-open-map
+  (romacs-evil-leader-prefix
+   '(:group "Open"
+     "d" ("Directory" dired)
+     "t" ("Terminal" romacs-term)
+     "b" ("Browser" romacs-browser)
+     "m" ("Mail" romacs-mail)
+     "a" ("Agenda" org-agenda)
+     "c" ("Calendar" calendar)))
+  "Workspace destinations under the Evil leader.")
+
+(defvar romacs-evil-code-map
+  (romacs-evil-leader-prefix
+   '(:group "Code"
+     "d" ("Definition" xref-find-definitions)
+     "r" ("References" xref-find-references)
+     "i" ("Symbols" imenu)
+     "c" ("Compile" compile)
+     "C" ("Recompile" recompile)))
+  "Navigation and builds under the Evil leader.")
 
 (defvar romacs-evil-help-map
   (romacs-evil-leader-prefix
@@ -118,10 +147,12 @@ OPTS are passed to `keymap-popup-attach'."
      "f" ("Files" :keymap ,romacs-evil-file-map)
      "b" ("Buffers" :keymap ,romacs-evil-buffer-map)
      "w" ("Windows" :keymap ,romacs-evil-window-map)
+     "o" ("Open" :keymap ,romacs-evil-open-map)
      :group "Work"
      "p" ("Projects" :keymap ,romacs-evil-project-map)
      "g" ("Version control" :keymap ,romacs-evil-git-map)
      "a" ("Agents" :keymap ,romacs-evil-agent-map)
+     "c" ("Code" :keymap ,romacs-evil-code-map)
      :group "Discover"
      "m" ("Mode menu" romacs-mode-menu)
      "h" ("Help" :keymap ,romacs-evil-help-map))

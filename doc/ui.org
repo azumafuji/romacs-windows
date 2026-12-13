@@ -42,7 +42,8 @@ editing.
 Enlightened is the default and keeps your Emacs bindings. Evil brings
 Vim motions, operators and a Space leader. The picker also offers
 *Hybrid*, which uses Emacs bindings in Insert and the same navigation as
-Evil elsewhere. The focused pane shows the current Evil state.
+Evil elsewhere. Both modal styles are experimental. The focused pane
+shows the current Evil state.
 Romacs ships Evil and goto-chg, so both modal styles work offline.
 
 Use =romacs-set-editing-style= to switch for the session.
@@ -58,8 +59,8 @@ the saved choice. Init files still use =emacs=, =vim= and =hybrid=.
 
 In Normal, Visual or Motion state, press Space and pause to see the
 menu, or type the whole sequence straight through. Escape cancels a
-prefix. Space still inserts text in Insert. The landing screen, agent
-composer, terminal and minibuffer keep their own keys.
+prefix. Space still inserts text in Insert. The landing screen, floating
+composer and minibuffer keep their own Space bindings.
 
 | Keys    | Action                                               |
 |---------+------------------------------------------------------|
@@ -76,16 +77,48 @@ composer, terminal and minibuffer keep their own keys.
 | SPC f  | romacs-evil-file-map      | f find file, s save, r recent files   |
 | SPC b  | romacs-evil-buffer-map    | b switch buffer, d kill buffer        |
 | SPC w  | romacs-evil-window-map    | v split right, s split below, w cycle |
+| SPC o  | romacs-evil-open-map      | d directory, t terminal, b browser, m mail, a agenda, c calendar |
+| SPC c  | romacs-evil-code-map      | d definition, r references, i symbols, c compile, C recompile |
 | SPC p  | romacs-evil-project-map   | f find file, s search project         |
 | SPC g  | romacs-evil-git-map       | s status, d diff, l log               |
-| SPC a  | romacs-evil-agent-map     | a start agent, s switch agent         |
+| SPC a  | romacs-evil-agent-map     | a start, s switch, S include subagents, b board |
 | SPC h  | romacs-evil-help-map      | f describe function, k describe key   |
 
-Dired and VC status stay in Emacs state with the leader available.
+Use =SPC w h=, =j=, =k= or =l= to focus the window to the left, below,
+above or to the right. Use =SPC w o= to keep just the current window.
+
+** Agent chats
+
+Use Vim motions, search, visual selection and yank in the transcript.
+Press =i= or =a= to open the floating composer in Insert. =RET= sends,
+=C-j= adds a line, and Escape enters Normal for editing. A second
+Escape hides the draft. Reopen it with =i= to continue writing.
+Inline chats keep their existing typing behavior.
+
+On approval rows, =y= yanks in Normal and Visual state. Use =C-c C-y=
+to allow, =C-c C-d= to deny, or =C-c != to allow for the session.
+The agent menu is available on =SPC m= in the transcript.
+
+** Workspace navigation
+
+Read-only views such as the agent board, Mail, Help, Info, compilation
+and search results, Ibuffer and VC keep their native actions in Emacs
+state. Use =j= and =k= to move, and Space for the leader. On the board,
+=K= stops an agent. In Mail, =J= jumps to a saved search and =K= jumps
+to a tag where supported. In VC changes and rebase plans, =x= reverts
+or drops the current item.
+
+Dired and VC status also keep their native actions.
 Use =j= and =k= to move down and up, =g= to refresh and =q= to quit.
 In VC status =x= replaces =k= for Discard. In Dired use =J= to jump
 to a file and =K= to hide marked lines from the listing. Editable
 Dired switches back to editing keys.
+
+In the browser's Normal state, =h j k l= scroll, =H= and =L= go back
+and forward, and Space opens the leader. Insert and passthrough keep
+page input intact. In a terminal, =C-c C-j= enters free mode for
+scrollback. Navigate with =h j k l=, search with =/=, open the leader
+with Space or return to shell input with =i=.
 
 Switching to Enlightened removes the Romacs leader and restores the
 previous insert binding preference. If you enabled Evil yourself before
