@@ -125,7 +125,7 @@ impl Vm {
         self.mutator.backtrace.hand_off_tokens(&mut next.backtrace);
         let nested = self.owner_turns.spare.pop().unwrap_or_default();
         let mut input = CommandKeys::default();
-        self.store_stream(Store::ExchangeKeys(&mut input));
+        self.store_stream(Store::Park(&mut input, self.owner_turns.owner.and(self.running_turn())));
         ParkedTurn {
             mutator: std::mem::replace(&mut self.mutator, next),
             rest: std::mem::replace(&mut self.mutator_rest, nested),
@@ -158,7 +158,7 @@ impl Vm {
 
     /// PARKED's state back in the VM, the pair it replaces among the spares
     /// (`take_turn`).
-    pub(super) fn put_turn(&mut self, mut parked: ParkedTurn) {
+    pub(super) fn put_turn(&mut self, id: romacs_core::TurnId, mut parked: ParkedTurn) {
         if parked.deferred_status { self.subprocesses.tick += 1; }
         self.mutator.backtrace.hand_off_tokens(&mut parked.mutator.backtrace);
         self.mutator = parked.mutator;
@@ -166,7 +166,7 @@ impl Vm {
         self.owner_turns.spare.push(rest);
         self.loader.restore_active(parked.loader);
         self.macro_record.restore_active(parked.macros);
-        self.store_stream(Store::ExchangeKeys(&mut parked.input));
+        self.store_stream(Store::Resume(&mut parked.input, id));
         self.typing.restore_active(parked.typing);
         self.owner_turns.owner = parked.owner;
         self.set_var(self.known_captured(Known::QuitFlag), parked.quit_flag);
@@ -182,6 +182,12 @@ impl Vm {
 
     pub(crate) fn buffer_current_in_parked_turn(&self, buffer: Value) -> bool {
         self.owner_turns.all().any(|turn| turn.current == buffer)
+    }
+
+    pub(crate) fn previous_command(&self) -> Option<&CommandKeys> {
+        if self.owner_turns.owner.is_some() { return None; }
+        let id = self.streams().pending_command(self.stream())?;
+        self.owner_turns.waiting.get(&id).map(|turn| &turn.input)
     }
 
     pub(crate) fn note_command_owner(&mut self, buffer: Value) {

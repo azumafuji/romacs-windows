@@ -1444,3 +1444,91 @@ fn an_exclusive_process_wait_keeps_unrelated_output_off_its_buffer() {
     idle_until(&mut vm, r#"(equal (with-current-buffer "t-A" (buffer-string)) "!xyzout")"#);
     text(&mut vm, "(progn (delete-process t-p) (delete-process t-q))");
 }
+
+/// A in t-A waits; B, in t-B's window, has `yank' (F9) and `yank-pop'
+/// (F10) and a two-entry kill ring.
+fn yanks_beside_a_waiting_command() -> (Vm, Keys) {
+    let (mut vm, keys) = two_windows("(sleep-for 0.05)");
+    text(&mut vm, "(progn (setq interprogram-paste-function nil interprogram-cut-function nil
+                                kill-ring (list \"one\" \"two\") kill-ring-yank-pointer kill-ring)
+                         (global-set-key [f9] 'yank) (global-set-key [f10] 'yank-pop))");
+    (vm, keys)
+}
+
+const LAST_COMMANDS: &str = "(list last-command real-last-command last-repeatable-command)";
+
+/// A command finishing late, after a command in another buffer, leaves
+/// that command the last one: the user's next `yank-pop' follows its yank.
+#[test]
+fn a_late_command_preserves_yank_for_yank_pop() {
+    let (mut vm, keys) = yanks_beside_a_waiting_command();
+    assert_eq!(key_step(&mut vm, &keys, 2, "f9"), Err(None));
+    assert_eq!(text(&mut vm, "(list (with-current-buffer \"t-B\" (buffer-string)) last-command real-last-command last-repeatable-command)"),
+        "(\"one\" yank yank yank)");
+    assert_eq!(polled(&mut vm, 1), Err(None), "A finishes late");
+    assert_eq!(text(&mut vm, LAST_COMMANDS), "(yank yank yank)", "A's end left B's yank last");
+    assert_eq!(key_step(&mut vm, &keys, 3, "f10"), Err(None));
+    assert_eq!(text(&mut vm, "(list (with-current-buffer \"t-B\" (buffer-string)) (with-current-buffer \"t-A\" (buffer-string)))"),
+        "(\"two\" \"!xyz\")");
+    assert_eq!(text(&mut vm, LAST_COMMANDS), "(yank yank-pop yank-pop)");
+}
+
+/// Controls: with nothing typed meanwhile, A's late end is the last
+/// command; `yank-pop' straight after the yank works beside a waiting A.
+#[test]
+fn a_late_command_with_nothing_typed_meanwhile_is_the_last() {
+    let (mut vm, _keys) = yanks_beside_a_waiting_command();
+    assert_eq!(polled(&mut vm, 1), Err(None));
+    assert_eq!(text(&mut vm, LAST_COMMANDS), "(t-wait t-wait t-wait)");
+
+    let (mut vm, keys) = yanks_beside_a_waiting_command();
+    assert_eq!(key_step(&mut vm, &keys, 2, "f9"), Err(None));
+    assert_eq!(key_step(&mut vm, &keys, 3, "f10"), Err(None));
+    assert_eq!(text(&mut vm, "(with-current-buffer \"t-B\" (buffer-string))"), "\"two\"");
+    assert_eq!(text(&mut vm, LAST_COMMANDS), "(yank yank-pop yank-pop)");
+    assert_eq!(polled(&mut vm, 1), Err(None));
+}
+
+/// The error report resets both prefix variables in Lisp. Those resets
+/// belong to the failed command even when the new prefix is a cons.
+#[test]
+fn a_late_command_quit_preserves_the_next_prefix() {
+    let (mut vm, keys) = yanks_beside_a_waiting_command();
+    assert_eq!(key_step(&mut vm, &keys, 2, "f9"), Err(None));
+    text(&mut vm, "(setq prefix-arg (list 4) last-prefix-arg 3)");
+    assert_eq!(step_of(vm.resume_command_turn(TurnId(1), Woke::Quit).unwrap()), Err(Some("quit".into())));
+    assert_eq!(text(&mut vm, "(list prefix-arg last-prefix-arg)"), "((4) 3)");
+    assert_eq!(text(&mut vm, LAST_COMMANDS), "(yank yank yank)");
+}
+
+/// The user's history remains rooted while A collects. A keeps its own
+/// changes across another wait without displacing the newer command.
+#[test]
+fn a_late_command_keeps_its_context_across_a_second_wait() {
+    let (mut vm, keys) = two_windows(
+        "(sleep-for 0.05) (setq last-command (list 'mine)) (garbage-collect)
+         (sleep-for 0.05) (setq t-seen last-command)");
+    assert_eq!(key_step(&mut vm, &keys, 2, "f11"), Err(None));
+    text(&mut vm, "(setq last-command (list 'user))");
+    assert!(matches!(polled(&mut vm, 1), Ok(Wait::Poll { .. })));
+    assert_eq!(text(&mut vm, "(progn (garbage-collect) last-command)"), "(user)");
+    assert_eq!(polled(&mut vm, 1), Err(None));
+    assert_eq!(text(&mut vm, "(list t-seen last-command)"), "((mine) (user))");
+}
+
+/// B's pre-command hook must see the waiter's command, not the command
+/// before it. Otherwise a parked command cannot break an undo chain.
+#[test]
+fn a_late_command_counts_as_the_predecessor_when_a_key_overtakes_it() {
+    let (mut vm, keys, _) = host_in_a("(let ((last-command 'inside) (this-command 'inner) (current-prefix-arg '(4)))
+                                      (sleep-for 0.05) (setq t-outer-seen (list last-command this-command current-prefix-arg)))");
+    text(&mut vm, "(setq last-command 'undo real-last-command 'undo last-repeatable-command 'undo)");
+    wait_in_a(&mut vm, &keys);
+    text(&mut vm, r#"(progn (switch-to-buffer (get-buffer-create "t-B"))
+                         (add-hook 'pre-command-hook
+                           (lambda () (setq t-before (list last-command real-last-command last-repeatable-command last-prefix-arg)))))"#);
+    assert_eq!(key_step(&mut vm, &keys, 2, "f11"), Err(None));
+    assert_eq!(text(&mut vm, "t-before"), "(t-wait t-wait t-wait nil)");
+    assert_eq!(polled(&mut vm, 1), Err(None));
+    assert_eq!(text(&mut vm, "(list t-outer-seen last-command)"), "((inside inner (4)) t-other)");
+}

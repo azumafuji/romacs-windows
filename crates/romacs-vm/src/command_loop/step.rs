@@ -181,6 +181,7 @@ fn resolve(vm: &mut Vm, keys: Value) -> Result<Option<(Value, Value, Value)>, Fa
     if vm.route_waiting_quit(buffer, last) { return Ok(None); }
     // A waiting turn's buffer takes commands: one that writes it parks on
     // its claim (`turn_claims.rs`).
+    super::turn::overtake(vm)?;
     vm.note_command_owner(buffer);
     Ok(Some((command, buffer, modified_tick(vm)?)))
 }

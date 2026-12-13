@@ -215,7 +215,7 @@ impl Vm {
         let own = turn.selection;
         // The one quit signal goes back to the turn, in place before its state is.
         std::mem::swap(&mut turn.mutator.quit, &mut self.mutator.quit);
-        self.put_turn(turn);
+        self.put_turn(id, turn);
         if let Some(deadline) = call_deadline { crate::host::call_deadline::resume(self.mutator.quit.clone(), deadline); }
         // It runs in its own window again, the user's selection kept to give
         // back; that window is the one it may park in (`turn_blocks_at`).
@@ -301,6 +301,7 @@ impl Vm {
             }
             self.mutator.quit.command_owner(None, 0);
         } else {
+            self.store_stream(crate::command_loop::Store::EndCommand);
             self.mutator.quit.end_waiting(id.0);
         }
         let busy = self.mutator.quit.busy_state();

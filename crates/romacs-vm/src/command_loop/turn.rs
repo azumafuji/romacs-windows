@@ -47,10 +47,28 @@ pub(super) fn run_hook(cx: &mut Leaf<'_>, hook: Known, then: Then, saved: &[Valu
 /// The command that ran becomes the last one; a repeatable one unless its
 /// key was a mouse event (a cons).
 pub(super) fn rotate(vm: &mut Vm) -> Result<(), Fault> {
-    let (this, real) = (get(vm, Known::ThisCommand), get(vm, Known::RealThisCommand));
+    let this = get(vm, Known::ThisCommand);
+    let real = get(vm, Known::RealThisCommand);
+    let event = get(vm, Known::LastCommandEvent);
+    rotate_command(vm, this, real, event)
+}
+
+/// A command overtaking a waiter sees that command as its predecessor.
+/// Rotate on admission, after quit routing: timers and a targeted quit
+/// are not new commands. The waiter resumes with its own stream cells.
+pub(super) fn overtake(vm: &mut Vm) -> Result<(), Fault> {
+    let Some(saved) = vm.previous_command() else { return Ok(()) };
+    let [this, real, event, prefix] = [Known::ThisCommand, Known::RealThisCommand, Known::LastCommandEvent, Known::CurrentPrefixArg]
+        .map(|name| saved.outer(vm, name));
+    put(vm, Known::LastPrefixArg, prefix)?;
+    rotate_command(vm, this, real, event)?;
+    vm.store_stream(super::Store::BeginCommand);
+    Ok(())
+}
+
+fn rotate_command(vm: &mut Vm, this: Value, real: Value, event: Value) -> Result<(), Fault> {
     put(vm, Known::LastCommand, this)?;
     put(vm, Known::RealLastCommand, real)?;
-    let event = get(vm, Known::LastCommandEvent);
     if vm.cons_pair(event).is_err() { put(vm, Known::LastRepeatableCommand, real)?; }
     Ok(())
 }
