@@ -5,6 +5,7 @@
 ;;; Code:
 
 (require 'ert)
+(require 'cl-lib)
 (require 'romacs-remote)
 (require 'romacs-remote-ui)
 (require 'tramp)
@@ -74,6 +75,45 @@
           (let ((probe (romacs--remote-open-probe rfile t)))
             (should (eq (plist-get probe :vc-kind) 'Git))
             (should (plist-get probe :readable))))
+      (ignore-errors (delete-directory tmp t)))))
+
+;; Copy and rename refusals
+
+(defun romacs-remote-test--contents (file)
+  "FILE's text."
+  (with-temp-buffer (insert-file-contents file) (buffer-string)))
+
+(defun romacs-remote-test--write (file text)
+  "Make FILE hold TEXT."
+  (with-temp-buffer (insert text) (write-region nil nil file nil 'silent)))
+
+(ert-deftest romacs-remote-test-copy-rename-refuse-existing-target ()
+  "Remote `copy-file' and `rename-file' never replace an existing target
+unasked: OK-IF-ALREADY-EXISTS nil refuses, and an integer refuses
+when the question is declined, as GNU's do."
+  (let* ((tmp (make-temp-file "romacs-remote-ert-" t))
+         (rdir (concat "/mock:local:" tmp "/"))
+         (local (expand-file-name "local.txt" tmp))
+         (source (concat rdir "source.txt"))
+         (target (concat rdir "target.txt"))
+         (local-target (expand-file-name "local-target.txt" tmp)))
+    (unwind-protect
+        (progn
+          (romacs-remote-test--write local "new")
+          (romacs-remote-test--write source "new")
+          (romacs-remote-test--write target "old")
+          (romacs-remote-test--write local-target "old")
+          (dolist (ok '(nil 1))
+            (cl-letf (((symbol-function 'yes-or-no-p) #'ignore))
+              (should-error (copy-file local target ok) :type 'file-already-exists)
+              (should-error (copy-file source target ok) :type 'file-already-exists)
+              (should-error (copy-file source local-target ok) :type 'file-already-exists)
+              (should-error (rename-file source target ok) :type 'file-already-exists)))
+          (should (equal (romacs-remote-test--contents target) "old"))
+          (should (equal (romacs-remote-test--contents local-target) "old"))
+          (should (file-exists-p source))
+          (copy-file local target t)
+          (should (equal (romacs-remote-test--contents target) "new")))
       (ignore-errors (delete-directory tmp t)))))
 
 (ert-deftest romacs-remote-test-mock-process-file-and-async-process ()
