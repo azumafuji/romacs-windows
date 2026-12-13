@@ -123,6 +123,8 @@ impl WindowIconService {
         if let Err(error) = self.wayland.apply(window, display, icon) {
             tracing::warn!(%error, "failed to set native Wayland toplevel icon");
         }
+        #[cfg(not(target_os = "linux"))]
+        let _ = display;
     }
 
     pub(crate) fn shutdown(&mut self) {
