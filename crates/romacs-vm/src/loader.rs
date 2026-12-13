@@ -458,6 +458,9 @@ impl Vm {
         if args.is_empty() || args.len() > 3 {
             return Err("wrong primitive arity".into());
         }
+        if self.feature_slot(args[0]).is_some_and(|slot| self.peer_loading(slot)) {
+            return Err("Another turn is loading this feature".into());
+        }
         let feature = self.sympos_bare(args[0]);
         let noerror = args.get(2).is_some_and(|v| *v != Value::NIL);
         if self.symbol_plist(feature).is_ok() { self.attach_require(feature)?; }

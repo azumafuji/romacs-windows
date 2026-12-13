@@ -6,6 +6,21 @@ use super::*;
 pub(in crate::threaded) fn start_load<'x, 'b>(m: &mut Orch<'_, 'b, '_>, gc: Gc<'_, 'b>, pc: Pc<'x>, p: Primitive, start: usize, argc: usize) -> Continue<'x> {
     let e = m.raw(&EngineKey);
     if !depth_room(e) { return Continue::Stop; }
+    if p == Primitive::Require && argc > 0
+        && let Some(slot) = e.vm.feature_slot(e.vm.mutator.stack[start]) {
+        match e.vm.wait_for_feature(slot) {
+            Ok(false) => {}
+            Ok(true) => {
+                let target = Value::reference(p as usize, 6);
+                let step = crate::turn_claims::park_for_feature(slot, target, &e.vm.mutator.stack[start..start + argc]);
+                return take_step(e, pc, target, Ok(step));
+            }
+            Err(fault) => {
+                let signal = e.vm.fault(fault);
+                return take_step(e, pc, Value::reference(p as usize, 6), Err(Some(signal)));
+            }
+        }
+    }
     load_step(e, gc, pc, p, start, argc, None)
 }
 

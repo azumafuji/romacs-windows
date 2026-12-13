@@ -6,7 +6,7 @@ mod gnu_lisp;
 #[path = "support/own_test.rs"]
 mod own_test;
 
-use romacs_core::{Step, TurnId, Wait, Woke};
+use romacs_core::{ClaimKey, Step, TurnId, Wait, Woke};
 use romacs_vm::Vm;
 use std::time::Instant;
 
@@ -123,7 +123,7 @@ fn an_error_after_a_resume_ends_the_turn_with_it() {
         }
     };
     assert!(error.to_string().contains("After the wait"), "{error}");
-    assert!(vm.resume_turn(id, Woke::Claimed(romacs_core::BufferId(1))).is_err(), "no claims yet");
+    assert!(vm.resume_turn(id, Woke::Claimed(ClaimKey::Buffer(romacs_core::BufferId(1)))).is_err(), "no claims yet");
     assert_eq!(text(&mut vm, "s1-special"), "outer");
     assert!(matches!(vm.run_turn(id, "(sleep-for 0.01)").unwrap(), Step::Waiting(_)), "its id is free again");
 }
@@ -286,10 +286,10 @@ fn host_in_a(wait: &str) -> (Vm, Keys, std::sync::Arc<romacs_vm::QuitSignal>) {
 }
 
 /// Run the next key as turn ID: the claim it waits for, if it parked on one.
-fn key_turn(vm: &mut Vm, keys: &Keys, id: u64, key: romacs_vm::CommandEvent) -> Option<romacs_core::BufferId> {
+fn key_turn(vm: &mut Vm, keys: &Keys, id: u64, key: romacs_vm::CommandEvent) -> Option<ClaimKey> {
     keys.press(key);
     match vm.run_command_turn(TurnId(id)).unwrap() {
-        romacs_vm::CommandStep::Waiting(Wait::Buffer(buffer)) => Some(buffer),
+        romacs_vm::CommandStep::Waiting(Wait::Claim(buffer @ ClaimKey::Buffer(_))) => Some(buffer),
         romacs_vm::CommandStep::Waiting(wait) => panic!("turn {id} waits on {wait:?}"),
         romacs_vm::CommandStep::Ended(_) => None,
     }
@@ -794,8 +794,8 @@ fn turns_waiting_on_each_other_s_buffers_end_the_younger_with_a_cycle() {
     let (mut vm, keys, _signal) = host_in_a("(sleep-for 0)");
     crossing_writers(&mut vm, &[("f1", "t-P", "t-Q", true), ("f2", "t-Q", "t-P", false)]);
     assert!(matches!(key_step(&mut vm, &keys, 1, "f1"), Ok(Wait::Poll { .. })), "the older holds P and sleeps");
-    let p = match key_step(&mut vm, &keys, 2, "f2") { Ok(Wait::Buffer(p)) => p, other => panic!("{other:?}") };
-    let q = match polled(&mut vm, 1) { Ok(Wait::Buffer(q)) => q, other => panic!("the older waits for Q: {other:?}") };
+    let p = match key_step(&mut vm, &keys, 2, "f2") { Ok(Wait::Claim(p @ ClaimKey::Buffer(_))) => p, other => panic!("{other:?}") };
+    let q = match polled(&mut vm, 1) { Ok(Wait::Claim(q @ ClaimKey::Buffer(_))) => q, other => panic!("the older waits for Q: {other:?}") };
     assert_ne!(p, q);
     assert_eq!(handed(&mut vm, 2), Err(Some("buffer-lock-cycle".into())), "the younger is woken to signal");
     assert_eq!(handed(&mut vm, 1), Err(None), "the older gets Q and finishes");
@@ -813,8 +813,8 @@ fn the_youngest_closing_a_three_turn_cycle_signals_in_place() {
     for (id, key) in [(1, "f1"), (2, "f2"), (3, "f3")] {
         assert!(matches!(key_step(&mut vm, &keys, id, key), Ok(Wait::Poll { .. })), "{key} holds its first buffer");
     }
-    assert!(matches!(polled(&mut vm, 1), Ok(Wait::Buffer(_))), "1 waits for Q, held by 2");
-    assert!(matches!(polled(&mut vm, 2), Ok(Wait::Buffer(_))), "2 waits for R, held by 3");
+    assert!(matches!(polled(&mut vm, 1), Ok(Wait::Claim(ClaimKey::Buffer(_)))), "1 waits for Q, held by 2");
+    assert!(matches!(polled(&mut vm, 2), Ok(Wait::Claim(ClaimKey::Buffer(_)))), "2 waits for R, held by 3");
     assert_eq!(polled(&mut vm, 3), Err(Some("buffer-lock-cycle".into())), "3 would wait for P: it closes the ring");
     assert_eq!(handed(&mut vm, 2), Err(None));
     assert_eq!(handed(&mut vm, 1), Err(None));
@@ -940,7 +940,7 @@ fn a_kill_whose_query_waited_spares_a_buffer_a_writer_waits_in() {
                          (global-set-key [f10] (lambda () (interactive) (with-current-buffer \"t-A\" (insert \"W\")))))");
     wait_in_a(&mut vm, &keys);
     text(&mut vm, "(select-window t-b-window)");
-    assert!(matches!(key_step(&mut vm, &keys, 2, "f10"), Ok(Wait::Buffer(_))), "the write waits for the kill's turn");
+    assert!(matches!(key_step(&mut vm, &keys, 2, "f10"), Ok(Wait::Claim(ClaimKey::Buffer(_)))), "the write waits for the kill's turn");
     assert_eq!(polled(&mut vm, 1), Err(None), "the kill ends");
     assert_eq!(handed(&mut vm, 2), Err(None), "the write ends");
     assert_eq!(text(&mut vm, "(list t-killed (buffer-live-p (get-buffer \"t-A\")) (with-current-buffer \"t-A\" (buffer-string)) (with-current-buffer \"t-B\" (buffer-string)))"),
@@ -961,7 +961,7 @@ fn a_kill_waiting_in_an_indirect_query_spares_a_base_a_writer_waits_in() {
     wait_in_a(&mut vm, &keys);
     text(&mut vm, "(select-window t-b-window)");
     let queued = key_step(&mut vm, &keys, 2, "f10");
-    assert!(matches!(queued, Ok(Wait::Buffer(_))), "the write waits for the kill's turn: {queued:?}");
+    assert!(matches!(queued, Ok(Wait::Claim(ClaimKey::Buffer(_)))), "the write waits for the kill's turn: {queued:?}");
     assert_eq!(polled(&mut vm, 1), Err(None), "the kill ends");
     assert_eq!(handed(&mut vm, 2), Err(None), "the write ends");
     assert_eq!(text(&mut vm, "(list t-killed (buffer-live-p (get-buffer \"t-A\")) (and (string-search \"W\" (with-current-buffer \"t-A\" (buffer-string))) t) (with-current-buffer \"t-B\" (buffer-string)))"),
@@ -1008,7 +1008,7 @@ fn a_timer_turn_writing_a_held_buffer_waits_for_it() {
     text(&mut vm, "(progn (setq t-timer nil)
                      (run-at-time 0 nil (lambda () (with-current-buffer \"t-A\" (insert \"T\"))))
                      (run-at-time 0 nil (lambda () (setq t-timer 'ran))))");
-    let Some(Step::Waiting(Wait::Buffer(a))) = vm.run_timer_turn(TurnId(10)).unwrap() else { panic!("the write waits for A") };
+    let Some(Step::Waiting(Wait::Claim(a @ ClaimKey::Buffer(_)))) = vm.run_timer_turn(TurnId(10)).unwrap() else { panic!("the write waits for A") };
     assert_eq!(vm.run_timer_turn(TurnId(11)).unwrap(), Some(Step::Done), "the next timer runs meanwhile");
     assert_eq!(vm.run_timer_turn(TurnId(12)).unwrap(), None, "none is ripe");
     assert_eq!(text(&mut vm, "(list t-timer (with-current-buffer \"t-A\" (buffer-string)))"), "(ran \"xyz\")");
@@ -1029,7 +1029,7 @@ fn a_window_change_hook_writing_a_held_buffer_waits_for_it() {
     text(&mut vm, "(progn (add-hook 'window-configuration-change-hook
                             (lambda () (with-current-buffer \"t-A\" (insert \"W\"))))
                           (split-window))");
-    let Some(Wait::Buffer(a)) = vm.run_redisplay_turn(TurnId(10)).unwrap() else { panic!("the hook's write waits for A") };
+    let Some(Wait::Claim(a @ ClaimKey::Buffer(_))) = vm.run_redisplay_turn(TurnId(10)).unwrap() else { panic!("the hook's write waits for A") };
     assert!(vm.run_redisplay_turn(TurnId(11)).unwrap().is_none(), "the change is seen: the hook runs once");
     std::thread::sleep(std::time::Duration::from_millis(250));
     assert!(matches!(vm.resume_command_turn(TurnId(1), Woke::Polled(Vec::new())).unwrap(), CommandStep::Ended(_)));
@@ -1990,4 +1990,116 @@ fn overlapping_definitions_unwind_through_a_second_write_by_the_first_load() {
     assert_eq!(text(&mut vm, "(progn (garbage-collect) (symbol-function 't-overlap))"), "cons");
     assert_eq!(vm.resume_turn(TurnId(41), Woke::Quit).unwrap(), Step::Done);
     assert_eq!(text(&mut vm, "(symbol-function 't-overlap)"), "cdr");
+}
+
+fn require_together(early: bool, abort: bool) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("t-shared.el");
+    let mut vm = bootstrap(true, true, 0);
+    text(&mut vm, "(setq t-runs 0 t-final nil t-observed nil)");
+    let early = if early { "(provide 't-shared) (require 't-shared)" } else { "" };
+    std::fs::write(&path, format!("(setq t-runs (1+ t-runs)) {early}
+        (when (= t-runs 1) (sleep-for 0.02))
+        (setq t-final t-runs) (provide 't-shared)")).unwrap();
+    let load = format!("(require 't-shared {:?})", path.to_str().unwrap());
+    let a = vm.run_turn(TurnId(51), &format!("(condition-case nil {load} (quit nil))")).unwrap();
+    assert!(matches!(a, Step::Waiting(Wait::Poll { .. })));
+    let b = vm.run_turn(TurnId(52), &format!("(setq t-observed (list {load} t-final))")).unwrap();
+    assert_eq!(text(&mut vm, "(list t-runs t-final t-observed)"), "(1 nil nil)", "{b:?}");
+    assert!(matches!(b, Step::Waiting(Wait::Claim(ClaimKey::Feature(_)))));
+    text(&mut vm, "(garbage-collect)");
+    if abort {
+        assert_eq!(vm.resume_turn(TurnId(51), Woke::Quit).unwrap(), Step::Done);
+    } else {
+        finish(&mut vm, TurnId(51), a);
+    }
+    let [(TurnId(52), key)] = vm.take_handed_turns()[..] else { panic!("require handed to waiter") };
+    assert_eq!(vm.resume_turn(TurnId(52), Woke::Claimed(key)).unwrap(), Step::Done);
+    assert_eq!(text(&mut vm, "(list t-runs t-observed (romacs--loads-in-progress))"),
+        if abort { "(2 (t-shared 2) nil)" } else { "(1 (t-shared 1) nil)" });
+}
+
+#[test]
+fn requiring_together_loads_the_feature_once() { require_together(false, false); }
+
+#[test]
+fn requiring_together_waits_past_an_early_provide() { require_together(true, false); }
+
+#[test]
+fn requiring_together_retries_after_the_owner_quits() { require_together(true, true); }
+
+#[test]
+fn the_younger_load_unwinds_a_cycle_between_a_buffer_and_a_feature() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("t-cycle.el");
+    let mut vm = bootstrap(true, true, 0);
+    text(&mut vm, "(get-buffer-create \"t-cycle\")");
+    std::fs::write(&path, r#"(with-current-buffer "t-cycle" (insert "b")) (provide 't-cycle)"#).unwrap();
+    let load = format!("(require 't-cycle {:?})", path.to_str().unwrap());
+    let a = vm.run_turn(TurnId(61), &format!(r#"(progn (with-current-buffer "t-cycle" (insert "a"))
+       (sleep-for 0.02) (setq t-older {load}))"#)).unwrap();
+    let b = vm.run_turn(TurnId(62), &format!("(setq t-younger (condition-case nil {load} (buffer-lock-cycle 'cycle)))")).unwrap();
+    assert!(matches!(b, Step::Waiting(Wait::Claim(ClaimKey::Buffer(_)))), "{b:?}");
+    let a = vm.resume_turn(TurnId(61), host_wait(&a)).unwrap();
+    assert!(matches!(a, Step::Waiting(Wait::Claim(ClaimKey::Feature(_)))), "{a:?}");
+    for next in [62, 61] {
+        let [(id, key)] = vm.take_handed_turns()[..] else { panic!("waiting for turn {next}") };
+        assert_eq!(id, TurnId(next));
+        assert_eq!(vm.resume_turn(id, Woke::Claimed(key)).unwrap(), Step::Done);
+    }
+    assert_eq!(text(&mut vm, r#"(list t-older t-younger (with-current-buffer "t-cycle" (buffer-string)))"#),
+        r#"(t-cycle cycle "ab")"#);
+}
+
+fn cancel_feature_waiter(handed: bool) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("t-cancel.el");
+    let mut vm = bootstrap(true, true, 0);
+    std::fs::write(&path, "(sleep-for 0.02) (provide 't-cancel)").unwrap();
+    let load = format!("(require 't-cancel {:?})", path.to_str().unwrap());
+    let a = vm.run_turn(TurnId(71), &load).unwrap();
+    let b = vm.run_turn(TurnId(72), &format!("(condition-case nil {load} (quit (sleep-for 0.02)))")).unwrap();
+    let c = vm.run_turn(TurnId(73), &load).unwrap();
+    assert!(matches!((b,c), (Step::Waiting(Wait::Claim(_)), Step::Waiting(Wait::Claim(_)))));
+    if handed {
+        finish(&mut vm, TurnId(71), a.clone());
+        assert!(matches!(vm.take_handed_turns()[..], [(TurnId(72), ClaimKey::Feature(_))]));
+    }
+    let later = vm.resume_turn(TurnId(72), Woke::Quit).unwrap();
+    assert!(matches!(later, Step::Waiting(Wait::Poll { .. })));
+    if !handed { finish(&mut vm, TurnId(71), a); }
+    let [(id, key)] = vm.take_handed_turns()[..] else { panic!("hand the feature to the third turn") };
+    assert_eq!(id, TurnId(73));
+    assert_eq!(vm.resume_turn(id, Woke::Claimed(key)).unwrap(), Step::Done);
+    finish(&mut vm, TurnId(72), later);
+    assert!(vm.take_handed_turns().is_empty());
+}
+
+#[test]
+fn cancelling_a_feature_waiter_that_catches_quit_leaves_the_queue() { cancel_feature_waiter(false); }
+
+#[test]
+fn cancelling_a_feature_waiter_after_handoff_passes_the_claim_on() { cancel_feature_waiter(true); }
+
+#[test]
+fn a_feature_wait_closing_a_cycle_names_the_feature() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("t-loop.el");
+    let mut vm = bootstrap(true, true, 0);
+    text(&mut vm, "(get-buffer-create \"t-loop\")");
+    std::fs::write(&path, r#"(sleep-for 0.02) (with-current-buffer "t-loop" (insert "a")) (provide 't-loop)"#).unwrap();
+    let load = format!("(require 't-loop {:?})", path.to_str().unwrap());
+    let a = vm.run_turn(TurnId(81), &load).unwrap();
+    let b = vm.run_turn(TurnId(82), &format!(r#"(progn (with-current-buffer "t-loop" (insert "b"))
+        (setq t-error (condition-case e {load} (buffer-lock-cycle e))))"#)).unwrap();
+    assert!(matches!(b, Step::Waiting(Wait::Claim(ClaimKey::Feature(_)))));
+    let a = vm.resume_turn(TurnId(81), host_wait(&a)).unwrap();
+    assert!(matches!(a, Step::Waiting(Wait::Claim(ClaimKey::Buffer(_)))));
+    for next in [82, 81] {
+        let [(id, key)] = vm.take_handed_turns()[..] else { panic!("waiting for turn {next}") };
+        assert_eq!(id, TurnId(next));
+        assert_eq!(vm.resume_turn(id, Woke::Claimed(key)).unwrap(), Step::Done);
+    }
+    assert_eq!(text(&mut vm, r#"(list t-error (featurep 't-loop) (with-current-buffer "t-loop" (buffer-string)))"#),
+        r#"((buffer-lock-cycle t-loop) t "ba")"#);
 }

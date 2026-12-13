@@ -152,6 +152,7 @@ pub(crate) struct Pending {
     file: File,
     current: Option<(usize, Position)>,
     pub(super) queue: Option<usize>,
+    feature: Option<usize>,
 }
 
 impl Pending {
@@ -195,7 +196,26 @@ impl Pending {
 // the progn tails in the continuation whenever a file request runs.
 const MATCH: usize = 2;
 
-fn start<'b>(m: &mut Mx<'_, 'b, Vm>, mut gc: Gc<'_, 'b>, args: &RootFrame, out: Out<'_>, p: Primitive) -> Result<Option<Pending>> {
+/// A recursive require in the same turn borrows its outer claim. A
+/// waiter already holds its handoff, even on a cache hit or open error.
+fn start<'b>(m: &mut Mx<'_, 'b, Vm>, gc: Gc<'_, 'b>, args: &RootFrame, out: Out<'_>, p: Primitive) -> Result<Option<Pending>> {
+    let mut result = open_file(m, gc, args, out, p);
+    if p == Primitive::Require {
+        let loading = matches!(result, Ok(Some(_)));
+        let feature = m.leaf((args, loading), |vm, (args, loading)| {
+            let slot = vm.feature_slot(*vm.rooted_values(args).first()?)?;
+            if vm.mutator_rest.walks.iter().any(|walk| walk.file.as_ref().is_some_and(|f| f.feature == Some(slot))) {
+                return None;
+            }
+            vm.feature_loading(slot, loading);
+            Some(slot)
+        });
+        if let Ok(Some(pending)) = &mut result { pending.feature = feature; }
+    }
+    result
+}
+
+fn open_file<'b>(m: &mut Mx<'_, 'b, Vm>, mut gc: Gc<'_, 'b>, args: &RootFrame, out: Out<'_>, p: Primitive) -> Result<Option<Pending>> {
     let (queue, target) = if p == Primitive::Require {
         let Some((file, noerror, suffix)) = m.leaf((args, out), |vm, (args, out)| vm.require_target(args, out))? else {
             return Ok(None);
@@ -222,7 +242,7 @@ fn start<'b>(m: &mut Mx<'_, 'b, Vm>, mut gc: Gc<'_, 'b>, args: &RootFrame, out: 
         }
     };
     let file = File::new(m, &open.path, input);
-    Ok(Some(Pending { open, file, current: None, queue }))
+    Ok(Some(Pending { open, file, current: None, queue, feature: None }))
 }
 
 fn finish_queue<'b>(m: &mut Mx<'_, 'b, Vm>, gc: Gc<'_, 'b>, queue: Option<usize>, out: Out<'_>, result: Result<()>) -> Result<()> {
@@ -267,6 +287,9 @@ pub(crate) fn prepare<'b>(m: &mut Mx<'_, 'b, Vm>, mut gc: Gc<'_, 'b>, args: &Roo
     let path = pending.queue.map(|_| pending.open.path.clone());
     let left = pending.open.leave(m, gc.by_ref(), result);
     let result = finish_queue(m, gc, pending.queue, out, left);
+    if let Some(slot) = pending.feature {
+        m.leaf(slot, |vm, slot| vm.feature_loading(slot, false));
+    }
     if resume != Some(true) {
         result?;
         if let Some(path) = path {

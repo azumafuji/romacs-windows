@@ -192,10 +192,10 @@ impl Vm {
     /// busy state it replaced, and what the run came to.
     fn resume_parked(&mut self, id: TurnId, woke: Woke) -> Result<(BusyState, Result<Value>)> {
         self.begin_turn()?;
-        let buffer = self.owner_turns.waiting.get(&id).ok_or("no turn waits with that id")?.wait_buffer();
+        let buffer = self.owner_turns.waiting.get(&id).ok_or("no turn waits with that id")?.wait_claim();
         match (&woke, buffer) {
             (Woke::Claimed(claimed), Some(buffer)) if *claimed == buffer => {}
-            (Woke::Claimed(_), _) => return Err("the turn waits on no claim of that buffer".into()),
+            (Woke::Claimed(_), _) => return Err("the turn waits on no claim of that resource".into()),
             (Woke::Polled(_), Some(_)) => return Err("the turn waits on a claim, not a poll".into()),
             _ => {}
         }
@@ -341,8 +341,8 @@ impl Vm {
         self.claims_park(id, turn.owner());
         self.fresh_turn_context();
         self.owner_turns.waiting.insert(id, turn);
-        Ok(Some(match record.buffer {
-            Some(buffer) => Wait::Buffer(buffer),
+        Ok(Some(match record.claim {
+            Some(buffer) => Wait::Claim(buffer),
             None => Wait::Poll { fds: record.fds, deadline },
         }))
     }

@@ -305,7 +305,8 @@ impl Vm {
         let buffers: Vec<Value> = self.buffer_order().into_iter()
             .filter(|&buffer| self.buffer_state(buffer).is_ok_and(|state| state.live)).collect();
         self.owner_turns.waiting.iter().map(|(id, turn)| {
-            let buffer = turn.wait_buffer().and_then(|wanted| {
+            let buffer = turn.wait_claim().and_then(|key| {
+                let romacs_core::ClaimKey::Buffer(wanted) = key else { return None };
                 buffers.iter().copied().find(|&buffer| self.busy_buffer_id(buffer) == Some(wanted.0))
             });
             (id.0, buffer)
@@ -323,7 +324,7 @@ impl Vm {
     pub(crate) fn watch_buried(&self) -> (Vec<(std::os::fd::RawFd, i16)>, Option<std::time::Instant>) {
         let reader = self.reads.first_prompt_key();
         let unseen = self.owner_turns.all().filter(|turn| reader || turn.ready_at.is_none())
-            .filter_map(|turn| turn.wait.as_ref().filter(|wait| wait.buffer.is_none()));
+            .filter_map(|turn| turn.wait.as_ref().filter(|wait| wait.claim.is_none()));
         unseen.fold((Vec::new(), None), |(mut fds, deadline), wait| {
             fds.extend_from_slice(&wait.fds);
             (fds, deadline.into_iter().chain(wait.deadline).min())
@@ -334,7 +335,7 @@ impl Vm {
     pub(crate) fn see_buried_ready(&mut self) {
         let now = crate::host::monotonic();
         for turn in self.owner_turns.all_mut().filter(|turn| turn.ready_at.is_none()) {
-            let Some(wait) = turn.wait.as_ref().filter(|wait| wait.buffer.is_none()) else { continue };
+            let Some(wait) = turn.wait.as_ref().filter(|wait| wait.claim.is_none()) else { continue };
             turn.ready_at = wait.ready_at(now);
         }
     }
@@ -400,8 +401,8 @@ impl ParkedTurn {
     }
 
     /// The buffer whose claim it waits for, if it parked on one.
-    pub(super) fn wait_buffer(&self) -> Option<romacs_core::BufferId> {
-        self.wait.as_ref().and_then(|wait| wait.buffer)
+    pub(super) fn wait_claim(&self) -> Option<romacs_core::ClaimKey> {
+        self.wait.as_ref().and_then(|wait| wait.claim)
     }
 
     fn visit_roots(&mut self, visit: &mut impl FnMut(&mut Value)) {
