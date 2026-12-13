@@ -803,7 +803,7 @@ impl Vm {
         // still read (the frame naming the interrupt's job is there).
         let interrupted = self.process_interrupt_pending() || (self.mutator.process_signals && crate::host::terminate_pending());
         let timeout = if interrupted { Some(std::time::Duration::ZERO) } else { timeout };
-        let deadline = timeout.map(|timeout| crate::host::monotonic() + timeout);
+        let deadline = timeout.and_then(|timeout| crate::host::monotonic().checked_add(timeout));
         loop {
             let timeout = deadline.map(|deadline| deadline.saturating_duration_since(crate::host::monotonic()));
             let mut fds = self.isolate_fds();
