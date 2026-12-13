@@ -2839,11 +2839,10 @@ mod tests {
             };
             let record = printed(&mut vm, &format!("(let ((print-escape-newlines t)) (prin1-to-string {record}))"));
             let record: String = serde_json::from_str(&record).unwrap();
-            // *Romacs* is GNU's screen under another name, whose SPC
-            // pauses the logo where GNU's scrolls and whose q is Romacs's
-            // own command (GUI-STARTUP1).
+            // On the default launcher, a starts an agent, SPC pauses
+            // the mark and q closes the screen (GUI-STARTUP1).
             let expected = expected.replace("\"*GNU Emacs*\"", &lisp_string(STARTUP_SCREEN))
-                .replace("(undefined scroll-up-command ", "(undefined romacs-landing-pause ")
+                .replace("(undefined scroll-up-command ", "(romacs-agent-start romacs-landing-pause ")
                 .replace(" exit-splash-screen)", " romacs-startup-screen-close)");
             let _ = std::fs::remove_dir_all(&home);
             assert!(record == expected, "{name}:\n  romacs {record}\n  gnu    {expected}");
