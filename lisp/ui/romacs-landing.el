@@ -149,7 +149,9 @@ whichever fits in WIDTH, or nil when neither does."
          (apply-style (romacs-landing--action 'romacs-landing-apply "save" 'romacs-landing-word))
          (cancel (romacs-landing--action 'romacs-landing-cancel "cancel" 'default))
          (actions (concat apply-style (if (< width 36) " " "   ") cancel))
-         (cycle (romacs-key-hints '((romacs-landing-next . "next")) 'default))
+         (cycle (romacs-key-hints '((romacs-landing-next . "next")
+                                    (romacs-mode-menu . "show keys"))
+                                  'default width "   "))
          (stack (> (+ (string-width cycle) (string-width actions) 3) width)))
     (list (propertize (concat (when (>= width 36) "Editing style   ")
                               "● " (romacs-landing--label
@@ -321,7 +323,7 @@ the logo's motion.  The display places it wherever the window scrolls."
   "The logo's keys in *Romacs*, over the startup screen's.")
 
 (keymap-popup-annotate romacs-landing-style-map
-  :description "Editing style"
+  :description (lambda () (concat "Style · " (cadr (romacs-landing--style))))
   :persistent nil
   :exit-key "C-g"
   :group "Preview"

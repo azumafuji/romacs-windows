@@ -144,7 +144,8 @@
 (ert-deftest romacs-landing-mode-menu-tracks-motion-and-preview ()
   (romacs-landing-tests--visit
    (lambda ()
-     (let ((keymap-popup-backend #'keymap-popup-backend-side-window))
+     (let ((keymap-popup-backend
+            (lambda () (plist-put (keymap-popup-backend-side-window) :title t))))
        (cl-flet ((menu ()
                    (let ((before (buffer-string)))
                      (romacs-mode-menu)
@@ -164,7 +165,9 @@
          (should (string-match-p "Resume" (menu)))
          (should (string-match-p "SPC resume" (romacs-landing--controls 111 49)))
          (execute-kbd-macro "e")
+         (execute-kbd-macro [right])
          (let ((picker (menu)))
+           (should (string-match-p "Style · Vim" picker))
            (should (string-match-p "Save style" picker))
            (should (string-match-p "Cancel" picker))
            (should-not (string-match-p "Tutorial" picker))
