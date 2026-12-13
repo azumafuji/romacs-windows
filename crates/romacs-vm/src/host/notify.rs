@@ -3,7 +3,10 @@
 //! poll.
 //!
 //! On Linux these are inotify's system calls. On macOS there is no inotify,
-//! and Romacs has no kqueue backend yet: each call fails with ENOSYS.
+//! and Romacs has no kqueue backend yet: each call fails with ENOSYS, and
+//! lisp/vm/inotify.el does not provide the `inotify` feature there, so
+//! filenotify.el finds no library and `file-notify-add-watch` signals
+//! `file-notify-error`, as GNU built without file notification does.
 
 use std::ffi::CStr;
 use std::io;
@@ -12,6 +15,12 @@ use std::os::fd::{BorrowedFd, OwnedFd};
 #[cfg(target_os = "linux")]
 use super::os;
 use super::record::gate;
+
+/// Whether this system has inotify, the Linux kernel's: elsewhere every
+/// call here refuses with ENOSYS.
+// HOST(pure): which system calls this build makes
+#[must_use]
+pub fn inotify_possible() -> bool { cfg!(target_os = "linux") }
 
 /// `inotify_init1(2)`, close-on-exec and nonblocking.
 // HOST(acquisition): a file-notify descriptor or watch

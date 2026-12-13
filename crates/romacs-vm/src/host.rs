@@ -70,7 +70,7 @@ pub use fs::case_sensitive;
 #[cfg(target_os = "linux")]
 pub use fs::{directory_flags, filesystem_type};
 
-pub use notify::{inotify_add_watch, inotify_init, inotify_read, inotify_rm_watch};
+pub use notify::{inotify_add_watch, inotify_init, inotify_possible, inotify_read, inotify_rm_watch};
 
 pub use inspect::{
     InspectAnswer, inspect_answer_since, inspect_enabled, inspect_generation, inspect_listen, inspect_pending, inspect_publish, inspect_raise,
