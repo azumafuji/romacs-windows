@@ -23,13 +23,13 @@ pub(crate) fn command_loop_step(cx: &mut Leaf<'_>) -> Next {
         vm.typing_end(id, false);
         return Err(Fault::Error(error));
     }
-    read_step(cx, id)
+    Ok(read_step(cx, id))
 }
 
-fn read_step(cx: &mut Leaf<'_>, id: u64) -> Next {
+fn read_step(cx: &mut Leaf<'_>, id: u64) -> Step {
     let f = cx.known_symbol(Known::RomacsCommandLoopRead);
     let saved = cx.step_vec(&[fixnum(id)]);
-    Ok(Step::Protected { f, args: Vec::new(), protect: &READ, saved })
+    Step::Protected { f, args: Vec::new(), protect: &READ, saved }
 }
 
 /// The read, an escape from which ends the step's typing.
@@ -83,7 +83,7 @@ fn resume_prompt(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
         vm.mutator.propagated_escape = Some(crate::threaded::Escape::Throw(vm.intern("exit"), exit));
         return Err(Fault::Escape);
     }
-    read_step(cx, id)
+    Ok(read_step(cx, id))
 }
 
 fn prompt_read(vm: &mut Vm, at: usize) {

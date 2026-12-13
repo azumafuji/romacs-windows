@@ -1580,7 +1580,7 @@ fn yanks_beside_a_waiting_command() -> (Vm, Keys) {
 const LAST_COMMANDS: &str = "(list last-command real-last-command last-repeatable-command)";
 
 /// A command finishing late, after a command in another buffer, leaves
-/// that command the last one: the user's next `yank-pop' follows its yank.
+/// the user's `yank` as the predecessor of `yank-pop`.
 #[test]
 fn a_late_command_preserves_yank_for_yank_pop() {
     let (mut vm, keys) = yanks_beside_a_waiting_command();
@@ -1595,8 +1595,8 @@ fn a_late_command_preserves_yank_for_yank_pop() {
     assert_eq!(text(&mut vm, LAST_COMMANDS), "(yank yank-pop yank-pop)");
 }
 
-/// Controls: with nothing typed meanwhile, A's late end is the last
-/// command; `yank-pop' straight after the yank works beside a waiting A.
+/// With no intervening command A finishes last. A consecutive `yank`
+/// and `yank-pop` also work while A waits.
 #[test]
 fn a_late_command_with_nothing_typed_meanwhile_is_the_last() {
     let (mut vm, _keys) = yanks_beside_a_waiting_command();
