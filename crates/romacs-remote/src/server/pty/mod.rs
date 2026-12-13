@@ -14,7 +14,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::Sender;
-use romacs_keeper::spawn;
+use romacs_keeper::spawn::{self, Pidfd};
 use romacs_remote_proto::msg::{ErrorCode, Event, Frame, PtyInfo, Response, RpcError};
 use rustix::pipe::{PipeFlags, pipe_with};
 use rustix::process::Signal;
@@ -106,7 +106,7 @@ struct PersistentPty {
     proc_id: u64,
     name: Option<String>,
     pid: i32,
-    pidfd: OwnedFd,
+    pidfd: Pidfd,
     cwd: String,
     /// Non-blocking: the reader polls it, and input waits for room bounded.
     master: OwnedFd,
