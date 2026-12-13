@@ -1942,7 +1942,8 @@ Use Calc or Calculator for arithmetic.  Keep Lisp forms like (1- 2)."
                    (end-of-file (user-error "Incomplete expression")))))
          ;; (1- 2) is Lisp, but (1- 2) * 3 is arithmetic.
          (call (and (memq (car-safe (car lisp)) '(1+ 1-))
-                    (not (string-match-p (rx (not space)) input (cdr lisp)))))
+                    (string-match-p (rx bos (* (or space (seq ";" (* nonl)))) eos)
+                                    (substring input (cdr lisp)))))
          (calcable-p (or number
                          (and (not call)
                               (string-match-p (rx bos (* space) (+ "(" (* space))

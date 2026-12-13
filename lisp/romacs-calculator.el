@@ -24,7 +24,11 @@
 (defun romacs-calculator--operand ()
   (cond
    ((looking-at romacs-calculator--number)
-    (push (calculator-string-to-number (match-string 0)) calculator-stack)
+    (let ((token (match-string 0)))
+      (push (if (string-match-p (rx bos (+ digit) eos) token)
+                (string-to-number token)
+              (calculator-string-to-number token))
+            calculator-stack))
     (goto-char (match-end 0)))
    ((looking-at "[-+(]")
     (push (romacs-calculator--operator (match-string 0) -1) calculator-stack)
@@ -41,6 +45,9 @@
    ((looking-at "[-+*/%^]")
     (let ((op (romacs-calculator--operator (match-string 0) 2)))
       (unless (eq (char-after) ?^) (calculator-reduce-stack (calculator-op-prec op)))
+      ;; Calculator normally parses everything as floats.  Preserve
+      ;; integers until division needs a fractional result.
+      (when (eq (char-after) ?/) (setcar calculator-stack (float (car calculator-stack))))
       (push op calculator-stack)))
    (t (user-error "Expected an operator at column %d" (current-column))))
   (forward-char))
@@ -60,9 +67,10 @@ Accept numbers, parentheses and the operators +, -, *, /, %, and ^."
       (calculator-reduce-stack 0)
       (when (cdr calculator-stack) (user-error "Unmatched opening parenthesis"))
       (let ((value (car calculator-stack)))
-        (if (and (< (abs value) 1.0e+INF) (= value (truncate value)))
-            (format "%.0f" value)
-          (format "%.15g" value))))))
+        (cond ((integerp value) (number-to-string value))
+              ((and (< (abs value) 1.0e+INF) (= value (truncate value)))
+               (format "%.0f" value))
+              (t (format "%.15g" value)))))))
 
 (provide 'romacs-calculator)
 ;;; romacs-calculator.el ends here
