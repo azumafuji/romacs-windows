@@ -229,15 +229,15 @@ pub(crate) type LeafBody = fn(&mut Leaf<'_>, &[Value]) -> Out;
 /// returns whether it signalled.
 pub(crate) type ReaderBody = for<'r, 'm, 'b, 'g> fn(ReadCall<'r, 'm, 'b, 'g>) -> bool;
 /// A reading primitive's call (`Body::Reader`): orchestration over the VM
-/// under GC, its engine's permission. Its ARGC arguments stay in the engine's
-/// registers from START (`code_suspended` keeps them in place), and its
-/// outcome goes to OUT, a frame of three (`land`).
+/// under GC. Its ARGC arguments stay in registers from START. OUT holds
+/// the result (`land`), or TIMEOUT requests a wait without taking a key.
 pub(crate) struct ReadCall<'r, 'm, 'b, 'g> {
     pub m: &'r mut crate::brand::Mx<'m, 'b, Vm>,
     pub gc: crate::brand::Gc<'g, 'b>,
     pub start: usize,
     pub argc: usize,
     pub out: &'r crate::gc::RootFrame,
+    pub timeout: &'r mut Option<f64>,
 }
 /// A reading primitive's OUTCOME, written where its caller reads it: the value
 /// first in OUT, or a signal's condition and data after it. The condition

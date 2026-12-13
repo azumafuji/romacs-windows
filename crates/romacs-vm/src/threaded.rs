@@ -3820,12 +3820,12 @@ fn continue_lent(e: Eng<'_, '_>, to: Continue<'_>) -> Value {
         to => continue_at(e, to),
     }
 }
-/// Record a park site when the engine may park; false means the run stops now
-/// (kept out of line so `WaitRecord`'s stack temporary does not inhibit
-/// `park_or_block`'s tail dispatch).
+/// Record why a wait blocks in place. Keep the `WaitRecord` temporary
+/// out of `park_or_block` so it can tail-dispatch.
 #[inline(never)]
 fn should_block_parked(e: &mut Engine<'_>) -> bool {
     if e.vm.may_park() {
+        if e.park.as_ref().is_some_and(|wait| wait.site == crate::owner_turn::WaitSite::Prompt) { return false; }
         let Some(site) = e.vm.turn_blocks_at() else { return false };
         e.park = e.park.take().map(|wait| wait.at(site));
     }

@@ -232,6 +232,15 @@ pub(crate) struct Act {
     pub(super) keyseq: Option<KeyseqFrame>,
 }
 
+/// Only the outermost command read can lend its empty key sequence.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum Prompt {
+    #[default]
+    Ordinary,
+    First,
+    HandOff,
+}
+
 impl Act {
     /// An activation with nothing done yet, reading a key sequence with KEYSEQ.
     pub(super) fn new(keyseq: Option<KeyseqFrame>) -> Self {
@@ -245,6 +254,7 @@ impl Act {
 #[derive(Default)]
 pub(crate) struct Reads {
     acts: Vec<Act>,
+    pub(super) prompt: Prompt,
     /// The reader's Lisp calls so far: a map taken at one count is current
     /// while the count stays (no Lisp ran since).
     pub(super) callouts: u64,
@@ -264,6 +274,15 @@ impl Reads {
     /// The activation at AT.
     pub(super) fn act(&mut self, at: usize) -> &mut Act {
         &mut self.acts[at]
+    }
+    pub(crate) fn first_prompt_key(&self) -> bool {
+        self.prompt == Prompt::First && matches!(self.acts.as_slice(), [act] if act.keyseq.as_ref().is_some_and(KeyseqFrame::untouched))
+    }
+    pub(super) fn take_handoff(&mut self) -> bool {
+        self.idle() && std::mem::take(&mut self.prompt) == Prompt::HandOff
+    }
+    pub(super) fn handing_off(&self, at: usize) -> bool {
+        at == 0 && self.prompt == Prompt::HandOff
     }
     /// Whether no read is in progress, as a world image requires.
     pub(crate) fn idle(&self) -> bool {

@@ -17,6 +17,17 @@ pub struct TurnWaits {
 }
 
 impl TurnWaits {
+    /// Finish the ready pass with the prompt. Its reader may block waiting
+    /// for the next key, so all peers already due must have run first.
+    pub fn take_turns(&mut self, vm: &mut romacs_vm::Vm, now: Instant) -> Vec<(TurnId, Woke)> {
+        let mut ready = self.take_ready(now, &vm.take_turn_quits(), &vm.take_handed_turns());
+        if let Some(reader) = vm.parked_prompt()
+            && let Some(at) = ready.iter().position(|&(id, _)| id == reader) {
+            ready[at..].rotate_left(1);
+        }
+        ready
+    }
+
     /// A fresh id for the next command's turn.
     pub fn next_id(&mut self) -> TurnId {
         self.next += 1;

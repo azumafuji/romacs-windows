@@ -23,6 +23,10 @@ pub(crate) fn command_loop_step(cx: &mut Leaf<'_>) -> Next {
         vm.typing_end(id, false);
         return Err(Fault::Error(error));
     }
+    read_step(cx, id)
+}
+
+fn read_step(cx: &mut Leaf<'_>, id: u64) -> Next {
     let f = cx.known_symbol(Known::RomacsCommandLoopRead);
     let saved = cx.step_vec(&[fixnum(id)]);
     Ok(Step::Protected { f, args: Vec::new(), protect: &READ, saved })
@@ -32,6 +36,7 @@ pub(crate) fn command_loop_step(cx: &mut Leaf<'_>) -> Next {
 const READ: Protect = Protect { guard: Guard::NONE, then: read, caught: read, thrown: read, unwound: Some(read_unwound), free_level: false };
 
 fn read_unwound(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
+    cx.vm_mut().reads.take_handoff();
     cx.vm_mut().typing_end(step_id(saved[0]), false);
     Ok(Step::Done(Value::NIL))
 }
@@ -41,6 +46,10 @@ fn read_unwound(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
 fn read(cx: &mut Leaf<'_>, keys: Value, saved: &[Value]) -> Next {
     let id = step_id(saved[0]);
     let vm = cx.vm_mut();
+    if vm.reads.take_handoff() && keys == Value::NIL {
+        let wait = Box::new(crate::quit::WaitRecord::prompt());
+        return Ok(Step::Park { wait, then: resume_prompt, saved: cx.step_vec(saved) });
+    }
     let (command, buffer, tick) = match resolve(vm, keys) {
         Ok(Some(command)) => command,
         Ok(None) => {
@@ -57,6 +66,39 @@ fn read(cx: &mut Leaf<'_>, keys: Value, saved: &[Value]) -> Next {
     super::turn::turn(cx, &Turn { label, object: keys, step: Some(id), value: keys, body, args: &[command, buffer, tick], busy: true })
 }
 
+/// The same step still owns the prompt and the next key, including C-g.
+fn resume_prompt(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
+    let id = step_id(saved[0]);
+    let vm = cx.vm_mut();
+    if let Err(fault) = vm.stop_at_wait().and_then(|()| vm.quit_fault()) {
+        Leaf::new(vm).set_idle_since(None);
+        vm.typing_end(id, false);
+        // The recursive loop catches signals and reads again. Leave it
+        // through its exit tag, so cancellation unwinds the prompt too.
+        let exit = match fault {
+            Fault::Signal(tag, _) if tag == vm.known_symbol(Known::Quit) => Value::TRUE,
+            Fault::Signal(tag, data) if tag == vm.known_symbol(Known::Error) => vm.cons_pair(data).map_err(Fault::Error)?.0,
+            other => return Err(other),
+        };
+        vm.mutator.propagated_escape = Some(crate::threaded::Escape::Throw(vm.intern("exit"), exit));
+        return Err(Fault::Escape);
+    }
+    read_step(cx, id)
+}
+
+fn prompt_read(vm: &mut Vm, at: usize) {
+    if at != 0 { return; }
+    vm.reads.prompt = if !vm.owner_turns.none_parked() && vm.owner_turns.owner.is_some()
+        && vm.host_parks() && vm.may_park() && vm.mutator.window_configs == 0
+        && get(vm, Known::RomacsMinibufLevel).integer_value() == Some(1)
+        && get(vm, Known::RomacsCommandLoopLevel).integer_value() == Some(0)
+        && get(vm, Known::ExecutingKbdMacro) == Value::NIL {
+        super::stream::Prompt::First
+    } else {
+        super::stream::Prompt::Ordinary
+    };
+}
+
 /// `romacs--command-loop-read`: the command loop's read
 /// (`read_key_sequence` with CMD-LOOP and CAN-RETURN-SWITCH-FRAME),
 /// `romacs--reading-command-keys` bound. Value: the keys, or nil.
@@ -64,9 +106,13 @@ pub(crate) fn command_loop_read(call: ReadCall<'_, '_, '_, '_>) -> bool {
     let ReadCall { m, mut gc, out, .. } = call;
     let outcome = super::activation_value(m, gc.by_ref(), |m, mut gc, at| {
         super::ensure_lisp_half(m, gc.by_ref(), at)?;
+        m.leaf(at, prompt_read);
         reading(m, gc, |m, gc| super::keyseq::read(m, gc, at, (false, true, true), out))
     });
     m.leaf((out, outcome), |vm, (out, outcome)| {
+        if vm.reads.idle() && (outcome.is_err() || !vm.reads.handing_off(0)) {
+            vm.reads.prompt = super::stream::Prompt::Ordinary;
+        }
         let keys = vm.rooted(out, 0);
         landed(vm, out, outcome.map(|()| keys))
     })

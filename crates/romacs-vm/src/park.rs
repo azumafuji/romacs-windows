@@ -200,6 +200,7 @@ impl Vm {
             _ => {}
         }
         let background = self.resumes_in_background(id);
+        if self.parked_prompt() == Some(id) { self.owner_turns.input_owner = None; }
         let mut turn = self.owner_turns.waiting.remove(&id).expect("looked up above");
         let outer = self.mutator.quit.busy_state();
         // Defer one press for the selected buffer. A second press in a
@@ -268,7 +269,7 @@ impl Vm {
     /// through.
     pub(crate) fn turn_blocks_at(&self) -> Option<&'static str> {
         let level = self.known_slot_peek(Known::RomacsMinibufLevel).map(|slot| self.var(slot));
-        if level.and_then(Value::integer_value).is_some_and(|level| level > 0)
+        if level.and_then(Value::integer_value).is_some_and(|n| n > 1 || (n == 1 && self.parked_prompt().is_none()))
             || self.mutator.turn_window.is_some_and(|began| Some(began) != self.selected_window_id_peek()) {
             return Some("minibuffer");
         }
@@ -295,9 +296,13 @@ impl Vm {
         // shown busy mark to look again: the mark stays on a turn that parks
         // and goes once it ends.
         if let Some(engine) = &self.mutator_rest.parked_engine {
-            let site = engine.wait.site;
-            if let Some(owner) = self.owner_turns.owner.and_then(|owner| self.assign_busy_buffer_id(owner)) {
-                self.mutator.quit.set_waiting_owner(id.0, owner, site);
+            match engine.wait.site {
+                crate::owner_turn::WaitSite::Block(site) => {
+                    if let Some(owner) = self.owner_turns.owner.and_then(|owner| self.assign_busy_buffer_id(owner)) {
+                        self.mutator.quit.set_waiting_owner(id.0, owner, site);
+                    }
+                }
+                crate::owner_turn::WaitSite::Prompt => self.mutator.quit.end_waiting(id.0),
             }
             self.mutator.quit.command_owner(None, 0);
         } else {
@@ -317,6 +322,7 @@ impl Vm {
         let current = self.buffer_cell();
         let variables = self.turn_command_variables();
         let bindings = self.park_bindings(0)?;
+        if record.site == crate::owner_turn::WaitSite::Prompt { self.owner_turns.input_owner = Some(id); }
         let mut turn = self.take_turn(bindings, current, variables, Some(&record));
         self.swap_out_selection();
         // The process's signals stay with the state that runs: the one quit

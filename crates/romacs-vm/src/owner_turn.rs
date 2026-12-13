@@ -9,6 +9,8 @@ pub(super) struct Turns {
     /// Turns parked at a wait of their own, each resumed on its own when its
     /// wait ends (`park.rs`).
     pub(super) waiting: std::collections::BTreeMap<romacs_core::TurnId, ParkedTurn>,
+    /// A minibuffer reader lending the evaluator to ready peers, never its input.
+    pub(super) input_owner: Option<romacs_core::TurnId>,
     pub(super) spare: Vec<MutatorRest>,
     /// The buffer the running command runs for.
     pub(super) owner: Option<Value>,
@@ -77,7 +79,24 @@ impl ProcessPoll {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum WaitSite {
+    Block(&'static str),
+    Prompt,
+}
+
 impl WaitRecord {
+    /// Resume the same command read immediately after its ready peers.
+    pub(crate) fn prompt() -> Self {
+        Self { site: WaitSite::Prompt,
+            ..Self::child(Vec::new(), Some(std::time::Duration::ZERO), crate::quit::Quit::Never, false) }
+    }
+
+    fn ready_at(&self, now: std::time::Instant) -> Option<std::time::Instant> {
+        if let Some(end) = self.deadline.filter(|&end| end <= now) { return Some(end); }
+        crate::subprocess::poll_now(&self.fds).is_ok_and(|events| events.iter().any(|&event| event != 0)).then_some(now)
+    }
+
     pub(crate) fn selecting(mut self, named: Option<RawFd>, just_this: bool) -> Self {
         self.processes = if just_this { named.map(ProcessPoll::Only) } else { Some(ProcessPoll::All(named)) };
         self
@@ -150,7 +169,7 @@ impl Vm {
     pub(super) fn fresh_turn_context(&mut self) {
         self.set_var(self.known_captured(Known::QuitFlag), Value::NIL);
         let zero = Value::integer(0).unwrap_or(Value::NIL);
-        let reset = self.restore_turn_command_variables([Value::NIL, Value::NIL, zero, zero, Value::NIL, Value::NIL, Value::NIL, Value::NIL, Value::NIL, Value::NIL]);
+        let reset = self.restore_turn_command_variables([Value::NIL, Value::NIL, zero, Value::NIL, Value::NIL, Value::NIL, Value::NIL, Value::NIL, Value::NIL]);
         debug_assert!(reset.is_ok(), "a fresh turn's command context accepts its defaults");
         let slot = self.slot("#:vm2-match-buffer");
         self.set_var(slot, Value::NIL);
@@ -223,7 +242,7 @@ impl Vm {
     /// it, else the first waiting for it. The keys queued behind it run
     /// after, as GNU's `cmd_error' leaves type-ahead alone (keyboard.c).
     pub(crate) fn route_waiting_quit(&mut self, buffer: Value, last: Value) -> bool {
-        if last.integer_value() != Some(crate::QUIT_CHAR) { return false; }
+        if self.parked_prompt().is_some() || last.integer_value() != Some(crate::QUIT_CHAR) { return false; }
         let Some(id) = self.waiting_quit_target(buffer) else { return false };
         if !self.owner_turns.quits.contains(&id) { self.owner_turns.quits.push(id); }
         true
@@ -299,7 +318,8 @@ impl Vm {
     /// beneath it: the descriptors and the nearest deadline of each not yet
     /// seen ready. A claim's wait ends only between turns.
     pub(crate) fn watch_buried(&self) -> (Vec<(std::os::fd::RawFd, i16)>, Option<std::time::Instant>) {
-        let unseen = self.owner_turns.all().filter(|turn| turn.ready_at.is_none())
+        let reader = self.reads.first_prompt_key();
+        let unseen = self.owner_turns.all().filter(|turn| reader || turn.ready_at.is_none())
             .filter_map(|turn| turn.wait.as_ref().filter(|wait| wait.buffer.is_none()));
         unseen.fold((Vec::new(), None), |(mut fds, deadline), wait| {
             fds.extend_from_slice(&wait.fds);
@@ -312,10 +332,27 @@ impl Vm {
         let now = crate::host::monotonic();
         for turn in self.owner_turns.all_mut().filter(|turn| turn.ready_at.is_none()) {
             let Some(wait) = turn.wait.as_ref().filter(|wait| wait.buffer.is_none()) else { continue };
-            let due = wait.deadline.filter(|&end| end <= now);
-            let polled = crate::subprocess::poll_now(&wait.fds).is_ok_and(|events| events.iter().any(|&event| event != 0));
-            if due.is_some() || polled { turn.ready_at = Some(due.unwrap_or(now)); }
+            turn.ready_at = wait.ready_at(now);
         }
+    }
+
+    /// The prompt briefly out of the VM while a ready peer runs.
+    pub fn parked_prompt(&self) -> Option<romacs_core::TurnId> {
+        self.owner_turns.input_owner
+    }
+
+    /// A resumed peer cannot take the next key, even via a direct read-event.
+    pub(crate) fn check_input_owner(&self) -> crate::Result<()> {
+        if self.parked_prompt().is_some() { return Err("Another command owns the minibuffer".into()); }
+        Ok(())
+    }
+
+    /// Readiness is level-triggered. Another reader may already have drained
+    /// the descriptor whose first wake we retained for the burial metric.
+    pub(crate) fn prompt_peer_ready(&self) -> bool {
+        self.claims_handed_pending() || self.owner_turns.all().any(|turn| {
+            turn.ready_at.is_some() && turn.wait.as_ref().is_some_and(|wait| wait.ready_at(crate::host::monotonic()).is_some())
+        })
     }
 
     /// TURN resumes: the time a fallback block kept it buried, if one saw it ready.

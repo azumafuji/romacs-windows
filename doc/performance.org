@@ -132,6 +132,28 @@ wait for that process can still read it.  A custom filter may write
 anywhere, so keep its updates short and account for reentry when
 waiting for output.
 
+* Commands that finish during a prompt
+
+If one command waits for a process and a second opens the minibuffer,
+the first can finish while the prompt is still open.  Its edits can
+appear in another frame before the next key.  The outer minibuffer
+allows this between key sequences, with no pending input.  A partial
+key sequence, a nested prompt or a saved window configuration can
+delay resumption.
+
+The prompt keeps the keyboard.  A command resumed in the meantime can
+inspect =active-minibuffer-window= and =minibuffer-depth=.  If it asks
+for a second prompt or tries to read a key from the keyboard without
+a timeout, it gets an error.  A timed keyboard read waits out its
+timeout.  Collect interactive arguments before starting work that
+can wait, and check that the destination still exists on return.
+
+Command history follows input order.  If a process finishes between
+=yank= and =yank-pop=, its command does not replace =yank= as
+=last-command=.  A later command's =pre-command-hook= can run before
+the waiting command's =post-command-hook=.  Keep any state those
+hooks share specific to the command or its buffer.
+
 * Evaluating a computation
 
 Interactive =eval-expression= can run a long numeric loop on a worker.

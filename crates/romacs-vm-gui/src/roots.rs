@@ -102,8 +102,27 @@ impl Roots {
         Ok(())
     }
 
-    pub fn first_scene(&mut self, snapshot: Rc<FrameSnapshot>, presentation: u64, ends: Vec<romacs_vm::WindowEnd>, tab_bar: Vec<(f32, f32)>) {
+    /// The selected scene supersedes the last inactive view of this root.
+    pub fn clear_peer(&mut self, id: u64) {
+        if let Some(window) = self.windows.get_mut(&id) {
+            window.shown = None;
+            window.accepted = None;
+        }
+    }
+
+    pub fn peer_scene(&self, id: u64) -> romacs_vm::PeerScene {
+        let scene = self.windows.get(&id).and_then(|w|
+            Some((Rc::clone(&w.shown.as_ref()?.frame.snapshot), w.accepted.clone()?)));
+        match scene {
+            Some((snapshot, accepted)) => romacs_vm::PeerScene::Shown(snapshot, accepted),
+            None => romacs_vm::PeerScene::Missing,
+        }
+    }
+
+    pub fn prompt_peer(&mut self, snapshot: Rc<FrameSnapshot>, presentation: u64, ends: Vec<romacs_vm::WindowEnd>,
+                       tab_bar: Vec<(f32, f32)>, accepted: romacs_vm::DisplayAcceptance) {
         if let Some(window) = self.windows.get_mut(&snapshot.id) {
+            window.accepted = Some(accepted);
             let frame = Frame { snapshot, selected: None, animations: Vec::new() };
             window.pending = Some(presentation);
             window.shown = Some(Shown { frame, ends, presentation, tab_bar });
@@ -214,9 +233,8 @@ pub(super) fn synchronize(vm: &mut Vm, paints: Paints<'_>, live: &mut Presentati
 
 /// Take a snapshot reference out of the host before consulting Lisp.
 fn stale(vm: &mut Vm, host: &RefCell<prompt::Shared>, id: u64) -> bool {
-    let Some((frame, accepted)) = host.borrow().roots.windows.get(&id).and_then(|w|
-        Some((Rc::clone(&w.shown.as_ref()?.frame.snapshot), w.accepted.clone()?))) else { return true };
-    vm.root_size(id) != Some((frame.width, frame.height)) || vm.peer_stale(&frame, &accepted).unwrap_or(true)
+    let scene = host.borrow().roots.peer_scene(id);
+    vm.peer_stale(scene).unwrap_or(true)
 }
 
 pub(super) fn peers_changed(vm: &mut Vm, host: &RefCell<prompt::Shared>) -> bool {
@@ -246,7 +264,7 @@ pub(super) fn peers(vm: &mut Vm, host: &Host, engine: &RefCell<romacs_layout::La
     for root in vm.native_roots().into_iter().filter(|r| r.visible) {
         let id = root.id;
         if id == selected {
-            if let Some(w) = host.borrow_mut().roots.windows.get_mut(&id) { w.shown = None; }
+            host.borrow_mut().roots.clear_peer(id);
             continue;
         }
         let lost = paints.images.borrow().must_repaint(paints.sender, id);

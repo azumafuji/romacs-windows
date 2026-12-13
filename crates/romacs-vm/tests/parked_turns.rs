@@ -198,6 +198,8 @@ impl Keys {
 }
 
 impl romacs_vm::HostInput for Keys {
+    fn top_level_frames(&mut self) -> bool { true }
+
     fn discard_input(&mut self) { self.0.lock().unwrap().clear(); }
 
     fn input_pending(&mut self) -> bool { !self.0.lock().unwrap().is_empty() }
@@ -1443,6 +1445,126 @@ fn an_exclusive_process_wait_keeps_unrelated_output_off_its_buffer() {
     assert!(matches!(ended, CommandStep::Ended(_)));
     idle_until(&mut vm, r#"(equal (with-current-buffer "t-A" (buffer-string)) "!xyzout")"#);
     text(&mut vm, "(progn (delete-process t-p) (delete-process t-q))");
+}
+
+/// Only the owner of the unfinished minibuffer may read the next key.
+/// A ready peer can run and collect, but cannot reuse the same minibuffer.
+#[test]
+fn an_open_prompt_keeps_its_keys_and_bindings_across_a_ready_peer() {
+    prompt_with_peer("z\r", "qz", "nil");
+}
+
+#[test]
+fn a_quit_during_the_loan_runs_the_minibuffer_binding() {
+    prompt_with_peer("\x07", "q", "7");
+}
+
+#[test]
+fn cancelling_a_parked_prompt_releases_input_and_idle_time() {
+    prompt_with_peer("", "", "nil");
+}
+
+fn prompt_with_peer(input: &str, answer: &str, quit: &str) {
+    use romacs_vm::{CommandEvent, CommandStep};
+    let (mut vm, keys, signal) = waiting_in_a(
+        r#"(sleep-for 0.02) (garbage-collect)
+           (setq t-peer (list t-dynamic (minibuffer-depth)
+                              (window-live-p (active-minibuffer-window))
+                              (condition-case err (read-string "Steal: ") (error (cadr err)))
+                              (condition-case err (read-event) (error (cadr err)))
+                              (let ((unread-command-events '(88))) (read-event))
+                              (read-event nil nil 0)))
+           (setq t-fired nil t-timed 'waiting)
+           (run-at-time 0.01 nil (lambda () (setq t-fired t)))
+           (setq t-timed (read-event nil nil 0.05))"#);
+    text(&mut vm, r#"(progn (defvar t-dynamic 'outer)
+                       (switch-to-buffer (get-buffer-create "t-B"))
+                       (setq t-quit nil)
+                       (define-key minibuffer-local-map [7]
+                         (lambda () (interactive) (setq t-quit last-command-event) (exit-minibuffer)))
+                       (global-set-key [f11] (lambda () (interactive)
+                           (let ((t-dynamic 'inside))
+                             (setq t-other (list (read-string "Keep: ") t-dynamic (buffer-name)))))))"#);
+    keys.press(CommandEvent::Named("f11".into()));
+    keys.press(CommandEvent::Character(113));
+    let rescue = keys.clone();
+    let (send, receive) = std::sync::mpsc::channel::<()>();
+    let rescue = std::thread::spawn(move || {
+        if receive.recv_timeout(std::time::Duration::from_secs(5)).is_err() {
+            rescue.press(CommandEvent::Character(13));
+        }
+    });
+    let outcome = vm.run_command_turn(TurnId(2)).unwrap();
+    assert!(matches!(outcome, CommandStep::Waiting(_)), "{outcome:?}");
+    assert_eq!(vm.parked_prompt(), Some(TurnId(2)));
+    assert_eq!(signal.busy_owners().len(), 1);
+    for key in typed(input) { keys.press(key); }
+    let start = Instant::now();
+    let peer = vm.resume_command_turn(TurnId(1), Woke::Polled(vec![])).unwrap();
+    let CommandStep::Waiting(Wait::Poll { deadline: Some(deadline), fds }) = peer else {
+        panic!("a timed read must yield the evaluator to the prompt: {peer:?}");
+    };
+    assert!(fds.is_empty());
+    assert_eq!(text(&mut vm, "t-peer"),
+        r#"(outer 1 t "Another command owns the minibuffer" "Another command owns the minibuffer" 88 nil)"#);
+    assert_eq!(keys.0.lock().unwrap().len(), input.len());
+    let wake = if input.is_empty() { Woke::Quit } else { Woke::Polled(vec![]) };
+    let end = vm.resume_command_turn(TurnId(2), wake).unwrap();
+    assert_eq!(step_of(end), Err(input.is_empty().then(|| "quit".into())));
+    send.send(()).unwrap();
+    rescue.join().unwrap();
+    if input.is_empty() {
+        assert_eq!(text(&mut vm, "(list (minibuffer-depth) t-dynamic (current-idle-time))"), "(0 outer nil)");
+    } else {
+        assert_eq!(text(&mut vm, "(list t-other (minibuffer-depth) t-dynamic t-quit)"),
+            format!(r#"(("{answer}" inside "t-B") 0 outer {quit})"#));
+    }
+    assert_eq!(vm.parked_prompt(), None);
+    // The timer cuts short the first poll, not the read timeout.
+    let mut next = deadline;
+    loop {
+        assert!(next <= start + std::time::Duration::from_secs(5) && start.elapsed().as_secs() < 5);
+        std::thread::sleep(next.saturating_duration_since(Instant::now()));
+        let peer = vm.resume_command_turn(TurnId(1), Woke::Polled(vec![])).unwrap();
+        match step_of(peer) {
+            Ok(Wait::Poll { deadline: Some(at), fds }) if fds.is_empty() => next = at,
+            Err(None) => break,
+            other => panic!("unexpected timed read outcome: {other:?}"),
+        }
+    }
+    assert!(start.elapsed() >= std::time::Duration::from_millis(50));
+    assert_eq!(text(&mut vm, "(list t-timed t-fired (minibuffer-depth))"), "(nil t 0)");
+    assert!(signal.busy_owners().is_empty());
+}
+
+/// The prompt's window can disappear during the hand-off. The partial
+/// answer must never be accepted, even when the frame deletion itself
+/// selects a usable window.
+#[test]
+fn losing_a_parked_prompt_frame_aborts_its_reader() {
+    use romacs_vm::{CommandEvent, CommandStep};
+    let (mut vm, keys, _) = waiting_in_a("(sleep-for 0.02) (delete-frame t-prompt-frame t)");
+    text(&mut vm, r#"(progn (setq t-survivor (selected-window) t-prompt-frame (romacs--create-frame nil))
+                       (select-frame t-prompt-frame)
+                       (switch-to-buffer (get-buffer-create "t-B"))
+                       (global-set-key [f11] (lambda () (interactive)
+                           (setq t-other (read-string "Keep: ")))))"#);
+    keys.press(CommandEvent::Named("f11".into()));
+    keys.press(CommandEvent::Character(113));
+    assert!(matches!(vm.run_command_turn(TurnId(2)).unwrap(), CommandStep::Waiting(_)));
+    assert_eq!(vm.parked_prompt(), Some(TurnId(2)));
+    assert_eq!(polled(&mut vm, 1), Err(None));
+    assert_eq!(text(&mut vm, "(frame-live-p t-prompt-frame)"), "nil");
+    // A buggy restart of the reader would accept the partial answer.
+    keys.press(CommandEvent::Character(13));
+    let end = vm.resume_command_turn(TurnId(2), Woke::Polled(vec![])).unwrap();
+    let CommandStep::Ended(outcome) = end else { panic!("deleted prompt read again") };
+    let signal = outcome.signal.expect("lost prompt reports its window");
+    assert_eq!(signal.condition, "error");
+    assert_eq!(signal.data, r#"("Window of a waiting command was deleted")"#);
+    assert_eq!(text(&mut vm, "(eq t-survivor (selected-window))"), "t");
+    assert_eq!(vm.parked_prompt(), None);
+    assert_eq!(text(&mut vm, "(list t-other (minibuffer-depth) (current-idle-time))"), "(nil 0 nil)");
 }
 
 /// A in t-A waits; B, in t-B's window, has `yank' (F9) and `yank-pop'

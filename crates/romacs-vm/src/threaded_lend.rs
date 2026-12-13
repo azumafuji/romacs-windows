@@ -627,13 +627,17 @@ pub(super) fn read<'a, 'b, B: Plain, R: Plain>(m: &mut Orch<'_, 'b, 'a>, gc: Gc<
         let _native = crate::stall_sample::NativeGuard::enter(target.get().0);
         crate::gap_probe::enter(vm, move || prim::generated(target.get()).map_or("(reader)", |d| d.name));
         let out = vm.root_frame(&[Value::NIL; 3]);
-        let signalled = over_vm(vm, gc, (index, start, argc, &out), |mut m, gc, (index, start, argc, out)| {
-            prim::reader_body(index)(prim::ReadCall { m: &mut m, gc, start, argc, out })
+        let (signalled, timeout) = over_vm(vm, gc, (index, start, argc, &out), |mut m, gc, (index, start, argc, out)| {
+            let mut timeout = None;
+            let signalled = prim::reader_body(index)(prim::ReadCall { m: &mut m, gc, start, argc, out, timeout: &mut timeout });
+            (signalled, timeout)
         });
         let [value, condition, data] = vm.release_frame(out);
         crate::gap_probe::exit(vm);
         if !signalled {
-            Ok(prim::Step::Done(value))
+            Ok(timeout.map_or_else(|| prim::Step::Done(value), |seconds| {
+                prim::prims::sysname::sleep_seconds(&mut prim::Leaf::new(vm), seconds)
+            }))
         } else if condition == Value::NIL {
             // The body's fault was an escape, which waits in
             // `propagated_escape` for `read_body` to take first (`prim::land`).

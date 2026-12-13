@@ -216,8 +216,9 @@ fn var(vm: &mut Vm, name: impl Named) -> Value {
 }
 
 pub(crate) type CommandVariables = [Value; TURN_COMMAND_VARIABLES.len()];
-const TURN_COMMAND_VARIABLES: [Known; 10] = [Known::DeactivateMark, Known::ThisCommandKeysShiftTranslated,
-    Known::RomacsCommandLoopLevel, Known::RomacsMinibufLevel, Known::ThisCommand,
+// Minibuffer depth belongs to the open prompt, visible even to its peers.
+const TURN_COMMAND_VARIABLES: [Known; 9] = [Known::DeactivateMark, Known::ThisCommandKeysShiftTranslated,
+    Known::RomacsCommandLoopLevel, Known::ThisCommand,
     Known::RealThisCommand, Known::ThisOriginalCommand, Known::CurrentPrefixArg, Known::LastCommandEvent,
     Known::DisablePointAdjustment];
 
