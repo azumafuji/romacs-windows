@@ -47,11 +47,6 @@
 
 ;;;; Pure helpers
 
-(defun romacs-agent-term-wait--arg (arguments name)
-  "Return NAME from JSON hash table ARGUMENTS, treating `:null' as nil."
-  (let ((value (gethash name arguments)))
-    (unless (eq value :null) value)))
-
 (defun romacs-agent-term-wait--clamp-lines (lines)
   "Validate and clamp LINES to 1..`romacs-agent-term-wait--max-lines'."
   (cond ((null lines) romacs-agent-term-wait--default-lines)
@@ -228,17 +223,17 @@ Returns a plist `(:text STR :lines N :note STR-OR-NIL)'."
 
 (defun romacs-agent-term-wait--parse (buffer arguments)
   "Validate `term_wait' ARGUMENTS for BUFFER and return a watch plist."
-  (let* ((match (romacs-agent-term-wait--arg arguments "match"))
-         (regex (romacs-agent-term-wait--check-regex (romacs-agent-term-wait--arg arguments "regex")))
+  (let* ((match (romacs-mcp-arg arguments "match"))
+         (regex (romacs-agent-term-wait--check-regex (romacs-mcp-arg arguments "regex")))
          (source (romacs-agent-term-wait--check-source
-                  (romacs-agent-term-wait--arg arguments "source") "recent-unwrapped"))
-         (lines (romacs-agent-term-wait--clamp-lines (romacs-agent-term-wait--arg arguments "lines")))
+                  (romacs-mcp-arg arguments "source") "recent-unwrapped"))
+         (lines (romacs-agent-term-wait--clamp-lines (romacs-mcp-arg arguments "lines")))
          (statuses (romacs-agent-term-wait--check-statuses
-                    (romacs-agent-term-wait--arg arguments "until_status")))
-         (cmd-done (eq (romacs-agent-term-wait--arg arguments "until_command_done") t))
-         (until-exit (eq (romacs-agent-term-wait--arg arguments "until_exit") t))
+                    (romacs-mcp-arg arguments "until_status")))
+         (cmd-done (eq (romacs-mcp-arg arguments "until_command_done") t))
+         (until-exit (eq (romacs-mcp-arg arguments "until_exit") t))
          (timeout-ms (romacs-agent-term-wait--check-timeout
-                      (romacs-agent-term-wait--arg arguments "timeout_ms"))))
+                      (romacs-mcp-arg arguments "timeout_ms"))))
     (when (and match regex) (user-error "Give match or regex, not both"))
     (when (and match (or (not (stringp match)) (string-empty-p match)))
       (user-error "match must be a non-empty string"))
