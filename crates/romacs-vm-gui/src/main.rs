@@ -847,9 +847,6 @@ fn run() -> Result<Option<exit::Exit>, String> {
             // Its client has nothing to visit: the first paint is the landing.
             "--serve-landing" => serve_landing = true,
             "--world-store" => world_store = Some(std::path::absolute(args.next().ok_or("missing world store")?).map_err(|e| e.to_string())?),
-            // Waiting for a missing world to build is what a launch does
-            // now; the flag stays accepted for the scripts that passed it.
-            "--world-wait" => {}
             "--world-reset" => world_reset = Some(false),
             "--world-reset=all" => world_reset = Some(true),
             "--help" => { print!("{USAGE}"); return Ok(None); }
