@@ -107,6 +107,31 @@ impl Vm {
     pub(crate) fn autoload_args(&mut self, fundef: Value, funname: Value, macro_only: Value) -> RootFrame {
         self.root_frame(&[fundef, funname, macro_only, Value::NIL])
     }
+    pub(super) fn autoload_frame(&mut self, args: &RootFrame, argc: usize) -> Result<RootFrame> {
+        if !(1..=3).contains(&argc) { return Err("wrong primitive arity".into()); }
+        let args = &self.rooted_values(args)[..argc];
+        let arg = |i: usize| args.get(i).copied().unwrap_or(Value::NIL);
+        Ok(self.autoload_args(arg(0), arg(1), arg(2)))
+    }
+
+    pub(super) fn autoload_target(&mut self, args: &RootFrame, out: crate::loader::Out<'_>) -> Result<Option<(RootFrame, bool, bool)>> {
+        let frame = self.autoload_frame(args, self.rooted_values(args).len())?;
+        let prepared = self.autoload_prepared(&frame);
+        let [_, _, _, value] = self.release_frame(frame);
+        if let Some(ignore) = prepared? {
+            Ok(Some((self.root_frame(&[value]), ignore, true)))
+        } else {
+            self.set_rooted(out.0, out.1, value);
+            Ok(None)
+        }
+    }
+
+    pub(super) fn finish_autoload(&mut self, args: &RootFrame, argc: usize, ignore: bool, path: &std::path::Path) -> Result<Value> {
+        let frame = self.autoload_frame(args, argc)?;
+        let result = self.autoload_finished(&frame, ignore, path);
+        self.autoload_result(frame, result)
+    }
+
     /// `do_load`'s OUTCOME, and FRAME released: the value it left there.
     pub(crate) fn autoload_result(&mut self, frame: RootFrame, outcome: Result<()>) -> Result<Value> {
         let [_, _, _, value] = self.release_frame(frame);

@@ -535,12 +535,30 @@ pub(super) fn block_engine<'b>(m: &mut Orch<'_, 'b, '_>, _gc: Gc<'_, 'b>) -> std
     e.code_suspended(|vm| vm.block(&wait)).map_err(|e| e.raw_os_error().unwrap_or(libc::EIO))
 }
 
-/// Eval keeps the request id and, for a trial only, its dispatch function.
-/// Arm after frame admission so a rejected request leaves no budget behind.
-pub(super) fn admit_request(e: &mut Engine<'_>, saved: &[Value]) {
-    if let [id, _dispatch] = saved && let Some(id) = id.integer_value().and_then(|n| usize::try_from(n).ok()) {
-        e.vm.mutator_rest.computation = Some((id, 8));
-    }
+/// An internal call has no Lisp activation, even while profiling. A
+/// retry completes the original call and owns its debug-on-exit flag.
+pub(super) fn internal_call(e: &mut Engine<'_>, kind: crate::step_call::CallFrame, saved: &[Value]) {
+    use crate::step_call::CallFrame;
+    let mark = match kind {
+        CallFrame::Retry => {
+            let Some(frame) = e.vm.mutator_rest.frames.last_mut() else { unreachable!("admitted retry") };
+            std::mem::replace(&mut frame.mark, NO_MARK as u32) as usize
+        }
+        CallFrame::Eval => {
+            // Arm the trial after admission so refusal leaves no budget.
+            if let [id, _dispatch] = saved && let Some(id) = id.integer_value().and_then(|n| usize::try_from(n).ok()) {
+                e.vm.mutator_rest.computation = Some((id, 8));
+            }
+            // The ordinary entry derives its own unlisted frame. Only
+            // force the slow path under observation or across a poll.
+            if e.vm.call_flags == 0 && e.budget > 0 { return; }
+            NO_MARK
+        }
+        CallFrame::Internal => NO_MARK,
+        CallFrame::Ordinary => unreachable!("ordinary calls have their own trace entry"),
+    };
+    e.native_mark = Some(mark);
+    e.call_flags |= CF_NATIVE;
 }
 
 /// No continuation was installed. Undo a wait registered by its leaf
@@ -673,7 +691,7 @@ pub(crate) mod test_requests {
 
 #[path = "threaded_load.rs"]
 mod load;
-pub(super) use load::{resume_load, start_load};
+pub(super) use load::{autoload_step, resume_load, start_load};
 
 /// Preserve the original Lisp escape across a loader lend. A reader
 /// or compiler diagnostic without an escape follows the primitive's

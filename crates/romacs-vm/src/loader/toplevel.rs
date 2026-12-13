@@ -228,7 +228,7 @@ pub(crate) struct Paused {
 }
 
 impl Paused {
-    pub(crate) fn queue_mark(&self) -> Option<usize> { self.file.as_ref()?.queue }
+    pub(crate) fn queue_mark(&self) -> Option<usize> { self.file.as_ref()?.queue.map(super::forms::Queue::mark) }
 }
 
 impl Cursor {

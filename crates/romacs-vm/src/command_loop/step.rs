@@ -33,7 +33,7 @@ fn read_step(cx: &mut Leaf<'_>, id: u64) -> Step {
 }
 
 /// The read, an escape from which ends the step's typing.
-const READ: Protect = Protect { guard: Guard::NONE, then: read, caught: read, thrown: read, unwound: Some(read_unwound), free_level: false };
+const READ: Protect = Protect { guard: Guard::NONE, then: read, caught: read, thrown: read, unwound: Some(read_unwound), frame: crate::step_call::CallFrame::Ordinary };
 
 fn read_unwound(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
     cx.vm_mut().reads.take_handoff();
@@ -311,7 +311,7 @@ fn bounded(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
 
 /// `call-interactively` under `command-execute`'s backtrace record, which
 /// every exit leaves.
-const EXECUTE: Protect = Protect { guard: Guard::NONE, then: executed, caught: executed, thrown: executed, unwound: Some(execute_unwound), free_level: false };
+const EXECUTE: Protect = Protect { guard: Guard::NONE, then: executed, caught: executed, thrown: executed, unwound: Some(execute_unwound), frame: crate::step_call::CallFrame::Ordinary };
 
 fn leave_execute(vm: &mut Vm, saved: &[Value]) {
     let mark = usize::try_from(saved[MARK].integer_value().expect("a saved mark")).expect("a saved mark");

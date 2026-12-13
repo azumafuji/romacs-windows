@@ -2103,3 +2103,96 @@ fn a_feature_wait_closing_a_cycle_names_the_feature() {
     assert_eq!(text(&mut vm, r#"(list t-error (featurep 't-loop) (with-current-buffer "t-loop" (buffer-string)))"#),
         r#"((buffer-lock-cycle t-loop) t "ba")"#);
 }
+
+fn waiting_autoload(call: &str, expected: &str) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("t-auto.el");
+    std::fs::write(&path, ";;; -*- lexical-binding: t -*-
+      (setq t-runs (1+ t-runs))
+      (sleep-for 0.02)
+      (defun t-auto (&rest args) (setq t-calls (cons args t-calls)) args)").unwrap();
+    let mut vm = bootstrap(true, true, 0);
+    text(&mut vm, &format!("(progn (setq t-runs 0 t-calls nil t-hook '(t-auto))
+      (autoload 't-auto {:?}) (string-match \"b\" \"abc\"))", path.with_extension("").to_str().unwrap()));
+    let step = vm.run_turn(TurnId(91), &format!("(setq t-result {call})")).unwrap();
+    assert!(matches!(step, Step::Waiting(Wait::Poll { .. })), "{step:?}");
+    assert_eq!(text(&mut vm, "(list t-runs t-calls load-in-progress)"), "(1 nil nil)");
+    assert_eq!(vm.run_turn(TurnId(92), "(progn (garbage-collect) (string-match \"a\" \"abc\"))").unwrap(), Step::Done);
+    finish(&mut vm, TurnId(91), step);
+    assert_eq!(text(&mut vm, "(list t-runs t-result t-calls (match-data) (romacs--loads-in-progress))"), expected);
+}
+
+#[test]
+fn explicit_autoload_parks_then_returns_the_new_definition() {
+    waiting_autoload("(funcall (autoload-do-load (symbol-function 't-auto) 't-auto) 7)", "(1 (7) ((7)) (1 2) nil)");
+}
+
+#[test]
+fn an_implicit_autoload_parks_then_retries_apply_once() {
+    waiting_autoload("(apply #'t-auto (list (list 'a) (list 'b)))", "(1 ((a) (b)) (((a) (b))) (1 2) nil)");
+}
+
+#[test]
+fn an_implicit_autoload_from_a_hook_parks_then_retries_once() {
+    waiting_autoload("(run-hooks 't-hook)", "(1 nil (nil) (1 2) nil)");
+}
+
+#[test]
+fn an_implicit_autoload_keeps_the_call_depth_and_backtrace_across_a_park() {
+    check_autoload_trace(true);
+    check_autoload_trace(false);
+}
+
+fn check_autoload_trace(profile: bool) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("t-inspect.el");
+    std::fs::write(&path, ";;; -*- lexical-binding: t -*-
+      (sleep-for 0.02)
+      (setq t-loading (t-inspect))
+      (defun t-observe (arg) (list arg (t-inspect)))").unwrap();
+    let mut vm = bootstrap(true, true, 0);
+    text(&mut vm, "(progn
+      (defun t-depth (i) (setq t-i i) (t-depth (1+ i)))
+      (defun t-inspect ()
+        (let ((max-lisp-eval-depth 200) (count 0) (loaders 0))
+          (dolist (frame (backtrace-frames))
+            (when (eq (cadr frame) 't-observe) (setq count (1+ count)))
+            (when (memq (cadr frame) (list 'autoload-do-load (symbol-function 'autoload-do-load)))
+              (setq loaders (1+ loaders))))
+          (list count loaders (condition-case nil (t-depth 0) (excessive-lisp-nesting t-i))))))");
+    let reset = format!("(progn (fset 't-observe nil) (autoload 't-observe {:?}))",
+        path.with_extension("").to_str().unwrap());
+    let run = "(setq t-r (t-observe 7))";
+    let observe = "(list t-loading t-r)";
+    if profile { text(&mut vm, "(profiler-memory-start)"); }
+    text(&mut vm, &reset);
+    text(&mut vm, run);
+    let expected = text(&mut vm, observe);
+    assert_eq!(text(&mut vm, "(list (car t-loading) (car (cadr t-r)))"), "(1 1)", "{expected}");
+    text(&mut vm, &reset);
+    let step = vm.run_turn(TurnId(93), run).unwrap();
+    assert!(matches!(step, Step::Waiting(_)));
+    finish(&mut vm, TurnId(93), step);
+    assert_eq!(text(&mut vm, observe), expected, "profile={profile}");
+}
+
+#[test]
+fn cancelling_an_implicit_autoload_restores_the_original_for_a_retry() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("t-again.el");
+    std::fs::write(&path, "(setq t-runs (1+ t-runs))
+      (defun t-again () t-runs) (sleep-for 0.01)").unwrap();
+    let mut vm = bootstrap(true, true, 0);
+    text(&mut vm, &format!("(progn (setq t-runs 0) (autoload 't-again {:?})
+        (setq t-original (symbol-function 't-again)))", path.with_extension("").to_str().unwrap()));
+    let run = "(setq t-result (condition-case nil (t-again) (quit 'stopped)))";
+    let first = vm.run_turn(TurnId(94), run).unwrap();
+    assert!(matches!(first, Step::Waiting(_)));
+    assert_eq!(vm.resume_turn(TurnId(94), Woke::Quit).unwrap(), Step::Done);
+    assert_eq!(text(&mut vm, "(list t-result (eq t-original (symbol-function 't-again)) (romacs--loads-in-progress))"),
+        "(stopped t nil)");
+    let second = vm.run_turn(TurnId(95), run).unwrap();
+    assert!(matches!(second, Step::Waiting(_)));
+    finish(&mut vm, TurnId(95), second);
+    assert_eq!(text(&mut vm, "(list t-runs t-result)"), "(2 2)");
+}

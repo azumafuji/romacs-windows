@@ -151,8 +151,20 @@ pub(crate) struct Pending {
     open: OpenFile,
     file: File,
     current: Option<(usize, Position)>,
-    pub(super) queue: Option<usize>,
+    pub(super) queue: Option<Queue>,
     feature: Option<usize>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Queue {
+    Require(usize),
+    Autoload(usize, bool),
+}
+
+impl Queue {
+    pub(super) fn mark(self) -> usize {
+        match self { Self::Require(mark) | Self::Autoload(mark, _) => mark }
+    }
 }
 
 impl Pending {
@@ -216,19 +228,23 @@ fn start<'b>(m: &mut Mx<'_, 'b, Vm>, gc: Gc<'_, 'b>, args: &RootFrame, out: Out<
 }
 
 fn open_file<'b>(m: &mut Mx<'_, 'b, Vm>, mut gc: Gc<'_, 'b>, args: &RootFrame, out: Out<'_>, p: Primitive) -> Result<Option<Pending>> {
-    let (queue, target) = if p == Primitive::Require {
-        let Some((file, noerror, suffix)) = m.leaf((args, out), |vm, (args, out)| vm.require_target(args, out))? else {
-            return Ok(None);
-        };
-        m.leaf((file, noerror, suffix, out.0), |vm, (file, noerror, suffix, scratch)| {
+    let (queue, target) = if p == Primitive::Load {
+        (None, m.leaf(args, Vm::load_target))
+    } else {
+        let auto = p == Primitive::AutoloadDoLoad;
+        let target = m.leaf((args, out, auto), |vm, (args, out, auto)| {
+            if auto { vm.autoload_target(args, out) } else { vm.require_target(args, out) }
+        })?;
+        let Some((file, noerror, suffix)) = target else { return Ok(None) };
+        let (mark, target) = m.leaf((file, noerror, suffix, out.0), |vm, (file, noerror, suffix, scratch)| {
             let [file] = vm.release_frame(file);
             let (mark, saved) = vm.enter_autoload_queue()?;
             let [data] = vm.release_frame(saved);
             vm.set_rooted(scratch, MATCH, data);
-            Ok::<_, String>((Some(mark), vm.queued_source(file, noerror, suffix)))
-        })?
-    } else {
-        (None, m.leaf(args, Vm::load_target))
+            Ok::<_, String>((mark, vm.queued_source(file, noerror, suffix)))
+        })?;
+        let queue = if auto { Queue::Autoload(mark, noerror) } else { Queue::Require(mark) };
+        (Some(queue), target)
     };
     let opened = target.and_then(|found| match found {
         Some((path, suffixed)) => OpenFile::enter(m, gc.by_ref(), &path, suffixed, !suffixed).map(Some),
@@ -245,8 +261,8 @@ fn open_file<'b>(m: &mut Mx<'_, 'b, Vm>, mut gc: Gc<'_, 'b>, args: &RootFrame, o
     Ok(Some(Pending { open, file, current: None, queue, feature: None }))
 }
 
-fn finish_queue<'b>(m: &mut Mx<'_, 'b, Vm>, gc: Gc<'_, 'b>, queue: Option<usize>, out: Out<'_>, result: Result<()>) -> Result<()> {
-    let Some(mark) = queue else { return result };
+fn finish_queue<'b>(m: &mut Mx<'_, 'b, Vm>, gc: Gc<'_, 'b>, queue: Option<Queue>, out: Out<'_>, result: Result<()>) -> Result<()> {
+    let Some(mark) = queue.map(Queue::mark) else { return result };
     let restored = m.leaf((out.0, result.is_err()), |vm, (scratch, failed)| {
         let data = vm.root_frame(&[vm.rooted(scratch, MATCH)]);
         vm.leave_autoload_queue(data, failed)
@@ -284,7 +300,7 @@ pub(crate) fn prepare<'b>(m: &mut Mx<'_, 'b, Vm>, mut gc: Gc<'_, 'b>, args: &Roo
         cursor = Cursor::default();
         next = pending.next(m, gc.by_ref(), &mut cursor, out);
     };
-    let path = pending.queue.map(|_| pending.open.path.clone());
+    let completion = pending.queue.map(|queue| (queue, pending.open.path.clone()));
     let left = pending.open.leave(m, gc.by_ref(), result);
     let result = finish_queue(m, gc, pending.queue, out, left);
     if let Some(slot) = pending.feature {
@@ -292,10 +308,15 @@ pub(crate) fn prepare<'b>(m: &mut Mx<'_, 'b, Vm>, mut gc: Gc<'_, 'b>, args: &Roo
     }
     if resume != Some(true) {
         result?;
-        if let Some(path) = path {
-            m.leaf((args, out, path.as_path()), |vm, (args, out, path)| vm.require_finished(args, out, path))?;
-        } else {
-            m.leaf(out, |vm, out| vm.set_rooted(out.0, out.1, Value::TRUE));
+        match completion {
+            Some((Queue::Require(_), path)) =>
+                m.leaf((args, out, path.as_path()), |vm, (args, out, path)| vm.require_finished(args, out, path))?,
+            Some((Queue::Autoload(_, ignore), path)) =>
+                m.leaf((args, out, (argc, ignore), path.as_path()), |vm, (args, out, (argc, ignore), path)| {
+                    let result = vm.finish_autoload(args, argc, ignore, path);
+                    super::stored(vm, out, result)
+                })?,
+            None => m.leaf(out, |vm, out| vm.set_rooted(out.0, out.1, Value::TRUE)),
         }
     }
     Ok(None)

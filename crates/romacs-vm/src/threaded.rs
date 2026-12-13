@@ -2588,7 +2588,7 @@ fn frame_room(e: &mut Engine<'_>, r: *mut Value, end: usize) -> Option<*mut Valu
 // non-LTO builds can tail-dispatch after the operation completes.
 #[inline(never)]
 fn leave_native(e: &mut Engine<'_>) {
-    if let Some(mark) = e.native_mark.take() { e.vm.trace_leave(mark); }
+    if let Some(mark) = e.native_mark.take() && mark != NO_MARK { e.vm.trace_leave(mark); }
     // A native target of `apply` has read its spread.
     e.spread_end = 0;
     e.call_flags &= !(CF_NATIVE | CF_SPREAD);
@@ -3062,7 +3062,7 @@ fn finish_fast_frame(en: &mut Engine<'_>, new: *mut Value, function: usize) {
 fn slow_derived_mark(en: &mut Engine<'_>) -> Option<usize> {
     if let Some(mark) = en.native_mark.take() {
         en.call_flags &= !CF_NATIVE;
-        if en.vm.profiler.active { arm_debug_on_call(en, mark); }
+        if mark != NO_MARK && en.vm.profiler.active { arm_debug_on_call(en, mark); }
         Some(mark)
     } else if en.apply_function.is_none() && !en.vm.profiler.active {
         en.vm.mutator.backtrace.derive_call().map(|mark| mark | DERIVED as usize)
@@ -3659,7 +3659,7 @@ static K_CODE: [Inst; 6] = [Inst::k(t2_call, 0), Inst::k(t2_resume, 1), Inst::k(
 /// GNU counts one level for `eval' and one for its form's `eval_sub',
 /// whose function call adds none; here `eval''s continuation activation and
 /// its request closure each hold a frame, and the callee a third. So while a
-/// `Protect::free_level` activation is live its engine counts one level
+/// non-counting activation is live its engine counts one level
 /// fewer: COUNTS false as it is pushed, true as its last continuation is done.
 fn count_level(e: &mut Engine<'_>, counts: bool) {
     if counts {
@@ -3685,7 +3685,7 @@ const K_UNWOUND: usize = 5;
 /// `K_THEN` holds a call's continuation index, or a protected call's
 /// `Protect` index plus one above this bit (`Continuations::protect`).
 const K_PROTECT_SHIFT: u32 = 32;
-/// In `K_THEN` below the shift, a `Protect::free_level` protect's bit: its
+/// In `K_THEN` below the shift, a non-counting protect's bit: its
 /// level (`count_level`) and its callee's frame (`call_window`) uncounted.
 const K_FREE_LEVEL: usize = 1;
 /// Where a continuation activation's call came back: which of its
@@ -4109,15 +4109,14 @@ fn take_step<'x>(
         e.function = K_FUNCTION;
         e.dynamic = e.vm.mutator.dynamic.len() - bound;
     }
-    // A resumed file walk replaces one request by another. Each landing
-    // has already restored the level for the request it just finished.
-    if protected.is_some_and(|protect| protect.free_level) {
+    let internal = protected.is_some_and(|p| p.frame != crate::step_call::CallFrame::Ordinary);
+    if let Some(p) = protected && internal {
         count_level(e, false);
-        if !resuming { lend::admit_request(e, &saved); }
+        lend::internal_call(e, p.frame, &saved);
     }
     let index = match protected {
         Some(protect) => ((e.vm.mutator_rest.continuations.protect_index(protect) + 1) << K_PROTECT_SHIFT)
-            | (usize::from(protect.free_level) * K_FREE_LEVEL),
+            | (usize::from(internal) * K_FREE_LEVEL),
         None => e.vm.mutator_rest.continuations.index(then),
     };
     let count = |n: usize| Value::integer(n as i64).expect("register count");
@@ -5028,6 +5027,9 @@ fn grow_registers(e: &mut Engine<'_>, r: *mut Value, need: usize) -> Option<*mut
 /// in the frame across the load.
 #[inline(never)]
 fn autoload_call<'x, 'a, 'b>(mut m: Orch<'_, 'b, 'a>, mut gc: Gc<'_, 'b>, retry: Box<(Pc<'x>, RootFrame, (usize, usize), bool)>) -> Continue<'x> {
+    if m.leaf((), |e, ()| e.vm.may_park()) {
+        return m.leaf(retry, lend::autoload_step);
+    }
     let loaded = nested_then(&mut m, gc.by_ref(), Nested::Autoload(&retry.1), (), |_, (), _| {});
     retried(&mut m, loaded, retry)
 }
@@ -5391,7 +5393,7 @@ impl Vm {
 #[inline(never)]
 fn loader_body<'x, 'a, 'b>(mut m: Orch<'_, 'b, 'a>, mut gc: Gc<'_, 'b>, (pc, call): (Pc<'x>, Box<(Primitive, usize, usize)>)) -> Continue<'x> {
     let (p, start, argc) = *call;
-    if matches!(p, Primitive::EvalToplevel | Primitive::Load | Primitive::Require) && m.leaf((), |e, ()| e.vm.may_park()) {
+    if matches!(p, Primitive::EvalToplevel | Primitive::Load | Primitive::Require | Primitive::AutoloadDoLoad) && m.leaf((), |e, ()| e.vm.may_park()) {
         return lend::start_load(&mut m, gc, pc, p, start, argc);
     }
     let (frame, saved_depth) = m.leaf((start, argc), |e, (start, argc)| {

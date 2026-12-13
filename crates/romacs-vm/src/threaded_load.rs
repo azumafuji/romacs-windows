@@ -102,7 +102,7 @@ fn prepare(e: &mut Engine<'_>, gc: Gc<'_, '_>, p: Primitive, frame: &RootFrame, 
 
 const LOAD: prim::Protect = prim::Protect {
     guard: prim::Guard::NONE, then: loaded, caught: loaded, thrown: loaded,
-    unwound: Some(load_unwound), free_level: true,
+    unwound: Some(load_unwound), frame: crate::step_call::CallFrame::Internal,
 };
 
 fn loaded(cx: &mut prim::Leaf<'_>, _: Value, _: &[Value]) -> prim::Next {
@@ -135,4 +135,31 @@ impl crate::loader::forms::Pending {
             .and_then(|walk| walk.file.take()).map(|file| *file)
             .ok_or_else(|| "missing file walk".into())
     }
+}
+
+/// Spread arguments occupy the next activation's window. Save them with
+/// the original function before the autoload uses that window.
+#[expect(clippy::boxed_local, reason = "the retry is the existing one-word handoff from the dispatcher")]
+pub(in crate::threaded) fn autoload_step<'x>(e: &mut Engine<'_>, retry: Box<(Pc<'x>, RootFrame, (usize, usize), bool)>) -> Continue<'x> {
+    let (pc, frame, (start, argc), _) = *retry;
+    let [function, definition] = e.vm.release_frame(frame);
+    let mut saved = Vec::with_capacity(argc + 1);
+    saved.push(function);
+    saved.extend_from_slice(e.regs_slice(start, argc));
+    let loader = Value::reference(Primitive::AutoloadDoLoad as usize, 6);
+    let step = prim::Step::Protected { f: loader, args: vec![definition, function], protect: &AUTOLOAD, saved };
+    take_step(e, pc, loader, Ok(step))
+}
+
+const RETURN: prim::Then = prim::prims::returned;
+const RETRY: prim::Protect = prim::Protect {
+    guard: prim::Guard::NONE, then: RETURN, caught: RETURN, thrown: RETURN,
+    unwound: Some(RETURN), frame: crate::step_call::CallFrame::Retry,
+};
+const AUTOLOAD: prim::Protect = prim::Protect { then: retry_loaded, frame: crate::step_call::CallFrame::Internal, ..RETRY };
+
+fn retry_loaded(cx: &mut prim::Leaf<'_>, _: Value, saved: &[Value]) -> prim::Next {
+    let function = saved[0];
+    cx.vm_mut().refresh_macro_captures(function);
+    Ok(prim::Step::Protected { f: function, args: saved[1..].to_vec(), protect: &RETRY, saved: Vec::new() })
 }

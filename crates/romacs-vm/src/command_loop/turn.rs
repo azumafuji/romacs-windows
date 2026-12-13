@@ -169,7 +169,7 @@ pub(super) fn turn(cx: &mut Leaf<'_>, turn: &Turn<'_>) -> Next {
 }
 
 /// The start's call: an escape from it ends the turn unstarted.
-const START: Protect = Protect { guard: Guard::NONE, then: started, caught: started, thrown: started, unwound: Some(typing_unwound), free_level: false };
+const START: Protect = Protect { guard: Guard::NONE, then: started, caught: started, thrown: started, unwound: Some(typing_unwound), frame: crate::step_call::CallFrame::Ordinary };
 
 fn started(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
     let mut saved = saved.to_vec();
@@ -195,7 +195,7 @@ fn open(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
 }
 
 /// The body's call: its close on every exit.
-const BODY: Protect = Protect { guard: Guard::NONE, then: body_returned, caught: body_returned, thrown: body_returned, unwound: Some(body_unwound), free_level: false };
+const BODY: Protect = Protect { guard: Guard::NONE, then: body_returned, caught: body_returned, thrown: body_returned, unwound: Some(body_unwound), frame: crate::step_call::CallFrame::Ordinary };
 
 /// The busy state the body entered left, back to the one around it.
 fn leave_busy(vm: &mut Vm, saved: &[Value]) {
@@ -233,9 +233,9 @@ fn close(cx: &mut Leaf<'_>, outcome: Value, saved: &[Value], protect: &'static P
 
 /// The close after a normal end: an escape from the end hook ends the
 /// typing as a failed step's.
-const CLOSE: Protect = Protect { guard: Guard::NONE, then: closed, caught: closed, thrown: closed, unwound: Some(typing_unwound), free_level: false };
+const CLOSE: Protect = Protect { guard: Guard::NONE, then: closed, caught: closed, thrown: closed, unwound: Some(typing_unwound), frame: crate::step_call::CallFrame::Ordinary };
 /// The close under an escape: the step's typing ends failed either way.
-const CLOSE_UNWOUND: Protect = Protect { guard: Guard::NONE, then: typing_unwound, caught: typing_unwound, thrown: typing_unwound, unwound: Some(typing_unwound), free_level: false };
+const CLOSE_UNWOUND: Protect = Protect { guard: Guard::NONE, then: typing_unwound, caught: typing_unwound, thrown: typing_unwound, unwound: Some(typing_unwound), frame: crate::step_call::CallFrame::Ordinary };
 
 /// The turn closed: the step's typing ends, and the caller's step answers
 /// its value.

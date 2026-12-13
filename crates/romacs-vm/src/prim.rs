@@ -175,9 +175,8 @@ pub(crate) struct Protect {
     /// when the last is `Done` the escape goes on, unless one the cleanup
     /// made replaced it.
     pub(crate) unwound: Option<Then>,
-    /// Whether the call's activation is one GNU counts no eval level for:
-    /// Lisp's `eval''s request (`threaded::count_level`).
-    pub(crate) free_level: bool,
+    /// Eval depth and backtrace ownership for the call.
+    pub(crate) frame: crate::step_call::CallFrame,
 }
 /// What a protected call establishes around its call, outermost first, as
 /// `(catch TAG (condition-case nil (handler-bind-1 F '(t) BIND) CATCHES))`

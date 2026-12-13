@@ -831,14 +831,7 @@ fn require<'b>(m: &mut Mx<'_, 'b, Vm>, gc: Gc<'_, 'b>, args: &RootFrame, out: Ou
     m.leaf((args, out, path.as_path()), |vm, (args, out, path)| vm.require_finished(args, out, path))
 }
 fn autoload_do_load_primitive<'b>(m: &mut Mx<'_, 'b, Vm>, gc: Gc<'_, 'b>, args: &RootFrame, out: Out<'_>) -> Result<()> {
-    let frame = m.leaf(args, |vm, args| {
-        let args = vm.rooted_values(args).to_vec();
-        if args.is_empty() || args.len() > 3 {
-            return Err("wrong primitive arity".to_owned());
-        }
-        let arg = |i: usize| args.get(i).copied().unwrap_or(Value::NIL);
-        Ok(vm.autoload_args(arg(0), arg(1), arg(2)))
-    })?;
+    let frame = m.leaf(args, |vm, args| vm.autoload_frame(args, vm.rooted_values(args).len()))?;
     let outcome = crate::autoload::do_load(m, gc, &frame);
     m.leaf((frame, outcome, out), |vm, (frame, outcome, out)| {
         let value = vm.autoload_result(frame, outcome);
