@@ -188,7 +188,19 @@ at each.")
                        (list tail))
                "\n")))
 
-(defun romacs-landing--replace (text)
+(defun romacs-landing--focus (windows)
+  "Remember the button focused in each of WINDOWS before replacing the launcher."
+  (cl-loop for window in windows
+           for command = (get-text-property (window-point window) 'romacs-landing-command)
+           when command collect (cons window command)))
+
+(defun romacs-landing--restore-focus (focus)
+  (pcase-dolist (`(,window . ,command) focus)
+    (when-let* ((pos (text-property-any (point-min) romacs-landing--end
+                                        'romacs-landing-command command)))
+      (set-window-point window pos))))
+
+(defun romacs-landing--replace (text windows)
   "Make TEXT the logo's, keeping point and the window's start where they
 were relative to the text after it."
   (let* ((inhibit-read-only t)
@@ -197,17 +209,15 @@ were relative to the text after it."
          (end (marker-position romacs-landing--end))
          (delta (- (length text) (- end (point-min))))
          (point (point))
-         (command (get-text-property point 'romacs-landing-command))
+         (focus (romacs-landing--focus windows))
          (start (and window (window-start window))))
     (save-excursion
       (goto-char (point-min))
       (delete-region (point-min) end)
       (insert text)
       (set-marker romacs-landing--end (point)))
-    (goto-char (or (and (> point end) (+ point delta))
-                   (and command (text-property-any (point-min) romacs-landing--end
-                                                   'romacs-landing-command command))
-                   (point-min)))
+    (goto-char (if (> point end) (+ point delta) (point-min)))
+    (romacs-landing--restore-focus focus)
     (when (and start (> start end))
       (set-window-start window (+ start delta) t))
     (set-buffer-modified-p nil)))
@@ -236,14 +246,27 @@ were relative to the text after it."
 The renderer measures the animation offset from the first text glyph."
   (apply #'concat (make-list top "⠀\n")))
 
+(defun romacs-landing--pane-width (window)
+  "Return the width available before centring the launcher in WINDOW."
+  (+ (window-body-width window) (or (car (window-margins window)) 0)))
+
+(defun romacs-landing--centre (windows)
+  "Centre the shared launcher in WINDOWS and return its column count."
+  (let ((width (min 401 (apply #'min (mapcar #'romacs-landing--pane-width windows)))))
+    (dolist (window windows)
+      (let* ((margins (window-margins window))
+             (left (/ (- (romacs-landing--pane-width window) width) 2)))
+        (unless (= left (or (car margins) 0))
+          (set-window-margins window left (cdr margins)))))
+    (max 1 (1- width))))
+
 (defun romacs-landing--frame (_dt)
-  "Draw the logo's still frame, sized to fit every window of the selected
-frame that shows it (romacs-animate)."
+  "Draw the still frame to fit every pane displaying the launcher."
   (unless (eq (nth 3 romacs-landing--drawn) romacs-editing-style)
     (romacs-landing--bind-style))
-  (let ((windows (get-buffer-window-list (current-buffer) 'nomini (selected-frame))))
+  (let ((windows (get-buffer-window-list (current-buffer) 'nomini t)))
     (when windows
-      (let* ((cols (max 1 (min 400 (1- (apply #'min (mapcar #'window-body-width windows))))))
+      (let* ((cols (romacs-landing--centre windows))
              (height (floor (apply #'min (mapcar (lambda (w) (window-body-height w t)) windows))
                             (default-line-height)))
              (controls (romacs-landing--controls cols height))
@@ -256,7 +279,7 @@ frame that shows it (romacs-animate)."
                                            (+ (point-min) (length margin))))
         (romacs-landing--replace
          (concat margin (romacs--logo-frame cols rows aspect) "\n\n"
-                 (unless romacs-landing--showing-keys controls)))))))
+                 (unless romacs-landing--showing-keys controls)) windows)))))
 
 (defun romacs-landing--open-keys (frame _)
   "Leave the space below the logo clear under a floating keys menu."
@@ -288,7 +311,9 @@ frame that shows it (romacs-animate)."
       (when (and romacs-landing--drawn
                  (or (not (eq (nth 3 romacs-landing--drawn) romacs-editing-style))
                      (not (eql romacs-landing--key-generation (romacs--keymap-generation)))))
-        (romacs-animate-redraw 'romacs-landing)))))
+        (when-let* ((pane (get-buffer-window owner t)))
+          (with-selected-window pane
+            (romacs-animate-redraw 'romacs-landing)))))))
 
 (defun romacs-landing--element (_window)
   "What the display draws in a window that shows the landing
