@@ -153,6 +153,16 @@ impl Form {
     }
 }
 
+/// The symbol NAME as a form.
+pub(crate) fn sym(name: &str) -> Form { Form::Sym(name.into()) }
+pub(crate) fn nil() -> Form { sym("nil") }
+/// The call of HEAD on ARGS.
+pub(crate) fn call(head: &str, args: Vec<Form>) -> Form { Form::List(std::iter::once(sym(head)).chain(args).collect()) }
+pub(crate) fn quote(form: Form) -> Form { call("quote", vec![form]) }
+pub(crate) fn progn(forms: Vec<Form>) -> Form { call("progn", forms) }
+/// Whether FORM reads as nil: the symbol or the empty list.
+pub(crate) fn is_nil(form: &Form) -> bool { matches!(form, Form::Sym(s) if s == "nil") || matches!(form, Form::List(v) if v.is_empty()) }
+
 /// Two-bit fixnums and three-bit reference tags; private indices move at collection.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, romacs_snapshot::Snapshot)]
 pub(crate) struct Value(pub(crate) u64);

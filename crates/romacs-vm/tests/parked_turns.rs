@@ -730,7 +730,7 @@ fn a_command_parked_again_stays_marked_from_its_first_park() {
     loop {
         std::thread::sleep(std::time::Duration::from_millis(60));
         let now = romacs_display_protocol::frame_time::EventTime::from_observed_instant(Instant::now());
-        let age = signal.busy_mark_for_at(now).expect("marked while parked");
+        let age = now.saturating_since(signal.busy_marks(now).first().expect("marked while parked").since);
         assert!(age >= now.saturating_since(first), "parked {parks} times: aged from the first park, {age:?}");
         assert_eq!(signal.busy_owners().len(), 1);
         match vm.resume_command_turn(TurnId(1), Woke::Polled(Vec::new())).unwrap() {
@@ -739,7 +739,7 @@ fn a_command_parked_again_stays_marked_from_its_first_park() {
         }
     }
     assert!(parks >= 3, "it parked again: {parks}");
-    assert!(signal.busy_owners().is_empty() && signal.busy_mark_for_at(romacs_display_protocol::frame_time::EventTime::from_observed_instant(Instant::now())).is_none(), "ended: unmarked");
+    assert!(signal.busy_owners().is_empty() && signal.busy_marks(romacs_display_protocol::frame_time::EventTime::from_observed_instant(Instant::now())).is_empty(), "ended: unmarked");
 }
 
 /// Run KEY as turn ID: what it waits on, or its end's signal (None, none).
