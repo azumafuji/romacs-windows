@@ -176,17 +176,21 @@ anything else allows, as GNU's `copy-file' and `rename-file' do."
         (romacs--remote-write-file to (car res) nil nil t))))))
 
 (defun romacs-remote--copy-directory (directory newname &optional keep-time parents copy-contents)
-  "Recursively copy DIRECTORY to NEWNAME across local or remote hosts."
+  "Recursively copy DIRECTORY to NEWNAME across local or remote hosts.
+As GNU's `copy-directory': NEWNAME becomes the copy, unless it is a
+directory name and COPY-CONTENTS is nil, when the copy goes inside it."
   (let* ((src (file-name-as-directory (expand-file-name directory)))
-         (dst (if copy-contents (expand-file-name newname)
-                (expand-file-name (file-name-nondirectory (directory-file-name src)) newname))))
-    (make-directory dst parents)
-    (dolist (entry (directory-files src t))
-      (let ((base (file-name-nondirectory entry)))
-        (unless (member base '("." ".."))
-          (if (file-directory-p entry)
-              (romacs-remote--copy-directory entry dst keep-time t nil)
-            (romacs-remote--copy-file entry (expand-file-name base dst) t keep-time)))))))
+         (to (expand-file-name newname))
+         (dst (if (or copy-contents (not (directory-name-p to)))
+                  (directory-file-name to)
+                (concat to (file-name-nondirectory (directory-file-name src))))))
+    (unless (and (directory-name-p to) (file-directory-p dst))
+      (make-directory dst parents))
+    (dolist (entry (directory-files src t directory-files-no-dot-files-regexp))
+      (let ((target (expand-file-name (file-name-nondirectory entry) dst)))
+        (if (file-directory-p entry)
+            (romacs-remote--copy-directory entry target keep-time parents t)
+          (romacs-remote--copy-file entry target t keep-time))))))
 
 (defun romacs-remote--rename-file (file newname &optional ok-if-already-exists)
   "Rename FILE to NEWNAME, staying remote-side when both share a host."

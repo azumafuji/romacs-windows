@@ -116,6 +116,27 @@ when the question is declined, as GNU's do."
           (should (equal (romacs-remote-test--contents target) "new")))
       (ignore-errors (delete-directory tmp t)))))
 
+(ert-deftest romacs-remote-test-copy-directory-target ()
+  "Remote `copy-directory' copies to NEWNAME itself, nests only under a
+directory name, and COPY-CONTENTS puts the children straight in, as GNU."
+  (let* ((tmp (make-temp-file "romacs-remote-ert-" t))
+         (rdir (concat "/mock:local:" tmp "/"))
+         (src (concat rdir "a")))
+    (unwind-protect
+        (progn
+          (make-directory (concat src "/sub") t)
+          (romacs-remote-test--write (concat src "/sub/f.txt") "f")
+          (copy-directory src (concat rdir "b"))
+          (should (file-exists-p (concat rdir "b/sub/f.txt")))
+          (should-not (file-exists-p (concat rdir "b/a")))
+          (copy-directory src (concat rdir "b/"))
+          (should (file-exists-p (concat rdir "b/a/sub/f.txt")))
+          (make-directory (concat rdir "c"))
+          (copy-directory src (concat rdir "c/") nil nil t)
+          (should (file-exists-p (concat rdir "c/sub/f.txt")))
+          (should-not (file-exists-p (concat rdir "c/a"))))
+      (ignore-errors (delete-directory tmp t)))))
+
 (ert-deftest romacs-remote-test-mock-process-file-and-async-process ()
   "Synchronous `process-file' and multiplexed async `make-process' over `/mock:'."
   (let* ((tmp (make-temp-file "romacs-remote-proc-" t))
