@@ -43,7 +43,8 @@
 (declare-function romacs-browser--go "prims/browser.rs" (id how))
 (declare-function romacs-browser--call "prims/browser.rs" (id method params &optional timeout))
 (declare-function romacs-browser--hidden "prims/browser.rs" (id flag))
-(declare-function romacs-browser-read "romacs-browser-read" (page options))
+(declare-function romacs-browser-read "romacs-browser-read" (page options &optional timeout))
+(declare-function romacs-browser-read-upload "romacs-browser-read" (page ref files))
 (declare-function romacs-browser-read-act "romacs-browser-read" (page ref action &optional value))
 (declare-function romacs-browser-read-state "romacs-browser-read" (page ref))
 (declare-function romacs-browser-url-from-input "romacs-browser-url" (input))
@@ -67,7 +68,7 @@ of elements and characters of text one call gives at most.")
 (defconst romacs-agent-browser--match-limit 20 "Text matches one find gives at most.")
 (defconst romacs-agent-browser--href-limit 10 "Elements whose link alone has the words one find gives at most.")
 (defconst romacs-agent-browser--text-limit 30000 "Characters of text one call gives at most, whatever its limit.")
-(defconst romacs-agent-browser--actions '("click" "type" "press" "select") "What browser_act does.")
+(defconst romacs-agent-browser--actions '("click" "type" "press" "select" "upload") "What browser_act does.")
 (defconst romacs-agent-browser--moves '("back" "forward" "reload") "Where browser_navigate goes but a URL.")
 (defconst romacs-agent-browser--hidden-questions '(alert confirm prompt before-unload file permission auth download)
   "The questions a hidden agent page answers itself.")
@@ -404,16 +405,46 @@ is in; the refs it gave stay."
                                 "mine" (if (equal (gethash page romacs-agent-browser--owners 'nobody) caller) t :false)
                                 "dead" (if (plist-get state :dead) t :false)))))))
 
+(defun romacs-agent-browser--snapshot-answer (page result)
+  "Return PAGE's RESULT with any late events since the last answer."
+  (let ((answer (romacs-agent-browser--read-object page (romacs-browser-page-state page) result))
+        (earlier (romacs-agent-browser--take-late page)))
+    (when earlier (puthash "earlier" (string-join earlier "\n") answer))
+    answer))
+
+(defun romacs-agent-browser--found-p (result)
+  "Whether RESULT has a matching element or all the requested words."
+  (and (not (plist-get result :error))
+       (or (> (or (plist-get result :elementCount) 0) 0)
+           (and (not (plist-get result :matchBy)) (> (or (plist-get result :matchCount) 0) 0)))))
+
+(defun romacs-agent-browser--await-match (page read ms)
+  "Defer PAGE's READ until it matches or MS milliseconds elapse."
+  (let* ((next (float-time))
+         (end (+ next (/ ms 1000.0))))
+    (romacs-mcp-defer
+     (lambda ()
+       (when (>= (float-time) next)
+         (let ((result (romacs-browser-read page read romacs-agent-browser--read-seconds)))
+           (cond ((romacs-agent-browser--found-p result)
+                  (list (romacs-agent-browser--snapshot-answer page result)))
+                 ((>= (float-time) end)
+                  (list (romacs-agent-browser--snapshot-answer page (plist-put result :timedOut t))))
+                 (t (setq next (min end (+ (float-time) romacs-agent-browser--look-again)))
+                    (romacs-mcp-deferred-retime next)
+                    nil)))))
+     next)))
+
 (defun romacs-agent-browser--snapshot (arguments)
-  "The page ARGUMENTS name, read as they ask, and what it did after the
-last answer on it, as `earlier'."
-  (let ((page (romacs-agent-browser--page arguments))
-        (read (romacs-agent-browser--read-options arguments (caar romacs-agent-browser--includes))))
+  "Read the page ARGUMENTS name, optionally waiting for a find match."
+  (let* ((page (romacs-agent-browser--page arguments))
+         (read (romacs-agent-browser--read-options arguments (caar romacs-agent-browser--includes)))
+         (ms (or (romacs-agent-browser--arg arguments "waitMs") 0)))
     (when (eq read 'none) (user-error "include is what to read: none reads nothing"))
-    (let ((answer (romacs-agent-browser--read-object page (romacs-browser-page-state page) (romacs-browser-read page read)))
-          (earlier (romacs-agent-browser--take-late page)))
-      (when earlier (puthash "earlier" (string-join earlier "\n") answer))
-      answer)))
+    (unless (and (natnump ms) (<= ms 10000)) (user-error "waitMs must be between 0 and 10000"))
+    (cond ((zerop ms) (romacs-agent-browser--snapshot-answer page (romacs-browser-read page read)))
+          ((not (plist-get read :find)) (user-error "waitMs needs find"))
+          (t (romacs-agent-browser--await-match page read ms)))))
 
 (defun romacs-agent-browser--fill-one (page ref value)
   "Set PAGE's field REF to VALUE as typing or choosing would, and return
@@ -444,11 +475,25 @@ hides holds those until it is shown."
     (romacs-browser-call page "Input.dispatchKeyEvent"
                          (list :type "keyUp" :key key :windowsVirtualKeyCode code :modifiers modifiers) 5)))
 
-(defun romacs-agent-browser--perform (page action ref text presses)
-  "Do ACTION to PAGE's element REF, with TEXT, or PRESSES for a press: a
+(defun romacs-agent-browser--files (action files)
+  "Validate FILES before any field changes for ACTION."
+  (if (equal action "upload")
+      (unless (and (vectorp files) (> (length files) 0)
+                   (seq-every-p (lambda (path)
+                                  (and (stringp path) (string-prefix-p "/" path) (not (file-remote-p path))
+                                       (file-regular-p path) (file-readable-p path)))
+                                files))
+        (user-error "upload needs files: absolute paths to readable local files"))
+    (when files (user-error "files requires action upload")))
+  files)
+
+(defun romacs-agent-browser--perform (page action ref text presses files)
+  "Do ACTION to PAGE's element REF, with TEXT, PRESSES or FILES: a
 plist of what it did, `romacs-browser-read-act''s, with :fields, the
 lines of the fields it set, and :note."
   (pcase action
+    ("upload" (romacs-browser-read-upload page ref files)
+              (list :note (format "Files selected: %d" (length files))))
     ("click" (let ((did (romacs-browser-read-act page ref 'click)))
                (when (plist-get did :gone) (user-error "Element %s is gone: take a new browser_snapshot" ref))
                did))
@@ -464,6 +509,7 @@ did is in."
          (action (romacs-agent-browser--arg arguments "action"))
          (ref (romacs-agent-browser--arg arguments "ref"))
          (text (romacs-agent-browser--arg arguments "text"))
+         (files (romacs-agent-browser--files action (romacs-agent-browser--arg arguments "files")))
          (fill (romacs-agent-browser--arg arguments "fill"))
          (question (romacs-agent-browser--arg arguments "dialog")))
     (romacs-agent-browser--check-act action ref text fill question)
@@ -481,7 +527,7 @@ did is in."
                 (pop left))
               (setq since (float-time))
               (when action
-                (setq acted t did (romacs-agent-browser--perform page action ref text presses))))
+                (setq acted t did (romacs-agent-browser--perform page action ref text presses files))))
           (error (unless (romacs-browser-asking-error-p err) (signal (car err) (cdr err)))
                  (setq asked t)))
         (romacs-agent-browser--wait
@@ -663,7 +709,9 @@ true), which gives instead where the text has them near each other (@offset [sec
 text around; from offset on, next where the rest start, of matchCount; where no place has them all, the places \
 with the most of them, with a note of how many) and the elements whose name has them, else \
 whose name and link; include elements or text gives only those. find with include elements is the cheapest way to \
-a link or a field. Elements are lines `REF ROLE NAME', with ` (CONTEXT)' (when others share its role and name: \
+a link or a field. With find, waitMs (0 to 10000) retries until all words match in text or an element, \
+returning timedOut if still absent. Use include elements to wait for a control. \
+Elements are lines `REF ROLE NAME', with ` (CONTEXT)' (when others share its role and name: \
 its card's heading, row text, link or text, which find searches too when the name has one of the words), ` -> HREF', \
 ` [x]'/` [ ]' (checked), ` = VALUE' (a password's never), ` {OPTIONS}' and ` [focused]' as they have them; ROLE is \
 link, button, select, or an input's type (text, checkbox, radio, email, date...). An open dialog's elements come \
@@ -671,7 +719,7 @@ first. A ref names one element for the life of the page: one from before a new d
 button in a dialog or with a context, the page drew again is found again when it is the only one alike. Paging: \
 from (next_from: a position in the list, not a ref, where the rest start, of elementCount) and offset (next: where the rest of the text starts, of textLength); null at the end. Headings in the text are marked # as in Markdown. "
           romacs-agent-browser--which)
-  (cons '("page" . "integer") romacs-agent-browser--reading)
+  (append '(("page" . "integer") ("waitMs" . "integer")) romacs-agent-browser--reading)
   nil romacs-agent-browser--snapshot (romacs-mcp--object "readOnlyHint" t))
 
 (romacs-agent-browser--tool "browser_act"
@@ -682,11 +730,14 @@ a press the element that has the focus (focus). fill, set first: [ref, value] pa
 field (replaces its text), a date, time, number or \
 color; an option's value or text for a select; true or false for a checkbox or radio. action, after: click; type \
 (replaces the field's text with text); press (text is keys as Emacs writes them, RET, TAB, <down>, C-a, sent to \
-the element ref focuses, else to the one that has the focus); select (the option whose value or text is text). \
+the element ref focuses, else to the one that has the focus); select (the option whose value or text is text); \
+upload (ref of a file input, including a hidden one, and files: absolute local file paths, no directories; \
+selection can start sending immediately). \
 dialog: accept or dismiss a confirm or prompt the act brings up on a hidden page (default: alerts accepted, the \
 rest dismissed); a click's text is what an accepted prompt answers. " romacs-agent-browser--inline
           romacs-agent-browser--which)
   (append `(("page" . "integer") ("ref" . "integer") ("action" . "string") ("text" . "string")
+            ("files" . ,(romacs-mcp--object "type" "array" "minItems" 1 "items" (romacs-mcp--object "type" "string")))
             ("fill" . ,romacs-agent-browser--fill-schema) ("dialog" . "string"))
           romacs-agent-browser--reading)
   nil romacs-agent-browser--act)

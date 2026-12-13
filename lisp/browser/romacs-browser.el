@@ -208,19 +208,20 @@ an error with the browser's message when the call fails."
 world's execution context id and the token its functions answer to.
 While installation is pending, the value is (nil . INSTALLER-COUNT).")
 
-(defun romacs-browser--world-eval (page context expression gesture deadline)
+(defun romacs-browser--world-eval (page context expression gesture deadline &optional remote)
   "Evaluate EXPRESSION in PAGE's CONTEXT by DEADLINE, a `float-time', and
 return its value, as the user's own act when GESTURE.  Signals an error
-with the page's message when it throws."
+with the page's message when it throws.  For REMOTE, return the
+object id instead, for the caller to release."
   (let* ((reply (romacs-browser-call page "Runtime.evaluate"
-                                     (append (list :expression expression :contextId context :returnByValue t)
+                                     (append (list :expression expression :contextId context :returnByValue (if remote :false t))
                                              (and gesture '(:userGesture t)))
                                      (max 0.01 (- deadline (float-time)))))
          (thrown (plist-get reply :exceptionDetails)))
     (when thrown
       (error "Page script failed: %s"
              (or (plist-get (plist-get thrown :exception) :description) (plist-get thrown :text))))
-    (plist-get (plist-get reply :result) :value)))
+    (plist-get (plist-get reply :result) (if remote :objectId :value))))
 
 (defun romacs-browser--world-make (page world deadline)
   "Make WORLD in PAGE's main frame by DEADLINE, and return its (CONTEXT . TOKEN)."
@@ -264,7 +265,7 @@ the world whose token is TOKEN, and fails in any other."
   "Whether ERR, a world call's error, says the world is not the page's."
   (string-match-p "No world\\|Cannot find context\\|context was destroyed" (error-message-string err)))
 
-(defun romacs-browser-world-call (page world function args &optional timeout gesture keep)
+(defun romacs-browser-world-call (page world function args &optional timeout gesture keep remote)
   "Call FUNCTION with ARGS, JSON values, in PAGE's isolated WORLD, and
 return its value, in TIMEOUT seconds in all (10 when nil), as the user's
 own act when GESTURE.  WORLD is (NAME GLOBAL SCRIPT): SCRIPT installs
@@ -272,14 +273,15 @@ own act when GESTURE.  WORLD is (NAME GLOBAL SCRIPT): SCRIPT installs
 returns the token.  The page's scripts and CSP cannot see or stop it.
 A world gone with its document, or in a context that is no longer it
 (an id a new process reused), or not made yet, is made first, unless
-KEEP: then the call fails.  Any other failure is the call's error."
+KEEP: then the call fails.  Any other failure is the call's error.
+With REMOTE return a DevTools object id to release with Runtime.releaseObject."
   (let* ((deadline (+ (float-time) (or timeout 10)))
          (key (cons page (car world)))
          (cached (gethash key romacs-browser--worlds))
          (call (lambda (made)
                  (prog1 (romacs-browser--world-eval
                          page (car made) (romacs-browser--world-expression (nth 1 world) (cdr made) function args)
-                         gesture deadline)
+                         gesture deadline remote)
                    (romacs-browser--world-check key made)))))
     (condition-case err
         (if (car cached) (funcall call cached) (error "No world"))
