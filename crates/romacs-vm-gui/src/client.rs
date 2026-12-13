@@ -2,10 +2,10 @@
 //! of the named server session. It connects to the server's native socket
 //! (`$XDG_RUNTIME_DIR/romacs/NAME/server.sock`, lisp/session/romacs-server.el),
 //! starting the server first when none listens: as a transient systemd user
-//! unit, `romacs-server-NAME`, else detached with `setsid`. Then it asks
-//! for a window showing FILES (`romacs/frame`), evaluates a form
-//! (`romacs/eval`) or stops the server (`romacs/stop`), prints the reply
-//! and exits. With files and without `--no-wait` it returns when every
+//! unit, `romacs-server-NAME`, else detached with `setsid` (on macOS, by
+//! `host::spawn_child` in a session of its own). Then it asks for a window showing FILES
+//! (`romacs/frame`), evaluates a form (`romacs/eval`) or stops the server
+//! (`romacs/stop`), prints the reply and exits. With files and without `--no-wait` it returns when every
 //! file is done (`C-x #`), as emacsclient does. Options it does not know
 //! are the server's launch options, used only when it starts one.
 use romacs_display_runtime::render_thread::DisplaySelection;
@@ -189,8 +189,9 @@ fn unit_command(name: &str, exe: &Path, home: &Path, unset: &[&str], launch: &[S
 
 /// Run the server for REQUEST as a transient user unit, or detached when
 /// no user manager answers. A unit that already exists is a server some
-/// other client is starting.
-fn start(request: &Request) -> Result<(), String> {
+/// other client is starting. The server, when this client is its parent
+/// (macOS), to watch.
+fn start(request: &Request) -> Result<Option<Started>, String> {
     let display = DisplaySelection::from_env(None)?;
     // Absent client variables must not come back from the user manager.
     let display_vars = ["DISPLAY", "XAUTHORITY", "XDG_RUNTIME_DIR", "WAYLAND_DISPLAY"];
@@ -204,24 +205,83 @@ fn start(request: &Request) -> Result<(), String> {
     let home = std::env::var_os("HOME").unwrap_or_else(|| "/".into());
     let mut launch = server_launch(&request.launch);
     launch.extend(window_options(request).iter().map(|option| option.to_string()));
-    let output = unit_command(&request.name, &exe, Path::new(&home), &unset, &launch)
-        .stdin(std::process::Stdio::null()).output();
-    match output {
-        Ok(output) if output.status.success() => return Ok(()),
-        Ok(output) if String::from_utf8_lossy(&output.stderr).contains("already") => return Ok(()),
-        Ok(output) => eprintln!("romacs: systemd-run: {}", String::from_utf8_lossy(&output.stderr).trim()),
-        Err(error) => eprintln!("romacs: systemd-run: {error}"),
+    // A systemd user unit is Linux's; macOS goes straight to the detached server.
+    if cfg!(target_os = "linux") {
+        let output = unit_command(&request.name, &exe, Path::new(&home), &unset, &launch)
+            .stdin(std::process::Stdio::null()).output();
+        match output {
+            Ok(output) if output.status.success() => return Ok(None),
+            Ok(output) if String::from_utf8_lossy(&output.stderr).contains("already") => return Ok(None),
+            Ok(output) => eprintln!("romacs: systemd-run: {}", String::from_utf8_lossy(&output.stderr).trim()),
+            Err(error) => eprintln!("romacs: systemd-run: {error}"),
+        }
     }
     let state = std::env::var_os("XDG_STATE_HOME").map(PathBuf::from)
         .unwrap_or_else(|| Path::new(&home).join(".local/state")).join("romacs");
     std::fs::create_dir_all(&state).map_err(|e| format!("{}: {e}", state.display()))?;
-    let log = std::fs::File::create(state.join(format!("server-{}.log", request.name))).map_err(|e| e.to_string())?;
-    let mut detached = romacs_vm::host::child("setsid");
-    for name in unset { detached.env_remove(name); }
-    detached.arg("--fork").arg(&exe).args(["--serve", &request.name]).args(&launch)
-        .current_dir(&home).stdin(std::process::Stdio::null())
-        .stdout(log.try_clone().map_err(|e| e.to_string())?).stderr(log)
-        .status().map_err(|e| format!("setsid: {e}"))
+    let path = state.join(format!("server-{}.log", request.name));
+    let log = std::fs::File::create(&path).map_err(|e| e.to_string())?;
+    let args = ["--serve".to_owned(), request.name.clone()].into_iter().chain(launch).collect::<Vec<_>>();
+    let pid = launch_detached(&Launch { exe: &exe, args: &args, unset: &unset, home: Path::new(&home), log })?;
+    Ok(pid.map(|pid| Started { pid, log: path }))
+}
+
+/// A detached server's start: its program, arguments, the variables it
+/// does not inherit, its directory, and its log.
+struct Launch<'a> {
+    exe: &'a Path,
+    args: &'a [String],
+    unset: &'a [&'a str],
+    home: &'a Path,
+    log: std::fs::File,
+}
+
+/// A server this client started detached and reaps: its pid, and its log.
+struct Started {
+    pid: i32,
+    log: PathBuf,
+}
+
+/// Start LAUNCH by setsid(1), which forks it off: no child of this
+/// client's to watch.
+#[cfg(target_os = "linux")]
+fn launch_detached(launch: &Launch<'_>) -> Result<Option<i32>, String> {
+    let mut detached = detached(launch.exe);
+    for name in launch.unset { detached.env_remove(name); }
+    detached.args(launch.args)
+        .current_dir(launch.home).stdin(std::process::Stdio::null())
+        .stdout(launch.log.try_clone().map_err(|e| e.to_string())?).stderr(launch.log.try_clone().map_err(|e| e.to_string())?);
+    run_detached(detached).map(|()| None)
+}
+
+/// Start LAUNCH in a session of its own (`host::spawn_child`, as macOS has
+/// no setsid(1)): this client's child, which it watches as it waits for the
+/// socket: its pid.
+#[cfg(target_os = "macos")]
+fn launch_detached(launch: &Launch<'_>) -> Result<Option<i32>, String> {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::ffi::OsStrExt;
+    let null = std::fs::File::open("/dev/null").map_err(|e| e.to_string())?;
+    let errors = launch.log.try_clone().map_err(|e| e.to_string())?;
+    let argv = std::iter::once(launch.exe.as_os_str().as_bytes().to_vec()).chain(launch.args.iter().map(|arg| arg.as_bytes().to_vec())).collect::<Vec<_>>();
+    let env = std::env::vars_os().filter(|(name, _)| !launch.unset.iter().any(|unset| name == unset))
+        .map(|(name, value)| [name.as_bytes(), b"=", value.as_bytes()].concat()).collect::<Vec<_>>();
+    let fds = [null.as_raw_fd(), launch.log.as_raw_fd(), errors.as_raw_fd()];
+    romacs_vm::host::spawn_child(&argv, &env, launch.home.as_os_str().as_bytes(), fds).map(Some).map_err(|e| format!("server: {e}"))
+}
+
+/// EXE, to be run by setsid(1), which forks it into a session of its own.
+#[cfg(target_os = "linux")]
+fn detached(exe: &Path) -> std::process::Command {
+    let mut command = romacs_vm::host::child("setsid");
+    command.arg("--fork").arg(exe);
+    command
+}
+
+/// setsid(1) has forked COMMAND's program off once it exits: whether it did.
+#[cfg(target_os = "linux")]
+fn run_detached(mut command: std::process::Command) -> Result<(), String> {
+    command.status().map_err(|e| format!("setsid: {e}"))
         .and_then(|status| if status.success() { Ok(()) } else { Err(format!("setsid: {status}")) })
 }
 
@@ -325,16 +385,28 @@ fn connect(request: &Request) -> Result<(UnixStream, bool), String> {
             return Err(format!("{}: {error}", socket.display())),
         Err(_) => {}
     }
-    start(request)?;
+    let started = start(request)?;
     let deadline = Instant::now() + start_timeout();
     while Instant::now() < deadline {
         if let Ok(stream) = UnixStream::connect(&socket) {
             verify_private_dirs(&socket)?;
             return verify_peer(&stream).map(|()| (stream, true));
         }
+        if let Some(Started { pid, log }) = &started && let Some(end) = ended(*pid) {
+            return Err(format!("server {} ended as it started ({end})\nLog: {}", request.name, log.display()));
+        }
         std::thread::sleep(Duration::from_millis(25));
     }
-    Err(format!("server {} did not start within {}s\n{}", request.name, start_timeout().as_secs(), unit_log(&request.name)))
+    let log = started.map_or_else(|| unit_log(&request.name), |Started { log, .. }| format!("Log: {}", log.display()));
+    Err(format!("server {} did not start within {}s\n{log}", request.name, start_timeout().as_secs()))
+}
+
+/// How the child PID ended, once it has: reaped here, as this client
+/// started it.
+fn ended(pid: i32) -> Option<String> {
+    let pid = rustix::process::Pid::from_raw(pid)?;
+    let (_, status) = rustix::process::waitpid(Some(pid), rustix::process::WaitOptions::NOHANG).ok().flatten()?;
+    Some(status.exit_status().map_or_else(|| format!("{status:?}"), |code| format!("exit {code}")))
 }
 
 /// Send one JSON-RPC request and read its reply's result or error.
