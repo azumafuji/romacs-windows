@@ -745,7 +745,7 @@ pass (list nil) instead to indicate a nil `cursor-type'
      ((functionp spec)
       (ignore-errors (funcall spec)))
      ((stringp spec)
-      (evil-set-cursor-color spec))
+      (evil--cursor-color spec))
      (t
       (setq cursor-type spec)))))
 
@@ -756,25 +756,54 @@ pass (list nil) instead to indicate a nil `cursor-type'
     ;; call it when the color actually changes
     (set-cursor-color color)))
 
+(defvar-local evil--cursor-shape nil
+  "Local binding, original shape and last shape applied by Evil.")
+
+(defun evil--restore-cursor-color (frame)
+  (when-let* ((saved (frame-parameter frame 'evil-cursor-colors)))
+    (when (equal (cdr saved) (frame-parameter frame 'cursor-color))
+      (set-frame-parameter frame 'cursor-color (car saved)))
+    (set-frame-parameter frame 'evil-cursor-colors nil)))
+
+(defun evil--cursor-color (color)
+  (let* ((current (frame-parameter nil 'cursor-color))
+         (saved (frame-parameter nil 'evil-cursor-colors))
+         (original (if (and saved (equal (cdr saved) current))
+                       (car saved) current)))
+    (cond
+     ((null color) (evil--restore-cursor-color (selected-frame)))
+     ((not (equal current color))
+      (set-frame-parameter nil 'evil-cursor-colors (cons original color))
+      (evil-set-cursor-color color)))))
+
+(defun evil--apply-cursor (state)
+  (let* ((local (local-variable-p 'cursor-type))
+         (cursor (evil-state-property state :cursor t))
+         (face (alist-get state evil-cursor-faces))
+         (original cursor-type))
+    (evil--cursor-color (and face (face-foreground face nil t)))
+    (when (eq cursor-type t) (setq cursor-type '(bar . 2)))
+    (when evil-default-cursor (evil-set-cursor evil-default-cursor))
+    (when cursor (evil-set-cursor cursor))
+    (unless (equal original cursor-type)
+      (setq evil--cursor-shape (list local original cursor-type)))))
+
 (defun evil-refresh-cursor (&optional state buffer)
-  "Refresh the cursor for STATE in BUFFER.
-BUFFER defaults to the current buffer.  If STATE is nil the
-cursor type is either `evil-force-cursor' or the current state."
+  "Show STATE in BUFFER with a theme color, leaving native views alone.
+STATE defaults to `evil-force-cursor' or the current state."
   (defvar evil-local-mode)
-  (when evil-local-mode
-    (let* ((state (or state evil-force-cursor evil-state 'normal))
-           (default (or evil-default-cursor t))
-           (cursor (evil-state-property state :cursor t))
-           (color (or (and (stringp cursor) cursor)
-                      (and (listp cursor) (evil-member-if #'stringp cursor))
-                      (frame-parameter nil 'cursor-color))))
-      (with-current-buffer (or buffer (current-buffer))
-        ;; if both STATE and `evil-default-cursor'
-        ;; specify a color, don't set it twice
-        (evil-set-cursor (if (and color (listp default))
-                             (cl-remove-if #'stringp default)
-                           default))
-        (evil-set-cursor cursor)))))
+  (with-current-buffer (or buffer (current-buffer))
+    (when evil--cursor-shape
+      (pcase-let ((`(,local ,original ,applied) evil--cursor-shape))
+        (when (equal cursor-type applied)
+          (if local (setq cursor-type original)
+            (kill-local-variable 'cursor-type))))
+      (setq evil--cursor-shape nil))
+    (when (eq (window-buffer) (current-buffer))
+      (let ((state (or state evil-force-cursor evil-state)))
+        (if (and evil-local-mode cursor-type state (not (eq state 'emacs)))
+            (evil--apply-cursor state)
+          (evil--restore-cursor-color (selected-frame)))))))
 
 (defmacro evil-save-cursor (&rest body)
   "Save the current cursor; execute BODY; restore the cursor."

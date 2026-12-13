@@ -134,7 +134,8 @@
     (remove-hook 'input-method-activate-hook #'evil-activate-input-method t)
     (remove-hook 'input-method-deactivate-hook #'evil-deactivate-input-method t)
     (activate-input-method evil-input-method)
-    (evil-change-state nil)))
+    (evil-change-state nil)
+    (evil-refresh-cursor)))
 
 ;; Make the variable permanent local.  This is particular useful in
 ;; conjunction with nXhtml/mumamo because mumamo does not touch these
@@ -191,6 +192,7 @@ To enable Evil globally, do (evil-mode)."
       (setq-default major-mode 'fundamental-mode))
     (pcase-dolist (`(,funname ,_where ,adfun) evil--advices)
       (advice-remove funname adfun))
+    (mapc #'evil--restore-cursor-color (frame-list))
     (with-no-warnings (evil-esc-mode -1))))
 
 (defun evil--advice-add (&rest args)

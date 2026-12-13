@@ -327,4 +327,73 @@ Return captured warnings as a list of (TYPE MESSAGE)."
        (should evil-mode)
        (should-not evil-disable-insert-state-bindings)))))
 
+(ert-deftest romacs-editing-style-vim-cursors ()
+  (require 'romacs-mail-search)
+  (romacs-editing-style-tests--call-with-env
+   (lambda (_dir)
+     (save-window-excursion
+       (dolist (style '(vim hybrid))
+         (with-temp-buffer
+           (switch-to-buffer (current-buffer))
+           (romacs-mail-search-mode)
+           (should-not cursor-type)
+           (romacs-set-editing-style style)
+           (should (eq evil-state 'emacs))
+           (should-not cursor-type)
+           (romacs-set-editing-style 'emacs)
+           (should-not cursor-type)))))))
+
+(ert-deftest romacs-editing-style-vim-state-colors ()
+  (romacs-editing-style-tests--call-with-env
+   (lambda (_dir)
+     (save-window-excursion
+       (with-temp-buffer
+         (switch-to-buffer (current-buffer))
+         (emacs-lisp-mode)
+         (setq-local cursor-type '(bar . 3))
+         (let ((color (frame-parameter nil 'cursor-color)))
+           (romacs-set-editing-style 'vim)
+           (dolist (state '(normal insert visual replace operator motion))
+             (evil-refresh-cursor state)
+             (should (equal cursor-type '(bar . 3)))
+             (should (equal (frame-parameter nil 'cursor-color)
+                            (face-foreground (alist-get state evil-cursor-faces) nil t))))
+           (evil-emacs-state)
+           (should (equal (frame-parameter nil 'cursor-color) color))
+           (evil-normal-state)
+           (romacs-set-editing-style 'emacs)
+           (should (equal cursor-type '(bar . 3)))
+           (should (equal (frame-parameter nil 'cursor-color) color))))))))
+
+(ert-deftest romacs-editing-style-vim-frame-cursor ()
+  (require 'romacs-mail-search)
+  (romacs-editing-style-tests--call-with-env
+   (lambda (_dir)
+     (save-window-excursion
+       (with-temp-buffer
+         (switch-to-buffer (current-buffer))
+         (emacs-lisp-mode)
+         (kill-local-variable 'cursor-type)
+         (let ((color (frame-parameter nil 'cursor-color)))
+           (romacs-set-editing-style 'vim)
+           (should (equal cursor-type '(bar . 2)))
+           (setq-local evil-default-cursor "#abcdef")
+           (evil-refresh-cursor)
+           (should (equal cursor-type '(bar . 2)))
+           (should (equal (frame-parameter nil 'cursor-color) "#abcdef"))
+           (setq-local evil-normal-state-cursor "#123456")
+           (evil-refresh-cursor)
+           (should (equal (frame-parameter nil 'cursor-color) "#123456"))
+           (with-temp-buffer
+             (let ((other (split-window)))
+               (set-window-buffer other (current-buffer))
+               (select-window other)
+               (romacs-mail-search-mode)
+               (should-not cursor-type)
+               (should (equal (frame-parameter nil 'cursor-color) color))
+               (delete-window other)))
+           (romacs-set-editing-style 'emacs)
+           (should-not (local-variable-p 'cursor-type))
+           (should (equal (frame-parameter nil 'cursor-color) color))))))))
+
 ;;; romacs-editing-style-tests.el ends here

@@ -107,7 +107,6 @@ commands opening a new line."
 (evil-define-state insert
   "Insert state."
   :tag " <I> "
-  :cursor (bar . 2)
   :message "-- INSERT --"
   :entry-hook (evil-start-track-last-insertion)
   :exit-hook (evil-cleanup-insert-state evil-stop-track-last-insertion)
@@ -831,7 +830,6 @@ CORNER defaults to `upper-left'."
 (evil-define-state operator
   "Operator-Pending state."
   :tag " <O> "
-  :cursor evil-half-cursor
   :enable (evil-operator-shortcut-map operator motion normal))
 
 (evil-define-keymap evil-operator-shortcut-map
@@ -854,7 +852,6 @@ CORNER defaults to `upper-left'."
 (evil-define-state replace
   "Replace state."
   :tag " <R> "
-  :cursor hbar
   :message "-- REPLACE --"
   :entry-hook (evil-start-track-last-insertion)
   :exit-hook (evil-cleanup-insert-state evil-stop-track-last-insertion)

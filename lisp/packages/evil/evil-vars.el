@@ -194,15 +194,25 @@ value of `indent-tabs-mode'."
   :type 'boolean
   :group 'evil)
 
-(defcustom evil-default-cursor t
+(defcustom evil-default-cursor nil
   "The default cursor.
 May be a cursor type as per `cursor-type', a color string as passed
 to `set-cursor-color', a zero-argument function for changing the
 cursor, or a list of the above.
 
-nil is interpreted as t; if you want the nil `cursor-type' (i.e.,
-you want to disable the cursor), set this variable to (list nil)."
-  :type '(set symbol (cons symbol symbol) string function)
+With nil, preserve the buffer cursor and use a bar for the frame default.
+Emacs state and buffers with a hidden cursor keep their own presentation."
+  :type 'sexp
+  :group 'evil)
+
+(defcustom evil-cursor-faces
+  '((normal . font-lock-keyword-face) (insert . success)
+    (visual . warning) (replace . error) (operator . warning)
+    (motion . font-lock-keyword-face))
+  "Faces whose foreground colors mark Evil states on the cursor.
+An explicit cursor color takes precedence.  Omit a state to use the
+frame's original color."
+  :type '(alist :key-type symbol :value-type face)
   :group 'evil)
 
 (defvar evil-force-cursor nil
