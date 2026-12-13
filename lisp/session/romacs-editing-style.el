@@ -8,6 +8,8 @@
 
 ;;; Code:
 
+(declare-function romacs-evil-defaults-enable "romacs-evil-defaults" ())
+(declare-function romacs-evil-defaults-disable "romacs-evil-defaults" ())
 (declare-function romacs-evil-agent-enable "romacs-evil-agent" (&optional preserve))
 (declare-function romacs-evil-agent-disable "romacs-evil-agent" ())
 (declare-function romacs-evil-navigation-sync "romacs-evil-navigation" ())
@@ -20,6 +22,7 @@
 (declare-function evil-normalize-keymaps "evil-core" (&optional state))
 (declare-function evil-initial-state-for-buffer "evil-core" (&optional buffer))
 (declare-function evil-change-state "evil-core" (state &optional message))
+(declare-function evil-local-mode "evil-core" (&optional arg))
 (defvar evil-state)
 (defvar evil-previous-state)
 (defvar evil-mode)
@@ -27,8 +30,10 @@
 (defvar romacs-pane-header-segments)
 (defvar evil-emacs-state-modes)
 (defvar evil-motion-state-modes)
-(defvar evil-buffer-regexps)
 (defvar evil-disable-insert-state-bindings)
+
+(with-eval-after-load 'evil (require 'romacs-evil-repeat))
+
 (defvar-keymap romacs-evil-prefix-map
   :doc "Keys shared by the modal editing styles in their navigation states.
 Rebind the prefix here to change both the active maps and the preview."
@@ -38,11 +43,9 @@ Rebind the prefix here to change both the active maps and the preview."
   '(("Enlightened (Emacs)" . emacs) ("Evil (Vim)" . vim) ("Hybrid" . hybrid))
   "Display names paired with the symbols used in init files and saved preferences.")
 
-(defconst romacs-editing-style--landing '("\\`\\*Romacs\\*\\'")
-  "Disable Evil on the landing screen, which has its own Space command.")
-
 (defvar romacs-editing-style--saved nil
-  "Previous Evil mode, insert option, added Emacs modes, echo and Motion modes.
+  "Previous Evil mode, insert option, added Emacs modes, echo and Motion modes,
+then the buffers that ran Evil locally while global Evil was off.
 Non-nil also activates the Romacs leader in Evil's minor mode maps.")
 
 (defvar-local romacs-editing-style--prior-state nil)
@@ -51,6 +54,31 @@ Non-nil also activates the Romacs leader in Evil's minor mode maps.")
   "Leave future state changes under the user's control."
   (kill-local-variable 'romacs-editing-style--prior-state)
   (remove-hook 'evil-emacs-state-exit-hook #'romacs-editing-style--forget-state t))
+
+(defun romacs-editing-style--local-states (buffers)
+  "Return (BUFFER STATE PREVIOUS POINT) for live BUFFERS that run Evil."
+  (let (states)
+    (dolist (buffer buffers (nreverse states))
+      (when (buffer-live-p buffer)
+        (with-current-buffer buffer
+          (when (bound-and-true-p evil-local-mode)
+            (push (list buffer evil-state evil-previous-state (point)) states)))))))
+
+(defun romacs-editing-style--resume-states (states)
+  "Run Evil in each live buffer of STATES with its saved states and point.
+Toggling global Evil resets or ends them, moving point out of Insert."
+  (pcase-dolist (`(,buffer ,state ,previous ,point) states)
+    (when (buffer-live-p buffer)
+      (with-current-buffer buffer
+        (unless evil-local-mode (evil-local-mode 1))
+        (evil-change-state state)
+        (setq evil-previous-state previous)
+        (goto-char point)))))
+
+(defun romacs-editing-style--toggle-evil (arg states)
+  "Call `evil-mode' with ARG, then resume STATES even if that fails."
+  (unwind-protect (evil-mode arg)
+    (romacs-editing-style--resume-states states)))
 
 (defun romacs-editing-style--update-buffers (modes)
   "Apply new Emacs-state defaults in MODES without resetting explicit states."
@@ -92,6 +120,7 @@ Non-nil also activates the Romacs leader in Evil's minor mode maps.")
 (defun romacs-editing-style--enable ()
   "Install the leader and let Romacs views keep their own bindings."
   (require 'evil)
+  (require 'romacs-evil-defaults)
   (require 'romacs-evil-leader)
   (require 'romacs-evil-views)
   (require 'romacs-evil-agent)
@@ -105,31 +134,33 @@ Non-nil also activates the Romacs leader in Evil's minor mode maps.")
                         (seq-remove #'evil-initial-state
                                     '(romacs-agent-composer-mode romacs-agent-log-mode
                                       romacs-input-mode romacs-term-mode
-                                      special-mode dired-mode)))))
-    ;; Give any buffer-specific rules in the user's init priority.
-    (add-to-list 'evil-buffer-regexps romacs-editing-style--landing t)
+                                      special-mode dired-mode))))
+         (locals (unless evil-mode (romacs-editing-style--local-states (buffer-list)))))
     (setq romacs-editing-style--saved
           (list evil-mode evil-disable-insert-state-bindings modes
-                (default-value 'evil-echo-state) evil-motion-state-modes)
+                (default-value 'evil-echo-state) evil-motion-state-modes
+                (mapcar #'car locals))
           evil-motion-state-modes (seq-difference evil-motion-state-modes motion)
           evil-emacs-state-modes (append modes evil-emacs-state-modes))
     (add-hook 'romacs-pane-header-mode-hook #'romacs-editing-style--sync-echo)
     (romacs-editing-style--sync-echo)
     (if evil-mode (romacs-editing-style--update-buffers (append modes motion))
-      (evil-mode 1)))
+      (romacs-editing-style--toggle-evil 1 locals)))
+  (romacs-evil-defaults-enable)
   (romacs-evil-views-enable romacs-evil-prefix-map)
-  (romacs-evil-agent-enable (car romacs-editing-style--saved))
+  (romacs-evil-agent-enable (or (car romacs-editing-style--saved)
+                                (nth 5 romacs-editing-style--saved)))
   (romacs-evil-navigation-sync))
 
 (defun romacs-editing-style--disable ()
   "Remove the leader and restore the settings Romacs took over."
   (when romacs-editing-style--saved
-    (pcase-let ((`(,active ,insert ,modes ,echo ,motion) romacs-editing-style--saved))
+    (pcase-let ((`(,active ,insert ,modes ,echo ,motion ,locals) romacs-editing-style--saved))
+      (romacs-evil-defaults-disable)
       (romacs-evil-views-disable)
       (remove-hook 'romacs-pane-header-mode-hook #'romacs-editing-style--sync-echo)
       (when echo (setq-default evil-echo-state echo))
-      (setq romacs-editing-style--saved nil
-            evil-buffer-regexps (delq romacs-editing-style--landing evil-buffer-regexps))
+      (setq romacs-editing-style--saved nil)
       (romacs-evil-navigation-sync)
       (dolist (mode modes)
         (setq evil-emacs-state-modes (remq mode evil-emacs-state-modes)))
@@ -142,7 +173,8 @@ Non-nil also activates the Romacs leader in Evil's minor mode maps.")
               (add-to-list 'evil-motion-state-modes mode))))
         (romacs-evil-agent-disable)
         (if active (romacs-editing-style--restore-buffers (append modes removed))
-          (evil-mode -1)))
+          (romacs-editing-style--toggle-evil
+           -1 (romacs-editing-style--local-states locals))))
       (setopt evil-disable-insert-state-bindings insert))))
 
 (defun romacs-editing-style--set (symbol style)
@@ -217,16 +249,24 @@ session or `romacs-save-editing-style' to persist a default."
 
 ;;;###autoload
 (defun romacs-save-editing-style (style)
-  "Switch to editing STYLE immediately and persist it in `user-emacs-directory'.
-Restore the previous selection if writing fails; never edit user init."
+  "Switch to editing STYLE and persist it in `user-emacs-directory'.
+With a modal style live, write first: a failed write changes nothing
+live.  Otherwise activate first and undo it if the write fails.
+Never edit user init.  Return STYLE."
   (interactive (list (romacs-editing-style--choose)))
-  (let ((previous romacs-editing-style))
-    (romacs-set-editing-style style)
-    (condition-case err (romacs-editing-style--write style)
-      ((error quit)
-       (ignore-errors (romacs-set-editing-style previous))
-       (signal (car err) (cdr err))))
-    style))
+  (unless (rassq style romacs-editing-style-names)
+    (user-error "Unknown editing style %S" style))
+  (if romacs-editing-style--saved
+      (progn (romacs-editing-style--write style)
+             (romacs-set-editing-style style))
+    (let ((previous romacs-editing-style))
+      (romacs-set-editing-style style)
+      (condition-case err (romacs-editing-style--write style)
+        ((error quit)
+         (ignore-errors (romacs-editing-style--disable))
+         (set-default 'romacs-editing-style previous)
+         (signal (car err) (cdr err))))))
+  style)
 
 (defun romacs-editing-style-load-default ()
   "Load the persisted default into `romacs-editing-style' unless `-Q' is active.
