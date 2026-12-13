@@ -180,6 +180,23 @@ the requests in `pending' wait on the user.  Nothing reaches an agent."
       (romacs-evil-agent-tests--at chat "Allow")
       (should (eq (key-binding "y") 'romacs-agent-log-allow)))))
 
+(ert-deftest romacs-evil-agent-style-exit-keeps-counted-insert-in-composer ()
+  (romacs-evil-agent-tests--with-style
+    (romacs-evil-agent-tests--with-fake-agent
+      (save-window-excursion
+        (let* ((chat (romacs-evil-agent-tests--chat t))
+               (comp (romacs-agent-composer-buffer chat)))
+          (push chat buffers)
+          (switch-to-buffer comp)
+          (evil-normal-state)
+          (execute-kbd-macro "3iX")
+          (with-temp-buffer
+            (switch-to-buffer (current-buffer))
+            (romacs-set-editing-style 'emacs)
+            (should (equal (buffer-string) "")))
+          (should (equal (with-current-buffer comp (buffer-string)) "X"))
+          (should-not actions))))))
+
 (ert-deftest romacs-evil-agent-composer-opens-in-insert-with-chat-keys ()
   (romacs-evil-agent-tests--with-style
     (cl-letf (((symbol-function 'romacs-input-fit) #'ignore))

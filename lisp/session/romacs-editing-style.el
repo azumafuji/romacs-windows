@@ -22,13 +22,12 @@
 (declare-function evil-normalize-keymaps "evil-core" (&optional state))
 (declare-function evil-initial-state-for-buffer "evil-core" (&optional buffer))
 (declare-function evil-change-state "evil-core" (state &optional message))
-(declare-function evil-local-mode "evil-core" (&optional arg))
-(declare-function evil-visual-type "evil-states" (&optional selection))
-(declare-function evil-visual-make-selection "evil-states" (mark point &optional type message))
 (defvar evil-state)
 (defvar evil-previous-state)
-(defvar evil-visual-mark)
-(defvar evil-visual-point)
+(defvar evil-insert-count)
+(defvar evil-insert-vcount)
+(defvar evil-insert-state-exit-hook)
+(defvar evil-replace-state-exit-hook)
 (defvar evil-mode)
 (defvar evil-echo-state)
 (defvar romacs-pane-header-segments)
@@ -59,38 +58,30 @@ Non-nil also activates the Romacs leader in Evil's minor mode maps.")
   (kill-local-variable 'romacs-editing-style--prior-state)
   (remove-hook 'evil-emacs-state-exit-hook #'romacs-editing-style--forget-state t))
 
-(defun romacs-editing-style--local-states (buffers)
-  "Return (BUFFER STATE PREVIOUS POINT VISUAL) for live BUFFERS that run Evil.
-VISUAL is (TYPE MARK POINT) of a Visual selection, else nil."
-  (let (states)
-    (dolist (buffer buffers (nreverse states))
-      (when (buffer-live-p buffer)
-        (with-current-buffer buffer
-          (when (bound-and-true-p evil-local-mode)
-            (push (list buffer evil-state evil-previous-state (point)
-                        (and (eq evil-state 'visual)
-                             (list (evil-visual-type) (marker-position evil-visual-mark)
-                                   (marker-position evil-visual-point))))
-                  states)))))))
+(defun romacs-editing-style--local-buffers ()
+  "Return the buffers that already run Evil independently."
+  (seq-filter (lambda (buffer)
+                (buffer-local-value 'evil-local-mode buffer))
+              (buffer-list)))
 
-(defun romacs-editing-style--resume-states (states)
-  "Run Evil in each live buffer of STATES with its saved states and point.
-`evil-mode' resets or ends them, so Insert moves point and Visual drops
-its selection."
-  (pcase-dolist (`(,buffer ,state ,previous ,point ,visual) states)
-    (when (buffer-live-p buffer)
-      (with-current-buffer buffer
-        (unless evil-local-mode (evil-local-mode 1))
-        (pcase visual
-          (`(,type ,visual-mark ,visual-point)
-           (evil-visual-make-selection visual-mark visual-point type))
-          (_ (evil-change-state state) (goto-char point)))
-        (setq evil-previous-state previous)))))
+(defun romacs-editing-style--toggle-evil (arg locals)
+  "Toggle global Evil with ARG without exiting any state in LOCALS.
+Globalized modes initialize every buffer on entry and disable every
+local instance on exit.  Skip those calls for user-owned instances."
+  (if (null locals)
+      (evil-mode arg)
+    (let ((target (if (> arg 0) 'evil-initialize 'evil-local-mode))
+          (skip (lambda (&optional _arg)
+                  (when (memq (current-buffer) locals)
+                    (evil-normalize-keymaps)
+                    t))))
+      (advice-add target :before-until skip)
+      (unwind-protect (evil-mode arg)
+        (advice-remove target skip)))))
 
-(defun romacs-editing-style--toggle-evil (arg states)
-  "Call `evil-mode' with ARG, then resume STATES even if that fails."
-  (unwind-protect (evil-mode arg)
-    (romacs-editing-style--resume-states states)))
+(defun romacs-editing-style--cancel-insert ()
+  "Keep typed text without replaying it into the selected window."
+  (setq evil-insert-count nil evil-insert-vcount nil))
 
 (defun romacs-editing-style--update-buffers (modes)
   "Apply new Emacs-state defaults in MODES without resetting explicit states."
@@ -147,11 +138,11 @@ its selection."
                                     '(romacs-agent-composer-mode romacs-agent-log-mode
                                       romacs-input-mode romacs-term-mode
                                       special-mode dired-mode))))
-         (locals (unless evil-mode (romacs-editing-style--local-states (buffer-list)))))
+         (locals (unless evil-mode (romacs-editing-style--local-buffers))))
     (setq romacs-editing-style--saved
           (list evil-mode evil-disable-insert-state-bindings modes
                 (default-value 'evil-echo-state) evil-motion-state-modes
-                (mapcar #'car locals))
+                locals)
           evil-motion-state-modes (seq-difference evil-motion-state-modes motion)
           evil-emacs-state-modes (append modes evil-emacs-state-modes))
     (add-hook 'romacs-pane-header-mode-hook #'romacs-editing-style--sync-echo)
@@ -167,7 +158,11 @@ its selection."
 (defun romacs-editing-style--disable ()
   "Remove the leader and restore the settings Romacs took over."
   (when romacs-editing-style--saved
-    (pcase-let ((`(,active ,insert ,modes ,echo ,motion ,locals) romacs-editing-style--saved))
+    (pcase-let ((`(,active ,insert ,modes ,echo ,motion ,locals) romacs-editing-style--saved)
+                (evil-insert-state-exit-hook
+                 (cons #'romacs-editing-style--cancel-insert evil-insert-state-exit-hook))
+                (evil-replace-state-exit-hook
+                 (cons #'romacs-editing-style--cancel-insert evil-replace-state-exit-hook)))
       (romacs-evil-defaults-disable)
       (romacs-evil-views-disable)
       (remove-hook 'romacs-pane-header-mode-hook #'romacs-editing-style--sync-echo)
@@ -185,8 +180,7 @@ its selection."
               (add-to-list 'evil-motion-state-modes mode))))
         (romacs-evil-agent-disable)
         (if active (romacs-editing-style--restore-buffers (append modes removed))
-          (romacs-editing-style--toggle-evil
-           -1 (romacs-editing-style--local-states locals))))
+          (romacs-editing-style--toggle-evil -1 locals)))
       (setopt evil-disable-insert-state-bindings insert))))
 
 (defun romacs-editing-style--set (symbol style)
