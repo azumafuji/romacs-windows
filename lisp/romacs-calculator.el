@@ -59,7 +59,10 @@ Accept numbers, parentheses and the operators +, -, *, /, %, and ^."
       (unless (numberp (car calculator-stack)) (user-error "Incomplete expression"))
       (calculator-reduce-stack 0)
       (when (cdr calculator-stack) (user-error "Unmatched opening parenthesis"))
-      (format "%.15g" (car calculator-stack)))))
+      (let ((value (car calculator-stack)))
+        (if (and (< (abs value) 1.0e+INF) (= value (truncate value)))
+            (format "%.0f" value)
+          (format "%.15g" value))))))
 
 (provide 'romacs-calculator)
 ;;; romacs-calculator.el ends here

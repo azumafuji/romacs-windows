@@ -731,6 +731,8 @@ in insert state."
           (let ((hippie-expand-try-functions-list
                  '(try-expand-line try-expand-line-all-buffers)))
             (hippie-expand arg))
+        (when (save-excursion (skip-chars-backward " \t") (bolp))
+          (user-error "Type part of a line to complete it"))
         (require 'dabbrev)
         (let ((dabbrev-abbrev-char-regexp ".")
               (dabbrev-abbrev-skip-leading-regexp "[ \t]"))

@@ -39,10 +39,36 @@
                      ("(+ 1 2)" . "3") ("\"text\"" . "text")))
     (should (equal (evil--eval-expr (car example)) (cdr example)))))
 
+(ert-deftest romacs-evil-expression-register-reads-the-entire-input ()
+  (save-window-excursion
+    (dolist (case '(("(1- 2) * 3" . "-3") ("(1- 2)" . "1")
+                    ("(1+2)*3" . "9") ("(1- (+ 1 4))" . "4")
+                    ("( 1- 2)" . "1") ("2^60" . "1152921504606846976")
+                    ("1000000000000000+1" . "1000000000000001")))
+      (with-temp-buffer
+        (switch-to-buffer (current-buffer))
+        (text-mode)
+        (evil-local-mode 1)
+        (evil-insert-state)
+        (let (evil-last-=-register-input)
+          (execute-kbd-macro (vconcat (kbd "C-r =") (car case) [return])))
+        (should (equal (buffer-string) (cdr case)))))))
+
+(ert-deftest romacs-evil-line-completion-stays-on-its-line ()
+  (save-window-excursion
+    (with-temp-buffer
+      (switch-to-buffer (current-buffer))
+      (text-mode)
+      (evil-local-mode 1)
+      (insert "one\ntwo\none\n")
+      (evil-insert-state)
+      (should-error (execute-kbd-macro (kbd "C-x C-n")) :type 'user-error)
+      (should (equal (buffer-string) "one\ntwo\none\n")))))
+
 (ert-deftest romacs-evil-arithmetic-leaves-calculator-alone ()
   (require 'calculator)
   (let ((calculator-stack '(42)) (calculator-last-opXY '(+ 1 2)))
-    (dolist (input '("1 2" "1+2)" "1+(2" "1+" "1*foo"))
+    (dolist (input '("1 2" "(1+2" "1+2)" "1+(2" "1+" "1*foo"))
       (should-error (evil--eval-expr input) :type 'user-error))
     (should (equal "10" (evil--eval-expr "2*(2+3)")))
     (should (equal calculator-stack '(42)))

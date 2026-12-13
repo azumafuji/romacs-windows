@@ -1936,18 +1936,23 @@ or a marker object pointing nowhere."
 (defun evil--eval-expr (input)
   "Eval INPUT and return stringified result, if of a suitable type.
 Use Calc or Calculator for arithmetic.  Keep Lisp forms like (1- 2)."
-  (let* ((calcable-p
-          (or (string-match-p (rx bos (* space) (or digit (any "+.-"))) input)
-              (and (string-match-p (rx bos (* space) (+ "(" (* space))
-                                       (? (any "+-")) (or digit ".")) input)
-                   (not (string-match-p (rx bos (* space) "(1" (any "+-") space)
-                                        input)))))
+  (let* ((number (string-match-p (rx bos (* space) (or digit (any "+.-"))) input))
+         (lisp (unless number
+                 (condition-case nil (read-from-string input)
+                   (end-of-file (user-error "Incomplete expression")))))
+         ;; (1- 2) is Lisp, but (1- 2) * 3 is arithmetic.
+         (call (and (memq (car-safe (car lisp)) '(1+ 1-))
+                    (not (string-match-p (rx (not space)) input (cdr lisp)))))
+         (calcable-p (or number
+                         (and (not call)
+                              (string-match-p (rx bos (* space) (+ "(" (* space))
+                                                  (? (any "+-")) (or digit ".")) input))))
          (result (if calcable-p
                      (let ((calc-multiplication-has-precedence nil))
                        (if (fboundp 'calc-eval) (calc-eval input)
                          (require 'romacs-calculator)
                          (romacs-calculator-eval input)))
-                   (eval (car (read-from-string input)) t))))
+                   (eval (car lisp) t))))
     (cond
      ((stringp result) result)
      ((or (numberp result) (symbolp result))
