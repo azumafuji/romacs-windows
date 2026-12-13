@@ -542,6 +542,22 @@ as it is: a rebuild would close the columns."
         (should romacs-org-chrome-mode)
         (should-not (cl-some #'overlay-buffer old))))))
 
+(ert-deftest romacs-org-chrome-indirect-mode-change-keeps-base-overlays ()
+  "Changing mode in a clone must only remove that clone's decorations."
+  (require 'romacs-org-chrome)
+  (romacs-org-modern-tests--with-mode t
+    (romacs-org-modern-tests--in-org
+      (let ((base (current-buffer))
+            (title (car romacs-org-chrome--title-overlays))
+            (clone (clone-indirect-buffer nil nil)))
+        (unwind-protect
+            (with-current-buffer clone
+              (fundamental-mode)
+              (should (eq (overlay-buffer title) base))
+              (should-not (cl-some (lambda (ov) (overlay-get ov 'romacs-org-chrome))
+                                   (overlays-in (point-min) (point-max)))))
+          (kill-buffer clone))))))
+
 (ert-deftest romacs-org-chrome-narrowed-refresh-keeps-whole-document ()
   "Refresh and cycle in a subtree without losing the rest of the chrome."
   (require 'romacs-org-chrome)

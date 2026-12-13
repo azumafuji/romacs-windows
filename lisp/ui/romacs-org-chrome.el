@@ -747,6 +747,18 @@ A structural edit also drops the cached active level-1 section."
       (set-display-table-slot buffer-display-table 4 (cdr romacs-org-chrome--saved-ellipsis)))
     (setq romacs-org-chrome--saved-ellipsis nil)))
 
+(defun romacs-org-chrome--leave ()
+  "Remove chrome before a mode change discards its buffer-local state."
+  (if (buffer-base-buffer)
+      ;; A clone has its own overlays but inherits handles to the base
+      ;; buffer's overlays, markers and timers.  Leave those alone.
+      (save-restriction
+        (widen)
+        (dolist (ov (overlays-in (point-min) (point-max)))
+          (when (overlay-get ov 'romacs-org-chrome)
+            (delete-overlay ov))))
+    (romacs-org-chrome--teardown)))
+
 (defun romacs-org-chrome--teardown ()
   "Remove all hooks, timers, markers, and overlays owned by Org chrome."
   (romacs-org-chrome--set-ellipsis nil)
@@ -755,7 +767,7 @@ A structural edit also drops the cached active level-1 section."
     (face-remap-remove-relative romacs-org-chrome--meta-remap)
     (setq romacs-org-chrome--meta-remap nil))
   (font-lock-remove-keywords nil romacs-org-chrome--polish-keywords)
-  (remove-hook 'change-major-mode-hook #'romacs-org-chrome--teardown t)
+  (remove-hook 'change-major-mode-hook #'romacs-org-chrome--leave t)
   (remove-hook 'org-cycle-hook #'romacs-org-chrome--on-cycle t)
   (remove-hook 'org-after-todo-state-change-hook #'romacs-org-chrome--on-todo-change t)
   (remove-hook 'org-checkbox-statistics-hook #'romacs-org-chrome--on-checkbox t)
@@ -787,7 +799,7 @@ A structural edit also drops the cached active level-1 section."
         (when romacs-org-chrome-study-polish
           (font-lock-add-keywords nil romacs-org-chrome--polish-keywords 'append)
           (font-lock-flush))
-        (add-hook 'change-major-mode-hook #'romacs-org-chrome--teardown nil t)
+        (add-hook 'change-major-mode-hook #'romacs-org-chrome--leave nil t)
         (add-hook 'org-cycle-hook #'romacs-org-chrome--on-cycle 90 t)
         (add-hook 'org-after-todo-state-change-hook #'romacs-org-chrome--on-todo-change nil t)
         (add-hook 'org-checkbox-statistics-hook #'romacs-org-chrome--on-checkbox nil t)
