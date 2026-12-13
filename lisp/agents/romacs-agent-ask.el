@@ -27,10 +27,9 @@
 (require 'cl-lib)
 (require 'romacs-popup)
 (require 'romacs-agent-glyphs)
+(require 'romacs-agent-core)
 
 (declare-function romacs-agent-respond "romacs-agent" (session request-id allow &optional message by))
-(declare-function romacs-agent-title "romacs-agent-core" (session))
-(declare-function romacs-agent-id "romacs-agent-core" (session))
 
 (defface romacs-agent-ask-option '((t :inherit romacs-popup-description))
   "An option of a question an agent asks.")
@@ -313,9 +312,18 @@ its :chosen too, ((QUESTION . LABELS) ...), each label as picked."
   "Put away and forget every layer of SESSION's: its turn is over, or
 its chat gone, and nothing waits for their answers."
   (dolist (buffer (buffer-list))
-    (when (eq (buffer-local-value 'romacs-agent-ask--session buffer) session)
+    (when (and session (eq (buffer-local-value 'romacs-agent-ask--session buffer) session))
       (romacs-popup-hide buffer)
       (kill-buffer buffer))))
+
+(defun romacs-agent-ask--on-event (session event)
+  "Close SESSION's layers when EVENT ends its turn or its harness, live.
+A replayed event is skipped (`romacs-agent--replaying-p')."
+  (when (and (memq (plist-get event :type) '(done exit))
+             (not (romacs-agent--replaying-p session)))
+    (romacs-agent-ask-close-all session)))
+
+(add-hook 'romacs-agent-event-functions #'romacs-agent-ask--on-event)
 
 (defun romacs-agent-ask--step (forward)
   (let ((start (point)) (step (if forward 1 -1)))

@@ -32,6 +32,7 @@
 (require 'romacs-agent-log-activity)
 (require 'romacs-agent-log-attach)
 (require 'romacs-agent-composer)
+(require 'romacs-agent-ask)
 (require 'romacs-markdown)
 (require 'romacs-markdown-code)
 
@@ -102,6 +103,7 @@ or ended, a line of its output, a message ended."
         (id romacs-agent-log--session-id))
     (when (eq (gethash id chats) (current-buffer))
       (remhash id chats)
+      (romacs-agent-ask-close-all romacs-agent-log--session)
       (romacs-agent-log-source-close romacs-agent-log--source id))))
 
 (defun romacs-agent-log-close-chat (id &optional source)
