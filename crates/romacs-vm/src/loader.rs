@@ -9,6 +9,8 @@ mod cookie;
 mod history;
 pub(crate) mod toplevel;
 mod forms;
+mod file;
+use file::OpenFile;
 use toplevel::eval_toplevel;
 /// What a readevalloop sets for its forms, as it was: `Vm::enter_regime`.
 #[derive(romacs_snapshot::Snapshot)]
@@ -635,7 +637,7 @@ impl Vm {
     /// The values a load binds, for `bind_named`: FILE, and what later fills in.
     fn load_values(&mut self, file: &str) -> Result<RootFrame> {
         let file = self.literal(&Form::String(file.to_owned()))?;
-        Ok(self.root_frame(&[Value::NIL, Value::TRUE, file, Value::NIL, Value::NIL, Value::NIL, Value::NIL]))
+        Ok(self.root_frame(&[Value::NIL, Value::TRUE, file, Value::NIL, Value::NIL, Value::NIL]))
     }
     /// `loadhist_initialize` (lread.c:1031): `load` binds `current-load-list` to
     /// (FILE), so `LOADHIST_ATTACH` conses this file's definitions before its name
@@ -794,8 +796,6 @@ const LOAD_FILE: usize = 2;
 const LOAD_SHORTHANDS: usize = 3;
 const LOAD_DYNVARS: usize = 4;
 const LOAD_HISTORY: usize = 5;
-/// What the after-load call returns: its value goes nowhere.
-const LOAD_SCRATCH: usize = 6;
 
 /// Whether `load_primitive` runs P.
 pub(crate) fn loads(p: Primitive) -> bool {
@@ -873,103 +873,11 @@ pub(crate) fn load_discarding<'b>(m: &mut Mx<'_, 'b, Vm>, gc: Gc<'_, 'b>, path: 
 /// detached scope of the macro record: what it expands is no part of a
 /// compile that triggered it.
 fn load_file<'b>(m: &mut Mx<'_, 'b, Vm>, mut gc: Gc<'_, 'b>, path: &Path, compiled: bool, explicit: bool, out: Out<'_>) -> Result<()> {
-    let (named, path) = m.leaf(path, Vm::admitted_load)?;
-    let (artifact, source) = m.leaf((path.as_path(), compiled), Vm::load_input)?;
-    let (values, scope) = m.leaf(named.as_str(), |vm, named| Ok::<_, String>((vm.load_values(named)?, vm.open_detached_scope())))?;
-    let result = match artifact {
-        Some(artifact) => load_compiled(m, gc.by_ref(), &named, &path, artifact, &values, out),
-        None => load_source(m, gc.by_ref(), (&named, &path), (source, explicit), &values, out),
-    };
-    m.leaf((values, scope), |vm, (values, scope)| {
-        vm.close_scope(scope);
-        vm.drop_frame(values);
-    });
-    result
+    let (file, input) = OpenFile::enter(m, gc.by_ref(), path, compiled, explicit)?;
+    let result = forms::run(m, gc.by_ref(), &file.path, input, file.history, out);
+    file.leave(m, gc, result)
 }
-/// Each public variable binds as a `let` does, in pinned GNU's order: Fload's
-/// `lexical-binding` (lread.c:1323), selected by the file header; then its
-/// `lread--unescaped-character-literals`, then `load-with-code-conversion`'s
-/// `load-in-progress` (held over the after-load forms) and file names, then
-/// readevalloop's. GNU's bindings of the reading buffer (`standard-input`,
-/// `eval-buffer-list`) have no counterpart: VM2 reads the file's bytes.
-fn load_source<'b>(m: &mut Mx<'_, 'b, Vm>, mut gc: Gc<'_, 'b>, (named, path): (&str, &Path), (source, explicit): (Vec<u8>, bool), values: &RootFrame, out: Out<'_>) -> Result<()> {
-    file_shorthands(m, gc.by_ref(), &source, (values, LOAD_SHORTHANDS))?;
-    let (outer, history_slot) = m.leaf((), |vm, ()| (vm.mutator.dynamic.len(), vm.slot("current-load-list")));
-    let lexical = cookie::lexical(&source).unwrap_or(false);
-    let inner = match bind_source_load(m, gc.by_ref(), values, lexical) {
-        Ok(inner) => inner,
-        Err(error) => {
-            crate::threaded::unwind_to(m, gc, outer);
-            return Err(error);
-        }
-    };
-    m.leaf((path, explicit, lexical), |vm, (path, explicit, lexical)| vm.enter_source_regime(path, explicit, !lexical));
-    let evaluated = forms::run(m, gc.by_ref(), path, forms::Input::Source(source), history_slot, out);
-    m.leaf((), |vm, ()| vm.leave_regime());
-    let result = leave_bindings(m, gc.by_ref(), inner, evaluated);
-    // lread.c:1538: the eval-after-load forms for this file. The file stays among
-    // the loads in progress until they finish, as GNU's unwind keeps it.
-    let result = result.and_then(|()| after_load(m, gc.by_ref(), named, (values, LOAD_SCRATCH)));
-    let result = leave_bindings(m, gc.by_ref(), outer, result);
-    m.leaf((), |vm, ()| { vm.loader.active.pop(); });
-    result
-}
-fn bind_source_load<'b>(m: &mut Mx<'_, 'b, Vm>, mut gc: Gc<'_, 'b>, values: &RootFrame, lexical: bool) -> Result<usize> {
-    // Before the first buffer, the default is already lexical. Avoid
-    // materialising *scratch* solely to shadow that default with itself.
-    if !lexical || m.leaf((), |vm, ()| vm.buffer_cell() != Value::NIL || vm.loader.in_artifact > 0) {
-        bind_named(m, gc.by_ref(), values, &[("lexical-binding", if lexical { LOAD_T } else { LOAD_NIL })])?;
-    }
-    bind_named(m, gc.by_ref(), values, &[("lread--unescaped-character-literals", LOAD_NIL), ("load-in-progress", LOAD_T)])?;
-    let inner = m.leaf((), |vm, ()| vm.mutator.dynamic.len());
-    m.leaf(values, Vm::load_history_values)?;
-    bind_named(m, gc, values, &[("inhibit-file-name-operation", LOAD_NIL), ("load-file-name", LOAD_FILE), ("load-true-file-name", LOAD_FILE),
-        ("read-symbol-shorthands", LOAD_SHORTHANDS), ("macroexp--dynvars", LOAD_DYNVARS), ("current-load-list", LOAD_HISTORY)])?;
-    Ok(inner)
-}
-/// GNU's load of a compiled file (lread.c Fload with `compiled`), running
-/// COMPILED's units in order. NAMED is the file's name as openp found it, PATH
-/// its resolved one. Its bindings are Fload's, in its order: the loads in
-/// progress, `lexical-binding` nil (the variable; each unit keeps the dialect it
-/// was compiled in), the unescaped-literal list, the file names,
-/// `load-in-progress`, then readevalloop's `current-load-list` and
-/// `macroexp--dynvars`. All of them unwind before the file's after-load forms run
-/// (lread.c:1536), where a source load keeps them (`load-with-code-conversion`).
-fn load_compiled<'b>(m: &mut Mx<'_, 'b, Vm>, mut gc: Gc<'_, 'b>, named: &str, path: &Path, compiled: crate::compiled_lisp::Compiled, values: &RootFrame, out: Out<'_>) -> Result<()> {
-    let (outer, history_slot) = m.leaf(path, |vm, path| {
-        vm.loader.active.push(path.to_owned());
-        (vm.mutator.dynamic.len(), vm.slot("current-load-list"))
-    });
-    if let Err(error) = bind_compiled_load(m, gc.by_ref(), values) {
-        crate::threaded::unwind_to(m, gc, outer);
-        m.leaf((), |vm, ()| { vm.loader.active.pop(); });
-        return Err(error);
-    }
-    // An `.elc' carries no `(defvar X)' for readevalloop to see.
-    let slots = m.leaf((path, &compiled), |vm, (path, compiled)| {
-        let step_file = vm.loader.file_index(path);
-        vm.loader.compiled.push((step_file, compiled.artifact.clone()));
-        vm.loader.in_artifact += 1;
-        vm.enter_file_specials();
-        vm.compiled_slots(compiled)
-    });
-    let evaluated = forms::run(m, gc.by_ref(), path, forms::Input::Compiled(Box::new(compiled), slots), history_slot, out);
-    m.leaf((), |vm, ()| {
-        vm.loader.in_artifact -= 1;
-        vm.leave_file_specials();
-    });
-    let result = leave_bindings(m, gc.by_ref(), outer, evaluated);
-    m.leaf((), |vm, ()| { vm.loader.active.pop(); });
-    result?;
-    after_load(m, gc, named, (values, LOAD_SCRATCH))
-}
-fn bind_compiled_load<'b>(m: &mut Mx<'_, 'b, Vm>, mut gc: Gc<'_, 'b>, values: &RootFrame) -> Result<()> {
-    bind_named(m, gc.by_ref(), values, &[("lexical-binding", LOAD_NIL), ("lread--unescaped-character-literals", LOAD_NIL),
-        ("load-file-name", LOAD_FILE), ("load-true-file-name", LOAD_FILE), ("inhibit-file-name-operation", LOAD_NIL),
-        ("load-in-progress", LOAD_T)])?;
-    m.leaf(values, Vm::load_history_values)?;
-    bind_named(m, gc, values, &[("current-load-list", LOAD_HISTORY), ("macroexp--dynvars", LOAD_DYNVARS)])
-}
+
 /// A form's entry has a single owner, as `eval`'s does: its code goes as it
 /// returns. The definitions and closures it made stay while reachable; only those
 /// count toward a code collection.
@@ -978,7 +886,7 @@ fn finished_form(vm: &mut Vm, (entry, out): (usize, Out<'_>), outcome: Result<Va
     stored(vm, out, outcome)
 }
 /// lread.c:1538: the eval-after-load forms for the file NAMED.
-fn after_load<'b>(m: &mut Mx<'_, 'b, Vm>, gc: Gc<'_, 'b>, named: &str, scratch: Out<'_>) -> Result<()> {
+fn after_load<'b>(m: &mut Mx<'_, 'b, Vm>, gc: Gc<'_, 'b>, named: &str) -> Result<()> {
     let hooked = m.leaf((), |vm, ()| {
         let hook_slot = vm.slot("do-after-load-evaluation");
         let hook = vm.slots[hook_slot].function;
@@ -992,9 +900,9 @@ fn after_load<'b>(m: &mut Mx<'_, 'b, Vm>, gc: Gc<'_, 'b>, named: &str, scratch: 
         let name = vm.literal(&Form::String(named.to_owned()))?;
         let tail = vm.alloc_cons(name, Value::NIL);
         let call = vm.alloc_cons(head, tail);
-        Ok::<_, String>(vm.root_frame(&[call]))
+        Ok::<_, String>(vm.root_frame(&[call, Value::NIL]))
     })?;
-    let evaluated = eval_toplevel(m, gc, (&call, 0), false, scratch);
+    let evaluated = eval_toplevel(m, gc, (&call, 0), false, (&call, 1));
     m.leaf(call, Vm::drop_frame);
     evaluated
 }
