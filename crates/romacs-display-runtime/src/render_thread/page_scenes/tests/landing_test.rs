@@ -16,14 +16,18 @@ fn cell() -> Size {
 }
 
 fn geometry_of() -> Geometry {
-    geometry(view(), cell()).expect("a landing fits")
+    geometry(view(), cell(), false).expect("a landing fits")
 }
 
 /// The scene after SECONDS of motion under POLICY.
 fn scene_at(g: &Geometry, policy: Policy, seconds: f64) -> Scene {
+    scene_with(g, policy, seconds, LogoColours::default())
+}
+
+fn scene_with(g: &Geometry, policy: Policy, seconds: f64, colours: LogoColours) -> Scene {
     Scene::new(SceneId(1), 1)
         .tick(Duration::ZERO, true)
-        .apply(&scene(g, LogoColours::default(), policy), policy)
+        .apply(&scene(g, colours, policy), policy)
         .expect("the landing scene applies")
         .tick(Duration::from_secs_f64(seconds), true)
 }
@@ -93,9 +97,24 @@ fn the_landing_sits_where_the_braille_logo_does() {
 }
 
 #[test]
+fn ribbons_extend_the_sides_and_recolour_without_restarting_the_mark() {
+    let g = geometry(view(), cell(), true).expect("a landing fits");
+    let plain = geometry_of();
+    let centre = |g: Geometry| g.mark.center() + g.placement.origin().to_vec2();
+    assert_eq!(centre(g), centre(plain));
+    assert!(g.mark.width() > plain.mark.width());
+    let before = scene_at(&g, Policy::On, 1.0);
+    assert_eq!(surface_values(&before)[7][1], -1.0);
+    let colours = LogoColours { ribbon: Some([0x12, 0x34, 0x56]), ..Default::default() };
+    let after = before.apply(&recolour(colours, before.rev()), Policy::On).expect("recolour");
+    assert_eq!(surface_values(&after)[7][1], 0x12_34_56 as f32);
+    assert_eq!(uniform(&before, 3), uniform(&after, 3));
+}
+
+#[test]
 fn a_view_too_small_has_no_landing() {
-    assert_eq!(geometry(romacs_logo::View { cols: 4, rows: 2, cell_aspect: 0.5 }, cell()), None);
-    assert_eq!(geometry(view(), Size::new(0.0, 20.0)), None);
+    assert_eq!(geometry(romacs_logo::View { cols: 4, rows: 2, cell_aspect: 0.5 }, cell(), false), None);
+    assert_eq!(geometry(view(), Size::new(0.0, 20.0), false), None);
 }
 
 #[test]
@@ -158,7 +177,7 @@ fn the_landing_takes_the_themes_colours_and_keeps_its_motion() {
     let stock = scene_at(&g, Policy::On, 1.0);
     let key = |s: &Scene| { let k = uniform(s, 7) as u32; [k >> 16, (k >> 8) & 255, k & 255].map(|c| c as f32 / 255.0) };
     assert_eq!(uniform(&stock, 7), packed(key_light(LogoColours::default().mark)));
-    let blue = LogoColours { mark: [0x7a, 0xa2, 0xf7], word: [0x10, 0x20, 0x30] };
+    let blue = LogoColours { mark: [0x7a, 0xa2, 0xf7], word: [0x10, 0x20, 0x30], ribbon: None };
     let after = stock.apply(&recolour(blue, stock.rev()), Policy::On).expect("the recolour applies");
     let [r, g_, b] = key(&after);
     assert!(b == 1.0 && r < g_ && g_ < b, "a blue mark lights the mark blue: {:?}", key(&after));
@@ -182,7 +201,7 @@ fn the_landing_takes_the_themes_colours_and_keeps_its_motion() {
 #[test]
 fn a_refit_moves_the_scene_to_new_geometry_and_keeps_its_motion() {
     let g = geometry_of();
-    let small = geometry(romacs_logo::View { cols: 80, rows: 18, cell_aspect: 0.45 }, cell()).expect("fits");
+    let small = geometry(romacs_logo::View { cols: 80, rows: 18, cell_aspect: 0.45 }, cell(), false).expect("fits");
     let before = scene_at(&g, Policy::On, 1.0);
     let after = before.apply(&refit(&small, LogoColours::default(), before.rev()), Policy::On).expect("the refit applies");
     let revision = |s: &Scene| s.node(WORDMARK).map(|n| n.revision);
@@ -196,7 +215,7 @@ fn a_refit_moves_the_scene_to_new_geometry_and_keeps_its_motion() {
 #[test]
 fn the_shaders_compile_against_the_surface_contract() {
     validate_surface_wgsl(field_wgsl(), &[], SurfaceContract::V1).expect("field WGSL");
-    let uniforms: Vec<(String, u8)> = (0..UNIFORMS).map(|i| (format!("u{i}"), 1)).collect();
+    let uniforms: Vec<_> = surface_layout().into_iter().map(|u| (u.name, u.components)).collect();
     validate_surface_wgsl(mark_wgsl(), &uniforms, SurfaceContract::V1).expect("mark WGSL");
     assert!(field_wgsl().contains("R_SEGMENTS"));
     let (width, height) = field_size();
@@ -209,7 +228,7 @@ mod gpu {
     use super::*;
     use romacs_renderer_wgpu::image_cache::ImageCache;
     use romacs_renderer_wgpu::scene_graph::{CacheSources, ScenePass};
-    use romacs_renderer_wgpu::shader_surface::{SurfaceShaderLanguage, SurfaceUniformInit};
+    use romacs_renderer_wgpu::shader_surface::{SurfaceShaderLanguage};
     use romacs_renderer_wgpu::shader_surface_cache::ShaderSurfaceCache;
     use romacs_renderer_wgpu::WgpuGlyphAtlas;
     use std::path::{Path, PathBuf};
@@ -349,9 +368,7 @@ mod gpu {
     pub(super) fn frame(gpu: &mut Gpu, g: &Geometry, scene: &Scene, read: bool) -> Option<Picture> {
         let size = (g.mark.width().round() as u32, g.mark.height().round() as u32);
         if gpu.mark_size != Some(size) {
-            let uniforms: Vec<SurfaceUniformInit> = (0..UNIFORMS)
-                .map(|i| SurfaceUniformInit { name: format!("u{i}"), value: [0.0; 4], components: 1 })
-                .collect();
+            let uniforms = surface_layout();
             gpu.surfaces
                 .create_shader(&gpu.device, gpu.images.bind_group_layout(), gpu.images.sampler(), FORMAT,
                                MARK_SURFACE, SurfaceShaderLanguage::Wgsl, mark_wgsl(), &uniforms, size.0, size.1,
@@ -359,8 +376,8 @@ mod gpu {
                 .expect("mark surface");
             gpu.mark_size = Some(size);
         }
-        for i in 0..UNIFORMS as u8 {
-            gpu.surfaces.set_uniform(MARK_SURFACE, &format!("u{i}"), [uniform(scene, i), 0.0, 0.0, 0.0]);
+        for (i, value) in surface_values(scene).into_iter().enumerate() {
+            gpu.surfaces.set_uniform(MARK_SURFACE, &format!("u{i}"), value);
         }
         render_surfaces(&gpu.device, &gpu.queue, &mut gpu.surfaces);
         let list = list_at(g, scene);
@@ -430,6 +447,25 @@ mod gpu {
         PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("src/render_thread/page_scenes/tests/fixtures")
             .join(format!("{name}.png"))
+    }
+
+    #[test]
+    fn the_ribbons_follow_the_preview_and_stop_with_the_mark() {
+        let Some(mut gpu) = gpu(true) else {
+            eprintln!("SKIP: no software (lavapipe) Vulkan adapter");
+            return;
+        };
+        let g = geometry(view(), cell(), true).expect("a landing fits");
+        let mut at = |rgb, policy, t| {
+            let colours = LogoColours { ribbon: Some(rgb), ..Default::default() };
+            frame(&mut gpu, &g, &scene_with(&g, policy, t, colours), true).expect("a picture")
+        };
+        let teal = [0, 184, 173];
+        let still = at(teal, Policy::Reduced, 0.0);
+        assert_eq!(still.differs(&at(teal, Policy::Reduced, 30.0)), 0);
+        assert!(still.differs(&at([240, 150, 0], Policy::Reduced, 0.0)) > 1000);
+        assert!(at(teal, Policy::On, 5.0).differs(&at(teal, Policy::On, 6.0)) > 1000);
+        assert_eq!(still.at(0, 0)[3], 0);
     }
 
     /// Software frames at moments of the open and the loop: the dots, the
@@ -562,7 +598,7 @@ mod gpu {
 
         // Inside, the scene premultiplied over the page, pixel for pixel.
         let g = geometry(romacs_logo::View { cols: usize::from(cols), rows: rows as usize, cell_aspect: 9.0 / 22.0 },
-                         Size::new(9.0, 22.0)).expect("a landing fits");
+                         Size::new(9.0, 22.0), false).expect("a landing fits");
         assert_eq!(g.placement.size(), placed.size());
         let mut gpu = gpu(true).expect("the software adapter");
         let drawn = frame(&mut gpu, &g, &scene_at(&g, Policy::Reduced, 0.0), true).expect("a picture");
@@ -653,7 +689,7 @@ mod gpu {
             return;
         };
         let Some(mut gpu) = gpu(false).or_else(|| gpu(true)) else { return };
-        let g = geometry(romacs_logo::View { cols: 180, rows: 48, cell_aspect: 0.5 }, Size::new(10.0, 20.0))
+        let g = geometry(romacs_logo::View { cols: 180, rows: 48, cell_aspect: 0.5 }, Size::new(10.0, 20.0), false)
             .expect("a landing fits");
         let mut times: Vec<f64> = (0..=60).map(|i| f64::from(i) / 20.0).collect();
         times.extend((0..12).map(|i| 4.0 + f64::from(i) * 0.75));
@@ -679,26 +715,28 @@ mod gpu {
         };
         // A full-screen window of 11x26 cells at 2560x1440, the landing's
         // block all but its last rows.
-        let g = geometry(romacs_logo::View { cols: 232, rows: 50, cell_aspect: 11.0 / 26.0 }, Size::new(11.0, 26.0))
+        let g = geometry(romacs_logo::View { cols: 232, rows: 50, cell_aspect: 11.0 / 26.0 }, Size::new(11.0, 26.0), true)
             .expect("a landing fits");
         eprintln!("landing at 2560x1440: placement {:?}, mark box {:?}", g.placement.size(), g.mark.size());
+        let colours = LogoColours { ribbon: Some([0, 184, 173]), ..Default::default() };
+        let at = |t| scene_with(&g, Policy::On, t, colours);
         // Two seconds of frames first, so the GPU's clocks are up.
         for i in 0..120 {
-            frame(&mut gpu, &g, &scene_at(&g, Policy::On, 5.0 + f64::from(i) / 60.0), false);
+            frame(&mut gpu, &g, &at(5.0 + f64::from(i) / 60.0), false);
         }
         wait(&gpu.device);
         let frames = 120;
         let per_frame = (0..3).map(|batch| {
             let start = std::time::Instant::now();
             for i in 0..frames {
-                frame(&mut gpu, &g, &scene_at(&g, Policy::On, 7.0 + f64::from(batch * frames + i) / 60.0), false);
+                frame(&mut gpu, &g, &at(7.0 + f64::from(batch * frames + i) / 60.0), false);
             }
             wait(&gpu.device);
             start.elapsed().as_secs_f64() * 1e3 / f64::from(frames)
         }).fold(f64::MAX, f64::min);
         let mut pass_ns = u64::MAX;
         for i in 0..10 {
-            frame(&mut gpu, &g, &scene_at(&g, Policy::On, 8.0 + f64::from(i) / 60.0), false);
+            frame(&mut gpu, &g, &at(8.0 + f64::from(i) / 60.0), false);
             wait(&gpu.device);
             if let Some(timings) = gpu.pass.take_timings() {
                 pass_ns = pass_ns.min(timings.iter().map(|t| t.gpu_ns).sum());

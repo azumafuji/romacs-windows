@@ -22,7 +22,8 @@
 ;; which every frame the evaluator freezes carries to the display while
 ;; the window shows BUFFER, and FRAME-FN draws only still frames.
 ;;
-;; Besides (logo CELL-ASPECT EPOCH) and (working WORK EPOCH FACE BEATS),
+;; Besides (logo CELL-ASPECT EPOCH [RIBBON-FACE]) and
+;; (working WORK EPOCH FACE BEATS),
 ;; a :kind a GPU draws over the block from :start's character on:
 ;; (mark STYLE EPOCH FACE ACCENT-FACE), STYLE `glitch', `fade' or `spin';
 ;; (rule-sweep EPOCH FACE ACCENT-FACE LOOPING); (flash EPOCH FACE

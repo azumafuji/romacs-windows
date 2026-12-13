@@ -87,6 +87,9 @@ pub enum TextAnimationKind {
 pub struct LogoColours {
     pub mark: [u8; 3],
     pub word: [u8; 3],
+    /// Accent for the luminous ribbons around the mark, when requested.
+    #[serde(default)]
+    pub ribbon: Option<[u8; 3]>,
 }
 
 impl Default for LogoColours {
@@ -95,6 +98,7 @@ impl Default for LogoColours {
         let word = romacs_logo::WORDMARK_COLOUR;
         Self {
             mark: [0xd4, 0x8a, 0x20],
+            ribbon: None,
             word: [(word >> 16) as u8, (word >> 8) as u8, word as u8],
         }
     }

@@ -13,7 +13,7 @@ impl Vm {
     /// BUFFER, keyed by KEY and WINDOW.  START is the buffer position (or
     /// marker) where the block's first row begins.  MOVING is t, nil (held
     /// where it is) or `still' (motion is off: its still frame).  KIND is
-    /// (logo CELL-ASPECT EPOCH), (working WORK EPOCH FACE BEATS), or one a
+    /// (logo CELL-ASPECT EPOCH [RIBBON-FACE]), (working WORK EPOCH FACE BEATS), or one a
     /// GPU draws over the block from START's character on
     /// (`text_overlay_kind').
     /// They travel with the frame, so each frame the display shows says
@@ -74,7 +74,7 @@ impl Vm {
         }
         Ok(animations)
     }
-    /// The kind of a text animation entry, KIND: (logo CELL-ASPECT EPOCH) or
+    /// The kind of a text animation entry, KIND: (logo CELL-ASPECT EPOCH [RIBBON-FACE]) or
     /// (working WORK EPOCH FACE BEATS), its faces read as this frame
     /// freezes, so a theme switch recolours it.
     fn text_animation_kind(&mut self, kind: Value) -> Result<romacs_display_protocol::text_animation::TextAnimationKind> {
@@ -83,7 +83,7 @@ impl Vm {
         let logo = self.intern("logo");
         let working = self.intern("working");
         Ok(match self.list_values(kind)?[..] {
-            [head, cell_aspect, epoch] if head == logo => {
+            [head, cell_aspect, epoch, ref ribbon @ ..] if head == logo && ribbon.len() <= 1 => {
                 let cell_aspect = match (cell_aspect.integer_value(), self.object_if(cell_aspect)) {
                     (Some(n), _) => n as f64,
                     (None, Some(Object::Float(f))) => *f,
@@ -93,6 +93,10 @@ impl Vm {
                 let colours = romacs_display_protocol::text_animation::LogoColours {
                     mark: self.display_face("romacs-landing-mark")?.foreground,
                     word: self.display_face("romacs-landing-word")?.foreground,
+                    ribbon: ribbon.first().map(|face| {
+                        let name = self.symbol_name_of(*face).ok_or("face symbol required")?;
+                        self.display_face(&name).map(|f| f.foreground)
+                    }).transpose()?,
                 };
                 TextAnimationKind::Logo { cell_aspect, epoch: natural(epoch)?, colours }
             }

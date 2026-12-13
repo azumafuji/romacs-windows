@@ -18,6 +18,7 @@ use kurbo::{Affine, BezPath, PathEl, Rect, Shape, Size};
 use romacs_display_protocol::motion_spec::{MotionDuration, MotionSpec, TweenSpec, UnitBezier};
 use romacs_display_protocol::motion_spec::TransitionEasing;
 use romacs_display_protocol::text_animation::LogoColours;
+use romacs_renderer_wgpu::shader_surface::SurfaceUniformInit;
 use romacs_scene::diff::{Diff, Op, Rev};
 use romacs_scene::motion::{Animate, Policy, Repeat};
 use romacs_scene::node::{Color, Dim, FillRule, Kind, NodeId, NodeSpec, PathNode, ShaderNode};
@@ -27,8 +28,27 @@ use romacs_scene::prop::{Prop, Value};
 pub(crate) const MARK: NodeId = NodeId(2);
 pub(crate) const WORDMARK: NodeId = NodeId(3);
 
-/// The mark's uniforms, as the shader reads them (landing_mark.wgsl).
-pub(crate) const UNIFORMS: usize = 8;
+/// Eight surface slots. The last carries the two independently variable
+/// colours from the scene as a single vector.
+pub(super) type SurfaceValues = [[f32; 4]; 8];
+
+pub(super) fn surface_layout() -> [SurfaceUniformInit; 8] {
+    std::array::from_fn(|i| SurfaceUniformInit {
+        name: format!("u{i}"), value: [0.0; 4], components: if i == 7 { 2 } else { 1 },
+    })
+}
+
+pub(super) fn surface_values(scene: &romacs_scene::scene::Scene) -> SurfaceValues {
+    let value = |i| match scene.value(MARK, Prop::Uniform(i)) {
+        Some(Value::Num(v)) => v,
+        _ => 0.0,
+    };
+    std::array::from_fn(|i| [value(i as u8), if i == 7 { value(8) } else { 0.0 }, 0.0, 0.0])
+}
+
+fn ribbon(colours: LogoColours) -> f32 {
+    colours.ribbon.map_or(-1.0, |rgb| packed(rgb.map(|c| f32::from(c) / 255.0)))
+}
 
 /// The turn: yaw and pitch in degrees, each swinging between two values.
 const YAW: (f32, f32) = (17.0, -17.0);
@@ -52,7 +72,7 @@ pub(crate) struct Geometry {
     /// The placement within the block.
     pub placement: Rect,
     /// The mark's shader box, in placement coordinates; the mark is this box
-    /// less `margin` on every side.
+    /// less `margin` above and below, with space to the sides for ribbons.
     pub mark: Rect,
     pub margin: f64,
     /// The wordmark's box, in placement coordinates.
@@ -63,7 +83,7 @@ pub(crate) struct Geometry {
 
 /// The landing in a VIEW whose cells are CELL logical pixels, or `None`
 /// when it would be too small to draw.
-pub(crate) fn geometry(view: romacs_logo::View, cell: Size) -> Option<Geometry> {
+pub(crate) fn geometry(view: romacs_logo::View, cell: Size, ribbons: bool) -> Option<Geometry> {
     if !view.valid() || cell.width < 1.0 || cell.height < 1.0 {
         return None;
     }
@@ -77,7 +97,12 @@ pub(crate) fn geometry(view: romacs_logo::View, cell: Size) -> Option<Geometry> 
     }
     let margin = (mark.height() * MARGIN).round();
     let block = Rect::new(0.0, 0.0, view.cols as f64 * cell.width, view.rows as f64 * cell.height);
-    let shader = mark.inflate(margin, margin);
+    let sides = if ribbons {
+        (0.5 * (block.width() - mark.width())).min(mark.height() * 1.1).max(margin)
+    } else {
+        margin
+    };
+    let shader = mark.inflate(sides, margin);
     let placement = shader.union(word.inflate(2.0, RISE + 2.0)).intersect(block).expand();
     if placement.is_zero_area() {
         return None;
@@ -104,13 +129,14 @@ pub(crate) fn scene(g: &Geometry, colours: LogoColours, policy: Policy) -> Diff 
             c.height = Dim::Px(r.height() as f32);
         })
     };
-    let mut uniforms = vec![0.0; UNIFORMS];
+    let mut uniforms = vec![0.0; 9];
     uniforms[0] = YAW.0;
     uniforms[1] = PITCH.0;
     uniforms[4] = g.dot.width as f32;
     uniforms[5] = g.dot.height as f32;
     uniforms[6] = g.margin as f32;
     uniforms[7] = packed(key_light(colours.mark));
+    uniforms[8] = ribbon(colours);
     let mark = at(
         NodeSpec::new(MARK.0, Kind::Shader(ShaderNode {
             source: mark_wgsl().into(),
@@ -187,6 +213,7 @@ pub(crate) fn recolour(colours: LogoColours, scene_rev: Rev) -> Diff {
         base: scene_rev,
         ops: vec![
             set(MARK, Prop::Uniform(7), Value::Num(packed(key_light(colours.mark)))),
+            set(MARK, Prop::Uniform(8), Value::Num(ribbon(colours))),
             set(WORDMARK, Prop::Fill, Value::Color(rgb(colours.word))),
         ],
     }

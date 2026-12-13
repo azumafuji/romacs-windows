@@ -15,8 +15,9 @@
 // Uniforms (the scene node's, in order): u0 yaw and u1 pitch in degrees, u2
 // the light cycle's phase in [0, 1), u3 how far the mark has assembled in
 // [0, 1], u4 and u5 the braille dot pitch in logical pixels, u6 the margin
-// around the mark in logical pixels, u7 the key light as 0xRRGGBB (the
-// theme's `romacs-landing-mark', landing.rs key_light).  Rust prepends FIELD_HALF and
+// around the mark in logical pixels, u7.x the key light as 0xRRGGBB (the
+// theme's `romacs-landing-mark', landing.rs key_light), u7.y the ribbon
+// accent as 0xRRGGBB (-1 for a plain mark). Rust prepends FIELD_HALF and
 // MARK_HALF.  The output is straight alpha.
 
 const FIELD_RANGE: f32 = 0.35;
@@ -32,10 +33,12 @@ const BRIGHT: vec3<f32> = vec3<f32>(0.905, 0.797, 0.546);
 const FILL: vec3<f32> = vec3<f32>(0.25, 0.36, 0.62);
 const EMBER: vec3<f32> = vec3<f32>(1.0, 0.16, 0.05);
 
-// The key light, the theme's (u7, 0xRRGGBB).
-fn key_light() -> vec3<f32> {
-    let k = u32(u_u7());
+fn unpack_rgb(k: u32) -> vec3<f32> {
     return vec3<f32>(f32((k >> 16u) & 255u), f32((k >> 8u) & 255u), f32(k & 255u)) / 255.0;
+}
+
+fn key_light() -> vec3<f32> {
+    return unpack_rgb(u32(u_u7().x));
 }
 
 struct Field {
@@ -146,6 +149,43 @@ fn over(top: vec4<f32>, under: vec4<f32>) -> vec4<f32> {
     return top + under * (1.0 - top.a);
 }
 
+// A twist of fine fibres. Project the bundle into one sine grating so
+// strand count costs no extra samples. Fade the grating near crossings.
+fn fibres(y: f32, width: f32, pulse: f32, pixel: f32) -> f32 {
+    let v = y / width;
+    let edge = abs(y) - width;
+    let strands = 0.5 + 0.5 * cos(v * 31.41593);
+    let woven = strands * strands * smoothstep(7.0, 29.0, width / pixel);
+    let veil = (1.0 - smoothstep(0.5, 1.0, abs(v))) * (0.09 + 0.3 * woven);
+    let thread = 1.0 / (1.0 + pow(abs(edge) / (pixel * 1.25), 2.0));
+    let shine = 0.26 * exp(-abs(edge) * 41.0) + 0.12 * exp(-abs(edge) * 9.0);
+    return (veil + thread * 0.65 + shine) * (0.55 + pulse);
+}
+
+// The two wings draw out of the mark in opposite directions. The crest
+// carries a glint across the weave once per cycle of the existing light.
+fn ribbons(p: vec2<f32>, pixel: f32, phase: f32, extent: vec2<f32>, ink: vec3<f32>) -> vec4<f32> {
+    let x = abs(p.x);
+    let mask = smoothstep(0.32, 1.04, x) *
+        (1.0 - smoothstep(extent.x * 0.68, extent.x, x)) *
+        (1.0 - smoothstep(0.88, 1.23, abs(p.y)));
+    if mask <= 0.0 { return vec4<f32>(0.0); }
+    let time = phase * 6.2831853;
+    let a = p.x * 2.32 - 0.55 * sin(time);
+    let b = p.x * 1.8 + 0.7 * cos(time);
+    let pulse = pow(0.5 + 0.5 * cos(2.4 * x - time), 7.0);
+    let y = p.y - 0.36 * sin(a) - 0.12 * sin(b + time);
+    let z = p.y + 0.33 * sin(b) + 0.18 * cos(a - time);
+    let front = fibres(y, length(vec2<f32>(0.028, 0.28 * sin(a + 0.4))), pulse, pixel);
+    let back = fibres(z, length(vec2<f32>(0.023, 0.23 * cos(b))), 0.55 * (1.0 - pulse), pixel);
+    let hot = mix(ink, vec3<f32>(1.0), 0.55 * pulse);
+    let cool = mix(ink, BLUE, 0.78);
+    let intensity = front + back * 0.73;
+    let colour = (front * hot + back * 0.73 * cool) / max(intensity, 1e-4);
+    let alpha = mask * min(1.0, intensity);
+    return vec4<f32>(colour * alpha, alpha);
+}
+
 fn mainImage(fragCoord: vec2<f32>) -> vec4<f32> {
     let scale = max(u.iResolution.z, 1e-3);
     let size = u.iResolution.xy / scale;
@@ -175,6 +215,13 @@ fn mainImage(fragCoord: vec2<f32>) -> vec4<f32> {
     let glow = (exp(-reach / 0.045) * 0.32 + exp(-reach / 0.11) * 0.14)
         * (1.0 - smoothstep(0.12, 0.27, reach)) * breath * smoothstep(0.45, 1.0, assembled);
     var out = vec4<f32>(tone(mix(EMBER, BLUE * 0.7, near.m)) * glow, glow);
+
+    if u_u7().y >= 0.0 {
+        let accent = unpack_rgb(u32(u_u7().y));
+        let ink = accent / max(max(accent.r, max(accent.g, accent.b)), 0.4);
+        let streams = ribbons(s, pixel, phase, size / (2.0 * k), ink);
+        out = over(out, streams * smoothstep(0.08, 0.75, assembled));
+    }
 
     // Braille dots falling into the mark, column by column.
     let dots_on = 1.0 - smoothstep(0.80, 0.95, assembled);

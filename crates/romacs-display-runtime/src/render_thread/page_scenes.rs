@@ -23,14 +23,13 @@ use kurbo::{Rect, Size};
 use romacs_display_protocol::frame_glyphs::{FrameGlyph, FrameGlyphBuffer, GlyphRowRole};
 use romacs_display_protocol::text_animation::{LogoColours, TextAnimation, TextAnimationKind};
 use romacs_display_protocol::types::{FaceId, SurfaceId};
-use romacs_renderer_wgpu::shader_surface::{SurfaceShaderLanguage, SurfaceUniformInit};
+use romacs_renderer_wgpu::shader_surface::SurfaceShaderLanguage;
 use romacs_renderer_wgpu::{WgpuGlyphAtlas, WgpuRenderer};
 use romacs_scene::draw::{DrawList, Source};
 use romacs_scene::layout::{self, Measure, Measured};
 use romacs_scene::lower::{self, Resolve};
 use romacs_scene::motion::Policy;
 use romacs_scene::node::{Font, ImageSource, NodeId, SceneId, TextNode};
-use romacs_scene::prop::{Prop, Value};
 use romacs_scene::scene::Scene;
 
 /// Surfaces page scenes own come from here up, far above the ids the
@@ -113,7 +112,7 @@ pub(crate) struct PageScene {
     built: Option<Built>,
     scene: Scene,
     /// The mark's uniforms as its surface has them.
-    uniforms: Option<[f32; landing::UNIFORMS]>,
+    uniforms: Option<landing::SurfaceValues>,
     /// The mark surface's logical size, once created.
     mark_size: Option<(u32, u32)>,
     /// The list lowered this frame, to draw after the shader surfaces.
@@ -161,7 +160,7 @@ impl PageScene {
         // frame's character height Lisp sized the braille by.
         let cell_aspect = block.cell.width / block.cell.height;
         let view = romacs_logo::View { cols: animation.cols as usize, rows: animation.rows as usize, cell_aspect };
-        let Some(geometry) = landing::geometry(view, block.cell) else { self.shown = None; return };
+        let Some(geometry) = landing::geometry(view, block.cell, colours.ribbon.is_some()) else { self.shown = None; return };
         // With motion off the scene shows its targets: the still frame.
         let policy = if animation.still { Policy::Reduced } else { Policy::On };
         let built = Built { geometry, colours, policy, epoch };
@@ -204,11 +203,11 @@ impl PageScene {
         if !self.ensure_surfaces(&geometry, renderer) {
             return;
         }
-        let uniforms = self.mark_uniforms();
+        let uniforms = landing::surface_values(&self.scene);
         if self.uniforms != Some(uniforms) {
             for (i, value) in uniforms.iter().enumerate() {
                 if self.uniforms.is_none_or(|u| u[i] != *value) {
-                    renderer.set_surface_uniform(self.surfaces.mark, &format!("u{i}"), [*value, 0.0, 0.0, 0.0]);
+                    renderer.set_surface_uniform(self.surfaces.mark, &format!("u{i}"), *value);
                 }
             }
         }
@@ -283,9 +282,7 @@ impl PageScene {
             self.mark_size = Some(size);
             return true;
         }
-        let uniforms: Vec<SurfaceUniformInit> = (0..landing::UNIFORMS)
-            .map(|i| SurfaceUniformInit { name: format!("u{i}"), value: [0.0; 4], components: 1 })
-            .collect();
+        let uniforms = landing::surface_layout();
         let created = renderer.create_shader_surface(mark, SurfaceShaderLanguage::Wgsl, landing::mark_wgsl(),
                                                       &uniforms, size.0, size.1, false, None,
                                                       Some(field), false);
@@ -301,13 +298,6 @@ impl PageScene {
                 false
             }
         }
-    }
-
-    fn mark_uniforms(&self) -> [f32; landing::UNIFORMS] {
-        std::array::from_fn(|i| match self.scene.value(landing::MARK, Prop::Uniform(i as u8)) {
-            Some(Value::Num(v)) => v,
-            _ => 0.0,
-        })
     }
 }
 
