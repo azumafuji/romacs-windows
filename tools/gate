@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build and test the surviving VM2 workspace as one job.
+"""Build and test the Romacs workspace as one job.
 
     python3 tools/gate --lane nocore full
     tools/gate focused 'EXPR'
@@ -8,18 +8,15 @@
     tools/gate build
     tools/gate reuse RUN_DIR [full|focused|changed [EXPR]]
 
-Full covers surviving workspace test targets and the declared feature suites.
+Full covers all workspace tests, including the GNU oracle and declared feature suites.
 Declare a feature-dependent test binary in tools/lib/feature_tests.txt as
 PKG/FEATURE BINARY_ID  # reason, using the exact Nextest binary ID.
 Feature suites keep the run's filter and build in a sibling target directory.
 All gate targets build nonincrementally (`CARGO_INCREMENTAL=0`), so declared
 cost and codegen tests run directly in the default suites without a second build.
-All workspace suites, including VM2 oracle tests, remain included.
-A gate-owned nextest config avoids retired editor filters and setup scripts.
-VM2 and support tests run beside a disjoint display suite. Full runs with at
+VM and support tests run beside a disjoint display suite. Full runs with at
 least four VM workers lend two to batch work in the display suite, keeping
-the graphics limit and total worker count unchanged. No editor binary,
-compiled Lisp runtime, bootstrap image or bytecode overlay is provisioned.
+the graphics limit and total worker count unchanged.
 Frozen tracked and untracked inputs are mirrored into a persistent source of
 the lane group's, without touching the worktree or index. The job runs
 here, in a systemd scope capped at --mem, under its deadline, holding the
@@ -102,9 +99,9 @@ def workspace_suites(metadata):
     members = set(metadata['workspace_members'])
     packages = {p['name'] for p in metadata['packages'] if p['id'] in members}
     if len(packages) != len(members) or 'romacs-vm' not in packages:
-        raise ValueError('invalid VM2 workspace inventory')
+        raise ValueError('invalid Romacs workspace inventory')
     return {suite: sorted(names) for suite, names in (
-        ('vm2', packages - DISPLAY_PACKAGES), ('display', packages & DISPLAY_PACKAGES)) if names}
+        ('vm', packages - DISPLAY_PACKAGES), ('display', packages & DISPLAY_PACKAGES)) if names}
 
 
 BUILD_PREFIXES = ('CARGO_', 'RUST', 'ROMACS_', 'ROMACS_', 'EMACS', 'LC_',
@@ -582,9 +579,9 @@ BATCH = (
 
 def full_workers(threads, expr, repeat):
     """Lend VM slots to batch work, retaining at least two for VM tests."""
-    if expr != 'all()' or repeat != 1 or threads.get('vm2', 0) < 4:
+    if expr != 'all()' or repeat != 1 or threads.get('vm', 0) < 4:
         return threads
-    return {'vm2': threads['vm2'] - 2, 'display': threads['display'] + 2}
+    return {'vm': threads['vm'] - 2, 'display': threads['display'] + 2}
 
 
 def display_group(limit):
@@ -696,7 +693,7 @@ def run_feature_suites(src, run_dir, scratch, plan, expr, target, threads, suite
     for index, (feature, binaries) in enumerate(plan.items(), start=1):
         suite = 'feature-' + feature.replace('/', '+', 1)
         home = scratch / f'f{index}'  # Leave room for Unix socket paths under TMPDIR.
-        workers = min(threads['display' if binary.split('::', 1)[0] in DISPLAY_PACKAGES else 'vm2']
+        workers = min(threads['display' if binary.split('::', 1)[0] in DISPLAY_PACKAGES else 'vm']
                       for binary in binaries)
         commands = feature_commands(feature, binaries, expr, flags, nextest, workers, repeat)
         result = run_feature_suite(src, run_dir, home, suite, binaries, commands,
@@ -1047,7 +1044,7 @@ def inner(args):
             sync(root, src)
         if not build_only:
             provision_fixtures(src)
-        threads = {'vm2': args.threads, 'display': args.display_threads}
+        threads = {'vm': args.threads, 'display': args.display_threads}
         failed = build_and_run(src, run_dir, args.expr, threads, not build_only, t0, suites, args.repeat)
         if failed is None:
             failure_path = run_dir / 'failure-reason.txt'

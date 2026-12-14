@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""VM2 gate inventory, mirror, completion and receipt regressions; no Cargo build."""
+"""VM gate inventory, mirror, completion and receipt regressions; no Cargo build."""
 import argparse
 import contextlib
 import importlib.machinery
@@ -25,19 +25,19 @@ class WorkspaceInventory(unittest.TestCase):
         metadata = {'workspace_members': names, 'packages': [dict(id=n, name=n) for n in names]
                     + [dict(id='external', name='external')]}
         suites = gate.workspace_suites(metadata)
-        self.assertEqual(suites, {'vm2': ['new-support-crate', 'romacs-vm'],
+        self.assertEqual(suites, {'vm': ['new-support-crate', 'romacs-vm'],
                                  'display': ['romacs-layout']})
         self.assertEqual(sorted(sum(suites.values(), [])), sorted(names))
 
     def test_oracle_suites_are_not_excluded(self):
         names = ['romacs-vm', 'romacs-display-runtime',
-                 'romacs-renderer-wgpu', 'new-vm2-oracle-tests']
+                 'romacs-renderer-wgpu', 'new-vm-oracle-tests']
         metadata = {'workspace_members': names, 'packages': [dict(id=n, name=n) for n in names]}
         suites = gate.workspace_suites(metadata)
         self.assertEqual(set(sum(suites.values(), [])), set(names))
-        self.assertIn('new-vm2-oracle-tests', suites['vm2'])
+        self.assertIn('new-vm-oracle-tests', suites['vm'])
 
-    def test_missing_vm2_is_refused(self):
+    def test_missing_vm_is_refused(self):
         with self.assertRaises(ValueError):
             gate.workspace_suites({'workspace_members': [], 'packages': []})
 
@@ -48,11 +48,11 @@ class WorkspaceInventory(unittest.TestCase):
 
 class Scheduling(unittest.TestCase):
     def test_only_full_runs_lend_vm_slots_to_batch_work(self):
-        budget = {'vm2': 4, 'display': 1}
-        self.assertEqual(gate.full_workers(budget, 'all()', 1), {'vm2': 2, 'display': 3})
+        budget = {'vm': 4, 'display': 1}
+        self.assertEqual(gate.full_workers(budget, 'all()', 1), {'vm': 2, 'display': 3})
         self.assertEqual(gate.full_workers(budget, 'test(scale)', 1), budget)
         self.assertEqual(gate.full_workers(budget, 'all()', 2), budget)
-        serial = {'vm2': 1, 'display': 1}
+        serial = {'vm': 1, 'display': 1}
         self.assertEqual(gate.full_workers(serial, 'all()', 1), serial)
 
     def test_graphics_limit_applies_by_default(self):
@@ -129,9 +129,9 @@ class Receipts(unittest.TestCase):
                                       repeat=1, require=['romacs-vm::romacs_vm$probe'])
 
             def completed(src, run_dir, expr, threads, run, t0, suites, repeat):
-                suites['vm2'] = ['romacs-vm']
+                suites['vm'] = ['romacs-vm']
                 suites['feature-romacs-vm+l1'] = ['romacs-vm']
-                (run_dir / 'vm2.jsonl').write_text(json.dumps(dict(
+                (run_dir / 'vm.jsonl').write_text(json.dumps(dict(
                     type='test', event='ok', name='romacs-vm::romacs_vm$probe')) + '\n')
                 (run_dir / 'feature-romacs-vm+l1.jsonl').write_text(json.dumps(dict(
                     type='test', event='ok', name='romacs-vm::l1_substrate$probe')) + '\n')
@@ -150,7 +150,7 @@ class Receipts(unittest.TestCase):
             self.assertEqual(receipt['verdict'], 'GREEN')
             self.assertTrue(receipt['complete'])
             self.assertEqual(receipt['passed'], ['romacs-vm::l1_substrate$probe', *args.require])
-            self.assertEqual(receipt['selected'], {'vm2': 1, 'feature-romacs-vm+l1': 1})
+            self.assertEqual(receipt['selected'], {'vm': 1, 'feature-romacs-vm+l1': 1})
             self.assertEqual(receipt['outcomes']['feature-romacs-vm+l1']['ok'], 1)
 
     def test_incomplete_build_preserves_failure_reason_in_receipt(self):

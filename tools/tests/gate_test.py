@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for tools/gate: VM2 protocol, receipts, environment isolation and run cleanup.
+"""Tests for tools/gate: VM protocol, receipts, environment isolation and run cleanup.
 
     python3 tools/tests/gate_test.py
 """
@@ -43,7 +43,7 @@ def finished(code):
                      wait=mock.Mock(return_value=code))
 
 
-FIXTURE_SUITES = {'vm2': ['romacs-vm'], 'display': ['romacs-layout']}
+FIXTURE_SUITES = {'vm': ['romacs-vm'], 'display': ['romacs-layout']}
 
 
 def metadata_command(*cmd, **kw):
@@ -197,7 +197,7 @@ class BuildAndRun(unittest.TestCase):
              mock.patch.object(gate.subprocess, 'call', listed_binaries), \
              mock.patch.object(gate.subprocess, 'Popen', popen):
             self.assertEqual(gate.build_and_run(root, root, 'test(probe)',
-                {'vm2': 1, 'display': 1}, True, time.monotonic(), {}, repeat=2), [])
+                {'vm': 1, 'display': 1}, True, time.monotonic(), {}, repeat=2), [])
         self.assertEqual(len(calls), 2)
         for argv in calls:
             self.assertEqual(argv[argv.index('--stress-count') + 1], '2')
@@ -230,8 +230,8 @@ class BuildAndRun(unittest.TestCase):
                          ['--lib', '--bins', '--test', 'all', '--test', 'alone',
                           '--test', 'quit', '--test', 'rows'])
         ran = {suite: set(json.loads((root / f'{suite}-binaries.json').read_text())['rust-binaries'])
-               for suite in ('vm2', 'display')}
-        self.assertEqual(ran, {'vm2': {'romacs-vm', 'romacs-vm::all', 'romacs-vm::alone'},
+               for suite in ('vm', 'display')}
+        self.assertEqual(ran, {'vm': {'romacs-vm', 'romacs-vm::all', 'romacs-vm::alone'},
                                'display': {'romacs-layout', 'romacs-layout::quit', 'romacs-layout::rows'}})
 
     def test_a_tree_without_an_all_target_builds_every_target(self):
@@ -252,7 +252,7 @@ class BuildAndRun(unittest.TestCase):
              mock.patch.object(gate.subprocess, 'call', listed_binaries), \
              mock.patch.object(gate.subprocess, 'Popen', popen):
             self.assertEqual(gate.build_and_run(root, root, 'test(probe)',
-                {'vm2': 1, 'display': 1}, True, time.monotonic(), {}, repeat=2),
+                {'vm': 1, 'display': 1}, True, time.monotonic(), {}, repeat=2),
                 ['pkg::bin$probe', 'pkg::bin$probe'])
 
     def run_protocol(self, records, repeat=1, ignored=(), selected=None, rc=0,
@@ -280,7 +280,7 @@ class BuildAndRun(unittest.TestCase):
              mock.patch.object(gate.subprocess, 'call', listing), \
              mock.patch.object(gate.subprocess, 'Popen', popen), contextlib.redirect_stdout(output):
             result = gate.build_and_run(root, root, 'all()',
-                {'vm2': 1, 'display': 1}, True, time.monotonic(), {}, repeat=repeat)
+                {'vm': 1, 'display': 1}, True, time.monotonic(), {}, repeat=repeat)
         self.assertEqual(list((root / 'ng').iterdir()), [], 'scratch left behind')
         return result, output.getvalue()
 
@@ -390,7 +390,7 @@ class BuildAndRun(unittest.TestCase):
         with mock.patch.multiple(gate, SHORT=root / 'ng', sh=metadata_command, cargo_flags=lambda s: []), \
              mock.patch.object(gate.subprocess, 'call', listed_binaries), \
              mock.patch.object(gate.subprocess, 'Popen', popen), contextlib.redirect_stdout(io.StringIO()):
-            gate.build_and_run(src, src, 'all()', {'vm2': 1, 'display': 1}, True, time.monotonic(), {})
+            gate.build_and_run(src, src, 'all()', {'vm': 1, 'display': 1}, True, time.monotonic(), {})
         self.assertEqual(list((root / 'ng').iterdir()), [], 'scratch left behind')
 
     def test_exception_mid_run_removes_scratch_and_stops_tests(self):
@@ -409,7 +409,7 @@ class BuildAndRun(unittest.TestCase):
                                  ORACLE=str(root / 'oracle')), \
              mock.patch.object(gate.subprocess, 'call', listed_binaries), mock.patch.object(gate.subprocess, 'Popen', popen):
             with self.assertRaisesRegex(OSError, 'injected'):
-                gate.build_and_run(src, run_dir, 'all()', {'vm2': 1, 'display': 1}, True, time.monotonic(), {})
+                gate.build_and_run(src, run_dir, 'all()', {'vm': 1, 'display': 1}, True, time.monotonic(), {})
         try:
             self.assertEqual(len(started), 1)
             self.assertIsNotNone(started[0].poll(), 'test process left running')
@@ -440,7 +440,7 @@ class BuildAndRun(unittest.TestCase):
                  mock.patch.object(gate.subprocess, 'call', listing), \
                  mock.patch.object(gate.subprocess, 'Popen', popen):
                 self.assertEqual(gate.build_and_run(root, root, 'all()',
-                    {'vm2': 1, 'display': 1}, True, time.monotonic(), {}), [])
+                    {'vm': 1, 'display': 1}, True, time.monotonic(), {}), [])
             configs = [argv[argv.index('--config-file') + 1] for argv in calls]
             self.assertEqual(len(set(configs)), 1)
             config = pathlib.Path(configs[0]).read_text()
@@ -474,7 +474,7 @@ class BuildAndRun(unittest.TestCase):
                                                 True, time.monotonic(), {}))
         runs.assert_not_called()
         self.assertEqual((root / 'failure-reason.txt').read_text().strip(),
-                         'vm2 test inventory failed (exit 23)')
+                         'vm test inventory failed (exit 23)')
 
     def test_missing_package_is_not_an_empty_green(self):
         root = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -484,7 +484,7 @@ class BuildAndRun(unittest.TestCase):
         with mock.patch.multiple(gate, SHORT=root / 'ng', sh=metadata_command, cargo_flags=lambda s: []), \
              mock.patch.object(gate.subprocess, 'call', incomplete), \
              mock.patch.object(gate.subprocess, 'Popen') as runs:
-            with self.assertRaisesRegex(ValueError, 'missing binaries for vm2'):
+            with self.assertRaisesRegex(ValueError, 'missing binaries for vm'):
                 gate.build_and_run(root, root, 'all()', {}, True, time.monotonic(), {})
         runs.assert_not_called()
 
@@ -658,7 +658,7 @@ class GateArguments(unittest.TestCase):
         build = resolutions[0]
         packages = [build[i + 1] for i, arg in enumerate(build) if arg == '-p']
         self.assertEqual(packages, [p for suite in FIXTURE_SUITES.values() for p in suite])
-        for suite, threads, argv in zip(('vm2', 'display'), (core, display), runs):
+        for suite, threads, argv in zip(('vm', 'display'), (core, display), runs):
             with self.subTest(suite=suite):
                 self.assertEqual(argv[argv.index('--test-threads') + 1], str(threads))
                 self.assertEqual(argv[argv.index('-E') + 1], 'test(n4_selected)')
@@ -820,7 +820,7 @@ class Receipts(unittest.TestCase):
         self.rustc.side_effect = lambda *a, **k: b'rustc fixture' if a[:2] == ('rustc', '-vV') else original(*a, **k)
         self.after_submission = lambda: None
         self.slot_env = {}
-        self.events = {'vm2': ['ok'], 'display': ['ok']}
+        self.events = {'vm': ['ok'], 'display': ['ok']}
         self.captured = []
 
     def git(self, *args):
@@ -1040,8 +1040,8 @@ g['environment_identity'] = lambda *a: ('fixture', {}, {})
 def build(src, run_dir, expr, threads, run, t0, suites, repeat=1):
     assert not (src / '.git').exists(), 'test must execute a git-less mirror'
     assert (src / 'ledger/parity-reference.toml').is_file(), 'frozen reference missing from mirror'
-    suites.update({'vm2': ['fixture']})
-    (run_dir / 'vm2.jsonl').write_text('{"type":"test","event":"ok","name":"fixture"}\n')
+    suites.update({'vm': ['fixture']})
+    (run_dir / 'vm.jsonl').write_text('{"type":"test","event":"ok","name":"fixture"}\n')
     return []
 g['build_and_run'] = build
 sys.argv = [sys.argv[1], *sys.argv[3:]]
@@ -1060,7 +1060,7 @@ sys.exit(g['main']())
 
     def test_empty_repeat_reports_no_tests_matched(self):
         self.repeat = 2
-        self.events = {'vm2': [], 'display': []}
+        self.events = {'vm': [], 'display': []}
         output = io.StringIO()
         with contextlib.redirect_stdout(output):
             self.assertEqual(self.submit('focused', 'test(absent)', '--repeat', '2'), 1)
@@ -1068,12 +1068,12 @@ sys.exit(g['main']())
         self.assertNotIn('a suite did not finish', output.getvalue())
 
     def test_failed_body_receipt_is_complete_red_and_never_reusable(self):
-        self.events = {'vm2': ['failed'], 'display': ['ok']}
+        self.events = {'vm': ['failed'], 'display': ['ok']}
         self.assertEqual(self.submit(), 1)
         receipt = json.loads((self.run_dir / 'receipt.json').read_text())
         self.assertTrue(receipt['complete'])
         self.assertEqual(receipt['verdict'], 'RED')
-        self.assertEqual(receipt['outcomes']['vm2']['failed'], 1)
+        self.assertEqual(receipt['outcomes']['vm']['failed'], 1)
         self.assertEqual(self.reuse(), 1)
 
     def test_stress_receipt_is_never_promoted_to_reusable_evidence(self):
@@ -1204,18 +1204,18 @@ sys.exit(g['main']())
         self.assertEqual(self.captured, ['unstaged source'])
 
     def test_zero_and_required_ignored_are_red(self):
-        for events, options in (({'vm2': [], 'display': []}, ()),
-                                ({'vm2': ['ok'], 'display': []}, ()),
-                                ({'vm2': ['ignored'], 'display': ['ok']}, ('--require', 'absent'))):
+        for events, options in (({'vm': [], 'display': []}, ()),
+                                ({'vm': ['ok'], 'display': []}, ()),
+                                ({'vm': ['ignored'], 'display': ['ok']}, ('--require', 'absent'))):
             with self.subTest(events=events):
                 self.events = events
                 self.assertEqual(self.submit('full', *options), 1)
 
     def test_nightly_filter_requires_a_selection_in_each_workspace_suite(self):
         expr = 'all() & not (binary_id(=romacs-vm::all) & test(=scanner::cost))'
-        for empty in ('vm2', 'display'):
+        for empty in ('vm', 'display'):
             with self.subTest(empty=empty):
-                self.events = {'vm2': ['ok'], 'display': ['ok']} | {empty: []}
+                self.events = {'vm': ['ok'], 'display': ['ok']} | {empty: []}
                 self.assertEqual(self.submit('full', '--expr', expr), 1)
                 receipt = json.loads((self.run_dir / 'receipt.json').read_text())
                 self.assertTrue(receipt['complete'])
@@ -1223,8 +1223,8 @@ sys.exit(g['main']())
                 self.assertEqual(receipt['reason'], 'a workspace suite selected no tests')
 
     def test_focused_zero_tests_are_red_but_one_suite_is_enough(self):
-        for events, expected in (({'vm2': [], 'display': []}, 1),
-                                 ({'vm2': ['ok'], 'display': []}, 0)):
+        for events, expected in (({'vm': [], 'display': []}, 1),
+                                 ({'vm': ['ok'], 'display': []}, 0)):
             with self.subTest(events=events):
                 self.events = events
                 self.assertEqual(self.submit('focused', 'test(selected)'), expected)
