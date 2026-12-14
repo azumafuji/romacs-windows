@@ -67,19 +67,33 @@ impl<T: Text> Scanner<'_, T> {
         (self.text.table_syntax('\n' as u32) & 0xff) == SENDCOMMENT
     }
 
-    /// Whether offset `at` (0-based, `0 < at < total`) lies immediately after
-    /// an unquoted non-nested `SENDCOMMENT` newline with no 2-char comment flags.
-    pub(crate) fn is_line_end_cut(&self, at: usize, total: usize) -> bool {
-        if at == 0 || at >= total { return false; }
-        let p1 = self.text.pos(at as i64);
-        if self.text.char_at(p1) != '\n' as u32 { return false; }
-        let s1 = self.text.syntax(p1);
-        (s1 & 0xff) == SENDCOMMENT
-            && !nested(s1)
-            && !comend_first(s1)
-            && !comstart_first(s1)
-            && !comstart_second(s1)
-            && (at < 2 || !matches!(self.text.syntax(self.text.pos(at as i64 - 1)) & 0xff, SESCAPE | SCHARQUOTE))
+    /// First offset `at` in `nominal..=hi` (`0 < at < total`) immediately after
+    /// an unquoted non-nested `SENDCOMMENT` newline with no 2-char comment flags,
+    /// scanning ASCII chunks with `Text::pass` to avoid per-char rope lookups.
+    pub(crate) fn find_line_end_cut(&self, nominal: usize, hi: usize, total: usize) -> Option<usize> {
+        let start = nominal.max(1);
+        let limit = hi.min(total.saturating_sub(1));
+        if start > limit { return None; }
+        let mut p = self.text.pos(start as i64);
+        let lim = limit as i64;
+        while p.char <= lim {
+            let passed = self.text.pass(p, lim + 1, |b, _| b != b'\n');
+            p = passed.to;
+            if p.char > lim { return None; }
+            if self.text.char_at(p) == '\n' as u32 {
+                let s1 = self.text.syntax(p);
+                let plain_nl = (s1 & 0xff) == SENDCOMMENT
+                    && !nested(s1)
+                    && !comend_first(s1)
+                    && !comstart_first(s1)
+                    && !comstart_second(s1);
+                if plain_nl && (p.char < 2 || !matches!(self.text.syntax(self.text.dec(p)) & 0xff, SESCAPE | SCHARQUOTE)) {
+                    return Some(p.char as usize);
+                }
+            }
+            p = self.text.inc(p);
+        }
+        None
     }
 
     /// Whether 1-based position `pos_at` satisfies local `boundary` for backward

@@ -203,11 +203,11 @@ fn preferred_cut<T: Text>(
     (nominal, leaf, total): (usize, usize, usize),
     safe: &impl Fn(usize) -> bool,
 ) -> Option<usize> {
-    if leaf >= 64 && scanner.has_newline_sendcomment() {
-        let hi = (nominal + leaf / 4).min(total);
-        if let Some(at) = (nominal..=hi).find(|&at| scanner.is_line_end_cut(at, total) && safe(at)) {
-            return Some(at);
-        }
+    if leaf >= 64
+        && scanner.has_newline_sendcomment()
+        && let Some(at) = scanner.find_line_end_cut(nominal, (nominal + leaf / 4).min(total), total)
+    {
+        return Some(at);
     }
     (nominal..=(nominal + leaf).min(total)).find(|&at| safe(at))
 }
@@ -222,10 +222,16 @@ fn safe_cut<'a, T: Text>(scanner: &'a Scanner<'_, T>, total: usize) -> impl Fn(u
         if at == 0 || at >= total {
             return true;
         }
-        let (before, after) = (syntax(at - 1), syntax(at));
-        !(matches!(before & 0xff, scan::SESCAPE | scan::SCHARQUOTE | scan::SMATH)
-            || (scan::comstart_first(before) && scan::comstart_second(after)))
-            && scanner.bwd_cut_safe(before, after)
+        let before = syntax(at - 1);
+        if matches!(before & 0xff, scan::SESCAPE | scan::SCHARQUOTE | scan::SMATH) {
+            return false;
+        }
+        if scan::comstartend_first(before) {
+            let after = syntax(at);
+            return !(scan::comstart_first(before) && scan::comstart_second(after))
+                && scanner.bwd_cut_safe(before, after);
+        }
+        true
     }
 }
 
