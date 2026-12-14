@@ -240,7 +240,8 @@ impl FastIndex {
     /// Returns `MailError::Db` on `SQLite` failure.
     pub fn refresh_threads(&mut self, conn: &Connection, thread_ids: &[i64]) -> Result<(), MailError> {
         let unique = unique_threads(thread_ids);
-        let mut removed_dates = self.by_date.get().map(|_| self.collect_thread_dates(&unique));
+        let cached_dates = self.by_date.take();
+        let mut removed_dates = cached_dates.as_ref().map(|_| self.collect_thread_dates(&unique));
         let mut dates_dirty = false;
         self.clear_stale_threads(&unique);
         let mut msgs = conn.prepare_cached(
@@ -279,8 +280,11 @@ impl FastIndex {
             let n = newest.query_row([tid], |r| r.get::<_, i64>(0)).unwrap_or(i64::MIN);
             self.set_newest(tid, n);
         }
-        if dates_dirty || removed_dates.is_some_and(|m| !m.is_empty()) {
-            self.by_date = OnceLock::new();
+        if !dates_dirty
+            && removed_dates.is_none_or(|m| m.is_empty())
+            && let Some(cached) = cached_dates
+        {
+            let _ = self.by_date.set(cached);
         }
         Ok(())
     }
