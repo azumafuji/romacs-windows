@@ -32,7 +32,7 @@ pub(crate) fn enter(cx: &mut Leaf<'_>, helper: &str, args: Vec<Value>) -> Next {
         return Ok(Step::Call { f, args, then: super::RETURNED, saved: vec![] });
     }
     let saved = std::iter::once(f).chain(args).collect();
-    install(cx, installed, saved)
+    install(cx, INSTALLED, saved)
 }
 
 /// Evaluate the Lisp half, then continue with THEN and SAVED.
@@ -66,9 +66,9 @@ pub(crate) fn is_installed(cx: &mut Leaf<'_>) -> std::result::Result<bool, Fault
 }
 
 /// After the one-time install, enter the helper.
-fn installed(_: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
-    Ok(Step::Call { f: saved[0], args: saved[1..].to_vec(), then: super::RETURNED, saved: vec![] })
-}
+const INSTALLED: Then = |cx, _, saved| {
+    Ok(Step::Call { f: saved[0], args: cx.step_vec(&saved[1..]), then: super::RETURNED, saved: Vec::new() })
+};
 
 /// character.c `char_resolve_modifier_mask`.
 pub(crate) fn resolve_modifier_mask(mut c: i64) -> i64 {
@@ -282,7 +282,7 @@ fn input_stream_select(cx, id: Value) {
 // command_loop_1's start as one turn, with a shell's ENTRY: nil, (error
 // DATA) or `top-level' (crate::command_loop, turn.rs). Value: nil.
 defsubr! { name = "romacs--command-loop-prologue", gnu = "keyboard.c:1323", effect = Global,
-fn command_loop_prologue(cx, entry: Value) -> Next { crate::command_loop::command_loop_prologue(cx, entry) }}
+fn command_loop_prologue(cx, entry: Value) -> Step { crate::command_loop::command_loop_prologue(cx, entry) }}
 
 // Internal: the prologue turn's body (crate::command_loop, turn.rs).
 // Value: nil.
@@ -343,7 +343,8 @@ pub(crate) const CHAR_META: i64 = 0x800_0000;
 pub(crate) fn event_array(cx: &mut Leaf<'_>, events: &[Value]) -> Value {
     let bytes: Option<Vec<u8>> = events.iter().map(|e| {
         let c = e.integer_value()?;
-        (c & (CHAR_META - 1) < 0o200).then_some((c as u8 & 0x7f) | if c & CHAR_META != 0 { 0x80 } else { 0 })
+        let base = u8::try_from(c & (CHAR_META - 1)).ok()?;
+        base.is_ascii().then_some(base | if c & CHAR_META != 0 { 0x80 } else { 0 })
     }).collect();
     match bytes {
         Some(bytes) => cx.make_string(bytes, false),
