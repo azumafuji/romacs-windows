@@ -32,7 +32,7 @@ impl CellPairs {
         self.by_cell.get(&cell).copied()
     }
     /// Whether CELL has a lexical pair.
-    #[inline(always)]
+    #[inline]
     pub(crate) fn is_paired(&self, cell: usize) -> bool {
         self.paired.get(cell / 64).is_some_and(|w| w >> (cell % 64) & 1 == 1)
     }
