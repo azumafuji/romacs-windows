@@ -76,7 +76,7 @@ impl Vm {
                 Ok(value)
             }
             HashNext | HashKeyAt | HashValueAt => {
-                let index = args[1].integer_value().ok_or(HashFault::Wrong("integerp", args[1]))?;
+                let index = args[1].integer_value().ok_or_else(|| HashFault::Wrong("integerp", args[1]))?;
                 let at = usize::try_from(index.max(0)).unwrap_or(usize::MAX);
                 self.table(args[0])?.iterate(p, at)
             }
