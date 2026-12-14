@@ -54,7 +54,7 @@ fn empty_set_and_complement() {
 
 #[test]
 fn bytebuffer_raw_high_octets_and_narrowing() {
-    check(r#"(progn (set-buffer-multibyte nil) (insert 255 254 97 255) (narrow-to-region 2 5) (goto-char 2) (list (skip-chars-forward (unibyte-string 254 97 255)) (point) (skip-chars-backward (unibyte-string 254 97 255) 1) (point)))"#, "(3 5 -3 2)");
+    check(r"(progn (set-buffer-multibyte nil) (insert 255 254 97 255) (narrow-to-region 2 5) (goto-char 2) (list (skip-chars-forward (unibyte-string 254 97 255)) (point) (skip-chars-backward (unibyte-string 254 97 255) 1) (point)))", "(3 5 -3 2)");
 }
 
 #[test]

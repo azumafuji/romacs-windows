@@ -13,25 +13,25 @@ const CASES: &[&str] = &[
     r#"(find-charset-string "é中😀")"#,
     r#"(find-charset-string "aé")"#,
     r#"(find-charset-string (string-to-unibyte "a\377"))"#,
-    r#"(find-charset-string (string 4194303 97))"#,
-    r#"(find-charset-string (string 1838576))"#,
+    r"(find-charset-string (string 4194303 97))",
+    r"(find-charset-string (string 1838576))",
     r#"(find-charset-string (string-to-unibyte "ab") (let ((tb (make-char-table 'translation-table))) (aset tb ?a ?é) tb))"#,
     r#"(find-charset-string "aé" (let ((tb (make-char-table 'translation-table))) (aset tb ?a ?中) tb))"#,
     r#"(romacs-fc "abc é ü Ω 中 " (find-charset-region (point-min) (point-max)))"#,
     r#"(romacs-fc "abc é" (find-charset-region (point-max) 1))"#,
     r#"(romacs-fc "abc" (find-charset-region 2 2))"#,
     r#"(romacs-fc "abc" (find-charset-region 1 4))"#,
-    r#"(romacs-fc (string 97 4194303) (find-charset-region 1 3))"#,
+    r"(romacs-fc (string 97 4194303) (find-charset-region 1 3))",
     r#"(romacs-fc "aé" (progn (set-buffer-multibyte nil) (find-charset-region 1 (point-max))))"#,
     r#"(romacs-fc "ab" (progn (set-buffer-multibyte nil) (find-charset-region 1 (point-max))))"#,
     r#"(romacs-fc "abc" (condition-case e (find-charset-region 1 9) (error e)))"#,
     r#"(romacs-fc "abc" (condition-case e (find-charset-region "a" 2) (error e)))"#,
-    r#"(condition-case e (find-charset-string 7) (error e))"#,
+    r"(condition-case e (find-charset-string 7) (error e))",
 ];
 
 /// (romacs-fc TEXT FORM): FORM in a fresh multibyte buffer holding TEXT.
-const PROLOGUE: &str = r#"(defmacro romacs-fc (text form)
-  (list 'with-temp-buffer (list 'insert text) form))"#;
+const PROLOGUE: &str = r"(defmacro romacs-fc (text form)
+  (list 'with-temp-buffer (list 'insert text) form))";
 
 fn source(case: &str) -> String {
     format!("(prin1-to-string {case})")

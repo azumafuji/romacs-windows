@@ -7,7 +7,7 @@
 use romacs_vm::Vm;
 
 /// One expression per line.
-const CASES: &str = r###"
+const CASES: &str = r#"
 (let ((header-line-format "h")) (list (= (window-header-line-height) (frame-char-height)) (- (window-total-height) (window-body-height) (/ (window-mode-line-height) (frame-char-height))) (- (window-pixel-height) (window-body-height nil t) (window-mode-line-height) (window-header-line-height)) (window-header-line-height (minibuffer-window))))
 (list (window-header-line-height) (progn (set-window-parameter nil 'header-line-format "p") (prog1 (= (window-header-line-height) (frame-char-height)) (set-window-parameter nil 'header-line-format nil))))
 (let ((header-line-format "h")) (set-window-parameter nil 'header-line-format 'none) (prog1 (window-header-line-height) (set-window-parameter nil 'header-line-format nil)))
@@ -15,7 +15,7 @@ const CASES: &str = r###"
 (let ((header-line-format "h")) (list (/ (- (cdr (window-text-pixel-size nil nil nil nil nil 'header-line)) (cdr (window-text-pixel-size))) (frame-char-height)) (/ (- (cdr (window-text-pixel-size nil nil nil nil nil t)) (cdr (window-text-pixel-size nil nil nil nil nil 'mode-line))) (frame-char-height))))
 (let ((b (get-buffer-create "ml-other")) (w (selected-window))) (with-current-buffer b (setq mode-line-format nil)) (list (with-current-buffer b (= (window-mode-line-height w) (frame-char-height))) (progn (set-window-buffer w b) (list (window-mode-line-height w) (- (window-total-height w) (window-body-height w))))))
 (condition-case e (window-header-line-height 'x) (error e))
-"###;
+"#;
 
 #[test]
 fn header_line_heights_match_pinned_gnu() {

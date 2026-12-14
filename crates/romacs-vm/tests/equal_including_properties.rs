@@ -5,10 +5,10 @@
 use romacs_vm::Vm;
 
 /// One expression per line.
-const CASES: &str = r###"
+const CASES: &str = r#"
 (list (equal-including-properties "a" "a") (equal-including-properties (propertize "a" 'p 1) "a") (equal-including-properties "a" (propertize "a" 'p 1)) (equal-including-properties (propertize "a" 'p nil) "a") (equal-including-properties (propertize "ab" 'p 1) (concat (propertize "a" 'p 1) (propertize "b" 'p 1))) (equal-including-properties (propertize "a" 'p (list 1)) (propertize "a" 'p (list 1))) (equal-including-properties (propertize "a" 'p 1 'q 2) (propertize "a" 'q 2 'p 1)) (equal-including-properties (propertize "a" 'p 1) (propertize "a" 'p 2)) (equal-including-properties (propertize "a" 'p 1) (propertize "a" 'q 1)) (equal-including-properties (propertize "a" 'p 1 'q 2) (propertize "a" 'p 1)))
 (list (equal-including-properties (concat "a" (propertize "b" 'p 1)) (concat (propertize "a" 'p 1) "b")) (equal-including-properties (concat "x" (propertize "yz" 'face 'bold) "w") (let ((s (copy-sequence "xyzw"))) (put-text-property 1 3 'face 'bold s) s)) (equal-including-properties (list (propertize "a" 'p 1)) (list "a")) (equal-including-properties (list 1 (vector (propertize "a" 'p 1))) (list 1 (vector (propertize "a" 'p 1)))) (equal-including-properties ["x"] ["x"]) (equal-including-properties '(1 . 2) '(1 . 2)) (equal-including-properties 1.0 1.0) (equal-including-properties (propertize "a" 'p (propertize "v" 'q 1)) (propertize "a" 'p "v")) (equal-including-properties "" "") (equal-including-properties (string-to-unibyte "\377") (string-to-unibyte "\377")) (equal (propertize "a" 'p 1) "a"))
-"###;
+"#;
 
 #[test]
 fn equal_including_properties_matches_pinned_gnu() {

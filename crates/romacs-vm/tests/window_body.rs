@@ -5,9 +5,9 @@
 use romacs_vm::Vm;
 
 /// One expression per line.
-const CASES: &str = r###"
+const CASES: &str = r"
 (list (- (window-total-width) (window-body-width)) (progn (set-window-margins nil 2 3) (prog1 (- (window-total-width) (window-body-width)) (set-window-margins nil nil nil))) (= (window-body-width nil t) (* (window-body-width) (frame-char-width))) (= (window-body-width nil 'remap) (window-body-width)) (- (window-pixel-height) (window-body-height nil t) (window-mode-line-height)) (= (window-body-height nil t) (* (window-body-height) (frame-char-height))) (window-body-height (minibuffer-window)) (- (window-total-width (minibuffer-window)) (window-body-width (minibuffer-window))) (condition-case e (window-body-width 'x) (error e)) (condition-case e (window-body-height 1) (error e)))
-"###;
+";
 
 #[test]
 fn window_body_sizes_match_pinned_gnu() {

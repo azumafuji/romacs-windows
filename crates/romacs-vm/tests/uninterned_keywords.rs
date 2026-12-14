@@ -3,7 +3,7 @@
 //! variable to set, bind, localize, alias and watch, against pinned GNU.
 use romacs_vm::Vm;
 
-const CASES: &str = r##"
+const CASES: &str = r#"
 (let ((s (make-symbol ":x"))) (set s 1) (symbol-value s))
 (let ((s (make-symbol ":x"))) (set s 1) (makunbound s) (boundp s))
 (let ((s (make-symbol ":x"))) (with-temp-buffer (make-local-variable s) (set s 2) (list (local-variable-p s) (symbol-value s))))
@@ -14,7 +14,7 @@ const CASES: &str = r##"
 (let ((s (make-symbol ":x"))) (list (keywordp s) (special-variable-p s) (boundp s)))
 (set :x 1)
 (make-local-variable :x)
-"##;
+"#;
 
 fn wrapped(expression: &str) -> String {
     format!("(prin1-to-string (condition-case e {expression} (error (list 'signal e))))")

@@ -674,23 +674,23 @@ fn a_glyph_vector_changed_in_place_shows_where_the_window_is_reused() {
 }
 fn row_variable_session() -> Session {
     let mut s = session();
-    s.vm.eval_source(r#"(setq redisplay-test-defaults
+    s.vm.eval_source(r"(setq redisplay-test-defaults
         (mapcar (lambda (variable)
                   (cons variable
                         (when (default-boundp variable)
                           (list (default-value variable)))))
                 '(nobreak-char-display nobreak-char-ascii-display glyphless-char-display
                   r1-parent default-text-properties display-raw-bytes-as-hex
-                  standard-display-table r1-face r1-invisible)))"#).unwrap();
+                  standard-display-table r1-face r1-invisible)))").unwrap();
     s
 }
 
 fn reset_row_variable_trial(s: &mut Session) {
     s.discard("tricky");
-    s.vm.eval_source(r#"(dolist (binding redisplay-test-defaults)
+    s.vm.eval_source(r"(dolist (binding redisplay-test-defaults)
         (if (cdr binding)
             (set-default (car binding) (cadr binding))
-          (makunbound (car binding))))"#).unwrap();
+          (makunbound (car binding))))").unwrap();
 }
 
 #[test]

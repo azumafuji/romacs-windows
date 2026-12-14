@@ -5,7 +5,7 @@
 mod installed;
 use std::process::Command;
 
-const FORMS: &str = r###"
+const FORMS: &str = r##"
 (list (subr-type (symbol-function 'car)) (subr-native-lambda-list (symbol-function 'car)) (subr-type (symbol-function 'if)))
 (list (condition-case e (subr-type 3) (error e)) (condition-case e (subr-native-lambda-list 'car) (error e)))
 (list (charset-id-internal 'ascii) (charset-id-internal 'unicode) (charset-id-internal 'iso-8859-1) (condition-case e (charset-id-internal) (error e)) (condition-case e (charset-id-internal 'nope) (error e)))
@@ -52,7 +52,7 @@ const FORMS: &str = r###"
 (progn (require 'window-tool-bar) (stringp (window-tool-bar-string)))
 (let* ((a (nth 2 (memory-use-counts))) (keep (lambda () 42))) (list (functionp keep) (> (- (nth 2 (memory-use-counts)) a) 0)))
 (with-temp-buffer (defvar memcount-probe 1) (let ((a (nth 3 (memory-use-counts)))) (make-local-variable 'memcount-probe) (- (nth 3 (memory-use-counts)) a)))
-"###;
+"##;
 
 #[test]
 fn runtime_builtins_match_pinned_gnu() {

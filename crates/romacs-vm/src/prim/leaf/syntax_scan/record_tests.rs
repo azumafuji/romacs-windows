@@ -238,16 +238,16 @@ fn a_reentrant_suspension_is_not_joined() {
     let text = r#"(insert (make-string 2048 ? ) "; ) (\n) (x" (make-string 5000 ?x))
       (modify-syntax-entry ?\; "<" table) (modify-syntax-entry ?\n ">" table) (set-syntax-table table)
       (set (make-local-variable 'parse-sexp-lookup-properties) t) (set (make-local-variable 'syntax-propertize--done) 2059)"#;
-    let callback = |inner: &str| format!(r#"(fset 'internal--syntax-propertize
+    let callback = |inner: &str| format!(r"(fset 'internal--syntax-propertize
         (lambda (_)
           (if inside nil
             (let ((inside t)) (condition-case nil {inner} (error nil)))
-            (setq syntax-propertize--done (point-max)))))"#);
-    let same = format!(r#"(let ((table (let ((st (make-char-table 'syntax-table))) (set-char-table-parent st (standard-syntax-table)) st)) (inside nil))
+            (setq syntax-propertize--done (point-max)))))");
+    let same = format!(r"(let ((table (let ((st (make-char-table 'syntax-table))) (set-char-table-parent st (standard-syntax-table)) st)) (inside nil))
       (with-temp-buffer {text}
         {}
         (let ((outer (condition-case err (scan-lists 1 10001 1) (error err))))
-          (list outer (scan-lists 1 2 1) (scan-lists 1 2 1) (plist-get (romacs-syntax-summaries-stats) :joins)))))"#,
+          (list outer (scan-lists 1 2 1) (scan-lists 1 2 1) (plist-get (romacs-syntax-summaries-stats) :joins)))))",
         callback("(let ((parse-sexp-ignore-comments t)) (scan-lists 1 10000 1))"));
     // The values, and the reads joined across a stop: the outer run's read
     // is not joined; with no inner scan, it is.

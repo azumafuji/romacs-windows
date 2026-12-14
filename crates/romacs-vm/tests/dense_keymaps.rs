@@ -14,7 +14,7 @@ use gnu_lisp::gnu_lisp;
 
 /// Both sides define DK-MAP: a dense keymap of ten slots, 3 and 4 bound,
 /// 6 bound to t, with a sparse parent binding 5, 6 and 7.
-const SETUP: &str = r#"(progn
+const SETUP: &str = r"(progn
  (defun dk-map ()
    (let ((v (make-vector 10 nil)) (parent (make-sparse-keymap)))
      (aset v 3 'three) (aset v 4 'four) (aset v 6 t)
@@ -23,7 +23,7 @@ const SETUP: &str = r#"(progn
        (set-keymap-parent m parent)
        m)))
  (defmacro dk-try (&rest body) `(condition-case err (progn ,@body) (error (list 'ERROR err))))
- t)"#;
+ t)";
 
 const CASES: &[&str] = &[
     "(let ((m (dk-map))) (mapcar (lambda (k) (dk-try (lookup-key m k))) (list [3] [4] [5] [6] [7] [9] [10] [12] [f1] \"\\C-c\" [?\\M-\\C-c] [3 1])))",

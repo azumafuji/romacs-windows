@@ -15,9 +15,9 @@ fn following_char_uses_unicode_and_the_accessible_end() {
 #[test]
 fn following_char_preserves_high_octets_in_byte_buffers() {
     let mut vm = Vm::new();
-    let actual = vm.eval_source(r#"(progn (set-buffer-multibyte nil) (insert 255)
+    let actual = vm.eval_source(r"(progn (set-buffer-multibyte nil) (insert 255)
       (goto-char 1) (setq first (following-char)) (goto-char 2)
-      (list first (following-char) (point)))"#).unwrap().display().unwrap();
+      (list first (following-char) (point)))").unwrap().display().unwrap();
     assert_eq!(actual, "(255 0 2)");
 }
 

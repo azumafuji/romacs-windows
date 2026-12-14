@@ -7,7 +7,7 @@
 use romacs_vm::Vm;
 
 /// One expression per line.
-const CASES: &str = r###"
+const CASES: &str = r#"
 (with-temp-buffer (set-buffer-multibyte nil) (insert "ab\377cd") (put-text-property 2 4 'face 'bold) (let ((s (buffer-substring 1 6))) (list s (multibyte-string-p s) (text-properties-at 1 s) (text-properties-at 3 s))))
 (with-temp-buffer (set-buffer-multibyte nil) (insert "ab\377cd") (put-text-property 2 4 'face 'bold) (let ((s (buffer-substring 3 6))) (list s (multibyte-string-p s) (length s) (text-properties-at 0 s) (text-properties-at 1 s))))
 (with-temp-buffer (set-buffer-multibyte nil) (insert "ab\377cd") (put-text-property 2 4 'face 'bold) (list (buffer-substring 6 3) (buffer-substring 5 6) (buffer-substring 2 2)))
@@ -20,7 +20,7 @@ const CASES: &str = r###"
 (let ((src (get-buffer-create " romacs-unibyte-src"))) (with-current-buffer src (set-buffer-multibyte nil) (insert "ab\377cd") (put-text-property 2 4 'p 1)) (prog1 (with-temp-buffer (insert-buffer-substring src 2 5) (list (buffer-string) (char-after 2) (get-text-property 1 'p) (get-text-property 3 'p))) (kill-buffer src)))
 (let ((s (with-temp-buffer (set-buffer-multibyte nil) (insert "x\377y") (put-text-property 1 3 'p 1) (buffer-substring 1 4)))) (with-temp-buffer (set-buffer-multibyte nil) (insert s s) (list (buffer-string) (get-text-property 4 'p) (get-text-property 6 'p))))
 (with-temp-buffer (set-buffer-multibyte nil) (insert "ab\377cd") (put-text-property 2 4 'p 1) (let ((s (delete-and-extract-region 2 5))) (list s (multibyte-string-p s) (buffer-string))))
-"###;
+"#;
 
 #[test]
 fn unibyte_buffer_text_keeps_its_properties_as_pinned_gnu() {

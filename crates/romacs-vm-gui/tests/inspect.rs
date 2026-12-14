@@ -108,7 +108,7 @@ fn sigusr2_saves_a_snapshot() {
 
 #[test]
 fn a_session_with_no_safe_point_says_so_in_time() {
-    let session = session("wait", r#"(inspect-ready) (sleep-for 60)"#);
+    let session = session("wait", r"(inspect-ready) (sleep-for 60)");
     let (answer, took) = inspect_until(&session.dir, |answer| answer["status"] != "ok");
     assert_eq!(answer["status"], "busy", "{answer}");
     assert_eq!(answer["detail"], "no safe point");

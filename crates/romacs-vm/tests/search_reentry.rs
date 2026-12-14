@@ -14,11 +14,11 @@ use romacs_vm::Vm;
 // `save-match-data' is subr.el's, which the bare VM has not loaded: the
 // case brings its own, from the same primitives, in a form before the one
 // that uses it.
-const SETUP: &str = r#"(progn
+const SETUP: &str = r"(progn
   (defvar rs-log nil) (defvar rs-gcs nil) (defvar rs-watched nil)
   (defmacro rs-saving (&rest body)
     (list 'let '((rs-data (match-data)))
-          (list 'unwind-protect (cons 'progn body) '(set-match-data rs-data t)))))"#;
+          (list 'unwind-protect (cons 'progn body) '(set-match-data rs-data t)))))";
 
 const CASE: &str = r#"(progn
   (fset 'rs-inner

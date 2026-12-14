@@ -6,7 +6,7 @@
 use romacs_vm::Vm;
 
 /// One expression per line, each in a unibyte buffer.
-const CASES: &str = r###"
+const CASES: &str = r#"
 (with-temp-buffer (set-buffer-multibyte nil) (insert "<" "abc" ">") (list (buffer-string) (point) (buffer-size)))
 (with-temp-buffer (set-buffer-multibyte nil) (insert "<" "é" ">") (list (buffer-string) (point) (buffer-size)))
 (with-temp-buffer (set-buffer-multibyte nil) (insert "<" (string-to-multibyte "\351\377") ">") (list (buffer-string) (point) (buffer-size)))
@@ -20,7 +20,7 @@ const CASES: &str = r###"
 (with-temp-buffer (set-buffer-multibyte nil) (insert "abcdefghij") (put-text-property 2 4 'p 1) (put-text-property 4 6 'p 2) (put-text-property 8 9 'q 3) (list (next-property-change 1) (next-property-change 2) (next-property-change 4) (next-property-change 6) (next-property-change 9) (previous-property-change 11) (previous-property-change 9) (previous-property-change 6) (previous-property-change 4) (next-single-property-change 1 'p) (next-single-property-change 2 'p) (next-single-property-change 6 'p) (previous-single-property-change 8 'p) (previous-single-property-change 5 'p) (next-single-char-property-change 1 'q) (next-single-char-property-change 8 'q) (previous-single-char-property-change 11 'q) (previous-single-char-property-change 9 'q) (next-property-change 1 nil 3) (next-single-property-change 1 'p nil 2)))
 (with-temp-buffer (set-buffer-multibyte nil) (insert "abcdefghij") (put-text-property 2 4 'p 1) (narrow-to-region 3 7) (list (next-property-change 3) (next-single-property-change 3 'p) (previous-single-property-change 7 'p) (previous-single-char-property-change 7 'p) (next-single-char-property-change 5 'p) (condition-case e (next-property-change 9) (error e))))
 (with-temp-buffer (set-buffer-multibyte nil) (insert "a") (put-text-property 1 2 'p t) (list (next-property-change (point-max)) (next-single-property-change (point-max) 'p) (previous-property-change 1)))
-"###;
+"#;
 
 #[test]
 fn multibyte_text_inserted_into_a_unibyte_buffer_becomes_bytes_as_pinned_gnu() {

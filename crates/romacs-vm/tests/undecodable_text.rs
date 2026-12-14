@@ -340,7 +340,7 @@ fn decoded(codings: &[&str]) -> Vec<String> {
 
 /// What a buffer does with S, the text `ab' X `c' TWIN `dé': each reads or
 /// writes it as another caller does; X is (aref s 2), TWIN (aref s 4).
-const CALLERS: &str = r###"
+const CALLERS: &str = r#"
 (progn (insert s) (list (romacs-test-codes) (point) (position-bytes (point-max)) (char-after 3) (char-before 4)))
 (progn (insert s) (list (char-after 3) (char-before 4) (char-after 5) (char-before 6) (length (buffer-string)) (string-to-list (buffer-string)) (position-bytes 4) (position-bytes 6) (byte-to-position (position-bytes 4)) (append (buffer-substring 3 6) nil)))
 (progn (insert-char x 3) (insert x ?x tw) (romacs-test-codes))
@@ -381,7 +381,7 @@ const CALLERS: &str = r###"
 (progn (insert s) (list (md5 (current-buffer) nil nil 'utf-8-emacs-unix) (buffer-hash)))
 (progn (insert s) (list (current-column) (position-bytes 3) (position-bytes 4) (byte-to-position 4)))
 (progn (insert s) (put-text-property 3 4 'face 'bold) (insert s) (list (next-property-change 1) (next-property-change 3) (text-properties-at 2)))
-"###;
+"#;
 
 /// Each caller of CALLERS, a line each, on each class's text.
 fn callers(callers: &str) -> Vec<String> {
@@ -404,10 +404,10 @@ fn a_buffer_holds_each_class_of_character() {
 /// latin, #xD800 none), which Romacs's word motion does not read
 /// (word_motion.rs); GNU's princ shows a raw byte as `\NNN'. A raw byte
 /// fails both on beta alike: neither is the text store's.
-const WORD_CALLERS: &str = r###"
+const WORD_CALLERS: &str = r"
 (progn (insert s) (list (progn (goto-char 1) (forward-word) (point)) (progn (goto-char (point-max)) (backward-word) (point)) (progn (goto-char 1) (upcase-word 2) (romacs-test-codes))))
 (progn (princ s (current-buffer)) (romacs-test-codes))
-"###;
+";
 
 #[test]
 #[ignore = "script transitions in word motion and princ of raw bytes: not the text store's, raw bytes fail alike on beta"]

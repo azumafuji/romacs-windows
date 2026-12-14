@@ -8,7 +8,7 @@ use romacs_vm::Vm;
 /// PT_BYTE stale, and buf_charpos_to_bytepos consults it (position-bytes
 /// of character 2 in "xyzw-αβ" reads 3); `multibyte_positions_stay_coherent'
 /// checks Romacs's bytes itself.
-const CASES: &str = r###"
+const CASES: &str = r#"
 (with-temp-buffer (insert "abcXYZdefg") (goto-char 2) (list (transpose-regions 1 3 7 11) (buffer-string) (point)))
 (with-temp-buffer (insert "abcdef") (goto-char 5) (list (transpose-regions 1 4 4 7) (buffer-string) (point)))
 (with-temp-buffer (insert "abcXYZdefg") (list (transpose-regions 7 11 1 3) (buffer-string)))
@@ -54,7 +54,7 @@ const CASES: &str = r###"
 (with-temp-buffer (insert "ab") (put-text-property 1 2 'p 1) (narrow-to-region 2 3) (goto-char (point-min)) (insert-and-inherit "x") (widen) (list (buffer-substring-no-properties 1 4) (get-text-property 2 'p)))
 (with-temp-buffer (insert "ab") (put-text-property 2 3 'q 1) (put-text-property 2 3 'front-sticky t) (narrow-to-region 1 2) (goto-char (point-max)) (insert-and-inherit "x") (widen) (list (buffer-substring-no-properties 1 4) (get-text-property 2 'q)))
 (with-temp-buffer (set-buffer-multibyte nil) (insert (propertize "a" 'p 1) "b") (delete-region 1 2) (goto-char (point-max)) (list (condition-case e (let ((default-text-properties '(read-only t))) (insert "c") (buffer-substring-no-properties 1 (point-max))) (error (car e)))))
-"###;
+"#;
 
 #[test]
 fn transpose_regions_matches_pinned_gnu() {

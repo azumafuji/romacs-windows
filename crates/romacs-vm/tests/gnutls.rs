@@ -76,14 +76,14 @@ fn start_server() -> u16 {
 fn cases(port: u16) -> Vec<String> {
     let ca = fixture("ca.pem").display().to_string();
     let open = |name: &str| format!(r#"(make-network-process :name "{name}" :host "127.0.0.1" :service {port} :buffer (get-buffer-create "{name}") :coding 'utf-8 :noquery t)"#);
-    let status = r#"(let ((s (gnutls-peer-status p)))
+    let status = r"(let ((s (gnutls-peer-status p)))
       (list (plist-get s :warnings) (plist-get s :protocol) (plist-get s :cipher) (plist-get s :key-exchange) (plist-get s :mac)
             (plist-member s :encrypt-then-mac) (plist-member s :safe-renegotiation) (equal (plist-get s :certificate) (car (plist-get s :certificates)))
             (mapcar (lambda (c) (list (plist-get c :version) (plist-get c :serial-number) (plist-get c :issuer) (plist-get c :valid-from)
                                       (plist-get c :valid-to) (plist-get c :subject) (plist-get c :public-key-algorithm)
                                       (plist-get c :certificate-security-level) (plist-get c :signature-algorithm) (plist-get c :public-key-id)
                                       (plist-get c :public-key-id-sha256) (plist-get c :certificate-id) (plist-get c :pem)))
-                    (plist-get s :certificates))))"#;
+                    (plist-get s :certificates))))";
     let echo = |name: &str| format!(r#"(progn (process-send-string p "hello λ\n") (while (not (string-search "\n" (with-current-buffer "{name}" (buffer-string)))) (accept-process-output p 1)) (with-current-buffer "{name}" (buffer-string)))"#);
     vec![
         format!(r#"(let ((p {})) (prog1 (list (gnutls-get-initstage p) (gnutls-boot p 'gnutls-x509pki (list :hostname "localhost" :trustfiles (list {ca:?}) :verify-error t)) (gnutls-get-initstage p) {} {status}) (delete-process p)))"#, open("t1"), echo("t1")),
@@ -96,8 +96,8 @@ fn cases(port: u16) -> Vec<String> {
         format!(r#"(let ((p {})) (process-send-string p "STARTTLS\r\n") (while (not (string-search "220 go" (with-current-buffer "t8" (buffer-string)))) (accept-process-output p 1)) (with-current-buffer "t8" (erase-buffer)) (prog1 (list (gnutls-boot p 'gnutls-x509pki (list :hostname "localhost" :trustfiles (list {ca:?}) :verify-error t)) {} (progn (process-send-string p "bye\n") (while (eq (process-status p) 'open) (accept-process-output p 1)) (list (process-status p) (with-current-buffer "t8" (buffer-string))))) (delete-process p)))"#, open("t8"), echo("t8")),
         format!(r#"(let* ((events nil) (p (make-network-process :name "t9" :host "127.0.0.1" :service {port} :buffer (get-buffer-create "t9") :coding 'utf-8 :noquery t :nowait t :sentinel (lambda (p m) (setq events (cons (list (process-status p) m) events))) :tls-parameters (cons 'gnutls-x509pki (gnutls-boot-parameters :hostname "localhost" :trustfiles (list {ca:?})))))) (prog1 (list (process-status p) (progn (while (null events) (accept-process-output nil 1)) events) (gnutls-get-initstage p) (plist-get (gnutls-peer-status p) :warnings) {}) (delete-process p)))"#, echo("t9")),
         format!(r#"(let ((p {})) (prog1 (list (gnutls-boot p 'gnutls-x509pki (list :hostname "localhost" :trustfiles (list {ca:?}) :verify-error t)) (progn (process-send-string p (concat (make-string 200000 ?a) "\n")) (while (< (with-current-buffer "t10" (buffer-size)) 200007) (accept-process-output p 1)) (with-current-buffer "t10" (list (buffer-size) (buffer-substring 1 9) (char-before))))) (delete-process p)))"#, open("t10")),
-        r#"(mapcar (lambda (e) (list e (gnutls-errorp e) (gnutls-error-fatalp e) (gnutls-error-string e))) '(t gnutls-e-again gnutls-e-interrupted gnutls-e-invalid-session -8 -9 -12 -15 -24 -28 -32 -43 -50 -52 -53 -54 -59 -64 -87 -110 -326 5))"#.into(),
-        r#"(mapcar #'gnutls-peer-status-warning-describe '(:invalid :revoked :self-signed :unknown-ca :not-ca :insecure :not-activated :expired :no-host-match :signature-failure :purpose-mismatch :bogus))"#.into(),
+        r"(mapcar (lambda (e) (list e (gnutls-errorp e) (gnutls-error-fatalp e) (gnutls-error-string e))) '(t gnutls-e-again gnutls-e-interrupted gnutls-e-invalid-session -8 -9 -12 -15 -24 -28 -32 -43 -50 -52 -53 -54 -59 -64 -87 -110 -326 5))".into(),
+        r"(mapcar #'gnutls-peer-status-warning-describe '(:invalid :revoked :self-signed :unknown-ca :not-ca :insecure :not-activated :expired :no-host-match :signature-failure :purpose-mismatch :bogus))".into(),
     ]
 }
 

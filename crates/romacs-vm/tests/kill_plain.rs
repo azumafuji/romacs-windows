@@ -22,12 +22,12 @@ const CASES: &[&str] = &[
     r#"(let (m o b) (with-temp-buffer (insert "hello world") (setq b (current-buffer) m (copy-marker 3) o (make-overlay 2 5)))
          (list (buffer-live-p b) (buffer-name b) (marker-buffer m) (marker-position m) (overlay-buffer o) (overlay-start o)))"#,
     // Locals, and the buffer gone from the list.
-    r#"(let (b) (with-temp-buffer (setq b (current-buffer)) (setq-local fill-column 3) (setq-local kp-local 1))
-         (list (buffer-live-p b) (memq b (buffer-list)) (eq (current-buffer) (window-buffer))))"#,
+    r"(let (b) (with-temp-buffer (setq b (current-buffer)) (setq-local fill-column 3) (setq-local kp-local 1))
+         (list (buffer-live-p b) (memq b (buffer-list)) (eq (current-buffer) (window-buffer))))",
     // A nested scope, then the outer one.
-    r#"(let (outer inner seen) (with-temp-buffer (setq outer (current-buffer)) (with-temp-buffer (setq inner (current-buffer)))
+    r"(let (outer inner seen) (with-temp-buffer (setq outer (current-buffer)) (with-temp-buffer (setq inner (current-buffer)))
          (setq seen (list (eq (current-buffer) outer) (buffer-live-p inner))))
-         (append seen (list (buffer-live-p outer) (eq (current-buffer) (window-buffer)))))"#,
+         (append seen (list (buffer-live-p outer) (eq (current-buffer) (window-buffer)))))",
     // A body that leaves another buffer current: the kill is of a buffer not current.
     r#"(let ((start (current-buffer)) b) (with-temp-buffer (setq b (current-buffer)) (set-buffer (get-buffer-create "kp-other")))
          (list (eq (current-buffer) start) (buffer-live-p b) (buffer-live-p (get-buffer "kp-other"))))"#,

@@ -134,7 +134,7 @@ fn a_collections_ticks_are_its_entry() {
 #[test]
 fn function_equal_and_its_hash_test() {
     let mut vm = Vm::new();
-    let source = r#"
+    let source = r"
       (progn
         (defalias 'pt-make (lambda (n) (lambda () n)))
         (let ((a (pt-make 1)) (b (pt-make 2)) (c (lambda () 3)))
@@ -144,7 +144,7 @@ fn function_equal_and_its_hash_test() {
             (puthash 'car 'car h)
             (garbage-collect)
             (list (function-equal a b) (function-equal a c) (function-equal 'car 'car) (function-equal 'car 'cdr)
-                  (gethash b h) (gethash c h) (gethash 'car h) (hash-table-count h) (hash-table-test h)))))"#;
+                  (gethash b h) (gethash c h) (gethash 'car h) (hash-table-count h) (hash-table-test h)))))";
     assert_eq!(eval(&mut vm, source), "(t nil t nil a nil car 2 pt-fe)");
 }
 
@@ -158,7 +158,7 @@ fn function_equal_and_its_hash_test() {
 #[test]
 fn a_burst_before_a_wait_is_charged_to_the_burst() {
     let mut vm = Vm::new();
-    let source = r#"
+    let source = r"
       (progn
         (defalias 'pt-burst (lambda () (let ((end (+ (float-time) 0.0002)) (n 0)) (while (< (float-time) end) (setq n (1+ n))) n)))
         (defalias 'pt-wait (lambda () (sleep-for 0.001)))
@@ -171,7 +171,7 @@ fn a_burst_before_a_wait_is_charged_to_the_burst() {
                                          ((memq 'pt-wait (append k nil)) (setq wait (+ wait v)))))
                      (profiler-cpu-log)))
           (profiler-cpu-stop)
-          (list (>= (+ burst wait) 40) (< (* 3 wait) burst) burst wait)))"#;
+          (list (>= (+ burst wait) 40) (< (* 3 wait) burst) burst wait)))";
     let result = eval(&mut vm, source);
     assert!(result.starts_with("(t t "), "{result}");
 }
@@ -226,7 +226,7 @@ fn copies_are_charged_their_storage() {
 #[test]
 fn a_function_equal_key_survives_its_body_moving() {
     let mut vm = Vm::new();
-    let source = r#"
+    let source = r"
       (progn
         (define-hash-table-test 'pt-fe2 #'function-equal #'ignore)
         (let* ((junk (make-list 1000 nil))
@@ -235,7 +235,7 @@ fn a_function_equal_key_survives_its_body_moving() {
           (puthash f 99 h)
           (setq junk nil)
           (garbage-collect)
-          (list junk (gethash f h 'missing))))"#;
+          (list junk (gethash f h 'missing))))";
     assert_eq!(eval(&mut vm, source), "(nil 99)");
 }
 

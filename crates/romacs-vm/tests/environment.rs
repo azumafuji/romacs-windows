@@ -15,7 +15,7 @@ fn cases() -> Vec<&'static str> {
         r#"(getenv-internal "" '("=empty-name"))"#,
         r#"(getenv-internal "ROMACS=ENV" '("ROMACS=ENV=value"))"#,
         r#"(getenv-internal "ROMACS\0ENV" '("ROMACS\0ENV=value\0tail"))"#,
-        r#"(getenv-internal (unibyte-string 255) (list (unibyte-string 255 61 254 0 253)))"#,
+        r"(getenv-internal (unibyte-string 255) (list (unibyte-string 255 61 254 0 253)))",
         r#"(getenv-internal "λ" '("λ=Ж"))"#,
         r#"(getenv-internal "X" (list (concat "X=" (unibyte-string 195 169))))"#,
         r#"(getenv-internal "X" (list (concat "X=" (unibyte-string 195 169 255))))"#,

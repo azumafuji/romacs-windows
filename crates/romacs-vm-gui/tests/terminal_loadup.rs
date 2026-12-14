@@ -211,13 +211,13 @@ fn terminal_input_rechecks_the_window_after_reading_or_transforming() {
     vm.eval_source(r#"(setq other (romacs-term "/bin/sh" 2))
                       (defvar yank-transform-functions nil)
                       (switch-to-buffer terminal)"#).unwrap();
-    assert_eq!(printed(&mut vm, r#"
+    assert_eq!(printed(&mut vm, r"
         (let ((original (symbol-function 'read-event)))
           (unwind-protect
               (progn
                 (fset 'read-event (lambda (&rest _) (switch-to-buffer other) ?g))
                 (condition-case nil (romacs-term-send-next-key) (user-error 'cancelled)))
-            (fset 'read-event original)))"#), "cancelled");
+            (fset 'read-event original)))"), "cancelled");
     vm.eval_source("(switch-to-buffer terminal)").unwrap();
     assert_eq!(printed(&mut vm, r#"
         (let ((yank-transform-functions (list (lambda (text) (switch-to-buffer other) text))))
@@ -231,8 +231,8 @@ fn terminal_publication_respects_scrollback_in_another_frame() {
     vm.eval_source("(setq first (selected-frame) second (romacs--create-frame nil))
                     (setq pane (frame-first-window second))
                     (set-window-buffer pane terminal) (select-frame first)").unwrap();
-    send(&mut vm, br#"stty -echo; seq -f 'FRAME_%04g' 250; read first; printf 'FRAME_%s\n' NEXT; read last
-"#);
+    send(&mut vm, br"stty -echo; seq -f 'FRAME_%04g' 250; read first; printf 'FRAME_%s\n' NEXT; read last
+");
     wait_for_terminal(&mut vm, "terminal", "FRAME_0250");
     // Like mwheel: move the other frame's pane, restore the selection, then
     // let the terminal's post-command tracker run in the selected frame.
@@ -255,8 +255,8 @@ fn terminal_publication_respects_scrollback_in_another_frame() {
 #[test]
 fn alternate_refresh_keeps_the_dormant_primary_places() {
     let mut vm = real_terminal();
-    send(&mut vm, br#"stty -echo; seq -f 'ROW_%04g' 500; read first; printf '\033[?1049h\033[HALT_%s\n' SHOW; read second; printf 'ALT_%s\n' REFRESH; read third; printf '\033[?1049l'; read last
-"#);
+    send(&mut vm, br"stty -echo; seq -f 'ROW_%04g' 500; read first; printf '\033[?1049h\033[HALT_%s\n' SHOW; read second; printf 'ALT_%s\n' REFRESH; read third; printf '\033[?1049l'; read last
+");
     wait_for_terminal(&mut vm, "terminal", "ROW_0500");
     vm.eval_source(r#"
         (romacs--term-follow 1 nil)
@@ -275,19 +275,19 @@ fn alternate_refresh_keeps_the_dormant_primary_places() {
     wait_for_terminal(&mut vm, active, "ALT_REFRESH");
     send(&mut vm, b"go\n");
     wait_for_terminal(&mut vm, "terminal", "ROW_0250");
-    assert_eq!(printed(&mut vm, r#"
+    assert_eq!(printed(&mut vm, r"
         (list (= (window-start) (marker-position retained))
               (get-text-property (marker-position retained) 'help-echo)
               (buffer-substring-no-properties (marker-position retained)
-                                              (+ (marker-position retained) 8)))"#),
+                                              (+ (marker-position retained) 8)))"),
         "(t \"kept\" \"ROW_0250\")");
 }
 
 #[test]
 fn terminal_refresh_publishes_complete_history() {
     let mut vm = real_terminal();
-    send(&mut vm, br#"stty -echo; seq -f 'ROW_%04g' 500; read first; printf 'REFRESH_%s\n' DONE; read last
-"#);
+    send(&mut vm, br"stty -echo; seq -f 'ROW_%04g' 500; read first; printf 'REFRESH_%s\n' DONE; read last
+");
     wait_for_terminal(&mut vm, "terminal", "ROW_0500");
     vm.eval_source("(let ((inhibit-read-only t)) (goto-char (point-min)) (insert \"x\"))").unwrap();
     send(&mut vm, b"go\n");
@@ -304,8 +304,8 @@ fn terminal_refresh_publishes_complete_history() {
 #[test]
 fn terminal_publication_repaints_a_visible_clone_once_and_leaves_hidden_text_alone() {
     let mut vm = real_terminal();
-    send(&mut vm, br#"stty -echo; printf 'CLONE_%s\n' READY; read first; printf 'CLONE_%s\n' NEXT; read second; printf 'CLONE_%s\n' HIDDEN; read last
-"#);
+    send(&mut vm, br"stty -echo; printf 'CLONE_%s\n' READY; read first; printf 'CLONE_%s\n' NEXT; read second; printf 'CLONE_%s\n' HIDDEN; read last
+");
     wait_for_terminal(&mut vm, "terminal", "CLONE_READY");
     vm.set_host_input(Some(Box::new(Keyboard(Default::default()))));
     vm.eval_source(r#"
@@ -327,8 +327,8 @@ fn terminal_publication_repaints_a_visible_clone_once_and_leaves_hidden_text_alo
 #[test]
 fn returning_from_alternate_screen_restores_horizontal_scroll() {
     let mut vm = real_terminal();
-    send(&mut vm, br#"stty -echo; printf 'SCROLL_%s\n' READY; read first; printf '\033[?1049h\033[HALT_%s\n' SHOW; read second; printf '\033[?1049lBACK_%s\n' HERE; read last
-"#);
+    send(&mut vm, br"stty -echo; printf 'SCROLL_%s\n' READY; read first; printf '\033[?1049h\033[HALT_%s\n' SHOW; read second; printf '\033[?1049lBACK_%s\n' HERE; read last
+");
     wait_for_terminal(&mut vm, "terminal", "SCROLL_READY");
     vm.eval_source("(setq pane (selected-window)) (romacs--term-follow 1 nil) (set-window-hscroll pane 17)").unwrap();
     send(&mut vm, b"go\n");
@@ -343,8 +343,8 @@ fn returning_from_alternate_screen_restores_horizontal_scroll() {
 fn alternate_screen_keeps_buffer_locals_intact() {
     let mut vm = real_terminal();
     vm.eval_source("(set (make-local-variable 'pre-redisplay-functions) '(ignore))").unwrap();
-    send(&mut vm, br#"stty -echo; printf '\033[?1049h\033[HALT_%s\n' READY; read first
-"#);
+    send(&mut vm, br"stty -echo; printf '\033[?1049h\033[HALT_%s\n' READY; read first
+");
     wait_for_terminal(&mut vm, "(window-buffer (selected-window))", "ALT_READY");
     assert_eq!(printed(&mut vm, "(eq (window-buffer (selected-window)) terminal)"), "t");
     assert_eq!(printed(&mut vm, "(buffer-local-value 'pre-redisplay-functions terminal)"), "(ignore)");

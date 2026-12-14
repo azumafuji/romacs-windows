@@ -8,7 +8,7 @@
 use romacs_vm::Vm;
 
 /// One expression per line.
-const CASES: &str = r###"
+const CASES: &str = r#"
 (let ((m (memory-info))) (list (length m) (mapcar #'natnump m) (>= (nth 0 m) (nth 1 m))))
 (let ((file-name-handler-alist (list (cons "\\`/fake:" (lambda (op &rest args) (list op args 'handled))))) (default-directory "/fake:host:/")) (memory-info))
 (list (length (load-average)) (mapcar #'integerp (load-average)) (mapcar #'floatp (load-average t)))
@@ -61,7 +61,7 @@ const CASES: &str = r###"
 (with-temp-buffer (set-buffer-multibyte nil) (insert "ABgarbageCD") (goto-char 4) (set (make-local-variable 'before-change-functions) (list (lambda (&rest _) (goto-char 6) (error "early")))) (list (condition-case e (zlib-decompress-region 3 10) (error e)) (point)))
 (list (with-temp-buffer (insert "x") (condition-case e (zlib-decompress-region 1 2) (error e))) (with-temp-buffer (set-buffer-multibyte nil) (insert "x") (condition-case e (zlib-decompress-region 1 5) (error e))))
 (let ((p (make-pipe-process :name "t4"))) (unwind-protect (list (condition-case e (set-process-thread p 3) (error e)) (condition-case e (set-process-thread p 'a) (error e)) (condition-case e (set-process-thread 3 nil) (error e)) (condition-case e (process-thread 3) (error e)) (condition-case e (process-thread "t4") (error e)) (condition-case e (set-process-thread "t4" nil) (error e))) (delete-process p)))
-"###;
+"#;
 
 #[test]
 fn missing_builtins_match_pinned_gnu() {

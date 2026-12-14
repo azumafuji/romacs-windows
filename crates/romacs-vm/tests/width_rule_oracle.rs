@@ -15,7 +15,7 @@ use gnu_lisp::gnu_lisp;
 /// Runs of `string-width' over 0..#x10FFFF, and the first character of
 /// each that is a Unicode scalar, which the other cases mix into their
 /// strings (GNU prints the others as its internal bytes).
-const SETUP: &str = r#"(progn
+const SETUP: &str = r"(progn
  ;; No automatic composition: GNU measures a composed cluster as its
  ;; shaping draws it, which the width rule does not (ledger/divergences
  ;; VM2-STRING-WIDTH-COMPOSITION).
@@ -30,7 +30,7 @@ const SETUP: &str = r#"(progn
      (nreverse out)))
  (defvar wr-string-runs (wr-runs 0 #x10FFFF (lambda (c) (string-width (string c)))))
  (defvar wr-samples (seq-filter (lambda (c) (and (< c #x110000) (not (<= #xD800 c #xDFFF)))) (mapcar #'car wr-string-runs)))
- t)"#;
+ t)";
 
 const CASES: &[&str] = &[
     "wr-string-runs",

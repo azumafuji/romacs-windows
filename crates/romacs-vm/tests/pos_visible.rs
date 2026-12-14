@@ -7,10 +7,10 @@
 use romacs_vm::Vm;
 
 /// One expression per line.
-const BATCH: &str = r###"
+const BATCH: &str = r#"
 (mapcar (lambda (f) (condition-case e (funcall f) (error e))) (list (lambda () (pos-visible-in-window-p)) (lambda () (pos-visible-in-window-p 1)) (lambda () (pos-visible-in-window-p t)) (lambda () (pos-visible-in-window-p 1 nil t)) (lambda () (pos-visible-in-window-p 1000)) (lambda () (pos-visible-in-window-p "x")) (lambda () (pos-visible-in-window-p 1 3)) (lambda () (pos-visible-in-window-p (make-marker))) (lambda () (pos-visible-in-window-p (point-marker) (selected-window))) (lambda () (pos-visible-in-window-p 1.5)) (lambda () (pos-visible-in-window-p 1 (minibuffer-window)))))
 (list (pos-visible-in-window-p (expt 2 80)) (pos-visible-in-window-p (- (expt 2 80))) (let ((noninteractive nil)) (pos-visible-in-window-p 1)) (with-temp-buffer (insert "abc") (pos-visible-in-window-p)))
-"###;
+"#;
 
 #[test]
 fn batch_pos_visible_in_window_p_matches_pinned_gnu() {

@@ -8,10 +8,10 @@ fn self_referential_labels_match_gnu() {
     let cases = [
         r##"(let ((l (car (read-from-string "#1=(1 . #1#)")))) (list (car l) (eq (cdr l) l)))"##,
         r##"(let ((v (car (read-from-string "#1=[a #1#]")))) (list (aref v 0) (eq (aref v 1) v)))"##,
-        r##"(let ((x (car (read-from-string "(#1=(a) #1#)")))) (eq (car x) (car (cdr x))))"##,
+        r#"(let ((x (car (read-from-string "(#1=(a) #1#)")))) (eq (car x) (car (cdr x))))"#,
         r##"(condition-case e (read-from-string "#1=#1#") (error e))"##,
-        r##"(let ((l '#1=(1 . #1#))) (list (car l) (eq (cdr l) l)))"##,
-        r##"(let ((x '#2=([y] ((y #2#))))) (eq (car (cdr (car (car (cdr x))))) x))"##,
+        r"(let ((l '#1=(1 . #1#))) (list (car l) (eq (cdr l) l)))",
+        r"(let ((x '#2=([y] ((y #2#))))) (eq (car (cdr (car (car (cdr x))))) x))",
         // hash_table_from_plist's FOR_EACH_TAIL refuses data that reaches itself.
         r##"(condition-case e (progn (read "#s(hash-table data #0=(a b . #0#))") nil) (error (list (car e) (car (car (cdr e))))))"##,
     ];

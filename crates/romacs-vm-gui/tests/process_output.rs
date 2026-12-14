@@ -11,7 +11,7 @@
 mod installed;
 use std::process::Command;
 
-const PRELUDE: &str = r###";;; -*- lexical-binding: t -*-
+const PRELUDE: &str = r#";;; -*- lexical-binding: t -*-
 (setq process-error-pause-time 0)
 (defvar po-errors nil)
 (setq command-error-function (lambda (data context _caller) (push (list context data) po-errors)))
@@ -32,9 +32,9 @@ const PRELUDE: &str = r###";;; -*- lexical-binding: t -*-
       (when (buffer-live-p buf) (kill-buffer buf)))))
 (defun po-out (&optional text) (list "printf" (or text "abc\\ndef\\n")))
 (defun po-insert (s) (lambda (_p b) (with-current-buffer b (insert s))))
-"###;
+"#;
 
-const CASES: &str = r###"(po-run (po-out) #'ignore)
+const CASES: &str = r#"(po-run (po-out) #'ignore)
 (po-run (po-out) (lambda (p b) (with-current-buffer b (insert "XY") (set-marker (process-mark p) 2) (goto-char 1))))
 (po-run (po-out) (lambda (p b) (with-current-buffer b (insert "XY") (set-marker (process-mark p) 2) (goto-char 2))))
 (po-run (po-out) (lambda (p b) (with-current-buffer b (insert "XY") (set-marker (process-mark p) 2) (goto-char 3))))
@@ -72,7 +72,7 @@ const CASES: &str = r###"(po-run (po-out) #'ignore)
 (let ((p (make-process :name "w" :command '("sleep" "5") :noquery t)) (ran nil)) (run-at-time 0 nil (lambda () (setq ran 'ran))) (prog1 (list (accept-process-output p 0.05 nil t) ran) (delete-process p)))
 (let* ((p (make-process :name "w" :command '("sleep" "5") :noquery t)) (ran nil) (timer (run-at-time 0 nil (lambda () (setq ran 'ran))))) (prog1 (list (accept-process-output p 0.05 nil 1) ran) (cancel-timer timer) (delete-process p)))
 (let* ((log nil) (p (make-process :name "w" :command '("true") :noquery t :sentinel (lambda (_p m) (push m log))))) (while (process-live-p p) (accept-process-output p 0.05)) (accept-process-output nil 0 10) log)
-"###;
+"#;
 
 fn probe() -> String {
     let mut text = PRELUDE.to_owned();

@@ -49,7 +49,7 @@ const SETUP: &str = r#"
   (set-window-point nil romacs-fl-start))
 "#;
 
-const REPORT: &str = r#"(list (romacs-fl-distinct (reverse romacs-fl-log)) (romacs-fl-runs 'fontified) (romacs-fl-runs 'face) (buffer-name))"#;
+const REPORT: &str = r"(list (romacs-fl-distinct (reverse romacs-fl-log)) (romacs-fl-runs 'fontified) (romacs-fl-runs 'face) (buffer-name))";
 
 /// (name, form run in the displayed buffer after SETUP).
 const CASES: &[(&str, &str)] = &[

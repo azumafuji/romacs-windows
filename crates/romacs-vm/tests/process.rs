@@ -23,7 +23,7 @@ use gnu_lisp::gnu_lisp;
 /// directory. Romacs runs them in order in one VM, so each leaves no process.
 /// A pty's name is compared by its shape, /dev/pts/N: its number is whichever
 /// pty the host had free when each side ran.
-const CASES: &str = r###"
+const CASES: &str = r#"
 (list (processp 1) (process-list) (get-process "nope") (get-buffer-process "nope") (process-status "nope") (condition-case e (get-process 1) (error e)) (condition-case e (process-name 1) (error e)) (condition-case e (process-status nil) (error e)))
 (list (make-process) (make-pipe-process) (make-network-process) (condition-case e (make-process :command (list "true")) (error e)) (condition-case e (make-process :name 1 :command (list "true")) (error e)) (condition-case e (make-process :name "x" :command (list "true") :stop t) (error e)) (condition-case e (make-process :name "x" :foo) (error e)) (condition-case e (make-process :name "x" :command (list "romacs-no-such-program")) (error e)) (process-list))
 (let ((p (make-process :name "q" :command (list "sh" "-c" "exit 7") :connection-type 'pipe))) (romacs-test-wait p) (list (process-status p) (process-exit-status p) (integerp (process-id p)) (memq p (process-list)) (process-command p) (process-type p) (process-contact p) (process-contact p t) (process-tty-name p) (process-query-on-exit-flag p) (process-plist p) (process-sentinel p) (process-filter p) (process-buffer p) (format "%S|%s" p p) (type-of p)))
@@ -75,7 +75,7 @@ const CASES: &str = r###"
 (let ((p (make-process :name "kb2" :noquery t :buffer "romacs-kb2" :command (list "sleep" "10") :connection-type 'pipe))) (kill-buffer "romacs-kb2") (romacs-test-wait p) (list (process-status p) (process-exit-status p)))
 (let* ((b (get-buffer-create "romacs-ub1")) (p (progn (with-current-buffer b (set-buffer-multibyte nil)) (make-process :name "ub1" :buffer b :coding 'utf-8 :sentinel #'ignore :connection-type 'pipe :command (list "printf" "a\\303\\251\\316\\261\\377z"))))) (romacs-test-wait p) (prog1 (with-current-buffer b (list (buffer-string) (point) (marker-position (process-mark p)))) (kill-buffer b)))
 (let* ((b (get-buffer-create "romacs-ub2")) (p (progn (with-current-buffer b (set-buffer-multibyte nil)) (make-process :name "ub2" :buffer b :coding 'utf-8 :sentinel #'ignore :connection-type 'pipe :command (list "printf" "a\\303\\251\\316\\261\\377z") :filter (lambda (proc s) (with-current-buffer (process-buffer proc) (goto-char (point-max)) (insert s))))))) (romacs-test-wait p) (prog1 (with-current-buffer b (list (buffer-string) (point))) (kill-buffer b)))
-"###;
+"#;
 
 /// The prologue both sides run: GNU's batch UTF-8 process coding, a wait
 /// for a process to finish, whether its child has exited (Linux drops a
@@ -188,7 +188,7 @@ fn nowait_connect_does_not_block_like_gnu() {
 /// :nowait connections that open or fail, GNU's errors, and the :local and
 /// :remote string address forms. @DIR@ is a short directory for the socket
 /// files (sun_path holds 108 bytes).
-const LOCAL_CASES: &str = r###"
+const LOCAL_CASES: &str = r#"
 (let* ((f "@DIR@/a") (p (make-network-process :name "srv" :server t :family 'local :service f :noquery t))) (unwind-protect (list (process-contact p) (process-contact p :local) (process-contact p :service) (process-contact p :host) (process-contact p t) (file-exists-p f) (process-status p) (process-type p) (progn (delete-process p) (list (process-status p) (file-exists-p f) (process-list)))) (delete-file f)))
 (let* ((f "@DIR@/b") (log nil) (srv (make-network-process :name "srv" :server t :family 'local :service f :noquery t :log (lambda (s c m) (setq log (cons (list (process-name s) (string-match "\\`srv <[0-9]+>\\'" (process-name c)) m) log))) :filter (lambda (p s) (setq log (cons (list 'got s) log)) (process-send-string p (upcase s))) :sentinel (lambda (p m) (setq log (cons (list 'sentinel (process-status p) m) log))))) (got "") (c (make-network-process :name "cli" :family 'local :service f :noquery t :filter (lambda (_p s) (setq got (concat got s)))))) (unwind-protect (progn (process-send-string c "hello") (while (string= got "") (accept-process-output c 1)) (let ((peer (car (process-list)))) (delete-process c) (accept-process-output nil 0.05) (list got (reverse log) (process-status c) (process-status srv) (length (process-list)) (process-contact c) (process-contact c :remote) (process-contact c :local) (process-contact peer :host) (process-contact peer :service) (process-contact peer :remote) (process-contact peer :local) (process-contact peer :server) (process-buffer srv) (process-status peer)))) (mapc #'delete-process (process-list)) (delete-file f)))
 (let* ((f "@DIR@/c") (events nil) (srv (make-network-process :name "s3" :server t :family 'local :service f :noquery t)) (c (make-network-process :name "c3" :family 'local :service f :nowait t :noquery t :sentinel (lambda (p m) (setq events (cons (list (process-status p) m) events)))))) (unwind-protect (let ((first (process-status c))) (while (null events) (accept-process-output nil 1)) (list first events (process-status c) (process-contact c :remote) (process-contact c :local))) (mapc #'delete-process (process-list)) (delete-file f)))
@@ -196,7 +196,7 @@ const LOCAL_CASES: &str = r###"
 (list (format-network-address [127 0 0 1 80]) (format-network-address [127 0 0 1 80] t) (format-network-address [256 0 0 1]) (format-network-address [0 0 0 0 0 0 0 1 8080]) (format-network-address [0 0 0 0 0 0 0 1 8080] t) (format-network-address [1 2 3]) (format-network-address '(42 . [1 2])) (format-network-address [1 2 3 70000 1]) (format-network-address "x") (format-network-address nil))
 (let ((f "@DIR@/e")) (list (condition-case e (make-network-process :name "x" :family 'local :service f :noquery t) (error e)) (condition-case e (make-network-process :name "x" :family 'local :service 7) (error e)) (condition-case e (make-network-process :name "x" :family 'local :service (make-string 108 ?a)) (error e)) (condition-case e (make-network-process :name "x" :family 'local :service "@DIR@/nope" :server t :nowait t) (error e)) (let ((p (make-network-process :name "srv" :server t :family 'local :service f :noquery t))) (unwind-protect (list (condition-case e (make-network-process :name "x" :family 'local :service f :server t :noquery t) (error e)) (process-contact (make-network-process :name "h" :family 'local :host "h" :service f :noquery t) t) (process-contact (make-network-process :name "l" :family 'local :host 'local :service f :noquery t) t)) (mapc #'delete-process (process-list)) (delete-file f))) (process-list)))
 (let* ((f "@DIR@/f") (srv (make-network-process :name "srv" :server t :local f :noquery t :host "ignored" :service 99)) (c (make-network-process :name "cli" :remote f :noquery t))) (unwind-protect (list (process-contact srv t) (process-contact c t) (featurep 'make-network-process '(:family local)) (process-status c) (process-status srv) (format-network-address f)) (mapc #'delete-process (process-list)) (delete-file f)))
-"###;
+"#;
 
 #[test]
 fn local_sockets_match_pinned_gnu() {
@@ -231,7 +231,7 @@ fn busy_gnu_vm(name: &str) -> (Vm, std::sync::Arc<romacs_vm::QuitSignal>, std::p
 
 // The child observes its own pipe. The marker certifies the complete output
 // was read, with no descriptor lookup or exec between that check and readiness.
-const QUIT_OUTPUT_CHILD: &str = r#"
+const QUIT_OUTPUT_CHILD: &str = r"
 import array, fcntl, pathlib, signal, sys, termios, time
 
 if len(sys.argv) == 4:
@@ -253,7 +253,7 @@ while True:
     time.sleep(0.001)
 pathlib.Path(sys.argv[1]).touch()
 time.sleep(30)
-"#;
+";
 
 /// C-g on SIGNAL when the child has published MARKER after its last output
 /// was read, from another thread. Return the moment of the press.

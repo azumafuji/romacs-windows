@@ -49,12 +49,12 @@ fn probes() -> Vec<String> {
         r#"(condition-case e (add-text-properties #x8000000000000000 'bad '(p 1) "abc") (error e))"#,
         r#"(condition-case e (add-text-properties 'bad #x8000000000000000 '(p 1) "abc") (error e))"#,
         r#"(condition-case e (add-text-properties #x8000000000000000 (make-marker) '(p 1) "abc") (error e))"#,
-        r#"(condition-case e (add-text-properties #x8000000000000000 #x8000000000000001 '(p 1) 15) (error e))"#,
+        r"(condition-case e (add-text-properties #x8000000000000000 #x8000000000000001 '(p 1) 15) (error e))",
         r#"(add-text-properties #x8000000000000000 #x1fffffffffffffff '(p 1) "abc")"#,
         r#"(with-temp-buffer (insert "abc") (let ((m (copy-marker 1)) (end #x8000000000000000)) (condition-case e (add-text-properties m end '(p 1)) (error (list (car e) (eq (car (cdr e)) m) (eq (car (cdr (cdr e))) end))))))"#,
     ].into_iter().map(str::to_owned));
     cases.extend([
-        r#"(list (boundp 'overriding-plist-environment) (special-variable-p 'overriding-plist-environment) overriding-plist-environment (let ((overriding-plist-environment '((c p 9)))) overriding-plist-environment) overriding-plist-environment)"#,
+        r"(list (boundp 'overriding-plist-environment) (special-variable-p 'overriding-plist-environment) overriding-plist-environment (let ((overriding-plist-environment '((c p 9)))) overriding-plist-environment) overriding-plist-environment)",
         r#"(with-temp-buffer (insert "abc") (add-text-properties 1 4 '(category c)) (let ((overriding-plist-environment '((c read-only locked)))) (list (condition-case e (add-text-properties 1 4 '(p 9)) (error e)) (text-properties-at 1))))"#,
         r#"(with-temp-buffer (insert "abc") (add-text-properties 1 4 '(category c)) (let ((overriding-plist-environment '((c inhibit-read-only t))) (buffer-read-only t)) (list (condition-case e (add-text-properties 1 4 '(p 9)) (error (car e))) (text-properties-at 1))))"#,
         r#"(progn (put 'c 'read-only 'locked) (with-temp-buffer (insert "abc") (add-text-properties 1 4 '(category c)) (let ((overriding-plist-environment '((c read-only nil)))) (list (condition-case e (add-text-properties 1 4 '(p 9)) (error e)) (text-properties-at 1)))))"#,
@@ -74,7 +74,7 @@ fn probes() -> Vec<String> {
         r#"(let ((target (get-buffer-create "property-killed"))) (kill-buffer target) (list (add-text-properties 99 99 '(p 1) target) (condition-case e (add-text-properties 1 2 '(p 1) target) (error e)) (condition-case e (add-text-properties 1 1 '(p 1 bad) target) (error e))))"#,
         r#"(let ((s (string-as-multibyte "abc")) (v (vector 1)) (w (vector 1))) (list (add-text-properties 0 3 (list 'p v) s) (add-text-properties 0 3 (list 'p v) s) (add-text-properties 0 3 (list 'p w) s) (eq w (get-text-property 1 'p s))))"#,
         r#"(let ((origin (current-buffer)) (target (get-buffer-create "property-killed"))) (kill-buffer target) (list (condition-case e (add-text-properties 1 1 nil target) (error (car e))) (eq origin (current-buffer))))"#,
-        r#"(list (boundp 'inhibit-modification-hooks) (special-variable-p 'inhibit-modification-hooks) (let ((inhibit-modification-hooks 17)) inhibit-modification-hooks) inhibit-modification-hooks)"#,
+        r"(list (boundp 'inhibit-modification-hooks) (special-variable-p 'inhibit-modification-hooks) (let ((inhibit-modification-hooks 17)) inhibit-modification-hooks) inhibit-modification-hooks)",
         r#"(with-temp-buffer (insert "abc") (let ((inhibit-modification-hooks t) (before-change-functions (list (lambda (&rest args) (error "must stay inhibited"))))) (list (add-text-properties 1 4 '(p 7)) (text-properties-at 1) inhibit-modification-hooks)))"#,
         r#"(with-temp-buffer (insert "abc") (put-text-property 1 4 'modification-hooks (list (lambda (&rest args) (error "must stay inhibited")))) (let ((inhibit-modification-hooks t)) (list (add-text-properties 1 4 '(p 7)) (get-text-property 1 'p))))"#,
         r#"(with-temp-buffer (insert "abc") (put 'property-category 'read-only 'locked) (put-text-property 1 4 'category 'property-category) (list (condition-case e (add-text-properties 1 4 '(p 7)) (error e)) (let ((inhibit-read-only '(locked))) (add-text-properties 1 4 '(p 7))) (text-properties-at 1)))"#,

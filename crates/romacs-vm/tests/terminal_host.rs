@@ -313,10 +313,10 @@ fn alternate_round_trip_keeps_buffer_identity_and_primary_view() {
     assert!(vm.poll_terminal_output().unwrap());
     let look = |vm: &mut Vm, form| vm.eval_source(form).unwrap().display().unwrap();
     assert_eq!(
-        look(&mut vm, r#"(list (eq (window-buffer) terminal-buffer)
+        look(&mut vm, r"(list (eq (window-buffer) terminal-buffer)
             (eq (current-buffer) unrelated)
             (with-current-buffer terminal-buffer (buffer-string))
-            (with-current-buffer terminal-buffer local-sentinel))"#),
+            (with-current-buffer terminal-buffer local-sentinel))"),
         r#"(t t "ALT" kept)"#
     );
     vm.collect_garbage();
@@ -327,11 +327,11 @@ fn alternate_round_trip_keeps_buffer_identity_and_primary_view() {
     }
     assert!(vm.poll_terminal_output().unwrap());
     assert_eq!(
-        look(&mut vm, r#"(list (eq (window-buffer) terminal-buffer) (eq (current-buffer) unrelated)
+        look(&mut vm, r"(list (eq (window-buffer) terminal-buffer) (eq (current-buffer) unrelated)
             (with-current-buffer terminal-buffer (buffer-string))
             (with-current-buffer terminal-buffer (point)) (window-start)
             (with-current-buffer terminal-buffer (marker-position (mark-marker)))
-            (eq (marker-buffer saved) terminal-buffer) (marker-position saved))"#),
+            (eq (marker-buffer saved) terminal-buffer) (marker-position saved))"),
         "(t t \"one\\nλtwo\" 6 5 7 t 6)"
     );
     assert_eq!(state.borrow().published, [(1, true), (2, true), (3, true)]);

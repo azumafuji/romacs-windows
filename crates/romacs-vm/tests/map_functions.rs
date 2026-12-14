@@ -28,11 +28,11 @@ fn compare(name: &str, source: &str) {
 }
 
 // Frames named in bt-frames-of, innermost first, as (EVALUATED FUNCTION ARGS).
-const FRAMES: &str = r#"(fset 'bt-frames (bt-compile (lambda ()
+const FRAMES: &str = r"(fset 'bt-frames (bt-compile (lambda ()
     (let (seen)
       (mapbacktrace (lambda (e f a _flags)
         (if (memq f '(bt-cb mapc mapcar mapcan mapconcat)) (setq seen (cons (list e f a) seen)))))
-      (nreverse seen)))))"#;
+      (nreverse seen)))))";
 
 #[test]
 fn callbacks_see_the_mapping_functions_frame() {
@@ -55,7 +55,7 @@ fn callbacks_see_the_mapping_functions_frame() {
 fn nonlocal_exits_leave_no_mapping_frame() {
     compare(
         "exits",
-        &format!(r#"(progn {FRAMES}
+        &format!(r"(progn {FRAMES}
       (fset 'bt-run (bt-compile (lambda (l)
         (let (cleanup inner)
           (list
@@ -71,7 +71,7 @@ fn nonlocal_exits_leave_no_mapping_frame() {
                      (condition-case nil (car x) (error (length (bt-frames)))))
                    l)
            inner)))))
-      (bt-run '(7 8)))"#),
+      (bt-run '(7 8)))"),
     );
 }
 

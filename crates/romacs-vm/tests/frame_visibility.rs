@@ -3,11 +3,11 @@
 use romacs_vm::Vm;
 
 /// One expression per line.
-const CASES: &str = r###"
+const CASES: &str = r"
 (list (frame-visible-p (selected-frame)) (eq (make-frame-visible) (selected-frame)) (eq (make-frame-visible (selected-frame)) (selected-frame)) (raise-frame) (lower-frame) (raise-frame (selected-frame)) (iconify-frame) (frame-visible-p (selected-frame)) (make-frame-invisible nil t) (frame-visible-p (selected-frame)) (equal (visible-frame-list) (list (selected-frame))))
 (list (condition-case e (frame-visible-p nil) (error e)) (condition-case e (frame-visible-p 'x) (error e)) (condition-case e (make-frame-visible 3) (error e)) (condition-case e (make-frame-invisible) (error e)) (condition-case e (make-frame-invisible 3) (error e)) (condition-case e (iconify-frame 3) (error e)) (condition-case e (raise-frame 3) (error e)) (condition-case e (lower-frame 'x) (error e)))
 (list (eq (frame-root-window (selected-window)) (frame-root-window)) (eq (frame-selected-window (selected-window)) (selected-window)) (eq (frame-root-window (minibuffer-window)) (frame-root-window)) (eq (frame-selected-window (minibuffer-window)) (selected-window)) (eq (frame-root-window (selected-frame)) (frame-root-window)))
-"###;
+";
 
 #[test]
 fn frame_visibility_matches_pinned_gnu() {

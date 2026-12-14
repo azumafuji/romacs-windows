@@ -303,8 +303,8 @@ mod frame_title_tests {
         let mut vm = Vm::new();
         assert_eq!(vm.eval_source(r#""plain ascii""#).unwrap().as_str(), Some("plain ascii"));
         assert_eq!(vm.eval_source(r#"(propertize "title → ok" 'face 'bold)"#).unwrap().as_str(), Some("title → ok"));
-        assert_eq!(vm.eval_source(r#"(unibyte-string ?a 255)"#).unwrap().as_str(), None);
-        assert_eq!(vm.eval_source(r#"(string-to-multibyte (unibyte-string ?a 255))"#).unwrap().as_str(), None);
+        assert_eq!(vm.eval_source(r"(unibyte-string ?a 255)").unwrap().as_str(), None);
+        assert_eq!(vm.eval_source(r"(string-to-multibyte (unibyte-string ?a 255))").unwrap().as_str(), None);
         assert_eq!(vm.eval_source("42").unwrap().as_str(), None);
     }
 }

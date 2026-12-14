@@ -6,14 +6,14 @@
 use romacs_vm::Vm;
 
 /// One expression per line.
-const CASES: &str = r###"
+const CASES: &str = r#"
 (with-temp-buffer (insert "aα\nbb\ncc") (goto-char 5) (list (pos-bol) (pos-eol) (pos-bol 0) (pos-eol 2) (pos-eol 999) (pos-bol -999) (pos-bol 1) (pos-eol 1) (pos-eol 0) (pos-eol -1) (pos-bol (1+ most-positive-fixnum)) (pos-eol (1- most-negative-fixnum)) (point) (progn (narrow-to-region 2 8) (list (pos-bol -999) (pos-eol 999) (point))) (condition-case e (pos-bol 'x) (error e)) (condition-case e (pos-eol 1.5) (error e))))
 (with-temp-buffer (insert "ab cd\nef") (put-text-property 1 4 'field 'f) (goto-char 3) (list (pos-bol) (pos-eol) (progn (goto-char (point-max)) (list (pos-bol) (pos-eol)))))
 (let ((b (get-buffer-create " rt-base"))) (list (buffer-base-buffer) (buffer-base-buffer b) (progn (kill-buffer b) (buffer-base-buffer b)) (condition-case e (buffer-base-buffer 'x) (error e)) (condition-case e (buffer-base-buffer "rt-none") (error e))))
 (list (line-number-display-width) (line-number-display-width 'columns) (line-number-display-width t) (with-temp-buffer (line-number-display-width 'columns)))
 (with-current-buffer (window-buffer) (dotimes (i 150) (insert "x\n")) (list (progn (setq display-line-numbers t) (list (line-number-display-width) (line-number-display-width 'columns) (line-number-display-width t))) (progn (setq display-line-numbers 'relative) (line-number-display-width)) (progn (setq display-line-numbers-width 6) (line-number-display-width)) (progn (set-window-start nil 200) (setq display-line-numbers-width nil) (line-number-display-width))))
 (with-temp-buffer (set-buffer-multibyte nil) (insert (unibyte-string 195 169 10 65 195 9 169)) (mapcar (lambda (at) (goto-char at) (current-column)) '(1 2 3 4 5 6 7 8)))
-"###;
+"#;
 
 #[test]
 fn line_and_buffer_queries_match_pinned_gnu() {

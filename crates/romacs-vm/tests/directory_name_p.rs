@@ -3,9 +3,9 @@
 use romacs_vm::Vm;
 
 /// One expression per line.
-const CASES: &str = r###"
+const CASES: &str = r#"
 (list (directory-name-p "/") (directory-name-p "a/") (directory-name-p "a") (directory-name-p "") (directory-name-p "a/b") (directory-name-p "a//") (directory-name-p "a\\") (directory-name-p "é/") (directory-name-p (string-to-unibyte "\377/")) (directory-name-p (propertize "x/" 'face 'bold)) (condition-case e (directory-name-p nil) (error e)) (condition-case e (directory-name-p 'a/) (error e)))
-"###;
+"#;
 
 #[test]
 fn directory_name_p_matches_pinned_gnu() {

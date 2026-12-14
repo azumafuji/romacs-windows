@@ -947,10 +947,10 @@ fn a_face_in_a_band_takes_what_it_leaves_from_the_band() {
     let mut vm = Vm::new();
     vm.set_gc_stress(0);
     vm.set_frame_geometry(800, 600, 24, 12).unwrap();
-    run(&mut vm, r##"(progn (defface band-weight '((t :weight bold)) "w")
+    run(&mut vm, r#"(progn (defface band-weight '((t :weight bold)) "w")
                            (set-buffer (get-buffer-create "faces")) (insert "text")
                            (set-window-buffer nil (current-buffer))
-                           (setq mode-line-format (list (propertize "m" 'face 'band-weight))))"##);
+                           (setq mode-line-format (list (propertize "m" 'face 'band-weight))))"#);
     let shown = vm.frame_snapshot(800, 600).unwrap().windows[0].snapshot.clone();
     let band = shown.mode_line.as_ref().expect("the band is shown");
     let face = &shown.faces[band.face_runs[0].face.0 as usize];
@@ -965,9 +965,9 @@ fn a_run_in_default_over_a_band_follows_its_remapping() {
     let mut vm = Vm::new();
     vm.set_gc_stress(0);
     vm.set_frame_geometry(800, 600, 24, 12).unwrap();
-    run(&mut vm, r##"(progn (set-buffer (get-buffer-create "faces")) (insert "text")
+    run(&mut vm, r#"(progn (set-buffer (get-buffer-create "faces")) (insert "text")
                            (set-window-buffer nil (current-buffer))
-                           (setq mode-line-format (list (propertize "m" 'face 'default))))"##);
+                           (setq mode-line-format (list (propertize "m" 'face 'default))))"#);
     let run_face = |vm: &mut Vm| {
         let shown = vm.frame_snapshot(800, 600).unwrap().windows[0].snapshot.clone();
         let band = shown.mode_line.as_ref().expect("the band is shown");
@@ -976,7 +976,7 @@ fn a_run_in_default_over_a_band_follows_its_remapping() {
     };
     let (whole, band, _) = run_face(&mut vm);
     assert_ne!(whole, band, "unremapped, `default' sets its background");
-    run(&mut vm, r##"(set (make-local-variable 'face-remapping-alist) '((default (:weight bold))))"##);
+    run(&mut vm, r"(set (make-local-variable 'face-remapping-alist) '((default (:weight bold))))");
     let (remapped, band, weight) = run_face(&mut vm);
     assert_eq!(remapped, band, "remapped to a weight alone, the band's background stays");
     assert_eq!(weight, 700);

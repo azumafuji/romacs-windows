@@ -36,8 +36,8 @@ fn quiet_interiors() -> usize {
 /// overlay away from point is in the buffer, all to the same state.
 #[test]
 fn a_quiet_interior_insertion_equals_the_general_call() {
-    let state = r#"(list (buffer-string) (point) (marker-position m-before) (marker-position m-at)
-                         (marker-position m-at-t) (marker-position m-after) (buffer-modified-p))"#;
+    let state = r"(list (buffer-string) (point) (marker-position m-before) (marker-position m-at)
+                         (marker-position m-at-t) (marker-position m-after) (buffer-modified-p))";
     let setup = r#"(setq buffer-undo-list t) (insert "aé€bcd") (set-buffer-modified-p nil) (goto-char 4)
                    (setq m-before (copy-marker 2) m-at (copy-marker 4) m-at-t (copy-marker 4 t) m-after (copy-marker 6))"#;
     let run = |edit: &str| {
@@ -63,8 +63,8 @@ fn a_quiet_interior_insertion_equals_the_general_call() {
 /// buffer: in the interior and appended at the end, to the same state.
 #[test]
 fn a_plain_insertion_before_markers_equals_the_general_call() {
-    let state = r#"(list (buffer-string) (point) (marker-position m-before) (marker-position m-at)
-                         (marker-position m-at-t) (marker-position m-after) (buffer-modified-p) buffer-undo-list)"#;
+    let state = r"(list (buffer-string) (point) (marker-position m-before) (marker-position m-at)
+                         (marker-position m-at-t) (marker-position m-after) (buffer-modified-p) buffer-undo-list)";
     for at in [4, 7] {
         let setup = format!(r#"(insert "aé€bcd") (setq buffer-undo-list nil) (set-buffer-modified-p nil) (goto-char {at})
                                (setq m-before (copy-marker 2) m-at (copy-marker {at}) m-at-t (copy-marker {at} t) m-after (copy-marker 6))"#);

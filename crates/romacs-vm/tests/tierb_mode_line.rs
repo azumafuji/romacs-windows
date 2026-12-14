@@ -155,7 +155,7 @@ fn modified_and_read_only_flags_follow_the_buffer_counters() {
     eval(&mut vm, "(setq buffer-read-only nil)");
     eval(&mut vm, r#"(progn (set-buffer (get-buffer-create "long")) (set-window-buffer nil (current-buffer)) t)"#);
     assert_eq!(band(&mut vm, r#"("%*%+")"#), "--", "fresh long buffer");
-    eval(&mut vm, r#"(insert (make-string 600 ?x))"#);
+    eval(&mut vm, r"(insert (make-string 600 ?x))");
     assert_eq!(band(&mut vm, r#"("%*%+")"#), "**", "GNU D-modified by a long insertion");
 }
 
@@ -377,11 +377,11 @@ fn two_window_eval_probe() -> Vm {
 
 fn same_buffer_point_probe() -> Vm {
     let mut vm = probe();
-    eval(&mut vm, r#"(goto-char 1)
+    eval(&mut vm, r"(goto-char 1)
         (setq real-window (selected-window))
         (set-window-new-pixel (selected-window) 240)
         (setq lower (split-window-internal (selected-window) 220 nil 0.5))
-        (set-window-point lower 9)"#);
+        (set-window-point lower 9)");
     vm
 }
 
@@ -411,9 +411,9 @@ fn same_buffer_eval_uses_point_after_forced_start_visibility() {
 fn same_buffer_eval_point_is_restored_after_non_local_exits_and_collection() {
     for exit in ["\"OK\"", "(error \"point probe\")", "(throw 'missing 1)", "(signal 'quit nil)"] {
         let mut vm = same_buffer_point_probe();
-        eval(&mut vm, &format!(r#"(setq seen nil mode-line-format
+        eval(&mut vm, &format!(r"(setq seen nil mode-line-format
             '((:eval (progn (make-string 100 ?x)
-                (setq seen (cons (list (point) (window-point)) seen)) {exit}))))"#));
+                (setq seen (cons (list (point) (window-point)) seen)) {exit}))))"));
         vm.set_collection_floor(1);
         let before = vm.heap_stats().collections;
         let bands = all_bands(&mut vm);

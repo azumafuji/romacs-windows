@@ -20,43 +20,43 @@ const MACROS: &str = r#"(progn
 
 /// Forms `eval' runs lexically, each one's value or its escape printed.
 const EVALUATED: [&str; 9] = [
-    r#"(condition-case e (rt-m) (error (list 'caught e)))"#,
-    r#"(progn (defun rt-f () (rt-m)) (condition-case e (rt-f) (error (list 'caught e))))"#,
+    r"(condition-case e (rt-m) (error (list 'caught e)))",
+    r"(progn (defun rt-f () (rt-m)) (condition-case e (rt-f) (error (list 'caught e))))",
     r#"(condition-case e (progn (defmacro rt-m2 () (error "boom2")) (rt-m2)) (error (list 'caught e)))"#,
-    r#"(catch 'rt-tag (rt-t))"#,
-    r#"(progn (defun rt-g () (rt-t)) (catch 'rt-tag (rt-g)))"#,
-    r#"(condition-case e (rt-s) (quit (list 'quit-caught e)))"#,
-    r#"(progn (defun rt-q () (rt-s)) (condition-case e (rt-q) (quit (list 'quit-caught e))))"#,
-    r#"(condition-case e (macroexpand '(rt-m)) (error (list 'caught e)))"#,
-    r#"(condition-case e (macroexpand-all '(progn (rt-m))) (error (list 'caught e)))"#,
+    r"(catch 'rt-tag (rt-t))",
+    r"(progn (defun rt-g () (rt-t)) (catch 'rt-tag (rt-g)))",
+    r"(condition-case e (rt-s) (quit (list 'quit-caught e)))",
+    r"(progn (defun rt-q () (rt-s)) (condition-case e (rt-q) (quit (list 'quit-caught e))))",
+    r"(condition-case e (macroexpand '(rt-m)) (error (list 'caught e)))",
+    r"(condition-case e (macroexpand-all '(progn (rt-m))) (error (list 'caught e)))",
 ];
 
 /// Forms evaluated as they are, each around an `eval' of its own: what the
 /// eval'd form's own handlers catch, no handler around the `eval' sees, and
 /// a deferred call's expansion defers the calls inside it in turn.
 const AROUND: [&str; 13] = [
-    r#"(catch 'rt-tag (list 'outer (eval '(catch 'rt-tag (rt-t)) t)))"#,
-    r#"(progn (setq rt-log nil) (list (catch 'rt-tag (eval '(unwind-protect (rt-t) (push 'cleanup rt-log)) t)) rt-log))"#,
-    r#"(progn (setq rt-log nil) (list (handler-bind ((error (lambda (e) (push e rt-log)))) (eval '(condition-case nil (rt-m) (error 'inner)) t)) rt-log))"#,
-    r#"(eval '(progn (defmacro rt-new () '(condition-case nil (rt-m) (error 'inner))) (rt-new)) t)"#,
+    r"(catch 'rt-tag (list 'outer (eval '(catch 'rt-tag (rt-t)) t)))",
+    r"(progn (setq rt-log nil) (list (catch 'rt-tag (eval '(unwind-protect (rt-t) (push 'cleanup rt-log)) t)) rt-log))",
+    r"(progn (setq rt-log nil) (list (handler-bind ((error (lambda (e) (push e rt-log)))) (eval '(condition-case nil (rt-m) (error 'inner)) t)) rt-log))",
+    r"(eval '(progn (defmacro rt-new () '(condition-case nil (rt-m) (error 'inner))) (rt-new)) t)",
     // No `signal-hook-function' call for a throw the form's catch takes.
-    r#"(progn (setq rt-log nil) (list (let ((signal-hook-function (lambda (c _) (push c rt-log)))) (eval '(catch 'rt-tag (rt-t)) t)) rt-log))"#,
+    r"(progn (setq rt-log nil) (list (let ((signal-hook-function (lambda (c _) (push c rt-log)))) (eval '(catch 'rt-tag (rt-t)) t)) rt-log))",
     // The hook hears an error a handler-bind inside the macro leaves.
-    r#"(progn (setq rt-log nil) (list (let ((signal-hook-function (lambda (c _) (push c rt-log)))) (eval '(rt-hb) t)) rt-log))"#,
+    r"(progn (setq rt-log nil) (list (let ((signal-hook-function (lambda (c _) (push c rt-log)))) (eval '(rt-hb) t)) rt-log))",
     // A call whose function is undefined when reached signals
     // void-function before any argument runs, alone, after what ran
     // before it, and inside the form's own handler; one a form before it
     // defines runs with its arguments.
-    r#"(progn (setq rt-log nil) (list (condition-case e (eval '(rt-undefined (push 'arg rt-log)) t) (error e)) rt-log))"#,
-    r#"(progn (setq rt-log nil) (list (condition-case e (eval '(progn (push 'before rt-log) (rt-undefined (push 'arg rt-log))) t) (error e)) rt-log))"#,
-    r#"(progn (setq rt-log nil) (list (eval '(condition-case e (rt-undefined (push 'arg rt-log)) (void-function (list 'inner e))) t) rt-log))"#,
-    r#"(progn (setq rt-log nil) (list (eval '(progn (defun rt-late (x) (list 'late x)) (rt-late (push 'arg rt-log))) t) rt-log))"#,
+    r"(progn (setq rt-log nil) (list (condition-case e (eval '(rt-undefined (push 'arg rt-log)) t) (error e)) rt-log))",
+    r"(progn (setq rt-log nil) (list (condition-case e (eval '(progn (push 'before rt-log) (rt-undefined (push 'arg rt-log))) t) (error e)) rt-log))",
+    r"(progn (setq rt-log nil) (list (eval '(condition-case e (rt-undefined (push 'arg rt-log)) (void-function (list 'inner e))) t) rt-log))",
+    r"(progn (setq rt-log nil) (list (eval '(progn (defun rt-late (x) (list 'late x)) (rt-late (push 'arg rt-log))) t) rt-log))",
     // An argument's failing expansion is never reached past the void head;
     // the call, reached again once defined, runs.
-    r#"(condition-case e (eval '(rt-undefined (condition-case nil (rt-m) (error 'inner))) t) (error e))"#,
-    r#"(eval '(let ((r nil)) (dotimes (_ 2) (push (condition-case nil (rt-later) (void-function (defalias 'rt-later (lambda () 'ok)) 'void)) r)) r) t)"#,
+    r"(condition-case e (eval '(rt-undefined (condition-case nil (rt-m) (error 'inner))) t) (error e))",
+    r"(eval '(let ((r nil)) (dotimes (_ 2) (push (condition-case nil (rt-later) (void-function (defalias 'rt-later (lambda () 'ok)) 'void)) r)) r) t)",
     // No debugger for an error the form's own handler catches.
-    r#"(progn (setq rt-log nil) (list (let ((debug-on-error t) (debugger (lambda (&rest _) (push 'debugged rt-log) nil))) (eval '(condition-case nil (rt-m) (error 'caught)) t)) rt-log))"#,
+    r"(progn (setq rt-log nil) (list (let ((debug-on-error t) (debugger (lambda (&rest _) (push 'debugged rt-log) nil))) (eval '(condition-case nil (rt-m) (error 'caught)) t)) rt-log))",
 ];
 
 /// Files `load' reads after the macros, and the variable each sets.

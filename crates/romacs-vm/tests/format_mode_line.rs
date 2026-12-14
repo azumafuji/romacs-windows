@@ -9,7 +9,7 @@ mod gnu_lisp;
 use gnu_lisp::gnu_lisp;
 
 /// One expression per line.
-const BATCH: &str = r###"
+const BATCH: &str = r#"
 (list noninteractive (format-mode-line "%b") (multibyte-string-p (format-mode-line "é")) (format-mode-line nil) (format-mode-line '("" mode-name) 'bold))
 (condition-case e (format-mode-line "x" nil nil 'foo) (error e))
 (condition-case e (format-mode-line "x" nil 'foo) (error e))
@@ -19,7 +19,7 @@ const BATCH: &str = r###"
 (condition-case e (apply 'format-mode-line '(1 2 3 4 5)) (error e))
 (condition-case e (let ((w (split-window))) (delete-window w) (format-mode-line "x" nil w)) (error e))
 (condition-case e (let ((w (split-window))) (delete-window w) (format-mode-line "x" nil w (current-buffer))) (error e))
-"###;
+"#;
 
 /// EXPRESSION's value as `prin1' prints it, an error as (signal ERR).
 fn printed(vm: &mut Vm, expression: &str) -> Result<String, String> {
@@ -111,7 +111,7 @@ fn info_header_font_lock_face_resolves_through_char_property_alias_alist() {
         (setq-local char-property-alias-alist '((face font-lock-face)))
         (setq-local header-line-format (list "Next: " (propertize "Top" 'font-lock-face 'info-header-xref 'help-echo "jump"))))"##).unwrap();
     assert_eq!(
-        printed(&mut vm, r#"(let ((s (format-mode-line header-line-format))) (list (get-text-property 6 'face s) (get-text-property 6 'help-echo s)))"#).as_deref(),
+        printed(&mut vm, r"(let ((s (format-mode-line header-line-format))) (list (get-text-property 6 'face s) (get-text-property 6 'help-echo s)))").as_deref(),
         Ok(r#"(info-header-xref "jump")"#),
     );
     let snap = vm.frame_snapshot(800, 480).unwrap();
@@ -123,7 +123,7 @@ fn info_header_font_lock_face_resolves_through_char_property_alias_alist() {
     assert_eq!(green, ["Top"], "header-line band must resolve font-lock-face via char-property-alias-alist");
     // Without the alias, font-lock-face does not resolve to face.
     vm.eval_source("(setq-local char-property-alias-alist nil)").unwrap();
-    assert_eq!(printed(&mut vm, r#"(get-text-property 6 'face (format-mode-line header-line-format))"#).as_deref(), Ok("nil"));
+    assert_eq!(printed(&mut vm, r"(get-text-property 6 'face (format-mode-line header-line-format))").as_deref(), Ok("nil"));
 }
 
 #[test]
@@ -155,7 +155,7 @@ fn percent_s_reads_process_status_directly_without_eval() {
     let before = vm.mode_line_evals();
     assert_eq!(printed(&mut vm, r#"(format-mode-line "%s")"#).as_deref(), Ok(r#""run""#));
     assert_eq!(vm.mode_line_evals(), before, "%s with live process must not re-enter Lisp eval");
-    vm.eval_source(r#"(delete-process (get-buffer-process (current-buffer)))"#).unwrap();
+    vm.eval_source(r"(delete-process (get-buffer-process (current-buffer)))").unwrap();
 }
 
 /// `%[' and `%]' show keyboard.c's command_loop_level, the recursive edits

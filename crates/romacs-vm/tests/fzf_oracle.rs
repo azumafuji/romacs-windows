@@ -57,7 +57,7 @@ const GNU: &str = r#"
 "#;
 
 /// Romacs's answers, through the style machinery.
-const ROMACS: &str = r#"
+const ROMACS: &str = r"
 (progn
   (defun oracle-all (input _meaning table pred)
     (let* ((completion-styles '(fzf))
@@ -68,7 +68,7 @@ const ROMACS: &str = r#"
         'flex
       (let ((completion-styles '(fzf)))
         (completion-try-completion input table pred (length input))))))
-"#;
+";
 
 /// The cases, one printed line each.  A case without a meaning is a
 /// single fuzzy term, which GNU's flex answers.

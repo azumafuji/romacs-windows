@@ -12,7 +12,7 @@ use romacs_vm::Vm;
 mod gnu_lisp;
 use gnu_lisp::gnu_lisp;
 
-const SWEEP: &str = r#"(let ((runs (lambda (from to width)
+const SWEEP: &str = r"(let ((runs (lambda (from to width)
                (let ((out nil) (start from) (last (funcall width from)) (c (1+ from)))
                  (while (<= c to)
                    (let ((w (funcall width c)))
@@ -24,7 +24,7 @@ const SWEEP: &str = r#"(let ((runs (lambda (from to width)
         (with-temp-buffer
           (set-buffer-multibyte t)
           (let ((column (lambda (c) (if (<= #xD800 c #xDFFF) 'surrogate (erase-buffer) (insert c) (current-column)))))
-            (append (funcall runs 0 #x10FFFF column) (funcall runs #x3FFF80 #x3FFFFF column))))))"#;
+            (append (funcall runs 0 #x10FFFF column) (funcall runs #x3FFF80 #x3FFFFF column))))))";
 
 #[test]
 fn every_code_points_width_and_column_match_pinned_gnu() {
@@ -51,13 +51,13 @@ fn every_code_points_width_and_column_match_pinned_gnu() {
 /// `char-width' matches pinned GNU's.
 #[test]
 fn a_bare_session_has_gnus_dumped_widths() {
-    const WIDTHS: &str = r#"(let ((out nil) (start 0) (last (char-width 0)) (c 1))
+    const WIDTHS: &str = r"(let ((out nil) (start 0) (last (char-width 0)) (c 1))
   (while (<= c #x3FFFFF)
     (let ((w (char-width c)))
       (unless (equal w last) (push (list start (1- c) last) out) (setq start c last w)))
     (setq c (1+ c)))
   (push (list start #x3FFFFF last) out)
-  (nreverse out))"#;
+  (nreverse out))";
     let oracle = std::env::var("ROMACS_GNU_ORACLE").expect("pinned GNU oracle");
     let output = std::process::Command::new(&oracle)
         .args(["-Q", "--batch", "--eval", &format!("(princ (prin1-to-string {WIDTHS}))")])

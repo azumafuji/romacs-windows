@@ -113,7 +113,7 @@ fn line_edits_after_buffer_string_copy_linearly() {
 fn raw_byte_line_edits_copy_linearly() {
     assert_control(
         "raw byte",
-        r#"(goto-char (point-max)) (insert (unibyte-string 255)) (buffer-hash)"#,
+        r"(goto-char (point-max)) (insert (unibyte-string 255)) (buffer-hash)",
     );
 }
 

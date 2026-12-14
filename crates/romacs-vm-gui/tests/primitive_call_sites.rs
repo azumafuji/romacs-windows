@@ -9,7 +9,7 @@
 mod installed;
 use std::process::Command;
 
-const PRELUDE: &str = r###";;; -*- lexical-binding: t -*-
+const PRELUDE: &str = r#";;; -*- lexical-binding: t -*-
 (defvar pcs-h (make-hash-table))
 (puthash 'a 1 pcs-h)
 (defun pcs-framed (name) (and (memq name (mapcar #'cadr (backtrace-frames))) t))
@@ -29,10 +29,10 @@ const PRELUDE: &str = r###";;; -*- lexical-binding: t -*-
   `(catch 'pcs (handler-bind ((error (lambda (e) (throw 'pcs (list (car e) (pcs-framed ,name)))))) ,form)))
 (defmacro pcs-debugged (name form)
   `(catch 'pcs (let ((debug-on-error t) (debug-on-signal t) (debugger (lambda (&rest _) (throw 'pcs (list 'debugger (pcs-framed ,name)))))) ,form)))
-"###;
+"#;
 
 /// One expression per line.
-const CASES: &str = r###"
+const CASES: &str = r#"
 (pcs-get pcs-h)
 (pcs-handled 'gethash (pcs-get 'not-a-table))
 (pcs-handled 'puthash (pcs-put 'not-a-table))
@@ -71,7 +71,7 @@ const CASES: &str = r###"
 (let ((s (read (unibyte-string ?# ?: ?p ?c ?s 195 169)))) (list (multibyte-string-p (symbol-name s)) (append (symbol-name s) nil) (intern-soft s)))
 (let* ((u (string-to-unibyte "pcs-unibyte-first")) (m (string-to-multibyte u)) (s (pcs-intern u))) (list (eq s (pcs-intern m)) (eq u (symbol-name s)) (multibyte-string-p (symbol-name s))))
 (let* ((u (string-to-unibyte "pcs-multibyte-first")) (m (string-to-multibyte u)) (s (pcs-intern m))) (list (eq s (pcs-intern u)) (eq m (symbol-name s)) (multibyte-string-p (symbol-name s))))
-"###;
+"#;
 
 fn probe() -> String {
     let mut text = PRELUDE.to_owned();

@@ -11,7 +11,7 @@
 mod installed;
 use std::process::Command;
 
-const PRELUDE: &str = r###";;; -*- lexical-binding: t -*-
+const PRELUDE: &str = r#";;; -*- lexical-binding: t -*-
 (defun smd-name (x b)
   (cond ((eq x b) 'B) ((bufferp x) (if (buffer-live-p x) (buffer-name x) 'dead)) (t x)))
 (defun smd-state (b)
@@ -22,10 +22,10 @@ const PRELUDE: &str = r###";;; -*- lexical-binding: t -*-
   (let ((b (generate-new-buffer "smd")))
     (with-current-buffer b (insert text) (goto-char 1) (re-search-forward regexp))
     b))
-"###;
+"#;
 
 /// One expression per line, B the buffer the last search matched in.
-const CASES: &str = r###"
+const CASES: &str = r#"
 (let ((b (smd-buffer "hello world" "wor\\(ld\\)"))) (with-current-buffer b (save-match-data (goto-char 1) (insert "XX")) (smd-state b)))
 (let ((b (smd-buffer "hello world" "wor\\(ld\\)"))) (with-current-buffer b (save-match-data (goto-char 9) (insert "XX")) (smd-state b)))
 (let ((b (smd-buffer "hello world" "wor\\(ld\\)"))) (with-current-buffer b (save-match-data (goto-char 7) (insert "<")) (smd-state b)))
@@ -66,7 +66,7 @@ const CASES: &str = r###"
 (let ((b (smd-buffer "hello world" "wor\\(ld\\)"))) (with-current-buffer b (save-match-data (transpose-regions 1 6 7 12 t)) (list (smd-state b) (buffer-string))))
 (let ((b (smd-buffer "héllo wörld!" "wör\\(ld\\)"))) (with-current-buffer b (save-match-data (transpose-regions 1 3 7 12)) (list (smd-state b) (buffer-string))))
 (let ((b (smd-buffer "héllo wörld!" "wör\\(ld\\)"))) (with-current-buffer b (save-match-data (transpose-regions 1 3 7 12 t)) (list (smd-state b) (buffer-string))))
-"###;
+"#;
 
 /// The probe: PRELUDE, then each case's value, or the error it signals, on
 /// a line of its own.

@@ -25,13 +25,13 @@ const CASES: &[&str] = &[
     r#"(completion--flex-cost-gotoh "f" "")"#,
     r#"(completion--flex-cost-gotoh "f" (make-string 511 ?f))"#,
     r#"(completion--flex-cost-gotoh "f" (make-string 40000 ?f))"#,
-    r#"(completion--flex-cost-gotoh (make-string 127 ?a) (make-string 511 ?a))"#,
-    r#"(completion--flex-cost-gotoh (make-string 128 ?a) (make-string 511 ?a))"#,
+    r"(completion--flex-cost-gotoh (make-string 127 ?a) (make-string 511 ?a))",
+    r"(completion--flex-cost-gotoh (make-string 128 ?a) (make-string 511 ?a))",
     r#"(completion--flex-cost-gotoh "a\377" (string-to-unibyte "xa\377"))"#,
     r#"(completion--flex-cost-gotoh 'fin "find-file")"#,
     r#"(completion--flex-cost-gotoh "fin" nil)"#,
-    r#"(next-read-file-uses-dialog-p)"#,
-    r#"(let ((last-nonmenu-event nil) (use-dialog-box t) (use-file-dialog t)) (next-read-file-uses-dialog-p))"#,
+    r"(next-read-file-uses-dialog-p)",
+    r"(let ((last-nonmenu-event nil) (use-dialog-box t) (use-file-dialog t)) (next-read-file-uses-dialog-p))",
 ];
 
 #[test]

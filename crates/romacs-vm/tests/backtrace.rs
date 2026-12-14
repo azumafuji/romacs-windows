@@ -28,7 +28,7 @@ fn compiled_call_identity_arguments_and_bases_match_gnu() {
     let cases = [
         (
             "entry_args",
-            r#"(progn
+            r"(progn
           (fset 'bt-outer (bt-compile (lambda (first &optional second &rest tail)
             (setq first 99 second 88 tail '(77))
             (let (seen)
@@ -38,11 +38,11 @@ fn compiled_call_identity_arguments_and_bases_match_gnu() {
               (nreverse seen)))))
           (let ((result (bt-outer 1 2 3 4)))
             (list (car (car result)) (car (cdr (car result)))
-                  (car (cdr result)))))"#,
+                  (car (cdr result)))))",
         ),
         (
             "alias_base_offset",
-            r#"(progn
+            r"(progn
           (fset 'bt-outer (bt-compile (lambda ()
             (let (seen)
               (mapbacktrace (lambda (e f a flags)
@@ -50,7 +50,7 @@ fn compiled_call_identity_arguments_and_bases_match_gnu() {
                 '(1 . bt-outer))))))
           (fset 'bt-inner (bt-compile (lambda () (catch 'bt-done (bt-outer)))))
           (defalias 'bt-alias 'bt-inner)
-          (bt-alias))"#,
+          (bt-alias))",
         ),
         (
             "missing_base",
@@ -66,12 +66,12 @@ fn compiled_call_identity_arguments_and_bases_match_gnu() {
         ),
         (
             "argument_object_mutation",
-            r#"(progn
+            r"(progn
           (fset 'bt-outer (bt-compile (lambda (value)
             (setcar value 'changed) (setq value 'replaced)
             (catch 'bt-done
               (mapbacktrace (lambda (e f a flags) (throw 'bt-done a)) 'bt-outer)))))
-          (bt-outer (list 'original)))"#,
+          (bt-outer (list 'original)))",
         ),
     ];
     for (name, source) in cases {
@@ -83,21 +83,21 @@ fn compiled_call_identity_arguments_and_bases_match_gnu() {
 fn dynamic_locals_are_read_without_rewinding_bindings() {
     compare(
         "nested_dynamic",
-        r#"(progn
+        r"(progn
       (defvar bt-special 'outside)
       (fset 'bt-query (bt-compile (lambda ()
         (list (backtrace--locals 1 'bt-query) (backtrace--locals 2 'bt-query) bt-special))))
       (fset 'bt-inner (bt-compile (lambda () (let ((bt-special 'inner)) (bt-query)))))
       (fset 'bt-outer (bt-compile (lambda () (let ((bt-special 'outer)) (bt-inner)))))
-      (bt-outer))"#,
+      (bt-outer))",
     );
     compare(
         "alias_dynamic",
-        r#"(progn
+        r"(progn
       (defvar bt-special 'outside) (defvar bt-alias) (defvaralias 'bt-alias 'bt-special)
       (fset 'bt-query (bt-compile (lambda () (backtrace--locals 1 'bt-query))))
       (fset 'bt-outer (bt-compile (lambda () (let ((bt-alias 'inside)) (bt-query)))))
-      (bt-outer))"#,
+      (bt-outer))",
     );
 }
 
@@ -128,14 +128,14 @@ fn handler_callback_base_retains_failing_body_and_native_error() {
 fn t2_primitive_origin_and_callback_are_real_frames() {
     compare(
         "t2_origin",
-        r#"(progn
+        r"(progn
       (fset 'bt-callback (bt-compile (lambda (value)
         (let (seen)
           (mapbacktrace (lambda (evaluated function arguments flags)
             (if (memq function '(bt-callback mapcan))
                 (setq seen (cons (list evaluated function arguments flags) seen)))))
           (list (nreverse seen))))))
-      (mapcan 'bt-callback '(42)))"#,
+      (mapcan 'bt-callback '(42)))",
     );
 }
 
@@ -148,7 +148,7 @@ fn t2_primitive_origin_and_callback_are_real_frames() {
 fn a_failing_leaf_shows_its_frame() {
     compare(
         "failing_leaf",
-        r#"(progn
+        r"(progn
       (defvar bt-seen nil)
       (fset 'bt-record (bt-compile (lambda (&rest _)
         (let (found)
@@ -168,7 +168,7 @@ fn a_failing_leaf_shows_its_frame() {
       (bt-spread '(3 1))
       (bt-drive 'bt-spread '(1 a))
       (bt-drive 'bt-spread '(1 . 2))
-      (list bt-seen (length (bt-leaf 'ok)) (length (bt-through 'ok)) (bt-spread '(3 1))))"#,
+      (list bt-seen (length (bt-leaf 'ok)) (length (bt-through 'ok)) (bt-spread '(3 1))))",
     );
 }
 
@@ -200,7 +200,7 @@ fn stack_readers_and_reader_callbacks_keep_their_frames() {
 fn eval_and_load_reentry_retain_parent_activations() {
     compare(
         "eval_parent",
-        r#"(progn
+        r"(progn
       (fset 'bt-child (bt-compile (lambda ()
         (let (seen)
           (catch 'bt-frame-end
@@ -209,12 +209,12 @@ fn eval_and_load_reentry_retain_parent_activations() {
               (if (eq f 'bt-parent) (throw 'bt-frame-end nil)))) )
           (nreverse seen)))))
       (fset 'bt-parent (bt-compile (lambda () (eval '(bt-child)))))
-      (bt-parent))"#,
+      (bt-parent))",
     );
     let path = std::env::temp_dir().join(format!("backtrace-load-{}.el", std::process::id()));
     std::fs::write(&path, "(setq bt-loaded (bt-child))").unwrap();
     let source = format!(
-        r#"(progn
+        r"(progn
       (defvar bt-loaded nil)
       (fset 'bt-child (bt-compile (lambda ()
         (let (seen)
@@ -224,7 +224,7 @@ fn eval_and_load_reentry_retain_parent_activations() {
               (if (eq f 'bt-parent) (throw 'bt-frame-end nil)))) )
           (nreverse seen)))))
       (fset 'bt-parent (bt-compile (lambda () (load {:?} nil t t) bt-loaded)))
-      (bt-parent))"#,
+      (bt-parent))",
         path.to_str().unwrap()
     );
     compare("load_parent", &source);
@@ -251,22 +251,22 @@ fn buffer_local_dynamic_values_use_each_bindings_storage() {
     );
     compare(
         "ordinary_buffer_local",
-        r#"(progn
+        r"(progn
       (defvar bt-special 'outside)
       (fset 'bt-query (bt-compile (lambda ()
         (list (backtrace--locals 1 'bt-query) (backtrace--locals 2 'bt-query) bt-special))))
       (fset 'bt-inner (bt-compile (lambda () (let ((bt-special 'inner)) (bt-query)))))
       (fset 'bt-outer (bt-compile (lambda () (let ((bt-special 'outer)) (bt-inner)))))
-      (with-temp-buffer (make-local-variable 'bt-special) (setq bt-special 'local) (bt-outer)))"#,
+      (with-temp-buffer (make-local-variable 'bt-special) (setq bt-special 'local) (bt-outer)))",
     );
     compare(
         "forwarded_global",
-        r#"(progn
+        r"(progn
       (fset 'bt-query (bt-compile (lambda ()
         (list (backtrace--locals 1 'bt-query) (backtrace--locals 2 'bt-query) max-lisp-eval-depth))))
       (fset 'bt-inner (bt-compile (lambda () (let ((max-lisp-eval-depth 900002)) (bt-query)))))
       (fset 'bt-outer (bt-compile (lambda () (let ((max-lisp-eval-depth 900001)) (bt-inner)))))
-      (bt-outer))"#,
+      (bt-outer))",
     );
 }
 
@@ -274,7 +274,7 @@ fn buffer_local_dynamic_values_use_each_bindings_storage() {
 fn collection_roots_original_arguments_and_nested_iteration() {
     let mut vm = Vm::new();
     vm.set_collection_floor(1);
-    let source = r#"(progn
+    let source = r"(progn
       (fset 'bt-hold (lambda (argument)
         (setq argument nil)
         (garbage-collect)
@@ -288,7 +288,7 @@ fn collection_roots_original_arguments_and_nested_iteration() {
                   (garbage-collect)
                   (if (eq f2 'bt-hold) (setq nested a2))) 'bt-hold)))) 'bt-hold)
           (list seen nested))))
-      (bt-hold (list 42)))"#;
+      (bt-hold (list 42)))";
     assert_eq!(
         vm.eval_source(source).unwrap().display().unwrap(),
         "(((42)) ((42)))"
@@ -321,7 +321,7 @@ fn callback_throws_and_errors_remove_all_escaped_activations() {
 fn review_regressions_match_pinned_compiled_gnu() {
     compare(
         "compiled_apply_nested",
-        r#"(progn (fset 'bt-hold (bt-compile (lambda (x) (let ((out nil)) (mapbacktrace (lambda (e f a flags) (if (memq f '(bt-hold bt-run)) (setq out (cons (list f a) out))))) (nreverse out))))) (fset 'bt-run (bt-compile (lambda () (apply 'apply '(bt-hold (42)))))) (bt-run))"#,
+        r"(progn (fset 'bt-hold (bt-compile (lambda (x) (let ((out nil)) (mapbacktrace (lambda (e f a flags) (if (memq f '(bt-hold bt-run)) (setq out (cons (list f a) out))))) (nreverse out))))) (fset 'bt-run (bt-compile (lambda () (apply 'apply '(bt-hold (42)))))) (bt-run))",
     );
     compare(
         "compiled_apply_primitive",
@@ -329,27 +329,27 @@ fn review_regressions_match_pinned_compiled_gnu() {
     );
     compare(
         "nil_cons_base",
-        r#"(let ((seen nil)) (mapbacktrace (lambda (e f a flags) (setq seen t)) '(0)) seen)"#,
+        r"(let ((seen nil)) (mapbacktrace (lambda (e f a flags) (setq seen t)) '(0)) seen)",
     );
     compare(
         "kill_local",
-        r#"(progn (fset 'bt-query (bt-compile (lambda () (backtrace--locals 1 'bt-query)))) (fset 'bt-hold (bt-compile (lambda () (let ((fill-column 82)) (kill-local-variable 'fill-column) (bt-query))))) (with-temp-buffer (make-local-variable 'fill-column) (bt-hold)))"#,
+        r"(progn (fset 'bt-query (bt-compile (lambda () (backtrace--locals 1 'bt-query)))) (fset 'bt-hold (bt-compile (lambda () (let ((fill-column 82)) (kill-local-variable 'fill-column) (bt-query))))) (with-temp-buffer (make-local-variable 'fill-column) (bt-hold)))",
     );
     compare(
         "kill_buffer_local",
-        r#"(progn (fset 'bt-query (bt-compile (lambda () (backtrace--locals 1 'bt-query)))) (fset 'bt-hold (bt-compile (lambda () (let ((fill-column 82)) (kill-buffer (current-buffer)) (bt-query))))) (with-temp-buffer (make-local-variable 'fill-column) (bt-hold)))"#,
+        r"(progn (fset 'bt-query (bt-compile (lambda () (backtrace--locals 1 'bt-query)))) (fset 'bt-hold (bt-compile (lambda () (let ((fill-column 82)) (kill-buffer (current-buffer)) (bt-query))))) (with-temp-buffer (make-local-variable 'fill-column) (bt-hold)))",
     );
     compare(
         "kill_ordinary_local",
-        r#"(progn (defvar bt-local 'default) (fset 'bt-query (bt-compile (lambda () (backtrace--locals 1 'bt-query)))) (fset 'bt-hold (bt-compile (lambda () (let ((bt-local 82)) (kill-local-variable 'bt-local) (bt-query))))) (with-temp-buffer (make-local-variable 'bt-local) (bt-hold)))"#,
+        r"(progn (defvar bt-local 'default) (fset 'bt-query (bt-compile (lambda () (backtrace--locals 1 'bt-query)))) (fset 'bt-hold (bt-compile (lambda () (let ((bt-local 82)) (kill-local-variable 'bt-local) (bt-query))))) (with-temp-buffer (make-local-variable 'bt-local) (bt-hold)))",
     );
     compare(
         "killed_ordinary_owner",
-        r#"(progn
+        r"(progn
       (defvar bt-local 'default)
       (fset 'bt-query (bt-compile (lambda () (backtrace--locals 1 'bt-query))))
       (fset 'bt-hold (bt-compile (lambda () (let ((bt-local 82)) (kill-buffer (current-buffer)) (bt-query)))))
-      (with-temp-buffer (make-local-variable 'bt-local) (bt-hold)))"#,
+      (with-temp-buffer (make-local-variable 'bt-local) (bt-hold)))",
     );
     for base in ["nil", "'(0)", "'(1)", "'(-1)"] {
         compare(
@@ -371,37 +371,37 @@ fn review_regressions_match_pinned_compiled_gnu() {
 fn dynamic_apply_preserves_real_operation_and_final_callee_identity() {
     compare(
         "dynamic_apply",
-        r#"(progn
+        r"(progn
       (fset 'bt-hold (bt-compile (lambda (x)
         (let ((out nil))
           (mapbacktrace (lambda (e f a flags)
             (if (memq f '(bt-hold apply bt-run)) (setq out (cons f out)))))
           (nreverse out)))))
       (fset 'bt-run (bt-compile (lambda (f args) (apply f args))))
-      (bt-run 'bt-hold '(42)))"#,
+      (bt-run 'bt-hold '(42)))",
     );
     let mut vm = Vm::new();
     // GNU can compile constant apply away. Romacs retains the operations it
     // executes and snapshots their original evaluated arguments.
-    let source = r#"(progn
+    let source = r"(progn
       (fset 'bt-hold (lambda (x)
         (let ((out nil))
           (mapbacktrace (lambda (e f a flags)
             (if (memq f '(bt-hold apply bt-run)) (setq out (cons (list f a) out)))))
           (nreverse out))))
       (fset 'bt-run (lambda () (apply 'apply '(bt-hold (42)))))
-      (bt-run))"#;
+      (bt-run))";
     assert_eq!(
         vm.eval_source(source).unwrap().display().unwrap(),
         "((bt-hold (42)) (apply (bt-hold (42))) (apply (apply (bt-hold (42)))) (bt-run nil))"
     );
     compare(
         "nested_apply_base",
-        r#"(progn
+        r"(progn
       (fset 'bt-hold (bt-compile (lambda (x)
         (catch 'bt-done
           (mapbacktrace (lambda (e f a flags) (throw 'bt-done (list f a))) 'bt-hold)))))
-      (apply 'apply '(bt-hold (42))))"#,
+      (apply 'apply '(bt-hold (42))))",
     );
 }
 
@@ -409,14 +409,14 @@ fn dynamic_apply_preserves_real_operation_and_final_callee_identity() {
 fn apply_chains_from_t2_and_nonlocal_exits_release_their_frames() {
     compare(
         "t2_apply_chain",
-        r#"(progn
+        r"(progn
       (fset 'bt-hold (bt-compile (lambda (x)
         (let ((out nil))
           (mapbacktrace (lambda (e f a flags)
             (if (memq f '(bt-hold apply mapcan)) (setq out (cons f out)))))
           (list (nreverse out))))))
       (fset 'bt-spread (bt-compile (lambda (call) (apply (car call) (car (cdr call))))))
-      (mapcan 'bt-spread '((bt-hold (42)))))"#,
+      (mapcan 'bt-spread '((bt-hold (42)))))",
     );
     compare(
         "apply_chain_cleanup",
@@ -439,7 +439,7 @@ fn refused_closure_calls_retain_attempted_frame_until_escape_cleanup() {
         ("t2_arity", "", "(assoc 2 '((1 . value)) 'bt-arity)"),
     ] {
         let source = format!(
-            r#"(progn
+            r"(progn
           (defvar bt-entered nil) (defvar bt-body-local 'outside)
           (defvar bt-out nil) (defvar bt-base nil) (defvar bt-locals 'unset)
           (defvar bt-condition nil) (defvar bt-count nil)
@@ -459,7 +459,7 @@ fn refused_closure_calls_retain_attempted_frame_until_escape_cleanup() {
             (let ((leaked nil))
               (mapbacktrace (lambda (e f a flags) (setq leaked t)) 'bt-arity)
               (list bt-condition bt-count (nreverse bt-out) bt-base bt-locals bt-entered leaked)))))
-          (bt-run))"#
+          (bt-run))"
         );
         compare(name, &source);
     }
@@ -492,7 +492,7 @@ fn compare_autoload_attempt(case: usize, failing: bool) {
         "(list result (nreverse bt-before) (nreverse bt-after) bt-count bt-cleaned-at-handler bt-cleaned bt-entered leaked)"
     };
     let source = format!(
-        r#"(progn
+        r"(progn
       (defvar bt-before nil) (defvar bt-after nil) (defvar bt-entered nil)
       (defvar bt-cleaned nil) (defvar bt-cleaned-at-handler 'unset)
       (defvar bt-count 0) (defvar bt-seen nil)
@@ -514,7 +514,7 @@ fn compare_autoload_attempt(case: usize, failing: bool) {
           (let ((leaked nil))
             (mapbacktrace (lambda (e f a flags) (setq leaked t)) 'bt-auto)
             {report})))))
-      (bt-run))"#,
+      (bt-run))",
         path.to_str().unwrap()
     );
     compare(
@@ -552,7 +552,7 @@ fn autoload_error_preserves_one_original_escape_and_cleanup() {
 fn arguments_are_shown_as_passed_from_the_callers_registers() {
     compare(
         "args-as-passed",
-        r#"(progn
+        r"(progn
   (defun bt-args (name) (let (out) (mapbacktrace (lambda (_e f a _flags) (if (eq f name) (setq out (cons a out)))) name) out))
   (fset 'bt-setq (bt-compile (lambda (x) (setq x 9) (bt-args 'bt-setq))))
   (fset 'bt-cell (bt-compile (lambda (x) (let ((c (lambda () (setq x 9)))) (funcall c) (bt-args 'bt-cell)))))
@@ -562,7 +562,7 @@ fn arguments_are_shown_as_passed_from_the_callers_registers() {
   (fset 'bt-b (bt-compile (lambda (&rest r) (bt-args 'bt-a))))
   (fset 'bt-a (bt-compile (lambda (x y) (apply 'bt-b (list x 7 8 9)))))
   (fset 'bt-rest (bt-compile (lambda (x &rest r) (setq r nil) (bt-args 'bt-rest))))
-  (list (bt-setq 1) (bt-cell 1) (bt-outer 5) (bt-deep 300) (apply 'bt-a '(1 2)) (bt-rest 1 2 3) (funcall 'bt-rest 1)))"#,
+  (list (bt-setq 1) (bt-cell 1) (bt-outer 5) (bt-deep 300) (apply 'bt-a '(1 2)) (bt-rest 1 2 3) (funcall 'bt-rest 1)))",
     );
 }
 
@@ -574,14 +574,14 @@ fn arguments_are_shown_as_passed_from_the_callers_registers() {
 fn backtrace_debug_flags_match_gnu() {
     compare(
         "debug-flags",
-        r#"(progn
+        r"(progn
   (defun bt-flags (name) (let (out) (mapbacktrace (lambda (_e f _a flags) (if (eq f name) (setq out (cons flags out)))) name) out))
   (fset 'bt-flagged (bt-compile (lambda ()
     (list (backtrace-debug 0 t 'bt-flagged) (bt-flags 'bt-flagged)
           (backtrace-debug 0 nil 'bt-flagged) (bt-flags 'bt-flagged)
           (backtrace-debug 999 t 'bt-flagged)
           (condition-case e (backtrace-debug -1 t) (error (car e)))))))
-  (bt-flagged))"#,
+  (bt-flagged))",
     );
 }
 
@@ -592,7 +592,7 @@ fn backtrace_debug_flags_match_gnu() {
 fn backtrace_eval_bindings_match_gnu() {
     compare(
         "eval-bindings",
-        r#"(progn
+        r"(progn
   (defvar bt-dyn 'outer)
   (fset 'bt-inner (bt-compile (lambda ()
     (list (backtrace-eval 'bt-dyn 0 'bt-inner) (backtrace-eval 'bt-dyn 1 'bt-inner) (backtrace-eval 'bt-dyn 2 'bt-inner)
@@ -603,7 +603,7 @@ fn backtrace_eval_bindings_match_gnu() {
           bt-dyn))))
   (fset 'bt-mid (bt-compile (lambda () (let ((bt-dyn 'mid)) (bt-inner)))))
   (fset 'bt-top (bt-compile (lambda () (let ((bt-dyn 'top)) (list (bt-mid) bt-dyn)))))
-  (list (bt-top) bt-dyn))"#,
+  (list (bt-top) bt-dyn))",
     );
 }
 
@@ -638,7 +638,7 @@ fn backtrace_eval_buffers_and_excursions_match_gnu() {
 fn frames_and_locals_equal_the_per_frame_primitives() {
     let mut vm = Vm::new();
     vm.install_lisp_prelude().unwrap();
-    let source = r#"(progn
+    let source = r"(progn
   (defvar bt-v1 nil) (defvar bt-v2 nil)
   (fset 'bt-leaf (lambda ()
     (let ((bulk (backtrace--frames-and-locals 'bt-leaf)) (each nil) (i 0))
@@ -648,7 +648,7 @@ fn frames_and_locals_equal_the_per_frame_primitives() {
                     'bt-leaf)
       (list (equal bulk (nreverse each)) (nth 4 (nth 1 bulk)) (length bulk)))))
   (fset 'bt-binder (lambda (n) (let ((bt-v1 n) (bt-v2 (* n 2))) (if (> n 0) (bt-binder (1- n)) (bt-leaf)))))
-  (bt-binder 3))"#;
+  (bt-binder 3))";
     let value = vm.eval_source(source).and_then(|v| v.display());
     let value = value.unwrap();
     assert!(value.starts_with("(t ((bt-v1 . 0) (bt-v2 . 0)) "), "{value}");
@@ -663,7 +663,7 @@ fn frames_and_locals_equal_the_per_frame_primitives() {
 fn backtrace_eval_buffer_locals_match_gnu() {
     compare(
         "eval-locals",
-        r#"(progn
+        r"(progn
   (defvar bt-loc 'global)
   (fset 'bt-re-inner (bt-compile (lambda ()
     (kill-local-variable 'bt-loc) (set (make-local-variable 'bt-loc) 'recreated)
@@ -676,7 +676,7 @@ fn backtrace_eval_buffer_locals_match_gnu() {
   (fset 'bt-gone-outer (bt-compile (lambda (var value) (eval (list 'let (list (list var 82)) (list 'bt-gone-inner (list 'quote var) value)) t))))
   (list (with-temp-buffer (set (make-local-variable 'bt-loc) 'before) (list (bt-re-outer) bt-loc))
         (with-temp-buffer (set (make-local-variable 'bt-loc) 71) (list (bt-gone-outer 'bt-loc 93) bt-loc (local-variable-p 'bt-loc)))
-        (with-temp-buffer (set (make-local-variable 'fill-column) 71) (list (bt-gone-outer 'fill-column 93) fill-column (local-variable-p 'fill-column)))))"#,
+        (with-temp-buffer (set (make-local-variable 'fill-column) 71) (list (bt-gone-outer 'fill-column 93) fill-column (local-variable-p 'fill-column)))))",
     );
 }
 

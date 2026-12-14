@@ -7,9 +7,9 @@ use romacs_vm::Vm;
 #[path = "support/gnu_ert_vm.rs"]
 mod gnu_ert_vm;
 
-const SETUP: &str = r##"(set-buffer (get-buffer-create "*print-hooks*")) (erase-buffer) (insert "abc") (goto-char 2) (setq log nil) (make-local-variable 'after-change-functions) (make-local-variable 'before-change-functions) (setq after-change-functions (list (lambda (b e l) (setq log (cons (list 'a b e l (point) (buffer-substring b e)) log))))) (setq before-change-functions (list (lambda (b e) (setq log (cons (list 'b b e (point)) log)))))"##;
+const SETUP: &str = r#"(set-buffer (get-buffer-create "*print-hooks*")) (erase-buffer) (insert "abc") (goto-char 2) (setq log nil) (make-local-variable 'after-change-functions) (make-local-variable 'before-change-functions) (setq after-change-functions (list (lambda (b e l) (setq log (cons (list 'a b e l (point) (buffer-substring b e)) log))))) (setq before-change-functions (list (lambda (b e) (setq log (cons (list 'b b e (point)) log)))))"#;
 
-const CASES: &str = r##"
+const CASES: &str = r#"
 (list (prin1 'xy (current-buffer)) (buffer-string) (point) (reverse log))
 (list (princ "" (current-buffer)) (buffer-string) (point) (reverse log))
 (let ((m (copy-marker 3))) (list (prin1 '(1 "q") m) (buffer-string) (point) (marker-position m) (reverse log)))
@@ -25,7 +25,7 @@ const CASES: &str = r##"
 (let ((m (copy-marker 1))) (setq before-change-functions (list (lambda (&rest _) (goto-char 3)))) (list (prin1 'q m) (buffer-string) (point) (marker-position m) (reverse log)))
 (progn (setq before-change-functions (list (lambda (&rest _) (goto-char (point-max))))) (insert ?Y) (goto-char 2) (insert-before-markers ?Z) (goto-char 2) (insert-and-inherit "W") (goto-char 2) (insert "V" ?U) (list (buffer-string) (reverse log)))
 (let ((m (copy-marker 3))) (setq buffer-read-only t) (list (condition-case e (princ "x" m) (error (car e))) (point) (buffer-string)))
-"##;
+"#;
 
 fn oracle(expression: &str) -> String {
     let binary = std::env::var("ROMACS_GNU_ORACLE").expect("pinned GNU oracle");

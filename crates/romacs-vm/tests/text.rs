@@ -43,7 +43,7 @@ fn scalar_mutation_d001_and_byte_strings_remain_strict() {
 #[test]
 fn aset_unibyte_store_matches_gnu() {
     let mut vm = Vm::new();
-    let value = vm.eval_source(r#"
+    let value = vm.eval_source(r"
         (let* ((s (make-string 3 0))
                (alias s)
                (first (aset s 1 255))
@@ -54,7 +54,7 @@ fn aset_unibyte_store_matches_gnu() {
                 (length s) (string-bytes s) (aref s 1) (aref other 0)
                 (condition-case e (aset s 1 256) (error e))
                 (aref s 1)))
-    "#).unwrap();
+    ").unwrap();
     assert_eq!(
         value.display().unwrap(),
         r#"(255 128 127 t nil 3 3 128 127 (error "Attempt to store non-byte value into unibyte string") 128)"#,
@@ -64,7 +64,7 @@ fn aset_unibyte_store_matches_gnu() {
 #[test]
 fn aset_multibyte_store_preserves_coordinates_and_properties() {
     let mut vm = Vm::new();
-    let value = vm.eval_source(r#"
+    let value = vm.eval_source(r"
         (let* ((s (string ?a ?λ ?b ?雪 ?c))
                (alias s)
                (ascii (aset s 2 ?z))
@@ -75,6 +75,6 @@ fn aset_multibyte_store_preserves_coordinates_and_properties() {
             (aset s 3 ?山)
             (list ascii same-width expanded (eq s alias) (length s) (string-bytes s)
                   (aref s 1) (aref s 2) (aref s 3) (get-text-property 2 'aset-test s))))
-    "#).unwrap();
+    ").unwrap();
     assert_eq!(value.display().unwrap(), "(122 946 38634 t 5 9 38634 122 23665 kept)");
 }

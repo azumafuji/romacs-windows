@@ -46,11 +46,11 @@ fn turns_park_at_their_waits_and_resume_in_any_order() {
     for (moving, verify, stress) in [(false, false, 0), (true, true, 0), (true, true, 3), (true, true, 1)] {
         let mut vm = bootstrap(moving, verify, stress);
         let (a, b) = (TurnId(1), TurnId(2));
-        let parked_a = vm.run_turn(a, r#"(setq t-a (let ((s1-special 'a) (cell (list 'kept)))
+        let parked_a = vm.run_turn(a, r"(setq t-a (let ((s1-special 'a) (cell (list 'kept)))
                                                     (sleep-for 0.02)
                                                     (garbage-collect)
                                                     (sleep-for 0.02)
-                                                    (list s1-special cell)))"#).unwrap();
+                                                    (list s1-special cell)))").unwrap();
         assert!(matches!(parked_a, Step::Waiting(_)), "{parked_a:?}");
         assert_eq!(text(&mut vm, "(progn (garbage-collect) s1-special)"), "outer", "A's binding left with it");
         let parked_b = vm.run_turn(b, "(setq t-b (let ((s1-special 'b)) (sleep-for 0.01) s1-special))").unwrap();
@@ -88,11 +88,11 @@ fn a_turn_parks_through_the_calls_commands_wait_under() {
     let mut vm = bootstrap(true, true, 3);
     text(&mut vm, "(progn (defvar t-hook nil) (add-hook 't-hook (lambda () (sleep-for 0.01))))");
     let id = TurnId(6);
-    let step = vm.run_turn(id, r#"(setq t-w (with-timeout (5 'timed-out)
+    let step = vm.run_turn(id, r"(setq t-w (with-timeout (5 'timed-out)
                                   (run-hooks 't-hook)
                                   (mapc (lambda (s) (apply #'sleep-for (list s))) '(0.01 0.01))
                                   (funcall (lambda () (accept-process-output nil 0.01)))
-                                  'done))"#).unwrap();
+                                  'done))").unwrap();
     assert!(matches!(step, Step::Waiting(_)), "{step:?}");
     finish(&mut vm, id, step);
     assert_eq!(text(&mut vm, "t-w"), "done");
@@ -102,9 +102,9 @@ fn a_turn_parks_through_the_calls_commands_wait_under() {
 fn a_quit_at_a_parked_wait_unwinds_the_turn() {
     let mut vm = bootstrap(true, true, 0);
     let id = TurnId(7);
-    let parked = vm.run_turn(id, r#"(setq t-q (condition-case nil
+    let parked = vm.run_turn(id, r"(setq t-q (condition-case nil
                                                (unwind-protect (sleep-for 30) (setq t-unwound t))
-                                             (quit 'quit)))"#).unwrap();
+                                             (quit 'quit)))").unwrap();
     assert!(matches!(parked, Step::Waiting(_)), "{parked:?}");
     assert_eq!(vm.resume_turn(id, Woke::Quit).unwrap(), Step::Done);
     assert_eq!(text(&mut vm, "(list t-q t-unwound quit-flag)"), "(quit t nil)");

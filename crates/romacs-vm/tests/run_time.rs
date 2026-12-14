@@ -5,11 +5,11 @@
 use romacs_vm::Vm;
 
 /// One expression per line.
-const CASES: &str = r###"
+const CASES: &str = r"
 (let ((current-time-list t)) (let ((a (get-internal-run-time))) (list (length a) (integerp (nth 0 a)) (integerp (nth 1 a)) (nth 3 a) (< -1 (nth 2 a) 1000000))))
 (let ((current-time-list nil)) (let ((a (get-internal-run-time))) (list (integerp (car a)) (cdr a) (> (car a) 0))))
 (let ((a (float-time (get-internal-run-time))) (i 0)) (while (< i 2000000) (setq i (1+ i))) (let ((b (float-time (get-internal-run-time)))) (list (> b a) (< (- b a) 60))))
-"###;
+";
 
 #[test]
 fn get_internal_run_time_matches_pinned_gnu() {

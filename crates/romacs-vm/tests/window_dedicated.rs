@@ -5,9 +5,9 @@
 use romacs_vm::Vm;
 
 /// One expression per line.
-const CASES: &str = r###"
+const CASES: &str = r#"
 (let ((w (selected-window)) (a (get-buffer-create "da")) (b (get-buffer-create "db"))) (set-window-buffer w a) (list (window-dedicated-p) (set-window-dedicated-p nil 'soft) (window-dedicated-p w) (progn (set-window-buffer w b) (window-dedicated-p w)) (set-window-dedicated-p w t) (condition-case e (set-window-buffer w a) (error e)) (eq (window-buffer w) b) (set-window-buffer w b) (window-dedicated-p w) (progn (set-window-dedicated-p w nil) (set-window-buffer w a) (window-dedicated-p w)) (condition-case e (set-window-dedicated-p 1 t) (error e)) (condition-case e (window-dedicated-p 'x) (error e))))
-"###;
+"#;
 
 #[test]
 fn window_dedication_matches_pinned_gnu() {

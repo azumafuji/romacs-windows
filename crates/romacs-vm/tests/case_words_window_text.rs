@@ -4,7 +4,7 @@
 use romacs_vm::Vm;
 
 /// One expression per line.
-const CASES: &str = r###"
+const CASES: &str = r#"
 (with-temp-buffer (insert "hello world foo") (goto-char 1) (list (upcase-word 1) (point) (buffer-string)))
 (with-temp-buffer (insert "hello world foo") (goto-char 3) (list (upcase-word 2) (point) (buffer-string)))
 (with-temp-buffer (insert "Hello World Foo") (goto-char (point-max)) (list (downcase-word -2) (point) (buffer-string)))
@@ -23,7 +23,7 @@ const CASES: &str = r###"
 (list (= (window-text-width) (window-body-width)) (= (window-text-width nil t) (window-body-width nil t)) (= (window-text-height) (window-body-height)) (= (window-text-height nil t) (window-body-height nil t)) (natnump (window-text-width)))
 (condition-case e (window-text-width 'nope) (error e))
 (list (commandp 'upcase-word) (interactive-form 'upcase-word) (interactive-form 'downcase-word) (interactive-form 'capitalize-word))
-"###;
+"#;
 
 #[test]
 fn case_words_and_window_text_sizes_match_pinned_gnu() {

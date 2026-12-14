@@ -406,7 +406,7 @@ fn daily_driver_load_slice_matches_gnu() {
     std::fs::write(&scratch, ";;; -*- lexical-binding: t -*-\n(defvar rt-n 0)\n(setq rt-n (1+ rt-n))\n(when (< rt-n 10) (load load-file-name nil t t))\n").unwrap();
     let recursive = format!("(list (condition-case e (load {:?} nil t t) (error (list (car e) (cadr e) (length (cddr e))))) rt-n)", scratch.to_str().unwrap());
     let expressions: Vec<String> = [
-        r###"(prin1-to-string
+        r#"(prin1-to-string
  (mapcar (lambda (f) (condition-case e (funcall f) (error (list 'E e))))
   (list (lambda () (list (floor 2.5) (floor -2.5) (floor 7 2) (floor -7 2) (floor 7 -2) (floor 1.0 0.1) (floor -1.0 0.1) (floor 5) (floor 7.0 2)))
         (lambda () (floor 1 0)) (lambda () (floor 1.0 0.0)) (lambda () (floor 1.0e+INF)) (lambda () (floor 'a)) (lambda () (list (floor 1e30) (round 1e300) (ceiling -1e20) (truncate 9.3e18) (round (ash 1 62)) (floor 1e19 1.0) (round -0.0) (prin1-to-string (list 1.5e-323 5e-324 1e-310 0.0 -0.0 2.2250738585072014e-308))))
@@ -419,8 +419,8 @@ fn daily_driver_load_slice_matches_gnu() {
         (lambda () (list (expt 2 10) (expt 2 100) (expt -2 3) (expt 0 0) (expt 0 5) (expt -1 (ash 1 70)) (expt 1 (ash 1 70)) (expt 2 -1) (expt 2.0 3) (expt 4 0.5) (expt -8 (/ 1.0 3)) (expt 3 0)))
         (lambda () (expt 2 65535)) (lambda () (expt 2 65536)) (lambda () (expt 3 100000)) (lambda () (expt 'a 2)) (lambda () (expt 2 (ash 1 70)))
         (lambda () (list (float 3) (float 2.5) (float (ash 1 70)) (let ((x 2.5)) (eq x (float x))))) (lambda () (float "x"))
-        (lambda () (list (ffloor 2.5) (fceiling 2.1) (fround 2.5) (fround 3.5) (fround -2.5) (ftruncate -2.7))) (lambda () (ffloor 2)))))"###,
-        r###"(with-temp-buffer
+        (lambda () (list (ffloor 2.5) (fceiling 2.1) (fround 2.5) (fround 3.5) (fround -2.5) (ftruncate -2.7))) (lambda () (ffloor 2)))))"#,
+        r#"(with-temp-buffer
   (insert "abcdefghij")
   (put-text-property 3 5 'p 'text)
   (put-text-property 6 8 'q 'front)
@@ -438,8 +438,8 @@ fn daily_driver_load_slice_matches_gnu() {
           (condition-case e (get-pos-property 20 'p) (error e))
           (get-pos-property 1 'p "xyz")
           (get-pos-property 1 'p (propertize "xyz" 'p 7))
-          (progn (narrow-to-region 4 8) (list (get-pos-property 4 'p) (get-pos-property 5 'p))))))"###,
-        r###"(with-temp-buffer
+          (progn (narrow-to-region 4 8) (list (get-pos-property 4 'p) (get-pos-property 5 'p))))))"#,
+        r#"(with-temp-buffer
   (insert "0123456789")
   (list (save-restriction (narrow-to-region 3 6) (list (point-min) (point-max) (buffer-string)))
         (list (point-min) (point-max))
@@ -454,8 +454,8 @@ fn daily_driver_load_slice_matches_gnu() {
           (list (save-restriction (narrow-to-region 2 3) (buffer-string)) (point-min) (point-max)))
         (let ((killed (generate-new-buffer " rt-killed"))) (list (with-current-buffer killed (save-restriction (kill-buffer killed) 'done)) (buffer-live-p killed)))
         (save-restriction)
-        (save-restriction 1 2 3)))"###,
-        r###"(with-temp-buffer
+        (save-restriction 1 2 3)))"#,
+        r#"(with-temp-buffer
   (insert "abcdef")
   (let* ((g (current-global-map)) (l (make-sparse-keymap "L")) (k (make-sparse-keymap "K")) (lm (make-sparse-keymap "LM"))
          (m1 (make-sparse-keymap "M1")) (m2 (make-sparse-keymap "M2")) (ov (make-sparse-keymap "OV")) (em (make-sparse-keymap "EM"))
@@ -474,8 +474,8 @@ fn daily_driver_load_slice_matches_gnu() {
             (funcall name (current-active-maps nil 3))
             (let ((overriding-local-map (make-sparse-keymap "OLM"))) (list (funcall name (current-active-maps t)) (funcall name (current-active-maps nil))))
             (condition-case e (current-active-maps nil 99) (error (car e)))
-            (posn-point '(nil 7)) (posn-point '(nil (8 . 9))) (posn-point '(w 1 2 3 4 10))))))"###,
-        r###"(with-temp-buffer
+            (posn-point '(nil 7)) (posn-point '(nil (8 . 9))) (posn-point '(w 1 2 3 4 10))))))"#,
+        r#"(with-temp-buffer
   (let ((m (make-sparse-keymap)) (pm (make-sparse-keymap)) (o (make-sparse-keymap)) (g (make-sparse-keymap)))
     (define-key m "o" 'rt-kb-open) (set-keymap-parent m button-map) (define-key o "q" 'rt-kb-ov) (define-key pm "p" 'rt-kb-local)
     (define-key g [t] 'rt-kb-default) (define-key g [remap rt-kb-open] 'rt-kb-remapped)
@@ -488,8 +488,8 @@ fn daily_driver_load_slice_matches_gnu() {
           (let ((rt-kb-mode t) (minor-mode-map-alist (list (cons 'rt-kb-mode g)))) (goto-char 3) (list (key-binding "q") (key-binding "zz" t)))
           (let ((r (make-sparse-keymap))) (define-key r [remap rt-kb-ov] 'rt-kb-remapped) (use-local-map r) (goto-char 3) (prog1 (list (key-binding "q") (key-binding "q" nil t)) (use-local-map nil)))
           (key-binding "\C-x\C-f") (key-binding [remap undo])
-          (condition-case e (key-binding "o" nil nil 99) (error (car e))))))"###,
-        r###"(let ((b (generate-new-buffer " rt-click")) (m (make-sparse-keymap)) (k (make-sparse-keymap)) (window (selected-window)) (old (window-buffer)))
+          (condition-case e (key-binding "o" nil nil 99) (error (car e))))))"#,
+        r#"(let ((b (generate-new-buffer " rt-click")) (m (make-sparse-keymap)) (k (make-sparse-keymap)) (window (selected-window)) (old (window-buffer)))
   (define-key m [mouse-1] 'rt-click) (define-key k [(mouse-2 (nil 5))] 'rt-k2) (define-key k [(control ?x)] 'rt-cx)
   (set-window-buffer window b)
   (with-current-buffer b (insert "abc") (put-text-property 2 3 'keymap m))
@@ -502,27 +502,27 @@ fn daily_driver_load_slice_matches_gnu() {
               (lookup-key m [(mouse-1 (nil 9))]) (lookup-key k [mouse-2]) (lookup-key k [(control ?x)]) (lookup-key k [(mode-line mouse-2)])))
     (put 'mouse-1 'event-kind nil)
     (set-window-buffer window old)
-    (kill-buffer b)))"###,
-        r###"(list (mapcar (lambda (a) (secure-hash a "abc")) (secure-hash-algorithms)) (mapcar (lambda (a) (secure-hash a "")) '(md5 sha1 sha224 sha384 sha3-224 sha3-256 sha3-384 sha3-512)))"###,
-        r###"(list (secure-hash 'sha256 (make-string 200 ?x)) (secure-hash 'sha3-224 (make-string 144 ?y)) (secure-hash 'sha3-224 (make-string 143 ?y)) (secure-hash 'sha3-512 (make-string 72 ?z)) (secure-hash 'sha3-512 (make-string 71 ?z)) (secure-hash 'sha3-256 (make-string 1000 ?q)) (secure-hash 'sha512 (make-string 111 ?w)))"###,
-        r###"(list (secure-hash 'sha1 "abcdef" 1 -1) (secure-hash 'sha1 "abcdef" -3) (secure-hash 'sha1 (string-to-unibyte "\377\0\200")) (secure-hash 'md5 (string-to-unibyte "\377") 0 1) (string-to-list (secure-hash 'md5 "abc" nil nil t)) (multibyte-string-p (secure-hash 'md5 "abc")) (multibyte-string-p (secure-hash 'md5 "abc" nil nil t)) (length (secure-hash 'sha512 "abc" nil nil t)) (md5 "abc") (md5 "abcdef" 2 4) (md5 (string-to-unibyte "\377")))"###,
-        r###"(let ((s (make-symbol "rt-u")) (g (gensym "rt-g")))
+    (kill-buffer b)))"#,
+        r#"(list (mapcar (lambda (a) (secure-hash a "abc")) (secure-hash-algorithms)) (mapcar (lambda (a) (secure-hash a "")) '(md5 sha1 sha224 sha384 sha3-224 sha3-256 sha3-384 sha3-512)))"#,
+        r"(list (secure-hash 'sha256 (make-string 200 ?x)) (secure-hash 'sha3-224 (make-string 144 ?y)) (secure-hash 'sha3-224 (make-string 143 ?y)) (secure-hash 'sha3-512 (make-string 72 ?z)) (secure-hash 'sha3-512 (make-string 71 ?z)) (secure-hash 'sha3-256 (make-string 1000 ?q)) (secure-hash 'sha512 (make-string 111 ?w)))",
+        r#"(list (secure-hash 'sha1 "abcdef" 1 -1) (secure-hash 'sha1 "abcdef" -3) (secure-hash 'sha1 (string-to-unibyte "\377\0\200")) (secure-hash 'md5 (string-to-unibyte "\377") 0 1) (string-to-list (secure-hash 'md5 "abc" nil nil t)) (multibyte-string-p (secure-hash 'md5 "abc")) (multibyte-string-p (secure-hash 'md5 "abc" nil nil t)) (length (secure-hash 'sha512 "abc" nil nil t)) (md5 "abc") (md5 "abcdef" 2 4) (md5 (string-to-unibyte "\377")))"#,
+        r#"(let ((s (make-symbol "rt-u")) (g (gensym "rt-g")))
   (list (eval (list 'let (list (list s 5)) (list 'symbol-value (list 'quote s))) nil)
         (eval (list 'let (list (list s 6)) s) nil)
         (eval (list 'funcall (list 'lambda (list g) (list 'symbol-value (list 'quote g))) 7) nil)
         (eval (list 'condition-case g '(signal 'error '(8)) (list 'error (list 'cadr (list 'symbol-value (list 'quote g))))) nil)
         (condition-case e (eval (list 'let (list (list s 9)) (list 'symbol-value (list 'quote s))) t) (error (car e)))
-        (progn (require 'cl-lib) (cl-progv (list s) (list 10) (list (symbol-value s) (eval s t) (eval s nil))))))"###,
-        r###"(let ((print-symbols-bare t)) (list (prin1-to-string '(a "b" 1 (c . d))) (format "%S" 'e) (with-output-to-string (prin1 'f))))"###,
-        r###"(let ((b (get-buffer-create " rt-hash")))
+        (progn (require 'cl-lib) (cl-progv (list s) (list 10) (list (symbol-value s) (eval s t) (eval s nil))))))"#,
+        r#"(let ((print-symbols-bare t)) (list (prin1-to-string '(a "b" 1 (c . d))) (format "%S" 'e) (with-output-to-string (prin1 'f))))"#,
+        r#"(let ((b (get-buffer-create " rt-hash")))
   (with-current-buffer b (insert "h\u00e9llo\n" (string (unibyte-char-to-multibyte 255) (unibyte-char-to-multibyte 128)) "\u4e00"))
   (prog1 (list (buffer-hash b) (buffer-hash " rt-hash") (with-current-buffer b (narrow-to-region 2 3) (buffer-hash))
                (with-temp-buffer (set-buffer-multibyte nil) (insert "\377\0abc") (buffer-hash)) (with-temp-buffer (buffer-hash))
                (condition-case e (buffer-hash "rt-no-such-buffer") (error e)) (condition-case e (buffer-hash 3) (error e))
                (equal (buffer-hash b) (with-current-buffer b (widen) (secure-hash 'sha1 (encode-coding-string (buffer-string) 'utf-8-emacs-unix)))))
-    (kill-buffer b)))"###,
-        r###"(list (condition-case e (secure-hash 'nope "a") (error e)) (condition-case e (secure-hash "md5" "a") (error e)) (condition-case e (secure-hash 'md5 3) (error e)) (condition-case e (secure-hash 'md5 nil) (error e)) (condition-case e (secure-hash 'md5 '(1 2)) (error e)) (condition-case e (secure-hash 'md5 "abc" 2 9) (error e)) (condition-case e (secure-hash 'md5 "abc" 'x) (error e)) (condition-case e (secure-hash 'md5 'iv-auto) (error e)) (condition-case e (md5 "abc" nil nil 'nosuch) (error e)) (md5 "abc" nil nil 'nosuch t))"###,
-        r###"(list (find-operation-coding-system 'write-region 1 2 "a.tzst") (find-operation-coding-system 'insert-file-contents "x.el")
+    (kill-buffer b)))"#,
+        r#"(list (condition-case e (secure-hash 'nope "a") (error e)) (condition-case e (secure-hash "md5" "a") (error e)) (condition-case e (secure-hash 'md5 3) (error e)) (condition-case e (secure-hash 'md5 nil) (error e)) (condition-case e (secure-hash 'md5 '(1 2)) (error e)) (condition-case e (secure-hash 'md5 "abc" 2 9) (error e)) (condition-case e (secure-hash 'md5 "abc" 'x) (error e)) (condition-case e (secure-hash 'md5 'iv-auto) (error e)) (condition-case e (md5 "abc" nil nil 'nosuch) (error e)) (md5 "abc" nil nil 'nosuch t))"#,
+        r#"(list (find-operation-coding-system 'write-region 1 2 "a.tzst") (find-operation-coding-system 'insert-file-contents "x.el")
       (find-operation-coding-system 'insert-file-contents (cons "x.elc" (current-buffer))) (find-operation-coding-system 'write-region 1 2 "plain.txt")
       (let ((file-coding-system-alist (list (cons "\\.fn\\'" 'rt-foc-pair) (cons "\\.sym\\'" 'latin-1) (cons "\\.lam\\'" (lambda (args) 'latin-1))
                                             (cons "\\.bad\\'" 3) (cons "\\.up\\'" 'utf-8) (cons "\\.ret\\'" 'rt-foc-coding) (cons "\\.no\\'" 'rt-foc-none))))
@@ -538,8 +538,8 @@ fn daily_driver_load_slice_matches_gnu() {
       (mapcar (lambda (s) (get s 'target-idx)) '(insert-file-contents write-region call-process start-process open-network-stream call-process-region))
       (with-temp-buffer (insert "héllo") (setq buffer-file-name "/nonexistent/rt-x.txt") (secure-hash 'sha1 (current-buffer)))
       (with-temp-buffer (insert "héllo") (setq buffer-file-name "/nonexistent/rt-x.tzst") (secure-hash 'sha1 (current-buffer)))
-      (condition-case e (secure-hash (make-symbol "sha256") "abc") (error e)))"###,
-        r###"(progn (defvar rt-fb nil)
+      (condition-case e (secure-hash (make-symbol "sha256") "abc") (error e)))"#,
+        r#"(progn (defvar rt-fb nil)
   (list (recent-keys) (recent-keys t)
         (list (find-buffer 'major-mode 'rt-nonesuch-mode) (condition-case e (find-buffer 3 nil) (error e))
               (with-temp-buffer (setq-local rt-fb (list 7)) (eq (find-buffer 'rt-fb (list 7)) (current-buffer)))
@@ -552,8 +552,8 @@ fn daily_driver_load_slice_matches_gnu() {
         (list (window-pixel-top) (window-pixel-top (minibuffer-window)) (window-pixel-left)
               (progn (split-window) (window-pixel-top (next-window)))
               (progn (delete-other-windows) (split-window-right) (prog1 (window-pixel-left (next-window)) (delete-other-windows)))
-              (condition-case e (window-pixel-top 3) (error e)))))"###,
-        r###"(list (window-hscroll) (set-window-hscroll nil 5) (window-hscroll) (set-window-hscroll nil -3) (= (set-window-hscroll nil most-positive-fixnum) most-positive-fixnum)
+              (condition-case e (window-pixel-top 3) (error e)))))"#,
+        r#"(list (window-hscroll) (set-window-hscroll nil 5) (window-hscroll) (set-window-hscroll nil -3) (= (set-window-hscroll nil most-positive-fixnum) most-positive-fixnum)
       (condition-case e (set-window-hscroll nil 1.5) (error e)) (condition-case e (set-window-hscroll nil (expt 2 70)) (error (car e))) (condition-case e (window-hscroll 3) (error e))
       (progn (set-window-hscroll nil 4) (set-window-buffer nil (current-buffer)) (window-hscroll)) (progn (set-window-hscroll nil 4) (set-window-buffer nil (current-buffer) t) (window-hscroll))
       (progn (set-window-hscroll nil 4) (set-window-buffer nil (get-buffer-create "rt-h")) (window-hscroll))
@@ -578,8 +578,8 @@ fn daily_driver_load_slice_matches_gnu() {
                                                   (setq result (list (eq (minibuffer-selected-window) a) (eq (minibuffer-selected-window) b))) (throw 'exit nil))
                                               (setq inner (eq (minibuffer-selected-window) b)) (throw 'exit nil))))))
         (condition-case e (read-from-minibuffer "outer") (error e)) (delete-window b) (list inner result (minibuffer-selected-window)))
-      (condition-case e (set-window-combination-limit nil t) (error e)))"###,
-        r###"(prin1-to-string
+      (condition-case e (set-window-combination-limit nil t) (error e)))"#,
+        r#"(prin1-to-string
  (list (progn (defvar rt-eal nil) (with-eval-after-load "thingatpt" (setq rt-eal 'file)) (load "thingatpt" nil t) rt-eal)
        (progn (with-eval-after-load 'rtfeat (setq rt-eal 'provided)) (provide 'rtfeat) rt-eal)
        (let ((seen nil)) (add-hook 'after-load-functions (lambda (f) (push (file-name-sans-extension (file-name-nondirectory f)) seen)))
@@ -610,14 +610,14 @@ fn daily_driver_load_slice_matches_gnu() {
                       (progn (with-eval-after-load "rtrec" (when (< rt-rec-n 7) (load (concat d "rtrec.el") nil t t)))
                              (list (condition-case e (load (concat d "rtrec.el") nil t t) (error (car e))) rt-rec-n
                                    (length (seq-filter (lambda (e) (equal (car e) (concat d "rtrec.el"))) load-history)))))
-           (delete-directory d t)))))"###,
-        r###"(prin1-to-string
+           (delete-directory d t)))))"#,
+        r#"(prin1-to-string
  (list (minibufferp) (minibufferp (window-buffer (minibuffer-window))) (minibufferp (window-buffer (minibuffer-window)) t) (minibufferp " *Minibuf-0*")
        (condition-case e (minibufferp 3) (error e)) (condition-case e (minibufferp "nosuch") (error e))
        (let ((executing-kbd-macro t) (minibuffer-setup-hook (list (lambda () (setq rt-mbp (list (minibufferp) (minibufferp nil t))) (throw 'exit nil)))))
          (defvar rt-mbp nil) (condition-case e (read-from-minibuffer "x") (error e)) rt-mbp)
-       (let ((s (copy-sequence "ab"))) (put-text-property 0 1 'face 'bold s) (get-text-property 0 'face s))))"###,
-        r###"(progn (defvar rt-tl 0)
+       (let ((s (copy-sequence "ab"))) (put-text-property 0 1 'face 'bold s) (get-text-property 0 'face s))))"#,
+        r#"(progn (defvar rt-tl 0)
   (prin1-to-string
    (with-temp-buffer
      (let ((b (current-buffer)))
@@ -642,8 +642,8 @@ fn daily_driver_load_slice_matches_gnu() {
                r)
              (with-temp-buffer (setq-local inhibit-modification-hooks t)
                (list (let ((inhibit-modification-hooks nil)) (set-buffer-local-toplevel-value 'inhibit-modification-hooks '(hello)) (buffer-local-toplevel-value 'inhibit-modification-hooks))
-                     inhibit-modification-hooks)))))))"###,
-        r###"(progn (require 'subr-x)
+                     inhibit-modification-hooks)))))))"#,
+        r#"(progn (require 'subr-x)
   (prin1-to-string
    (mapcar (lambda (f) (condition-case e (funcall f) (error e)))
            (list (lambda () (string-glyph-split "short")) (lambda () (find-composition-internal 0 1 "abc" nil))
@@ -652,8 +652,8 @@ fn daily_driver_load_slice_matches_gnu() {
                  (lambda () (find-composition-internal 5 nil "abc" nil)) (lambda () (find-composition-internal -1 nil "abc" nil))
                  (lambda () (find-composition-internal "x" nil "abc" nil)) (lambda () (find-composition-internal 0 nil 3 nil))
                  (lambda () (find-composition-internal 0 "y" "abc" nil)) (lambda () (with-temp-buffer (find-composition-internal 5 nil nil nil)))
-                 (lambda () (find-composition-internal (make-marker) nil "abc" nil)) (lambda () (find-composition-internal 0 2 "abc" t))))))"###,
-        r###"(list (secure-hash 'sha256 "héllo ✓") (md5 "héllo") (md5 "héllo" nil nil 'latin-1) (md5 "héllo" nil nil 'nosuch t)
+                 (lambda () (find-composition-internal (make-marker) nil "abc" nil)) (lambda () (find-composition-internal 0 2 "abc" t))))))"#,
+        r#"(list (secure-hash 'sha256 "héllo ✓") (md5 "héllo") (md5 "héllo" nil nil 'latin-1) (md5 "héllo" nil nil 'nosuch t)
       (condition-case e (md5 "héllo" nil nil 'nosuch) (error e))
       (with-temp-buffer (insert "héllo\nworld")
         (list (secure-hash 'sha256 (current-buffer)) (secure-hash 'sha1 (current-buffer) 2 5) (secure-hash 'sha1 (current-buffer) 5 2)
@@ -666,8 +666,8 @@ fn daily_driver_load_slice_matches_gnu() {
             (with-temp-buffer (insert "abé") (list (find-coding-systems-region-internal 1 3) (find-coding-systems-region-internal 1 4)
                                                    (progn (narrow-to-region 1 2) (length (find-coding-systems-region-internal 1 4)))
                                                    (condition-case e (find-coding-systems-region-internal 0 3) (error e)) (find-coding-systems-region-internal (copy-marker 1) 2)))
-            (with-temp-buffer (set-buffer-multibyte nil) (insert 200) (find-coding-systems-region-internal 1 2))))"###,
-        r###"(let* ((sub (make-sparse-keymap "Sub")) (m (make-sparse-keymap)) (calls 0))
+            (with-temp-buffer (set-buffer-multibyte nil) (insert 200) (find-coding-systems-region-internal 1 2))))"#,
+        r#"(let* ((sub (make-sparse-keymap "Sub")) (m (make-sparse-keymap)) (calls 0))
   (define-key sub [x] 'sub-x)
   (define-key m [menu-bar foo] `(menu-item "Foo" ,sub :filter (lambda (b) (setq calls (1+ calls)) b)))
   (define-key m [menu-bar bad] '(menu-item "Bad" ignore :filter (lambda (_) (error "boom"))))
@@ -676,17 +676,17 @@ fn daily_driver_load_slice_matches_gnu() {
   (list (keymapp (lookup-key m [menu-bar foo])) (lookup-key m [menu-bar foo x]) calls
         (lookup-key m [menu-bar bad]) (lookup-key m [menu-bar swap]) (lookup-key m [menu-bar both x])
         (lookup-key m [menu-bar nope]) (lookup-key m [menu-bar foo x y]) (condition-case e (lookup-key 3 [a]) (error e))
-        (lookup-key (list m) [menu-bar swap])))"###,
-        r###"(list (framep (selected-frame)) window-system (display-graphic-p) (display-mouse-p) (display-popup-menus-p) (display-images-p) (display-selections-p) (display-symbol-keys-p) (display-screens) (display-pixel-height) (display-pixel-width) (display-mm-height) (display-mm-width) (display-backing-store) (display-save-under) (display-planes) (display-color-cells) (display-visual-class) (display-color-p) (display-grayscale-p) (frame-parameter nil 'display-type) (frame-parameter nil 'background-mode) (length (display-monitor-attributes-list)) (color-values "red") (color-defined-p "nosuch") (color-name-to-rgb "red") (color-values-from-color-spec "rgb:f/80/abc") (color-values-from-color-spec "rgbi:1/0.5/0") (color-values-from-color-spec "#12345") (hash-table-p (frame--face-hash-table)) (condition-case e (frame--face-hash-table 3) (error e)))"###,
-        r###"(list (make-char 'ascii 65) (make-char 'latin-iso8859-1 #x69) (make-char 'japanese-jisx0208 #x30 #x21) (make-char 'japanese-jisx0208) (condition-case e (make-char 'ascii 300) (error e)) (condition-case e (make-char 'japanese-jisx0208 1 1) (error e)) (make-char 'chinese-gb2312 #xb0 #xa1))"###,
-        r###"(mapcar (lambda (f) (condition-case e (string-to-list (prin1-to-string (funcall f))) (error (list 'E e)))) (list (lambda () (encode-coding-string "a" 'utf-16-be)) (lambda () (encode-coding-string "a" 'utf-16be)) (lambda () (encode-coding-string "aé\U0001F600" 'utf-16le)) (lambda () (encode-coding-string "a" 'utf-16)) (lambda () (encode-coding-string "a" 'utf-16le-with-signature)) (lambda () (encode-coding-string "a\nb" 'utf-16be-dos)) (lambda () (encode-coding-string "a\nb" 'utf-16be-mac)) (lambda () (encode-coding-string (string #x3fff80 ?a) 'utf-16be)) (lambda () (progn (encode-coding-string "a" 'utf-16be) last-coding-system-used)) (lambda () (decode-coding-string "\0a" 'utf-16be)) (lambda () (decode-coding-string "a\0" 'utf-16le)) (lambda () (decode-coding-string "\376\377\0a" 'utf-16be-with-signature)) (lambda () (decode-coding-string "\0a" 'utf-16-be)) (lambda () (decode-coding-string "\330\075\336\000" 'utf-16be)) (lambda () (decode-coding-string "\330\075\0a\0b" 'utf-16be)) (lambda () (decode-coding-string "\0a\0" 'utf-16be)) (lambda () (decode-coding-string "\0a\330\075" 'utf-16be)) (lambda () (decode-coding-string "\0a\0\r\0\n\0b" 'utf-16be)) (lambda () (progn (decode-coding-string "\0a\0\r\0\n\0b" 'utf-16be) last-coding-system-used)) (lambda () (decode-coding-string "\0a\0\r\0\n" 'utf-16be-dos)) (lambda () (aref (decode-coding-string "\334\000" 'utf-16be) 0))))"###,
-        r###"(list (read "?\\N{LATIN SMALL LETTER A}") (read "\"\\N{left-to-right override}x\"") (read "?\\N{LATIN  SMALL\nLETTER B}") (read "?\\N{U+1F600}") (read "?\\N{VARIATION SELECTOR-17}") (read "?\\N{CJK COMPATIBILITY IDEOGRAPH-F900}") (read "?\\N{HANGUL SYLLABLE GA}") (car (condition-case e (read "?\\N{NO SUCH NAME}") (error e))))"###,
+        (lookup-key (list m) [menu-bar swap])))"#,
+        r##"(list (framep (selected-frame)) window-system (display-graphic-p) (display-mouse-p) (display-popup-menus-p) (display-images-p) (display-selections-p) (display-symbol-keys-p) (display-screens) (display-pixel-height) (display-pixel-width) (display-mm-height) (display-mm-width) (display-backing-store) (display-save-under) (display-planes) (display-color-cells) (display-visual-class) (display-color-p) (display-grayscale-p) (frame-parameter nil 'display-type) (frame-parameter nil 'background-mode) (length (display-monitor-attributes-list)) (color-values "red") (color-defined-p "nosuch") (color-name-to-rgb "red") (color-values-from-color-spec "rgb:f/80/abc") (color-values-from-color-spec "rgbi:1/0.5/0") (color-values-from-color-spec "#12345") (hash-table-p (frame--face-hash-table)) (condition-case e (frame--face-hash-table 3) (error e)))"##,
+        r"(list (make-char 'ascii 65) (make-char 'latin-iso8859-1 #x69) (make-char 'japanese-jisx0208 #x30 #x21) (make-char 'japanese-jisx0208) (condition-case e (make-char 'ascii 300) (error e)) (condition-case e (make-char 'japanese-jisx0208 1 1) (error e)) (make-char 'chinese-gb2312 #xb0 #xa1))",
+        r#"(mapcar (lambda (f) (condition-case e (string-to-list (prin1-to-string (funcall f))) (error (list 'E e)))) (list (lambda () (encode-coding-string "a" 'utf-16-be)) (lambda () (encode-coding-string "a" 'utf-16be)) (lambda () (encode-coding-string "aé\U0001F600" 'utf-16le)) (lambda () (encode-coding-string "a" 'utf-16)) (lambda () (encode-coding-string "a" 'utf-16le-with-signature)) (lambda () (encode-coding-string "a\nb" 'utf-16be-dos)) (lambda () (encode-coding-string "a\nb" 'utf-16be-mac)) (lambda () (encode-coding-string (string #x3fff80 ?a) 'utf-16be)) (lambda () (progn (encode-coding-string "a" 'utf-16be) last-coding-system-used)) (lambda () (decode-coding-string "\0a" 'utf-16be)) (lambda () (decode-coding-string "a\0" 'utf-16le)) (lambda () (decode-coding-string "\376\377\0a" 'utf-16be-with-signature)) (lambda () (decode-coding-string "\0a" 'utf-16-be)) (lambda () (decode-coding-string "\330\075\336\000" 'utf-16be)) (lambda () (decode-coding-string "\330\075\0a\0b" 'utf-16be)) (lambda () (decode-coding-string "\0a\0" 'utf-16be)) (lambda () (decode-coding-string "\0a\330\075" 'utf-16be)) (lambda () (decode-coding-string "\0a\0\r\0\n\0b" 'utf-16be)) (lambda () (progn (decode-coding-string "\0a\0\r\0\n\0b" 'utf-16be) last-coding-system-used)) (lambda () (decode-coding-string "\0a\0\r\0\n" 'utf-16be-dos)) (lambda () (aref (decode-coding-string "\334\000" 'utf-16be) 0))))"#,
+        r#"(list (read "?\\N{LATIN SMALL LETTER A}") (read "\"\\N{left-to-right override}x\"") (read "?\\N{LATIN  SMALL\nLETTER B}") (read "?\\N{U+1F600}") (read "?\\N{VARIATION SELECTOR-17}") (read "?\\N{CJK COMPATIBILITY IDEOGRAPH-F900}") (read "?\\N{HANGUL SYLLABLE GA}") (car (condition-case e (read "?\\N{NO SUCH NAME}") (error e))))"#,
         r###"(list (symbol-name (read "##")) (eq (read "##") (intern "")) (let ((s (read "#:foo"))) (list (symbol-name s) (intern-soft s) (eq s (intern "foo")))) (symbol-name (read "#:")) (symbol-name (read "#_foo")) (symbolp (read "#:12")) (symbol-name (read "#_1.5")) (read "#!/usr/bin/emacs --script\n(a b)") (symbol-name (read "#:a\\ b")) (gethash 'a (eval (car (read-from-string "#s(hash-table data (a 9))")))))"###,
-        r###"(list (funcall (lambda (a a) a) 1 2) (funcall (lambda (_ _) 'ok) 1 2) (funcall (lambda (a &optional a) a) 1) (funcall (lambda (a &rest a) a) 1 2 3) (progn (defvar rt-base 1) (defvaralias 'rt-a1 'rt-base) (defvaralias 'rt-a2 'rt-a1) (list (indirect-variable 'rt-a2) (indirect-variable 3) (indirect-variable 'rt-other))))"###,
-        r###"(list (condition-case e (condition-case err (signal 'file-missing '("a" "b")) (file-missing (signal err))) (error e)) (condition-case e (signal '(arith-error 1 2)) (arith-error (list 'caught e))) (condition-case e (signal nil 3) (error e)) (condition-case e (apply #'signal '((error "g"))) (error e)) (condition-case e (signal 'error nil) (error e)))"###,
-        r###"(let* ((f (make-temp-file "rt-x")) (d (make-temp-file "rt-y" t)) (n (make-temp-file-internal (expand-file-name "rt-z" temporary-file-directory) 0 ".txt" nil))) (prog1 (list (file-regular-p f) (file-directory-p d) (file-exists-p n) (string-suffix-p ".txt" n) (length (file-name-nondirectory f)) (format "%o" (file-modes f)) (format "%o" (file-modes d)) (condition-case e (make-temp-file-internal "/nonexistent-dir/x" nil "" nil) (error (list (car e) (cadr e) (caddr e)))) (condition-case e (delete-directory (expand-file-name "rt-none-dir" temporary-file-directory)) (error (list (car e) (cadr e))))) (delete-file f) (delete-directory d)))"###,
-        r###"(list (num-processors 'current) (keymap-prompt (make-sparse-keymap "Hi")) (keymap-prompt (list 'keymap (make-sparse-keymap "Inner") "Outer")) (list system-configuration movemail-program-name) (stringp user-mail-address) custom-delayed-init-variables)"###,
-        r###"(let ((tt (make-translation-table '((?a . ?b) (?c . ?é) (?e . ?e))))
+        r"(list (funcall (lambda (a a) a) 1 2) (funcall (lambda (_ _) 'ok) 1 2) (funcall (lambda (a &optional a) a) 1) (funcall (lambda (a &rest a) a) 1 2 3) (progn (defvar rt-base 1) (defvaralias 'rt-a1 'rt-base) (defvaralias 'rt-a2 'rt-a1) (list (indirect-variable 'rt-a2) (indirect-variable 3) (indirect-variable 'rt-other))))",
+        r#"(list (condition-case e (condition-case err (signal 'file-missing '("a" "b")) (file-missing (signal err))) (error e)) (condition-case e (signal '(arith-error 1 2)) (arith-error (list 'caught e))) (condition-case e (signal nil 3) (error e)) (condition-case e (apply #'signal '((error "g"))) (error e)) (condition-case e (signal 'error nil) (error e)))"#,
+        r#"(let* ((f (make-temp-file "rt-x")) (d (make-temp-file "rt-y" t)) (n (make-temp-file-internal (expand-file-name "rt-z" temporary-file-directory) 0 ".txt" nil))) (prog1 (list (file-regular-p f) (file-directory-p d) (file-exists-p n) (string-suffix-p ".txt" n) (length (file-name-nondirectory f)) (format "%o" (file-modes f)) (format "%o" (file-modes d)) (condition-case e (make-temp-file-internal "/nonexistent-dir/x" nil "" nil) (error (list (car e) (cadr e) (caddr e)))) (condition-case e (delete-directory (expand-file-name "rt-none-dir" temporary-file-directory)) (error (list (car e) (cadr e))))) (delete-file f) (delete-directory d)))"#,
+        r#"(list (num-processors 'current) (keymap-prompt (make-sparse-keymap "Hi")) (keymap-prompt (list 'keymap (make-sparse-keymap "Inner") "Outer")) (list system-configuration movemail-program-name) (stringp user-mail-address) custom-delayed-init-variables)"#,
+        r#"(let ((tt (make-translation-table '((?a . ?b) (?c . ?é) (?e . ?e))))
       (seq (make-translation-table-from-alist '(([?l ?o] . ?L) ([?q] . [?Q ?Q]) ([?d] . [?x ?y])))))
   (list (with-temp-buffer (insert (propertize "abcde" 'face 'bold)) (list (translate-region-internal 1 6 tt) (buffer-string) (point)))
         (with-temp-buffer (insert "hello quiz d") (list (translate-region-internal 1 (point-max) seq) (buffer-string)))
@@ -694,9 +694,9 @@ fn daily_driver_load_slice_matches_gnu() {
         (with-temp-buffer (insert "abc") (condition-case e (translate-region-internal 1 4 (make-char-table 'foo)) (error e)))
         (with-temp-buffer (insert "abc") (condition-case e (translate-region-internal 1 9 tt) (error (car e))))
         (with-temp-buffer (insert "aaaa") (let ((m (copy-marker 3))) (translate-region-internal 1 5 tt) (list (buffer-string) (marker-position m))))
-        (progn (require 'ucs-normalize) (list (ucs-normalize-NFD-string "é") (ucs-normalize-NFC-string "é") (ucs-normalize-NFKC-string "ﬁ")))))"###,
-        r###"(list (read "18446744073709551615") (read "-18446744073709551616") (read "+123456789012345678901234567890") (read "2305843009213693952") (read "123.") (bignump (read "4611686018427387904")))"###,
-        r###"(let ((vb (make-translation-table-from-alist '((?b . [?B]))))
+        (progn (require 'ucs-normalize) (list (ucs-normalize-NFD-string "é") (ucs-normalize-NFC-string "é") (ucs-normalize-NFKC-string "ﬁ")))))"#,
+        r#"(list (read "18446744073709551615") (read "-18446744073709551616") (read "+123456789012345678901234567890") (read "2305843009213693952") (read "123.") (bignump (read "4611686018427387904")))"#,
+        r#"(let ((vb (make-translation-table-from-alist '((?b . [?B]))))
       (ce (make-translation-table '((?b . ?é))))
       (seq (make-translation-table-from-alist '(([?b ?c] . [?X ?Y ?Z]))))
       (bad (make-translation-table-from-alist '((?b . [?B nil])))))
@@ -706,26 +706,26 @@ fn daily_driver_load_slice_matches_gnu() {
         (with-temp-buffer (insert "abc") (goto-char 4) (translate-region-internal 1 4 seq) (list (buffer-string) (point)))
         (with-temp-buffer (insert "abc") (condition-case e (translate-region-internal 1 4 bad) (error e)))
         (with-temp-buffer (insert "abc") (set-buffer-modified-p nil) (list (translate-region-internal 1 4 (make-translation-table '((?z . ?y)))) (buffer-modified-p)))
-        (with-temp-buffer (set-buffer-modified-p nil) (list (translate-region-internal 1 1 vb) (buffer-modified-p)))))"###,
-        r###"(let ((up (make-translation-table '((?b . ?B)))))
+        (with-temp-buffer (set-buffer-modified-p nil) (list (translate-region-internal 1 1 vb) (buffer-modified-p)))))"#,
+        r#"(let ((up (make-translation-table '((?b . ?B)))))
   (list (with-temp-buffer (insert "abc") (put-text-property 2 3 'read-only t) (set-buffer-modified-p nil) (list (condition-case e (translate-region-internal 1 4 up) (error e)) (buffer-string) (buffer-modified-p)))
         (with-temp-buffer (insert "abc") (put-text-property 1 4 'inhibit-read-only t) (setq buffer-read-only t) (list (condition-case e (translate-region-internal 1 4 up) (error e)) (buffer-string)))
         (with-temp-buffer (insert "abc") (setq buffer-read-only t) (list (condition-case e (translate-region-internal 1 4 up) (error (car e))) (buffer-string)))
         (with-temp-buffer (insert "abc") (put-text-property 2 3 'read-only 'rt-tag) (list (let ((inhibit-read-only '(rt-tag))) (translate-region-internal 1 4 up)) (buffer-string)))
         (with-temp-buffer (insert "abc") (put-text-property 2 3 'read-only "nope") (condition-case e (translate-region-internal 1 4 up) (error e)))
-        (with-temp-buffer (insert "abc") (let ((after-change-functions (list #'ignore))) (list (translate-region-internal 1 4 up) (buffer-string))))))"###,
-        r###"(let ((tt (make-char-table 'translation-table)))
+        (with-temp-buffer (insert "abc") (let ((after-change-functions (list #'ignore))) (list (translate-region-internal 1 4 up) (buffer-string))))))"#,
+        r#"(let ((tt (make-char-table 'translation-table)))
   (list (with-temp-buffer (insert "abc") (put-text-property 1 4 'read-only t) (set-buffer-modified-p nil) (list (condition-case e (translate-region-internal 2 2 tt) (error e)) (buffer-modified-p)))
         (with-temp-buffer (insert "abc") (put-text-property 1 2 'read-only t) (set-buffer-modified-p nil) (list (condition-case e (translate-region-internal 2 2 tt) (error e)) (buffer-modified-p)))
         (with-temp-buffer (insert "abc") (put-text-property 2 3 'read-only t) (set-buffer-modified-p nil) (list (condition-case e (translate-region-internal 2 2 tt) (error e)) (buffer-modified-p)))
         (with-temp-buffer (insert "abc") (put-text-property 1 4 'read-only t) (let ((inhibit-read-only t)) (translate-region-internal 2 2 tt)))
-        (with-temp-buffer (insert "abc") (put-text-property 1 4 'read-only t) (setq buffer-read-only t) (set-buffer-modified-p nil) (list (condition-case e (translate-region-internal 2 2 tt) (error (car e))) (buffer-modified-p)))))"###,
+        (with-temp-buffer (insert "abc") (put-text-property 1 4 'read-only t) (setq buffer-read-only t) (set-buffer-modified-p nil) (list (condition-case e (translate-region-internal 2 2 tt) (error (car e))) (buffer-modified-p)))))"#,
         // A buffer-local window-scroll-functions runs in its window's buffer.
-        r###"(let ((b (get-buffer-create "wsf-target")) (log nil)) (set-window-buffer (selected-window) b) (with-current-buffer b (add-hook 'window-scroll-functions (lambda (_w _s) (push (buffer-name) log)) nil t)) (with-temp-buffer (run-window-scroll-functions)) (list log (length (buffer-local-value 'window-scroll-functions b)) (default-value 'window-scroll-functions)))"###,
+        r#"(let ((b (get-buffer-create "wsf-target")) (log nil)) (set-window-buffer (selected-window) b) (with-current-buffer b (add-hook 'window-scroll-functions (lambda (_w _s) (push (buffer-name) log)) nil t)) (with-temp-buffer (run-window-scroll-functions)) (list log (length (buffer-local-value 'window-scroll-functions b)) (default-value 'window-scroll-functions)))"#,
         // special-form-p (subr.el) over the special forms' subrs.
-        r###"(mapcar #'special-form-p '(and catch cond condition-case defconst defvar function if inline interactive let let* or prog1 progn quote save-current-buffer save-excursion save-restriction setq unwind-protect while when car))"###,
+        r"(mapcar #'special-form-p '(and catch cond condition-case defconst defvar function if inline interactive let let* or prog1 progn quote save-current-buffer save-excursion save-restriction setq unwind-protect while when car))",
         // Window configurations, set-window-buffer and buffer histories.
-        r###"(let ((a (get-buffer-create "wc-a")) (b (get-buffer-create "wc-b")))
+        r#"(let ((a (get-buffer-create "wc-a")) (b (get-buffer-create "wc-b")))
   (with-current-buffer a (erase-buffer) (insert "aaaa\naaaa\naaaa"))
   (with-current-buffer b (erase-buffer) (insert "bbbbbbbb"))
   (switch-to-buffer a) (delete-other-windows) (goto-char 3)
@@ -753,8 +753,8 @@ fn daily_driver_load_slice_matches_gnu() {
      (prog1 (list (buffer-name (window-buffer w2)) (window-point w2)) (delete-other-windows)))
    (condition-case e (set-window-configuration 1) (error e))
    (condition-case e (window-configuration-frame 'x) (error e))
-   (window-configuration-p 1)))"###,
-        r###"(let ((a (get-buffer-create "swb-a")) (b (get-buffer-create "swb-b")) (log nil))
+   (window-configuration-p 1)))"#,
+        r#"(let ((a (get-buffer-create "swb-a")) (b (get-buffer-create "swb-b")) (log nil))
   (delete-other-windows) (set-window-buffer nil a) (set-window-prev-buffers nil nil)
   (list
    (progn (set-window-buffer nil b) (mapcar (lambda (e) (buffer-name (car e))) (window-prev-buffers)))
@@ -766,14 +766,14 @@ fn daily_driver_load_slice_matches_gnu() {
    (condition-case e (set-window-buffer 7 a) (error e))
    (condition-case e (let ((k (get-buffer-create "swb-k"))) (kill-buffer k) (set-window-buffer nil k)) (error e))
    (set-window-buffer nil "swb-a")
-   (buffer-name (window-buffer))))"###,
-        r###"(let ((a (get-buffer-create "wc3-a")) (b (get-buffer-create "wc3-b")))
+   (buffer-name (window-buffer))))"#,
+        r#"(let ((a (get-buffer-create "wc3-a")) (b (get-buffer-create "wc3-b")))
   (delete-other-windows) (set-window-buffer nil a) (set-window-prev-buffers nil nil)
   (let ((c (current-window-configuration)))
     (set-window-buffer nil b) (set-window-prev-buffers nil nil)
     (set-window-configuration c)
-    (list (buffer-name (window-buffer)) (mapcar (lambda (e) (buffer-name (car e))) (window-prev-buffers)))))"###,
-        r###"(let ((a (get-buffer-create "wc-a")) (k (get-buffer-create "wc-k")))
+    (list (buffer-name (window-buffer)) (mapcar (lambda (e) (buffer-name (car e))) (window-prev-buffers)))))"#,
+        r#"(let ((a (get-buffer-create "wc-a")) (k (get-buffer-create "wc-k")))
   (with-current-buffer a (erase-buffer) (dotimes (i 50) (insert (format "line %d\n" i))))
   (switch-to-buffer a) (delete-other-windows)
   (list
@@ -800,9 +800,9 @@ fn daily_driver_load_slice_matches_gnu() {
    (condition-case e (current-window-configuration 'x) (error e))
    (save-window-excursion (split-window) (save-window-excursion (split-window) (delete-other-windows)) (length (window-list)))
    (length (window-list))
-   (list (set-window-next-buffers nil '(x)) (window-next-buffers) (set-window-next-buffers nil nil) (condition-case e (window-prev-buffers 1) (error e)))))"###,
+   (list (set-window-next-buffers nil '(x)) (window-next-buffers) (set-window-next-buffers nil nil) (condition-case e (window-prev-buffers 1) (error e)))))"#,
         // set-window-point coercion and window-point-insertion-type.
-        r###"(let ((a (get-buffer-create "wc4-a")) (b (get-buffer-create "wc4-b")) (e (get-buffer-create "wc4-empty")))
+        r#"(let ((a (get-buffer-create "wc4-a")) (b (get-buffer-create "wc4-b")) (e (get-buffer-create "wc4-empty")))
   (with-current-buffer a (erase-buffer) (insert "abcdef"))
   (with-current-buffer e (erase-buffer))
   (delete-other-windows) (set-window-buffer nil a)
@@ -822,7 +822,7 @@ fn daily_driver_load_slice_matches_gnu() {
           (let ((c (current-window-configuration)))
             (with-current-buffer a (goto-char 3) (insert "X"))
             (set-window-configuration c)
-            (window-point)))))"###,
+            (window-point)))))"#,
     ].iter().map(|s| s.to_string()).chain([recursive]).collect();
     let binary = std::env::var("ROMACS_GNU_ORACLE").expect("pinned GNU oracle");
     let mut failures = Vec::new();
@@ -850,15 +850,15 @@ fn daily_driver_load_slice_matches_gnu() {
 fn edit_undo_matches_gnu() {
     let mut vm = bootstrapped();
     let expressions = [
-        r###"(with-temp-buffer (buffer-enable-undo) (insert "hello") (undo-boundary) (insert " world") (undo-boundary) (goto-char 3) (delete-char 2) (undo-boundary) (put-text-property 1 3 'face 'bold) (undo-boundary) (let ((states (list (buffer-string))) (last-command nil)) (undo) (setq states (cons (buffer-string) states)) (let ((last-command 'undo)) (undo) (setq states (cons (buffer-string) states)) (undo) (setq states (cons (buffer-string) states)) (undo) (setq states (cons (buffer-string) states))) (list (nreverse states) (point) (buffer-modified-p))))"###,
-        r###"(with-temp-buffer (buffer-enable-undo) (insert "abcdef") (undo-boundary) (let ((m (copy-marker 3)) (n (copy-marker 4 t))) (delete-region 2 5) (undo-boundary) (primitive-undo 1 (cdr buffer-undo-list)) (list (buffer-string) (marker-position m) (marker-position n) (point))))"###,
-        r###"(with-temp-buffer (buffer-enable-undo) (insert "one two") (undo-boundary) (erase-buffer) (undo-boundary) (insert-before-markers "Z") (undo-boundary) (let ((last-command nil)) (undo) (let ((last-command 'undo)) (undo)) (list (buffer-string) (point))))"###,
-        r###"(with-temp-buffer (buffer-enable-undo) (insert "aXbXc") (undo-boundary) (subst-char-in-region 1 6 ?X ?Y) (list (buffer-string) buffer-undo-list (progn (undo-boundary) (primitive-undo 1 (cdr buffer-undo-list)) (buffer-string))))"###,
-        r###"(with-temp-buffer (buffer-enable-undo) (let ((log nil)) (add-hook 'after-change-functions (lambda (b e l) (push (list b e l) log)) nil t) (insert "abc") (undo-boundary) (delete-region 1 3) (undo-boundary) (primitive-undo 1 (cdr buffer-undo-list)) (list (buffer-string) (nreverse log) buffer-undo-list)))"###,
-        r###"(with-temp-buffer (buffer-enable-undo) (dotimes (i 5) (insert "x")) (indent-to 12) (move-to-column 3 t) (insert "\t") (move-to-column 10 t) (undo-boundary) (list (buffer-string) buffer-undo-list (progn (primitive-undo 1 (cdr buffer-undo-list)) (buffer-string))))"###,
-        r###"(with-temp-buffer (buffer-enable-undo) (let ((log nil)) (add-hook 'before-change-functions (lambda (b e) (push (list 'before b e) log)) nil t) (insert "abc") (kill-region 1 3) (yank) (list (buffer-string) (car kill-ring) (nreverse log) buffer-undo-list)))"###,
-        r###"(with-temp-buffer (buffer-enable-undo) (insert "ab") (setq buffer-undo-list t) (insert "cd") (list buffer-undo-list (progn (buffer-enable-undo) (insert "e") buffer-undo-list)))"###,
-        r###"(with-temp-buffer (buffer-enable-undo) (insert "abcdef") (undo-boundary) (setq buffer-undo-list nil) (let ((log nil)) (add-hook 'before-change-functions (lambda (b e) (narrow-to-region 4 6)) nil t) (list (condition-case e (delete-region 1 3) (error e)) buffer-undo-list (progn (setq before-change-functions nil) (widen) (primitive-undo 1 buffer-undo-list) (buffer-string)))))"###,
+        r#"(with-temp-buffer (buffer-enable-undo) (insert "hello") (undo-boundary) (insert " world") (undo-boundary) (goto-char 3) (delete-char 2) (undo-boundary) (put-text-property 1 3 'face 'bold) (undo-boundary) (let ((states (list (buffer-string))) (last-command nil)) (undo) (setq states (cons (buffer-string) states)) (let ((last-command 'undo)) (undo) (setq states (cons (buffer-string) states)) (undo) (setq states (cons (buffer-string) states)) (undo) (setq states (cons (buffer-string) states))) (list (nreverse states) (point) (buffer-modified-p))))"#,
+        r#"(with-temp-buffer (buffer-enable-undo) (insert "abcdef") (undo-boundary) (let ((m (copy-marker 3)) (n (copy-marker 4 t))) (delete-region 2 5) (undo-boundary) (primitive-undo 1 (cdr buffer-undo-list)) (list (buffer-string) (marker-position m) (marker-position n) (point))))"#,
+        r#"(with-temp-buffer (buffer-enable-undo) (insert "one two") (undo-boundary) (erase-buffer) (undo-boundary) (insert-before-markers "Z") (undo-boundary) (let ((last-command nil)) (undo) (let ((last-command 'undo)) (undo)) (list (buffer-string) (point))))"#,
+        r#"(with-temp-buffer (buffer-enable-undo) (insert "aXbXc") (undo-boundary) (subst-char-in-region 1 6 ?X ?Y) (list (buffer-string) buffer-undo-list (progn (undo-boundary) (primitive-undo 1 (cdr buffer-undo-list)) (buffer-string))))"#,
+        r#"(with-temp-buffer (buffer-enable-undo) (let ((log nil)) (add-hook 'after-change-functions (lambda (b e l) (push (list b e l) log)) nil t) (insert "abc") (undo-boundary) (delete-region 1 3) (undo-boundary) (primitive-undo 1 (cdr buffer-undo-list)) (list (buffer-string) (nreverse log) buffer-undo-list)))"#,
+        r#"(with-temp-buffer (buffer-enable-undo) (dotimes (i 5) (insert "x")) (indent-to 12) (move-to-column 3 t) (insert "\t") (move-to-column 10 t) (undo-boundary) (list (buffer-string) buffer-undo-list (progn (primitive-undo 1 (cdr buffer-undo-list)) (buffer-string))))"#,
+        r#"(with-temp-buffer (buffer-enable-undo) (let ((log nil)) (add-hook 'before-change-functions (lambda (b e) (push (list 'before b e) log)) nil t) (insert "abc") (kill-region 1 3) (yank) (list (buffer-string) (car kill-ring) (nreverse log) buffer-undo-list)))"#,
+        r#"(with-temp-buffer (buffer-enable-undo) (insert "ab") (setq buffer-undo-list t) (insert "cd") (list buffer-undo-list (progn (buffer-enable-undo) (insert "e") buffer-undo-list)))"#,
+        r#"(with-temp-buffer (buffer-enable-undo) (insert "abcdef") (undo-boundary) (setq buffer-undo-list nil) (let ((log nil)) (add-hook 'before-change-functions (lambda (b e) (narrow-to-region 4 6)) nil t) (list (condition-case e (delete-region 1 3) (error e)) buffer-undo-list (progn (setq before-change-functions nil) (widen) (primitive-undo 1 buffer-undo-list) (buffer-string)))))"#,
     ];
     let binary = std::env::var("ROMACS_GNU_ORACLE").expect("pinned GNU oracle");
     let gnu = |source: &str| {
@@ -905,14 +905,14 @@ fn edit_undo_matches_gnu() {
 #[test]
 fn process_waits_run_timers_like_gnu() {
     let mut vm = bootstrapped();
-    let source = r###"(prin1-to-string
+    let source = r#"(prin1-to-string
  (progn (setq default-directory (file-name-as-directory (getenv "TMPDIR")))
  (list (let ((x 0)) (run-at-time 0.02 nil (lambda () (setq x 1))) (while (= x 0) (accept-process-output nil 0.01)) x)
        (let ((n 0)) (let ((tm (run-at-time 0 0.01 (lambda () (setq n (1+ n)))))) (while (< n 3) (sleep-for 0.01)) (cancel-timer tm)) (list (>= n 3) timer-list))
        (let ((p (make-process :name "never" :command (list "sleep" "10") :connection-type 'pipe :noquery t)))
          (prog1 (with-timeout (0.05 'timed-out) (accept-process-output p) 'answered) (delete-process p)))
        (let ((y nil)) (run-at-time 0 nil (lambda () (setq y (current-buffer)))) (with-temp-buffer (accept-process-output nil 0.02)) (bufferp y))
-       (let ((log nil)) (run-at-time 0 nil (lambda () (error "timer boom"))) (accept-process-output nil 0.02) timer-list))))"###;
+       (let ((log nil)) (run-at-time 0 nil (lambda () (error "timer boom"))) (accept-process-output nil 0.02) timer-list))))"#;
     let binary = std::env::var("ROMACS_GNU_ORACLE").expect("pinned GNU oracle");
     let output = std::process::Command::new(binary).args(["-Q", "--batch", "--eval", &format!("(princ {source})")]).output().unwrap();
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
@@ -930,7 +930,7 @@ fn process_waits_run_timers_like_gnu() {
 #[test]
 fn timer_order_in_waits_matches_gnu() {
     let mut vm = bootstrapped();
-    let source = r###"(prin1-to-string
+    let source = r"(prin1-to-string
  (list (let ((log nil))
          (run-at-time 0.03 nil (lambda () (push 'c log)))
          (run-at-time 0.01 nil (lambda () (push 'a log)))
@@ -954,7 +954,7 @@ fn timer_order_in_waits_matches_gnu() {
            (accept-process-output nil 0.03)
            (sit-for 0.02)
            (cancel-timer idle))
-         (list (nreverse log) (current-idle-time)))))"###;
+         (list (nreverse log) (current-idle-time)))))";
     let binary = std::env::var("ROMACS_GNU_ORACLE").expect("pinned GNU oracle");
     let output = std::process::Command::new(binary).args(["-Q", "--batch", "--eval", &format!("(princ {source})")]).output().unwrap();
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
@@ -1059,7 +1059,7 @@ fn file_names_links_and_copies_match_gnu() {
         r#"(list (set-file-times "a") (< (abs (float-time (time-subtract (file-attribute-modification-time (file-attributes "a")) nil))) 60))"#,
         r#"(set-file-times "absent" 0)"#,
         r#"(set-file-times "absent" 'foo)"#,
-        r#"(set-file-times 1 0)"#,
+        r"(set-file-times 1 0)",
         // file-name-all-completions
         r#"(sort (file-name-all-completions "" default-directory) #'string<)"#,
         // Regexps match with the standard canonical table, not the buffer's.
@@ -1257,7 +1257,7 @@ fn file_name_handlers_match_gnu() {
         }).collect()
     }
     // Each case runs under RT-H with an empty log and yields (VALUE LOG).
-    const HANDLER: &str = r#"(progn (defvar rt-log nil) (defvar rt-expanding nil) (defun rt-h (op &rest args) (push (cons op args) rt-log) (when (eq op 'expand-file-name) (run-hooks 'rt-expanding)) (let ((inhibit-file-name-handlers (cons 'rt-h (and (eq inhibit-file-name-operation op) inhibit-file-name-handlers))) (inhibit-file-name-operation op)) (apply op args))))"#;
+    const HANDLER: &str = r"(progn (defvar rt-log nil) (defvar rt-expanding nil) (defun rt-h (op &rest args) (push (cons op args) rt-log) (when (eq op 'expand-file-name) (run-hooks 'rt-expanding)) (let ((inhibit-file-name-handlers (cons 'rt-h (and (eq inhibit-file-name-operation op) inhibit-file-name-handlers))) (inhibit-file-name-operation op)) (apply op args))))";
     let handled = [
         r#"(file-symlink-p "rt-h-link")"#,
         r#"(list (file-attribute-type (file-attributes "rt-h-link")) (file-attribute-size (file-attributes "rt-h-a")) (file-attribute-type (file-attributes "rt-h-sub" 'string)))"#,
@@ -1283,7 +1283,7 @@ fn file_name_handlers_match_gnu() {
             r#"(let ((file-name-handler-alist (cons '("\\`/[^/]+\\'" . rt-h) file-name-handler-alist))) (list (find-file-name-handler "/home" 'expand-file-name) (file-symlink-p "/bin") (file-truename "/bin") (file-attribute-type (file-attributes "/bin")) (file-accessible-directory-p "/tmp") (file-name-case-insensitive-p "/home") (file-exists-p "/home") (file-directory-p "/tmp") (consp (file-system-info "/tmp")) (and (member "bin" (directory-files "/usr")) t) (with-temp-buffer (condition-case e (insert-file-contents "/tmp") (error (car e))))))"#.to_owned(),
             // M-x's command-completion-default-include-p asks each command's
             // completion predicate; loaddefs installs `file-notify-handle-event''s.
-            r#"(list (function-get 'file-notify-handle-event 'completion-predicate) (command-completion-default-include-p 'file-notify-handle-event (current-buffer)))"#.to_owned(),
+            r"(list (function-get 'file-notify-handle-event 'completion-predicate) (command-completion-default-include-p 'file-notify-handle-event (current-buffer)))".to_owned(),
         ]).collect();
     let binary = std::env::var("ROMACS_GNU_ORACLE").expect("pinned GNU oracle");
     let directory = format!("{}/", dir.display());
@@ -1342,7 +1342,7 @@ fn default_directory_and_expansion_match_gnu() {
     }
     let cases = [
         // The variable itself.
-        r#"(list (local-variable-p 'default-directory) (default-value 'default-directory) (assq 'default-directory (buffer-local-variables)) (special-variable-p 'default-directory))"#,
+        r"(list (local-variable-p 'default-directory) (default-value 'default-directory) (assq 'default-directory (buffer-local-variables)) (special-variable-p 'default-directory))",
         r#"(let ((b (generate-new-buffer "rt-dd"))) (prog1 (list (equal (buffer-local-value 'default-directory b) default-directory) (with-current-buffer b (local-variable-p 'default-directory))) (kill-buffer b)))"#,
         r#"(list (with-temp-buffer default-directory) (let ((default-directory "/tmp/")) (with-temp-buffer default-directory)) default-directory)"#,
         r#"(with-temp-buffer (setq default-directory "/x/") (list (progn (kill-all-local-variables) default-directory) (progn (kill-all-local-variables t) default-directory)))"#,

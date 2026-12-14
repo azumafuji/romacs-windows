@@ -17,7 +17,7 @@ mod own_test;
 /// (EXCURSION-FOLDS EXACT-FOLDS REUSED-CHARACTERS LEAF-SCANS), all 0 in
 /// GNU; `twice' a scan's value cold, then warm and measured; `table' a new
 /// syntax table, `under' F's value under a table.
-const PRELUDE: &str = r#"(progn
+const PRELUDE: &str = r"(progn
  (defalias 'fill-to (lambda (pos piece) (while (< (point) pos) (insert piece))))
  (defalias 'try (lambda (f) (condition-case e (funcall f) (scan-error (cons 'error e)))))
  (defalias 'counts (lambda () (if (fboundp 'romacs-syntax-summaries-stats)
@@ -33,7 +33,7 @@ const PRELUDE: &str = r#"(progn
  (defalias 'table (lambda (&optional parent) (let ((st (make-char-table 'syntax-table))) (set-char-table-parent st (or parent (standard-syntax-table))) st)))
  (defalias 'under (lambda (table f) (let ((old (syntax-table))) (set-syntax-table table) (unwind-protect (funcall f) (set-syntax-table old)))))
  (setq romacs--folded (list 0 0 0 0))
- (with-temp-buffer EXPR))"#;
+ (with-temp-buffer EXPR))";
 
 /// A case: its name, the body of a `with-temp-buffer', and what its
 /// measured call must do in Romacs: the least number of spans of each kind
@@ -207,7 +207,7 @@ fn shown(expression: &str) -> String {
 
 /// `stat' gives a count of the buffer's index, `delta' what F's call did to
 /// each of `counters', as a list.
-const COUNTERS: &str = r#"(progn
+const COUNTERS: &str = r"(progn
  (defalias 'table (lambda () (let ((st (make-char-table 'syntax-table))) (set-char-table-parent st (standard-syntax-table)) st)))
  (defalias 'under (lambda (table f) (let ((old (syntax-table))) (set-syntax-table table) (unwind-protect (funcall f) (set-syntax-table old)))))
  (defalias 'stat (lambda (key &optional sub) (let ((v (plist-get (romacs-syntax-summaries-stats) key))) (or (if sub (cdr (assq sub v)) v) 0))))
@@ -217,7 +217,7 @@ const COUNTERS: &str = r#"(progn
    (let ((after (counters)) (r nil))
      (while after (setq r (cons (- (car after) (car before)) r) after (cdr after) before (cdr before)))
      (nreverse r)))))
- EXPR)"#;
+ EXPR)";
 
 /// Counter deltas as numbers: served, excursion folds, exact folds,
 /// characters skipped, of those on summaries made before the call, leaves

@@ -3,7 +3,7 @@
 //! items print with princ rather than prin1.
 use romacs_vm::Vm;
 
-const CASES: &str = r##"
+const CASES: &str = r#"
 (error-message-string '(user-error "abc"))
 (error-message-string (list 'user-error (string-to-unibyte "Thema changed; copy")))
 (error-message-string '(user-error "a" "b" 3))
@@ -27,7 +27,7 @@ const CASES: &str = r##"
 (let ((text-quoting-style 'grave)) (define-error 'romacs-test-quoted "Can't `frob' it") (error-message-string '(romacs-test-quoted 1)))
 (let ((text-quoting-style 'straight)) (define-error 'romacs-test-quoted "Can't `frob' it") (error-message-string '(romacs-test-quoted 1)))
 (error-message-string '(error "x `y' z"))
-"##;
+"#;
 
 fn oracle(expression: &str) -> String {
     let binary = std::env::var("ROMACS_GNU_ORACLE").expect("pinned GNU oracle");

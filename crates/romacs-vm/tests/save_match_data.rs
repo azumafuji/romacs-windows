@@ -9,17 +9,17 @@
 //! marked macro compiles to the native form.
 use romacs_vm::Vm;
 
-const PRELUDE: &str = r###"(progn
+const PRELUDE: &str = r"(progn
 (defmacro save-match-data (&rest body)
   (list 'let (list (list 'smd-saved '(match-data)))
         (list 'unwind-protect (cons 'progn body) (list 'set-match-data 'smd-saved t))))
 (put 'save-match-data 'romacs-native-form (cdr (symbol-function 'save-match-data)))
 (defmacro smd-macro (&rest body)
   (list 'let (list (list 'smd-saved '(match-data)))
-        (list 'unwind-protect (cons 'progn body) (list 'set-match-data 'smd-saved t)))))"###;
+        (list 'unwind-protect (cons 'progn body) (list 'set-match-data 'smd-saved t)))))";
 
 /// One expression per line, its buffer B: each value with B as `B'.
-const CASES: &str = r###"
+const CASES: &str = r#"
 (with-temp-buffer (insert "hello world") (goto-char 1) (re-search-forward "wor\\(ld\\)") (save-match-data (goto-char 1) (insert "XY")) (smd-state (current-buffer)))
 (with-temp-buffer (insert "hello world") (goto-char 1) (re-search-forward "wor\\(ld\\)") (save-match-data (goto-char 7) (insert-before-markers "<")) (smd-state (current-buffer)))
 (with-temp-buffer (insert "hello world") (goto-char 1) (re-search-forward "wor\\(ld\\)") (save-match-data (goto-char 12) (insert-before-markers ">")) (smd-state (current-buffer)))
@@ -30,7 +30,7 @@ const CASES: &str = r###"
 (with-temp-buffer (insert "h\u00e9llo w\u00f6rld!") (goto-char 1) (re-search-forward "w\u00f6r\\(ld\\)") (save-match-data (transpose-regions 1 3 7 12 t)) (smd-state (current-buffer)))
 (with-temp-buffer (set-buffer-multibyte nil) (insert "a\303\251b\303\251c") (set-match-data (list 3 6 (current-buffer))) (save-match-data (set-buffer-multibyte t)) (list (smd-state (current-buffer)) (buffer-size)))
 (with-temp-buffer (set-buffer-multibyte nil) (insert "ab\351cd\377ef") (set-match-data (list 4 6 (current-buffer))) (save-match-data (set-buffer-multibyte t)) (list (smd-state (current-buffer)) (buffer-size)))
-"###;
+"#;
 
 /// The registers as `(match-data t)' gives them, the buffer as `B'.
 const STATE: &str = "(defun smd-state (b) (mapcar (lambda (x) (if (eq x b) 'B x)) (match-data t)))";

@@ -6,7 +6,7 @@ mod gnu_batch;
 use romacs_vm::Vm;
 
 /// One expression per line.
-const CASES: &str = r###"
+const CASES: &str = r#"
 (json-serialize '((a . 1) (b . "x") (c . [1 2.5 t :null :false]) (d . nil)))
 (json-serialize '(:a 1 :b (:c "d") : 3 e 4))
 (json-serialize '((a . 1) (a . 2) (b . 3)))
@@ -127,7 +127,7 @@ const CASES: &str = r###"
 (json-serialize (vector (base64-encode-string "hi") (symbol-name 'a)))
 (let ((h (make-hash-table :test 'equal))) (puthash (symbol-name 'k) (symbol-name 'v) h) (json-serialize h))
 (json-parse-string (symbol-name 'true))
-"###;
+"#;
 
 #[test]
 fn json_matches_pinned_gnu() {

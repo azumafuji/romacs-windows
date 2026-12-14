@@ -1467,7 +1467,7 @@ mod tests {
     fn a_property_edit_changes_a_warm_unbounded_sexp_scan() {
         let mut vm = Vm::new();
         vm.install_lisp_prelude().unwrap();
-        let result = vm.eval_source_raw(r#"(with-temp-buffer
+        let result = vm.eval_source_raw(r"(with-temp-buffer
           (set (make-local-variable 'parse-sexp-lookup-properties) t)
           (set (make-local-variable 'syntax-propertize--done) most-positive-fixnum)
           (insert (make-string 20000 ?a))
@@ -1475,7 +1475,7 @@ mod tests {
           (put-text-property 12000 12001 'syntax-table '(5))
           (condition-case err
               (scan-sexps (point-min) (point-max))
-            (scan-error err)))"#).unwrap();
+            (scan-error err)))").unwrap();
         assert_eq!(vm.display(result).unwrap(),
                    "(scan-error \"Containing expression ends prematurely\" 12000 12001)");
     }

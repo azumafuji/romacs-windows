@@ -11,8 +11,8 @@ use std::path::PathBuf;
 #[path = "support/gnu_ert_vm.rs"]
 mod gnu_ert_vm;
 
-const FULL: &str = r##"(with-temp-buffer (PRIORITY (insert-file-contents FILE)) (list last-coding-system-used (append (buffer-string) nil) (get-text-property 1 'charset)))"##;
-const DECISION: &str = r##"(with-temp-buffer (condition-case e (PRIORITY (insert-file-contents FILE) (coding-system-base last-coding-system-used)) (error (if (string-match "decoding with \\([^ ]+\\) is unsupported" (cadr e)) (coding-system-base (intern (match-string 1 (cadr e)))) e))))"##;
+const FULL: &str = r"(with-temp-buffer (PRIORITY (insert-file-contents FILE)) (list last-coding-system-used (append (buffer-string) nil) (get-text-property 1 'charset)))";
+const DECISION: &str = r#"(with-temp-buffer (condition-case e (PRIORITY (insert-file-contents FILE) (coding-system-base last-coding-system-used)) (error (if (string-match "decoding with \\([^ ]+\\) is unsupported" (cadr e)) (coding-system-base (intern (match-string 1 (cadr e)))) e))))"#;
 
 // An undecided system whose attribute inhibits ISO escape detection, and
 // a read through it with iso-2022-8bit-ss2 first in the priority.

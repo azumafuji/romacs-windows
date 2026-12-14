@@ -10,9 +10,9 @@ mod gnu_ert_vm;
 #[path = "support/template.rs"]
 mod template;
 
-const SETUP: &str = r##"(set-buffer (get-buffer-create "*ifc-hooks*")) (kill-all-local-variables) (erase-buffer) (set-buffer-modified-p nil) (setq log nil) (defun ifc-log (&rest args) (setq log (cons (append args (list (point) (buffer-string))) log)))"##;
+const SETUP: &str = r#"(set-buffer (get-buffer-create "*ifc-hooks*")) (kill-all-local-variables) (erase-buffer) (set-buffer-modified-p nil) (setq log nil) (defun ifc-log (&rest args) (setq log (cons (append args (list (point) (buffer-string))) log)))"#;
 
-const CASES: &str = r##"
+const CASES: &str = r#"
 (let ((before-change-functions (list (lambda (b e) (ifc-log 'b b e)))) (after-change-functions (list (lambda (b e l) (ifc-log 'a b e l))))) (list (insert-file-contents FILE) (point) (buffer-string) (reverse log)))
 (progn (insert "ab") (goto-char 2) (let ((before-change-functions (list (lambda (b e) (ifc-log 'b b e)))) (after-change-functions (list (lambda (b e l) (ifc-log 'a b e l))))) (list (insert-file-contents FILE) (point) (buffer-string) (reverse log))))
 (let ((first-change-hook (list (lambda () (ifc-log 'first))))) (list (insert-file-contents FILE) (buffer-string) (reverse log)))
@@ -24,7 +24,7 @@ const CASES: &str = r##"
 (progn (setq after-change-functions (list (lambda (&rest _) (error "boom")))) (list (condition-case e (insert-file-contents FILE) (error e)) (buffer-string) after-change-functions))
 (progn (insert "ab") (defun ifc-front (b e) (ifc-log 'front b e)) (defun ifc-behind (b e) (ifc-log 'behind b e)) (put-text-property 2 3 'insert-in-front-hooks '(ifc-front)) (put-text-property 1 2 'insert-behind-hooks '(ifc-behind)) (goto-char 2) (list (insert-file-contents FILE) (buffer-string) (reverse log)))
 (progn (insert "ab") (defun ifc-mod (b e) (ifc-log 'mod b e)) (put-text-property 1 3 'modification-hooks '(ifc-mod)) (goto-char 2) (list (insert-file-contents FILE) (buffer-string) (reverse log)))
-"##;
+"#;
 
 fn oracle(expression: &str) -> String {
     let binary = std::env::var("ROMACS_GNU_ORACLE").expect("pinned GNU oracle");
@@ -71,9 +71,9 @@ fn insert_file_contents_runs_change_hooks_as_gnu() {
 // with their hooks; markers in the unchanged parts stay, point inside the
 // replaced text is spread over the new text, and a file that is the
 // buffer's head truncates it. Narrowing limits the replaced region.
-const REPLACE_CASES: &str = r##"
+const REPLACE_CASES: &str = r"
 (progn (insert TEXT) (goto-char PT) (let ((mb (copy-marker 2)) (md (copy-marker 7))) (setq-local after-change-functions (list (lambda (b e l) (ifc-log 'a b e l)))) (setq-local before-change-functions (list (lambda (b e) (ifc-log 'b b e)))) NARROW (let ((ret (insert-file-contents FILE nil nil nil t))) (widen) (list (buffer-string) (point) (marker-position mb) (marker-position md) (cadr ret) (reverse log)))))
-"##;
+";
 
 #[test]
 fn insert_file_contents_replace_matches_gnu() {
@@ -103,12 +103,12 @@ fn insert_file_contents_replace_matches_gnu() {
 // the deleted old middle and the inserted new one, so one undo restores the
 // buffer; a plain read records its insertion; a visit records it when the
 // undo list was not empty (and empties a list that was).
-const UNDO_CASES: &str = r##"
+const UNDO_CASES: &str = r#"
 (progn (set-buffer (generate-new-buffer "ifc-undo")) (buffer-enable-undo) (setq buffer-undo-list nil) (insert "abcXYZdef") (undo-boundary) (insert-file-contents F1 nil nil nil t) (list (buffer-string) buffer-undo-list (progn (primitive-undo 1 buffer-undo-list) (buffer-string))))
 (progn (set-buffer (generate-new-buffer "ifc-undo")) (buffer-enable-undo) (setq buffer-undo-list nil) (insert "ab") (undo-boundary) (goto-char 2) (insert-file-contents F2) (list (buffer-string) buffer-undo-list (progn (primitive-undo 1 buffer-undo-list) (buffer-string))))
 (progn (set-buffer (generate-new-buffer "ifc-undo")) (buffer-enable-undo) (setq buffer-undo-list (list 'foo)) (insert-file-contents F2 t) (setq buffer-file-name nil) buffer-undo-list)
 (progn (set-buffer (generate-new-buffer "ifc-undo")) (buffer-enable-undo) (setq buffer-undo-list nil) (insert-file-contents F2 t) (setq buffer-file-name nil) buffer-undo-list)
-"##;
+"#;
 
 #[test]
 fn insert_file_contents_records_undo_as_gnu() {
@@ -148,9 +148,9 @@ fn a_raw_byte_replace_matches_gnu() {
 // REPLACE's read-only checks are those of the ranges it changes: the
 // deleted middle (delete-region) and the insertion point after it, not
 // the original point. Point at 2 under read-only text changes nothing.
-const READ_ONLY_CASES: &str = r##"
+const READ_ONLY_CASES: &str = r#"
 (progn (set-buffer (generate-new-buffer "ifc-ro")) (insert "abcXYZdef") (let ((inhibit-read-only t)) (put-text-property RO 'read-only t)) (goto-char 2) (list (condition-case e (cadr (insert-file-contents FILE nil nil nil t)) (error e)) (buffer-substring-no-properties 1 (point-max)) (point)))
-"##;
+"#;
 
 #[test]
 fn insert_file_contents_replace_checks_the_ranges_it_changes() {
@@ -176,7 +176,7 @@ fn insert_file_contents_replace_checks_the_ranges_it_changes() {
 // or asking about a supersession threat, and its change hooks see no file
 // name; narrowed, the change asks as any first change does. The truename is set unabbreviated so the lock's
 // visited-buffer lookup sees the buffer wherever the file lives.
-const VISIT_CASE: &str = r##"(let ((threats 0)) (fset 'userlock--ask-user-about-supersession-threat (lambda (_f) (setq threats (1+ threats)))) (write-region "one" nil FILE nil 'silent) (set-buffer (find-file-noselect FILE)) (setq buffer-file-truename (file-truename FILE)) (write-region "zzz" nil FILE nil 'silent) (set-file-times FILE (time-add nil 5)) (setq log nil) (setq-local before-change-functions (list (lambda (b e) (ifc-log 'b b e (and buffer-file-name t))))) (setq-local after-change-functions (list (lambda (b e l) (ifc-log 'a b e l (and buffer-file-name t))))) NARROW (insert-file-contents FILE t nil nil t) (prog1 (list threats (buffer-string) (buffer-modified-p) (reverse log)) (set-buffer-modified-p nil) (kill-buffer)))"##;
+const VISIT_CASE: &str = r#"(let ((threats 0)) (fset 'userlock--ask-user-about-supersession-threat (lambda (_f) (setq threats (1+ threats)))) (write-region "one" nil FILE nil 'silent) (set-buffer (find-file-noselect FILE)) (setq buffer-file-truename (file-truename FILE)) (write-region "zzz" nil FILE nil 'silent) (set-file-times FILE (time-add nil 5)) (setq log nil) (setq-local before-change-functions (list (lambda (b e) (ifc-log 'b b e (and buffer-file-name t))))) (setq-local after-change-functions (list (lambda (b e l) (ifc-log 'a b e l (and buffer-file-name t))))) NARROW (insert-file-contents FILE t nil nil t) (prog1 (list threats (buffer-string) (buffer-modified-p) (reverse log)) (set-buffer-modified-p nil) (kill-buffer)))"#;
 
 #[test]
 fn visiting_replace_does_not_ask_about_supersession_as_gnu() {

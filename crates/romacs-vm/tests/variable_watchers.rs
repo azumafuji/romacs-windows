@@ -16,7 +16,7 @@ use gnu_lisp::gnu_lisp;
 
 /// One expression per line. LOG is a watcher recording its arguments, with
 /// WHERE as a buffer name, and the value the variable had when it ran.
-const CASES: &str = r###"
+const CASES: &str = r#"
 (let ((log nil) (w (lambda (&rest a) (setq log (cons (car a) log))))) (add-variable-watcher 'current-load-list w) (let ((current-load-list nil)) (setq log nil) (defvar wv-load 1) (defvaralias 'wv-load-alias 'wv-load) (defalias 'wv-load-f #'car) (provide 'wv-load-feature) (setq current-load-list nil)) (remove-variable-watcher 'current-load-list w) log)
 (mapcar (lambda (s) (list s (condition-case e (add-variable-watcher s #'ignore) (error e)) (condition-case e (remove-variable-watcher s #'ignore) (error e)) (get-variable-watchers s))) '(nil t :kw most-positive-fixnum))
 (progn (defvar wv-a 1) (setq log nil) (add-variable-watcher 'wv-a LOG) (setq wv-a 2) (let ((wv-a 3)) (setq wv-a 4)) (set 'wv-a 5) (makunbound 'wv-a) (list (nreverse log) (boundp 'wv-a) (length (get-variable-watchers 'wv-a))))
@@ -76,7 +76,7 @@ const CASES: &str = r###"
 (progn (put 'wv-fc 'defalias-fset-function (lambda (_s _d) (throw 'out 'thrown))) (list (catch 'out (defalias 'wv-fc 'car "Doc fc.")) (get 'wv-fc 'function-documentation)))
 (progn (defvar wv-gc nil) (setq log nil) (add-variable-watcher 'wv-gc (lambda (s n o w) (garbage-collect) (setq log (cons (list s n o) log)))) (list (set 'wv-gc (list 1 2 3)) (makunbound 'wv-gc) (nreverse log) (boundp 'wv-gc)))
 (progn (add-variable-watcher 'gc-cons-threshold (lambda (&rest _) nil)) (list (condition-case e (set 'gc-cons-threshold "x") (error e)) (integerp gc-cons-threshold)))
-"###;
+"#;
 
 /// Writes GNU's C makes by assignment (`Vname = value`), which no watcher
 /// hears, reached through the real coding systems and commands.

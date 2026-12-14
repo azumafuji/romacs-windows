@@ -32,7 +32,7 @@ fn direct_unibyte_format_preserves_octets_not_utf8() {
     let mut vm = Vm::new();
     for source in [
         r#"(format "%s" (unibyte-string 128 195 169 255))"#,
-        r#"(format (unibyte-string 37 115) (unibyte-string 128 195 169 255))"#,
+        r"(format (unibyte-string 37 115) (unibyte-string 128 195 169 255))",
         r#"(format "%s" (unibyte-string 195 169))"#,
     ] {
         let value = vm.eval_source(source).unwrap();

@@ -591,14 +591,14 @@ fn the_state_and_key_checks_find_their_targets() {
         static HOOK: Option<fn(u8) -> Value> = None;
     "#;
     assert_eq!(statics_holding_value(statics), ["SAVED", "KEPT", "RAW", "PAIRED", "POOL", "WALK", "HOOK"]);
-    let keys = r#"
+    let keys = r"
         unsafe impl Key for EngineKey {}
         unsafe impl crate::brand::Key for AnotherKey {}
         unsafe impl brand::Key for Third {}
         unsafe impl<T> Key for Generic<T> {}
         // unsafe impl Key for Commented {}
         fn key_for() {}
-    "#;
+    ";
     assert_eq!(key_impls(keys), 4);
 }
 

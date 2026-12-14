@@ -224,7 +224,7 @@ fn the_mini_window_has_no_bottom_divider_and_ordinary_windows_do() {
 /// to it, across it each is as large; each body is its window less its
 /// divider, fringes, margins, header and mode line; the root window fills
 /// the text area above the mini-window.
-const INVARIANTS: &str = r#"(progn
+const INVARIANTS: &str = r"(progn
   (defun probe-invariants (w)
     (let ((child (window-child w)) (bad nil))
       (if (null child)
@@ -246,7 +246,7 @@ const INVARIANTS: &str = r#"(progn
     (append (probe-invariants r)
             (unless (equal (list (window-pixel-left r) (window-pixel-top r) (window-pixel-width r) (window-pixel-height r))
                            (list 0 0 (- (frame-native-width) b b) (- (frame-native-height) b b (window-pixel-height (minibuffer-window)))))
-              (list 'root)))))"#;
+              (list 'root)))))";
 
 #[test]
 fn uneven_resize_cycles_keep_sibling_sums_and_bodies() {
@@ -422,7 +422,7 @@ fn the_cursor_follows_the_theme() {
     assert_eq!(cursor(&mut vm), Some([0x12, 0x34, 0x56]));
     eval(&mut vm, "(romacs-classic-chrome 1)");
     assert_eq!(cursor(&mut vm), Some([0x12, 0x34, 0x56]), "classic chrome keeps the cursor's colour");
-    eval(&mut vm, r##"(set-face-background 'cursor "red")"##);
+    eval(&mut vm, r#"(set-face-background 'cursor "red")"#);
     assert_eq!(cursor(&mut vm), Some([0xff, 0, 0]));
 }
 

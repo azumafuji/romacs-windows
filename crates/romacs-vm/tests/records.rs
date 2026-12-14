@@ -15,9 +15,9 @@ fn record_construction() {
     assert_eq!(
         printed(
             &mut Vm::new(),
-            r#"(list (record 'tag) (record nil 1 2) (make-record 'tag 3 'fill) (make-record 'tag 0 nil))"#
+            r"(list (record 'tag) (record nil 1 2) (make-record 'tag 3 'fill) (make-record 'tag 0 nil))"
         ),
-        r#"(#s(tag) #s(nil 1 2) #s(tag fill fill fill) #s(tag))"#
+        r"(#s(tag) #s(nil 1 2) #s(tag fill fill fill) #s(tag))"
     );
 }
 
@@ -26,9 +26,9 @@ fn record_predicates() {
     assert_eq!(
         printed(
             &mut Vm::new(),
-            r#"(list (recordp (record 'tag)) (recordp [tag]) (recordp nil) (vectorp (record 'tag)) (type-of (record 'tag 1)) (type-of (record 42)))"#
+            r"(list (recordp (record 'tag)) (recordp [tag]) (recordp nil) (vectorp (record 'tag)) (type-of (record 'tag 1)) (type-of (record 42)))"
         ),
-        r#"(t nil nil nil tag 42)"#
+        r"(t nil nil nil tag 42)"
     );
 }
 
@@ -37,9 +37,9 @@ fn record_access_mutation() {
     assert_eq!(
         printed(
             &mut Vm::new(),
-            r#"(let ((r (record 'tag 10 20))) (list (length r) (aref r 0) (aref r 2) (aset r 1 99) (aref r 1) (aset r 0 'new-tag) (type-of r)))"#
+            r"(let ((r (record 'tag 10 20))) (list (length r) (aref r 0) (aref r 2) (aset r 1 99) (aref r 1) (aset r 0 'new-tag) (type-of r)))"
         ),
-        r#"(3 tag 20 99 99 new-tag new-tag)"#
+        r"(3 tag 20 99 99 new-tag new-tag)"
     );
 }
 
@@ -48,9 +48,9 @@ fn record_copy_equal() {
     assert_eq!(
         printed(
             &mut Vm::new(),
-            r#"(let* ((x (list 7)) (r (record 'tag x)) (c (copy-sequence r))) (list (equal r c) (eq r c) (eq (aref r 1) (aref c 1)) (equal r [tag (7)]) (equal r (record 'other x)) (progn (aset c 1 9) (aref r 1))))"#
+            r"(let* ((x (list 7)) (r (record 'tag x)) (c (copy-sequence r))) (list (equal r c) (eq r c) (eq (aref r 1) (aref c 1)) (equal r [tag (7)]) (equal r (record 'other x)) (progn (aset c 1 9) (aref r 1))))"
         ),
-        r#"(t nil t nil nil (7))"#
+        r"(t nil t nil nil (7))"
     );
 }
 
@@ -59,7 +59,7 @@ fn record_printing_reading() {
     assert_eq!(
         printed(
             &mut Vm::new(),
-            r#"(let* ((r (record 'tag 1 '(2 3))) (s (prin1-to-string r))) (list s (equal r (car (read-from-string s))) (recordp (car (read-from-string s))) (type-of (car (read-from-string s))) (length (car (read-from-string s)))))"#
+            r"(let* ((r (record 'tag 1 '(2 3))) (s (prin1-to-string r))) (list s (equal r (car (read-from-string s))) (recordp (car (read-from-string s))) (type-of (car (read-from-string s))) (length (car (read-from-string s)))))"
         ),
         r##"("#s(tag 1 (2 3))" t t tag 3)"##
     );
@@ -70,9 +70,9 @@ fn record_class_type() {
     assert_eq!(
         printed(
             &mut Vm::new(),
-            r#"(let ((c (record 'cl-structure-class 'my-class))) (list (type-of (record c 1)) (type-of (record (record 'other 'my-class))) (type-of (record nil))))"#
+            r"(let ((c (record 'cl-structure-class 'my-class))) (list (type-of (record c 1)) (type-of (record (record 'other 'my-class))) (type-of (record nil))))"
         ),
-        r#"(my-class my-class nil)"#
+        r"(my-class my-class nil)"
     );
 }
 
@@ -81,9 +81,9 @@ fn record_errors() {
     assert_eq!(
         printed(
             &mut Vm::new(),
-            r#"(list (condition-case e (aref (record 'tag 1) -1) (error e)) (condition-case e (aref (record 'tag 1) 2) (error e)) (condition-case e (aset (record 'tag) 1 9) (error e)) (condition-case e (aref (record 'tag) 'bad) (error e)) (condition-case e (make-record 'tag -1 nil) (error e)) (condition-case e (make-record 'tag 'bad nil) (error e)))"#
+            r"(list (condition-case e (aref (record 'tag 1) -1) (error e)) (condition-case e (aref (record 'tag 1) 2) (error e)) (condition-case e (aset (record 'tag) 1 9) (error e)) (condition-case e (aref (record 'tag) 'bad) (error e)) (condition-case e (make-record 'tag -1 nil) (error e)) (condition-case e (make-record 'tag 'bad nil) (error e)))"
         ),
-        r#"((args-out-of-range #s(tag 1) -1) (args-out-of-range #s(tag 1) 2) (args-out-of-range #s(tag) 1) (wrong-type-argument fixnump bad) (wrong-type-argument wholenump -1) (wrong-type-argument wholenump bad))"#
+        r"((args-out-of-range #s(tag 1) -1) (args-out-of-range #s(tag 1) 2) (args-out-of-range #s(tag) 1) (wrong-type-argument fixnump bad) (wrong-type-argument wholenump -1) (wrong-type-argument wholenump bad))"
     );
 }
 
@@ -92,9 +92,9 @@ fn record_callable() {
     assert_eq!(
         printed(
             &mut Vm::new(),
-            r#"(list (fboundp 'record) (functionp #'record) (recordp (funcall #'record 'tag 1)) (recordp (funcall #'make-record 'tag 1 nil)) (funcall #'recordp (record 'tag)))"#
+            r"(list (fboundp 'record) (functionp #'record) (recordp (funcall #'record 'tag 1)) (recordp (funcall #'make-record 'tag 1 nil)) (funcall #'recordp (record 'tag)))"
         ),
-        r#"(t t t t t)"#
+        r"(t t t t t)"
     );
 }
 

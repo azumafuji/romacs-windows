@@ -11,7 +11,7 @@ mod gnu_batch;
 use romacs_vm::Vm;
 
 /// One expression per line.
-const CASES: &str = r###"
+const CASES: &str = r#"
 (with-temp-buffer (insert "a\nb\nc\nd") (list (line-number-at-pos) (line-number-at-pos 1) (line-number-at-pos 3) (line-number-at-pos 4) (progn (narrow-to-region 3 6) (list (line-number-at-pos) (line-number-at-pos 3) (line-number-at-pos 1) (line-number-at-pos 1 t) (line-number-at-pos 7) (line-number-at-pos nil t))) (condition-case e (line-number-at-pos 99) (error e)) (condition-case e (line-number-at-pos 0) (error e)) (condition-case e (line-number-at-pos 'x) (error e)) (line-number-at-pos (copy-marker 5))))
 (with-temp-buffer (insert "λ\nμ\nν") (list (line-number-at-pos 4) (line-number-at-pos 5)))
 (with-temp-buffer (insert "a\rb\nc") (list (line-number-at-pos) (progn (setq selective-display t) (line-number-at-pos)) (progn (setq selective-display 3) (line-number-at-pos))))
@@ -72,15 +72,15 @@ const CASES: &str = r###"
 (with-temp-buffer (set-buffer-multibyte nil) (buffer-enable-undo) (insert "abc") (undo-boundary) (goto-char 2) (list (save-excursion (insert-before-markers "XY" ?Z) (point)) (point) (buffer-string) buffer-undo-list (multibyte-string-p (buffer-string)) (progn (goto-char (point-max)) (insert-before-markers "e" (string-to-unibyte "\377")) (point)) (append (buffer-string) nil) buffer-undo-list))
 (with-temp-buffer (set-buffer-multibyte nil) (insert "abcdef") (narrow-to-region 2 4) (goto-char 2) (list (save-restriction (insert-before-markers "q") (list (point-min) (point-max) (point))) (point-min) (point-max) (point) (progn (goto-char (point-max)) (save-restriction (insert-before-markers "r")) (list (point-min) (point-max) (point))) (progn (widen) (buffer-string))))
 (with-temp-buffer (set-buffer-multibyte nil) (insert "abc") (goto-char 2) (list (insert-before-markers-and-inherit "X") (point) (buffer-string) (progn (goto-char 1) (insert-before-markers) (point)) (buffer-modified-tick)))
-"###;
+"#;
 
 /// Cases whose change hooks run Lisp, which needs the Lisp prelude.
-const PRELUDE_CASES: &str = r###"
+const PRELUDE_CASES: &str = r#"
 (with-temp-buffer (buffer-enable-undo) (insert "abc") (undo-boundary) (let ((log nil)) (set (make-local-variable 'before-change-functions) (list (lambda (b e) (setq log (cons (list 'before b e) log))))) (set (make-local-variable 'after-change-functions) (list (lambda (b e l) (setq log (cons (list 'after b e l) log))))) (list (base64-encode-region 1 4) (buffer-string) (reverse log) buffer-undo-list (progn (setq log nil) (base64-decode-region 1 5)) (reverse log) (buffer-string))))
 (progn (defun cm-d () "doc" (interactive nil d-mode e-mode) 1) (defun cm-e (x) (interactive "p") x) (list (command-modes 'cm-d) (interactive-form 'cm-d) (commandp 'cm-d) (command-modes 'cm-e)))
 (with-temp-buffer (insert "hello world") (let ((log nil)) (set (make-local-variable 'before-change-functions) (list (lambda (b e) (setq log (cons (list 'before b e (buffer-string)) log))))) (set (make-local-variable 'after-change-functions) (list (lambda (b e l) (setq log (cons (list 'after b e l (buffer-string)) log))))) (list (replace-region-contents 1 12 "jello wurld") (reverse log) (progn (setq log nil) (replace-region-contents 2 4 "XYZ" 0)) (reverse log) (progn (setq log nil) (let ((inhibit-modification-hooks t)) (replace-region-contents 1 4 "abc"))) log)))
 (with-temp-buffer (insert "x x") (goto-char 3) (let ((log nil)) (set (make-local-variable 'before-change-functions) (list (lambda (b e) (setq log (cons (list 'before b e) log))))) (set (make-local-variable 'after-change-functions) (list (lambda (b e l) (setq log (cons (list 'after b e l (buffer-string)) log))))) (list (base64-decode-region 2 3) (reverse log) (buffer-string) (point) (progn (setq log nil) (base64-decode-region 2 2)) (reverse log) (buffer-string))))
-"###;
+"#;
 
 #[test]
 fn package_primitives_match_pinned_gnu() {

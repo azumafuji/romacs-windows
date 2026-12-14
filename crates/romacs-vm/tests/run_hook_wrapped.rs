@@ -5,13 +5,13 @@
 use romacs_vm::Vm;
 
 /// One expression per line.
-const CASES: &str = r###"
+const CASES: &str = r#"
 (let ((log nil)) (setq romacs-rhw-a (list (lambda (x) (push (list 'a x) log) nil) (lambda (x) (push (list 'b x) log) nil))) (list (run-hook-wrapped 'romacs-rhw-a (lambda (f &rest args) (push (list 'wrap args) log) (apply f args) nil) 7) (nreverse log)))
 (let ((log nil)) (setq romacs-rhw-b (list (lambda () 1) (lambda () (push 'unreached log) 2))) (list (run-hook-wrapped 'romacs-rhw-b (lambda (f) (funcall f))) (run-hook-wrapped 'romacs-rhw-b (lambda (f) nil)) log))
 (progn (setq romacs-rhw-c (lambda (x y) (list 'whole x y))) (list (run-hook-wrapped 'romacs-rhw-c (lambda (f &rest a) (apply f a)) 1 2) (run-hook-wrapped 'romacs-rhw-void (lambda (f) t)) (progn (setq romacs-rhw-nil nil) (run-hook-wrapped 'romacs-rhw-nil (lambda (f) t))) (run-hook-wrapped 'romacs-rhw-c (lambda (f a b) (list (eq f romacs-rhw-c) a b)) 'p 'q)))
 (with-temp-buffer (let ((log nil)) (set-default 'romacs-rhw-d (list (lambda () (push 'global log) nil))) (set (make-local-variable 'romacs-rhw-d) (list (lambda () (push 'local log) nil) t (lambda () (push 'after log) nil))) (list (run-hook-wrapped 'romacs-rhw-d (lambda (f) (funcall f))) (nreverse log) (run-hook-wrapped 'romacs-rhw-d (lambda (f) (and (eq f t) 'saw-t))))))
 (list (condition-case e (run-hook-wrapped 1 'ignore) (error e)) (condition-case e (funcall 'run-hook-wrapped 'romacs-rhw-e) (error e)) (progn (setq romacs-rhw-f '(car)) (condition-case e (run-hook-wrapped 'romacs-rhw-f (lambda (f) (error "boom %s" f))) (error e))))
-"###;
+"#;
 
 #[test]
 fn run_hook_wrapped_matches_pinned_gnu() {

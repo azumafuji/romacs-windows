@@ -4,12 +4,12 @@
 use romacs_vm::Vm;
 
 /// One expression per line.
-const CASES: &str = r###"
+const CASES: &str = r#"
 (progn (defmacro arity-macro (a &rest b) a) (mapcar (lambda (f) (condition-case e (func-arity f) (error e))) (list 'car 'if 'arity-macro 'list 'mapcar 'apply 'setq 'defalias (lambda (a &optional b) a) (lambda (a b &rest c) a) (lambda () 1) '(lambda (x &optional y z)) '(macro lambda (a &rest b)))))
 (mapcar (lambda (f) (condition-case e (func-arity f) (error e))) (list '(lambda (x . y)) '(lambda) '(lambda (1)) nil 'romacs-no-such-function 3 "s" '(foo)))
 (progn (defalias 'arity-alias 'arity-target) (defun arity-target (a &optional b c) a) (list (func-arity 'arity-alias) (func-arity (symbol-function 'arity-target))))
 (list (apply '(+ 1 2)) (funcall 'apply (list 'list 1 2)) (apply (list 'list)) (condition-case e (apply nil) (error e)) (condition-case e (apply '(nil 1)) (error e)) (apply '+ 1 '(2 3)) (let ((f 'apply)) (funcall f '(list 1))))
-"###;
+"#;
 
 #[test]
 fn func_arity_and_single_argument_apply_match_pinned_gnu() {

@@ -220,10 +220,10 @@ fn a_rectangle_turned_off_leaves_the_plain_region_and_no_overlay() {
 #[test]
 fn an_underline_s_position_and_the_buffer_s_rules_reach_the_display() {
     let mut vm = gnu_session();
-    eval(&mut vm, r##"(progn
+    eval(&mut vm, r#"(progn
       (erase-buffer)
       (insert (propertize "aa" 'face '(:underline (:position 3))) (propertize "bb" 'face '(:underline (:position t))))
-      (setq-local underline-minimum-offset 4 x-underline-at-descent-line t x-use-underline-position-properties nil))"##);
+      (setq-local underline-minimum-offset 4 x-underline-at-descent-line t x-use-underline-position-properties nil))"#);
     let w = window(&mut vm);
     assert_eq!((face_at(&w, 0).decor.underline.unwrap().position, face_at(&w, 2).decor.underline.unwrap().position), (Some(3), Some(0)));
     assert_eq!(w.underline_rules, romacs_layout_input::UnderlineRules { minimum_offset: 4, at_descent_line: true, use_position: false });
@@ -257,11 +257,11 @@ fn a_face_s_box_reaches_the_display_as_gnu_reads_it() {
     // A scalar width is |N| at the sides (realize_gui_face).
     assert_eq!(boxed(4), Some(BoxLine { vertical: 2, horizontal: -2, color: None, style: 3 }));
     assert_eq!(boxed(5), Some(BoxLine { vertical: 1, horizontal: 1, color: Some([0x10, 0x20, 0x30]), style: 1 }));
-    eval(&mut vm, r##"(progn
+    eval(&mut vm, r#"(progn
       (erase-buffer)
       (insert (propertize "a" 'face '(:box (3 . 0))) (propertize "b" 'face '(:box (:color "red" :style flat-button)))
               (propertize "c" 'face '(:box -2)))
-      (goto-char (point-min)))"##);
+      (goto-char (point-min)))"#);
     let w = window(&mut vm);
     let boxed = |byte| face_at(&w, byte).decor.boxed;
     // A direct pair, a zero axis kept; a flat button's own colour kept.

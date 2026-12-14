@@ -12,7 +12,7 @@ use gui_probe::gnu_ert_vm;
 
 const SETUP: &str = r#"(progn (let ((ignore-window-parameters t)) (delete-other-windows)) (setq truncate-partial-width-windows 50) (dolist (b (quote ("*w*" "*side*"))) (when (get-buffer b) (kill-buffer b))) (set-buffer (get-buffer-create "*w*")) (set-window-buffer nil (current-buffer)))"#;
 
-const CASES: &str = r###"
+const CASES: &str = r#"
 (list (window-text-pixel-size) (progn (insert "abc") (window-text-pixel-size)) (progn (insert "\n") (window-text-pixel-size)))
 (progn (insert "abc\nde\n\n") (setq mode-line-format "%-") (list (window-text-pixel-size) (window-text-pixel-size nil nil t) (window-text-pixel-size nil nil nil nil nil t) (window-text-pixel-size nil nil nil nil nil nil t) (window-text-pixel-size nil nil nil nil nil 'mode-line) (window-text-pixel-size nil nil nil nil nil 'header-line)))
 (mapcar (lambda (n) (erase-buffer) (insert (make-string n ?x)) (list n (window-text-pixel-size) (progn (insert "\n") (window-text-pixel-size)) (progn (insert "y") (window-text-pixel-size)))) '(0 1 78 79 80 81 157 158 159 160 237 238))
@@ -62,16 +62,16 @@ const CASES: &str = r###"
 (progn (insert "abc") (let ((a (make-overlay 1 2)) (b (make-overlay 2 2))) (overlay-put a 'after-string "A") (overlay-put b 'after-string "\t")) (list (window-text-pixel-size) (progn (dolist (o (overlays-in 1 4)) (delete-overlay o)) (let ((a (make-overlay 2 2)) (b (make-overlay 1 2))) (overlay-put a 'after-string "A") (overlay-put b 'after-string "\t")) (window-text-pixel-size))))
 (progn (insert "abc\n") (setq mode-line-format nil) (list (window-text-pixel-size nil nil nil nil nil t) (progn (setq mode-line-format "x") (window-text-pixel-size nil nil nil nil nil t)) (progn (set-window-parameter nil 'mode-line-format 'none) (prog1 (window-text-pixel-size nil nil nil nil nil t) (set-window-parameter nil 'mode-line-format nil)))))
 (let ((unibyte-display-via-language-environment t)) (insert "a" (propertize "X" 'display "é中\t") "b") (overlay-put (make-overlay 2 2) 'before-string "ü中\t") (setq line-prefix "ñ中" wrap-prefix "中ö") (insert (make-string 100 ?y)) (list (window-text-pixel-size) (window-text-pixel-size nil 1 3) (window-text-pixel-size nil 3 4)))
-"###;
+"#;
 
 /// window.el's callers, on side windows as keymap-popup makes them.
-const CONSUMERS: &str = r###"
+const CONSUMERS: &str = r#"
 (let ((w (display-buffer-in-side-window (get-buffer-create "*side*") '((side . bottom))))) (with-current-buffer "*side*" (erase-buffer) (insert "a\nb\nc")) (fit-window-to-buffer w) (list (window-total-height w) (window-body-height w) (window-total-height (frame-root-window)) (window-text-pixel-size w nil t nil (frame-pixel-height) t)))
 (let ((w (display-buffer-in-side-window (get-buffer-create "*side*") '((side . bottom))))) (with-current-buffer "*side*" (erase-buffer) (dotimes (i 40) (insert (format "line %d\n" i)))) (fit-window-to-buffer w) (list (window-total-height w) (progn (fit-window-to-buffer w 8 3) (window-total-height w)) (progn (with-current-buffer "*side*" (erase-buffer) (insert "x")) (fit-window-to-buffer w) (window-total-height w)) (progn (fit-window-to-buffer w nil 4) (window-total-height w))))
 (let ((w (display-buffer-in-side-window (get-buffer-create "*side*") '((side . bottom))))) (with-current-buffer "*side*" (erase-buffer) (insert (make-string 200 ?w) "\nshort\n" (propertize "hidden\n" 'invisible t) "end")) (set-window-parameter w 'mode-line-format 'none) (fit-window-to-buffer w) (list (window-total-height w) (window-body-height w)))
 (let ((fit-window-to-buffer-horizontally t) (w (display-buffer-in-side-window (get-buffer-create "*side*") '((side . left))))) (with-current-buffer "*side*" (erase-buffer) (insert "abc\nlonger line here\nx")) (fit-window-to-buffer w) (list (window-total-width w) (window-body-width w) (window-total-height w)))
 (let ((w (split-window nil -10))) (set-window-buffer w (get-buffer-create "*side*")) (with-current-buffer "*side*" (erase-buffer) (insert "one\ntwo\n")) (list (shrink-window-if-larger-than-buffer w) (window-total-height w) (progn (with-current-buffer "*side*" (setq word-wrap t) (insert (mapconcat #'identity (make-list 40 "word") " "))) (fit-window-to-buffer w) (window-total-height w))))
-"###;
+"#;
 
 fn oracle(expression: &str) -> String {
     let binary = std::env::var("ROMACS_GNU_ORACLE").expect("pinned GNU oracle");

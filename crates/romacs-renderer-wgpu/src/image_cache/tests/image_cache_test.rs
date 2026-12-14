@@ -151,12 +151,12 @@ fn toolbar_xbm_set_bits_use_foreground_and_unset_bits_are_transparent() {
 
 #[test]
 fn toolbar_xpm_keeps_intrinsic_colors_and_transparency() {
-    let data = br##"/* XPM */
+    let data = br#"/* XPM */
 static char *icon[] = {
 "2 1 2 1",
 ". c #123456",
 "  c None",
-". "};"##;
+". "};"#;
     assert_eq!(
         decode_toolbar_pixels(data),
         [0x12, 0x34, 0x56, 255, 0, 0, 0, 0]
@@ -767,7 +767,7 @@ fn large_svgz_input_is_decoded_without_size_cap() {
 #[test]
 fn fractional_svg_pending_geometry_matches_decoded_geometry() {
     let data =
-        br##"<svg xmlns="http://www.w3.org/2000/svg" width="52.910000000000004" height="17.75"/>"##;
+        br#"<svg xmlns="http://www.w3.org/2000/svg" width="52.910000000000004" height="17.75"/>"#;
     // The public dimension query keeps its bounding-pixel contract. Pending
     // sizing must not feed that rounded answer back into the aspect ratio.
     assert_eq!(
@@ -1283,9 +1283,9 @@ fn semitransparent_svg_pixels_are_returned_as_straight_rgba() {
 
 #[test]
 fn hidpi_svg_keeps_logical_layout_extent_and_uses_device_pixel_raster_extent() {
-    let data = br##"<svg xmlns="http://www.w3.org/2000/svg" width="80" height="40">
+    let data = br#"<svg xmlns="http://www.w3.org/2000/svg" width="80" height="40">
         <text x="2" y="20">HiDPI</text>
-    </svg>"##;
+    </svg>"#;
 
     let decoded = crate::svg::decode(
         data,
@@ -1347,9 +1347,9 @@ fn telega_cell_sized_custom_emoji_stays_logical_and_renders_the_full_image_at_2x
 
 #[test]
 fn resolved_auto_scale_controls_both_svg_layout_and_raster_extents() {
-    let data = br##"<svg xmlns="http://www.w3.org/2000/svg" width="80" height="40">
+    let data = br#"<svg xmlns="http://www.w3.org/2000/svg" width="80" height="40">
         <text x="2" y="20">HiDPI</text>
-    </svg>"##;
+    </svg>"#;
 
     let decoded = crate::svg::decode(
         data,
@@ -1389,9 +1389,9 @@ fn resolved_auto_scale_controls_bitmap_layout_and_raster_extents() {
 
 #[test]
 fn hidpi_svg_decode_metadata_stays_logical_while_texture_pixels_are_physical() {
-    let data = br##"<svg xmlns="http://www.w3.org/2000/svg" width="80" height="40">
+    let data = br#"<svg xmlns="http://www.w3.org/2000/svg" width="80" height="40">
         <text x="2" y="20">HiDPI</text>
-    </svg>"##;
+    </svg>"#;
 
     let decoded = decode_data_with_metadata_at_scale(
         data,

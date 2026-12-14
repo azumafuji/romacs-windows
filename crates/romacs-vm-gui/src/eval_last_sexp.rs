@@ -109,14 +109,14 @@ fn echo(vm: &mut Vm, text: &str) -> Result<(), String> {
     // Never select the minibuffer window just to paint its buffer.
     let text = crate::startup::lisp_string(text);
     vm.eval_source(&format!(
-        r#"
+        r"
         (let ((old-buffer (current-buffer)) (old-point (point))
               (inhibit-read-only t))
           (unwind-protect
               (progn (set-buffer (window-buffer (minibuffer-window)))
                      (erase-buffer) (insert {text}))
             (set-buffer old-buffer) (goto-char old-point)))
-    "#
+    "
     ))?;
     Ok(())
 }

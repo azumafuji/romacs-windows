@@ -79,12 +79,12 @@ fn replace_match_checks_types_ranges_and_arity() {
     check(r#"(progn (set-match-data '(0 1 nil nil)) (condition-case e (replace-match "x" t t "a" 1) (error e)))"#, r#"(error "replace-match subexpression does not exist" 1)"#);
     check(r#"(progn (string-match "a" "a") (list (multibyte-string-p (replace-match (string-to-multibyte "\\&") t nil (string-make-unibyte "a"))) (multibyte-string-p (replace-match (string-to-multibyte "b") t t "a"))))"#, "(nil t)");
     for (source, expected) in [
-        (r#"(condition-case e (replace-match 3) (error e))"#, "(wrong-type-argument stringp 3)"),
+        (r"(condition-case e (replace-match 3) (error e))", "(wrong-type-argument stringp 3)"),
         (r#"(condition-case e (replace-match "x" t t 3) (error e))"#, "(wrong-type-argument stringp 3)"),
         (r#"(progn (string-match "a" "a") (set-match-data nil) (condition-case e (replace-match "x" t t "a") (error e)))"#, r#"(error "replace-match subexpression does not exist" nil)"#),
         (r#"(progn (set-match-data '(0 1)) (condition-case e (replace-match "x" t t "a" 'bad) (error e)))"#, "(wrong-type-argument integerp bad)"),
         (r#"(progn (set-match-data '(0 4)) (condition-case e (replace-match "x" t t "a") (error e)))"#, "(args-out-of-range 0 4)"),
-        (r#"(condition-case e (replace-match) (error (list (car e) (car (cdr (cdr e))))))"#, "(wrong-number-of-arguments 0)"),
+        (r"(condition-case e (replace-match) (error (list (car e) (car (cdr (cdr e))))))", "(wrong-number-of-arguments 0)"),
         (r#"(condition-case e (replace-match "a" t t "b" nil 1) (error (list (car e) (car (cdr (cdr e))))))"#, "(wrong-number-of-arguments 6)"),
     ] { check(source, expected); }
 }
@@ -98,7 +98,7 @@ fn replace_match_infers_case_after_set_match_data() {
 /// Buffer replacement (search.c Freplace_match through replace_range), and
 /// the region casing it calls (casefiddle.c casify_region). One expression
 /// per line; `R' lists each group's registers without the buffer.
-const BUFFER_CASES: &str = r###"
+const BUFFER_CASES: &str = r#"
 (with-temp-buffer (insert "hello world") (goto-char 1) (re-search-forward "world") (list (replace-match "earth") (buffer-string) (point) (match-beginning 0) (match-end 0)))
 (with-temp-buffer (insert "hello World") (goto-char 1) (re-search-forward "world" nil t) (list (let ((case-fold-search t)) (replace-match "earth")) (buffer-string) (point)))
 (with-temp-buffer (insert "x HELLO y") (goto-char 1) (let ((case-fold-search t)) (re-search-forward "hello")) (list (replace-match "bye now") (buffer-string) (point) (match-beginning 0) (match-end 0)))
@@ -149,15 +149,15 @@ const BUFFER_CASES: &str = r###"
 (with-temp-buffer (set-buffer-multibyte nil) (insert "abc d\377f") (list (upcase-region 1 (point-max)) (append (buffer-string) nil) (progn (erase-buffer) (insert "abc def") (upcase-initials-region 1 (point-max))) (buffer-string)))
 (with-temp-buffer (insert "abc") (setq buffer-read-only t) (list (condition-case e (upcase-region 1 4) (error e)) (condition-case e (upcase-region 2 2) (error e)) (buffer-string)))
 (list (commandp 'upcase-region) (commandp 'upcase-initials-region) (interactive-form 'upcase-region) (interactive-form 'upcase-initials-region))
-"###;
+"#;
 
 /// casefiddle.c's case_character: special casing before the case table,
 /// and GNU's final sigma rule. CASE-TABLE upcases `ß' to `X'.
-const SPECIAL_CASING_CASES: &str = r###"
+const SPECIAL_CASING_CASES: &str = r#"
 (let* ((d (copy-sequence (standard-case-table))) (u (copy-sequence (char-table-extra-slot d 0)))) (aset u ?ß ?X) (set-char-table-extra-slot d 0 u) (set-case-table d) (list (upcase "ßa") (upcase ?ß) (capitalize "ßa") (upcase-initials "ßa") (with-temp-buffer (set-case-table d) (insert "ßa") (upcase-region 1 3) (buffer-string)) (with-temp-buffer (set-case-table d) (insert "x XX y") (goto-char 1) (re-search-forward "XX") (replace-match "ßa") (buffer-string)) (progn (string-match "XX" "XX") (replace-match "ßa" nil t "XX"))))
 (let ((d (copy-sequence (standard-case-table)))) (aset d ?İ ?İ) (set-case-table d) (list (downcase ?İ) (downcase "İA")))
 (list (downcase "AΣ́ AΣ́A AΣ' AΣ'A 1Σ Σ ΑΣΣ") (upcase "ΑΣ") (capitalize "ΑΣ 1Σ") (with-temp-buffer (insert "ΑΣ 1Σ") (upcase-region 1 (point-max)) (buffer-string)))
-"###;
+"#;
 
 #[test]
 fn special_casing_precedes_case_tables_as_in_gnu() {
@@ -165,7 +165,7 @@ fn special_casing_precedes_case_tables_as_in_gnu() {
 }
 
 /// Buffer cases whose change hooks run Lisp, which needs the Lisp prelude.
-const BUFFER_HOOK_CASES: &str = r###"
+const BUFFER_HOOK_CASES: &str = r#"
 (with-temp-buffer (insert "abc Def ghi") (goto-char 1) (re-search-forward "Def") (let ((log nil)) (set (make-local-variable 'before-change-functions) (list (lambda (b e) (setq log (cons (list 'before b e (buffer-string)) log))))) (set (make-local-variable 'after-change-functions) (list (lambda (b e l) (setq log (cons (list 'after b e l (buffer-string)) log))))) (list (replace-match "xyz") (reverse log) (progn (setq log nil) (goto-char 1) (re-search-forward "abc") (replace-match "QQ" t t)) (reverse log) (point))))
 (with-temp-buffer (insert "foo bar") (let ((log nil)) (set (make-local-variable 'before-change-functions) (list (lambda (b e) (setq log (cons (list 'before b e) log))))) (set (make-local-variable 'after-change-functions) (list (lambda (b e l) (setq log (cons (list 'after b e l) log))))) (list (upcase-initials-region 1 8) (reverse log) (progn (setq log nil) (upcase-initials-region 1 8)) (reverse log) (progn (setq log nil) (upcase-region 3 6)) (reverse log) (buffer-string))))
 (with-temp-buffer (insert "abc def") (goto-char 1) (re-search-forward "\\(b\\)c \\(de\\)") (let ((log nil)) (set (make-local-variable 'after-change-functions) (list (lambda (b e l) (setq log (cons (list b e l (match-beginning 0) (match-end 0) (match-beginning 2)) log))))) (list (replace-match "Q" t t nil 1) (reverse log) (match-beginning 2) (match-end 2) (point))))
@@ -173,7 +173,7 @@ const BUFFER_HOOK_CASES: &str = r###"
 (with-temp-buffer (insert "abc") (defvar region-extract-function nil) (let ((region-extract-function (lambda (_) '((1 . 2) (3 . 4))))) (list (upcase-region 1 4 t) (buffer-string) (upcase-initials-region 1 1 nil) (condition-case e (let ((region-extract-function (lambda (_) '(1)))) (upcase-region 1 4 t)) (error e)) (buffer-string))))
 (with-temp-buffer (insert "x foo bar y") (let ((str "x foo bar y") (answer "foo bar")) (goto-char 1) (search-forward answer nil t) (replace-match (mapconcat (lambda (c) (if (memq c '(?\s)) (char-to-string c) (propertize (char-to-string c) 'face 'bold))) answer "") nil t) (list (buffer-string) (point) str)))
 (with-temp-buffer (insert "x Foo y") (let ((answer "foo")) (goto-char 1) (let ((case-fold-search t)) (search-forward answer nil t)) (replace-match (mapconcat (lambda (c) (propertize (char-to-string c) 'face 'bold)) answer "") nil t) (list (buffer-string) (point))))
-"###;
+"#;
 
 #[test]
 fn replace_match_in_buffers_matches_pinned_gnu() {
@@ -187,14 +187,14 @@ fn replace_match_buffer_hooks_match_pinned_gnu() {
 
 /// Replace each string with properties in a value by its text and the
 /// properties at each character.
-const FLATTEN: &str = r#"(defun romacs-test-flatten (value)
+const FLATTEN: &str = r"(defun romacs-test-flatten (value)
   (cond ((and (stringp value) (or (next-property-change 0 value) (text-properties-at 0 value)))
          (let ((i 0) (props nil))
            (while (< i (length value))
              (setq props (cons (text-properties-at i value) props) i (1+ i)))
            (list 'props (substring-no-properties value) (nreverse props))))
         ((consp value) (cons (romacs-test-flatten (car value)) (romacs-test-flatten (cdr value))))
-        (t value)))"#;
+        (t value)))";
 
 /// Each expression's printed value, as character codes (as tests/json.rs
 /// compares), in a VM with the Lisp prelude. A string's text properties

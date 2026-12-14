@@ -885,14 +885,14 @@ mod tests {
     fn redisplay_fontifies_what_a_shrinking_face_brings_into_view() {
         let mut h = hosted();
         for chunk in [300, 50] {
-            h.eval(&format!(r#"(progn (setq truncate-partial-width-windows nil) (erase-buffer)
+            h.eval(&format!(r"(progn (setq truncate-partial-width-windows nil) (erase-buffer)
               (insert (propertize (make-string 3000 ?x) 'face 'hosted-big))
               (goto-char 1) (set-window-start nil 1)
               (setq fontification-functions
                     (list (lambda (pos)
                             (let ((end (min (point-max) (+ pos {chunk}))))
                               (remove-text-properties pos end '(face nil))
-                              (put-text-property pos end 'fontified t))))))"#));
+                              (put-text-property pos end 'fontified t))))))"));
             h.paint();
             let end = h.eval("(window-end)").parse::<i64>().unwrap();
             // Past 300 characters: six 50-character chunks, more passes
@@ -909,14 +909,14 @@ mod tests {
     #[test]
     fn redisplay_stops_when_a_shrinking_fontifier_never_fontifies() {
         let mut h = hosted();
-        h.eval(r#"(progn (setq truncate-partial-width-windows nil) (erase-buffer)
+        h.eval(r"(progn (setq truncate-partial-width-windows nil) (erase-buffer)
           (insert (propertize (make-string 3000 ?x) 'face 'hosted-big))
           (goto-char 1) (set-window-start nil 1)
           (setq hosted-calls nil)
           (setq fontification-functions
                 (list (lambda (pos)
                         (setq hosted-calls (cons pos hosted-calls))
-                        (remove-text-properties pos (min (point-max) (+ pos 50)) '(face nil))))))"#);
+                        (remove-text-properties pos (min (point-max) (+ pos 50)) '(face nil))))))");
         h.paint();
         let calls = h.eval("(reverse hosted-calls)");
         let calls: Vec<i64> = calls.trim_matches(['(', ')']).split(' ').map(|n| n.parse().unwrap()).collect();
@@ -1348,7 +1348,7 @@ mod tests {
         let b = glyphs.iter().find(|g| g.0 == 'b').unwrap().1;
         assert_eq!(h.eval("(car (pos-visible-in-window-p (point-max) nil t))"), (b as i64 + 10).to_string());
         // A continued row's gutter is blanks in the line numbers' face.
-        h.eval(r#"(progn (erase-buffer) (setq truncate-partial-width-windows nil display-line-numbers t) (insert (make-string 40 ?x)) (goto-char 1) (set-window-start nil 1))"#);
+        h.eval(r"(progn (erase-buffer) (setq truncate-partial-width-windows nil display-line-numbers t) (insert (make-string 40 ?x)) (goto-char 1) (set-window-start nil 1))");
         let paint = h.paint();
         let mut glyphs: Vec<_> = paint.glyphs.iter().filter(|g| g.5.is_text_row()).collect();
         glyphs.sort_by(|a, b| (a.2, a.1).partial_cmp(&(b.2, b.1)).unwrap());
@@ -1686,9 +1686,9 @@ mod tests {
         }
         // Across the 2-digit / 3-digit boundary: window-start at line 70 (2 digits in a 20-line window),
         // target at line 85 (where Span::Lines from line 85 sizes 3 digits).
-        h.eval(r#"(progn (kill-all-local-variables) (setq truncate-lines t display-line-numbers t)
+        h.eval(r"(progn (kill-all-local-variables) (setq truncate-lines t display-line-numbers t)
           (internal-set-lisp-face-attribute 'line-number :height 'unspecified nil)
-          (goto-char (+ 1 (* 69 11))) (set-window-start nil (point)))"#);
+          (goto-char (+ 1 (* 69 11))) (set-window-start nil (point)))");
         h.paint();
         assert_eq!(h.eval("(progn (goto-char (+ 1 (* 69 11) 5)) (vertical-motion '(5.0 . 15)) (- (point) (line-beginning-position)))"), "5");
         assert_eq!(h.eval("(progn (vertical-motion '(5.0 . -15)) (- (point) (line-beginning-position)))"), "5");

@@ -4,7 +4,7 @@
 use romacs_vm::Vm;
 
 /// One expression per line.
-const CASES: &str = r###"
+const CASES: &str = r#"
 (let ((db (sqlite-open))) (list (sqlitep db) (type-of db) (sqlitep 1) (sqlite-available-p) (stringp (sqlite-version)) (sqlite-execute db "create table t (a, b)") (sqlite-execute db "insert into t values (?, ?)" '(1 "é")) (sqlite-execute db "insert into t values (?, ?)" [2.5 nil]) (sqlite-select db "select * from t") (sqlite-select db "select * from t" nil 'full) (sqlite-select db "select a from t where a > ?" '(1)) (sqlite-execute db "select a from t") (sqlite-execute db "update t set b = 'x'") (sqlite-close db) (sqlite-close db)))
 (let ((db (sqlite-open))) (sqlite-execute db "create table t (a)") (sqlite-execute db "insert into t values (1), (2)") (let ((set (sqlite-select db "select a from t" nil 'set))) (list (sqlite-columns set) (sqlite-more-p set) (sqlite-next set) (sqlite-next set) (sqlite-more-p set) (sqlite-next set) (sqlite-more-p set) (sqlite-next set) (sqlite-finalize set) (condition-case e (sqlite-next set) (error e)) (condition-case e (sqlite-more-p set) (error e)) (condition-case e (sqlite-columns set) (error e)) (sqlite-close set) (condition-case e (sqlite-finalize set) (error e)))))
 (let* ((db (sqlite-open)) (set (sqlite-select db "select 1" nil 'set))) (list (condition-case e (sqlite-next db) (error e)) (condition-case e (sqlite-execute set "select 1") (error e)) (condition-case e (sqlite-close set) (error e)) (sqlite-close db) (sqlite-next set) (sqlite-next set) (condition-case e (sqlite-execute db "select 1") (error e)) (condition-case e (sqlite-select db "select 1") (error e)) (condition-case e (sqlite-transaction db) (error e)) (condition-case e (sqlite-close 1) (error e)) (condition-case e (sqlite-next nil) (error e))))
@@ -17,7 +17,7 @@ const CASES: &str = r###"
 (let* ((file "TMPDIR/romacs-sqlite-oracle-test.db") (_ (when (file-exists-p file) (delete-file file))) (db (sqlite-open file))) (list (sqlite-execute db "create table t (a)") (sqlite-execute db "insert into t values ('kept')") (sqlite-close db) (let ((ro (sqlite-open file t))) (prog1 (list (sqlite-select ro "select * from t") (condition-case e (sqlite-execute ro "insert into t values (1)") (error e))) (sqlite-close ro))) (sqlite-open "/nonexistent-romacs-dir/x.db") (progn (delete-file file) (file-exists-p file))))
 (let ((db (sqlite-open))) (sqlite-select db "select compile_options from pragma_compile_options where compile_options like 'MAX_VARIABLE_NUMBER=%'"))
 (let ((db (sqlite-open))) (list (sqlite-select db "select 'λ' || char(10) || 'b', 'a' || char(13) || 'b', cast(x'c0af' as text), cast(x'eda080' as text), cast(x'f09f9880' as text), 'plain'") (let ((inhibit-eol-conversion t)) (sqlite-select db "select 'a' || char(13) || char(10) || 'b', 'é' || char(13)")) (let ((r (car (sqlite-select db "select 'abc', 'λ', cast(x'ff' as text)")))) (list (multibyte-string-p (car r)) (multibyte-string-p (car (cdr r))) (multibyte-string-p (car (cdr (cdr r))))))))
-"###;
+"#;
 
 #[test]
 fn sqlite_matches_pinned_gnu() {

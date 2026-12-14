@@ -114,9 +114,9 @@ fn ngettext_picks_the_singular_for_one() {
 #[test]
 fn replace_and_occur_count_their_matches() {
     let messages = |body: &str| format!(
-        r#"(progn (with-current-buffer (messages-buffer) (let ((inhibit-read-only t)) (erase-buffer)))
+        r"(progn (with-current-buffer (messages-buffer) (let ((inhibit-read-only t)) (erase-buffer)))
                   (let ((inhibit-message t)) {body})
-                  (with-current-buffer (messages-buffer) (buffer-string)))"#);
+                  (with-current-buffer (messages-buffer) (buffer-string)))");
     assert_matches("(require 'replace)", &[
         &messages(r#"(with-temp-buffer (insert "foo foo foo") (goto-char 1) (perform-replace "foo" "bar" nil nil nil))"#),
         &messages(r#"(with-temp-buffer (insert "foo") (goto-char 1) (perform-replace "foo" "bar" nil nil nil))"#),

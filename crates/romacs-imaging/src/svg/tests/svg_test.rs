@@ -7,7 +7,7 @@ fn fractional_svg_sizing_matches_gnu_before_rasterization() {
     // Measured with GNU Emacs 31.1 by image-size-oracle.el. The native
     // path truncates before scaling; constrained axes retain the ratio.
     let svg =
-        br##"<svg xmlns="http://www.w3.org/2000/svg" width="52.910000000000004" height="17.75"/>"##;
+        br#"<svg xmlns="http://www.w3.org/2000/svg" width="52.910000000000004" height="17.75"/>"#;
     let intrinsic = query_intrinsic_extent(svg).expect("measure fractional SVG");
     for (size, scale, expected) in [
         (ImageSizeSpec::default(), 1.0, (52, 17)),

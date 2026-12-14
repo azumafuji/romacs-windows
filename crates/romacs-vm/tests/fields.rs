@@ -7,7 +7,7 @@
 use romacs_vm::Vm;
 
 /// One expression per line.
-const CASES: &str = r###"
+const CASES: &str = r#"
 (with-temp-buffer (insert (propertize "Find file: " 'field t 'front-sticky t 'rear-nonsticky t 'read-only t 'cursor-intangible t) "~/foo bar") (list (mapcar (lambda (p) (list p (field-beginning p) (field-end p) (field-string-no-properties p) (get-pos-property p 'field))) '(1 5 11 12 13 21)) (progn (goto-char (point-max)) (list (line-beginning-position) (line-end-position) (pos-bol) (pos-eol))) (progn (beginning-of-line) (point)) (progn (forward-char 1) (point)) (progn (end-of-line) (point)) (progn (goto-char 12) (list (line-beginning-position) (line-end-position))) (progn (goto-char 5) (list (line-beginning-position) (line-end-position))) (progn (goto-char (point-max)) (list (forward-word -1) (point) (forward-word -1) (point) (forward-word -1) (point) (forward-word 1) (point)))))
 (with-temp-buffer (insert (propertize "P> " 'field 'prompt 'rear-nonsticky t) "abc def") (list (mapcar (lambda (p) (list p (field-beginning p) (field-end p) (field-beginning p t) (field-end p t) (get-pos-property p 'field))) '(1 2 3 4 5 8 11)) (progn (goto-char (point-max)) (beginning-of-line) (point)) (progn (goto-char 6) (list (line-beginning-position) (line-end-position) (forward-word -2) (point))) (progn (goto-char 2) (list (line-beginning-position) (line-end-position)))))
 (with-temp-buffer (insert (propertize "P> " 'field 'prompt) "abc def") (list (mapcar (lambda (p) (list p (field-beginning p) (field-end p) (get-pos-property p 'field))) '(1 3 4 5 11)) (progn (goto-char (point-max)) (beginning-of-line) (point)) (progn (goto-char 4) (list (line-beginning-position) (line-end-position)))))
@@ -28,7 +28,7 @@ const CASES: &str = r###"
 (with-temp-buffer (insert "aaa" (propertize "bbb" 'p 1 'q 2) (propertize "ccc" 'p 1) "ddd") (let ((o (make-overlay 2 5))) (overlay-put o 'p 1) (list (mapcar (lambda (n) (list n (previous-single-char-property-change n 'p) (previous-single-char-property-change n 'q) (previous-single-char-property-change n 'p nil 3) (previous-single-char-property-change n 'p nil 9))) '(1 2 3 4 5 6 7 8 9 10 11 13)) (previous-single-char-property-change 5 'p (current-buffer)) (previous-single-char-property-change (copy-marker 10) 'p) (condition-case e (previous-single-char-property-change 20 'p) (error e)) (condition-case e (previous-single-char-property-change 'x 'p) (error e)) (condition-case e (previous-single-char-property-change 5 'p "str") (error e)) (condition-case e (previous-single-char-property-change 5 'p 'x) (error e)) (progn (narrow-to-region 4 10) (list (previous-single-char-property-change 9 'p) (previous-single-char-property-change 3 'p) (condition-case e (previous-single-char-property-change 9 'p nil 2) (error e)) (condition-case e (previous-single-char-property-change 12 'p nil 5) (error e)) (previous-single-char-property-change 9 'p nil 5) (condition-case e (previous-single-char-property-change 9 'q nil 1) (error e)))))))
 (let ((s (concat "ab" (propertize "cd" 'p 1) "ef"))) (list (previous-single-char-property-change 6 'p s) (previous-single-char-property-change 4 'p s) (previous-single-char-property-change 3 'p s) (previous-single-char-property-change 2 'p s) (previous-single-char-property-change 6 'p s 4) (previous-single-char-property-change 2 'p s 1) (condition-case e (previous-single-char-property-change 2 'p s 'x) (error e)) (condition-case e (previous-single-char-property-change 9 'p s) (error e))))
 (with-temp-buffer (insert "foo") (let ((o (make-overlay 1 4))) (overlay-put o 'p 'x) (list (previous-single-char-property-change 4 'p) (previous-single-char-property-change 3 'p) (previous-single-char-property-change 1 'p) (condition-case e (previous-single-char-property-change 4 'p nil 0) (error e)) (condition-case e (previous-single-char-property-change 2 'p nil 0) (error e)))))
-"###;
+"#;
 
 #[test]
 fn fields_match_pinned_gnu() {
@@ -73,7 +73,7 @@ fn a_field_bounds_a_line_up_to_its_newline() {
         (r#"(progn (set-buffer-multibyte nil) (insert "p" 233 "> " 233 " in\nmid\nlast\n"))"#, WHOLE),
     ] {
         let mut vm = Vm::new();
-        let source = format!(r#"(progn {insert}
+        let source = format!(r"(progn {insert}
             (put-text-property (point-min) (+ (point-min) 4) 'field 'prompt)
             (put-text-property (+ (point-min) 9) (+ (point-min) 12) 'field 'crossing)
             (let ((p (point-min)) rows)
@@ -85,7 +85,7 @@ fn a_field_bounds_a_line_up_to_its_newline() {
                                        (constrain-to-field (point-max) p nil t))
                                  rows)
                       p (1+ p)))
-              (nreverse rows)))"#);
+              (nreverse rows)))");
         let value = vm.eval_source(&source).and_then(|v| v.display());
         assert_eq!(value.as_deref(), Ok(expected), "{insert}");
     }

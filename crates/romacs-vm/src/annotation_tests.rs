@@ -442,12 +442,12 @@ fn whole_buffer_overlay_clear_discards_the_index_and_keeps_other_anchors() {
         assert!(b.overlay_values.is_empty());
         assert_eq!(b.store().overlays().owner_len(b.overlay_owner), 0);
         assert_eq!(vm.eval_source_raw(
-            r#"(and (not (overlay-buffer keep-overlay))
+            r"(and (not (overlay-buffer keep-overlay))
                      (not (overlay-buffer empty-overlay))
                      (eq (overlay-get keep-overlay 'face) 'bold)
                      (= (marker-position keep-marker) 3)
                      (eq (overlay-buffer sibling-overlay) sibling)
-                     (= (overlay-start sibling-overlay) 1))"#,
+                     (= (overlay-start sibling-overlay) 1))",
         ).unwrap(), Value::TRUE, "{clear}");
         assert_eq!(vm.eval_source_raw(
             r#"(progn (goto-char 2)

@@ -7,7 +7,7 @@
 //! error's. `debugger' is a recorder, so neither engine's debug.el runs.
 use romacs_vm::Vm;
 
-const SETUP: &str = r#"(progn
+const SETUP: &str = r"(progn
   (defvar t-log nil)
   (defun t-record (&rest args)
     (push (list args inhibit-debugger debugger-may-continue debug-on-next-call) t-log)
@@ -16,7 +16,7 @@ const SETUP: &str = r#"(progn
     (setq t-log nil internal-when-entered-debugger -1)
     (let ((value (condition-case e (let ((debugger #'t-record) (debug-ignored-errors nil)) (funcall thunk))
                    (t (list 'escaped e)))))
-      (list value (reverse t-log)))))"#;
+      (list value (reverse t-log)))))";
 
 const CASES: &[&str] = &[
     // A clause naming the condition: no debugger, as GNU's Lisp handlers.
@@ -100,7 +100,7 @@ fn signals_enter_the_debugger_as_gnus_do() {
 // the debugger `(exit VALUE)' and returns its value; one that a throw or an
 // error ends gives it nothing, and leaves no flag behind. GNU compiles the
 // functions, as Romacs's evaluator always does.
-const HOOK_SETUP: &str = r#"(progn
+const HOOK_SETUP: &str = r"(progn
   (defun h-target (n) (* n 2))
   (defun h-throw () (throw 'h-out 'thrown))
   (defun h-error () (car 1))
@@ -121,7 +121,7 @@ const HOOK_SETUP: &str = r#"(progn
     (push (list args inhibit-debugger debugger-may-continue debug-on-next-call) t-log)
     (when (eq (car args) 'error) (setq debug-on-next-call t) (h-target 5) (setq debug-on-next-call nil))
     nil)
-  (mapc #'byte-compile '(h-rearm-recorder h-target h-throw h-error h-flagged h-unflagged h-let h-quoted h-plain h-armed h-limit h-next h-exit-recorder)))"#;
+  (mapc #'byte-compile '(h-rearm-recorder h-target h-throw h-error h-flagged h-unflagged h-let h-quoted h-plain h-armed h-limit h-next h-exit-recorder)))";
 
 const HOOK_CASES: &[&str] = &[
     "(lambda () (let ((debugger #'h-exit-recorder)) (h-next (lambda () (h-target 7)))))",
