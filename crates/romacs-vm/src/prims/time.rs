@@ -1,5 +1,6 @@
 //! GNU src/timefns.c timestamp encoding; no floating-point conversion.
 use super::{Fault, Kind, Leaf, Out, Value};
+use crate::posix_tz::{civil_from_days, days_from_civil};
 
 /// Nanoseconds since the epoch on the host clock, negative before it: every
 /// nanosecond kept, the magnitude of a reading before the epoch included.
@@ -499,31 +500,15 @@ fn read_zone(rule: Option<&str>) -> std::result::Result<ZoneRule, Fault> {
 const ZONEINFO: &str = "/usr/share/zoneinfo";
 fn posix_zone(local: crate::posix_tz::Local) -> Zone { Zone { offset: local.offset, name: local.name, dst: local.dst } }
 struct Calendar { year: i64, month: i64, day: i64, hour: i64, minute: i64, second: i64, weekday: i64, yearday: i64, days: i64 }
-fn civil_days(year: i64, month: i64, day: i64) -> i64 {
-    let y = year - i64::from(month <= 2);
-    let era = y.div_euclid(400);
-    let yoe = y-era*400;
-    let mp = month + if month > 2 { -3 } else { 9 };
-    era*146_097 + yoe*365 + yoe/4 - yoe/100 + (153*mp+2)/5 + day-1 - 719_468
-}
 fn calendar(seconds: i64, offset: i64) -> std::result::Result<Calendar, Fault> {
     let local = seconds.checked_add(offset).ok_or_else(time_overflow)?;
     let days = local.div_euclid(86400);
-    let z = days+719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z-era*146_097;
-    let yoe = (doe-doe/1460+doe/36524-doe/146_096)/365;
-    let mut year = yoe+era*400;
-    let doy = doe-(365*yoe+yoe/4-yoe/100);
-    let mp = (5*doy+2)/153;
-    let day = doy-(153*mp+2)/5+1;
-    let month = mp+if mp<10 {3} else {-9};
-    year += i64::from(month<=2);
+    let (year, month, day) = civil_from_days(days);
     // GNU's struct tm stores tm_year in a signed C int.
     if i32::try_from(year-1900).is_err() { return Err(time_overflow()); }
     Ok(Calendar { year, month, day, hour: local.rem_euclid(86400)/3600,
         minute: local.rem_euclid(3600)/60, second: local.rem_euclid(60),
-        weekday: (days+4).rem_euclid(7), yearday: days-civil_days(year,1,1), days })
+        weekday: (days+4).rem_euclid(7), yearday: days-days_from_civil(year,1,1), days })
 }
 const DAYS: [&str;7] = ["Sunday","Monday","Tuesday","Wednesday","Thursday","Friday","Saturday"];
 const MONTHS: [&str;12] = ["January","February","March","April","May","June","July","August","September","October","November","December"];
@@ -551,7 +536,7 @@ fn format_calendar(format: &str, c: &Calendar, z: &Zone, seconds: i64, nanos: i6
         let iso = if matches!(spec, 'V'|'G'|'g') {
             let thursday=c.days+3-(c.weekday+6)%7;
             let year=calendar(thursday*86400,0)?.year;
-            Some((year, (thursday-civil_days(year,1,1))/7+1))
+            Some((year, (thursday-days_from_civil(year,1,1))/7+1))
         } else { None };
         let numeric = match spec {
             'Y'=>Some((c.year,4,'0')), 'y'=>Some((c.year.abs()%100,2,'0')), 'C'=>Some((c.year/100,2,'0')),
@@ -841,7 +826,7 @@ fn encode_time(cx, time: Value; rest args) {
     // Out-of-range members are carried by date arithmetic, as mktime does;
     // seconds outside 0..59 are searched clamped and added back after.
     let year = year + 1900 + month.div_euclid(12);
-    let days = civil_days(year, month.rem_euclid(12) + 1, 1) + day - 1;
+    let days = days_from_civil(year, month.rem_euclid(12) + 1, 1) + day - 1;
     let clamped = second.clamp(0, 59);
     let local = days.checked_mul(86400).and_then(|s| s.checked_add(hour * 3600 + minute * 60 + clamped)).ok_or_else(time_overflow)?;
     // GNU's utc_tz: t, 0, or the local zone set-time-zone-rule made UTC.
@@ -897,6 +882,16 @@ mod tests {
         assert!(answered > 50_000, "{answered} pairs fit in words");
         assert!(ratio_in_words(1_764_422_400_123_456_789, 1_000_000_000).is_some(), "a current time fits");
         assert!(ratio_in_words(1, 1 << 100).is_none(), "a quotient past 128 bits does not");
+    }
+
+    #[test]
+    fn decode_time_rejects_unrepresentable_years_with_daylight_rules() {
+        let mut vm = crate::Vm::new();
+        for seconds in [i64::MIN, i64::MAX] {
+            let form = format!(r#"(condition-case e (decode-time {seconds} "EST5EDT,M3.2.0,M11.1.0") (error e))"#);
+            let result = vm.eval_source(&form).and_then(crate::Local::display);
+            assert_eq!(result.as_deref(), Ok(r#"(error "Specified time is not representable")"#));
+        }
     }
 
     #[test]
