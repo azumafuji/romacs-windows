@@ -21,11 +21,7 @@ fn next_frame(cx: &mut Leaf<'_>, function: Value, token: usize) -> Next {
     })
 }
 fn next_result(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
-    next_frame(
-        cx,
-        saved[0],
-        saved[1].integer_value().expect("backtrace token") as usize,
-    )
+    next_frame(cx, saved[0], saved[1].saved_index())
 }
 defsubr! { name = "backtrace--locals", gnu = "eval.c:4263", effect = Reads,
 fn backtrace_locals(cx, level: Value; optional base: Value) -> Next {

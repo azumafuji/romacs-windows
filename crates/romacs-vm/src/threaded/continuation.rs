@@ -88,12 +88,9 @@ enum Landing {
     Thrown,
     Unwound,
 }
-pub(super) fn k_count(v: Value) -> usize {
-    v.integer_value().expect("continuation count register") as usize
-}
 /// Registers used by a continuation activation with these count registers.
 pub(super) fn k_width(saved_n: Value, args_n: Value) -> usize {
-    K_SAVED + k_count(saved_n) + k_count(args_n)
+    K_SAVED + saved_n.saved_index() + args_n.saved_index()
 }
 
 /// Act on a Step produced at `pc`: a call site, or `K_CODE[1]` when a
@@ -347,9 +344,9 @@ fn landed(e: &mut Engine<'_>, landing: Landing, packed: usize) -> (prim::Then, V
 /// registers, copied for the duration of a leaf call that cannot collect.
 #[inline(never)]
 fn resume_step(e: &mut Engine<'_>, landing: Landing) -> Continue<'static> {
-    let packed = k_count(e.reg(K_THEN));
+    let packed = e.reg(K_THEN).saved_index();
     let (then, result) = landed(e, landing, packed);
-    let n = k_count(e.reg(K_SAVED_N));
+    let n = e.reg(K_SAVED_N).saved_index();
     // Copied off the register stack, which the continuation may widen; on
     // the native stack for the common counts, as a primitive's arguments
     // are (`Vm::call_generated`).
@@ -435,8 +432,8 @@ fn t2_call(mut e: Eng<'_, '_>, _r: *mut Value, raw_pc: *const Inst) -> Value {
     let pc = Pc::k_call();
     debug_assert!(std::ptr::eq(raw_pc, pc.get()), "t2_call runs only at K_CODE[0]");
     let _ = raw_pc;
-    let saved = k_count(e.reg(K_SAVED_N));
-    let argc = k_count(e.reg(K_ARGS_N));
+    let saved = e.reg(K_SAVED_N).saved_index();
+    let argc = e.reg(K_ARGS_N).saved_index();
     let target = e.reg(K_F);
     if let Some((slot, entry)) = remembered_slot(&e, target) {
         match entry.target {

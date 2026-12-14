@@ -159,7 +159,7 @@ fn echo_print(cx: &mut Leaf<'_>, result: Value, text: Value) -> Next {
     super::message::log_printed(cx, text, extended, result)
 }
 fn next_char(cx: &mut Leaf<'_>, mut saved: Vec<Value>) -> Next {
-    let at = saved[3].integer_value().unwrap() as usize;
+    let at = saved[3].saved_index();
     match cx.string_char_at(saved[1], at) {
         None => Ok(Step::Done(saved[0])),
         Some((code, width)) => {

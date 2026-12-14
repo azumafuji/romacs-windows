@@ -12,7 +12,7 @@ const REGION_CASES: [(&str, RegionCase); 4] = [("upcase-region", RegionCase::Up)
     ("capitalize-region", RegionCase::Capitalize), ("upcase-initials-region", RegionCase::InitialsUp)];
 
 fn region_case(code: Value) -> RegionCase {
-    REGION_CASES[code.integer_value().expect("region case code") as usize].1
+    REGION_CASES[code.saved_index()].1
 }
 
 // casify_pnc_region and casify_region (casefiddle.c:529): validate_region,
@@ -24,7 +24,7 @@ fn region_case(code: Value) -> RegionCase {
 // change leaves it (SET_PT of casify_region's value).
 fn casify_region(cx: &mut Leaf<'_>, case: Value, beg: Value, end: Value, noncontiguous: Value, word: Value) -> Next {
     if noncontiguous != Value::NIL {
-        let function = cx.intern(REGION_CASES[case.integer_value().expect("region case code") as usize].0);
+        let function = cx.intern(REGION_CASES[case.saved_index()].0);
         if super::insdel::half_missing(cx)? {
             return super::insdel::install_half(cx, casify_restart, vec![case, beg, end, noncontiguous, word]);
         }

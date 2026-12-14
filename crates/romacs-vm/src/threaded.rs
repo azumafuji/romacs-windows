@@ -52,7 +52,7 @@ use lend::{Nested, Orch, Pc, Write};
 use signal_handlers::{prepare_signal, release_control, speculative, DEBUGGER_HELPER};
 use calls::{direct, direct_generic, invoke, slot_version_matches};
 use cold::{bind_step, cold_dispatch_step, cold_lent, global_now, make_closure_at, set_global_now, unbind_step};
-use continuation::{K_CODE, K_F, K_FUNCTION, K_PRIM, K_RES, K_SAVED, K_SAVED_N, k_count, take_step};
+use continuation::{K_CODE, K_F, K_FUNCTION, K_PRIM, K_RES, K_SAVED, K_SAVED_N, take_step};
 use entry::{Entry, TRAMPOLINE_ARITY};
 use frames::{NO_MARK, UNLISTED, call_window, depth_room, file_limit, visit_code};
 use kernels::{float_op, nconc2_value, point_op, quiet_insert, safe_half, sequence_read_value, through_op, type_pred};

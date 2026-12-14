@@ -2,7 +2,7 @@
 use super::{
     Continue, Engine, EngineKey, Gc, K_F, K_PRIM, K_RES, K_SAVED, K_SAVED_N,
     Mx, Orch, Pc, Primitive, Result, RootFrame, Value, Vm, depth_room, fail,
-    k_count, loader_error, over_vm, prim, release_requests, take_step,
+    loader_error, over_vm, prim, release_requests, take_step,
 };
 use romacs_core::ClaimKey;
 use crate::loader::forms::Admission;
@@ -36,7 +36,7 @@ pub(in crate::threaded) fn resume_load<'b>(mut m: Orch<'_, 'b, '_>, gc: Gc<'_, '
     let pc = Pc::k_resume(e);
     e.set_reg(K_F, Value::NIL);
     let start = e.frame_base() + K_SAVED;
-    let argc = k_count(e.reg(K_SAVED_N));
+    let argc = e.reg(K_SAVED_N).saved_index();
     let Some(p) = prim::legacy(e.reg(K_PRIM)) else {
         fail(e, "invalid loader continuation");
         return Continue::Stop;
@@ -47,7 +47,7 @@ pub(in crate::threaded) fn resume_load<'b>(mut m: Orch<'_, 'b, '_>, gc: Gc<'_, '
     let argc = argc - 1;
     let marker = e.reg(K_SAVED + argc);
     if marker == Value::NIL { return start_load(&mut m, gc, pc, p, start, argc); }
-    let file = k_count(marker);
+    let file = marker.saved_index();
     if p == Primitive::AutoloadDoLoad && argc >= 2 {
         let name = e.vm.mutator.stack[start + 1];
         if name.tag_is(7) {

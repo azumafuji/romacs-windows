@@ -31,7 +31,7 @@ fn replaced(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
         Some(2) => "upcase-initials-region",
         _ => return moved(cx, Value::NIL, saved),
     };
-    let sub = saved[0].integer_value().expect("subexpression") as usize;
+    let sub = saved[0].saved_index();
     // A hook that ran a search may have left SUB unmatched, which
     // validate_region refuses as GNU's -1 start.
     let start = cx.match_group(sub).map_or(-1, |(start, _)| start as i64);

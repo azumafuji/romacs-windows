@@ -16,7 +16,7 @@
 use super::{
     CF_NATIVE, CallKind, Code, Continue, Engine, Escape, Form, Imm, Inst, K_CODE, K_F, K_FUNCTION,
     K_PRIM, K_RES, K_SAVED, K_SAVED_N, NO_MARK, Op, Primitive, Result, RootFrame, Suspended,
-    TRAMPOLINE_ARITY, UNLISTED, Value, Vm, depth_room, fail, k_count, native_stack_failure, prim,
+    TRAMPOLINE_ARITY, UNLISTED, Value, Vm, depth_room, fail, native_stack_failure, prim,
     raise, release_requests, take_step,
 };
 use crate::brand::{Gc, Key, Mx, Plain};

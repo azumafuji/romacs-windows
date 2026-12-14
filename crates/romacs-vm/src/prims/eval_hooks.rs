@@ -51,7 +51,7 @@ impl Mode {
 }
 
 fn split_args(saved: &[Value]) -> (&[Value], &[Value]) {
-    let n = saved[0].integer_value().expect("hook argument count register") as usize;
+    let n = saved[0].saved_index();
     (&saved[1..1 + n], &saved[1 + n..])
 }
 

@@ -50,7 +50,7 @@ fn insert_family(cx: &mut Leaf<'_>, kind: i64, args: &[Value]) -> Next {
 /// SAVED, a `step_vec`, goes back to the pool unless a step took a copy.
 fn insert_from(cx: &mut Leaf<'_>, mut saved: Vec<Value>) -> Next {
     loop {
-        let next = saved[1].integer_value().expect("argument index") as usize;
+        let next = saved[1].saved_index();
         let Some(&arg) = saved.get(ARGS + next) else {
             let kind = saved[0].integer_value().unwrap_or(0);
             cx.give_step_vec(saved);

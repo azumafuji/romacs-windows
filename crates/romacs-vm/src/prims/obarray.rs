@@ -28,7 +28,7 @@ fn mapatoms(cx, function: Value; optional obarray: Value) -> Next {
     walk(cx, vec![function, table, Value::integer(0).unwrap(), Value::UNBOUND])
 }}
 fn walk(cx: &mut Leaf<'_>, mut saved: Vec<Value>) -> Next {
-    let bucket = saved[2].integer_value().unwrap() as usize;
+    let bucket = saved[2].saved_index();
     let Some((bucket, symbol)) = cx.obarray_next(saved[1], bucket, saved[3]) else {
         return Ok(Step::Done(Value::NIL));
     };

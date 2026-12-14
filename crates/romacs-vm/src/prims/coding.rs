@@ -109,7 +109,7 @@ fn define_next(cx: &mut Leaf<'_>, args: Vec<Value>, next: usize) -> Next {
     cx.coding_define(&args).map(Step::Done)
 }
 fn defined_bom(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
-    let next = saved[0].integer_value().unwrap() as usize;
+    let next = saved[0].saved_index();
     cx.coding_check(saved[1])?;
     define_next(cx, saved[2..].to_vec(), next)
 }

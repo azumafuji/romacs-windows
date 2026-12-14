@@ -57,7 +57,7 @@ fn map_charset_chars(cx, function: Value, charset: Value; optional arg: Value, f
 }}
 fn next_charset_call(cx: &mut Leaf<'_>, saved: &[Value]) -> Next {
     let &[function, arg, calls, at, range] = saved else { unreachable!("five registers") };
-    let at = at.integer_value().unwrap() as usize;
+    let at = at.saved_index();
     if at * 3 >= cx.vector_len(calls)? { return Ok(Step::Done(Value::NIL)); }
     let field = |cx: &Leaf<'_>, k: usize| cx.vector_get(calls, Value::integer(k).unwrap());
     let (start, end, walk) = (field(cx, 3 * at)?, field(cx, 3 * at + 1)?, field(cx, 3 * at + 2)?);
@@ -67,7 +67,7 @@ fn next_charset_call(cx: &mut Leaf<'_>, saved: &[Value]) -> Next {
         saved: vec![function, arg, calls, Value::integer(at as i64 + 1).unwrap(), range] })
 }
 fn charset_called(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
-    let at = saved[3].integer_value().unwrap() as usize - 1;
+    let at = saved[3].saved_index() - 1;
     let walk = cx.vector_get(saved[2], Value::integer(3 * at + 2).unwrap())?;
     if walk != Value::integer(-1).unwrap() { cx.setcar(saved[4], Value::NIL)?; }
     next_charset_call(cx, saved)
