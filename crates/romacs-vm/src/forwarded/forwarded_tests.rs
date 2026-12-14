@@ -52,6 +52,39 @@ fn fwd(vm: &mut Vm, name: &str) -> Fwd {
     vm.forwarding(slot).expect("a built-in variable")
 }
 
+#[test]
+fn gc_elapsed_rounds_nanoseconds_before_converting_to_seconds() -> Result<()> {
+    let mut vm = Vm::new();
+    let elapsed = fwd(&mut vm, "gc-elapsed");
+    vm.count_collection((1_u64 << 53) + 3);
+    assert_eq!(vm.forwarded.object(elapsed), Value::UNBOUND);
+    let value = vm.forwarded_value(elapsed)?;
+    let seconds = 9_007_199_254_740_996_f64 / 1e9;
+    assert!(matches!(vm.object_if(value), Some(data::Object::Float(f)) if f.to_bits() == seconds.to_bits()));
+    assert_eq!(vm.forwarded_value(elapsed)?, value);
+
+    vm.gc.collection_log.explicit = true;
+    vm.reset_collection_counters();
+    assert_eq!(vm.forwarded.integer("gcs-done"), 0);
+    assert_eq!(vm.forwarded.object(elapsed), Value::UNBOUND);
+    assert_eq!(vm.gc.stats.elapsed_ns, 0);
+    assert!(!vm.gc.collection_log.explicit);
+    Ok(())
+}
+
+#[test]
+fn collection_factor_can_exceed_the_exact_float_range() -> Result<()> {
+    let mut vm = Vm::new();
+    vm.set_gc_stress(0);
+    vm.install_lisp_prelude()?;
+    let result = vm.eval_source_raw("(let* ((zero (garbage-collect-maybe 0))
+                                          (pair (cons 1 2))
+                                          (large (garbage-collect-maybe 9007199254740993)))
+                                     (list zero large pair))")?;
+    assert_eq!(vm.display(result)?, "(nil t (1 . 2))");
+    Ok(())
+}
+
 /// The Value stored for minibuffer-local-map is an index into the cons
 /// arena. Garbage allocated before it is compacted away by a forced
 /// collection, so the index MUST change, and the moved value must read back

@@ -150,8 +150,7 @@ impl Vm {
     }
     /// GNU `init_alloc`, at each process's start: no collection done yet.
     pub(crate) fn reset_collection_counters(&mut self) {
-        self.gc.stats.elapsed_ns = 0;
-        self.gc.collection_log = Default::default();
+        self.gc.reset_counters();
         let (done, elapsed) = self.forwarded.gc_done;
         self.forwarded.ints[done] = 0;
         self.forwarded.objects[elapsed] = Value::UNBOUND;

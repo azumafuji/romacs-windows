@@ -142,6 +142,16 @@ impl Accounting {
         Self { stress: Stress::from_env(), ..Self::default() }
     }
 
+    /// The lazy float reported by `gc-elapsed`.
+    pub(crate) fn elapsed_seconds(&self) -> f64 {
+        metric(self.stats.elapsed_ns) / 1e9
+    }
+
+    pub(crate) fn reset_counters(&mut self) {
+        self.stats.elapsed_ns = 0;
+        self.collection_log = CollectionLog::default();
+    }
+
     /// Moving collections and jobs with their own budget require a full.
     fn minor_allowed(&self, allocation: &Allocation) -> bool {
         self.stress.minor && !self.stress.compacts(allocation.compact) && self.job_budget.is_none()

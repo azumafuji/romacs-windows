@@ -98,7 +98,7 @@ impl Vm {
             Init::Symbol(name) => self.intern(name),
             Init::Str(text) => self.initial_string(text),
             Init::Float(x) => self.allocate_object(data::Object::Float(x)),
-            Init::GcElapsed => self.allocate_object(data::Object::Float(self.gc.stats.elapsed_ns as f64 / 1e9)),
+            Init::GcElapsed => self.allocate_object(data::Object::Float(self.gc.elapsed_seconds())),
             Init::Getenv(name, fallback) => {
                 let text = crate::host::per_process_env(name).and_then(|v| v.into_string().ok()).unwrap_or_else(|| fallback.to_owned());
                 self.initial_string(&text)

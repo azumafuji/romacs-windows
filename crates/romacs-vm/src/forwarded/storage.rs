@@ -28,10 +28,8 @@ impl Default for Forwarded {
         store.eval_limit_index = Self::integer_index("max-lisp-eval-depth");
         let initial_limit = store.eval_limit();
         store.eval_limit_fast = if initial_limit >= 100 { initial_limit.cast_unsigned() } else { 0 };
-        let (Some(Fwd::Int(threshold)), Some(Fwd::Obj(percentage))) = (Forwarded::lookup("gc-cons-threshold"), Forwarded::lookup("gc-cons-percentage")) else { unreachable!() };
-        store.gc_cons = (threshold as usize, percentage as usize);
-        let (Some(Fwd::Int(done)), Some(Fwd::Obj(elapsed))) = (Forwarded::lookup("gcs-done"), Forwarded::lookup("gc-elapsed")) else { unreachable!() };
-        store.gc_done = (done as usize, elapsed as usize);
+        store.gc_cons = Self::gc_indices("gc-cons-threshold", "gc-cons-percentage");
+        store.gc_done = Self::gc_indices("gcs-done", "gc-elapsed");
         store
     }
 }
@@ -95,6 +93,11 @@ impl Forwarded {
     fn integer_index(name: &str) -> usize {
         let Some(Fwd::Int(i)) = Self::lookup(name) else { panic!("not a forwarded integer: {name}") };
         i as usize
+    }
+
+    fn gc_indices(integer: &str, object: &str) -> (usize, usize) {
+        let Some(Fwd::Obj(i)) = Self::lookup(object) else { panic!("not a forwarded object: {object}") };
+        (Self::integer_index(integer), usize::from(i))
     }
 
     /// FWD's value where its storage alone gives it: a Boolean, an
