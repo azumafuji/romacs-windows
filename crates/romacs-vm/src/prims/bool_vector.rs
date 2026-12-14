@@ -78,12 +78,13 @@ fn complement(cx, a: Value; optional dest: Value) {
 defsubr! { name = "bool-vector-count-population", gnu = "data.c:3918", effect = Pure,
 fn population(cx, a: Value) {
     let bits = cx.bool_vector(a)?;
-    Ok(Value::integer(bits.bytes.iter().map(|x| i64::from(x.count_ones())).sum()).unwrap())
+    let population = bits.bytes.iter().map(|x| i64::from(x.count_ones())).sum::<i64>();
+    Value::integer(population).map_err(Fault::Error)
 }}
 defsubr! { name = "bool-vector-count-consecutive", gnu = "data.c:3943", effect = Pure,
 fn consecutive(cx, a: Value, b: Value, index: Value) {
     let bits = cx.bool_vector(a)?;
-    let i = index.integer_value().and_then(|i| usize::try_from(i).ok())
+    let i = index.index_value()
         .ok_or_else(|| Fault::Wrong("wholenump", index))?;
     if i > bits.len { return Err(Fault::Range(a, index)); }
     let count = (i..bits.len).take_while(|&i| bits.get(i) == Some(b != Value::NIL)).count();
