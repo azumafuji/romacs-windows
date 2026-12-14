@@ -231,6 +231,8 @@ fn legacy_sites(path: &Path, names: &mut BTreeSet<String>) -> Vec<usize> {
             h.fail(&format!("primitive {name} declared twice (legacy collision)"));
         }
         h.expect(",");
+        h.group(); // (minimum, maximum), type-checked by the registry macro.
+        h.expect(";");
         lines.push(h.line);
     }
     lines

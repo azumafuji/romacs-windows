@@ -15,7 +15,6 @@ use super::{HashSet, Known, PRIMITIVES, Primitive, Result, Value, Vm, data};
 
 mod dispatch;
 mod leaf;
-mod legacy_arity;
 mod lines;
 
 pub(crate) use dispatch::{alias_now, call_native_watcher, clear_local_slot, land, native_watcher};
@@ -437,7 +436,7 @@ pub(crate) fn legacy(v: Value) -> Option<Primitive> {
 
 pub(crate) fn arity(value: Value) -> Option<(usize, Option<usize>)> {
     Some(match descriptor(value.index_if(6)?)? {
-        Descriptor::Legacy(_, primitive) => legacy_arity::arity(primitive),
+        Descriptor::Legacy(_, primitive) => primitive.arity(),
         Descriptor::Generated(desc) => (desc.min, desc.max),
     })
 }
