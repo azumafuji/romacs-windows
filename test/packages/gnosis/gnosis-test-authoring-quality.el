@@ -199,7 +199,8 @@
             (gnosis-export--insert-themata '(2 (1)) new))
           (should (equal expected (buffer-string))))
         (message "Native export N=2 queries=%d" queries)
-        (should (= queries 7))))))
+        ;; Batched themata+extras and thema_tag queries replace the old 3N+1 queries.
+        (should (<= queries 2))))))
 
 (ert-deftest gnosis-test-authoring-quality-commit-quit-settles-receipt ()
   "Deferred quit at commit cannot leave the same occurrence authorized."

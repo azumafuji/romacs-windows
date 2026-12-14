@@ -226,19 +226,16 @@ generate new thema id."
            (db (gnosis--ensure-db))
            (rows-by-id (gnosis-import--index-rows
                         (gnosis-sqlite-select-batch
-                         db "SELECT t.id, t.type, t.keimenon, t.hypothesis, t.answer,
-                                    t.accepted_aliases, t.rubric, e.parathema
-                               FROM themata t LEFT JOIN extras e ON e.id = t.id
-                              WHERE t.id IN (%s)" unique-ids)))
+                         db "SELECT t.id, t.type, t.keimenon, t.hypothesis, t.answer, t.accepted_aliases, t.rubric, e.parathema FROM themata t LEFT JOIN extras e ON e.id = t.id WHERE t.id IN (%s)" unique-ids)))
            (tags-by-id (make-hash-table :test #'eql :size (length unique-ids)))
-           (sep (string-remove-prefix "\n" gnosis-export-separator))
-           all-tags)
+           (seen-tags (make-hash-table :test #'equal))
+           (sep (string-remove-prefix "\n" gnosis-export-separator)) all-tags)
       (pcase-dolist (`(,tid ,tag)
                      (gnosis-sqlite-select-batch
                       db "SELECT thema_id, tag FROM thema_tag WHERE thema_id IN (%s)" unique-ids))
         (push tag (gethash tid tags-by-id))
-        (push tag all-tags))
-      (gnosis-tags--check-org all-tags)
+        (unless (gethash tag seen-tags) (puthash tag t seen-tags) (push tag all-tags)))
+      (gnosis-tags--check-org (nreverse all-tags))
       (dolist (id id-values)
         (pcase-let* ((`(,_ ,type ,keimenon ,hyp ,ans ,aliases ,rubric ,para) (gethash id rows-by-id))
                      (fields (if (equal (downcase type) "image-occlusion")
