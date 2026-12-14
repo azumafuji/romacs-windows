@@ -10,33 +10,238 @@
 //!   exactly as far as the chain reaches. Only then is FILE measured. The
 //!   chain's steps and counters are cut from the report so they can never be
 //!   counted as the target's progress, even when FILE is itself a chain link.
-use romacs_vm::Vm;
+use romacs_vm::{LoadStep, LoadStepStatus, Vm};
+use serde_json::{Value as Json, json};
+use std::collections::{BTreeSet, HashMap};
+use std::io::Write;
+use std::path::{Path, PathBuf};
 
-fn chain_entry(link: &std::path::Path, report: &serde_json::Value, from: usize, result: &Result<(), String>) -> serde_json::Value {
-    let name = link.to_string_lossy();
-    let steps = report["steps"].as_array().map(|s| &s[from.min(s.len())..]).unwrap_or(&[]);
-    let own: Vec<_> = steps.iter().filter(|s| s["file"] == name.as_ref()).collect();
-    let mut entry = serde_json::json!({
-        "file": name,
-        "loaded": result.is_ok(),
-        "forms_completed": own.iter().filter(|s| s["status"] == "ok").count(),
-    });
-    if let Err(error) = result {
-        entry["error"] = error.chars().take(400).collect::<String>().into();
-        if let Some(frontier) = own.iter().find(|s| s["status"] != "ok") {
-            entry["frontier"] = serde_json::json!({
-                "ordinal": frontier["ordinal"],
-                "line": frontier["line"],
-                "error": frontier.get("error").cloned().unwrap_or(serde_json::Value::Null),
-                "source": frontier["source"].as_str().unwrap_or("").chars().take(200).collect::<String>(),
-            });
+enum Link<'a> {
+    File(&'a str),
+    Form(&'a str),
+}
+
+fn options(mut args: &[String]) -> (Vec<Link<'_>>, bool, &[String]) {
+    let mut links = Vec::new();
+    let mut eager = false;
+    loop {
+        match args {
+            [flag, input, rest @ ..] if flag == "--preload" => {
+                links.push(Link::File(input));
+                args = rest;
+            }
+            [flag, input, rest @ ..] if flag == "--preload-form" => {
+                links.push(Link::Form(input));
+                args = rest;
+            }
+            [flag, rest @ ..] if flag == "--eager-target" => {
+                eager = true;
+                args = rest;
+            }
+            [flag, rest @ ..] if flag == "--" => return (links, eager, rest),
+            _ => return (links, eager, args),
         }
+    }
+}
+
+fn file_entry(vm: &Vm, path: &Path, steps: &[LoadStep], failed: bool) -> Json {
+    let mut own = steps.iter().filter(|step| vm.load_step_file(step).as_os_str() == path.as_os_str());
+    let completed = own.clone().filter(|step| step.status == LoadStepStatus::Ok).count();
+    let mut entry = json!({"file": path, "forms_completed": completed});
+    if failed && let Some(step) = own.find(|step| step.status != LoadStepStatus::Ok) {
+        entry["frontier"] = json!({
+            "ordinal": step.ordinal, "line": step.line, "error": step.error,
+            "source": step.source.as_deref().unwrap_or("").chars().take(200).collect::<String>(),
+        });
     }
     entry
 }
 
-/// A VM that records its load steps, for the report, in GNU's census
-/// oracle's regime: `--batch`, as the ERT runner's is.
+/// A form may load the same file several times. Combine its counts in
+/// order of first appearance and keep failures even if the form caught them.
+fn form_entry(vm: &Vm, form: &str, steps: &[LoadStep]) -> Json {
+    let mut files = Vec::new();
+    let mut counts = HashMap::new();
+    let mut completed = 0_usize;
+    for step in steps {
+        let path = vm.load_step_file(step);
+        let (forms, failed) = counts.entry(path.as_os_str()).or_insert_with(|| {
+            files.push(path);
+            (0_usize, false)
+        });
+        if step.status == LoadStepStatus::Ok {
+            *forms += 1;
+            completed += 1;
+        } else {
+            *failed = true;
+        }
+    }
+    let loads: Vec<_> = files.into_iter().map(|path| {
+        let (forms, failed) = counts[path.as_os_str()];
+        json!({"file": path, "forms_completed": forms, "failed": failed})
+    }).collect();
+    let mut entry = json!({
+        "file": "<preload form>", "kind": "form", "form": form,
+        "forms_completed": completed, "executed_loads": loads,
+    });
+    if let Some(step) = steps.iter().find(|step| step.status != LoadStepStatus::Ok) {
+        entry["frontier"] = json!({
+            "file": vm.load_step_file(step), "ordinal": step.ordinal, "line": step.line, "error": step.error,
+        });
+    }
+    entry
+}
+
+#[derive(Default)]
+struct Chain {
+    entries: Vec<Json>,
+    panicked: bool,
+}
+
+impl Chain {
+    fn bootstrap(vm: &mut Vm, links: &[Link<'_>]) -> Self {
+        let mut chain = Self::default();
+        if links.is_empty() { return chain; }
+
+        // The prelude implements primitives GNU has before loadup.el.
+        let prelude = vm.catching(|vm| vm.install_lisp_prelude().map(|_| ()));
+        if matches!(prelude, Ok(Ok(()))) {
+            for link in links {
+                if !chain.load(vm, link) { break; }
+            }
+        } else {
+            chain.panicked = prelude.is_err();
+            chain.entries.push(json!({"file": "<vm2 lisp prelude>", "loaded": false, "forms_completed": 0}));
+        }
+        chain
+    }
+
+    fn load(&mut self, vm: &mut Vm, link: &Link<'_>) -> bool {
+        let from = vm.load_steps().len();
+        let (loaded, mut entry) = match link {
+            Link::File(input) => {
+                // HOST(std::fs, pure): bin adapter that builds no worlds
+                let path = std::fs::canonicalize(input).unwrap_or_else(|_| PathBuf::from(input));
+                let loaded = vm.catching(|vm| vm.load_file(&path).map(|_| ()));
+                let failed = !matches!(loaded, Ok(Ok(())));
+                (loaded, file_entry(vm, &path, &vm.load_steps()[from..], failed))
+            }
+            Link::Form(input) => {
+                let loaded = vm.catching(|vm| vm.eval_source(input).map(|_| ()));
+                (loaded, form_entry(vm, input, &vm.load_steps()[from..]))
+            }
+        };
+        self.panicked = loaded.is_err();
+        let result = loaded.unwrap_or_else(|_| Err("panic while loading bootstrap chain".into()));
+        let ok = result.is_ok();
+        entry["loaded"] = ok.into();
+        if let Err(error) = result {
+            entry["error"] = error.chars().take(400).collect::<String>().into();
+        }
+        self.entries.push(entry);
+        ok
+    }
+}
+
+fn steps(report: &Json) -> &[Json] {
+    report["steps"].as_array().map_or(&[], Vec::as_slice)
+}
+
+fn measure(vm: &mut Vm, file: &Path, chain: Chain, eager: bool) -> Json {
+    if eager && !chain.panicked {
+        vm.eval_source("(fset 'internal-macroexpand-for-load (lambda (form &rest ignored) form))")
+            .expect("install census-only eager counterfactual identity after bootstrap");
+    }
+    let warm = !chain.entries.is_empty();
+    let before = warm.then(|| vm.load_report());
+    // Use the real loader so reader and compiler error text survives.
+    // A VM that panicked during bootstrap is never measured.
+    let result = if chain.panicked { None } else {
+        vm.catching(|vm| vm.load_file(file).map(|_| ())).ok()
+    };
+    let mut report = vm.load_report();
+    if let Some(before) = before {
+        if let Some(target) = report["steps"].as_array_mut() {
+            target.drain(..steps(&before).len().min(target.len()));
+        }
+        for counter in ["completed_forms", "completed_files"] {
+            let count = report[counter].as_u64().unwrap_or(0);
+            report[counter] = count.saturating_sub(before[counter].as_u64().unwrap_or(0)).into();
+        }
+        report["chain"] = Json::Array(chain.entries);
+    }
+    report["mode"] = if warm { "warm" } else { "cold" }.into();
+    if eager {
+        report["eager_target"] = true.into();
+        report["measurement_regime"] = "eager_counterfactual".into();
+    }
+    report["file"] = file.to_string_lossy().into_owned().into();
+    report["ok"] = matches!(result, Some(Ok(()))).into();
+    match result {
+        Some(Ok(())) => {}
+        Some(Err(error)) => report["error"] = error.into(),
+        None => report["panic"] = true.into(),
+    }
+    report["measurement"] = true.into();
+    report
+}
+
+/// Follow the target's first failure through any nested loads it names.
+fn diagnostic_source(report: &Json) -> Option<&str> {
+    let mut failed = steps(report).iter().filter(|step| step["status"] != "ok");
+    let mut cause = failed.find(|step| step["file"] == report["file"])?;
+    for step in failed {
+        let prefix = format!("{}: line {} form {}:", step["file"].as_str().unwrap_or(""), step["line"], step["ordinal"]);
+        if cause["error"].as_str().unwrap_or("").contains(&prefix) { cause = step; }
+    }
+    cause["source"].as_str()
+}
+
+/// Completed steps keep no text. Scan every file a step was read from
+/// for candidate ASCII symbol names, whatever the file's coding.
+fn candidates(report: &Json) -> BTreeSet<String> {
+    let files: BTreeSet<_> = steps(report).iter().filter_map(|step| step["file"].as_str()).collect();
+    let mut tokens = BTreeSet::new();
+    for file in files {
+        let bytes = romacs_vm::host::read_file(file).unwrap_or_default();
+        let text = String::from_utf8_lossy(&bytes);
+        for token in text.split(|c: char| !c.is_ascii_alphanumeric() && !"-+*/<>=!?_:".contains(c)) {
+            if token.as_bytes().first().is_some_and(u8::is_ascii_alphabetic) {
+                tokens.insert(token.to_owned());
+            }
+        }
+    }
+    tokens
+}
+
+fn replay(vm: &mut Vm, form: &str) -> Option<String> {
+    let result = vm.catching(|vm| vm.eval_source(form).and_then(romacs_vm::Local::display)).ok()?;
+    Some(result.unwrap_or_else(|error| error))
+}
+
+fn diagnose(vm: &mut Vm, report: &mut Json) {
+    if report["ok"] != false { return; }
+    let Some(source) = diagnostic_source(report) else { return };
+    let form = format!("(condition-case census--replay {source} (error census--replay))");
+    let Some(text) = replay(vm, &form) else { return };
+    let missing = matches!(text.as_str(), "(void-function)" | "void or non-function");
+    report["diagnostic_condition"] = text.into();
+    if !missing { return; }
+
+    // Sentinels can change fboundp-sensitive behavior. Python treats this
+    // second replay as a candidate, never a confirmed missing symbol.
+    for token in candidates(report) {
+        let marker = Json::String(format!("CENSUS-MISSING-FUNCTION:{token}"));
+        let name = Json::String(token);
+        let stub = format!("(let ((s (intern {name}))) (unless (fboundp s) (fset s (lambda (&rest census--args) (error {marker})))))");
+        let _ = vm.eval_source(&stub);
+    }
+    if let Some(result) = replay(vm, &form) {
+        report["candidate_replay"] = result.into();
+    }
+}
+
+/// A VM that records its load steps in the GNU census oracle's batch regime.
 fn census_vm() -> Vm {
     let mut vm = Vm::new();
     vm.record_load_steps(true);
@@ -45,179 +250,21 @@ fn census_vm() -> Vm {
 }
 
 fn main() {
-    let mut args: Vec<String> = std::env::args().skip(1).collect();
-    let mut preload = Vec::new();
-    let mut eager_target = false;
-    loop {
-        match args.first().map(String::as_str) {
-            Some("--preload") if args.len() > 1 => {
-                args.remove(0);
-                preload.push((false, args.remove(0)));
-            }
-            Some("--preload-form") if args.len() > 1 => {
-                args.remove(0);
-                preload.push((true, args.remove(0)));
-            }
-            Some("--eager-target") => {
-                args.remove(0);
-                eager_target = true;
-            }
-            _ => break,
-        }
-    }
-    if args.first().is_some_and(|a| a == "--") {
-        args.remove(0);
-    }
-    let warm = !preload.is_empty();
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    let (links, eager, args) = options(&args);
     // HOST(std::fs, pure): bin adapter that builds no worlds
     let file = std::fs::canonicalize(&args[0]).unwrap();
     let mut vm = census_vm();
-    let paths = args[1..].iter().map(std::path::PathBuf::from).collect::<Vec<_>>();
+    let paths = args[1..].iter().map(PathBuf::from).collect::<Vec<_>>();
     vm.set_load_path(&paths).unwrap();
-    let mut chain = Vec::new();
-    let mut chain_panicked = false;
-    if warm {
-        // The prelude is Romacs's Lisp implementation of GNU C primitives
-        // (mapcar). GNU has those before loadup.el runs, so it is runtime.
-        let prelude = vm.catching(|vm| vm.install_lisp_prelude().map(|_| ()));
-        if !matches!(prelude, Ok(Ok(()))) {
-            chain_panicked = prelude.is_err();
-            chain.push(serde_json::json!({"file": "<vm2 lisp prelude>", "loaded": false, "forms_completed": 0}));
-        } else {
-            for (is_form, input) in &preload {
-                let path = std::path::PathBuf::from(input);
-                // HOST(std::fs, pure): bin adapter that builds no worlds
-                let link = if *is_form { path } else { std::fs::canonicalize(&path).unwrap_or(path) };
-                let from = vm.load_report()["steps"].as_array().map_or(0, Vec::len);
-                let result = match vm.catching(|vm| {
-                    if *is_form { vm.eval_source(input).map(|_| ()) }
-                    else { vm.load_file(&link).map(|_| ()) }
-                }) {
-                    Ok(Ok(())) => Ok(()),
-                    Ok(Err(error)) => Err(error),
-                    Err(_) => {
-                        chain_panicked = true;
-                        Err("panic while loading bootstrap chain".to_owned())
-                    }
-                };
-                let failed = result.is_err();
-                let mut entry = chain_entry(&link, &vm.load_report(), from, &result);
-                if *is_form {
-                    entry["file"] = "<preload form>".into();
-                    entry["form"] = input.clone().into();
-                    entry["kind"] = "form".into();
-                    let report = vm.load_report();
-                    let steps = report["steps"].as_array().map(|s| &s[from..]).unwrap_or(&[]);
-                    entry["forms_completed"] = steps.iter().filter(|s| s["status"] == "ok").count().into();
-                    let mut files = Vec::new();
-                    for step in steps {
-                        if let Some(file) = step["file"].as_str() && !files.contains(&file) { files.push(file); }
-                    }
-                    entry["executed_loads"] = files.iter().map(|file| {
-                        let own: Vec<_> = steps.iter().filter(|s| s["file"] == *file).collect();
-                        serde_json::json!({"file": file,
-                            "forms_completed": own.iter().filter(|s| s["status"] == "ok").count(),
-                            "failed": own.iter().any(|s| s["status"] != "ok")})
-                    }).collect::<Vec<_>>().into();
-                    if let Some(step) = steps.iter().find(|s| s["status"] != "ok") {
-                        entry["frontier"] = serde_json::json!({"file": step["file"],
-                            "ordinal": step["ordinal"], "line": step["line"], "error": step["error"]});
-                    }
-                }
-                chain.push(entry);
-                if failed {
-                    break;
-                }
-            }
-        }
-    }
-    if eager_target && !chain_panicked {
-        vm.eval_source("(fset 'internal-macroexpand-for-load (lambda (form &rest ignored) form))")
-            .expect("install census-only eager counterfactual identity after bootstrap");
-    }
-    let chain_report = vm.load_report();
-    let chain_steps = chain_report["steps"].as_array().map_or(0, Vec::len);
-    let chain_forms = chain_report["completed_forms"].as_u64().unwrap_or(0);
-    let chain_files = chain_report["completed_files"].as_u64().unwrap_or(0);
-    // Use the real loader directly so reader/compile error text survives.
-    // A VM that panicked during the chain is not measured at all.
-    let result = if chain_panicked {
-        Err(Box::new("bootstrap chain panicked") as Box<dyn std::any::Any + Send>)
-    } else {
-        vm.catching(|vm| vm.load_file(&file).map(|_| ()))
-    };
-    let mut report = vm.load_report();
-    if warm {
-        if let Some(steps) = report["steps"].as_array_mut() {
-            steps.drain(..chain_steps.min(steps.len()));
-        }
-        report["completed_forms"] = report["completed_forms"].as_u64().unwrap_or(0).saturating_sub(chain_forms).into();
-        report["completed_files"] = report["completed_files"].as_u64().unwrap_or(0).saturating_sub(chain_files).into();
-        report["chain"] = serde_json::Value::Array(chain);
-    }
-    report["mode"] = if warm { "warm" } else { "cold" }.into();
-    if eager_target {
-        report["eager_target"] = true.into();
-        report["measurement_regime"] = "eager_counterfactual".into();
-    }
-    report["file"] = file.to_string_lossy().into_owned().into();
-    match result {
-        Ok(Ok(())) => { report["ok"] = true.into(); }
-        Ok(Err(error)) => { report["ok"] = false.into(); report["error"] = error.into(); }
-        Err(_) => { report["ok"] = false.into(); report["panic"] = true.into(); }
-    }
-    use std::io::Write;
-    report["measurement"] = true.into();
+    let chain = Chain::bootstrap(&mut vm, &links);
+    let mut report = measure(&mut vm, &file, chain, eager);
+    // Flush the measured verdict and counters before any diagnostic replay.
     // HOST(escape): stdout and stderr are sends another process reads
-    println!("{}", serde_json::to_string(&report).unwrap());
+    println!("{report}");
     // HOST(escape): stdout and stderr are sends another process reads
     std::io::stdout().flush().unwrap();
-    // Diagnostic replay occurs AFTER the measured verdict and counters freeze.
-    // No replay result contributes to loaded/forms_evaluated. Preserve the
-    // structured signal before the loader wraps its error as an untyped String.
-    let cause = report["steps"].as_array().and_then(|steps| {
-        let first = steps.iter().position(|s| s["file"] == report["file"] && s["status"] != "ok")?;
-        let mut cause = &steps[first];
-        for step in &steps[first + 1..] {
-            let prefix = format!("{}: line {} form {}:", step["file"].as_str().unwrap_or(""), step["line"], step["ordinal"]);
-            if step["status"] != "ok" && cause["error"].as_str().unwrap_or("").contains(&prefix) { cause = step; }
-        }
-        cause["source"].as_str().map(str::to_owned)
-    });
-    if report["ok"] == false && let Some(source) = cause {
-        let replay = format!("(condition-case census--replay {source} (error census--replay))");
-        let replayed = vm.catching(|vm| vm.eval_source(&replay).and_then(romacs_vm::Local::display));
-        if let Ok(replay_result) = replayed {
-            let text = match replay_result { Ok(text) => text, Err(error) => error };
-            report["diagnostic_condition"] = text.clone().into();
-            if text == "(void-function)" || text == "void or non-function" {
-                // Candidate-only call attribution. These sentinels run only
-                // after the verdict; fboundp-sensitive code can diverge, so
-                // Python never labels this a confirmed missing symbol.
-                // The candidates are the symbols of every file a step was
-                // read from (a completed step keeps no text of its own).
-                let files: std::collections::BTreeSet<&str> = report["steps"].as_array().unwrap().iter()
-                    .filter_map(|step| step["file"].as_str()).collect();
-                let mut tokens = std::collections::BTreeSet::new();
-                for file in files {
-                    // Lossy: the scan wants ASCII symbol names, whatever the file's coding.
-                    let text = String::from_utf8_lossy(&romacs_vm::host::read_file(file).unwrap_or_default()).into_owned();
-                    for token in text.split(|c: char| !c.is_ascii_alphanumeric() && !"-+*/<>=!?_:".contains(c)) {
-                        if !token.is_empty() && token.as_bytes()[0].is_ascii_alphabetic() { tokens.insert(token.to_owned()); }
-                    }
-                }
-                for token in tokens {
-                    let name = serde_json::to_string(&token).unwrap();
-                    let marker = serde_json::to_string(&format!("CENSUS-MISSING-FUNCTION:{token}")).unwrap();
-                    let stub = format!("(let ((s (intern {name}))) (unless (fboundp s) (fset s (lambda (&rest census--args) (error {marker})))))");
-                    let _ = vm.eval_source(&stub);
-                }
-                if let Ok(result) = vm.catching(|vm| vm.eval_source(&replay).and_then(romacs_vm::Local::display)) {
-                    report["candidate_replay"] = result.unwrap_or_else(|e| e).into();
-                }
-            }
-        }
-    }
+    diagnose(&mut vm, &mut report);
     // HOST(escape): stdout and stderr are sends another process reads
-    println!("{}", serde_json::to_string(&report).unwrap());
+    println!("{report}");
 }
