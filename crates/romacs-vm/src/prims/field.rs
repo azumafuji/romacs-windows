@@ -1,6 +1,6 @@
-//! editfns.c fields: runs of text with an `eq' `field' char-property.
-//! find_field and constrain-to-field are prim/leaf/field.rs.
-use super::*;
+//! editfns.c fields: runs of text with an `eq` `field` char-property.
+//! `find_field` and constrain-to-field are prim/leaf/field.rs.
+use super::{Fault, Leaf, Next, Step, Value};
 
 defsubr! { name = "current-column", gnu = "indent.c:298", effect = Reads,
 fn current_column(cx) { cx.quittable(Leaf::native_current_column) }}
@@ -29,25 +29,23 @@ fn over_field(cx: &mut Leaf<'_>, f: &str, pos: Value) -> Next {
     if f == "delete-region" && beg == end {
         return Ok(Step::Done(Value::NIL));
     }
-    Ok(Step::Call { f: cx.intern(f), args, then: done, saved: vec![] })
+    Ok(Step::Call { f: cx.intern(f), args, then: super::RETURNED, saved: vec![] })
 }
 
-fn done(_: &mut Leaf<'_>, value: Value, _: &[Value]) -> Next { Ok(Step::Done(value)) }
-
 defsubr! { name = "field-string", gnu = "editfns.c:499", effect = Reads,
-fn field_string(cx; optional pos: Value) -> Step { over_field(cx, "buffer-substring", pos) }}
+fn field_string(cx; optional pos: Value) -> Next { over_field(cx, "buffer-substring", pos) }}
 
 defsubr! { name = "field-string-no-properties", gnu = "editfns.c:510", effect = Reads,
-fn field_string_no_properties(cx; optional pos: Value) -> Step {
+fn field_string_no_properties(cx; optional pos: Value) -> Next {
     over_field(cx, "buffer-substring-no-properties", pos)
 }}
 
 defsubr! { name = "delete-field", gnu = "editfns.c:486", effect = Global,
-fn delete_field(cx; optional pos: Value) -> Step { over_field(cx, "delete-region", pos) }}
+fn delete_field(cx; optional pos: Value) -> Next { over_field(cx, "delete-region", pos) }}
 
 #[cfg(test)]
 mod tests {
-    /// Columns count by `char-width-table', which characters.el makes two
+    /// Columns count by `char-width-table`, which characters.el makes two
     /// for CJK; a bare VM has only character.c's defaults, so the case
     /// sets that range itself.
     #[test]

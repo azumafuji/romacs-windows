@@ -1,4 +1,4 @@
-//! A process may write and exit before its ProcSpawned reply. Keep early
+//! A process may write and exit before its `ProcSpawned` reply. Keep early
 //! events only during spawn, then serialize replay and live delivery on
 //! the process's own pipe lock. Neither a full pipe nor a stalled replay
 //! holds the manager's table lock.

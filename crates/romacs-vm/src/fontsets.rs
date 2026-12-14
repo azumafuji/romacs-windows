@@ -1,4 +1,4 @@
-//! The fontset registry (GNU's Vfontset_table): every base fontset by id,
+//! The fontset registry (GNU's `Vfontset_table`): every base fontset by id,
 //! the default one 0, with an index of names. What painting needs of it is
 //! published as a `romacs_layout_input::FontsetState`; the id table and the
 //! index stay here, so neither is copied per publication.
@@ -9,7 +9,7 @@ use std::sync::Arc;
 /// Fontsets and the index of each by name.
 type Rules = (Vec<Arc<Fontset>>, HashMap<String, usize>);
 
-/// `fontset-default''s full name.
+/// `fontset-default`'s full name.
 pub(crate) const DEFAULT_NAME: &str = "-*-*-*-*-*-*-*-*-*-*-*-*-fontset-default";
 
 #[derive(romacs_snapshot::Snapshot)]
@@ -22,11 +22,11 @@ pub(crate) struct Registry {
     /// Bumped by every edit, and by a change of the charset order.
     revision: u64,
     charset_tick: u64,
-    /// Vcharset_ordered_list's preferred head by charset, and how long it is.
+    /// `Vcharset_ordered_list`'s preferred head by charset, and how long it is.
     charset_rank: Arc<HashMap<u32, u32>>,
     preferred: u32,
-    /// The `symbol' script's ranges, when `use-default-font-for-symbols' is
-    /// on: GNU's check of `char-script-table', read once.
+    /// The `symbol` script's ranges, when `use-default-font-for-symbols` is
+    /// on: GNU's check of `char-script-table`, read once.
     symbols: Arc<Vec<(u32, u32)>>,
     /// `char-script-table''s ranges by script, as of its `edits' count.
     scripts: HashMap<u64, Arc<Vec<(u32, u32)>>>,
@@ -97,7 +97,7 @@ impl Registry {
         self.scripts = scripts;
     }
 
-    /// Put the fontsets written so far aside for `unstage', leaving only an
+    /// Put the fontsets written so far aside for `unstage`, leaving only an
     /// empty default fontset.
     pub(crate) fn stage(&mut self) {
         let fresh = Self::default();
@@ -123,7 +123,7 @@ impl Registry {
         self.revision += 1;
     }
 
-    /// What painting reads, rebuilt when an edit or CHARSET_TICK moved: a few
+    /// What painting reads, rebuilt when an edit or `CHARSET_TICK` moved: a few
     /// Arc clones. ORDER, the charset order, runs only for a new tick.
     pub(crate) fn state(&mut self, charset_tick: u64, order: impl FnOnce() -> (HashMap<u32, u32>, u32)) -> (Arc<FontsetState>, bool) {
         if charset_tick != self.charset_tick || self.charset_rank.is_empty() {

@@ -1,17 +1,17 @@
-//! GNU process.c read_process_output, native: one read of a process's
+//! GNU process.c `read_process_output`, native: one read of a process's
 //! channel, its text given to the filter. Output for
-//! `internal-default-process-filter' that goes in quietly runs no Lisp, so
+//! `internal-default-process-filter` that goes in quietly runs no Lisp, so
 //! nothing need be kept around it: no match data, no current buffer, no
-//! condition case (prims/process_filter.rs `insert_quietly'). Anything else
-//! goes to the Lisp `romacs--handle-process-output'.
-use super::*;
+//! condition case (`prims/process_filter.rs` `insert_quietly`). Anything else
+//! goes to the Lisp `romacs--handle-process-output`.
+use super::{Fault, Kind, Leaf, Step, Value};
 use crate::Known;
 use crate::subprocess::Slot;
 
 type Faulty<T> = std::result::Result<T, Fault>;
 
 defsubr! { name = "romacs--read-process-output", gnu = "process.c:6259", effect = Global,
-fn read_process_output(cx, proc: Value; optional from_wait: Value) -> Step {
+fn read_process_output(cx, proc: Value; optional from_wait: Value) -> Next {
     // Read PROC's channel once and give the text to its filter; answer the
     // byte count, negative after a failed read. FROM-WAIT applies the wait
     // loop's end-of-file and error handling.
@@ -22,13 +22,13 @@ fn read_process_output(cx, proc: Value; optional from_wait: Value) -> Step {
         return Ok(Step::Done(nread));
     }
     let args = cx.step_vec(&[proc, nread, text, from_wait]);
-    Ok(Step::Call { f: cx.known_symbol(Known::RomacsHandleProcessOutput), args, then: super::returned, saved: Vec::new() })
+    Ok(Step::Call { f: cx.known_symbol(Known::RomacsHandleProcessOutput), args, then: super::RETURNED, saved: Vec::new() })
 }}
 
 /// Whether TEXT, N bytes read, went to PROC's default filter with no Lisp
-/// run, as `romacs--handle-process-output' would leave it: one more of
-/// `romacs--process-dispatches' spent, `deactivate-mark' as it was. Only
-/// with `fast-read-process-output', as GNU's read_and_insert_process_output.
+/// run, as `romacs--handle-process-output` would leave it: one more of
+/// `romacs--process-dispatches` spent, `deactivate-mark` as it was. Only
+/// with `fast-read-process-output`, as GNU's `read_and_insert_process_output`.
 /// `disposed_quietly`, as a filter's write: one that claims nothing for
 /// the running turn (`Vm::borrowed_filter`).
 fn quiet_filter(cx: &mut Leaf<'_>, proc: Value, n: i64, text: Value) -> Faulty<bool> {
@@ -47,7 +47,7 @@ fn disposed_quietly(cx: &mut Leaf<'_>, proc: Value, n: i64, text: Value) -> Faul
     // No text, no filter call.
     if cx.empty_text(text) { return Ok(true); }
     if !super::process_filter::insert_quietly(cx, proc, text)? { return Ok(false); }
-    if let Some(left) = spent { cx.assign_unwatched(Known::RomacsProcessDispatches, left)?; }
+    if spent != Value::NIL { cx.assign_unwatched(Known::RomacsProcessDispatches, spent)?; }
     // Changed only by the quiet insertion, which found it unwatched.
     if cx.known_value(Known::DeactivateMark)? != Some(deactivate) {
         cx.assign_unwatched(Known::DeactivateMark, deactivate)?;
@@ -55,13 +55,12 @@ fn disposed_quietly(cx: &mut Leaf<'_>, proc: Value, n: i64, text: Value) -> Faul
     Ok(true)
 }
 
-/// `romacs--process-dispatches' after this call counts: Some(None) with no
-/// bound, Some(Some(left)) with one, None where the count is not ours to
-/// make (watched, or not a number).
-fn dispatch_spent(cx: &mut Leaf<'_>) -> Faulty<Option<Option<Value>>> {
+/// The remaining dispatch count, nil for unbounded. None lets Lisp
+/// handle a watched variable or invalid limit.
+fn dispatch_spent(cx: &mut Leaf<'_>) -> Faulty<Option<Value>> {
     let Some(bound) = cx.known_value(Known::RomacsProcessDispatches)? else { return Ok(None) };
-    if bound == Value::NIL { return Ok(Some(None)); }
+    if bound == Value::NIL { return Ok(Some(bound)); }
     let Some(n) = bound.integer_value() else { return Ok(None) };
     if !cx.known_unwatched(Known::RomacsProcessDispatches) { return Ok(None); }
-    Ok(Some(Some(Value::integer(n - 1).map_err(Fault::Error)?)))
+    Value::integer(n - 1).map(Some).map_err(Fault::Error)
 }

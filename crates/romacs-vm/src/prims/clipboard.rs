@@ -1,4 +1,4 @@
-use super::*;
+use super::Value;
 
 // Native CLIPBOARD text only. Lisp owns kill-ring and interprogram policy.
 defsubr! { name = "romacs--clipboard-text", gnu = "romacs:clipboard", effect = Global,

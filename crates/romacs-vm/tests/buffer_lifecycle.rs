@@ -1,4 +1,5 @@
 use romacs_vm::Vm;
+include!("support/eval.rs");
 
 fn boot() -> Vm {
     let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -11,7 +12,7 @@ fn boot() -> Vm {
     vm
 }
 fn check(vm: &mut Vm, source: &str, expected: &str, message: &str) {
-    let actual = vm.eval_source(source).and_then(|v| v.display());
+    let actual = eval_display(vm, source);
     assert_eq!(actual.as_deref(), Ok(expected), "{message}: {actual:?}");
 }
 
@@ -130,11 +131,11 @@ fn binary_scratch_replacement_does_not_panic() {
     assert!(result.is_ok(), "BUFFER_LIFECYCLE_BINARY_REPLACEMENT: public buffer representation change must not panic");
 }
 
-/// buffer.c Fother_buffer with no frame predicate, the scan that runs no
+/// buffer.c `Fother_buffer` with no frame predicate, the scan that runs no
 /// Lisp, against pinned GNU: BUFFER absent, current or another, a hidden
 /// buffer, a buffer a window shows (VISIBLE-OK and the "not so good" choice),
 /// a bury and a kill; then a predicate rejecting every buffer, so the
-/// `get-scratch-buffer-create' fallback runs: nil when it signals, its throw
+/// `get-scratch-buffer-create` fallback runs: nil when it signals, its throw
 /// reaching the caller, and redisplay inhibited around it. Each
 /// engine's own buffers are killed first; a bare VM has no simple.el, so it
 /// gets a stand-in for the fallback's function.
@@ -178,8 +179,8 @@ fn other_buffer_without_predicate_matches_pinned_gnu() {
     check(&mut boot(), source, &String::from_utf8(output.stdout).unwrap(), "OTHER_BUFFER_NO_PREDICATE_GNU");
 }
 
-/// buffer.c Fother_buffer against pinned GNU: the frame's
-/// `buffer-predicate', hidden, dead and visible buffers, VISIBLE-OK and
+/// buffer.c `Fother_buffer` against pinned GNU: the frame's
+/// `buffer-predicate`, hidden, dead and visible buffers, VISIBLE-OK and
 /// FRAME. The predicate keeps the buffers each engine starts with out.
 #[test]
 fn other_buffer_matches_pinned_gnu() {

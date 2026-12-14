@@ -13,7 +13,7 @@
 
 use std::path::{Path, PathBuf};
 
-use romacs_gui_oracle::spec::{CursorSpec, Run};
+use romacs_gui_oracle::spec::{CursorSpec, RowSpec, Run};
 use romacs_gui_oracle::{Capture, Kind, Report, Rgb, Spec, check};
 
 const EDITORS: [&str; 2] = ["gnu", "romacs"];
@@ -179,8 +179,8 @@ fn copy_cell(cap: &mut Capture, from: (i32, i32), to: (i32, i32)) {
 
 fn shift(cap: &Capture, dx: i32, dy: i32) -> Capture {
     let mut out = Capture::new(cap.width, cap.height, WHITE);
-    for y in 0..cap.height as i32 {
-        for x in 0..cap.width as i32 {
+    for y in 0..cap.height.cast_signed() {
+        for x in 0..cap.width.cast_signed() {
             if let Some(p) = cap.get(x - dx, y - dy) {
                 out.set(x, y, p);
             }
@@ -189,31 +189,22 @@ fn shift(cap: &Capture, dx: i32, dy: i32) -> Capture {
     out
 }
 
-fn lerp(a: Rgb, b: Rgb, t: f32) -> Rgb {
-    let c =
-        |i: usize| (f32::from(a.0[i]) + (f32::from(b.0[i]) - f32::from(a.0[i])) * t).round() as u8;
-    Rgb([c(0), c(1), c(2)])
-}
-
-/// Coverage of a black-on-white or white-on-cursor pixel, from its red
-/// channel (black and the cursor green both have red 0).
-fn coverage_on(p: Rgb, bg_red: u8) -> f32 {
-    if bg_red == 0xff {
-        1.0 - f32::from(p.0[0]) / 255.0
-    } else {
-        f32::from(p.0[0]) / 255.0
-    }
-}
-
 /// Turn a black-on-white cell into a cursor cell, as GNU and romacs both
 /// draw it: cursor-coloured box, glyph in the frame background.
 fn paint_cursor(cap: &mut Capture, row: i32, col: i32) {
-    map_cell(cap, row, col, |p| lerp(CURSOR, WHITE, coverage_on(p, 0xff)));
+    // Black and the cursor green both have red zero, so red gives white's weight.
+    map_cell(cap, row, col, |p| {
+        let white = u16::from(255 - p.0[0]);
+        Rgb(CURSOR.0.map(|ink| {
+            let blend = u16::from(ink) * (255 - white) + 255 * white;
+            u8::try_from((blend + 127) / 255).expect("a convex blend fits in one byte")
+        }))
+    });
 }
 
 /// The inverse: a cursor cell back to black on white.
 fn erase_cursor(cap: &mut Capture, row: i32, col: i32) {
-    map_cell(cap, row, col, |p| lerp(WHITE, BLACK, coverage_on(p, 0x00)));
+    map_cell(cap, row, col, |p| Rgb([255 - p.0[0]; 3]));
 }
 
 // ---------------------------------------------------------------------------
@@ -469,7 +460,7 @@ fn declared_wrong_text_is_reported() {
 fn declared_extra_row_is_reported() {
     let s = with(spec("omega-hello.json"), |s| {
         let e = s.expect.as_mut().unwrap();
-        e.rows.push(Default::default());
+        e.rows.push(RowSpec::default());
         e.rows.push(romacs_gui_oracle::spec::RowSpec {
             text: "x".into(),
             runs: vec![],
@@ -485,7 +476,7 @@ fn declared_rows_beyond_the_frame_are_reported() {
     // 168 px holds 7 rows of 23; declare 8.
     let s = with(spec("omega-hello.json"), |s| {
         let rows = &mut s.expect.as_mut().unwrap().rows;
-        rows.resize(7, Default::default());
+        rows.resize(7, RowSpec::default());
         rows.push(romacs_gui_oracle::spec::RowSpec {
             text: "lost".into(),
             runs: vec![],
@@ -502,11 +493,11 @@ fn declared_colour_tolerance_boundary() {
     for ed in EDITORS {
         let cap = capture(ed, "omega-hello.png");
         let off9 = with(spec("omega-hello.json"), |s| {
-            hello_run(s).fg = Some(Rgb([0xf6, 0, 0]))
+            hello_run(s).fg = Some(Rgb([0xf6, 0, 0]));
         });
         assert_fails(&off9, &cap, Kind::Colour, ed);
         let off7 = with(spec("omega-hello.json"), |s| {
-            hello_run(s).fg = Some(Rgb([0xf8, 0, 0]))
+            hello_run(s).fg = Some(Rgb([0xf8, 0, 0]));
         });
         assert_passes(&off7, &cap, ed);
     }
@@ -534,7 +525,7 @@ fn declared_cursor_elsewhere_or_absent_is_reported() {
         });
         assert_fails(&moved, &cap, Kind::Cursor, ed);
         let none = with(spec("omega-hello.json"), |s| {
-            s.expect.as_mut().unwrap().cursor = None
+            s.expect.as_mut().unwrap().cursor = None;
         });
         assert_fails(&none, &cap, Kind::Cursor, ed);
     }
@@ -545,11 +536,11 @@ fn declared_origin_one_pixel_off_is_reported() {
     for ed in EDITORS {
         let cap = capture(ed, "omega-hello.png");
         let s = with(spec("omega-hello.json"), |s| {
-            s.expect.as_mut().unwrap().origin = [1, 0]
+            s.expect.as_mut().unwrap().origin = [1, 0];
         });
         assert_fails(&s, &cap, Kind::Geometry, ed);
         let s = with(spec("omega-hello.json"), |s| {
-            s.expect.as_mut().unwrap().origin = [0, 1]
+            s.expect.as_mut().unwrap().origin = [0, 1];
         });
         assert_fails(&s, &cap, Kind::Geometry, ed);
     }

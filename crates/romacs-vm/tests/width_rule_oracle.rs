@@ -1,21 +1,22 @@
-//! The width rule (width_rule.rs) on every path that counts columns,
-//! against pinned GNU 32.0.50 on the loadup chain: `string-width' of every
-//! code point to #x10FFFF as runs (FROM TO WIDTH; char_width_sweep.rs
-//! covers the rest by `char-width'); `truncate-string-to-width', with
+//! The width rule (`width_rule.rs`) on every path that counts columns,
+//! against pinned GNU 32.0.50 on the loadup chain: `string-width` of every
+//! code point to #x10FFFF as runs (FROM TO WIDTH; `char_width_sweep.rs`
+//! covers the rest by `char-width`); `truncate-string-to-width`, with
 //! and without padding, an ellipsis and a start column, of strings mixing
-//! ASCII, a tab and one character of each run; `format''s field width and
+//! ASCII, a tab and one character of each run; `format`'s field width and
 //! precision over wide, combining and control characters; and
-//! `format-mode-line''s field width and precision over them.  Automatic
-//! composition is off on both sides (`composition-function-table' empty):
+//! `format-mode-line`'s field width and precision over them.  Automatic
+//! composition is off on both sides (`composition-function-table` empty):
 //! the rule counts characters, not shaped clusters.
 #[path = "support/gnu_lisp.rs"]
 mod gnu_lisp;
 use gnu_lisp::gnu_lisp;
+include!("support/eval_printed.rs");
 
-/// Runs of `string-width' over 0..#x10FFFF, and the first character of
+/// Runs of `string-width` over 0..#x10FFFF, and the first character of
 /// each that is a Unicode scalar, which the other cases mix into their
 /// strings (GNU prints the others as its internal bytes).
-const SETUP: &str = r#"(progn
+const SETUP: &str = r"(progn
  ;; No automatic composition: GNU measures a composed cluster as its
  ;; shaping draws it, which the width rule does not (ledger/divergences
  ;; VM2-STRING-WIDTH-COMPOSITION).
@@ -30,7 +31,7 @@ const SETUP: &str = r#"(progn
      (nreverse out)))
  (defvar wr-string-runs (wr-runs 0 #x10FFFF (lambda (c) (string-width (string c)))))
  (defvar wr-samples (seq-filter (lambda (c) (and (< c #x110000) (not (<= #xD800 c #xDFFF)))) (mapcar #'car wr-string-runs)))
- t)"#;
+ t)";
 
 const CASES: &[&str] = &[
     "wr-string-runs",
@@ -62,8 +63,7 @@ fn widths_match_pinned_gnu_on_every_path() {
     let actual = std::thread::Builder::new().stack_size(256 << 20).spawn(move || {
         let mut vm = gnu_lisp(&[]);
         vm.eval_source(SETUP).unwrap();
-        CASES.iter().map(|form| vm.eval_source(&format!("(prin1-to-string {form})")).and_then(|v| v.display())
-            .map(|s| serde_json::from_str::<String>(&s).unwrap_or(s))).collect::<Vec<_>>()
+        CASES.iter().map(|form| eval_printed(&mut vm, &format!("(prin1-to-string {form})"))).collect::<Vec<_>>()
     }).unwrap().join().unwrap();
     for ((form, gnu), mine) in CASES.iter().zip(&expected).zip(&actual) {
         let mine = mine.as_deref().unwrap_or("<error>");

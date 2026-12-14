@@ -93,11 +93,11 @@ fn dense_keymap_prompt_and_character_slot_roundtrip() {
 
 #[test]
 fn dense_keymap_slots_survive_moving_gc_without_retention() {
-    let mut vm = Vm::new();
-    vm.set_gc_moving(true);
     // Fixed source, fixed symbols, copied payload: neither fresh interned symbols
     // nor a compiler-retained literal can masquerade as retained table storage.
     const SOURCE: &str = "(setq dense-root (make-keymap)) (define-key dense-root [97] (vector (copy-sequence \"slot-payload\"))) (define-key dense-root [945] (vector (copy-sequence \"unicode-payload\"))) nil";
+    let mut vm = Vm::new();
+    vm.set_gc_moving(true);
     let mut retained = vec![];
     for round in 0..4 {
         for _ in 0..200 { vm.allocate_object(data::Object::Vector(vec![])); }
@@ -145,6 +145,19 @@ fn keymap_prefixes_symbols_meta_and_too_long() {
 }
 
 #[test]
+fn a_vector_and_its_following_table_share_a_character_range() {
+    let mut vm = Vm::new();
+    check(&mut vm, "(setq v (make-vector 100 nil) m (list 'keymap v))
+        (define-key m [(98 . 101)] 'run)
+        (list (aref v 97) (aref v 98) (aref v 99)
+              (lookup-key m [100]) (lookup-key m [101]) (lookup-key m [102]))",
+        "(nil run run run run nil)");
+    check(&mut vm, "(define-key m [(99 . 100)] nil t)
+        (list (aref v 98) (aref v 99) (lookup-key m [100]) (lookup-key m [101]))",
+        "(run nil nil run)");
+}
+
+#[test]
 fn keymap_parent_tail_defaults_nil_and_removal() {
     let mut vm = Vm::new();
     check(&mut vm, "(setq p (make-sparse-keymap)) (define-key p [97] 'parent) (setq m (make-sparse-keymap)) (setcdr m p) (list (lookup-key m \"a\") (define-key m \"a\" nil) (lookup-key m \"a\"))", "(parent nil nil)");
@@ -160,7 +173,7 @@ fn keymap_inherited_prefixes_and_static_menu_bindings() {
     check(&mut vm, "(define-key (lookup-key m \"a\") \"d\" 'stored) (lookup-key m \"ad\")", "stored");
 }
 
-/// Reading a form interns `global-map' before any keymap primitive runs;
+/// Reading a form interns `global-map` before any keymap primitive runs;
 /// that must not count as installed keymaps (it panicked before).
 #[test]
 fn naming_global_map_before_first_keymap_use_still_installs_keymaps() {
@@ -214,7 +227,7 @@ fn keymap_roots_survive_counted_compaction() {
 }
 
 /// A special event (a model's, a file notification) can come before any
-/// key read: its dispatch finds `special-event-map' though no keymap
+/// key read: its dispatch finds `special-event-map` though no keymap
 /// primitive ran yet.
 #[test]
 fn a_special_event_before_any_key_finds_the_special_event_map() {
@@ -223,9 +236,9 @@ fn a_special_event_before_any_key_finds_the_special_event_map() {
     check(&mut vm, "(romacs--run-special-event '(no-such-event))", "nil");
 }
 
-/// keyboard.c read_char runs a special event's `special-event-map'
+/// keyboard.c `read_char` runs a special event's `special-event-map`
 /// binding at once with the event as its keys; focus-in and focus-out are
-/// bound as keys_of_keyboard binds them, and `internal-handle-focus-in'
+/// bound as `keys_of_keyboard` binds them, and `internal-handle-focus-in`
 /// accepts only a focus-in event naming a frame.
 #[test]
 fn focus_events_run_their_special_event_bindings() {

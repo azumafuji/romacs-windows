@@ -1,25 +1,24 @@
-//! `insert-file-contents' and `write-region' (prims/fileio.rs): what needs a
+//! `insert-file-contents` and `write-region` (prims/fileio.rs): what needs a
 //! real file checked byte for byte from Rust, the VM's own collector, or a
 //! refusal that must leave the buffer untouched.
 //!
 //! Every expected value was taken from the pinned GNU oracle
 //! (45b0f7699df) with
-//! `format-decode' and `after-insert-file-set-coding' unbound, as in Romacs.
-//! Strings holding a newline are compared with `equal' inside Lisp: Romacs's
+//! `format-decode` and `after-insert-file-set-coding` unbound, as in Romacs.
+//! Strings holding a newline are compared with `equal` inside Lisp: Romacs's
 //! printer escapes the newline where GNU prints it raw, a printer difference
 //! that is not the primitive's.
 use romacs_vm::Vm;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt as _};
 use std::path::PathBuf;
+include!("support/eval_signal.rs");
 #[path = "support/own_test.rs"]
 mod own_test;
 
 /// The printed value, or the VM's error, so a missing or wrong primitive
 /// fails at the assertion that names the GNU answer.
 fn eval(vm: &mut Vm, source: &str) -> String {
-    match vm.eval_source(source) {
-        Ok(value) => value.display().unwrap(),
-        Err(e) => format!("VM-ERROR {e}"),
-    }
+    eval_signal(vm, source, "VM-ERROR")
 }
 
 /// A fresh directory per test (tests run in parallel threads).
@@ -48,7 +47,7 @@ fn lisp(path: &std::path::Path) -> String {
 
 /// ASCII: the bare registry (before mule-conf.el) has no coding system
 /// that decodes UTF-8, so text these tests read stays 7-bit; GNU's UTF-8
-/// decoding is proven in the loadup regime (real_ert_load.rs).
+/// decoding is proven in the loadup regime (`real_ert_load.rs`).
 const ORG: &str = "* Heading\nA body\n";
 
 /// A reviewed child must end, not end fast: its own bounds are a second
@@ -120,7 +119,6 @@ fn reviewed_must_bound_stalled_fifo_write_in_completed_subprocess() {
         reviewed_child_output(child, "REVIEWED_FIFO_CHILD_COMPLETES");
         return;
     }
-    use std::os::unix::fs::OpenOptionsExt as _;
     let d = dir("reviewed-stalled-fifo");
     let fifo = d.join("pipe");
     make_fifo(&fifo);
@@ -147,17 +145,42 @@ fn reviewed_must_check_text_readonly_before_decode_and_refusals() {
     }
 }
 
+/// Run circular-input probes in a child so a broken list walker cannot
+/// hang the rest of the file I/O tests.
+fn circular_child(test: &str) -> bool {
+    if std::env::var_os("ROMACS_FILEIO_CIRCULAR_CHILD").is_some() { return true; }
+    let child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", &own_test::name(module_path!(), test), "--nocapture"])
+        .env("ROMACS_FILEIO_CIRCULAR_CHILD", "1")
+        .stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped())
+        .spawn().unwrap();
+    let output = reviewed_child_output(child, test);
+    assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"), "{test} did not run");
+    false
+}
+
+#[test]
+fn session_image_rejects_bad_buffer_lists_before_writing() {
+    if !circular_child("session_image_rejects_bad_buffer_lists_before_writing") { return; }
+    let path = dir("session-lists").join("image");
+    let mut vm = Vm::new();
+    for (input, expected) in [
+        ("(cons nil 'tail)", "(wrong-type-argument listp t)"),
+        ("(let ((x (list (current-buffer)))) (setcdr x x) x)", "(circular-list t)"),
+    ] {
+        let form = format!(r#"(let ((buffers {input}))
+          (condition-case err (romacs--session-image-write {} "()" buffers)
+            (circular-list (list 'circular-list (eq (car (cdr err)) buffers)))
+            (wrong-type-argument
+             (list (car err) (car (cdr err)) (eq (car (cdr (cdr err))) buffers)))))"#, lisp(&path));
+        assert_eq!(eval(&mut vm, &form), expected);
+        assert!(!path.exists());
+    }
+}
+
 #[test]
 fn reviewed_must_bound_circular_property_aliases() {
-    if std::env::var_os("ROMACS_FILEIO_CIRCULAR_CHILD").is_none() {
-        let child = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", &own_test::name(module_path!(), "reviewed_must_bound_circular_property_aliases"), "--nocapture"])
-            .env("ROMACS_FILEIO_CIRCULAR_CHILD", "1")
-            .stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped())
-            .spawn().unwrap();
-        reviewed_child_output(child, "REVIEWED_CIRCULAR_ALIAS_COMPLETES");
-        return;
-    }
+    if !circular_child("reviewed_must_bound_circular_property_aliases") { return; }
     let d = dir("reviewed-circular-aliases");
     let f = d.join("input");
     std::fs::write(&f, b"X").unwrap();
@@ -395,8 +418,8 @@ fn write_region_writes_regions_strings_offsets_and_visits() {
     assert_eq!(std::fs::read(f("vs")).unwrap(), b"x");
 }
 
-/// choose_write_coding_system's Lisp calls (prims/write_coding.rs): the
-/// alist's function entry and `select-safe-coding-system-function', the latter
+/// `choose_write_coding_system`'s Lisp calls (`prims/write_coding.rs`): the
+/// alist's function entry and `select-safe-coding-system-function`, the latter
 /// on the widened buffer of a nil START. Each collects; the registers carry
 /// the choice across.
 #[test]
@@ -503,7 +526,7 @@ fn unsupported_reads_refuse_and_leave_the_buffer_alone() {
     assert_eq!(eval(&mut vm, &source), "((6) t no-conversion)");
 }
 
-/// `buffer-file-name' is the one Lisp object a visit leaves behind, held in
+/// `buffer-file-name` is the one Lisp object a visit leaves behind, held in
 /// the buffer's per-buffer slot. It must move with a compacting collection
 /// and still read back as the same live string, with the text unchanged.
 #[test]
@@ -534,6 +557,7 @@ fn the_visited_file_name_survives_a_moving_collection() {
 /// write with no reader returns ENXIO rather than blocking indefinitely.
 #[test]
 fn fifo_writes_deliver_to_readers_and_fail_closed_without_one() {
+    use std::io::Read as _;
     // A concurrent test can fork while the reader is open. CLOEXEC closes its
     // inherited copy only at exec, so dropping our copy does not yet establish
     // the no-reader precondition. Open the FIFO in an isolated test process.
@@ -546,8 +570,6 @@ fn fifo_writes_deliver_to_readers_and_fail_closed_without_one() {
         child_output_with_timeout(child, "FILEIO8_FIFO_CHILD_COMPLETES", std::time::Duration::from_secs(30));
         return;
     }
-    use std::io::Read as _;
-    use std::os::unix::fs::OpenOptionsExt as _;
     let d = dir("fifo");
     let fifo = d.join("pipe");
     make_fifo(&fifo);
@@ -579,7 +601,6 @@ fn fifo_writes_deliver_to_readers_and_fail_closed_without_one() {
 }
 #[test]
 fn visited_modtime_records_metadata_not_contents() {
-    use std::os::unix::fs::MetadataExt;
     let d = dir("mtime"); let path = d.join("file");
     std::fs::write(&path, "first").unwrap();
     let mut vm = Vm::new();
@@ -592,12 +613,12 @@ fn visited_modtime_records_metadata_not_contents() {
     let seconds = meta.mtime(); let nanos = meta.mtime_nsec();
     let expected = format!("({} {} {} {})", seconds.div_euclid(65536), seconds.rem_euclid(65536), nanos / 1000, nanos % 1000 * 1000);
     assert_eq!(eval(&mut vm, "(visited-file-modtime)"), expected, "MTIME_DESCRIPTOR_TIME_RECORDED");
-    let changed = std::time::UNIX_EPOCH + std::time::Duration::new(meta.mtime() as u64 + 2, meta.mtime_nsec() as u32);
+    let t = meta.modified().unwrap();
+    let changed = t + std::time::Duration::from_secs(2);
     std::fs::File::open(&path).unwrap().set_times(std::fs::FileTimes::new().set_modified(changed)).unwrap();
     assert_eq!(eval(&mut vm, "(verify-visited-file-modtime)"), "nil", "MTIME_TIMESTAMP_ONLY_CHANGE");
     std::fs::write(&path, "other").unwrap();
     let file = std::fs::File::open(&path).unwrap();
-    let t = std::time::UNIX_EPOCH + std::time::Duration::new(meta.mtime() as u64, meta.mtime_nsec() as u32);
     file.set_times(std::fs::FileTimes::new().set_modified(t)).unwrap();
     assert_eq!(eval(&mut vm, "(verify-visited-file-modtime)"), "t", "MTIME_NOT_CONTENTS");
     std::fs::write(&path, "longer contents").unwrap(); file.set_times(std::fs::FileTimes::new().set_modified(t)).unwrap();
@@ -637,13 +658,12 @@ fn visited_modtime_timeforms_gnu() {
 
 #[test]
 fn visited_modtime_default_descriptor_ticks() {
-    use std::os::unix::fs::MetadataExt;
     let d = dir("mtime-ticks"); let path = d.join("file");
     std::fs::write(&path, "timestamp").unwrap();
     let mut vm = Vm::new();
     eval(&mut vm, &format!("(insert-file-contents {} t)", lisp(&path)));
     let meta = std::fs::metadata(&path).unwrap();
-    let ticks = meta.mtime() as i128 * 1_000_000_000 + meta.mtime_nsec() as i128;
+    let ticks = i128::from(meta.mtime()) * 1_000_000_000 + i128::from(meta.mtime_nsec());
     assert_eq!(eval(&mut vm, "(visited-file-modtime)"), format!("({ticks} . 1000000000)"), "MTIME_DESCRIPTOR_TICKS");
     assert_eq!(eval(&mut vm, "(set-visited-file-modtime (visited-file-modtime)) (verify-visited-file-modtime)"), "t", "MTIME_TICKS_ROUNDTRIP");
 }
@@ -665,8 +685,49 @@ fn visited_modtime_time_errors_preserve_state() {
         assert_eq!(eval(&mut vm, &format!("(condition-case e (set-visited-file-modtime {time}) (error (car (cdr e))))")), format!("\"{message}\""), "MTIME_ERROR {time}");
         assert_eq!(eval(&mut vm, "(visited-file-modtime)"), "(1000000000 . 1000000000)", "MTIME_ERROR_PRESERVES_STATE {time}");
     }
-    assert_eq!(eval(&mut vm, "(set-visited-file-modtime '(40000 0)) (condition-case e (visited-file-modtime) (error (car (cdr e))))"), "\"VM2 visited-file-modtime requiring bignum ticks is unsupported\"", "MTIME_BIGNUM_SUBSTRATE_REFUSAL");
-    assert_eq!(eval(&mut vm, "(let ((current-time-list t)) (visited-file-modtime))"), "(40000 0 0 0)", "MTIME_BIGNUM_REFUSAL_KEEPS_NATIVE_TIME");
+}
+
+/// The first undo entry and the public accessor must encode the same
+/// native time, even where GNU has to promote the tick count to a bignum.
+#[test]
+fn visited_modtime_keeps_large_ticks_through_undo_and_round_trip() {
+    for (fields, ticks) in [
+        ("(40000 0 0 0)", "2621440000000000000"),
+        ("(-40000 1 4 12000)", "-2621439998999995988"),
+        ("(140737488355327 65535 999999 999000)", "9223372036854775807999999999"),
+        ("(-140737488355328 0 0 0)", "-9223372036854775808000000000"),
+    ] {
+        let pair = format!("({ticks} . 1000000000)");
+        for (list, expected) in [("nil", pair.as_str()), ("t", fields)] {
+            let mut vm = Vm::new();
+            vm.set_collection_floor(1);
+            let source = format!(r#"
+                (setq current-time-list {list} buffer-undo-list nil)
+                (set-buffer-modified-p nil)
+                (set-visited-file-modtime '{fields})
+                (insert "x")
+                (let ((record (cdr (assq t buffer-undo-list))))
+                  (set-visited-file-modtime record)
+                  (list (buffer-string) record (visited-file-modtime)))"#);
+            let result = format!(r#"("x" {expected} {expected})"#);
+            assert_eq!(eval(&mut vm, &source), result, "{fields}, list={list}");
+        }
+    }
+}
+
+#[test]
+fn visited_modtime_checks_the_reduced_seconds_before_narrowing() {
+    let mut vm = Vm::new();
+    for (time, ticks) in [
+        ("'(40000 0)", "2621440000000000000"),
+        ("2305843009213693952", "2305843009213693952000000000"),
+        ("-2305843009213693953", "-2305843009213693953000000000"),
+        ("'(340282366920938463463374607431768211456 . 170141183460469231731687303715884105728)", "2000000000"),
+        ("'(1 . 340282366920938463463374607431768211456)", "0"),
+    ] {
+        let form = format!("(set-visited-file-modtime {time}) (visited-file-modtime)");
+        assert_eq!(eval(&mut vm, &form), format!("({ticks} . 1000000000)"), "{time}");
+    }
 }
 
 #[test]
@@ -686,7 +747,7 @@ fn visited_modtime_flags_and_timestamp_forms() {
 /// fileio.c:5859: an interactive write names what it wrote in the echo
 /// area and *Messages*: "Wrote" (a VISIT string's file), "Added to" for
 /// an append, "Updated" at an offset, nothing for a quiet VISIT. Pinned
-/// GNU under `emacs -nw -Q' answered these; in batch it says nothing.
+/// GNU under `emacs -nw -Q` answered these; in batch it says nothing.
 #[test]
 fn write_region_reports_the_file_it_wrote_as_gnu_does() {
     let d = dir("wrote");

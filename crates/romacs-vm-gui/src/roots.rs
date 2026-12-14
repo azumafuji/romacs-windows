@@ -2,8 +2,8 @@
 //! exists before Lisp starts. Further ones share its GPU and command loop,
 //! but never wait for each other's window creation or presentation.
 use crate::fonts::residency;
-use super::{Frame, PaintSender, Paints, Shown, Vm, Wait, diagnostic_line, diagnostics,
-            next_presentation, paint, presentation::Presentation, prompt};
+use crate::render::{Frame, Paints, Shown, Wait, frame, paint};
+use super::{PaintSender, Vm, diagnostic_line, diagnostics, next_presentation, presentation::Presentation, prompt};
 use romacs_display_runtime::paint_host::INITIAL_FRAME;
 use romacs_layout_input::FrameSnapshot;
 use std::{cell::RefCell, collections::BTreeMap, rc::Rc, time::Duration};
@@ -248,7 +248,7 @@ pub(super) fn peers_changed(vm: &mut Vm, host: &RefCell<prompt::Shared>) -> bool
 pub(super) fn selected(vm: &mut Vm, paints: Paints<'_>, id: u64, g1: bool, width: u32, height: u32) -> Result<Option<Frame>, String> {
     let current = |vm: &Vm| vm.selected_root_matches(id, width, height);
     if !current(vm) { return Ok(None); }
-    let next = super::frame(vm, g1, width, height);
+    let next = frame(vm, g1, width, height);
     if !current(vm) { return Ok(None); }
     let next = next?;
     crate::title::consider(vm, paints.sender, paints.host);

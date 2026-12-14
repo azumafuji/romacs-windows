@@ -51,7 +51,7 @@ const SUBJECTS: &[&str] = &["/tmp/ffc-none", "/: x", "a-b c", "file.gpg", "foo",
 
 fn first(pattern: &str, subject: &str, lookup: &dyn SyntaxLookup) -> Option<usize> {
     let compiled = regex_compile(pattern, false, false).expect("pattern compiles");
-    re_search(&compiled, subject.as_bytes(), 0, subject.len() as isize, lookup, usize::MAX).map(|(at, _)| at)
+    re_search(&compiled, subject.as_bytes(), 0, subject.len().cast_signed(), lookup, usize::MAX).map(|(at, _)| at)
 }
 
 #[test]

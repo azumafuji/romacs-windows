@@ -37,6 +37,7 @@ mod platform;
 mod quit_wake;
 mod record;
 pub(crate) mod runtime_epoch;
+mod socket;
 mod store;
 mod sys;
 
@@ -60,10 +61,13 @@ pub use env::{
 pub(crate) use env::RUNTIME_EPOCH;
 
 pub use fs::{
-    DirEntry, FsUsage, Ids, Input, Probe, ReadDir, absolute, access, canonicalize, chmod, clone_file, close_file, create_dir, create_dir_all,
-    entry_type, fchown, file_metadata, hard_link, metadata, names_working_directory, open_child_input, open_input, open_output, posix_acl, probe, random_source, read_dir,
-    read_file, read_link, read_to_string, remove_dir, remove_file, rename, rename_noreplace, set_posix_acl, set_times, statvfs, symlink,
-    symlink_metadata, sync_all, sync_dir, temp_file, truncate, write,
+    DirEntry, FsUsage, Ids, Input, Probe, ReadDir, absolute, access, canonicalize, entry_type, file_metadata, metadata,
+    names_working_directory, open_child_input, open_input, posix_acl, probe, random_source, read_dir, read_file,
+    read_link, read_to_string, statvfs, symlink_metadata,
+};
+pub use fs::output::{
+    chmod, clone_file, close_file, create_dir, create_dir_all, fchown, hard_link, open_output, remove_dir, remove_file, rename,
+    rename_noreplace, set_posix_acl, set_times, symlink, sync_all, sync_dir, temp_file, truncate, write,
 };
 #[cfg(target_os = "macos")]
 pub use fs::case_sensitive;
@@ -93,14 +97,17 @@ pub use isolate::{
 
 pub use quit_wake::{QuitWake, forget_quit_wake, made_quit_wake, quit_wake};
 
-pub(crate) use process::LOCAL_SOCKET_PATH_MAX;
 pub use process::{
-    Priority, Processors, accept, account_names, allocate_pty, catch_termination_signals, child, close_standard_stream, command,
-    command_line_max, connect, connect_local, connect_local_nonblocking, connect_nonblocking, current_dir, current_exe, daemon, die_with_parent,
-    egid, error_text, euid, event_line, eventfd, foreign, gid, group_by_gid, group_by_name, keeper_attach, keeper_exec, keeper_heal, keeper_reconnect, kill,
-    listen, listen_local, lookup_addresses, lower_priority, messages_to_stderr, open_tty, os_release, pid, pidfd_open, pipe, processors, resolve,
+    Priority, Processors, account_names, allocate_pty, catch_termination_signals, child, close_standard_stream, command,
+    command_line_max, current_dir, current_exe, daemon, die_with_parent, egid, error_text, euid, event_line, eventfd, foreign, gid,
+    group_by_gid, group_by_name, kill, lower_priority, messages_to_stderr, open_tty, os_release, pid, pidfd_open, pipe, processors,
     set_daemon, set_messages_to_stderr, set_process_name, set_thread_name, set_umask, signal_text, spawn_child, sqlite_open, system_name,
     termination_signal, uid, umask, user_by_name, user_by_uid, with_signals_blocked,
+};
+pub(crate) use socket::LOCAL_SOCKET_PATH_MAX;
+pub use socket::{
+    accept, connect, connect_local, connect_local_nonblocking, connect_nonblocking, keeper_attach, keeper_exec, keeper_heal,
+    keeper_reconnect, listen, listen_local, lookup_addresses, resolve,
 };
 
 #[cfg(target_os = "macos")]

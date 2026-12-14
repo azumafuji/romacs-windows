@@ -1,5 +1,5 @@
 //! GNU syntax.c character-set motion, without syntax-table interpretation.
-use super::*;
+use super::Value;
 
 defsubr! { name = "skip-chars-forward", gnu = "syntax.c:1618", effect = Global,
 fn skip_chars_forward(cx, string: Value; optional limit: Value) {

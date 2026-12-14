@@ -1,5 +1,5 @@
 //! GNU src/keyboard.c and src/macros.c: the command loop, its key reader,
-//! the `read-event' family and keyboard macros.
+//! the `read-event` family and keyboard macros.
 //!
 //! Tier: T2 (PRIMITIVE-DOCTRINE section 3), like prims/minibuf.rs. The
 //! command loop's step (`command_loop_1`), its prologue and the key reader
@@ -14,7 +14,7 @@
 //! first use. This command's keys
 //! (`this-command-keys` and its siblings) are the input stream's. The Rust
 //! half also keeps `recent-keys` recording and `ding`.
-use super::*;
+use super::{Catches, Fault, Guard, Leaf, Next, Protect, Step, Then, Value};
 use crate::known::Known;
 
 /// The Lisp half, evaluated once per VM from the runtime tree, with the
@@ -29,10 +29,10 @@ const LISP_HALF: [&str; 4] = ["vm/hooks.el", "vm/keyboard.el", "vm/surface-event
 pub(crate) fn enter(cx: &mut Leaf<'_>, helper: &str, args: Vec<Value>) -> Next {
     let f = cx.intern(helper);
     if cx.symbol_function(f)? != Value::NIL {
-        return Ok(Step::Call { f, args, then: super::returned, saved: vec![] });
+        return Ok(Step::Call { f, args, then: super::RETURNED, saved: vec![] });
     }
     let saved = std::iter::once(f).chain(args).collect();
-    install(cx, installed, saved)
+    install(cx, INSTALLED, saved)
 }
 
 /// Evaluate the Lisp half, then continue with THEN and SAVED.
@@ -66,11 +66,11 @@ pub(crate) fn is_installed(cx: &mut Leaf<'_>) -> std::result::Result<bool, Fault
 }
 
 /// After the one-time install, enter the helper.
-fn installed(_: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
-    Ok(Step::Call { f: saved[0], args: saved[1..].to_vec(), then: super::returned, saved: vec![] })
-}
+const INSTALLED: Then = |cx, _, saved| {
+    Ok(Step::Call { f: saved[0], args: cx.step_vec(&saved[1..]), then: super::RETURNED, saved: Vec::new() })
+};
 
-/// character.c char_resolve_modifier_mask.
+/// character.c `char_resolve_modifier_mask`.
 pub(crate) fn resolve_modifier_mask(mut c: i64) -> i64 {
     const CHAR_SHIFT: i64 = 0x200_0000;
     const CHAR_CTL: i64 = 0x400_0000;
@@ -80,18 +80,18 @@ pub(crate) fn resolve_modifier_mask(mut c: i64) -> i64 {
     }
     if c & CHAR_SHIFT != 0 {
         let low = c & 0o377;
-        if (b'A' as i64..=b'Z' as i64).contains(&low) {
+        if (i64::from(b'A')..=i64::from(b'Z')).contains(&low) {
             c &= !CHAR_SHIFT;
-        } else if (b'a' as i64..=b'z' as i64).contains(&low) {
-            c = (c & !CHAR_SHIFT) - (b'a' - b'A') as i64;
+        } else if (i64::from(b'a')..=i64::from(b'z')).contains(&low) {
+            c = (c & !CHAR_SHIFT) - i64::from(b'a' - b'A');
         } else if c & !MODIFIER_MASK <= 0x20 {
             c &= !CHAR_SHIFT;
         }
     }
     if c & CHAR_CTL != 0 {
-        if c & 0o377 == b' ' as i64 {
+        if c & 0o377 == i64::from(b' ') {
             c &= !0o177 & !CHAR_CTL;
-        } else if c & 0o377 == b'?' as i64 {
+        } else if c & 0o377 == i64::from(b'?') {
             c = 0o177 | (c & !0o177 & !CHAR_CTL);
         } else if (0o101..=0o132).contains(&(c & 0o137)) || (0o100..=0o137).contains(&(c & 0o177)) {
             c &= 0o37 | (!0o177 & !CHAR_CTL);
@@ -101,17 +101,17 @@ pub(crate) fn resolve_modifier_mask(mut c: i64) -> i64 {
 }
 
 defsubr! { name = "execute-kbd-macro", gnu = "macros.c:276", effect = Global,
-fn execute_kbd_macro(cx, macro_: Value; optional count: Value, loopfunc: Value) -> Step {
+fn execute_kbd_macro(cx, macro_: Value; optional count: Value, loopfunc: Value) -> Next {
     enter(cx, "romacs--execute-kbd-macro", vec![macro_, count, loopfunc])
 }}
 
 defsubr! { name = "recursive-edit", gnu = "keyboard.c:781", effect = Global,
-fn recursive_edit(cx) -> Step { enter(cx, "romacs--recursive-edit", vec![]) }}
+fn recursive_edit(cx) -> Next { enter(cx, "romacs--recursive-edit", vec![]) }}
 
 // command_loop_2 one command at a time, for an embedder's loop (the GUI):
 // `romacs--host-command', which says what ran.
 defsubr! { name = "romacs--run-host-command", gnu = "keyboard.c:1158", effect = Global,
-fn run_host_command(cx) -> Step { host_command(cx) }}
+fn run_host_command(cx) -> Next { host_command(cx) }}
 
 // keyboard.c command_loop_2 one command at a time, for a host whose own loop
 // calls this whenever input waits (the GUI): read one key sequence, from the
@@ -126,7 +126,7 @@ fn run_host_command(cx) -> Step { host_command(cx) }}
 // ERROR nil or the (CONDITION . DATA) signalled.  The host waits for the
 // next input at the top of the loop (`romacs--command-loop-top').
 defsubr! { name = "romacs--host-command", gnu = "keyboard.c:1158", effect = Global,
-fn host_command_subr(cx) -> Step { host_command(cx) }}
+fn host_command_subr(cx) -> Next { host_command(cx) }}
 
 /// `romacs--host-command`, the Lisp half installed first: its handler and
 /// its report are the half's.
@@ -194,28 +194,28 @@ fn host_finish(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
 // keys it queued: `romacs--transport-command' of the Lisp half, which ends
 // input at once where a read finds the queues empty.
 defsubr! { name = "romacs--run-transport-command", gnu = "romacs:keyboard", effect = Global,
-fn run_transport_command(cx) -> Step { enter(cx, "romacs--transport-command", vec![]) }}
+fn run_transport_command(cx) -> Next { enter(cx, "romacs--transport-command", vec![]) }}
 
 // read_char's special events (focus-in, focus-out), for an embedder's loop:
 // `romacs--special-event' of the Lisp half runs the event's binding.
 defsubr! { name = "romacs--run-special-event", gnu = "keyboard.c:3113", effect = Global,
-fn run_special_event(cx, event: Value) -> Step { enter(cx, "romacs--special-event", vec![event]) }}
+fn run_special_event(cx, event: Value) -> Next { enter(cx, "romacs--special-event", vec![event]) }}
 
 // cmd_error's default report: `romacs--command-error-default-function' of
 // the Lisp half.
 defsubr! { name = "command-error-default-function", gnu = "keyboard.c:1049", effect = Global,
-fn command_error_default_function(cx, data: Value, context: Value, signal: Value) -> Step {
+fn command_error_default_function(cx, data: Value, context: Value, signal: Value) -> Next {
     enter(cx, "romacs--command-error-default-function", vec![data, context, signal])
 }}
 
 defsubr! { name = "top-level", gnu = "keyboard.c:1199", effect = Global,
-fn top_level(cx) -> Step { enter(cx, "romacs--top-level", vec![]) }}
+fn top_level(cx) -> Next { enter(cx, "romacs--top-level", vec![]) }}
 
 defsubr! { name = "exit-recursive-edit", gnu = "keyboard.c:1223", effect = Global,
-fn exit_recursive_edit(cx) -> Step { enter(cx, "romacs--exit-recursive-edit", vec![Value::NIL]) }}
+fn exit_recursive_edit(cx) -> Next { enter(cx, "romacs--exit-recursive-edit", vec![Value::NIL]) }}
 
 defsubr! { name = "abort-recursive-edit", gnu = "keyboard.c:1234", effect = Global,
-fn abort_recursive_edit(cx) -> Step { enter(cx, "romacs--exit-recursive-edit", vec![Value::TRUE]) }}
+fn abort_recursive_edit(cx) -> Next { enter(cx, "romacs--exit-recursive-edit", vec![Value::TRUE]) }}
 
 // Fread_key_sequence: the keys read (crate::command_loop), as
 // make_event_array gives them. DISABLE-TEXT-CONVERSION has no Romacs meaning.
@@ -234,7 +234,7 @@ fn read_key_sequence_vector(call, prompt: Value; optional continue_echo: Value, 
 // One pass of keyboard.c command_loop_1 (crate::command_loop, step.rs):
 // the keys read, or nil at the end of an executing keyboard macro.
 defsubr! { name = "romacs--command-loop-step", gnu = "keyboard.c:1318", effect = Global,
-fn command_loop_step(cx) -> Step { crate::command_loop::command_loop_step(cx) }}
+fn command_loop_step(cx) -> Next { crate::command_loop::command_loop_step(cx) }}
 
 // Internal: the command loop step's read of a key sequence, a reader
 // (crate::command_loop, step.rs). Value: the keys, or nil.
@@ -244,7 +244,7 @@ fn command_loop_read(call) -> Reader { crate::command_loop::command_loop_read(ca
 // Internal: the step's command's turn's body, from `this-command' to the
 // macro's keys (crate::command_loop, step.rs). Value: nil.
 defsubr! { name = "romacs--command-turn", gnu = "romacs:keyboard", effect = Global,
-fn command_turn(cx, command: Value, buffer: Value, tick: Value) -> Step { crate::command_loop::command_turn(cx, command, buffer, tick) }}
+fn command_turn(cx, command: Value, buffer: Value, tick: Value) -> Next { crate::command_loop::command_turn(cx, command, buffer, tick) }}
 
 // command_loop_1's top, which a host runs after each command: no command
 // running, the selected window's buffer current. Value: nil.
@@ -275,7 +275,7 @@ fn input_stream_open(cx) {
 // world is built.
 defsubr! { name = "romacs--input-stream-select", gnu = "romacs:input-stream", effect = Global,
 fn input_stream_select(cx, id: Value) {
-    let n = id.integer_value().and_then(|n| usize::try_from(n).ok()).ok_or_else(|| Fault::Wrong("natnump", id))?;
+    let n = id.index_value().ok_or_else(|| Fault::Wrong("natnump", id))?;
     Value::integer(i64::try_from(cx.input_stream_select(n)?).unwrap_or(i64::MAX)).map_err(Fault::Error)
 }}
 
@@ -287,12 +287,12 @@ fn command_loop_prologue(cx, entry: Value) -> Step { crate::command_loop::comman
 // Internal: the prologue turn's body (crate::command_loop, turn.rs).
 // Value: nil.
 defsubr! { name = "romacs--command-loop-recover", gnu = "romacs:keyboard", effect = Global,
-fn command_loop_recover(cx, entry: Value) -> Step { crate::command_loop::command_loop_recover(cx, entry) }}
+fn command_loop_recover(cx, entry: Value) -> Next { crate::command_loop::command_loop_recover(cx, entry) }}
 
 // keyboard.c command_loop at depth 0, which batch startup enters after a
 // throw to `top-level' (src/batch.rs): command_loop_2 reporting errors.
 defsubr! { name = "romacs--run-command-loop", gnu = "keyboard.c:1113", effect = Global,
-fn run_command_loop(cx) -> Step { enter(cx, "romacs--command-loop-2", vec![Value::TRUE]) }}
+fn run_command_loop(cx) -> Next { enter(cx, "romacs--command-loop-2", vec![Value::TRUE]) }}
 
 // The command loop's own read, also the corpus's (keyseq.rs):
 // the keys, or nil at the end of an executing macro, with the binding in
@@ -337,13 +337,14 @@ fn read_char_exclusive(call; optional prompt: Value, inherit_input_method: Value
 
 pub(crate) const CHAR_META: i64 = 0x800_0000;
 
-/// alloc.c make_event_array: a unibyte string when every event is a
+/// alloc.c `make_event_array`: a unibyte string when every event is a
 /// character that fits after discarding the meta bit (which moves to 0x80),
 /// else a vector.
 pub(crate) fn event_array(cx: &mut Leaf<'_>, events: &[Value]) -> Value {
     let bytes: Option<Vec<u8>> = events.iter().map(|e| {
         let c = e.integer_value()?;
-        (c & (CHAR_META - 1) < 0o200).then_some((c as u8 & 0x7f) | if c & CHAR_META != 0 { 0x80 } else { 0 })
+        let base = u8::try_from(c & (CHAR_META - 1)).ok()?;
+        base.is_ascii().then_some(base | if c & CHAR_META != 0 { 0x80 } else { 0 })
     }).collect();
     match bytes {
         Some(bytes) => cx.make_string(bytes, false),
@@ -354,13 +355,13 @@ pub(crate) fn event_array(cx: &mut Leaf<'_>, events: &[Value]) -> Value {
 // keyboard.c record_char: the Lisp half records each event read, and the
 // command loop each command as (nil . COMMAND).
 defsubr! { name = "romacs--record-input", gnu = "keyboard.c:3476", effect = Global,
-fn record_input(cx, event: Value; optional command: Value) {
+fn record_input(cx, event: Value; optional command: Value) -> Value {
     cx.record_recent_key(event, command != Value::NIL);
-    Ok(Value::NIL)
+    Value::NIL
 }}
 
 defsubr! { name = "ding", gnu = "dispnew.c:6854", effect = Global,
-fn ding(cx; optional arg: Value) -> Step {
+fn ding(cx; optional arg: Value) -> Next {
     // dispnew.c Fding and bitch_at_user: batch writes BEL to stdout. A
     // display with a keyboard macro running ends the macro with a
     // `user-error', unless ARG.
@@ -384,17 +385,13 @@ fn ding(cx; optional arg: Value) -> Step {
     if f == Value::NIL {
         return Ok(Step::Done(Value::NIL));
     }
-    Ok(Step::Call { f, args: vec![], then: done_nil, saved: vec![] })
+    Ok(Step::Call { f, args: vec![], then: super::RETURN_NIL, saved: vec![] })
 }}
-
-fn done_nil(_: &mut Leaf<'_>, _: Value, _: &[Value]) -> Next {
-    Ok(Step::Done(Value::NIL))
-}
 
 // Drain queued host input, then let the Lisp half end any macro being
 // defined and drop `unread-command-events'.
 defsubr! { name = "discard-input", gnu = "keyboard.c:12400", effect = Global,
-fn discard_input(cx) -> Step {
+fn discard_input(cx) -> Next {
     cx.discard_host_input();
     enter(cx, "romacs--discard-input", vec![])
 }}
@@ -402,35 +399,35 @@ fn discard_input(cx) -> Step {
 // macros.c: defining a keyboard macro, whose events read_char stores
 // (lisp/vm/keyboard.el `romacs--store-kbd-macro-char').
 defsubr! { name = "start-kbd-macro", gnu = "macros.c:43", effect = Global,
-fn start_kbd_macro(cx, append: Value; optional no_exec: Value) -> Step {
+fn start_kbd_macro(cx, append: Value; optional no_exec: Value) -> Next {
     enter(cx, "romacs--start-kbd-macro", vec![append, no_exec])
 }}
 
 defsubr! { name = "end-kbd-macro", gnu = "macros.c:137", effect = Global,
-fn end_kbd_macro(cx; optional repeat: Value, loopfunc: Value) -> Step {
+fn end_kbd_macro(cx; optional repeat: Value, loopfunc: Value) -> Next {
     enter(cx, "romacs--end-kbd-macro-command", vec![repeat, loopfunc])
 }}
 
 defsubr! { name = "call-last-kbd-macro", gnu = "macros.c:228", effect = Global,
-fn call_last_kbd_macro(cx; optional prefix: Value, loopfunc: Value) -> Step {
+fn call_last_kbd_macro(cx; optional prefix: Value, loopfunc: Value) -> Next {
     enter(cx, "romacs--call-last-kbd-macro", vec![prefix, loopfunc])
 }}
 
 defsubr! { name = "store-kbd-macro-event", gnu = "macros.c:219", effect = Global,
-fn store_kbd_macro_event(cx, event: Value) -> Step {
+fn store_kbd_macro_event(cx, event: Value) -> Next {
     enter(cx, "romacs--store-kbd-macro-char", vec![event])
 }}
 
 defsubr! { name = "cancel-kbd-macro-events", gnu = "macros.c:210", effect = Global,
-fn cancel_kbd_macro_events(cx) -> Step { enter(cx, "romacs--cancel-kbd-macro-events", vec![]) }}
+fn cancel_kbd_macro_events(cx) -> Next { enter(cx, "romacs--cancel-kbd-macro-events", vec![]) }}
 
 // kbd_buffer_get_event's USER_SIGNAL_EVENT: a pending SIGUSR1 or SIGUSR2
 // as the event read_char reads next, or nil. One `debug-on-event' names is
 // no event: as GNU's handle_user_signal does, it sets `quit-flag' with
 // `debug-on-quit', so the read returns the quit into the debugger.
 defsubr! { name = "romacs--take-user-signal", gnu = "keyboard.c:8561", effect = Global,
-fn take_user_signal(cx) {
-    Ok(user_signal(cx))
+fn take_user_signal(cx) -> Value {
+    user_signal(cx)
 }}
 
 /// `romacs--take-user-signal`'s answer, for the host wait's rounds too.
@@ -444,7 +441,7 @@ pub(crate) fn user_signal(cx: &mut Leaf<'_>) -> Value {
 }
 
 defsubr! { name = "input-pending-p", gnu = "keyboard.c:12076", effect = Global,
-fn input_pending_p(cx; optional check_timers: Value) -> Step {
+fn input_pending_p(cx; optional check_timers: Value) -> Next {
     // Requeued input first; else, with CHECK-TIMERS, the ripe timers run
     // (readable_events' READABLE_EVENTS_DO_TIMERS_NOW), then the host's
     // input is looked at, with what the timers requeued.
@@ -487,10 +484,10 @@ fn current_input_mode(cx) {
 }}
 
 defsubr! { name = "set-input-meta-mode", gnu = "keyboard.c:12852", effect = Reads,
-fn set_input_meta_mode(_cx, meta: Value; optional terminal: Value) {
+fn set_input_meta_mode(_cx, meta: Value; optional terminal: Value) -> Value {
     // decode_tty_terminal finds no tty in Romacs, so nothing changes.
     let _ = (meta, terminal);
-    Ok(Value::NIL)
+    Value::NIL
 }}
 
 // keyboard.c parse_modifiers: parse SYMBOL's name once, caching

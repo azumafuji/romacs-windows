@@ -160,8 +160,8 @@ mod gui_probe;
 const PANE_HEADER_LISP: [&str; 5] = ["lisp/ui/romacs-layer.el", "lisp/ui/romacs-chrome.el", "lisp/ui/romacs-icons.el",
                                      "lisp/ui/romacs-theme.el", "lisp/ui/romacs-pane-header.el"];
 
-/// Romacs's pane header runs zero `:eval' forms per redisplay over a file
-/// buffer, with `vc-mode', with an active region, and in `flymake-mode'
+/// Romacs's pane header runs zero `:eval` forms per redisplay over a file
+/// buffer, with `vc-mode`, with an active region, and in `flymake-mode`
 /// with three diagnostics.
 #[test]
 fn romacs_pane_header_enters_the_evaluator_only_where_due() {
@@ -217,7 +217,7 @@ fn romacs_pane_header_enters_the_evaluator_only_where_due() {
 
 /// lisp/ui/romacs-pane-header.el's own tests (tests/romacs-pane-header-test.el):
 /// segments refreshed by their hooks, the installed format's components,
-/// and the ownership of `mode-line-format', in a session with GNU's Lisp.
+/// and the ownership of `mode-line-format`, in a session with GNU's Lisp.
 #[test]
 fn romacs_pane_header_lisp_tests_pass() {
     let mut vm = gui_probe::gnu_session();

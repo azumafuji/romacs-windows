@@ -3,6 +3,7 @@
 //! operation runs before the third argument is evaluated, so a marker it
 //! reads and the first signal are byte-compiled GNU's.
 use romacs_vm::Vm;
+include!("support/eval.rs");
 
 #[test]
 fn three_argument_arithmetic_matches_compiled_gnu() {
@@ -24,6 +25,6 @@ fn three_argument_arithmetic_matches_compiled_gnu() {
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     let expected = String::from_utf8(output.stdout).unwrap();
     let mut vm = Vm::new();
-    let actual = vm.eval_source(case).and_then(|v| v.display());
+    let actual = eval_display(&mut vm, case);
     assert_eq!(actual.as_deref(), Ok(expected.as_str()));
 }

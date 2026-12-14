@@ -4,7 +4,7 @@
 //!
 //! GNU has no counterpart.
 
-use crate::engine::dfa::class::{CharClasses, Facts, TooManyClasses, UNKNOWN_CLASS};
+use crate::engine::dfa::class::{CharClasses, Facts, UNKNOWN_CLASS};
 use crate::engine::dfa::filter::first_step_enabled;
 use crate::engine::dfa::nfa::{Assertions, ClosureScratch, KernelItem, Nfa, Place, kernel_item};
 use crate::engine::pattern::CompiledPattern;
@@ -121,6 +121,21 @@ pub struct ExistenceDfa {
     pub(crate) gave_up: Option<DfaGaveUp>,
 }
 
+/// Current position in a candidate and the transition row reached there.
+struct Cursor {
+    start: usize,
+    d: usize,
+    row: u32,
+    /// Point, if an uncached `\=` test remains ahead.
+    special: usize,
+}
+
+impl Cursor {
+    fn consumed(&self) -> usize {
+        self.d - self.start
+    }
+}
+
 impl ExistenceDfa {
     pub fn new(nfa: Nfa) -> Self {
         let mask = nfa.fact_mask();
@@ -214,7 +229,7 @@ impl ExistenceDfa {
     /// Widen the rows when the classes outgrow them (all transitions are
     /// dropped: they are relearned lazily).
     fn fit_classes(&mut self) {
-        let classes = self.classes.len();
+        let classes = self.classes.class_count();
         if classes <= self.stride() {
             return;
         }
@@ -241,7 +256,8 @@ impl ExistenceDfa {
         if let Some(&index) = self.state_ids.get(&key) {
             return self.row_of(index);
         }
-        let index = self.states.len() as u32;
+        let index = u32::try_from(self.states.len())
+            .expect("the hard memory cap permits fewer than 2^32 DFA rows");
         self.memory += key.kernel.len() * 4 + 48 + self.stride() * 4;
         self.states.push(key.clone());
         self.accepts_at_end.push(END_UNKNOWN);
@@ -408,7 +424,6 @@ impl ExistenceDfa {
     /// with the search context before calling this helper. A context change
     /// clears those maps; the context-independent transitions remain valid.
     #[inline]
-    #[allow(clippy::too_many_arguments)]
     pub fn cached_prefix_rejection(
         &self,
         text: &[u8],
@@ -453,12 +468,7 @@ impl ExistenceDfa {
             if class == UNKNOWN_CLASS {
                 return None;
             }
-            let at = row as usize + class as usize;
-            debug_assert!(at < self.trans.len());
-            // SAFETY: as in `run`, cached rows have a complete stride and
-            // known byte classes are below that stride. This path mutates
-            // neither rows nor classes.
-            let next = unsafe { *self.trans.get_unchecked(at) };
+            let next = self.cached(row, class);
             if next == DEAD {
                 return Some(d - p);
             }
@@ -473,13 +483,7 @@ impl ExistenceDfa {
 
     /// The one-step subset is kept explicit in the cache guard tests.
     #[cfg(test)]
-    pub fn cached_first_step_dead(
-        &self,
-        text: &[u8],
-        p: usize,
-        stop: usize,
-        point: usize,
-    ) -> bool {
+    pub fn cached_first_step_dead(&self, text: &[u8], p: usize, stop: usize, point: usize) -> bool {
         self.cached_prefix_rejection(text, p, stop, point, 1) == Some(0)
     }
 
@@ -498,10 +502,41 @@ impl ExistenceDfa {
         Facts(facts.bits() & self.prev_mask.bits())
     }
 
-    /// The decision at one candidate: the start state, then the cached loop,
-    /// which settles most rejections by itself (a cached dead transition);
-    /// everything else resumes out of line.
-    #[inline(always)]
+    /// One transition in a live row for a known byte class.
+    #[inline]
+    fn cached(&self, row: u32, class: u8) -> u32 {
+        let at = row as usize + usize::from(class);
+        debug_assert!(at < self.trans.len());
+        // UNSAFE(dispatch): this lookup runs for every cached byte.
+        // SAFETY: every live row has a complete stride in trans and every
+        // known byte class is smaller than the stride. fit_classes runs
+        // after interning a class, before resuming the cached loop.
+        unsafe { *self.trans.get_unchecked(at) }
+    }
+
+    /// Take cached single-byte transitions up to a limit. Leave the
+    /// cursor on the first byte requiring a decision or a new transition.
+    #[inline]
+    fn cached_chunk(&self, window: &[u8], cursor: &mut Cursor) -> u32 {
+        let stride = 1u32 << self.stride_shift;
+        while cursor.d < window.len() {
+            let class = self.classes.byte_class[usize::from(window[cursor.d])];
+            if class == UNKNOWN_CLASS {
+                break;
+            }
+            let next = self.cached(cursor.row, class);
+            if next < stride {
+                return next;
+            }
+            cursor.row = next;
+            cursor.d += 1;
+        }
+        UNKNOWN
+    }
+
+    /// Most candidates end at a cached dead transition. New classes,
+    /// point, end tests and quit polls resume out of line.
+    #[inline]
     fn run(
         &mut self,
         pattern: &CompiledPattern,
@@ -514,172 +549,134 @@ impl ExistenceDfa {
         if p > stop {
             return Exists::No { consumed: 0 };
         }
-        // A candidate that would read at or past the read limit (a tentative
-        // horizon) is left to the matcher, which reports the horizon.
         let read_limit = self.search.read_limit;
         if p >= read_limit {
             self.counters.horizon_unknown += 1;
             return Exists::Unknown;
         }
-        let mut row = self.start_row(self.prev_facts(text, p));
-        // `\=` holds at point only: that position's closure is never cached.
-        let special = if self.has_at_dot && point >= p {
-            point
-        } else {
-            usize::MAX
+        let mut cursor = Cursor {
+            start: p,
+            d: p,
+            row: self.start_row(self.prev_facts(text, p)),
+            special: if self.has_at_dot && point >= p {
+                point
+            } else {
+                usize::MAX
+            },
         };
-        let limit = stop.min(special).min(read_limit);
-        let chunk = limit.min(p.saturating_add(QUIT_POLL_BYTES));
-        let mut d = p;
-        let stride = 1u32 << self.stride_shift;
-        let mut next = stride;
-        {
-            let byte_class = &self.classes.byte_class;
-            let trans = &self.trans[..];
-            let window = &text[..chunk];
-            while d < window.len() {
-                let class = byte_class[window[d] as usize];
-                if class == UNKNOWN_CLASS {
-                    next = UNKNOWN;
-                    break;
-                }
-                let at = row as usize + class as usize;
-                debug_assert!(at < trans.len());
-                // SAFETY: `row` is the row of a live state (every row is
-                // `stride` entries of `trans`) and a class in the byte table
-                // is below `classes.len() <= stride` (`fit_classes` runs after
-                // every new class).
-                next = unsafe { *trans.get_unchecked(at) };
-                if next < stride {
-                    break;
-                }
-                row = next;
-                d += 1;
-            }
+        let chunk = stop
+            .min(cursor.special)
+            .min(read_limit)
+            .min(p.saturating_add(QUIT_POLL_BYTES));
+        let next = self.cached_chunk(&text[..chunk], &mut cursor);
+        if matches!(next, DEAD | MATCH) {
+            return self.terminal(next, cursor.consumed());
         }
-        // A cached dead or accepting transition at `d` (a plain position
-        // short of every special one) is the answer the slow path would
-        // compute there.
-        match next {
-            DEAD => {
-                self.counters.bytes += (d - p) as u64;
-                Exists::No { consumed: d - p }
-            }
-            MATCH => {
-                self.counters.bytes += (d - p) as u64;
-                Exists::Yes
-            }
-            _ => self.resume(pattern, text, p, d, row, stop, point, special),
+        self.resume(pattern, text, cursor, stop, point)
+    }
+
+    #[inline]
+    fn terminal(&mut self, next: u32, consumed: usize) -> Exists {
+        self.counters.bytes += consumed as u64;
+        if next == MATCH {
+            Exists::Yes
+        } else {
+            Exists::No { consumed }
         }
     }
 
-    /// The rest of a candidate the cached loop could not settle: new
-    /// classes and transitions, point, the stop, quit polls.
     #[inline(never)]
-    #[allow(clippy::too_many_arguments)]
     fn resume(
         &mut self,
         pattern: &CompiledPattern,
         text: &[u8],
-        p: usize,
-        mut d: usize,
-        mut row: u32,
+        mut cursor: Cursor,
         stop: usize,
         point: usize,
-        mut special: usize,
     ) -> Exists {
-        let search = self.search;
-        let place = |d: usize| Place { text, d, point };
-        let mut polled = d - p;
+        let mut polled = cursor.consumed();
         loop {
-            // The cached loop: single-byte characters with a known class and
-            // a cached live transition, in chunks between quit polls.
-            let limit = stop.min(special).min(search.read_limit);
-            let chunk = limit.min(d.saturating_add(QUIT_POLL_BYTES));
-            let start = d;
-            {
-                let byte_class = &self.classes.byte_class;
-                let trans = &self.trans[..];
-                let stride = 1u32 << self.stride_shift;
-                let window = &text[..chunk];
-                while d < window.len() {
-                    let class = byte_class[window[d] as usize];
-                    if class == UNKNOWN_CLASS {
-                        break;
-                    }
-                    let at = row as usize + class as usize;
-                    debug_assert!(at < trans.len());
-                    // SAFETY: as in `run`.
-                    let next = unsafe { *trans.get_unchecked(at) };
-                    if next < stride {
-                        break;
-                    }
-                    row = next;
-                    d += 1;
-                }
-            }
-            polled += d - start;
+            let limit = stop.min(cursor.special).min(self.search.read_limit);
+            let start = cursor.d;
+            let chunk = limit.min(start.saturating_add(QUIT_POLL_BYTES));
+            self.cached_chunk(&text[..chunk], &mut cursor);
+            polled += cursor.d - start;
             if polled >= QUIT_POLL_BYTES {
                 polled = 0;
                 if crate::host::quit_pending() {
                     return Exists::Unknown;
                 }
             }
-            if d >= search.read_limit {
-                self.counters.bytes += (d - p) as u64;
+            if cursor.d >= self.search.read_limit {
+                self.counters.bytes += cursor.consumed() as u64;
                 self.counters.horizon_unknown += 1;
                 return Exists::Unknown;
             }
-            if d >= stop {
-                self.counters.bytes += (d - p) as u64;
-                return if self.accepts_at(row, &place(d)) {
-                    Exists::Yes
+            let place = Place {
+                text,
+                d: cursor.d,
+                point,
+            };
+            if cursor.d >= stop {
+                let next = if self.accepts_at(cursor.row, &place) {
+                    MATCH
                 } else {
-                    Exists::No { consumed: d - p }
+                    DEAD
                 };
+                return self.terminal(next, cursor.consumed());
             }
-            if d == chunk && d < limit {
+            if cursor.d == chunk && cursor.d < limit {
                 continue;
             }
-            // One character the cached loop could not take.
-            let row_index = self.index_of(row);
-            let (class, len) = match self.classes.class_at(&self.nfa, pattern, text, d) {
-                Ok(found) => found,
-                Err(TooManyClasses) => {
-                    self.gave_up = Some(DfaGaveUp::TooManyClasses);
-                    return Exists::Unknown;
-                }
-            };
-            if search.horizon && d + len >= stop {
-                self.counters.horizon_unknown += 1;
-                return Exists::Unknown;
-            }
-            self.fit_classes();
-            row = self.row_of(row_index);
-            let next = if d == special {
-                special = usize::MAX;
-                self.special_transition(row, class, &place(d))
-            } else {
-                match self.trans[row as usize + class as usize] {
-                    UNKNOWN => self.transition(row, class, &place(d), true),
-                    cached => cached,
-                }
-            };
-            match next {
-                MATCH => { self.counters.bytes += (d - p) as u64; return Exists::Yes; }
-                DEAD => { self.counters.bytes += (d - p) as u64; return Exists::No { consumed: d - p }; }
-                live => {
-                    if d + len > stop {
-                        self.counters.bytes += (d + len - p) as u64;
-                        return Exists::No { consumed: d + len - p };
-                    }
-                    row = live;
-                    d += len;
-                }
+            if let Some(verdict) = self.step(pattern, &mut cursor, &place, stop) {
+                return verdict;
             }
             if self.memory > MEMORY_HARD_CAP {
                 return Exists::Unknown;
             }
         }
+    }
+
+    /// Resolve a byte the cached loop could not take. Adding a character
+    /// class may change the row stride, so retain the state index across it.
+    fn step(
+        &mut self,
+        pattern: &CompiledPattern,
+        cursor: &mut Cursor,
+        place: &Place<'_>,
+        stop: usize,
+    ) -> Option<Exists> {
+        let index = self.index_of(cursor.row);
+        let Ok((class, len)) = self
+            .classes
+            .class_at(&self.nfa, pattern, place.text, cursor.d)
+        else {
+            self.gave_up = Some(DfaGaveUp::TooManyClasses);
+            return Some(Exists::Unknown);
+        };
+        if self.search.horizon && cursor.d + len >= stop {
+            self.counters.horizon_unknown += 1;
+            return Some(Exists::Unknown);
+        }
+        self.fit_classes();
+        let row = self.row_of(index);
+        let next = if cursor.d == cursor.special {
+            cursor.special = usize::MAX;
+            self.special_transition(row, class, place)
+        } else {
+            match self.trans[row as usize + usize::from(class)] {
+                UNKNOWN => self.transition(row, class, place, true),
+                cached => cached,
+            }
+        };
+        if matches!(next, MATCH | DEAD) {
+            return Some(self.terminal(next, cursor.consumed()));
+        }
+        cursor.d += len;
+        if cursor.d > stop {
+            return Some(self.terminal(DEAD, cursor.consumed()));
+        }
+        cursor.row = next;
+        None
     }
 }

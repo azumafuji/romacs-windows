@@ -535,7 +535,7 @@ fn g3a_publishing_one_window_does_not_repaint_another() {
 /// `window.c:5611-5612`, `n->left_margin_cols = r->left_margin_cols` and the
 /// right margin beside it, in the `if (!dead)` block that carries over the
 /// reference window's "special geometry settings". Romacs's split copied x, y,
-/// width, height and new_pixel but left the child's margins at their zero
+/// width, height and `new_pixel` but left the child's margins at their zero
 /// defaults, so the child silently rendered a wider body than GNU would give
 /// it.
 ///
@@ -792,7 +792,7 @@ fn g3a_vscroll_is_owned_by_each_window_not_shared_across_the_frame() {
 /// GNU redisplay's shortcut for a window nothing it shows changed in: a
 /// redisplay where only its cursor was turned off, or its point moved within
 /// the rows the last layout showed, keeps its text, faces and start, walks
-/// and fontifies no text (try_cursor_movement), and evaluates only its mode
+/// and fontifies no text (`try_cursor_movement`), and evaluates only its mode
 /// line; an edit or an overlay change redisplays it fully.
 #[test]
 fn unchanged_windows_redisplay_only_their_cursor_and_mode_line() {
@@ -854,7 +854,7 @@ fn unchanged_windows_redisplay_only_their_cursor_and_mode_line() {
     assert_eq!(counts(&mut vm).0, walks, "and then nothing changed");
 }
 
-/// A mode line whose `:eval' collects during a redisplay that reuses the
+/// A mode line whose `:eval` collects during a redisplay that reuses the
 /// window's snapshot moves the window: the redisplay goes on with the
 /// window's traced handle, not the one it read before the Lisp ran.
 #[test]
@@ -941,16 +941,16 @@ fn a_remapping_added_after_a_paint_makes_a_band_new() {
 }
 
 /// A face in a window's band takes what it leaves unset from the band's
-/// face, not from `default' (xdisp.c face_at_string_position).
+/// face, not from `default` (xdisp.c `face_at_string_position`).
 #[test]
 fn a_face_in_a_band_takes_what_it_leaves_from_the_band() {
     let mut vm = Vm::new();
     vm.set_gc_stress(0);
     vm.set_frame_geometry(800, 600, 24, 12).unwrap();
-    run(&mut vm, r##"(progn (defface band-weight '((t :weight bold)) "w")
+    run(&mut vm, r#"(progn (defface band-weight '((t :weight bold)) "w")
                            (set-buffer (get-buffer-create "faces")) (insert "text")
                            (set-window-buffer nil (current-buffer))
-                           (setq mode-line-format (list (propertize "m" 'face 'band-weight))))"##);
+                           (setq mode-line-format (list (propertize "m" 'face 'band-weight))))"#);
     let shown = vm.frame_snapshot(800, 600).unwrap().windows[0].snapshot.clone();
     let band = shown.mode_line.as_ref().expect("the band is shown");
     let face = &shown.faces[band.face_runs[0].face.0 as usize];
@@ -965,9 +965,9 @@ fn a_run_in_default_over_a_band_follows_its_remapping() {
     let mut vm = Vm::new();
     vm.set_gc_stress(0);
     vm.set_frame_geometry(800, 600, 24, 12).unwrap();
-    run(&mut vm, r##"(progn (set-buffer (get-buffer-create "faces")) (insert "text")
+    run(&mut vm, r#"(progn (set-buffer (get-buffer-create "faces")) (insert "text")
                            (set-window-buffer nil (current-buffer))
-                           (setq mode-line-format (list (propertize "m" 'face 'default))))"##);
+                           (setq mode-line-format (list (propertize "m" 'face 'default))))"#);
     let run_face = |vm: &mut Vm| {
         let shown = vm.frame_snapshot(800, 600).unwrap().windows[0].snapshot.clone();
         let band = shown.mode_line.as_ref().expect("the band is shown");
@@ -976,14 +976,14 @@ fn a_run_in_default_over_a_band_follows_its_remapping() {
     };
     let (whole, band, _) = run_face(&mut vm);
     assert_ne!(whole, band, "unremapped, `default' sets its background");
-    run(&mut vm, r##"(set (make-local-variable 'face-remapping-alist) '((default (:weight bold))))"##);
+    run(&mut vm, r"(set (make-local-variable 'face-remapping-alist) '((default (:weight bold))))");
     let (remapped, band, weight) = run_face(&mut vm);
     assert_eq!(remapped, band, "remapped to a weight alone, the band's background stays");
     assert_eq!(weight, 700);
 }
 
-/// A face that sets nothing merges nothing (xfaces.c merge_named_face): in
-/// a band its text keeps the band's face, not `default''s, and in a window
+/// A face that sets nothing merges nothing (xfaces.c `merge_named_face`): in
+/// a band its text keeps the band's face, not `default`'s, and in a window
 /// it stays on the window's own default row.
 #[test]
 fn a_face_that_sets_nothing_leaves_the_face_under_it_showing() {
@@ -1005,8 +1005,8 @@ fn a_face_that_sets_nothing_leaves_the_face_under_it_showing() {
 
 /// The header line takes the mode line's shortcut: a redisplay that keeps
 /// a window's text, faces and start evaluates its header line again, as
-/// display_mode_lines builds both bands; a header line the window starts
-/// to want (its `header-line-format' parameter) takes rows from the text,
+/// `display_mode_lines` builds both bands; a header line the window starts
+/// to want (its `header-line-format` parameter) takes rows from the text,
 /// so it redisplays the window fully.
 #[test]
 fn unchanged_windows_redisplay_their_header_line_too() {
@@ -1052,12 +1052,12 @@ fn unchanged_windows_redisplay_their_header_line_too() {
 /// whole rows.
 fn whole(snapshot: &romacs_layout_input::WindowSnapshot) -> crate::WindowEnd {
     let len = snapshot.text.utf8.len();
-    crate::WindowEnd { id: snapshot.id, end: len, visible_end: len + 1, body_height: snapshot.height as f32, rows: vec![], origin_y: 0.0, point: None }
+    crate::WindowEnd { id: snapshot.id, end: len, visible_end: len + 1, body_height: romacs_display_protocol::px::of(snapshot.height), rows: vec![], origin_y: 0.0, point: None }
 }
 
 /// Overlay calls that change nothing a window may show leave its record
-/// standing, as GNU's buffer.c calls no modify_overlay for them: deleting
-/// a detached overlay, and `overlay-put' of a value `eq' to the one there.
+/// standing, as GNU's buffer.c calls no `modify_overlay` for them: deleting
+/// a detached overlay, and `overlay-put` of a value `eq` to the one there.
 /// A real change still redisplays fully, and so does a new overlay, which
 /// GNU leaves alone while it has no property: it ranks the others' faces
 /// where it overlaps them (`overlay_order::compare_overlays`).
@@ -1092,8 +1092,8 @@ fn overlay_calls_that_change_nothing_keep_the_window() {
     assert!(walks(&mut vm) > before);
 }
 
-/// A buffer's `cursor-type' nil means no cursor (xdisp.c
-/// get_window_cursor_type: NO_CURSOR, selected or not), whichever way
+/// A buffer's `cursor-type` nil means no cursor (xdisp.c
+/// `get_window_cursor_type`: `NO_CURSOR`, selected or not), whichever way
 /// redisplay comes: a full one, or one that reuses the window's rows.
 #[test]
 fn a_buffers_nil_cursor_type_shows_no_cursor() {
@@ -1118,10 +1118,10 @@ fn a_buffers_nil_cursor_type_shows_no_cursor() {
     assert!(!none(&mut vm), "back to the default");
 }
 
-/// Each `cursor-type' form names its kind as GNU's
-/// get_specified_cursor_type does, `t' taking the frame's `cursor-type'
-/// parameter, and `cursor-in-non-selected-windows' decides the kind a
-/// window shows unselected (get_window_cursor_type).
+/// Each `cursor-type` form names its kind as GNU's
+/// `get_specified_cursor_type` does, `t` taking the frame's `cursor-type`
+/// parameter, and `cursor-in-non-selected-windows` decides the kind a
+/// window shows unselected (`get_window_cursor_type`).
 #[test]
 fn cursor_type_names_the_cursor_as_gnu_does() {
     use romacs_layout_input::{CursorKind, CursorKinds};

@@ -114,13 +114,9 @@ pub fn load_files_in_dir(conn: &Connection, dir: &Path) -> Result<FxHashSet<Stri
 #[must_use]
 pub fn content_message_id(bytes: &[u8]) -> String {
     use sha1::Digest;
-    use std::fmt::Write;
-    let digest = sha1::Sha1::digest(bytes);
     let mut id = String::with_capacity(13 + 40);
     id.push_str("notmuch-sha1-");
-    for b in digest {
-        let _ = write!(id, "{b:02x}");
-    }
+    data_encoding::HEXLOWER.encode_append(&sha1::Sha1::digest(bytes), &mut id);
     id
 }
 

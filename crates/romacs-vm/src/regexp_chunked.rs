@@ -1,6 +1,6 @@
 //! Bounded-horizon regex search and match directly over `romacs_store::Text`
 //! chunks, eliminating the duplicate `SearchView`/`GapText` buffer copy.
-use crate::regexp::SEARCH_MARGIN;
+use crate::{regexp::SEARCH_MARGIN, text_access::TextRef};
 use romacs_regex::{self as regex, CompiledPattern, HorizonMatch, HorizonSearch, MatchRegisters, SyntaxLookup};
 use romacs_store::{Cursor, Slice, Text};
 use std::cell::RefCell;
@@ -70,8 +70,12 @@ pub(crate) fn ceil_boundary(text: &Text, cur: &mut Cursor<'_>, low: usize, high:
 }
 
 fn rebase_regs(mut regs: MatchRegisters, base: usize) -> MatchRegisters {
-    for s in &mut regs.start { if *s >= 0 { *s += base as i64; } }
-    for e in &mut regs.end { if *e >= 0 { *e += base as i64; } }
+    let base = crate::coordinates::text_count(base);
+    for offsets in [&mut regs.start, &mut regs.end] {
+        for offset in offsets {
+            if *offset >= 0 { *offset += base; }
+        }
+    }
     regs
 }
 
@@ -85,26 +89,31 @@ type Chunk<'a> = (&'a [u8], usize, usize);
 
 /// A search's pattern, the syntax it reads and how a chunk rebases it.
 #[derive(Clone, Copy)]
-pub(crate) struct Query<'a> {
-    pub(crate) pat: &'a CompiledPattern,
-    pub(crate) syntax: &'a dyn SyntaxLookup,
-    pub(crate) rebase: &'a dyn Fn(usize),
+pub(super) struct Query<'a> {
+    pub(super) pat: &'a CompiledPattern,
+    pub(super) syntax: &'a dyn SyntaxLookup,
+    pub(super) rebase: &'a dyn Fn(usize),
 }
 
 /// Chunked regex search state over one buffer's accessible text `low..high`.
-pub(crate) struct ChunkSearch<'a> {
+pub(super) struct ChunkSearch<'a> {
     text: &'a Text,
     low: usize,
     high: usize,
     multibyte: bool,
     point: usize,
     scratch: Vec<u8>,
-    pub(crate) overflow: bool,
+    pub(super) overflow: bool,
 }
 
 impl<'a> ChunkSearch<'a> {
-    pub(crate) fn new(text: &'a Text, low: usize, high: usize, point: usize) -> Self {
-        Self { text, low, high, multibyte: text.is_multibyte(), point, scratch: Vec::new(), overflow: false }
+    pub(super) fn new(buffer: TextRef<'a>) -> Self {
+        let visible = buffer.accessible();
+        Self {
+            text: buffer.store_text(), low: visible.start.0, high: visible.end.0,
+            multibyte: buffer.multibyte(), point: buffer.point().0,
+            scratch: Vec::new(), overflow: false,
+        }
     }
 
     fn check_overflow(&mut self) -> bool {
@@ -144,12 +153,7 @@ impl<'a> ChunkSearch<'a> {
     }
 
     /// Anchored match (`looking-at` / `re_match`) at `origin` bounded by `stop`.
-    pub(crate) fn match_at(&mut self, cur: &mut Cursor<'a>, pat: &CompiledPattern, syntax: &dyn SyntaxLookup,
-                           rebase: &dyn Fn(usize), origin: usize, stop: usize) -> Option<(usize, MatchRegisters)> {
-        self.match_q(cur, Query { pat, syntax, rebase }, origin, stop)
-    }
-
-    fn match_q(&mut self, cur: &mut Cursor<'a>, q: Query<'_>, origin: usize, stop: usize) -> Option<(usize, MatchRegisters)> {
+    fn match_at(&mut self, cur: &mut Cursor<'a>, q: Query<'_>, origin: usize, stop: usize) -> Option<(usize, MatchRegisters)> {
         if origin < stop
             && let Some((bytes, ws, we)) = self.chunk_bytes(cur, origin)
             && (origin == self.low || origin > ws)
@@ -183,19 +187,22 @@ impl<'a> ChunkSearch<'a> {
     }
 
     /// Run `looking-at` or `count.unsigned_abs()` forward/backward searches.
-    pub(crate) fn run_repeat(&mut self, q: Query<'_>, looking: bool, count: i64, limit: usize, point: &mut usize) -> (Option<MatchRegisters>, bool) {
+    /// Keep the last match on failure. Only success supplies a new point.
+    pub(super) fn run_repeat(&mut self, q: Query<'_>, looking: bool, count: i64, limit: usize) -> (Option<MatchRegisters>, Option<usize>) {
+        // `\=` still tests the original point on each repetition.
+        let mut point = self.point;
         let (mut cur, mut matched) = (self.text.cursor(), None);
         for _ in 0..count.unsigned_abs() {
             self.overflow = false;
-            let found = if looking { self.match_q(&mut cur, q, *point, self.high) }
-                else if count > 0 { self.search_forward(&mut cur, q, *point, limit) }
-                else { self.search_backward(&mut cur, q, *point, limit) };
-            let Some((_, regs)) = found.filter(|_| !self.overflow) else { return (matched, true); };
+            let found = if looking { self.match_at(&mut cur, q, point, self.high) }
+                else if count > 0 { self.search_forward(&mut cur, q, point, limit) }
+                else { self.search_backward(&mut cur, q, point, limit) };
+            let Some((_, regs)) = found.filter(|_| !self.overflow) else { return (matched, None); };
             let end = if count > 0 { regs.end[0] } else { regs.start[0] };
-            *point = usize::try_from(end).unwrap_or(*point);
+            point = usize::try_from(end).unwrap_or(point);
             matched = Some(regs);
         }
-        (matched, false)
+        (matched, Some(point))
     }
 
     fn search_forward(&mut self, cur: &mut Cursor<'a>, q: Query<'_>, origin: usize, limit: usize) -> Option<(usize, MatchRegisters)> {
@@ -205,7 +212,7 @@ impl<'a> ChunkSearch<'a> {
             let step = if let Some((bytes, ws, we)) = self.chunk_bytes(cur, at) {
                 if at == origin && (origin == self.low || origin > ws) && limit <= we && (limit == self.high || limit + SEARCH_MARGIN <= we) {
                     (q.rebase)(ws);
-                    let out = regex::re_search(q.pat, bytes, origin - ws, (limit - origin) as isize, q.syntax, rel_point(self.point, ws, we))
+                    let out = regex::re_search(q.pat, bytes, origin - ws, (limit - origin).cast_signed(), q.syntax, rel_point(self.point, ws, we))
                         .map(|(p, r)| (ws + p, rebase_regs(r, ws)));
                     if out.is_none() { self.check_overflow(); }
                     return out;
@@ -222,7 +229,7 @@ impl<'a> ChunkSearch<'a> {
     fn step_fwd_chunk(&mut self, cur: &mut Cursor<'a>, q: Query<'_>, (bytes, ws, we): Chunk<'a>, at: usize, limit: usize) -> Result<Option<(usize, MatchRegisters)>, usize> {
         if at == ws && at > self.low {
             if !q.pat.fastmap_rejects_first_byte(bytes.first().copied()) {
-                if let Some((_, r)) = self.match_q(cur, q, at, limit) { return Ok(Some((at, r))); }
+                if let Some((_, r)) = self.match_at(cur, q, at, limit) { return Ok(Some((at, r))); }
                 if self.overflow || regex::host::quit_pending() { return Ok(None); }
             }
             return Err(self.ceil(cur, at + 1));
@@ -230,7 +237,7 @@ impl<'a> ChunkSearch<'a> {
         let reach = we.min(limit);
         let horizon = we < limit || (limit < self.high && limit + SEARCH_MARGIN > we);
         (q.rebase)(ws);
-        match regex::re_search_horizon(q.pat, bytes, at - ws, (reach - at) as isize, q.syntax, rel_point(self.point, ws, we), horizon) {
+        match regex::re_search_horizon(q.pat, bytes, at - ws, (reach - at).cast_signed(), q.syntax, rel_point(self.point, ws, we), horizon) {
             HorizonSearch::Found(p, r) => Ok(Some((ws + p, rebase_regs(r, ws)))),
             HorizonSearch::NotFound => if self.check_overflow() || !horizon || regex::host::quit_pending() { Ok(None) } else { Err(reach) },
             HorizonSearch::HitHorizon(rel) => self.resolve_fwd_horizon(cur, q, ws + rel, reach, limit),
@@ -245,7 +252,7 @@ impl<'a> ChunkSearch<'a> {
         let pt = rel_point(self.point, ws, we);
         let bytes = self.window_bytes(cur, ws..we);
         (q.rebase)(ws);
-        match regex::re_search_horizon(q.pat, bytes, at - ws, (target - at) as isize, q.syntax, pt, horizon) {
+        match regex::re_search_horizon(q.pat, bytes, at - ws, (target - at).cast_signed(), q.syntax, pt, horizon) {
             HorizonSearch::Found(p, r) => Ok(Some((ws + p, rebase_regs(r, ws)))),
             HorizonSearch::NotFound => if self.check_overflow() || !horizon || regex::host::quit_pending() { Ok(None) } else { Err(target) },
             HorizonSearch::HitHorizon(rel) => self.resolve_fwd_horizon(cur, q, ws + rel, target, limit),
@@ -272,7 +279,7 @@ impl<'a> ChunkSearch<'a> {
             let pt = rel_point(self.point, ws, we);
             let bytes = self.window_bytes(cur, ws..we);
             (q.rebase)(ws);
-            match regex::re_search_horizon(q.pat, bytes, cand - ws, (target - cand) as isize, q.syntax, pt, horizon) {
+            match regex::re_search_horizon(q.pat, bytes, cand - ws, (target - cand).cast_signed(), q.syntax, pt, horizon) {
                 HorizonSearch::Found(p, r) => return Ok(Some((ws + p, rebase_regs(r, ws)))),
                 HorizonSearch::NotFound => return if self.check_overflow() || !horizon || regex::host::quit_pending() { Ok(None) } else { Err(target) },
                 HorizonSearch::HitHorizon(rel2) => {
@@ -290,7 +297,7 @@ impl<'a> ChunkSearch<'a> {
             && limit >= ws && (limit == self.low || limit > ws) && origin <= we && (origin == self.high || origin + SEARCH_MARGIN <= we)
         {
             (q.rebase)(ws);
-            let out = regex::re_search(q.pat, bytes, origin - ws, -((origin - limit) as isize), q.syntax, rel_point(self.point, ws, we))
+            let out = regex::re_search(q.pat, bytes, origin - ws, -(origin - limit).cast_signed(), q.syntax, rel_point(self.point, ws, we))
                 .map(|(p, r)| (ws + p, rebase_regs(r, ws)));
             if out.is_none() { self.check_overflow(); }
             return out;
@@ -321,12 +328,12 @@ impl<'a> ChunkSearch<'a> {
         if at >= interior_lo && at <= ws + sub.len() && !sub.is_empty() {
             (q.rebase)(ws);
             let pt = rel_point(self.point, ws, ws + sub.len());
-            match regex::re_search_horizon(q.pat, sub, at - ws, -((at - interior_lo) as isize), q.syntax, pt, horizon) {
+            match regex::re_search_horizon(q.pat, sub, at - ws, -(at - interior_lo).cast_signed(), q.syntax, pt, horizon) {
                 HorizonSearch::Found(p, r) => return Ok(Some((ws + p, rebase_regs(r, ws)))),
                 HorizonSearch::NotFound => {
                     if self.check_overflow() || regex::host::quit_pending() { return Ok(None); }
                     if interior_lo > lo && !q.pat.fastmap_rejects_first_byte(bytes.first().copied()) {
-                        if let Some((_, r)) = self.match_q(cur, q, lo, origin) { return Ok(Some((lo, r))); }
+                        if let Some((_, r)) = self.match_at(cur, q, lo, origin) { return Ok(Some((lo, r))); }
                         if self.overflow || regex::host::quit_pending() { return Ok(None); }
                     }
                     return if lo <= limit { Ok(None) } else { Err(self.floor(cur, lo - 1)) };
@@ -335,7 +342,7 @@ impl<'a> ChunkSearch<'a> {
                     let cand = ws + rel;
                     *hits += 1;
                     if *hits > 2 { return Ok(self.search_backward_suffix(cur, q, cand, origin, limit)); }
-                    if let Some((_, r)) = self.match_q(cur, q, cand, origin) { return Ok(Some((cand, r))); }
+                    if let Some((_, r)) = self.match_at(cur, q, cand, origin) { return Ok(Some((cand, r))); }
                     if self.overflow || cand <= limit || regex::host::quit_pending() { return Ok(None); }
                     return Err(self.floor(cur, cand - 1));
                 }
@@ -343,7 +350,7 @@ impl<'a> ChunkSearch<'a> {
         }
         let first = (at < origin).then(|| self.text.bytes(at..at + 1).first().copied()).flatten();
         if !q.pat.fastmap_rejects_first_byte(first) {
-            if let Some((_, r)) = self.match_q(cur, q, at, origin) { return Ok(Some((at, r))); }
+            if let Some((_, r)) = self.match_at(cur, q, at, origin) { return Ok(Some((at, r))); }
             if self.overflow || regex::host::quit_pending() { return Ok(None); }
         }
         if at <= limit { Ok(None) } else { Err(self.floor(cur, at - 1)) }
@@ -371,7 +378,7 @@ impl<'a> ChunkSearch<'a> {
 }
 
 /// Zero-copy `romacs_core::bidi::BidiText` adapter over a `romacs_store::Text`.
-pub(crate) struct StoreBidiText<'a> {
+struct StoreBidiText<'a> {
     text: &'a Text,
     low: usize,
     high: usize,
@@ -379,9 +386,23 @@ pub(crate) struct StoreBidiText<'a> {
     cursor: RefCell<Cursor<'a>>,
 }
 
-impl<'a> StoreBidiText<'a> {
-    pub(crate) fn new(text: &'a Text, low: usize, high: usize) -> Self {
-        Self { text, low, high, cursor: RefCell::new(text.cursor()) }
+impl ChunkSearch<'_> {
+    /// Bidi probes use offsets relative to the accessible text. Keep a
+    /// separate cursor for the reader while the matcher visits chunks.
+    pub(super) fn with_bidi<T>(&mut self, patterns: &[&CompiledPattern], syntax: &dyn SyntaxLookup, rebase: &dyn Fn(usize),
+        body: impl FnOnce(&dyn romacs_core::bidi::BidiText, usize, &mut dyn FnMut(usize, usize) -> Option<usize>) -> T) -> T {
+        let (low, high) = (self.low, self.high);
+        self.point = self.point.clamp(low, high);
+        let point = self.point - low;
+        let text = StoreBidiText { text: self.text, low, high, cursor: RefCell::new(self.text.cursor()) };
+        let mut cursor = self.text.cursor();
+        let mut looks = |index: usize, at: usize| {
+            self.overflow = false;
+            let query = Query { pat: patterns[index], syntax, rebase };
+            let (end, _) = self.match_at(&mut cursor, query, low + at, high)?;
+            (!self.overflow).then(|| end - (low + at))
+        };
+        body(&text, point, &mut looks)
     }
 }
 

@@ -25,13 +25,13 @@ pub(crate) enum TailEnd {
 }
 
 /// Legacy primitives whose arity failure reports GNU's
-/// `(wrong-number-of-arguments #<subr NAME> COUNT)` (eval.c funcall_subr).
+/// `(wrong-number-of-arguments #<subr NAME> COUNT)` (eval.c `funcall_subr`).
 pub(crate) fn reports_subr_arity(p: Primitive) -> bool {
-    use Primitive::*;
+    use Primitive as Op;
     matches!(
         p,
-        Car | Cdr | Cons | Length | Nreverse | Null | Stringp | Eq | Memq | Nth | DeepEqual
-            | FormatModeLine | Featurep | Provide | Consp | CarSafe | Symbolp
+        Op::Car | Op::Cdr | Op::Cons | Op::Length | Op::Nreverse | Op::Null | Op::Stringp | Op::Eq | Op::Memq | Op::Nth | Op::DeepEqual
+            | Op::FormatModeLine | Op::Featurep | Op::Provide | Op::Consp | Op::CarSafe | Op::Symbolp
     )
 }
 
@@ -40,22 +40,17 @@ impl Vm {
     /// lisp.h:5899): step, compare with the tortoise, count; the tortoise
     /// starts at LIST and teleports to the current tail only when the count
     /// is a power of two that is a multiple of 4096. Lisp observes which tail
-    /// a `circular-list' signal names, so this is reproduced, not approximated.
+    /// a `circular-list` signal names, so this is reproduced, not approximated.
     pub(crate) fn gnu_tails(&self, list: Value) -> TailEnd {
         let mut tail = list;
-        let mut tortoise = list;
-        let mut l: u64 = 0;
+        let mut walk = crate::annotations::TailWalk::new(list);
         let mut count = 0usize;
         while tail.tag_is(3) {
             let Ok((_, cdr)) = self.cons_pair(tail) else { break };
             count += 1;
             tail = cdr;
-            if tail == tortoise {
+            if walk.cycle(tail) {
                 return TailEnd::Circular(tail);
-            }
-            l += 1;
-            if l & 4095 == 0 && l.is_power_of_two() {
-                tortoise = tail;
             }
         }
         if tail == Value::NIL { TailEnd::Proper(count) } else { TailEnd::Dotted(tail) }
@@ -75,9 +70,9 @@ impl Vm {
         argc: usize,
         error: &str,
     ) -> Option<Fault> {
-        use Primitive::*;
+        use Primitive::{Append, Length, Member, Memq, Nreverse};
         if error == "wrong primitive arity" && reports_subr_arity(p) {
-            return Some(Fault::WrongNumberOfArguments(p.value(), Value::integer(argc as i64).ok()?));
+            return Some(Fault::WrongNumberOfArguments(p.value(), Value::integer(argc).ok()?));
         }
         let arg = |i: usize| if i < argc { self.mutator.stack[start + i] } else { Value::NIL };
         match p {
@@ -287,5 +282,23 @@ impl Vm {
             return Ok(seq);
         }
         Err("array required".into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{TailEnd, Value, Vm};
+
+    #[test]
+    fn a_cycle_after_a_prefix_reports_the_tail_chosen_at_step_4096() {
+        let mut vm = Vm::new();
+        let ring: Vec<_> = (0..6).map(|_| vm.alloc_cons(Value::NIL, Value::NIL)).collect();
+        for (&left, &right) in ring.iter().zip(ring.iter().cycle().skip(1)) {
+            let at = vm.writable_cons(left).unwrap();
+            vm.conses.set_cdr(at, right);
+        }
+        let head = vm.alloc_cons(Value::TRUE, ring[0]);
+        // The first step reaches ring[0]. Step 4096 reaches ring[3].
+        assert!(matches!(vm.gnu_tails(head), TailEnd::Circular(tail) if tail == ring[3]));
     }
 }

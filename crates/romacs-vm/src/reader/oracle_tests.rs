@@ -80,7 +80,7 @@ fn reader_chartable_valid_sub() {
 fn reader_string_sequence() {
     let mut vm = Vm::new();
     vm.install_lisp_prelude_raw().unwrap();
-    let source = r#####"(equal (condition-case e (list :ok (list (read-from-string "12 34") (read-from-string "12 34" 2) (read-from-string "xx αβ zz" 3 5))) (error (list :error (car e) (cdr e) (error-message-string e)))) '(:ok ((12 . 2) (34 . 5) (αβ . 5))))"#####;
+    let source = r#"(equal (condition-case e (list :ok (list (read-from-string "12 34") (read-from-string "12 34" 2) (read-from-string "xx αβ zz" 3 5))) (error (list :error (car e) (cdr e) (error-message-string e)))) '(:ok ((12 . 2) (34 . 5) (αβ . 5))))"#;
     let value = vm
         .eval_source_raw(source)
         .unwrap_or_else(|e| panic!("reader_string_sequence: {e}"));
@@ -96,7 +96,7 @@ fn reader_string_sequence() {
 fn reader_string_negative_bounds() {
     let mut vm = Vm::new();
     vm.install_lisp_prelude_raw().unwrap();
-    let source = r#####"(equal (condition-case e (list :ok (list (read-from-string "xx foo yy" -6 -3) (read-from-string "42" 0 -1))) (error (list :error (car e) (cdr e) (error-message-string e)))) '(:ok ((foo . 6) (4 . 1))))"#####;
+    let source = r#"(equal (condition-case e (list :ok (list (read-from-string "xx foo yy" -6 -3) (read-from-string "42" 0 -1))) (error (list :error (car e) (cdr e) (error-message-string e)))) '(:ok ((foo . 6) (4 . 1))))"#;
     let value = vm
         .eval_source_raw(source)
         .unwrap_or_else(|e| panic!("reader_string_negative_bounds: {e}"));
@@ -112,7 +112,7 @@ fn reader_string_negative_bounds() {
 fn reader_string_source_properties() {
     let mut vm = Vm::new();
     vm.install_lisp_prelude_raw().unwrap();
-    let source = r#####"(equal (condition-case e (list :ok (let ((s (propertize "\"abc\"" 'face 'bold))) (text-properties-at 0 (read s)))) (error (list :error (car e) (cdr e) (error-message-string e)))) '(:ok nil))"#####;
+    let source = r#"(equal (condition-case e (list :ok (let ((s (propertize "\"abc\"" 'face 'bold))) (text-properties-at 0 (read s)))) (error (list :error (car e) (cdr e) (error-message-string e)))) '(:ok nil))"#;
     let value = vm
         .eval_source_raw(source)
         .unwrap_or_else(|e| panic!("reader_string_source_properties: {e}"));
@@ -132,7 +132,7 @@ fn reader_string_source_properties() {
 fn reader_string_eof() {
     let mut vm = Vm::new();
     vm.install_lisp_prelude_raw().unwrap();
-    let source = r#####"(equal (condition-case e (list :ok (read " ;comment")) (error (list :error (car e) (cdr e) (error-message-string e)))) '(:error end-of-file nil "End of file during parsing"))"#####;
+    let source = r#"(equal (condition-case e (list :ok (read " ;comment")) (error (list :error (car e) (cdr e) (error-message-string e)))) '(:error end-of-file nil "End of file during parsing"))"#;
     let value = vm
         .eval_source_raw(source)
         .unwrap_or_else(|e| panic!("reader_string_eof: {e}"));
@@ -148,7 +148,7 @@ fn reader_string_eof() {
 fn reader_string_incomplete_list() {
     let mut vm = Vm::new();
     vm.install_lisp_prelude_raw().unwrap();
-    let source = r#####"(equal (condition-case e (list :ok (read "(abc")) (error (list :error (car e) (cdr e) (error-message-string e)))) '(:error end-of-file nil "End of file during parsing"))"#####;
+    let source = r#"(equal (condition-case e (list :ok (read "(abc")) (error (list :error (car e) (cdr e) (error-message-string e)))) '(:error end-of-file nil "End of file during parsing"))"#;
     let value = vm
         .eval_source_raw(source)
         .unwrap_or_else(|e| panic!("reader_string_incomplete_list: {e}"));
@@ -164,7 +164,7 @@ fn reader_string_incomplete_list() {
 fn reader_string_closer() {
     let mut vm = Vm::new();
     vm.install_lisp_prelude_raw().unwrap();
-    let source = r#####"(equal (condition-case e (list :ok (read ")")) (error (list :error (car e) (cdr e) (error-message-string e)))) '(:error invalid-read-syntax (")") "Invalid read syntax: \")\""))"#####;
+    let source = r#"(equal (condition-case e (list :ok (read ")")) (error (list :error (car e) (cdr e) (error-message-string e)))) '(:error invalid-read-syntax (")") "Invalid read syntax: \")\""))"#;
     let value = vm
         .eval_source_raw(source)
         .unwrap_or_else(|e| panic!("reader_string_closer: {e}"));
@@ -180,7 +180,7 @@ fn reader_string_closer() {
 fn reader_string_trailing() {
     let mut vm = Vm::new();
     vm.install_lisp_prelude_raw().unwrap();
-    let source = r#####"(equal (condition-case e (list :ok (read-from-string "foo)bar")) (error (list :error (car e) (cdr e) (error-message-string e)))) '(:ok (foo . 3)))"#####;
+    let source = r#"(equal (condition-case e (list :ok (read-from-string "foo)bar")) (error (list :error (car e) (cdr e) (error-message-string e)))) '(:ok (foo . 3)))"#;
     let value = vm
         .eval_source_raw(source)
         .unwrap_or_else(|e| panic!("reader_string_trailing: {e}"));
@@ -196,7 +196,7 @@ fn reader_string_trailing() {
 fn reader_string_range() {
     let mut vm = Vm::new();
     vm.install_lisp_prelude_raw().unwrap();
-    let source = r#####"(equal (condition-case e (list :ok (read-from-string "foo" 4)) (error (list :error (car e) (cdr e) (error-message-string e)))) '(:error args-out-of-range ("foo" 4 nil) "Args out of range: \"foo\", 4, nil"))"#####;
+    let source = r#"(equal (condition-case e (list :ok (read-from-string "foo" 4)) (error (list :error (car e) (cdr e) (error-message-string e)))) '(:error args-out-of-range ("foo" 4 nil) "Args out of range: \"foo\", 4, nil"))"#;
     let value = vm
         .eval_source_raw(source)
         .unwrap_or_else(|e| panic!("reader_string_range: {e}"));
@@ -212,7 +212,7 @@ fn reader_string_range() {
 fn reader_string_wrong_type() {
     let mut vm = Vm::new();
     vm.install_lisp_prelude_raw().unwrap();
-    let source = r#####"(equal (condition-case e (list :ok (read-from-string 3)) (error (list :error (car e) (cdr e) (error-message-string e)))) '(:error wrong-type-argument (stringp 3) "Wrong type argument: stringp, 3"))"#####;
+    let source = r#"(equal (condition-case e (list :ok (read-from-string 3)) (error (list :error (car e) (cdr e) (error-message-string e)))) '(:error wrong-type-argument (stringp 3) "Wrong type argument: stringp, 3"))"#;
     let value = vm
         .eval_source_raw(source)
         .unwrap_or_else(|e| panic!("reader_string_wrong_type: {e}"));
@@ -228,7 +228,7 @@ fn reader_string_wrong_type() {
 fn reader_read_wrong_stream() {
     let mut vm = Vm::new();
     vm.install_lisp_prelude_raw().unwrap();
-    let source = r#####"(equal (condition-case e (list :ok (read 7)) (error (list :error (car e) (cdr e) (error-message-string e)))) '(:error invalid-function (7) "Invalid function: 7"))"#####;
+    let source = r#"(equal (condition-case e (list :ok (read 7)) (error (list :error (car e) (cdr e) (error-message-string e)))) '(:error invalid-function (7) "Invalid function: 7"))"#;
     let value = vm
         .eval_source_raw(source)
         .unwrap_or_else(|e| panic!("reader_read_wrong_stream: {e}"));
@@ -244,7 +244,7 @@ fn reader_read_wrong_stream() {
 fn reader_stream_buffer() {
     let mut vm = Vm::new();
     vm.install_lisp_prelude_raw().unwrap();
-    let source = r#####"(equal (condition-case e (list :ok (with-temp-buffer (insert "foo(bar) 99") (goto-char 1) (list (read (current-buffer)) (point) (read (current-buffer)) (point) (read (current-buffer)) (point)))) (error (list :error (car e) (cdr e) (error-message-string e)))) '(:ok (foo 4 (bar) 9 99 12)))"#####;
+    let source = r#"(equal (condition-case e (list :ok (with-temp-buffer (insert "foo(bar) 99") (goto-char 1) (list (read (current-buffer)) (point) (read (current-buffer)) (point) (read (current-buffer)) (point)))) (error (list :error (car e) (cdr e) (error-message-string e)))) '(:ok (foo 4 (bar) 9 99 12)))"#;
     let value = vm
         .eval_source_raw(source)
         .unwrap_or_else(|e| panic!("reader_stream_buffer: {e}"));
@@ -267,7 +267,7 @@ fn reader_stream_buffer_error() {
 fn reader_stream_buffer_narrow() {
     let mut vm = Vm::new();
     vm.install_lisp_prelude_raw().unwrap();
-    let source = r#####"(equal (condition-case e (list :ok (with-temp-buffer (insert "xxαβ yy") (narrow-to-region 3 5) (goto-char 3) (list (read (current-buffer)) (point) (point-min) (point-max)))) (error (list :error (car e) (cdr e) (error-message-string e)))) '(:ok (αβ 5 3 5)))"#####;
+    let source = r#"(equal (condition-case e (list :ok (with-temp-buffer (insert "xxαβ yy") (narrow-to-region 3 5) (goto-char 3) (list (read (current-buffer)) (point) (point-min) (point-max)))) (error (list :error (car e) (cdr e) (error-message-string e)))) '(:ok (αβ 5 3 5)))"#;
     let value = vm
         .eval_source_raw(source)
         .unwrap_or_else(|e| panic!("reader_stream_buffer_narrow: {e}"));
@@ -283,7 +283,7 @@ fn reader_stream_buffer_narrow() {
 fn reader_stream_marker() {
     let mut vm = Vm::new();
     vm.install_lisp_prelude_raw().unwrap();
-    let source = r#####"(equal (condition-case e (list :ok (with-temp-buffer (insert "foo(bar)") (goto-char 7) (let ((m (copy-marker 1))) (list (read m) (marker-position m) (point) (read m) (marker-position m) (point))))) (error (list :error (car e) (cdr e) (error-message-string e)))) '(:ok (foo 4 7 (bar) 9 7)))"#####;
+    let source = r#"(equal (condition-case e (list :ok (with-temp-buffer (insert "foo(bar)") (goto-char 7) (let ((m (copy-marker 1))) (list (read m) (marker-position m) (point) (read m) (marker-position m) (point))))) (error (list :error (car e) (cdr e) (error-message-string e)))) '(:ok (foo 4 7 (bar) 9 7)))"#;
     let value = vm
         .eval_source_raw(source)
         .unwrap_or_else(|e| panic!("reader_stream_marker: {e}"));
@@ -299,7 +299,7 @@ fn reader_stream_marker() {
 fn reader_stream_marker_error() {
     let mut vm = Vm::new();
     vm.install_lisp_prelude_raw().unwrap();
-    let source = r#####"(equal (condition-case e (list :ok (with-temp-buffer (insert "(foo") (let ((m (copy-marker 1))) (list (condition-case e (read m) (error (list e (error-message-string e)))) (marker-position m) (point))))) (error (list :error (car e) (cdr e) (error-message-string e)))) '(:ok (((end-of-file) "End of file during parsing") 5 5)))"#####;
+    let source = r#"(equal (condition-case e (list :ok (with-temp-buffer (insert "(foo") (let ((m (copy-marker 1))) (list (condition-case e (read m) (error (list e (error-message-string e)))) (marker-position m) (point))))) (error (list :error (car e) (cdr e) (error-message-string e)))) '(:ok (((end-of-file) "End of file during parsing") 5 5)))"#;
     let value = vm
         .eval_source_raw(source)
         .unwrap_or_else(|e| panic!("reader_stream_marker_error: {e}"));
@@ -315,7 +315,7 @@ fn reader_stream_marker_error() {
 fn reader_stream_standard_input_omitted() {
     let mut vm = Vm::new();
     vm.install_lisp_prelude_raw().unwrap();
-    let source = r#####"(equal (condition-case e (list :ok (with-temp-buffer (insert "one two") (goto-char 1) (let ((standard-input (current-buffer))) (list (read) (point) (read nil) (point))))) (error (list :error (car e) (cdr e) (error-message-string e)))) '(:ok (one 4 two 8)))"#####;
+    let source = r#"(equal (condition-case e (list :ok (with-temp-buffer (insert "one two") (goto-char 1) (let ((standard-input (current-buffer))) (list (read) (point) (read nil) (point))))) (error (list :error (car e) (cdr e) (error-message-string e)))) '(:ok (one 4 two 8)))"#;
     let value = vm
         .eval_source_raw(source)
         .unwrap_or_else(|e| panic!("reader_stream_standard_input_omitted: {e}"));
@@ -335,7 +335,7 @@ fn reader_stream_standard_input_omitted() {
 fn reader_stream_standard_input_string() {
     let mut vm = Vm::new();
     vm.install_lisp_prelude_raw().unwrap();
-    let source = r#####"(equal (condition-case e (list :ok (let ((standard-input "alpha beta")) (list (read) (read nil)))) (error (list :error (car e) (cdr e) (error-message-string e)))) '(:ok (alpha alpha)))"#####;
+    let source = r#"(equal (condition-case e (list :ok (let ((standard-input "alpha beta")) (list (read) (read nil)))) (error (list :error (car e) (cdr e) (error-message-string e)))) '(:ok (alpha alpha)))"#;
     let value = vm
         .eval_source_raw(source)
         .unwrap_or_else(|e| panic!("reader_stream_standard_input_string: {e}"));
@@ -355,7 +355,7 @@ fn reader_stream_standard_input_string() {
 fn reader_stream_callback_symbol() {
     let mut vm = Vm::new();
     vm.install_lisp_prelude_raw().unwrap();
-    let source = r#####"(equal (condition-case e (list :ok (let ((source "foo(bar)") (i 0) log) (let ((fn (lambda (&optional c) (if c (progn (push (list 'unread c) log) (setq i (1- i)) nil) (let ((v (if (< i (length source)) (prog1 (aref source i) (setq i (1+ i))) nil))) (push (list 'get v) log) v))))) (list (condition-case e (read fn) (error (list e (error-message-string e)))) i (nreverse log))))) (error (list :error (car e) (cdr e) (error-message-string e)))) '(:ok (foo 3 ((get 102) (get 111) (get 111) (get 40) (unread 40)))))"#####;
+    let source = r#"(equal (condition-case e (list :ok (let ((source "foo(bar)") (i 0) log) (let ((fn (lambda (&optional c) (if c (progn (push (list 'unread c) log) (setq i (1- i)) nil) (let ((v (if (< i (length source)) (prog1 (aref source i) (setq i (1+ i))) nil))) (push (list 'get v) log) v))))) (list (condition-case e (read fn) (error (list e (error-message-string e)))) i (nreverse log))))) (error (list :error (car e) (cdr e) (error-message-string e)))) '(:ok (foo 3 ((get 102) (get 111) (get 111) (get 40) (unread 40)))))"#;
     let value = vm
         .eval_source_raw(source)
         .unwrap_or_else(|e| panic!("reader_stream_callback_symbol: {e}"));
@@ -371,7 +371,7 @@ fn reader_stream_callback_symbol() {
 fn reader_stream_callback_number() {
     let mut vm = Vm::new();
     vm.install_lisp_prelude_raw().unwrap();
-    let source = r#####"(equal (condition-case e (list :ok (let ((source "12 34") (i 0) log) (let ((fn (lambda (&optional c) (if c (progn (push (list 'unread c) log) (setq i (1- i)) nil) (let ((v (if (< i (length source)) (prog1 (aref source i) (setq i (1+ i))) nil))) (push (list 'get v) log) v))))) (list (condition-case e (read fn) (error (list e (error-message-string e)))) i (nreverse log))))) (error (list :error (car e) (cdr e) (error-message-string e)))) '(:ok (12 2 ((get 49) (get 50) (get 32) (unread 32)))))"#####;
+    let source = r#"(equal (condition-case e (list :ok (let ((source "12 34") (i 0) log) (let ((fn (lambda (&optional c) (if c (progn (push (list 'unread c) log) (setq i (1- i)) nil) (let ((v (if (< i (length source)) (prog1 (aref source i) (setq i (1+ i))) nil))) (push (list 'get v) log) v))))) (list (condition-case e (read fn) (error (list e (error-message-string e)))) i (nreverse log))))) (error (list :error (car e) (cdr e) (error-message-string e)))) '(:ok (12 2 ((get 49) (get 50) (get 32) (unread 32)))))"#;
     let value = vm
         .eval_source_raw(source)
         .unwrap_or_else(|e| panic!("reader_stream_callback_number: {e}"));
@@ -387,7 +387,7 @@ fn reader_stream_callback_number() {
 fn reader_stream_callback_char() {
     let mut vm = Vm::new();
     vm.install_lisp_prelude_raw().unwrap();
-    let source = r#####"(equal (condition-case e (list :ok (let ((source "?a x") (i 0) log) (let ((fn (lambda (&optional c) (if c (progn (push (list 'unread c) log) (setq i (1- i)) nil) (let ((v (if (< i (length source)) (prog1 (aref source i) (setq i (1+ i))) nil))) (push (list 'get v) log) v))))) (list (condition-case e (read fn) (error (list e (error-message-string e)))) i (nreverse log))))) (error (list :error (car e) (cdr e) (error-message-string e)))) '(:ok (97 2 ((get 63) (get 97) (get 32) (unread 32)))))"#####;
+    let source = r#"(equal (condition-case e (list :ok (let ((source "?a x") (i 0) log) (let ((fn (lambda (&optional c) (if c (progn (push (list 'unread c) log) (setq i (1- i)) nil) (let ((v (if (< i (length source)) (prog1 (aref source i) (setq i (1+ i))) nil))) (push (list 'get v) log) v))))) (list (condition-case e (read fn) (error (list e (error-message-string e)))) i (nreverse log))))) (error (list :error (car e) (cdr e) (error-message-string e)))) '(:ok (97 2 ((get 63) (get 97) (get 32) (unread 32)))))"#;
     let value = vm
         .eval_source_raw(source)
         .unwrap_or_else(|e| panic!("reader_stream_callback_char: {e}"));
@@ -403,7 +403,7 @@ fn reader_stream_callback_char() {
 fn reader_stream_callback_eof() {
     let mut vm = Vm::new();
     vm.install_lisp_prelude_raw().unwrap();
-    let source = r#####"(equal (condition-case e (list :ok (let ((source "foo") (i 0) log) (let ((fn (lambda (&optional c) (if c (progn (push (list 'unread c) log) (setq i (1- i)) nil) (let ((v (if (< i (length source)) (prog1 (aref source i) (setq i (1+ i))) nil))) (push (list 'get v) log) v))))) (list (condition-case e (read fn) (error (list e (error-message-string e)))) i (nreverse log))))) (error (list :error (car e) (cdr e) (error-message-string e)))) '(:ok (foo 3 ((get 102) (get 111) (get 111) (get nil)))))"#####;
+    let source = r#"(equal (condition-case e (list :ok (let ((source "foo") (i 0) log) (let ((fn (lambda (&optional c) (if c (progn (push (list 'unread c) log) (setq i (1- i)) nil) (let ((v (if (< i (length source)) (prog1 (aref source i) (setq i (1+ i))) nil))) (push (list 'get v) log) v))))) (list (condition-case e (read fn) (error (list e (error-message-string e)))) i (nreverse log))))) (error (list :error (car e) (cdr e) (error-message-string e)))) '(:ok (foo 3 ((get 102) (get 111) (get 111) (get nil)))))"#;
     let value = vm
         .eval_source_raw(source)
         .unwrap_or_else(|e| panic!("reader_stream_callback_eof: {e}"));
@@ -419,7 +419,7 @@ fn reader_stream_callback_eof() {
 fn reader_stream_callback_error() {
     let mut vm = Vm::new();
     vm.install_lisp_prelude_raw().unwrap();
-    let source = r#####"(equal (condition-case e (list :ok (let ((source "(foo") (i 0) log) (let ((fn (lambda (&optional c) (if c (progn (push (list 'unread c) log) (setq i (1- i)) nil) (let ((v (if (< i (length source)) (prog1 (aref source i) (setq i (1+ i))) nil))) (push (list 'get v) log) v))))) (list (condition-case e (read fn) (error (list e (error-message-string e)))) i (nreverse log))))) (error (list :error (car e) (cdr e) (error-message-string e)))) '(:ok (((end-of-file) "End of file during parsing") 4 ((get 40) (get 102) (get 111) (get 111) (get nil) (get nil)))))"#####;
+    let source = r#"(equal (condition-case e (list :ok (let ((source "(foo") (i 0) log) (let ((fn (lambda (&optional c) (if c (progn (push (list 'unread c) log) (setq i (1- i)) nil) (let ((v (if (< i (length source)) (prog1 (aref source i) (setq i (1+ i))) nil))) (push (list 'get v) log) v))))) (list (condition-case e (read fn) (error (list e (error-message-string e)))) i (nreverse log))))) (error (list :error (car e) (cdr e) (error-message-string e)))) '(:ok (((end-of-file) "End of file during parsing") 4 ((get 40) (get 102) (get 111) (get 111) (get nil) (get nil)))))"#;
     let value = vm
         .eval_source_raw(source)
         .unwrap_or_else(|e| panic!("reader_stream_callback_error: {e}"));
@@ -435,7 +435,7 @@ fn reader_stream_callback_error() {
 fn reader_stream_callback_noncharacter() {
     let mut vm = Vm::new();
     vm.install_lisp_prelude_raw().unwrap();
-    let source = r#####"(equal (condition-case e (list :ok (let ((source "") (i 0) log) (let ((fn (lambda (&optional c) (push c log) 'not-a-character))) (list (condition-case e (read fn) (error (list e (error-message-string e)))) i (nreverse log))))) (error (list :error (car e) (cdr e) (error-message-string e)))) '(:ok (((end-of-file) "End of file during parsing") 0 (nil))))"#####;
+    let source = r#"(equal (condition-case e (list :ok (let ((source "") (i 0) log) (let ((fn (lambda (&optional c) (push c log) 'not-a-character))) (list (condition-case e (read fn) (error (list e (error-message-string e)))) i (nreverse log))))) (error (list :error (car e) (cdr e) (error-message-string e)))) '(:ok (((end-of-file) "End of file during parsing") 0 (nil))))"#;
     let value = vm
         .eval_source_raw(source)
         .unwrap_or_else(|e| panic!("reader_stream_callback_noncharacter: {e}"));
@@ -455,7 +455,7 @@ fn reader_stream_callback_noncharacter() {
 fn reader_stream_callback_reentrant() {
     let mut vm = Vm::new();
     vm.install_lisp_prelude_raw().unwrap();
-    let source = r#####"(equal (condition-case e (list :ok (let ((source "foo ") (i 0) log) (let ((fn (lambda (&optional c) (if c (setq i (1- i)) (progn (push (read "(nested)") log) (if (< i (length source)) (prog1 (aref source i) (setq i (1+ i))) nil)))))) (list (read fn) i log)))) (error (list :error (car e) (cdr e) (error-message-string e)))) '(:ok (foo 3 ((nested) (nested) (nested) (nested)))))"#####;
+    let source = r#"(equal (condition-case e (list :ok (let ((source "foo ") (i 0) log) (let ((fn (lambda (&optional c) (if c (setq i (1- i)) (progn (push (read "(nested)") log) (if (< i (length source)) (prog1 (aref source i) (setq i (1+ i))) nil)))))) (list (read fn) i log)))) (error (list :error (car e) (cdr e) (error-message-string e)))) '(:ok (foo 3 ((nested) (nested) (nested) (nested)))))"#;
     let value = vm
         .eval_source_raw(source)
         .unwrap_or_else(|e| panic!("reader_stream_callback_reentrant: {e}"));
@@ -475,7 +475,7 @@ fn reader_stream_callback_reentrant() {
 fn reader_stream_callback_invalid_char() {
     let mut vm = Vm::new();
     vm.install_lisp_prelude_raw().unwrap();
-    let source = r#####"(equal (condition-case e (list :ok (read (lambda (&optional c) 4194304))) (error (list :error (car e) (cdr e) (error-message-string e)))) '(:error end-of-file nil "End of file during parsing"))"#####;
+    let source = r#"(equal (condition-case e (list :ok (read (lambda (&optional c) 4194304))) (error (list :error (car e) (cdr e) (error-message-string e)))) '(:error end-of-file nil "End of file during parsing"))"#;
     let value = vm
         .eval_source_raw(source)
         .unwrap_or_else(|e| panic!("reader_stream_callback_invalid_char: {e}"));
@@ -495,7 +495,7 @@ fn reader_stream_callback_invalid_char() {
 fn reader_bytes_unibyte_literal() {
     let mut vm = Vm::new();
     vm.install_lisp_prelude_raw().unwrap();
-    let source = r#####"(equal (condition-case e (list :ok (let ((v (read (unibyte-string 34 128 195 169 255 34)))) (list (multibyte-string-p v) (length v) (string-bytes v) (append v nil)))) (error (list :error (car e) (cdr e) (error-message-string e)))) '(:ok (nil 4 4 (128 195 169 255))))"#####;
+    let source = r"(equal (condition-case e (list :ok (let ((v (read (unibyte-string 34 128 195 169 255 34)))) (list (multibyte-string-p v) (length v) (string-bytes v) (append v nil)))) (error (list :error (car e) (cdr e) (error-message-string e)))) '(:ok (nil 4 4 (128 195 169 255))))";
     let value = vm
         .eval_source_raw(source)
         .unwrap_or_else(|e| panic!("reader_bytes_unibyte_literal: {e}"));
@@ -511,7 +511,7 @@ fn reader_bytes_unibyte_literal() {
 fn reader_bytes_raw_escaped() {
     let mut vm = Vm::new();
     vm.install_lisp_prelude_raw().unwrap();
-    let source = r#####"(equal (condition-case e (list :ok (let ((v (read "\"\\200\\377\""))) (list (multibyte-string-p v) (length v) (string-bytes v) (append v nil)))) (error (list :error (car e) (cdr e) (error-message-string e)))) '(:ok (nil 2 2 (128 255))))"#####;
+    let source = r#"(equal (condition-case e (list :ok (let ((v (read "\"\\200\\377\""))) (list (multibyte-string-p v) (length v) (string-bytes v) (append v nil)))) (error (list :error (car e) (cdr e) (error-message-string e)))) '(:ok (nil 2 2 (128 255))))"#;
     let value = vm
         .eval_source_raw(source)
         .unwrap_or_else(|e| panic!("reader_bytes_raw_escaped: {e}"));
@@ -527,7 +527,7 @@ fn reader_bytes_raw_escaped() {
 fn reader_bytes_mixed() {
     let mut vm = Vm::new();
     vm.install_lisp_prelude_raw().unwrap();
-    let source = r#####"(equal (condition-case e (list :ok (let ((v (read "\"α\\200β\\377\""))) (list (multibyte-string-p v) (length v) (string-bytes v) (append v nil)))) (error (list :error (car e) (cdr e) (error-message-string e)))) '(:ok (t 4 8 (945 4194176 946 4194303))))"#####;
+    let source = r#"(equal (condition-case e (list :ok (let ((v (read "\"α\\200β\\377\""))) (list (multibyte-string-p v) (length v) (string-bytes v) (append v nil)))) (error (list :error (car e) (cdr e) (error-message-string e)))) '(:ok (t 4 8 (945 4194176 946 4194303))))"#;
     let value = vm
         .eval_source_raw(source)
         .unwrap_or_else(|e| panic!("reader_bytes_mixed: {e}"));
@@ -543,7 +543,7 @@ fn reader_bytes_mixed() {
 fn reader_bytes_extended() {
     let mut vm = Vm::new();
     vm.install_lisp_prelude_raw().unwrap();
-    let source = r#####"(equal (condition-case e (list :ok (let ((v (read "\"\\x110000 \\x3fff7f\""))) (list (multibyte-string-p v) (length v) (string-bytes v) (append v nil)))) (error (list :error (car e) (cdr e) (error-message-string e)))) '(:ok (t 3 10 (1114112 32 4194175))))"#####;
+    let source = r#"(equal (condition-case e (list :ok (let ((v (read "\"\\x110000 \\x3fff7f\""))) (list (multibyte-string-p v) (length v) (string-bytes v) (append v nil)))) (error (list :error (car e) (cdr e) (error-message-string e)))) '(:ok (t 3 10 (1114112 32 4194175))))"#;
     let value = vm
         .eval_source_raw(source)
         .unwrap_or_else(|e| panic!("reader_bytes_extended: {e}"));
@@ -559,7 +559,7 @@ fn reader_bytes_extended() {
 fn reader_bytes_ascii() {
     let mut vm = Vm::new();
     vm.install_lisp_prelude_raw().unwrap();
-    let source = r#####"(equal (condition-case e (list :ok (let ((v (read "\"abc\""))) (list (multibyte-string-p v) (length v) (string-bytes v) (append v nil)))) (error (list :error (car e) (cdr e) (error-message-string e)))) '(:ok (nil 3 3 (97 98 99))))"#####;
+    let source = r#"(equal (condition-case e (list :ok (let ((v (read "\"abc\""))) (list (multibyte-string-p v) (length v) (string-bytes v) (append v nil)))) (error (list :error (car e) (cdr e) (error-message-string e)))) '(:ok (nil 3 3 (97 98 99))))"#;
     let value = vm
         .eval_source_raw(source)
         .unwrap_or_else(|e| panic!("reader_bytes_ascii: {e}"));
@@ -575,7 +575,7 @@ fn reader_bytes_ascii() {
 fn reader_bytes_multibyte_ascii() {
     let mut vm = Vm::new();
     vm.install_lisp_prelude_raw().unwrap();
-    let source = r#####"(equal (condition-case e (list :ok (let ((v (read (string-to-multibyte "\"abc\"")))) (list (multibyte-string-p v) (length v) (string-bytes v) (append v nil)))) (error (list :error (car e) (cdr e) (error-message-string e)))) '(:ok (nil 3 3 (97 98 99))))"#####;
+    let source = r#"(equal (condition-case e (list :ok (let ((v (read (string-to-multibyte "\"abc\"")))) (list (multibyte-string-p v) (length v) (string-bytes v) (append v nil)))) (error (list :error (car e) (cdr e) (error-message-string e)))) '(:ok (nil 3 3 (97 98 99))))"#;
     let value = vm
         .eval_source_raw(source)
         .unwrap_or_else(|e| panic!("reader_bytes_multibyte_ascii: {e}"));
@@ -591,7 +591,7 @@ fn reader_bytes_multibyte_ascii() {
 fn reader_bytes_unibyte_buffer() {
     let mut vm = Vm::new();
     vm.install_lisp_prelude_raw().unwrap();
-    let source = r#####"(equal (condition-case e (list :ok (with-temp-buffer (set-buffer-multibyte nil) (insert (unibyte-string 34 128 195 169 255 34)) (goto-char 1) (let ((v (read (current-buffer)))) (list (multibyte-string-p v) (length v) (string-bytes v) (append v nil))))) (error (list :error (car e) (cdr e) (error-message-string e)))) '(:ok (nil 4 4 (128 195 169 255))))"#####;
+    let source = r"(equal (condition-case e (list :ok (with-temp-buffer (set-buffer-multibyte nil) (insert (unibyte-string 34 128 195 169 255 34)) (goto-char 1) (let ((v (read (current-buffer)))) (list (multibyte-string-p v) (length v) (string-bytes v) (append v nil))))) (error (list :error (car e) (cdr e) (error-message-string e)))) '(:ok (nil 4 4 (128 195 169 255))))";
     let value = vm
         .eval_source_raw(source)
         .unwrap_or_else(|e| panic!("reader_bytes_unibyte_buffer: {e}"));
@@ -607,7 +607,7 @@ fn reader_bytes_unibyte_buffer() {
 fn reader_bytes_raw_character() {
     let mut vm = Vm::new();
     vm.install_lisp_prelude_raw().unwrap();
-    let source = r#####"(equal (condition-case e (list :ok (read (unibyte-string 63 255 32))) (error (list :error (car e) (cdr e) (error-message-string e)))) '(:ok 255))"#####;
+    let source = r"(equal (condition-case e (list :ok (read (unibyte-string 63 255 32))) (error (list :error (car e) (cdr e) (error-message-string e)))) '(:ok 255))";
     let value = vm
         .eval_source_raw(source)
         .unwrap_or_else(|e| panic!("reader_bytes_raw_character: {e}"));
@@ -623,7 +623,7 @@ fn reader_bytes_raw_character() {
 fn reader_bytes_callback_raw() {
     let mut vm = Vm::new();
     vm.install_lisp_prelude_raw().unwrap();
-    let source = r#####"(equal (condition-case e (list :ok (let ((source (vector 34 945 4194176 34)) (i 0) log) (let ((v (read (lambda (&optional c) (if c (progn (push (list 'unread c) log) (setq i (1- i)) nil) (let ((v (if (< i (length source)) (prog1 (aref source i) (setq i (1+ i))) nil))) (push (list 'get v) log) v)))))) (list (multibyte-string-p v) (length v) (string-bytes v) (append v nil))))) (error (list :error (car e) (cdr e) (error-message-string e)))) '(:ok (t 2 4 (945 4194176))))"#####;
+    let source = r"(equal (condition-case e (list :ok (let ((source (vector 34 945 4194176 34)) (i 0) log) (let ((v (read (lambda (&optional c) (if c (progn (push (list 'unread c) log) (setq i (1- i)) nil) (let ((v (if (< i (length source)) (prog1 (aref source i) (setq i (1+ i))) nil))) (push (list 'get v) log) v)))))) (list (multibyte-string-p v) (length v) (string-bytes v) (append v nil))))) (error (list :error (car e) (cdr e) (error-message-string e)))) '(:ok (t 2 4 (945 4194176))))";
     let value = vm
         .eval_source_raw(source)
         .unwrap_or_else(|e| panic!("reader_bytes_callback_raw: {e}"));
@@ -639,7 +639,7 @@ fn reader_bytes_callback_raw() {
 fn reader_properties_empty() {
     let mut vm = Vm::new();
     vm.install_lisp_prelude_raw().unwrap();
-    let source = r#####"(equal (condition-case e (list :ok (let ((v (read "#(\"abc\")"))) (list v (multibyte-string-p v) (mapcar (lambda (i) (text-properties-at i v)) '(0 1 2))))) (error (list :error (car e) (cdr e) (error-message-string e)))) '(:ok ("abc" nil (nil nil nil))))"#####;
+    let source = r##"(equal (condition-case e (list :ok (let ((v (read "#(\"abc\")"))) (list v (multibyte-string-p v) (mapcar (lambda (i) (text-properties-at i v)) '(0 1 2))))) (error (list :error (car e) (cdr e) (error-message-string e)))) '(:ok ("abc" nil (nil nil nil))))"##;
     let value = vm
         .eval_source_raw(source)
         .unwrap_or_else(|e| panic!("reader_properties_empty: {e}"));
@@ -655,7 +655,7 @@ fn reader_properties_empty() {
 fn reader_properties_simple() {
     let mut vm = Vm::new();
     vm.install_lisp_prelude_raw().unwrap();
-    let source = r#####"(equal (condition-case e (list :ok (let ((v (read "#(\"abc\" 0 2 (face bold))"))) (list v (multibyte-string-p v) (mapcar (lambda (i) (text-properties-at i v)) '(0 1 2))))) (error (list :error (car e) (cdr e) (error-message-string e)))) '(:ok (#("abc" 0 2 (face bold)) nil (#1=(face bold) #1# nil))))"#####;
+    let source = r##"(equal (condition-case e (list :ok (let ((v (read "#(\"abc\" 0 2 (face bold))"))) (list v (multibyte-string-p v) (mapcar (lambda (i) (text-properties-at i v)) '(0 1 2))))) (error (list :error (car e) (cdr e) (error-message-string e)))) '(:ok (#("abc" 0 2 (face bold)) nil (#1=(face bold) #1# nil))))"##;
     let value = vm
         .eval_source_raw(source)
         .unwrap_or_else(|e| panic!("reader_properties_simple: {e}"));
@@ -671,7 +671,7 @@ fn reader_properties_simple() {
 fn reader_properties_overlap() {
     let mut vm = Vm::new();
     vm.install_lisp_prelude_raw().unwrap();
-    let source = r#####"(equal (condition-case e (list :ok (let ((v (read "#(\"abcd\" 0 4 (face bold x 1) 1 3 (face italic))"))) (list v (multibyte-string-p v) (mapcar (lambda (i) (text-properties-at i v)) '(0 1 2 3))))) (error (list :error (car e) (cdr e) (error-message-string e)))) '(:ok (#("abcd" 0 1 (face bold x 1) 1 3 (face italic) 3 4 (face bold x 1)) nil (#1=(face bold x 1) #2=(face italic) #2# #3=(face bold x 1)))))"#####;
+    let source = r##"(equal (condition-case e (list :ok (let ((v (read "#(\"abcd\" 0 4 (face bold x 1) 1 3 (face italic))"))) (list v (multibyte-string-p v) (mapcar (lambda (i) (text-properties-at i v)) '(0 1 2 3))))) (error (list :error (car e) (cdr e) (error-message-string e)))) '(:ok (#("abcd" 0 1 (face bold x 1) 1 3 (face italic) 3 4 (face bold x 1)) nil (#1=(face bold x 1) #2=(face italic) #2# #3=(face bold x 1)))))"##;
     let value = vm
         .eval_source_raw(source)
         .unwrap_or_else(|e| panic!("reader_properties_overlap: {e}"));
@@ -687,7 +687,7 @@ fn reader_properties_overlap() {
 fn reader_properties_clear() {
     let mut vm = Vm::new();
     vm.install_lisp_prelude_raw().unwrap();
-    let source = r#####"(equal (condition-case e (list :ok (let ((v (read "#(\"abcd\" 0 4 (face bold) 1 3 nil)"))) (list v (multibyte-string-p v) (mapcar (lambda (i) (text-properties-at i v)) '(0 1 2 3))))) (error (list :error (car e) (cdr e) (error-message-string e)))) '(:ok (#("abcd" 0 1 (face bold) 3 4 (face bold)) nil (#1=(face bold) nil nil #2=(face bold)))))"#####;
+    let source = r##"(equal (condition-case e (list :ok (let ((v (read "#(\"abcd\" 0 4 (face bold) 1 3 nil)"))) (list v (multibyte-string-p v) (mapcar (lambda (i) (text-properties-at i v)) '(0 1 2 3))))) (error (list :error (car e) (cdr e) (error-message-string e)))) '(:ok (#("abcd" 0 1 (face bold) 3 4 (face bold)) nil (#1=(face bold) nil nil #2=(face bold)))))"##;
     let value = vm
         .eval_source_raw(source)
         .unwrap_or_else(|e| panic!("reader_properties_clear: {e}"));
@@ -703,7 +703,7 @@ fn reader_properties_clear() {
 fn reader_properties_unicode() {
     let mut vm = Vm::new();
     vm.install_lisp_prelude_raw().unwrap();
-    let source = r#####"(equal (condition-case e (list :ok (let ((v (read "#(\"αβγ\" 1 2 (help-echo \"yes\" rear-nonsticky t))"))) (list v (multibyte-string-p v) (mapcar (lambda (i) (text-properties-at i v)) '(0 1 2))))) (error (list :error (car e) (cdr e) (error-message-string e)))) '(:ok (#("\x03b1\x03b2\x03b3" 1 2 (help-echo "yes" rear-nonsticky t)) t (nil #1=(help-echo "yes" rear-nonsticky t) nil))))"#####;
+    let source = r##"(equal (condition-case e (list :ok (let ((v (read "#(\"αβγ\" 1 2 (help-echo \"yes\" rear-nonsticky t))"))) (list v (multibyte-string-p v) (mapcar (lambda (i) (text-properties-at i v)) '(0 1 2))))) (error (list :error (car e) (cdr e) (error-message-string e)))) '(:ok (#("\x03b1\x03b2\x03b3" 1 2 (help-echo "yes" rear-nonsticky t)) t (nil #1=(help-echo "yes" rear-nonsticky t) nil))))"##;
     let value = vm
         .eval_source_raw(source)
         .unwrap_or_else(|e| panic!("reader_properties_unicode: {e}"));
@@ -719,7 +719,7 @@ fn reader_properties_unicode() {
 fn reader_properties_value_shapes() {
     let mut vm = Vm::new();
     vm.install_lisp_prelude_raw().unwrap();
-    let source = r#####"(equal (condition-case e (list :ok (let ((v (read "#(\"ab\" 0 2 (x (a . b) y [1 2] z nil))"))) (list v (multibyte-string-p v) (mapcar (lambda (i) (text-properties-at i v)) '(0 1))))) (error (list :error (car e) (cdr e) (error-message-string e)))) '(:ok (#("ab" 0 2 (x (a . b) y [1 2] z nil)) nil (#1=(x (a . b) y [1 2] z nil) #1#))))"#####;
+    let source = r##"(equal (condition-case e (list :ok (let ((v (read "#(\"ab\" 0 2 (x (a . b) y [1 2] z nil))"))) (list v (multibyte-string-p v) (mapcar (lambda (i) (text-properties-at i v)) '(0 1))))) (error (list :error (car e) (cdr e) (error-message-string e)))) '(:ok (#("ab" 0 2 (x (a . b) y [1 2] z nil)) nil (#1=(x (a . b) y [1 2] z nil) #1#))))"##;
     let value = vm
         .eval_source_raw(source)
         .unwrap_or_else(|e| panic!("reader_properties_value_shapes: {e}"));
@@ -739,7 +739,7 @@ fn reader_properties_value_shapes() {
 fn reader_properties_not_string() {
     let mut vm = Vm::new();
     vm.install_lisp_prelude_raw().unwrap();
-    let source = r#####"(equal (condition-case e (list :ok (let ((v (read "#(12 0 1 (face bold))"))) (list v (multibyte-string-p v) (mapcar (lambda (i) (text-properties-at i v)) (number-sequence 0 (1- (length v))))))) (error (list :error (car e) (cdr e) (error-message-string e)))) '(:error invalid-read-syntax ("#") "Invalid read syntax: \"#\""))"#####;
+    let source = r##"(equal (condition-case e (list :ok (let ((v (read "#(12 0 1 (face bold))"))) (list v (multibyte-string-p v) (mapcar (lambda (i) (text-properties-at i v)) (number-sequence 0 (1- (length v))))))) (error (list :error (car e) (cdr e) (error-message-string e)))) '(:error invalid-read-syntax ("#") "Invalid read syntax: \"#\""))"##;
     let value = vm
         .eval_source_raw(source)
         .unwrap_or_else(|e| panic!("reader_properties_not_string: {e}"));
@@ -755,7 +755,7 @@ fn reader_properties_not_string() {
 fn reader_properties_missing() {
     let mut vm = Vm::new();
     vm.install_lisp_prelude_raw().unwrap();
-    let source = r#####"(equal (condition-case e (list :ok (let ((v (read "#(\"abc\" 0 1)"))) (list v (multibyte-string-p v) (mapcar (lambda (i) (text-properties-at i v)) (number-sequence 0 (1- (length v))))))) (error (list :error (car e) (cdr e) (error-message-string e)))) '(:error invalid-read-syntax ("Invalid string property list") "Invalid read syntax: \"Invalid string property list\""))"#####;
+    let source = r##"(equal (condition-case e (list :ok (let ((v (read "#(\"abc\" 0 1)"))) (list v (multibyte-string-p v) (mapcar (lambda (i) (text-properties-at i v)) (number-sequence 0 (1- (length v))))))) (error (list :error (car e) (cdr e) (error-message-string e)))) '(:error invalid-read-syntax ("Invalid string property list") "Invalid read syntax: \"Invalid string property list\""))"##;
     let value = vm
         .eval_source_raw(source)
         .unwrap_or_else(|e| panic!("reader_properties_missing: {e}"));
@@ -771,7 +771,7 @@ fn reader_properties_missing() {
 fn reader_properties_range() {
     let mut vm = Vm::new();
     vm.install_lisp_prelude_raw().unwrap();
-    let source = r#####"(equal (condition-case e (list :ok (let ((v (read "#(\"abc\" 0 4 (face bold))"))) (list v (multibyte-string-p v) (mapcar (lambda (i) (text-properties-at i v)) (number-sequence 0 (1- (length v))))))) (error (list :error (car e) (cdr e) (error-message-string e)))) '(:error args-out-of-range (0 4) "Args out of range: 0, 4"))"#####;
+    let source = r##"(equal (condition-case e (list :ok (let ((v (read "#(\"abc\" 0 4 (face bold))"))) (list v (multibyte-string-p v) (mapcar (lambda (i) (text-properties-at i v)) (number-sequence 0 (1- (length v))))))) (error (list :error (car e) (cdr e) (error-message-string e)))) '(:error args-out-of-range (0 4) "Args out of range: 0, 4"))"##;
     let value = vm
         .eval_source_raw(source)
         .unwrap_or_else(|e| panic!("reader_properties_range: {e}"));
@@ -787,7 +787,7 @@ fn reader_properties_range() {
 fn reader_properties_odd_plist() {
     let mut vm = Vm::new();
     vm.install_lisp_prelude_raw().unwrap();
-    let source = r#####"(equal (condition-case e (list :ok (let ((v (read "#(\"abc\" 0 1 (face))"))) (list v (multibyte-string-p v) (mapcar (lambda (i) (text-properties-at i v)) (number-sequence 0 (1- (length v))))))) (error (list :error (car e) (cdr e) (error-message-string e)))) '(:error error (#1="Odd length text property list") #1#))"#####;
+    let source = r##"(equal (condition-case e (list :ok (let ((v (read "#(\"abc\" 0 1 (face))"))) (list v (multibyte-string-p v) (mapcar (lambda (i) (text-properties-at i v)) (number-sequence 0 (1- (length v))))))) (error (list :error (car e) (cdr e) (error-message-string e)))) '(:error error (#1="Odd length text property list") #1#))"##;
     let value = vm
         .eval_source_raw(source)
         .unwrap_or_else(|e| panic!("reader_properties_odd_plist: {e}"));
@@ -803,7 +803,7 @@ fn reader_properties_odd_plist() {
 fn reader_properties_negative() {
     let mut vm = Vm::new();
     vm.install_lisp_prelude_raw().unwrap();
-    let source = r#####"(equal (condition-case e (list :ok (let ((v (read "#(\"abc\" -1 1 nil)"))) (list v (multibyte-string-p v) (mapcar (lambda (i) (text-properties-at i v)) (number-sequence 0 (1- (length v))))))) (error (list :error (car e) (cdr e) (error-message-string e)))) '(:error args-out-of-range (-1 1) "Args out of range: -1, 1"))"#####;
+    let source = r##"(equal (condition-case e (list :ok (let ((v (read "#(\"abc\" -1 1 nil)"))) (list v (multibyte-string-p v) (mapcar (lambda (i) (text-properties-at i v)) (number-sequence 0 (1- (length v))))))) (error (list :error (car e) (cdr e) (error-message-string e)))) '(:error args-out-of-range (-1 1) "Args out of range: -1, 1"))"##;
     let value = vm
         .eval_source_raw(source)
         .unwrap_or_else(|e| panic!("reader_properties_negative: {e}"));
@@ -819,7 +819,7 @@ fn reader_properties_negative() {
 fn reader_stream_callback_signal() {
     let mut vm = Vm::new();
     vm.install_lisp_prelude_raw().unwrap();
-    let source = r#####"(equal (condition-case e (list :ok (read (lambda (&optional c) (signal 'error '("callback fault"))))) (error (list :error (car e) (cdr e) (error-message-string e)))) '(:error error (#1="callback fault") #1#))"#####;
+    let source = r#"(equal (condition-case e (list :ok (read (lambda (&optional c) (signal 'error '("callback fault"))))) (error (list :error (car e) (cdr e) (error-message-string e)))) '(:error error (#1="callback fault") #1#))"#;
     let value = vm
         .eval_source_raw(source)
         .unwrap_or_else(|e| panic!("reader_stream_callback_signal: {e}"));
@@ -835,7 +835,7 @@ fn reader_stream_callback_signal() {
 fn reader_bindings_control_digits() {
     let mut vm = Vm::new();
     vm.install_lisp_prelude_raw().unwrap();
-    let source = r#####"(equal (condition-case e (list :ok (mapcar (lambda (i) (append (read (format "[?\\C-%c]" i)) nil)) '(48 49 50 51 52 53 54 55 56 57))) (error (list :error (car e) (cdr e) (error-message-string e)))) '(:ok ((67108912) (67108913) (67108914) (67108915) (67108916) (67108917) (67108918) (67108919) (67108920) (67108921))))"#####;
+    let source = r#"(equal (condition-case e (list :ok (mapcar (lambda (i) (append (read (format "[?\\C-%c]" i)) nil)) '(48 49 50 51 52 53 54 55 56 57))) (error (list :error (car e) (cdr e) (error-message-string e)))) '(:ok ((67108912) (67108913) (67108914) (67108915) (67108916) (67108917) (67108918) (67108919) (67108920) (67108921))))"#;
     let value = vm
         .eval_source_raw(source)
         .unwrap_or_else(|e| panic!("reader_bindings_control_digits: {e}"));
@@ -856,7 +856,7 @@ fn reader_bindings_control_digits() {
 fn reader_control_digit_characters() {
     let mut vm = Vm::new();
     for digit in 0..10 {
-        let source = format!("[?\\C-{}]", digit);
+        let source = format!("[?\\C-{digit}]");
         let (value, _) = vm.read_source_raw(&source).unwrap().unwrap();
         let Object::Vector(items) = vm.object(value).unwrap() else {
             panic!("vector required")
@@ -890,43 +890,43 @@ fn reader_interactive_stream_is_explicitly_unwired() {
 #[test]
 fn reader_chartable_prefix() {
     let mut vm = Vm::new();
-    assert_eq!(vm.eval_source_raw(r#####"(equal (condition-case e (list :ok (read "#^x")) (error (list :error (car e) (cdr e) (error-message-string e)))) '(:error invalid-read-syntax ("#^x") "Invalid read syntax: \"#^x\""))"#####).unwrap(),Value::TRUE);
+    assert_eq!(vm.eval_source_raw(r##"(equal (condition-case e (list :ok (read "#^x")) (error (list :error (car e) (cdr e) (error-message-string e)))) '(:error invalid-read-syntax ("#^x") "Invalid read syntax: \"#^x\""))"##).unwrap(),Value::TRUE);
 }
 
 #[test]
 fn reader_chartable_space() {
     let mut vm = Vm::new();
-    assert_eq!(vm.eval_source_raw(r#####"(equal (condition-case e (list :ok (read "#^ []")) (error (list :error (car e) (cdr e) (error-message-string e)))) '(:error invalid-read-syntax ("#^ ") "Invalid read syntax: \"#^ \""))"#####).unwrap(),Value::TRUE);
+    assert_eq!(vm.eval_source_raw(r##"(equal (condition-case e (list :ok (read "#^ []")) (error (list :error (car e) (cdr e) (error-message-string e)))) '(:error invalid-read-syntax ("#^ ") "Invalid read syntax: \"#^ \""))"##).unwrap(),Value::TRUE);
 }
 
 #[test]
 fn reader_chartable_short() {
     let mut vm = Vm::new();
-    assert_eq!(vm.eval_source_raw(r#####"(equal (condition-case e (list :ok (read "#^[]")) (error (list :error (car e) (cdr e) (error-message-string e)))) '(:error invalid-read-syntax ("Invalid size char-table") "Invalid read syntax: \"Invalid size char-table\""))"#####).unwrap(),Value::TRUE);
+    assert_eq!(vm.eval_source_raw(r##"(equal (condition-case e (list :ok (read "#^[]")) (error (list :error (car e) (cdr e) (error-message-string e)))) '(:error invalid-read-syntax ("Invalid size char-table") "Invalid read syntax: \"Invalid size char-table\""))"##).unwrap(),Value::TRUE);
 }
 
 #[test]
 fn reader_chartable_subshort() {
     let mut vm = Vm::new();
-    assert_eq!(vm.eval_source_raw(r#####"(equal (condition-case e (list :ok (read "#^^[]")) (error (list :error (car e) (cdr e) (error-message-string e)))) '(:error error (#1="Invalid size of sub-char-table") #1#))"#####).unwrap(),Value::TRUE);
+    assert_eq!(vm.eval_source_raw(r##"(equal (condition-case e (list :ok (read "#^^[]")) (error (list :error (car e) (cdr e) (error-message-string e)))) '(:error error (#1="Invalid size of sub-char-table") #1#))"##).unwrap(),Value::TRUE);
 }
 
 #[test]
 fn reader_chartable_depth() {
     let mut vm = Vm::new();
-    assert_eq!(vm.eval_source_raw(r#####"(equal (condition-case e (list :ok (read "#^^[4 0]")) (error (list :error (car e) (cdr e) (error-message-string e)))) '(:error error (#1="Invalid depth in sub-char-table") #1#))"#####).unwrap(),Value::TRUE);
+    assert_eq!(vm.eval_source_raw(r##"(equal (condition-case e (list :ok (read "#^^[4 0]")) (error (list :error (car e) (cdr e) (error-message-string e)))) '(:error error (#1="Invalid depth in sub-char-table") #1#))"##).unwrap(),Value::TRUE);
 }
 
 #[test]
 fn reader_chartable_size() {
     let mut vm = Vm::new();
-    assert_eq!(vm.eval_source_raw(r#####"(equal (condition-case e (list :ok (read "#^^[1 0]")) (error (list :error (car e) (cdr e) (error-message-string e)))) '(:error error (#1="Invalid size in sub-char-table") #1#))"#####).unwrap(),Value::TRUE);
+    assert_eq!(vm.eval_source_raw(r##"(equal (condition-case e (list :ok (read "#^^[1 0]")) (error (list :error (car e) (cdr e) (error-message-string e)))) '(:error error (#1="Invalid size in sub-char-table") #1#))"##).unwrap(),Value::TRUE);
 }
 
 #[test]
 fn reader_chartable_minimum() {
     let mut vm = Vm::new();
-    assert_eq!(vm.eval_source_raw(r#####"(equal (condition-case e (list :ok (read "#^^[1 -1 nil nil nil nil nil nil nil nil nil nil nil nil nil nil nil nil]")) (error (list :error (car e) (cdr e) (error-message-string e)))) '(:error error (#1="Invalid minimum character in sub-char-table") #1#))"#####).unwrap(),Value::TRUE);
+    assert_eq!(vm.eval_source_raw(r##"(equal (condition-case e (list :ok (read "#^^[1 -1 nil nil nil nil nil nil nil nil nil nil nil nil nil nil nil nil]")) (error (list :error (car e) (cdr e) (error-message-string e)))) '(:error error (#1="Invalid minimum character in sub-char-table") #1#))"##).unwrap(),Value::TRUE);
 }
 
 #[test]
@@ -1006,27 +1006,8 @@ fn reader_callback_partials_and_source_survive_compaction() {
     let root = vm.mutator.external_roots.len();
     vm.mutator.external_roots.push(function);
     let shown = crate::threaded::toplevel(&mut vm, root, |mut m, gc, root| {
-        let mut reader = Reader {
-            m: &mut m,
-            gc: Some(gc),
-            input: Input::Function { root },
-            unibyte: false,
-            shorthands: false,
-            token: Vec::new(),
-            items: Vec::new(),
-            literal: Vec::new(),
-            lisp_ran: false,
-            at: 0,
-            lookahead: None,
-            error: None,
-            eof: false,
-            labels: BTreeMap::new(),
-            signal: None,
-            steps: crate::quit::Steps::default(),
-            locate: None,
-            collect_subforms: true,
-            chunk: Chunk::default(),
-        };
+        let (mut reader, _) = Reader::begin(&mut m, Some(gc), Input::Function { root }, None);
+        reader.collect_subforms = true;
         let value = reader.form(0).and_then(|value| reader.finish().map(|()| value));
         m.leaf(value, |vm, value| value.and_then(|root| vm.display(vm.mutator.external_roots[root])))
     });

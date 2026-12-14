@@ -1,4 +1,4 @@
-//! The heap boundary is a compile-time property (tests/compile_boundaries.rs).
+//! The heap boundary is a compile-time property (`tests/compile_boundaries.rs`).
 //!
 //! The runtime tests below are the net under the type: a `Rooted` handle is
 //! the only way to hold a value across a collection, so it must resolve after
@@ -68,8 +68,8 @@ fn rooted_handle_resolves_after_compaction_and_releases_on_drop() {
     vm.collect_garbage();
     let released = vm.heap_stats();
     let delta = (
-        released.live_objects as i64 - base.live_objects as i64,
-        released.live_bytes as i64 - base.live_bytes as i64,
+        released.live_objects.abs_diff(base.live_objects),
+        released.live_bytes.abs_diff(base.live_bytes),
     );
     assert_eq!(
         delta,

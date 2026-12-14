@@ -51,8 +51,12 @@ impl ModelView {
         }
     }
 
-    /// Validate finite camera angles, the supported zoom range and a
-    /// finite target within [`MODEL_MAX_TARGET`].
+    /// Check that the camera can be used to draw a model.
+    ///
+    /// # Errors
+    ///
+    /// Rejects non-finite parameters, angles beyond a million degrees,
+    /// zoom outside [`MODEL_ZOOM_RANGE`] and targets outside [`MODEL_MAX_TARGET`].
     pub fn validated(self) -> Result<Self, String> {
         let finite = [self.yaw, self.pitch, self.zoom]
             .iter()
@@ -71,6 +75,7 @@ impl ModelView {
     }
 
     /// Rows of R = Ry(yaw) * Rx(pitch).
+    #[must_use]
     pub fn rotation(&self) -> [[f64; 3]; 3] {
         let (sy, cy) = self.yaw.to_radians().sin_cos();
         let (sp, cp) = self.pitch.to_radians().sin_cos();
@@ -94,6 +99,7 @@ impl ModelView {
     /// 0.5° per pixel, both angles wrapped into [0, 360) like canvas-3d's
     /// `canvas-3d-rotate` (no clamp, so a stored (0 -90 z) never jumps on
     /// its first step beyond the wrap).
+    #[must_use]
     pub fn orbited(self, dx: f64, dy: f64) -> Self {
         Self {
             yaw: (self.yaw + 0.5 * dx).rem_euclid(360.0),
@@ -120,6 +126,7 @@ impl ModelView {
 
     /// This view zoomed by `notches` wheel notches (×1.1 each, positive
     /// zooms in), clamped to the zoom range.
+    #[must_use]
     pub fn zoomed(self, notches: i32) -> Self {
         let zoom = (self.zoom * 1.1f64.powi(notches))
             .clamp(*MODEL_ZOOM_RANGE.start(), *MODEL_ZOOM_RANGE.end());
@@ -154,16 +161,20 @@ pub enum ModelTarget {
 }
 
 impl ModelTarget {
+    #[must_use]
     pub fn mesh(&self) -> u16 {
         match self {
             Self::Object { mesh } | Self::Point { mesh, .. } | Self::Region { mesh, .. } => *mesh,
         }
     }
 
-    /// Check the parts that do not depend on topology: barycentric weights
-    /// finite, non-negative and summing to 1 ± 1e-6, tolerance finite and
-    /// positive, a region nonempty and distinct. Face ranges are checked
-    /// against the loaded scene.
+    /// Check a target before the scene is loaded and face ranges are known.
+    ///
+    /// # Errors
+    ///
+    /// A point needs finite nonnegative weights summing to 1 ± 1e-6 and
+    /// a finite positive tolerance. A region needs at least one face and
+    /// cannot repeat a face.
     pub fn validated(self) -> Result<Self, String> {
         match &self {
             Self::Object { .. } => {}
@@ -209,7 +220,12 @@ pub struct ModelHighlightLayer {
 }
 
 impl ModelHighlightLayer {
-    /// [`ModelTarget::validated`] plus finite colour components in 0..=1.
+    /// Check both the colour and its target.
+    ///
+    /// # Errors
+    ///
+    /// Rejects non-finite colour components, components outside 0..=1,
+    /// and targets that fail [`ModelTarget::validated`].
     pub fn validated(self) -> Result<Self, String> {
         if !self
             .color
@@ -286,6 +302,7 @@ pub enum ModelEvent {
 
 impl ModelEvent {
     /// The Lisp event type symbol name.
+    #[must_use]
     pub fn kind(&self) -> &'static str {
         match self {
             Self::Ready { .. } => "ready",
@@ -306,9 +323,7 @@ mod tests {
     fn orbit_wraps_without_clamping() {
         let v = ModelView::new(0.0, -90.0, 1.1);
         let o = v.orbited(-2.0, 4.0);
-        assert_eq!(o.yaw, 359.0);
-        assert_eq!(o.pitch, 272.0);
-        assert_eq!(o.zoom, 1.1);
+        assert_eq!(o, ModelView::new(359.0, 272.0, 1.1));
     }
 
     #[test]
@@ -316,8 +331,8 @@ mod tests {
         let v = ModelView::default();
         assert!((v.zoomed(1).zoom - 1.1).abs() < 1e-12);
         assert!((v.zoomed(-2).zoom - 1.0 / 1.21).abs() < 1e-12);
-        assert_eq!(v.zoomed(100).zoom, 64.0);
-        assert_eq!(v.zoomed(-100).zoom, 0.1);
+        assert_eq!(v.zoomed(100), ModelView::new(0.0, 0.0, 64.0));
+        assert_eq!(v.zoomed(-100), ModelView::new(0.0, 0.0, 0.1));
     }
 
     #[test]

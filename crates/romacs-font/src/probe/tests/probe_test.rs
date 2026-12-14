@@ -1,15 +1,42 @@
 use super::*;
 
-/// Ground truth captured from the GNU Emacs 31.0.50 cairo build on this
-/// machine (Xvfb, `(font-info (find-font (font-spec :family ...)))`); see
-/// the render-boundary design notes. Each test skips when the nix-store
-/// font file is absent so the suite stays green on other machines.
-fn assert_gnu_probe(file: &str, size: u32, expect: FontPxMetrics) {
-    if !std::path::Path::new(file).exists() {
-        eprintln!("skipping: {file} not present");
-        return;
+// A store rebuild can move a font. Keep the recorded face and selector
+// even when the catalog contains several styles or a family alias.
+fn fixture_file(recorded: &str, family: &str, weight: i64, slant: i64) -> Option<String> {
+    use std::path::Path;
+    let path = Path::new(recorded);
+    if path.exists() {
+        return Some(recorded.to_owned());
     }
-    let got = probe_font_px_metrics(file, 0, size, None).expect("probe succeeds");
+    for face in crate::entity::list(Some(family)) {
+        if face.family == family
+            && face.index == 0
+            && face.weight == weight
+            && face.slant == slant
+            && face.width == 100
+            && Path::new(&face.file).file_name() == path.file_name()
+        {
+            return Some(face.file);
+        }
+    }
+    eprintln!("skipping: {recorded} missing and no matching face in the catalog");
+    None
+}
+
+fn noto_sans_fixture() -> Option<String> {
+    fixture_file(
+        "/nix/store/7lrhms8rphrd8ywphjbvjyll57pkim64-noto-fonts-2025.11.01/share/fonts/noto/NotoSans[wdth,wght].ttf",
+        "Noto Sans",
+        80,
+        100,
+    )
+}
+
+/// Ground truth from GNU Emacs 31.0.50 cairo on this machine
+/// (Xvfb, `(font-info (find-font (font-spec :family ...)))`).
+fn assert_gnu_probe(file: Option<String>, size: u32, expect: FontPxMetrics) {
+    let Some(file) = file else { return };
+    let got = probe_font_px_metrics(&file, 0, size, None).expect("probe succeeds");
     assert_eq!(got, expect, "probe of {file} at px={size}");
 }
 
@@ -18,7 +45,7 @@ fn gnu_parity_noto_sans_px1() {
     // GNU font-info: "... 1 3 0 0 0 1 2 1 0 1" => size 1 height 3
     // max-width 1 ascent 2 descent 1 space-width 0 average-width 1.
     assert_gnu_probe(
-        "/nix/store/7lrhms8rphrd8ywphjbvjyll57pkim64-noto-fonts-2025.11.01/share/fonts/noto/NotoSans[wdth,wght].ttf",
+        noto_sans_fixture(),
         1,
         FontPxMetrics { underline: romacs_display_protocol::font::FontUnderline { position: 0, thickness: 0 },
             pixel_size: 1,
@@ -36,7 +63,12 @@ fn gnu_parity_noto_sans_px1() {
 fn gnu_parity_hack_px1() {
     // GNU font-info: "... 1 2 0 0 0 1 1 1 1 1".
     assert_gnu_probe(
-        "/nix/store/b7ybgcl00ak8q66bc0w15vfnyly4g13k-hack-font-3.003/share/fonts/truetype/Hack-Italic.ttf",
+        fixture_file(
+            "/nix/store/b7ybgcl00ak8q66bc0w15vfnyly4g13k-hack-font-3.003/share/fonts/truetype/Hack-Italic.ttf",
+            "Hack",
+            80,
+            200,
+        ),
         1,
         FontPxMetrics { underline: romacs_display_protocol::font::FontUnderline { position: 0, thickness: 0 },
             pixel_size: 1,
@@ -54,7 +86,12 @@ fn gnu_parity_hack_px1() {
 fn gnu_parity_dejavu_sans_mono_px1() {
     // GNU font-info: "... 1 2 0 0 0 1 1 1 1 1".
     assert_gnu_probe(
-        "/nix/store/b5gf37jp4y3965bp6x9wanzqchkkvbvs-dejavu-fonts-2.37/share/fonts/truetype/DejaVuSansMono-BoldOblique.ttf",
+        fixture_file(
+            "/nix/store/b5gf37jp4y3965bp6x9wanzqchkkvbvs-dejavu-fonts-2.37/share/fonts/truetype/DejaVuSansMono-BoldOblique.ttf",
+            "DejaVu Sans Mono",
+            200,
+            210,
+        ),
         1,
         FontPxMetrics { underline: romacs_display_protocol::font::FontUnderline { position: 0, thickness: 0 },
             pixel_size: 1,
@@ -70,12 +107,8 @@ fn gnu_parity_dejavu_sans_mono_px1() {
 
 #[test]
 fn noto_sans_named_instances_cover_thin_to_black() {
-    let file = "/nix/store/7lrhms8rphrd8ywphjbvjyll57pkim64-noto-fonts-2025.11.01/share/fonts/noto/NotoSans[wdth,wght].ttf";
-    if !std::path::Path::new(file).exists() {
-        eprintln!("skipping: {file} not present");
-        return;
-    }
-    let weights = named_instance_wght_values(file, 0);
+    let Some(file) = noto_sans_fixture() else { return };
+    let weights = named_instance_wght_values(&file, 0);
     // GNU/fontconfig snap requests to these; the fvar table must expose the
     // standard weight ladder (no synthesized 350/950).
     for w in [100u16, 200, 300, 400, 500, 600, 700, 800, 900] {
@@ -117,4 +150,20 @@ fn noto_sans_mono_variations_reach_freetype() {
     };
     assert_eq!([None, Some(100.0), Some(700.0), Some(900.0)].map(stem),
                [(1884, 328), (1761, 410), (2007, 246), (2130, 164)]);
+}
+
+#[test]
+fn named_weights_round_before_filtering_the_css_range() {
+    for (fixed, expected) in [
+        (-0x8000, None),
+        (0x7fff, None),
+        (0x8000, Some(1)),
+        ((400 << 16) + 0x7fff, Some(400)),
+        ((400 << 16) + 0x8000, Some(401)),
+        ((1000 << 16) + 0x7fff, Some(1000)),
+        ((1000 << 16) + 0x8000, None),
+        (ft::FT_Fixed::MAX, None),
+    ] {
+        assert_eq!(named_weight(fixed), expected);
+    }
 }

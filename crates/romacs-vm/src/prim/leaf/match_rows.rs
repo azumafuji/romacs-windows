@@ -1,8 +1,8 @@
-//! The rows a filter keeps, for `romacs-match-rows' (prims/insert_rows.rs):
+//! The rows a filter keeps, for `romacs-match-rows` (`prims/insert_rows.rs`):
 //! fzf's extended search in its exact mode, over a row's cells as a line.
 use super::completion::CaseFold;
 use super::insert_rows::ROWS_A_POLL;
-use super::*;
+use super::{Fault, Leaf, Value};
 use crate::fzf::{Corpus, Kind, Query, Scratch};
 
 type R<T> = std::result::Result<T, Fault>;
@@ -17,7 +17,7 @@ impl Words {
             return None;
         }
         query.sets.iter().map(|set| match &set[..] {
-            [term] if term.kind == Kind::Exact && !term.inverse && !term.text.contains(&(b' ' as u32)) => {
+            [term] if term.kind == Kind::Exact && !term.inverse && !term.text.contains(&u32::from(b' ')) => {
                 let word = term.text.iter().map(|&c| u8::try_from(c).ok().filter(u8::is_ascii)).collect::<Option<Vec<u8>>>()?;
                 Some((word, term.sensitive))
             }
@@ -54,14 +54,14 @@ impl Leaf<'_> {
     }
 
     fn matching_rows(&mut self, rows: Value, query: Value, cells: Value, start: usize, count: usize) -> R<Vec<Value>> {
-        let smart = self.intern("smart");
-        let (mut query, mut fold) = self.fzf_query(query, smart)?;
+        let case_mode = self.intern("smart");
+        let (mut query, mut fold) = self.fzf_query(query, case_mode)?;
         // Exact mode: a bare word is exact and a quoted one fuzzy.
         for term in query.sets.iter_mut().flatten().filter(|term| !term.inverse) {
             term.kind = match term.kind { Kind::Fuzzy => Kind::Exact, Kind::Exact => Kind::Fuzzy, kind => kind };
         }
         let cells = self.elements(cells)?.iter()
-            .map(|&n| n.integer_value().and_then(|n| usize::try_from(n).ok()).ok_or_else(|| Fault::Wrong("natnump", n)))
+            .map(|&n| n.index_value().ok_or_else(|| Fault::Wrong("natnump", n)))
             .collect::<R<Vec<_>>>()?;
         let words = Words::of(&query, fold.as_ref());
         let rows: Vec<Value> = self.elements(rows)?.iter().skip(start).take(count).copied().collect();
@@ -69,12 +69,11 @@ impl Leaf<'_> {
         for (n, row) in rows.into_iter().enumerate() {
             if n % ROWS_A_POLL == 0 { self.native_poll()?; }
             let answer = match &words { Some(words) => self.words_in_row(words, row, &cells)?, None => None };
-            let matched = match answer {
-                Some(matched) => matched,
-                None => {
-                    self.row_line(&mut corpus, &mut fold, row, &cells)?;
-                    crate::fzf::match_item(&mut scratch, &query, corpus.item(0), false).is_some()
-                }
+            let matched = if let Some(matched) = answer {
+                matched
+            } else {
+                self.row_line(&mut corpus, &mut fold, row, &cells)?;
+                crate::fzf::match_item(&mut scratch, &query, corpus.item(0), false).is_some()
             };
             if matched {
                 kept.push(row);
@@ -116,7 +115,7 @@ impl Leaf<'_> {
         let row = self.elements(row)?.into_owned();
         let ascii = |corpus: &mut Corpus, fold: &Option<CaseFold>, text: &[u8]| {
             for &b in text {
-                corpus.original.push(b as u32);
+                corpus.original.push(u32::from(b));
                 if let Some(fold) = fold { corpus.folded.push(fold.ascii[b as usize]); }
             }
         };

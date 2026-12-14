@@ -3,29 +3,38 @@
 //! and leave a node per insert behind (undo's reinsertions, one per line a
 //! filter deleted, cost about 40K instructions each that way).
 use super::{Piece, PieceData, Text};
-use crate::chunk::{BLOCK_BYTES, CHUNK_BYTES, Chunk, Encoding, TextSummary, count_raw_metrics};
-use std::sync::Arc;
+use crate::chunk::{BLOCK_BYTES, Chunk, Encoding};
+use crate::tree::Tree;
 
 impl Text {
-    /// Insert PIECE at byte AT into the chunk that ends at or holds AT,
-    /// when its bytes fit there; false, changing no text, when they do not
-    /// (the path to it may have been copied from a snapshot's).
-    pub(super) fn insert_within(&mut self, at: usize, piece: &Piece) -> bool {
-        let Some((bytes, enc)) = piece.flat() else { return false };
-        let probe = at.saturating_sub(1);
-        // One walk down: the chunk holding the byte before AT takes the
-        // bytes, and each node on the path adds their summary.
-        self.tree.grow_at(probe, &piece.summary, |chunk, local| {
-            let fits = chunk.takes(bytes, enc, piece.summary.non_ascii);
-            if fits { chunk.insert_bytes(local + (at - probe), bytes, piece.summary); }
-            fits
-        })
-    }
-
-    /// Whether every character is one byte: then a character count is a
-    /// byte count.
-    pub(super) fn one_byte_chars(&self) -> bool {
-        self.tree.summary_ref().is_none_or(|s| s.chars == s.bytes)
+    /// Insert at a checked character boundary. Prefer one path update,
+    /// falling back to a split and fresh priorities for the inserted tree.
+    pub(crate) fn insert(&mut self, at: usize, piece: &Piece) {
+        if piece.is_empty() {
+            return;
+        }
+        let lower = piece.needs_lower(self.multibyte);
+        let flat = if lower { None } else { piece.flat() };
+        if let Some((bytes, enc)) = flat {
+            let probe = at.saturating_sub(1);
+            if self.tree.grow_at(probe, &piece.summary, |chunk, local| {
+                chunk.try_insert(local + (at - probe), bytes, enc, piece.summary)
+            }) {
+                return;
+            }
+        }
+        // Copy a small paste at its own size so later edits can extend it
+        // without sharing the op log's backing.
+        let mid = match flat {
+            Some((bytes, enc)) if bytes.len() <= BLOCK_BYTES && matches!(piece.data, PieceData::Chunks(_)) => {
+                Tree::from_items([Chunk::fresh(bytes, enc, piece.summary, bytes.len())])
+            }
+            _ if lower => piece.lower(self.multibyte).to_tree(),
+            _ => piece.to_tree(),
+        };
+        let rest = self.tree.split_off(at);
+        self.tree.append(mid);
+        self.tree.append(rest);
     }
 }
 
@@ -35,55 +44,9 @@ impl Piece {
         match &self.data {
             PieceData::Inline { buf, len, enc } => Some((&buf[..usize::from(*len)], *enc)),
             PieceData::Chunks(chunks) => match &**chunks {
-                [chunk] if chunk.blocks.is_none() => Some((chunk.raw_slice(), chunk.enc)),
+                [chunk] => chunk.unindexed_bytes().map(|bytes| (bytes, chunk.enc)),
                 _ => None,
             },
-        }
-    }
-}
-
-/// The most a shared chunk is copied to take an insert. A larger one is
-/// split instead, its new piece a small chunk of its own: a snapshot held
-/// between keys then costs each key a small copy, not a chunk's.
-const COPY_BYTES: usize = 4096;
-
-impl Chunk {
-    /// Whether BYTES of ENC fit in this chunk with no block table, as an
-    /// append to it asked, and it owns its buffer or is small to copy.
-    fn takes(&self, bytes: &[u8], enc: Encoding, non_ascii: bool) -> bool {
-        let len = self.raw_len() + bytes.len();
-        self.enc == enc
-            && self.blocks.is_none()
-            && len <= CHUNK_BYTES
-            && ((self.is_ascii() && !non_ascii) || len <= BLOCK_BYTES)
-            && (self.owns_buf() || self.raw_len() <= COPY_BYTES)
-    }
-
-    /// Whether the chunk is its whole buffer and the only holder of it.
-    fn owns_buf(&self) -> bool {
-        self.start == 0 && self.end == self.buf.len() && Arc::strong_count(&self.buf) == 1 && Arc::weak_count(&self.buf) == 0
-    }
-
-    /// Insert BYTES, whose metrics are SUMMARY, at GNU offset LOCAL: in
-    /// place when the chunk owns its whole buffer, else into a copy.
-    fn insert_bytes(&mut self, local: usize, bytes: &[u8], summary: TextSummary) {
-        let mid = if self.is_expanded_raw() { self.raw_multibyte_pos(local).0 } else { local };
-        let whole = self.owns_buf();
-        if let Some(buf) = Arc::get_mut(&mut self.buf).filter(|_| whole) {
-            buf.splice(mid..mid, bytes.iter().copied());
-        } else {
-            let old = &self.buf[self.start..self.end];
-            let mut buf = Vec::with_capacity(old.len() + bytes.len());
-            buf.extend_from_slice(&old[..mid]);
-            buf.extend_from_slice(bytes);
-            buf.extend_from_slice(&old[mid..]);
-            (self.buf, self.start, self.block_origin) = (Arc::new(buf), 0, 0);
-        }
-        self.end = self.buf.len();
-        self.chars += summary.chars;
-        self.newlines += summary.newlines;
-        if matches!(self.enc, Encoding::Raw { .. }) {
-            self.high_bytes += count_raw_metrics(bytes).0;
         }
     }
 }
@@ -91,6 +54,7 @@ impl Chunk {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::CHUNK_BYTES;
 
     fn lines(n: usize) -> Vec<u8> {
         (0..n).flat_map(|i| format!("line {i} {}\n", "x".repeat(i % 37)).into_bytes()).collect()

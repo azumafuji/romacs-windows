@@ -4,6 +4,7 @@
 //! Every case binds its keys in a private global map and empties *scratch*.
 use romacs_vm::Vm;
 use std::path::Path;
+include!("support/keyboard_cases.rs");
 #[path = "support/gnu_lisp.rs"]
 mod gnu_lisp;
 use gnu_lisp::gnu_lisp;
@@ -141,9 +142,9 @@ const CASES: &[&str] = &[
     r#"(let (got) (global-set-key "m" (lambda () (interactive) (setq got (read-string "P: "))))
   (execute-kbd-macro [?m ?h ?i return]) got)"#,
     r#"(progn (execute-kbd-macro (kbd "C-x 8 ' e")) (with-current-buffer "*scratch*" (buffer-string)))"#,
-    r#"(let (got) (global-set-key [return] (lambda () (interactive)
+    r"(let (got) (global-set-key [return] (lambda () (interactive)
     (setq got (list this-command-keys-shift-translated (this-command-keys-vector)))))
-  (execute-kbd-macro [S-return]) got)"#,
+  (execute-kbd-macro [S-return]) got)",
     // A pending translation prefix in any of the three maps keeps the key
     // sequence open: C-x @ c is function-key-map's control prefix, whose
     // function reads the next event. A prefix the macro ends inside is
@@ -230,33 +231,33 @@ const CASES: &[&str] = &[
   (with-temp-buffer (let ((last-kbd-macro "q") (last-command 'previous)) (call-last-kbd-macro 3) (list (buffer-string) this-command))))"#,
     // read_char's input method: `read-event' and its kin only with
     // INHERIT-INPUT-METHOD, and a key sequence's first event only.
-    r#"(kt-log-of '(let ((input-method-function #'kt-method) (unread-command-events (list ?a ?b ?c ?d ?e ?f)))
-  (list (read-event) (read-event nil t) (read-char) (read-char nil t) (read-char-exclusive) (read-char-exclusive nil t))))"#,
-    r#"(kt-log-of '(let ((input-method-function #'kt-method) (unread-command-events (list ?\C-x ?\C-f ?a ?b)))
-  (list (read-key-sequence nil) (read-key-sequence nil) (read-key-sequence nil nil nil nil t))))"#,
+    r"(kt-log-of '(let ((input-method-function #'kt-method) (unread-command-events (list ?a ?b ?c ?d ?e ?f)))
+  (list (read-event) (read-event nil t) (read-char) (read-char nil t) (read-char-exclusive) (read-char-exclusive nil t))))",
+    r"(kt-log-of '(let ((input-method-function #'kt-method) (unread-command-events (list ?\C-x ?\C-f ?a ?b)))
+  (list (read-key-sequence nil) (read-key-sequence nil) (read-key-sequence nil nil nil nil t))))",
     // Queues: a method sees `unread-command-events', `unread-input-method-events'
     // and (t . EVENT), never `unread-post-input-method-events'.
-    r#"(kt-log-of '(let ((input-method-function #'kt-method) (unread-post-input-method-events (list ?a))
+    r"(kt-log-of '(let ((input-method-function #'kt-method) (unread-post-input-method-events (list ?a))
                      (unread-command-events (list ?b '(t . ?d) '(no-record . ?e))) (unread-input-method-events (list ?c)))
   (list (read-key-sequence nil) (read-key-sequence nil) (read-key-sequence nil) (read-key-sequence nil) (read-key-sequence nil)
-        (let ((keys (append (recent-keys) nil))) (nthcdr (- (length keys) 3) keys)))))"#,
+        (let ((keys (append (recent-keys) nil))) (nthcdr (- (length keys) 3) keys)))))",
     // Printable and one byte wide, so not DEL, control, meta or a symbol.
-    r#"(kt-log-of '(let ((input-method-function #'kt-method)
+    r"(kt-log-of '(let ((input-method-function #'kt-method)
                      (unread-command-events (list 31 32 126 127 128 255 256 ?α ?\M-a ?\C-a 'f20 'return)))
-  (mapcar (lambda (_) (read-key-sequence-vector nil)) (make-list 12 nil))))"#,
+  (mapcar (lambda (_) (read-key-sequence-vector nil)) (make-list 12 nil))))",
     // What it returns: the first event now and the rest post-input-method;
     // nothing, or a non-list, reads on.
-    r#"(let ((input-method-function (lambda (k) (push k kt-log) (list ?x ?y ?z))) (unread-command-events (list ?a)))
-  (kt-log-of '(list (read-event nil t) unread-post-input-method-events (read-event nil t) (read-event nil t) unread-command-events)))"#,
-    r#"(let ((input-method-function (lambda (k) (push k kt-log) nil)) (unread-command-events (list ?a ?b)))
-  (kt-log-of '(list (read-event nil t 0) unread-command-events)))"#,
-    r#"(let ((input-method-function (lambda (k) (push k kt-log) (if (= k ?a) 'junk (list k)))) (unread-command-events (list ?a ?b)))
-  (kt-log-of '(list (read-event nil t) unread-command-events)))"#,
+    r"(let ((input-method-function (lambda (k) (push k kt-log) (list ?x ?y ?z))) (unread-command-events (list ?a)))
+  (kt-log-of '(list (read-event nil t) unread-post-input-method-events (read-event nil t) (read-event nil t) unread-command-events)))",
+    r"(let ((input-method-function (lambda (k) (push k kt-log) nil)) (unread-command-events (list ?a ?b)))
+  (kt-log-of '(list (read-event nil t 0) unread-command-events)))",
+    r"(let ((input-method-function (lambda (k) (push k kt-log) (if (= k ?a) 'junk (list k)))) (unread-command-events (list ?a ?b)))
+  (kt-log-of '(list (read-event nil t) unread-command-events)))",
     // The default `list' and nil change nothing.
-    r#"(list (let ((input-method-function 'list) (unread-command-events (list ?a))) (read-event nil t))
-      (let ((input-method-function nil) (unread-command-events (list ?a))) (read-event nil t)))"#,
+    r"(list (let ((input-method-function 'list) (unread-command-events (list ?a))) (read-event nil t))
+      (let ((input-method-function nil) (unread-command-events (list ?a))) (read-event nil t)))",
     // A method's own reads leave the command's keys alone.
-    r#"(let ((input-method-function
+    r"(let ((input-method-function
        (lambda (k) (push (list 'in k (this-command-keys-vector)) kt-log)
          (let ((input-method-function nil) (x nil))
            (setq x (read-key-sequence nil))
@@ -265,7 +266,7 @@ const CASES: &[&str] = &[
       (unread-command-events (list ?\C-x ?\C-f ?a ?b ?c ?d ?e ?f)))
   (kt-log-of '(list (read-key-sequence nil nil nil nil t) (this-command-keys-vector)
                     (read-key-sequence nil nil nil nil t) (this-command-keys-vector)
-                    (read-key-sequence nil nil nil nil t) (this-command-keys-vector) unread-post-input-method-events)))"#,
+                    (read-key-sequence nil nil nil nil t) (this-command-keys-vector) unread-post-input-method-events)))",
     // A macro's events reach the method, as the label `from_macro' says, and
     // a macro lasts until the method's events have run.
     r#"(let ((input-method-function #'kt-method)) (kt-log-of '(execute-kbd-macro "ab")))"#,
@@ -362,8 +363,7 @@ fn gnu_results(root: &Path) -> Vec<String> {
     let binary = std::env::var("ROMACS_GNU_ORACLE").expect("pinned GNU oracle");
     let home = std::env::temp_dir().join(format!("kbd-macro-gnu-{}", std::process::id()));
     std::fs::create_dir_all(&home).unwrap();
-    let program = CASES.iter().map(|case| format!("(kt-case (princ (prin1-to-string {case}))) (princ \"\\n\\x1e\\n\")"))
-        .collect::<String>();
+    let program = keyboard_cases(CASES);
     let output = std::process::Command::new(binary).env("HOME", &home).current_dir(root)
         .args(["-Q", "--batch", "--eval", &format!("(progn {PRELUDE} {program})")]).output().unwrap();
     std::fs::remove_dir_all(&home).ok();
@@ -381,11 +381,7 @@ fn keyboard_macros_match_gnu() {
     let mut vm = gnu_lisp(&[]);
     vm.eval_source(PRELUDE).unwrap();
     for (case, gnu) in CASES.iter().zip(&expected) {
-        let printed = match vm.eval_source(&format!("(kt-case (prin1-to-string {case}))")) {
-            Ok(value) => value.display().unwrap(),
-            Err(e) => format!("VM-ERROR {e}"),
-        };
-        let actual: String = serde_json::from_str(&printed).unwrap_or(printed);
+        let actual = keyboard_result(&mut vm, case);
         assert_eq!(&actual, gnu, "{case}");
     }
 }

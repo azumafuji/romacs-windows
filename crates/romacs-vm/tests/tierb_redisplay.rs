@@ -16,6 +16,7 @@
 #[path = "support/cells.rs"]
 mod cells;
 use romacs_vm::Vm;
+include!("support/eval_ok.rs");
 
 const LINE: u32 = 20;
 const COLUMN: u32 = 10;
@@ -39,11 +40,6 @@ fn long_buffer(text_rows: u32) -> Vm {
     )
     .unwrap();
     vm
-}
-
-fn eval(vm: &mut Vm, source: &str) -> String {
-    let value = vm.eval_source(source).unwrap_or_else(|e| panic!("{source}: {e}"));
-    value.display().unwrap()
 }
 
 fn goto_line(vm: &mut Vm, line: usize) {
@@ -201,6 +197,32 @@ fn forced_scroll_uses_hook_point_and_start() {
         if explicit { eval(&mut vm, "(redisplay t)"); }
         assert_eq!(redisplay(&mut vm, 12), (51, 53));
         assert_eq!(eval(&mut vm, "calls"), "1");
+    }
+}
+
+#[test]
+fn a_collecting_scroll_hook_can_force_the_same_start_again() {
+    for explicit in [false, true] {
+        let mut vm = long_buffer(12);
+        vm.set_gc_moving(true);
+        redisplay(&mut vm, 12);
+        goto_line(&mut vm, 50);
+        eval(&mut vm, "(set-window-start nil (point))");
+        goto_line(&mut vm, 1);
+        eval(&mut vm, "(setq noninteractive nil calls 0 window-scroll-functions
+            (list (lambda (w s)
+                    (garbage-collect)
+                    (setq calls (1+ calls))
+                    (when (= calls 1) (set-window-start w s)))))");
+        for calls in ["1", "2", "2"] {
+            if explicit {
+                eval(&mut vm, "(redisplay t)");
+            } else {
+                assert_eq!(redisplay(&mut vm, 12), (50, 55));
+            }
+            assert_eq!(eval(&mut vm, "calls"), calls);
+        }
+        assert_eq!(redisplay(&mut vm, 12), (50, 55));
     }
 }
 

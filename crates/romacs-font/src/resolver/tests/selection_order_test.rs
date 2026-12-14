@@ -114,7 +114,7 @@ fn selection_order_packs_overlapping_fields_with_or_and_caps_distances() {
     assert_eq!(score.ordered(history), (0, 127 << 2));
     let uncapped = style_score(0, 400, FontSlantKind::Normal, 5,
         500, FontSlantKind::Normal, 6);
-    assert_eq!(uncapped.ordered(history), (0, (20 | 13) << 2),
+    assert_eq!(uncapped.ordered(history), (0, (0x14 | 0x0d) << 2),
         "OVERLAPPING_FIELDS_USE_OR_NOT_SUM_OR_MAX");
 }
 
@@ -126,7 +126,6 @@ fn selection_order_reorders_character_candidates() {
     let request = FontRequest::new("selection-order-fixture", 16.0);
     let selected = resolver
         .first_with_glyph(&faces, &request, 'A', |_| 0)
-        .unwrap()
         .unwrap();
     assert_eq!(
         selected.font.width, 7,

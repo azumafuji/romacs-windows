@@ -1,4 +1,4 @@
-use super::*;
+use super::{Fault, Kind, Leaf, Value};
 use crate::forwarded::Fwd;
 use crate::prim::Out;
 use crate::data::Object;
@@ -21,9 +21,9 @@ impl Leaf<'_> {
         let index = buffer.object_index().map_err(Fault::Error)?;
         Ok(self.vm.per_buffer(index).is_some_and(|b| b.locals().contains(Value::reference(slot + 1, 7))))
     }
-    /// data.c Flocal_variable_if_set_p: a buffer-forwarded or automatically
+    /// data.c `Flocal_variable_if_set_p`: a buffer-forwarded or automatically
     /// local variable is local once set; any other localized one asks
-    /// `local-variable-p' of BUFFER.
+    /// `local-variable-p` of BUFFER.
     pub(crate) fn local_if_set(&mut self, symbol: Value, buffer: Value) -> std::result::Result<bool, Fault> {
         let Some(slot) = self.local_symbol(symbol)? else { return Ok(false) };
         if slot == self.vm.known_captured(crate::known::Known::EnableMultibyteCharacters) { return Ok(true); }

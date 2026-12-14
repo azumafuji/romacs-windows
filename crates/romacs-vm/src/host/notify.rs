@@ -23,6 +23,10 @@ use super::record::gate;
 pub fn inotify_possible() -> bool { cfg!(target_os = "linux") }
 
 /// `inotify_init1(2)`, close-on-exec and nonblocking.
+///
+/// # Errors
+/// A world build returns `EPERM`. Otherwise returns the error creating the
+/// inotify instance.
 // HOST(acquisition): a file-notify descriptor or watch
 #[cfg(target_os = "linux")]
 pub fn inotify_init() -> io::Result<OwnedFd> {
@@ -32,6 +36,9 @@ pub fn inotify_init() -> io::Result<OwnedFd> {
 }
 
 /// No file notification instance here: ENOSYS.
+///
+/// # Errors
+/// A world build returns `EPERM`. Otherwise returns `ENOSYS`.
 // HOST(acquisition): a file-notify descriptor or watch
 #[cfg(target_os = "macos")]
 pub fn inotify_init() -> io::Result<OwnedFd> {
@@ -40,6 +47,10 @@ pub fn inotify_init() -> io::Result<OwnedFd> {
 }
 
 /// `inotify_add_watch(2)`: PATH's watch descriptor on FD with MASK.
+///
+/// # Errors
+/// A world build returns `EPERM`. Otherwise propagates watch errors, including
+/// an invalid mask or an exhausted watch limit.
 // HOST(acquisition): a file-notify descriptor or watch
 #[cfg(target_os = "linux")]
 pub fn inotify_add_watch(fd: BorrowedFd<'_>, path: &CStr, mask: u32) -> io::Result<i32> {
@@ -48,6 +59,9 @@ pub fn inotify_add_watch(fd: BorrowedFd<'_>, path: &CStr, mask: u32) -> io::Resu
 }
 
 /// No watch here: ENOSYS.
+///
+/// # Errors
+/// A world build returns `EPERM`. Otherwise returns `ENOSYS`.
 // HOST(acquisition): a file-notify descriptor or watch
 #[cfg(target_os = "macos")]
 pub fn inotify_add_watch(_: BorrowedFd<'_>, path: &CStr, _: u32) -> io::Result<i32> {
@@ -56,6 +70,9 @@ pub fn inotify_add_watch(_: BorrowedFd<'_>, path: &CStr, _: u32) -> io::Result<i
 }
 
 /// `inotify_rm_watch(2)`.
+///
+/// # Errors
+/// Propagates removal errors, including an invalid or expired watch descriptor.
 // HOST(escape): drops a watch: no inverse
 #[cfg(target_os = "linux")]
 pub fn inotify_rm_watch(fd: BorrowedFd<'_>, wd: i32) -> io::Result<()> {
@@ -63,6 +80,9 @@ pub fn inotify_rm_watch(fd: BorrowedFd<'_>, wd: i32) -> io::Result<()> {
 }
 
 /// No watch to drop here: ENOSYS.
+///
+/// # Errors
+/// Returns `ENOSYS`.
 // HOST(escape): drops a watch: no inverse
 #[cfg(target_os = "macos")]
 pub fn inotify_rm_watch(_: BorrowedFd<'_>, _: i32) -> io::Result<()> {
@@ -71,13 +91,17 @@ pub fn inotify_rm_watch(_: BorrowedFd<'_>, _: i32) -> io::Result<()> {
 
 /// The `struct inotify_event` records queued on FD, as their bytes; none
 /// when nothing is queued (FD is nonblocking).
+///
+/// # Errors
+/// Propagates queue size and read errors. A nonblocking `EAGAIN` yields an
+/// empty vector.
 // HOST(take): the queued file-notify events, nonblocking, consumed
 #[cfg(target_os = "linux")]
 pub fn inotify_read(fd: BorrowedFd<'_>) -> io::Result<Vec<u8>> {
-    let queued = rustix::io::ioctl_fionread(fd).map_err(os)?;
+    let queued = usize::try_from(rustix::io::ioctl_fionread(fd).map_err(os)?).map_err(io::Error::other)?;
     // One record at least, whatever FIONREAD said, so a read never fails
     // with EINVAL for a buffer too small for the next record.
-    let mut buffer = vec![0u8; (queued as usize).max(std::mem::size_of::<libc::inotify_event>() + 256)];
+    let mut buffer = vec![0u8; queued.max(std::mem::size_of::<libc::inotify_event>() + 256)];
     match rustix::io::read(fd, &mut buffer[..]) {
         Ok(n) => { buffer.truncate(n); Ok(buffer) }
         Err(rustix::io::Errno::AGAIN) => Ok(Vec::new()),
@@ -86,6 +110,9 @@ pub fn inotify_read(fd: BorrowedFd<'_>) -> io::Result<Vec<u8>> {
 }
 
 /// No events here: ENOSYS.
+///
+/// # Errors
+/// Returns `ENOSYS`.
 // HOST(take): the queued file-notify events, nonblocking, consumed
 #[cfg(target_os = "macos")]
 pub fn inotify_read(_: BorrowedFd<'_>) -> io::Result<Vec<u8>> {

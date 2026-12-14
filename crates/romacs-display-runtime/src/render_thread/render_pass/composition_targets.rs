@@ -16,15 +16,21 @@ use romacs_renderer_wgpu::{
     WgpuRenderer,
 };
 
+/// Only the exact value 1.0 can bypass blending, including for a
+/// background supplied by a scene rather than a native control.
+fn opaque(alpha: f32) -> bool {
+    alpha.to_bits() == 1.0_f32.to_bits()
+}
+
 /// Only provably opaque native output may bypass encoded-premultiplied
 /// conversion. This same pure proof governs early obsolete-owner retirement.
 fn native_content_required(render: &GuiFrameRenderState) -> bool {
-    render.applied_frame_alpha != 1.0
+    !opaque(render.applied_frame_alpha)
         || render
             .compositor
             .current_frame
             .as_ref()
-            .is_some_and(|frame| frame.background_alpha != 1.0)
+            .is_some_and(|frame| !opaque(frame.background_alpha))
 }
 
 /// Native conversion and overlay insets require a charged content target;
@@ -155,7 +161,7 @@ pub(super) fn prepare_child_targets(
 ) -> Result<Option<SnapshotLease>, super::surface::FrameRenderFailure> {
     let sample = renderer.frame_sample();
     let needs_picture = render.compositor.child_frames.all_drawn(sample).any(|(entry, (alpha, _))| {
-        entry.frame.background_alpha != 1.0 || alpha < 1.0
+        !opaque(entry.frame.background_alpha) || alpha < 1.0
     });
     mandatory_child_target(renderer, needs_picture, size)
 }

@@ -1,14 +1,16 @@
 //! Lazy function bodies in GNU's non-eager load regime (ruling R215).
 //!
-//! GNU `readevalloop' (src/lread.c:2183-2188) macroexpands each top-level
-//! form eagerly only once `internal-macroexpand-for-load' is fbound, i.e.
+//! GNU `readevalloop` (src/lread.c:2183-2188) macroexpands each top-level
+//! form eagerly only once `internal-macroexpand-for-load` is fbound, i.e.
 //! after macroexp.el is loaded. Before that -- exactly where subr.el is
-//! loaded during bootstrap -- forms go through `eval_sub', which leaves an
+//! loaded during bootstrap -- forms go through `eval_sub`, which leaves an
 //! interpreted closure's body unexpanded and expands each form only when
 //! evaluation reaches it. Every expected value below was produced by GNU
 //! Emacs 32.0.50 (`/usr/bin/emacs -Q --batch`).
 use romacs_vm::Vm;
 use std::path::PathBuf;
+include!("support/eval_ok.rs");
+use self::eval as shown;
 
 fn source_file(name: &str, text: &str) -> PathBuf {
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("lazy-bodies");
@@ -16,11 +18,6 @@ fn source_file(name: &str, text: &str) -> PathBuf {
     let path = dir.join(name);
     std::fs::write(&path, format!(";;; -*- lexical-binding: t -*-\n{text}")).unwrap();
     path
-}
-
-fn shown(vm: &mut Vm, source: &str) -> String {
-    let value = vm.eval_source(source).unwrap_or_else(|e| panic!("{source}: {e}"));
-    value.display().unwrap()
 }
 
 /// GNU subr.el `add-hook' guards its `setf' forms so that they never run --
@@ -75,7 +72,7 @@ fn expansion_error_is_signalled_at_reach_time_with_gnus_condition() {
 }
 
 /// The reach-time signal is the macro's own condition, not a flattened
-/// `error'. GNU: (f4) => (wrong-type-argument listp 7).
+/// `error`. GNU: (f4) => (wrong-type-argument listp 7).
 #[test]
 fn reach_time_expansion_keeps_a_non_error_condition_structured() {
     let mut vm = Vm::new();
@@ -198,7 +195,7 @@ fn lazily_held_closures_share_captured_cells_across_collection() {
     assert_eq!(shown(&mut vm, "(progn (lz-set 6) (lz-get))"), "6");
 }
 
-/// The eager regime stays eager: once `internal-macroexpand-for-load' is
+/// The eager regime stays eager: once `internal-macroexpand-for-load` is
 /// fbound, GNU expands the whole definition at load and an expansion error
 /// fails the load ("Eager macro-expansion failure").
 #[test]

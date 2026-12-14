@@ -1,12 +1,12 @@
 //! GNU composite.c primitives.
-use super::*;
+use super::{Fault, Leaf, Next, Step, Value};
 
 // GNU replaces its gstring cache and clears the face cache. Romacs composes no
 // characters and keeps neither cache (ledger/divergences VM2-COMPOSITE1).
 defsubr! { name = "clear-composition-cache", gnu = "composite.c:692", effect = Global,
-fn clear_composition_cache(cx) {
+fn clear_composition_cache(cx) -> Value {
     let _ = cx;
-    Ok(Value::NIL)
+    Value::NIL
 }}
 
 // composite.c:624 compose_text: the `composition' text property
@@ -17,16 +17,12 @@ fn compose_text(cx: &mut Leaf<'_>, from: i64, to: i64, components: Value, functi
     let length = Value::integer(to - from).map_err(Fault::Error)?;
     let head = cx.cons(length, components);
     let prop = cx.cons(head, function);
-    let args = vec![Value::integer(from).unwrap(), Value::integer(to).unwrap(), cx.intern("composition"), prop, object];
-    Ok(Step::Call { f: cx.intern("put-text-property"), args, then: composed, saved: vec![result] })
-}
-
-fn composed(_: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
-    Ok(Step::Done(saved[0]))
+    let args = vec![Value::expect_fixnum(from), Value::expect_fixnum(to), cx.intern("composition"), prop, object];
+    Ok(Step::Call { f: cx.intern("put-text-property"), args, then: super::RETURN_SAVED, saved: vec![result] })
 }
 
 defsubr! { name = "compose-region-internal", gnu = "composite.c:2009", effect = Global,
-fn compose_region_internal(cx, start: Value, end: Value; optional components: Value, modification_func: Value) -> Step {
+fn compose_region_internal(cx, start: Value, end: Value; optional components: Value, modification_func: Value) -> Next {
     let (from, to) = cx.validate_region(start, end)?;
     let kind = cx.kind(components);
     if components != Value::NIL && components.integer_value().is_none() && cx.pair(components).is_none()
@@ -37,9 +33,9 @@ fn compose_region_internal(cx, start: Value, end: Value; optional components: Va
 }}
 
 defsubr! { name = "compose-string-internal", gnu = "composite.c:2029", effect = Global,
-fn compose_string_internal(cx, string: Value, start: Value, end: Value; optional components: Value, modification_func: Value) -> Step {
+fn compose_string_internal(cx, string: Value, start: Value, end: Value; optional components: Value, modification_func: Value) -> Next {
     // CHECK_STRING, then validate_subarray (fns.c).
-    let size = cx.string_shape(string)?.0 as i64;
+    let size = crate::coordinates::text_count(cx.string_shape(string)?.0);
     let bound = |v: Value, default: i64| -> std::result::Result<i64, Fault> {
         if v == Value::NIL { return Ok(default); }
         let n = v.integer_value().ok_or_else(|| Fault::Wrong("integerp", v))?;

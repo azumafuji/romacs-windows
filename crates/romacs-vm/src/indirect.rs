@@ -147,7 +147,8 @@ impl Vm {
             let Object::Buffer(b) = self.objects.entry_mut(member) else { continue };
             let (r, pt) = (b.accessible(), b.point);
             let place = romacs_store::Place { point: pt.0, begv: r.start.0, zv: r.end.0 };
-            b.store_mut().park(member as u32, &place);
+            let owner = b.overlay_owner;
+            b.store_mut().park(owner, &place);
             marks.push(member);
         }
         Some(FamilyMarks(marks))
@@ -159,12 +160,13 @@ impl Vm {
         let Some(FamilyMarks(marks)) = marks else { return };
         for member in marks {
             let Object::Buffer(b) = self.objects.entry_mut(member) else { continue };
-            let Some(place) = b.store_mut().unpark(member as u32) else { continue };
+            let owner = b.overlay_owner;
+            let Some(place) = b.store_mut().unpark(owner) else { continue };
             b.set_view(ByteOffset(place.begv)..ByteOffset(place.zv), ByteOffset(place.point));
         }
     }
 
-    /// Fmake_indirect_buffer's storage: a live buffer NAME sharing the text
+    /// `Fmake_indirect_buffer`'s storage: a live buffer NAME sharing the text
     /// of BASE (or of BASE's own base), at BASE's point and narrowing, with
     /// a new buffer's variables. CLONE and the hooks are its caller's.
     pub(crate) fn make_indirect_buffer(&mut self, base: Value, name: &str, inhibit_hooks: bool) -> Result<Value> {
@@ -197,7 +199,7 @@ impl Vm {
         Ok(value)
     }
 
-    /// clone_per_buffer_values (buffer.c:727) from BASE to its new indirect
+    /// `clone_per_buffer_values` (buffer.c:727) from BASE to its new indirect
     /// buffer BUFFER: the per-buffer variables, with a positioned mark
     /// remade in BUFFER and the visited file forgotten, the Lisp locals
     /// (`buffer_lisp_local_variables`, which the per-buffer store carries),
@@ -208,13 +210,13 @@ impl Vm {
         let (keymap, cases, syntax, category) = (from.local_keymap, from.case_tables, from.syntax_table, from.category_table);
         // copy_overlays walks the overlays in tree order: ascending start,
         // equal starts latest inserted first (overlay_order::tree_order).
-        let mut overlays: Vec<(Value, u32, u32, u64)> = from.overlay_values.iter().filter_map(|(&id, &v)| {
+        let mut overlays: Vec<(Value, usize, usize, u64)> = from.overlay_values.iter().filter_map(|(&id, &v)| {
             let r = from.store().overlays().range(id)?;
             let inserted = match self.object_if(v) {
                 Some(Object::Overlay(o)) => o.inserted,
                 _ => 0,
             };
-            Some((v, r.start as u32, r.end as u32, inserted))
+            Some((v, r.start, r.end, inserted))
         }).collect();
         overlays.sort_by_key(|&(_, start, _, inserted)| (start, std::cmp::Reverse(inserted)));
         per_buffer.reset_visit();
@@ -255,10 +257,10 @@ impl Vm {
         Ok(())
     }
 
-    /// copy_overlays (buffer.c): OVERLAY, at START..END of the shared text,
+    /// `copy_overlays` (buffer.c): OVERLAY, at START..END of the shared text,
     /// copied into BUFFER with its insertion types and a copy of its
     /// property list.
-    fn copy_overlay(&mut self, overlay: Value, start: u32, end: u32, buffer: Value) -> Result<()> {
+    fn copy_overlay(&mut self, overlay: Value, start: usize, end: usize, buffer: Value) -> Result<()> {
         let source = self.overlay(overlay)?.clone();
         if source.id.is_none() { return Ok(()); }
         let copy = self.allocate_object(Object::Overlay(Box::new(crate::annotations::Overlay {
@@ -274,7 +276,7 @@ impl Vm {
         self.overlay_changed(copy)
     }
 
-    /// Fkill_buffer (buffer.c:2019): killing a base buffer kills its
+    /// `Fkill_buffer` (buffer.c:2019): killing a base buffer kills its
     /// indirect buffers first.
     pub(crate) fn kill_indirect_buffers(&mut self, value: Value) -> Result<()> {
         if let Some(Object::Buffer(b)) = self.objects.get(arena(value)?)
@@ -287,7 +289,7 @@ impl Vm {
         Ok(())
     }
 
-    /// Fkill_buffer (buffer.c:2111) for an indirect buffer VALUE: it leaves
+    /// `Fkill_buffer` (buffer.c:2111) for an indirect buffer VALUE: it leaves
     /// its base's list and takes its markers and overlays out of the text
     /// it shared.
     pub(crate) fn leave_base(&mut self, value: Value) -> Result<()> {

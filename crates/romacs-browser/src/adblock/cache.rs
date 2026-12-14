@@ -6,7 +6,6 @@
 //! - `meta.json`: [`EngineMeta`] (`ETag`, `Last-Modified`, rule counts, timestamps, errors)
 //! - `lists/<hash>.txt`: raw downloaded filter lists
 
-use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -20,12 +19,7 @@ use super::{EngineMeta, attach_resources_str};
 /// Lowercase hex SHA-256 digest of `bytes`.
 #[must_use]
 pub fn sha256_hex(bytes: &[u8]) -> String {
-    let digest = Sha256::digest(bytes);
-    let mut out = String::with_capacity(64);
-    for byte in digest {
-        let _ = write!(out, "{byte:02x}");
-    }
-    out
+    data_encoding::HEXLOWER.encode(&Sha256::digest(bytes))
 }
 
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);

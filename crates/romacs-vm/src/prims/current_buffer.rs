@@ -1,5 +1,5 @@
 //! GNU buffer.c's current buffer: reading it and selecting another.
-use super::*;
+use super::Value;
 
 defsubr! { name = "current-buffer", gnu = "buffer.c:2326", effect = Reads,
 fn current_buffer(cx) {

@@ -4,6 +4,7 @@
 //! ONLY through a window, so an untraced or unforwarded slot shows up here as
 //! wrong contents after one collection, or as objects that are never freed.
 use romacs_vm::Vm;
+include!("support/eval.rs");
 
 const JUNK: &str = "(let ((i 0)) (while (< i 2000) (copy-sequence \"junk\") (setq i (1+ i))))";
 
@@ -18,8 +19,7 @@ const SPLIT: &str = "(let* ((a (selected-window)) (h (window-pixel-height a)) (h
      (setq wp-a a wp-b b wp-p (window-parent b) wp-h h wp-half half) nil)";
 
 fn show(vm: &mut Vm, source: &str) -> String {
-    vm.eval_source(&format!("(condition-case e {source} (error (list 'sig e)))"))
-        .and_then(|v| v.display())
+    eval_display(vm, &format!("(condition-case e {source} (error (list 'sig e)))"))
         .unwrap_or_else(|e| format!("VM-ERROR {e}"))
 }
 
@@ -118,7 +118,7 @@ fn normal_cols_slot_retains_its_float_across_collection() {
     );
 }
 
-/// replace_window (window.c:2571-2574) gives the new parent the split
+/// `replace_window` (window.c:2571-2574) gives the new parent the split
 /// window's normal sizes and resets the split window's to 1.0, so a later
 /// split in the other direction starts from 1.0. Expected values are the
 /// pinned GNU's (45b0f7699df, `emacs -Q --batch`) for the same forms.
@@ -143,7 +143,7 @@ fn split_hands_normal_sizes_to_the_parent_and_resets_the_window() {
     assert_eq!(show(&mut vm, nested), "(1.0 0.5)", "split window's normal sizes reset by the second split");
 }
 
-/// replace_window (root, window, true) (window.c:3667): the window that
+/// `replace_window` (root, window, true) (window.c:3667): the window that
 /// takes the root's place inherits the root's normal sizes. Pinned GNU
 /// answers (1.0 1.0).
 #[test]

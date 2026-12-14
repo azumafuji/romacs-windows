@@ -2,6 +2,9 @@
 //! and `romacs` (`romacs-loadup-bootstrap.el`), so an init's
 //! `(use-package emacs ...)` and `(use-package romacs ...)` run their
 //! `:config` instead of warning "Cannot load".
+#[path = "support/evaluator.rs"]
+mod evaluator;
+use evaluator::on_evaluator;
 use romacs_vm_gui::startup;
 use romacs_vm::Vm;
 #[path = "support/home.rs"]
@@ -20,7 +23,7 @@ const FORM: &str = r"(progn (defvar initial-features-ran nil)
 
 #[test]
 fn loadup_provides_emacs_and_romacs_for_use_package() {
-    let result = std::thread::Builder::new().stack_size(64 << 20).spawn(|| {
+    let result = on_evaluator(|| {
         let mut vm = Vm::new();
         vm.set_frame_geometry(1200, 800, 20, 10).unwrap();
         home::private_home(&mut vm, "initial-features");
@@ -28,6 +31,6 @@ fn loadup_provides_emacs_and_romacs_for_use_package() {
         vm.eval_source("(setq inhibit-startup-screen t)").unwrap();
         startup::finish_loadup(&mut vm, &started).unwrap();
         vm.eval_source(FORM).unwrap().display().unwrap()
-    }).unwrap().join().unwrap();
+    });
     assert_eq!(result, "(t t (emacs romacs) nil)");
 }

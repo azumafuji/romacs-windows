@@ -1,10 +1,10 @@
-//! GNU bidi.c's paragraph direction for `current-bidi-paragraph-direction'
-//! (xdisp.c Fcurrent_bidi_paragraph_direction): UAX#9 P2 and P3 from the
-//! paragraph start GNU's `bidi-paragraph-start-re' finds, skipping isolates,
+//! GNU bidi.c's paragraph direction for `current-bidi-paragraph-direction`
+//! (xdisp.c `Fcurrent_bidi_paragraph_direction`): UAX#9 P2 and P3 from the
+//! paragraph start GNU's `bidi-paragraph-start-re` finds, skipping isolates,
 //! and, where a paragraph has no strong character, the paragraphs before it
 //! (HL1), else left to right. A pure function of the accessible text, the
 //! starting byte and a regexp matcher; character classes are Unicode's
-//! (`unicode-bidi'). Text a display property covers counts as its own
+//! (`unicode-bidi`). Text a display property covers counts as its own
 //! characters, where GNU counts one neutral (ledger/divergences VM2-BIDI1).
 use unicode_bidi::{BidiClass, bidi_class};
 
@@ -18,18 +18,18 @@ pub fn strong_right_to_left(c: char) -> bool {
     matches!(bidi_class(c), BidiClass::R | BidiClass::AL | BidiClass::RLE | BidiClass::RLO)
 }
 
-/// The regexps GNU matches with fast_looking_at.
+/// The regexps GNU matches with `fast_looking_at`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Re {
-    /// `bidi-paragraph-start-re', else "^\\(\f\\|[ \t]*\\)$".
+    /// `bidi-paragraph-start-re`, else "^\\(\f\\|[ \t]*\\)$".
     Start,
-    /// `bidi-paragraph-separate-re', else "^[ \t\f]*$".
+    /// `bidi-paragraph-separate-re`, else "^[ \t\f]*$".
     Separate,
     /// "[\f\t ]*\n".
     TrailingBlank,
 }
 
-/// The default regexps, GNU bidi.c bidi_initialize.
+/// The default regexps, GNU bidi.c `bidi_initialize`.
 pub const START_RE: &str = "^\\(\x0c\\|[ \t]*\\)$";
 pub const SEPARATE_RE: &str = "^[ \t\x0c]*$";
 pub const TRAILING_BLANK_RE: &str = "[\x0c\t ]*\n";
@@ -76,8 +76,8 @@ impl BidiText for str {
 }
 
 /// The direction of the paragraph at, or before, POINT (a byte of TEXT,
-/// the accessible text): Fcurrent_bidi_paragraph_direction's search from
-/// the previous non-blank line, bidi_paragraph_init with NO_DEFAULT_P.
+/// the accessible text): `Fcurrent_bidi_paragraph_direction`'s search from
+/// the previous non-blank line, `bidi_paragraph_init` with `NO_DEFAULT_P`.
 pub fn paragraph_direction<T: BidiText + ?Sized>(text: &T, point: usize, looks: &mut Looking) -> Direction {
     let zv = text.len();
     let mut pos = point.min(zv);
@@ -108,8 +108,8 @@ pub fn paragraph_direction<T: BidiText + ?Sized>(text: &T, point: usize, looks: 
     }
 }
 
-/// bidi_find_paragraph_start: back over lines from POS until
-/// `bidi-paragraph-start-re' matches at one's start, else the beginning.
+/// `bidi_find_paragraph_start`: back over lines from POS until
+/// `bidi-paragraph-start-re` matches at one's start, else the beginning.
 fn paragraph_start<T: BidiText + ?Sized>(text: &T, mut pos: usize, looks: &mut Looking) -> usize {
     let mut searched = 0;
     while pos > 0 {
@@ -121,7 +121,7 @@ fn paragraph_start<T: BidiText + ?Sized>(text: &T, mut pos: usize, looks: &mut L
     if searched >= MAX_PARAGRAPH_SEARCH { 0 } else { pos }
 }
 
-/// find_first_strong_char from POS: the class of the first strong
+/// `find_first_strong_char` from POS: the class of the first strong
 /// character, past isolates, or the neutral it stopped at (the end of the
 /// paragraph or of the text, or a search too long).
 fn first_strong<T: BidiText + ?Sized>(text: &T, pos: usize, looks: &mut Looking) -> BidiClass {
@@ -137,13 +137,13 @@ fn first_strong<T: BidiText + ?Sized>(text: &T, pos: usize, looks: &mut Looking)
     class
 }
 
-/// bidi_at_paragraph_end's answer >= -1: a separator or a new paragraph
+/// `bidi_at_paragraph_end`'s answer >= -1: a separator or a new paragraph
 /// starts at POS.
 fn at_paragraph_end(pos: usize, looks: &mut Looking) -> bool {
     looks(Re::Separate, pos).is_some() || looks(Re::Start, pos).is_some()
 }
 
-/// bidi_fetch_char_skip_isolates: the class of the character at POS, or
+/// `bidi_fetch_char_skip_isolates`: the class of the character at POS, or
 /// after an isolate initiator, of the one that closes it or ends its
 /// paragraph; and the byte after it. The end of the text is a paragraph
 /// separator.

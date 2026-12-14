@@ -46,7 +46,7 @@ fn stream_plan_undecided(
         target
     } else if cx.kind(eols) != crate::prim::leaf::Kind::Vector {
         let idx = ["unix", "dos", "mac"].iter().position(|e| eols == cx.intern(e)).unwrap_or(0);
-        cx.vector_get(target_eols, checked_fixnum(idx as i64)?)?
+        cx.vector_get(target_eols, checked_fixnum(idx)?)?
     } else if !inhibit_eol && has_lf {
         cx.vector_get(target_eols, checked_fixnum(0)?)?
     } else {

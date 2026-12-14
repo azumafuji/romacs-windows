@@ -22,7 +22,7 @@ fn handle(value: Value) -> std::result::Result<Handle, Fault> {
 }
 
 fn integer(value: impl TryInto<i64>) -> Value {
-    Value::integer(value.try_into().unwrap_or(i64::MAX)).expect("fits a fixnum")
+    Value::integer(value).expect("fits a fixnum")
 }
 
 fn path(bytes: &[u8]) -> std::path::PathBuf { std::path::PathBuf::from(String::from_utf8_lossy(bytes).into_owned()) }

@@ -1,4 +1,4 @@
-//! Exact lifecycle cancellation on the real bounded ThreadComms transport.
+//! Exact lifecycle cancellation on the real bounded `ThreadComms` transport.
 
 #[test]
 fn legacy_readiness_replay_source_authority_is_exact_and_non_resizing() {

@@ -5,7 +5,7 @@ use romacs_display_protocol::types::DisplayWindowId;
 use crate::thread_comm::{ThreadComms, WindowCommand};
 use crate::thread_comm::FrameRef;
 use romacs_display_protocol::{
-    Color, CursorStyle, WindowCursor,
+    Color, CursorStyle, Px, WindowCursor,
 };
 use winit::keyboard::{Key, NamedKey};
 
@@ -92,7 +92,7 @@ fn pending_native_recreation_retains_last_usable_editor_size() {
 
 #[test]
 fn child_frames_start_with_square_corners() {
-    assert_eq!(crate::render_thread::state::CHILD_FRAME_STYLE.corner_radius, 0.0);
+    assert_eq!(Px(crate::render_thread::state::CHILD_FRAME_STYLE.corner_radius), Px(0.0));
 }
 
 #[test]
@@ -467,7 +467,7 @@ fn pending_dirty_primary_window_is_not_redrawable_active_work() {
         !app.frame_windows
             .windows
             .values()
-            .any(|window_state| window_state.has_presentable_dirty_content()),
+            .any(super::frame_windows::GuiFrameWindowState::has_presentable_dirty_content),
         "a pending window has no native surface to receive RedrawRequested"
     );
 }
@@ -483,7 +483,7 @@ fn adopt_primary_window_command_updates_existing_primary_render_state_identity()
         &device,
         app.frame_windows
             .primary_window()
-            .map_or(1.0, |ws| ws.scale_factor()),
+            .map_or(1.0, super::frame_windows::GuiFrameWindowState::scale_factor),
     );
     if let Some(window_state) = app.frame_windows.primary_window_mut() {
         window_state.render = __render;
@@ -514,7 +514,7 @@ fn adopted_primary_pointer_target_uses_real_frame_id() {
         &device,
         app.frame_windows
             .primary_window()
-            .map_or(1.0, |ws| ws.scale_factor()),
+            .map_or(1.0, super::frame_windows::GuiFrameWindowState::scale_factor),
     );
     if let Some(window_state) = app.frame_windows.primary_window_mut() {
         window_state.render = __render;
@@ -522,7 +522,7 @@ fn adopted_primary_pointer_target_uses_real_frame_id() {
     app.frame_windows.adopt_primary_frame_id(0x1000);
     if let Some(ws) = app.frame_windows.primary_window_mut() {
         ws.render.set_current_frame(Some(FrameGlyphBuffer::with_size(800.0, 600.0)));
-    };
+    }
 
     let (x, y, frame_id) = app.pointer_target_at(12.0, 34.0);
 

@@ -1,6 +1,9 @@
 //! Dired in a `--loadup` session is GNU's dired.el: `m` marks a file and
 //! `C` copies it through `dired-mode-map`, and the copy's line joins the
 //! read-only listing. Compared with pinned GNU -Q --batch on the same form.
+#[path = "support/evaluator.rs"]
+mod evaluator;
+use evaluator::on_evaluator;
 use romacs_vm_gui::startup;
 use romacs_vm::Vm;
 #[path = "support/home.rs"]
@@ -44,7 +47,7 @@ fn dired_marks_and_copies_through_gnu_dired_mode_map() {
     let gnu = String::from_utf8(output.stdout).unwrap();
     assert_eq!(gnu, r#"(dired-mark dired-do-copy dired-show-file-type "g" ("README.md") "tally
 " t t)"#);
-    let mine = std::thread::Builder::new().stack_size(64 << 20).spawn(|| {
+    let mine = on_evaluator(|| {
         let mut vm = Vm::new();
         vm.set_frame_geometry(1200, 800, 20, 10).unwrap();
         home::private_home(&mut vm, "dired");
@@ -52,6 +55,6 @@ fn dired_marks_and_copies_through_gnu_dired_mode_map() {
         vm.eval_source("(setq inhibit-startup-screen t)").unwrap();
         startup::finish_loadup(&mut vm, &started).unwrap();
         vm.eval_source(&format!("(prin1-to-string {FORM})")).unwrap().display().unwrap()
-    }).unwrap().join().unwrap();
+    });
     assert_eq!(mine, format!("{gnu:?}"));
 }

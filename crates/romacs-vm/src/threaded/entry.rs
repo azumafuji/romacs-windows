@@ -8,7 +8,7 @@ use super::poll::interrupt_quit;
 use super::program::lower_function;
 
 /// Arguments a native call into Lisp passes in registers; more go to
-/// `apply' as one list (`Vm::reader_trampoline`).
+/// `apply` as one list (`Vm::reader_trampoline`).
 pub(super) const TRAMPOLINE_ARITY: usize = 8;
 
 impl Vm {
@@ -48,12 +48,12 @@ impl Vm {
     /// the one `propagated_escape` holds after it. RUN sees the leaf's frame.
     pub(crate) fn leaf_lisp<T>(&mut self, run: impl FnOnce(&mut Self) -> T) -> T {
         self.with_site_leaf(|vm| {
-            vm.suspend_stack();
-            vm.mutator.propagated_escape = None;
-            vm.mutator.propagated_escape_hooked = false;
-            vm.mutator.propagated_eval_depth = None;
-            let out = run(vm);
-            vm.resume_stack();
+            let out = vm.with_suspended_stack(|vm| {
+                vm.mutator.propagated_escape = None;
+                vm.mutator.propagated_escape_hooked = false;
+                vm.mutator.propagated_eval_depth = None;
+                run(vm)
+            });
             vm.end_nested_execution();
             out
         })
@@ -70,7 +70,7 @@ impl Vm {
         self.mutator_rest.site_leaf = site;
         result
     }
-    /// The activation `trace_call' would have made for the leaf at SITE.
+    /// The activation `trace_call` would have made for the leaf at SITE.
     fn record_site_leaf(&mut self, site: (usize, usize)) -> Option<usize> {
         if site.0 == 0 {
             return None;
@@ -102,7 +102,7 @@ impl Vm {
 
     /// The permanent function a native call of N arguments enters:
     /// `(lambda (f a1 .. aN) (funcall f a1 .. aN))`, or for more than
-    /// TRAMPOLINE_ARITY `(lambda (f args) (apply f args))`. Its own `Call`
+    /// `TRAMPOLINE_ARITY` `(lambda (f args) (apply f args))`. Its own `Call`
     /// does what any Lisp call does (captures, arity, `&rest`, autoload,
     /// escapes), so no native call compiles a request form. Lexical and
     /// eager whatever is being compiled or evaluated now, its parameters
@@ -130,10 +130,18 @@ impl Vm {
         Ok(id)
     }
 
+    /// Give a nested run its own registers while the caller's stay traced.
+    pub(super) fn with_suspended_stack<T>(&mut self, run: impl FnOnce(&mut Self) -> T) -> T {
+        self.mutator.stack.suspend();
+        let out = run(self);
+        self.mutator.stack.resume();
+        out
+    }
+
     /// After a nested engine run, whose program the suspended engine does not
     /// own: keep it, its registers as the run left them and lowered code intact, for the
     /// next nested run instead of reallocating, refilling and relowering.
-    pub(crate) fn end_nested_execution(&mut self) {
+    pub(super) fn end_nested_execution(&mut self) {
         // A run that ends its nesting at once gave its spare back itself
         // (`execute_args_once`): nothing is here.
         if self.mutator_rest.execution.registers.is_empty() && self.mutator_rest.execution.holds_nothing() {
@@ -208,7 +216,7 @@ fn execute_args_on(vm: &mut Vm, entry: Entry<'_>, floor: usize, once: bool) -> R
     vm.mutator.eval_depth = saved.saturating_add(1);
     let result = if vm.check_eval_depth().is_err() {
         let condition = vm.intern("excessive-lisp-nesting");
-        let data = vm.list_value(&[Value::integer(vm.mutator.eval_depth as i64).expect("representable eval depth")]);
+        let data = vm.list_value(&[Value::integer(vm.mutator.eval_depth).expect("representable eval depth")]);
         vm.mutator.propagated_escape = Some(Escape::Signal(condition, data));
         vm.mutator.propagated_escape_hooked = false;
         vm.mutator.propagated_eval_depth = Some(vm.mutator.eval_depth);
@@ -395,21 +403,21 @@ pub(super) fn start(engine: &mut Engine<'_>, function: usize, args: &[Value], on
 }
 
 pub(super) fn poll(engine: &mut Engine<'_>, mut gc: Gc<'_, '_>) -> Option<Value> {
-    if engine.vm.stress_due() && engine.vm.may_collect(1) {
+    if engine.vm.gc.stress.due() && engine.vm.may_collect(1) {
         orchestrate(Eng::lend(engine, gc.by_ref()), (), entry_collect, done);
     }
-    // A poll allocation asked for (`Vm::poll_requested`) outlives the engine
+    // A poll allocation asked for (`Allocation::poll_requested`) outlives the engine
     // that asked: an entry collects if one is due, so forms run an engine
     // each (a loaded file's) collect between them, as GNU's eval_sub does,
     // and the first tick takes the rest (aftermath, a quit). With nothing
     // due it settles here, as a poll would, so engines that never tick do
     // not each look again; an engine that may not collect leaves the request
     // to one that may, as `leave_native` does.
-    if engine.vm.poll_requested() && engine.vm.may_collect(1) {
+    if engine.vm.engine_poll_requested() {
         if engine.vm.collection_due() {
             orchestrate(Eng::lend(engine, gc.by_ref()), (), entry_collect, done);
         } else if !engine.vm.aftermath_pending() {
-            engine.vm.settle_poll();
+            engine.vm.allocation.settle_poll();
         }
         engine.budget = 0;
     }
@@ -489,7 +497,7 @@ pub(super) fn finish(engine: &mut Engine<'_>, marks: Marks, mut value: Value, mu
     engine.vm.mutator.execution_fatal = engine.fatal_image_failure;
     engine.vm.mutator.rooted_write = marks.rooted_write;
     // Aftermath it left pending is polled for soon by the engine it returns to.
-    if engine.vm.aftermath_pending() { engine.vm.request_poll(); }
+    if engine.vm.aftermath_pending() { engine.vm.allocation.request_poll(); }
     engine.vm.mutator.running_engines -= 1;
     match engine.error.take() {
         Some(error) => Err(error),
@@ -522,14 +530,14 @@ fn put_back_program(engine: &mut Engine<'_>, give_back: bool) {
 /// A collection at an engine's entry: a stress one, or one allocation asked
 /// for and found due.
 #[inline(never)]
-fn entry_collect<'a, 'b>(mut m: Orch<'_, 'b, 'a>, mut gc: Gc<'_, 'b>, (): ()) {
+fn entry_collect<'b>(mut m: Orch<'_, 'b, '_>, mut gc: Gc<'_, 'b>, (): ()) {
     lend::collect(&mut m, gc.by_ref(), false);
 }
 /// The driver's continuation of a lend that leaves nothing to do.
 fn done(_: Eng<'_, '_>, (): ()) {}
 /// The engine's exit unwinding, its unlet watchers free to collect.
 #[inline(never)]
-fn unwind_lent<'a, 'b>(mut m: Orch<'_, 'b, 'a>, mut gc: Gc<'_, 'b>, n: usize) {
+fn unwind_lent<'b>(mut m: Orch<'_, 'b, '_>, mut gc: Gc<'_, 'b>, n: usize) {
     // REENTRY(unwind, suspended): `lend::unwind', which takes the permission
     lend::unwind(&mut m, gc.by_ref(), n);
 }

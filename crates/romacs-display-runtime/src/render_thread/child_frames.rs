@@ -28,7 +28,7 @@ pub(crate) struct ChildFrameEntry {
     pub frame: FrameGlyphBuffer,
     /// Last applied native opacity; GNU nil retains this across payloads.
     pub applied_frame_alpha: f32,
-    /// Computed absolute position on screen (from parent_x/parent_y)
+    /// Computed absolute position on screen (from `parent_x`/`parent_y`)
     pub abs_x: f32,
     pub abs_y: f32,
     pub clip_in_root: PresentedClip,
@@ -88,7 +88,7 @@ impl ChildFrameEntry {
 /// Manages all child frames for the render thread.
 pub(crate) struct ChildFrameManager {
     pub frames: HashMap<u64, ChildFrameEntry>,
-    /// Frame IDs sorted by z_order for rendering (lowest first = back-most)
+    /// Frame IDs sorted by `z_order` for rendering (lowest first = back-most)
     render_order: Vec<u64>,
     /// Monotonic counter incremented once per render-loop wake
     frame_counter: u64,
@@ -270,7 +270,7 @@ impl ChildFrameManager {
     }
 
     /// Hit test: find the topmost child frame at the given point.
-    /// Returns (frame_id: frame_id.get(), local_x, local_y) if hit, None otherwise.
+    /// Returns `(frame_id: frame_id.get(), local_x, local_y)` if hit, None otherwise.
     /// Iterates in reverse render order (topmost first).
     pub fn hit_test(&self, x: f32, y: f32) -> Option<(u64, f32, f32)> {
         for &frame_id in self.render_order.iter().rev() {
@@ -298,30 +298,27 @@ impl ChildFrameManager {
         None
     }
 
+    /// The offset shared by the IME preedit panel and platform cursor area.
+    pub(super) fn ime_offset(&self, root: u64, target: u64) -> (f32, f32) {
+        if target == root {
+            return (0.0, 0.0);
+        }
+        self.frames.get(&target).map_or((0.0, 0.0), |entry| (entry.abs_x, entry.abs_y))
+    }
+
     /// Whether there are any child frames.
     #[cfg(test)]
     pub fn is_empty(&self) -> bool {
         self.frames.is_empty()
     }
 
-    /// Rebuild the render order from z_order values.
+    /// Rebuild the render order from `z_order` values.
     fn rebuild_render_order(&mut self) {
         self.render_order.clear();
         self.render_order.extend(self.frames.keys());
         // Sort by z_order ascending (lowest z = rendered first = behind)
-        self.render_order.sort_by(|a, b| {
-            let za = self
-                .frames
-                .get(a)
-                .map(|e| e.z_path.as_slice())
-                .unwrap_or(&[]);
-            let zb = self
-                .frames
-                .get(b)
-                .map(|e| e.z_path.as_slice())
-                .unwrap_or(&[]);
-            za.cmp(zb).then(a.cmp(b))
-        });
+        let z_path = |id: &u64| self.frames.get(id).map_or(&[][..], |entry| entry.z_path.as_slice());
+        self.render_order.sort_by(|a, b| z_path(a).cmp(z_path(b)).then(a.cmp(b)));
     }
 
     fn rebuild_presented_scene(&mut self) {

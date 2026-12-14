@@ -168,6 +168,7 @@ pub struct Scanner {
 
 impl Scanner {
     /// Start at byte zero with strict surrogate handling.
+    #[must_use]
     pub fn new(depth: usize) -> Self {
         Self::with_surrogates(depth, Surrogates::Strict)
     }
@@ -188,11 +189,16 @@ impl Scanner {
     }
 
     /// The consumed byte count. After the last event this is the prefix end.
+    #[must_use]
     pub fn position(&self) -> usize {
         self.at
     }
 
     /// Read one token, or finish the prefix without consuming its suffix.
+    ///
+    /// # Errors
+    /// Reports malformed or incomplete JSON and nesting beyond the limit.
+    /// Later reads return the same error.
     pub fn next(&mut self, input: &[u8]) -> Result<Option<Event>, Error> {
         let mut cursor = Cursor { input, at: self.at };
         let event = self.event(&mut cursor);
@@ -232,6 +238,9 @@ impl Scanner {
     }
 
     /// Require exactly one value followed by JSON whitespace.
+    ///
+    /// # Errors
+    /// Propagates [`Self::next`] errors and rejects any non-whitespace suffix.
     pub fn finish(&mut self, input: &[u8]) -> Result<(), Error> {
         while self.next(input)?.is_some() {}
         let mut cursor = Cursor { input, at: self.at };

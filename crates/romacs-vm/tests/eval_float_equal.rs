@@ -1,5 +1,6 @@
 use romacs_vm::Vm;
-fn answer(vm:&mut Vm,source:&str)->Result<String,String>{vm.eval_source(source).and_then(|v|v.display())}
+include!("support/eval.rs");
+use self::eval_display as answer;
 #[test]
 fn equal_signed_zero_uses_bits_in_lists_without_changing_numeric_equal() {
     let mut vm=Vm::new();

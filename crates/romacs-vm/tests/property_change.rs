@@ -1,4 +1,5 @@
 use romacs_vm::Vm;
+include!("support/eval.rs");
 
 fn probes() -> Vec<String> {
     let mut cases = Vec::new();
@@ -15,8 +16,8 @@ fn probes() -> Vec<String> {
         }
     }
     cases.extend([
-        r#"(let ((s (unibyte-string 97 255 98))) (add-text-properties 1 2 '(p x) s) (list (next-property-change 0 s) (next-property-change 1 s) (next-single-char-property-change 0 'p s)))"#,
-        r#"(let ((s (string 4194281 955 2097152))) (add-text-properties 1 2 '(p x) s) (list (next-property-change 0 s) (next-property-change 1 s) (next-single-char-property-change 0 'p s)))"#,
+        r"(let ((s (unibyte-string 97 255 98))) (add-text-properties 1 2 '(p x) s) (list (next-property-change 0 s) (next-property-change 1 s) (next-single-char-property-change 0 'p s)))",
+        r"(let ((s (string 4194281 955 2097152))) (add-text-properties 1 2 '(p x) s) (list (next-property-change 0 s) (next-property-change 1 s) (next-single-char-property-change 0 'p s)))",
         r#"(with-temp-buffer (insert "αβγδ") (add-text-properties 1 5 '(p a)) (let ((o (make-overlay 2 4))) (overlay-put o 'p 'a) (list (next-single-char-property-change 1 'p) (progn (overlay-put o 'p 'b) (next-single-char-property-change 1 'p)) (next-single-char-property-change 2 'p) (next-single-char-property-change 4 'p) (next-property-change 1))))"#,
         r#"(with-temp-buffer (insert "αβγδ") (add-text-properties 1 5 '(p a)) (let ((o (make-overlay 2 4)) (top (make-overlay 3 4))) (overlay-put o 'p 'b) (overlay-put o 'priority 1) (overlay-put top 'p 'a) (overlay-put top 'priority 9) (list (next-single-char-property-change 1 'p) (next-single-char-property-change 2 'p) (next-single-char-property-change 3 'p))))"#,
         r#"(with-temp-buffer (insert "αβγδ") (add-text-properties 1 5 '(p a)) (let ((o (make-overlay 2 4))) (overlay-put o 'q 'other) (overlay-put o 'priority 9) (list (next-single-char-property-change 1 'p) (next-property-change 1))))"#,
@@ -88,7 +89,7 @@ fn queries_match_live_gnu_and_preserve_effective_overlay_values() {
         let expected = String::from_utf8(output.stdout).unwrap();
         let mut vm = Vm::new();
         vm.set_collection_floor(1);
-        let actual = vm.eval_source(&source).and_then(|v| v.display());
+        let actual = eval_display(&mut vm, &source);
         if actual.as_deref() != Ok(expected.as_str()) {
             failures.push(format!("{expression}\nGNU {expected}\nVM {actual:?}"));
         }

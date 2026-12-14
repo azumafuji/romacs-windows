@@ -2,7 +2,8 @@ use super::RenderApp;
 use crate::thread_comm::InputEvent;
 use crate::host_types::FrontendKey;
 use romacs_display_protocol::TransportModifierBit;
-use winit::event::{ElementState, KeyEvent, WindowEvent};
+use winit::event::{ElementState, Ime, KeyEvent, WindowEvent};
+use romacs_display_protocol::frame_time::EventTime;
 use winit::event_loop::ActiveEventLoop;
 use winit::keyboard::{ModifiersState, PhysicalKey};
 use winit::window::WindowId;
@@ -105,7 +106,7 @@ impl RenderApp {
         }
     }
 
-    /// PLAN, a tick of window EMACS_FID that nothing we scheduled explains,
+    /// PLAN, a tick of window `EMACS_FID` that nothing we scheduled explains,
     /// replaced by what it draws; whether it draws. This is the one place
     /// that knows why the tick came: from the window system (expose, resize,
     /// first map) or from a recovery path that requests a redraw on the
@@ -116,7 +117,7 @@ impl RenderApp {
         let dirty = self
             .frame_windows
             .get(emacs_fid)
-            .is_some_and(|window_state| window_state.has_presentable_dirty_content());
+            .is_some_and(super::frame_windows::GuiFrameWindowState::has_presentable_dirty_content);
         let id = super::frame_sched::NativeWindowId(emacs_fid);
         *plan = self.frame_coordinator.platform_redraw_plan(id, plan.tick, dirty);
         if !plan.should_present {
@@ -125,9 +126,9 @@ impl RenderApp {
         plan.should_present
     }
 
-    /// Draw WINDOW_ID's next frame: what the platform's redraw asks for, and
+    /// Draw `WINDOW_ID`'s next frame: what the platform's redraw asks for, and
     /// what a scene that just arrived does without waiting for it
-    /// (`draw_fresh_scene').
+    /// (`draw_fresh_scene`).
     pub(super) fn draw_window(&mut self, window_id: WindowId) {
         self.complete_pending_scale_change(window_id);
         super::frame_stats::count(&super::frame_stats::REDRAW_EVENTS);
@@ -138,12 +139,11 @@ impl RenderApp {
             let estimated_interval = self
                 .frame_windows
                 .get(emacs_fid)
-                .map(|window_state| {
+                .map_or(std::time::Duration::from_millis(16), |window_state| {
                     std::time::Duration::from_secs_f64(
                         1.0 / f64::from(Self::window_max_rate(window_state).get()),
                     )
-                })
-                .unwrap_or(std::time::Duration::from_millis(16));
+                });
             let tick = FrameTick { frame_time: now, estimated_interval };
             let mut plan = self.frame_coordinator.begin_frame(sched_id, tick);
             // Occluded/hidden windows present nothing. begin_frame
@@ -227,6 +227,49 @@ impl RenderApp {
         window_id: WindowId,
         event: WindowEvent,
     ) {
+        if !self.admit_window_event(window_id, &event) { return; }
+        match event {
+            WindowEvent::CloseRequested => {
+                tracing::info!("Window close requested");
+                // Saving, confirmation dialogs and delete-frame hooks still need this window.
+                self.send_window_close(self.emacs_frame_for_window_event(window_id));
+            }
+            WindowEvent::Destroyed => self.window_destroyed(event_loop, window_id),
+            WindowEvent::SurfaceResized(size) => {
+                tracing::info!("WindowEvent::SurfaceResized: {}x{}", size.width, size.height);
+                self.apply_native_surface_resize(window_id, size);
+            }
+            WindowEvent::Focused(focused) => self.handle_native_focus(window_id, focused),
+            WindowEvent::Occluded(occluded) => {
+                tracing::info!("WindowEvent::Occluded: {occluded}");
+                if let Some(id) = self.frame_windows.event_frame_for_winit(window_id) {
+                    self.handle_window_occluded(id, occluded);
+                }
+            }
+            WindowEvent::KeyboardInput { event, .. } => self.keyboard_input(window_id, &event),
+            WindowEvent::PointerButton { state, button, position, primary: true, .. } => {
+                self.handle_cursor_moved(window_id, position);
+                if let Some(button) = button.mouse_button() {
+                    self.handle_mouse_input(window_id, state, button);
+                }
+            }
+            // A pointer that enters and stays sends no motion.
+            WindowEvent::PointerMoved { position, .. } | WindowEvent::PointerEntered { position, .. } => {
+                self.handle_cursor_moved(window_id, position);
+            }
+            WindowEvent::PointerLeft { .. } => self.handle_cursor_left(window_id),
+            WindowEvent::MouseWheel { device_id, delta, phase } => {
+                self.handle_mouse_wheel(window_id, device_id, delta, phase);
+            }
+            WindowEvent::RedrawRequested => self.draw_window(window_id),
+            WindowEvent::ModifiersChanged(mods) => self.modifiers_changed(mods.state()),
+            WindowEvent::Ime(event) => self.ime_event(window_id, event),
+            WindowEvent::ScaleFactorChanged { scale_factor, .. } => self.scale_changed(window_id, scale_factor),
+            _ => {}
+        }
+    }
+
+    fn admit_window_event(&mut self, window_id: WindowId, event: &WindowEvent) -> bool {
         // On X11 and Windows, winit replays keys already held when a window
         // gains focus. That is state synchronization, not another editor or
         // menu command (GNU xterm.c handles focus separately from KeyPress).
@@ -234,7 +277,7 @@ impl RenderApp {
         // they can clear held-key state on focus loss. ModifiersChanged also
         // remains independent of this text/command admission boundary.
         if matches!(
-            &event,
+            event,
             WindowEvent::KeyboardInput {
                 is_synthetic: true,
                 event: KeyEvent {
@@ -244,11 +287,11 @@ impl RenderApp {
                 ..
             }
         ) {
-            return;
+            return false;
         }
         // Retirement precedes IME interception: a
         // release/focus loss cannot leave repeat authority behind there.
-        match &event {
+        match event {
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Released => {
                 if let Some(held) = self.key_repeats.release(window_id, event.physical_key, romacs_display_protocol::frame_time::observe_platform_now()) {
                     self.comms.tell(crate::thread_comm::Fact::KeyRepeatTiming(crate::input_bridge::RepeatTiming::Held(held)));
@@ -262,380 +305,182 @@ impl RenderApp {
         }
         // Ignore late events from destroyed native popups or frame windows.
         if self.frame_windows.get_by_winit(window_id).is_none() {
-            return;
+            return false;
         }
         if self.lifecycle_flags.is_shutting_down() {
             tracing::debug!(
                 "Dropping window event after shutdown requested: {:?}",
                 event
             );
-            return;
+            return false;
         }
+        true
+    }
 
-        match event {
-            WindowEvent::CloseRequested => {
-                tracing::info!("Window close requested");
-                let emacs_fid = self.emacs_frame_for_window_event(window_id);
-                // Like GNU's DELETE_WINDOW_EVENT, this asks Lisp to decide.
-                // Saving, confirmation dialogs, and delete-frame hooks still
-                // need this window and the live render command receiver.
+    fn window_destroyed(&mut self, event_loop: &dyn ActiveEventLoop, window_id: WindowId) {
+        let is_primary = self.frame_windows.is_primary_winit(window_id);
+        let emacs_fid = self.emacs_frame_for_window_event(window_id);
+        tracing::info!(
+            "Window destroyed: winit={:?} emacs_frame_id=0x{:x} primary={}",
+            window_id,
+            emacs_fid,
+            is_primary
+        );
+        // A window already retired (DestroyWindow) is no frame's
+        // any more: its late Destroyed closes nothing.
+        if self.comms.keep_alive_without_frames || self.frame_windows.count() > 1 {
+            self.retire_window(emacs_fid);
+            if emacs_fid != 0 {
                 self.send_window_close(emacs_fid);
             }
+        } else if is_primary {
+            self.lifecycle_flags.request_shutdown(
+                super::state::RenderShutdownReason::NativeWindowDestroyed,
+            );
+            self.handle_exiting();
+            event_loop.exit();
+        }
+    }
 
-            WindowEvent::Destroyed => {
-                let is_primary = self.frame_windows.is_primary_winit(window_id);
-                let emacs_fid = self.emacs_frame_for_window_event(window_id);
-                tracing::info!(
-                    "Window destroyed: winit={:?} emacs_frame_id=0x{:x} primary={}",
-                    window_id,
-                    emacs_fid,
-                    is_primary
-                );
-                // A window already retired (DestroyWindow) is no frame's
-                // any more: its late Destroyed closes nothing.
-                if self.comms.keep_alive_without_frames || self.frame_windows.count() > 1 {
-                    self.retire_window(emacs_fid);
-                    if emacs_fid != 0 {
-                        self.send_window_close(emacs_fid);
-                    }
-                } else if is_primary {
-                    self.lifecycle_flags.request_shutdown(
-                        super::state::RenderShutdownReason::NativeWindowDestroyed,
-                    );
-                    self.handle_exiting();
-                    event_loop.exit();
-                }
+    fn scale_changed(&mut self, window_id: WindowId, scale_factor: f64) {
+        let effective_scale = self.comms.pixel_policy.effective_scale(scale_factor);
+        if let Some(ws) = self.frame_windows.get_by_winit_mut(window_id) {
+            tracing::info!(
+                "Scale factor changed for frame 0x{:x}: previous_effective={} raw={} effective={}",
+                ws.render.emacs_frame_id,
+                ws.scale_factor(),
+                scale_factor,
+                effective_scale
+            );
+            ws.pending_scale_factor = Some(effective_scale);
+        }
+    }
+
+    fn modifiers_changed(&mut self, state: ModifiersState) {
+        let old_modifiers = self.modifiers;
+        self.modifiers = transport_modifiers(state);
+        tracing::debug!(
+            "ModifiersChanged: old=0x{:x} new=0x{:x} shift={} ctrl={} alt={} super={}",
+            old_modifiers,
+            self.modifiers,
+            state.shift_key(),
+            state.control_key(),
+            state.alt_key(),
+            state.meta_key()
+        );
+    }
+
+    fn keyboard_input(&mut self, window: WindowId, event: &KeyEvent) {
+        let pressed = event.state == ElementState::Pressed;
+        let physical = event.physical_key;
+        self.send_key_edge(physical, pressed, event.repeat);
+        if pressed && !self.key_repeats.admit(window, physical, event.repeat) { return; }
+        let ingress = pressed.then(|| self.key_press(window, physical, event.repeat));
+        let logical = &event.logical_key;
+        if pressed {
+            tracing::debug!(
+                "KeyboardInput: logical_key={logical:?} physical_key={physical:?} text={:?} mods={} ime={}",
+                event.text, self.modifiers, self.frame_windows.primary_window().is_some_and(|ws| ws.render.has_ime_preedit())
+            );
+        }
+        if self.frame_windows.get_by_winit(window).is_some_and(|ws| ws.render.has_ime_preedit()) {
+            tracing::debug!("IME preedit active, suppressing KeyboardInput: {logical:?}");
+            return;
+        }
+        if pressed && Self::should_use_committed_text(logical)
+            && let Some(text) = &event.text
+            && self.send_committed_text(window, event, text.as_str(), ingress)
+        {
+            return;
+        }
+        // The layout key has Shift applied, with no command modifier folded in.
+        // This is the identity GNU reads for a command chord.
+        if let Some(key) = Self::translate_key_input(logical) {
+            let modifiers = self.modifiers;
+            tracing::debug!(
+                "KeyboardInput translated path: logical_key={logical:?} physical_key={physical:?} key={key:?} mods=0x{modifiers:x} pressed={pressed}"
+            );
+            if pressed && let Some(ws) = self.frame_windows.get_by_winit_mut(window) {
+                ws.set_mouse_hidden_for_typing(true);
             }
+            let emacs_frame_id = self.emacs_frame_for_window_event(window);
+            self.send_native_key(window, physical, InputEvent::Key { key, modifiers, pressed, emacs_frame_id }, ingress);
+        } else if pressed {
+            tracing::debug!(
+                "KeyboardInput dropped after translation: logical_key={logical:?} physical_key={physical:?} text={:?} mods=0x{:x}",
+                event.text, self.modifiers
+            );
+        }
+    }
 
-            WindowEvent::SurfaceResized(size) => {
-                tracing::info!(
-                    "WindowEvent::SurfaceResized: {}x{}",
-                    size.width,
-                    size.height
-                );
-
-                self.apply_native_surface_resize(window_id, size);
+    /// One platform event can deliver several characters. Only the first
+    /// key carries the time the platform delivered them.
+    fn send_committed_text(
+        &mut self,
+        window: WindowId,
+        event: &KeyEvent,
+        text: &str,
+        mut ingress: Option<EventTime>,
+    ) -> bool {
+        let modifiers = self.modifiers;
+        let mut send = |key, modifiers| {
+            let emacs_frame_id = self.emacs_frame_for_window_event(window);
+            let input = InputEvent::Key { key, modifiers, pressed: true, emacs_frame_id };
+            self.send_native_key(window, event.physical_key, input, ingress.take());
+        };
+        if let Some(key) = Self::translate_control_text(text, &event.logical_key) {
+            let modifiers = modifiers | TransportModifierBit::Ctrl.mask();
+            tracing::debug!("KeyboardInput control text path: text={text:?} key={key:?} mods=0x{modifiers:x}");
+            send(key, modifiers);
+        } else if let Some(keys) = Self::translate_committed_text(text, modifiers) {
+            tracing::debug!("KeyboardInput committed text path: text={text:?} keys={keys:?} mods=0x{modifiers:x}");
+            for key in keys {
+                tracing::debug!("Queueing text key event: key={key:?} mods=0x{modifiers:x}");
+                send(key, modifiers);
             }
+        } else {
+            return false;
+        }
+        true
+    }
 
-            WindowEvent::Focused(focused) => self.handle_native_focus(window_id, focused),
-
-            WindowEvent::Occluded(occluded) => {
-                tracing::info!("WindowEvent::Occluded: {occluded}");
-                if let Some(sched_id) = self.frame_windows.event_frame_for_winit(window_id) {
-                    self.handle_window_occluded(sched_id, occluded);
-                }
+    fn ime_event(&mut self, window: WindowId, event: Ime) {
+        let Some(ws) = self.frame_windows.get_by_winit_mut(window) else { return };
+        match event {
+            // Surrounding-text support is not advertised by our IME policy.
+            Ime::DeleteSurrounding { .. } => return,
+            Ime::Disabled => {
+                ws.set_ime_enabled(false);
+                ws.clear_ime_preedit();
+                tracing::info!("IME disabled");
+                return;
             }
-
-            WindowEvent::KeyboardInput { event, .. } => {
-                let KeyEvent {
-                    logical_key,
-                    state,
-                    text,
-                    physical_key,
-                    repeat,
-                    ..
-                } = event;
-                self.send_key_edge(physical_key, state == ElementState::Pressed, repeat);
-                if state == ElementState::Pressed
-                    && !self.key_repeats.admit(window_id, physical_key, repeat)
-                {
-                    return;
+            Ime::Commit(text) => {
+                tracing::debug!("IME Commit: '{text}'");
+                ws.render.clear_ime_preedit();
+                for ch in text.chars().filter(|ch| *ch != '\0') {
+                    let event = self.comms.prepared_input(InputEvent::Key {
+                        key: FrontendKey::Character(ch),
+                        modifiers: 0,
+                        pressed: true,
+                        emacs_frame_id: self.emacs_frame_for_window_event(window),
+                    });
+                    self.send_after_pointer(event);
                 }
-                let ingress = (state == ElementState::Pressed).then(|| self.key_press(window_id, physical_key, repeat));
-                if state == ElementState::Pressed {
-                    tracing::debug!(
-                        "KeyboardInput: logical_key={:?} physical_key={:?} text={:?} mods={} ime={}",
-                        logical_key,
-                        physical_key,
-                        text,
-                        self.modifiers,
-                        self.frame_windows
-                            .primary_window()
-                            .is_some_and(|ws| ws.render.has_ime_preedit())
-                    );
-                }
-                let is_primary = self.frame_windows.is_primary_winit(window_id);
-                let ime_preedit_active = self.frame_windows.get_by_winit(window_id).map_or_else(
-                    || {
-                        is_primary
-                            && self
-                                .frame_windows
-                                .primary_window()
-                                .is_some_and(|ws| ws.render.has_ime_preedit())
-                    },
-                    |ws| ws.render.has_ime_preedit(),
-                );
-                if ime_preedit_active {
-                    tracing::debug!(
-                        "IME preedit active, suppressing KeyboardInput: {:?}",
-                        logical_key
-                    );
-                } else {
-                    let mut handled_via_text = false;
-                    if state == ElementState::Pressed
-                        && Self::should_use_committed_text(&logical_key)
-                        && let Some(ref txt) = text
-                    {
-                        let s = txt.as_str();
-                        let ordinary_modifiers = self.modifiers;
-                        if let Some(control_key) = Self::translate_control_text(s, &logical_key) {
-                            let modifiers = ordinary_modifiers | TransportModifierBit::Ctrl.mask();
-                            tracing::debug!(
-                                "KeyboardInput control text path: text={:?} key={:?} mods=0x{:x}",
-                                s,
-                                control_key,
-                                modifiers
-                            );
-                            self.send_native_key(
-                                window_id,
-                                physical_key,
-                                InputEvent::Key {
-                                    key: control_key,
-                                    modifiers,
-                                    pressed: true,
-                                    emacs_frame_id: self.emacs_frame_for_window_event(window_id),
-                                },
-                                ingress,
-                            );
-                            handled_via_text = true;
-                        } else if let Some(keys) =
-                            Self::translate_committed_text(s, ordinary_modifiers)
-                        {
-                            tracing::debug!(
-                                "KeyboardInput committed text path: text={:?} keys={:?} mods=0x{:x}",
-                                s,
-                                keys,
-                                ordinary_modifiers
-                            );
-                            // One platform event: its ingress goes with the first key.
-                            let mut ingress = ingress;
-                            for key in keys {
-                                tracing::debug!(
-                                    "Queueing text key event: key={:?} mods=0x{:x}",
-                                    key,
-                                    ordinary_modifiers
-                                );
-                                self.send_native_key(
-                                    window_id,
-                                    physical_key,
-                                    InputEvent::Key {
-                                        key,
-                                        modifiers: ordinary_modifiers,
-                                        pressed: true,
-                                        emacs_frame_id: self
-                                            .emacs_frame_for_window_event(window_id),
-                                    },
-                                    ingress.take(),
-                                );
-                            }
-                            handled_via_text = true;
-                        }
-                    }
-                    if !handled_via_text {
-                        // `logical_key` is the layout's key with Shift applied
-                        // and no command modifier folded in, which is what GNU
-                        // reads for a command chord, so no per-event
-                        // substitution is needed here.
-                        let key = Self::translate_key_input(&logical_key);
-                        if let Some(key) = key {
-                            let key_modifiers = self.modifiers;
-                            tracing::debug!(
-                                "KeyboardInput translated path: logical_key={:?} physical_key={:?} key={:?} mods=0x{:x} pressed={}",
-                                logical_key,
-                                physical_key,
-                                key,
-                                key_modifiers,
-                                state == ElementState::Pressed
-                            );
-                            if state == ElementState::Pressed
-                                && let Some(window_state) =
-                                    self.frame_windows.get_by_winit_mut(window_id)
-                            {
-                                window_state.set_mouse_hidden_for_typing(true);
-                            }
-                            self.send_native_key(
-                                window_id,
-                                physical_key,
-                                InputEvent::Key {
-                                    key,
-                                    modifiers: key_modifiers,
-                                    pressed: state == ElementState::Pressed,
-                                    emacs_frame_id: self.emacs_frame_for_window_event(window_id),
-                                },
-                                ingress,
-                            );
-                        } else if state == ElementState::Pressed {
-                            tracing::debug!(
-                                "KeyboardInput dropped after translation: logical_key={:?} physical_key={:?} text={:?} mods=0x{:x}",
-                                logical_key,
-                                physical_key,
-                                text,
-                                self.modifiers
-                            );
-                        }
-                    }
-                }
+                return;
             }
-
-            WindowEvent::PointerButton {
-                state,
-                button,
-                position,
-                primary,
-                ..
-            } => {
-                if primary {
-                    self.handle_cursor_moved(window_id, position);
-                    if let Some(button) = button.mouse_button() {
-                        self.handle_mouse_input(window_id, state, button);
-                    }
-                }
+            Ime::Enabled => {
+                ws.set_ime_enabled(true);
+                ws.reset_ime_cursor_area();
+                tracing::info!("IME enabled");
             }
-
-            // A pointer that enters and stays sends no motion.
-            WindowEvent::PointerMoved { position, .. } | WindowEvent::PointerEntered { position, .. } => {
-                self.handle_cursor_moved(window_id, position);
+            Ime::Preedit(text, cursor_range) => {
+                tracing::debug!("IME Preedit: '{text}' cursor: {cursor_range:?}");
+                ws.render.set_ime_preedit(text, cursor_range);
             }
-
-            WindowEvent::PointerLeft { .. } => {
-                self.handle_cursor_left(window_id);
-            }
-
-            WindowEvent::MouseWheel {
-                device_id,
-                delta,
-                phase,
-            } => {
-                self.handle_mouse_wheel(window_id, device_id, delta, phase);
-            }
-
-            WindowEvent::RedrawRequested => self.draw_window(window_id),
-
-            WindowEvent::ModifiersChanged(mods) => {
-                let old_modifiers = self.modifiers;
-                let state = mods.state();
-                self.modifiers = transport_modifiers(state);
-                tracing::debug!(
-                    "ModifiersChanged: old=0x{:x} new=0x{:x} shift={} ctrl={} alt={} super={}",
-                    old_modifiers,
-                    self.modifiers,
-                    state.shift_key(),
-                    state.control_key(),
-                    state.alt_key(),
-                    state.meta_key()
-                );
-            }
-
-            WindowEvent::Ime(ime_event) => match ime_event {
-                // Surrounding-text support is not advertised by our IME policy.
-                winit::event::Ime::DeleteSurrounding { .. } => {}
-                winit::event::Ime::Enabled => {
-                    if let Some(window_state) = self.frame_windows.get_by_winit_mut(window_id) {
-                        window_state.set_ime_enabled(true);
-                        window_state.reset_ime_cursor_area();
-                        if let Some(target) = window_state.render.cursor.target_cloned() {
-                            Self::update_frame_window_ime_cursor_area_if_needed(
-                                window_state,
-                                &target,
-                            );
-                        }
-                    } else if self.frame_windows.is_primary_winit(window_id) {
-                        if let Some(window_state) = self.frame_windows.primary_window_mut() {
-                            window_state.set_ime_enabled(true)
-                        };
-                        if let Some(window_state) = self.frame_windows.primary_window_mut() {
-                            window_state.reset_ime_cursor_area()
-                        };
-                        if let Some(target) = self
-                            .frame_windows
-                            .primary_window()
-                            .and_then(|ws| ws.render.cursor.target_cloned())
-                        {
-                            self.update_ime_cursor_area_if_needed(&target);
-                        }
-                    }
-                    tracing::info!("IME enabled");
-                }
-                winit::event::Ime::Disabled => {
-                    if let Some(window_state) = self.frame_windows.get_by_winit_mut(window_id) {
-                        window_state.set_ime_enabled(false);
-                        window_state.clear_ime_preedit();
-                    } else if self.frame_windows.is_primary_winit(window_id) {
-                        if let Some(window_state) = self.frame_windows.primary_window_mut() {
-                            window_state.set_ime_enabled(false)
-                        };
-                        if let Some(ws) = self.frame_windows.primary_window_mut() {
-                            ws.render.clear_ime_preedit()
-                        };
-                        if let Some(window_state) = self.frame_windows.primary_window_mut() {
-                            window_state.reset_ime_cursor_area()
-                        };
-                    }
-                    tracing::info!("IME disabled");
-                }
-                winit::event::Ime::Commit(text) => {
-                    tracing::debug!("IME Commit: '{}'", text);
-                    if let Some(window_state) = self.frame_windows.get_by_winit_mut(window_id) {
-                        window_state.render.clear_ime_preedit();
-                    } else if self.frame_windows.is_primary_winit(window_id)
-                        && let Some(ws) = self.frame_windows.primary_window_mut()
-                    {
-                        ws.render.clear_ime_preedit()
-                    };
-                    for ch in text.chars() {
-                        if ch != '\0' {
-                            let event = self.comms.prepared_input(InputEvent::Key {
-                                key: FrontendKey::Character(ch),
-                                modifiers: 0,
-                                pressed: true,
-                                emacs_frame_id: self.emacs_frame_for_window_event(window_id),
-                            });
-                            self.send_after_pointer(event);
-                        }
-                    }
-                }
-                winit::event::Ime::Preedit(text, cursor_range) => {
-                    tracing::debug!("IME Preedit: '{}' cursor: {:?}", text, cursor_range);
-                    if let Some(window_state) = self.frame_windows.get_by_winit_mut(window_id) {
-                        window_state
-                            .render
-                            .set_ime_preedit(text.clone(), cursor_range);
-                        if let Some(target) = window_state.render.cursor.target_cloned() {
-                            Self::update_frame_window_ime_cursor_area_if_needed(
-                                window_state,
-                                &target,
-                            );
-                        }
-                    } else if self.frame_windows.is_primary_winit(window_id) {
-                        if let Some(ws) = self.frame_windows.primary_window_mut() {
-                            ws.render.set_ime_preedit(text.clone(), cursor_range)
-                        };
-                        if let Some(target) = self
-                            .frame_windows
-                            .primary_window()
-                            .and_then(|ws| ws.render.cursor.target_cloned())
-                        {
-                            self.update_ime_cursor_area_if_needed(&target);
-                        }
-                    }
-                }
-            },
-
-            WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
-                let effective_scale = self.comms.pixel_policy.effective_scale(scale_factor);
-                if let Some(ws) = self.frame_windows.get_by_winit_mut(window_id) {
-                    tracing::info!(
-                        "Scale factor changed for frame 0x{:x}: previous_effective={} raw={} effective={}",
-                        ws.render.emacs_frame_id,
-                        ws.scale_factor(),
-                        scale_factor,
-                        effective_scale
-                    );
-                    ws.pending_scale_factor = Some(effective_scale);
-                }
-            }
-
-            _ => {}
+        }
+        if let Some(target) = ws.render.cursor.target_cloned() {
+            Self::update_frame_window_ime_cursor_area_if_needed(ws, &target);
         }
     }
 }

@@ -3,7 +3,7 @@ use romacs_vm::Vm;
 #[test]
 fn mixed_raw_octets_and_unicode_follow_d002_without_silent_decoding() {
     // Pinned GNU: "λ\200\303\251\377", multibyte: a unibyte argument's
-    // bytes above 127 become raw-byte characters (VM2-STR2), never UTF-8.
+    // bytes above 127 become raw-byte characters even when they spell UTF-8.
     let mut vm = Vm::new();
     let value = vm.eval_source(r#"(prin1-to-string (list (format "λ%s" (unibyte-string 128 195 169 255)) (multibyte-string-p (format "λ%s" (unibyte-string 128 195 169 255)))))"#).unwrap();
     let printed: String = serde_json::from_str(&value.display().unwrap()).unwrap();
@@ -12,6 +12,19 @@ fn mixed_raw_octets_and_unicode_follow_d002_without_silent_decoding() {
         .eval_source(r#"(format "λ%s" (string-as-multibyte (unibyte-string 195 169)))"#)
         .unwrap();
     assert_eq!(value.display().unwrap(), r#""λé""#);
+}
+
+#[test]
+fn raw_template_bytes_stay_separate_when_a_field_requires_unicode() {
+    let mut vm = Vm::new();
+    for (source, expected) in [
+        (r#"(format (unibyte-string 255 37 115) "λ")"#, "[4194303 955]"),
+        ("(format (unibyte-string 195 169 37 99) 945)", "[4194243 4194217 945]"),
+        ("(format (unibyte-string 195 169 37 99) 111)", "[195 169 111]"),
+    ] {
+        let value = vm.eval_source(&format!("(vconcat {source})")).unwrap();
+        assert_eq!(value.display().unwrap(), expected, "{source}");
+    }
 }
 
 #[test]
@@ -32,7 +45,7 @@ fn direct_unibyte_format_preserves_octets_not_utf8() {
     let mut vm = Vm::new();
     for source in [
         r#"(format "%s" (unibyte-string 128 195 169 255))"#,
-        r#"(format (unibyte-string 37 115) (unibyte-string 128 195 169 255))"#,
+        r"(format (unibyte-string 37 115) (unibyte-string 128 195 169 255))",
         r#"(format "%s" (unibyte-string 195 169))"#,
     ] {
         let value = vm.eval_source(source).unwrap();
@@ -71,11 +84,11 @@ fn quoted_and_nested_unibyte_format_uses_gnu_octal_escapes() {
     }
 }
 
-/// styled_format prints a %S argument with prin1 and a non-string %s one
+/// `styled_format` prints a %S argument with prin1 and a non-string %s one
 /// with princ (editfns.c:3693), so the printer and its variables decide:
 /// a newline, TAB or other control character prints raw unless
-/// `print-escape-newlines', and `print-length' holds. The expected list
-/// is what pinned GNU's `equal' accepted for the same forms.
+/// `print-escape-newlines`, and `print-length` holds. The expected list
+/// is what pinned GNU's `equal` accepted for the same forms.
 #[test]
 fn percent_s_prints_as_prin1_and_princ_do() {
     let mut vm = Vm::new();
@@ -95,7 +108,7 @@ fn percent_s_prints_as_prin1_and_princ_do() {
 }
 
 /// print.c prints windows, frames, the terminal, overlays, markers and
-/// buffers as `#<...>' forms, princ giving a buffer its bare name; format,
+/// buffers as `#<...>` forms, princ giving a buffer its bare name; format,
 /// prin1-to-string and message print each as pinned GNU does. A frame's
 /// pointer is its own, so only its presence is compared.
 #[test]

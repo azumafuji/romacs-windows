@@ -17,7 +17,7 @@ fn main() {
         if !ok { std::process::exit(1); }
     }
     let result = vm.eval_source(include_str!("../../../tools/lib/ert-closure-run.el"))
-        .and_then(|v| v.display());
+        .and_then(romacs_vm::Local::display);
     let ok = result.is_ok();
     println!("{}", serde_json::json!({"ert": result}));
     if !ok { std::process::exit(1); }

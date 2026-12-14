@@ -1,4 +1,4 @@
-use super::*;
+use super::{Fault, Kind, Leaf, Value, data};
 use crate::regexp::Translation;
 use romacs_regex::{CaseTable, CaseTranslation};
 
@@ -33,11 +33,28 @@ struct CompletionCase {
     ranges: CaseRanges,
 }
 
+/// Case tables store the translated character in the low word. Negative
+/// entries leave the character unchanged.
+fn translated(code: u32, mapped: i64) -> u32 {
+    if mapped < 0 { code } else { crate::repr::low_word(mapped.cast_unsigned()) }
+}
+
+/// Both comparison and completion use the current buffer's case table.
+/// Only the untouched native table delegates non-ASCII holes to Unicode.
+#[inline]
+pub(super) fn canonical(code: u32, mapped: Value, native: bool) -> u32 {
+    match mapped.integer_value() {
+        Some(n) => translated(code, n),
+        _ if native && code >= 128 && mapped == Value::NIL => CaseTranslation::canonicalize_char(code),
+        _ => code,
+    }
+}
+
 impl CaseTable for CompletionCase {
     fn translate(&self, code: u32) -> u32 {
         let at = self.ranges.partition_point(|&(start, _, _)| start <= code);
         if let Some(&(_, end, mapped)) = at.checked_sub(1).and_then(|i| self.ranges.get(i)) && code <= end {
-            return if mapped < 0 { code } else { mapped as u32 };
+            return translated(code, mapped);
         }
         CaseTranslation::canonicalize_char(code)
     }
@@ -83,8 +100,8 @@ impl Leaf<'_> {
     /// How completion folds case when FOLD: as dired.c, with the standard
     /// canonical table (FILE), or as minibuf.c, with the current buffer's
     /// case-canon table; as the pattern cache's key and the translation it
-    /// compiles with. WALK names the `all-completions' walk asking, which
-    /// walks the canon table once (`walk_case_ranges').
+    /// compiles with. WALK names the `all-completions` walk asking, which
+    /// walks the canon table once (`walk_case_ranges`).
     fn completion_translation(&mut self, fold: bool, file: bool, walk: Option<u64>)
         -> std::result::Result<(Translation, Option<CaseTranslation>), Fault> {
         Ok(match (fold, file) {
@@ -98,7 +115,7 @@ impl Leaf<'_> {
         })
     }
 
-    /// A new `all-completions' walk's identity.
+    /// A new `all-completions` walk's identity.
     pub(crate) fn next_completion_walk(&mut self) -> u64 {
         self.vm.completion_walks.begin()
     }
@@ -132,10 +149,10 @@ impl Leaf<'_> {
         Ok(self.vm.string_match_no_data(pattern, string, key, translation)?.is_some())
     }
 
-    /// PATTERNS, the `completion-regexp-list' regexps, to test the
-    /// candidates of one pass, folding case as `completion_regexp_match'
-    /// (FILE: as `file_completion_regexp_match'); None when each candidate's
-    /// own `syntax-table' properties matter, so each is tested alone.
+    /// PATTERNS, the `completion-regexp-list` regexps, to test the
+    /// candidates of one pass, folding case as `completion_regexp_match`
+    /// (FILE: as `file_completion_regexp_match`); None when each candidate's
+    /// own `syntax-table` properties matter, so each is tested alone.
     pub(crate) fn completion_matcher(&mut self, patterns: &[Value], fold: bool, file: bool, walk: Option<u64>)
         -> std::result::Result<Option<crate::regexp::StringMatcher>, Fault> {
         let (key, translation) = self.completion_translation(fold, file, walk)?;
@@ -160,7 +177,7 @@ impl Leaf<'_> {
         self.vm.string_matcher_matches_bytes(matcher, &bytes)
     }
 
-    /// dired.c file_name_completion matches `completion-regexp-list' with
+    /// dired.c `file_name_completion` matches `completion-regexp-list` with
     /// the standard canonical table when ignoring case, whatever the current
     /// buffer's case table.
     pub(crate) fn file_completion_regexp_match(
@@ -176,7 +193,7 @@ impl Leaf<'_> {
 
 /// Orderless components compiled for one pass over candidates, during which
 /// no Lisp runs: each component's regexp, and the native matcher
-/// (crate::orderless) that answers for it where the native rules hold.
+/// (`crate::orderless`) that answers for it where the native rules hold.
 /// Case folds as `CaseFold`; the completion translation, which walks the
 /// whole case table, is built only once a regexp has to run.
 pub(crate) struct OrderlessPass {
@@ -197,13 +214,12 @@ pub(crate) struct CaseFold {
     /// Whether CANON is Romacs's own standard table, whose non-ASCII
     /// entries it leaves to the standard folding.
     native: bool,
-    standard: CaseTranslation,
     pub(super) ascii: [u32; 128],
     other: std::collections::HashMap<u32, u32>,
 }
 
 impl CaseFold {
-    /// Whether ASCII folds as `u8::to_ascii_lowercase' has it.
+    /// Whether ASCII folds as `u8::to_ascii_lowercase` has it.
     pub(super) fn plain_ascii(&self) -> bool {
         (0..).zip(self.ascii).all(|(c, folded): (u8, u32)| folded == u32::from(c.to_ascii_lowercase()))
     }
@@ -252,24 +268,20 @@ impl Leaf<'_> {
         Ok(pass)
     }
 
-    /// The current buffer's case folding, as `completion-ignore-case' folds.
+    /// The current buffer's case folding, as `completion-ignore-case` folds.
     pub(crate) fn case_fold(&mut self) -> std::result::Result<CaseFold, Fault> {
         let canon = self.completion_case_canon()?;
         let native = self.native_case_mapping(canon, 2);
-        let mut fold = CaseFold { canon, native, standard: CaseTranslation::standard(), ascii: [0; 128],
-                                  other: Default::default() };
-        for c in 0..128 { fold.ascii[c] = self.canon_code(&fold, c as u32)?; }
+        let mut fold = CaseFold { canon, native, ascii: [0; 128],
+                                  other: std::collections::HashMap::new() };
+        for c in 0_u32..128 { fold.ascii[c as usize] = self.canon_code(&fold, c)?; }
         Ok(fold)
     }
 
-    /// CODE through FOLD's canon table, as CompletionCase translates it.
+    /// CODE through FOLD's canon table, as `CompletionCase` translates it.
     fn canon_code(&self, fold: &CaseFold, code: u32) -> std::result::Result<u32, Fault> {
         let mapped = self.char_table_element(fold.canon, code as usize)?;
-        Ok(match mapped.integer_value() {
-            Some(n) if n >= 0 => n as u32,
-            _ if fold.native && code >= 128 && mapped == Value::NIL => fold.standard.translate(code),
-            _ => code,
-        })
+        Ok(canonical(code, mapped, fold.native))
     }
 
     /// CODE folded by FOLD, or itself without one.
@@ -343,7 +355,7 @@ impl Leaf<'_> {
 }
 
 impl Leaf<'_> {
-    /// QUERY compiled to fzf terms (crate::fzf).  CASE is `smart' (a
+    /// QUERY compiled to fzf terms (`crate::fzf`).  CASE is `smart` (a
     /// term with an upper-case letter respects case, others ignore it),
     /// nil (all respect it) or anything else (all ignore it).  The
     /// folding, when a term ignores case, comes back to decode the
@@ -358,7 +370,7 @@ impl Leaf<'_> {
         let folds = query.sets.iter().flatten().any(|term| !term.sensitive);
         let mut fold = if folds { Some(self.case_fold()?) } else { None };
         for term in query.sets.iter_mut().flatten().filter(|term| !term.sensitive) {
-            for c in term.text.iter_mut() { *c = self.fold_code(fold.as_mut(), *c)?; }
+            for c in &mut term.text { *c = self.fold_code(fold.as_mut(), *c)?; }
         }
         Ok((query, fold))
     }
@@ -372,13 +384,13 @@ impl Leaf<'_> {
         Ok(())
     }
 
-    /// `fzf_decode' of STRING as more of the candidate CORPUS is at.
+    /// `fzf_decode` of STRING as more of the candidate CORPUS is at.
     pub(super) fn fzf_extend(&mut self, corpus: &mut crate::fzf::Corpus, fold: &mut Option<CaseFold>, string: Value)
         -> std::result::Result<(), Fault> {
         let start = corpus.original.len();
         let view = self.vm.str_view(string).ok_or_else(|| Fault::Wrong("stringp", string))?;
         if view.bytes().is_ascii() {
-            corpus.original.extend(view.bytes().iter().map(|&b| b as u32));
+            corpus.original.extend(view.bytes().iter().map(|&b| u32::from(b)));
         } else {
             corpus.original.extend(view.chars());
         }

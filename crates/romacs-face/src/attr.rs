@@ -50,6 +50,7 @@ impl Attribute {
         Attribute::Stipple,
     ];
 
+    #[must_use]
     pub fn keyword(self) -> &'static str {
         match self {
             Attribute::Family => ":family",
@@ -71,6 +72,7 @@ impl Attribute {
         }
     }
 
+    #[must_use]
     pub fn from_keyword(kw: &str) -> Option<Attribute> {
         Attribute::ALL.into_iter().find(|a| a.keyword() == kw)
     }
@@ -84,6 +86,7 @@ impl Attribute {
 ///
 /// GNU also accepts a function of the underlying height. A function is code,
 /// not data, so it cannot live in an immutable face; see ledger/divergences.
+#[must_use]
 #[derive(Clone, Copy, Debug, PartialEq, romacs_snapshot::Snapshot)]
 pub enum Height {
     Absolute(i64),
@@ -91,9 +94,14 @@ pub enum Height {
 }
 
 impl Height {
-    /// GNU `merge_face_heights` (xfaces.c): absolute wins; a scale applied to
-    /// an absolute height truncates toward zero (the C double-to-integer
-    /// conversion); two scales multiply.
+    /// As in GNU's `merge_face_heights`, an absolute height wins and two
+    /// scales multiply. Scaling absolute decipoints truncates toward zero at
+    /// each merge. Out-of-range products saturate and NaN converts to zero.
+    #[expect(
+        clippy::cast_precision_loss,
+        clippy::cast_possible_truncation,
+        reason = "GNU scales in double precision and truncates to decipoints at each merge"
+    )]
     pub fn merge(self, under: Option<Height>) -> Height {
         match (self, under) {
             (Height::Absolute(_), _) | (Height::Relative(_), None) => self,
@@ -105,8 +113,8 @@ impl Height {
     }
 }
 
-/// A specified attribute value. Which variants an attribute admits is
-/// enforced by [`validate`]; the record never holds an unvalidated value.
+/// A specified attribute value. [`validate`] checks which variants each
+/// attribute accepts when reading a face spec.
 #[derive(Clone, Debug, PartialEq, romacs_snapshot::Snapshot)]
 pub enum Value {
     /// A family, foundry or colour name.
@@ -128,15 +136,15 @@ impl Value {
             Value::Str(s) => Datum::Str(s.clone()),
             // Never `nil' or `t': no font table lists either.
             Value::Symbol(s) => Datum::Symbol(s.clone()),
-            Value::Height(Height::Absolute(h)) => Datum::Int(*h),
+            Value::Height(Height::Absolute(i)) | Value::Int(i) => Datum::Int(*i),
             Value::Height(Height::Relative(f)) => Datum::Float(*f),
             Value::Bool(true) => Datum::T,
             Value::Bool(false) => Datum::Nil,
-            Value::Int(i) => Datum::Int(*i),
             Value::Structured(d) => (**d).clone(),
         }
     }
 
+    #[must_use]
     pub fn to_lisp(&self) -> String {
         match self {
             Value::Height(Height::Relative(f)) => float_to_lisp(*f),
@@ -146,6 +154,7 @@ impl Value {
 }
 
 /// One attribute slot of a face record.
+#[must_use]
 #[derive(Clone, Debug, PartialEq, Default, romacs_snapshot::Snapshot)]
 pub enum Slot {
     #[default]
@@ -168,6 +177,7 @@ impl Slot {
         }
     }
 
+    #[must_use]
     pub fn to_lisp(&self) -> String {
         match self {
             Slot::Unspecified => "unspecified".into(),
@@ -177,8 +187,9 @@ impl Slot {
     }
 }
 
-/// An immutable attribute record. Built only through [`AttrsBuilder`] or by
-/// merging, so every slot holds a validated value.
+/// An immutable attribute record. Build it with [`AttrsBuilder`] or merge
+/// two existing records.
+#[must_use]
 #[derive(Clone, Debug, PartialEq, Default, romacs_snapshot::Snapshot)]
 pub struct Attrs {
     slots: [Slot; ATTRIBUTE_COUNT],
@@ -189,23 +200,16 @@ impl Attrs {
         &self.slots[attr.index()]
     }
 
+    #[must_use]
     pub fn is_empty(&self) -> bool {
         self.slots.iter().all(|s| matches!(s, Slot::Unspecified))
     }
 
     /// `self` over `under`, slot by slot, with `merge-face-attribute` rules.
     pub fn merge(&self, under: &Attrs) -> Attrs {
-        let mut slots: [Slot; ATTRIBUTE_COUNT] = Default::default();
-        for (i, slot) in slots.iter_mut().enumerate() {
-            *slot = self.slots[i].merge(&under.slots[i]);
+        Attrs {
+            slots: std::array::from_fn(|i| self.slots[i].merge(&under.slots[i])),
         }
-        Attrs { slots }
-    }
-
-    pub(crate) fn with(&self, attr: Attribute, slot: Slot) -> Attrs {
-        let mut next = self.clone();
-        next.set(attr, slot);
-        next
     }
 
     pub(crate) fn set(&mut self, attr: Attribute, slot: Slot) {
@@ -221,7 +225,7 @@ pub struct AttrsBuilder {
 
 impl AttrsBuilder {
     pub fn set(&mut self, attr: Attribute, slot: Slot) -> &mut Self {
-        self.attrs.slots[attr.index()] = slot;
+        self.attrs.set(attr, slot);
         self
     }
 
@@ -239,70 +243,50 @@ pub struct AttrError {
     pub reason: &'static str,
 }
 
-/// The CSS weight of `:weight' NAME (one of WEIGHTS), as fontconfig
-/// matches it: 400 for `normal' and anything unknown.
+/// Fontconfig weight for a GNU `:weight` name. Unknown names use `normal`.
+#[must_use]
 pub fn css_weight(name: &str) -> u16 {
-    match name {
+    weight(name).unwrap_or(400)
+}
+
+/// OS/2 width class for a GNU `:width` name. Unknown names use `normal`.
+#[must_use]
+pub fn width_class(name: &str) -> u16 {
+    width(name).unwrap_or(5)
+}
+
+// GNU font.c names. Validation needs to distinguish unknown from normal.
+fn weight(name: &str) -> Option<u16> {
+    Some(match name {
         "thin" => 100,
         "ultra-light" | "ultralight" | "extra-light" | "extralight" => 200,
         "light" => 300,
         "semi-light" | "semilight" | "demilight" => 350,
+        "regular" | "normal" | "unspecified" | "book" => 400,
         "medium" => 500,
         "semi-bold" | "semibold" | "demibold" | "demi-bold" | "demi" => 600,
         "bold" => 700,
         "extra-bold" | "extrabold" | "ultra-bold" | "ultrabold" => 800,
         "black" | "heavy" | "ultra-heavy" | "ultraheavy" => 900,
-        _ => 400,
-    }
+        _ => return None,
+    })
 }
 
-/// The OS/2 width class of `:width' NAME (one of WIDTHS): 5 for `normal'
-/// and anything unknown.
-pub fn width_class(name: &str) -> u16 {
-    match name {
+fn width(name: &str) -> Option<u16> {
+    Some(match name {
         "ultra-condensed" | "ultracondensed" => 1,
         "extra-condensed" | "extracondensed" => 2,
         "condensed" | "compressed" | "narrow" => 3,
         "semi-condensed" | "semicondensed" | "demicondensed" => 4,
+        "normal" | "medium" | "regular" | "unspecified" => 5,
         "semi-expanded" | "semiexpanded" | "demiexpanded" => 6,
         "expanded" => 7,
         "extra-expanded" | "extraexpanded" => 8,
         "ultra-expanded" | "ultraexpanded" | "wide" => 9,
-        _ => 5,
-    }
+        _ => return None,
+    })
 }
 
-// GNU font.c weight_table, slant_table, width_table: every accepted name.
-const WEIGHTS: &[&str] = &[
-    "thin",
-    "ultra-light",
-    "ultralight",
-    "extra-light",
-    "extralight",
-    "light",
-    "semi-light",
-    "semilight",
-    "demilight",
-    "regular",
-    "normal",
-    "unspecified",
-    "book",
-    "medium",
-    "semi-bold",
-    "semibold",
-    "demibold",
-    "demi-bold",
-    "demi",
-    "bold",
-    "extra-bold",
-    "extrabold",
-    "ultra-bold",
-    "ultrabold",
-    "black",
-    "heavy",
-    "ultra-heavy",
-    "ultraheavy",
-];
 const SLANTS: &[&str] = &[
     "reverse-oblique",
     "ro",
@@ -317,148 +301,112 @@ const SLANTS: &[&str] = &[
     "oblique",
     "o",
 ];
-const WIDTHS: &[&str] = &[
-    "ultra-condensed",
-    "ultracondensed",
-    "extra-condensed",
-    "extracondensed",
-    "condensed",
-    "compressed",
-    "narrow",
-    "semi-condensed",
-    "semicondensed",
-    "demicondensed",
-    "normal",
-    "medium",
-    "regular",
-    "unspecified",
-    "semi-expanded",
-    "semiexpanded",
-    "demiexpanded",
-    "expanded",
-    "extra-expanded",
-    "extraexpanded",
-    "ultra-expanded",
-    "ultraexpanded",
-    "wide",
-];
 
-/// VALUE's own name, when it is a symbol TABLE lists.
-fn table_name(table: &[&str], value: &Datum) -> Option<Arc<str>> {
-    match value {
-        Datum::Symbol(name) if table.contains(&&**name) => Some(name.clone()),
-        _ => None,
-    }
-}
-
-/// Validate one attribute value the way GNU's
-/// `internal-set-lisp-face-attribute` (xfaces.c) does, returning the slot
-/// to store. `face` is needed for the default face's absolute-height rule.
+/// Validate one attribute as GNU's `internal-set-lisp-face-attribute` does.
+///
+/// # Errors
+/// Returns [`AttrError`] for an unsupported value. Absolute heights must be
+/// positive. A scale must yield at least one decipoint from ten and is
+/// invalid on the default face.
 pub fn validate(face: &str, attr: Attribute, value: &BoundedDatum) -> Result<Slot, AttrError> {
     validate_raw(face, attr, value)
 }
 
 pub(crate) fn validate_raw(face: &str, attr: Attribute, value: &Datum) -> Result<Slot, AttrError> {
-    let err = |reason: &'static str| AttrError {
-        face: face.to_owned(),
-        keyword: attr.keyword(),
-        value: value.to_lisp(),
-        reason,
-    };
+    use Attribute as A;
     match value.as_symbol() {
         Some("unspecified") => return Ok(Slot::Unspecified),
         Some("reset") => return Ok(Slot::Reset),
         _ => {}
     }
-    let nonempty = |s: &Arc<str>| -> Result<Slot, AttrError> {
-        if s.is_empty() {
-            Err(err("empty string"))
-        } else {
-            Ok(Slot::Set(Value::Str(s.clone())))
+    let parsed = match attr {
+        A::Family | A::Foundry => nonempty(value, "not a string"),
+        A::Foreground | A::DistantForeground | A::Background => {
+            // HANDLE_INVALID_NIL_VALUE: GNU warns and stores `unspecified'.
+            if value.is_nil() {
+                return Ok(Slot::Unspecified);
+            }
+            nonempty(value, "not a colour string")
+        }
+        A::Weight => font_name(value, |n| weight(n).is_some(), "unknown weight"),
+        A::Slant => font_name(value, |n| SLANTS.contains(&n), "unknown slant"),
+        A::Width => font_name(value, |n| width(n).is_some(), "unknown width"),
+        A::Height => height(face, value).map(Value::Height),
+        A::InverseVideo | A::Extend => match value {
+            Datum::Nil => Ok(Value::Bool(false)),
+            Datum::T => Ok(Value::Bool(true)),
+            _ => Err("not t or nil"),
+        },
+        A::Underline | A::Overline | A::StrikeThrough | A::Box | A::Stipple => {
+            decoration(attr, value)
         }
     };
-    use Attribute as A;
-    match attr {
-        A::Family | A::Foundry => match value {
-            Datum::Str(s) => nonempty(s),
-            _ => Err(err("not a string")),
-        },
-        // HANDLE_INVALID_NIL_VALUE: GNU warns and stores `unspecified'.
-        A::Foreground | A::DistantForeground | A::Background => match value {
-            Datum::Nil => Ok(Slot::Unspecified),
-            Datum::Str(s) => nonempty(s),
-            _ => Err(err("not a colour string")),
-        },
-        A::Weight => table_name(WEIGHTS, value)
-            .map(|n| Slot::Set(Value::Symbol(n)))
-            .ok_or_else(|| err("unknown weight")),
-        A::Slant => table_name(SLANTS, value)
-            .map(|n| Slot::Set(Value::Symbol(n)))
-            .ok_or_else(|| err("unknown slant")),
-        A::Width => table_name(WIDTHS, value)
-            .map(|n| Slot::Set(Value::Symbol(n)))
-            .ok_or_else(|| err("unknown width")),
-        A::Height => {
-            let h = match value {
-                Datum::Int(i) => Height::Absolute(*i),
-                Datum::Float(f) => Height::Relative(*f),
-                _ => {
-                    return Err(err(
-                        "not an integer or float (function heights are not data)",
-                    ));
-                }
-            };
-            if face == "default" {
-                if !matches!(h, Height::Absolute(i) if i > 0) {
-                    return Err(err("default face height not absolute and positive"));
-                }
-            } else if !matches!(h.merge(Some(Height::Absolute(10))), Height::Absolute(i) if i > 0) {
-                return Err(err("face height does not produce a positive integer"));
-            }
-            Ok(Slot::Set(Value::Height(h)))
+    parsed.map(Slot::Set).map_err(|reason| AttrError {
+        face: face.to_owned(),
+        keyword: attr.keyword(),
+        value: value.to_lisp(),
+        reason,
+    })
+}
+
+fn nonempty(value: &Datum, wrong_type: &'static str) -> Result<Value, &'static str> {
+    match value {
+        Datum::Str(s) if s.is_empty() => Err("empty string"),
+        Datum::Str(s) => Ok(Value::Str(s.clone())),
+        _ => Err(wrong_type),
+    }
+}
+
+fn font_name(
+    value: &Datum,
+    known: impl FnOnce(&str) -> bool,
+    unknown: &'static str,
+) -> Result<Value, &'static str> {
+    if let Datum::Symbol(name) = value
+        && known(name)
+    {
+        return Ok(Value::Symbol(name.clone()));
+    }
+    Err(unknown)
+}
+
+fn height(face: &str, value: &Datum) -> Result<Height, &'static str> {
+    let h = match value {
+        Datum::Int(i) => Height::Absolute(*i),
+        Datum::Float(f) => Height::Relative(*f),
+        _ => return Err("not an integer or float (function heights are not data)"),
+    };
+    if face == "default" {
+        if !matches!(h, Height::Absolute(i) if i > 0) {
+            return Err("default face height not absolute and positive");
         }
-        A::Underline => match value {
-            Datum::Nil => Ok(Slot::Set(Value::Bool(false))),
-            Datum::T => Ok(Slot::Set(Value::Bool(true))),
-            Datum::Str(s) => nonempty(s),
-            Datum::List(_) | Datum::Dotted(..) => Ok(Slot::Set(Value::Structured(
-                BoundedDatum::new(value).expect("bounded boundary child"),
-            ))),
-            _ => Err(err("invalid underline")),
-        },
-        A::Overline | A::StrikeThrough => match value {
-            Datum::Nil => Ok(Slot::Set(Value::Bool(false))),
-            Datum::T => Ok(Slot::Set(Value::Bool(true))),
-            Datum::Str(s) => nonempty(s),
-            // GNU accepts conses here unchecked; keep them as data.
-            Datum::List(_) | Datum::Dotted(..) | Datum::Int(_) | Datum::Float(_) => Ok(Slot::Set(
-                Value::Structured(BoundedDatum::new(value).expect("bounded boundary child")),
-            )),
-            _ => Err(err("invalid line value")),
-        },
-        A::Box => match value {
-            Datum::Nil => Ok(Slot::Set(Value::Bool(false))),
-            // GNU stores `:box t' as 1.
-            Datum::T => Ok(Slot::Set(Value::Int(1))),
-            Datum::Int(0) => Err(err("zero box width")),
-            Datum::Int(i) => Ok(Slot::Set(Value::Int(*i))),
-            Datum::Str(s) => nonempty(s),
-            Datum::List(_) | Datum::Dotted(..) => Ok(Slot::Set(Value::Structured(
-                BoundedDatum::new(value).expect("bounded boundary child"),
-            ))),
-            _ => Err(err("invalid box")),
-        },
-        A::InverseVideo | A::Extend => match value {
-            Datum::Nil => Ok(Slot::Set(Value::Bool(false))),
-            Datum::T => Ok(Slot::Set(Value::Bool(true))),
-            _ => Err(err("not t or nil")),
-        },
-        A::Stipple => match value {
-            Datum::Nil => Ok(Slot::Set(Value::Bool(false))),
-            Datum::Str(_) | Datum::List(_) => Ok(Slot::Set(Value::Structured(
-                BoundedDatum::new(value).expect("bounded boundary child"),
-            ))),
-            _ => Err(err("invalid stipple")),
-        },
+    } else if !matches!(h.merge(Some(Height::Absolute(10))), Height::Absolute(i) if i > 0) {
+        return Err("face height does not produce a positive integer");
+    }
+    Ok(h)
+}
+
+fn decoration(attr: Attribute, value: &Datum) -> Result<Value, &'static str> {
+    use Attribute as A;
+    match (attr, value) {
+        (_, Datum::Nil) => Ok(Value::Bool(false)),
+        // Stipple filenames, even empty ones, are stored as structured data.
+        (A::Stipple, Datum::Str(_) | Datum::List(_))
+        | (
+            A::Underline | A::Box | A::Overline | A::StrikeThrough,
+            Datum::List(_) | Datum::Dotted(..),
+        )
+        | (A::Overline | A::StrikeThrough, Datum::Int(_) | Datum::Float(_)) => Ok(
+            Value::Structured(BoundedDatum::new(value).expect("bounded boundary child")),
+        ),
+        (A::Stipple, _) => Err("invalid stipple"),
+        (A::Box, Datum::T) => Ok(Value::Int(1)),
+        (A::Box, Datum::Int(0)) => Err("zero box width"),
+        (A::Box, Datum::Int(i)) => Ok(Value::Int(*i)),
+        (_, Datum::T) => Ok(Value::Bool(true)),
+        (_, Datum::Str(_)) => nonempty(value, "not a string"),
+        (A::Box, _) => Err("invalid box"),
+        (A::Underline, _) => Err("invalid underline"),
+        _ => Err("invalid line value"),
     }
 }

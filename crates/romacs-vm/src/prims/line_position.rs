@@ -1,5 +1,5 @@
 //! Point-preserving logical line boundary queries.
-use super::*;
+use super::Value;
 
 defsubr! { name = "line-beginning-position", gnu = "editfns.c:774", effect = Reads,
 fn line_beginning_position(cx; optional n: Value) {

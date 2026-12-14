@@ -5,7 +5,7 @@ fn sample_font(id: u32) -> ResolvedFont {
     let asset = FontFileAsset::new("/usr/share/fonts/TTF/DejaVuSansMono.ttf", 0)
         .expect("valid font file asset");
     ResolvedFont {
-        underline: Default::default(),
+        underline: FontUnderline::default(),
         id: ResolvedFontId(id),
         identity: ResolvedFontIdentity::from_file(
             "/usr/share/fonts/TTF/DejaVuSansMono.ttf",
@@ -25,7 +25,7 @@ fn sample_font(id: u32) -> ResolvedFont {
         ascent_px: 12.0,
         descent_px: 3.0,
         space_advance_px: 8.0,
-        glyph_advance: Default::default(),
+        glyph_advance: ResolvedFontAdvance::default(),
     }
 }
 
@@ -94,7 +94,7 @@ fn identity_equality_and_hash_follow_the_durable_stable_key() {
 #[test]
 fn variation_coord_round_trips_value() {
     let coord = FontVariationCoord::try_new(u32::from_be_bytes(*b"wght"), 650.5).unwrap();
-    assert_eq!(coord.value(), 650.5);
+    assert_eq!(coord.value().to_bits(), 650.5_f32.to_bits());
 }
 
 #[test]
@@ -130,7 +130,7 @@ fn variation_set_is_sorted_and_has_one_value_per_axis() {
     );
 
     assert_eq!(identity.variation_coords.len(), 1);
-    assert_eq!(identity.variation_coords[0].value(), 700.0);
+    assert_eq!(identity.variation_coords[0].value().to_bits(), 700.0_f32.to_bits());
     assert_eq!(identity.stable_key.matches("wght=").count(), 1);
 }
 
@@ -199,6 +199,8 @@ fn resolved_glyph_id_preserves_the_full_freetype_domain() {
 
     assert_eq!(decoded, glyph);
     assert_eq!(decoded.get(), 65_552);
+    assert_eq!(decoded.as_u16(), None);
+    assert_eq!(ResolvedGlyphId::from(u16::MAX).as_u16(), Some(u16::MAX));
 }
 
 #[test]
@@ -211,11 +213,11 @@ fn monospace_glyphs_preserve_wide_ligature_and_zero_width_advances() {
         (0.0, 0.0),
         (17.0, 17.0),
     ] {
-        assert_eq!(policy.resolve(measured), expected);
+        assert_eq!(Px(policy.resolve(measured)), Px(expected));
     }
     assert_eq!(
-        ResolvedFontAdvance::FixedCell(FontAdvancePx::new(7.0).unwrap()).resolve(14.784),
-        7.0,
+        Px(ResolvedFontAdvance::FixedCell(FontAdvancePx::new(7.0).unwrap()).resolve(14.784)),
+        Px(7.0),
         "fixed-cell bitmap semantics remain distinct"
     );
     let encoded = serde_json::to_string(&policy).unwrap();

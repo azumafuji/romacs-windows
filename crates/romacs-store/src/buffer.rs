@@ -3,7 +3,7 @@
 //! [`Op`]s applied through [`Buffer::apply`],
 //! which logs the op under the next version: `(text, version)` names it.
 
-use crate::anchors::{AnchorId, Anchors, Bias};
+use crate::anchors::{AnchorId, Anchors, Bias, parked_ids};
 use crate::apply::Delta;
 use crate::internal::Unheld;
 use crate::oplog::{Chunk, OpLog};
@@ -84,9 +84,6 @@ impl Place {
         self.begv..self.zv
     }
 }
-
-/// The anchor maker that parked places use, apart from markers'.
-const PARKED: u32 = u32::MAX;
 
 /// One version of a text, shared by the buffers that show it.
 #[derive(Clone)]
@@ -281,15 +278,15 @@ impl<V: Value> Buffer<V> {
     /// right) that edits move. Only a text with more than one buffer parks.
     pub fn park(&mut self, key: u32, place: &Place) {
         let markers = Arc::make_mut(&mut self.markers);
-        for (k, (pos, bias)) in parked(place).into_iter().enumerate() {
-            markers.create(parked_id(key, k), pos, bias);
+        for (id, (pos, bias)) in parked_ids(key).into_iter().zip(parked(place)) {
+            markers.create(id, pos, bias);
         }
     }
 
     /// The place parked under KEY, unparked; None when none is.
     pub fn unpark(&mut self, key: u32) -> Option<Place> {
         let markers = Arc::make_mut(&mut self.markers);
-        let ids = [0, 1, 2].map(|k| parked_id(key, k));
+        let ids = parked_ids(key);
         let [point, begv, zv] = ids.map(|id| markers.resolve(id));
         for id in ids {
             markers.remove(id);
@@ -528,15 +525,6 @@ fn parked(place: &Place) -> [(usize, Bias); 3] {
     ]
 }
 
-/// The anchor of the Kth position of the place parked under KEY.
-fn parked_id(key: u32, k: usize) -> AnchorId {
-    let k = u32::try_from(k).unwrap_or(0);
-    AnchorId {
-        origin: PARKED,
-        serial: key.wrapping_mul(3).wrapping_add(k),
-    }
-}
-
 /// Fold TOUCHED `(version, position)` oldest-first into STEPS in place,
 /// keeping at most 65 entries without heap allocation once STEPS has capacity.
 fn fold_steps_into(steps: &mut Vec<(u64, usize)>, touched: &[(u64, usize)]) {
@@ -564,15 +552,10 @@ fn fold_steps_into(steps: &mut Vec<(u64, usize)>, touched: &[(u64, usize)]) {
 }
 
 #[cfg(test)]
-fn fold_steps(steps: &[(u64, usize)], touched: Vec<(u64, usize)>) -> Vec<(u64, usize)> {
-    let mut out = steps.to_vec();
-    fold_steps_into(&mut out, &touched);
-    out
-}
-
-#[cfg(test)]
 mod tests {
-    use super::fold_steps;
+    use super::{Buffer, Piece, fold_steps_into};
+    use crate::props::{self, Key, PropSet, Typed, tests::V};
+    use crate::runs::Dir::{Backward, Forward};
 
     #[test]
     fn steps_never_claim_more_than_the_lowest_touch_since() {
@@ -597,7 +580,7 @@ mod tests {
                 })
                 .collect();
             all.extend(batch.iter().copied());
-            steps = fold_steps(&steps, batch);
+            fold_steps_into(&mut steps, &batch);
             assert!(steps.len() <= 65);
             let mut truth = vec![usize::MAX; all.len() + 1];
             for i in (0..all.len()).rev() {
@@ -620,21 +603,18 @@ mod tests {
 
     #[test]
     fn key_mask_skips_unrelated_runs_and_direct_edits_track_changes() {
-        use super::{Buffer, Piece};
-        use crate::props::{Key, PropSet, Typed, tests::V};
         let mut buf: Buffer<V> = Buffer::new(&Piece::plain(&"a".repeat(20_000)), true);
         assert!(buf.props_is_empty());
         let face = Key(2);
         let syntax = Key(4);
         let custom = Key(100);
         for i in (0..20_000).step_by(2) {
-            assert!(buf.put_props(i..i + 1, &[(face, V::N(i as u32), Typed::None)]));
+            assert!(buf.put_props(i..i + 1, &[(face, V::N(u32::try_from(i).unwrap()), Typed::None)]));
         }
         assert!(!buf.props_is_empty());
         assert!(buf.has_prop_key(face));
         assert!(!buf.has_prop_key(syntax));
         assert!(!buf.has_prop_key(custom));
-        use crate::runs::Dir::{Backward, Forward};
         let unlike = |b: &Buffer<V>, r, k, v: Option<&V>| b.props().prop_unlike_by(Forward, r, k, |p| p.map(|x| &x.value) == v);
         assert_eq!(buf.props().single_prop_change(Forward, 0, 20_000, syntax).0, 20_000);
         assert_eq!(buf.props().single_prop_change(Backward, 20_000, 0, syntax).0, 0);
@@ -664,8 +644,6 @@ mod tests {
 
     #[test]
     fn monoid_summary_keeps_constant_and_sparse_key_visits_logarithmic() {
-        use super::{Buffer, Piece};
-        use crate::props::{Key, Typed, tests::V};
         let face = Key(2);
         let fontified = Key(6);
         let t = V::N(1);
@@ -677,11 +655,10 @@ mod tests {
             let mut buf: Buffer<V> = Buffer::new(&Piece::plain(&"a".repeat(len)), true);
             assert!(buf.put_props(0..len, &[(fontified, t.clone(), Typed::None)]));
             for i in 0..n_faces {
-                assert!(buf.put_props(i * 2..i * 2 + 1, &[(face, V::N((i % 7) as u32), Typed::None)]));
+                assert!(buf.put_props(i * 2..i * 2 + 1, &[(face, V::N(u32::try_from(i % 7).unwrap()), Typed::None)]));
             }
             assert!(buf.props().count() >= n_faces);
 
-            use crate::runs::Dir::{Backward, Forward};
             // Constant fontified=t across every run: 0 tree node visits.
             assert_eq!(buf.props().single_prop_change(Forward, 0, len, fontified), (len, 0));
             assert_eq!(buf.props().single_prop_change(Backward, len, 0, fontified), (0, 0));
@@ -711,8 +688,6 @@ mod tests {
 
     #[test]
     fn monoid_summary_handles_hashed_key_collisions_and_snapshot_isolation() {
-        use super::{Buffer, Piece};
-        use crate::props::{self, Key, Typed, tests::V};
         // Find two keys >= 32 that collide on the same upper hash bit.
         let k1 = Key(100);
         let bit = props::key_bit(k1);
@@ -726,7 +701,6 @@ mod tests {
         assert!(buf.put_props(50..100, &[(k2, V::N(2), Typed::None)]));
         assert!(buf.put_props(120..140, &[(k1, V::N(3), Typed::None)]));
 
-        use crate::runs::Dir::{Backward, Forward};
         let unlike = |r, k, v: Option<&V>| buf.props().prop_unlike_by(Forward, r, k, |p| p.map(|x| &x.value) == v);
         assert_eq!(buf.props().single_prop_change(Forward, 0, 200, k1).0, 120);
         assert_eq!(buf.props().single_prop_change(Forward, 120, 200, k1).0, 140);
@@ -751,8 +725,6 @@ mod tests {
 
     #[test]
     fn interior_split_preserves_monoid_summary_and_snapshots() {
-        use super::{Buffer, Piece};
-        use crate::props::{Key, Typed, tests::V};
         let face = Key(2);
         let fontified = Key(6);
         let len = 4_000usize;
@@ -762,12 +734,11 @@ mod tests {
         for i in 0..500 {
             let start = i * 7 + 2;
             let end = start + 3;
-            assert!(buf.put_props(start..end, &[(face, V::N((i % 11) as u32), Typed::None)]));
+            assert!(buf.put_props(start..end, &[(face, V::N(u32::try_from(i % 11).unwrap()), Typed::None)]));
             if i == 250 {
                 snap_at_half = Some(buf.clone());
             }
         }
-        use crate::runs::Dir::{Backward, Forward};
         assert_eq!(buf.props().single_prop_change(Forward, 0, len, fontified), (len, 0));
         assert_eq!(buf.props().single_prop_change(Forward, 0, len, face).0, 2);
         assert_eq!(buf.props().single_prop_change(Forward, 2, len, face).0, 5);
@@ -784,8 +755,6 @@ mod tests {
     /// own order and leaves the next run's alone, as GNU's intervals do.
     #[test]
     fn right_edge_keeps_each_plist_order_s3b04() {
-        use super::{Buffer, Piece};
-        use crate::props::{Key, PropSet, Typed, tests::V};
         let (p, q) = (Key(10), Key(11));
         let mut buf: Buffer<V> = Buffer::new(&Piece::plain("abcd"), true);
         let left = PropSet::from_pairs(&[(p, V::N(1), Typed::None), (q, V::N(2), Typed::None)]);

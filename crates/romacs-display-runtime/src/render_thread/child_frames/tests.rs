@@ -2,7 +2,7 @@ use super::*;
 
 const TEST_ROOT_FRAME_ID: u64 = u64::MAX;
 
-/// Helper: create a FrameGlyphBuffer with specified frame_id, position, size, and z_order.
+/// Helper: create a `FrameGlyphBuffer` with specified `frame_id`, position, size, and `z_order`.
 fn make_child_buf(
     frame_id: u64,
     parent_x: f32,
@@ -98,10 +98,8 @@ fn update_frame_inserts_single_frame() {
 
     let entry = mgr.frames.get(&100).unwrap();
     assert_eq!(entry.frame_id, 100);
-    assert_eq!(entry.abs_x, 50.0);
-    assert_eq!(entry.abs_y, 75.0);
-    assert_eq!(entry.frame.width, 200.0);
-    assert_eq!(entry.frame.height, 100.0);
+    assert_eq!((entry.abs_x, entry.abs_y), (50.0, 75.0));
+    assert_eq!((entry.frame.width, entry.frame.height), (200.0, 100.0));
 }
 
 #[test]
@@ -131,10 +129,8 @@ fn update_frame_replaces_existing_frame() {
 
     assert_eq!(mgr.frames.len(), 1);
     let entry = mgr.frames.get(&42).unwrap();
-    assert_eq!(entry.abs_x, 30.0);
-    assert_eq!(entry.abs_y, 40.0);
-    assert_eq!(entry.frame.width, 200.0);
-    assert_eq!(entry.frame.height, 80.0);
+    assert_eq!((entry.abs_x, entry.abs_y), (30.0, 40.0));
+    assert_eq!((entry.frame.width, entry.frame.height), (200.0, 80.0));
     assert_eq!(entry.frame.frame_placement.z_order(), 2);
 }
 
@@ -162,8 +158,7 @@ fn update_frame_abs_position_from_parent_xy() {
     mgr.update_frame(buf);
 
     let entry = mgr.frames.get(&1).unwrap();
-    assert_eq!(entry.abs_x, 123.5);
-    assert_eq!(entry.abs_y, 456.7);
+    assert_eq!((entry.abs_x, entry.abs_y), (123.5, 456.7));
 }
 
 #[test]
@@ -514,7 +509,7 @@ fn sorted_for_rendering_same_z_order_is_stable_count() {
     let order = mgr.sorted_for_rendering();
     assert_eq!(order.len(), 3);
     let mut sorted = order.to_vec();
-    sorted.sort();
+    sorted.sort_unstable();
     assert_eq!(sorted, vec![1, 2, 3]);
 }
 
@@ -590,8 +585,7 @@ fn hit_test_single_frame_inside() {
     assert!(result.is_some());
     let (frame_id, local_x, local_y) = result.unwrap();
     assert_eq!(frame_id, 1);
-    assert_eq!(local_x, 50.0); // 150 - 100
-    assert_eq!(local_y, 50.0); // 250 - 200
+    assert_eq!((local_x, local_y), (50.0, 50.0));
 }
 
 #[test]
@@ -618,8 +612,7 @@ fn hit_test_frame_boundary_top_left_corner() {
     let result = mgr.hit_test(100.0, 200.0);
     assert!(result.is_some());
     let (_, lx, ly) = result.unwrap();
-    assert_eq!(lx, 0.0);
-    assert_eq!(ly, 0.0);
+    assert_eq!((lx, ly), (0.0, 0.0));
 }
 
 #[test]
@@ -650,8 +643,7 @@ fn hit_test_overlapping_frames_returns_topmost() {
     assert!(result.is_some());
     let (frame_id, local_x, local_y) = result.unwrap();
     assert_eq!(frame_id, 2); // Topmost (higher z_order)
-    assert_eq!(local_x, 50.0); // 100 - 50
-    assert_eq!(local_y, 50.0); // 100 - 50
+    assert_eq!((local_x, local_y), (50.0, 50.0));
 }
 
 #[test]
@@ -668,8 +660,7 @@ fn hit_test_overlapping_frames_returns_lower_when_top_not_hit() {
     assert!(result.is_some());
     let (frame_id, local_x, local_y) = result.unwrap();
     assert_eq!(frame_id, 1); // Only frame A covers this point
-    assert_eq!(local_x, 25.0);
-    assert_eq!(local_y, 25.0);
+    assert_eq!((local_x, local_y), (25.0, 25.0));
 }
 
 #[test]

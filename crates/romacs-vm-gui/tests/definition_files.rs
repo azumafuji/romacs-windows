@@ -1,7 +1,7 @@
 //! fixtures/definition-files-test.el in Romacs's `--batch` session and in
 //! pinned GNU's: both run every test and pass it.  Then Romacs's own
 //! answers: a primitive's and a forwarded variable's Rust file, visited in
-//! the tree `ROMACS_SOURCE_DIRECTORY' names, and none when it names none.
+//! the tree `ROMACS_SOURCE_DIRECTORY` names, and none when it names none.
 #[path = "support/installed.rs"]
 mod installed;
 use std::process::Command;

@@ -4,16 +4,13 @@
 //! Lisp. Their geometry as GNU's tab line answers it, batch left alone,
 //! what each header shows, and what a click there finds.
 use romacs_vm::Vm;
+include!("support/eval_ok.rs");
 #[path = "support/gui_probe.rs"]
 #[expect(dead_code, reason = "uses the session, not the probe runner")]
 mod gui_probe;
 #[path = "support/tree_lisp.rs"]
 mod tree_lisp;
 use gui_probe::{gnu_ert_vm, gnu_session};
-
-fn eval(vm: &mut Vm, form: &str) -> String {
-    vm.eval_source(form).unwrap_or_else(|e| panic!("{form}: {e}")).display().unwrap()
-}
 
 /// A session whose root frame shows pane headers in STYLE.
 fn session(style: &str) -> Vm {
@@ -290,9 +287,9 @@ fn diagnostics(vm: &mut Vm) -> Option<String> {
     Some(header.text.utf8[segment.bytes.clone()].chars().filter(char::is_ascii_digit).collect())
 }
 
-/// Motion evaluates no Lisp: a `global-mode-string' `:eval' runs only
-/// when its state changes; `:var' and `:function :on' segments follow
-/// their variable or hook only; VC, `mode-line-process' and minor modes show.
+/// Motion evaluates no Lisp: a `global-mode-string` `:eval` runs only
+/// when its state changes; `:var` and `:function :on` segments follow
+/// their variable or hook only; VC, `mode-line-process` and minor modes show.
 #[test]
 fn motion_evaluates_no_segment() {
     let mut vm = romacs_headers();
@@ -327,8 +324,8 @@ fn motion_evaluates_no_segment() {
     assert!(text.contains("main") && !text.contains("Git-") && text.contains(":run") && text.contains(" Min"), "{text:?}");
 }
 
-/// A process's status shows as it changes, without `force-mode-line-update':
-/// from `mode-line-process' (Comint's `:%s'), else from the process.
+/// A process's status shows as it changes, without `force-mode-line-update`:
+/// from `mode-line-process` (Comint's `:%s`), else from the process.
 #[test]
 fn a_process_status_shows_as_it_changes() {
     let mut vm = romacs_headers();
@@ -581,7 +578,7 @@ fn a_long_process_status_never_takes_the_tab() {
 
 /// The tab: its name, then its mode two spaces after, one space at either
 /// end and no blank kept for a state glyph; no mode that only repeats
-/// the name (`*Ibuffer*', `IBuffer').
+/// the name (`*Ibuffer*`, `IBuffer`).
 #[test]
 fn the_tab_is_compact_and_names_its_mode_once() {
     let mut vm = session("pill");
@@ -623,8 +620,8 @@ fn the_tabs_parts_take_their_own_faces() {
 }
 
 /// Another pane's details are its quiet face, never brighter than its
-/// name: its read-only glyph and its process status (`*Ibuffer*''s
-/// `by recency') in `romacs-pane-header-dim-inactive'.
+/// name: its read-only glyph and its process status (`*Ibuffer*`'s
+/// `by recency`) in `romacs-pane-header-dim-inactive`.
 #[test]
 fn another_panes_details_take_its_quiet_face() {
     let mut vm = two_panes("pill");

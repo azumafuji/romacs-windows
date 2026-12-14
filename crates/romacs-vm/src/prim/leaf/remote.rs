@@ -85,11 +85,7 @@ impl Leaf<'_> {
     }
 
     fn time_value(&mut self, sec: i64, nsec: u32) -> Value {
-        let hi = self.bigint(sec.div_euclid(65536).into());
-        let lo = self.bigint(sec.rem_euclid(65536).into());
-        let usec = self.bigint(i64::from(nsec / 1000).into());
-        let psec = self.bigint(i64::from((nsec % 1000) * 1000).into());
-        self.list(&[hi, lo, usec, psec])
+        self.time_list(crate::prim::prims::time_value::nanos(sec, i64::from(nsec)))
     }
 
     pub(crate) fn file_attr_to_lisp(

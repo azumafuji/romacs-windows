@@ -13,7 +13,7 @@ pub(super) enum SymbolTarget {
 }
 /// A symbol's resolution, remembered so the next call through it is one
 /// step: SLOT's own cell, no alias, macro or private obarray's symbol
-/// (`remember_symbol`'s terms), held what it resolved to at WORLD_VERSION;
+/// (`remember_symbol`'s terms), held what it resolved to at `WORLD_VERSION`;
 /// every function cell write advances the version, and a hit reads the
 /// cell again. Plain data alone, so it holds no Value across a lend.
 #[derive(Clone, Copy, Default)]
@@ -29,7 +29,7 @@ pub(super) struct SymbolEntry {
 pub(super) const SYMBOL_ENTRIES: usize = 16;
 /// The slot of the symbol TARGET and its `SymbolEntry` when its resolution
 /// is remembered.
-#[inline(always)]
+#[inline]
 pub(super) fn remembered_slot(e: &Engine<'_>, target: Value) -> Option<(usize, SymbolEntry)> {
     let slot = target.index_if(7)?.checked_sub(1)?;
     let set = slot % (SYMBOL_ENTRIES / 2) * 2;
@@ -49,7 +49,7 @@ pub(super) fn t2_remember_leaf(e: &mut Engine<'_>, function: Value, target: Valu
 /// TARGET with its symbol function indirections followed: a remembered
 /// symbol's cell, else `t2_resolve`'s walk, remembered for the next call.
 /// `None` after recording the fault.
-#[inline(always)]
+#[inline]
 pub(super) fn resolve_function(e: &mut Engine<'_>, target: Value) -> Option<Value> {
     if !symbol_entry(target) && target != Value::TRUE {
         return Some(target);
@@ -70,12 +70,12 @@ fn resolve_and_remember(e: &mut Engine<'_>, target: Value) -> Option<Value> {
     remember_symbol_entry(e, target, resolved, SymbolTarget::None, 0);
     Some(resolved)
 }
-/// Remember that SYMBOL's own cell holds RESOLVED with TARGET and SIMPLE_ARITY
+/// Remember that SYMBOL's own cell holds RESOLVED with TARGET and `SIMPLE_ARITY`
 /// (`SymbolEntry`). Out of line, so its caller's dispatch stays a tail call.
 #[inline(never)]
 pub(super) fn remember_symbol_entry(e: &mut Engine<'_>, symbol: Value, resolved: Value, target: SymbolTarget, simple_arity: usize) {
     let Some(slot) = symbol.index_if(7).and_then(|i| i.checked_sub(1)) else { return };
-    if e.vm.slots.get(slot).is_none_or(|cell| cell.function != resolved || cell.is_macro || cell.home.reclaimable()) {
+    if e.vm.slots.get(slot).is_none_or(|cell| cell.function != resolved || cell.is_macro() || cell.home.reclaimable()) {
         return;
     }
     // The set's newer entry, unless it is SLOT's own, becomes its older.
@@ -116,7 +116,7 @@ pub(super) fn remember_symbol(e: &mut Engine<'_>, site: usize, symbol: Value, cl
         return;
     }
     let Some(slot) = symbol.index_if(7).and_then(|i| i.checked_sub(1)) else { return };
-    if e.vm.slots.get(slot).is_none_or(|cell| cell.function != closure || cell.is_macro || cell.home.reclaimable()) {
+    if e.vm.slots.get(slot).is_none_or(|cell| cell.function != closure || cell.is_macro() || cell.home.reclaimable()) {
         return;
     }
     e.entries[site].target = symbol;
@@ -131,7 +131,7 @@ pub(super) fn remember_leaf(e: &mut Engine<'_>, site: usize, symbol: Value, targ
     let leaf = prim::generated(target).and_then(|d| prim::site_leaf(d, argc))?;
     let slot = symbol.index_if(7).and_then(|i| i.checked_sub(1))?;
     if e.vm.profiler.next_call
-        || e.vm.slots.get(slot).is_none_or(|cell| cell.function != target || cell.is_macro || cell.home.reclaimable())
+        || e.vm.slots.get(slot).is_none_or(|cell| cell.function != target || cell.is_macro() || cell.home.reclaimable())
         || site >= e.entries.len()
     {
         return None;
@@ -155,7 +155,7 @@ pub(super) fn t2_resolve(e: &mut Engine<'_>, target: Value) -> Option<Value> {
             fail(e, "invalid symbol");
             return None;
         };
-        if entry.is_macro && !e.vm.mutator.expanding.contains(&slot) {
+        if entry.is_macro() && !e.vm.mutator.expanding.contains(&slot) {
             fail(e, &format!("invalid function: macro {} is not callable", e.vm.symbol_names[slot]));
             return None;
         }
@@ -172,5 +172,5 @@ pub(super) fn t2_resolve(e: &mut Engine<'_>, target: Value) -> Option<Value> {
 /// `t`'s, which is no slot reference, by its name (`Leaf::cell_slot`).
 fn called_slot(vm: &Vm, target: Value) -> Option<usize> {
     if target == Value::TRUE { return vm.names.get("t").copied(); }
-    (target.tag_is(7) && target != Value::UNBOUND).then(|| target.payload() as usize - 1)
+    (target.tag_is(7) && target != Value::UNBOUND).then(|| target.payload() - 1)
 }

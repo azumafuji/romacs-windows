@@ -385,7 +385,7 @@ fn a_confirmed_exit_leaves_no_checkpoint() {
 }
 
 /// An exit nobody confirmed (the GUI ends a SIGTERM or a logout with
-/// `kill-emacs') writes the latest text into the checkpoint and keeps it,
+/// `kill-emacs`) writes the latest text into the checkpoint and keeps it,
 /// for the next session to recover.
 #[test]
 fn an_unconfirmed_exit_keeps_the_latest_text() {

@@ -41,48 +41,58 @@ fn real_stream_registers_named_calls_invokes_and_exposes_ir() {
         .unwrap();
     let mut input = child.stdin.take().unwrap();
     let mut output = BufReader::new(child.stdout.take().unwrap());
-    fn send(input: &mut impl Write, output: &mut impl BufRead, value: Value) -> Value {
+    let mut send = |value: Value| -> Value {
         writeln!(input, "{value}").unwrap();
         input.flush().unwrap();
         let mut line = String::new();
         output.read_line(&mut line).unwrap();
         serde_json::from_str(&line).unwrap()
-    }
+    };
+    assert_eq!(send(json!({"string": "abc"})), json!({"value": "\"abc\""}));
+    assert_eq!(send(json!({"vector": [1, 2]})), json!({"value": "[1 2]"}));
+    assert!(send(Value::Null)["error"].is_string());
+    assert_eq!(send(json!(42)), json!({"value": "42"}));
+    assert_eq!(send(json!({"source":"(defun named (x y) (+ x y))"}))["value"], "named");
+    let handle = send(json!({"prepare":"named","arity":2}))["handle"].as_u64().unwrap();
     assert_eq!(
-        send(
-            &mut input,
-            &mut output,
-            json!({"source":"(defun named (x y) (+ x y))"})
-        )["value"],
-        "named"
-    );
-    let h = send(
-        &mut input,
-        &mut output,
-        json!({"prepare":"named","arity":2}),
-    )["handle"]
-        .as_u64()
-        .unwrap();
-    assert_eq!(
-        send(&mut input, &mut output, json!({"invoke":h,"args":[20,22]}))["result"],
+        send(json!({"invoke":handle,"args":[20,22]}))["result"],
         json!({"type":"integer","value":42})
     );
-    send(
-        &mut input,
-        &mut output,
-        json!({"source":"(defun named (x y) (- x y))"}),
-    );
-    assert_eq!(
-        send(&mut input, &mut output, json!({"invoke":h,"args":[20,22]}))["result"]["value"],
-        -2
-    );
-    assert!(
-        send(&mut input, &mut output, json!({"ir_handle":h}))["ir"]
-            .as_str()
-            .unwrap()
-            .contains("return r")
-    );
-    assert!(send(&mut input, &mut output, json!({"invoke":999999,"args":[]}))["error"].is_string());
+    send(json!({"source":"(defun named (x y) (- x y))"}));
+    assert_eq!(send(json!({"invoke":handle,"args":[20,22]}))["result"]["value"], -2);
+    assert!(send(json!({"ir_handle":handle}))["ir"].as_str().unwrap().contains("return r"));
+    assert!(send(json!({"invoke":999_999,"args":[]}))["error"].is_string());
     drop(input);
     assert!(child.wait().unwrap().success());
+}
+
+#[test]
+fn batch_messages_preserve_raw_octets_and_extended_characters() {
+    let source = r#"(progn
+        (setq message-log-max nil noninteractive t)
+        (message "%s" "λ")
+        (message "%s" (unibyte-string 192 193 255))
+        (message "%s" (concat "λ" (unibyte-string 255)))
+        (message "%s" (string #x110000))
+        t)"#;
+    let oracle = std::env::var("ROMACS_GNU_ORACLE").expect("pinned GNU oracle");
+    let expected = Command::new(oracle)
+        .args(["-Q", "--batch", "--eval", source])
+        .output()
+        .unwrap();
+    assert!(expected.status.success(), "{expected:?}");
+    assert_eq!(expected.stderr, b"\xce\xbb\n\xc0\xc1\xff\n\xce\xbb\xff\n\xf4\x90\x80\x80\n");
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_romacs-vm"))
+        .arg("--source")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(source.as_bytes()).unwrap();
+    let actual = child.wait_with_output().unwrap();
+    assert!(actual.status.success(), "{actual:?}");
+    assert_eq!(actual.stdout, b"t\n");
+    assert_eq!(actual.stderr, expected.stderr);
 }

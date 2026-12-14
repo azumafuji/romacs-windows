@@ -4,7 +4,7 @@
 //! GNU: `RE_TRANSLATE` and `TRANSLATE` in regex-emacs.c, over the buffer's
 //! case canon table (casetab.c).
 
-use crate::case_table::{CaseTable, emacs_downcase_compat};
+use crate::case_table::{CaseTable, downcase_code};
 use crate::emacs_char;
 
 #[derive(Clone, Debug)]
@@ -34,13 +34,13 @@ pub struct CaseTranslation {
 #[derive(Clone, Debug)]
 struct WideTranslationMemo {
     tick: std::cell::Cell<u64>,
-    /// `(code << 32) | translation`, or [`WIDE_TRANSLATION_EMPTY`].
-    slots: [std::cell::Cell<u64>; WIDE_TRANSLATION_SLOTS],
+    /// `(code, translation)`, or [`WIDE_TRANSLATION_EMPTY`].
+    slots: [std::cell::Cell<(u32, u32)>; WIDE_TRANSLATION_SLOTS],
 }
 
 const WIDE_TRANSLATION_SLOTS: usize = 256;
 /// No character code is `u32::MAX`, so no filled slot equals this.
-const WIDE_TRANSLATION_EMPTY: u64 = u64::MAX;
+const WIDE_TRANSLATION_EMPTY: (u32, u32) = (u32::MAX, u32::MAX);
 
 impl WideTranslationMemo {
     fn new(tick: u64) -> Self {
@@ -59,12 +59,12 @@ impl WideTranslationMemo {
             self.tick.set(tick);
         }
         let slot = &self.slots[c as usize % WIDE_TRANSLATION_SLOTS];
-        let packed = slot.get();
-        if packed != WIDE_TRANSLATION_EMPTY && (packed >> 32) as u32 == c {
-            return packed as u32;
+        let entry = slot.get();
+        if entry != WIDE_TRANSLATION_EMPTY && entry.0 == c {
+            return entry.1;
         }
         let translated = table.translate(c);
-        slot.set(((c as u64) << 32) | translated as u64);
+        slot.set((c, translated));
         translated
     }
 }
@@ -190,6 +190,7 @@ enum CharTableWalk {
 pub const CHAR_TABLE_WALK_MIN_SPAN: usize = 16 * 1024;
 
 impl CaseTranslation {
+    #[must_use]
     pub fn standard() -> Self {
         // The canonicalization of bytes 0..256 is a constant
         // (`downcase_char_code_emacs_compat`), but a case-insensitive regex is
@@ -244,15 +245,15 @@ impl CaseTranslation {
 
     /// Translation for a code below 256, computing and memoizing it on a miss.
     #[inline]
-    fn byte_slot(&self, c: usize) -> Option<u32> {
-        let slot = self.byte.get(c)?;
+    fn byte_slot(&self, c: u32) -> Option<u32> {
+        let slot = self.byte.get(c as usize)?;
         let cached = slot.get();
         if cached != CASE_TRANSLATION_UNFILLED {
             return Some(cached);
         }
         let translated = match &self.table {
-            Some(table) => table.translate(c as u32),
-            None => Self::canonicalize_char(c as u32),
+            Some(table) => table.translate(c),
+            None => Self::canonicalize_char(c),
         };
         slot.set(translated);
         Some(translated)
@@ -262,7 +263,7 @@ impl CaseTranslation {
     /// matcher ask for these constantly); the rest go out of line.
     #[inline]
     pub fn translate(&self, c: u32) -> u32 {
-        if let Some(translated) = self.byte_slot(c as usize) {
+        if let Some(translated) = self.byte_slot(c) {
             return translated;
         }
         self.translate_wide(c)
@@ -280,20 +281,20 @@ impl CaseTranslation {
     }
 
     pub(crate) fn translate_byte(&self, c: u8) -> u8 {
-        self.byte_slot(c as usize).unwrap_or(c as u32) as u8
+        (self.translate(u32::from(c)) & 0xFF) as u8
     }
 
     /// The standard canonicalization of code C: what [`Self::standard`]
     /// translates it to.
     #[must_use]
     pub fn canonicalize_char(c: u32) -> u32 {
-        emacs_downcase_compat(c as i64) as u32
+        downcase_code(c)
     }
 }
 
 /// Case-fold translate, mirroring the `tr` closure in `re_match_internal`.
 #[inline]
-pub(crate) fn re_tr(translate: &Option<CaseTranslation>, c: u32) -> u32 {
+pub(crate) fn re_tr(translate: Option<&CaseTranslation>, c: u32) -> u32 {
     match translate {
         Some(table) => table.translate(c),
         None => c,
@@ -303,9 +304,9 @@ pub(crate) fn re_tr(translate: &Option<CaseTranslation>, c: u32) -> u32 {
 /// The leading code of the translation of the ASCII byte `byte`: its own
 /// translation in every standard table.  Inlined into the scan loops, which
 /// meet an ASCII byte at almost every position.
-#[inline(always)]
+#[inline]
 pub(crate) fn ascii_translated_leading_code(table: &CaseTranslation, byte: u8) -> usize {
-    let translated = table.translate(byte as u32);
+    let translated = table.translate(u32::from(byte));
     if translated < 0x80 {
         translated as usize
     } else {

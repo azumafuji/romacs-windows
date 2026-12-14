@@ -1,12 +1,9 @@
 //! A buffer's header line shown on the right of its pane header
 //! (`HeaderPlacement::EmbedHeaderLine`): its format expanded once while
 //! what it reads stands still (`SlowCache::header_line`), then made a
-//! compact signal (`normalized`): no blank at either end, no wide gap, no
+//! compact signal (`normalize`): no blank at either end, no wide gap, no
 //! `header-line` face of its own on the pane's canvas.
-use super::click::ClickPiece;
 use super::mode_line::Band;
-use super::render::{BarFaces, PieceOut, SlowCache};
-use crate::{Result, Value, Vm};
 use std::ops::Range;
 
 /// The key a window's expanded header line is kept under: its window, its
@@ -21,7 +18,7 @@ pub(super) type LineKey = (u64, u64, (u64, u64), u64, u64, usize, Option<super::
 pub(super) const HEADER_LINE_BAND: u8 = 4;
 
 /// The room kept between the left side and the header line, in columns.
-const ROOM: usize = 2;
+pub(super) const ROOM: usize = 2;
 
 /// The faces a header line's own band shows on, which the pane's canvas
 /// replaces.
@@ -37,7 +34,7 @@ pub(super) fn literal_format(bytes: &[u8]) -> bool {
 
 /// TEXT with no space at either end and each run of three or more spaces
 /// two, and where each of its byte offsets (and its end) lands there.
-pub(super) fn squeeze(text: &str) -> (String, Vec<usize>) {
+fn squeeze(text: &str) -> (String, Vec<usize>) {
     let bytes = text.as_bytes();
     let lead = bytes.iter().take_while(|&&b| b == b' ').count();
     let end = text.trim_end_matches(' ').len().max(lead);
@@ -58,71 +55,25 @@ pub(super) fn squeeze(text: &str) -> (String, Vec<usize>) {
 }
 
 /// RANGES moved through MAP (`squeeze`), each emptied one dropped.
-fn remap<T: Clone>(ranges: &[(Range<usize>, T)], map: &[usize]) -> Vec<(Range<usize>, T)> {
-    ranges.iter().filter_map(|(r, v)| {
-        let (start, end) = (*map.get(r.start)?, *map.get(r.end)?);
-        (start < end).then(|| (start..end, v.clone()))
-    }).collect()
+fn remap<T>(ranges: &mut Vec<(Range<usize>, T)>, map: &[usize]) {
+    ranges.retain_mut(|(r, _)| {
+        let (Some(&start), Some(&end)) = (map.get(r.start), map.get(r.end)) else { return false };
+        *r = start..end;
+        start < end
+    });
 }
 
-/// BAND, an expanded header line, as the pane header shows it: squeezed
-/// (`squeeze`), its runs and properties moved with its text, and no run
-/// in a header line's own face (`BAND_FACES`). The same band again is
-/// itself.
-pub(super) fn normalized(band: &Band) -> Band {
+/// Compact the cached band itself so clicks and paint always see the
+/// same runs. An already compact band needs no new string or offset map.
+pub(super) fn normalize(band: &mut Band) {
+    band.runs.retain(|(_, name)| !BAND_FACES.contains(&name.as_str()));
+    if !band.text.starts_with(' ') && !band.text.ends_with(' ') && !band.text.contains("   ") { return; }
     let (text, map) = squeeze(&band.text);
-    let runs: Vec<_> = band.runs.iter().filter(|(_, name)| !BAND_FACES.contains(&name.as_str())).cloned().collect();
-    let mut out = band.clone();
-    out.runs = remap(&runs, &map);
-    out.props = remap(&band.props, &map);
-    out.element_starts = band.element_starts.iter().filter_map(|&b| map.get(b).copied()).collect();
-    out.element_starts.dedup();
-    out.text = text;
-    out
-}
-
-/// What the `header-line` segment is drawn from: whether its header shows
-/// the header line (`EmbedHeaderLine`), its window's id, its columns and
-/// those its left side takes, whether a segment on its right side shows
-/// text before it, whether its pane is the active one, and the face of
-/// its plain text.
-#[derive(Clone, Copy)]
-pub(super) struct LinePlace {
-    pub(super) embedded: bool,
-    pub(super) window: u64,
-    pub(super) columns: usize,
-    pub(super) left: usize,
-    pub(super) after: bool,
-    pub(super) active: bool,
-    pub(super) plain: Option<romacs_layout_input::FaceHandle>,
-}
-
-impl Vm {
-    /// OWNER's header line onto OUT as PLACE says, two spaces before it
-    /// after another segment's text, cut to the room its left side leaves
-    /// after its last whole segment that fits (`PieceOut::cap_segments`),
-    /// its own colours dimmed off the active pane (`BarFaces::dimmed`);
-    /// nothing where its header does not show it.
-    pub(super) fn push_header_line(&mut self, place: LinePlace, faces: &mut BarFaces, slow: &mut SlowCache, (owner, buf): (&mut Value, &mut Value),
-                                   table: &super::super::TableRef, out: &mut PieceOut) -> Result<()> {
-        let room = place.columns.saturating_sub(place.left + ROOM);
-        if !place.embedded || room < 4 { return Ok(()); }
-        let format = self.raw_header_line_format(*owner)?;
-        let motion = self.header_line_motion(*owner, format)?;
-        let name = if motion.is_some() { super::name_hash(self.buffer_state(*buf)?.name.as_deref()) } else { 0 };
-        let key = (place.window, buf.0, self.content_key(format), self.mode_line_stamp(*buf), self.gc.stats.collections, place.columns, motion, name);
-        let form = self.mode_line_form(format);
-        let band = normalized(&self.cached_band(&mut slow.header_line, key, owner, buf, place.columns, move |_, _| Ok(Some(form)))?);
-        if let Some((_, kept)) = &mut slow.header_line { kept.clone_from(&band); }
-        let first = out.runs.len();
-        self.push_cached_band(&band, if place.after { "  " } else { "" }, place.plain, |n| ClickPiece::Band(HEADER_LINE_BAND, n), faces, table, out);
-        if !place.active {
-            for run in out.runs[first..].iter_mut().filter(|r| Some(r.face) != place.plain) { run.face = faces.dimmed(run.face); }
-        }
-        let rule = (!out.text.is_ascii() || out.text.len() > room).then(|| self.buffer_width_rule(*buf)).transpose()?;
-        out.cap_segments(room, place.plain, rule.as_ref());
-        Ok(())
-    }
+    remap(&mut band.runs, &map);
+    remap(&mut band.props, &map);
+    band.element_starts = band.element_starts.iter().filter_map(|&b| map.get(b).copied()).collect();
+    band.element_starts.dedup();
+    band.text = text;
 }
 
 #[cfg(test)]
@@ -152,7 +103,8 @@ mod tests {
         let text = "  ab     cd  ";
         let (out, map) = squeeze(text);
         assert_eq!(out, "ab  cd");
-        let runs = remap(&[(2..4, 'a'), (4..9, 's'), (9..11, 'c'), (0..2, 'z')], &map);
+        let mut runs = vec![(2..4, 'a'), (4..9, 's'), (9..11, 'c'), (0..2, 'z')];
+        remap(&mut runs, &map);
         assert_eq!(runs, vec![(0..2, 'a'), (2..4, 's'), (4..6, 'c')]);
         assert_eq!(&out[runs[2].0.clone()], "cd");
     }

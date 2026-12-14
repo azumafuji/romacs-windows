@@ -192,7 +192,7 @@ impl ApplicationHandler for ContractApp {
                     }
                 }
             }
-            Phase::PresentingBlue if self.start.elapsed() > Duration::from_millis(1000) => {
+            Phase::PresentingBlue if self.start.elapsed() > Duration::from_secs(1) => {
                 let xid = x_window_id(&frame.window);
                 capture(&self.display_env, &xid, &self.artifacts.join("blue.png"));
                 let image = image::open(self.artifacts.join("blue.png")).unwrap();

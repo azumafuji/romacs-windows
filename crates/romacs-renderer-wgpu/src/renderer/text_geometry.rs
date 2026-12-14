@@ -1,6 +1,8 @@
 //! Pure text geometry the glyph pass draws by: where a glyph's origin
 //! snaps to, and where its underline goes.
 
+use romacs_display_protocol::px;
+use romacs_display_protocol::types::Px;
 use romacs_display_protocol::face::{UnderlineGeometry, UnderlinePosition, UnderlineStyle};
 
 /// Snap a glyph origin's physical-pixel position to the nearest whole pixel,
@@ -16,9 +18,8 @@ pub(super) fn snap_glyph_origin(phys_x: f32, phys_y: f32) -> (i32, i32) {
 /// V's nearest whole pixel, a half rounding up: moved by whole pixels, it
 /// moves by as many (`f32::round` takes a negative half away from zero,
 /// so a row drawn from its own origin would snap apart from the frame).
-#[expect(clippy::cast_possible_truncation, reason = "a glyph origin in device pixels, far inside i32")]
 fn snap(v: f32) -> i32 {
-    (v + 0.5).floor() as i32
+    px::position((v + 0.5).floor())
 }
 
 /// The underline of a run of underlined glyphs on one row (pgtkterm.c
@@ -30,7 +31,7 @@ fn snap(v: f32) -> i32 {
 /// draws a window's underlines within its own glyph rows: a glyph of
 /// another window beside it starts its own.
 #[derive(Default)]
-pub(super) struct UnderlineRun(Option<((i64, f32, f32), UnderlinePosition, UnderlineGeometry)>);
+pub(super) struct UnderlineRun(Option<((i64, Px, f32), UnderlinePosition, UnderlineGeometry)>);
 
 /// Where an underlined glyph is: its window, its x, its row's y, its width.
 pub(super) type UnderlineCell = (i64, f32, f32, f32);
@@ -40,12 +41,12 @@ impl UnderlineRun {
     /// and width) placed by RULE, a WAVE or not, RESOLVE giving its own.
     pub(super) fn geometry(&mut self, cell: UnderlineCell, rule: UnderlinePosition,
                            wave: bool, resolve: impl FnOnce() -> UnderlineGeometry) -> UnderlineGeometry {
+        use UnderlinePosition::{DescentLine, FontMetric};
         let (window, x, row, width) = cell;
         if wave {
             self.0 = None;
             return resolve();
         }
-        use UnderlinePosition::{DescentLine, FontMetric};
         let same_rule = |a, b| match (a, b) {
             (FontMetric { .. }, FontMetric { .. }) => true,
             (DescentLine { pixels_above: p }, DescentLine { pixels_above: q }) => p == q,
@@ -54,10 +55,10 @@ impl UnderlineRun {
         let geometry = match self.0 {
             // The run's window, row and right end.
             Some(((in_window, at, end), before, geometry))
-                if in_window == window && at == row && (end - x).abs() < 0.5 && same_rule(before, rule) => geometry,
+                if in_window == window && at == Px(row) && (end - x).abs() < 0.5 && same_rule(before, rule) => geometry,
             _ => resolve(),
         };
-        self.0 = Some(((window, row, x + width), rule, geometry));
+        self.0 = Some(((window, Px(row), x + width), rule, geometry));
         geometry
     }
 

@@ -8,7 +8,7 @@ use super::cold::bind_special;
 use super::continuation::t2_dispatch;
 use super::symbols::t2_resolve;
 use super::trace::enter_native;
-use super::unwind::{uncallable_condition, wrong_type};
+use super::unwind::uncallable_condition;
 
 /// `invoke_full`'s slow targets: `throw` and `signal`, an autoload, a
 /// lambda list, or no function at all. Out of line, so `invoke_full`'s own
@@ -75,7 +75,7 @@ fn slow_target<'x>(e: &mut Engine<'_>, pc: Pc<'x>, function: Value, start: usize
                 && (!condition.tag_is(7) || condition == Value::UNBOUND)
             {
                 e.escape = None;
-                wrong_type(e, "symbolp", condition);
+                crate::data::type_error(e, "symbolp", condition);
                 return Slow::Done;
             }
             return Slow::Done;
@@ -110,9 +110,9 @@ pub(super) fn lend_target<'x>(e: &mut Engine<'_>, pc: Pc<'x>, (function, target)
     }
     if lambda_list(e, target) {
         enter_native::<false>(e, pc, target, start, argc);
-        let values = e.regs_slice(start, argc).to_vec();
-        if let Some(failure) = lambda_list_failure(e.vm, target, values) {
-            return Slow::Raise(lambda_list_frame(e.vm, failure));
+        let base = e.frame_base() + start;
+        if let Some(failure) = lambda_list_failure(e.vm, target, base, argc) {
+            return Slow::Raise(Box::new(lambda_list_frame(e.vm, failure)));
         }
         let retry = Box::new((pc, e.vm.root_frame(&[target]), (start, argc), t2));
         return Slow::Lambda(retry);
@@ -147,10 +147,10 @@ fn retry_target<'x>(e: &mut Engine<'_>, retry: Box<(Pc<'x>, RootFrame, (usize, u
 }
 
 /// eval.c `Fautoload_do_load (FUNDEF, FUNCTION, Qnil)` for a call site, then
-/// the call retried from FUNCTION (`goto retry'): FUNCTION and FUNDEF rooted
+/// the call retried from FUNCTION (`goto retry`): FUNCTION and FUNDEF rooted
 /// in the frame across the load.
 #[inline(never)]
-pub(super) fn autoload_call<'x, 'a, 'b>(mut m: Orch<'_, 'b, 'a>, mut gc: Gc<'_, 'b>, retry: Box<(Pc<'x>, RootFrame, (usize, usize), bool)>) -> Continue<'x> {
+pub(super) fn autoload_call<'x, 'b>(mut m: Orch<'_, 'b, '_>, mut gc: Gc<'_, 'b>, retry: Box<(Pc<'x>, RootFrame, (usize, usize), bool)>) -> Continue<'x> {
     if m.leaf((), |e, ()| e.vm.may_park()) {
         return m.leaf(retry, lend::autoload_step);
     }
@@ -159,7 +159,7 @@ pub(super) fn autoload_call<'x, 'a, 'b>(mut m: Orch<'_, 'b, 'a>, mut gc: Gc<'_, 
 }
 /// The call RETRY names, when the run before it succeeded; else its frame
 /// released and the run's escape pending.
-fn retried<'x, 'a, 'b>(m: &mut Orch<'_, 'b, 'a>, ok: bool, retry: Box<(Pc<'x>, RootFrame, (usize, usize), bool)>) -> Continue<'x> {
+fn retried<'x>(m: &mut Orch<'_, '_, '_>, ok: bool, retry: Box<(Pc<'x>, RootFrame, (usize, usize), bool)>) -> Continue<'x> {
     if ok {
         return Continue::Retry(retry);
     }
@@ -167,13 +167,13 @@ fn retried<'x, 'a, 'b>(m: &mut Orch<'_, 'b, 'a>, ok: bool, retry: Box<(Pc<'x>, R
     m.leaf(frame, |e, frame| e.vm.drop_frame(frame));
     Continue::Stop
 }
-/// eval.c funcall_lambda of a `(lambda ARGS . BODY)' list: GNU interprets
+/// eval.c `funcall_lambda` of a `(lambda ARGS . BODY)` list: GNU interprets
 /// it with dynamic binding (lexenv nil). Romacs evaluates the list in that
-/// dialect, as `(function LIST)', and calls the closure, compiled once
-/// while the list is unchanged (`Vm::lambda_list_closure'); the list itself
+/// dialect, as `(function LIST)`, and calls the closure, compiled once
+/// while the list is unchanged (`Vm::lambda_list_closure`); the list itself
 /// stays the function. The list is rooted in the frame, then its closure.
 #[inline(never)]
-pub(super) fn lambda_call<'x, 'a, 'b>(mut m: Orch<'_, 'b, 'a>, mut gc: Gc<'_, 'b>, retry: Box<(Pc<'x>, RootFrame, (usize, usize), bool)>) -> Continue<'x> {
+pub(super) fn lambda_call<'x, 'b>(mut m: Orch<'_, 'b, '_>, mut gc: Gc<'_, 'b>, retry: Box<(Pc<'x>, RootFrame, (usize, usize), bool)>) -> Continue<'x> {
     // Compiling the list is Romacs's own work, which GNU's interpreter does
     // not do: `debug-on-next-call' waits for the lambda's activation.
     m.leaf((), |e, ()| e.vm.profiler.held += 1);
@@ -185,14 +185,15 @@ pub(super) fn lambda_call<'x, 'a, 'b>(mut m: Orch<'_, 'b, 'a>, mut gc: Gc<'_, 'b
 /// A lambda list's failed walk: the bindings made before it failed,
 /// then the condition and its data.
 type LambdaListFailure = (Vec<(Value, Value)>, &'static str, Vec<Value>);
-/// eval.c funcall_lambda's argument walk for a `(lambda ARGS . BODY)'
-/// list called with ARGS. One parameter at a time it is checked, takes its
+/// eval.c `funcall_lambda`'s argument walk for a `(lambda ARGS . BODY)`
+/// list called with ARGC registers from BASE. Each parameter takes its
 /// argument and is bound (dynamically: a list function has no lexenv). A
 /// parameter that is not a symbol or a misplaced &optional or &rest is
 /// invalid-function, binding nil, t or a keyword is setting-constant, and
 /// a missing or excess argument is wrong-number-of-arguments, with the list
 /// itself as the function datum. Returns the walk's failure, if any.
-fn lambda_list_failure(vm: &mut Vm, list: Value, args: Vec<Value>) -> Option<LambdaListFailure> {
+fn lambda_list_failure(vm: &mut Vm, list: Value, base: usize, argc: usize) -> Option<LambdaListFailure> {
+    enum Parameter { Required, Optional, Rest, AfterRest }
     let symbol = |vm: &mut Vm, name: &str| Value::reference(vm.slot(name) + 1, 7);
     let (and_rest, and_optional) = (symbol(vm, "&rest"), symbol(vm, "&optional"));
     let constant = |vm: &Vm, param: Value| param == Value::NIL || param == Value::TRUE || {
@@ -201,29 +202,37 @@ fn lambda_list_failure(vm: &mut Vm, list: Value, args: Vec<Value>) -> Option<Lam
     };
     let (_, tail) = vm.cons_pair(list).ok()?;
     let (mut params, _) = vm.cons_pair(tail).ok()?;
-    let argc = args.len();
-    let invalid = Some(("invalid-function", vec![list]));
-    let arity = Some(("wrong-number-of-arguments", vec![list, Value::integer(argc as i64).unwrap()]));
-    let (mut bindings, mut optional, mut rest, mut previous_rest, mut i) = (vec![], false, false, false, 0);
+    let invalid = || Some(("invalid-function", vec![list]));
+    let arity = || Some(("wrong-number-of-arguments", vec![list, Value::expect_fixnum(argc)]));
+    let mut bindings = Vec::new();
+    let mut remaining = base..base + argc;
+    let mut parameter = Parameter::Required;
     let failure = loop {
         let Ok((next, more)) = vm.cons_pair(params) else {
-            break if params != Value::NIL || previous_rest { invalid } else if i < argc { arity } else { None };
+            if params != Value::NIL || matches!(parameter, Parameter::Rest) { break invalid() }
+            break if remaining.is_empty() { None } else { arity() };
         };
-        if !next.tag_is(7) && next != Value::NIL && next != Value::TRUE { break invalid }
+        if !next.tag_is(7) && next != Value::NIL && next != Value::TRUE { break invalid() }
         if next == and_rest {
-            if rest || previous_rest { break invalid }
-            (rest, previous_rest) = (true, true);
+            if matches!(parameter, Parameter::Rest | Parameter::AfterRest) { break invalid() }
+            parameter = Parameter::Rest;
         } else if next == and_optional {
-            if optional || rest || previous_rest { break invalid }
-            optional = true;
+            if !matches!(parameter, Parameter::Required) { break invalid() }
+            parameter = Parameter::Optional;
         } else {
-            let arg = if rest { let all = vm.list_value(&args[i..]); i = argc; all }
-                else if i < argc { i += 1; args[i - 1] }
-                else if !optional { break arity }
-                else { Value::NIL };
+            let arg = if matches!(parameter, Parameter::Rest) {
+                parameter = Parameter::AfterRest;
+                let rest = std::mem::take(&mut remaining);
+                vm.list_from_stack(rest.start, rest.len())
+            } else if let Some(i) = remaining.next() {
+                vm.mutator.stack[i]
+            } else if matches!(parameter, Parameter::Required) {
+                break arity();
+            } else {
+                Value::NIL
+            };
             if constant(vm, next) { break Some(("setting-constant", vec![next])) }
             bindings.push((next, arg));
-            previous_rest = false;
         }
         params = more;
     };
@@ -237,7 +246,7 @@ fn lambda_list_failure(vm: &mut Vm, list: Value, args: Vec<Value>) -> Option<Lam
 /// per binding while watchers run Lisp.
 #[inline(never)]
 #[expect(clippy::boxed_local, reason = "an orchestration's input fits two words (`orchestrate`), so its caller keeps its sibling calls")]
-pub(super) fn lambda_list_raise<'x, 'a, 'b>(mut m: Orch<'_, 'b, 'a>, mut gc: Gc<'_, 'b>, failure: Box<(RootFrame, usize, usize, &'static str)>) -> Continue<'x> {
+pub(super) fn lambda_list_raise<'x, 'b>(mut m: Orch<'_, 'b, '_>, mut gc: Gc<'_, 'b>, failure: Box<(RootFrame, usize, usize, &'static str)>) -> Continue<'x> {
     let (frame, data, bindings, condition) = *failure;
     for k in 0..bindings {
         let at = data + 2 * k;
@@ -258,9 +267,10 @@ pub(super) fn lambda_list_raise<'x, 'a, 'b>(mut m: Orch<'_, 'b, 'a>, mut gc: Gc<
     Continue::Stop
 }
 /// A failed lambda list walk's values, rooted for `lambda_list_raise`.
-fn lambda_list_frame(vm: &mut Vm, (bindings, condition, data): LambdaListFailure) -> Box<(RootFrame, usize, usize, &'static str)> {
-    let values: Vec<Value> = data.iter().copied().chain(bindings.iter().flat_map(|&(param, arg)| [param, arg])).collect();
-    Box::new((vm.root_frame(&values), data.len(), bindings.len(), condition))
+fn lambda_list_frame(vm: &mut Vm, (bindings, condition, mut data): LambdaListFailure) -> (RootFrame, usize, usize, &'static str) {
+    let (payload, count) = (data.len(), bindings.len());
+    data.extend(bindings.into_iter().flat_map(|(param, arg)| [param, arg]));
+    (vm.root_frame(&data), payload, count, condition)
 }
 /// Whether TARGET is an autoload object (`Vm::autoload_object`).
 // Out of line: its pair read returns through a pointer into the frame.
@@ -268,8 +278,8 @@ fn lambda_list_frame(vm: &mut Vm, (bindings, condition, data): LambdaListFailure
 pub(super) fn autoload(e: &Engine<'_>, target: Value) -> bool {
     e.vm.autoload_object(target)
 }
-/// GNU `(lambda ...)' list functions: a list headed by `lambda' whose cdr
-/// is a cons (funcall_lambda signals `invalid-function' otherwise).
+/// GNU `(lambda ...)` list functions: a list headed by `lambda` whose cdr
+/// is a cons (`funcall_lambda` signals `invalid-function` otherwise).
 // Out of line, as `autoload`.
 #[inline(never)]
 pub(super) fn lambda_list(e: &mut Engine<'_>, target: Value) -> bool {
@@ -284,17 +294,9 @@ pub(super) fn lambda_list(e: &mut Engine<'_>, target: Value) -> bool {
 /// with the registers out of room.
 pub(super) fn nested_then<'a, 'b, B: Plain>(m: &mut Orch<'_, 'b, 'a>, gc: Gc<'_, 'b>, call: Nested<'_>, b: B,
     then: impl FnOnce(&mut Engine<'a>, B, Value) + Copy + 'static) -> bool {
-    let saved_depth = m.leaf((), |e, ()| {
-        e.vm.mutator.execution_fatal = false;
-        e.vm.mutator.propagated_escape = None;
-        e.vm.mutator.propagated_eval_depth = None;
-        e.vm.loader.propagate += 1;
-        e.swap_eval_depth()
-    });
+    let saved_depth = m.leaf((), |e, ()| e.enter_load(e.depth()));
     lend::nested(m, gc, call, (b, saved_depth), move |e, (b, saved_depth), result| {
-        e.vm.loader.propagate -= 1;
-        e.vm.mutator.eval_depth = saved_depth;
-        e.fatal_image_failure |= e.vm.mutator.execution_fatal;
+        e.leave_load(saved_depth);
         match result {
             Ok(value) => {
                 then(e, b, value);

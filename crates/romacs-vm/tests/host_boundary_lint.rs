@@ -90,7 +90,7 @@ macro_rules! api {
     ($name:literal, $($needle:literal),+) => { apis($name, &[$($needle),+]) };
 }
 /// A Path method: called on a value, or named through `Path`/`PathBuf`.
-/// Metadata and FileType answer `is_file`/`is_dir`/`is_symlink` from data
+/// Metadata and `FileType` answer `is_file`/`is_dir`/`is_symlink` from data
 /// already read; spelled through `file_type()`, they are not a path probe.
 macro_rules! path_method {
     ($name:literal, $method:literal) => {
@@ -397,7 +397,7 @@ fn outline(v: &Views) -> Outline {
         match tok {
             Tok::Punct(b'#') => {
                 let inner = toks.get(i + 1).is_some_and(|t| t.1 == Tok::Punct(b'!'));
-                let open = i + 1 + inner as usize;
+                let open = i + 1 + usize::from(inner);
                 if toks.get(open).map(|t| t.1) != Some(Tok::Punct(b'[')) {
                     i += 1;
                     continue;
@@ -569,7 +569,7 @@ fn tags(rel: &str, src: &str, views: &Views) -> Vec<Tag> {
 
 /// Every crate root under CRATE, as cargo discovers them, plus the
 /// romacs-vm primitive modules that build.rs declares: each `src/prims` file
-/// but `mod.rs` and the test-only ones (build.rs's `source_gate` under
+/// but `mod.rs` and the test-only ones (`source_gate` in build/registry.rs under
 /// `test`; `*_test_hooks.rs` are scanned like shipped code).
 fn roots(krate: &Path) -> Vec<PathBuf> {
     let src = krate.join("src");
@@ -811,7 +811,7 @@ fn type_aliases(code: &[u8], toks: &[(usize, Tok)]) -> Vec<usize> {
         .map(|i| toks[i].0).collect()
 }
 
-/// Whether PATH is one of HOST_PATHS, under one, or a module above one. A
+/// Whether PATH is one of `HOST_PATHS`, under one, or a module above one. A
 /// pure fs item or extension trait under one names no host API; renaming
 /// one of them that is in TYPES (`File`) is a `use-alias`.
 fn host_import(path: &[String]) -> bool {
@@ -828,7 +828,7 @@ fn violations(rel: &str, v: &Views) -> Vec<Violation> {
         sites.extend(spellings(api, &view.text).into_iter().map(|i| (view.at[i], api.name)));
     }
     for import in imports(&v.code, &toks) {
-        let root = import.path.first().map(String::as_str).unwrap_or("");
+        let root = import.path.first().map_or("", String::as_str);
         let reaches = ROOTS.contains(&root) || import.path.iter().any(|s| s == "libc");
         let typed = import.path.last().is_some_and(|s| TYPES.contains(&s.as_str()));
         if host_import(&import.path) {

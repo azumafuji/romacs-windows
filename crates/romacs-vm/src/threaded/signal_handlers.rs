@@ -1,5 +1,8 @@
 //! Pre-unwind signal search shared by ordinary and reentrant engines.
-use super::*;
+use super::{
+    Code, Control, ControlKind, Engine, Escape, Gc, Orch, Plain, Result, RootFrame, Value, Vm,
+    call_debugger, lend, signal_hook,
+};
 
 #[derive(Clone, romacs_snapshot::Snapshot)]
 pub(crate) enum SignalHandler {
@@ -9,14 +12,14 @@ pub(crate) enum SignalHandler {
     Catch(Value),
     Bind { conditions: Value, function: Value, group: usize },
     Mask(usize),
-    /// A compile-time macro expansion (`Vm::expanding_alone'): every signal
+    /// A compile-time macro expansion (`Vm::expanding_alone`): every signal
     /// it raises stops here and no catch beneath it is live, so no handler
     /// around the compilation sees an escape GNU would raise at the form's
     /// reach, inside the form's own handlers.
     Boundary,
-    /// A job's claim (`romacs--isolate-claim'), above its handler's entry:
+    /// A job's claim (`romacs--isolate-claim`), above its handler's entry:
     /// signal search passes it by, and the job runs while it stands
-    /// (`Vm::isolate_claim').
+    /// (`Vm::isolate_claim`).
     Job(u64),
 }
 
@@ -154,7 +157,7 @@ pub(super) fn release_control(e: &mut Engine<'_>, control: &Control) {
 /// its selected condition target through eval/load and cleanup unchanged.
 /// The pending escape (`e.escape`) is engine state, traced, while the hook,
 /// the handlers and the debugger run Lisp. Whether one replaced it.
-pub(super) fn prepare_signal<'a, 'b>(m: &mut Orch<'_, 'b, 'a>, gc: Gc<'_, 'b>, hooked: bool, failed_depth: Option<usize>) -> bool {
+pub(super) fn prepare_signal<'b>(m: &mut Orch<'_, 'b, '_>, gc: Gc<'_, 'b>, hooked: bool, failed_depth: Option<usize>) -> bool {
     prepare(m, gc, hooked, failed_depth, true)
 }
 
@@ -190,9 +193,9 @@ fn prepare<'b>(m: &mut Orch<'_, 'b, '_>, mut gc: Gc<'_, 'b>, hooked: bool, faile
 }
 
 /// Whether CONDITION's handler search ends at a compile-time expansion's
-/// `Boundary': GNU signals it only at the form's reach, where
-/// `signal-hook-function' hears of it, so it hears nothing now. A
-/// `handler-bind' that matches first may leave before the boundary, so
+/// `Boundary`: GNU signals it only at the form's reach, where
+/// `signal-hook-function` hears of it, so it hears nothing now. A
+/// `handler-bind` that matches first may leave before the boundary, so
 /// the hook hears that signal now (and again at the reach, if it does not).
 pub(super) fn speculative(e: &mut Engine<'_>, condition: Value) -> bool {
     let conditions = e.vm.signal_conditions(condition);
@@ -210,12 +213,12 @@ pub(super) fn speculative(e: &mut Engine<'_>, condition: Value) -> bool {
     false
 }
 
-/// GNU signal_or_quit after its handler search: whether the debugger is
-/// considered for the pending error, then maybe_call_debugger's tests that
-/// need no Lisp. It is considered with `debug-on-signal', when no handler
-/// catches the error, or when the catching clause lists `debug' (the
-/// command loop's catch-all is `(debug t)', GNU's C handler `error').
-/// `romacs--call-debugger-p' (lisp/vm/prelude.el) makes the rest.
+/// GNU `signal_or_quit` after its handler search: whether the debugger is
+/// considered for the pending error, then `maybe_call_debugger`'s tests that
+/// need no Lisp. It is considered with `debug-on-signal`, when no handler
+/// catches the error, or when the catching clause lists `debug` (the
+/// command loop's catch-all is `(debug t)`, GNU's C handler `error`).
+/// `romacs--call-debugger-p` (lisp/vm/prelude.el) makes the rest.
 fn debugger_wanted(e: &mut Engine<'_>) -> bool {
     let Some(Escape::Error { conditions, target, .. }) = e.escape.as_ref() else { return false; };
     let (conditions, clause, debug) = match target.and_then(|at| e.vm.mutator.signal_handlers.get(at)) {
@@ -240,7 +243,7 @@ fn debugger_wanted(e: &mut Engine<'_>) -> bool {
     wanted && !matches!(e.vm.slots[helper].function, Value::NIL | Value::UNBOUND)
 }
 
-/// The Lisp half of maybe_call_debugger's tests.
+/// The Lisp half of `maybe_call_debugger`'s tests.
 pub(super) const DEBUGGER_HELPER: &str = "romacs--call-debugger-p";
 
 /// What a handler search finds at one handler.
@@ -251,13 +254,13 @@ enum Found {
     Skip(usize),
     /// Nothing here.
     Next,
-    /// A `handler-bind' handler to call: its function and the error object
+    /// A `handler-bind` handler to call: its function and the error object
     /// rooted in the frame, and its group.
     Bind(RootFrame, usize),
 }
 // SAFETY: a root frame and indices.
 unsafe impl Plain for Found {}
-fn search<'a, 'b>(m: &mut Orch<'_, 'b, 'a>, mut gc: Gc<'_, 'b>) -> bool {
+fn search<'b>(m: &mut Orch<'_, 'b, '_>, mut gc: Gc<'_, 'b>) -> bool {
     let mut at = m.leaf((), |e, ()| e.vm.mutator.signal_handlers.len());
     while at != 0 {
         at -= 1;
@@ -293,11 +296,11 @@ fn search<'a, 'b>(m: &mut Orch<'_, 'b, 'a>, mut gc: Gc<'_, 'b>) -> bool {
     false
 }
 
-/// A `handler-bind' handler's call: the engine suspended (its controls and
+/// A `handler-bind` handler's call: the engine suspended (its controls and
 /// inline caches forwarded in place, its instruction allocations unmoved),
 /// the reader boundary forwarding its registers; the handler's function and
 /// the error object rooted in FRAME.
-fn handler_callback<'a, 'b>(m: &mut Orch<'_, 'b, 'a>, mut gc: Gc<'_, 'b>, frame: RootFrame, group: usize) -> bool {
+fn handler_callback<'b>(m: &mut Orch<'_, 'b, '_>, mut gc: Gc<'_, 'b>, frame: RootFrame, group: usize) -> bool {
     let (mask, saved_depth, token) = m.leaf(group, |e, group| {
         let mask = e.vm.mutator.signal_handlers.len();
         e.vm.mutator.signal_handlers.push(SignalHandler::Mask(group));

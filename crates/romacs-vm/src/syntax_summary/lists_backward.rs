@@ -12,7 +12,7 @@
 //! Each summary also carries its [`BwdBoundary`] precondition on `start - 1`
 //! (always satisfied at `begv`), checked in O(1) when composing or folding.
 
-use crate::syntax_scan::{Pos, Scan, ScanAt};
+use crate::syntax_scan::{CommentOrigin, Pos, Scan, ScanAt};
 
 /// Outcome of reading backward `scan_lists` toward a leaf boundary.
 pub(crate) enum BwdLeafStep {
@@ -86,13 +86,11 @@ impl BwdBoundary {
 
 /// Option flags that affect a backward list scan.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, romacs_snapshot::Snapshot)]
-#[expect(clippy::struct_excessive_bools, reason = "five independent Emacs syntax-scan option flags")]
 pub(crate) struct BwdFlags {
     pub sexpflag: bool,
     pub ignore_comments: bool,
     pub multibyte_symbol: bool,
-    pub open_paren_defun: bool,
-    pub comment_ppss: bool,
+    pub comment_start: CommentOrigin,
 }
 
 /// Lexical mode of a backward list scan at `ScanAt::Top`.

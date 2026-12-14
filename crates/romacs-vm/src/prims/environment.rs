@@ -1,23 +1,25 @@
-use super::*;
+use super::{Fault, Leaf, Value};
 
 defsubr! { name = "getenv-internal", gnu = "callproc.c:1765", effect = Reads,
 fn getenv_internal(cx, variable: Value; optional env: Value) {
     let variable = cx.string_view(variable)?.bytes().to_vec();
     let explicit = cx.pair(env).is_some();
-    let environment = if explicit { env } else { environment_value(cx, "process-environment")? };
+    let environment = if explicit { env } else { cx.environment_list("process-environment")? };
     crate::host::lisp_env(if explicit { crate::host::EnvList::Explicit } else { crate::host::EnvList::Process }, &variable);
-    if let Some(value) = lookup(cx, &variable, environment)? {
-        return Ok(match value {
-            Some(bytes) => environment_string(cx, bytes),
-            None if explicit => Value::TRUE,
-            None => Value::NIL,
-        });
+    match lookup(cx, &variable, environment)? {
+        Some(Entry::Value(bytes)) => {
+            let value = bytes.to_vec();
+            return Ok(environment_string(cx, value));
+        }
+        Some(Entry::Unset) => return Ok(Value::from_bool(explicit)),
+        None => {}
     }
     if !explicit && variable.split(|&byte| byte == 0).next() == Some(b"DISPLAY") {
-        let initial = environment_value(cx, "initial-environment")?;
+        let initial = cx.environment_list("initial-environment")?;
         crate::host::lisp_env(crate::host::EnvList::Initial, &variable);
-        if let Some(Some(bytes)) = lookup(cx, &variable, initial)? {
-            return Ok(environment_string(cx, bytes));
+        if let Some(Entry::Value(bytes)) = lookup(cx, &variable, initial)? {
+            let value = bytes.to_vec();
+            return Ok(environment_string(cx, value));
         }
     }
     Ok(Value::NIL)
@@ -28,30 +30,36 @@ fn environment_string(cx: &mut Leaf<'_>, bytes: Vec<u8>) -> Value {
     cx.make_string(bytes, multibyte)
 }
 
-/// GNU egetenv: VARIABLE's value in `process-environment', None when unset.
+/// GNU egetenv: VARIABLE's value in `process-environment`, None when unset.
 pub(crate) fn egetenv(cx: &mut Leaf<'_>, variable: &str) -> std::result::Result<Option<Vec<u8>>, Fault> {
-    let environment = environment_value(cx, "process-environment")?;
+    let environment = cx.environment_list("process-environment")?;
     crate::host::lisp_env(crate::host::EnvList::Process, variable.as_bytes());
-    Ok(lookup(cx, variable.as_bytes(), environment)?.flatten())
+    Ok(match lookup(cx, variable.as_bytes(), environment)? {
+        Some(Entry::Value(bytes)) => Some(bytes.to_vec()),
+        Some(Entry::Unset) | None => None,
+    })
 }
 
-fn environment_value(cx: &mut Leaf<'_>, name: &str) -> Out {
-    cx.environment_list(name)
+/// A bare NAME explicitly unsets it, masking later entries. NAME= sets an
+/// empty value. Only a missing entry permits the DISPLAY fallback.
+enum Entry<'a> {
+    Unset,
+    Value(&'a [u8]),
 }
 
-fn lookup(cx: &Leaf<'_>, name: &[u8], mut tail: Value) -> std::result::Result<Option<Option<Vec<u8>>>, Fault> {
+fn lookup<'a>(cx: &'a Leaf<'_>, name: &[u8], mut tail: Value) -> std::result::Result<Option<Entry<'a>>, Fault> {
     // FOR_EACH_TAIL_SAFE as fns_equal's `for_each_tail_step`, stepping
     // with the rest already in hand, and each entry read in place, as
     // GNU's SDATA: a copy of each cost ~80K a call over ~200 entries.
     let (mut tortoise, mut steps) = (tail, 0u64);
     while let Some((entry, rest)) = cx.pair(tail) {
         if let Some(entry) = cx.string_ref(entry) && let Some(value) = entry_value(entry.bytes, name) {
-            return Ok(Some(value.map(<[u8]>::to_vec)));
+            return Ok(Some(value));
         }
         tail = rest;
         if tail == tortoise { return Err(Fault::Circular(tail)); }
         steps += 1;
-        if steps & 4095 == 0 && steps.is_power_of_two() { tortoise = tail; }
+        if steps >= 4096 && steps.is_power_of_two() { tortoise = tail; }
     }
     Ok(None)
 }
@@ -63,31 +71,28 @@ fn lookup(cx: &Leaf<'_>, name: &[u8], mut tail: Value) -> std::result::Result<Op
 // the Lisp loop's `string-match-p' per entry cost ~3K each.
 defsubr! { name = "romacs--env-find", gnu = "env.el:106", effect = Pure,
 fn env_find(cx, env: Value, variable: Value) {
-    if cx.string_ref(variable).is_none() { return Err(Fault::Wrong("stringp", variable)); }
+    let name = cx.string_ref(variable).ok_or_else(|| Fault::Wrong("stringp", variable))?;
     let (mut tail, mut prev, mut tortoise, mut steps) = (env, Value::NIL, env, 0u64);
     while let Some((entry, rest)) = cx.pair(tail) {
         let Some(entry) = cx.string_ref(entry) else { break };
-        let name = cx.string_ref(variable).expect("checked above");
         if names(&entry, &name) { return Ok(cx.cons(prev, tail)); }
         (prev, tail) = (tail, rest);
         if tail == tortoise { return Err(Fault::Circular(tail)); }
         steps += 1;
-        if steps & 4095 == 0 && steps.is_power_of_two() { tortoise = tail; }
+        if steps >= 4096 && steps.is_power_of_two() { tortoise = tail; }
     }
     // The Lisp loop's `(car scan)' on a dotted tail.
     if tail != Value::NIL && cx.pair(tail).is_none() { return Err(Fault::Wrong("listp", tail)); }
     Ok(Value::NIL)
 }}
 
-/// What entry BYTES gives NAME: `Some(None)` for a bare NAME (unset),
-/// `Some(Some(VALUE))` for NAME=VALUE, None for another variable.  The
-/// byte after NAME is tested before the compare, as GNU's `getenv_internal_1`.
+/// Compare the byte after NAME first, as GNU's `getenv_internal_1` does.
 #[inline]
-fn entry_value<'a>(bytes: &'a [u8], name: &[u8]) -> Option<Option<&'a [u8]>> {
+fn entry_value<'a>(bytes: &'a [u8], name: &[u8]) -> Option<Entry<'a>> {
     let n = name.len();
     match bytes.get(n) {
-        None if bytes == name => Some(None),
-        Some(b'=') if &bytes[..n] == name => Some(Some(&bytes[n + 1..])),
+        None if bytes == name => Some(Entry::Unset),
+        Some(b'=') if &bytes[..n] == name => Some(Entry::Value(&bytes[n + 1..])),
         _ => None,
     }
 }
@@ -111,7 +116,21 @@ fn names(entry: &crate::lstring::StrView<'_>, name: &crate::lstring::StrView<'_>
 // systemd-run starts takes the user manager's environment too, so its
 // starter unsets these there.
 defsubr! { name = "romacs--launch-markers", gnu = "romacs:process", effect = Pure,
-fn launch_markers(cx) {
+fn launch_markers(cx) -> Value {
     let names: Vec<Value> = crate::host::LAUNCH_MARKERS.iter().map(|name| cx.string(name)).collect();
-    Ok(names.into_iter().rev().fold(Value::NIL, |tail, name| cx.cons(name, tail)))
+    names.into_iter().rev().fold(Value::NIL, |tail, name| cx.cons(name, tail))
 }}
+
+#[test]
+fn display_falls_back_only_for_a_missing_process_entry() -> crate::Result<()> {
+    let mut vm = crate::Vm::new();
+    let form = r#"(let ((initial-environment '("DISPLAY=initial"))
+                       (process-environment nil))
+                  (list (getenv-internal "DISPLAY")
+                        (let ((process-environment '("DISPLAY" "DISPLAY=hidden")))
+                          (getenv-internal "DISPLAY"))
+                        (getenv-internal "DISPLAY" '("DISPLAY"))
+                        (getenv-internal "DISPLAY" '("DISPLAY="))))"#;
+    assert_eq!(vm.eval_source(form)?.display()?, r#"("initial" nil t "")"#);
+    Ok(())
+}

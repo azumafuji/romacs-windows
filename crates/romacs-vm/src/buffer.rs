@@ -1,27 +1,28 @@
 //! Buffer identity, lifetime, selection and the objects that refer to a buffer.
 //! Lisp positions count characters from one. The store keeps byte offsets.
-use crate::{coordinates::*, data::Object, prim::Fault, text::Text, *};
+use crate::{
+    coordinates::{ByteOffset, CharOffset}, data::Object, prim::Fault, text::Text,
+    Known, Result, Value, Vm, bytes,
+};
 
 mod edit;
 mod encoding;
 mod names;
 mod plan;
 mod properties;
+mod referrers;
 
 use names::with_buffer_key;
 pub(crate) use names::{
     buffer_name_bytes, buffer_name_code, buffer_name_from_view, buffer_name_object, buffer_name_shown,
 };
 pub(crate) use plan::{PropertyEdit, PropertyPlan};
+pub(crate) use referrers::Referrers;
 
 #[cfg(test)]
 mod model_tests;
 #[cfg(test)]
 mod encoding_property_tests;
-
-#[path = "buffer_referrers.rs"]
-mod referrers;
-pub(crate) use referrers::Referrers;
 
 pub(crate) fn detached_marker(bias: romacs_store::Bias) -> Object {
     Object::Marker(Box::new(crate::annotations::Marker {
@@ -30,25 +31,11 @@ pub(crate) fn detached_marker(bias: romacs_store::Bias) -> Object {
 }
 
 impl Vm {
-    /// ENCODE_FILE under a UTF-8 `file-name-coding-system': the host bytes
+    /// `ENCODE_FILE` under a UTF-8 `file-name-coding-system`: the host bytes
     /// of the file name VALUE (a raw-byte character as its byte), or None
     /// for another object.
     pub(crate) fn file_name_bytes(&self, value: Value) -> Option<Vec<u8>> {
-        let view = self.str_view(value)?;
-        if !view.is_multibyte() || view.as_str().is_some() {
-            return Some(view.bytes().to_vec());
-        }
-        let mut out = Vec::with_capacity(view.bytes().len());
-        for code in view.chars() {
-            if code > lstring::MAX_5_BYTE_CHAR {
-                out.push((code - lstring::BYTE8_OFFSET) as u8);
-            } else {
-                let mut encoded = [0; 5];
-                let n = lstring::char_string(code, &mut encoded);
-                out.extend_from_slice(&encoded[..n]);
-            }
-        }
-        Some(out)
+        Some(self.str_view(value)?.external_bytes().into_owned())
     }
     /// The Lisp string of the buffer name NAME.
     pub(crate) fn buffer_name_value(&mut self, name: &str) -> Value {
@@ -164,7 +151,7 @@ impl Vm {
         let state = self.buffer_state_if(value)?;
         (state.live && state.name_slot == Some(slot)).then_some(value)
     }
-    /// Fget_buffer_create: the live buffer named NAME, else a new empty
+    /// `Fget_buffer_create`: the live buffer named NAME, else a new empty
     /// one so named, and whether it is new; the name is looked up once.
     pub(crate) fn get_or_make_buffer(&mut self, name: String) -> Result<(Value, bool)> {
         if name.is_empty() { return Err("empty buffer name".into()); }
@@ -205,6 +192,7 @@ impl Vm {
         let directory = self.inherited_directory();
         let value = self.allocate_object(Object::Buffer(Box::new(buffer)));
         let index = value.object_index()?;
+        let node = self.buffer_order.push_back(value)?;
         self.set_directory_of(index, directory);
         self.set_var(slot, value);
         // Fget_buffer_create: no undo for buffers whose names start with a
@@ -213,11 +201,10 @@ impl Vm {
             let undo = if space { Value::TRUE } else { Value::NIL };
             self.set_undo_list_of(index, undo);
         }
-        let node = self.buffer_order.push_back(value);
         self.buffer_state_mut(value)?.order_node = Some(node);
         Ok(value)
     }
-    /// GNU's Vbuffer_alist order (buffer_order.rs), copied out for a reader
+    /// GNU's `Vbuffer_alist` order (`buffer_order.rs`), copied out for a reader
     /// that walks it whole.
     pub(crate) fn buffer_order(&self) -> Vec<Value> {
         self.buffer_order.iter().collect()
@@ -227,10 +214,10 @@ impl Vm {
     pub(crate) fn scratch_unmade(&self) -> bool {
         !self.names.contains_key("#:vm2-buffer:*scratch*")
     }
-    /// Frename_buffer's renaming: BUFFER (live) is now NAME, keeping its
+    /// `Frename_buffer`'s renaming: BUFFER (live) is now NAME, keeping its
     /// place in the buffer list.
     /// BUFFER takes NAME; STRING, unless nil, is the string `buffer-name`
-    /// then gives (`buffer_name_of`), as Frename_buffer keeps its own.
+    /// then gives (`buffer_name_of`), as `Frename_buffer` keeps its own.
     pub(crate) fn rename_buffer_model(&mut self, buffer: Value, name: &str, string: Value) -> Result<()> {
         let old = self.buffer_state(buffer)?.name.clone().ok_or("buffer has no name")?;
         let old_slot = self.buffer_name_slot_made(&old);
@@ -256,9 +243,9 @@ impl Vm {
     pub(crate) fn order_node(&self, buffer: Value) -> Option<u32> {
         self.buffer_state_if(buffer)?.order_node
     }
-    /// buffer.c other_buffer_safely, the last defence of Fkill_buffer once
-    /// `replace-buffer-in-windows' and `other-buffer' (`kill-buffer''s
-    /// phases, prims/buffer_lifecycle.rs) have had their say: the first buffer in
+    /// buffer.c `other_buffer_safely`, the last defence of `Fkill_buffer` once
+    /// `replace-buffer-in-windows` and `other-buffer` (`kill-buffer`'s
+    /// phases, `prims/buffer_lifecycle.rs`) have had their say: the first buffer in
     /// list order other than BUFFER that is live, not hidden and not the
     /// minibuffer's, a text buffer when a window will SHOW it, else a new
     /// *scratch*.
@@ -271,7 +258,7 @@ impl Vm {
                 })
                 && self.minibuffer_window_buffer() != Some(candidate)
         });
-        found.map(Ok).unwrap_or_else(|| self.create_named_buffer("*scratch*", true))
+        found.map_or_else(|| self.create_named_buffer("*scratch*", true), Ok)
     }
     /// The heap's windows and each buffer's markers and overlays
     /// (`Vm::referrers`), listed by one walk of the heap when unknown.
@@ -319,7 +306,7 @@ impl Vm {
     }
     /// The slots of the variables the buffer at object INDEX holds a local
     /// value of, in slot order: the always local
-    /// `enable-multibyte-characters', its Lisp locals and the per-buffer
+    /// `enable-multibyte-characters`, its Lisp locals and the per-buffer
     /// built-ins it set. What it holds, not a lookup per built-in: one pass
     /// over its stored per-buffer values into one vector, and a name lookup
     /// and a sort for each of the K it holds.
@@ -328,7 +315,9 @@ impl Vm {
         slots.push(self.known_captured(Known::EnableMultibyteCharacters));
         if let Some(b) = self.per_buffer(index) {
             slots.extend(b.locals().iter().filter_map(|(symbol, _)| symbol.index_if(7).map(|i| i - 1)));
-            slots.extend(b.set_indices().filter(|&i| !self.per_buffer_always_local(i as u16)).filter_map(|i| self.per_buffer_slot(i)));
+            slots.extend(b.set_indices()
+                .filter(|&i| !crate::forwarded::PerBuffer::always_local(i))
+                .filter_map(|i| self.per_buffer_slot(usize::from(i))));
         }
         slots.sort_unstable();
         slots.dedup();
@@ -364,7 +353,7 @@ impl Vm {
                 let w = self.window_mut(window)?;
                 // replace_buffer_in_windows_safely undedicates the window.
                 w.dedicated = Value::NIL;
-                (w.end_distance, w.end_valid) = (0, false);
+                w.viewport.change_buffer();
                 w.vscroll_px = 0;
             }
             if self.buffer_cell() == value {
@@ -421,7 +410,7 @@ impl Vm {
         let Some(fields) = self.per_buffer(index) else { unreachable!("live buffer") };
         let kept = &crate::forwarded::LIFECYCLE_PLACES[1..];
         let has_filename = kept.iter().any(|&i| fields.get(i).is_some_and(|v| v != Value::NIL));
-        let mut retained = if has_filename { fields.clone() } else { Default::default() };
+        let mut retained = if has_filename { fields.clone() } else { crate::forwarded::PerBuffer::default() };
         retained.retain_locals(kept);
         self.mutator.resolved_buffer = None;
         match self.objects.entry_mut(index) {
@@ -508,17 +497,17 @@ impl Vm {
     }
     /// The byte offset of character POSITION in BUFFER.
     pub(crate) fn byte_position(&self, buffer: Value, position: i64) -> std::result::Result<ByteOffset, Fault> {
-        let index = usize::try_from(position - 1).map_err(|_| Fault::Error("position out of range".into()))?;
+        let offset = CharOffset::from_position(position).ok_or_else(|| Fault::Error("position out of range".into()))?;
         match self.object_if(buffer) {
-            Some(Object::Buffer(b)) => b.byte_of_char(CharOffset(index)).map_err(|e| Fault::Error(e.to_string())),
-            _ => Ok(ByteOffset(index)),
+            Some(Object::Buffer(b)) => b.byte_of_char(offset).map_err(Fault::Error),
+            _ => Ok(ByteOffset(offset.0)),
         }
     }
     /// The character position of byte AT in BUFFER.
     pub(crate) fn char_position(&self, buffer: Value, at: ByteOffset) -> std::result::Result<i64, Fault> {
         match self.object_if(buffer) {
-            Some(Object::Buffer(b)) => Ok(b.char_of_byte(at).map_err(|e| Fault::Error(e.to_string()))?.0 as i64 + 1),
-            _ => Ok(at.0 as i64 + 1),
+            Some(Object::Buffer(b)) => b.char_of_byte(at).map(CharOffset::position).map_err(Fault::Error),
+            _ => CharOffset(at.0).checked_position().ok_or_else(|| Fault::Error("position out of range".into())),
         }
     }
 }

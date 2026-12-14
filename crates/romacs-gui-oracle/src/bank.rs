@@ -63,30 +63,7 @@ pub struct RecordedGlyph {
 /// Compute the lowercase hex SHA-256 digest of raw bytes.
 #[must_use]
 pub fn sha256_hex(bytes: &[u8]) -> String {
-    let mut out = String::with_capacity(64);
-    for byte in Sha256::digest(bytes) {
-        let _ = std::fmt::Write::write_fmt(&mut out, format_args!("{byte:02x}"));
-    }
-    out
-}
-
-fn encode_hex(bytes: &[u8]) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for &b in bytes {
-        out.push(char::from(HEX[usize::from(b >> 4)]));
-        out.push(char::from(HEX[usize::from(b & 0x0f)]));
-    }
-    out
-}
-
-fn decode_hex_nibble(b: u8) -> Option<u8> {
-    match b {
-        b'0'..=b'9' => Some(b - b'0'),
-        b'a'..=b'f' => Some(b - b'a' + 10),
-        b'A'..=b'F' => Some(b - b'A' + 10),
-        _ => None,
-    }
+    data_encoding::HEXLOWER.encode(&Sha256::digest(bytes))
 }
 
 fn decode_cov(hex: &str, w: i32, h: i32) -> Result<Vec<f32>, String> {
@@ -100,13 +77,9 @@ fn decode_cov(hex: &str, w: i32, h: i32) -> Result<Vec<f32>, String> {
             raw.len()
         ));
     }
-    let mut cov = Vec::with_capacity(expected);
-    for pair in raw.chunks_exact(2) {
-        let hi = decode_hex_nibble(pair[0]).ok_or("invalid hex nibble in coverage")?;
-        let lo = decode_hex_nibble(pair[1]).ok_or("invalid hex nibble in coverage")?;
-        cov.push(f32::from((hi << 4) | lo) / 255.0);
-    }
-    Ok(cov)
+    let bytes = data_encoding::HEXLOWER_PERMISSIVE.decode(raw)
+        .map_err(|_| "invalid hex nibble in coverage")?;
+    Ok(bytes.into_iter().map(|b| f32::from(b) / 255.0).collect())
 }
 
 fn decode_bank_gz(bytes: &[u8]) -> Result<TemplateBank, String> {
@@ -201,7 +174,7 @@ fn record_face(
                     top: raw.top,
                     w: raw.w,
                     h: raw.h,
-                    cov_hex: encode_hex(&raw.bitmap),
+                    cov_hex: data_encoding::HEXLOWER.encode(&raw.bitmap),
                 });
             }
         }
@@ -326,7 +299,7 @@ mod tests {
             assert!(!entry.glyphs.is_empty());
             for g in &entry.glyphs {
                 let cov = decode_cov(&g.cov_hex, g.w, g.h).expect("valid glyph hex");
-                assert_eq!(cov.len(), (g.w * g.h) as usize);
+                assert_eq!(usize::try_from(g.w * g.h), Ok(cov.len()));
             }
         }
     }
@@ -385,7 +358,7 @@ mod tests {
                     top: 14,
                     w: 2,
                     h: 2,
-                    cov_hex: encode_hex(&[0, 128, 255, 64]),
+                    cov_hex: "0080ff40".into(),
                 }],
             }],
         };

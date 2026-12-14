@@ -3,7 +3,7 @@ use crate::font_materializer::{ExactFace, ExactFaceCache};
 use crate::glyph_atlas::exact_shaping::shape_in_exact_face;
 use crate::glyph_atlas::outline::{OutlineRequest, render_outline};
 use romacs_display_protocol::font::{
-    FontFileAsset, FontOutlineAsset, FontReplay, FontSlantKind, ResolvedFont, ResolvedFontId,
+    FontFileAsset, FontOutlineAsset, ResolvedFont, ResolvedFontId,
     ResolvedFontIdentity,
 };
 use swash::scale::ScaleContext;
@@ -21,21 +21,11 @@ fn noto_mono_at(wdth: f32) -> (ExactFace, ResolvedFont) {
     let asset = FontOutlineAsset::File(FontFileAsset::from_identity(&identity).expect("file asset"));
     let face = ExactFaceCache::new().load(&asset).expect("open fixture").clone();
     let font = ResolvedFont {
-        underline: Default::default(),
-        id: ResolvedFontId(1),
-        identity,
-        replay: FontReplay::Swash { asset },
-        family: "Noto Sans Mono".to_owned(),
-        full_name: None,
-        postscript_name: None,
-        weight: 400,
-        slant: FontSlantKind::Normal,
-        width: 5,
         pixel_size: 32.0,
         ascent_px: 32.0,
         descent_px: 8.0,
         space_advance_px: 16.0,
-        glyph_advance: Default::default(),
+        ..super::super::tests::fixture_font(ResolvedFontId(1), "Noto Sans Mono", identity, asset)
     };
     (face, font)
 }

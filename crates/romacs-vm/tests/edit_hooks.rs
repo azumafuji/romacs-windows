@@ -4,15 +4,16 @@
 //! insertion and modification hooks, buffer-undo-list entries with marker
 //! adjustments, point records and first changes, insert-char's chunks and
 //! self-insert-command's hooks, and after-change calls combined by
-//! `combine-after-change-calls' (written expanded: the prelude has no subr.el).
+//! `combine-after-change-calls` (written expanded: the prelude has no subr.el).
 //! Also each way out of a hook (a signal, a throw) and what it resets, the
-//! hook value's shapes (a whole function, a global after `t', members
+//! hook value's shapes (a whole function, a global after `t`, members
 //! replaced mid-walk), a hook that leaves another buffer current, the saved
-//! region selection and `deactivate-mark'.
+//! region selection and `deactivate-mark`.
 use romacs_vm::Vm;
+include!("support/eval.rs");
 
 /// One expression per line.
-const CASES: &str = r###"
+const CASES: &str = r#"
 (with-temp-buffer (insert "abcdef") (let ((log nil) (ov (make-overlay 7 7))) (overlay-put ov 'modification-hooks (list (lambda (o after b e &optional l) (push (list 'mod after b e) log)))) (overlay-put ov 'insert-in-front-hooks (list (lambda (o after b e &optional l) (push (list 'front after b e) log)))) (overlay-put ov 'insert-behind-hooks (list (lambda (o after b e &optional l) (push (list 'behind after b e) log)))) (put-text-property 3 6 'modification-hooks (list (lambda (b e) (let ((inhibit-modification-hooks t)) (delete-region 4 7))))) (list (condition-case err (delete-region 3 6) (error err)) (buffer-string) (nreverse log) (overlay-start ov))))
 (with-temp-buffer (insert "abcdef") (let ((log nil) (ov (make-overlay 7 7))) (overlay-put ov 'modification-hooks (list (lambda (o after b e &optional l) (push (list 'mod after b e) log)))) (overlay-put ov 'insert-in-front-hooks (list (lambda (o after b e &optional l) (push (list 'front after b e) log)))) (overlay-put ov 'insert-behind-hooks (list (lambda (o after b e &optional l) (push (list 'behind after b e) log)))) (put-text-property 3 7 'modification-hooks (list (lambda (b e) (let ((inhibit-modification-hooks t)) (delete-region 4 7))))) (list (condition-case err (delete-region 3 7) (error err)) (buffer-string) (nreverse log) (overlay-start ov))))
 (with-temp-buffer (insert "abcdef") (let ((log nil) (ov (make-overlay 1 2))) (overlay-put ov 'modification-hooks (list (lambda (o after b e &optional l) (push (list 'ov after b e) log)))) (put-text-property 3 5 'modification-hooks (list (lambda (b e) (push (list 'tp b e) log) (let ((inhibit-modification-hooks t)) (delete-region (point-min) (point-max)))))) (list (condition-case err (delete-region 3 5) (error err)) (buffer-string) (nreverse log) (overlay-start ov) (overlay-end ov))))
@@ -84,7 +85,7 @@ const CASES: &str = r###"
 (with-temp-buffer (insert "abc") (let ((log nil)) (setq deactivate-mark nil) (set (make-local-variable 'after-change-functions) (list (lambda (b e l) (setq log (cons (list 'after deactivate-mark) log))))) (set (make-local-variable 'before-change-functions) (list (lambda (b e) (setq log (cons (list 'before deactivate-mark) log))))) (insert "x") (list deactivate-mark (nreverse log) (progn (setq deactivate-mark nil) (let ((inhibit-modification-hooks t)) (insert "y")) deactivate-mark))))
 (with-temp-buffer (insert "abc") (set-buffer-modified-p nil) (let ((log nil)) (set (make-local-variable 'first-change-hook) (list (lambda () (setq log (cons (list 'first inhibit-modification-hooks) log)) (error "first-fails")))) (set (make-local-variable 'before-change-functions) (list (lambda (b e) (setq log (cons 'before log))))) (list (condition-case e (insert "x") (error (car (cdr e)))) (buffer-string) (length first-change-hook) (length before-change-functions) (buffer-modified-p) (nreverse log))))
 (with-temp-buffer (insert "abcdef") (let ((log nil) (ov (make-overlay 3 3))) (overlay-put ov 'insert-in-front-hooks (list (lambda (o after b e &optional l) (setq log (cons (list 'front after b e l) log)) (unless after (goto-char 1))))) (overlay-put ov 'insert-behind-hooks (list (lambda (o after b e &optional l) (setq log (cons (list 'behind after b e l) log))))) (goto-char 3) (list (insert "xy") (point) (buffer-string) (nreverse log))))
-"###;
+"#;
 
 #[test]
 fn edit_change_hooks_match_pinned_gnu() {
@@ -98,7 +99,7 @@ fn edit_change_hooks_match_pinned_gnu() {
         let expected = String::from_utf8(output.stdout).unwrap();
         let mut vm = Vm::new();
         vm.install_lisp_prelude().unwrap();
-        let actual = vm.eval_source(&source).and_then(|v| v.display());
+        let actual = eval_display(&mut vm, &source);
         if actual.as_deref() != Ok(expected.as_str()) {
             let text = |codes: &str| codes.trim_matches(|c| c == '(' || c == ')').split_whitespace()
                 .filter_map(|n| n.parse::<u32>().ok().and_then(char::from_u32)).collect::<String>();

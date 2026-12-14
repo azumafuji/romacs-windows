@@ -102,7 +102,7 @@ impl Names {
     /// text without the escape is its own key, and key text with it can equal
     /// only a key holding the escape's bytes: unless one is interned, NAME's
     /// own bytes find it, and only a miss asks whether NAME escapes.
-    #[inline(always)]
+    #[inline]
     pub(crate) fn get(&self, name: &str) -> Option<&usize> {
         if is_private(name) { return self.private.get(name.as_bytes()); }
         if self.escaped { return self.get_text(name); }

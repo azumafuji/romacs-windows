@@ -131,7 +131,7 @@ impl Leaf<'_> {
 
     /// `Fcompare_strings` over A and B: their order, and how many characters
     /// match before the one that decides it. With FOLD, two characters
-    /// that differ are compared as `upcase' gives each in the current
+    /// that differ are compared as `upcase` gives each in the current
     /// buffer; its table is looked for at the first such pair, not before.
     pub(crate) fn compare_text(&mut self, a: Span, b: Span, fold: bool) -> std::result::Result<(Ordering, usize), Fault> {
         let (order, matched, differ) = self.text_parting(a, b, 0, Ok)?;

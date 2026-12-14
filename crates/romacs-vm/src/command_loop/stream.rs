@@ -116,7 +116,7 @@ pub(crate) enum Store<'a> {
     /// The single command's keys start at N.
     SingleStart(usize),
     /// The raw keys of the read that ended.
-    RawKeys(&'a [Value]),
+    RawKeys(Vec<Value>),
     BeginCommand,
     Park(&'a mut CommandKeys, Option<TurnId>),
     Resume(&'a mut CommandKeys, TurnId),
@@ -183,7 +183,7 @@ impl Streams {
             }
             Store::TruncateKeys(n) => stream.keys.truncate(n),
             Store::SingleStart(n) => stream.single_key_start = n,
-            Store::RawKeys(keys) => stream.raw_keys = keys.to_vec(),
+            Store::RawKeys(keys) => stream.raw_keys = keys,
             Store::BeginCommand => stream.pending = None,
             Store::Park(state, command) => {
                 stream.exchange_keys(state);
@@ -274,6 +274,10 @@ impl Reads {
     /// The activation at AT.
     pub(super) fn act(&mut self, at: usize) -> &mut Act {
         &mut self.acts[at]
+    }
+    /// Only a read-key-sequence activation has a cursor.
+    pub(super) fn sequence(&mut self, at: usize) -> &mut KeyseqFrame {
+        self.act(at).keyseq.as_mut().expect("an activation reading a key sequence")
     }
     pub(crate) fn first_prompt_key(&self) -> bool {
         self.prompt == Prompt::First && matches!(self.acts.as_slice(), [act] if act.keyseq.as_ref().is_some_and(KeyseqFrame::untouched))

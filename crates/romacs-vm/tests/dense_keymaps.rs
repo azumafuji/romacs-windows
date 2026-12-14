@@ -1,7 +1,7 @@
 //! Dense keymaps, as keymap.c reads and writes them: a vector element of
 //! a keymap, (keymap [DEF0 DEF1 ...] ...), binds the characters below its
-//! length (access_keymap_1, store_in_keymap, map_keymap_internal,
-//! copy_keymap_1), beside char-table keymaps (make-keymap's).  Each
+//! length (`access_keymap_1`, `store_in_keymap`, `map_keymap_internal`,
+//! `copy_keymap_1`), beside char-table keymaps (make-keymap's).  Each
 //! primitive is compared with pinned GNU 32.0.50 on the loadup chain:
 //! lookup-key (an index past the vector, nil and t slots, a parent behind
 //! them, a dense prefix map), define-key (into the vector, past it, a
@@ -11,10 +11,11 @@
 #[path = "support/gnu_lisp.rs"]
 mod gnu_lisp;
 use gnu_lisp::gnu_lisp;
+include!("support/eval_printed.rs");
 
 /// Both sides define DK-MAP: a dense keymap of ten slots, 3 and 4 bound,
 /// 6 bound to t, with a sparse parent binding 5, 6 and 7.
-const SETUP: &str = r#"(progn
+const SETUP: &str = r"(progn
  (defun dk-map ()
    (let ((v (make-vector 10 nil)) (parent (make-sparse-keymap)))
      (aset v 3 'three) (aset v 4 'four) (aset v 6 t)
@@ -23,7 +24,7 @@ const SETUP: &str = r#"(progn
        (set-keymap-parent m parent)
        m)))
  (defmacro dk-try (&rest body) `(condition-case err (progn ,@body) (error (list 'ERROR err))))
- t)"#;
+ t)";
 
 const CASES: &[&str] = &[
     "(let ((m (dk-map))) (mapcar (lambda (k) (dk-try (lookup-key m k))) (list [3] [4] [5] [6] [7] [9] [10] [12] [f1] \"\\C-c\" [?\\M-\\C-c] [3 1])))",
@@ -60,8 +61,7 @@ fn dense_keymaps_match_pinned_gnu() {
     let actual = std::thread::Builder::new().stack_size(256 << 20).spawn(move || {
         let mut vm = gnu_lisp(&[]);
         vm.eval_source(SETUP).unwrap();
-        CASES.iter().map(|form| vm.eval_source(&format!("(prin1-to-string {form})")).and_then(|v| v.display())
-            .map(|s| serde_json::from_str::<String>(&s).unwrap_or(s))).collect::<Vec<_>>()
+        CASES.iter().map(|form| eval_printed(&mut vm, &format!("(prin1-to-string {form})"))).collect::<Vec<_>>()
     }).unwrap().join().unwrap();
     let failures: Vec<String> = CASES.iter().zip(&expected).zip(&actual)
         .filter(|((_, gnu), mine)| mine.as_deref() != Ok(gnu.as_str()))

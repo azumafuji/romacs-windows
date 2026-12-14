@@ -3,7 +3,9 @@
 //!
 //! GNU has no counterpart.
 
-use crate::engine::opcode::{RegexOp, extract_number, opcode_len, store_number, store_number_u16};
+use crate::engine::opcode::{
+    RegexOp, extract_number, jump_offset, jump_target, opcode_len, store_number, store_number_u16,
+};
 use crate::engine::pattern::CompiledPattern;
 
 /// A fusible alternation branch of the exact 8-byte "triple" shape
@@ -40,24 +42,11 @@ enum FusionLayout {
     /// The run is followed by a further (non-fused) alternation branch at
     /// `p_next`; keep a single `on_failure_jump -> p_next` and a
     /// `jump -> end` around the fused op.
-    Chain { p_next: usize, end: usize },
+    Chain { failure: i16, success: i16 },
     /// The run reaches the alternation's final bare branch; the fused op
     /// simply falls through to `region_end` on success and fails to the
     /// enclosing failure point otherwise (no `on_failure_jump`/`jump`).
     FinalBare,
-}
-
-/// Resolve the absolute target of the offset-op at `pos` (`pc + 2 + offset`
-/// with `pc` after the opcode byte).
-fn jump_target(bytecode: &[u8], pos: usize) -> Option<usize> {
-    if pos + 3 > bytecode.len() {
-        return None;
-    }
-    let t = (pos as i64) + 3 + (extract_number(bytecode, pos + 1) as i64);
-    if t < 0 || t as usize > bytecode.len() {
-        return None;
-    }
-    Some(t as usize)
 }
 
 /// Follow a forward chain of `jump` ops starting at `pos`, returning the
@@ -67,8 +56,11 @@ fn follow_jump_chain(bytecode: &[u8], mut pos: usize) -> Option<usize> {
     // Each hop moves strictly forward, so the chain length is bounded by the
     // buffer size; no separate cycle guard is needed.
     while pos < bytecode.len() && bytecode[pos] == RegexOp::Jump as u8 {
-        let next = jump_target(bytecode, pos)?;
-        if next <= pos {
+        if pos + 3 > bytecode.len() {
+            return None;
+        }
+        let next = jump_target(bytecode, pos);
+        if next <= pos || next > bytecode.len() {
             return None; // must move strictly forward
         }
         pos = next;
@@ -99,8 +91,8 @@ fn parse_syntax_triple(bytecode: &[u8], q: usize) -> Option<SyntaxTriple> {
     // The branch's `jump` target begins a (possibly one-hop) forward chain
     // of `jump`s that lands at the alternation END.  A strictly-forward
     // chain excludes the backward `jump` of a resolved `*`/`+` loop.
-    let immediate = jump_target(bytecode, q + 5)?;
-    if immediate <= q + 8 {
+    let immediate = jump_target(bytecode, q + 5);
+    if immediate <= q + 8 || immediate > bytecode.len() {
         return None;
     }
     let end = follow_jump_chain(bytecode, immediate)?;
@@ -110,7 +102,7 @@ fn parse_syntax_triple(bytecode: &[u8], q: usize) -> Option<SyntaxTriple> {
 fn detect_fusible_run(bytecode: &[u8], p: usize) -> Option<FusibleRun> {
     let first = parse_syntax_triple(bytecode, p)?;
     let end = first.end;
-    let mut mask: u16 = 1u16 << first.class;
+    let mut mask = 1u16.checked_shl(u32::from(first.class))?;
     let mut count = 1usize;
     let mut tail = p + 8; // start of the next branch after the run so far
 
@@ -119,7 +111,7 @@ fn detect_fusible_run(bytecode: &[u8], p: usize) -> Option<FusibleRun> {
         if t.end != end {
             break;
         }
-        mask |= 1u16 << t.class;
+        mask |= 1u16.checked_shl(u32::from(t.class))?;
         count += 1;
         tail += 8;
     }
@@ -132,11 +124,7 @@ fn detect_fusible_run(bytecode: &[u8], p: usize) -> Option<FusibleRun> {
         && tail + 2 == end;
 
     if final_bare {
-        mask |= 1u16 << bytecode[tail + 1];
-        // Need at least two fused branches for the rewrite to pay off.
-        if count + 1 < 2 {
-            return None;
-        }
+        mask |= 1u16.checked_shl(u32::from(bytecode[tail + 1]))?;
         Some(FusibleRun {
             mask,
             region_end: end, // == tail + 2
@@ -151,7 +139,10 @@ fn detect_fusible_run(bytecode: &[u8], p: usize) -> Option<FusibleRun> {
         Some(FusibleRun {
             mask,
             region_end: tail,
-            layout: FusionLayout::Chain { p_next: tail, end },
+            layout: FusionLayout::Chain {
+                failure: jump_offset(p, tail)?,
+                success: jump_offset(p + 6, end)?,
+            },
         })
     }
 }
@@ -175,28 +166,9 @@ fn any_target_inside(bytecode: &[u8], p: usize, region_end: usize) -> bool {
             pc += len;
             continue;
         }
-        let target = match RegexOp::from_byte(bytecode[pc]) {
-            Some(
-                RegexOp::Jump
-                | RegexOp::OnFailureJump
-                | RegexOp::OnFailureKeepStringJump
-                | RegexOp::OnFailureJumpLoop
-                | RegexOp::OnFailureJumpNastyloop
-                | RegexOp::OnFailureJumpSmart
-                | RegexOp::SucceedN
-                | RegexOp::JumpN
-                | RegexOp::SetNumberAt,
-            ) => {
-                // All offset-bearing ops store their 2-byte offset right
-                // after the opcode byte and resolve as `pc + 2 + offset`
-                // with `pc` positioned after that opcode byte (== `pos+3`).
-                Some(((pc + 1) as i64 + 2 + extract_number(bytecode, pc + 1) as i64) as usize)
-            }
-            _ => None,
-        };
-        if let Some(t) = target
-            && t > p
-            && t < region_end
+        if let Some(op) = RegexOp::from_byte(bytecode[pc])
+            && (op.branches() || matches!(op, RegexOp::Jump | RegexOp::SetNumberAt))
+            && (p + 1..region_end).contains(&jump_target(bytecode, pc))
         {
             return true;
         }
@@ -230,28 +202,24 @@ pub(crate) fn fuse_syntaxspec_alternations(buf: &mut CompiledPattern) {
 
 fn apply_fusion(bytecode: &mut [u8], p: usize, run: &FusibleRun) {
     match run.layout {
-        FusionLayout::Chain { p_next, end } => {
+        FusionLayout::Chain { failure, success } => {
             // on_failure_jump -> p_next  (fail: try the next branch)
             bytecode[p] = RegexOp::OnFailureJump as u8;
-            store_number(bytecode, p + 1, (p_next as i64 - (p + 3) as i64) as i16);
+            store_number(bytecode, p + 1, failure);
             // syntaxspecset <mask>
             bytecode[p + 3] = RegexOp::SyntaxSpecSet as u8;
             store_number_u16(bytecode, p + 4, run.mask);
             // jump -> end  (success: leave the alternation)
             bytecode[p + 6] = RegexOp::Jump as u8;
-            store_number(bytecode, p + 7, (end as i64 - (p + 9) as i64) as i16);
+            store_number(bytecode, p + 7, success);
             // Pad the remainder of the original region.
-            for b in bytecode.iter_mut().take(run.region_end).skip(p + 9) {
-                *b = RegexOp::NoOp as u8;
-            }
+            bytecode[p + 9..run.region_end].fill(RegexOp::NoOp as u8);
         }
         FusionLayout::FinalBare => {
             // syntaxspecset <mask>, then fall through (padding) to END.
             bytecode[p] = RegexOp::SyntaxSpecSet as u8;
             store_number_u16(bytecode, p + 1, run.mask);
-            for b in bytecode.iter_mut().take(run.region_end).skip(p + 3) {
-                *b = RegexOp::NoOp as u8;
-            }
+            bytecode[p + 3..run.region_end].fill(RegexOp::NoOp as u8);
         }
     }
 }

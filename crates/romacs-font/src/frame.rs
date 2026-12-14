@@ -6,6 +6,7 @@ use crate::style::FontRequest;
 use romacs_display_protocol::font::ResolvedFontId;
 use romacs_display_protocol::frame_glyphs::FrameGlyphBuffer;
 use romacs_display_protocol::types::FaceId;
+use romacs_display_protocol::px;
 
 /// What [`publish_face_text`] bound.
 #[derive(Clone, Debug, PartialEq)]
@@ -19,7 +20,7 @@ pub struct PublishedFace {
     pub unresolved: Vec<(char, FontResolveError)>,
 }
 
-/// Resolve FACE_ID's font from REQUEST and bind every character of TEXT that
+/// Resolve `FACE_ID`'s font from REQUEST and bind every character of TEXT that
 /// needs one, so the renderer makes no font decision for this face.
 ///
 /// The face must already be in `frame.faces` (for example through
@@ -28,6 +29,9 @@ pub struct PublishedFace {
 /// characters and each cluster's representative character are bound in
 /// `frame.char_fonts`. ASCII stays on the primary font, as GNU's
 /// `face_for_char` keeps it.
+///
+/// # Errors
+/// Returns the primary font resolution error if the requested face cannot be opened.
 pub fn publish_face_text(
     resolver: &mut FontResolver,
     frame: &mut FrameGlyphBuffer,
@@ -39,8 +43,8 @@ pub fn publish_face_text(
     let primary_id = primary.id;
     if let Some(face) = frame.faces.get_mut(&face_id) {
         face.default_resolved_font_id = Some(primary_id);
-        face.font_ascent = primary.ascent_px.round() as i32;
-        face.font_descent = primary.descent_px.round() as i32;
+        face.font_ascent = px::whole(primary.ascent_px);
+        face.font_descent = px::whole(primary.descent_px);
     }
     frame.fonts.insert(primary_id, primary);
 

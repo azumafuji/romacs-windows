@@ -3,13 +3,13 @@ use crate::Value;
 use crate::prim::leaf::Kind;
 
 defsubr! { name = "overlayp", gnu = "buffer.c:3640", effect = Reads,
-fn overlayp(cx, object: Value) {
-    Ok(if cx.kind(object) == Kind::Overlay { Value::TRUE } else { Value::NIL })
+fn overlayp(cx, object: Value) -> Value {
+    if cx.kind(object) == Kind::Overlay { Value::TRUE } else { Value::NIL }
 }}
 
 defsubr! { name = "buffer-live-p", gnu = "buffer.c:415", effect = Reads,
-fn buffer_live_p(cx, object: Value) {
-    Ok(if cx.buffer_state(object).is_some_and(|b| b.live) { Value::TRUE } else { Value::NIL })
+fn buffer_live_p(cx, object: Value) -> Value {
+    if cx.buffer_state(object).is_some_and(|b| b.live) { Value::TRUE } else { Value::NIL }
 }}
 
 
@@ -45,9 +45,9 @@ fn romacs_indirect_buffers(cx, buffer: Value) {
     Ok(cx.indirect_buffers(buffer))
 }}
 
-/// GNU Fbarf_if_buffer_read_only (buffer.c:2465): signal `buffer-read-only'
-/// in a read-only current buffer, unless `inhibit-read-only' is set or the
-/// text at POSITION (point when nil) has an `inhibit-read-only' property.
+/// GNU `Fbarf_if_buffer_read_only` (buffer.c:2465): signal `buffer-read-only`
+/// in a read-only current buffer, unless `inhibit-read-only` is set or the
+/// text at POSITION (point when nil) has an `inhibit-read-only` property.
 pub(crate) fn barf_if_read_only(cx: &mut crate::prim::leaf::Leaf<'_>, position: Value) -> std::result::Result<(), crate::prim::Fault> {
     use crate::prim::Fault;
     let position = if position == Value::NIL {

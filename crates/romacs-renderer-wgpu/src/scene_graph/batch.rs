@@ -4,13 +4,13 @@
 //! paint order is kept exactly.
 
 use super::draw::Source;
-use crate::vertex::{RectVertex, RoundedRectVertex};
+use crate::vertex::{RectVertex, RoundedRectVertex, draw_count};
 use std::ops::Range;
 
 /// Device-pixel scissor `[x, y, width, height]`, never empty.
 pub(super) type Scissor = [u32; 4];
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Pipe {
     /// SDF rect terms from `rects`.
     Rect,
@@ -18,16 +18,6 @@ pub(super) enum Pipe {
     Sample(Source),
     /// Indexed path triangles from `fills`.
     Fill,
-}
-
-impl Pipe {
-    fn same_draw(self, other: Self) -> bool {
-        match (self, other) {
-            (Pipe::Rect, Pipe::Rect) | (Pipe::Fill, Pipe::Fill) => true,
-            (Pipe::Sample(a), Pipe::Sample(b)) => a == b,
-            _ => false,
-        }
-    }
 }
 
 #[derive(Clone, Debug)]
@@ -53,14 +43,14 @@ impl Batch {
         scissor: Scissor,
         quads: Vec<RoundedRectVertex>,
     ) {
-        let start = self.rects.len() as u32;
+        let start = draw_count(&self.rects);
         self.rects.extend(quads);
-        self.push(pipe, scissor, start..self.rects.len() as u32);
+        self.push(pipe, scissor, start..draw_count(&self.rects));
     }
 
     /// Record the indices appended to `fill_indices` since `start`.
     pub(crate) fn push_fill(&mut self, scissor: Scissor, start: u32) {
-        self.push(Pipe::Fill, scissor, start..self.fill_indices.len() as u32);
+        self.push(Pipe::Fill, scissor, start..draw_count(&self.fill_indices));
     }
 
     fn push(&mut self, pipe: Pipe, scissor: Scissor, range: Range<u32>) {
@@ -68,7 +58,7 @@ impl Batch {
             return;
         }
         if let Some(last) = self.cmds.last_mut()
-            && last.pipe.same_draw(pipe)
+            && last.pipe == pipe
             && last.scissor == scissor
             && last.range.end == range.start
         {

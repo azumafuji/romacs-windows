@@ -104,5 +104,5 @@ fn boundary_fixnums_and_rejected_transport() {
     assert!(Fixed::integer(1i64 << 61).is_err());
     assert!(Fixed::integer(-(1i64 << 61) - 1).is_err());
     assert!(Form::from_json(json!({"not": "a form"})).is_err());
-    assert!(matches!(Form::from_json(json!(1.5)).unwrap(), Form::Float(n) if n == 1.5));
+    assert!(matches!(Form::from_json(json!(1.5)).unwrap(), Form::Float(1.5)));
 }

@@ -2,7 +2,7 @@
 //! bounded pool here, and the scene pass's per-target timings on the same
 //! [`TimestampQueries`], independent of the optional video crate.
 //!
-//! GPU ticks are NOT CLOCK_MONOTONIC. Emit a duration and the raw ticks in a
+//! GPU ticks are NOT `CLOCK_MONOTONIC`. Emit a duration and the raw ticks in a
 //! separately labelled structured log; never forge local-clock stage stamps.
 use romacs_display_protocol::{PresentationId, present_trace};
 use std::sync::mpsc::{self, Receiver, SyncSender};
@@ -170,6 +170,12 @@ impl RootGpuTimer {
 }
 
 /// Nanoseconds between two GPU ticks, when the pair and period are sane.
+#[expect(
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "GPU tick periods are fractional nanoseconds. Round the checked, finite nonnegative duration once."
+)]
 pub(crate) fn duration_ns(start: u64, end: u64, period_ns: f32) -> Option<u64> {
     let duration = end.checked_sub(start)? as f64 * f64::from(period_ns);
     (period_ns > 0.0 && duration.is_finite() && duration < u64::MAX as f64)
@@ -186,5 +192,8 @@ mod tests {
         assert_eq!(duration_ns(125, 100, 2.0), None);
         assert_eq!(duration_ns(0, 1, f32::NAN), None);
         assert_eq!(duration_ns(0, 1, 0.0), None);
+        assert_eq!(duration_ns(0, 1, f32::INFINITY), None);
+        assert_eq!(duration_ns(0, u64::MAX, 2.0), None);
+        assert_eq!(duration_ns(u64::MAX - 3, u64::MAX, 0.5), Some(2));
     }
 }

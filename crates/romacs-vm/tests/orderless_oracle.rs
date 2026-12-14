@@ -1,12 +1,13 @@
 //! lisp/completion/romacs-orderless.el against orderless itself: pinned GNU loads
 //! orderless.el e271a8e (tests/fixtures/orderless-e271a8e) and Romacs its
 //! native port, and the same program must print the same, case by case:
-//! the candidates `orderless-all-completions' returns, in order, with the
+//! the candidates `orderless-all-completions` returns, in order, with the
 //! faces it highlights them with (eagerly and lazily), what
-//! `orderless-try-completion' and `orderless-compile' return, the cached
+//! `orderless-try-completion` and `orderless-compile` return, the cached
 //! file name table across a change to its directory, and minibuffer.el's
 //! two candidate sorts, which Romacs answers natively.
 use std::path::Path;
+include!("support/eval_printed.rs");
 #[path = "support/gnu_lisp.rs"]
 mod gnu_lisp;
 use gnu_lisp::gnu_lisp;
@@ -117,8 +118,7 @@ fn romacs_orderless_matches_orderless_on_pinned_gnu() {
     let expected = String::from_utf8(output.stdout).unwrap();
     let actual = std::thread::Builder::new().stack_size(256 << 20).spawn(move || {
         let mut vm = gnu_lisp(&["lisp/completion/romacs-orderless.el"]);
-        vm.eval_source(PROGRAM).and_then(|v| v.display())
-            .map(|s| serde_json::from_str::<String>(&s).unwrap_or(s))
+        eval_printed(&mut vm, PROGRAM)
     }).unwrap().join().unwrap().unwrap();
     let (expected, actual): (Vec<&str>, Vec<&str>) = (expected.lines().collect(), actual.lines().collect());
     assert_eq!(expected.len(), actual.len(), "case count");

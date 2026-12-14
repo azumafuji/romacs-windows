@@ -1,5 +1,5 @@
 //! The snapshot-safety contract (`world::safe`): what a world image may
-//! hold is checked by the compiler, field by field (tests/compile_boundaries.rs),
+//! hold is checked by the compiler, field by field (`tests/compile_boundaries.rs`),
 //! and a VM holding a resource of its process is refused at capture.
 use romacs_vm::Vm;
 

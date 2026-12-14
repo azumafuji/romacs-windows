@@ -3,7 +3,7 @@
 //! functions` at (`fontify_next`), and the calls, as `dsafe_call1` makes
 //! them. The functions are Lisp; the walk is not, and holds nothing but
 //! its root frames across them.
-use crate::*;
+use crate::{Result, Value, Vm, gc, prim, threaded};
 use gc::RootFrame;
 use threaded::Escape;
 

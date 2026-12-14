@@ -53,11 +53,11 @@ fn key_served(setup: &str, threads: usize, at: usize) -> Duration {
     let mut vm = big_heap(setup, threads);
     let came = Rc::new(RefCell::new(None));
     vm.set_host_input(Some(Box::new(KeyAt { looks: 0, at, came: came.clone() })));
-    assert!(!vm.collect_garbage_until_key(), "a key at look {at} ends it: {:.30}", setup);
+    assert!(!vm.collect_garbage_until_key(), "a key at look {at} ends it: {setup:.30}");
     let end = romacs_vm::host::thread_cpu_time();
     vm.set_host_input(None);
     let came = came.borrow().expect("it looked");
-    end - came
+    end.checked_sub(came).expect("thread CPU time is monotonic")
 }
 
 /// An idle collection of the heap SETUP leaves, on THREADS threads, from
@@ -73,7 +73,9 @@ fn idle_collection(setup: &str, threads: usize) -> (Duration, Duration, usize) {
     vm.set_host_input(None);
     let mut times = vec![start];
     times.extend(looks.borrow().iter().copied());
-    let gaps: Vec<Duration> = times.windows(2).map(|w| w[1] - w[0]).collect();
+    let gaps: Vec<Duration> = times.windows(2)
+        .map(|w| w[1].checked_sub(w[0]).expect("thread CPU time is monotonic"))
+        .collect();
     let (tail, mark) = gaps.split_last().expect("the record looks");
     (mark.iter().copied().max().unwrap_or_default(), *tail, gaps.len())
 }

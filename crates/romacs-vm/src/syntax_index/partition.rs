@@ -4,7 +4,7 @@
 //! (`materialize`), and each context checks a leaf's end when a scan it
 //! serves reaches that leaf (`ready`), so that what a scan costs the
 //! partition, in work and in memory, stays within what it reads.
-use super::*;
+use super::{EVERY, FANOUT, Node, R, Scanner, SyntaxIndex, Text, position, scan, update};
 
 /// A leaf some context has not checked: where it starts, its characters,
 /// the contexts that have not checked it, whether any found its end
@@ -39,7 +39,7 @@ impl SyntaxIndex {
     }
 
     /// Cut a tree that is still one raw leaf into leaves, every end
-    /// checked for context slot SLOT, in one pass: the leaves `ready' makes
+    /// checked for context slot SLOT, in one pass: the leaves `ready` makes
     /// leaf by leaf, each end moved past a possible split token by at most
     /// a leaf, the characters taken from the leaves after it, or marked
     /// unsafe for SLOT where no safe cut is in range. A quit poll, asked

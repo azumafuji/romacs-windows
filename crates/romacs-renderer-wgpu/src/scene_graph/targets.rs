@@ -6,6 +6,7 @@
 
 use super::SceneError;
 use super::draw::{DrawList, Paint, Source, TargetId};
+use romacs_display_protocol::px;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 pub(crate) const TARGET_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
@@ -60,15 +61,15 @@ pub(super) fn validate(
 }
 
 fn device_size(size: kurbo::Size, scale: f64) -> [u32; 2] {
-    let px = |v: f64| {
+    let edge = |v: f64| {
         let v = (v * scale).ceil();
         if v.is_finite() && v > 0.0 {
-            v.min(f64::from(u32::MAX)) as u32
+            px::extent64(v)
         } else {
             0
         }
     };
-    [px(size.width), px(size.height)]
+    [edge(size.width), edge(size.height)]
 }
 
 pub(super) struct TargetTexture {
@@ -172,8 +173,8 @@ fn create(
     tracing::debug!(target = id.0, ?size, "scene target allocated");
     TargetTexture {
         size,
-        view: texture.create_view(&Default::default()),
-        msaa_view: msaa.create_view(&Default::default()),
+        view: texture.create_view(&wgpu::TextureViewDescriptor::default()),
+        msaa_view: msaa.create_view(&wgpu::TextureViewDescriptor::default()),
         texture,
         uniforms,
         uniform_bind_group,

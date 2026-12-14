@@ -29,7 +29,7 @@ fn prefix_exact_and_duplicate_completion() {
         ),
         (
             r#"(list (try-completion "" nil) (all-completions "" nil) (test-completion "" nil) (try-completion "" '("")))"#,
-            r#"(nil nil nil t)"#,
+            r"(nil nil nil t)",
         ),
         (
             r#"(list (try-completion "a" '(9 (17 . bad) abc (abd . x) "z")) (all-completions "a" '(9 (17 . bad) abc (abd . x) "z")))"#,
@@ -61,7 +61,7 @@ fn predicates_use_original_entries_and_unwind() {
         ),
         (
             r#"(test-completion "a" '("a") (lambda (_) 'accepted))"#,
-            r#"accepted"#,
+            r"accepted",
         ),
         (
             r#"(let ((xs (list "ab" "ac"))) (all-completions "a" xs (lambda (_) (setcdr xs (list "ad")) (garbage-collect) t)))"#,
@@ -73,11 +73,11 @@ fn predicates_use_original_entries_and_unwind() {
         ),
         (
             r#"(list (catch 'done (all-completions "a" '("a") (lambda (_) (throw 'done 7)))) (try-completion "a" '("a")))"#,
-            r#"(7 t)"#,
+            r"(7 t)",
         ),
         (
             r#"(list (condition-case e (all-completions "a" '("a") (lambda (_) (signal 'quit nil))) (quit (car e))) (try-completion "a" '("a")))"#,
-            r#"(quit t)"#,
+            r"(quit t)",
         ),
     ] {
         check(source, expected);
@@ -105,11 +105,11 @@ fn hash_obarray_and_programmed_tables() {
         ),
         (
             r#"(let ((h (make-hash-table :test 'eq))) (puthash 'abc 1 h) (puthash "abc" 2 h) (test-completion "abc" h (lambda (k v) (list k v))))"#,
-            r#"(abc 1)"#,
+            r"(abc 1)",
         ),
         (
             r#"(let* ((h (make-hash-table :test 'equal)) (s (copy-sequence "abc"))) (puthash 'abc 1 h) (puthash s 2 h) (test-completion "abc" h (lambda (k v) (list (eq k s) v))))"#,
-            r#"(t 2)"#,
+            r"(t 2)",
         ),
     ] {
         check(source, expected);
@@ -133,11 +133,11 @@ fn completion_case_regex_and_properties() {
         ),
         (
             r#"(let ((s (propertize "abcd" 'tag t))) (list (eq s (car (all-completions "a" (list s)))) (get-text-property 0 'tag (try-completion "a" (list s)))))"#,
-            r#"(t t)"#,
+            r"(t t)",
         ),
         (
             r#"(let ((completion-regexp-list '(17))) (list (all-completions "z" '("abc")) (condition-case e (all-completions "a" '("abc")) (error e))))"#,
-            r#"(nil (wrong-type-argument stringp 17))"#,
+            r"(nil (wrong-type-argument stringp 17))",
         ),
     ] {
         check(source, expected);
@@ -149,15 +149,15 @@ fn string_comparison_ranges_and_byte_domains() {
     for (source, expected) in [
         (
             r#"(list (compare-strings "abc" nil nil "abc" nil nil) (compare-strings "abc" nil nil "abd" nil nil) (compare-strings "abcd" nil nil "ab" nil nil) (compare-strings "xabc" 1 99 "abc" 0 nil))"#,
-            r#"(t -3 3 t)"#,
+            r"(t -3 3 t)",
         ),
         (
             r#"(list (compare-strings "αβγ" -2 nil "βγ" nil nil) (compare-strings "abc" 1 1 "z" 0 0) (compare-strings "aB" nil nil "Ab" nil nil t))"#,
-            r#"(t t t)"#,
+            r"(t t t)",
         ),
         (
             r#"(list (compare-strings (unibyte-string 255) nil nil "ÿ" nil nil) (compare-strings (unibyte-string 255) nil nil (string #x3fffff) nil nil))"#,
-            r#"(1 t)"#,
+            r"(1 t)",
         ),
         (
             r#"(condition-case e (compare-strings "a" 2 nil "b" nil nil) (error e))"#,
@@ -165,11 +165,11 @@ fn string_comparison_ranges_and_byte_domains() {
         ),
         (
             r#"(condition-case e (compare-strings "a" nil nil 'wrong nil nil) (error e))"#,
-            r#"(wrong-type-argument stringp wrong)"#,
+            r"(wrong-type-argument stringp wrong)",
         ),
         (
             r#"(condition-case e (compare-strings "a" 'wrong nil "b" nil nil) (error e))"#,
-            r#"(wrong-type-argument integerp wrong)"#,
+            r"(wrong-type-argument integerp wrong)",
         ),
     ] {
         check(source, expected);
@@ -181,7 +181,7 @@ fn completion_preserves_native_predicates_names_and_early_results() {
     for (source, expected) in [
         (
             r#"(let ((xs (list "a"))) (setcdr xs xs) (test-completion "a" xs))"#,
-            r#"t"#,
+            r"t",
         ),
         (
             r#"(let ((xs (list "a" "b"))) (setcdr (cdr xs) xs) (try-completion "" xs))"#,
@@ -189,7 +189,7 @@ fn completion_preserves_native_predicates_names_and_early_results() {
         ),
         (
             r#"(let ((s (intern "completion-probe-name"))) (eq (symbol-name s) (car (all-completions "completion-probe" (list s)))))"#,
-            r#"t"#,
+            r"t",
         ),
         (
             r#"(let ((s (intern "completion-probe-mutable"))) (aset (symbol-name s) 0 88) (list (symbol-name s) (all-completions "X" (list s))))"#,
@@ -197,15 +197,15 @@ fn completion_preserves_native_predicates_names_and_early_results() {
         ),
         (
             r#"(eq (symbol-name 'car) (car (all-completions "car" (list 'car))))"#,
-            r#"t"#,
+            r"t",
         ),
         (
             r#"(progn (fset (quote commandp) (lambda (_) t)) (all-completions "" (quote (not-a-command)) (quote commandp)))"#,
-            r#"nil"#,
+            r"nil",
         ),
         (
             r#"(let ((down (make-char-table 'case-table nil)) (up (make-char-table 'case-table nil)) (canon (make-char-table 'case-table nil)) (eqv (make-char-table 'case-table nil))) (set-char-table-extra-slot down 0 up) (set-char-table-extra-slot down 1 canon) (set-char-table-extra-slot down 2 eqv) (set-case-table down) (let ((completion-ignore-case t) (completion-regexp-list (list "A"))) (all-completions "" (list "a"))))"#,
-            r#"nil"#,
+            r"nil",
         ),
         (
             r#"(let ((down (make-char-table 'case-table nil)) (up (make-char-table 'case-table nil)) (canon (make-char-table 'case-table nil)) (eqv (make-char-table 'case-table nil))) (set-char-table-extra-slot down 0 up) (set-char-table-extra-slot down 1 canon) (set-char-table-extra-slot down 2 eqv) (set-case-table down) (progn (aset canon 65 97) (let ((completion-ignore-case t) (completion-regexp-list (list "A"))) (all-completions "" (list "a")))))"#,
@@ -213,15 +213,15 @@ fn completion_preserves_native_predicates_names_and_early_results() {
         ),
         (
             r#"(let ((down (make-char-table 'case-table nil)) (up (make-char-table 'case-table nil)) (canon (make-char-table 'case-table nil)) (eqv (make-char-table 'case-table nil))) (set-char-table-extra-slot down 0 up) (set-char-table-extra-slot down 1 canon) (set-char-table-extra-slot down 2 eqv) (set-case-table down) (compare-strings "A" nil nil "a" nil nil t))"#,
-            r#"-1"#,
+            r"-1",
         ),
         (
             r#"(list (commandp (lambda () (interactive))) (commandp (lambda () nil)) (commandp 'forward-char) (commandp 'car) (commandp [1]) (commandp [1] t) (commandp '(autoload "missing" nil t)))"#,
-            r#"(t nil t nil t nil t)"#,
+            r"(t nil t nil t nil t)",
         ),
         (
             r#"(let ((s (intern "completion-gc-name"))) (symbol-name s) (garbage-collect) (eq (symbol-name s) (car (all-completions "completion-gc" (list s)))))"#,
-            r#"t"#,
+            r"t",
         ),
     ] {
         check(source, expected);
@@ -290,16 +290,16 @@ fn special_symbols_and_unibyte_commands_match_gnu() {
             r#"("nil" "t" ("nil" "t") "nil" nil t t t)"#,
         ),
         (
-            r#"(let ((n (symbol-name nil)) (yes (symbol-name t))) (garbage-collect) (list (eq n (symbol-name nil)) (eq yes (symbol-name t))))"#,
-            r#"(t t)"#,
+            r"(let ((n (symbol-name nil)) (yes (symbol-name t))) (garbage-collect) (list (eq n (symbol-name nil)) (eq yes (symbol-name t))))",
+            r"(t t)",
         ),
         (
             r#"(list (commandp (symbol-name 'abc)) (commandp (string-make-unibyte "abc")) (commandp (string-make-unibyte "abc") t) (all-completions "a" (list (symbol-name 'abc)) 'commandp))"#,
             r#"(t t nil ("abc"))"#,
         ),
         (
-            r#"(progn (fset 'interactive-form (lambda (_) '(interactive))) (list (commandp (make-interpreted-closure nil '(nil) '(t) (symbol-name 'doc) nil)) (commandp (make-interpreted-closure nil '(nil) '(t) (cons (symbol-name 'file) 1) nil))))"#,
-            r#"(nil nil)"#,
+            r"(progn (fset 'interactive-form (lambda (_) '(interactive))) (list (commandp (make-interpreted-closure nil '(nil) '(t) (symbol-name 'doc) nil)) (commandp (make-interpreted-closure nil '(nil) '(t) (cons (symbol-name 'file) 1) nil))))",
+            r"(nil nil)",
         ),
     ] {
         check(source, expected);
@@ -311,11 +311,11 @@ fn explicit_ascii_nil_case_mappings_are_respected() {
     for (source, expected) in [
         (
             r#"(progn (aset (char-table-extra-slot (standard-case-table) 0) 97 nil) (compare-strings "A" nil nil "a" nil nil t))"#,
-            r#"-1"#,
+            r"-1",
         ),
         (
             r#"(progn (aset (char-table-extra-slot (standard-case-table) 1) 65 nil) (let ((completion-ignore-case t) (completion-regexp-list '("A"))) (all-completions "" '("a"))))"#,
-            r#"nil"#,
+            r"nil",
         ),
     ] {
         check(source, expected);

@@ -7,6 +7,7 @@
 //! reports, in order behind the surface pointer events before it and
 //! never waiting on a full queue (`send_in_order`).
 
+use romacs_display_protocol::px;
 use std::collections::HashSet;
 use std::time::Instant;
 
@@ -76,7 +77,7 @@ impl RenderApp {
             .windows
             .values()
             .filter(|window| window.window().is_some())
-            .map(|window| window.scale_factor() as f32)
+            .map(|window| px::narrow(window.scale_factor()))
             .fold(0.0f32, f32::max);
         let mut models = std::mem::take(&mut self.models);
         if let Some(host) = self.model_host() {

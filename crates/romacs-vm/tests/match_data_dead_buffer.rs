@@ -26,12 +26,10 @@ fn match_data_after_buffer_death_returns_detached_markers() {
 
 #[test]
 fn loaders_save_match_data_after_buffer_death() {
-    let scratch = std::env::var_os("TMPDIR")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| {
-            std::path::PathBuf::from(std::env::var_os("HOME").unwrap())
-                .join(".hermes/cache/scratch")
-        });
+    let scratch = std::env::var_os("TMPDIR").map_or_else(
+        || std::path::PathBuf::from(std::env::var_os("HOME").unwrap()).join(".hermes/cache/scratch"),
+        std::path::PathBuf::from,
+    );
     let dir = scratch.join(format!("match-data-loaders-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(

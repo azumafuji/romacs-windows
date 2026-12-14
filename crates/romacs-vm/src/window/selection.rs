@@ -52,7 +52,7 @@ impl Vm {
             self.set_marker_object(st, Value::integer(1)?, buffer)?;
             self.set_window_old_point(v, pos, buffer)?;
             let w = self.window_mut(v)?;
-            (w.hscroll, w.min_hscroll, w.suspend_auto_hscroll) = (0, 0, false);
+            w.viewport.reset_hscroll();
         }
         // window.c:4395, whatever KEEP-MARGINS kept: the old point inserts
         // as the buffer's window points do.
@@ -65,8 +65,7 @@ impl Vm {
         self.show_in_window(v, buffer)?;
         self.note_buffer_shown(buffer)?;
         let w = self.window_mut(v)?;
-        w.end_distance = 0;
-        w.end_valid = false;
+        w.viewport.change_buffer();
         self.display_state.version += 1;
         if !keep {
             self.apply_buffer_window_decorations(v, buffer)?;
@@ -84,7 +83,7 @@ impl Vm {
         let w = self.window_mut(v)?;
         w.left_margin = left;
         w.right_margin = right;
-        if !self.window(v)?.fringes_persistent {
+        if !self.window(v)?.fringes.persistent {
             let value = |vm: &mut Self, name: Known| -> Result<Value> {
                 let slot = vm.known_slot(name);
                 vm.value_in_buffer(slot, buffer)
@@ -187,7 +186,7 @@ impl Windows<'_> {
         let keep = |vm: &mut Vm, list: Value, alist: bool| -> std::result::Result<Value, Fault> {
             let items = vm.list_values(list).map_err(internal)?;
             let kept: Vec<Value> = items.into_iter()
-                .filter(|&item| (if alist { vm.cons_pair(item).map(|(car, _)| car).unwrap_or(item) } else { item }) != buffer)
+                .filter(|&item| (if alist { vm.cons_pair(item).map_or(item, |(car, _)| car) } else { item }) != buffer)
                 .collect();
             Ok(vm.list_value(&kept))
         };
@@ -319,7 +318,7 @@ impl Windows<'_> {
     /// GNU window.c:1278.
     pub(crate) fn window_hscroll(&mut self, window: Value) -> Out {
         let window = self.live(window)?;
-        Self::int(self.get(window)?.hscroll)
+        Self::int(self.get(window)?.viewport.hscroll)
     }
 
     /// GNU window.c:1313.
@@ -332,8 +331,7 @@ impl Windows<'_> {
     fn scroll_to(&mut self, window: Value, n: i64) -> Out {
         let n = n.clamp(0, Value::MAX_FIXNUM);
         let w = self.get_mut(window)?;
-        if w.hscroll != n { w.end_valid = false; }
-        (w.hscroll, w.suspend_auto_hscroll) = (n, true);
+        w.viewport.scroll_to(n);
         self.vm.display_state.version += 1;
         Self::int(n)
     }
@@ -345,16 +343,16 @@ impl Windows<'_> {
             Some(n) => n,
             None => self.window_body_size(window, Value::NIL, true)?.integer_value().unwrap_or(0) - 2,
         };
-        let hscroll = self.get(window)?.hscroll;
+        let hscroll = self.get(window)?.viewport.hscroll;
         let result = self.scroll_to(window, if left { hscroll.saturating_add(columns) } else { hscroll.saturating_sub(columns) })?;
         let w = self.get_mut(window)?;
-        if set_minimum != Value::NIL { w.min_hscroll = w.hscroll; }
+        if set_minimum != Value::NIL { w.viewport.min_hscroll = w.viewport.hscroll; }
         Ok(result)
     }
 
     pub(super) fn minibuf_level(&mut self) -> i64 {
         let slot = self.vm.slot("romacs--minibuf-level");
-        self.vm.variable_value(slot).ok().and_then(|v| v.integer_value()).unwrap_or(0)
+        self.vm.variable_value(slot).ok().and_then(Value::integer_value).unwrap_or(0)
     }
 
     /// minibuf.c:215: find the window showing the innermost prompt's buffer.
@@ -423,7 +421,7 @@ impl Windows<'_> {
         };
         let visible = self.vm.intern("visible");
         let all_frames = if all_frames == Value::NIL {
-            if minibuf != lambda { mini } else { Value::NIL }
+            if minibuf == lambda { Value::NIL } else { mini }
         } else if all_frames == Value::TRUE
             || all_frames == visible
             || all_frames.as_integer() == Ok(0)

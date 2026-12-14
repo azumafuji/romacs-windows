@@ -2,11 +2,8 @@
 
 use std::sync::Arc;
 mod deferred_resource;
-use romacs_display_protocol::frame_glyphs::FringeBitmapData;
-use romacs_display_protocol::types::Color;
-
 use super::image_cache::ImageCache;
-use super::vertex::{RectInstance, RoundedRectVertex, SolidRect};
+mod geometry;
 
 /// The media budget unless `ROMACS_MEDIA_BUDGET_MB` sets one: 256 MiB.
 const DEFAULT_MEDIA_LIMIT: usize = 256 * 1024 * 1024;
@@ -76,7 +73,7 @@ pub struct WgpuRenderer {
     pub(super) models: models::ModelCache,
     /// Document surfaces and their page pictures (document/mod.rs).
     pub(super) documents: documents::DocumentCache,
-    /// Scene placements drawn into surfaces (scene_placements.rs).
+    /// Scene placements drawn into surfaces (`scene_placements.rs`).
     pub(super) scene_placements: scene_placements::ScenePlacements,
     /// Bounded asynchronous timestamp queries for frame-content passes.
     pub(super) root_gpu_timer: crate::root_gpu_timing::RootGpuTimer,
@@ -93,10 +90,10 @@ pub struct WgpuRenderer {
     pub(super) media_limit: usize,
     /// The single owner of every pooled full-frame texture, and the one
     /// ceiling every full-frame texture the render thread owns is measured
-    /// against (snapshot_pool.rs, gpu_budget.rs).
+    /// against (`snapshot_pool.rs`, `gpu_budget.rs`).
     pub(super) snapshots: SnapshotPool,
 
-    /// How cursors are drawn (`romacs-cursor-look-*').
+    /// How cursors are drawn (`romacs-cursor-look-*`).
     pub cursor_look: romacs_display_protocol::CursorLookConfig,
     /// Whether the frame has the focus, which lights its cursor; the
     /// compositor sets it before each frame.
@@ -113,9 +110,16 @@ pub struct WgpuRenderer {
     pub(super) frame_sample: romacs_display_protocol::frame_time::FrameSample,
 }
 
+/// Only fully opaque frames can use the coverage pipelines that bake in
+/// the background. Every translucent value requires compositing.
+fn is_opaque(alpha: f32) -> bool {
+    alpha.eq(&1.0)
+}
+
 impl WgpuRenderer {
     /// An offscreen renderer WIDTH by HEIGHT on DEVICE and QUEUE: no surface,
     /// scale 1. Tests take theirs from `gpu_policy::test_gpu::renderer`.
+    #[must_use]
     pub fn offscreen(device: Arc<wgpu::Device>, queue: Arc<wgpu::Queue>, width: u32, height: u32) -> Self {
         Self::create_renderer_internal(
             device,
@@ -127,13 +131,14 @@ impl WgpuRenderer {
         )
     }
 
-    /// Create a new WgpuRenderer using an existing device and queue.
+    /// Create a new `WgpuRenderer` using an existing device and queue.
     ///
     /// This is useful when you need to share the wgpu device with other components,
     /// such as when surfaces are created with a specific device.
     ///
     /// The `surface_format` parameter specifies the texture format for render pipelines.
     /// This must match the format of the surface being rendered to.
+    #[must_use]
     pub fn with_device(
         device: Arc<wgpu::Device>,
         queue: Arc<wgpu::Queue>,
@@ -158,7 +163,7 @@ impl WgpuRenderer {
     /// and `with_device`.
     ///
     /// The `surface_format` parameter specifies the texture format for render pipelines.
-    /// If None, defaults to Bgra8UnormSrgb.
+    /// If None, defaults to `Bgra8UnormSrgb`.
     fn create_renderer_internal(
         device: Arc<wgpu::Device>,
         queue: Arc<wgpu::Queue>,
@@ -196,14 +201,14 @@ impl WgpuRenderer {
             surface_format: target_format,
             pipelines: Arc::new(kit.pipelines()),
             draw_parameters: draw::DrawParameterCache::new(bind_group_layout),
-            submissions: Default::default(),
-            caches: RenderCaches { image: image_cache, surface: shader_surface_cache, mark_masks: Default::default() },
+            submissions: frame_submission::FrameSubmissions::default(),
+            caches: RenderCaches { image: image_cache, surface: shader_surface_cache, mark_masks: std::collections::VecDeque::default() },
             root_gpu_timer,
             pane_quads: 0,
             arenas: VertexArenas::new(),
             models: models::ModelCache::new(),
             documents: documents::DocumentCache::default(),
-            scene_placements: Default::default(),
+            scene_placements: scene_placements::ScenePlacements::default(),
             media_limit: DEFAULT_MEDIA_LIMIT,
             snapshots: SnapshotPool::new(GpuBudget::new()),
             width,
@@ -266,196 +271,6 @@ impl WgpuRenderer {
         self.frame_sample = sample;
     }
 
-    /// Add a rectangle to VERTICES: six list vertices or one instance.
-    fn add_rect<R: SolidRect>(&self, vertices: &mut Vec<R>, x: f32, y: f32, width: f32, height: f32, color: &Color) {
-        R::push_solid(vertices, [x, y, x + width, y + height], [color.r, color.g, color.b, color.a]);
-    }
-
-    /// Render a monochrome fringe bitmap into a window's fringe column.
-    ///
-    /// Bits become quads (no texture/atlas): each set
-    /// bit becomes a `scale`-sized foreground quad, with horizontal runs merged.
-    /// `scale` is one logical pixel (`1.0`); the logical→physical projection in
-    /// the rect pipeline then scales it by the device pixel ratio, so arrows are
-    /// full-size on hidpi without any per-bit `* scale_factor`.
-    ///
-    /// Bits are MSB-aligned `u16` (column `b` of row `r` is set when
-    /// `(bits[r] >> (15 - b)) & 1 == 1`). `column_x`/`row_y` are the fringe
-    /// column's top-left in logical (offset-applied) frame coordinates; the
-    /// bitmap is centered horizontally and aligned vertically per `align`
-    /// (0 = center, 1 = top, 2 = bottom).
-    #[allow(clippy::too_many_arguments)]
-    fn render_fringe_bitmap(
-        &self,
-        vertices: &mut Vec<RectInstance>,
-        column_x: f32,
-        row_y: f32,
-        column_width: f32,
-        row_height: f32,
-        fg: &Color,
-        bitmap: &FringeBitmapData,
-    ) {
-        if bitmap.width == 0 || bitmap.height == 0 || bitmap.bits.is_empty() {
-            return;
-        }
-        let scale = 1.0_f32;
-        let bmp_w = bitmap.width as f32 * scale;
-        let period = bitmap.period as usize;
-        // A periodic bitmap (e.g. `empty-line`, period 3) tiles its `period`-row
-        // motif down the FULL row height — GNU `draw_fringe_bitmap_1` keys the
-        // start row off the row's frame y (`p.dh = p.y % period`) so the dashed
-        // pattern stays on a single global grid across every empty row, then
-        // draws `height - dh` rows clipped to the row.  A non-periodic bitmap is
-        // a fixed-height glyph aligned within the row.
-        let bmp_h = if period > 0 {
-            row_height
-        } else {
-            bitmap.height as f32 * scale
-        };
-
-        // Horizontal: center the bitmap in the fringe column (GNU left-justifies
-        // standard bitmaps, but centering reads well for magit's narrow arrows
-        // and never clips when width <= column_width).
-        let x_off = ((column_width - bmp_w) * 0.5).max(0.0);
-        // Vertical alignment within the row. Periodic bitmaps always tile from
-        // the row top (GNU stores them ALIGN_BITMAP_TOP); the phase below keeps
-        // them aligned to the global grid.
-        let y_off = if period > 0 {
-            0.0
-        } else {
-            match bitmap.align {
-                1 => 0.0,                                   // TOP
-                2 => (row_height - bmp_h).max(0.0),         // BOTTOM
-                _ => ((row_height - bmp_h) * 0.5).max(0.0), // CENTER
-            }
-        };
-        let origin_x = column_x + x_off;
-        let origin_y = row_y + y_off;
-
-        // GNU's per-row phase: `dh = y % period`. We key off the row's logical
-        // frame y so consecutive empty rows continue the same dotted grid.
-        let phase = if period > 0 {
-            (row_y.max(0.0).round() as i64).rem_euclid(period as i64) as usize
-        } else {
-            0
-        };
-
-        let width_bits = bitmap.width.min(16) as u32;
-        let bitmap_rows = bitmap.bits.len();
-        // Number of device rows to draw: clipped to the row height, and never
-        // past the stored bitmap (a non-periodic bitmap draws its own height).
-        let device_rows = if period > 0 {
-            bmp_h.max(0.0).round() as usize
-        } else {
-            bitmap_rows
-        };
-        for dr in 0..device_rows {
-            let py = origin_y + dr as f32 * scale;
-            if py >= row_y + row_height {
-                break;
-            }
-            // Which stored bitmap row to sample. Periodic bitmaps wrap modulo
-            // `period`, phase-shifted so the grid is continuous across rows; a
-            // non-periodic bitmap maps device row -> bitmap row 1:1.
-            let bitmap_row = if period > 0 {
-                (phase + dr) % period
-            } else {
-                dr
-            };
-            let Some(&row_bits) = bitmap.bits.get(bitmap_row) else {
-                continue;
-            };
-            let mut b = 0u32;
-            while b < width_bits {
-                let set = (row_bits >> (15 - b)) & 1 != 0;
-                if !set {
-                    b += 1;
-                    continue;
-                }
-                let run_start = b;
-                b += 1;
-                while b < width_bits && (row_bits >> (15 - b)) & 1 != 0 {
-                    b += 1;
-                }
-                let run_len = (b - run_start) as f32;
-                self.add_rect(
-                    vertices,
-                    origin_x + run_start as f32 * scale,
-                    py,
-                    run_len * scale,
-                    scale,
-                    fg,
-                );
-            }
-        }
-    }
-
-    /// Emit a solid rounded rectangle as one oversized quad.
-    fn add_rounded_rect(
-        &self,
-        vertices: &mut Vec<RoundedRectVertex>,
-        x: f32,
-        y: f32,
-        width: f32,
-        height: f32,
-        border_width: f32,
-        corner_radius: f32,
-        color: &Color,
-    ) {
-        self.push_rounded_rect(vertices, (x, y, width, height), border_width, corner_radius, color, (0, 1.0));
-    }
-
-    /// Emit a rounded box drawn in style STYLE_ID at SPEED (the shader's
-    /// shadow sigma or glow reach; `rounded_rect.wgsl`).
-    pub(super) fn add_rounded_rect_styled(
-        &self,
-        vertices: &mut Vec<RoundedRectVertex>,
-        rect: (f32, f32, f32, f32),
-        corner_radius: f32,
-        color: &Color,
-        style_id: u32,
-        speed: f32,
-    ) {
-        self.push_rounded_rect(vertices, rect, 0.0, corner_radius, color, (style_id, speed));
-    }
-
-    /// The quad of one rounded box, padded for the falloff its style draws
-    /// past the box.
-    fn push_rounded_rect(
-        &self,
-        vertices: &mut Vec<RoundedRectVertex>,
-        (x, y, width, height): (f32, f32, f32, f32),
-        border_width: f32,
-        corner_radius: f32,
-        color: &Color,
-        (style_id, speed): (u32, f32),
-    ) {
-        let padding = match style_id {
-            11 => speed * 3.0 + 1.0, // shadow: three sigma
-            12 => speed + 1.0,       // glow: its reach
-            _ => 1.0,
-        };
-        let (x0, y0) = (x - padding, y - padding);
-        let (x1, y1) = (x + width + padding, y + height + padding);
-        let v = |px: f32, py: f32| RoundedRectVertex {
-            position: [px, py],
-            color: [color.r, color.g, color.b, color.a],
-            rect_min: [x, y],
-            rect_max: [x + width, y + height],
-            params: [border_width, corner_radius],
-            style_params: [style_id as f32, speed, 0.0, 0.0],
-            color2: [0.0; 4],
-        };
-
-        // Two triangles forming the quad
-        vertices.push(v(x0, y0));
-        vertices.push(v(x1, y0));
-        vertices.push(v(x0, y1));
-        vertices.push(v(x1, y0));
-        vertices.push(v(x1, y1));
-        vertices.push(v(x0, y1));
-    }
-
     /// Get the wgpu device.
     pub fn device(&self) -> &Arc<wgpu::Device> {
         &self.device
@@ -510,6 +325,9 @@ impl WgpuRenderer {
     /// This is the only way to allocate one. A raw `create_texture` helper
     /// beside it would be a hole in the accounting, which is what
     /// `create_offscreen_texture` used to be.
+    ///
+    /// # Errors
+    /// Returns the budget refusal if the pool cannot reserve the texture.
     pub fn acquire_snapshot(
         &mut self,
         size: SnapshotSize,
@@ -546,7 +364,7 @@ impl WgpuRenderer {
             .forget_frame_window(frame_window);
     }
 
-    /// Create a bind group for a texture view (usable with image_pipeline)
+    /// Create a bind group for a texture view (usable with `image_pipeline`)
     pub fn create_texture_bind_group(&self, view: &wgpu::TextureView) -> wgpu::BindGroup {
         self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("Offscreen Bind Group"),

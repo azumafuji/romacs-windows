@@ -326,7 +326,7 @@ fn test_fastmap_matches_direct_oracle_and_skips_positions() {
     ];
     for FastmapCase(pattern, case_fold, suffixes) in cases {
         let compiled = regex_compile(pattern, false, case_fold).expect("compile");
-        assert!(compiled.fastmap_accurate && !compiled.can_be_null, "{pattern:?}");
+        assert!(compiled.can_skip(), "{pattern:?}");
         for byte in 0u8..128 {
             let oracle = suffixes.iter().any(|suffix| {
                 let probe = [&[byte][..], suffix].concat();

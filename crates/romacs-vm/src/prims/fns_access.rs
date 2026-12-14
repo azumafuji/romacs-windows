@@ -1,5 +1,5 @@
 //! GNU fns.c sequence access.
-use super::*;
+use super::{Fault, Value};
 use crate::prim::leaf::Kind;
 
 // GNU Felt accepts ARRAYP, which excludes records and byte-code objects even
@@ -26,7 +26,7 @@ fn elt(cx, sequence: Value, index: Value) {
     }
     let n = usize::try_from(n).map_err(|_| Fault::Range(sequence, index))?;
     if kind == Kind::BoolVector {
-        return cx.bool_vector(sequence)?.get(n)
+        return cx.bool_vector_ref(sequence)?.get(n)
             .map(|b| if b { Value::TRUE } else { Value::NIL })
             .ok_or_else(|| Fault::Range(sequence, index));
     }
@@ -34,5 +34,5 @@ fn elt(cx, sequence: Value, index: Value) {
         return cx.vector_get(sequence, index);
     }
     let code = cx.string_char(sequence, n)?.ok_or_else(|| Fault::Range(sequence, index))?;
-    Ok(Value::integer(i64::from(code)).unwrap())
+    Ok(Value::integer(code).unwrap())
 }}

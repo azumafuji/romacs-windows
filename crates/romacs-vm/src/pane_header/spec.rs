@@ -56,6 +56,10 @@ pub(super) enum BarItem {
     Var { name: String, slot: usize, face: Option<String>, pill: Option<String>, pill_text: Option<String>, priority: Option<i64> },
 }
 
+pub(super) fn has_builtin(spec: &[BarItem], which: Builtin) -> bool {
+    spec.iter().any(|item| matches!(item, BarItem::Builtin(b, _) if *b == which))
+}
+
 impl BarItem {
     /// Whether it shows the frame's state rather than its window's: only
     /// one pane header (the host) shows it.
@@ -80,7 +84,7 @@ impl Vm {
             state.spec.extend([Builtin::Tab, Builtin::RightAlign, Builtin::HeaderLine].map(|b| BarItem::Builtin(b, None)));
         }
         let mut cur = list;
-        while let Ok((head, tail)) = self.cons_pair(cur) {
+        while let Some((head, tail)) = self.cons_pair_if(cur) {
             if let Some(item) = self.parse_bar_item(head)? { state.spec.push(item); }
             cur = tail;
         }
@@ -104,12 +108,12 @@ impl Vm {
     fn parse_bar_item(&mut self, val: Value) -> Result<Option<BarItem>> {
         if let Some(name) = self.sym_str(val) { return Ok(builtin(name).map(|b| BarItem::Builtin(b, None))); }
         if matches!(self.object_if(val), Some(Object::String(_))) { return Ok(Some(BarItem::Literal(String::from_utf8_lossy(&self.string_bytes(val)?).into_owned()))); }
-        let Ok((head, mut rest)) = self.cons_pair(val) else { return Ok(None) };
+        let Some((head, mut rest)) = self.cons_pair_if(val) else { return Ok(None) };
         let Some(name) = self.sym_str(head).map(str::to_owned) else { return Ok(None) };
         let (mut var_slot, mut is_fn, mut face, mut pill, mut pill_text, mut priority) = (None, false, None, None, None, None);
-        while let Ok((k, after_k)) = self.cons_pair(rest) && let Ok((v, next)) = self.cons_pair(after_k) {
+        while let Some((k, after_k)) = self.cons_pair_if(rest) && let Some((v, next)) = self.cons_pair_if(after_k) {
             let sym = self.sym_str(v).filter(|&s| s != "nil").map(str::to_owned);
-            match self.sym_str(k).map(str::to_owned).as_deref() {
+            match self.sym_str(k) {
                 Some(":var") => if let Some(s) = sym { var_slot = Some(self.slot(&s)); },
                 Some(":function") => is_fn = true, Some(":face") => face = sym, Some(":pill") => pill = sym,
                 Some(":pill-text") => pill_text = sym, Some(":priority") => priority = v.integer_value(), _ => {}
@@ -124,16 +128,16 @@ impl Vm {
         })
     }
 
-    pub(super) fn sync_bar_icons(&mut self, state: &mut BarState) -> Result<()> {
+    pub(super) fn sync_bar_icons(&mut self, state: &mut BarState) {
         let key = self.known_var(Known::RomacsPaneHeaderIconEpoch).0;
-        if state.icon_epoch == key { return Ok(()); }
+        if state.icon_epoch == key { return; }
         state.icons = Default::default();
         let vec_v = self.known_var(Known::RomacsPaneHeaderIcons);
         if let Some(Object::Vector(v)) = self.object_if(vec_v) {
-            let elems: Vec<Value> = v.iter().take(7).copied().collect();
-            for (slot, val) in state.icons.iter_mut().zip(elems) { if let Some(s) = self.str_view(val) { *slot = String::from_utf8_lossy(s.bytes()).into_owned(); } }
+            for (icon, &value) in state.icons.iter_mut().zip(v) {
+                if let Some(s) = self.str_view(value) { *icon = String::from_utf8_lossy(s.bytes()).into_owned(); }
+            }
         }
         state.icon_epoch = key;
-        Ok(())
     }
 }

@@ -1,10 +1,10 @@
 //! electric-pair's balance check on an opener typed into a large Elisp
-//! buffer, in the real `emacs-lisp-mode' with `elisp-mode-syntax-propertize'
+//! buffer, in the real `emacs-lisp-mode` with `elisp-mode-syntax-propertize`
 //! (MEASURE.md F1, keys-el-default): the edit leaves the propertize
 //! frontier at the edit, and electric-pair scans forward from each
 //! enclosing opener in turn. The text each key leaves is pinned GNU's; and
 //! once the first key's scans have read and propertized the text, the
-//! second key's scans fold over it, which `romacs-syntax-summaries-stats'
+//! second key's scans fold over it, which `romacs-syntax-summaries-stats`
 //! counts.
 #[path = "support/installed.rs"]
 mod installed;
@@ -63,8 +63,8 @@ fn electric_pair_scans_fold_what_the_first_key_propertized() {
     let _ = std::fs::remove_dir_all(&root);
     assert_eq!(expected.0, Some(0), "GNU: {}", expected.2);
     assert_eq!(actual.0, Some(0), "Romacs: {}", actual.2);
-    let line = |out: &str, head: &str| out.lines().find(|line| line.starts_with(head)).map(str::to_owned)
-        .unwrap_or_else(|| panic!("no {head} line in {out}"));
+    let line = |out: &str, head: &str| out.lines().find(|line| line.starts_with(head))
+        .map_or_else(|| panic!("no {head} line in {out}"), str::to_owned);
     assert_eq!(line(&actual.1, "(value"), line(&expected.1, "(value"), "the first key's result");
     assert_eq!(line(&actual.1, "(again"), line(&expected.1, "(again"), "the second key's result");
     let folded = actual.1.lines().find(|line| line.starts_with("(folded")).expect("a count line");

@@ -29,7 +29,7 @@ pub struct FrameGlyphBuffer {
     pub width: f32,
     pub height: f32,
 
-    /// Default character cell dimensions (from FRAME_COLUMN_WIDTH / FRAME_LINE_HEIGHT)
+    /// Default character cell dimensions (from `FRAME_COLUMN_WIDTH` / `FRAME_LINE_HEIGHT`)
     pub char_width: f32,
     pub char_height: f32,
     /// Default font pixel size (from FRAME_FONT(f)->pixel_size)
@@ -83,8 +83,8 @@ pub struct FrameGlyphBuffer {
     /// so the IME's anchor (cursor area) and composition (preedit) stand.
     pub cursor_blinked_off: bool,
 
-    /// Full face data: face_id -> Face (includes box, underline, etc.)
-    /// Rebuilt from scratch each frame by apply_face() in the layout engine.
+    /// Full face data: `face_id` -> Face (includes box, underline, etc.)
+    /// Rebuilt from scratch each frame by `apply_face()` in the layout engine.
     pub faces: FrameFaceMap,
 
     /// Native catalog generation paired with `faces` and `fonts`.

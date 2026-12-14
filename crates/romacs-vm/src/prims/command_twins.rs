@@ -1,9 +1,9 @@
 //! Native twins of commands GNU writes in Lisp: subrs under the commands'
 //! names that the command loop calls in place of their Lisp while that
-//! Lisp is the world's own (command_loop/dispatch.rs `native'). A twin
+//! Lisp is the world's own (`command_loop/dispatch.rs` `native`). A twin
 //! does the common case itself and hands any other to the command's own
-//! Lisp (`lisp_body'), so each case does what the Lisp does.
-use super::*;
+//! Lisp (`lisp_body`), so each case does what the Lisp does.
+use super::{Fault, Leaf, Next, Step, Value};
 use crate::known::Known;
 
 /// COMMAND's own Lisp called on ARGS, its answer the twin's: for a case the
@@ -15,17 +15,15 @@ pub(super) fn lisp_body(cx: &mut Leaf<'_>, command: Known, args: Vec<Value>) -> 
     if function == Value::NIL || crate::prim::name(function).is_some() {
         return Err(Fault::Signal(cx.intern("void-function"), cx.cons(symbol, Value::NIL)));
     }
-    Ok(Step::Call { f: function, args, then: answered, saved: vec![] })
+    Ok(Step::Call { f: function, args, then: super::RETURNED, saved: vec![] })
 }
-
-pub(super) fn answered(_: &mut Leaf<'_>, value: Value, _: &[Value]) -> Next { Ok(Step::Done(value)) }
 
 /// The function named NAME called on ARGS, its answer the caller's: for a
 /// case a primitive's index leaves to GNU's walk.
 #[expect(clippy::unnecessary_wraps, reason = "a primitive's body answers a Next")]
 pub(super) fn handed_to(cx: &mut Leaf<'_>, name: &str, args: &[Value]) -> Next {
     let (f, args) = (cx.intern(name), cx.step_vec(args));
-    Ok(Step::Call { f, args, then: answered, saved: Vec::new() })
+    Ok(Step::Call { f, args, then: super::RETURNED, saved: Vec::new() })
 }
 
 /// Whether variable K is nil or void.
@@ -37,8 +35,8 @@ pub(super) fn nil(cx: &mut Leaf<'_>, k: Known) -> std::result::Result<bool, Faul
 // its Lisp (command_loop/dispatch.rs `native'), or nil: for tests and for
 // telling which commands run natively.
 defsubr! { name = "romacs--native-command", gnu = "romacs:command-loop", effect = Reads,
-fn native_command(cx, command: Value) {
-    Ok(cx.native_command(command))
+fn native_command(cx, command: Value) -> Value {
+    cx.native_command(command)
 }}
 
 // simple.el `keyboard-quit': with no active mark, no keyboard macro being
@@ -48,7 +46,7 @@ fn native_command(cx, command: Value) {
 // or advised) and signals `quit', and so does this, calling those two by
 // name; else it is the Lisp.
 defsubr! { name = "keyboard-quit", gnu = "simple.el:9826", effect = Global,
-fn keyboard_quit(cx) -> Step {
+fn keyboard_quit(cx) -> Next {
     let quiet = nil(cx, Known::MarkActive)? && nil(cx, Known::DefiningKbdMacro)?
         && nil(cx, Known::CompletionInRegionMode)? && nil(cx, Known::DebugOnQuit)?
         && cx.known_unwatched(Known::SavedRegionSelection);

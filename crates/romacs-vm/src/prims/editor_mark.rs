@@ -1,4 +1,4 @@
-use super::*;
+use super::Value;
 
 defsubr! { name = "mark-marker", gnu = "editfns.c:265", effect = Global,
 fn mark_marker(cx) { cx.editor_mark_marker() }}

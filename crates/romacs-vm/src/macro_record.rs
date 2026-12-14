@@ -612,7 +612,7 @@ impl Vm {
             }
             let walk = walk.get_or_insert_with(|| Walk::new(self.functions.len()));
             frontier = self.slots.iter().enumerate()
-                .filter(|&(m, cell)| !self.macros_inhibited && cell.is_macro && !joined.contains(&m))
+                .filter(|&(m, cell)| !self.macros_inhibited && cell.is_macro() && !joined.contains(&m))
                 .filter(|&(_, cell)| self.reaches(cell.function, &stale, walk))
                 .map(|(m, cell)| (m, Some(cell.version)))
                 .collect();

@@ -65,7 +65,7 @@ pub(super) struct StartingApp {
     phase: Phase,
     can_create_surfaces: bool,
     outcome: Rc<RefCell<Outcome>>,
-    /// The running app's shutdown cause, once it has one (`run').
+    /// The running app's shutdown cause, once it has one (`run`).
     ended: Rc<std::cell::Cell<Option<super::RenderShutdownReason>>>,
 }
 

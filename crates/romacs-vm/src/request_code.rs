@@ -1,5 +1,5 @@
 //! Request-owned code uses stable slots. Explicit compile handles remain pinned.
-use super::*;
+use super::{Arc, Binding, Form, Function, HashSet, LocalSpecials, Name, NameMap, Node, Op, Result, Value, Vm};
 
 #[derive(Default, romacs_snapshot::Snapshot)]
 pub(super) struct RequestCode {
@@ -11,17 +11,17 @@ pub(super) struct RequestCode {
     compiling: bool,
     compiled: Vec<usize>,
     /// Request functions that may have become garbage since the last
-    /// collection, which only a collection can retire (`counted').
+    /// collection, which only a collection can retire (`counted`).
     pub(super) since_collection: usize,
-    /// By function, whether it counts in `since_collection'. An install
+    /// By function, whether it counts in `since_collection`. An install
     /// counts until its entry is released as its request returns
-    /// (`release_request_entry') or it becomes a definition (with the
+    /// (`release_request_entry`) or it becomes a definition (with the
     /// closures its code makes), which its symbol keeps live; a lazily held
     /// body never counts, being live with its function. A definition
-    /// another one replaces counts again (`charge_definition').
+    /// another one replaces counts again (`charge_definition`).
     counted: Vec<bool>,
     /// Request entries released by a continuation of the engine that ran
-    /// them (Lisp's `eval'), freed by that engine at its next step
+    /// them (Lisp's `eval`), freed by that engine at its next step
     /// (`threaded::release_requests`), which drops its own lowering first.
     pub(super) released: Vec<usize>,
 }
@@ -73,7 +73,7 @@ impl Vm {
         id
     }
     /// Request function ID may be garbage at the next collection: it counts
-    /// toward the one `finish_request' makes for code.
+    /// toward the one `finish_request` makes for code.
     fn count_code(&mut self, id: usize) {
         let code = &mut self.request_code;
         if code.live[id] && !code.permanent[id] && !std::mem::replace(&mut code.counted[id], true) {
@@ -141,7 +141,7 @@ impl Vm {
         }
     }
     /// The request function a function cell's VALUE runs: a private closure's,
-    /// also as a macro's `(macro . CLOSURE)'.
+    /// also as a macro's `(macro . CLOSURE)`.
     fn cell_code(&self, value: Value) -> Option<usize> {
         let value = match self.cons_pair_if(value) {
             Some((head, tail)) if head == Value::reference(self.names.get("macro").copied()? + 1, 7) => tail,
@@ -316,8 +316,8 @@ impl Vm {
     }
 
     /// Evaluate FORM, a datum evaluated again and again (a mode-line
-    /// `:eval'), through its cached code (`cached_datum'). One with no
-    /// structural key is compiled for this use alone, as `eval_form_raw'.
+    /// `:eval`), through its cached code (`cached_datum`). One with no
+    /// structural key is compiled for this use alone, as `eval_form_raw`.
     pub(crate) fn eval_datum_raw(&mut self, form: &Form) -> Result<Value> {
         // REENTRY(cached_datum, held): an open compiler builder holds collection
         match self.cached_datum(form) {
@@ -367,7 +367,7 @@ impl Vm {
                 Err(_) => self.collect(&mut []),
             }
             // A nested request's caller polls soon for what this left.
-            if self.mutator.eval_depth > 0 && self.aftermath_pending() { self.request_poll(); }
+            if self.mutator.eval_depth > 0 && self.aftermath_pending() { self.allocation.request_poll(); }
         }
         // An embedder's request ends here: a safe point for what collections
         // left pending, its result rooted (VM2-GC-FINALIZER). The run's
@@ -456,6 +456,7 @@ thread_local! {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::threaded;
     fn form(text: &str) -> Form {
         Form::from_json(serde_json::from_str(text).unwrap()).unwrap()
     }
@@ -474,26 +475,25 @@ mod tests {
         let mut vm = Vm::new();
         vm.eval_form_raw(&form(r#"["+",1,2]"#)).unwrap();
         let id = vm.request_code.live.iter().position(|live| !live).unwrap();
-        assert_eq!(vm.execute_raw(id).unwrap_err().to_string(), "invalid function");
+        assert_eq!(vm.execute_raw(id).unwrap_err(), "invalid function");
         assert_eq!(
-            vm.execute_rooted(id, &mut []).unwrap_err().to_string(),
+            vm.execute_rooted(id, &mut []).unwrap_err(),
             "invalid function"
         );
         assert_eq!(
             threaded::execute_args(&mut vm, id, &[])
-                .unwrap_err()
-                .to_string(),
+                .unwrap_err(),
             "invalid function"
         );
-        assert_eq!(vm.dump_ir(id).unwrap_err().to_string(), "invalid function");
+        assert_eq!(vm.dump_ir(id).unwrap_err(), "invalid function");
         assert_eq!(
-            vm.execute_raw(usize::MAX).unwrap_err().to_string(),
+            vm.execute_raw(usize::MAX).unwrap_err(),
             "invalid function"
         );
         let live = vm.compile(&form(r#"["+",20,22]"#)).unwrap();
         assert_eq!(vm.execute_raw(live).unwrap().as_integer().unwrap(), 42);
     }
-    /// A mode-line `:eval' form compiles once, not at every redisplay, and
+    /// A mode-line `:eval` form compiles once, not at every redisplay, and
     /// again only when a macro it expanded is redefined.
     #[test]
     fn repeated_mode_line_eval_forms_compile_once() {
@@ -564,11 +564,12 @@ mod tests {
     /// retire, and its function slots grow by the definitions only.
     #[test]
     fn a_load_counts_no_code_toward_a_collection() {
+        use std::fmt::Write;
         let path = std::env::temp_dir().join(format!("romacs-load-count-{}.el", std::process::id()));
         let mut text = String::new();
         for i in 0..400 {
-            text.push_str(&format!("(defvar load-count-v{i} (list {i}))\n(put 'load-count-v{i} 'probe (list {i} {i}))\n"));
-            text.push_str(&format!("(defun load-count-f{i} (x) (funcall (lambda (y) (+ x y {i})) x))\n"));
+            writeln!(text, "(defvar load-count-v{i} (list {i}))\n(put 'load-count-v{i} 'probe (list {i} {i}))").unwrap();
+            writeln!(text, "(defun load-count-f{i} (x) (funcall (lambda (y) (+ x y {i})) x))").unwrap();
         }
         std::fs::write(&path, text).unwrap();
         let mut vm = Vm::new();

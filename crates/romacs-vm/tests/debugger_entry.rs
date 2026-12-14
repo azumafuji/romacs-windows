@@ -1,13 +1,15 @@
 //! When a signal enters the debugger, against pinned GNU's eval.c
-//! signal_or_quit, maybe_call_debugger and call_debugger: only with
-//! `debug-on-signal', no catching handler, or a clause listing `debug';
-//! as `debug-on-error', `debug-on-quit', `debug-ignored-errors' and
-//! `inhibit-debugger' say; once per input event; for errors raised by
-//! primitives as by `signal'; and with the debugger's escape replacing the
-//! error's. `debugger' is a recorder, so neither engine's debug.el runs.
+//! `signal_or_quit`, `maybe_call_debugger` and `call_debugger`: only with
+//! `debug-on-signal`, no catching handler, or a clause listing `debug`;
+//! as `debug-on-error`, `debug-on-quit`, `debug-ignored-errors` and
+//! `inhibit-debugger` say; once per input event; for errors raised by
+//! primitives as by `signal`; and with the debugger's escape replacing the
+//! error's. `debugger` is a recorder, so neither engine's debug.el runs.
 use romacs_vm::Vm;
+use std::fmt::Write as _;
+include!("support/eval_printed.rs");
 
-const SETUP: &str = r#"(progn
+const SETUP: &str = r"(progn
   (defvar t-log nil)
   (defun t-record (&rest args)
     (push (list args inhibit-debugger debugger-may-continue debug-on-next-call) t-log)
@@ -16,7 +18,7 @@ const SETUP: &str = r#"(progn
     (setq t-log nil internal-when-entered-debugger -1)
     (let ((value (condition-case e (let ((debugger #'t-record) (debug-ignored-errors nil)) (funcall thunk))
                    (t (list 'escaped e)))))
-      (list value (reverse t-log)))))"#;
+      (list value (reverse t-log)))))";
 
 const CASES: &[&str] = &[
     // A clause naming the condition: no debugger, as GNU's Lisp handlers.
@@ -69,29 +71,33 @@ fn wrap(case: &str) -> String {
     format!("(let ((print-escape-newlines t)) (prin1-to-string (t-run {case})))")
 }
 
-fn oracle() -> Vec<String> {
+fn oracle(setup: &str, cases: &[&str]) -> Vec<String> {
     let binary = std::env::var("ROMACS_GNU_ORACLE").expect("pinned GNU oracle");
-    let cases: String = CASES.iter().map(|case| format!("(princ {}) (terpri)", wrap(case))).collect();
-    let source = format!("(progn {SETUP} {cases})");
+    let mut source = format!("(progn {setup} ");
+    for case in cases {
+        write!(source, "(princ {}) (terpri)", wrap(case)).unwrap();
+    }
+    source.push(')');
     let output = std::process::Command::new(&binary).args(["-Q", "--batch", "--eval", &source])
         .env("LANG", "C.UTF-8").output().unwrap();
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     String::from_utf8(output.stdout).unwrap().lines().map(str::to_owned).collect()
 }
 
-fn romacs() -> Vec<String> {
+fn romacs(setup: &[&str], cases: &[&str]) -> Vec<String> {
     let mut vm = Vm::new();
     vm.install_lisp_prelude().unwrap();
-    vm.eval_source(SETUP).unwrap();
-    CASES.iter().map(|case| match vm.eval_source(&wrap(case)).and_then(|v| v.display()) {
-        Ok(text) => serde_json::from_str::<String>(&text).unwrap_or(text),
-        Err(error) => format!("VM error: {error}"),
+    for form in setup {
+        vm.eval_source(form).unwrap();
+    }
+    cases.iter().map(|case| {
+        eval_printed(&mut vm, &wrap(case)).unwrap_or_else(|error| format!("VM error: {error}"))
     }).collect()
 }
 
 #[test]
 fn signals_enter_the_debugger_as_gnus_do() {
-    compare(CASES, &oracle(), &romacs());
+    compare(CASES, &oracle(SETUP, CASES), &romacs(&[SETUP], CASES));
 }
 
 // The call boundary's hooks, against GNU byte-code (bytecode.c's call
@@ -100,7 +106,7 @@ fn signals_enter_the_debugger_as_gnus_do() {
 // the debugger `(exit VALUE)' and returns its value; one that a throw or an
 // error ends gives it nothing, and leaves no flag behind. GNU compiles the
 // functions, as Romacs's evaluator always does.
-const HOOK_SETUP: &str = r#"(progn
+const HOOK_SETUP: &str = r"(progn
   (defun h-target (n) (* n 2))
   (defun h-throw () (throw 'h-out 'thrown))
   (defun h-error () (car 1))
@@ -121,7 +127,7 @@ const HOOK_SETUP: &str = r#"(progn
     (push (list args inhibit-debugger debugger-may-continue debug-on-next-call) t-log)
     (when (eq (car args) 'error) (setq debug-on-next-call t) (h-target 5) (setq debug-on-next-call nil))
     nil)
-  (mapc #'byte-compile '(h-rearm-recorder h-target h-throw h-error h-flagged h-unflagged h-let h-quoted h-plain h-armed h-limit h-next h-exit-recorder)))"#;
+  (mapc #'byte-compile '(h-rearm-recorder h-target h-throw h-error h-flagged h-unflagged h-let h-quoted h-plain h-armed h-limit h-next h-exit-recorder)))";
 
 const HOOK_CASES: &[&str] = &[
     "(lambda () (let ((debugger #'h-exit-recorder)) (h-next (lambda () (h-target 7)))))",
@@ -139,30 +145,11 @@ const HOOK_CASES: &[&str] = &[
     "(lambda () (let ((debugger #'h-exit-recorder)) (h-limit)))",
 ];
 
-fn hook_oracle() -> Vec<String> {
-    let binary = std::env::var("ROMACS_GNU_ORACLE").expect("pinned GNU oracle");
-    let cases: String = HOOK_CASES.iter().map(|case| format!("(princ {}) (terpri)", wrap(case))).collect();
-    let source = format!("(progn {SETUP} {HOOK_SETUP} (byte-compile 't-run) {cases})");
-    let output = std::process::Command::new(&binary).args(["-Q", "--batch", "--eval", &source])
-        .env("LANG", "C.UTF-8").output().unwrap();
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-    String::from_utf8(output.stdout).unwrap().lines().map(str::to_owned).collect()
-}
-
-fn hook_romacs() -> Vec<String> {
-    let mut vm = Vm::new();
-    vm.install_lisp_prelude().unwrap();
-    vm.eval_source(SETUP).unwrap();
-    vm.eval_source(&HOOK_SETUP.replace("(mapc #'byte-compile", "(quote")).unwrap();
-    HOOK_CASES.iter().map(|case| match vm.eval_source(&wrap(case)).and_then(|v| v.display()) {
-        Ok(text) => serde_json::from_str::<String>(&text).unwrap_or(text),
-        Err(error) => format!("VM error: {error}"),
-    }).collect()
-}
-
 #[test]
 fn call_hooks_enter_the_debugger_as_gnus_byte_code_does() {
-    compare(HOOK_CASES, &hook_oracle(), &hook_romacs());
+    let gnu = format!("{SETUP} {HOOK_SETUP} (byte-compile 't-run)");
+    let hooks = HOOK_SETUP.replace("(mapc #'byte-compile", "(quote");
+    compare(HOOK_CASES, &oracle(&gnu, HOOK_CASES), &romacs(&[SETUP, &hooks], HOOK_CASES));
 }
 
 fn compare(cases: &[&str], gnu: &[String], ours: &[String]) {
@@ -202,7 +189,7 @@ fn a_broken_debugger_helper_fails_once_and_the_handler_runs() {
                (let ((debug-on-error t) (debug-ignored-errors nil) (debugger (lambda (&rest _) (setq t-debugged t) nil)))
                  (prog1 (list 'handled (condition-case e (car 1) ((debug error) (car e))) t-debugged)
                    (fset 'romacs--call-debugger-p t-helper))))");
-        let got = vm.eval_source(&case).and_then(romacs_vm::Local::display).unwrap_or_else(|error| format!("VM error: {error}"));
+        let got = eval_display(&mut vm, &case).unwrap_or_else(|error| format!("VM error: {error}"));
         assert_eq!(&got, expected, "{breaking}");
     }
 }

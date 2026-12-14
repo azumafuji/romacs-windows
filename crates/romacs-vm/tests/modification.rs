@@ -1,11 +1,9 @@
 //! GNU source pin 45b0f7699df36b3849edc3bdef37d4cb9e75b9ea, buffer.c,
 //! insdel.c and textprop.c. Live oracle is separately labelled in lane evidence.
 use romacs_vm::Vm;
+include!("support/eval_signal.rs");
 fn eval(vm: &mut Vm, source: &str) -> String {
-    match vm.eval_source(source) {
-        Ok(v) => v.display().unwrap(),
-        Err(e) => format!("VM-ERROR {e}"),
-    }
+    eval_signal(vm, source, "VM-ERROR")
 }
 #[test]
 fn native_modification_history() {

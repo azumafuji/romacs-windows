@@ -1,4 +1,4 @@
-//! `vertical-motion' (indent.c Fvertical_motion) against pinned GNU in
+//! `vertical-motion` (indent.c `Fvertical_motion`) against pinned GNU in
 //! batch, on its initial 80-column frame: continued lines, short, empty
 //! and non-ASCII lines, truncation (in a narrowing, and where invisible
 //! text hides a newline), counts that run past either end or over more
@@ -6,11 +6,12 @@
 //! checks and `line-pixel-height`. Batch moves over paint's layout in the
 //! frame's cells (VM2-VMOTION1).
 use romacs_vm::Vm;
+include!("support/eval.rs");
 #[path = "support/cells.rs"]
 mod cells;
 
 /// One expression per line, each in a fresh buffer.
-const CASES: &str = r###"
+const CASES: &str = r#"
 (progn (insert "short\n" (make-string 25 ?x) "\nab\n\nlast") (goto-char 3) (list (vertical-motion 1) (point) (vertical-motion 1) (point) (vertical-motion '(2 . 1)) (point) (vertical-motion -2) (point) (vertical-motion '(1.6 . 3)) (point) (vertical-motion 10) (point) (vertical-motion -20) (point)))
 (progn (insert "a\n" (make-string 200 ?y) "\nλόγος é ü\n" (make-string 79 ?z) "\n" (make-string 80 ?w) "\nend") (goto-char 1) (let (out) (dotimes (_ 9) (push (list (vertical-motion 1) (point)) out)) (dotimes (_ 9) (push (list (vertical-motion -1) (point)) out)) (nreverse out)))
 (progn (insert (make-string 200 ?y) "\nb") (goto-char 120) (list (vertical-motion 0) (point) (progn (goto-char 120) (vertical-motion 1)) (point) (progn (goto-char 120) (vertical-motion -1)) (point) (progn (goto-char 170) (vertical-motion -2)) (point)))
@@ -22,7 +23,7 @@ const CASES: &str = r###"
 (progn (insert "\n\n\n") (goto-char (point-max)) (list (vertical-motion -1) (point) (vertical-motion -5) (point) (vertical-motion 5) (point)))
 (progn (dotimes (i 1500) (insert (make-string (% (* i 37) 250) ?a) "\n")) (goto-char 1) (list (vertical-motion 2600) (point) (vertical-motion -2000) (point) (vertical-motion 9000) (point) (vertical-motion -9000) (point)))
 (progn (dotimes (_ 1500) (insert (make-string 200 ?a) "\n")) (mapcar (lambda (at) (mapcar (lambda (n) (goto-char at) (let ((moved (vertical-motion n)) (to (point))) (list moved to (progn (vertical-motion (- moved)) (point))))) '(1023 1024 1025 2048 2500 -1023 -1024 -1025 -2048 -2500))) '(150751 150881)))
-"###;
+"#;
 
 /// A VM as GNU's batch shows text: the initial 80-column terminal frame,
 /// laid out in its cells.
@@ -45,7 +46,7 @@ fn differ_from_gnu(vm: &mut Vm, cases: &[String]) -> Vec<String> {
         let output = std::process::Command::new(&binary).args(["-Q", "--batch", "--eval", &format!("(prin1 {source})")]).output().unwrap();
         assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
         let expected = String::from_utf8(output.stdout).unwrap();
-        let actual = vm.eval_source(&source).and_then(|v| v.display());
+        let actual = eval_display(vm, &source);
         if actual.as_deref() != Ok(expected.as_str()) {
             failures.push(format!("{case}\n  GNU    {expected}\n  Romacs {actual:?}"));
         }

@@ -310,7 +310,7 @@ impl<V: Value> PropSet<V> {
     #[must_use]
     #[inline]
     pub fn arc_ptr(&self) -> Option<usize> {
-        self.props.as_ref().map(|a| Arc::as_ptr(a) as *const () as usize)
+        self.props.as_ref().map(|a| Arc::as_ptr(a).addr())
     }
 
     /// The shared slice's address: runs that share a set share it.

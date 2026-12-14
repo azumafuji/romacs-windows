@@ -1,4 +1,4 @@
-//! `rename-file` across filesystems (fileio.c Frename_file on EXDEV): the
+//! `rename-file` across filesystems (fileio.c `Frename_file` on EXDEV): the
 //! file is copied as what it is and then deleted, as pinned GNU does, and
 //! `backup-buffer`'s rename backup crosses filesystems with it. Each case
 //! runs in pinned GNU and here on the same fixtures, between a tmpfs
@@ -11,6 +11,7 @@ mod gnu_lisp;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 #[cfg(target_os = "linux")]
 use std::path::{Path, PathBuf};
+include!("support/eval.rs");
 
 /// A tmpfs directory and a /home one, on different filesystems.
 #[cfg(target_os = "linux")] // Linux's: macOS has no tmpfs beside the temporary directory.
@@ -137,8 +138,8 @@ fn compare(name: &str, cases: &[&str]) -> Vec<String> {
             .stdin(std::process::Stdio::null()).output().unwrap();
         let gnu = (text(&String::from_utf8_lossy(&output.stdout)), state(&a, &b));
         fixture(&a, &b);
-        let romacs = (vm.eval_source(&wrapped(&expression)).and_then(romacs_vm::Local::display).map(|v| text(&v)).unwrap_or_else(|e| e), state(&a, &b));
-        if gnu != romacs { failures.push(format!("{case}\n  GNU    {:?}\n  Romacs {:?}", gnu, romacs)); }
+        let romacs = (eval_display(&mut vm, &wrapped(&expression)).map_or_else(|error| error, |codes| text(&codes)), state(&a, &b));
+        if gnu != romacs { failures.push(format!("{case}\n  GNU    {gnu:?}\n  Romacs {romacs:?}")); }
     }
     clear(&a);
     clear(&b);
@@ -210,7 +211,7 @@ fn a_backup_crosses_filesystems() {
     fixture(&a, &b);
     let mut vm = gnu_lisp::gnu_lisp(&[]);
     let fill = |case: &str| case.replace("A/", &format!("{}/", a.display())).replace("B/", &format!("{}/", b.display()));
-    let value = vm.eval_source(&fill(&session)).and_then(romacs_vm::Local::display).unwrap();
+    let value = eval_display(&mut vm, &fill(&session)).unwrap();
     assert!(value.ends_with("(\"file\\n\"))"), "the backup holds the original bytes: {value}");
     assert_eq!(std::fs::read_to_string(a.join("f")).unwrap(), "file\none\n");
     clear(&a);
@@ -233,7 +234,7 @@ fn a_destination_aliasing_the_source_keeps_its_bytes() {
                  "(copy-file \"B/back\" \"A/f\" t)"] {
         fixture(&a, &b);
         let expression = case.replace("A/", &format!("{}/", a.display())).replace("B/", &format!("{}/", b.display()));
-        let value = vm.eval_source(&wrapped(&expression)).and_then(romacs_vm::Local::display).map(|v| text(&v)).unwrap();
+        let value = eval_display(&mut vm, &wrapped(&expression)).map(|v| text(&v)).unwrap();
         assert!(value.contains("Input and output files are the same"), "{case}: {value}");
         assert_eq!(std::fs::read_to_string(a.join("f")).unwrap(), "file\n", "{case}: the source's bytes");
         assert!(std::fs::symlink_metadata(b.join("back")).unwrap().file_type().is_symlink(), "{case}: the link stays");
@@ -321,7 +322,7 @@ fn copy_file_onto_a_fifo_writes_through_it() {
         assert!(output.status.success(), "GNU: {}", String::from_utf8_lossy(&output.stderr));
         text(&String::from_utf8_lossy(&output.stdout))
     });
-    let romacs = run(&mut |expression| vm.eval_source(&wrapped(expression)).and_then(romacs_vm::Local::display).map(|v| text(&v)).unwrap_or_else(|e| e));
+    let romacs = run(&mut |expression| eval_display(&mut vm, &wrapped(expression)).map_or_else(|error| error, |codes| text(&codes)));
     assert_eq!(romacs, gnu);
     assert_eq!(romacs.1, "data\n");
     assert!(romacs.2, "the destination is still a FIFO");

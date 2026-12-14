@@ -11,9 +11,11 @@ mod own_test;
 #[path = "../../romacs-font/tests/support/fontconfig_child.rs"]
 mod fontconfig_child;
 
+pub mod support;
+
 use romacs_display_protocol::FrameGlyphBuffer;
 use romacs_layout::LayoutEngine;
-use romacs_layout_input::{Face, FaceHandle, TextSlice, WindowSnapshot};
+use romacs_layout_input::WindowSnapshot;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -23,15 +25,7 @@ fn bundled(style: &str) -> PathBuf {
 
 /// "M" in a regular Iosevka face.
 fn window() -> WindowSnapshot {
-    WindowSnapshot { underline_rules: Default::default(), band_stretches: Default::default(), header_line_rule: None,
-        id: 1, width: 200, height: 100, start_byte: 0, point_byte: 0, buffer_version: 1,
-        mode_line: None, mode_line_face: FaceHandle(0), header_line: None, header_line_face: FaceHandle(0),
-        vscroll_px: 0, hscroll: Default::default(), tab_width: 8, wrap: Default::default(), cursor_off: false, cursor: Default::default(),
-        stretches: vec![], images: vec![], wrap_flips: vec![], line_numbers: None, chrome: Default::default(),
-        text: TextSlice { extends: vec![], raw: vec![], utf8: "M".into(), face_runs: vec![] },
-        faces: vec![Face { decor: Default::default(), foreground: [255; 3], background: [0; 3], family: "Iosevka".into(),
-            pixel_size: 20.0, weight: 400, italic: false, width: 5 }],
-    }
+    support::window(200, 100, support::slice("M"), vec![support::face("Iosevka", 20.0)])
 }
 
 /// The weights of the fonts FRAME was drawn in.

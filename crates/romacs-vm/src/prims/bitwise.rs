@@ -8,10 +8,8 @@ fn integer_marker<'a>(cx: &'a Leaf<'_>, value: Value, first: bool) -> Result<Int
     if let Some(n) = cx.int_ref(value) {
         return Ok(n);
     }
-    if let Some(position) = cx.marker_position(value) {
-        return position
-            .map(IntRef::Fix)
-            .ok_or_else(|| Fault::Error("Marker does not point anywhere".into()));
+    if let Some(position) = cx.coerce_marker(value)? {
+        return Ok(IntRef::Fix(position));
     }
     let predicate = if first || cx.is_float(value) {
         "integer-or-marker-p"
@@ -113,7 +111,7 @@ defsubr! { name = "logcount", gnu = "data.c:3530", effect = Pure,
         } else {
             n.limbs().iter().map(|w| u64::from(w.count_ones())).sum()
         };
-        Value::integer(ones as i64).map_err(Fault::Error)
+        Value::integer(ones.cast_signed()).map_err(Fault::Error)
     }
 }
 

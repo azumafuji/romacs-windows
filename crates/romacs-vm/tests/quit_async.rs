@@ -1,13 +1,14 @@
-//! A host's asynchronous C-g (romacs_vm::QuitSignal): GNU keyboard.c
-//! handle_interrupt sets `quit-flag' out of band and the evaluator's
-//! maybe_quit acts on it at its safepoints, honouring `inhibit-quit' and
-//! `throw-on-input'. Each press here comes from another thread, as the GUI's
+//! A host's asynchronous C-g (`romacs_vm::QuitSignal`): GNU keyboard.c
+//! `handle_interrupt` sets `quit-flag` out of band and the evaluator's
+//! `maybe_quit` acts on it at its safepoints, honouring `inhibit-quit` and
+//! `throw-on-input`. Each press here comes from another thread, as the GUI's
 //! render thread sends it, and must end the evaluation within 100 ms.
 use romacs_display_protocol::frame_time::EventTime;
 use romacs_vm::{CommandEvent, HostEvent, HostFrame, HostInput, QuitSignal, Vm, WindowEnd};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
+include!("support/eval_or_error.rs");
 
 /// A VM with the Lisp prelude, busy running a command, and the signal its
 /// host's input thread holds.
@@ -18,10 +19,6 @@ fn busy_vm() -> (Vm, Arc<QuitSignal>) {
     vm.share_quit_signal(signal.clone());
     vm.enter_busy();
     (vm, signal)
-}
-
-fn eval(vm: &mut Vm, source: &str) -> String {
-    vm.eval_source(source).and_then(|v| v.display()).unwrap_or_else(|e| format!("ERROR {e}"))
 }
 
 /// Press C-g PRESSES times, AFTER from now and then every 50 ms; the
@@ -49,8 +46,8 @@ fn quit_into(vm: &mut Vm, signal: &Arc<QuitSignal>, source: &str) -> String {
     let presser = press(signal, Duration::from_millis(200), 1);
     let value = eval(vm, source);
     let ended = Instant::now();
-    let pressed = presser.join().unwrap();
-    let latency = ended.saturating_duration_since(pressed);
+    let sent_at = presser.join().unwrap();
+    let latency = ended.saturating_duration_since(sent_at);
     assert!(latency < Duration::from_millis(100), "{source}: ended {latency:?} after C-g");
     value
 }
@@ -64,7 +61,7 @@ fn quit_after_marker(vm: &mut Vm, signal: &Arc<QuitSignal>, source: &str, marker
     let presser = std::thread::spawn(move || {
         let start = Instant::now();
         while !marker_.exists() {
-            assert!(start.elapsed() < Duration::from_secs(60), "the first form never ran");
+            assert!(start.elapsed() < Duration::from_mins(1), "the first form never ran");
             std::thread::sleep(Duration::from_millis(1));
         }
         assert!(signal_.interrupt(), "a busy evaluator takes the press");
@@ -72,8 +69,8 @@ fn quit_after_marker(vm: &mut Vm, signal: &Arc<QuitSignal>, source: &str, marker
     });
     let value = eval(vm, source);
     let ended = Instant::now();
-    let pressed = presser.join().unwrap();
-    let latency = ended.saturating_duration_since(pressed);
+    let sent_at = presser.join().unwrap();
+    let latency = ended.saturating_duration_since(sent_at);
     assert!(latency < Duration::from_millis(100), "{source}: ended {latency:?} after C-g");
     value
 }
@@ -186,7 +183,7 @@ fn a_buffer_completion_regexp_quits() {
 
 /// The Lisp a read's wait runs (`show_before_read`) executes in a `NonCommand`
 /// scope: the first C-g queues as key 7, and a second stops both a loop at a
-/// safepoint and a regexp in its matcher, raising `quit' (rather than an
+/// safepoint and a regexp in its matcher, raising `quit` (rather than an
 /// error named after one).
 #[test]
 fn a_quit_in_a_reads_wait_stays_a_quit() {
@@ -209,10 +206,10 @@ fn a_quit_in_a_reads_wait_stays_a_quit() {
         };
         let value = eval(&mut vm, read);
         let ended = Instant::now();
-        let (first, second, pressed) = presser.join().unwrap();
+        let (first, second, sent_at) = presser.join().unwrap();
         assert!(!first, "{body}: first C-g queues during non-command wait Lisp");
         assert!(second, "{body}: second C-g stops non-command wait Lisp");
-        assert!(ended.saturating_duration_since(pressed) < Duration::from_millis(200), "{body}: quit took too long");
+        assert!(ended.saturating_duration_since(sent_at) < Duration::from_millis(200), "{body}: quit took too long");
         assert_eq!(value, "(quit (quit))", "{body}");
     }
 }
@@ -235,10 +232,10 @@ fn a_quit_in_a_hosts_snapshot_does_not_outlive_it() {
 /// before the quit, as GNU's readevalloop does.
 #[test]
 fn eval_buffer_and_load_quit_between_forms_keeping_what_ran() {
-    let (mut vm, signal) = busy_vm();
     // Forms that reach no safepoint of their own: a primitive's work, then
     // a count. Only the poll between forms can end the load.
     const FORMS: usize = 200_000;
+    let (mut vm, signal) = busy_vm();
     let marker = std::env::temp_dir().join(format!("quit-async-{}.ran", std::process::id()));
     // The eleventh form leaves MARKER, so C-g comes after ten counted forms
     // ran even when reading the file is slow under load.
@@ -507,7 +504,7 @@ fn a_throw_on_input_in_an_untaken_branch_s_expansion_ends_with_its_form() {
     assert_eq!(eval(&mut vm, "(list quit-flag (and (boundp 'romacs--deferred-escapes) romacs--deferred-escapes))"), "(nil nil)");
 }
 
-/// A quit taken by an `eval' nested in a macro's expansion leaves the
+/// A quit taken by an `eval` nested in a macro's expansion leaves the
 /// outer expansion too: one C-g, and the outer macro does not run again.
 #[test]
 fn a_quit_in_a_nested_eval_leaves_the_outer_expansion() {
@@ -516,18 +513,18 @@ fn a_quit_in_a_nested_eval_leaves_the_outer_expansion() {
     assert_eq!(quit_into(&mut vm, &signal, "(eval '(condition-case nil (quit-async-outer) (quit 'quit)) t)"), "quit");
 }
 
-/// Quits `quit-flag' raises inside a macro's expansion, against pinned GNU
+/// Quits `quit-flag` raises inside a macro's expansion, against pinned GNU
 /// batch: a quit the macro catches itself leaves nothing to raise, so its
 /// later error expands again at the reach, under the form's own binding
-/// (GNU `(error inner)'); a `no-catch' a cleanup signals stays a signal
-/// (GNU `caught'); a cleanup's error replaces the quit (GNU `(error (error
-/// "cleanup"))'); a quit through a nested `eval' leaves the outer
-/// expansion, which does not run again (GNU `(quit (outer-ran))'); and a
-/// `throw-on-input' throw stays a throw through a cleanup (GNU `t'), while
-/// a `no-catch' a cleanup signals stays a signal though a throw elsewhere
+/// (GNU `(error inner)`); a `no-catch` a cleanup signals stays a signal
+/// (GNU `caught`); a cleanup's error replaces the quit (GNU `(error (error
+/// "cleanup"))`); a quit through a nested `eval` leaves the outer
+/// expansion, which does not run again (GNU `(quit (outer-ran))`); and a
+/// `throw-on-input` throw stays a throw through a cleanup (GNU `t`), while
+/// a `no-catch` a cleanup signals stays a signal though a throw elsewhere
 /// made one meanwhile, or though it carries a caught throw's very data
-/// (GNU `caught', both); and a throw stays a throw though its cleanup
-/// catches another throw's `no-catch', or sixteen nested ones (GNU `t').
+/// (GNU `caught`, both); and a throw stays a throw though its cleanup
+/// catches another throw's `no-catch`, or sixteen nested ones (GNU `t`).
 #[test]
 fn quit_flag_in_an_expansion_raises_what_gnu_does() {
     let (mut vm, _signal) = busy_vm();
@@ -590,18 +587,18 @@ fn inhibit_quit_holds_the_quit_until_it_is_unbound() {
 }
 
 /// GNU's forced quit for a graphical frame: the third C-g while the first
-/// is still pending clears `inhibit-quit'.
+/// is still pending clears `inhibit-quit`.
 #[test]
 fn a_third_press_forces_the_quit() {
     let (mut vm, signal) = busy_vm();
     let presser = press(&signal, Duration::from_millis(100), 3);
     let value = eval(&mut vm, "(condition-case nil (let ((inhibit-quit t)) (while t)) (quit 'forced))");
-    let pressed = presser.join().unwrap();
+    let sent_at = presser.join().unwrap();
     assert_eq!(value, "forced");
-    assert!(pressed.elapsed() < Duration::from_millis(100));
+    assert!(sent_at.elapsed() < Duration::from_millis(100));
 }
 
-/// A host keyboard whose input arrives FROM_NOW + 200 ms and holds C-g.
+/// A host keyboard whose input arrives `FROM_NOW` + 200 ms and holds C-g.
 struct Arriving(Arc<AtomicBool>, Vec<i64>);
 impl HostInput for Arriving {
     fn input_pending(&mut self) -> bool { self.0.load(Ordering::SeqCst) || !self.1.is_empty() }
@@ -611,8 +608,8 @@ impl HostInput for Arriving {
     }
 }
 
-/// `while-no-input''s mechanism: input arriving while `throw-on-input' is
-/// bound sets `quit-flag' to its tag, and the next safepoint throws there.
+/// `while-no-input`'s mechanism: input arriving while `throw-on-input` is
+/// bound sets `quit-flag` to its tag, and the next safepoint throws there.
 #[test]
 fn input_throws_to_throw_on_input() {
     let (mut vm, _signal) = busy_vm();
@@ -628,10 +625,10 @@ fn input_throws_to_throw_on_input() {
     assert_eq!(eval(&mut vm, "quit-flag"), "nil");
 }
 
-/// read_char's quit: a C-g read from the keyboard quits `read-event'
-/// unless `inhibit-quit' is non-nil, when it is the event; a press that
+/// `read_char`'s quit: a C-g read from the keyboard quits `read-event`
+/// unless `inhibit-quit` is non-nil, when it is the event; a press that
 /// came while the evaluator was busy is the next read's C-g; a key
-/// sequence reads it as a key and clears `quit-flag'.
+/// sequence reads it as a key and clears `quit-flag`.
 #[test]
 fn a_keyboard_read_takes_c_g_as_read_char_does() {
     let (mut vm, signal) = busy_vm();
@@ -668,7 +665,7 @@ fn a_waiting_evaluator_reads_c_g_itself() {
     assert_eq!(eval(&mut vm, "quit-flag"), "nil");
 }
 
-/// `quit-flag' set by Lisp, as GNU's eval.c and subr.el's with-local-quit
+/// `quit-flag` set by Lisp, as GNU's eval.c and subr.el's with-local-quit
 /// use it (the same forms run against pinned GNU in the lane's oracle).
 #[test]
 fn lisp_quit_flag_follows_maybe_quit() {
@@ -685,7 +682,7 @@ fn lisp_quit_flag_follows_maybe_quit() {
     assert_eq!(eval(&mut vm, "(let ((inhibit-quit t)) (setq quit-flag t) (prog1 (input-pending-p) (setq quit-flag nil)))"), "t");
 }
 
-/// GNU's eval_sub and funcall run maybe_quit before the body: a quit due at
+/// GNU's `eval_sub` and funcall run `maybe_quit` before the body: a quit due at
 /// an engine's entry ends it before straight-line code runs.
 #[test]
 fn a_due_quit_ends_an_entry_before_its_first_instruction() {
@@ -806,7 +803,7 @@ fn a_later_expansions_quit_keeps_an_earlier_cleanup_error() {
 /// Text long enough that one motion over it outlasts the press.
 const LONG_BUFFER: &str = "(progn (insert (make-string 30000000 ?\\n)) (goto-char 1))";
 
-/// `inhibit-quit' holds the press through the motion, for the next safepoint.
+/// `inhibit-quit` holds the press through the motion, for the next safepoint.
 #[test]
 fn inhibit_quit_holds_a_long_motion() {
     let (mut vm, signal) = busy_vm();
@@ -917,7 +914,7 @@ fn non_command_runaway_quits_on_second_press_even_with_inhibit_quit() {
     assert_eq!(eval(&mut vm, "inhibit-quit"), "nil", "unwinding restored inhibit-quit");
 }
 
-/// While `read-key-sequence-vector' runs key-read hooks between keys, the
+/// While `read-key-sequence-vector` runs key-read hooks between keys, the
 /// evaluator is not marked busy, so a C-g pressed then queues as key 7
 /// instead of aborting the sequence read.
 #[test]
@@ -1057,10 +1054,6 @@ fn non_command_loop_with_nested_read_still_quits_on_second_press() {
 /// returning key 7 to the callback.
 #[test]
 fn forced_quit_entering_read_event_unwinds_under_inhibit_quit() {
-    let (mut vm, signal) = busy_vm();
-    vm.install_lisp_prelude().unwrap();
-    vm.set_frame_geometry(800, 600, 20, 10).unwrap();
-    let fired = Arc::new(AtomicBool::new(false));
     struct InterruptAtPause(Arc<QuitSignal>, Arc<AtomicBool>);
     impl HostInput for InterruptAtPause {
         fn input_pending(&mut self) -> bool { false }
@@ -1073,6 +1066,10 @@ fn forced_quit_entering_read_event_unwinds_under_inhibit_quit() {
         }
         fn next_event(&mut self, _: Option<Duration>) -> Result<HostEvent, String> { Ok(HostEvent::Timeout) }
     }
+    let (mut vm, signal) = busy_vm();
+    vm.install_lisp_prelude().unwrap();
+    vm.set_frame_geometry(800, 600, 20, 10).unwrap();
+    let fired = Arc::new(AtomicBool::new(false));
     vm.set_host_input(Some(Box::new(InterruptAtPause(signal, fired.clone()))));
     vm.enter_non_command_busy();
     let unwound = vm.eval_as_wait("(let ((inhibit-quit t)) (read-event nil nil 0.05) 'kept-running)").unwrap().is_none();

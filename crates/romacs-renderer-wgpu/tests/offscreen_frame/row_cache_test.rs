@@ -67,9 +67,8 @@ const SURFACE: u32 = 9;
 /// Bands TALL logical pixels each from FIRST down, each a full-width
 /// stretch with a character, numbered from FIRST; with a surface at the
 /// top left when SURFACE is set, and IDENTITY as its layout identity.
-#[expect(clippy::cast_precision_loss, reason = "a test's few rows")]
 fn band_frame(scale: f32, tall: f32, first: usize, identity: u64, surface: bool) -> FrameGlyphBuffer {
-    let (width, height) = (W as f32 / scale, H as f32 / scale);
+    let (width, height) = (px::of(W) / scale, px::of(H) / scale);
     let mut frame = FrameGlyphBuffer::with_size(width, height);
     (frame.char_width, frame.char_height) = (6.0, tall);
     frame.background = BG;
@@ -128,7 +127,7 @@ fn rows_moved_at_a_fractional_scale_leave_no_seam() {
         // Seven bands seven tall cover 49 logical rows, device rows 0..61;
         // column 60 is stretch only.
         let bottom = 61;
-        let seams: Vec<u32> = (0..bottom).filter(|&y| pxb(&pixels, 60, y)[..3] == [0, 0, 0]).collect();
+        let seams: Vec<u32> = (0..bottom).filter(|&y| px(&pixels, 60, y)[..3] == [0, 0, 0]).collect();
         assert!(seams.is_empty(), "scroll to {first}: frame background between bands at rows {seams:?}");
     }
 }
@@ -165,7 +164,7 @@ fn a_frame_that_repeats_the_last_replays_it_with_its_surface_s_new_pixels() {
     assert_eq!((drawn.tessellated, drawn.reused, drawn.replayed), (0, 0, 1), "the same frame again replays");
     let expected = whole(&mut h, &frame, 1.0, false);
     assert!(differing(&expected, &blue).is_empty(), "the replay shows the surface's new pixels");
-    assert_eq!(pxb(&blue, 22, 2)[..3], [0, 0, 255], "the surface is blue");
+    assert_eq!(px(&blue, 22, 2)[..3], [0, 0, 255], "the surface is blue");
     let moved = band_frame(1.0, 8.0, 1, 8, true);
     let scrolled = rows_equal_whole(&mut h, &mut rows, &moved, 1.0, false, "scrolled");
     assert_eq!((scrolled.replayed, scrolled.tessellated), (0, 1), "a scroll by a row tessellates the row that entered");

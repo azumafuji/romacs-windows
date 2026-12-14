@@ -1,6 +1,6 @@
 mod message_log;
 
-use super::*;
+use super::{Fault, Kind, Leaf, Value, Vm, data};
 use crate::eval_data::PrintTarget;
 impl Leaf<'_> {
     pub(crate) fn current_message(&mut self) -> crate::prim::Out {
@@ -10,13 +10,13 @@ impl Leaf<'_> {
         self.vm.echo_current()
     }
 
-    /// Fprint_preprocess.
+    /// `Fprint_preprocess`.
     pub fn print_preprocess_only(&mut self, object: Value) -> std::result::Result<(), Fault> {
         self.vm.print_preprocess_only(object).map_err(Fault::Error)
     }
 
     /// GNU calls `display-warning`, which writes to stderr in batch.
-    pub fn batch_warning(&self, kind: &str, text: &str) {
+    pub fn batch_warning(kind: &str, text: &str) {
         // HOST(escape): stdout and stderr are sends another process reads
         eprintln!("Warning ({kind}): {text}");
     }
@@ -35,49 +35,41 @@ impl Leaf<'_> {
     }
 
     pub(crate) fn text_quoting_style(&mut self) -> std::result::Result<&'static str, Fault> {
-        let variable = self.intern("text-quoting-style");
-        let value = self.variable_value(variable)?.unwrap_or(Value::NIL);
+        let value = self.variable_or_nil("text-quoting-style")?;
         // GNU doc.c default_to_grave_quoting_style and Ftext_quoting_style.
         // Non-nil explicit styles bypass both the capability flag and table.
-        let style = if value == Value::NIL {
-            let flag = self.intern("internal--text-quoting-flag");
-            if self.variable_value(flag)?.unwrap_or(Value::NIL) == Value::NIL {
-                "grave"
-            } else {
-                let variable = self.intern("standard-display-table");
-                let table = self.variable_value(variable)?.unwrap_or(Value::NIL);
-                // disptab.h: DISP_TABLE_P requires purpose AND all 18 slots
-                // (six ordinary slots plus twelve box-drawing slots).
-                let purpose = self.intern("display-table");
-                let display_table = match self.vm.object_if(table) {
-                    Some(data::Object::CharTable(t)) => t.extras().len() == 18
-                        && t.purpose() == purpose,
-                    _ => false,
-                };
-                let grave = if display_table {
-                    // U+2018 uses char_table_ref, including defaults/parents.
-                    let vector = self.vm.char_table_get(table, 0x2018).map_err(Fault::Error)?;
-                    matches!(self.vm.object_if(vector), Some(data::Object::Vector(v))
-                        if v.len() == 1 && v[0].integer_value() == Some(96))
-                } else {
-                    false
-                };
-                if grave { "grave" } else { "curve" }
-            }
+        if value == Value::NIL {
+            self.default_quoting_style()
+        } else if value == self.intern("grave") {
+            Ok("grave")
+        } else if value == self.intern("straight") {
+            Ok("straight")
         } else {
-            if value == self.intern("grave") {
-                "grave"
-            } else if value == self.intern("straight") {
-                "straight"
-            } else {
-                "curve"
-            }
-        };
-        Ok(style)
+            Ok("curve")
+        }
+    }
+
+    fn default_quoting_style(&mut self) -> std::result::Result<&'static str, Fault> {
+        if self.variable_or_nil("internal--text-quoting-flag")? == Value::NIL {
+            return Ok("grave");
+        }
+        let table = self.variable_or_nil("standard-display-table")?;
+        // disptab.h requires the purpose AND all 18 slots (six ordinary,
+        // twelve box-drawing). U+2018 uses char_table_ref, including parents.
+        let purpose = self.intern("display-table");
+        if !matches!(self.vm.object_if(table), Some(data::Object::CharTable(t))
+            if t.extras().len() == 18 && t.purpose() == purpose)
+        {
+            return Ok("curve");
+        }
+        let vector = self.vm.char_table_get(table, 0x2018).map_err(Fault::Error)?;
+        let grave = matches!(self.vm.object_if(vector), Some(data::Object::Vector(v))
+            if v.len() == 1 && v[0].integer_value() == Some(96));
+        Ok(if grave { "grave" } else { "curve" })
     }
 
     /// OBJECT printed to STREAM's text, each unreadable object it meets
-    /// taking the next of ANSWERS (see `Vm::print_render_answered').
+    /// taking the next of ANSWERS (see `Vm::print_render_answered`).
     pub(crate) fn print_text(&mut self, object: Value, quoted: bool, overrides: Value, stream: Value, answers: Value) -> std::result::Result<Value, Fault> {
         let answers = self.vm.list_values(answers).map_err(Fault::Error)?;
         // The text is made before any of it is output: a print stops anywhere.
@@ -106,7 +98,7 @@ impl Leaf<'_> {
         Ok(self.vm.printed_value(&text))
     }
 
-    /// `print-unreadable-function', nil when unbound.
+    /// `print-unreadable-function`, nil when unbound.
     pub(crate) fn print_unreadable_function(&mut self) -> std::result::Result<Value, Fault> {
         self.vm.print_unreadable_function().map_err(Fault::Error)
     }
@@ -180,8 +172,8 @@ impl Leaf<'_> {
     }
 
     /// Whether printing TEXT to the buffer or marker STREAM runs Lisp.
-    /// print_finish's insert_1_both prepares a nonempty insertion as
-    /// `insert' does; its signal_after_change runs even for empty TEXT.
+    /// `print_finish`'s `insert_1_both` prepares a nonempty insertion as
+    /// `insert` does; its `signal_after_change` runs even for empty TEXT.
     pub(crate) fn print_runs_lisp(&mut self, text: Value, stream: Value) -> std::result::Result<bool, Fault> {
         let buffer = self.print_buffer(stream)?.unwrap();
         let current = self.current_buffer()?;
@@ -205,7 +197,7 @@ impl Leaf<'_> {
         // print_prepare moved point to a marker stream before any refusal.
         let prepared = self.vm.prepare_change(at, at).inspect_err(|_| if marker { let _ = self.goto_char_position(at); })?;
         let insert_hooks = prepared.behind != Value::NIL || prepared.in_front != Value::NIL;
-        Ok(prepared.before || self.vm.after_change_runs(false, insert_hooks)?)
+        Ok(prepared.runs_before() || self.vm.after_change_runs(false, insert_hooks)?)
     }
 
     pub(crate) fn print_into_buffer(&mut self, text: Value, stream: Value) -> std::result::Result<(), Fault> {
@@ -233,11 +225,11 @@ impl Leaf<'_> {
         let data::Object::Buffer(target) = self.vm.objects.entry_mut(buffer.index(0).unwrap() - 1) else {
             return Err(Fault::Error("printing to unibyte buffer markers is not supported".into()));
         };
-        let at = target.byte_of_char(crate::coordinates::CharOffset(position as usize - 1)).map_err(Fault::Error)?;
+        let outside = || Fault::Error("Marker is outside the accessible part of the buffer".into());
+        let offset = crate::coordinates::CharOffset::from_position(position).ok_or_else(outside)?;
+        let at = target.byte_of_char(offset).map_err(Fault::Error)?;
         let accessible = target.accessible();
-        if at < accessible.start || at > accessible.end {
-            return Err(Fault::Error("Marker is outside the accessible part of the buffer".into()));
-        }
+        if at < accessible.start || at > accessible.end { return Err(outside()); }
         let old = target.point;
         target.point = at;
         Ok((old, at))

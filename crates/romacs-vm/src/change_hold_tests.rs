@@ -5,7 +5,7 @@ use crate::{Value, Vm};
 #[test]
 fn an_anchor_fits_a_fixnum_both_ways() {
     let anchor = romacs_store::AnchorId { origin: crate::change_hold::HOLD_ORIGIN, serial: u32::MAX };
-    let v = Value::integer(i64::from(anchor.serial)).unwrap();
+    let v = Value::integer(anchor.serial).unwrap();
     let serial = u32::try_from(v.as_integer().unwrap()).unwrap();
     assert_eq!(romacs_store::AnchorId { origin: crate::change_hold::HOLD_ORIGIN, serial }, anchor);
 }

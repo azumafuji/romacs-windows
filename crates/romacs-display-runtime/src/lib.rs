@@ -64,6 +64,7 @@ pub(crate) use render_thread::frame_stats::FrameSchedSnapshot;
 /// Safe to call from any thread — the counters are relaxed atomics — so the
 /// diagnostics server can sample frame timing without touching the render
 /// thread's state.
+#[must_use]
 pub fn frame_metrics_snapshot() -> FrameSchedSnapshot {
     render_thread::frame_stats::snapshot()
 }

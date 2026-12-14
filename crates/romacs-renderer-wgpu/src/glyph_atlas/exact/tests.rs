@@ -5,31 +5,19 @@ use super::super::tests::{exact_glyph, first_exact_glyph, try_test_atlas};
 use super::super::{RasterContent, RasterGlyphImage, WgpuGlyphAtlas};
 use romacs_display_protocol::face::FrameFaceMap;
 use romacs_display_protocol::font::{
-    CharFontTable, FontCatalogGeneration, FontFileAsset, FontOutlineAsset, FontReplay, FontSlantKind,
-    FrameFontBindings, ResolvedFont, ResolvedFontId, ResolvedFontIdentity, ResolvedFontTable,
+    CharFontTable, FontCatalogGeneration, FrameFontBindings,
+    ResolvedFont, ResolvedFontId, ResolvedFontTable,
     ShapedClusterTable,
 };
 
 /// The font at PATH's face 0, as layout resolves it, under ID.
 fn file_font(path: &str, id: u32, family: &str) -> ResolvedFont {
-    let identity = ResolvedFontIdentity::from_file(path, 0, None);
-    let asset = FontOutlineAsset::File(FontFileAsset::from_identity(&identity).expect("file asset"));
     ResolvedFont {
-        underline: Default::default(),
-        id: ResolvedFontId(id),
-        identity,
-        replay: FontReplay::Swash { asset },
-        family: family.to_owned(),
-        full_name: None,
-        postscript_name: None,
-        weight: 400,
-        slant: FontSlantKind::Normal,
-        width: 5,
         pixel_size: 32.0,
         ascent_px: 24.0,
         descent_px: 8.0,
         space_advance_px: 16.0,
-        glyph_advance: Default::default(),
+        ..super::super::tests::file_font(ResolvedFontId(id), family, path)
     }
 }
 

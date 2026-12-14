@@ -93,7 +93,7 @@ fn romacs_browser_page_state(cx, id: Value) { cx.browser_page_state(id) }}
 // Other turns can run while this one waits. C-g gives up the request.
 // Signals an error with the browser's message when the call fails.
 defsubr! { name = "romacs-browser--call", gnu = "romacs:browser", effect = Global,
-fn romacs_browser_call(cx, id: Value, method: Value, params: Value; optional timeout: Value) -> Step {
+fn romacs_browser_call(cx, id: Value, method: Value, params: Value; optional timeout: Value) -> Next {
     cx.browser_call(id, method, params, timeout)
 }}
 
@@ -101,7 +101,7 @@ fn romacs_browser_call(cx, id: Value, method: Value, params: Value; optional tim
 // dead), at most TIMEOUT seconds, and return its state as
 // `romacs-browser-page-state' does. Other turns can run. C-g quits the wait.
 defsubr! { name = "romacs-browser--wait", gnu = "romacs:browser", effect = Global,
-fn romacs_browser_wait(cx, id: Value; optional timeout: Value) -> Step {
+fn romacs_browser_wait(cx, id: Value; optional timeout: Value) -> Next {
     cx.browser_wait(id, timeout)
 }}
 
@@ -115,7 +115,7 @@ fn romacs_browser_wait(cx, id: Value; optional timeout: Value) -> Step {
 // waiting; `download' (:download N :status STATUS ...), one per download
 // however often it changed.
 defsubr! { name = "romacs-browser--take-events", gnu = "romacs:browser", effect = Global,
-fn romacs_browser_take_events(cx) { Ok(cx.browser_take_events()) }}
+fn romacs_browser_take_events(cx) -> Value { cx.browser_take_events() }}
 
 // Answer prompt PROMPT, a `prompt' event's :prompt: when OK, with VALUES,
 // a list of strings (a script prompt's text, the files chosen, a user and

@@ -55,7 +55,7 @@ impl RenderApp {
                 // redraw requests keep the loop awake until recovery runs.
                 self.frame_windows.mark_top_level_dirty();
                 self.frame_windows
-                    .for_each_top_level_window(|window_state| window_state.request_redraw());
+                    .for_each_top_level_window(super::frame_windows::GuiFrameWindowState::request_redraw);
             }
         }
     }

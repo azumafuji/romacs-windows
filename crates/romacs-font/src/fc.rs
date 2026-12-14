@@ -159,7 +159,7 @@ impl FontSet {
         // UNSAFE(fontconfig 0.11 asks only the current configuration: module doc)
         // SAFETY: the configuration and pattern are live, `result` a live
         // local, and the null charset pointer asks for no coverage union.
-        let set = unsafe { sys::FcFontSort(config.0.get(), pattern.0.get(), 0, null_mut(), &mut result) };
+        let set = unsafe { sys::FcFontSort(config.0.get(), pattern.0.get(), 0, null_mut(), &raw mut result) };
         Owned::new(set, sys::FcFontSetDestroy).map(Self)
     }
 
@@ -235,7 +235,7 @@ impl PatternRef<'_> {
         // SAFETY: the pattern is live while its set is; Fontconfig points
         // VALUE into the pattern's own storage, which is copied out at once.
         let text = unsafe {
-            if sys::FcPatternGetString(self.ptr.as_ptr(), key.as_ptr(), n, &mut value)
+            if sys::FcPatternGetString(self.ptr.as_ptr(), key.as_ptr(), n, &raw mut value)
                 != sys::FcResultMatch
                 || value.is_null()
             {
@@ -259,7 +259,7 @@ impl PatternRef<'_> {
         let mut value = 0;
         // UNSAFE(fontconfig 0.11 asks only the current configuration: module doc)
         // SAFETY: the pattern is live; `value` is a live local.
-        let found = unsafe { sys::FcPatternGetInteger(self.ptr.as_ptr(), key.as_ptr(), 0, &mut value) };
+        let found = unsafe { sys::FcPatternGetInteger(self.ptr.as_ptr(), key.as_ptr(), 0, &raw mut value) };
         (found == sys::FcResultMatch).then_some(value)
     }
 
@@ -267,7 +267,7 @@ impl PatternRef<'_> {
         let mut value = 0;
         // UNSAFE(fontconfig 0.11 asks only the current configuration: module doc)
         // SAFETY: the pattern is live; `value` is a live local.
-        let found = unsafe { sys::FcPatternGetBool(self.ptr.as_ptr(), key.as_ptr(), 0, &mut value) };
+        let found = unsafe { sys::FcPatternGetBool(self.ptr.as_ptr(), key.as_ptr(), 0, &raw mut value) };
         (found == sys::FcResultMatch).then_some(value != 0)
     }
 
@@ -278,7 +278,7 @@ impl PatternRef<'_> {
         // SAFETY: the pattern is live; the charset it yields is the
         // pattern's own and is only read while the pattern lives.
         unsafe {
-            sys::FcPatternGetCharSet(self.ptr.as_ptr(), fontconfig::FC_CHARSET.as_ptr(), 0, &mut charset)
+            sys::FcPatternGetCharSet(self.ptr.as_ptr(), fontconfig::FC_CHARSET.as_ptr(), 0, &raw mut charset)
                 == sys::FcResultMatch
                 && !charset.is_null()
                 && sys::FcCharSetHasChar(charset, u32::from(ch)) != 0

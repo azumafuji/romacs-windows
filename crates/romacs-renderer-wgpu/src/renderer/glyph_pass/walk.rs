@@ -99,22 +99,22 @@ impl WgpuRenderer {
     ) -> Tessellated {
         let (bands, spans) = survey(params, glyphs.clone());
         let mut out = Tessellated::default();
-        self.push_box_spans((&mut out.box_fills, &mut out.box_edges), params, &spans);
+        Self::push_box_spans((&mut out.box_fills, &mut out.box_edges), params, &spans);
         let enable_subpixel = subpixel_allowed(atlas, params.frame_glyphs);
         let mut text = TextTessellator { renderer: self, atlas, params, enable_subpixel, seen, glyph_face_cache: None };
         for (index, glyph) in glyphs.enumerate() {
-            self.push_glyph(&mut out, params, &bands, glyph);
+            Self::push_glyph(&mut out, params, &bands, glyph);
             text.tessellate_glyph(&mut out.text, index, glyph);
         }
         out
     }
 
     /// Add GLYPH's background, border and lines, as BANDS make its row, to OUT.
-    pub(in crate::renderer) fn push_glyph(&self, out: &mut Tessellated, params: &FrameParams<'_>, bands: &RowBgBands, glyph: &FrameGlyph) {
-        self.push_background(&mut out.backgrounds, params, bands, glyph);
-        self.push_border(&mut out.borders, glyph, params.offset);
+    pub(in crate::renderer) fn push_glyph(out: &mut Tessellated, params: &FrameParams<'_>, bands: &RowBgBands, glyph: &FrameGlyph) {
+        Self::push_background(&mut out.backgrounds, params, bands, glyph);
+        Self::push_border(&mut out.borders, glyph, params.offset);
         if let Some(role) = glyph.row_role() {
-            self.push_lines(&mut out.lines[usize::from(role.is_chrome())], params, glyph);
+            Self::push_lines(&mut out.lines[usize::from(role.is_chrome())], params, glyph);
         }
     }
 

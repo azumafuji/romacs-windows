@@ -1,8 +1,9 @@
 use romacs_vm::Vm;
+include!("support/eval.rs");
 
 fn check(source: &str, expected: &str, name: &str) {
     let mut vm = Vm::new();
-    let actual = vm.eval_source(source).and_then(|v| v.display());
+    let actual = eval_display(&mut vm, source);
     assert_eq!(actual.as_deref(), Ok(expected), "{name}: {source}");
 }
 
@@ -51,7 +52,7 @@ fn agree(source: &str) {
     let output = std::process::Command::new(&oracle).args(["-Q", "--batch", "--eval", &format!("(prin1 {source})")]).output().unwrap();
     assert!(output.status.success(), "{source}: {}", String::from_utf8_lossy(&output.stderr));
     let expected = String::from_utf8(output.stdout).unwrap();
-    let actual = Vm::new().eval_source(source).and_then(romacs_vm::Local::display);
+    let actual = eval_display(&mut Vm::new(), source);
     assert_eq!(actual.as_deref(), Ok(expected.as_str()), "{source}");
 }
 

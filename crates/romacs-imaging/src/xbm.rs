@@ -1,11 +1,12 @@
-//! Pure Rust XBM (X BitMap) decoder
+//! Pure Rust XBM (X `BitMap`) decoder
 //!
 //! Parses XBM format image data and produces RGBA pixel buffers.
 //! XBM is a monochrome bitmap format using C source code syntax.
 
-/// Decode XBM image from in-memory data, returning (width, height, rgba_pixels).
+/// Decode XBM image from in-memory data, returning (width, height, `rgba_pixels`).
 ///
 /// `fg` and `bg` are RGBA colors for set (1) and unset (0) bits respectively.
+#[must_use]
 pub fn decode_xbm_data(data: &[u8], fg: [u8; 4], bg: [u8; 4]) -> Option<(u32, u32, Vec<u8>)> {
     let text = std::str::from_utf8(data).ok()?;
     let (width, height, bits) = parse_xbm(text)?;
@@ -14,6 +15,7 @@ pub fn decode_xbm_data(data: &[u8], fg: [u8; 4], bg: [u8; 4]) -> Option<(u32, u3
 }
 
 /// Query XBM dimensions without full decode (header only).
+#[must_use]
 pub fn query_xbm_dimensions(data: &[u8]) -> Option<(u32, u32)> {
     let text = std::str::from_utf8(data).ok()?;
     let (w, h) = parse_xbm_dimensions(text)?;
@@ -65,7 +67,7 @@ fn parse_xbm(text: &str) -> Option<(u32, u32, Vec<u8>)> {
             continue;
         }
         if let Some(val) = parse_c_integer(token) {
-            bytes.push(val as u8);
+            bytes.push(val.to_le_bytes()[0]);
         }
     }
 

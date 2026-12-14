@@ -2,7 +2,7 @@
 //! timer, process output, a background callback), whether the frame on
 //! screen went stale, asked before a redisplay cycle is entered at all.
 //! GNU's redisplay after a timer finds most windows up to date and leaves
-//! early (xdisp.c redisplay_internal's no-change exit); here the question is
+//! early (xdisp.c `redisplay_internal`'s no-change exit); here the question is
 //! asked of what the published frame read, so a callback that changed
 //! nothing shown costs no cycle. The display version (`version`) is no
 //! stamp: every buffer's edit moves it, a hidden one's too, and so does
@@ -22,7 +22,7 @@
 //! its pane headers and tab bar) is compared with the frame accepted
 //! (`DisplayAcceptance`) and the frame itself. Anything the walk cannot
 //! vouch for reads as stale: the trigger only ever asks for a cycle.
-use crate::*;
+use crate::{Result, Value, Vm};
 use romacs_layout_input::FrameSnapshot;
 
 /// What a published frame stood for beyond its windows' own records,
@@ -62,6 +62,7 @@ pub enum Staleness {
 }
 
 impl Staleness {
+    #[must_use]
     pub fn is_stale(self) -> bool { self != Staleness::Current }
 }
 
@@ -73,6 +74,9 @@ fn first_stale(found: Option<&'static str>) -> Staleness {
 impl Vm {
     /// What the frame the host just accepted (painted, or found equal to
     /// the one painted) stood for, for `display_stale` to compare.
+    ///
+    /// # Errors
+    /// Fails if the selected frame or its font alternatives cannot be read.
     pub fn display_acceptance(&mut self) -> Result<DisplayAcceptance> {
         Ok(DisplayAcceptance { stamps: self.frame_stamps()? })
     }
@@ -109,6 +113,9 @@ impl Vm {
     /// host brackets its whole decision with `trigger_open` and
     /// `trigger_close`, which count it. The display hears whether the
     /// selected buffer wants key edges and the pointer, which no frame shows.
+    ///
+    /// # Errors
+    /// Fails if publishing input preferences or checking the current display fails.
     pub fn display_stale(&mut self, shown: &FrameSnapshot, accepted: &DisplayAcceptance) -> Result<Staleness> {
         self.publish_input_wishes()?;
         self.stale_input(shown, accepted).map(first_stale)
@@ -120,12 +127,12 @@ impl Vm {
         self.display_diagnostic(format!("display-trigger: a frame found current changed: {why}"));
     }
     /// Whether the host should build the frame a check found current, to
-    /// verify it (`romacs-display-check`, display_check.rs).
+    /// verify it (`romacs-display-check`, `display_check.rs`).
     pub fn trigger_verified(&mut self) -> bool {
         self.display_check()
     }
     /// What the walk finds stale; when it finds nothing, the
-    /// `pre-redisplay-function' a redisplay would run first, if it has
+    /// `pre-redisplay-function` a redisplay would run first, if it has
     /// work, then the walk again over what it left. A stale frame's cycle
     /// runs that Lisp and the window change functions itself; a current
     /// one leaves the window change functions to the next redisplay,
@@ -135,10 +142,10 @@ impl Vm {
         if !self.pre_redisplay_lisp_ran()? { return Ok(None); }
         self.stale_shown(shown, accepted)
     }
-    /// Run `pre-redisplay-function' as a redisplay would, when it has work
+    /// Run `pre-redisplay-function` as a redisplay would, when it has work
     /// (`Vm::pre_redisplay_call`); whether its Lisp ran.
     fn pre_redisplay_lisp_ran(&mut self) -> Result<bool> {
-        if self.redisplay_inhibited()? || self.treesit_redisplay.deferred.is_some() { return Ok(false); }
+        if self.redisplay_inhibited()? || self.display_state.parses.deferred() { return Ok(false); }
         let ran = self.run_pre_redisplay()?;
         if ran { self.display_state.hooked = None; }
         Ok(ran)
@@ -215,7 +222,7 @@ impl Vm {
     fn stale_window(&mut self, leaf: Leaf) -> Result<Option<&'static str>> {
         let Leaf { id, window, width, height } = leaf;
         let w = self.window(window)?;
-        let (forced, cursor_off, buffer, mini) = (w.force_start, w.cursor_off, w.buffer, w.mini);
+        let (forced, cursor_off, buffer, mini) = (w.viewport.force_start, w.cursor_off, w.buffer, w.mini);
         if !self.display_state.shown.contains_key(&id) || !self.display_state.previous.contains_key(&id) {
             return Ok(Some("unpublished window"));
         }
@@ -353,7 +360,7 @@ mod tests {
     }
 
     /// frame.el's watcher on the variables rows are drawn by
-    /// (`set-buffer-redisplay'): a buffer's own value set where no window
+    /// (`set-buffer-redisplay`): a buffer's own value set where no window
     /// shows it (eldoc's documentation buffer) leaves the frame current;
     /// set in the shown buffer, or as the default, it is stale.
     #[test]

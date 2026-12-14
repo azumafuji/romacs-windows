@@ -1,13 +1,14 @@
-//! window_wants_header_line (window.c:6067) and the heights it feeds:
-//! `window-header-line-height', `window-body-height' and
-//! `window-text-pixel-size' MODE-LINES, against pinned GNU as relations to
+//! `window_wants_header_line` (window.c:6067) and the heights it feeds:
+//! `window-header-line-height`, `window-body-height` and
+//! `window-text-pixel-size` MODE-LINES, against pinned GNU as relations to
 //! the frame's line, since Romacs's batch frame keeps its pixel backend
 //! geometry (ledger/divergences VM2-WIN5). romacs-vm-gui's measure.rs tests the
 //! painted header line.
 use romacs_vm::Vm;
+include!("support/eval_printed.rs");
 
 /// One expression per line.
-const CASES: &str = r###"
+const CASES: &str = r#"
 (let ((header-line-format "h")) (list (= (window-header-line-height) (frame-char-height)) (- (window-total-height) (window-body-height) (/ (window-mode-line-height) (frame-char-height))) (- (window-pixel-height) (window-body-height nil t) (window-mode-line-height) (window-header-line-height)) (window-header-line-height (minibuffer-window))))
 (list (window-header-line-height) (progn (set-window-parameter nil 'header-line-format "p") (prog1 (= (window-header-line-height) (frame-char-height)) (set-window-parameter nil 'header-line-format nil))))
 (let ((header-line-format "h")) (set-window-parameter nil 'header-line-format 'none) (prog1 (window-header-line-height) (set-window-parameter nil 'header-line-format nil)))
@@ -15,7 +16,7 @@ const CASES: &str = r###"
 (let ((header-line-format "h")) (list (/ (- (cdr (window-text-pixel-size nil nil nil nil nil 'header-line)) (cdr (window-text-pixel-size))) (frame-char-height)) (/ (- (cdr (window-text-pixel-size nil nil nil nil nil t)) (cdr (window-text-pixel-size nil nil nil nil nil 'mode-line))) (frame-char-height))))
 (let ((b (get-buffer-create "ml-other")) (w (selected-window))) (with-current-buffer b (setq mode-line-format nil)) (list (with-current-buffer b (= (window-mode-line-height w) (frame-char-height))) (progn (set-window-buffer w b) (list (window-mode-line-height w) (- (window-total-height w) (window-body-height w))))))
 (condition-case e (window-header-line-height 'x) (error e))
-"###;
+"#;
 
 #[test]
 fn header_line_heights_match_pinned_gnu() {
@@ -28,9 +29,7 @@ fn header_line_heights_match_pinned_gnu() {
         let expected = String::from_utf8(output.stdout).unwrap();
         let mut vm = Vm::new();
         vm.install_lisp_prelude().unwrap();
-        let actual = vm.eval_source(&source).and_then(|v| v.display()).map(|printed| {
-            serde_json::from_str::<String>(&printed).unwrap_or(printed)
-        }).unwrap_or_else(|e| format!("ERR {e}"));
+        let actual = eval_printed(&mut vm, &source).unwrap_or_else(|e| format!("ERR {e}"));
         if actual != expected {
             failures.push(format!("{expression}\n  GNU    {expected}\n  Romacs {actual}"));
         }

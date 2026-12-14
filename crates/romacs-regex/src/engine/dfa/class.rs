@@ -4,9 +4,7 @@
 //! GNU has no counterpart.
 
 use crate::engine::dfa::nfa::{Assertions, Nfa, Predicate};
-use crate::engine::matcher::step::{
-    match_anychar_at, match_charset_at, match_exactn_char_at, re_text_char,
-};
+use crate::engine::matcher::step::{Subject, re_text_char};
 use crate::engine::pattern::CompiledPattern;
 use crate::engine::syntax::DefaultSyntaxLookup;
 use rustc_hash::FxHashMap;
@@ -89,44 +87,21 @@ impl Nfa {
     fn predicate_accepts(
         &self,
         predicate: Predicate,
-        pattern: &CompiledPattern,
-        text: &[u8],
+        subject: &Subject<'_>,
         d: usize,
         len: usize,
     ) -> bool {
-        let stop = d + len;
-        let target_multibyte = pattern.target_multibyte;
         let accepted = match predicate {
             Predicate::Literal { pc, lit_off } => {
                 let pc = pc as usize;
                 let count = self.bytecode[pc + 1] as usize;
                 let literal = &self.bytecode[pc + 2..pc + 2 + count];
-                match_exactn_char_at(
-                    literal,
-                    lit_off as usize,
-                    pattern.multibyte,
-                    target_multibyte,
-                    &pattern.translate,
-                    text,
-                    d,
-                    stop,
-                )
-                .map(|(_, text_advance)| text_advance)
+                subject
+                    .literal_char(literal, usize::from(lit_off), d)
+                    .map(|(_, n)| n)
             }
-            Predicate::AnyChar => {
-                match_anychar_at(text, d, stop, target_multibyte, &pattern.translate)
-            }
-            Predicate::Charset { pc } => match_charset_at(
-                pattern,
-                pc as usize,
-                text,
-                d,
-                stop,
-                target_multibyte,
-                &pattern.translate,
-                // An eligible pattern reads no table: any lookup answers alike.
-                &DefaultSyntaxLookup,
-            ),
+            Predicate::AnyChar => subject.any_char(d),
+            Predicate::Charset { pc } => subject.charset(pc as usize, d),
         };
         debug_assert!(accepted.is_none_or(|advance| advance == len));
         accepted.is_some()
@@ -141,10 +116,18 @@ impl Nfa {
         len: usize,
         mask: Facts,
     ) -> ClassKey {
+        // Eligible patterns consume characters without table or point reads.
+        let subject = Subject {
+            pattern,
+            text,
+            stop: d + len,
+            syntax: &DefaultSyntaxLookup,
+            point: 0,
+        };
         let mut accepts: SmallVec<[u64; 2]> =
             SmallVec::from_elem(0, self.predicates.len().div_ceil(64).max(1));
         for (i, &predicate) in self.predicates.iter().enumerate() {
-            if self.predicate_accepts(predicate, pattern, text, d, len) {
+            if self.predicate_accepts(predicate, &subject, d, len) {
                 accepts[i / 64] |= 1 << (i % 64);
             }
         }
@@ -181,7 +164,7 @@ impl ClassContext {
             .and_then(|translate| translate.table.as_ref());
         Self {
             case_tick: case_table.map_or(0, |table| table.write_tick()),
-            target_multibyte: pattern.target_multibyte,
+            target_multibyte: pattern.target_multibyte(),
         }
     }
 }
@@ -245,9 +228,8 @@ impl CharClasses {
         self.keys[class as usize].facts
     }
 
-    // Internal (reachable only through the test seams); never empty in use.
-    #[allow(clippy::len_without_is_empty)]
-    pub fn len(&self) -> usize {
+    /// Columns required by the transition table.
+    pub(super) fn class_count(&self) -> usize {
         self.keys.len()
     }
 
@@ -258,7 +240,7 @@ impl CharClasses {
         if self.keys.len() >= MAX_CLASSES {
             return Err(TooManyClasses);
         }
-        let id = self.keys.len() as u8;
+        let id = u8::try_from(self.keys.len()).map_err(|_| TooManyClasses)?;
         self.keys.push(key.clone());
         self.ids.insert(key, id);
         Ok(id)
@@ -274,14 +256,14 @@ impl CharClasses {
         d: usize,
     ) -> Result<(u8, usize), TooManyClasses> {
         let byte = text[d];
-        let tabled = !pattern.target_multibyte || byte < 0x80;
+        let tabled = !pattern.target_multibyte() || byte < 0x80;
         if tabled {
             let class = self.byte_class[byte as usize];
             if class != UNKNOWN_CLASS {
                 return Ok((class, 1));
             }
         }
-        let (code, len) = re_text_char(text, d, pattern.target_multibyte)
+        let (code, len) = re_text_char(text, d, pattern.target_multibyte())
             .expect("a class is asked for a character inside the text");
         if !tabled {
             let slot = self.wide[code as usize % WIDE_SLOTS];

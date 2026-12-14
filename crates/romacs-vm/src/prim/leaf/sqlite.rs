@@ -1,6 +1,7 @@
-//! sqlite.c: databases and result sets as Lisp `sqlite' objects over
-//! `crate::sqlite', with GNU's value binding, row conversion and signals.
-use super::*;
+//! sqlite.c: databases and result sets as Lisp `sqlite` objects over
+//! `crate::sqlite`, with GNU's value binding, row conversion and signals.
+use super::{Fault, HashSet, Kind, Leaf, Out, Value, data};
+use crate::lstring::{StrView, unibyte_octets};
 use crate::sqlite::{Bind, Column, Connection, Handle, State, Statement, Step};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -16,27 +17,23 @@ const EXTENSIONS: &[&str] = &[
     "rot13", "rtree", "sha1", "uuid", "vec0", "vector0", "vfslog", "vss0", "zipfile",
 ];
 
-/// encode_string: a multibyte string's internal bytes as UTF-8 for SQLite
-/// (encode_string_utf_8 with HANDLE-8-BIT and HANDLE-OVER-UNI t): a raw-byte
+/// `encode_string`: a multibyte string's internal bytes as UTF-8 for `SQLite`
+/// (`encode_string_utf_8` with HANDLE-8-BIT and HANDLE-OVER-UNI t): a raw-byte
 /// character becomes its byte, every other character keeps its bytes. A
 /// unibyte string passes unchanged.
-fn encoded(bytes: &[u8], multibyte: bool) -> Vec<u8> {
-    if !multibyte {
-        return bytes.to_vec();
+fn encoded(view: StrView<'_>) -> Vec<u8> {
+    if !view.is_multibyte() {
+        return view.bytes().to_vec();
     }
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut at = 0;
-    while at < bytes.len() {
-        let (code, width) = crate::lstring::string_char(&bytes[at..]);
-        let width = width.max(1);
-        if code >= crate::lstring::BYTE8_OFFSET + 0x80 {
-            out.push((code - crate::lstring::BYTE8_OFFSET) as u8);
-        } else {
-            out.extend_from_slice(&bytes[at..at + width]);
-        }
-        at += width;
-    }
-    out
+    let Ok(bytes) = unibyte_octets(view, || false) else { unreachable!("conversion has no stop probe") };
+    bytes
+}
+
+/// Only sqlite-execute treats SQL as a C string and signals a lock on prepare.
+#[derive(Clone, Copy)]
+enum Command {
+    Execute,
+    Select,
 }
 
 /// SQL as a C string ends at its first NUL.
@@ -44,7 +41,7 @@ fn c_string(bytes: &[u8]) -> &[u8] {
     bytes.split(|&b| b == 0).next().unwrap_or_default()
 }
 
-/// sqlite-load-extension: MODULE's file name, less a `libsqlite3_mod_'
+/// sqlite-load-extension: MODULE's file name, less a `libsqlite3_mod_`
 /// prefix, is an allowed name followed by a shared-library suffix.
 fn extension_allowed(module: &str) -> bool {
     let name = module.rsplit('/').next().unwrap_or(module);
@@ -62,7 +59,7 @@ fn locked(code: i32) -> bool {
 }
 
 impl Leaf<'_> {
-    /// build_string: unibyte when ASCII.
+    /// `build_string`: unibyte when ASCII.
     fn sqlite_string(&mut self, text: &str) -> Value {
         self.make_string(text.as_bytes().to_vec(), !text.is_ascii())
     }
@@ -88,7 +85,7 @@ impl Leaf<'_> {
             _ => unreachable!("checked sqlite object"),
         }
     }
-    /// check_sqlite: OBJECT is a live database, or with SET a live set.
+    /// `check_sqlite`: OBJECT is a live database, or with SET a live set.
     fn sqlite_check(&mut self, object: Value, set: bool) -> Result<()> {
         let Some(handle) = self.sqlite_handle(object) else { return Err(Fault::Wrong("sqlitep", object)) };
         let message = match (&handle.state, set) {
@@ -115,22 +112,22 @@ impl Leaf<'_> {
             _ => unreachable!("checked"),
         }
     }
-    fn sqlite_query(&mut self, query: Value) -> Result<Vec<u8>> {
-        let view = self.string_view(query)?;
-        Ok(encoded(view.bytes(), view.is_multibyte()))
+    fn sqlite_query(&self, query: Value) -> Result<Vec<u8>> {
+        let view = self.string_ref(query).ok_or_else(|| Fault::Wrong("stringp", query))?;
+        Ok(encoded(view))
     }
 
-    pub(crate) fn sqlite_open(&mut self, file: Option<Vec<u8>>, readonly: Value, disable_uri: Value) -> Out {
+    pub(crate) fn sqlite_open(&mut self, file: Option<Vec<u8>>, readonly: Value, disable_uri: Value) -> Value {
         let (name, memory) = match file {
             Some(file) => (file, false),
             None => (format!(":memory:{}", MEMORY_COUNT.fetch_add(1, Ordering::Relaxed) + 1).into_bytes(), true),
         };
         let name = c_string(&name);
-        if crate::host::sqlite_open(name).is_err() { return Ok(Value::NIL) }
+        if crate::host::sqlite_open(name).is_err() { return Value::NIL }
         // HOST(acquisition): `sqlite-open`'s connection and the file SQLite may make; host::sqlite_open is its guard
-        let Some(connection) = Connection::open(name, readonly != Value::NIL, disable_uri == Value::NIL, memory) else { return Ok(Value::NIL) };
+        let Some(connection) = Connection::open(name, readonly != Value::NIL, disable_uri == Value::NIL, memory) else { return Value::NIL };
         let handle = Handle { name: String::from_utf8_lossy(name).into_owned(), state: State::Database(Some(connection)) };
-        Ok(self.vm.allocate_object(data::Object::Sqlite(Box::new(handle))))
+        self.vm.allocate_object(data::Object::Sqlite(Box::new(handle)))
     }
 
     pub(crate) fn sqlite_close(&mut self, db: Value) -> Out {
@@ -145,7 +142,7 @@ impl Leaf<'_> {
         Ok(Value::TRUE)
     }
 
-    /// bind_values: reset STATEMENT, then convert and bind each of VALUES (a
+    /// `bind_values`: reset STATEMENT, then convert and bind each of VALUES (a
     /// list or vector, whose length is checked first) in turn; the message
     /// GNU reports for the first value it cannot bind.
     fn sqlite_bind(&mut self, statement: &mut Statement, values: Value) -> Result<Option<String>> {
@@ -173,12 +170,12 @@ impl Leaf<'_> {
         }
         Ok(None)
     }
-    /// One bind_values value, or None when it has no SQLite form.
+    /// One `bind_values` value, or None when it has no `SQLite` form.
     fn sqlite_value(&mut self, value: Value) -> Result<Option<Bind>> {
         let (coding_system, binary, false_) = (self.intern("coding-system"), self.intern("binary"), self.intern("false"));
         Ok(Some(match self.kind(value) {
             Kind::String | Kind::Bytes => {
-                let view = self.string_view(value)?;
+                let view = self.string_ref(value).ok_or_else(|| Fault::Wrong("stringp", value))?;
                 let coding = if view.bytes().is_empty() { Value::NIL } else {
                     let raw = self.vm.annotation_raw(value, 0).map_err(Fault::Error)?;
                     self.vm.annotation_resolve(&raw, coding_system).map_err(Fault::Error)?
@@ -189,10 +186,10 @@ impl Leaf<'_> {
                     }
                     Bind::Blob(view.bytes().to_vec())
                 } else if coding == Value::NIL {
-                    Bind::Text(encoded(view.bytes(), view.is_multibyte()))
+                    Bind::Text(encoded(view))
                 } else {
                     let text = self.coding_convert_string(value, coding, Value::NIL, Value::NIL, true)?;
-                    Bind::Text(self.string_view(text)?.bytes().to_vec())
+                    Bind::Text(self.string_view(text)?.bytes)
                 }
             }
             Kind::Integer | Kind::Bignum => {
@@ -207,25 +204,24 @@ impl Leaf<'_> {
             }))
     }
 
-    /// The checks, prepare and bind shared by execute and select. WHOLE
-    /// prepares all of QUERY rather than QUERY as a C string; CAN_LOCK lets a
-    /// busy or locked prepare signal `sqlite-locked-error'.
-    fn sqlite_prepare(&mut self, db: Value, query: Value, values: Value, whole: bool, can_lock: bool) -> Result<Statement> {
+    /// The checks, prepare and bind shared by execute and select.
+    fn sqlite_prepare(&mut self, db: Value, query: Value, values: Value, command: Command) -> Result<Statement> {
         let connection = self.sqlite_connection(db)?;
         if !matches!(self.kind(query), Kind::String | Kind::Bytes) { return Err(Fault::Wrong("stringp", query)); }
         if !(values == Value::NIL || self.pair(values).is_some() || self.kind(values) == Kind::Vector) {
             return Err(self.sqlite_message("VALUES must be a list or a vector"));
         }
         let sql = self.sqlite_query(query)?;
-        let mut statement = match connection.prepare(if whole { &sql } else { c_string(&sql) }) {
+        let execute = matches!(command, Command::Execute);
+        let mut statement = match connection.prepare(if execute { c_string(&sql) } else { &sql }) {
             Ok(statement) => statement,
             Err(e) => {
                 let errstr = self.sqlite_string(&e.errstr);
                 let errmsg = match &e.errmsg { Some(m) => self.sqlite_string(m), None => Value::NIL };
-                let code = Value::integer(e.code).map_err(Fault::Error)?;
-                let extended = Value::integer(e.extended).map_err(Fault::Error)?;
+                let code = Value::expect_fixnum(e.code);
+                let extended = Value::expect_fixnum(e.extended);
                 let data = self.list(&[errstr, errmsg, code, extended]);
-                return Err(self.sqlite_signal(can_lock && locked(e.code as i32), data));
+                return Err(self.sqlite_signal(execute && locked(e.code), data));
             }
         };
         if values != Value::NIL && let Some(message) = self.sqlite_bind(&mut statement, values)? {
@@ -234,8 +230,8 @@ impl Leaf<'_> {
         Ok(statement)
     }
 
-    /// row_to_value: text decoded as `utf-8' without recording the coding
-    /// system (code_convert_string_norecord), always multibyte.
+    /// `row_to_value`: text decoded as `utf-8` without recording the coding
+    /// system (`code_convert_string_norecord`), always multibyte.
     fn sqlite_row(&mut self, statement: &mut Statement) -> Out {
         let columns = statement.row();
         let inhibit = self.intern("inhibit-eol-conversion");
@@ -260,7 +256,7 @@ impl Leaf<'_> {
         self.list(&names)
     }
 
-    /// Deliver a stop the progress handler requested after SQLite rolled back.
+    /// Deliver a stop the progress handler requested after `SQLite` rolled back.
     fn sqlite_outcome(&mut self, step: Step) -> Result<Step> {
         // Only the handler's own stop is the quit: any other error (a
         // constraint, say, whose statement may have committed rows, or an
@@ -276,7 +272,7 @@ impl Leaf<'_> {
     }
 
     pub(crate) fn sqlite_execute(&mut self, db: Value, query: Value, values: Value) -> Out {
-        let mut statement = self.sqlite_prepare(db, query, values, false, true)?;
+        let mut statement = self.sqlite_prepare(db, query, values, Command::Execute)?;
         let probe = self.native_stop();
         let mut rows = vec![];
         // A writing statement (INSERT ... RETURNING) must quit in its step,
@@ -299,7 +295,7 @@ impl Leaf<'_> {
     }
 
     pub(crate) fn sqlite_select(&mut self, db: Value, query: Value, values: Value, return_type: Value) -> Out {
-        let mut statement = self.sqlite_prepare(db, query, values, true, false)?;
+        let mut statement = self.sqlite_prepare(db, query, values, Command::Select)?;
         if return_type == self.intern("set") {
             let name = self.sqlite_handle(db).expect("checked").name.clone();
             let set = Handle { name, state: State::Set { statement: Some(statement), eof: false } };
@@ -326,7 +322,7 @@ impl Leaf<'_> {
         Ok(rows)
     }
 
-    /// sqlite_exec of SQL in DB: t when it succeeded, else nil.
+    /// `sqlite_exec` of SQL in DB: t when it succeeded, else nil.
     pub(crate) fn sqlite_exec(&mut self, db: Value, sql: &[u8]) -> Out {
         let connection = self.sqlite_connection(db)?;
         let stop = self.native_stop();
@@ -341,7 +337,7 @@ impl Leaf<'_> {
         let sql = self.sqlite_query(statements)?;
         self.sqlite_exec(db, &sql)
     }
-    /// sqlite-pragma sends `PRAGMA ' and PRAGMA's internal bytes unencoded.
+    /// sqlite-pragma sends `PRAGMA ` and PRAGMA's internal bytes unencoded.
     pub(crate) fn sqlite_pragma(&mut self, db: Value, pragma: Value) -> Out {
         self.sqlite_check(db, false)?;
         if !matches!(self.kind(pragma), Kind::String | Kind::Bytes) { return Err(Fault::Wrong("stringp", pragma)); }
@@ -349,27 +345,24 @@ impl Leaf<'_> {
         sql.extend_from_slice(self.string_view(pragma)?.bytes());
         self.sqlite_exec(db, &sql)
     }
-    /// check_sqlite for a database, before a caller's own argument checks.
-    pub(crate) fn sqlite_database(&mut self, db: Value) -> Result<()> {
-        self.sqlite_check(db, false)
-    }
-    pub(crate) fn sqlite_extension_allowed(&self, module: &str) -> bool {
-        extension_allowed(module)
-    }
-    pub(crate) fn sqlite_extension_refused(&mut self) -> Fault {
-        self.sqlite_message("Module name not on allowlist")
+    /// Check the database and module before expanding the module's path.
+    pub(crate) fn sqlite_check_extension(&mut self, db: Value, module: Value) -> Result<()> {
+        self.sqlite_check(db, false)?;
+        if !matches!(self.kind(module), Kind::String | Kind::Bytes) { return Err(Fault::Wrong("stringp", module)); }
+        if !extension_allowed(&self.string_text(module)?) {
+            return Err(self.sqlite_message("Module name not on allowlist"));
+        }
+        Ok(())
     }
     /// sqlite-load-extension of the expanded, encoded PATH, once MODULE
     /// passed the allowlist.
     pub(crate) fn sqlite_load_extension(&mut self, db: Value, path: &[u8]) -> Out {
         let connection = self.sqlite_connection(db)?;
-        match connection.load_extension(c_string(path), &self.native_stop()) {
-            Ok(loaded) => Ok(if loaded { Value::TRUE } else { Value::NIL }),
-            Err(_) => {
-                self.native_poll()?;
-                Err(self.sqlite_message("interrupted"))
-            }
-        }
+        let Ok(loaded) = connection.load_extension(c_string(path), &self.native_stop()) else {
+            self.native_poll()?;
+            return Err(self.sqlite_message("interrupted"));
+        };
+        Ok(Value::from_bool(loaded))
     }
 
     pub(crate) fn sqlite_next(&mut self, set: Value) -> Out {

@@ -1,6 +1,6 @@
 //! GNU inotify.c's system calls (`prim/leaf/inotify.rs`), under the
-//! `inotify-*' functions and the event dispatch of lisp/vm/inotify.el.
-use super::*;
+//! `inotify-*` functions and the event dispatch of lisp/vm/inotify.el.
+use super::{Fault, Integer, Value};
 
 // (romacs--inotify-add-watch FILE MASK): FILE's watch descriptor, an
 // integer, for the inotify MASK.
@@ -25,9 +25,9 @@ fn inotify_read(cx) {
 
 // (romacs--inotify-close): close the instance, its last watch gone.
 defsubr! { name = "romacs--inotify-close", gnu = "inotify.c:272", effect = Global,
-fn inotify_close(cx) {
+fn inotify_close(cx) -> Value {
     cx.inotify_close();
-    Ok(Value::NIL)
+    Value::NIL
 }}
 
 // (romacs--inotify-available-p): whether this system has inotify, so

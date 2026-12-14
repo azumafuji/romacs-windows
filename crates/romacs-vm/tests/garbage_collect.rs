@@ -57,7 +57,7 @@ fn garbage_collect_forwards_live_call_state() {
     assert_eq!(result.unwrap().display().unwrap(), "((11 22) [33 44])");
 }
 
-/// GNU's inhibited `garbage-collect' returns nil (alloc.c:6044). Romacs
+/// GNU's inhibited `garbage-collect` returns nil (alloc.c:6044). Romacs
 /// inhibits where a native frame holds untraced Values (ledger/divergences
 /// VM2-GC-INHIBITED): a watcher a primitive's write runs, and macro
 /// expansion inside an open compiler builder. A pacing floor does not
@@ -182,9 +182,9 @@ fn finalizers_run_once_after_the_collection_that_finds_them_unreachable() {
     assert_eq!(printed, serde_json::to_string(expected).unwrap(), "candidate");
 }
 
-/// garbage_collect ends with its finalizers and `post-gc-hook' whatever
+/// `garbage_collect` ends with its finalizers and `post-gc-hook` whatever
 /// asked for it: an automatic collection in a running loop too, the hook
-/// seeing `gc-elapsed' already counted, and a `throw' leaves through it.
+/// seeing `gc-elapsed` already counted, and a `throw` leaves through it.
 #[test]
 fn automatic_collections_run_finalizers_and_post_gc_hook() {
     // GNU's threshold, so that the churn below collects (VM2-GC-PACING).
@@ -219,7 +219,7 @@ fn automatic_collections_run_finalizers_and_post_gc_hook() {
 /// A run of finalizers belongs to the collection that doomed them: a poll
 /// that collected nothing, inside a long one, starts no other, whichever way
 /// the run began, so each ends before the next starts, and the hook comes
-/// last. (A collection inside one does run its own, as GNU's.) A `throw' out
+/// last. (A collection inside one does run its own, as GNU's.) A `throw` out
 /// of one leaves the rest doomed for the next run, as GNU's list does.
 #[test]
 fn a_long_finalizer_keeps_its_run_in_order() {
@@ -270,7 +270,7 @@ fn a_long_finalizer_keeps_its_run_in_order() {
     assert_eq!(value(&mut vm, thrown), serde_json::to_string(expected[2]).unwrap(), "thrown");
 }
 
-/// A collection that ends a level or two under `max-lisp-eval-depth' still
+/// A collection that ends a level or two under `max-lisp-eval-depth` still
 /// finishes: the run borrows its room, the hook comes back, and the limit is
 /// restored.
 #[test]
@@ -298,7 +298,7 @@ fn a_collection_finishes_near_the_depth_limit() {
     assert_eq!(eval(&mut vm, "lisp-eval-depth-reserve"), reserve, "and the reserve");
 }
 
-/// A collection finishes wherever it ran, a cleanup included: a `throw' from
+/// A collection finishes wherever it ran, a cleanup included: a `throw` from
 /// the hook leaves the cleanup there, as it does in GNU.
 #[test]
 fn a_throw_from_the_hook_leaves_a_cleanup() {
@@ -438,7 +438,7 @@ fn a_finalizer_throwing_past_the_runner_leaves_the_match_data() {
     assert_eq!(value, "(a t (a b))", "A's throw caught, the match data restored, B after the landing");
 }
 
-/// The hook is looked at after the finalizers, as GNU's `garbage_collect'
+/// The hook is looked at after the finalizers, as GNU's `garbage_collect`
 /// does: a finalizer that installs the first hook function gets that
 /// collection's run of it, once.
 #[test]
@@ -454,7 +454,7 @@ fn a_hook_a_finalizer_installs_runs_for_that_collection() {
 }
 
 /// Collections made due inside protected bodies are finished, with their
-/// finalizers and `post-gc-hook', by the next ordinary poll: a loop that
+/// finalizers and `post-gc-hook`, by the next ordinary poll: a loop that
 /// waits for its finalizer sees it run, and the hook too, with no explicit
 /// collection and no wait for input.
 #[test]
@@ -477,7 +477,7 @@ fn collections_due_at_region_exits_are_finished_soon() {
     assert_eq!(value, "(t t t)", "the finalizer and the hook ran within the loop");
 }
 
-/// The same with the protected body in a nested engine (`eval'), which has
+/// The same with the protected body in a nested engine (`eval`), which has
 /// no back-jump or call of its own: it ends with the aftermath pending, and
 /// its caller polls soon.
 #[test]
@@ -501,7 +501,7 @@ fn a_collection_due_in_a_nested_protected_body_is_finished_soon() {
 
 /// The automatic collections since the last call, minors among them: how
 /// far past its trigger the latest of them began, in objects
-/// (`romacs--take-collections').
+/// (`romacs--take-collections`).
 const LATEST_LATE: &str = "(let ((late 0)) (dolist (r (cdr (romacs--take-collections)) late) \
     (when (memq (car r) '(automatic minor)) (setq late (max late (nth 7 r))))))";
 
@@ -560,7 +560,7 @@ fn inline_allocation_waits_at_most_one_budget_period() {
     assert!((1.0..=10_500.0).contains(&latest), "a collection began {latest} objects past its trigger");
 }
 
-/// A protected form run again and again from native code (`Vm::execute'),
+/// A protected form run again and again from native code (`Vm::execute`),
 /// with no back-jump or call to poll at: each execution's end collects, as
 /// a request's end does when a collection is due, however the cleanup ends,
 /// and a doomed finalizer runs there, a safe point.
@@ -793,7 +793,7 @@ fn a_request_end_keeps_its_outcome_across_its_aftermath() {
     assert_eq!(vm.eval_source("ro-ran").unwrap().display().unwrap(), "2", "both finalizers ran");
 }
 
-/// A nested request whose end collects (a mode line's `:eval', inside
+/// A nested request whose end collects (a mode line's `:eval`, inside
 /// Lisp) is no safe point of its own; what it doomed is its caller's next
 /// poll, soon: a loop of them sees its finalizer run.
 #[test]
@@ -876,7 +876,7 @@ fn a_collection_in_a_finalizer_leaves_the_hook_to_its_run() {
     assert_eq!(candidate, "(fin-gc hook)", "candidate");
 }
 
-/// Finalizers and `post-gc-hook' end an automatic collection inside
+/// Finalizers and `post-gc-hook` end an automatic collection inside
 /// whatever code allocated, which keeps its match data and current buffer
 /// (VM2-POST-GC), as a process filter's caller does; GNU's hook overwrites
 /// both.
@@ -935,7 +935,7 @@ fn collection_counters_and_garbage_collect_maybe() {
 }
 
 /// A collection's record reads its pause finer than a 120 Hz frame needs, in
-/// milliseconds, the same pause `gc-elapsed' counted.
+/// milliseconds, the same pause `gc-elapsed` counted.
 #[test]
 fn a_collections_record_reads_its_pause_to_the_microsecond() {
     let mut vm = Vm::new();

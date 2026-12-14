@@ -1,5 +1,5 @@
 //! Coding category ids and priority order, shared by definitions and detection.
-use super::{Fault, Leaf, Out, R, Value, num};
+use super::{Fault, Leaf, Out, R, Value};
 
 /// coding.c `coding_categories`[].id: the coding system set up for each
 /// category (nil while its id is -1), and `coding_priorities`[].
@@ -53,39 +53,39 @@ pub(super) const CATEGORY_UNDECIDED: usize = 20;
 
 impl Leaf<'_> {
     /// Hidden category vectors, created in `syms_of_coding`'s initial state.
-    pub(in crate::prim::leaf) fn coding_category_state(&mut self, name: &str) -> Out {
+    pub(in crate::prim::leaf) fn coding_category_state(&mut self, name: &str) -> Value {
         let slot = self.vm.slot(name);
         let value = self.vm.var(slot);
         if value != Value::UNBOUND {
-            return Ok(value);
+            return value;
         }
         let initial: Vec<Value> = if name == PRIORITIES {
-            (0..CATEGORIES.len() as i64).map(num).collect()
+            (0..CATEGORIES.len()).map(Value::expect_fixnum).collect()
         } else {
             vec![Value::NIL; CATEGORIES.len()]
         };
-        let vector = self.vector(&initial);
+        let vector = self.vector_from(initial);
         self.vm.set_var(slot, vector);
-        Ok(vector)
+        vector
     }
 
     /// coding.c `Fset_coding_system_priority`.
     pub(crate) fn set_coding_system_priority(&mut self, systems: &[Value]) -> Out {
         self.coding_init()?;
-        let categories = self.coding_category_state(CATEGORY_SYSTEMS)?;
-        let priorities = self.coding_category_state(PRIORITIES)?;
+        let categories = self.coding_category_state(CATEGORY_SYSTEMS);
+        let priorities = self.coding_category_state(PRIORITIES);
         let mut changed = [false; CATEGORIES.len()];
         let mut order = Vec::with_capacity(CATEGORIES.len());
         for &system in systems {
             let spec = self.coding_required(system)?;
-            let attrs = self.vector_get(spec, num(0))?;
-            let category = self.vector_get(attrs, num(14))?.integer_value().unwrap_or(0) as usize;
+            let attrs = self.vector_get(spec, Value::expect_fixnum(0))?;
+            let category = self.category_index(attrs, 14)?;
             if changed[category] {
                 continue;
             }
             changed[category] = true;
             order.push(category);
-            let index = num(category as i64);
+            let index = Value::expect_fixnum(category);
             if self.vector_get(categories, index)? != Value::NIL {
                 self.vector_set(categories, index, system)?;
             }
@@ -93,7 +93,7 @@ impl Leaf<'_> {
             self.variable_set(variable, system)?;
         }
         for i in 0..CATEGORIES.len() {
-            let category = self.priority_category(priorities, i)?;
+            let category = self.category_index(priorities, i)?;
             if !changed[category] {
                 order.push(category);
             }
@@ -109,7 +109,7 @@ impl Leaf<'_> {
     /// system set up (startup's locale replay, lisp/session/romacs-loadup-bootstrap.el).
     pub(crate) fn set_coding_category_order(&mut self, categories: &[Value]) -> Out {
         self.coding_init()?;
-        let priorities = self.coding_category_state(PRIORITIES)?;
+        let priorities = self.coding_category_state(PRIORITIES);
         let mut order: Vec<usize> = Vec::with_capacity(CATEGORIES.len());
         for &category in categories {
             let name = self.symbol_name(category)?;
@@ -122,7 +122,7 @@ impl Leaf<'_> {
             }
         }
         for i in 0..CATEGORIES.len() {
-            let category = self.priority_category(priorities, i)?;
+            let category = self.category_index(priorities, i)?;
             if !order.contains(&category) {
                 order.push(category);
             }
@@ -130,14 +130,18 @@ impl Leaf<'_> {
         self.store_coding_order(priorities, &order)
     }
 
-    pub(super) fn priority_category(&self, priorities: Value, index: usize) -> R<usize> {
-        Ok(self.vector_get(priorities, num(index as i64))?.integer_value().unwrap_or(0) as usize)
+    /// Read a category from a coding spec or the priority vector.
+    pub(super) fn category_index(&self, vector: Value, index: usize) -> R<usize> {
+        let value = self.vector_get(vector, Value::expect_fixnum(index))?;
+        let category = value.index_value().unwrap_or(0);
+        if category >= CATEGORIES.len() { return Err(Fault::Range(vector, value)); }
+        Ok(category)
     }
 
     fn store_coding_order(&mut self, priorities: Value, order: &[usize]) -> Out {
         let mut names = Vec::with_capacity(order.len());
         for (i, &category) in order.iter().enumerate() {
-            self.vector_set(priorities, num(i as i64), num(category as i64))?;
+            self.vector_set(priorities, Value::expect_fixnum(i), Value::expect_fixnum(category))?;
             names.push(self.intern(&format!("coding-category-{}", CATEGORIES[category])));
         }
         let list = self.list(&names);
@@ -150,18 +154,18 @@ impl Leaf<'_> {
     /// set up for each category, in priority order.
     pub(crate) fn coding_system_priority_list(&mut self, highestp: Value) -> Out {
         self.coding_init()?;
-        let categories = self.coding_category_state(CATEGORY_SYSTEMS)?;
-        let priorities = self.coding_category_state(PRIORITIES)?;
+        let categories = self.coding_category_state(CATEGORY_SYSTEMS);
+        let priorities = self.coding_category_state(PRIORITIES);
         let mut bases = Vec::new();
         for i in 0..CATEGORIES.len() {
-            let category = self.vector_get(priorities, num(i as i64))?;
+            let category = self.vector_get(priorities, Value::expect_fixnum(i))?;
             let system = self.vector_get(categories, category)?;
             if system == Value::NIL {
                 continue;
             }
             let spec = self.coding_spec(system)?;
-            let attrs = self.vector_get(spec, num(0))?;
-            let base = self.vector_get(attrs, num(0))?;
+            let attrs = self.vector_get(spec, Value::expect_fixnum(0))?;
+            let base = self.vector_get(attrs, Value::expect_fixnum(0))?;
             if highestp != Value::NIL {
                 return Ok(base);
             }

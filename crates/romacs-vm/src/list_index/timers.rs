@@ -5,7 +5,7 @@
 //! GNU walks it. The cells and the timers are watched: a store into one, a
 //! new time say, makes the index again; a slot no index orders by, the
 //! triggered flag say, is set through `timer_flags_kept`.
-use super::{Kind, Stamp};
+use super::{Kind, Stamp, Watch};
 use crate::data::Object;
 use crate::{Value, Vm};
 use std::collections::{BTreeMap, HashMap};
@@ -40,62 +40,71 @@ fn kind(idle: bool) -> Kind {
     if idle { Kind::IdleTimers } else { Kind::Timers }
 }
 
+impl TimerIndex {
+    fn build(head: Value, stamp: Stamp, timers: impl Iterator<Item = Option<(Value, Value, i128)>>) -> Option<Self> {
+        let mut index = Self { head, stamp, order: BTreeMap::new(), cells: HashMap::new(), timers: HashMap::new() };
+        let (mut previous, mut latest) = (Value::NIL, i128::MIN);
+        for (place, entry) in timers.enumerate() {
+            let (cell, timer, time) = entry?;
+            if time < latest || index.timers.insert(timer.0, cell).is_some() { return None; }
+            let key = (time, i64::try_from(place).ok()?);
+            index.order.insert(key, cell);
+            index.cells.insert(cell.0, (key, previous));
+            (previous, latest) = (cell, time);
+        }
+        Some(index)
+    }
+
+    fn watches(&self) -> impl Iterator<Item = Value> + '_ {
+        self.timers.iter().flat_map(|(&timer, &cell)| [cell, Value(timer)])
+    }
+
+    /// Equal times fire newest first. OLD keys keep their relative order.
+    fn insert(&mut self, time: i128, timer: Value, [cell, previous, next, head]: [Value; 4], stamp: Stamp) -> bool {
+        if self.timers.contains_key(&timer.0) || self.cells.contains_key(&cell.0) { return false; }
+        let place = self.order.range((time, i64::MIN)..=(time, i64::MAX)).next().map_or(0, |(&(_, place), _)| place - 1);
+        self.order.insert((time, place), cell);
+        self.cells.insert(cell.0, ((time, place), previous));
+        if let Some(after) = self.cells.get_mut(&next.0) { after.1 = cell; }
+        self.timers.insert(timer.0, cell);
+        (self.head, self.stamp) = (head, stamp);
+        true
+    }
+
+    fn remove(&mut self, timer: Value, [cell, next, head]: [Value; 3], stamp: Stamp) -> Option<()> {
+        let (key, previous) = self.cells.remove(&cell.0)?;
+        self.order.remove(&key);
+        self.timers.remove(&timer.0);
+        if let Some(after) = self.cells.get_mut(&next.0) { after.1 = previous; }
+        (self.head, self.stamp) = (head, stamp);
+        Some(())
+    }
+}
+
 impl Vm {
     fn timer_time(&self, timer: Value) -> Option<i128> {
-        match self.object_if(timer) {
-            Some(Object::Vector(fields)) => timer_picos(fields),
-            _ => None,
-        }
+        let Object::Vector(fields) = self.object_if(timer)? else { return None };
+        timer_picos(fields)
     }
-    /// The index of LIST, `timer-idle-list` when IDLE else `timer-list`,
-    /// made again unless current; None when LIST cannot have one.
-    fn timer_index(&mut self, idle: bool, list: Value) -> Option<&mut TimerIndex> {
-        let slot = usize::from(idle);
-        let index = match self.list_indexes.timers[slot].take() {
-            Some(index) if index.stamp == self.list_stamp(kind(idle)) && index.head == list => Some(index),
-            stale => self.index_timers(kind(idle), list, stale),
-        };
-        self.list_indexes.timers[slot] = index;
-        self.list_indexes.timers[slot].as_mut()
-    }
-    fn unwatch_timer_value(&mut self, v: Value, kind: Kind) {
-        match self.watched_entry(v) {
-            Some((true, i)) => self.conses.watch.unwatch(i, kind as usize),
-            Some((false, i)) => self.objects.watch.unwatch(i, kind as usize),
-            None => {}
-        }
-    }
-    fn unwatch_timer_index(&mut self, stale: Option<TimerIndex>, kind: Kind) {
-        if let Some(index) = stale {
-            for (timer, cell) in index.timers {
-                self.unwatch_timer_value(Value(timer), kind);
-                self.unwatch_timer_value(cell, kind);
+
+    /// Only private conses can be relinked by the caller.
+    fn timer_index(&mut self, idle: bool, list: Value) -> Option<&TimerIndex> {
+        let (slot, kind) = (usize::from(idle), kind(idle));
+        let stamp = self.list_stamp(kind);
+        if self.list_indexes.timers[slot].as_ref().is_none_or(|i| i.stamp != stamp || i.head != list) {
+            if let Some(stale) = self.list_indexes.timers[slot].take() {
+                self.change_watches(kind, stale.watches(), Watch::unwatch);
             }
+            let timers = self.index_cells(list, Value::NIL).map(|pair| {
+                let (cell, timer) = pair.ok()?;
+                if Self::image_value(cell) { return None; }
+                Some((cell, timer, self.timer_time(timer)?))
+            });
+            let index = TimerIndex::build(list, stamp, timers)?;
+            self.change_watches(kind, index.watches(), Watch::watch);
+            self.list_indexes.timers[slot] = Some(index);
         }
-    }
-    fn index_timers(&mut self, kind: Kind, list: Value, stale: Option<TimerIndex>) -> Option<TimerIndex> {
-        self.unwatch_timer_index(stale, kind);
-        let mut index = TimerIndex { head: list, stamp: Stamp::default(), order: BTreeMap::new(), cells: HashMap::new(), timers: HashMap::new() };
-        let (mut tail, mut previous, mut latest) = (list, Value::NIL, i128::MIN);
-        for place in 0..=i64::try_from(self.list_limit()).ok()? {
-            if tail == Value::NIL {
-                for (&timer, &cell) in &index.timers {
-                    self.watch_value(cell, kind);
-                    self.watch_value(Value(timer), kind);
-                }
-                index.stamp = self.list_stamp(kind);
-                return Some(index);
-            }
-            let (timer, rest) = self.cons_pair_if(tail)?;
-            let time = self.timer_time(timer).filter(|&time| time >= latest)?;
-            if self.watched_entry(tail).is_none() || index.timers.insert(timer.0, tail).is_some() {
-                return None;
-            }
-            index.order.insert((time, place), tail);
-            index.cells.insert(tail.0, ((time, place), previous));
-            (previous, latest, tail) = (tail, time, rest);
-        }
-        None
+        self.list_indexes.timers[slot].as_ref()
     }
     /// Where TIMER goes in LIST (see `timer_index`): the cell of the last
     /// timer firing before it, nil when it goes first; None when LIST has
@@ -107,25 +116,17 @@ impl Vm {
     }
     /// TIMER went into CELL, after PREVIOUS and before NEXT, at `timer_place`:
     /// HEAD is the list now.
-    pub(crate) fn timer_inserted(&mut self, idle: bool, timer: Value, [cell, previous, next, head]: [Value; 4]) {
+    pub(crate) fn timer_inserted(&mut self, idle: bool, timer: Value, links: [Value; 4]) {
         let (slot, kind) = (usize::from(idle), kind(idle));
         let Some(time) = self.timer_time(timer) else { return };
-        let Some(index) = self.list_indexes.timers[slot].as_ref() else { return };
-        if self.watched_entry(cell).is_none() || index.timers.contains_key(&timer.0) || index.cells.contains_key(&cell.0) {
-            let stale = self.list_indexes.timers[slot].take();
-            self.unwatch_timer_index(stale, kind);
-            return;
-        }
-        self.watch_value(cell, kind);
-        self.watch_value(timer, kind);
         let stamp = self.list_stamp(kind);
+        let private = self.private_cons(links[0]).is_some();
         let Some(index) = self.list_indexes.timers[slot].as_mut() else { return };
-        let place = index.order.range((time, i64::MIN)..=(time, i64::MAX)).next().map_or(0, |(&(_, place), _)| place - 1);
-        index.order.insert((time, place), cell);
-        index.cells.insert(cell.0, ((time, place), previous));
-        if let Some(after) = index.cells.get_mut(&next.0) { after.1 = cell; }
-        index.timers.insert(timer.0, cell);
-        (index.head, index.stamp) = (head, stamp);
+        if private && index.insert(time, timer, links, stamp) {
+            self.change_watches(kind, [links[0], timer], Watch::watch);
+        } else if let Some(stale) = self.list_indexes.timers[slot].take() {
+            self.change_watches(kind, stale.watches(), Watch::unwatch);
+        }
     }
     /// TIMER's cell in LIST and the cell before it (nil when the head),
     /// both nil when TIMER is not in LIST; None when LIST has no index.
@@ -136,21 +137,14 @@ impl Vm {
     }
     /// TIMER's CELL, before NEXT, left the list at `timer_cell`: HEAD is
     /// the list now.
-    pub(crate) fn timer_removed(&mut self, idle: bool, timer: Value, [cell, next, head]: [Value; 3]) {
-        let (slot, kind) = (usize::from(idle), kind(idle));
-        let removed = self.list_indexes.timers[slot].as_mut().and_then(|index| {
-            let (key, previous) = index.cells.remove(&cell.0)?;
-            index.order.remove(&key);
-            index.timers.remove(&timer.0);
-            if let Some(after) = index.cells.get_mut(&next.0) { after.1 = previous; }
-            index.head = head;
-            Some(())
-        });
-        if removed.is_none() { return; }
-        self.unwatch_timer_value(cell, kind);
-        self.unwatch_timer_value(timer, kind);
+    pub(crate) fn timer_removed(&mut self, idle: bool, timer: Value, links: [Value; 3]) {
+        let kind = kind(idle);
         let stamp = self.list_stamp(kind);
-        if let Some(index) = self.list_indexes.timers[slot].as_mut() { index.stamp = stamp; }
+        if let Some(index) = self.list_indexes.timers[usize::from(idle)].as_mut()
+            && index.remove(timer, links, stamp).is_some()
+        {
+            self.change_watches(kind, [links[0], timer], Watch::unwatch);
+        }
     }
     /// Whether the indexes of `timer-list` and `timer-idle-list` are
     /// current, for `timer_flags_kept`.

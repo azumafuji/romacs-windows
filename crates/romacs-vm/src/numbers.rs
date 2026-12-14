@@ -1,66 +1,61 @@
 //! Numeric slow path for promoted integers and mixed floating arithmetic;
 //! leaf allocation does not introduce a GC safepoint.
-use super::*;
+use super::{Primitive, Result, Value, Vm, data};
 use num_bigint::{BigInt, Sign};
 use std::cmp::Ordering;
+
+pub(crate) mod decimal;
+pub(super) use decimal::print_float;
 
 #[path = "bignum_ops.rs"]
 pub(crate) mod bignum_ops;
 use bignum_ops::{Bignum, IntRef, IntResult, NumRef};
 
-pub(super) fn print_float(n: f64) -> String {
-    if n.is_nan() {
-        return format!("{}0.0e+NaN", if n.is_sign_negative() { "-" } else { "" });
-    }
-    if n.is_infinite() {
-        return format!("{}1.0e+INF", if n.is_sign_negative() { "-" } else { "" });
-    }
-    // gnulib dtoastr starts at DBL_DIG significant digits (1 below DBL_MIN,
-    // where subnormals have fewer), increasing until the decimal
-    // round-trips. %g's fixed/scientific threshold follows that precision.
-    let first = if n.abs() < f64::MIN_POSITIVE { 1 } else { 15 };
-    for precision in first..=17 {
-        let scientific = format!("{:.*e}", precision - 1, n);
-        if scientific
-            .parse::<f64>()
-            .is_ok_and(|v| v.to_bits() == n.to_bits())
-        {
-            let (mantissa, exponent) = scientific.split_once('e').unwrap();
-            let exponent: i32 = exponent.parse().unwrap();
-            if exponent >= -4 && exponent < precision as i32 {
-                let digits = (precision as i32 - 1 - exponent).max(0) as usize;
-                let mut out = format!("{n:.digits$}");
-                if out.contains('.') {
-                    while out.ends_with('0') {
-                        out.pop();
-                    }
-                    if out.ends_with('.') {
-                        out.push('0');
-                    }
-                } else {
-                    out.push_str(".0");
-                }
-                return out;
-            }
-            let mantissa = mantissa.trim_end_matches('0').trim_end_matches('.');
-            return format!("{mantissa}e{exponent:+03}");
-        }
-    }
-    unreachable!("17 significant digits round-trip binary64")
+/// A finite double as a signed significand times a power of two.
+/// Preserve trailing zero bits. They determine the tick frequency for Lisp time.
+pub(crate) fn binary_parts(n: f64) -> (i64, i32) {
+    debug_assert!(n.is_finite());
+    if n == 0.0 { return (0, 0); }
+    let bits = n.to_bits();
+    let biased = crate::repr::low_word((bits >> 52) & 0x7ff).cast_signed();
+    let fraction = (bits & ((1 << 52) - 1)).cast_signed();
+    let (mantissa, power) = if biased == 0 {
+        (fraction, -1074)
+    } else {
+        (fraction | (1 << 52), biased - 1075)
+    };
+    (if n < 0.0 { -mantissa } else { mantissa }, power)
 }
 
-/// I against F, exactly (data.c arithcompare): F meets the double nearest I,
-/// and a tie is settled between the integers, as that double may not be I.
-/// None for a NaN.
-pub(crate) fn fixnum_float_cmp(i: i64, f: f64) -> Option<Ordering> {
-    match (i as f64).partial_cmp(&f)? {
-        Ordering::Equal => Some(i.cmp(&(f as i64))),
-        order => Some(order),
+/// Convert a whole, nonnegative Lisp float without rounding or saturating.
+/// The exclusive bound is 2^64. Rounding `u64::MAX` to binary64 gives that same value.
+pub(crate) fn exact_unsigned(n: f64) -> Option<u64> {
+    if !(0.0..18_446_744_073_709_551_616.0).contains(&n) || n.fract() != 0.0 {
+        return None;
     }
+    #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "the range and fraction checks admit only whole numbers in 0..2^64")]
+    let integer = n as u64;
+    Some(integer)
 }
 
-pub(super) fn integer_float(n: &Bignum) -> f64 {
-    bignum_ops::bignum_to_f64(n)
+#[test]
+fn exact_unsigned_rejects_fractional_and_out_of_range_neighbors() {
+    for n in [
+        f64::NEG_INFINITY, -1.0, 0.0_f64.next_down(), 0.0_f64.next_up(),
+        1.0_f64.next_down(), 1.0_f64.next_up(), f64::INFINITY, f64::NAN,
+    ] {
+        assert_eq!(exact_unsigned(n), None, "{n:?}");
+    }
+    assert_eq!(exact_unsigned(-0.0), Some(0));
+    assert_eq!(exact_unsigned(0.0), Some(0));
+    assert_eq!(exact_unsigned(1.0), Some(1));
+    assert_eq!(exact_unsigned(f64::from(u32::MAX)), Some(u64::from(u32::MAX)));
+    assert_eq!(exact_unsigned(f64::from(u32::MAX).next_up()), None);
+    assert_eq!(exact_unsigned(4_294_967_296.0), Some(1 << 32));
+    let end = 18_446_744_073_709_551_616.0_f64;
+    assert_eq!(exact_unsigned(end.next_down()), Some(u64::MAX - 2047));
+    assert_eq!(exact_unsigned(end), None);
+    assert_eq!(exact_unsigned(end.next_up()), None);
 }
 
 enum Number {
@@ -68,15 +63,7 @@ enum Number {
     Float(f64),
 }
 
-/// A number the byte-op kernels compute on in place. A bignum or a marker
-/// is neither, and keeps its primitive.
-#[derive(Clone, Copy)]
-enum Quick {
-    Fixnum(i64),
-    Float(f64),
-}
-
-/// The operations of `Vm::float_kernel', which is how a kernel names itself.
+/// The operations of `Vm::float_kernel`, which is how a kernel names itself.
 pub(super) mod op {
     pub const ADD: u8 = 0;
     pub const SUB: u8 = 1;
@@ -92,7 +79,7 @@ pub(super) mod op {
 impl Number {
     fn float(&self) -> f64 {
         match self {
-            Self::Integer(n) => integer_float(&Bignum::from_bigint(n.clone())),
+            Self::Integer(n) => bignum_ops::bignum_to_f64(&Bignum::from_bigint(n)),
             Self::Float(n) => *n,
         }
     }
@@ -100,7 +87,7 @@ impl Number {
 
 /// A float byte op. GNU's C compiler puts the later operand first in a sum
 /// and a product, so of two NaNs it answers with that one, sign included.
-/// Writing `b + a' does not reach the machine: LLVM may commute it.
+/// Writing `b + a` does not reach the machine: LLVM may commute it.
 #[expect(
     clippy::inline_always,
     reason = "inlined directly into float_kernel's hot private-float path"
@@ -189,49 +176,46 @@ impl Vm {
         self.int_result(IntResult::from_bigint(n))
     }
 
+    /// An actual Lisp number, with no marker coercion or integer promotion.
+    #[inline]
+    pub(crate) fn numeric_ref(&self, v: Value) -> Option<NumRef<'_>> {
+        if let Some(n) = v.integer_value() {
+            return Some(NumRef::Fix(n));
+        }
+        match self.object_if(v)? {
+            data::Object::Bignum(n) => Some(NumRef::Big(n)),
+            data::Object::Float(n) => Some(NumRef::Float(*n)),
+            _ => None,
+        }
+    }
+
     pub(super) fn coerce_number(&self, v: Value, markers: bool) -> Result<Value> {
-        if v.integer_value().is_some()
-            || matches!(
-                self.object_if(v),
-                Some(data::Object::Bignum(_) | data::Object::Float(_))
-            )
-        {
-            return Ok(v);
+        if self.numeric_ref(v).is_some() {
+            Ok(v)
+        } else if markers && let Some(n) = self.coerce_marker(v)? {
+            Value::integer(n)
+        } else {
+            Err("number required".into())
         }
-        if markers && matches!(self.object_if(v), Some(data::Object::Marker(_))) {
-            return self.marker_position_value(v).and_then(|position| {
-                if position == Value::NIL {
-                    Err("Marker does not point anywhere".into())
-                } else {
-                    Ok(position)
-                }
-            });
-        }
-        Err("number required".into())
     }
 
     #[inline]
-    fn num_ref(&self, v: Value, markers: bool) -> Result<NumRef<'_>> {
-        if let Some(n) = v.integer_value() {
-            return Ok(NumRef::Fix(n));
-        }
-        match self.object_if(v) {
-            Some(data::Object::Bignum(n)) => Ok(NumRef::Big(n)),
-            Some(data::Object::Float(n)) => Ok(NumRef::Float(*n)),
-            Some(data::Object::Marker(_)) if markers => {
-                let pos = self.marker_position_value(v)?;
-                if pos == Value::NIL {
-                    Err("Marker does not point anywhere".into())
-                } else {
-                    Ok(NumRef::Fix(pos.as_integer()?))
-                }
-            }
-            _ => Err("number required".into()),
-        }
+    pub(crate) fn numeric_operand(&self, v: Value) -> Result<Option<NumRef<'_>>> {
+        if let Some(n) = self.numeric_ref(v) { return Ok(Some(n)); }
+        Ok(self.coerce_marker(v)?.map(NumRef::Fix))
+    }
+
+    fn require_number(&self, v: Value) -> Result<NumRef<'_>> {
+        self.numeric_ref(v).ok_or_else(|| "number required".into())
+    }
+
+    #[inline]
+    fn number_or_marker(&self, v: Value) -> Result<NumRef<'_>> {
+        self.numeric_operand(v)?.ok_or_else(|| "number required".into())
     }
 
     pub(super) fn number(&self, v: Value) -> Result<f64> {
-        Ok(self.num_ref(v, false)?.to_f64())
+        Ok(self.require_number(v)?.to_f64())
     }
 
     #[expect(
@@ -240,38 +224,25 @@ impl Vm {
     )]
     #[inline(always)]
     fn private_float(&self, v: Value) -> Option<f64> {
-        let index = v.index_if(0)?;
-        match self.objects.inline_get(index.wrapping_sub(1)) {
+        match self.objects.get(v.object_index_if()?) {
             Some(data::Object::Float(f)) => Some(*f),
             _ => None,
         }
     }
 
+    /// The two representations handled directly by the byte-op kernels.
     #[inline]
-    fn quick_number(&self, v: Value) -> Option<Quick> {
-        match v.integer_value() {
-            Some(n) => Some(Quick::Fixnum(n)),
-            None => match self.object_if(v) {
-                Some(data::Object::Float(f)) => Some(Quick::Float(*f)),
-                _ => None,
-            },
-        }
+    fn quick_number(&self, v: Value) -> Option<NumRef<'_>> {
+        self.numeric_ref(v).filter(|n| !matches!(n, NumRef::Big(_)))
     }
 
-    /// X against Y when both are `Quick': data.c arithcompare with no bignum
-    /// built. The inner None is a NaN.
-    pub(super) fn quick_cmp(&self, x: Value, y: Value) -> Option<Option<Ordering>> {
-        Some(match (self.quick_number(x)?, self.quick_number(y)?) {
-            (Quick::Fixnum(a), Quick::Fixnum(b)) => Some(a.cmp(&b)),
-            (Quick::Float(a), Quick::Float(b)) => a.partial_cmp(&b),
-            (Quick::Fixnum(a), Quick::Float(b)) => fixnum_float_cmp(a, b),
-            (Quick::Float(a), Quick::Fixnum(b)) => fixnum_float_cmp(b, a).map(Ordering::reverse),
-        })
+    /// A fixnum or float, as used in display and motion calculations.
+    pub(crate) fn number_value(&self, v: Value) -> Option<f64> {
+        self.quick_number(v).map(NumRef::to_f64)
     }
 
-    /// The byte op OP on X and Y, one of them not a fixnum. UNBOUND when
-    /// either is not `Quick', or for two fixnums (an overflow or a zero
-    /// divisor), which the primitive answers.
+    /// The byte op on X and Y. Return UNBOUND to let the primitive handle
+    /// bignums, markers, errors, or a failed fixnum operation.
     #[inline(never)]
     pub(super) fn float_kernel(&mut self, kernel: u8, x: Value, y: Value) -> Value {
         if kernel < op::LESS
@@ -283,23 +254,19 @@ impl Vm {
         self.float_kernel_slow(kernel, x, y)
     }
 
-    #[expect(
-        clippy::cast_precision_loss,
-        reason = "Emacs Lisp mixed float/fixnum ops convert 61-bit fixnums to nearest f64"
-    )]
     #[cold]
     #[inline(never)]
     fn float_kernel_slow(&mut self, kernel: u8, x: Value, y: Value) -> Value {
+        let (Some(a), Some(b)) = (self.quick_number(x), self.quick_number(y)) else {
+            return Value::UNBOUND;
+        };
         if kernel < op::LESS {
-            let (a, b) = match (self.quick_number(x), self.quick_number(y)) {
-                (Some(Quick::Float(a)), Some(Quick::Float(b))) => (a, b),
-                (Some(Quick::Float(a)), Some(Quick::Fixnum(b))) => (a, b as f64),
-                (Some(Quick::Fixnum(a)), Some(Quick::Float(b))) => (a as f64, b),
-                _ => return Value::UNBOUND,
-            };
-            return self.allocate_float(float_arithmetic(kernel, a, b));
+            if matches!((a, b), (NumRef::Fix(_), NumRef::Fix(_))) {
+                return Value::UNBOUND;
+            }
+            return self.allocate_float(float_arithmetic(kernel, a.to_f64(), b.to_f64()));
         }
-        let Some(order) = self.quick_cmp(x, y) else { return Value::UNBOUND };
+        let order = a.compare(b);
         let holds = match kernel {
             op::LESS => order == Some(Ordering::Less),
             op::GREATER => order == Some(Ordering::Greater),
@@ -310,33 +277,9 @@ impl Vm {
         if holds { Value::TRUE } else { Value::NIL }
     }
 
-    /// V, a marker read as its position (GNU coerce_marker).
-    fn coerce_marker(&self, v: Value) -> Result<Value> {
-        if matches!(self.object_if(v), Some(data::Object::Marker(_))) {
-            self.coerce_number(v, true)
-        } else {
-            Ok(v)
-        }
-    }
-
     pub(super) fn numeric_cmp(&self, x: Value, y: Value) -> Result<Option<Ordering>> {
-        if let Some(order) = self.quick_cmp(x, y) {
-            return Ok(order);
-        }
-        // data.c arithcompare coerces both before it type-checks either.
-        let (x, y) = (self.coerce_marker(x)?, self.coerce_marker(y)?);
-        let (nx, ny) = (self.num_ref(x, false)?, self.num_ref(y, false)?);
-        Ok(match (nx, ny) {
-            (NumRef::Fix(a), NumRef::Fix(b)) => Some(a.cmp(&b)),
-            (NumRef::Big(a), NumRef::Big(b)) => Some(a.cmp(b)),
-            (NumRef::Big(a), NumRef::Fix(b)) => Some(a.cmp_i64(b)),
-            (NumRef::Fix(a), NumRef::Big(b)) => Some(b.cmp_i64(a).reverse()),
-            (NumRef::Big(a), NumRef::Float(b)) => bignum_ops::int_float_cmp(a, b),
-            (NumRef::Float(a), NumRef::Big(b)) => bignum_ops::int_float_cmp(b, a).map(Ordering::reverse),
-            (NumRef::Fix(a), NumRef::Float(b)) => fixnum_float_cmp(a, b),
-            (NumRef::Float(a), NumRef::Fix(b)) => fixnum_float_cmp(b, a).map(Ordering::reverse),
-            (NumRef::Float(a), NumRef::Float(b)) => a.partial_cmp(&b),
-        })
+        let (a, b) = (self.numeric_operand(x)?, self.numeric_operand(y)?);
+        Ok(a.ok_or("number required")?.compare(b.ok_or("number required")?))
     }
 
     pub(super) fn add_primitive(&mut self, p: Primitive, start: usize, n: usize) -> Result<Value> {
@@ -355,7 +298,7 @@ impl Vm {
 
     fn numeric_unary(&mut self, p: Primitive, first: Value) -> Result<Value> {
         use Primitive::{Abs, Dec, Div, Inc, Sub};
-        let n = self.num_ref(first, false)?;
+        let n = self.require_number(first)?;
         let res = match n {
             NumRef::Fix(x) => {
                 let x = i128::from(x);
@@ -396,16 +339,9 @@ impl Vm {
 
     fn numeric_binary(&mut self, prim: Primitive, lhs: Value, rhs: Value) -> Result<Value> {
         let kernel = kernel_of(prim);
-        let nx = self.num_ref(lhs, true)?;
-        let ny = self.num_ref(rhs, true)?;
-        let pair = match (nx, ny) {
-            (NumRef::Fix(a), NumRef::Fix(b)) => Some((IntRef::Fix(a), IntRef::Fix(b))),
-            (NumRef::Big(a), NumRef::Big(b)) => Some((IntRef::Big(a), IntRef::Big(b))),
-            (NumRef::Big(a), NumRef::Fix(b)) => Some((IntRef::Big(a), IntRef::Fix(b))),
-            (NumRef::Fix(a), NumRef::Big(b)) => Some((IntRef::Fix(a), IntRef::Big(b))),
-            _ => None,
-        };
-        if let Some((a, b)) = pair {
+        let nx = self.number_or_marker(lhs)?;
+        let ny = self.number_or_marker(rhs)?;
+        if let (Some(a), Some(b)) = (nx.integer(), ny.integer()) {
             let res = bignum_ops::int_binary(kernel, a, b)
                 .map_err(|()| "arithmetic error".to_owned())?;
             return Ok(self.int_result(res));
@@ -415,7 +351,7 @@ impl Vm {
 
     fn numeric_many(&mut self, p: Primitive, start: usize, n: usize, first: Value) -> Result<Value> {
         let kernel = kernel_of(p);
-        let mut acc = match self.num_ref(first, false)? {
+        let mut acc = match self.require_number(first)? {
             NumRef::Fix(x) => Number::Integer(BigInt::from(x)),
             NumRef::Big(x) => Number::Integer(x.to_bigint()),
             NumRef::Float(x) => Number::Float(x),
@@ -428,7 +364,7 @@ impl Vm {
             acc = Number::Float(acc.float());
         }
         for index in start + 1..start + n {
-            let next = self.num_ref(self.mutator.stack[index], true)?;
+            let next = self.number_or_marker(self.mutator.stack[index])?;
             acc = match (acc, next) {
                 (Number::Integer(x), NumRef::Fix(y)) => Number::Integer(match p {
                     Primitive::Add => x + y,
@@ -464,7 +400,7 @@ impl Vm {
         start: usize,
         n: usize,
     ) -> Result<Value> {
-        use Primitive::*;
+        use Primitive::{Abs, Add, Dec, Div, Equal, Inc, Less, Mul, Sub};
         if matches!(p, Abs | Inc | Dec) && n != 1 || matches!(p, Div | Less | Equal) && n == 0 {
             return Err("wrong primitive arity".into());
         }
@@ -478,7 +414,7 @@ impl Vm {
             return Ok(Value::TRUE);
         }
         if n == 0 {
-            return Value::integer(if p == Mul { 1 } else { 0 });
+            return Value::integer(p == Mul);
         }
         if n == 2 && matches!(p, Add | Sub | Mul | Div) {
             return self.numeric_binary(p, self.mutator.stack[start], self.mutator.stack[start + 1]);

@@ -1,13 +1,13 @@
-//! xdisp.c Fcurrent_bidi_paragraph_direction over romacs_core::bidi's search.
-use super::*;
+//! xdisp.c `Fcurrent_bidi_paragraph_direction` over `romacs_core::bidi`'s search.
+use super::{Fault, Leaf, Value};
 use crate::data::Object;
 use romacs_core::bidi::{self, Direction, Re};
 
 impl Leaf<'_> {
-    /// `current-bidi-paragraph-direction': BUFFER's (default the current
-    /// buffer's) `bidi-paragraph-direction' when set, else the direction of
+    /// `current-bidi-paragraph-direction`: BUFFER's (default the current
+    /// buffer's) `bidi-paragraph-direction` when set, else the direction of
     /// the paragraph at or before its point; left to right when
-    /// `bidi-display-reordering' is nil or the buffer is unibyte.
+    /// `bidi-display-reordering` is nil or the buffer is unibyte.
     pub(crate) fn current_bidi_paragraph_direction(&mut self, buffer: Value) -> super::super::Out {
         let buffer = if buffer == Value::NIL { self.current_buffer()? } else { buffer };
         if !matches!(self.vm.object_if(buffer), Some(Object::Buffer(_) | Object::ByteBuffer(_))) {

@@ -5,6 +5,8 @@
 //! register a frame has finished with still holds what it held: as firmly as a
 //! variable, until the roots stop at the frames in use.
 use romacs_vm::{HostEvent, HostFrame, HostInput, Vm, WindowEnd};
+include!("support/eval_ok.rs");
+use self::eval as shown;
 
 /// A buffer changed since the last collection, the list's only marker held by
 /// nothing else, and limits that cut it after its second record.
@@ -36,10 +38,6 @@ fn vm_in(threads: usize, moving: bool) -> Vm {
     vm.set_gc_verify(true);
     vm.eval_source(SETUP).unwrap();
     vm
-}
-
-fn shown(vm: &mut Vm, form: &str) -> String {
-    vm.eval_source(form).unwrap().display().unwrap()
 }
 
 /// A buffer with undo on and a list that names a marker nothing else holds, by

@@ -241,6 +241,34 @@ fn from_pixel_lut_matches_direct_srgb_conversion_bit_exactly() {
 }
 
 #[test]
+fn interpolated_bytes_round_once_and_saturate() {
+    for low in u8::MIN..u8::MAX {
+        let middle = f32::from(low) + 0.5;
+        assert_eq!(Color::round_byte(middle.next_down()), low);
+        assert_eq!(Color::round_byte(middle), low + 1);
+    }
+    assert_eq!(Color::round_byte(f32::NAN), 0);
+    assert_eq!(Color::round_byte(-10.0), 0);
+    assert_eq!(Color::round_byte(300.0), 255);
+}
+
+#[test]
+fn normalized_channels_quantize_to_the_nearest_byte() {
+    for v in u8::MIN..=u8::MAX {
+        assert_eq!(Color::channel(f32::from(v) / 255.0), v);
+    }
+    for low in u8::MIN..u8::MAX {
+        let middle = (f32::from(low) + 0.5) / 255.0;
+        assert_eq!(Color::channel(middle.next_down()), low);
+        assert_eq!(Color::channel(middle), low + 1);
+    }
+    assert_eq!(Color::channel(-0.2), 0);
+    assert_eq!(Color::channel(f32::NAN), 0);
+    assert_eq!(Color::channel(f32::NEG_INFINITY), 0);
+    assert_eq!(Color::channel(f32::INFINITY), 255);
+}
+
+#[test]
 #[expect(
     clippy::cast_precision_loss,
     clippy::cast_possible_truncation,

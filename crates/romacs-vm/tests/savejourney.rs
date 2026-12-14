@@ -1,4 +1,6 @@
 use romacs_vm::Vm;
+include!("support/eval_signal.rs");
+#[cfg(target_os = "linux")]
 #[path = "support/own_test.rs"]
 mod own_test;
 
@@ -6,11 +8,11 @@ include!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/support/pinned_gnu.rs"));
 
 fn review_symlink_nul_case(collapse: bool) {
     let fixture = Fixture::new();
-    std::os::unix::fs::symlink("missing-target", fixture.0.join("valid-symlink")).unwrap();
+    std::os::unix::fs::symlink("missing-target", fixture.probe.join("valid-symlink")).unwrap();
     let suffix = if collapse { "/../valid-symlink" } else { "" };
     let source = format!(
         "(let ((original (concat {} (string 0) {}))) (condition-case e (file-symlink-p original) (error (list (car e) (nth 1 e) (equal (nth 2 e) original)))))",
-        serde_json::to_string(&fixture.0.join("nul")).unwrap(),
+        serde_json::to_string(&fixture.probe.join("nul")).unwrap(),
         serde_json::to_string(suffix).unwrap()
     );
     let output = std::process::Command::new(pinned_gnu())
@@ -22,7 +24,7 @@ fn review_symlink_nul_case(collapse: bool) {
     assert_eq!(expected, "(wrong-type-argument filenamep t)", "GNU must preserve the original NUL-containing argument");
     let mut vm = Vm::new();
     assert_eq!(eval(&mut vm, &source), expected, "NUL_REJECTED_BEFORE_PATH_NORMALIZATION collapse={collapse}");
-    assert_eq!(std::fs::read_link(fixture.0.join("valid-symlink")).unwrap(), std::path::PathBuf::from("missing-target"));
+    assert_eq!(std::fs::read_link(fixture.probe.join("valid-symlink")).unwrap(), std::path::PathBuf::from("missing-target"));
 }
 
 #[test]
@@ -34,58 +36,54 @@ fn review_symlink_nul_original_filename_is_rejected() {
 fn review_symlink_nul_parent_component_cannot_reach_valid_link() {
     review_symlink_nul_case(true);
 }
-fn eval(vm: &mut Vm, text: &str) -> String {
-    vm.eval_source(text)
-        .map(|v| v.display().unwrap())
-        .unwrap_or_else(|e| format!("ERROR {e}"))
+fn eval(vm: &mut Vm, source: &str) -> String {
+    eval_signal(vm, source, "ERROR")
 }
-struct Fixture(std::path::PathBuf);
+struct Fixture {
+    _scratch: tempfile::TempDir,
+    probe: std::path::PathBuf,
+}
+
 impl Fixture {
     fn new() -> Self {
-        let base = std::env::var_os("TMPDIR").expect("TMPDIR must name the scratch directory");
-        Self::new_in(base.as_ref())
+        Self::new_in(&std::env::temp_dir())
     }
+
     fn new_in(base: &std::path::Path) -> Self {
-        use std::os::unix::fs::DirBuilderExt;
-        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-        let path = base.join(format!(
-            "savejourney-case-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-        ));
-        std::fs::DirBuilder::new().mode(0o700).create(&path).unwrap();
-        let probe = path.join("probe");
+        use std::os::unix::fs::PermissionsExt;
+        let scratch = tempfile::Builder::new()
+            .permissions(std::fs::Permissions::from_mode(0o700))
+            .tempdir_in(base)
+            .unwrap();
+        let probe = scratch.path().join("probe");
         std::fs::create_dir(&probe).unwrap();
-        Self(probe)
+        Self { _scratch: scratch, probe }
     }
+
     #[cfg(target_os = "linux")]
     fn call(&self, vm: &mut Vm, suffix: &str) -> String {
         eval(
             vm,
             &format!(
                 "(condition-case e (file-name-case-insensitive-p {}) (error e))",
-                serde_json::to_string(&self.0.join(suffix)).unwrap()
+                serde_json::to_string(&self.probe.join(suffix)).unwrap()
             ),
         )
     }
 }
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        std::fs::remove_dir_all(self.0.parent().unwrap()).unwrap();
-    }
-}
-/// `set-auto-coding' passes ENCODE_FILE's unibyte name to
-/// `auto-coding-alist-lookup', which asks about it: the encoded name answers
+
+/// `set-auto-coding` passes `ENCODE_FILE`'s unibyte name to
+/// `auto-coding-alist-lookup`, which asks about it: the encoded name answers
 /// as its multibyte spelling; bytes that are not UTF-8 are raw-byte
-/// characters of the name (DECODE_FILE).
+/// characters of the name (`DECODE_FILE`).
 // Linux's: its temporary directory does not fold case; macOS's default volume does (`filename_case_asks_the_filesystem`).
 #[cfg(target_os = "linux")]
 #[test]
 fn filename_case_encoded_unibyte_name() {
     let fixture = Fixture::new();
-    std::fs::write(fixture.0.join("λ"), b"unchanged").unwrap();
+    std::fs::write(fixture.probe.join("λ"), b"unchanged").unwrap();
     let mut vm = Vm::new();
-    let path = fixture.0.join("λ");
+    let path = fixture.probe.join("λ");
     let name = serde_json::to_string(&path).unwrap();
     let bytes: Vec<String> = path.to_str().unwrap().bytes().map(|b| b.to_string()).collect();
     assert_eq!(
@@ -104,12 +102,12 @@ fn filename_case_encoded_unibyte_name() {
 #[test]
 fn filename_case_file_directory_missing_and_type_contract() {
     let fixture = Fixture::new();
-    std::fs::write(fixture.0.join("a"), b"unchanged").unwrap();
+    std::fs::write(fixture.probe.join("a"), b"unchanged").unwrap();
     assert!(
-        !fixture.0.join("A").exists(),
+        !fixture.probe.join("A").exists(),
         "fixture requires a case-sensitive directory"
     );
-    let before: Vec<_> = std::fs::read_dir(&fixture.0)
+    let before: Vec<_> = std::fs::read_dir(&fixture.probe)
         .unwrap()
         .map(|e| e.unwrap().file_name())
         .collect();
@@ -126,13 +124,13 @@ fn filename_case_file_directory_missing_and_type_contract() {
             &mut vm,
             &format!(
                 "(funcall 'file-name-case-insensitive-p {})",
-                serde_json::to_string(&fixture.0.join("a")).unwrap()
+                serde_json::to_string(&fixture.probe.join("a")).unwrap()
             )
         ),
         "nil"
     );
-    assert_eq!(std::fs::read(fixture.0.join("a")).unwrap(), b"unchanged");
-    let after: Vec<_> = std::fs::read_dir(&fixture.0)
+    assert_eq!(std::fs::read(fixture.probe.join("a")).unwrap(), b"unchanged");
+    let after: Vec<_> = std::fs::read_dir(&fixture.probe)
         .unwrap()
         .map(|e| e.unwrap().file_name())
         .collect();
@@ -156,7 +154,7 @@ fn filename_case_caseless_directory_answers_as_any_other() {
     for name in ["", "missing"] {
         assert_eq!(fixture.call(&mut vm, name), "nil", "EMPTY_DIRECTORY");
     }
-    std::fs::write(fixture.0.join("123"), b"unchanged").unwrap();
+    std::fs::write(fixture.probe.join("123"), b"unchanged").unwrap();
     assert_eq!(fixture.call(&mut vm, "123"), "nil", "NO_CASEABLE_ENTRY");
 }
 
@@ -165,13 +163,13 @@ fn filename_case_caseless_directory_answers_as_any_other() {
 #[test]
 fn filename_case_real_alternate_hardlink_is_not_case_folding() {
     let fixture = Fixture::new();
-    std::fs::write(fixture.0.join("a"), b"unchanged").unwrap();
-    std::fs::hard_link(fixture.0.join("a"), fixture.0.join("A")).unwrap();
+    std::fs::write(fixture.probe.join("a"), b"unchanged").unwrap();
+    std::fs::hard_link(fixture.probe.join("a"), fixture.probe.join("A")).unwrap();
     let mut vm = Vm::new();
     // A hardlinked pair that differs only in case is not case folding.
     assert_eq!(fixture.call(&mut vm, "a"), "nil", "REAL_HARDLINK_IS_NOT_FOLDING");
-    std::fs::remove_file(fixture.0.join("A")).unwrap();
-    std::fs::write(fixture.0.join("A"), b"different inode").unwrap();
+    std::fs::remove_file(fixture.probe.join("A")).unwrap();
+    std::fs::write(fixture.probe.join("A"), b"different inode").unwrap();
     assert_eq!(
         fixture.call(&mut vm, "a"),
         "nil",
@@ -181,13 +179,12 @@ fn filename_case_real_alternate_hardlink_is_not_case_folding() {
 
 // Linux's: its temporary directory does not fold case; macOS's default volume does (`filename_case_asks_the_filesystem`).
 #[cfg(target_os = "linux")]
-#[cfg(unix)]
 #[test]
 fn filename_case_special_file_answers_as_gnu() {
     use std::os::unix::net::UnixListener;
     // The Unix socket address can be much shorter than a valid TMPDIR.
     let fixture = Fixture::new_in(std::path::Path::new("/tmp"));
-    let _listener = UnixListener::bind(fixture.0.join("socket")).unwrap();
+    let _listener = UnixListener::bind(fixture.probe.join("socket")).unwrap();
     let mut vm = Vm::new();
     assert_eq!(
         fixture.call(&mut vm, "socket"),
@@ -200,8 +197,8 @@ fn filename_case_special_file_answers_as_gnu() {
 #[test]
 fn filename_case_matches_gnu_beside_a_huge_directory() {
     let fixture = Fixture::new();
-    std::fs::write(fixture.0.join("a"), b"unchanged").unwrap();
-    let huge = fixture.0.join("huge");
+    std::fs::write(fixture.probe.join("a"), b"unchanged").unwrap();
+    let huge = fixture.probe.join("huge");
     std::fs::create_dir(&huge).unwrap();
     for index in 0..4100 {
         std::fs::write(huge.join(format!("entry-{index}")), b"").unwrap();
@@ -209,7 +206,7 @@ fn filename_case_matches_gnu_beside_a_huge_directory() {
     let names = ["", "a", "missing", "huge", "huge/entry-7", "huge/missing", "huge/missing/nested"];
     let calls: Vec<String> = names.iter().map(|name| format!(
         "(condition-case e (file-name-case-insensitive-p {}) (error e))",
-        serde_json::to_string(&fixture.0.join(name)).unwrap())).collect();
+        serde_json::to_string(&fixture.probe.join(name)).unwrap())).collect();
     let source = format!("(list {})", calls.join(" "));
     let output = std::process::Command::new(pinned_gnu())
         .args(["--batch", "-Q", "--eval", &format!("(prin1 {source})")])
@@ -227,7 +224,7 @@ fn filename_case_matches_gnu_beside_a_huge_directory() {
 }
 /// A real casefold directory, made without root: a tmpfs mounted with
 /// casefold in a private user and mount namespace (Linux 6.13), where this
-/// test runs itself again. A `+F' directory, its files and its missing
+/// test runs itself again. A `+F` directory, its files and its missing
 /// names fold case; a plain directory beside it and the mount's root do
 /// not. Pinned GNU assumes nil for all of them (VM2-SAVE-CASE).
 #[cfg(target_os = "linux")]
@@ -238,8 +235,8 @@ fn filename_case_measures_a_real_casefold_directory() {
         let fixture = Fixture::new();
         let output = std::process::Command::new("unshare")
             .args(["-rm", "sh", "-c", "mount -t tmpfs -o casefold=utf8-12.1.0 none \"$1\" && exec \"$2\" --exact \"$3\" --nocapture", "sh"])
-            .arg(&fixture.0).arg(std::env::current_exe().unwrap()).arg(own_test::name(module_path!(), NAME))
-            .env("ROMACS_CASEFOLD_MOUNT", &fixture.0)
+            .arg(&fixture.probe).arg(std::env::current_exe().unwrap()).arg(own_test::name(module_path!(), NAME))
+            .env("ROMACS_CASEFOLD_MOUNT", &fixture.probe)
             .output().expect("unshare is required");
         let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
         assert!(output.status.success() && text(&output.stdout).contains("1 passed"),
@@ -305,7 +302,7 @@ fn filename_case_handler_gets_expanded_name() {
 fn file_attributes_contract() {
     use std::os::unix::fs::PermissionsExt;
     let fixture = Fixture::new();
-    let file = fixture.0.join("attrs");
+    let file = fixture.probe.join("attrs");
     std::fs::write(&file, b"abc").unwrap();
     std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o640)).unwrap();
     let stamp = std::time::UNIX_EPOCH + std::time::Duration::new(123, 456);
@@ -322,11 +319,11 @@ fn file_attributes_contract() {
 #[test]
 fn file_symlink_contract() {
     let fixture = Fixture::new();
-    std::fs::write(fixture.0.join("a"), b"original").unwrap();
-    std::os::unix::fs::symlink("missing-target", fixture.0.join("link")).unwrap();
+    std::fs::write(fixture.probe.join("a"), b"original").unwrap();
+    std::os::unix::fs::symlink("missing-target", fixture.probe.join("link")).unwrap();
     let mut vm = Vm::new();
     for (name, expected) in [("a", "nil"), ("missing", "nil"), ("link", "\"missing-target\"")] {
-        assert_eq!(eval(&mut vm, &format!("(file-symlink-p {})", serde_json::to_string(&fixture.0.join(name)).unwrap())), expected, "SYMLINK_TARGET {name}");
+        assert_eq!(eval(&mut vm, &format!("(file-symlink-p {})", serde_json::to_string(&fixture.probe.join(name)).unwrap())), expected, "SYMLINK_TARGET {name}");
     }
     eval(&mut vm, "(setq default-directory \"/tmp/\")");
     eval(&mut vm, "(defun sj-link (op name) (list op name))");

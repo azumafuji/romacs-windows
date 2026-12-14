@@ -1,17 +1,20 @@
 //! The root frame's pane headers (VM2-PANE-HEADER): a band atop each pane,
 //! GNU's per-window tab line, drawn natively in Rust from
-//! `romacs-pane-header-segments' (`spec.rs', `render.rs', `cut.rs'), kept per window
-//! (`headers.rs'), clicked through `romacs--pane-header-string-at'
-//! (`click.rs'), floated over an unfocused `float` pane's body
+//! `romacs-pane-header-segments` (`spec.rs`, `render.rs`, `cut.rs`), kept per window
+//! (`headers.rs`), clicked through `romacs--pane-header-string-at`
+//! (`click.rs`), floated over an unfocused `float` pane's body
 //! (`float.rs`). The same segments expand inline where a mode line names
-//! `romacs--pane-header-text' (`romacs-pane-header-style' `none', and
-//! `format-mode-line').
+//! `romacs--pane-header-text` (`romacs-pane-header-style` `none`, and
+//! `format-mode-line`).
 use super::mode_line;
-use crate::{data::Object, *};
+use crate::{coordinates::CharOffset, data::Object, Known, Result, Value, Vm};
+use romacs_display_protocol::px;
 use romacs_layout_input::Face;
 
 #[path = "spec.rs"]
 mod spec;
+#[path = "indicators.rs"]
+mod indicators;
 #[path = "render.rs"]
 mod render;
 #[path = "click.rs"]
@@ -25,6 +28,20 @@ mod cut;
 #[path = "float.rs"]
 mod float;
 pub(crate) use headers::HeaderRecord;
+
+/// Both a complete header and its slow segments retain the last successful
+/// expansion. Lend that band to the caller and report whether it was built.
+fn refresh_band<K: PartialEq, B>(slot: &mut Option<(K, B)>, key: K, render: impl FnOnce() -> Result<B>) -> Result<(&mut B, bool)> {
+    let built = slot.as_ref().is_none_or(|(old, _)| *old != key);
+    let entry = match slot {
+        Some(entry) => {
+            if built { *entry = (key, render()?); }
+            entry
+        }
+        None => slot.insert((key, render()?)),
+    };
+    Ok((&mut entry.1, built))
+}
 
 pub(super) fn name_hash(name: Option<&str>) -> u64 {
     let Some(s) = name else { return 0 };
@@ -51,10 +68,16 @@ impl Vm {
     /// whether it holds the input focus: the real selected window while it
     /// is one of ROOT's ordinary windows; else ROOT's own selected window,
     /// or, when that is its mini-window, its ordinary window used last.
-    pub(crate) fn active_pane_window(&mut self, root: Value) -> Result<(Value, bool)> {
+    pub(super) fn active_pane_window(&mut self, root: Value) -> Result<(Value, bool)> {
         let real = self.real_selected_window()?;
         let w = self.window(real)?;
-        if w.frame == root && !w.mini { return Ok((real, true)); }
+        if w.frame == root && !w.mini {
+            // A child frame hosting the minibuffer takes the focus edge.
+            // Passive layers, such as toasts, leave it in place.
+            let selected = self.selected_window_value()?;
+            let hosted = self.window(selected)?.mini && self.minibuffer_host(root).is_some_and(|host| self.frame_shown(host));
+            return Ok((real, !hosted));
+        }
         let selected = self.frame(root)?.selected;
         if self.window(selected).is_ok_and(|w| w.live() && !w.mini) { return Ok((selected, false)); }
         let mut leaves = vec![];
@@ -93,15 +116,14 @@ impl Vm {
     /// window's buffer name, `frame-title-format''s content, `multiple-frames',
     /// the literal system name and mode-line changes. Neither point nor GC
     /// alone forces reformatting.
+    ///
+    /// # Errors
+    /// Returns an error when the selected buffer or its title variables cannot be read.
     pub fn frame_title_key(&mut self) -> Result<(Option<u64>, u64)> {
         use std::hash::{Hash, Hasher};
         let window = self.selected_window_value()?;
         let buffer = self.window(window)?.buffer;
-        let state = match self.object(buffer)? {
-            Object::Buffer(b) => &b.state,
-            Object::ByteBuffer(b) => &b.state,
-            _ => return Err("buffer required".into()),
-        };
+        let state = self.buffer_state(buffer)?;
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         state.name.hash(&mut hasher);
         // A background turn can have a different buffer current. Only
@@ -138,17 +160,15 @@ impl Vm {
     /// its status (`content_key`); zeros for none.
     pub(super) fn buffer_process_key(&mut self, buf: Value) -> (u64, u64, (u64, u64)) {
         let slot = self.known_slot(Known::ProcessAlist);
-        let mut tail = match self.var(slot) { Value::UNBOUND => Value::NIL, v => v };
-        while let Ok((pair, rest)) = self.cons_pair(tail) {
-            if let Ok((_, p)) = self.cons_pair(pair)
+        for pair in self.list_prefix(self.var(slot)) {
+            if let Some((_, p)) = self.cons_pair_if(pair)
                 && let Some(Object::Process(proc)) = self.object_if(p)
                 && proc.get(crate::subprocess::Slot::Buffer) == buf
             {
                 let (serial, tick, raw, status) = (proc.serial, proc.tick, proc.raw_status, proc.get(crate::subprocess::Slot::Status));
-                let st = raw.map_or_else(|| self.content_key(status), |r| (1, r as u64));
+                let st = raw.map_or_else(|| self.content_key(status), |r| (1, i64::from(r).cast_unsigned()));
                 return (serial, tick, st);
             }
-            tail = rest;
         }
         (0, 0, (0, 0))
     }
@@ -170,33 +190,24 @@ impl Vm {
     /// band places by: no box's side adds to an advance, as the band's
     /// painter adds none.
     pub(super) fn band_advances(&mut self, faces: &[Face], face: romacs_layout_input::FaceHandle, text: &romacs_layout_input::TextSlice) -> Result<Vec<f32>> {
-        if !(self.display_state.hosted && self.has_layout_host()) {
-            let (rule, column) = (self.width_rule()?, crate::layout_view::px_f32(self.window_state.column.max(1)));
-            return Ok(text.utf8.chars().map(|c| rule.width(c as u32) as f32 * column).collect());
+        if !(self.display_state.hosted && self.ui.has_layout()) {
+            let (rule, column) = (self.width_rule()?, px::of(self.window_state.column.max(1)));
+            return Ok(text.utf8.chars().map(|c| px::count(rule.width(u32::from(c))) * column).collect());
         }
         let background = faces.get(face.0 as usize).ok_or("invalid band face")?.background;
-        let input = romacs_layout_input::MeasureInput {
-            font_selection: self.display_state.font_selection_order,
-            font_alternatives: self.font_alternative_state()?,
-            fontsets: self.fontset_state(),
-            no_font: self.no_font_display(),
-            faces: faces.iter().map(|f| Face { background, decor: romacs_layout_input::Decor { boxed: None, ..f.decor }, ..f.clone() }).collect(),
-            text: text.clone(),
-        };
+        let faces = faces.iter().map(|f| Face {
+            background, decor: romacs_layout_input::Decor { boxed: None, ..f.decor }, ..f.clone()
+        }).collect();
+        let input = self.text_measure_input(faces, text.clone())?;
         self.host_band_advances(&input)
     }
 
     fn set_buffer_point_clamped(&mut self, buffer: Value, pos: i64) -> Result<()> {
-        let pos = pos.max(1) as usize;
-        match self.object_mut(buffer)? {
-            Object::Buffer(b) => {
-                let acc = b.accessible();
-                let (begv, zv) = (b.char_of_byte(acc.start)?.0 + 1, b.char_of_byte(acc.end)?.0 + 1);
-                b.point = b.byte_of_char(crate::coordinates::CharOffset(pos.clamp(begv, zv) - 1))?;
-            }
-            Object::ByteBuffer(b) => b.point = crate::coordinates::ByteOffset((pos - 1).clamp(b.restriction.start.0, b.restriction.end.0)),
-            _ => return Err("buffer required".into()),
-        }
+        let mut text = self.text_mut(buffer)?;
+        let len = text.read().len_chars();
+        let at = CharOffset::from_position(pos.max(1)).unwrap_or(CharOffset(len));
+        let byte = text.read().byte_of_char(CharOffset(at.0.min(len)))?;
+        text.set_point_clipped(byte);
         Ok(())
     }
 
@@ -216,7 +227,6 @@ impl Vm {
         self.set_var(stack, pushed);
         let prev_building = self.display_state.building_band;
         self.display_state.building_band = true;
-        self.display_state.formatting_band += 1;
         let outcome = (|| {
             let (win, r1) = self.cons_pair(self.cons_pair(self.var(stack))?.0)?;
             let (buf, _) = self.cons_pair(r1)?;
@@ -229,7 +239,6 @@ impl Vm {
             state.clip = Some(columns);
             f(self, &state)
         })();
-        self.display_state.formatting_band -= 1;
         self.display_state.building_band = prev_building;
         if let Ok((top, rest)) = self.cons_pair(self.var(stack)) {
             self.set_var(stack, if rest == Value::NIL { Value::UNBOUND } else { rest });
@@ -237,7 +246,7 @@ impl Vm {
                 && let Ok((old_buf, r3)) = self.cons_pair(r2) && let Ok((old_sel, _)) = self.cons_pair(r3)
             {
                 if let Some(pt) = saved_pt && self.buffer_state(buf_v).is_ok_and(|b| b.live) { let _ = self.set_buffer_point_clamped(buf_v, pt); }
-                if self.window(old_sel).is_ok_and(|w| w.live()) { self.frame_mut(self.frame_value_peek())?.selected = old_sel; }
+                if self.window(old_sel).is_ok_and(super::super::window::Window::live) { self.frame_mut(self.frame_value_peek())?.selected = old_sel; }
                 if self.buffer_state(old_buf).is_ok_and(|b| b.live) { self.set_buffer_cell(old_buf); }
             }
         }
@@ -303,8 +312,8 @@ mod frame_title_tests {
         let mut vm = Vm::new();
         assert_eq!(vm.eval_source(r#""plain ascii""#).unwrap().as_str(), Some("plain ascii"));
         assert_eq!(vm.eval_source(r#"(propertize "title → ok" 'face 'bold)"#).unwrap().as_str(), Some("title → ok"));
-        assert_eq!(vm.eval_source(r#"(unibyte-string ?a 255)"#).unwrap().as_str(), None);
-        assert_eq!(vm.eval_source(r#"(string-to-multibyte (unibyte-string ?a 255))"#).unwrap().as_str(), None);
+        assert_eq!(vm.eval_source(r"(unibyte-string ?a 255)").unwrap().as_str(), None);
+        assert_eq!(vm.eval_source(r"(string-to-multibyte (unibyte-string ?a 255))").unwrap().as_str(), None);
         assert_eq!(vm.eval_source("42").unwrap().as_str(), None);
     }
 }

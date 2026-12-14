@@ -12,6 +12,7 @@
 //! stretch runs past a narrowing, GNU's `move-to-column` leaves point past
 //! `point-max`; Romacs stops at it, so that case compares columns only.
 use romacs_vm::Vm;
+include!("support/eval.rs");
 
 /// One expression per line.
 const CASES: &str = r#"
@@ -89,7 +90,7 @@ fn columns_over_displayed_text_match_pinned_gnu() {
         let expected = String::from_utf8(output.stdout).unwrap();
         let mut vm = Vm::new();
         vm.install_lisp_prelude().unwrap();
-        let actual = vm.eval_source(&source).and_then(romacs_vm::Local::display);
+        let actual = eval_display(&mut vm, &source);
         if actual.as_deref() != Ok(expected.as_str()) {
             let text = |codes: &str| codes.trim_matches(|c| c == '(' || c == ')').split_whitespace()
                 .filter_map(|n| n.parse::<u32>().ok().and_then(char::from_u32)).collect::<String>();
@@ -113,6 +114,6 @@ fn composed_display_strings_count_their_characters() {
         (r#"(with-temp-buffer (insert "- " (propertize "[-]" 'display #("□–" 0 2 (composition ((2))))) " item") (list (current-column) (progn (goto-char 1) (list (move-to-column 4) (point)))))"#, "(9 (4 6))"),
     ];
     for (expression, expected) in cases {
-        assert_eq!(vm.eval_source(expression).and_then(romacs_vm::Local::display).as_deref(), Ok(expected), "{expression}");
+        assert_eq!(eval_display(&mut vm, expression).as_deref(), Ok(expected), "{expression}");
     }
 }

@@ -24,9 +24,7 @@ const NAME: &str = "a_live_image_holds_the_vm_and_a_worker_adopts_it";
 /// The world a test image derives from: any key will do.
 const WORLD: [u8; 32] = [7; 32];
 
-fn hex(key: &[u8; 32]) -> String {
-    key.iter().map(|b| format!("{b:02x}")).collect()
-}
+include!("support/hex.rs");
 
 fn eval(vm: &mut Vm, source: &str) -> String {
     vm.eval_source(source).unwrap_or_else(|e| panic!("{source}: {e:?}")).display().unwrap()
@@ -54,6 +52,8 @@ fn session(marks: &Path) -> Vm {
     vm.install_lisp_prelude().unwrap();
     let sentinel = marks.join("sentinel");
     let exit = marks.join("exit");
+    // Debug keeps the path literals quoted and escaped for Lisp.
+    let (sentinel, exit) = (sentinel.display(), exit.display());
     eval(&mut vm, &format!("(progn (setq exec-suffixes '(\"\") exec-path '(\"/usr/bin\" \"/bin\"))
                                    (setq live-sleeper (make-process :name \"live-sleeper\" :command '(\"sleep\" \"60\")
                                       :sentinel (lambda (_p _e) (write-region \"ran\" nil {sentinel:?}))))
@@ -103,7 +103,7 @@ fn pass(vm: &mut Vm, budget: Duration) -> (usize, Json) {
         if let Some(last) = vm.live_image_last().filter(|last| Some(last.generation) != previous) {
             return (steps, json!({"file": last.path, "generation": last.generation}));
         }
-        assert!(start.elapsed() < Duration::from_secs(60), "no image: {}", eval(vm, "(romacs--live-image-state)"));
+        assert!(start.elapsed() < Duration::from_mins(1), "no image: {}", eval(vm, "(romacs--live-image-state)"));
     }
 }
 
@@ -125,6 +125,7 @@ fn adopt(image: &Json) {
     // As the image holds it, before this process makes its own state.
     let counts = counts(&vm);
     vm.live_reinit();
+    assert_eq!(eval(&mut vm, "(car (current-time-zone 0))"), "0", "the worker reads its own TZ");
     // The session's processes are gone without a sentinel, and its exit
     // hooks with them: a worker's end runs none of the session's.
     let ended = eval(&mut vm, "(progn (romacs--live-image-adopted) (run-hooks 'kill-emacs-hook)
@@ -184,13 +185,15 @@ fn a_live_image_holds_the_vm_and_a_worker_adopts_it() {
     }
     let dir = scratch();
     let mut vm = session(&dir);
+    assert_eq!(eval(&mut vm, "(progn (set-time-zone-rule 19800) (car (current-time-zone 0)))"), "19800");
     ask(&mut vm, &dir);
     let before = counts(&vm);
     // A budget that ends each step at its first look at the clock: many steps.
     let (steps, image) = pass(&mut vm, Duration::ZERO);
     assert!(steps > 10, "a pass in steps: {steps}");
     assert_eq!(counts(&vm), before, "the VM is as it was after a pass");
-    let output = child("adopt", &image).output().unwrap();
+    let output = child("adopt", &image).env("TZ", "GMT0").output().unwrap();
+    assert_eq!(eval(&mut vm, "(car (current-time-zone 0))"), "19800", "the session keeps its override");
     let text = String::from_utf8_lossy(&output.stdout);
     assert!(output.status.success(), "{text}{}", String::from_utf8_lossy(&output.stderr));
     let outcome = text.lines().find_map(|l| l.split_once("LIVE-IMAGE ").map(|(_, outcome)| outcome)).unwrap_or_else(|| panic!("no outcome: {text}{}", String::from_utf8_lossy(&output.stderr)));

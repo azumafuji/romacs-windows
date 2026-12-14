@@ -4,10 +4,10 @@ use super::parse_tests::Propertied;
 use crate::syntax_scan::tests::{Plain, Rng, random_table, random_text, ALPHABET};
 use std::collections::BTreeMap;
 
-/// `scan-sexps' from FROM over COUNT sexps, through INDEX.
+/// `scan-sexps` from FROM over COUNT sexps, through INDEX.
 fn lists<T: Text>(index: &mut SyntaxIndex, scanner: &mut Scanner<'_, T>, chars: usize, context: Context,
-                  (from, count): (i64, i64)) -> Option<R<Option<i64>>> {
-    Some(index.scan_lists(scanner, chars, context, None, (from, count, 0), true).map_err(|stopped| stopped.halt))
+                  (from, count): (i64, i64)) -> R<Option<i64>> {
+    index.scan_lists(scanner, chars, context, None, (from, count, 0), true).map_err(|stopped| stopped.halt)
 }
 
 fn dialect(byte: u8) -> i32 {
@@ -42,11 +42,11 @@ fn a_warm_list_scan_reads_only_edited_and_end_leaves() {
         let mut scanner = Scanner { text, begv: text.pos(1), zv: text.pos(i64::MAX), options, ppss: &ppss, defun_start: None, modiff: 0 };
         lists(index, &mut scanner, text.text.len(), context.clone(), (1, i64::MAX))
     };
-    assert_eq!(scan(&mut index, &text), Some(Ok(None)));
+    assert_eq!(scan(&mut index, &text), Ok(None));
     text.text.insert(99, b'x');
     index.edit(99, 99, 1);
     reads.set(0);
-    assert_eq!(scan(&mut index, &text), Some(Ok(None)));
+    assert_eq!(scan(&mut index, &text), Ok(None));
     assert!(reads.get() <= 8 * LEAF, "{} syntax reads after one local edit", reads.get());
 }
 
@@ -77,10 +77,9 @@ fn indexed_list_spans_match_plain_scans_before_and_after_edits() {
                 let mut scanner = Scanner { text: &text, begv: text.pos(1), zv: end, options, ppss: &ppss, defun_start: None, modiff: 0 };
                 let expected = scanner.scan_lists(from, end.char, 0, true).map_err(|stopped| stopped.halt);
                 for _ in 0..2 {
-                    if let Some(actual) = lists(&mut index, &mut scanner, text.text.len(), context.clone(), (from, end.char)) {
-                        assert_eq!(actual, expected, "seed {seed}, edit {edit}, from {from}, text {:?}", String::from_utf8_lossy(&text.text));
-                        served += 1;
-                    }
+                    let actual = lists(&mut index, &mut scanner, text.text.len(), context.clone(), (from, end.char));
+                    assert_eq!(actual, expected, "seed {seed}, edit {edit}, from {from}, text {:?}", String::from_utf8_lossy(&text.text));
+                    served += 1;
                 }
             }
         }
@@ -99,19 +98,23 @@ fn randomized_list_scans_extended() {
     randomized_lists(0x01e7_1064_f5a8_ab2b, 4000);
 }
 
+fn list_options(case: usize) -> scan::Options {
+    scan::Options {
+        ignore_comments: case.is_multiple_of(2),
+        comment_end_can_be_escaped: case % 4 < 2,
+        multibyte_syntax_as_symbol: case % 8 < 4,
+        propertize_done: Some(i64::MAX),
+        ..scan::Options::default()
+    }
+}
+
 fn randomized_lists(seed: u64, cases: usize) {
     let mut rng = Rng(seed);
     let mut served = 0;
     let mut errors = 0;
     let mut calls = 0;
     for case in 0..cases {
-        let options = scan::Options {
-            ignore_comments: case.is_multiple_of(2),
-            comment_end_can_be_escaped: case % 4 < 2,
-            multibyte_syntax_as_symbol: case % 8 < 4,
-            propertize_done: Some(i64::MAX),
-            ..scan::Options::default()
-        };
+        let options = list_options(case);
         let mut context = Context { table: 1, writes: 0, prop_writes: (0, 0), escaped_ends: options.comment_end_can_be_escaped, properties: true };
         let mut index = SyntaxIndex { leaf: 1 + rng.below(16), ..SyntaxIndex::default() };
         let mut table = random_table(&mut rng);
@@ -136,12 +139,11 @@ fn randomized_lists(seed: u64, cases: usize) {
             for from in [0, begv, random_from] {
                 let count = end - from.clamp(begv, end) + 1 + i64::try_from(rng.below(3)).unwrap();
                 let expected = scanner.scan_lists(from, count, 0, true).map_err(|stopped| stopped.halt);
-                if let Some(actual) = lists(&mut index, &mut scanner, bytes.len(), context.clone(), (from, count)) {
-                    assert_eq!(actual, expected,
-                               "seed {seed:#x}, case {case}, round {round}, leaf {}, bounds {begv}..{end}, from {from}, count {count}",
-                               index.leaf);
-                    errors += usize::from(actual.is_err());
-                }
+                let actual = lists(&mut index, &mut scanner, bytes.len(), context.clone(), (from, count));
+                assert_eq!(actual, expected,
+                           "seed {seed:#x}, case {case}, round {round}, leaf {}, bounds {begv}..{end}, from {from}, count {count}",
+                           index.leaf);
+                errors += usize::from(actual.is_err());
                 calls += 1;
             }
         }
@@ -238,7 +240,7 @@ fn randomized_backward_list_scans_match_the_plain_scanner() {
             ignore_comments: case % 2 == 0,
             comment_end_can_be_escaped: case % 4 < 2,
             multibyte_syntax_as_symbol: case % 8 < 4,
-            open_paren_in_column_0_is_defun_start: case % 3 == 0,
+            comment_start: scan::CommentOrigin::from_flags(case % 3 == 0, false),
             propertize_done: Some(i64::MAX),
             ..scan::Options::default()
         };

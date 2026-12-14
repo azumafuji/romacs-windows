@@ -6,9 +6,9 @@
 use super::render::{BarState, HeaderBand};
 use super::spec::{BarItem, Builtin, HeaderLook};
 use crate::{Known, Result, Value, Vm, frame::PaneHeaderStyle, window::HeaderPlacement};
-use romacs_layout_input::{Face, FaceHandle, FaceRun, HeaderShape, PaneHeaderSnapshot, PaneHeaders, PlacedWindowSnapshot, TextSlice};
+use romacs_layout_input::{Face, FaceHandle, HeaderShape, PaneHeaderSnapshot, PaneHeaders, PlacedWindowSnapshot};
 
-/// Where point and the region are (`Vm::header_motion`): point, the
+/// Where point and the region are (`Vm::window_motion`): point, the
 /// start, the buffer's text, the active mark's position and the height.
 pub(super) type Motion = (i64, i64, u64, Option<i64>, u32);
 
@@ -22,7 +22,7 @@ type Content = (u64, u64);
 /// Every part is content or a stable identity, none a moving object's
 /// handle: a collection alone expands no header again.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct HeaderKey {
+pub(super) struct HeaderKey {
     look: HeaderLook,
     spec: super::spec::SpecKey,
     icons: u64,
@@ -33,21 +33,18 @@ pub(crate) struct HeaderKey {
     mode: (Content, Content, (u64, u64, Content)),
     vars: Vec<Content>,
     frame_wide: (usize, bool, bool),
+    /// Shared by position, selection and a dynamic embedded header line.
     motion: Option<Motion>,
-    /// Where its window's header line goes; where on its right, its
-    /// format's content and, for a format that reads more than itself,
-    /// where point is and the buffer's text (`Vm::header_line_motion`).
-    header_line: (HeaderPlacement, Content, Option<Motion>),
+    header_line: (HeaderPlacement, Content),
 }
 
 /// A window's pane header as last expanded: its renderer's state, the key
 /// it was expanded under, its band in its own faces, its hairline's face
-/// and its width and height (`Vm::pane_header_for`).
+/// and its width and height (`Vm::refresh_header`).
 #[derive(Default)]
 pub(crate) struct HeaderRecord {
     pub(super) state: BarState,
-    key: Option<HeaderKey>,
-    pub(super) band: Option<(HeaderBand, Option<FaceHandle>)>,
+    pub(super) painted: Option<(HeaderKey, HeaderBand)>,
     pub(super) width: u32,
     pub(super) height: u32,
 }
@@ -55,7 +52,7 @@ pub(crate) struct HeaderRecord {
 /// Where a pane header goes: its window's id, look and box, and the
 /// columns its text fits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct HeaderPlace {
+pub(super) struct HeaderPlace {
     pub(super) id: u64,
     pub(super) look: HeaderLook,
     pub(super) rect: (u32, u32, u32, u32),
@@ -69,7 +66,7 @@ impl Vm {
     pub(crate) fn pane_headers_snapshot(&mut self, frame: u64, windows: &[PlacedWindowSnapshot]) -> Result<Option<PaneHeaders>> {
         let top = self.frame_of_id(frame)?;
         let style = self.frame(top)?.pane_header.style;
-        if style == PaneHeaderStyle::None || !self.window_system_open() {
+        if style == PaneHeaderStyle::None || !self.ui.window_system_open() {
             for placed in windows { self.pane_headers.forget(placed.snapshot.id); }
             return Ok(None);
         }
@@ -84,8 +81,10 @@ impl Vm {
         let accent = if style == PaneHeaderStyle::Strip { self.display_face("romacs-pane-focus").ok().map(|f| f.foreground) } else { None };
         let mut out = PaneHeaders { faces: vec![], headers: Vec::with_capacity(plan.len()) };
         for place in plan {
-            let (band, rule) = self.pane_header_for(place)?;
-            out.headers.push(merge_header(&mut out.faces, &band, rule, place, accent.or(band.faces.first().map(|f| f.foreground))));
+            let mut record = self.pane_headers.0.remove(&place.id).unwrap_or_default();
+            let header = self.refresh_header(place, &mut record).map(|band| band.snapshot(&mut out.faces, place, accent));
+            self.pane_headers.0.insert(place.id, record);
+            out.headers.push(header?);
         }
         Ok(Some(out))
     }
@@ -93,52 +92,42 @@ impl Vm {
     /// Where top-level frame TOP's pane headers go over its WINDOWS in
     /// STYLE: atop each window that wants one (`window_tab_line_height`),
     /// across its pane's box; a pill in the body's corner of each
-    /// `float` pane but the active one (`float_place`). The frame-wide
+    /// `float` pane but the active one (`HeaderPlace::floating`). The frame-wide
     /// state is the active pane's header's, else the most recently used
     /// pane's that has one, never a floating pill's.
-    pub(crate) fn pane_header_plan(&mut self, top: Value, windows: &[PlacedWindowSnapshot], style: PaneHeaderStyle) -> Result<Vec<HeaderPlace>> {
+    fn pane_header_plan(&mut self, top: Value, windows: &[PlacedWindowSnapshot], style: PaneHeaderStyle) -> Result<Vec<HeaderPlace>> {
         let (active, focused) = self.active_pane_window(top)?;
-        let (active, focused) = (self.window(active)?.id, focused && self.panes_focused(top)?.is_some());
+        let active = self.window(active)?.id;
         let mut places = Vec::with_capacity(windows.len());
         for placed in windows {
             let Some(v) = self.live_window(placed.snapshot.id) else { continue };
             let tab = self.window_tab_line_height(v)?;
-            if tab == 0 {
-                if placed.snapshot.id != active && let Some(place) = self.float_place(v, placed)? { places.push((place, 0)); }
-                continue;
+            let active = placed.snapshot.id == active;
+            let column = self.window_state.column;
+            if tab > 0 {
+                let look = HeaderLook { active, focused: active && focused, host: false, shape: style.shape() };
+                places.push((HeaderPlace::above(placed, look, tab, column), self.window(v)?.use_time));
+            } else if !active && self.window_header_placement(v)? == HeaderPlacement::FloatUnfocused
+                && let Some(place) = HeaderPlace::floating(placed, self.float_header_height()?, column)
+            {
+                places.push((place, 0));
             }
-            let (left, right) = placed.snapshot.chrome.insets();
-            let width = left + placed.snapshot.width + right;
-            let look = HeaderLook { active: placed.snapshot.id == active, focused, host: false, shape: style.shape() };
-            let columns = romacs_layout_input::band_columns(width, self.window_state.column);
-            let place = HeaderPlace { id: placed.snapshot.id, look, rect: (placed.x - left, placed.y - tab, width, tab), columns };
-            places.push((place, self.window(v)?.use_time));
         }
-        let hosts = || places.iter().filter(|(p, _)| !p.look.floating());
-        let host = hosts().find(|(p, _)| p.look.active).or_else(|| hosts().max_by_key(|(_, used)| *used)).map(|(p, _)| p.id);
-        Ok(places.into_iter().map(|(mut p, _)| { p.look.host = Some(p.id) == host; p.look.focused &= p.look.active; p }).collect())
+        Ok(HeaderPlace::choose_host(places))
     }
 
-    /// PLACE's header: its window's record's band, expanded again only
-    /// when what it shows moved (`header_key`).
-    fn pane_header_for(&mut self, place: HeaderPlace) -> Result<(HeaderBand, Option<FaceHandle>)> {
-        let mut record = self.pane_headers.0.remove(&place.id).unwrap_or_default();
-        let outcome = self.refresh_header(place, &mut record);
-        self.pane_headers.0.insert(place.id, record);
-        outcome
-    }
-
-    fn refresh_header(&mut self, place: HeaderPlace, record: &mut HeaderRecord) -> Result<(HeaderBand, Option<FaceHandle>)> {
+    /// Keep a window's last full band and lend it directly to the frame.
+    fn refresh_header<'a>(&mut self, place: HeaderPlace, record: &'a mut HeaderRecord) -> Result<&'a HeaderBand> {
         let window = self.live_window(place.id).ok_or("pane header of a deleted window")?;
         record.state.look = Some(place.look);
         let key = self.header_key(window, &mut record.state, place.columns)?;
         // A resize within the same columns paints the right side elsewhere:
         // a click places by the width painted now.
         (record.width, record.height) = (place.rect.2, place.rect.3);
-        if record.key.as_ref() == Some(&key) && let Some(band) = &record.band { return Ok(band.clone()); }
-        let band = self.render_header_band(&mut record.state, window, place.columns)?;
-        self.display_state.stats.headers_built += 1;
-        (record.key, record.band) = (Some(key), Some(band.clone()));
+        let (band, built) = super::refresh_band(&mut record.painted, key, || {
+            self.render_header_band(&mut record.state, window, place.columns)
+        })?;
+        if built { self.display_state.stats.headers_built += 1; }
         Ok(band)
     }
 
@@ -147,7 +136,7 @@ impl Vm {
     /// key the one its header was expanded under. Runs no Lisp.
     pub(crate) fn pane_headers_current(&mut self, top: Value, windows: &[PlacedWindowSnapshot], shown: Option<&PaneHeaders>) -> Result<bool> {
         let style = self.frame(top)?.pane_header.style;
-        if style == PaneHeaderStyle::None || !self.window_system_open() { return Ok(shown.is_none()); }
+        if style == PaneHeaderStyle::None || !self.ui.window_system_open() { return Ok(shown.is_none()); }
         let plan = self.pane_header_plan(top, windows, style)?;
         let Some(shown) = shown else { return Ok(plan.is_empty()) };
         if plan.len() != shown.headers.len() { return Ok(false); }
@@ -156,9 +145,9 @@ impl Vm {
             let (Some(window), Some(mut record)) = (self.live_window(place.id), self.pane_headers.0.remove(&place.id)) else { return Ok(false) };
             record.state.look = Some(place.look);
             let key = self.header_key(window, &mut record.state, place.columns);
-            let same = key.as_ref().is_ok_and(|key| record.key.as_ref() == Some(key));
+            let same = key.map(|key| record.painted.as_ref().is_some_and(|(old, _)| *old == key));
             self.pane_headers.0.insert(place.id, record);
-            if !same { key?; return Ok(false); }
+            if !same? { return Ok(false); }
         }
         Ok(true)
     }
@@ -167,31 +156,27 @@ impl Vm {
     /// (`HeaderKey`), its spec brought up to date first.
     fn header_key(&mut self, window: Value, state: &mut BarState, columns: usize) -> Result<HeaderKey> {
         self.sync_bar_spec(state)?;
-        self.sync_bar_icons(state)?;
+        self.sync_bar_icons(state);
         let look = state.look.unwrap_or_default();
         let buf = self.window(window)?.buffer;
         let table = self.window_faces(window)?;
         let vars = state.spec.iter().filter_map(|item| match item { BarItem::Var { slot, .. } => Some(*slot), _ => None })
             .map(|slot| self.bar_var(slot, buf).map(|v| self.content_key(v))).collect::<Result<Vec<_>>>()?;
         let frame_wide = if look.host { self.frame_wide_facts(buf)? } else { (0, false, false) };
-        let motion = self.header_motion(window, &state.spec)?;
-        let header_line = self.header_line_facts(window)?;
+        let placement = self.window_header_placement(window)?;
+        let (format, mut motion) = if placement == HeaderPlacement::EmbedHeaderLine {
+            let format = self.raw_header_line_format(window)?;
+            (self.content_key(format), self.header_line_motion(window, format)?)
+        } else { ((0, 0), None) };
+        if motion.is_none() && state.spec.iter().any(|i| matches!(i, BarItem::Builtin(Builtin::Position | Builtin::Selection, _))) {
+            motion = Some(self.window_motion(window)?);
+        }
         Ok(HeaderKey {
             look, spec: state.spec_epoch, icons: state.icon_epoch, faces: (self.display_state.face_revision, table.id()), columns,
             stamp: self.mode_line_stamp(buf), buffer: self.header_buffer_facts(buf)?,
             mode: (self.bar_known(Known::ModeName, buf).map(|v| self.content_key(v))?, self.bar_known(Known::VcMode, buf).map(|v| self.content_key(v))?, self.buffer_process_key(buf)),
-            vars, frame_wide, motion, header_line,
+            vars, frame_wide, motion, header_line: (placement, format),
         })
-    }
-
-    /// WINDOW's header line as its pane header shows it: its placement;
-    /// where on the header's right (`EmbedHeaderLine`), its format's
-    /// content and what it reads (`header_line_motion`).
-    fn header_line_facts(&mut self, window: Value) -> Result<(HeaderPlacement, Content, Option<Motion>)> {
-        let placement = self.window_header_placement(window)?;
-        if placement != HeaderPlacement::EmbedHeaderLine { return Ok((placement, (0, 0), None)); }
-        let format = self.raw_header_line_format(window)?;
-        Ok((placement, self.content_key(format), self.header_line_motion(window, format)?))
     }
 
     /// Where WINDOW's point, region and text are, for a header line FORMAT
@@ -220,14 +205,6 @@ impl Vm {
         Ok((self.effective_recursive_depth(), self.bar_known_on(Known::DefiningKbdMacro, buf)?, self.bar_known_on(Known::OverwriteMode, buf)?))
     }
 
-    /// Where point and the region are, for a SPEC showing either: point,
-    /// the start, the buffer's text, the active mark's position (moving it
-    /// alone moves the selection's count) and the height.
-    fn header_motion(&mut self, window: Value, spec: &[BarItem]) -> Result<Option<Motion>> {
-        if !spec.iter().any(|i| matches!(i, BarItem::Builtin(Builtin::Position | Builtin::Selection, _))) { return Ok(None); }
-        self.window_motion(window).map(Some)
-    }
-
     /// Where WINDOW's point and region are (`Motion`).
     fn window_motion(&mut self, window: Value) -> Result<Motion> {
         let w = self.window(window)?;
@@ -249,12 +226,13 @@ impl Vm {
     /// its own (`float_header_height`), over its pane's body.
     pub(crate) fn refit_pane_headers(&mut self, top: Value, headers: Option<&PaneHeaders>) -> Result<bool> {
         let Some(faces) = headers.map(ordinary_faces).filter(|faces| !faces.is_empty()) else { return Ok(false) };
-        if !self.display_state.hosted || !self.has_layout_host() { return Ok(false); }
+        if !self.display_state.hosted || !self.ui.has_layout() { return Ok(false); }
         let revision = self.display_state.face_revision;
         let measured = match &self.display_state.header_fit {
             Some((r, fit, height)) if *r == revision && *fit == faces => *height,
             _ => {
-                let height = self.face_row_height(faces.clone(), (0..faces.len()).collect())?;
+                let count = u32::try_from(faces.len()).map_err(|_| "too many pane header faces")?;
+                let height = self.face_row_height(faces.clone(), (0..count).map(FaceHandle).collect())?;
                 self.display_state.header_fit = Some((revision, faces, height));
                 height
             }
@@ -278,21 +256,47 @@ fn ordinary_faces(headers: &PaneHeaders) -> Vec<Face> {
     faces
 }
 
-/// BAND, a header's text in its own faces, placed at PLACE in the frame's
-/// palette FACES (each face once): its runs and face moved there; a
-/// floating one with no rule.
-fn merge_header(faces: &mut Vec<Face>, band: &HeaderBand, rule: Option<FaceHandle>, place: HeaderPlace, focus: Option<[u8; 3]>) -> PaneHeaderSnapshot {
-    let map: Vec<u32> = band.faces.iter().map(|face| {
-        let at = faces.iter().position(|f| f == face).unwrap_or_else(|| { faces.push(face.clone()); faces.len() - 1 });
-        u32::try_from(at).unwrap_or(u32::MAX)
-    }).collect();
-    let moved = |h: FaceHandle| FaceHandle(map.get(h.0 as usize).copied().unwrap_or(0));
-    let face_runs = band.text.face_runs.iter().map(|r| FaceRun { bytes: r.bytes.clone(), face: moved(r.face) }).collect();
-    let (x, y, width, height) = place.rect;
-    let accent = (place.look.shape == HeaderShape::Strip && place.look.focused).then_some(focus).flatten();
-    PaneHeaderSnapshot {
-        window: place.id, x, y, width, height,
-        text: TextSlice { face_runs, ..band.text.clone() },
-        face: moved(band.face), marks: band.marks.clone(), shape: place.look.shape, rule: rule.filter(|_| !place.look.floating()).map(moved), accent,
+impl HeaderPlace {
+    /// An ordinary header spans the whole pane including its insets.
+    fn above(placed: &PlacedWindowSnapshot, look: HeaderLook, tab: u32, column: u32) -> Self {
+        let (left, right) = placed.snapshot.chrome.insets();
+        let width = left + placed.snapshot.width + right;
+        let columns = romacs_layout_input::band_columns(width, column);
+        Self { id: placed.snapshot.id, look, rect: (placed.x - left, placed.y - tab, width, tab), columns }
+    }
+
+    /// The active pane hosts frame-wide indicators when it has a band.
+    /// Otherwise the most recently used ordinary pane hosts them.
+    fn choose_host(places: Vec<(Self, u64)>) -> Vec<Self> {
+        let host = places.iter().filter(|(p, _)| !p.look.floating())
+            .max_by_key(|(p, used)| (p.look.active, *used)).map(|(p, _)| p.id);
+        places.into_iter().map(|(mut place, _)| {
+            place.look.host = Some(place.id) == host;
+            place
+        }).collect()
+    }
+}
+
+impl HeaderBand {
+    /// Publish this band in the frame's palette, leaving its own palette
+    /// and click spans in the window. Floating headers have no hairline.
+    fn snapshot(&self, faces: &mut Vec<Face>, place: HeaderPlace, focus: Option<[u8; 3]>) -> PaneHeaderSnapshot {
+        let map: Vec<_> = self.faces.iter().map(|face| {
+            let at = faces.iter().position(|f| f == face).unwrap_or_else(|| { faces.push(face.clone()); faces.len() - 1 });
+            FaceHandle(u32::try_from(at).unwrap_or(u32::MAX))
+        }).collect();
+        let moved = |h: FaceHandle| map.get(h.0 as usize).copied().unwrap_or(FaceHandle(0));
+        let mut text = self.text.clone();
+        for run in &mut text.face_runs { run.face = moved(run.face); }
+        let (x, y, width, height) = place.rect;
+        let accent = if place.look.shape == HeaderShape::Strip && place.look.focused {
+            focus.or_else(|| self.faces.first().map(|f| f.foreground))
+        } else { None };
+        PaneHeaderSnapshot {
+            window: place.id, x, y, width, height,
+            text,
+            face: moved(FaceHandle(0)), marks: self.marks.clone(), shape: place.look.shape,
+            rule: self.rule.filter(|_| !place.look.floating()).map(moved), accent,
+        }
     }
 }

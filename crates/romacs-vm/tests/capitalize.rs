@@ -1,4 +1,5 @@
 use romacs_vm::Vm;
+include!("support/eval.rs");
 
 #[test]
 fn capitalize_native_contract() {
@@ -16,14 +17,14 @@ fn capitalize_native_contract() {
         ("(list (condition-case e (capitalize -1) (error e)) (condition-case e (capitalize nil) (error e)))", "((wrong-type-argument char-or-string-p -1) (wrong-type-argument char-or-string-p nil))"),
         ("(let ((u (char-table-extra-slot (current-case-table) 0))) (aset u ?1 256) (list (append (upcase-initials (unibyte-string ?1)) nil) (aref (upcase-initials (string-to-multibyte \"1\")) 0)))", "((49) 256)"),
         ("(let ((u (char-table-extra-slot (current-case-table) 0))) (aset u 4194281 4194249) (append (upcase-initials (unibyte-string 233)) nil))", "(201)"),
-        (r#"(let* ((s (propertize (unibyte-string 97 66) 'face 'bold)) (r (capitalize s))) (list (eq s r) (append s nil) (append r nil) (get-text-property 0 'face r) (multibyte-string-p r)))"#, "(nil (97 66) (65 98) bold nil)"),
+        (r"(let* ((s (propertize (unibyte-string 97 66) 'face 'bold)) (r (capitalize s))) (list (eq s r) (append s nil) (append r nil) (get-text-property 0 'face r) (multibyte-string-p r)))", "(nil (97 66) (65 98) bold nil)"),
     ] {
-        let actual = vm.eval_source(source).and_then(|v| v.display());
+        let actual = eval_display(&mut vm, source);
         assert_eq!(actual.as_deref(), Ok(expected), "CAPITALIZE_NATIVE_CONTRACT: {source}");
     }
     // Exact values for class-pinned substrate limitations (VM2-CASE1/CASE2).
-    let boolean = vm.eval_source(r#"(with-temp-buffer (setq case-symbols-as-words 7) (list case-symbols-as-words (capitalize "foo_BAR")))"#).and_then(|v| v.display());
+    let boolean = eval_display(&mut vm, r#"(with-temp-buffer (setq case-symbols-as-words 7) (list case-symbols-as-words (capitalize "foo_BAR")))"#);
     assert_eq!(boolean.as_deref(), Ok(r#"(7 "Foo_bar")"#), "CAPITALIZE_BOOL_FORWARDING_DIVERGENCE");
-    let custom = vm.eval_source(r#"(condition-case e (let ((table (copy-case-table (current-case-table)))) (set-char-table-range table 97 120) (set-case-table table) (capitalize "abc")) (error e))"#).and_then(|v| v.display());
+    let custom = eval_display(&mut vm, r#"(condition-case e (let ((table (copy-case-table (current-case-table)))) (set-char-table-range table 97 120) (set-case-table table) (capitalize "abc")) (error e))"#);
     assert_eq!(custom.as_deref(), Ok("(void-function copy-case-table)"), "CAPITALIZE_CUSTOM_CASE_TABLE_DIVERGENCE");
 }

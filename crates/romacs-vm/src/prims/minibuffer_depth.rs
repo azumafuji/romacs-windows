@@ -1,4 +1,4 @@
-use super::*;
+use super::Value;
 
 defsubr! { name = "minibuffer-depth", gnu = "minibuf.c:2241", effect = Reads,
 fn minibuffer_depth(cx) {
@@ -13,7 +13,7 @@ fn recursion_depth(cx) {
     let mut depth = 0;
     for name in ["romacs--command-loop-level", "romacs--minibuf-level"] {
         let level = cx.intern(name);
-        depth += cx.variable_value(level)?.and_then(|v| v.integer_value()).unwrap_or(0);
+        depth += cx.variable_value(level)?.and_then(Value::integer_value).unwrap_or(0);
     }
     Ok(Value::integer(depth).unwrap())
 }}

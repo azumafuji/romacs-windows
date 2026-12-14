@@ -1,4 +1,5 @@
 use romacs_vm::Vm;
+include!("support/eval.rs");
 
 #[test]
 fn readable_ir_is_reachable_for_source_submissions() {
@@ -31,7 +32,7 @@ fn numeric_looking_symbols_remain_symbols_and_integer_dot_is_integer() {
         ("'infinity", "infinity"),
         ("(+ 1. 2.)", "3"),
     ] {
-        let actual = vm.eval_source(source).and_then(|v| v.display());
+        let actual = eval_display(&mut vm, source);
         assert_eq!(actual, Ok(expected.to_owned()), "{source}");
     }
 }
@@ -74,7 +75,7 @@ fn source_literals_survive_executor_collections() {
 #[test]
 fn symbols_at_obarray_scale_have_stable_identity_and_constant_time_names() {
     let mut vm = Vm::new();
-    for i in 0..100000 {
+    for i in 0..100_000 {
         vm.read_source(&format!("symbol-{i}")).unwrap();
     }
     let first = format!("{:?}", vm.read_source("symbol-99999").unwrap().unwrap().0);
