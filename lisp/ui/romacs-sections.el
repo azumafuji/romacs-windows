@@ -24,10 +24,13 @@ at START.  DATA is the owner's; PARENT and CHILDREN, oldest first, nest it;
 HIDDEN folds the body; FILL, until it runs, makes the body.  HEADING, when
 a function of whether the body shows, draws the heading line again each
 time it folds or unfolds."
-  data parent children hidden fill start end heading)
+  data parent children hidden fill start end heading children-tail prev-sibling next-sibling)
 
 (defvar-local romacs-sections--roots nil
   "This buffer's top-level sections, oldest first.")
+
+(defvar-local romacs-sections--roots-tail nil
+  "Last cons cell of `romacs-sections--roots', for O(1) append.")
 
 (defvar romacs-sections--parent nil
   "The section sections inserted now belong to, nil at top level.")
@@ -58,12 +61,6 @@ run yet, in buffer order, before it expands them; their FILL never runs.")
   "This buffer's top-level sections, in order."
   romacs-sections--roots)
 
-(defun romacs-sections--siblings (section)
-  "SECTION and its siblings, in order."
-  (if-let* ((parent (romacs-section-parent section)))
-      (romacs-section-children parent)
-    romacs-sections--roots))
-
 (defun romacs-sections-top (section)
   "SECTION's top-level ancestor, or SECTION itself at top level."
   (while (romacs-section-parent section) (setq section (romacs-section-parent section)))
@@ -80,7 +77,24 @@ run yet, in buffer order, before it expands them; their FILL never runs.")
 
 (defun romacs-sections-reset ()
   "Forget this buffer's sections; the caller erases their text."
-  (setq romacs-sections--roots nil))
+  (setq romacs-sections--roots nil
+        romacs-sections--roots-tail nil))
+
+(defun romacs-sections--append (parent section)
+  "Append SECTION to PARENT's children (or top-level roots) in O(1)."
+  (let ((cell (list section))
+        (tail (if parent (romacs-section-children-tail parent) romacs-sections--roots-tail)))
+    (if tail
+        (let ((prev (car tail)))
+          (setf (romacs-section-next-sibling prev) section
+                (romacs-section-prev-sibling section) prev)
+          (setcdr tail cell))
+      (if parent
+          (setf (romacs-section-children parent) cell)
+        (setq romacs-sections--roots cell)))
+    (if parent
+        (setf (romacs-section-children-tail parent) cell)
+      (setq romacs-sections--roots-tail cell))))
 
 ;;;; Inserting
 
@@ -106,10 +120,9 @@ folds it, as a section with FILL always starts."
       (let ((romacs-sections--parent section)) (funcall body)))
     (setf (romacs-section-end section) (point-marker))
     (romacs-sections--claim (romacs-section-start section) (point) section)
-    (if parent
-        (setf (romacs-section-children parent) (nconc (romacs-section-children parent) (list section)))
-      (setq romacs-sections--roots (nconc romacs-sections--roots (list section))))
-    (romacs-sections--paint section)
+    (romacs-sections--append parent section)
+    (when (romacs-section-hidden section)
+      (romacs-sections--paint section))
     section))
 
 (defun romacs-sections-live-p (section)
@@ -168,6 +181,15 @@ Point on the old line keeps its column there, as far as HEADING reaches."
   (cl-loop for s = section then (romacs-section-parent s) while s
            never (romacs-section-hidden s)))
 
+(defun romacs-sections--paint-hidden (section)
+  "Apply invisibility to hidden subtrees inside already-visible SECTION."
+  (if (romacs-section-hidden section)
+      (let ((body (romacs-section-body section))
+            (end (romacs-section-end section)))
+        (when (< body end)
+          (put-text-property body end 'invisible 'romacs-section)))
+    (mapc #'romacs-sections--paint-hidden (romacs-section-children section))))
+
 (defun romacs-sections--paint (section)
   "Make SECTION's body and the bodies in it show as their states say."
   (let ((inhibit-read-only t)
@@ -178,7 +200,7 @@ Point on the old line keeps its column there, as far as HEADING reaches."
         (if (romacs-section-hidden section)
             (put-text-property body end 'invisible 'romacs-section)
           (remove-text-properties body end '(invisible nil))
-          (mapc #'romacs-sections--paint (romacs-section-children section)))))))
+          (mapc #'romacs-sections--paint-hidden (romacs-section-children section)))))))
 
 (defun romacs-sections--run-fill (section)
   "Run SECTION's FILL, once."
@@ -203,17 +225,33 @@ Point on the old line keeps its column there, as far as HEADING reaches."
 
 (defun romacs-sections--all (sections)
   "SECTIONS and every section in them, in buffer order."
-  (mapcan (lambda (s) (cons s (romacs-sections--all (romacs-section-children s)))) sections))
+  (let ((out nil)
+        (stack (reverse sections)))
+    (while stack
+      (let ((s (pop stack)))
+        (push s out)
+        (dolist (c (reverse (romacs-section-children s)))
+          (push c stack))))
+    (nreverse out)))
 
 (defun romacs-sections-expand-all (&optional sections)
   "Unfold SECTIONS, by default every section, making the bodies not made yet.
 With `romacs-sections-fill-many-function', those bodies are made in one go."
   (let* ((sections (or sections (romacs-sections--all romacs-sections--roots)))
-         (unfilled (seq-filter #'romacs-section-fill sections)))
+         (unfilled (seq-filter #'romacs-section-fill sections))
+         (expanding (make-hash-table :test #'eq :size (length sections))))
     (when (and unfilled romacs-sections-fill-many-function)
       (dolist (s unfilled) (setf (romacs-section-fill s) nil))
       (funcall romacs-sections-fill-many-function unfilled))
-    (dolist (s sections) (romacs-sections-expand s))))
+    (dolist (s sections)
+      (puthash s t expanding)
+      (setf (romacs-section-hidden s) nil))
+    (dolist (s sections)
+      (unless (gethash (romacs-section-parent s) expanding)
+        (romacs-sections--paint s)))
+    (dolist (s sections)
+      (romacs-sections--redraw s)
+      (romacs-sections--run-fill s))))
 
 (defun romacs-sections-collapse-all ()
   "Fold every top-level section."
@@ -256,8 +294,7 @@ With `romacs-sections-fill-many-function', those bodies are made in one go."
 (defun romacs-sections--sibling (forward)
   "Go to the section at point's next sibling, FORWARD or back."
   (let* ((s (or (romacs-sections-at) (user-error "No section here")))
-         (siblings (romacs-sections--siblings s))
-         (target (if forward (cadr (memq s siblings)) (car (last (seq-take-while (lambda (x) (not (eq x s))) siblings))))))
+         (target (if forward (romacs-section-next-sibling s) (romacs-section-prev-sibling s))))
     (goto-char (romacs-section-start (or target (user-error "No sibling section there"))))))
 
 (defun romacs-sections-forward-sibling ()

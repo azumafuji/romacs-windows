@@ -51,25 +51,22 @@
 (defvar-local romacs-mail-tree--by-id nil "Hash table from message id to its row.")
 (defvar-local romacs-mail-tree--visible nil "Vector of the rows shown, in order.")
 (defvar-local romacs-mail-tree--context nil "Hash table of the ids shown only as context.")
-(defvar-local romacs-mail-tree--places nil
-  "Each shown row's `romacs-mail-tree-place', as `romacs-mail-tree--visible'.")
+(defvar-local romacs-mail-tree--places nil "Each shown row's `romacs-mail-tree-place', as `romacs-mail-tree--visible'.")
 (defvar-local romacs-mail-tree--index nil "Hash table from a shown message id to its index in `romacs-mail-tree--visible'.")
-(defvar-local romacs-mail-tree--formatted nil
-  "Vector of the shown rows as list rows, each nil until a page asks for it.")
+(defvar-local romacs-mail-tree--descendant-counts nil "Hash table from message id to reply count in `romacs-mail-tree--rows'.")
+(defvar-local romacs-mail-tree--formatted nil "Vector of the shown rows as list rows, each nil until a page asks for it.")
 (defvar-local romacs-mail-tree--source nil "The source of the shown rows.")
 (defvar-local romacs-mail-tree--format nil "Function making shown row I a list row.")
 (defvar-local romacs-mail-tree--summary-cache nil "`romacs-mail-tree--summary' of rows until changed.")
 (defvar-local romacs-mail-tree--collapsed nil "Hash table of message ids whose replies are hidden.")
 (defvar-local romacs-mail-tree--only nil "Sender (`from') whose messages alone match, or nil.")
 (defvar-local romacs-mail-tree--filter nil "Filter text the messages match, or nil.")
-(defvar-local romacs-mail-tree--found nil
-  "Daemon matches for the filter's words (id -> match), or nil to match locally.")
+(defvar-local romacs-mail-tree--found nil "Daemon matches for the filter's words (id -> match), or nil to match locally.")
 (defvar-local romacs-mail-tree--filter-generation 0 "Generation guarding `filter' replies.")
 (defvar-local romacs-mail-tree--query nil "The search this tree was opened from, or nil.")
 (defvar-local romacs-mail-tree--query-matches nil "Hash table of message ids the search matches, or nil.")
 (defvar-local romacs-mail-tree--query-terms nil "The search's text terms.")
-(defvar-local romacs-mail-tree--snippets nil
-  "Snippets by message id, sent after rows and kept across refetches.")
+(defvar-local romacs-mail-tree--snippets nil "Snippets by message id, sent after rows and kept across refetches.")
 (defvar-local romacs-mail-tree--truncated nil "Non-nil when the thread was truncated to its first rows.")
 (defvar-local romacs-mail-tree--viewer nil "The buffer showing an opened message of this thread.")
 (defvar-local romacs-mail-tree--generation 0 "Monotonic generation guarding async `tree' replies.")
@@ -328,11 +325,23 @@ The list rows are kept in `romacs-mail-tree--formatted'."
   "Return non-nil when a tree WIDTH columns wide is narrow."
   (< width romacs-mail-tree--narrow-width))
 
+(defun romacs-mail-tree--descendant-counts (rows)
+  "Return an `eql' hash table mapping each row id in ROWS to its reply count."
+  (let ((n (length rows)) (counts (make-hash-table :test #'eql :size (length rows))) (stack nil))
+    (dotimes (i n)
+      (let* ((row (aref rows i)) (d (romacs-mail-tree--depth row)))
+        (while (and stack (>= (cddr (car stack)) d))
+          (let ((top (pop stack))) (puthash (car top) (- i (cadr top) 1) counts)))
+        (push (cons (gethash "id" row) (cons i d)) stack)))
+    (while stack (let ((top (pop stack))) (puthash (car top) (- n (cadr top) 1) counts)))
+    counts))
+
 (defun romacs-mail-tree--fold-count (rows id)
-  "Return how many of ROWS reply under message ID, found by its id: a
-refresh in place gives the rows new objects."
-  (let ((index (cl-position id rows :key (lambda (r) (gethash "id" r)))))
-    (if index (romacs-mail-tree--descendants rows index) 0)))
+  "Return how many of ROWS reply under message ID."
+  (if (and (eq rows romacs-mail-tree--rows) romacs-mail-tree--descendant-counts)
+      (gethash id romacs-mail-tree--descendant-counts 0)
+    (let ((index (cl-position id rows :key (lambda (r) (gethash "id" r)))))
+      (if index (romacs-mail-tree--descendants rows index) 0))))
 
 (defun romacs-mail-tree--formatter (visible width places)
   "Return a function making shown row I of VISIBLE a list row, WIDTH wide,
@@ -340,29 +349,18 @@ its graph drawn at its one of PLACES."
   (let* ((narrow (romacs-mail-tree--narrow-p width))
          (room (max 0 (- width (romacs-mail-tree--graph-col narrow))))
          (char-px (and (display-graphic-p) (default-font-width)))
-         (room-px (* room (or char-px 8)))
-         (buffer (current-buffer))
-         (rows romacs-mail-tree--rows)
-         (collapsed romacs-mail-tree--collapsed)
-         (context romacs-mail-tree--context)
-         (searching (romacs-mail-tree--searching-p))
+         (buffer (current-buffer)) (rows romacs-mail-tree--rows)
+         (collapsed romacs-mail-tree--collapsed) (context romacs-mail-tree--context)
          (ctx (list :now (float-time) :narrow narrow :room room :char-px char-px
-                    :step (romacs-mail-tree--step places room-px)
-                    :searching searching
-                    :terms (romacs-mail-tree--marked-terms)
-                    :found romacs-mail-tree--found
-                    :common (plist-get (romacs-mail-tree--thread-summary) :common)
+                    :step (romacs-mail-tree--step places (* room (or char-px 8)))
+                    :searching (romacs-mail-tree--searching-p) :terms (romacs-mail-tree--marked-terms)
+                    :found romacs-mail-tree--found :common (plist-get (romacs-mail-tree--thread-summary) :common)
                     :root (and (> (length rows) 0) (gethash "id" (aref rows 0))))))
     (lambda (i)
       (with-current-buffer buffer
-        (let* ((row (aref visible i))
-               (id (gethash "id" row)))
-          (romacs-mail-tree--format-row
-           row ctx (aref places i)
-           (and collapsed (gethash id collapsed)
-                (let ((n (romacs-mail-tree--fold-count romacs-mail-tree--rows id)))
-                  (and (> n 0) n)))
-           (gethash id context)))))))
+        (let* ((row (aref visible i)) (id (gethash "id" row))
+               (n (and collapsed (gethash id collapsed) (romacs-mail-tree--fold-count romacs-mail-tree--rows id))))
+          (romacs-mail-tree--format-row row ctx (aref places i) (and n (> n 0) n) (gethash id context)))))))
 
 (defvar-local romacs-mail-tree--width nil "Last window column width laid out for this tree.")
 
@@ -410,14 +408,15 @@ its graph drawn at its one of PLACES."
   "Draw the shown rows again from their rows' current state, each in its place.
 With IDS, only the rows of those message ids changed.  A row already
 drawn is formatted again at once, so the list finds it by its id."
-  (let ((visible romacs-mail-tree--visible)
-        (formatted romacs-mail-tree--formatted))
-    (dotimes (i (length visible))
-      (let ((row (aref visible i)))
-        (when (or (null ids) (memq (gethash "id" row) ids))
-          (aset visible i (gethash (gethash "id" row) romacs-mail-tree--by-id row))
-          (when (aref formatted i)
-            (aset formatted i (funcall romacs-mail-tree--format i)))))))
+  (let* ((visible romacs-mail-tree--visible) (formatted romacs-mail-tree--formatted)
+         (one (lambda (i id)
+                (aset visible i (gethash id romacs-mail-tree--by-id (aref visible i)))
+                (when (aref formatted i) (aset formatted i (funcall romacs-mail-tree--format i))))))
+    (if (and ids romacs-mail-tree--index)
+        (dolist (id ids) (when-let* ((i (gethash id romacs-mail-tree--index))) (funcall one i id)))
+      (dotimes (i (length visible))
+        (let ((id (gethash "id" (aref visible i))))
+          (when (or (null ids) (memq id ids)) (funcall one i id))))))
   (romacs-rows-changed romacs-mail-tree--source ids))
 
 (defun romacs-mail-tree--goto (id &optional quiet)
@@ -586,6 +585,7 @@ Unless QUIET, report when the row is not shown, as under a filter."
                          (romacs-mail-tree--same-shape-p romacs-mail-tree--rows rows))))
       (setq romacs-mail-tree--rows rows
             romacs-mail-tree--by-id by-id
+            romacs-mail-tree--descendant-counts (romacs-mail-tree--descendant-counts rows)
             romacs-mail-tree--summary-cache nil)
       (when (> (length rows) 0)
         (romacs-mail-rename-for-subject "*romacs-mail-tree:" "Mail" (gethash "subject" (aref rows 0))))
