@@ -210,7 +210,7 @@ const PAST_THE_BARRIER: &[(&str, MayCall)] = &[
     ("collector_entry_mut", |file| collector(file) || ["forwarded.rs", "undo.rs"].contains(&file)),
     ("collector_set_cdr", |file| collector(file) || file == "undo.rs"),
     ("collector_set_undo_list_of", |file| ["forwarded.rs", "undo.rs"].contains(&file)),
-    ("collector_slot_mut", |file| collector(file) || file == "slots.rs"),
+    ("collector_reclaim_symbol", |file| collector(file) || file == "slots.rs"),
     // A built-in condition's startup state, which no Lisp writes.
     ("startup_slot_mut", |file| ["slots.rs", "conditions.rs"].contains(&file)),
     ("collector_change", |file| ["functions.rs", "request_code.rs"].contains(&file)),

@@ -63,7 +63,7 @@ fn romacs_subr_effect(cx, subr: Value) {
 // Where Rust defines OBJECT, as help-fns.el's `help-C-file-name' finds a
 // DEFUN or DEFVAR in GNU's DOC file: for KIND `defvar', OBJECT a symbol
 // Rust forwards (its C_VARIABLES entry); else OBJECT a primitive (its
-// defsubr, or a legacy one's row in lib.rs's PRIMITIVES).  (FILE LINE TEXT):
+// defsubr, or a legacy one's row in legacy_prim/registry.rs).  (FILE LINE TEXT):
 // FILE relative to the source tree, LINE the registration's line or nil,
 // TEXT the registration's literal text to find there.  nil when Rust
 // defines no such thing.
@@ -78,8 +78,8 @@ fn romacs_rust_definition(cx, object: Value, kind: Value) {
             // A defsubr's file!() is the path its module was included by:
             // from the crate on.
             Some(crate::prim::Descriptor::Generated(d)) => Some((d.file.rfind("crates/romacs-vm/").map_or(d.file, |i| &d.file[i..]), Some(d.line), format!("name = \"{}\"", d.name))),
-            Some(crate::prim::Descriptor::Legacy(name, _)) => Some((crate::PRIMITIVES_FILE,
-                crate::prim::LEGACY_SITES.iter().find(|s| s.0 == name).map(|s| s.1), format!("(\"{name}\", Primitive::"))),
+            Some(crate::prim::Descriptor::Legacy(name, p)) => Some((crate::PRIMITIVES_FILE,
+                Some(crate::prim::LEGACY_SITES[p as usize]), format!("{p:?} = {name:?}"))),
             None => None,
         }
     };

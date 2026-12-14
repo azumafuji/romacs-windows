@@ -75,7 +75,7 @@ def main():
         check('source-directory names the source tree', isinstance(tree, str) and Path(tree, 'crates/romacs-vm/src/prims').is_dir(), tree)
         engine.ask(JOURNEY)
         for word, file, text in (('read-string', 'crates/romacs-vm/src/prims/minibuf.rs', 'name = "read-string"'),
-                                 ('car', 'crates/romacs-vm/src/lib.rs', '("car", Primitive::'),
+                                 ('car', 'crates/romacs-vm/src/legacy_prim/registry.rs', 'Car = "car"'),
                                  ('fill-column', 'crates/romacs-vm/src/forwarded.rs', 'CVariable { name: "fill-column"'),
                                  ('when', 'lisp/subr.el', '(defmacro when ')):
             at(engine, word)

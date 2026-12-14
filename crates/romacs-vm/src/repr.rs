@@ -345,14 +345,6 @@ pub(crate) enum SpecialKind {
     Global = 2,
 }
 
-/// One recent_keys entry: an input character or event symbol, or the
-/// command it ran, which `recent-keys' shows as (nil . COMMAND).
-#[derive(Clone, romacs_snapshot::Snapshot)]
-pub(crate) enum RecentKey { Char(i64), Event(String), Command(String) }
-
-/// lossage_limit's default.
-pub(crate) const RECENT_KEYS: usize = 300;
-
 /// timefns.c's local time zone after set-time-zone-rule: the process's
 /// TZ (the start), the system wall clock (nil or `wall'), GNU's utc_tz
 /// (t or 0), or a rule string.

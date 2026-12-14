@@ -1,5 +1,6 @@
 //! Legacy `Primitive`-enum dispatcher (`Vm::primitive`).
 //! New primitives are declared with `defsubr!` in `crates/romacs-vm/src/prims/`.
+pub(crate) mod registry;
 use crate::{Primitive, Result, Value, Vm, char_table, data, hash, prim, regexp, tails};
 
 impl Vm {

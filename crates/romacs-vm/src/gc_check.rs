@@ -158,7 +158,7 @@ impl Vm {
         values.extend(self.register_roots().into_iter().flatten().copied());
         values.extend_from_slice(&self.mutator.external_roots);
         values.extend(self.doomed_finalizers.iter().copied());
-        values.extend(self.constant_names);
+        values.extend(self.slots.constant_names);
         self.reference_buffer_roots(&mut values);
         self.reference_rust_roots(&mut values);
         // HOST(dynamic:saved): verify's reference marker: the saved values are roots it reads again

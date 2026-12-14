@@ -614,24 +614,24 @@ impl Vm {
     /// K's slot, resolved on first use.
     #[inline]
     pub(crate) fn known_slot(&mut self, k: Known) -> usize {
-        let slot = self.known_slots[k as usize];
+        let slot = self.slots.known[k as usize];
         if slot != usize::MAX { return slot; }
         let slot = self.slot(k.name());
-        self.known_slots[k as usize] = slot;
+        self.slots.known[k as usize] = slot;
         slot
     }
     /// K's slot, for a reader that cannot resolve it: one of the names
     /// `capture_symbol_slots` resolves as the VM starts.
     #[inline(always)]
     pub(crate) fn known_captured(&self, k: Known) -> usize {
-        let slot = self.known_slots[k as usize];
+        let slot = self.slots.known[k as usize];
         debug_assert!(slot != usize::MAX, "{} is resolved at startup", k.name());
         slot
     }
     /// K's slot if resolved or made, for a reader that makes nothing.
     #[inline]
     pub(crate) fn known_slot_peek(&self, k: Known) -> Option<usize> {
-        match self.known_slots[k as usize] {
+        match self.slots.known[k as usize] {
             usize::MAX => self.names.get(k.name()).copied(),
             slot => Some(slot),
         }

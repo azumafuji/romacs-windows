@@ -56,7 +56,7 @@ impl Vm {
 
     /// SLOT lost its name in the initial obarray, but code still owns it.
     pub(crate) fn detach_initial_symbol(&mut self, slot: usize) {
-        self.assign_symbol_identity(slot);
+        self.slots.assign_identity(slot, crate::expand::generated_id());
         self.slots.set_home(slot, slots::Home::Kept);
         // A void symbol's interning changes no command.
         if self.slots.get(slot).is_some_and(|s| !matches!(s.function, Value::NIL | Value::UNBOUND)) {
@@ -125,7 +125,7 @@ impl Vm {
         };
         self.symbol_names.push(name.to_owned());
         self.slots.push(Slot::with_home(home));
-        let was_unmade = self.unmade_specials.remove(name);
+        let was_unmade = self.specials.unmade.remove(name);
         if was_unmade { self.slots.set_special(i, true); }
         self.initialize_variable_redirect(name, i);
         self.initialize_annotation_slot(name, i);
@@ -145,8 +145,8 @@ impl Vm {
         // The first `obarray' is the variable, its slot kept as GNU's
         // `Vobarray' is its symbol's; one interned after it was uninterned
         // is a plain symbol, as in GNU.
-        if name == "obarray" && self.known_slots[known::Known::Obarray as usize] == usize::MAX {
-            self.known_slots[known::Known::Obarray as usize] = i;
+        if name == "obarray" && self.slots.known[known::Known::Obarray as usize] == usize::MAX {
+            self.slots.known[known::Known::Obarray as usize] = i;
             let cell_value = self.allocate_object(data::Object::Obarray(Box::new(obarray::Obarray::new(3, true))));
             self.set_var(i, cell_value);
             self.slots.set_special(i, true);
@@ -155,14 +155,13 @@ impl Vm {
     }
 
     pub(crate) fn generated_symbol(&mut self, id: GeneratedName) -> Value {
-        let slot = if let Some(&slot) = self.generated_symbols.get(&id) {
+        let slot = if let Some(slot) = self.slots.generated_slot(id) {
             slot
         } else {
             let slot = self.slots.len();
             self.symbol_names.push(format!("#:vm2-temp-{id}"));
             self.slots.push(Slot::new());
-            self.generated_symbols.insert(id, slot);
-            self.generated_slots.insert(slot, id);
+            self.slots.assign_identity(slot, id);
             slot
         };
         Value::reference(slot + 1, 7)

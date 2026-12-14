@@ -229,12 +229,12 @@ impl Vm {
         use crate::known::Known as K;
         // Read directly: called from `new_slot` during `Vm::new()` before
         // `capture_symbol_slots` populates these entries (`usize::MAX` until then).
-        slot == self.known_slots[K::EnableMultibyteCharacters as usize]
-            || slot == self.known_slots[K::MostPositiveFixnum as usize]
-            || slot == self.known_slots[K::MostNegativeFixnum as usize]
+        slot == self.slots.known[K::EnableMultibyteCharacters as usize]
+            || slot == self.slots.known[K::MostPositiveFixnum as usize]
+            || slot == self.slots.known[K::MostNegativeFixnum as usize]
     }
     pub(super) fn lazy_automatic_slot(&self, slot: usize) -> bool {
-        crate::known::LAZY_AUTOMATIC.iter().any(|&k| slot == self.known_slots[k as usize])
+        crate::known::LAZY_AUTOMATIC.iter().any(|&k| slot == self.slots.known[k as usize])
     }
     /// Whether SLOT is a keyword GNU makes constant: only a `:' name interned
     /// in the obarray is SYMBOL_NOWRITE (lread.c intern_sym); an uninterned
@@ -775,34 +775,6 @@ impl Vm {
             self.store_local(index, slot, at, LocalStore::Make(value));
         }
         Ok(())
-    }
-    /// `special-variable-p' of SLOT's symbol: declared special now.
-    #[inline(always)]
-    pub(crate) fn slot_is_special(&self, slot: usize) -> bool {
-        self.slots[slot].declared_special
-    }
-    /// Declare SLOT's symbol special, or not, as the VM's own startup does.
-    pub(crate) fn declare_special_slot(&mut self, slot: usize, special: bool) {
-        if self.slots[slot].declared_special != special {
-            self.slots.set_special(slot, special);
-            self.special_changes += 1;
-        }
-    }
-    /// Declare NAME's symbol in the initial obarray special, made or not yet
-    /// (`unmade_specials`).
-    pub(crate) fn declare_special_name(&mut self, name: &str) {
-        match self.names.get(name) {
-            Some(&slot) => self.declare_special_slot(slot, true),
-            None => { self.unmade_specials.insert(name.to_owned()); }
-        }
-    }
-    /// Whether NAME's symbol in the initial obarray is special, made or not
-    /// yet: what the compiler asks of a name it binds.
-    pub(crate) fn special_name(&self, name: &str) -> bool {
-        match self.names.get(name) {
-            Some(&slot) => self.slots[slot].declared_special,
-            None => self.unmade_specials.contains(name),
-        }
     }
     pub(super) fn variable_primitive(&mut self, p: Primitive, start: usize, n: usize) -> Result<Value> {
         use Primitive::*;

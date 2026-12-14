@@ -67,8 +67,8 @@ impl Leaf<'_> {
     pub(crate) fn recent_keys(&mut self, include_commands: bool) -> Value { self.vm.recent_keys_value(include_commands) }
     pub(crate) fn record_recent_key(&mut self, value: Value, command: bool) { self.vm.record_recent_value(value, command) }
     pub(crate) fn clear_recent_keys(&mut self) { self.vm.recent_keys.clear() }
-    pub(crate) fn lossage_limit(&self) -> usize { self.vm.lossage_limit() }
-    pub(crate) fn set_lossage_limit(&mut self, limit: usize) { self.vm.set_lossage_limit(limit) }
+    pub(crate) fn lossage_limit(&self) -> usize { self.vm.recent_keys.limit() }
+    pub(crate) fn set_lossage_limit(&mut self, limit: usize) { self.vm.recent_keys.set_limit(limit) }
 
     /// The value of the variable K names, None while void.
     pub(crate) fn known_value(&mut self, k: crate::known::Known) -> std::result::Result<Option<Value>, Fault> {

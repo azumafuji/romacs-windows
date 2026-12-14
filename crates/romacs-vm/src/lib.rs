@@ -1,5 +1,5 @@
-//! A deliberately small Rust register compiler and strand-private VM.
-//! There is no dependency on the old evaluator, reader, or byte compiler.
+//! The Emacs Lisp machine. `Vm` owns the heap and editor state. Its running
+//! Lisp context lives in `mutator` and construction starts in `vm_init`.
 #![deny(private_interfaces, private_bounds)]
 // A Fault has drop glue (`Error(String)`), so an eager `ok_or(Fault::..)` builds one and calls its destructor on
 // every success. The lazy form builds it on failure only; tests/fault_lazy_lint.rs refuses the eager one.
@@ -24,12 +24,13 @@ mod compile;
 mod symbols;
 mod unbind;
 mod legacy_prim;
+use legacy_prim::registry::{Primitive, PRIMITIVES, PRIMITIVES_FILE, legacy_primitive_name};
 mod vm_display;
 mod vm_init;
 pub use repr::{Form, GeneratedName, Result};
 pub(crate) use repr::{
     CALL_OBSERVING, CALL_PROFILER, GcAccounting, Imm, Let, LocalZone, Localness, NameMap, NameSet,
-    NameState, RECENT_KEYS, RecentKey, SpecialKind, TreesitRedisplay, Value, VariableRedirect,
+    NameState, SpecialKind, TreesitRedisplay, Value, VariableRedirect,
 };
 #[cfg(test)]
 pub(crate) use repr::TestStats;
@@ -242,504 +243,6 @@ mod orderless;
 mod fzf;
 pub use fzf::advance_completion_generation;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[repr(usize)]
-enum Primitive {
-    Add,
-    Div,
-    Abs,
-    Sub,
-    Mul,
-    Less,
-    Equal,
-    Inc,
-    Dec,
-    Cons,
-    Car,
-    Cdr,
-    Length,
-    Nreverse,
-    Apply,
-    Throw,
-    Signal,
-    Vector,
-    Aref,
-    Aset,
-    CopySequence,
-    Assq,
-    Setcar,
-    Setcdr,
-    Insert,
-    DeleteRegion,
-    Substring,
-    SearchForward,
-    Narrow,
-    Widen,
-    CharToByte,
-    ByteToChar,
-    GetProperty,
-    SetMultibyte,
-    BufferString,
-    ByteString,
-    EncodeUtf8,
-    DecodeUtf8,
-    StringToBytes,
-    IsMultibyte,
-    InsertFileBytes,
-    EncodeBufferUtf8,
-    DecodeBufferUtf8,
-    ProcessLines,
-    Format,
-    CacheStats,
-    CacheClear,
-    CacheEntries,
-    Load,
-    Require,
-    Eval,
-    Provide,
-    Featurep,
-    Message,
-    List,
-    Member,
-    Nth,
-    Stringp,
-    Null,
-    Nconc,
-    ExpandFileName,
-    FileDirectoryP,
-    Max,
-    Boundp,
-    Defalias,
-    Get,
-    Put,
-    BareSymbol,
-    Eq,
-    Memq,
-    RawPropertiesAt,
-    GetCharProperty,
-    BufferSubstring,
-    InsertInherit,
-    KillNew,
-    CurrentKill,
-    YankPart,
-    YankFinalize,
-    YankPropertyRun,
-    YankFontLockFace,
-    YankCategory,
-    MakeMarker,
-    SetMarker,
-    CopyMarker,
-    MarkerPosition,
-    MarkerBuffer,
-    MarkerInsertionType,
-    SetMarkerInsertionType,
-    InsertBeforeMarkers,
-    MakeOverlay,
-    MoveOverlay,
-    DeleteOverlay,
-    OverlayStart,
-    OverlayEnd,
-    OverlayGet,
-    OverlayPut,
-    OverlaysAt,
-    OverlaysIn,
-    NextOverlayChange,
-    RemoveOverlays,
-    Consp,
-    CarSafe,
-    Symbolp,
-    DefineError,
-    ErrorMessage,
-    // Hash tables: appended, so earlier executable-image indices are unchanged.
-    MakeHashTable,
-    Gethash,
-    Puthash,
-    Remhash,
-    Clrhash,
-    HashTableCount,
-    HashTableP,
-    HashTableTest,
-    HashTableSize,
-    HashTableWeakness,
-    HashTableRehashSize,
-    HashTableRehashThreshold,
-    CopyHashTable,
-    DefineHashTableTest,
-    HashTableKeys,
-    HashTableValues,
-    HashTableContainsP,
-    HashNext,
-    HashKeyAt,
-    HashValueAt,
-    Integerp,
-    Fixnump,
-    Bignump,
-    LookingAt,
-    StringMatch,
-    MatchString,
-    MatchBeginning,
-    MatchEnd,
-    MatchData,
-    ReSearchForward,
-    ReSearchBackward,
-    PosixLookingAt,
-    PosixStringMatch,
-    PosixSearchForward,
-    PosixSearchBackward,
-    SyntaxTable,
-    StandardSyntaxTable,
-    CopySyntaxTable,
-    SetSyntaxTable,
-    ModifySyntaxEntry,
-    DisplayDefineFace,
-    SelectedWindow,
-    SelectedFrame,
-    WindowBuffer,
-    WindowStart,
-    WindowPoint,
-    FramePixelWidth,
-    FramePixelHeight,
-    Fset,
-    WindowVscroll,
-    SetWindowVscroll,
-    DisplayError,
-    DeleteWindowInternal,
-    FrameSelectedWindow,
-    MinibufferWindow,
-    SetWindowMargins,
-    SetWindowParameter,
-    SetWindowPoint,
-    SetWindowStart,
-    WindowTotalHeight,
-    SplitWindowInternal,
-    WindowResizeApply,
-    SetWindowNewPixel,
-    WindowNewPixel,
-    WindowParent,
-    WindowNextSibling,
-    WindowPrevSibling,
-    WindowChild,
-    FrameRootWindow,
-    Windowp,
-    WindowLiveP,
-    WindowParameter,
-    WindowParameters,
-    WindowMargins,
-    WindowPixelWidth,
-    WindowPixelHeight,
-    WindowTotalWidth,
-    DefineKey,
-    MakeSparseKeymap,
-    Keymapp,
-    LookupKey,
-    GlobalSetKey,
-    CurrentGlobalMap,
-    UseLocalMap,
-    Kbd,
-    MakeObsolete,
-    MakeObsoleteVariable,
-    SetAdvertisedCallingConvention,
-    SymbolValue,
-    SpecialVariableP,
-    MakeVariableBufferLocal,
-    CustomVariableP,
-    DefvarBoundp,
-    DefvarSetDefault,
-    DefvarFileLocal,
-    DeepEqual,
-    Min,
-    Append,
-    GetBuffer,
-    SwitchToBuffer,
-    EmacsLispMode,
-    MenuBarMode,
-    ForceModeLineUpdate,
-    LocateLibrary,
-    Daemonp,
-    DaemonInitialized,
-    Fboundp,
-    Set,
-    Makunbound,
-    MakeLocalVariable,
-    TempBuffer,
-    // Engine control like `load': it loads a file (autoload.rs).
-    AutoloadDoLoad,
-    // Engine control like `load': waits for a host key, redisplaying in a
-    // nested engine first (host_input.rs).
-    ReadHostEvent,
-    FormatModeLine,
-    Macroexpand,
-    ClosureMetadata,
-    ClosureDocument,
-    MakeInterpretedClosure,
-    SearchBackward,
-    // Engine control like `load': one top-level form of `eval-buffer' (loader.rs).
-    EvalToplevel,
-}
-
-/// The file declaring [`PRIMITIVES`], relative to the source tree.
-pub(crate) const PRIMITIVES_FILE: &str = file!();
-/// One past the largest legacy primitive's ordinal.
-pub(crate) fn legacy_primitive_count() -> usize {
-    PRIMITIVES.iter().map(|&(_, p)| p as usize + 1).max().unwrap_or(0)
-}
-/// Every legacy primitive.
-pub(crate) fn legacy_primitives() -> impl Iterator<Item = Primitive> {
-    PRIMITIVES.iter().map(|&(_, p)| p)
-}
-/// A lib.rs primitive's name, for the gap probe (`gap_probe`).
-pub(crate) fn legacy_primitive_name(primitive: Primitive) -> &'static str {
-    PRIMITIVES.iter().find(|(_, p)| *p == primitive).map_or("(legacy)", |(name, _)| name)
-}
-
-const PRIMITIVES: &[(&str, Primitive)] = &[
-    ("+", Primitive::Add),
-    ("/", Primitive::Div),
-    ("abs", Primitive::Abs),
-    ("-", Primitive::Sub),
-    ("*", Primitive::Mul),
-    ("<", Primitive::Less),
-    ("=", Primitive::Equal),
-    ("1+", Primitive::Inc),
-    ("1-", Primitive::Dec),
-    ("cons", Primitive::Cons),
-    ("car", Primitive::Car),
-    ("cdr", Primitive::Cdr),
-    ("length", Primitive::Length),
-    ("nreverse", Primitive::Nreverse),
-    ("apply", Primitive::Apply),
-    ("throw", Primitive::Throw),
-    ("signal", Primitive::Signal),
-    ("vector", Primitive::Vector),
-    ("aref", Primitive::Aref),
-    ("aset", Primitive::Aset),
-    ("copy-sequence", Primitive::CopySequence),
-    ("assq", Primitive::Assq),
-    ("setcar", Primitive::Setcar),
-    ("setcdr", Primitive::Setcdr),
-    // The storage kernel under `insert' (prims/insdel.rs), which runs no hooks.
-    ("#:vm2-insert", Primitive::Insert),
-    // The storage kernel under `delete-region' (prims/insdel.rs), which runs no hooks.
-    ("#:vm2-delete-region", Primitive::DeleteRegion),
-    ("buffer-substring-no-properties", Primitive::Substring),
-    ("search-forward", Primitive::SearchForward),
-    ("narrow-to-region", Primitive::Narrow),
-    ("widen", Primitive::Widen),
-    ("position-bytes", Primitive::CharToByte),
-    ("byte-to-position", Primitive::ByteToChar),
-    ("get-text-property", Primitive::GetProperty),
-    ("set-buffer-multibyte", Primitive::SetMultibyte),
-    ("buffer-string", Primitive::BufferString),
-    ("unibyte-string", Primitive::ByteString),
-    ("string-as-unibyte", Primitive::EncodeUtf8),
-    ("string-as-multibyte", Primitive::DecodeUtf8),
-    ("string-to-unibyte", Primitive::StringToBytes),
-    ("multibyte-string-p", Primitive::IsMultibyte),
-    ("insert-file-contents-literally", Primitive::InsertFileBytes),
-    ("buffer-encode-utf8", Primitive::EncodeBufferUtf8),
-    ("buffer-decode-utf8", Primitive::DecodeBufferUtf8),
-    ("process-lines", Primitive::ProcessLines),
-    ("format", Primitive::Format),
-    ("eval-cache-stats", Primitive::CacheStats),
-    ("eval-cache-clear", Primitive::CacheClear),
-    ("eval-cache-entries", Primitive::CacheEntries),
-    ("load", Primitive::Load),
-    ("require", Primitive::Require),
-    ("#:vm2-eval", Primitive::Eval), // T2 defsubr now (prims/eval.rs); the ordinal stays.
-    // `provide' is a T2 defsubr (prims/provide.rs) so it can run load hooks;
-    // the row stays because legacy primitive references are table ordinals.
-    ("#:vm2-provide", Primitive::Provide),
-    ("featurep", Primitive::Featurep),
-    ("#:vm2-message", Primitive::Message), // T2 defsubr now (prims/message.rs); the ordinal stays.
-    ("list", Primitive::List),
-    ("member", Primitive::Member),
-    ("nth", Primitive::Nth),
-    ("stringp", Primitive::Stringp),
-    ("null", Primitive::Null),
-    ("#:vm2-nconc", Primitive::Nconc), // T1 defsubr now (prims/fns_seq.rs); the ordinal stays.
-    // T2 defsubrs (prims/expand_file_name.rs, prims/filesave.rs) so they can
-    // call file name handlers; the rows stay because legacy primitive
-    // references are table ordinals.
-    ("#:vm2-expand-file-name", Primitive::ExpandFileName),
-    ("#:vm2-file-directory-p", Primitive::FileDirectoryP),
-    ("max", Primitive::Max),
-    ("boundp", Primitive::Boundp),
-    ("defalias", Primitive::Defalias),
-    ("get", Primitive::Get),
-    ("put", Primitive::Put),
-    ("#:vm2-bare-symbol", Primitive::BareSymbol), // T1 defsubr now (prims/symbol_with_pos.rs); the ordinal stays.
-    ("eq", Primitive::Eq),
-    ("memq", Primitive::Memq),
-    ("text-properties-at", Primitive::RawPropertiesAt),
-    ("get-char-property", Primitive::GetCharProperty),
-    ("buffer-substring", Primitive::BufferSubstring),
-    // The storage kernel under `insert-and-inherit' (prims/insdel.rs), which runs no hooks.
-    ("#:vm2-insert-and-inherit", Primitive::InsertInherit),
-    ("kill-new", Primitive::KillNew),
-    ("current-kill", Primitive::CurrentKill),
-    ("#:vm2-yank-part", Primitive::YankPart),
-    ("#:vm2-yank-finalize", Primitive::YankFinalize),
-    ("#:vm2-yank-property-run", Primitive::YankPropertyRun),
-    (
-        "yank-handle-font-lock-face-property",
-        Primitive::YankFontLockFace,
-    ),
-    ("yank-handle-category-property", Primitive::YankCategory),
-    ("make-marker", Primitive::MakeMarker),
-    ("set-marker", Primitive::SetMarker),
-    ("copy-marker", Primitive::CopyMarker),
-    ("marker-position", Primitive::MarkerPosition),
-    ("marker-buffer", Primitive::MarkerBuffer),
-    ("marker-insertion-type", Primitive::MarkerInsertionType),
-    (
-        "set-marker-insertion-type",
-        Primitive::SetMarkerInsertionType,
-    ),
-    // The storage kernel under `insert-before-markers' (prims/insdel.rs), which runs no hooks.
-    ("#:vm2-insert-before-markers", Primitive::InsertBeforeMarkers),
-    ("make-overlay", Primitive::MakeOverlay),
-    ("move-overlay", Primitive::MoveOverlay),
-    ("delete-overlay", Primitive::DeleteOverlay),
-    ("overlay-start", Primitive::OverlayStart),
-    ("overlay-end", Primitive::OverlayEnd),
-    ("overlay-get", Primitive::OverlayGet),
-    ("overlay-put", Primitive::OverlayPut),
-    ("overlays-at", Primitive::OverlaysAt),
-    ("overlays-in", Primitive::OverlaysIn),
-    ("next-overlay-change", Primitive::NextOverlayChange),
-    ("remove-overlays", Primitive::RemoveOverlays),
-    ("consp", Primitive::Consp),
-    ("car-safe", Primitive::CarSafe),
-    ("symbolp", Primitive::Symbolp),
-    ("define-error", Primitive::DefineError),
-    ("error-message-string", Primitive::ErrorMessage),
-    ("make-hash-table", Primitive::MakeHashTable),
-    ("gethash", Primitive::Gethash),
-    ("puthash", Primitive::Puthash),
-    ("remhash", Primitive::Remhash),
-    ("clrhash", Primitive::Clrhash),
-    ("hash-table-count", Primitive::HashTableCount),
-    ("hash-table-p", Primitive::HashTableP),
-    ("hash-table-test", Primitive::HashTableTest),
-    ("hash-table-size", Primitive::HashTableSize),
-    ("hash-table-weakness", Primitive::HashTableWeakness),
-    ("hash-table-rehash-size", Primitive::HashTableRehashSize),
-    (
-        "hash-table-rehash-threshold",
-        Primitive::HashTableRehashThreshold,
-    ),
-    ("copy-hash-table", Primitive::CopyHashTable),
-    ("define-hash-table-test", Primitive::DefineHashTableTest),
-    ("hash-table-keys", Primitive::HashTableKeys),
-    ("hash-table-values", Primitive::HashTableValues),
-    ("hash-table-contains-p", Primitive::HashTableContainsP),
-    ("#:vm2-hash-next", Primitive::HashNext),
-    ("#:vm2-hash-key", Primitive::HashKeyAt),
-    ("#:vm2-hash-value", Primitive::HashValueAt),
-    ("integerp", Primitive::Integerp),
-    ("fixnump", Primitive::Fixnump),
-    ("bignump", Primitive::Bignump),
-    ("looking-at", Primitive::LookingAt),
-    ("string-match", Primitive::StringMatch),
-    ("match-string", Primitive::MatchString),
-    ("match-beginning", Primitive::MatchBeginning),
-    ("match-end", Primitive::MatchEnd),
-    ("match-data", Primitive::MatchData),
-    ("re-search-forward", Primitive::ReSearchForward),
-    ("re-search-backward", Primitive::ReSearchBackward),
-    ("posix-looking-at", Primitive::PosixLookingAt),
-    ("posix-string-match", Primitive::PosixStringMatch),
-    ("posix-search-forward", Primitive::PosixSearchForward),
-    ("posix-search-backward", Primitive::PosixSearchBackward),
-    ("syntax-table", Primitive::SyntaxTable),
-    ("standard-syntax-table", Primitive::StandardSyntaxTable),
-    ("copy-syntax-table", Primitive::CopySyntaxTable),
-    ("set-syntax-table", Primitive::SetSyntaxTable),
-    ("modify-syntax-entry", Primitive::ModifySyntaxEntry),
-    ("#:vm2-defface", Primitive::DisplayDefineFace),
-    ("selected-window", Primitive::SelectedWindow),
-    ("selected-frame", Primitive::SelectedFrame),
-    ("window-buffer", Primitive::WindowBuffer),
-    ("window-start", Primitive::WindowStart),
-    ("window-point", Primitive::WindowPoint),
-    ("frame-pixel-width", Primitive::FramePixelWidth),
-    ("frame-pixel-height", Primitive::FramePixelHeight),
-    ("fset", Primitive::Fset),
-    ("window-vscroll", Primitive::WindowVscroll),
-    ("set-window-vscroll", Primitive::SetWindowVscroll),
-    ("error", Primitive::DisplayError),
-    ("delete-window-internal", Primitive::DeleteWindowInternal),
-    ("frame-selected-window", Primitive::FrameSelectedWindow),
-    ("minibuffer-window", Primitive::MinibufferWindow),
-    ("set-window-margins", Primitive::SetWindowMargins),
-    ("set-window-parameter", Primitive::SetWindowParameter),
-    ("set-window-point", Primitive::SetWindowPoint),
-    ("set-window-start", Primitive::SetWindowStart),
-    ("window-total-height", Primitive::WindowTotalHeight),
-    ("split-window-internal", Primitive::SplitWindowInternal),
-    ("window-resize-apply", Primitive::WindowResizeApply),
-    ("set-window-new-pixel", Primitive::SetWindowNewPixel),
-    ("window-new-pixel", Primitive::WindowNewPixel),
-    ("window-parent", Primitive::WindowParent),
-    ("window-next-sibling", Primitive::WindowNextSibling),
-    ("window-prev-sibling", Primitive::WindowPrevSibling),
-    ("window-child", Primitive::WindowChild),
-    ("frame-root-window", Primitive::FrameRootWindow),
-    ("windowp", Primitive::Windowp),
-    ("window-live-p", Primitive::WindowLiveP),
-    ("window-parameter", Primitive::WindowParameter),
-    ("window-parameters", Primitive::WindowParameters),
-    ("window-margins", Primitive::WindowMargins),
-    ("window-pixel-width", Primitive::WindowPixelWidth),
-    ("window-pixel-height", Primitive::WindowPixelHeight),
-    ("window-total-width", Primitive::WindowTotalWidth),
-    ("define-key", Primitive::DefineKey),
-    ("make-sparse-keymap", Primitive::MakeSparseKeymap),
-    ("keymapp", Primitive::Keymapp),
-    // `lookup-key' is a T2 subr (prims/keymap.rs) so menu filters can run.
-    ("#:vm2-lookup-key", Primitive::LookupKey),
-    ("global-set-key", Primitive::GlobalSetKey),
-    ("current-global-map", Primitive::CurrentGlobalMap),
-    ("use-local-map", Primitive::UseLocalMap),
-    ("kbd", Primitive::Kbd),
-    ("make-obsolete", Primitive::MakeObsolete),
-    ("make-obsolete-variable", Primitive::MakeObsoleteVariable),
-    ("set-advertised-calling-convention", Primitive::SetAdvertisedCallingConvention),
-    ("symbol-value", Primitive::SymbolValue),
-    ("special-variable-p", Primitive::SpecialVariableP),
-    ("make-variable-buffer-local", Primitive::MakeVariableBufferLocal),
-    ("custom-variable-p", Primitive::CustomVariableP),
-    ("#:vm2-defvar-boundp", Primitive::DefvarBoundp),
-    ("#:vm2-defvar-set-default", Primitive::DefvarSetDefault),
-    ("#:vm2-defvar-file-local", Primitive::DefvarFileLocal),
-    ("equal", Primitive::DeepEqual),
-    ("min", Primitive::Min),
-    ("append", Primitive::Append),
-    ("get-buffer", Primitive::GetBuffer),
-    ("switch-to-buffer", Primitive::SwitchToBuffer),
-    ("emacs-lisp-mode", Primitive::EmacsLispMode),
-    ("menu-bar-mode", Primitive::MenuBarMode),
-    ("force-mode-line-update", Primitive::ForceModeLineUpdate),
-    ("locate-library", Primitive::LocateLibrary),
-    ("daemonp", Primitive::Daemonp),
-    ("daemon-initialized", Primitive::DaemonInitialized),
-    ("fboundp", Primitive::Fboundp),
-    ("set", Primitive::Set),
-    ("makunbound", Primitive::Makunbound),
-    ("make-local-variable", Primitive::MakeLocalVariable),
-    ("#:vm2-temp-buffer", Primitive::TempBuffer),
-    // Table index must equal the enum discriminant: append only.
-    ("autoload-do-load", Primitive::AutoloadDoLoad),
-    ("romacs--read-host-event", Primitive::ReadHostEvent),
-    ("format-mode-line", Primitive::FormatModeLine),
-    ("macroexpand", Primitive::Macroexpand),
-    ("#:vm2-closure-metadata", Primitive::ClosureMetadata),
-    ("#:vm2-closure-document", Primitive::ClosureDocument),
-    ("make-interpreted-closure", Primitive::MakeInterpretedClosure),
-    ("search-backward", Primitive::SearchBackward),
-    ("romacs--eval-toplevel", Primitive::EvalToplevel),
-];
-
 #[derive(Clone, romacs_snapshot::Snapshot)]
 struct Closure {
     function: usize,
@@ -770,10 +273,6 @@ pub struct Vm {
     standard_case_tables: [Value; 4],
     // GC_CLASS(Root)
     json_empty_vector: Value,
-    /// The slots of the symbols the VM's Rust names (`known::Known`), each
-    /// resolved on first use (usize::MAX until then).
-    // GC_CLASS(Free)
-    known_slots: [usize; known::KNOWN_COUNT],
     /// print.c's print_number_index: the last print-circle label assigned.
     // GC_CLASS(Free)
     print_number_index: usize,
@@ -939,11 +438,6 @@ pub struct Vm {
     // roots them itself (buffer_order.rs).
     // GC_CLASS(Root)
     buffer_order: buffer_order::BufferOrder,
-    /// The numbers of the signature the last window change functions run
-    /// saw (host_input.rs `window_change_signature'); its objects are in a
-    /// slot, which the collector updates.
-    // GC_CLASS(Free)
-    window_change_seen: Vec<u64>,
     /// The macro cells the open compiles expanded through, by scope
     /// (`macro_record`).
     // GC_CLASS(Free)
@@ -1033,37 +527,16 @@ pub struct Vm {
     names: names::Names,
     // GC_CLASS(Free)
     symbol_names: Vec<String>,
-    /// The names `symbol-name` kept for nil and t, which have no slot
-    /// (`Slots::name` holds the rest); UNBOUND for none yet.
-    // GC_CLASS(Root)
-    constant_names: [Value; 2],
     /// Counted-handle pool for Lisp values stored inside `romacs-store`.
     // GC_CLASS(Root)
     pub(crate) store_pool: store_val::StorePool,
     /// Monotonic serial counter for `romacs_store::AnchorId` handles.
     // GC_CLASS(Free)
     pub(crate) next_anchor_serial: u32,
-    // GC_CLASS(Free)
-    obarray_free_slots: Vec<usize>,
-    // GC_CLASS(Free)
-    generated_symbols: HashMap<GeneratedName, usize>,
-    // GC_CLASS(Free)
-    generated_slots: HashMap<usize, GeneratedName>,
     // GC_CLASS(Root)
     slots: slots::Slots,
-    /// The names declared special before their symbols are made (the C
-    /// variables, special from the start): `new_slot` takes a name's
-    /// declaration onto its slot, so a symbol made again after `unintern`
-    /// is not special.
     // GC_CLASS(Free)
-    unmade_specials: NameSet<String>,
-    /// Bumped whenever a declaration changes or a name stops naming its
-    /// symbol: it keys `kept_memo` and the display's variable slots.
-    // GC_CLASS(Free)
-    special_changes: u64,
-    /// `Vm::kept_specials`'s last answer (local_specials.rs).
-    // GC_CLASS(Free)
-    kept_memo: local_specials::KeptMemo,
+    specials: local_specials::Declarations,
     // Each function's ops hold constants, traced from the code that is live.
     // GC_CLASS(Root)
     functions: functions::Functions,
@@ -1099,13 +572,8 @@ pub struct Vm {
     #[snapshot(at_rest)]
     // GC_CLASS(Free)
     zone_cache: Option<ZoneCache>,
-    /// keyboard.c recent_keys: the last input events and the commands they
-    /// ran, as names (the heap may compact under the command loop).
     // GC_CLASS(Free)
-    recent_keys: std::collections::VecDeque<RecentKey>,
-    /// keyboard.c lossage_limit: how many RECENT_KEYS entries are kept.
-    // GC_CLASS(Free)
-    lossage_limit: usize,
+    recent_keys: command::RecentKeys,
     // GC_CLASS(Barrier)
     conses: table::Table<(Value, Value)>,
     // GC_CLASS(Barrier)

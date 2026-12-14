@@ -281,7 +281,7 @@ impl Vm {
             return Err("symbol required".into());
         }
         let Some(&slot) = self.names.get("features") else {
-            return Ok(self.unmade_specials.contains("features") && self.names.get("emacs").is_some_and(|&s| Value::reference(s + 1, 7) == feature));
+            return Ok(self.specials.unmade.contains("features") && self.names.get("emacs").is_some_and(|&s| Value::reference(s + 1, 7) == feature));
         };
         self.features_member(self.var(slot), feature)
     }

@@ -14,7 +14,8 @@ impl Fixture {
         let out = root.join("out");
         fs::create_dir_all(root.join("src/prims/tests")).unwrap();
         fs::create_dir(&out).unwrap();
-        fs::write(root.join("src/lib.rs"), "static PRIMITIVES: &[()] = &[];").unwrap();
+        fs::create_dir(root.join("src/legacy_prim")).unwrap();
+        fs::write(root.join("src/legacy_prim/registry.rs"), "legacy! { Car = \"car\", }").unwrap();
         for (file, name, ident) in [
             ("domain.rs", "z-production", "production"),
             ("early.rs", "y-production", "early"),

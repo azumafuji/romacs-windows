@@ -259,7 +259,7 @@ impl Leaf<'_> {
         let slot = self.symbol_slot(symbol)?;
         if self.vm.slots[slot].declared_special != special {
             self.vm.slots[slot].declared_special = special;
-            self.vm.special_changes += 1;
+            self.vm.specials.changed();
         }
         Ok(())
     }

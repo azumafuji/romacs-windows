@@ -196,6 +196,9 @@ impl Window {
 #[derive(romacs_snapshot::Snapshot)]
 pub(super) struct WindowState {
     next: u64,
+    /// Numeric part of the last window-change signature. Its objects stay
+    /// rooted separately in the `ChangeSeen` slot.
+    change_seen: Vec<u64>,
     /// GNU `window_select_count` (window.c:136).
     select_count: u64,
     /// The canonical character height and width (`FRAME_LINE_HEIGHT`,
@@ -211,7 +214,7 @@ pub(super) struct WindowState {
 
 impl Default for WindowState {
     fn default() -> Self {
-        Self { next: 1, select_count: 0, line: 20, column: 10, next_frame: 1, laid_for_display: false }
+        Self { next: 1, change_seen: Vec::new(), select_count: 0, line: 20, column: 10, next_frame: 1, laid_for_display: false }
     }
 }
 
