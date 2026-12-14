@@ -30,7 +30,7 @@ impl Leaf<'_> {
     }
 
     pub(crate) fn make_category_table(&mut self) -> Out {
-        let purpose = self.intern("category-table");
+        let purpose = self.intern(CharTable::CATEGORY);
         let slots = self.char_table_extra_count(purpose)?;
         self.empty_category_table(purpose, slots)
     }
@@ -39,15 +39,15 @@ impl Leaf<'_> {
         let slot = self.vm.slot(STANDARD);
         if matches!(self.vm.var(slot), Value::UNBOUND | Value::NIL) {
             // GNU creates this table before Lisp can change the slot count.
-            let purpose = self.intern("category-table");
-            let table = self.empty_category_table(purpose, 2)?;
+            let purpose = self.intern(CharTable::CATEGORY);
+            let table = self.empty_category_table(purpose, CharTable::CATEGORY_SLOTS)?;
             self.vm.set_var(slot, table);
         }
         Ok(self.vm.var(slot))
     }
 
     pub(crate) fn is_category_table(&mut self, value: Value) -> bool {
-        let purpose = self.intern("category-table");
+        let purpose = self.intern(CharTable::CATEGORY);
         matches!(self.vm.object_if(value), Some(data::Object::CharTable(t)) if t.purpose() == purpose)
     }
 
@@ -165,6 +165,39 @@ mod tests {
         vm.eval_source("(put 'category-table 'char-table-extra-slots 3)")?;
         assert!(vm.eval_source("(char-table-extra-slot (make-category-table) 2)")?.is_nil());
         assert_eq!(vm.eval_source(property)?.as_integer()?, 3);
+        Ok(())
+    }
+
+    #[test]
+    fn only_the_registered_category_symbol_has_startup_properties() -> crate::Result<()> {
+        let mut vm = Vm::new();
+        assert!(vm.eval_source("(fboundp 'category-table)")?.is_t());
+        assert!(vm.eval_source(r#"(symbol-plist (make-symbol "category-table"))"#)?.is_nil());
+        assert!(vm.eval_source("(equal (symbol-plist 'category-table) '(char-table-extra-slots 2))")?.is_t());
+        Ok(())
+    }
+
+    #[test]
+    fn category_table_factories_see_the_initial_count_without_a_prior_get() -> crate::Result<()> {
+        for table in ["(make-char-table 'category-table)", "(make-category-table)"] {
+            let query = format!("(char-table-extra-slot {table} 1)");
+            assert!(Vm::new().eval_source(&query)?.is_nil(), "{table}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn first_put_preserves_and_first_setplist_replaces_category_properties() -> crate::Result<()> {
+        let mut vm = Vm::new();
+        vm.eval_source("(put 'category-table 'custom 7)")?;
+        assert!(vm.eval_source("(equal (symbol-plist 'category-table) '(char-table-extra-slots 2 custom 7))")?.is_t());
+        let mut vm = Vm::new();
+        vm.eval_source("(put 'category-table 'char-table-extra-slots 3)")?;
+        assert!(vm.eval_source("(char-table-extra-slot (make-category-table) 2)")?.is_nil());
+        let mut vm = Vm::new();
+        vm.eval_source("(setplist 'category-table nil)")?;
+        assert!(vm.eval_source("(get 'category-table 'char-table-extra-slots)")?.is_nil());
+        assert!(vm.eval_source("(condition-case nil (make-category-table) (args-out-of-range t))")?.is_t());
         Ok(())
     }
 

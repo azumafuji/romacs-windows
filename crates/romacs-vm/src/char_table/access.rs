@@ -21,19 +21,20 @@ impl Vm {
         self.char_table_writes
     }
     pub(crate) fn initialize_case_table_slot(&mut self, name: &str, slot: usize) {
-        // GNU's predefined char-table purposes, including
-        // category.c:init_category_once, install this before any table exists.
+        // These purposes first appear after startup. The category-table
+        // primitive is already interned then (see `observe_builtin_plist`).
         let count = match name {
             "case-table" => 3,
-            "translation-table" | "category-table" => 2,
+            "translation-table" => 2,
             "char-script-table" | "glyphless-char-display" => 1,
             _ => return,
         };
-        // Realize GNU's predefined plist on first symbol access, not Vm::new.
+        self.slots[slot].plist = self.char_table_plist(count, Value::NIL);
+    }
+    pub(crate) fn char_table_plist(&mut self, count: usize, rest: Value) -> Value {
         let property = self.intern("char-table-extra-slots");
-        let tail = self.alloc_cons(Value::expect_fixnum(count), Value::NIL);
-        let plist = self.alloc_cons(property, tail);
-        self.slots[slot].plist = plist;
+        let tail = self.alloc_cons(Value::expect_fixnum(count), rest);
+        self.alloc_cons(property, tail)
     }
 
     /// GNU `UNIPROP_TABLE_P`: purpose `char-code-property-table`, 5 extras.

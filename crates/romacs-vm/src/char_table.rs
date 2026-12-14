@@ -529,6 +529,8 @@ impl Clone for CharTable {
 
 impl CharTable {
     pub const LEN: usize = 0x40_00_00;
+    pub(crate) const CATEGORY: &str = "category-table";
+    pub(crate) const CATEGORY_SLOTS: usize = 2;
     pub(super) fn ascii_from_root(root: &CharTableNodeHandle) -> CharTableSlot {
         Self::root_ascii(root).clone()
     }
