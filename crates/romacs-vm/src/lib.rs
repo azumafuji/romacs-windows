@@ -392,10 +392,9 @@ pub struct Vm {
     #[snapshot(at_rest)]
     // GC_CLASS(Free)
     idle_since: Option<std::time::Instant>,
-    /// `romacs--redisplay-since-mark`: None unmarked; marked, the first
-    /// redisplay's microseconds after the mark, None until it runs.
+    /// The first display cycle after `romacs--redisplay-since-mark`.
     // GC_CLASS(Free)
-    redisplay_since_mark: Option<Option<u64>>,
+    redisplay_since_mark: host_input::RedisplayMark,
     /// Tree-sitter deferred and plain redisplay window tracking (`display.rs`).
     // GC_CLASS(Free)
     treesit_redisplay: TreesitRedisplay,

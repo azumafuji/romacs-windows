@@ -20,6 +20,31 @@ pub const QUIT_CHAR: i64 = 7;
 mod paint;
 pub use paint::{HostFrame, PeerScene};
 
+/// The first display cycle after a profiling mark, in microseconds.
+#[derive(Clone, Copy, romacs_snapshot::Snapshot)]
+pub(crate) enum RedisplayMark {
+    Unmarked,
+    Pending,
+    Measured(u64),
+}
+
+impl RedisplayMark {
+    pub(crate) fn read(&mut self, renew: bool) -> Option<u64> {
+        let elapsed = match *self {
+            Self::Measured(micros) => Some(micros),
+            Self::Unmarked | Self::Pending => None,
+        };
+        if renew { *self = Self::Pending; }
+        elapsed
+    }
+
+    fn settle(&mut self, took: std::time::Duration) {
+        if matches!(self, Self::Pending) {
+            *self = Self::Measured(u64::try_from(took.as_micros()).unwrap_or(u64::MAX));
+        }
+    }
+}
+
 /// What the host answers a read with.
 #[derive(Clone, Debug, PartialEq)]
 pub enum HostEvent {
@@ -67,8 +92,12 @@ pub trait HostInput {
     fn key_pending(&mut self) -> bool {
         self.input_pending()
     }
-    /// Paint `frame`; return the layout's window ends to commit
+    /// Paint `frame` and return the layout's window ends to commit
     /// (`Vm::display_apply_layout`).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the host cannot lay out or publish the frame.
     fn redisplay(&mut self, frame: HostFrame<'_>) -> std::result::Result<Vec<crate::WindowEnd>, String>;
     /// A peer may change while this host is reading a key.
     fn peer_scene(&mut self, _id: u64) -> PeerScene { PeerScene::Hidden }
@@ -79,6 +108,10 @@ pub trait HostInput {
         Ok(Vec::new())
     }
     /// Block until the next event, or until TIMEOUT passes (`Timeout`).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the host cannot wait for or read an event.
     fn next_event(&mut self, timeout: Option<std::time::Duration>) -> std::result::Result<HostEvent, String>;
     /// The native keys the evaluator settled (typing.rs), handed over as a
     /// read settles them, so a host records a prompt's keys while it runs.
@@ -98,12 +131,20 @@ pub trait HostInput {
     fn images_behind(&mut self) -> bool { false }
 
     /// Read CLIPBOARD text with a bounded wait and without running Lisp.
-    /// No text (`None`) is distinct from an unavailable host or backend error.
+    /// A successful read with no text returns `None`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the clipboard is unavailable or the read fails.
     fn clipboard_text(&mut self) -> std::result::Result<Option<String>, String> {
         Err("native clipboard is unavailable".into())
     }
 
     /// Publish CLIPBOARD text with a bounded wait and without running Lisp.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the clipboard is unavailable or the write fails.
     fn set_clipboard_text(&mut self, _text: &str) -> std::result::Result<(), String> {
         Err("native clipboard is unavailable".into())
     }
@@ -272,19 +313,14 @@ impl Vm {
     pub fn redisplay_done(&mut self, took: std::time::Duration) {
         let conses = self.allocation.consed.conses;
         self.display_state.stats.end(conses);
-        self.redisplay_settled(took);
+        self.redisplay_since_mark.settle(took);
     }
     /// The redisplay trigger found the frame on screen current
     /// (`Vm::display_stale`) in TOOK: a redisplay that had nothing to do,
     /// as GNU's leaves early when nothing changed. It settles a
     /// `romacs--redisplay-since-mark` mark as a cycle does.
     pub fn redisplay_found_current(&mut self, took: std::time::Duration) {
-        self.redisplay_settled(took);
-    }
-    fn redisplay_settled(&mut self, took: std::time::Duration) {
-        if self.redisplay_since_mark == Some(None) {
-            self.redisplay_since_mark = Some(Some(u64::try_from(took.as_micros()).unwrap_or(u64::MAX)));
-        }
+        self.redisplay_since_mark.settle(took);
     }
 
     /// keyboard.c `timer_stop_idle`: the host read a key for a command.
@@ -422,7 +458,8 @@ pub(crate) fn wait_for_event<'b>(m: &mut Mx<'_, 'b, Vm>, mut gc: Gc<'_, 'b>, arg
 /// inside the wait but its own (a redisplay's), which sees no host and so
 /// end of input, nil.
 fn take_host(vm: &mut Vm, args: &RootFrame) -> Result<Option<bool>> {
-    let args = vm.rooted_values(args).to_vec();
+    const MAX_SECONDS: u32 = 1_000_000_000;
+    let args = vm.rooted_values(args);
     if args.len() > 2 {
         return Err("wrong primitive arity".into());
     }
@@ -431,12 +468,13 @@ fn take_host(vm: &mut Vm, args: &RootFrame) -> Result<Option<bool>> {
         None => None,
         Some(&v) if v == Value::NIL => None,
         Some(&v) => {
-            let seconds = match (v.integer_value(), vm.object_if(v)) {
-                (Some(n), _) => n as f64,
-                (None, Some(crate::data::Object::Float(n))) => *n,
+            let wait = match (v.integer_value(), vm.object_if(v)) {
+                (Some(n), _) => std::time::Duration::from_secs(n.clamp(0, i64::from(MAX_SECONDS)).cast_unsigned()),
+                (None, Some(crate::data::Object::Float(n))) => {
+                    std::time::Duration::try_from_secs_f64(n.clamp(0.0, f64::from(MAX_SECONDS))).unwrap_or_default()
+                }
                 _ => return Err("romacs--read-host-event: SECONDS is not a number".into()),
             };
-            let wait = std::time::Duration::try_from_secs_f64(seconds.clamp(0.0, 1e9)).unwrap_or_default();
             Some(crate::host::monotonic() + wait)
         }
     };

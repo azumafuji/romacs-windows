@@ -22,6 +22,18 @@ impl HostInput for SlowPaint {
     }
 }
 
+#[test]
+fn a_current_frame_settles_a_mark_even_when_no_time_elapsed() {
+    let mut vm = Vm::new();
+    vm.redisplay_found_current(std::time::Duration::from_micros(3));
+    assert_eq!(shown(&mut vm, "(romacs--redisplay-since-mark t)"), "nil");
+    vm.redisplay_found_current(std::time::Duration::ZERO);
+    vm.redisplay_found_current(std::time::Duration::from_micros(7));
+    assert_eq!(shown(&mut vm, "(romacs--redisplay-since-mark)"), "0");
+    assert_eq!(shown(&mut vm, "(romacs--redisplay-since-mark t)"), "0");
+    assert_eq!(shown(&mut vm, "(romacs--redisplay-since-mark)"), "nil");
+}
+
 /// `romacs--redisplay-since-mark` answers the first redisplay after its
 /// mark, not a later one, and nil after a new mark until one runs.
 #[test]
@@ -29,12 +41,9 @@ fn the_first_redisplay_after_a_mark_is_timed() {
     let mut vm = Vm::new();
     vm.set_frame_geometry(800, 600, 20, 10).unwrap();
     vm.set_host_input(Some(Box::new(SlowPaint(vec![120, 121], vec![5, 40]))));
-    let got = vm
-        .eval_source("(list (romacs--redisplay-since-mark t) (romacs--redisplay-since-mark)
+    let got = shown(&mut vm, "(list (romacs--redisplay-since-mark t) (romacs--redisplay-since-mark)
                             (progn (romacs--read-host-event) (romacs--read-host-event) (romacs--redisplay-since-mark t))
-                            (romacs--redisplay-since-mark))")
-        .map(|v| v.display().unwrap())
-        .unwrap_or_else(|e| format!("VM-ERROR {e}"));
+                            (romacs--redisplay-since-mark))");
     let words: Vec<&str> = got.trim_matches(|c| c == '(' || c == ')').split(' ').collect();
     assert_eq!((words[0], words[1], words[3]), ("nil", "nil", "nil"), "{got}");
     let first: u64 = words[2].parse().expect(&got);
@@ -82,10 +91,7 @@ fn t2_continuation_reaches_the_read_as_engine_control() {
     vm.set_frame_geometry(800, 600, 20, 10).unwrap();
     vm.set_collection_floor(1);
     vm.set_host_input(Some(Box::new(Keys(vec![120]))));
-    let got = vm
-        .eval_source("(let ((keep (list 5 6))) (list (romacs--t2-assoc nil '((romacs--read-host-event)) #'apply) keep))")
-        .map(|v| v.display().unwrap())
-        .unwrap_or_else(|e| format!("VM-ERROR {e}"));
+    let got = shown(&mut vm, "(let ((keep (list 5 6))) (list (romacs--t2-assoc nil '((romacs--read-host-event)) #'apply) keep))");
     assert_eq!(got, "((romacs--read-host-event) (5 6))");
 }
 
