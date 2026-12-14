@@ -50,6 +50,6 @@ impl Vm {
             b.emit(Op::Const(register, value));
             registers.push(register);
         }
-        Ok(self.closure_native_call(b, Primitive::ClosureMetadata, &registers))
+        Ok(Self::native_call(b, Primitive::ClosureMetadata.value(), &registers))
     }
 }

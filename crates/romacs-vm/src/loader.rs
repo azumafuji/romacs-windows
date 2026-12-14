@@ -422,9 +422,7 @@ impl Vm {
                 self.drop_frame(frame);
                 outcome.map(|()| value)
             }
-            Primitive::MakeInterpretedClosure => {
-                self.interpreted_closure_values(Primitive::MakeInterpretedClosure, args.to_vec())
-            }
+            Primitive::MakeInterpretedClosure => self.interpreted_closure_values(p, args),
             // REENTRY(eval_primitive, clean): ARGS are not used after the evaluation
             Primitive::Eval => self.eval_primitive(args),
             // REENTRY(macroexpand_primitive, clean): ARGS are not used after the expansion
