@@ -88,6 +88,16 @@ pub fn truncate(value: f32) -> i64 {
     value as i64
 }
 
+/// As [`truncate`], retaining double precision for stretch and display metrics.
+#[must_use]
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "integer font metrics and offsets drop fractional pixels and saturate"
+)]
+pub fn truncate64(value: f64) -> i64 {
+    value as i64
+}
+
 /// Truncate a signed pixel position toward zero, retaining the precision of
 /// the input until conversion. Saturate at the bounds of `i32`. NaN gives zero.
 #[must_use]
@@ -124,7 +134,7 @@ pub fn cells(v: f32) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use super::{cells, extent, extent64, position, truncate, whole};
+    use super::{cells, extent, extent64, position, truncate, truncate64, whole};
 
     #[test]
     fn pixel_positions_truncate_without_losing_double_precision() {
@@ -147,6 +157,11 @@ mod tests {
         assert_eq!(truncate(f32::INFINITY), i64::MAX);
         assert_eq!(truncate(f32::NEG_INFINITY), i64::MIN);
         assert_eq!(truncate(f32::NAN), 0);
+        assert_eq!(truncate64(16_777_217.75), 16_777_217);
+        assert_eq!(truncate64(-16_777_217.75), -16_777_217);
+        assert_eq!(truncate64(f64::INFINITY), i64::MAX);
+        assert_eq!(truncate64(f64::NEG_INFINITY), i64::MIN);
+        assert_eq!(truncate64(f64::NAN), 0);
     }
 
     #[test]
