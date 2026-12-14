@@ -93,31 +93,87 @@
       (should (string-match-p "\\+1 lines" (or (perf-ui-tests--fold-badge-at pb) "")))
       (should (string-match-p "\\+1 lines" (or (perf-ui-tests--fold-badge-at pg) ""))))))
 
-(ert-deftest perf-ui-org-chrome-single-overlay-block-and-local-commit ()
-  "A multi-line Org block uses one body overlay with line-prefix; local block-end commit keeps other blocks."
+(ert-deftest perf-ui-org-chrome-block-rails-and-local-commit ()
+  "Org blocks use per-line before-string rails; local block-end commit keeps other blocks."
   (with-temp-buffer
-    (insert "* Blocks\n#+begin_src emacs-lisp\n"
-            (mapconcat (lambda (i) (format "(+ %d 1)" i)) (number-sequence 1 20) "\n")
-            "\n#+end_src\n\n#+begin_quote\nhello\n#+end_quote\n")
+    (insert "* Blocks\n#+begin_src emacs-lisp\n(+ 1 1)\n(+ 2 1)\n#+end_src\n\n#+begin_quote\nhello\n#+end_quote\n")
+    (goto-char (point-min))
     (org-mode)
     (romacs-org-chrome-mode 1)
     (let* ((src-beg (save-excursion (goto-char (point-min)) (search-forward "#+begin_src") (line-beginning-position)))
-           (src-end (save-excursion (goto-char (point-min)) (search-forward "#+end_src") (line-end-position)))
+           (src-body (save-excursion (goto-char (point-min)) (search-forward "(+ 1 1)") (line-beginning-position)))
            (q-beg (save-excursion (goto-char (point-min)) (search-forward "#+begin_quote") (line-beginning-position)))
            (q-end (save-excursion (goto-char (point-min)) (search-forward "#+end_quote") (line-beginning-position)))
-           (src-ovs (cl-remove-if-not (lambda (o) (memq (overlay-get o 'romacs-org-chrome) '(block block-end)))
-                                      (overlays-in src-beg (1+ src-end))))
-           (body-ov (cl-find-if (lambda (o) (overlay-get o 'line-prefix)) src-ovs))
-           (other-ov (cl-find-if (lambda (o) (overlay-get o 'line-prefix)) (overlays-in q-beg (1+ q-beg)))))
-      ;; Exactly 3 overlays for the 22-line src block (body + begin meta + end cap).
-      (should (= (length src-ovs) 3))
-      (should body-ov)
-      (should (overlay-get body-ov 'wrap-prefix))
+           (src-line-ov (cl-find-if (lambda (o) (and (eq (overlay-get o 'romacs-org-chrome) 'block)
+                                                     (overlay-get o 'before-string)))
+                                    (overlays-at src-body)))
+           (other-ov (cl-find-if (lambda (o) (and (eq (overlay-get o 'romacs-org-chrome) 'block)
+                                                  (overlay-get o 'before-string)))
+                                 (overlays-at q-beg))))
+      (should src-beg)
+      (should src-line-ov)
+      (should (overlay-get src-line-ov 'before-string))
+      (should (overlay-get src-line-ov 'wrap-prefix))
       (should other-ov)
-      ;; Refreshing only the quote block keeps the src block body overlay alive.
+      ;; Refreshing only the quote block keeps the src block's rail overlays alive.
       (romacs-org-chrome--refresh-block-at q-end)
-      (should (overlay-buffer body-ov))
+      (should (overlay-buffer src-line-ov))
       (should-not (overlay-buffer other-ov)))))
+
+(ert-deftest perf-ui-org-chrome-insert-before-active-l1-and-keep-timer ()
+  "Inserting a new L1 heading at active-l1's start deactivates the old heading; local commit keeps pending refresh timer."
+  (with-temp-buffer
+    (insert "* First\nbody\n* Second\n")
+    (goto-char (point-min))
+    (org-mode)
+    (romacs-org-chrome-mode 1)
+    ;; Simulate C-o + typing "* Zero RET" at the start of "* First".
+    (open-line 1)
+    (insert "* Zero\n")
+    (romacs-org-chrome--post-command)
+    (let ((p0 (point-min))
+          (p1 (save-excursion (goto-char (point-min)) (search-forward "* First") (line-beginning-position))))
+      (should (= (marker-position romacs-org-chrome--active-l1) p0))
+      (should (string-match-p "◉" (overlay-get (perf-ui-tests--heading-ov-at p0) 'display)))
+      (should (string-match-p "●" (overlay-get (perf-ui-tests--heading-ov-at p1) 'display))))
+    ;; A pending structural refresh timer survives a local newline transition.
+    (romacs-org-chrome--refresh-later)
+    (let ((timer romacs-org-chrome--refresh-timer))
+      (unwind-protect
+          (progn
+            (should (timerp timer))
+            (goto-char (point-max))
+            (insert "* Third\n")
+            (romacs-org-chrome--post-command)
+            (should (eq romacs-org-chrome--refresh-timer timer)))
+        (when (timerp romacs-org-chrome--refresh-timer)
+          (cancel-timer romacs-org-chrome--refresh-timer)
+          (setq romacs-org-chrome--refresh-timer nil))))))
+
+(ert-deftest perf-ui-org-chrome-stray-and-nested-block-end ()
+  "Stray #+end_src does not clobber prose; nested inner #+end_src inside #+begin_quote preserves outer block."
+  (with-temp-buffer
+    (insert "#+begin_src rust\na\n#+end_src\nplain prose\n#+end_src\n")
+    (goto-char (point-min))
+    (org-mode)
+    (romacs-org-chrome-mode 1)
+    (let ((prose (save-excursion (goto-char (point-min)) (search-forward "plain prose") (line-beginning-position)))
+          (stray (save-excursion (goto-char (point-max)) (search-backward "#+end_src") (line-beginning-position))))
+      (romacs-org-chrome--refresh-block-at stray)
+      (should-not (cl-some (lambda (o) (eq (overlay-get o 'romacs-org-chrome) 'block)) (overlays-at prose)))))
+  (with-temp-buffer
+    (insert "#+begin_quote\nouter 1\n#+begin_src rust\ninner\n#+end_src\nouter 2\n#+end_quote\n")
+    (goto-char (point-min))
+    (org-mode)
+    (romacs-org-chrome-mode 1)
+    (let ((inner-end (save-excursion (goto-char (point-min)) (search-forward "#+end_src") (line-beginning-position))))
+      (romacs-org-chrome--refresh-block-at inner-end)
+      ;; Inner #+end_src must not gain a block-end cap inside the outer quote block.
+      (should-not (cl-some (lambda (o) (eq (overlay-get o 'romacs-org-chrome) 'block-end))
+                           (overlays-in inner-end (save-excursion (goto-char inner-end) (line-end-position)))))
+      ;; Outer quote block retains its single block-end cap.
+      (should (= 1 (cl-count 'block-end (overlays-in (point-min) (point-max))
+                             :key (lambda (o) (overlay-get o 'romacs-org-chrome))))))))
 
 ;;;; romacs-sections + vc-change + vc-status
 
@@ -140,6 +196,13 @@
               roots))
       (setq roots (nreverse roots))
       (should (equal (mapcar #'romacs-section-data (romacs-sections-roots)) '(0 1 2 3 4)))
+      ;; Exact preorder buffer order of `romacs-sections--all'.
+      (should (equal (mapcar #'romacs-section-data (romacs-sections--all (romacs-sections-roots)))
+                     '(0 (0 . 0) (0 0 0) (0 . 1)
+                       1 (1 . 0) (1 0 0) (1 . 1)
+                       2 (2 . 0) (2 0 0) (2 . 1)
+                       3 (3 . 0) (3 0 0) (3 . 1)
+                       4 (4 . 0) (4 0 0) (4 . 1))))
       ;; Sibling navigation forward and backward in O(1).
       (goto-char (romacs-section-start (nth 0 roots)))
       (romacs-sections-forward-sibling)

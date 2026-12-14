@@ -226,7 +226,7 @@ Point on the old line keeps its column there, as far as HEADING reaches."
 (defun romacs-sections--all (sections)
   "SECTIONS and every section in them, in buffer order."
   (let ((out nil)
-        (stack (reverse sections)))
+        (stack sections))
     (while stack
       (let ((s (pop stack)))
         (push s out)

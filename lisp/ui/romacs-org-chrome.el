@@ -22,64 +22,45 @@
 
 (defgroup romacs-org-chrome nil
   "Architectural headings, blocks, and GPU motion for Org."
-  :group 'org-modern
-  :group 'romacs-ui)
+  :group 'org-modern :group 'romacs-ui)
 
 (defcustom romacs-org-chrome-title t
   "Style the `#+title:' keyword as a muted metadata label."
-  :type 'boolean
-  :group 'romacs-org-chrome)
-
+  :type 'boolean :group 'romacs-org-chrome)
 (defcustom romacs-org-chrome-headings t
   "Style Org headings with GPU geometric nodes and level-1 trailing rules."
-  :type 'boolean
-  :group 'romacs-org-chrome)
-
+  :type 'boolean :group 'romacs-org-chrome)
 (defcustom romacs-org-chrome-blocks t
   "Style Org quote, callout, and source blocks with continuous GPU rails."
-  :type 'boolean
-  :group 'romacs-org-chrome)
-
+  :type 'boolean :group 'romacs-org-chrome)
 (defcustom romacs-org-chrome-motion t
   "Enable subtle GPU motion in Org buffers (entry beacon, unfold/done flashes)."
-  :type 'boolean
-  :group 'romacs-org-chrome)
-
+  :type 'boolean :group 'romacs-org-chrome)
 (defcustom romacs-org-chrome-study-polish t
   "Enable dimmed emphasis markers, done-item dimming, and prose arrows."
-  :type 'boolean
-  :group 'romacs-org-chrome)
-
+  :type 'boolean :group 'romacs-org-chrome)
 (defcustom romacs-org-chrome-beacon-settle-seconds 4.4
   "Seconds the active-section GPU beacon breathes before settling to a haloed orb.
 Nil keeps it breathing while the buffer has focus."
-  :type '(choice (const :tag "Continuous while focused" nil) number)
-  :group 'romacs-org-chrome)
+  :type '(choice (const :tag "Continuous while focused" nil) number) :group 'romacs-org-chrome)
 
 ;;;; Faces
 
 (defface romacs-org-chrome-arrow '((t :inherit romacs-ui-rule-label))
   "Prettified directional pathway arrow in Org prose.")
-
 (defface romacs-org-chrome-done-item '((t :inherit romacs-ui-muted))
   "Dimmed text face for checked `[X]' Org checklist items.")
-
 (defface romacs-org-chrome-emphasis-marker
   '((t :inherit romacs-ui-muted :weight normal :slant normal :underline nil :strike-through nil))
   "Dimmed delimiter face for Org emphasis markers.")
-
 (defface romacs-org-chrome-fold-badge '((t :inherit romacs-ui-pill-muted :height 0.83 :weight normal))
   "Compact soft pill showing hidden line count on a folded heading.")
-
 (defface romacs-org-chrome-callout-info '((t :inherit romacs-ui-callout-info :extend t))
   "Calm tinted band for Org note and info callout blocks.")
-
 (defface romacs-org-chrome-meta-label '((t :inherit romacs-ui-kv-label :weight normal))
   "Uniform dimmed chrome label face for Org metadata keywords and block headers.")
-
 (defface romacs-org-chrome-src-band '((t :inherit romacs-ui-pill :extend t))
   "Subtle lifted surface for Org source and example blocks.")
-
 (defface romacs-org-chrome-beacon '((t :inherit romacs-ui-accent))
   "Colour of the active Org section's breathing GPU beacon.")
 
@@ -226,7 +207,7 @@ BOL is nil before the first level-1 heading; END is the next one's start."
   "Cache SECTION, (BOL . END) from `romacs-org-chrome--l1-section'; nil forgets."
   (when romacs-org-chrome--active-l1 (set-marker romacs-org-chrome--active-l1 nil))
   (when romacs-org-chrome--active-l1-end (set-marker romacs-org-chrome--active-l1-end nil))
-  (setq romacs-org-chrome--active-l1 (and (car section) (copy-marker (car section)))
+  (setq romacs-org-chrome--active-l1 (and (car section) (copy-marker (car section) t))
         romacs-org-chrome--active-l1-end (and section (copy-marker (cdr section) t))))
 
 (defun romacs-org-chrome--folded-last-base (pos eol)
@@ -395,9 +376,14 @@ Quotes and source blocks use neutral theme surfaces rather than violet.")
    (t (cons 'romacs-org-chrome-src-band 'romacs-ui-rule))))
 
 (defun romacs-org-chrome--style-block-body (from to band prefix)
-  "Apply continuous rail PREFIX and BAND face across FROM..TO in one overlay."
-  (when (< from to)
-    (romacs-org-chrome--overlay from to 'block 7 'face band 'line-prefix prefix 'wrap-prefix prefix)))
+  "Apply continuous rail PREFIX and BAND face to each line in FROM..TO."
+  (save-excursion
+    (goto-char from)
+    (while (< (point) to)
+      (romacs-org-chrome--overlay
+       (line-beginning-position) (min to (1+ (line-end-position))) 'block 7
+       'face band 'before-string prefix 'wrap-prefix prefix)
+      (forward-line 1))))
 
 (defun romacs-org-chrome--style-block (beg beg-eol end-bol end-eol type _rest)
   "Apply continuous GPU rail and surface overlays to one Org block.
@@ -430,19 +416,42 @@ O(1): only the overlays on point's line and the one cap revealed before."
     (remove-overlays (point-min) (point-max) 'romacs-org-chrome 'block-end))
   (setq romacs-org-chrome--revealed-cap nil))
 
+(defun romacs-org-chrome--enclosed-block-p (beg end-bol end-eol)
+  "Return non-nil if BEG..END-EOL lies inside an enclosing outer Org block."
+  (let ((body-at (lambda (p) (cl-some (lambda (o) (and (eq (overlay-get o 'romacs-org-chrome) 'block)
+                                                       (not (eql (overlay-get o 'priority) 9))))
+                                      (overlays-at p))))
+        (head-at (lambda (p) (cl-some (lambda (o) (and (eq (overlay-get o 'romacs-org-chrome) 'block)
+                                                       (eql (overlay-get o 'priority) 9)))
+                                      (overlays-at p)))))
+    (or (cl-some (lambda (o) (and (eq (overlay-get o 'romacs-org-chrome) 'block)
+                                  (< (overlay-start o) beg) (> (overlay-end o) end-bol)))
+                 (overlays-at beg))
+        (and (funcall body-at beg) (not (funcall head-at beg)))
+        (and (> beg (point-min)) (< (1+ end-eol) (point-max))
+             (funcall body-at (1- beg)) (funcall body-at (1+ end-eol))
+             (not (funcall head-at (1+ end-eol)))
+             (not (cl-some (lambda (o) (eq (overlay-get o 'romacs-org-chrome) 'block-end))
+                           (overlays-at (max (point-min) (- beg 2)))))))))
+
 (defun romacs-org-chrome--refresh-block-at (end-pos)
   "Rebuild chrome overlays for the single Org block ending at END-POS."
-  (org-with-wide-buffer
-    (goto-char end-pos)
-    (let ((case-fold-search t))
-      (when (looking-at "^[ \t]*#\\+end_\\([^ \t\n]+\\).*$")
-        (let ((end-bol (match-beginning 0)) (end-eol (match-end 0)) (type (downcase (match-string-no-properties 1))))
-          (when (re-search-backward (format "^[ \t]*#\\+begin_%s\\b\\(.*\\)$" (regexp-quote type)) nil t)
-            (let ((beg (match-beginning 0)) (beg-eol (match-end 0)) (to (min (point-max) (1+ end-eol))))
-              (remove-overlays beg to 'romacs-org-chrome 'block)
-              (remove-overlays beg to 'romacs-org-chrome 'block-end)
-              (romacs-org-chrome--style-block beg beg-eol end-bol end-eol type (match-string-no-properties 1))))))))
-  (romacs-org-chrome--update-block-caps))
+  (let ((defer nil))
+    (org-with-wide-buffer
+      (goto-char end-pos)
+      (let ((case-fold-search t))
+        (when (looking-at "^[ \t]*#\\+end_\\([^ \t\n]+\\).*$")
+          (let ((end-bol (match-beginning 0)) (end-eol (match-end 0)) (type (downcase (match-string-no-properties 1))))
+            (goto-char end-bol)
+            (when (and (re-search-backward (format "^[ \t]*#\\+\\(begin\\|end\\)_%s\\b\\(.*\\)$" (regexp-quote type)) nil t)
+                       (string-equal-ignore-case (match-string-no-properties 1) "begin"))
+              (let ((beg (match-beginning 0)) (beg-eol (match-end 0)) (to (min (point-max) (1+ end-eol))))
+                (if (romacs-org-chrome--enclosed-block-p beg end-bol end-eol)
+                    (setq defer t)
+                  (remove-overlays beg to 'romacs-org-chrome 'block)
+                  (remove-overlays beg to 'romacs-org-chrome 'block-end)
+                  (romacs-org-chrome--style-block beg beg-eol end-bol end-eol type (match-string-no-properties 2)))))))))
+    (if defer (romacs-org-chrome-refresh-blocks) (romacs-org-chrome--update-block-caps))))
 
 (defun romacs-org-chrome-refresh-blocks ()
   "Rebuild continuous-rail overlays for Org blocks in this buffer."
@@ -521,8 +530,7 @@ O(1): only the overlays on point's line and the one cap revealed before."
             (with-silent-modifications
               (put-text-property b (min (1+ b) e) 'invisible inv)
               (put-text-property (max b (1- e)) e 'invisible inv)))))
-      (set-marker beg nil)
-      (set-marker end nil))
+      (set-marker beg nil) (set-marker end nil))
     (setq romacs-org-chrome--reveal-range nil)))
 
 (defun romacs-org-chrome--emphasis-bounds (pos)
@@ -540,12 +548,10 @@ O(1): only the overlays on point's line and the one cap revealed before."
 
 (defun romacs-org-chrome--update-reveal ()
   "Reveal hidden Org emphasis markers when point is inside an emphasis span."
-  (let* ((bounds (and romacs-org-chrome-study-polish
-                      (bound-and-true-p org-hide-emphasis-markers)
+  (let* ((bounds (and romacs-org-chrome-study-polish (bound-and-true-p org-hide-emphasis-markers)
                       (or romacs-org-chrome--reveal-range (romacs-org-chrome--on-emphasis-p))
                       (romacs-org-chrome--emphasis-bounds (point))))
-         (prev (and romacs-org-chrome--reveal-range
-                    (marker-buffer (nth 0 romacs-org-chrome--reveal-range))
+         (prev (and romacs-org-chrome--reveal-range (marker-buffer (nth 0 romacs-org-chrome--reveal-range))
                     (cons (marker-position (nth 0 romacs-org-chrome--reveal-range))
                           (marker-position (nth 1 romacs-org-chrome--reveal-range))))))
     (unless (equal bounds prev)
@@ -555,8 +561,7 @@ O(1): only the overlays on point's line and the one cap revealed before."
         (with-silent-modifications
           (remove-text-properties b (min (1+ b) e) '(invisible nil))
           (remove-text-properties (max b (1- e)) e '(invisible nil)))
-        (setq romacs-org-chrome--reveal-range
-              (list (copy-marker b nil) (copy-marker e t) inv))))))
+        (setq romacs-org-chrome--reveal-range (list (copy-marker b nil) (copy-marker e t) inv))))))
 
 ;;;; Lifecycle & hooks
 
@@ -565,9 +570,7 @@ O(1): only the overlays on point's line and the one cap revealed before."
   (save-excursion
     (goto-char pos)
     (when (looking-at "^\\*+ +\\(.*?\\)\\(?:[ \t]+:[[:alnum:]_@#%:]+:\\)?[ \t]*$")
-      (romacs-org-motion-flash-range
-       (match-beginning 1) (match-end 1)
-       romacs-org-chrome-motion 'romacs-ui-flash 520))))
+      (romacs-org-motion-flash-range (match-beginning 1) (match-end 1) romacs-org-chrome-motion 'romacs-ui-flash 520))))
 
 (defun romacs-org-chrome--flash-block (end-pos)
   "Flash the body of the Org block ending at END-POS."
@@ -575,18 +578,14 @@ O(1): only the overlays on point's line and the one cap revealed before."
     (goto-char end-pos)
     (let ((case-fold-search t))
       (when (looking-at "^[ \t]*#\\+end_\\([^ \t\n]+\\)")
-        (let ((type (match-string-no-properties 1)))
-          (when (re-search-backward (format "^[ \t]*#\\+begin_%s\\b" (regexp-quote type)) nil t)
-            (forward-line 1)
-            (when (< (point) end-pos)
-              (romacs-org-motion-flash-range
-               (point) (1- end-pos) romacs-org-chrome-motion 'romacs-ui-flash 260))))))))
+        (when (re-search-backward (format "^[ \t]*#\\+begin_%s\\b" (regexp-quote (match-string-no-properties 1))) nil t)
+          (forward-line 1)
+          (when (< (point) end-pos)
+            (romacs-org-motion-flash-range (point) (1- end-pos) romacs-org-chrome-motion 'romacs-ui-flash 260)))))))
 
 (defun romacs-org-chrome--flush-transition ()
   "Run any queued newline commit transition immediately in `post-command-hook'."
   (when-let* ((pending (romacs-org-motion-take-pending)))
-    (when (timerp romacs-org-chrome--refresh-timer)
-      (cancel-timer romacs-org-chrome--refresh-timer) (setq romacs-org-chrome--refresh-timer nil))
     (pcase-let ((`(,kind . ,pos) pending))
       (pcase kind
         ('title (romacs-org-chrome-refresh-title t))
