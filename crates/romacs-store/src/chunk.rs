@@ -84,12 +84,80 @@ pub(crate) enum Encoding {
 }
 
 impl Encoding {
+    pub(crate) fn raw(multibyte: bool, high_bytes: usize) -> Self {
+        if high_bytes == 0 { Self::Internal { utf8: true } } else { Self::Raw { multibyte } }
+    }
+
+    fn gnu_len(self, raw_len: usize, high_bytes: usize) -> usize {
+        match self {
+            Self::Raw { multibyte: true } => raw_len + high_bytes,
+            Self::Internal { .. } | Self::Raw { multibyte: false } => raw_len,
+        }
+    }
+
+    pub(crate) fn summary(self, raw_len: usize, chars: usize, newlines: usize, high_bytes: usize) -> TextSummary {
+        let has_raw = match self {
+            Self::Internal { utf8 } => !utf8,
+            Self::Raw { .. } => high_bytes != 0,
+        };
+        TextSummary {
+            bytes: self.gnu_len(raw_len, high_bytes),
+            chars,
+            newlines,
+            non_ascii: has_raw || chars != raw_len,
+            has_raw,
+        }
+    }
+
     fn high_bytes(self, bytes: &[u8], summary: TextSummary) -> usize {
         match self {
             Self::Internal { .. } => 0,
             Self::Raw { multibyte: true } => summary.bytes - bytes.len(),
             Self::Raw { multibyte: false } => count_raw_metrics(bytes).0,
         }
+    }
+}
+
+/// GNU codes in a character-aligned slice of backing storage. A raw
+/// octet always consumes one physical byte, even when its GNU width is two.
+pub(crate) struct Codes<'a> {
+    enc: Encoding,
+    bytes: &'a [u8],
+}
+
+impl<'a> Codes<'a> {
+    pub(crate) fn new(enc: Encoding, bytes: &'a [u8]) -> Self {
+        Self { enc, bytes }
+    }
+}
+
+impl Iterator for Codes<'_> {
+    type Item = u32;
+
+    fn next(&mut self) -> Option<u32> {
+        let (code, width) = match self.enc {
+            Encoding::Internal { .. } => internal::decode(self.bytes)?,
+            Encoding::Raw { multibyte: true } => (decode_raw_multibyte(*self.bytes.first()?).0, 1),
+            Encoding::Raw { multibyte: false } => (u32::from(*self.bytes.first()?), 1),
+        };
+        self.bytes = &self.bytes[width..];
+        Some(code)
+    }
+}
+
+/// Append at most LEN internal bytes, which may end halfway through a pair.
+pub(crate) fn append_expanded(raw: &[u8], mut len: usize, out: &mut Vec<u8>) {
+    for &b in raw {
+        if len == 0 { break; }
+        if b < 0x80 {
+            out.push(b);
+        } else {
+            out.push(0xC0 | ((b >> 6) & 1));
+            len -= 1;
+            if len == 0 { break; }
+            out.push(0x80 | (b & 0x3F));
+        }
+        len -= 1;
     }
 }
 
@@ -170,11 +238,7 @@ impl Chunk {
     pub(crate) fn new_raw(buf: SharedBuf, start: usize, end: usize, multibyte: bool) -> Self {
         let (high_bytes, newlines, blocks) =
             count_with_nl_blocks(&buf[start..end], start, Encoding::Raw { multibyte });
-        let enc = if high_bytes == 0 {
-            Encoding::Internal { utf8: true }
-        } else {
-            Encoding::Raw { multibyte }
-        };
+        let enc = Encoding::raw(multibyte, high_bytes);
         Self {
             buf,
             start,
@@ -248,10 +312,7 @@ impl Chunk {
     }
 
     pub(crate) fn gnu_len(&self) -> usize {
-        match self.enc {
-            Encoding::Raw { multibyte: true } => self.raw_len() + self.high_bytes,
-            Encoding::Internal { .. } | Encoding::Raw { multibyte: false } => self.raw_len(),
-        }
+        self.enc.gnu_len(self.raw_len(), self.high_bytes)
     }
 
     pub(crate) fn is_ascii(&self) -> bool {
@@ -308,7 +369,7 @@ impl Chunk {
     /// is needed, without re-validating UTF-8.
     #[inline]
     pub(crate) fn internal_bytes(&self) -> Option<&[u8]> {
-        (!self.is_expanded_raw()).then(|| &self.buf[self.start..self.end])
+        (!self.is_expanded_raw()).then(|| self.raw_slice())
     }
 
     /// Borrow a checked character-boundary GNU-byte subrange as a [`Slice`].
@@ -351,18 +412,6 @@ impl Chunk {
         }
     }
 
-    pub(crate) fn is_newline_at(&self, local: usize) -> bool {
-        if local >= self.gnu_len() {
-            return false;
-        }
-        if self.is_expanded_raw() {
-            let (idx, is_b) = self.raw_multibyte_pos(local);
-            is_b && self.raw_slice().get(idx) == Some(&b'\n')
-        } else {
-            self.raw_slice().get(local) == Some(&b'\n')
-        }
-    }
-
     pub(crate) fn line_of_byte(&self, local: usize) -> usize {
         let local = local.min(self.gnu_len());
         if local == self.gnu_len() {
@@ -376,37 +425,25 @@ impl Chunk {
         memchr::memchr_iter(b'\n', &self.raw_slice()[..raw_end]).count()
     }
 
+    fn gnu_offset(&self, raw: usize) -> usize {
+        if self.is_expanded_raw() { raw + self.metric_at_raw(raw).0 } else { raw }
+    }
+
+    /// A newline is always one physical and one GNU byte. Rounding either
+    /// endpoint down inside a raw pair cannot add or lose a newline.
+    pub(crate) fn newlines_in(&self, local: Range<usize>) -> impl DoubleEndedIterator<Item = usize> + '_ {
+        let (lo, hi) = if self.newlines == 0 { (0, 0) } else { self.raw_range_of_gnu(local) };
+        memchr::memchr_iter(b'\n', &self.raw_slice()[lo..hi]).map(move |i| self.gnu_offset(lo + i))
+    }
+
     pub(crate) fn byte_after_newline(&self, k: usize) -> usize {
         let bytes = self.raw_slice();
-        let raw_nl = if k + 1 == self.newlines {
+        let newline = if k + 1 == self.newlines {
             memchr::memrchr(b'\n', bytes)
         } else {
             memchr::memchr_iter(b'\n', bytes).nth(k)
         };
-        let Some(raw_nl) = raw_nl else {
-            return self.gnu_len();
-        };
-        if self.is_expanded_raw() {
-            raw_nl + 1 + self.metric_at_raw(raw_nl).0
-        } else {
-            raw_nl + 1
-        }
-    }
-
-    pub(crate) fn newline_after_local(&self, from: usize, limit: usize) -> Option<usize> {
-        let limit = limit.min(self.gnu_len());
-        if from >= limit || self.newlines == 0 || self.is_expanded_raw() {
-            return None;
-        }
-        memchr::memchr(b'\n', &self.raw_slice()[from..limit]).map(|i| from + i)
-    }
-
-    pub(crate) fn newline_before_local(&self, lo: usize, hi: usize) -> Option<usize> {
-        let hi = hi.min(self.gnu_len());
-        if lo >= hi || self.newlines == 0 || self.is_expanded_raw() {
-            return None;
-        }
-        memchr::memrchr(b'\n', &self.raw_slice()[lo..hi]).map(|i| lo + i)
+        newline.map_or(self.gnu_len(), |raw| self.gnu_offset(raw) + 1)
     }
 
     pub(crate) fn char_at(&self, local: usize) -> Option<(u32, usize)> {
@@ -441,28 +478,13 @@ impl Chunk {
             out.extend_from_slice(&self.raw_slice()[start..end]);
             return;
         }
-        let (mut idx, start_boundary) = self.raw_multibyte_pos(start);
-        let mut gnu = start;
-        let bytes = self.raw_slice();
-        if !start_boundary {
-            out.push(0x80 | (bytes[idx] & 0x3F));
-            gnu += 1;
-            idx += 1;
-        }
-        while gnu < end && idx < bytes.len() {
-            let b = bytes[idx];
-            if b < 0x80 {
-                out.push(b);
-                gnu += 1;
-            } else {
-                out.push(0xC0 | ((b >> 6) & 1));
-                gnu += 1;
-                if gnu < end {
-                    out.push(0x80 | (b & 0x3F));
-                    gnu += 1;
-                }
-            }
-            idx += 1;
+        let (idx, boundary) = self.raw_multibyte_pos(start);
+        let bytes = &self.raw_slice()[idx..];
+        if boundary {
+            append_expanded(bytes, end - start, out);
+        } else {
+            out.push(0x80 | (bytes[0] & 0x3F));
+            append_expanded(&bytes[1..], end - start - 1, out);
         }
     }
 
@@ -516,8 +538,8 @@ impl Chunk {
 
     fn part(&self, range: Range<usize>, chars: usize, newlines: usize, high_bytes: usize, skipped: usize) -> Self {
         let enc = match self.enc {
-            Encoding::Raw { .. } if high_bytes == 0 => Encoding::Internal { utf8: true },
-            other => other,
+            Encoding::Raw { multibyte } => Encoding::raw(multibyte, high_bytes),
+            other @ Encoding::Internal { .. } => other,
         };
         let keep = range.len() > BLOCK_BYTES
             && !matches!(enc, Encoding::Raw { multibyte: false })
@@ -545,18 +567,7 @@ impl Summarized for Chunk {
 
 impl Item for Chunk {
     fn summary(&self) -> TextSummary {
-        TextSummary {
-            bytes: self.gnu_len(),
-            chars: self.chars,
-            newlines: self.newlines,
-            non_ascii: match self.enc {
-                Encoding::Internal { utf8: true } => self.chars != self.raw_len(),
-                Encoding::Internal { utf8: false } => true,
-                Encoding::Raw { .. } => self.high_bytes > 0,
-            },
-            has_raw: matches!(self.enc, Encoding::Internal { utf8: false })
-                || (matches!(self.enc, Encoding::Raw { .. }) && self.high_bytes > 0),
-        }
+        self.enc.summary(self.raw_len(), self.chars, self.newlines, self.high_bytes)
     }
 
     fn fix_summary(

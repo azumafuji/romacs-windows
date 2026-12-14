@@ -143,8 +143,84 @@ fn raw_cursor_walks_both_directions_through_chunk_seams() {
 #[test]
 fn utf8_index_splits_inside_a_block_containing_continuations() {
     let original = "aé日😀".repeat(CHUNK_BYTES / 5);
-    let text = Text::new(&Piece::from_string(original.clone()), true);
+    // The UTF-8 run starts one physical byte into the backing allocation.
+    let mixed = [b"\xff".as_slice(), original.as_bytes()].concat();
+    let text = Text::new(&Piece::from_bytes(mixed, true), true);
     let end = original.len() - 547;
-    let piece = text.piece(473..end).expect("character boundaries");
+    let piece = text.piece(2 + 473..2 + end).expect("character boundaries");
     check_positions(&Text::new(&piece, true), &original.as_bytes()[473..end]);
+}
+
+#[test]
+fn raw_newlines_obey_gnu_byte_limits_even_inside_a_pair() {
+    let chunks = [
+        b"a\xff\n".to_vec(),
+        b"\x80\xff".to_vec(),
+        b"\n\xff\nz".to_vec(),
+    ];
+    let text = Text::new(&Piece::from_raw_chunks(chunks, true), true);
+    let bytes = b"a\xc1\xbf\n\xc0\x80\xc1\xbf\n\xc1\xbf\nz";
+    let mut cursor = text.cursor();
+    for lo in 0..=bytes.len() {
+        for hi in lo..=bytes.len() {
+            let first = bytes[lo..hi]
+                .iter()
+                .position(|&b| b == b'\n')
+                .map(|i| lo + i);
+            let last = bytes[lo..hi]
+                .iter()
+                .rposition(|&b| b == b'\n')
+                .map(|i| lo + i);
+            assert_eq!(text.newline_after(lo, hi), first);
+            assert_eq!(cursor.newline_after(lo, hi), first);
+            assert_eq!(text.newline_before(hi, lo), last);
+            assert_eq!(cursor.newline_before(hi, lo), last);
+            assert_eq!(text.bytes(lo..hi).as_ref(), &bytes[lo..hi]);
+        }
+    }
+}
+
+#[test]
+fn insertion_keeps_the_typing_reserve_separate_from_paste_capacity() {
+    for (piece, capacity) in [
+        (Piece::plain("x"), 256),
+        (Piece::from_raw(vec![0x80; 33], true), 33),
+    ] {
+        let mut b: Buffer<V> = Buffer::new(&Piece::default(), true);
+        let mut place = b.whole();
+        let op = b.insert_op(piece, None, None, &place);
+        b.apply(op, &mut place).expect("inserted");
+        assert_eq!(b.text().to_piece().storage_bytes(true), capacity);
+    }
+}
+
+#[test]
+fn cross_mode_property_lengths_follow_characters_across_chunks() {
+    let count = CHUNK_BYTES + 1;
+    let narrow = [CHUNK_BYTES / 2, 1, CHUNK_BYTES / 2];
+    let wide = narrow.map(|n| n * 2);
+    let unicode = Piece::from_string("é".repeat(count));
+    let octets = Piece::from_raw(vec![0xE9; count], false);
+    for (piece, mode, old, new, code) in [
+        (unicode, false, wide, narrow, 0xE9),
+        (octets, true, narrow, wide, 0x3F_FFE9),
+    ] {
+        let buffer: Buffer<V> = Buffer::new(&Piece::default(), mode);
+        let props = old
+            .into_iter()
+            .map(|n| (n, romacs_store::PropSet::default()))
+            .collect();
+        let op = buffer.insert_op(piece, Some(props), None, &buffer.whole());
+        let Op::Insert(ins) = op else {
+            panic!("expected insert")
+        };
+        assert!(ins.props.iter().map(|(len, _)| *len).eq(new));
+        let text = Text::new(&ins.piece, mode);
+        assert_eq!(text.len_chars(), count);
+        assert!(
+            text.chars(0..text.len_bytes())
+                .expect("whole")
+                .all(|c| c == code)
+        );
+    }
 }
