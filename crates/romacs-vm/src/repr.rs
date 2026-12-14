@@ -2,6 +2,13 @@
 //! redirects, and cohesive non-root VM state clusters.
 use crate::{Vm, brand, forwarded, handle};
 
+/// A machine word as a 32-bit field, including sign-extended values.
+/// Use only for formats that discard the upper bits.
+#[expect(clippy::cast_possible_truncation, reason = "the field stores exactly the low word")]
+pub(crate) fn low_word(word: u64) -> u32 {
+    word as u32
+}
+
 pub(crate) type NameMap<K, V> = std::collections::HashMap<K, V, NameState>;
 pub(crate) type NameSet<K> = std::collections::HashSet<K, NameState>;
 
@@ -448,6 +455,13 @@ mod object_index_tests {
 #[cfg(test)]
 mod tests {
     use super::Value;
+
+    #[test]
+    fn low_word_retains_sign_extended_and_wrapped_fields() {
+        assert_eq!(super::low_word(u64::MAX), u32::MAX);
+        assert_eq!(super::low_word(0x0000_0001_0000_0000), 0);
+        assert_eq!(super::low_word(0xffff_ffff_e0e0_4123), 0xe0e0_4123);
+    }
 
     #[test]
     fn integer_accepts_counts_and_rejects_overflow_before_sign_conversion() {

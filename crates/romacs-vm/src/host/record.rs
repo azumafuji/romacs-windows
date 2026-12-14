@@ -700,9 +700,9 @@ fn ask_user_db(key: &Json) -> Option<()> {
     if let Some(list) = key.as_str() {
         match list { "users" => { process::account_names(false); } "groups" => { process::account_names(true); } _ => return None }
     } else if let Some(uid) = key["uid"].as_u64() {
-        let _ = process::user_by_uid(super::low_word(uid), 1 << 16);
+        let _ = process::user_by_uid(crate::repr::low_word(uid), 1 << 16);
     } else if let Some(gid) = key["gid"].as_u64() {
-        let _ = process::group_by_gid(super::low_word(gid), 1 << 16);
+        let _ = process::group_by_gid(crate::repr::low_word(gid), 1 << 16);
     } else if key.get("group").is_some() {
         let _ = process::group_by_name(&std::ffi::CString::new(decoded(&key["group"])?).ok()?, 1 << 16);
     } else {

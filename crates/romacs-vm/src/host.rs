@@ -121,10 +121,3 @@ fn os(error: rustix::io::Errno) -> io::Error {
 fn bytes(path: &Path) -> String {
     String::from_utf8_lossy(path.as_os_str().as_bytes()).into_owned()
 }
-
-/// Linux filesystem magic and replayed account IDs keep the low 32 bits
-/// of the host or recorded word, including sign-extended magic numbers.
-#[expect(clippy::cast_possible_truncation, reason = "the low word is the host fact's 32-bit representation")]
-fn low_word(word: u64) -> u32 {
-    word as u32
-}

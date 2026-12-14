@@ -590,7 +590,7 @@ pub fn filesystem_type(path: &Path) -> io::Result<u32> {
     let result = crate::host_calls::counted("fs-type", || {
         let name = path_c_string(path)?;
         let stat = rustix::fs::statfs(&*name).map_err(os)?;
-        Ok(super::low_word(stat.f_type.cast_unsigned()))
+        Ok(crate::repr::low_word(stat.f_type.cast_unsigned()))
     });
     if building() {
         probed("fs-type", path, result.as_ref().map_or_else(errno, |t| json!(t)));
