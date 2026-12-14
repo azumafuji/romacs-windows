@@ -16,6 +16,9 @@ use super::store::set_blocking;
 use super::sys;
 
 /// FD nonblocking: a worker's inherited control socket.
+///
+/// # Errors
+/// Returns the `fcntl` error reading or updating the descriptor status flags.
 // HOST(escape): changes a descriptor's flags: no inverse (the closing rule)
 pub fn set_nonblocking(fd: BorrowedFd<'_>) -> io::Result<()> {
     set_blocking(fd, false)
@@ -24,6 +27,10 @@ pub fn set_nonblocking(fd: BorrowedFd<'_>) -> io::Result<()> {
 /// A connected pair of close-on-exec, nonblocking `SOCK_SEQPACKET` sockets:
 /// one packet per `send_packet`, received whole or not at all; a full
 /// buffer makes a send fail with `WouldBlock` rather than wait.
+///
+/// # Errors
+/// A world build returns `EPERM`. Otherwise returns the error creating the
+/// socket pair.
 // HOST(acquisition): a pipe, socket pair, eventfd or pty: a descriptor made
 pub fn socketpair() -> io::Result<(OwnedFd, OwnedFd)> {
     use rustix::net::{AddressFamily, SocketFlags, SocketType};
@@ -31,8 +38,11 @@ pub fn socketpair() -> io::Result<(OwnedFd, OwnedFd)> {
     rustix::net::socketpair(AddressFamily::UNIX, SocketType::SEQPACKET, SocketFlags::CLOEXEC | SocketFlags::NONBLOCK, None).map_err(os)
 }
 
-/// BYTES as one packet on SOCKET, with FD passed beside it (`SCM_RIGHTS`);
-/// `WouldBlock` when the peer's buffer is full (a bounded queue).
+/// Send BYTES as one packet on SOCKET, passing FD with `SCM_RIGHTS` when present.
+///
+/// # Errors
+/// A world build returns `EPERM`. Propagates `sendmsg` errors after retrying
+/// interruptions, including `WouldBlock` on a full queue.
 // HOST(escape): a packet to an isolate worker: a send
 pub fn send_packet(socket: BorrowedFd<'_>, bytes: &[u8], fd: Option<BorrowedFd<'_>>) -> io::Result<()> {
     gate(|| "sendmsg".into())?;
@@ -60,6 +70,10 @@ fn sendmsg_packet(socket: BorrowedFd<'_>, bytes: &[u8], fd: Option<BorrowedFd<'_
 /// One packet from SOCKET, up to CAPACITY bytes, with the descriptors passed
 /// beside it (close-on-exec); None once the peer has closed. A packet the
 /// buffer cannot hold whole is an error, never a prefix.
+///
+/// # Errors
+/// Returns `InvalidData` for a truncated payload or propagates `recvmsg`
+/// errors, including `WouldBlock` on an empty nonblocking socket.
 // HOST(block): one packet, consumed; an inherited socket whose O_NONBLOCK could not be set can wait
 // (rule 2); on socketpair's nonblocking sockets it never does: a take. SCM_RIGHTS fds are part of it
 pub fn recv_packet(socket: BorrowedFd<'_>, capacity: usize) -> io::Result<Option<(Vec<u8>, Vec<OwnedFd>)>> {
@@ -94,6 +108,10 @@ const PIDFD_SIGNAL_PROCESS_GROUP: libc::c_uint = 1 << 2;
 /// process group (Linux 6.9 and later; `EINVAL` before). A pidfd names one
 /// process for good, so this never reaches a reused pid: a reaped process
 /// gives `ESRCH`, while its group, still alive without it, is signalled.
+///
+/// # Errors
+/// A world build returns `EPERM`. Otherwise propagates the kernel error for
+/// PIDFD, SIGNAL and the requested target.
 // HOST(escape): a signal to a process
 pub fn pidfd_send_signal(pidfd: BorrowedFd<'_>, signal: i32, group: bool) -> io::Result<()> {
     gate(|| format!("pidfd signal {signal}"))?;
@@ -102,6 +120,10 @@ pub fn pidfd_send_signal(pidfd: BorrowedFd<'_>, signal: i32, group: bool) -> io:
 
 /// `prctl(PR_SET_PDEATHSIG)`: SIGNAL once the thread that made this process
 /// exits. The caller checks `parent_pid` after, for a parent gone before.
+///
+/// # Errors
+/// A world build returns `EPERM`. An unknown signal gives `EINVAL`. Otherwise
+/// propagates the `prctl` error.
 // HOST(escape): sets the kernel's death signal: a process attribute the host keeps
 pub fn set_parent_death_signal(signal: i32) -> io::Result<()> {
     gate(|| "pdeathsig".into())?;
@@ -110,9 +132,10 @@ pub fn set_parent_death_signal(signal: i32) -> io::Result<()> {
 }
 
 // HOST(pure): a process, user or system query
+#[must_use]
 pub fn parent_pid() -> i32 {
     if building() {
-        p_read(Fact::Pid, "ppid".into());
+        p_read(Fact::Pid, "ppid");
         return 0;
     }
     crate::host_calls::counted("ppid", || std::os::unix::process::parent_id().cast_signed())
@@ -170,6 +193,9 @@ pub fn drain_isolate_wake() {
 /// For `romacs--test-block` alone (`prims/block_test_hooks.rs`): write the
 /// file READY, then sleep SECONDS polling nothing, std's sleep retrying a
 /// signal's EINTR, so no signal ends the wait. Test builds only.
+///
+/// # Errors
+/// Returns the error writing READY before any sleep.
 // HOST(acquisition): the test hook that blocks, but first makes the file READY (acquisition comes first)
 #[cfg(any(test, feature = "test-hooks"))]
 pub fn test_block(ready: &Path, seconds: u64) -> io::Result<()> {
@@ -186,6 +212,11 @@ pub fn limit_termination(seconds: u32) {
     TERMINATE_LIMIT.store(seconds, Ordering::SeqCst);
 }
 
+/// Install worker interrupt and termination handlers with a shared wake pipe.
+///
+/// # Errors
+/// A world build returns `EPERM`. Otherwise returns errors creating the pipe or
+/// installing a handler. Earlier installations remain in effect.
 // HOST(acquisition): installs the SIGUSR1 and SIGTERM handlers and makes the wake pipe
 pub fn catch_isolate_signals() -> io::Result<()> {
     if WAKE_READ.load(Ordering::SeqCst) < 0 {
@@ -275,6 +306,11 @@ pub fn take_user_signals(mask: u8) -> bool {
     }).count() != 0
 }
 
+/// Receive SIGUSR2 and SIGUSR1 as pending input events.
+///
+/// # Errors
+/// Propagates the first handler installation error. A handler installed earlier
+/// in the loop stays in effect.
 // HOST(acquisition): installs the SIGUSR1 and SIGUSR2 handlers
 pub fn catch_user_signals() -> io::Result<()> {
     for (signal, _) in USER_SIGNAL_EVENTS {
@@ -321,6 +357,10 @@ pub fn take_terminate_quit() -> bool {
 /// Its pid; the caller reaps.
 /// Spawned, never forked, as a world builder is (`World::start_builder`):
 /// no `pre_exec`, so no driver's atfork handler runs.
+///
+/// # Errors
+/// A world build returns `EPERM`. Otherwise propagates errors starting the
+/// worker with its control socket.
 // HOST(acquisition): starts a child process (a spawn)
 pub fn spawn_isolate(program: &Path, args: &[OsString], socket: OwnedFd) -> io::Result<i32> {
     let mut command = command(program)?;
@@ -342,6 +382,10 @@ static FORKED: AtomicBool = AtomicBool::new(false);
 
 /// The threads of this process other than its main thread and the
 /// caller (/proc/self/task): those a fork from the caller would lose.
+///
+/// # Errors
+/// Returns directory or entry errors from `/proc/self/task`, or a parse error
+/// for a nonnumeric thread ID.
 // HOST(pure): reads /proc/self/task
 pub fn other_threads() -> io::Result<Vec<i32>> {
     let (main, caller) = (std::process::id().cast_signed(), rustix::thread::gettid().as_raw_nonzero().get());
@@ -357,6 +401,10 @@ pub fn other_threads() -> io::Result<Vec<i32>> {
 /// caller and its parked main thread exists (`other_threads`): 0 in the child, whose one
 /// thread is the caller, else the child's pid. The child resets what is
 /// its own with `forked_child_reset`.
+///
+/// # Errors
+/// A world build returns `EPERM`. A failed `fork` returns its error after
+/// restoring the signal mask.
 // HOST(acquisition): starts a child process (a spawn)
 pub fn fork_isolate() -> io::Result<i32> {
     // Every signal is blocked across the fork: the parent puts its mask back
@@ -425,6 +473,11 @@ pub fn forked_child() -> bool {
 /// yet, a wake pipe of its own (the zygote's would wake both), SIGTERM
 /// once the zygote is gone (fork clears it), and its own instruction
 /// counter (the inherited one counts the zygote's thread).
+///
+/// # Errors
+/// Returns the first error setting the process name, wake pipe, handlers or
+/// parent death signal, or an error if ZYGOTE is gone. The saved signal mask is
+/// restored on every return.
 // HOST(acquisition): in a forked child: its own wake pipe and handlers, then its name and death signal
 pub fn forked_child_reset(zygote: i32) -> io::Result<()> {
     // What was sent the child since the fork is its own: delivered once the
@@ -455,6 +508,7 @@ pub fn forked_child_reset(zygote: i32) -> io::Result<()> {
 
 /// The calling thread's id.
 // HOST(pure): a process, user or system query
+#[must_use]
 pub fn thread_id() -> i32 {
     crate::host_calls::counted("tid", || rustix::thread::gettid().as_raw_nonzero().get())
 }
@@ -462,6 +516,7 @@ pub fn thread_id() -> i32 {
 /// The processors thread TID may run on: how many, and a digest of which;
 /// None once it is gone.
 // HOST(pure): a process, user or system query
+#[must_use]
 pub fn thread_affinity(tid: i32) -> Option<(u32, u64)> {
     use std::hash::{Hash, Hasher};
     let cpus = rustix::thread::sched_getaffinity(rustix::process::Pid::from_raw(tid)).ok()?;
@@ -477,6 +532,7 @@ pub fn thread_affinity(tid: i32) -> Option<(u32, u64)> {
 /// PID's proportional set size, in kilobytes (`/proc/PID/smaps_rollup`);
 /// None once it is gone.
 // HOST(pure): a process, user or system query
+#[must_use]
 pub fn process_pss(pid: i32) -> Option<u64> {
     let rollup = std::fs::read_to_string(format!("/proc/{pid}/smaps_rollup")).ok()?;
     rollup.lines().find_map(|line| line.strip_prefix("Pss:")?.split_whitespace().next()?.parse().ok())
@@ -486,20 +542,27 @@ pub fn process_pss(pid: i32) -> Option<u64> {
 /// write end closes unwritten (false); a termination ends the wait too.
 // HOST(escape): waits for the gate's byte, then closes its read end, which a later write sees as
 // EPIPE (rule 1: escape first)
+#[must_use]
 pub fn await_gate(gate: OwnedFd) -> bool {
     let mut byte = [0u8];
-    loop {
+    let opened = loop {
         match rustix::io::read(&gate, &mut byte) {
-            Ok(1) => return true,
+            Ok(1) => break true,
             Err(rustix::io::Errno::INTR) if !terminate_pending() => {}
-            _ => return false,
+            _ => break false,
         }
-    }
+    };
+    drop(gate);
+    opened
 }
 
 /// Open GATE, the write end `await_gate` waits on: one byte, then closed.
+///
+/// # Errors
+/// A world build returns `EPERM`. Otherwise propagates the write error,
+/// including a closed reader. Either way the write end closes.
 // HOST(escape): writes the gate's byte, waking the process that waits
 pub fn open_gate(gate: OwnedFd) -> io::Result<()> {
     self::gate(|| "gate".into())?;
-    rustix::io::write(&gate, &[1u8]).map(drop).map_err(os)
+    rustix::io::write(gate, &[1u8]).map(drop).map_err(os)
 }
