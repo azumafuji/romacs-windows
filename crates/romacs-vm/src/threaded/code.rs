@@ -8,8 +8,8 @@
 //! through `cold`, and changed only through the methods here, which touch
 //! no operand.
 //!
-//! Validation alone writes an instruction's hot half (`threaded_inst.rs`)
-//! and installs its handler (`threaded_audited.rs` I3): it writes the
+//! Validation alone writes an instruction's hot half (`threaded/inst.rs`)
+//! and installs its handler (`threaded/audited.rs` I3): it writes the
 //! operands the handler reads from the operation it checked, and refuses a
 //! lowering that chose a typed kernel. It also notes whether any
 //! instruction touches the `&rest` register (`Code::reads_rest`).

@@ -7,7 +7,7 @@ prove memory safety, semantics, or behavior on another target architecture.
 
 Every function of the engine's module tree is a handler here, nested modules
 included: the typed handlers' entries are `threaded::audited::t_*`, each the
-aligned wrapper around an inlined body (threaded_hot.rs), whose dispatch must
+aligned wrapper around an inlined body (threaded/hot.rs), whose dispatch must
 stay a jump.
 """
 import argparse

@@ -505,11 +505,7 @@ pub(super) fn deferred(e: &mut Engine<'_>, function: usize) -> Option<usize> {
     match result {
         Ok(live) => Some(live),
         Err(error) => {
-            if let Some(escape) = e.vm.mutator.propagated_escape.take() {
-                e.escape = Some(escape);
-                e.escape_hooked = std::mem::take(&mut e.vm.mutator.propagated_escape_hooked);
-                e.failed_eval_depth = e.vm.mutator.propagated_eval_depth.take();
-            } else {
+            if !e.take_propagated_escape() {
                 match e.vm.literal(&Form::String(error)) {
                     Ok(message) => { raise(e, "error", &[message]); }
                     Err(error) => e.error = Some(error),
@@ -689,7 +685,6 @@ pub(crate) mod test_requests {
     }
 }
 
-#[path = "threaded_load.rs"]
 mod load;
 pub(super) use load::{autoload_step, resume_load, start_load};
 
@@ -697,11 +692,8 @@ pub(super) use load::{autoload_step, resume_load, start_load};
 /// or compiler diagnostic without an escape follows the primitive's
 /// normal condition mapping.
 pub(super) fn loader_error(e: &mut Engine<'_>, p: Primitive, start: usize, argc: usize, error: String) {
-    if let Some(escape) = e.vm.mutator.propagated_escape.take() {
-        e.escape = Some(escape);
-        e.escape_hooked = std::mem::take(&mut e.vm.mutator.propagated_escape_hooked);
-        e.failed_eval_depth = e.vm.mutator.propagated_eval_depth.take();
-    } else if error == "native stack exhausted while compiling Lisp" {
+    if e.take_propagated_escape() { return; }
+    if error == "native stack exhausted while compiling Lisp" {
         native_stack_failure(e, &error);
     } else {
         if let Some((condition, data)) = e.vm.primitive_condition(p, start, argc, &error) {

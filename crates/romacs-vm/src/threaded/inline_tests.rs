@@ -1,5 +1,6 @@
 //! Speculative inlining must be observable only as eliminated call machinery.
 use super::*;
+use super::program::inline_body;
 
 fn text(vm: &mut Vm, source: &str) -> String {
     let value = vm.eval_source_raw(source).unwrap();

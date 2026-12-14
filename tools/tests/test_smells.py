@@ -131,12 +131,12 @@ fn after() { let _ = Vm::new(); }
         self.assertEqual(smells.vm_replacements(src), [11])
 
     def test_the_engines_modules_are_its_own_files_less_tests(self):
-        engine = [n for n in ('crates/romacs-vm/src/threaded.rs', 'crates/romacs-vm/src/threaded_hot.rs',
-                              'crates/romacs-vm/src/traversal.rs', 'crates/romacs-vm/src/threaded_reader_gc_tests.rs',
+        engine = [n for n in ('crates/romacs-vm/src/threaded.rs', 'crates/romacs-vm/src/threaded/hot.rs',
+                              'crates/romacs-vm/src/threaded/lend/load.rs', 'crates/romacs-vm/src/threaded/reader_gc_tests.rs',
                               'crates/romacs-vm/src/gc.rs', 'crates/romacs-vm/src/prims/threaded.rs')
                   if smells.ENGINE.fullmatch(n) and not smells.TEST_FILE.search(n)]
-        self.assertEqual(engine, ['crates/romacs-vm/src/threaded.rs', 'crates/romacs-vm/src/threaded_hot.rs',
-                                  'crates/romacs-vm/src/traversal.rs'])
+        self.assertEqual(engine, ['crates/romacs-vm/src/threaded.rs', 'crates/romacs-vm/src/threaded/hot.rs',
+                                  'crates/romacs-vm/src/threaded/lend/load.rs'])
 
 
 class LintCensusTest(unittest.TestCase):
