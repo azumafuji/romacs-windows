@@ -69,7 +69,7 @@ impl FrameCompositor {
     pub(super) fn new(glyph_atlas: Option<WgpuGlyphAtlas>) -> Self {
         Self {
             current_frame: None,
-            text_animations: Default::default(),
+            text_animations: super::text_animations::TextAnimations::default(),
             face_transitions: super::face_transitions::FaceTransitions::default(),
             current_scene_generation: 0,
             child_frames: ChildFrameManager::new(),

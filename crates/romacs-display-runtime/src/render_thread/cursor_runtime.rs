@@ -1,74 +1,29 @@
+use romacs_display_protocol::px;
 use super::frame_windows::GuiFrameWindowState;
 use super::{ImeCursorArea, RenderApp};
 use crate::render_thread::cursor::CursorTarget;
 
 impl RenderApp {
-    fn ime_cursor_area_for_window_target(
+    pub(super) fn ime_cursor_area_for_window_target(
         window_state: &GuiFrameWindowState,
         target: &CursorTarget,
     ) -> ImeCursorArea {
-        let (ime_off_x, ime_off_y) = if target.frame_id != window_state.render.emacs_frame_id {
-            window_state
-                .render
-                .compositor
-                .child_frames
-                .frames
-                .get(&target.frame_id)
-                .map(|e| (f64::from(e.abs_x), f64::from(e.abs_y)))
-                .unwrap_or((0.0, 0.0))
-        } else {
-            (0.0, 0.0)
-        };
-
-        let scale_factor = window_state.scale_factor();
-        let (x, y) = window_state
-            .render
-            .surface_point_from_frame(
-                target.x + ime_off_x as f32,
-                target.y + target.height + ime_off_y as f32,
-            )
-            .unwrap_or((
-                target.x + ime_off_x as f32,
-                target.y + target.height + ime_off_y as f32,
-            ));
-
+        let render = &window_state.render;
+        let (dx, dy) = render.compositor.child_frames.ime_offset(render.emacs_frame_id, target.frame_id);
+        let point = (target.x + dx, target.y + target.height + dy);
+        let (x, y) = render.surface_point_from_frame(point.0, point.1).unwrap_or(point);
+        let scale = window_state.scale_factor();
+        let position = |v| px::position((f64::from(v) * scale).round());
+        let extent = |v| px::extent64((f64::from(v) * scale).max(1.0).round());
         ImeCursorArea {
-            x: (f64::from(x) * scale_factor).round() as i32,
-            y: (f64::from(y) * scale_factor).round() as i32,
-            width: ((f64::from(target.cell) * scale_factor).max(1.0)).round() as u32,
-            height: ((f64::from(target.height) * scale_factor).max(1.0)).round() as u32,
+            x: position(x),
+            y: position(y),
+            width: extent(target.cell),
+            height: extent(target.height),
         }
     }
 
-    /// Compute physical IME cursor rectangle for the current cursor target.
-    pub(super) fn ime_cursor_area_for_target(&self, target: &CursorTarget) -> ImeCursorArea {
-        Self::ime_cursor_area_for_window_target(
-            self.frame_windows.primary_window().expect("primary frame"),
-            target,
-        )
-    }
-
-    /// Update IME cursor area only when IME is active and the rectangle changed.
-    pub(super) fn update_ime_cursor_area_if_needed(&mut self, target: &CursorTarget) {
-        if !self
-            .frame_windows
-            .primary_window()
-            .is_some_and(super::frame_windows::GuiFrameWindowState::ime_enabled)
-            && !self
-                .frame_windows
-                .primary_window()
-                .is_some_and(|ws| ws.render.has_ime_preedit())
-        {
-            return;
-        }
-        let area = self.ime_cursor_area_for_target(target);
-        let Some(window_state) = self.frame_windows.primary_window_mut() else {
-            return;
-        };
-        window_state.update_ime_cursor_area(area);
-    }
-
-    /// Update a secondary frame window's IME cursor area when composition is active.
+    /// Update a frame window's IME cursor area when composition is active.
     pub(super) fn update_frame_window_ime_cursor_area_if_needed(
         window_state: &mut GuiFrameWindowState,
         target: &CursorTarget,

@@ -1,3 +1,4 @@
+use romacs_display_protocol::{Px, px};
 use super::*;
 use romacs_display_protocol::TransportModifierBit;
 use romacs_display_protocol::frame_glyphs::FrameGlyphBuffer;
@@ -20,16 +21,10 @@ fn make_test_app_with_input(
 ) -> (RenderApp, crate::thread_comm::EmacsComms) {
 
     use crate::thread_comm::ThreadComms;
-
     let comms = ThreadComms::new();
     let (emacs, render) = comms.split();
 
-    let mut app = RenderApp::new(
-        render,
-        width,
-        height,
-        "test".to_string()
-    );
+    let mut app = RenderApp::new(render, width, height, "test".to_string());
     {
         let primary = app.frame_windows.primary_window_mut().unwrap();
         if let FrameLifecycle::Pending {
@@ -42,7 +37,7 @@ fn make_test_app_with_input(
             romacs_display_protocol::SurfaceState::from_device_size(
                 width,
                 height,
-                romacs_display_protocol::DeviceScale::new(scale_factor as f32).unwrap(),
+                romacs_display_protocol::DeviceScale::new(px::narrow(scale_factor)).unwrap(),
             )
             .unwrap(),
         );
@@ -183,7 +178,7 @@ fn continuous_x11_scroll_reaches_pixel_delivery_at_fractional_and_whole_units() 
             .expect("XI2 motion must reach the pixel command path");
         let crate::thread_comm::InputEvent::Tracked { event, .. } = event else { panic!("a wheel event carries its arrival: {event:?}") };
         assert!(
-            matches!(*event, crate::thread_comm::InputEvent::PositionedPointer(crate::thread_comm::PositionedPointerInput { action: crate::thread_comm::PointerAction::Scroll { delta: crate::thread_comm::ScrollDelta::Pixels {x:0.0, y}, .. }, .. }) if y == -pixels)
+            matches!(*event, crate::thread_comm::InputEvent::PositionedPointer(crate::thread_comm::PositionedPointerInput { action: crate::thread_comm::PointerAction::Scroll { delta: crate::thread_comm::ScrollDelta::Pixels {x:0.0, y}, .. }, .. }) if Px(y) == Px(-pixels))
         );
     }
 }
@@ -235,7 +230,8 @@ fn nested_child_ime_cursor_area_uses_presented_root_relative_placement() {
     set_test_frame_placement(&mut nested, 0x51, 0x50, 15.0, 12.0, 2);
     assert!(render.update_child_frame(nested));
 
-    let area = app.ime_cursor_area_for_target(&crate::render_thread::cursor::CursorTarget::new(9, (7.0, 9.0, 8.0, 16.0), 0x51));
+    let target = crate::render_thread::cursor::CursorTarget::new(9, (7.0, 9.0, 8.0, 16.0), 0x51);
+    let area = RenderApp::ime_cursor_area_for_window_target(app.frame_windows.primary_window().unwrap(), &target);
 
     assert_eq!(
         area,

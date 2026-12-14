@@ -1,4 +1,5 @@
 use super::*;
+use romacs_display_protocol::Px;
 use winit::dpi::PhysicalPosition;
 
 fn target() -> ScrollTarget {
@@ -21,12 +22,12 @@ fn native_pixels_are_scaled_once_and_tiny_motion_is_conserved() {
             target(),
             TouchPhase::Moved,
         ) {
-            assert_eq!(x, 0.0);
+            assert_eq!(Px(x), Px(0.0));
             assert!(y >= 1.0);
             sum += y;
         }
     }
-    assert_eq!(sum, 10.0);
+    assert_eq!(Px(sum), Px(10.0));
 }
 
 #[test]
@@ -160,7 +161,7 @@ fn pixel_reversals_conserve_net_displacement() {
             actual += y;
         }
     }
-    assert_eq!(actual, 0.0);
+    assert_eq!(Px(actual), Px(0.0));
 }
 
 #[test]

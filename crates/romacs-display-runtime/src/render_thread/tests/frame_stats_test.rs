@@ -75,3 +75,13 @@ fn a_frame_that_did_not_reach_the_surface_is_not_presented() {
     count_drawn(&capture, SubmissionResult::Submitted);
     assert_eq!(presented(), before + 1);
 }
+
+#[test]
+fn elapsed_ticks_reserve_zero_and_saturate_instead_of_wrapping() {
+    assert_eq!(elapsed_tick(Duration::ZERO), 1);
+    assert_eq!(elapsed_tick(Duration::from_nanos(999)), 1);
+    assert_eq!(elapsed_tick(Duration::from_micros(1)), 2);
+    assert_eq!(elapsed_tick(Duration::from_micros(u64::MAX - 1)), u64::MAX);
+    assert_eq!(elapsed_tick(Duration::from_micros(u64::MAX)), u64::MAX);
+    assert_eq!(elapsed_tick(Duration::MAX), u64::MAX);
+}

@@ -4,7 +4,7 @@ use romacs_display_protocol::frame_glyphs::{
 };
 use crate::render_thread::cursor::CursorTarget;
 use romacs_display_protocol::types::Color;
-use romacs_display_protocol::PresentationId;
+use romacs_display_protocol::{Px, PresentationId};
 
 #[test]
 fn deferred_gui_native_ready_requires_realized_frame() {
@@ -98,17 +98,11 @@ fn child_focus_opacity_invalidates_retained_scene_without_new_payload() {
     assert!(render.compositor.child_frames.update_frame(child));
     controls.focus(0x42, true);
     render.apply_frame_opacity(&controls);
-    assert_eq!(
-        render.compositor.child_frames.frames[&0x43].applied_frame_alpha,
-        0.8
-    );
+    assert_eq!(render.compositor.child_frames.frames[&0x43].applied_frame_alpha.to_bits(), 0.8_f32.to_bits());
     let cached_active_generation = render.compositor.current_scene_generation;
     controls.focus(0x42, false);
     render.apply_frame_opacity(&controls);
-    assert_eq!(
-        render.compositor.child_frames.frames[&0x43].applied_frame_alpha,
-        0.4
-    );
+    assert_eq!(render.compositor.child_frames.frames[&0x43].applied_frame_alpha.to_bits(), 0.4_f32.to_bits());
     assert_ne!(
         render.compositor.current_scene_generation,
         cached_active_generation
@@ -131,10 +125,7 @@ fn child_focus_opacity_invalidates_retained_scene_without_new_payload() {
     );
     controls.focus(0x42, true);
     render.apply_frame_opacity(&controls);
-    assert_eq!(
-        render.compositor.child_frames.frames[&0x43].applied_frame_alpha,
-        0.8
-    );
+    assert_eq!(render.compositor.child_frames.frames[&0x43].applied_frame_alpha.to_bits(), 0.8_f32.to_bits());
     assert_ne!(
         render.compositor.current_scene_generation,
         inactive_generation
@@ -145,10 +136,7 @@ fn child_focus_opacity_invalidates_retained_scene_without_new_payload() {
     render.apply_frame_opacity(&controls);
     controls.focus(0x42, true);
     render.apply_frame_opacity(&controls);
-    assert_eq!(
-        render.compositor.child_frames.frames[&0x43].applied_frame_alpha,
-        0.8
-    );
+    assert_eq!(render.compositor.child_frames.frames[&0x43].applied_frame_alpha.to_bits(), 0.8_f32.to_bits());
     assert_eq!(render.compositor.current_scene_generation, last);
 }
 
@@ -159,18 +147,18 @@ fn gnu_frame_alpha_focus_and_nil_retains_last_native_opacity() {
     controls.accept(0x42, [0.8, 0.4], 0.2);
     controls.focus(0x42, true);
     render.apply_frame_opacity(&controls);
-    assert_eq!(render.applied_frame_alpha, 0.8);
+    assert_eq!(render.applied_frame_alpha.to_bits(), 0.8_f32.to_bits());
     controls.focus(0x42, false);
     render.apply_frame_opacity(&controls);
-    assert_eq!(render.applied_frame_alpha, 0.4);
+    assert_eq!(render.applied_frame_alpha.to_bits(), 0.4_f32.to_bits());
     controls.accept(0x42, [-1.0; 2], 0.2);
     controls.focus(0x42, true);
     render.apply_frame_opacity(&controls);
-    assert_eq!(render.applied_frame_alpha, 0.4);
+    assert_eq!(render.applied_frame_alpha.to_bits(), 0.4_f32.to_bits());
     controls.accept(0x42, [1.0; 2], 0.2);
     controls.focus(0x42, false);
     render.apply_frame_opacity(&controls);
-    assert_eq!(render.applied_frame_alpha, 1.0);
+    assert_eq!(render.applied_frame_alpha.to_bits(), 1.0_f32.to_bits());
 }
 
 fn make_frame(frame_id: u64, parent_id: u64) -> FrameGlyphBuffer {
@@ -204,7 +192,7 @@ fn root_present_mapping_refreshes_on_surface_and_presentation_edges() {
     render.set_current_frame(Some(stale));
     let initial = render.present_mapping().unwrap();
     assert_eq!(initial.presentation(), PresentationId::new(5));
-    assert_eq!(initial.surface_logical_size().width(), 664.0);
+    assert_eq!(Px(initial.surface_logical_size().width()), Px(664.0));
 
     let maximized =
         SurfaceState::from_device_size(3456, 2125, DeviceScale::new(1.75).unwrap()).unwrap();
@@ -212,10 +200,7 @@ fn root_present_mapping_refreshes_on_surface_and_presentation_edges() {
     let stale_on_maximized = render.present_mapping().unwrap();
     assert_eq!(stale_on_maximized.presentation(), PresentationId::new(5));
     assert!((stale_on_maximized.surface_logical_size().width() - 1974.8572).abs() < 0.001);
-    assert_eq!(
-        stale_on_maximized.visible_content_rect().unwrap().width(),
-        664.0
-    );
+    assert_eq!(Px(stale_on_maximized.visible_content_rect().unwrap().width()), Px(664.0));
 
     let mut fresh = FrameGlyphBuffer::with_size(1974.8572, 1214.2858);
     fresh.presentation_id = PresentationId::new(6);
@@ -300,7 +285,7 @@ fn secondary_frame_cursor_target_uses_top_level_frame_identity() {
 
     assert_eq!(target.frame_id, 0x42);
     assert_eq!(target.window_id, 7);
-    assert_eq!(target.x, 10.0);
+    assert_eq!(Px(target.x), Px(10.0));
 }
 
 #[test]

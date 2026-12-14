@@ -201,17 +201,57 @@ impl RenderApp {
             );
             self.lifecycle_flags.about_to_wait_seen = true;
         }
-        if self.lifecycle_flags.is_shutting_down() {
-            self.handle_exiting();
-            event_loop.exit();
+        if self.lifecycle_flags.is_shutting_down() || (self.gpu.is_none() && self.process_startup_commands()) {
+            self.exit_render_loop(event_loop);
             return;
         }
-        if self.gpu.is_none()
-            && self.process_startup_commands() {
-                self.handle_exiting();
-                event_loop.exit();
+        if !self.poll_gpu_startup(event_loop) || !self.recover_gpu_if_needed(event_loop, now) {
+            return;
+        }
+        // A newly seen validation error may have spoiled a frame: draw
+        // every window again from its kept CPU frame.
+        if self.device_lost.take_repaint() {
+            self.frame_windows.mark_top_level_dirty();
+            self.frame_windows
+                .for_each_top_level_window(super::frame_windows::GuiFrameWindowState::request_redraw);
+        }
+        if self.gpu.is_none() {
+            if self.process_startup_commands() {
+                self.exit_render_loop(event_loop);
                 return;
             }
+            event_loop.set_control_flow(self.startup_control_flow());
+            return;
+        }
+        self.service_surfaces(now);
+        self.complete_pending_scale_changes();
+        self.presentation_observer.dispatch_pending();
+        if self.process_commands_with_waker(Some(&event_loop.create_proxy())) {
+            self.exit_render_loop(event_loop);
+            return;
+        }
+        self.realize_pending(event_loop);
+        self.frame_windows.settle_ready();
+        self.refresh_frame_state();
+
+        // Frame ingestion is the ownership edge for image textures. Publish
+        // the newest accepted/queued presentation fence before decode uploads,
+        // explicit retirements, or LRU pressure may physically release them.
+        self.synchronize_image_residency();
+        self.evict_images();
+        self.update_overlay_motion(now);
+
+        self.schedule_frames(event_loop, now);
+    }
+
+    fn exit_render_loop(&mut self, event_loop: &dyn ActiveEventLoop) {
+        self.handle_exiting();
+        event_loop.exit();
+    }
+
+    /// False if startup failed and this pass must stop. A pending result
+    /// still lets the loop service CPU commands.
+    fn poll_gpu_startup(&mut self, event_loop: &dyn ActiveEventLoop) -> bool {
         if let Some(pending) = self.gpu_startup.take() {
             match pending.poll(&event_loop.create_proxy(), &mut self.gpu_workers) {
                 Ok(super::gpu_startup::GpuPoll::Pending(pending)) => {
@@ -223,10 +263,15 @@ impl RenderApp {
                     if !self.comms.keep_alive_without_frames {
                         event_loop.exit();
                     }
-                    return;
+                    return false;
                 }
             }
         }
+        true
+    }
+
+    /// Suspend frame work during retry backoff or a failed recovery.
+    fn recover_gpu_if_needed(&mut self, event_loop: &dyn ActiveEventLoop, now: EventTime) -> bool {
         // Device-loss recovery (SHADER_SURFACES.md: user shader hang → TDR):
         // latched by the wgpu device-lost callback, by a streak of
         // consecutive surface-Lost acquisitions, or by the debug simulation
@@ -234,13 +279,12 @@ impl RenderApp {
         // with it.
         if let Some(at) = self.device_lost.retry_wait(now) {
             event_loop.set_control_flow(ControlFlow::WaitUntil(at.into_instant()));
-            return;
+            return false;
         }
         if self.device_lost.take() {
             if self.process_startup_commands() {
-                self.handle_exiting();
-                event_loop.exit();
-                return;
+                self.exit_render_loop(event_loop);
+                return false;
             }
             let recovered = self.recover_from_device_loss(event_loop);
             // A rebuild can take a while: observe again.
@@ -252,9 +296,8 @@ impl RenderApp {
                 );
                 self.lifecycle_flags
                     .request_shutdown(super::state::RenderShutdownReason::GpuLost);
-                self.handle_exiting();
-                event_loop.exit();
-                return;
+                self.exit_render_loop(event_loop);
+                return false;
             }
             if !recovered {
                 // Retry in a second even if nothing else wakes the loop;
@@ -262,48 +305,13 @@ impl RenderApp {
                 event_loop.set_control_flow(ControlFlow::WaitUntil(
                     now.plus(std::time::Duration::from_secs(1)).into_instant(),
                 ));
-                return;
+                return false;
             }
         }
-        // A newly seen validation error may have spoiled a frame: draw
-        // every window again from its kept CPU frame.
-        if self.device_lost.take_repaint() {
-            self.frame_windows.mark_top_level_dirty();
-            self.frame_windows
-                .for_each_top_level_window(super::frame_windows::GuiFrameWindowState::request_redraw);
-        }
-        if self.gpu.is_none() {
-            if self.process_startup_commands() {
-                self.handle_exiting();
-                event_loop.exit();
-                return;
-            }
-            event_loop.set_control_flow(self.startup_control_flow());
-            return;
-        }
-        self.service_surfaces(now);
-        self.complete_pending_scale_changes();
-        self.presentation_observer.dispatch_pending();
-        if self.process_commands_with_waker(Some(event_loop.create_proxy())) {
-            self.handle_exiting();
-            event_loop.exit();
-            return;
-        }
+        true
+    }
 
-        self.realize_pending(event_loop);
-        self.frame_windows.settle_ready();
-
-        self.refresh_frame_state();
-
-        // Frame ingestion is the ownership edge for image textures. Publish
-        // the newest accepted/queued presentation fence before decode uploads,
-        // explicit retirements, or LRU pressure may physically release them.
-        self.synchronize_image_residency();
-
-        self.evict_images();
-
-        self.update_overlay_motion(now);
-
+    fn schedule_frames(&mut self, event_loop: &dyn ActiveEventLoop, now: EventTime) {
         // Stage 2 of the frame scheduling plan: legacy activity latches are
         // reconciled into the persistent frame coordinator, which owns
         // one-shot redraw requests (coalesced per window) and the loop's
@@ -455,11 +463,6 @@ impl RenderApp {
             Cadence, DemandReason, FrameDemand, Invalidation, NativeWindowId, PacingAction,
         };
 
-        // The coordinator is keyed by the event frame id: 0 for the primary
-        // window before Emacs adopts it, the Emacs frame id afterwards
-        // (matching RedrawRequested dispatch).
-        let legacy_repaint = Invalidation::Repaint;
-
         // Shader-surface signals remain process-wide. Video is
         // presentation-indexed below and never wakes unrelated windows.
         let surfaces_active = self.has_active_shader_surfaces();
@@ -484,64 +487,30 @@ impl RenderApp {
             }
             let max_rate = Self::window_max_rate(window_state);
 
-            // Stage 6: each active animation family (and dirty content)
-            // submits its own typed demand so diagnostics can attribute the
-            // demand, rather than one opaque catch-all.
-            let effect_demands = [(
-                window_state.has_presentable_dirty_content(),
-                DemandReason::Redisplay,
-                max_rate,
-            )];
-            let mut action = PacingAction::Sleep;
-            for (active, reason, rate) in effect_demands {
-                if active {
-                    let a = self.frame_coordinator.submit_demand(
-                        id,
-                        FrameDemand {
-                            invalidation: legacy_repaint,
-                            cadence: Cadence::MaxRate(rate),
-                            reason,
-                        },
-                        now,
-                    );
-                    if a == PacingAction::RequestRedraw {
-                        action = PacingAction::RequestRedraw;
-                    }
-                } else {
-                    self.frame_coordinator.retract(id, reason);
-                }
-            }
-
-            // Shader surfaces may cap their animation rate (`:fps`): when they
-            // are the demand, throttle the compositor cadence to the max of
-            // their caps so an ambient background shader lets the frame idle
-            // instead of pinning it at display refresh (battery).
             let surface_rate = if surfaces_active {
                 let capped = self.shader_surface_demand_rate(u32::from(max_rate.get()));
-                std::num::NonZeroU16::new(capped.min(u32::from(max_rate.get())) as u16)
-                    .unwrap_or(max_rate)
+                // A zero or out-of-range surface limit falls back to the display.
+                u16::try_from(capped).ok().and_then(std::num::NonZeroU16::new)
+                    .map_or(max_rate, |rate| rate.min(max_rate))
             } else {
                 max_rate
             };
-
+            let mut action = PacingAction::Sleep;
             for (active, reason, rate) in [
+                (window_state.has_presentable_dirty_content(), DemandReason::Redisplay, max_rate),
                 (surfaces_active, DemandReason::ShaderSurface, surface_rate),
             ] {
-                if active {
-                    let media_action = self.frame_coordinator.submit_demand(
-                        id,
-                        FrameDemand {
-                            invalidation: legacy_repaint,
-                            cadence: Cadence::MaxRate(rate),
-                            reason,
-                        },
-                        now,
-                    );
-                    if media_action == PacingAction::RequestRedraw {
-                        action = PacingAction::RequestRedraw;
-                    }
-                } else {
+                if !active {
                     self.frame_coordinator.retract(id, reason);
+                    continue;
+                }
+                let demand = FrameDemand {
+                    invalidation: Invalidation::Repaint,
+                    cadence: Cadence::MaxRate(rate),
+                    reason,
+                };
+                if self.frame_coordinator.submit_demand(id, demand, now) == PacingAction::RequestRedraw {
+                    action = PacingAction::RequestRedraw;
                 }
             }
 
@@ -558,13 +527,12 @@ impl RenderApp {
     pub(super) fn display_rate_limit(refresh_rate_millihertz: Option<u32>) -> std::num::NonZeroU16 {
         let hz = refresh_rate_millihertz
             .filter(|millihertz| *millihertz != 0)
-            .map(|millihertz| {
+            .map_or(60, |millihertz| {
                 (u64::from(millihertz) / 1_000)
                     .clamp(1, 240)
                     .try_into()
                     .expect("the display-rate bound fits u16")
-            })
-            .unwrap_or(60);
+            });
         std::num::NonZeroU16::new(hz).expect("the display-rate limit is non-zero")
     }
 

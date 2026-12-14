@@ -298,6 +298,14 @@ impl ChildFrameManager {
         None
     }
 
+    /// The offset shared by the IME preedit panel and platform cursor area.
+    pub(super) fn ime_offset(&self, root: u64, target: u64) -> (f32, f32) {
+        if target == root {
+            return (0.0, 0.0);
+        }
+        self.frames.get(&target).map_or((0.0, 0.0), |entry| (entry.abs_x, entry.abs_y))
+    }
+
     /// Whether there are any child frames.
     #[cfg(test)]
     pub fn is_empty(&self) -> bool {
@@ -309,19 +317,8 @@ impl ChildFrameManager {
         self.render_order.clear();
         self.render_order.extend(self.frames.keys());
         // Sort by z_order ascending (lowest z = rendered first = behind)
-        self.render_order.sort_by(|a, b| {
-            let za = self
-                .frames
-                .get(a)
-                .map(|e| e.z_path.as_slice())
-                .unwrap_or(&[]);
-            let zb = self
-                .frames
-                .get(b)
-                .map(|e| e.z_path.as_slice())
-                .unwrap_or(&[]);
-            za.cmp(zb).then(a.cmp(b))
-        });
+        let z_path = |id: &u64| self.frames.get(id).map_or(&[][..], |entry| entry.z_path.as_slice());
+        self.render_order.sort_by(|a, b| z_path(a).cmp(z_path(b)).then(a.cmp(b)));
     }
 
     fn rebuild_presented_scene(&mut self) {

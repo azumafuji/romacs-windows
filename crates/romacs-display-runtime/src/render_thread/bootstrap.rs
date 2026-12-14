@@ -1,3 +1,4 @@
+use romacs_display_protocol::px;
 use super::startup::{self, InitialWindowSize, RenderLoopError};
 use super::RenderApp;
 use crate::render_thread::frame_windows::{FrameLifecycle, GuiFrameNativeWindowState};
@@ -135,7 +136,7 @@ impl RenderApp {
             pending_width,
             pending_height,
             format,
-            pending_scale_factor as f32,
+            px::narrow(pending_scale_factor),
         );
 
         tracing::info!(

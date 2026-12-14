@@ -1,6 +1,7 @@
 //! The primary window's native side: the winit window and its wgpu surface,
 //! and how text input is enabled on it.
 
+use romacs_display_protocol::px;
 use std::sync::Arc;
 
 use winit::dpi::{PhysicalPosition, PhysicalSize};
@@ -49,7 +50,7 @@ impl GuiFrameNativeWindowState {
         SurfaceState::from_device_size(
             self.width,
             self.height,
-            DeviceScale::new(self.scale_factor as f32).expect("validated native scale"),
+            DeviceScale::new(px::narrow(self.scale_factor)).expect("validated native scale"),
         )
         .expect("validated native surface")
     }
@@ -64,37 +65,20 @@ impl GuiFrameNativeWindowState {
         device: &wgpu::Device,
         instance: &wgpu::Instance,
     ) -> bool {
-        if self.surface.is_none() {
-            return false;
-        }
+        let Some(surface) = self.surface.as_mut() else { return false };
+        let mut replaced = false;
         if self.surface_backend == wgpu::Backend::Gl {
-            let rebuilt = instance
-                .create_surface(self.window.clone())
-                .map_err(|error| {
-                    tracing::warn!("surface rebuild after resize failed: {error:?}");
-                    error
-                });
-            match rebuilt {
-                Ok(surface) => {
-                    self.surface = Some(surface);
-                    self.surface
-                        .as_ref()
-                        .expect("configured surface")
-                        .configure(device, &self.surface_config);
-                    return true;
+            match instance.create_surface(self.window.clone()) {
+                Ok(new) => {
+                    *surface = new;
+                    replaced = true;
                 }
-                Err(_) => {
-                    // Fall through to the in-place reconfigure: a stale-
-                    // geometry surface is still better than losing the
-                    // window's present path entirely.
-                }
+                // A stale surface is better than losing the present path.
+                Err(error) => tracing::warn!("surface rebuild after resize failed: {error:?}"),
             }
         }
-        self.surface
-            .as_ref()
-            .expect("configured surface")
-            .configure(device, &self.surface_config);
-        false
+        surface.configure(device, &self.surface_config);
+        replaced
     }
 }
 
