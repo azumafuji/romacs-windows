@@ -83,6 +83,36 @@ the editor that made it writes one (its first kept state)."
             (should (= (length manifests) 3))))
       (delete-directory root t))))
 
+(ert-deftest romacs-agent-recorded-since-keeps-a-peer-look-made-while-it-waits ()
+  ;; The listing's answer waits.  A look meanwhile that moved the place,
+  ;; or another table, keeps it; the ids are those not loaded once it is
+  ;; answered.
+  (let* ((romacs-agent--sessions (make-hash-table :test #'equal))
+         (romacs-agent--rows-seen (cons romacs-agent--sessions 'start))
+         (asked nil)
+         (romacs-agent-rows-since
+          (lambda (place)
+            (push place asked)
+            (setq romacs-agent--rows-seen (cons romacs-agent--sessions 'peer))
+            (puthash "a" 'loaded romacs-agent--sessions)
+            (cons (list "a" "b" "b") 'waited))))
+    (cl-letf (((symbol-function 'romacs-agent--state-root) (lambda () "/state/")))
+      (should (equal (romacs-agent--recorded-since) '(("/state/b") . t)))
+      (should (equal asked '(start)))
+      (should (eq (car romacs-agent--rows-seen) romacs-agent--sessions))
+      (should (eq (cdr romacs-agent--rows-seen) 'peer))
+      ;; Nothing meanwhile: its own place.
+      (setq romacs-agent-rows-since (lambda (place) (push place asked) (cons (list "c") 'later)))
+      (should (equal (romacs-agent--recorded-since) '(("/state/c") . t)))
+      (should (equal asked '(peer start)))
+      (should (eq (car romacs-agent--rows-seen) romacs-agent--sessions))
+      (should (eq (cdr romacs-agent--rows-seen) 'later))
+      (let ((kept romacs-agent--rows-seen))
+        (setq romacs-agent-rows-since
+              (lambda (_) (setq romacs-agent--sessions (make-hash-table :test #'equal)) (cons (list "d") 'other)))
+        (should (equal (romacs-agent--recorded-since) '(("/state/d") . t)))
+        (should (eq romacs-agent--rows-seen kept))))))
+
 (ert-deftest romacs-agent-know-sessions-new-ones-are-restored-as-such ()
   ;; A session recorded since the restore is known as a restore knows one:
   ;; the restore's hook runs for it; a view finding none new runs nothing.

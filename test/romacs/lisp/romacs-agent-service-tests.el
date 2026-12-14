@@ -720,6 +720,83 @@ itself."
           (should (equal (romacs-agent-service--project-of "/ssh:far:/srv/x") "/ssh:far:/srv/x")))
       (delete-directory root t))))
 
+(ert-deftest romacs-agent-service-catch-up-keeps-a-newer-place ()
+  (let ((romacs-agent-service--peers nil)
+        (romacs-agent-service--store-place nil)
+        (romacs-agent-service--generation "first")
+        (romacs-agent-rows-since #'ignore)
+        (romacs-agent-rows-place (lambda () 'before))
+        (peer #'ignore))
+    (cl-letf (((symbol-function 'romacs-agent-service--refresh)
+               (lambda (whole) (should whole) (funcall peer))))
+      (romacs-agent-service--catch-up)
+      (should (eq romacs-agent-service--store-place 'before))
+      (setq peer (lambda () (setq romacs-agent-service--store-place 'newer)))
+      (romacs-agent-service--catch-up)
+      (should (eq romacs-agent-service--store-place 'newer))
+      (setq romacs-agent-service--store-place nil
+            peer (lambda () (setq romacs-agent-service--generation "next")))
+      (romacs-agent-service--catch-up)
+      (should-not romacs-agent-service--store-place))))
+
+(ert-deftest romacs-agent-service-poll-waiting-scans-once-and-keeps-a-peer-place ()
+  ;; The rows' answer waits.  A poll fired meanwhile scans nothing, and a
+  ;; catch-up's place set meanwhile is kept, the ids still dirty; a
+  ;; service started again meanwhile drops the answer.
+  (romacs-agent-service-tests--with
+    (romacs-agent-service-start socket)
+    (let ((rpc (romacs-agent-rpc-make nil (romacs-agent-service--peer-make))))
+      (romacs-agent-service--watch rpc (romacs-agent-rpc-object))
+      (push rpc romacs-agent-service--peers))
+    (cl-letf (((symbol-function 'romacs-agent-service--refresh-soon) #'ignore))
+      (let* ((asked nil)
+             (romacs-agent-rows-since
+              (lambda (place)
+                (push place asked)
+                (when (eq place 'start)
+                  (romacs-agent-service--poll)
+                  (setq romacs-agent-service--store-place 'caught))
+                (cons (list (symbol-name place)) (intern (format "after-%s" place))))))
+        (setq romacs-agent-service--store-place 'start romacs-agent-service--dirty nil
+              romacs-agent-service--whole-at (float-time))
+        (romacs-agent-service--poll)
+        (should (equal asked '(start)))
+        (should (eq romacs-agent-service--store-place 'caught))
+        (should (equal romacs-agent-service--dirty '("start")))
+        (should-not romacs-agent-service--polling)
+        ;; Nothing meanwhile: its own place.
+        (romacs-agent-service--poll)
+        (should (equal asked '(caught start)))
+        (should (eq romacs-agent-service--store-place 'after-caught))
+        (should (equal romacs-agent-service--dirty '("caught" "start")))
+        ;; A restarted service can ask immediately. Finishing the old
+        ;; poll must neither publish its stale answer nor forget the new one.
+        (setq romacs-agent-rows-since
+              (lambda (place)
+                (push place asked)
+                (if (eq place 'after-caught)
+                    (progn
+                      (setq romacs-agent-service--generation "restarted"
+                            romacs-agent-service--store-place 'fresh)
+                      (romacs-agent-service--poll)
+                      '(("late") . late))
+                  '(("new") . newest))))
+        (romacs-agent-service--poll)
+        (should (equal asked '(fresh after-caught caught start)))
+        (should-not romacs-agent-service--polling)
+        (should (eq romacs-agent-service--store-place 'newest))
+        (should (equal romacs-agent-service--dirty '("new" "caught" "start")))
+        (setq asked nil)
+        (setq romacs-agent-rows-since
+              (lambda (place)
+                (push place asked)
+                (setq romacs-agent-service--generation "again")
+                (cons (list "late") 'late)))
+        (romacs-agent-service--poll)
+        (should (equal asked '(newest)))
+        (should (eq romacs-agent-service--store-place 'newest))
+        (should (equal romacs-agent-service--dirty '("new" "caught" "start")))))))
+
 (ert-deftest romacs-agent-service-runs-its-whole-pass-when-idle ()
   (romacs-agent-service-tests--with
     (romacs-agent-service-start socket)

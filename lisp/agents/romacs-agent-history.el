@@ -224,7 +224,10 @@ nil when its head names no prompt; nil when no transcript has it."
 newest first.  Optional ROWS supplies already-read unloaded session rows
 from `romacs-agent-index-unloaded' to avoid a second manifest scan."
   (when romacs-agent-history--listing
-    (let ((known (make-hash-table :test #'equal)))
+    (let ((known (make-hash-table :test #'equal))
+          ;; Read before the loaded, as its scan may wait.
+          (unloaded (or rows (and (file-directory-p (romacs-agent--state-root))
+                                  (romacs-agent-index-unloaded)))))
       ;; A conversation by its identity: two configuration directories can
       ;; hold the same id.
       (maphash (lambda (_id session)
@@ -234,15 +237,13 @@ from `romacs-agent-index-unloaded' to avoid a second manifest scan."
                  (when-let* ((imported (romacs-agent-imported session))) (puthash (plist-get imported :path) t known)))
                romacs-agent--sessions)
       ;; And unloaded sessions kept on disk, from their manifest row projection.
-      (let ((unloaded (or rows (and (file-directory-p (romacs-agent--state-root))
-                                    (romacs-agent-index-unloaded)))))
-        (dolist (row unloaded)
-          (when-let* ((path (nth 25 row)))
-            (puthash path t known))
-          (when-let* ((native (nth 24 row))
-                      (harness (nth 2 row))
-                      ((and (stringp harness) (not (string-empty-p harness)))))
-            (puthash (romacs-agent--native-key (intern harness) (nth 23 row) native) t known))))
+      (dolist (row unloaded)
+        (when-let* ((path (nth 25 row)))
+          (puthash path t known))
+        (when-let* ((native (nth 24 row))
+                    (harness (nth 2 row))
+                    ((and (stringp harness) (not (string-empty-p harness)))))
+          (puthash (romacs-agent--native-key (intern harness) (nth 23 row) native) t known)))
       (sort (cl-remove-if (lambda (item)
                             (or (gethash (romacs-agent--native-key (plist-get item :harness) (plist-get item :config-dir)
                                                                    (plist-get item :id))

@@ -191,7 +191,10 @@
                                             :dir (car dirs) :options '(:parent "gone-coordinator"))))
               (puthash (romacs-agent-id late) late romacs-agent--sessions)
               (cl-letf (((symbol-function 'romacs-agent-index-unloaded)
-                         (lambda (id) (and (equal id (romacs-agent-id coordinator)) '(("gone-coordinator")))))
+                         (lambda (&optional id)
+                           (when (or (null id) (equal id (romacs-agent-id coordinator)))
+                             (list (list "gone-coordinator" nil nil nil nil nil nil
+                                         (romacs-agent-id coordinator))))))
                         ((symbol-function 'romacs-agent-loaded)
                          (lambda (id) (and (not (equal id "gone-coordinator")) (gethash id romacs-agent--sessions)))))
                 (romacs-agent--index late)
@@ -201,6 +204,29 @@
             (should (file-exists-p (expand-file-name "cancelled" (cadr dirs)))))
         (when romacs-agent-ui--children-timer (cancel-timer romacs-agent-ui--children-timer))
         (mapc (lambda (dir) (delete-directory dir t)) dirs)))))
+
+(ert-deftest romacs-agent-children-subtree-reaches-a-task-loaded-while-its-rows-wait ()
+  ;; The rows' scan waits, and the task, read there as a row, is loaded
+  ;; meanwhile: the rows leave it out, and the loaded children, read after
+  ;; them, have it.
+  (let* ((romacs-agent--sessions (make-hash-table :test #'equal))
+         (romacs-agent--children (make-hash-table :test #'equal))
+         (romacs-agent--requests (make-hash-table :test #'equal))
+         (root (romacs-agent--make :id "rrrrrrrr-0000-4000-8000-000000000000" :harness 'claude :state 'idle))
+         (task (romacs-agent--make :id "tttttttt-0000-4000-8000-000000000000" :harness 'claude :state 'running
+                                   :options (list :parent (romacs-agent-id root)))))
+    (puthash (romacs-agent-id root) root romacs-agent--sessions)
+    (let ((scans 0))
+      (cl-letf (((symbol-function 'romacs-agent-index-unloaded)
+                 (lambda (&optional _id)
+                   (when (= (cl-incf scans) 1)
+                     (puthash (romacs-agent-id task) task romacs-agent--sessions)
+                     (romacs-agent--index task))
+                   nil)))
+        (should (equal (mapcar #'romacs-agent-id (romacs-agent-tools--subtree root))
+                       (list (romacs-agent-id root) (romacs-agent-id task))))
+        ;; No second wait can admit another child under an already walked parent.
+        (should (= scans 1))))))
 
 (ert-deftest romacs-agent-children-a-cut-turn-ends-its-subagents ()
   (dolist (type '(done exit))

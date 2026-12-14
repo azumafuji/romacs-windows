@@ -79,7 +79,8 @@ pub(super) struct Turns {
     buried: (u64, std::time::Duration, std::time::Duration),
     /// The document questions turns' waits park on (prim/leaf/document.rs),
     /// given up with the VM.
-    pub(super) documents: crate::document_host::Waits,
+    // CELL(Plain)
+    pub(super) documents: crate::document_host::DocumentWaits,
 }
 
 impl Vm {

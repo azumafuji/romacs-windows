@@ -105,6 +105,7 @@ mod display_elements;
 mod display_hosted;
 mod display_stats;
 mod document;
+mod job_wait;
 mod editor_mark;
 mod effects;
 mod eieio_slots;

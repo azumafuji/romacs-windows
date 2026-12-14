@@ -189,8 +189,7 @@ unloaded root sessions via `romacs-agent-index-window'."
         (and-let* ((row (romacs-agent-index-one id)))
           (list (romacs-agent-summary--row-entry
                  row (romacs-agent-summary--parent-known (romacs-agent-store-row-parent row))))))
-    (let* ((sessions (hash-table-values romacs-agent--sessions))
-           (rows (if (and (integerp window) (> window 0))
+    (let* ((rows (if (and (integerp window) (> window 0))
                      (let ((res (romacs-agent-index-window window nil nil)))
                        (setq romacs-agent-summary--window-more (or (plist-get res :more) 0))
                        (plist-get res :rows))
@@ -198,7 +197,9 @@ unloaded root sessions via `romacs-agent-index-window'."
                    (let ((all (romacs-agent-index-unloaded)))
                      (unless (eq romacs-agent-summary--unloaded-rows :unbound)
                        (setq romacs-agent-summary--unloaded-rows all))
-                     all))))
+                     all)))
+           ;; Read after the rows, whose scan may wait, as they were read.
+           (sessions (hash-table-values romacs-agent--sessions)))
       (romacs-agent-summary--entries-of sessions rows))))
 
 (cl-defmethod romacs-agent-summary--entries (_source id)
@@ -386,14 +387,15 @@ order `romacs-agent-summary' lists them: the loaded ones, then those
 known by their rows, newest first.  The rows of other sessions' children
 are passed over on disk (`romacs-agent-index-unloaded'), never read."
   (romacs-agent-summary--still)
-  (let ((known (romacs-agent-summary--parent-known parent)))
+  (let* ((rows (romacs-agent-index-unloaded parent))
+         (known (romacs-agent-summary--parent-known parent)))
     (mapcar (lambda (entry) (romacs-agent-summary--kept nil entry))
-            ;; The loaded in the order `romacs-agent-summary--own' takes them.
+            ;; The loaded in the order `romacs-agent-summary--own' takes
+            ;; them, read after the rows, whose scan may wait.
             (nconc (cl-loop for session in (hash-table-values romacs-agent--sessions)
                             when (equal (plist-get (romacs-agent-options session) :parent) parent)
                             collect (romacs-agent-summary--loaded-entry session known))
-                   (mapcar (lambda (row) (romacs-agent-summary--row-entry row known))
-                           (romacs-agent-index-unloaded parent))))))
+                   (mapcar (lambda (row) (romacs-agent-summary--row-entry row known)) rows)))))
 
 ;;; A task's status, as its tools say it
 ;;

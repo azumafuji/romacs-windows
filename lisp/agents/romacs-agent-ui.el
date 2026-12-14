@@ -489,14 +489,13 @@ turn of its session starts, a completion never (its session's turn tells it)."
 
 (defun romacs-agent-ui--summarize-children (session)
   "Make SESSION's loaded and stored worker rows and its summary."
-  (let ((rows (append (mapcar #'romacs-agent-ui--child-row
-                              (append (romacs-agent-children session)
-                                      (when-let* ((id (romacs-agent-id session)))
-                                        (romacs-agent-index-unloaded-sessions id))))
-                      (and (romacs-agent-subagents session)
-                           (mapcar (lambda (row) (append (list :key (romacs-agent-ui--row-key row)) row))
-                                   (cl-remove-if (lambda (row) (plist-get row :hidden))
-                                                 (hash-table-values (romacs-agent-subagents session))))))))
+  (let* ((stored (when-let* ((id (romacs-agent-id session))) (romacs-agent-index-unloaded-sessions id)))
+         ;; The loaded children read after the stored, whose scan may wait.
+         (rows (append (mapcar #'romacs-agent-ui--child-row (append (romacs-agent-children session) stored))
+                       (and (romacs-agent-subagents session)
+                            (mapcar (lambda (row) (append (list :key (romacs-agent-ui--row-key row)) row))
+                                    (cl-remove-if (lambda (row) (plist-get row :hidden))
+                                                  (hash-table-values (romacs-agent-subagents session))))))))
     (setf (romacs-agent-children-rows session)
           (sort rows (lambda (a b)
                        (let ((x (romacs-agent-ui--row-rank a)) (y (romacs-agent-ui--row-rank b)))

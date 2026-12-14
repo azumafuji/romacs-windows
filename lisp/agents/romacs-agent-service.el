@@ -34,6 +34,8 @@ clients' and the relay's; a socket is deleted only while it is ours.")
 
 (defvar romacs-agent-service--poll-timer nil "Looks at the store, prunes tokens, every few seconds.")
 
+(defvar romacs-agent-service--polling nil "Current scan ticket, a list of the service generation, or nil.")
+
 (defvar romacs-agent-service--idle-timer nil "Checks session ids after the editor is idle.")
 
 (defvar romacs-agent-service--pruned-at 0
@@ -131,13 +133,28 @@ session's fold."
                                          (setq romacs-agent-service--pruned-at (float-time))
                                          (romacs-agent-service--commands-prune)))))))
 
+(defun romacs-agent-service--poll-store (generation)
+  "Pick up changes to the store for GENERATION, allowing one scan at a time."
+  (let ((place romacs-agent-service--store-place) (ticket (list generation)))
+    (setq romacs-agent-service--polling ticket)
+    (pcase-let ((`(,ids . ,next)
+                 (unwind-protect (funcall romacs-agent-rows-since place)
+                   (when (eq ticket romacs-agent-service--polling)
+                     (setq romacs-agent-service--polling nil)))))
+      ;; The service may have restarted while the scan waited. A catch-up
+      ;; in the same service keeps its newer place but still needs the ids.
+      (when (and (eq generation romacs-agent-service--generation)
+                 (romacs-agent-service--listening-p))
+        (when (eq place romacs-agent-service--store-place)
+          (setq romacs-agent-service--store-place next))
+        (setq romacs-agent-service--dirty (append ids romacs-agent-service--dirty))))))
+
 (defun romacs-agent-service--poll ()
-  "The rows other processes wrote since the last look may have changed;
-expired tokens are let go."
-  (when (and romacs-agent-rows-since (romacs-agent-service--listening-p))
-    (pcase-let ((`(,ids . ,place) (funcall romacs-agent-rows-since romacs-agent-service--store-place)))
-      (setq romacs-agent-service--store-place place
-            romacs-agent-service--dirty (append ids romacs-agent-service--dirty))))
+  "Pick up changes by other processes and drop expired tokens."
+  (when (and romacs-agent-rows-since
+             (not (memq romacs-agent-service--generation romacs-agent-service--polling))
+             (romacs-agent-service--listening-p))
+    (romacs-agent-service--poll-store romacs-agent-service--generation))
   (dolist (rpc romacs-agent-service--peers)
     (let ((peer (romacs-agent-rpc-data rpc)))
       (setf (romacs-agent-service--peer-tokens peer)

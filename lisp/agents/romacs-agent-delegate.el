@@ -828,13 +828,13 @@ once its running turn ends (`romacs-agent-renew-soon')."
       record)))
 
 (defun romacs-agent-tools--subtree (session)
-  "SESSION and the tasks it delegated, theirs too, all the way down, not
-yet cancelled.  The lineage is walked whatever each one's state: a task
-may still run under a coordinator whose own harness ended.  Loaded ones
-by the index, unloaded ones by their rows, loaded to be acted on only
-when their supervisor still runs: one whose supervisor is gone runs
-nothing."
-  (let ((todo (list (romacs-agent-id session))) (seen nil) (found nil))
+  "Return SESSION and its descendants that still need cancellation.
+Visit even a finished coordinator, since its children may still run.
+Read the recorded links once, then walk them and the live children
+without waiting again.  Load an absent session only if its supervisor
+still has a socket."
+  (let ((recorded (romacs-agent-index-children))
+        (todo (list (romacs-agent-id session))) (seen nil) (found nil))
     (while todo
       (let ((id (pop todo)))
         (unless (member id seen)
@@ -845,7 +845,7 @@ nothing."
                       ((not (romacs-agent-cancelled at))))
             (push at found))
           (setq todo (append (mapcar #'romacs-agent-id (gethash id romacs-agent--children))
-                             (mapcar #'car (romacs-agent-index-unloaded id))
+                             (gethash id recorded)
                              todo)))))
     (nreverse found)))
 

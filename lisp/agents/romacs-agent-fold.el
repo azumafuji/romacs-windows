@@ -255,9 +255,14 @@ no longer recorded are taken off first (`romacs-agent--prune-orphan-marks')."
 session table's last look, not known: those whose rows were written
 since, from the listing, few; at its first look, a start's
 \(`romacs-agent--start-choice')."
-  (let* ((seen (and (eq (car romacs-agent--rows-seen) romacs-agent--sessions) (cdr romacs-agent--rows-seen)))
+  (let* ((sessions romacs-agent--sessions)
+         (kept romacs-agent--rows-seen)
+         (seen (and (eq (car kept) sessions) (cdr kept)))
          (since (and seen romacs-agent-rows-since (funcall romacs-agent-rows-since seen))))
-    (when since (setq romacs-agent--rows-seen (cons romacs-agent--sessions (cdr since))))
+    ;; The listing's answer may wait, other looks running meanwhile: one
+    ;; that moved the place, or another table, keeps it.
+    (when (and since (eq romacs-agent--rows-seen kept) (eq romacs-agent--sessions sessions))
+      (setq romacs-agent--rows-seen (cons sessions (cdr since))))
     (if (not since)
         ;; Its first look, or no listing: as a start's.
         (romacs-agent--start-choice)

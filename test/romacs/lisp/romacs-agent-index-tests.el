@@ -476,6 +476,69 @@
             (should (member active-id (car after-status)))
             (should-not (car (romacs-agent-index-since (cdr after-status))))))))))
 
+;; A scan that waits: other turns load and unload sessions meanwhile.
+(ert-deftest romacs-agent-index-window-lists-sessions-loaded-while-it-waits-once ()
+  ;; Meanwhile "b", passed over as loaded, is unloaded and "a", a
+  ;; candidate, loaded; during the second scan "c", its row already taken,
+  ;; is loaded.  Each session is listed once, a loaded one as loaded.
+  (let* ((romacs-agent--sessions (make-hash-table :test #'equal))
+         (romacs-agent-summary--window-more 0)
+         (row (lambda (id at) (list id nil "claude" nil nil nil "/p/" nil "idle" at nil nil 0
+                                    nil nil nil 0 nil nil nil nil 0 nil)))
+         (rows (mapcar (lambda (id) (cons id (funcall row id (if (equal id "b") 2 1)))) '("a" "b" "c" "d")))
+         (scans nil))
+    (puthash "b" (romacs-agent--make :id "b") romacs-agent--sessions)
+    (cl-letf (((symbol-function 'romacs-agent--state-root) #'ignore)
+              ((symbol-function 'romacs-agent-index-one) (lambda (id) (cdr (assoc id rows))))
+              ((symbol-function 'romacs--agent-rows-candidates)
+               (lambda (_root loaded offset &rest _)
+                 (push (cons offset loaded) scans)
+                 (if (= offset 0)
+                     (progn (remhash "b" romacs-agent--sessions)
+                            (puthash "a" (romacs-agent--make :id "a") romacs-agent--sessions)
+                            (list :recent (list (list "a") (list "c")) :more 1 :total 3))
+                   (puthash "c" (romacs-agent--make :id "c") romacs-agent--sessions)
+                   (list :recent (list (list "d")) :more 0)))))
+      (let ((entries (romacs-agent-summary--own nil 3)))
+        (should (equal (reverse scans) '((0 "b") (2 "b"))))
+        (should (equal (sort (mapcar (lambda (entry) (cons (car entry) (romacs-agent-p (cadr entry)))) entries)
+                             (lambda (x y) (string< (car x) (car y))))
+                       '(("a" . t) ("b") ("c" . t) ("d"))))
+        (should (= romacs-agent-summary--window-more 0))))))
+
+(ert-deftest romacs-agent-index-unloaded-lists-sessions-loaded-while-it-waits-once ()
+  ;; The whole scan waits; meanwhile "b", passed over as loaded, is
+  ;; unloaded and "a", read as a row, is loaded.  The rows are those of
+  ;; the sessions unloaded once it is answered, newest first, PARENT's alone.
+  (let* ((romacs-agent--sessions (make-hash-table :test #'equal))
+         (romacs-agent-summary--window-more 0)
+         (row (lambda (id at parent) (list id nil "claude" nil nil nil "/p/" parent "idle" at nil nil 0
+                                           nil nil nil 0 nil nil nil nil 0 nil nil nil nil)))
+         (rows (list (cons "a" (funcall row "a" 4 "p")) (cons "b" (funcall row "b" 3 "p"))
+                     (cons "c" (funcall row "c" 2 "p")) (cons "d" (funcall row "d" 5 "q"))))
+         (scans nil))
+    (cl-flet ((reset () (clrhash romacs-agent--sessions)
+                (puthash "b" (romacs-agent--make :id "b") romacs-agent--sessions)))
+      (cl-letf (((symbol-function 'romacs-agent--state-root) #'ignore)
+                ((symbol-function 'romacs-agent-index-one) (lambda (id) (cdr (assoc id rows))))
+                ((symbol-function 'romacs--agent-rows-all)
+                 (lambda (_root parent loaded)
+                   (push (cons parent loaded) scans)
+                   (remhash "b" romacs-agent--sessions)
+                   (puthash "a" (romacs-agent--make :id "a") romacs-agent--sessions)
+                   (mapcar (lambda (id) (cdr (assoc id rows)))
+                           (pcase parent ("p" '("a" "c")) ("q" '("d")) (_ '("d" "a" "c")))))))
+        (reset)
+        (should (equal (mapcar #'car (romacs-agent-index-unloaded "p")) '("b" "c")))
+        (reset)
+        (should (equal (mapcar #'car (romacs-agent-index-unloaded "q")) '("d")))
+        (reset)
+        (should (equal (sort (mapcar (lambda (entry) (cons (car entry) (romacs-agent-p (cadr entry))))
+                                     (romacs-agent-summary--own nil))
+                             (lambda (x y) (string< (car x) (car y))))
+                       '(("a" . t) ("b") ("c") ("d"))))
+        (should (equal (reverse scans) '(("p" "b") ("q" "b") (nil "b"))))))))
+
 (defun romacs-agent-index-tests--write-parity-script (path)
   "Write Python protocol fixture driving Claude, Codex, and agy parity cases to PATH."
   (with-temp-file path

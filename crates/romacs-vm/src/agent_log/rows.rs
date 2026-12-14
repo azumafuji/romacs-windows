@@ -16,12 +16,21 @@ use std::hash::BuildHasher;
 use std::io::{self, Read};
 use std::path::Path;
 
+use crate::worker_jobs::Stop;
+
+fn stopped() -> io::Error {
+    io::Error::new(io::ErrorKind::Interrupted, "scan given up")
+}
+
 /// A nanosecond wall-clock timestamp `(seconds, nanoseconds)`.
 pub type Stamp = (i64, i64);
 
-/// Exact watermark for `rows_since`: the high-water `(sec, nsec)` floor plus
-/// the `(id/file:ino:size)` keys already reported at that exact floor so
-/// same-tick renames are never lost.
+mod changes;
+pub use changes::rows_since;
+
+/// A change cursor. At the floor, keys distinguish same-tick renames
+/// and appends. Keys above it also encode the exact time, for writes
+/// overlapping a scan (see `changes`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SincePlace {
     pub stamp: Stamp,
@@ -345,10 +354,12 @@ fn scan_chunk<S: BuildHasher + Sync>(
     ids: &[String],
     exclude: &HashSet<String, S>,
     filter: CandidateFilter,
+    stop: Stop<'_>,
 ) -> (usize, Vec<CandidateEntry>) {
     let (mut total, mut entries) = (0usize, Vec::new());
     let (mut rel, mut buf) = (String::with_capacity(64), Vec::with_capacity(2048));
     for id in ids {
+        if stop() { break; }
         if let Some(scanned) = inspect_candidate(root_fd, id, filter, &mut rel, &mut buf) {
             total += 1;
             if let ScannedDir::Entry(entry) = scanned
@@ -366,13 +377,15 @@ fn scan_candidates<S: BuildHasher + Sync>(
     root_fd: &OwnedFd,
     exclude: &HashSet<String, S>,
     filter: CandidateFilter,
+    stop: Stop<'_>,
 ) -> io::Result<(usize, Vec<CandidateEntry>)> {
     let names = dir_names(root)?;
     let (mut total, mut out) = (0usize, Vec::new());
-    for (n, chunk) in super::par_map_chunks(&names, 256, |chunk| scan_chunk(root_fd, chunk, exclude, filter)) {
+    for (n, chunk) in super::par_map_chunks(&names, 256, |chunk| scan_chunk(root_fd, chunk, exclude, filter, stop)) {
         total += n;
         out.extend(chunk);
     }
+    if stop() { return Err(stopped()); }
     Ok((total, out))
 }
 
@@ -579,7 +592,8 @@ pub fn read_one(root: &Path, id: &str) -> io::Result<Option<SessionRow>> {
 /// candidates sorted by displayed time newest-first.
 ///
 /// # Errors
-/// Returns an I/O error if `root` exists but cannot be opened or listed.
+/// Returns an I/O error if `root` exists but cannot be opened or listed,
+/// or `Interrupted` once STOP holds.
 pub fn read_candidates<S: BuildHasher + Sync>(
     root: &Path,
     exclude: &HashSet<String, S>,
@@ -587,10 +601,11 @@ pub fn read_candidates<S: BuildHasher + Sync>(
     limit: usize,
     include_children: bool,
     include_settled: bool,
+    stop: Stop<'_>,
 ) -> io::Result<CandidatesResult> {
     let Some(root_fd) = open_root(root)? else { return Ok(CandidatesResult::default()) };
     let filter = CandidateFilter { include_children, include_settled, want_attention: offset == 0 };
-    let (total, entries) = scan_candidates(root, &root_fd, exclude, filter)?;
+    let (total, entries) = scan_candidates(root, &root_fd, exclude, filter, stop)?;
     let mut attention = Vec::new();
     let mut visible = Vec::new();
     for entry in entries {
@@ -613,13 +628,17 @@ pub fn read_candidates<S: BuildHasher + Sync>(
 /// direct children of `parent`), sorted newest first.
 ///
 /// # Errors
-/// Returns an I/O error if `root` exists but cannot be opened or listed.
-pub fn read_all<S: BuildHasher + Sync>(root: &Path, parent: Option<&str>, exclude: &HashSet<String, S>) -> io::Result<Vec<SessionRow>> {
+/// Returns an I/O error if `root` exists but cannot be opened or listed,
+/// or `Interrupted` once STOP holds.
+pub fn read_all<S: BuildHasher + Sync>(
+    root: &Path, parent: Option<&str>, exclude: &HashSet<String, S>, stop: Stop<'_>,
+) -> io::Result<Vec<SessionRow>> {
     let Some(root_fd) = open_root(root)? else { return Ok(Vec::new()) };
     let names = dir_names(root)?;
     let mut rows: Vec<SessionRow> = super::par_map_chunks(&names, 256, |chunk| {
         let (mut out, mut rel, mut buf) = (Vec::new(), String::with_capacity(64), Vec::with_capacity(4096));
         for id in chunk {
+            if stop() { break; }
             if !exclude.contains(id)
                 && let Some(row) = read_dir_row(root, &root_fd, id, parent, &mut rel, &mut buf)
             {
@@ -628,75 +647,9 @@ pub fn read_all<S: BuildHasher + Sync>(root: &Path, parent: Option<&str>, exclud
         }
         out
     }).into_iter().flatten().collect();
+    if stop() { return Err(stopped()); }
     sort_rows_desc(&mut rows);
     Ok(rows)
-}
-
-/// Read `(mtime, ino, size)` of `rel` under `root_fd` in one `statx` call.
-fn statx_meta(root_fd: &OwnedFd, rel: &str) -> Option<(Stamp, u64, u64)> {
-    let mask = rustix::fs::StatxFlags::MTIME | rustix::fs::StatxFlags::INO | rustix::fs::StatxFlags::SIZE;
-    // HOST(rustix::file, pure): read session metadata mtime, inode and size without opening the file
-    let st = rustix::fs::statx(root_fd, rel, rustix::fs::AtFlags::empty(), mask).ok()?;
-    Some(((st.stx_mtime.tv_sec, i64::from(st.stx_mtime.tv_nsec)), st.stx_ino, st.stx_size))
-}
-
-const WATCHED_SUFFIXES: [&str; 6] = [
-    "/status.json",
-    "/host.json",
-    "/journal.jsonl",
-    "/manifest.json",
-    "/stopped",
-    "/cancelled",
-];
-
-/// Return `(changed_ids, next_place)` for sessions whose `status.json`,
-/// `host.json`, `journal.jsonl`, `manifest.json`, `stopped`, or `cancelled`
-/// advanced past `since` (either strictly newer mtime, or at the exact floor
-/// mtime with a `(id/file:ino:size)` key not yet reported at that floor), with
-/// zero file reads.
-///
-/// # Errors
-/// Returns an I/O error if `root` exists but cannot be opened or listed.
-pub fn rows_since(root: &Path, since: Option<&SincePlace>) -> io::Result<(Vec<String>, SincePlace)> {
-    let Some(root_fd) = open_root(root)? else {
-        return Ok((Vec::new(), since.cloned().unwrap_or_default()));
-    };
-    let floor = since.map(|p| p.stamp);
-    let seen: HashSet<&str> = since.map_or_else(HashSet::new, |p| p.at_floor.iter().map(String::as_str).collect());
-    let mut max_stamp = floor.unwrap_or((0, 0));
-    let mut at_max: Vec<String> = Vec::new();
-    let mut changed = Vec::new();
-    let mut rel = String::with_capacity(64);
-    for id in dir_names(root)? {
-        let mut id_changed = false;
-        for suffix in WATCHED_SUFFIXES {
-            let Some((stamp, ino, size)) = statx_meta(&root_fd, rel_path(&mut rel, &id, suffix)) else {
-                continue;
-            };
-            let need_key = stamp >= max_stamp || floor == Some(stamp);
-            let key = need_key.then(|| format!("{id}{suffix}:{ino}:{size}"));
-            if stamp > max_stamp {
-                max_stamp = stamp;
-                at_max.clear();
-                if let Some(k) = &key { at_max.push(k.clone()); }
-            } else if stamp == max_stamp
-                && let Some(k) = &key
-            {
-                at_max.push(k.clone());
-            }
-            if let Some(f) = floor
-                && (stamp > f || (stamp == f && key.as_deref().is_some_and(|k| !seen.contains(k))))
-            {
-                id_changed = true;
-            }
-        }
-        if id_changed {
-            changed.push(id);
-        }
-    }
-    at_max.sort();
-    changed.sort();
-    Ok((changed, SincePlace { stamp: max_stamp, at_floor: at_max }))
 }
 
 /// Find the first non-excluded session in `root` (newest-first) whose manifest
@@ -774,6 +727,40 @@ mod tests {
     use rustix::fs::{Timespec, Timestamps};
     use serde_json::json;
     use tempfile::TempDir;
+
+    /// Two writes made between rows of a single scan. It has already
+    /// passed the first directory but will see the second directory's
+    /// later write. Moving straight to the latter's stamp loses the first.
+    #[test]
+    fn rows_since_does_not_skip_a_peer_write_in_an_earlier_directory() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path();
+        for id in ["aa000001", "bb000002"] {
+            std::fs::create_dir(root.join(id)).unwrap();
+            let manifest = root.join(id).join("manifest.json");
+            std::fs::write(&manifest, "{}").unwrap();
+            set_mtime(&manifest, 1_700_000_000, 0);
+        }
+        let ids = dir_names(root).unwrap();
+        let (_, before) = rows_since(root, None, &|| false).unwrap();
+        let visits = AtomicUsize::new(0);
+        let write_between = || {
+            if visits.fetch_add(1, Ordering::Relaxed) == 1 {
+                // Both stamps are later than the start of this scan.
+                let now = crate::host::clock().duration_since(std::time::UNIX_EPOCH).unwrap();
+                for (n, id) in ids.iter().enumerate() {
+                    set_mtime(&root.join(id).join("manifest.json"), now.as_secs().cast_signed() + 2, i64::try_from(n).unwrap());
+                }
+            }
+            false
+        };
+        let (first, next) = rows_since(root, Some(&before), &write_between).unwrap();
+        assert_eq!(first, ids[1..]);
+        let (later, end) = rows_since(root, Some(&next), &|| false).unwrap();
+        assert_eq!(later, ids[..1], "the already visited directory must be reported on the next scan");
+        assert!(rows_since(root, Some(&end), &|| false).unwrap().0.is_empty());
+    }
 
     fn set_mtime(path: &Path, secs: i64, nsec: i64) {
         let ts = Timespec { tv_sec: secs, tv_nsec: nsec };
@@ -920,13 +907,13 @@ mod tests {
             std::fs::write(tmp.path().join(format!("{id}/host.json")), json!({"hostRun": "r1"}).to_string()).unwrap();
         }
         write_session(tmp.path(), "slegacy1", "agy", None, None, None, 1_700_000_050);
-        let page1 = read_candidates(tmp.path(), &HashSet::new(), 0, 2, false, false).unwrap();
+        let page1 = read_candidates(tmp.path(), &HashSet::new(), 0, 2, false, false, &|| false).unwrap();
         assert_eq!(page1.attention, vec!["s0000000"]);
         // offset==0 includes slack for attention.len() so Lisp fills limit in one call.
         assert_eq!(page1.recent.len(), 3);
         assert_eq!(page1.more, 3);
         assert_eq!(page1.total, 6);
-        let page2 = read_candidates(tmp.path(), &HashSet::new(), 3, 10, false, false).unwrap();
+        let page2 = read_candidates(tmp.path(), &HashSet::new(), 3, 10, false, false, &|| false).unwrap();
         assert_eq!(page2.recent.len(), 3);
         assert_eq!(page2.more, 0);
     }
@@ -1009,7 +996,7 @@ mod tests {
         std::fs::write(tmp.path().join("stale-status/host.json"), json!({"hostRun": "new"}).to_string()).unwrap();
         set_mtime(&tmp.path().join("stale-status/status.json"), 1_740_000_000, 0);
 
-        let res = read_candidates(tmp.path(), &HashSet::new(), 0, 10, false, false).unwrap();
+        let res = read_candidates(tmp.path(), &HashSet::new(), 0, 10, false, false, &|| false).unwrap();
         let ids: Vec<&str> = res.recent.iter().map(|(id, _)| id.as_str()).collect();
         assert_eq!(ids, vec!["active-1", "stale-status", "old-unstarted"]);
         assert_eq!(res.more, 0);
@@ -1027,11 +1014,11 @@ mod tests {
             Some(json!({"state": "idle", "seq": 2, "doneSeq": 2, "updated": 1_700_000_010.0})),
             1_700_000_010,
         );
-        let (_, place) = rows_since(tmp.path(), None).unwrap();
+        let (_, place) = rows_since(tmp.path(), None, &|| false).unwrap();
         let stopped = tmp.path().join("aa000001/stopped");
         std::fs::write(&stopped, "").unwrap();
         set_mtime(&stopped, 1_700_000_020, 5);
-        let (changed, next) = rows_since(tmp.path(), Some(&place)).unwrap();
+        let (changed, next) = rows_since(tmp.path(), Some(&place), &|| false).unwrap();
         assert_eq!(changed, vec!["aa000001"]);
         assert_eq!(next.stamp, (1_700_000_020, 5));
 
@@ -1039,7 +1026,7 @@ mod tests {
         let host_json = tmp.path().join("aa000001/host.json");
         std::fs::write(&host_json, json!({"hostRun": "r-tie"}).to_string()).unwrap();
         set_mtime(&host_json, 1_700_000_030, 7);
-        let (changed2, next2) = rows_since(tmp.path(), Some(&next)).unwrap();
+        let (changed2, next2) = rows_since(tmp.path(), Some(&next), &|| false).unwrap();
         assert_eq!(changed2, vec!["aa000001"]);
         assert_eq!(next2.stamp, (1_700_000_030, 7));
 
@@ -1048,19 +1035,19 @@ mod tests {
         std::fs::write(&status_tmp, json!({"hostRun": "r-tie", "state": "starting"}).to_string()).unwrap();
         std::fs::rename(&status_tmp, &status_json).unwrap();
         set_mtime(&status_json, 1_700_000_030, 7);
-        let (changed3, next3) = rows_since(tmp.path(), Some(&next2)).unwrap();
+        let (changed3, next3) = rows_since(tmp.path(), Some(&next2), &|| false).unwrap();
         assert_eq!(changed3, vec!["aa000001"]);
         assert_eq!(next3.stamp, (1_700_000_030, 7));
 
         // Unchanged poll at the same floor reports nothing.
-        let (changed4, _) = rows_since(tmp.path(), Some(&next3)).unwrap();
+        let (changed4, _) = rows_since(tmp.path(), Some(&next3), &|| false).unwrap();
         assert!(changed4.is_empty());
 
         // Atomic rename of status.json itself at the same mtime (new inode) still reports changed.
         std::fs::write(&status_tmp, json!({"hostRun": "r-tie", "state": "idle"}).to_string()).unwrap();
         std::fs::rename(&status_tmp, &status_json).unwrap();
         set_mtime(&status_json, 1_700_000_030, 7);
-        let (changed5, _) = rows_since(tmp.path(), Some(&next3)).unwrap();
+        let (changed5, _) = rows_since(tmp.path(), Some(&next3), &|| false).unwrap();
         assert_eq!(changed5, vec!["aa000001"]);
     }
 
@@ -1108,10 +1095,10 @@ mod tests {
             json!({"id": "bb000004", "harness": "claude", "title": format!("about \"{parent}\""), "options": {}}).to_string(),
         ).unwrap();
         let none: HashSet<String> = HashSet::new();
-        let mut ids: Vec<String> = read_all(tmp.path(), Some(parent), &none).unwrap().into_iter().map(|r| r.id).collect();
+        let mut ids: Vec<String> = read_all(tmp.path(), Some(parent), &none, &|| false).unwrap().into_iter().map(|r| r.id).collect();
         ids.sort();
         assert_eq!(ids, vec!["bb000001", "bb000003"]);
-        let all = read_all(tmp.path(), None, &none).unwrap();
+        let all = read_all(tmp.path(), None, &none, &|| false).unwrap();
         let mut by_parent: Vec<&str> =
             all.iter().filter(|r| r.parent.as_deref() == Some(parent)).map(|r| r.id.as_str()).collect();
         by_parent.sort_unstable();

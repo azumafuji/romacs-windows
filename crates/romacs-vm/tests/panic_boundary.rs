@@ -15,8 +15,6 @@ use std::path::{Path, PathBuf};
 const SITES: &[(&str, usize, &str)] = &[
     ("crates/romacs-vm-gui/src/main.rs", 2,
      "`main` holds no VM; the evaluator thread's top: the unwinding drops the VM, and the session ends"),
-    ("crates/romacs-vm/src/document_host.rs", 1,
-     "the document worker owns the request and no VM: an engine panic answers the ticket with a document error"),
     ("crates/romacs-vm/src/gc.rs", 2,
      "`Vm::catching` itself, and a mark handing its host back before re-raising"),
     ("crates/romacs-vm/src/gc_mark.rs", 4, "tests of a panic inside the collector, which nests no engine"),
@@ -31,6 +29,8 @@ const SITES: &[(&str, usize, &str)] = &[
      "a live image's copy step, which only reads the VM and allocates its copy in the save arena: a panic abandons the pass with the arena, and the VM is as it was"),
     ("crates/romacs-vm/src/twin.rs", 1,
      "a mark twin's forked child: its VM is a copy no other process uses, and it sends the panic as its report and ends (`exit_at_once`)"),
+    ("crates/romacs-vm/src/worker_jobs.rs", 1,
+     "a worker job owns its request and no VM: a panic in it answers the ticket with its kind's failure"),
     ("crates/romacs-vm/tests/buffer_lifecycle.rs", 1, "a VM made in the closure, which the unwinding drops"),
     ("crates/romacs-vm/tests/gnu_reader.rs", 1, "a test that asserts no panic came"),
     ("crates/romacs-vm/tests/gnutls.rs", 1, "the VM is on the thread the bound gave up on"),

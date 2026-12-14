@@ -13,9 +13,7 @@
 //! given up before it runs never does. An isolate worker, whose process
 //! must hold no thread, asks in place instead (`query`).
 use romacs_display_protocol::document::{DocumentAnswer, DocumentQuery};
-use std::os::fd::{AsRawFd, RawFd};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::OnceLock;
 
 /// Why [`DocumentHost::query`] did not answer.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -82,136 +80,43 @@ pub(crate) fn start(path: String, password: Option<String>, query: DocumentQuery
         .start(path, password, query)
 }
 
-/// A VM's questions in flight, by id: a parked continuation keeps only the
-/// id (prim/leaf/document.rs), its every exit retires it, and the VM's
-/// drop, with turns still parked, gives the rest up.
-#[derive(Default)]
-pub(crate) struct Waits {
-    tickets: std::collections::BTreeMap<u64, Ticket>,
-    next: u64,
-}
-
-impl Waits {
-    /// TICKET kept while its turn waits: its id.
-    pub(crate) fn keep(&mut self, ticket: Ticket) -> u64 {
-        self.next += 1;
-        self.tickets.insert(self.next, ticket);
-        self.next
-    }
-
-    /// Question ID's descriptor, while it is kept.
-    pub(crate) fn fd(&self, id: u64) -> Option<RawFd> {
-        self.tickets.get(&id).map(Ticket::fd)
-    }
-
-    /// Question ID's answer once it is in, its ticket then retired.
-    pub(crate) fn answer(&mut self, id: u64) -> Option<Answer> {
-        let answer = self.tickets.get(&id)?.take()?;
-        self.tickets.remove(&id);
-        Some(answer)
-    }
-
-    /// Give question ID up: its ticket retired, its worker told.
-    pub(crate) fn give_up(&mut self, id: u64) {
-        self.tickets.remove(&id);
-    }
-
-    #[cfg(test)]
-    pub(crate) fn is_empty(&self) -> bool {
-        self.tickets.is_empty()
-    }
-}
+/// A VM's questions in flight (`worker_jobs::JobTickets`), given up with the VM.
+// CELL(Plain): engine answers, no Lisp value
+pub(crate) type DocumentWaits = crate::worker_jobs::JobTickets<Answer>;
 
 /// A question's answer as its worker leaves it.
 pub(crate) type Answer = Result<DocumentAnswer, DocumentHostError>;
 
-/// A question in flight, shared by its asker and its worker.
-struct Job {
-    /// Its asker gave it up: a worker skips it, or stops it at its next poll.
-    cancelled: AtomicBool,
-    // CELL(Plain): the worker's answer, plain data
-    answer: Mutex<Option<Answer>>,
-    /// An eventfd, written once the answer is in.
-    ready: std::fs::File,
-}
+/// A question in flight: dropping it gives the question up.
+// CELL(Plain): engine answers, no Lisp value
+pub(crate) type Ticket = crate::worker_jobs::Ticket<Answer>;
 
-/// A question for a worker.
-struct Ask {
-    path: String,
-    password: Option<String>,
-    query: DocumentQuery,
-    job: Arc<Job>,
-}
-
-/// A question in flight, as its asker holds it: its descriptor to wait on
-/// and its answer to take. Dropping it gives the question up.
-pub(crate) struct Ticket {
-    job: Arc<Job>,
-}
-
-impl Ticket {
-    /// Readable once the answer is in.
-    pub(crate) fn fd(&self) -> RawFd {
-        self.job.ready.as_raw_fd()
-    }
-
-    /// The answer, once its worker has left it.
-    pub(crate) fn take(&self) -> Option<Answer> {
-        self.job.answer.lock().unwrap_or_else(PoisonError::into_inner).take()
-    }
-}
-
-impl Drop for Ticket {
-    fn drop(&mut self) {
-        self.job.cancelled.store(true, Ordering::Release);
-    }
-}
-
-/// `WORKERS` threads answering with HOST, the questions in order
-/// (`spawn_fifo`); their signals blocked, so the main thread takes them.
+/// `WORKERS` threads answering with HOST, the questions in order, a
+/// panic in the engine answered as a failure.
 struct Pool {
-    threads: rayon::ThreadPool,
+    jobs: crate::worker_jobs::Pool,
     host: &'static dyn DocumentHost,
 }
 
 impl Pool {
     /// N workers answering with HOST, or None when they could not start.
     fn new(host: &'static dyn DocumentHost, n: usize) -> Option<Pool> {
-        let built = crate::host::with_signals_blocked(|| {
-            rayon::ThreadPoolBuilder::new().num_threads(n).thread_name(|i| format!("romacs-document-{i}")).build()
-        });
-        built.ok().map(|threads| Pool { threads, host })
+        crate::worker_jobs::Pool::new("document", n).map(|jobs| Pool { jobs, host })
     }
 
     fn start(&self, path: String, password: Option<String>, query: DocumentQuery) -> Result<Ticket, DocumentHostError> {
-        let failed = |e: std::io::Error| DocumentHostError::Failed(format!("Document query: {e}"));
-        // HOST(via eventfd): the descriptor a parked turn waits on
-        let ready = std::fs::File::from(crate::host::eventfd().map_err(failed)?);
-        let job = Arc::new(Job { cancelled: AtomicBool::new(false), answer: Mutex::new(None), ready });
-        let ask = Ask { path, password, query, job: Arc::clone(&job) };
         let host = self.host;
-        self.threads.spawn_fifo(move || answer(host, ask));
-        Ok(Ticket { job })
+        let ask = move |cancelled: crate::worker_jobs::Stop<'_>| host.query(&path, password.as_deref(), query, cancelled);
+        self.jobs.start(ask, || Err(DocumentHostError::Failed("The document engine failed".to_owned())))
+            .map_err(|e| DocumentHostError::Failed(format!("Document query: {e}")))
     }
-}
-
-/// ASK answered, unless given up first: its answer left, then its
-/// descriptor made readable. A panic in the engine answers as a failure.
-fn answer(host: &dyn DocumentHost, ask: Ask) {
-    let Ask { path, password, query, job } = ask;
-    let cancelled = || job.cancelled.load(Ordering::Acquire);
-    if cancelled() { return; }
-    let asked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| host.query(&path, password.as_deref(), query, &cancelled)));
-    let answer = asked.unwrap_or_else(|_| Err(DocumentHostError::Failed("The document engine failed".to_owned())));
-    *job.answer.lock().unwrap_or_else(PoisonError::into_inner) = Some(answer);
-    let _ = std::io::Write::write(&mut &job.ready, &1u64.to_ne_bytes());
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::collections::BTreeSet;
-    use std::sync::Condvar;
+    use std::sync::{Arc, Condvar, Mutex};
     use std::time::Duration;
 
     /// A host whose questions wait until released or given up, counting
