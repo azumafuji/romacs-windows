@@ -364,14 +364,7 @@ impl Vm {
         let kernel = kernel_of(prim);
         let nx = self.number_or_marker(lhs)?;
         let ny = self.number_or_marker(rhs)?;
-        let pair = match (nx, ny) {
-            (NumRef::Fix(a), NumRef::Fix(b)) => Some((IntRef::Fix(a), IntRef::Fix(b))),
-            (NumRef::Big(a), NumRef::Big(b)) => Some((IntRef::Big(a), IntRef::Big(b))),
-            (NumRef::Big(a), NumRef::Fix(b)) => Some((IntRef::Big(a), IntRef::Fix(b))),
-            (NumRef::Fix(a), NumRef::Big(b)) => Some((IntRef::Fix(a), IntRef::Big(b))),
-            _ => None,
-        };
-        if let Some((a, b)) = pair {
+        if let (Some(a), Some(b)) = (nx.integer(), ny.integer()) {
             let res = bignum_ops::int_binary(kernel, a, b)
                 .map_err(|()| "arithmetic error".to_owned())?;
             return Ok(self.int_result(res));

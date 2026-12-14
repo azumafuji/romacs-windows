@@ -8,9 +8,9 @@
 //! argument after it is never type-checked, and a single argument is not
 //! checked at all.
 use super::{Leaf, Out, Value};
-use crate::numbers::bignum_ops::{IntRef, NumRef};
+use crate::numbers::bignum_ops::{IntRef, IntResult, NumRef};
 use crate::prim::Fault;
-use num_bigint::{BigInt, Sign};
+use num_integer::Integer;
 use std::cmp::Ordering;
 
 const LT: u8 = 1;
@@ -93,60 +93,47 @@ mod car_less_tests {
     }
 }
 
-fn int_mod_big(a: IntRef<'_>, b: IntRef<'_>) -> Option<BigInt> {
-    if b.is_zero() {
-        return None;
-    }
-    let mut rem = match (a, b) {
-        (IntRef::Big(a), IntRef::Big(b)) => a.to_bigint() % b.to_bigint(),
-        (IntRef::Big(a), IntRef::Fix(b)) => a.to_bigint() % b,
-        (IntRef::Fix(a), IntRef::Big(b)) => BigInt::from(a) % b.to_bigint(),
-        (IntRef::Fix(a), IntRef::Fix(b)) => BigInt::from(i128::from(a) % i128::from(b)),
-    };
-    if rem.sign() != Sign::NoSign && rem.sign() != b.sign() {
-        match b {
-            IntRef::Fix(b) => rem += b,
-            IntRef::Big(b) => rem += b.to_bigint(),
+/// GNU % truncates the quotient. GNU mod floors it.
+enum RemainderSign { Dividend, Divisor }
+
+impl RemainderSign {
+    fn apply<T: Integer>(self, a: T, b: T) -> T {
+        match self {
+            Self::Dividend => a % b,
+            Self::Divisor => a.mod_floor(&b),
         }
     }
-    Some(rem)
+}
+
+fn integer_remainder(a: IntRef<'_>, b: IntRef<'_>, sign: RemainderSign) -> Option<IntResult> {
+    if b.is_zero() { return None; }
+    Some(if let (Some(a), Some(b)) = (a.try_to_i64(), b.try_to_i64()) {
+        IntResult::from_i128(sign.apply(i128::from(a), i128::from(b)))
+    } else {
+        IntResult::from_bigint(sign.apply(a.to_bigint(), b.to_bigint()))
+    })
+}
+
+fn remainder(cx: &mut Leaf<'_>, value: Option<IntResult>) -> Out {
+    match value {
+        Some(n) => Ok(cx.int_result(n)),
+        None => Err(Fault::Signal(cx.intern("arith-error"), Value::NIL)),
+    }
 }
 
 defsubr! { name = "mod", gnu = "data.c:3448", effect = Reads,
 fn modulo(cx, x: Value, y: Value) {
-    if let (Some(a), Some(b)) = (x.integer_value(), y.integer_value()) {
-        if b == 0 {
-            return Err(Fault::Signal(cx.intern("arith-error"), Value::NIL));
-        }
-        let (a, b) = (i128::from(a), i128::from(b));
-        let mut r = a % b;
-        if r != 0 && (r < 0) != (b < 0) {
-            r += b;
-        }
-        if let Some(v) = i64::try_from(r).ok().and_then(Value::fixnum) {
-            return Ok(v);
-        }
-        return Ok(cx.bigint(BigInt::from(r)));
+    let (a, b) = (number(cx, x)?, number(cx, y)?);
+    if let (Some(a), Some(b)) = (a.integer(), b.integer()) {
+        let r = integer_remainder(a, b, RemainderSign::Divisor);
+        return remainder(cx, r);
     }
-    let result = match (number(cx, x)?, number(cx, y)?) {
-        (NumRef::Fix(a), NumRef::Fix(b)) => Ok(int_mod_big(IntRef::Fix(a), IntRef::Fix(b))),
-        (NumRef::Big(a), NumRef::Big(b)) => Ok(int_mod_big(IntRef::Big(a), IntRef::Big(b))),
-        (NumRef::Big(a), NumRef::Fix(b)) => Ok(int_mod_big(IntRef::Big(a), IntRef::Fix(b))),
-        (NumRef::Fix(a), NumRef::Big(b)) => Ok(int_mod_big(IntRef::Fix(a), IntRef::Big(b))),
-        (a, b) => {
-            let (a, b) = (a.to_f64(), b.to_f64());
-            let mut remainder = a % b;
-            if if b < 0.0 { remainder > 0.0 } else { remainder < 0.0 } {
-                remainder += b;
-            }
-            Err(remainder)
-        }
-    };
-    match result {
-        Ok(Some(rem)) => Ok(cx.bigint(rem)),
-        Ok(None) => Err(Fault::Signal(cx.intern("arith-error"), Value::NIL)),
-        Err(f) => Ok(cx.float(f)),
+    let (a, b) = (a.to_f64(), b.to_f64());
+    let mut remainder = a % b;
+    if (b < 0.0 && remainder > 0.0) || (b > 0.0 && remainder < 0.0) {
+        remainder += b;
     }
+    Ok(cx.float(remainder))
 }}
 
 defsubr! { name = "<=", gnu = "data.c:2894", effect = Pure,
@@ -172,35 +159,15 @@ fn neq(cx, num1: Value, num2: Value) {
 /// `CHECK_INTEGER_COERCE_MARKER`.
 fn integer_or_marker<'a>(cx: &'a Leaf<'_>, v: Value) -> std::result::Result<IntRef<'a>, Fault> {
     match number(cx, v) {
-        Ok(NumRef::Fix(n)) => Ok(IntRef::Fix(n)),
-        Ok(NumRef::Big(n)) => Ok(IntRef::Big(n)),
-        Ok(NumRef::Float(_)) | Err(Fault::Wrong(..)) => Err(Fault::Wrong("integer-or-marker-p", v)),
+        Ok(n) => n.integer().ok_or(Fault::Wrong("integer-or-marker-p", v)),
+        Err(Fault::Wrong(..)) => Err(Fault::Wrong("integer-or-marker-p", v)),
         Err(fault) => Err(fault),
     }
 }
 
-// Frem: the remainder with X's sign, of integers of any size.
 defsubr! { name = "%", gnu = "data.c:3438", effect = Reads,
 fn rem(cx, x: Value, y: Value) {
-    if let (Some(a), Some(b)) = (x.integer_value(), y.integer_value()) {
-        if b == 0 {
-            return Err(Fault::Signal(cx.intern("arith-error"), Value::NIL));
-        }
-        let r = i128::from(a) % i128::from(b);
-        if let Some(v) = i64::try_from(r).ok().and_then(Value::fixnum) {
-            return Ok(v);
-        }
-        return Ok(cx.bigint(BigInt::from(r)));
-    }
-    let remainder = match (integer_or_marker(cx, x)?, integer_or_marker(cx, y)?) {
-        (_, b) if b.is_zero() => None,
-        (IntRef::Fix(a), IntRef::Fix(b)) => Some(BigInt::from(i128::from(a) % i128::from(b))),
-        (IntRef::Big(a), IntRef::Big(b)) => Some(a.to_bigint() % b.to_bigint()),
-        (IntRef::Big(a), IntRef::Fix(b)) => Some(a.to_bigint() % b),
-        (IntRef::Fix(a), IntRef::Big(b)) => Some(BigInt::from(a) % b.to_bigint()),
-    };
-    match remainder {
-        Some(r) => Ok(cx.bigint(r)),
-        None => Err(Fault::Signal(cx.intern("arith-error"), Value::NIL)),
-    }
+    let (a, b) = (integer_or_marker(cx, x)?, integer_or_marker(cx, y)?);
+    let r = integer_remainder(a, b, RemainderSign::Dividend);
+    remainder(cx, r)
 }}
