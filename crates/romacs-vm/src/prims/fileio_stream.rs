@@ -1,22 +1,12 @@
 //! Choose a streaming path for `insert-file-contents`. Return to the ordinary
 //! decoder when the bytes or coding system require more than a direct insert.
-use super::{Fault, Leaf, Value};
+use super::{checked_fixnum, Fault, Leaf, Value};
 use romacs_core::file_encoding::{SPECIAL_CR, SPECIAL_ISO, SPECIAL_NUL};
 
 #[derive(Clone, Copy)]
 enum StreamKind {
     Raw,
     Utf8,
-}
-
-fn fixnum(n: i64) -> std::result::Result<Value, Fault> {
-    Value::integer(n).map_err(Fault::Error)
-}
-
-fn inhibit_detect_flag(cx: &mut Leaf<'_>, attrs: Value, index: i64, name: &str) -> std::result::Result<bool, Fault> {
-    let flag = cx.vector_get(attrs, fixnum(index)?)?;
-    let encoded = if flag == Value::NIL { -1 } else if flag == Value::TRUE { 1 } else { 0 };
-    Ok(0 < encoded + i32::from(cx.variable_or_nil(name)? != Value::NIL))
 }
 
 fn stream_plan_undecided(
@@ -28,38 +18,37 @@ fn stream_plan_undecided(
     inhibit_eol: bool,
 ) -> std::result::Result<Option<(StreamKind, Value)>, Fault> {
     let Some((is_ascii, has_lf)) = cx.file_piece_summary(bytes) else { return Ok(None) };
-    let inhibit_nbd = inhibit_detect_flag(cx, attrs, 27, "inhibit-null-byte-detection")?;
-    let inhibit_ied = inhibit_detect_flag(cx, attrs, 28, "inhibit-iso-escape-detection")?;
+    let (inhibit_nbd, inhibit_ied) = cx.coding_detection_inhibitors(attrs)?;
     let forbid = (if inhibit_nbd { 0 } else { SPECIAL_NUL })
         | (if inhibit_ied { 0 } else { SPECIAL_ISO })
         | (if inhibit_eol { 0 } else { SPECIAL_CR });
     if is_ascii {
-        if cx.vector_get(attrs, fixnum(5)?)? == Value::NIL { return Ok(None); }
+        if cx.vector_get(attrs, checked_fixnum(5)?)? == Value::NIL { return Ok(None); }
         if cx.quittable(|cx| cx.file_piece_without_special(bytes, forbid))? != Some(true) {
             return Ok(None);
         }
         let scan_eol = !inhibit_eol && cx.variable_or_nil("disable-ascii-optimization")? == Value::NIL;
         let final_coding = if cx.kind(eols) == crate::prim::leaf::Kind::Vector && scan_eol && has_lf {
-            cx.vector_get(eols, fixnum(0)?)?
+            cx.vector_get(eols, checked_fixnum(0)?)?
         } else {
             coding
         };
         return Ok(Some((StreamKind::Raw, final_coding)));
     }
-    let prefer_utf_8 = cx.vector_get(attrs, fixnum(29)?)? != Value::NIL;
+    let prefer_utf_8 = cx.vector_get(attrs, checked_fixnum(29)?)? != Value::NIL;
     let Some(target) = cx.undecided_utf8_target(prefer_utf_8)? else { return Ok(None) };
     if cx.quittable(|cx| cx.file_piece_valid_utf8(bytes, forbid))? != Some(true) {
         return Ok(None);
     }
     let target_spec = cx.coding_spec(target)?;
-    let target_eols = cx.vector_get(target_spec, fixnum(2)?)?;
+    let target_eols = cx.vector_get(target_spec, checked_fixnum(2)?)?;
     let final_coding = if cx.kind(target_eols) != crate::prim::leaf::Kind::Vector {
         target
     } else if cx.kind(eols) != crate::prim::leaf::Kind::Vector {
         let idx = ["unix", "dos", "mac"].iter().position(|e| eols == cx.intern(e)).unwrap_or(0);
-        cx.vector_get(target_eols, fixnum(idx as i64)?)?
+        cx.vector_get(target_eols, checked_fixnum(idx as i64)?)?
     } else if !inhibit_eol && has_lf {
-        cx.vector_get(target_eols, fixnum(0)?)?
+        cx.vector_get(target_eols, checked_fixnum(0)?)?
     } else {
         target
     };
@@ -70,23 +59,16 @@ fn stream_plan(cx: &mut Leaf<'_>, bytes: Value, coding: Value) -> std::result::R
     if bytes == Value::NIL || !cx.is_file_chunks(bytes) {
         return Ok(None);
     }
-    let spec = cx.coding_spec(coding)?;
-    let attrs = cx.vector_get(spec, fixnum(0)?)?;
-    if cx.vector_get(attrs, fixnum(9)?)? != Value::NIL {
-        return Err(Fault::unsupported("insert-file-contents with a post-read-conversion coding system"));
-    }
-    if cx.vector_get(attrs, fixnum(6)?)? != Value::NIL {
-        return Err(Fault::unsupported("insert-file-contents with a decoding translation table"));
-    }
-    if cx.vector_get(attrs, fixnum(7)?)? != Value::NIL
-        || cx.vector_get(attrs, fixnum(10)?)? != Value::NIL
-        || cx.vector_get(attrs, fixnum(24)?)? != Value::NIL
+    let (spec, attrs) = super::fileio::input_coding(cx, coding)?;
+    if cx.vector_get(attrs, checked_fixnum(7)?)? != Value::NIL
+        || cx.vector_get(attrs, checked_fixnum(10)?)? != Value::NIL
+        || cx.vector_get(attrs, checked_fixnum(24)?)? != Value::NIL
     {
         return Ok(None);
     }
-    let eols = cx.vector_get(spec, fixnum(2)?)?;
+    let eols = cx.vector_get(spec, checked_fixnum(2)?)?;
     let inhibit_eol = cx.variable_or_nil("inhibit-eol-conversion")? != Value::NIL;
-    let kind = cx.vector_get(attrs, fixnum(3)?)?;
+    let kind = cx.vector_get(attrs, checked_fixnum(3)?)?;
     if kind == cx.intern("undecided") {
         return stream_plan_undecided(cx, bytes, coding, attrs, eols, inhibit_eol);
     }
@@ -108,7 +90,7 @@ fn stream_plan(cx: &mut Leaf<'_>, bytes: Value, coding: Value) -> std::result::R
         if cx.quittable(|cx| cx.file_piece_without_special(bytes, SPECIAL_CR))? != Some(true) {
             return Ok(None);
         }
-        let final_coding = if has_lf { cx.vector_get(eols, fixnum(0)?)? } else { coding };
+        let final_coding = if has_lf { cx.vector_get(eols, checked_fixnum(0)?)? } else { coding };
         return Ok(Some((stream_kind, final_coding)));
     }
     Ok(None)

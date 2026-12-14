@@ -92,7 +92,6 @@ fn at(r: &mut [Value], stage: Stage) {
     let bits = flags(r) % STAGE;
     r[FLAGS] = Value::integer(bits + stage as i64 * STAGE).unwrap();
 }
-fn fixnum(n: i64) -> std::result::Result<Value, Fault> { Value::integer(n).map_err(Fault::Error) }
 fn count(r: &[Value]) -> i64 { r[INSERTED].integer_value().expect("inserted register") }
 
 /// What `insert-file-contents' read before the decision.
@@ -115,11 +114,11 @@ pub(super) struct Read {
 /// (SECONDS NANOS SIZE).
 pub(super) fn modtime_value(cx: &mut Leaf<'_>, modtime: VisitedModtime) -> std::result::Result<Value, Fault> {
     Ok(match modtime {
-        VisitedModtime::Unknown => fixnum(0)?,
-        VisitedModtime::Missing => fixnum(-1)?,
+        VisitedModtime::Unknown => checked_fixnum(0)?,
+        VisitedModtime::Missing => checked_fixnum(-1)?,
         VisitedModtime::Known { seconds, nanos, size } => {
-            let size = fixnum(size.map_or(-1, |s| s as i64))?;
-            let items = [fixnum(seconds)?, fixnum(nanos)?, size];
+            let size = checked_fixnum(size.map_or(-1, |s| s as i64))?;
+            let items = [checked_fixnum(seconds)?, checked_fixnum(nanos)?, size];
             cx.list(&items)
         }
     })
@@ -145,13 +144,13 @@ pub(super) fn start(cx: &mut Leaf<'_>, read: Read) -> Next {
     r[VISIT..=REPLACE].copy_from_slice(&read.args);
     let inserted = read.bytes.as_ref().map_or(0, romacs_store::Piece::len);
     if let Some(piece) = read.bytes { r[BYTES] = cx.make_file_chunks(piece); }
-    r[INSERTED] = fixnum(inserted as i64)?;
+    r[INSERTED] = checked_fixnum(inserted as i64)?;
     r[MODTIME] = modtime_value(cx, read.modtime)?;
-    r[ERRNO] = fixnum(read.errno.into())?;
-    r[TAIL] = match read.tail { Some(tail) => fixnum(tail as i64)?, None => Value::NIL };
+    r[ERRNO] = checked_fixnum(read.errno.into())?;
+    r[TAIL] = match read.tail { Some(tail) => checked_fixnum(tail as i64)?, None => Value::NIL };
     let bits = [(read.empty_undo, EMPTY_UNDO), (read.had_text, HAD_TEXT), (read.modifying, MODIFYING)]
         .iter().filter(|(on, _)| *on).map(|(_, bit)| bit).sum::<i64>();
-    r[FLAGS] = fixnum(bits)?;
+    r[FLAGS] = checked_fixnum(bits)?;
     let csr = cx.variable_or_nil("coding-system-for-read")?;
     if r[BYTES] == Value::NIL {
         // fileio.c:4201: a visited missing file keeps coding-system-for-read
@@ -166,12 +165,12 @@ pub(super) fn start(cx: &mut Leaf<'_>, read: Read) -> Next {
     if csr == cx.intern("auto-save-coding") {
         // coding_inherit_eol_type (Qutf_8_emacs, Qunix).
         r[CODING] = cx.intern("utf-8-emacs-unix");
-        r[FLAGS] = fixnum(flags(&r) | DECIDED_FIRST)?;
+        r[FLAGS] = checked_fixnum(flags(&r) | DECIDED_FIRST)?;
         at(&mut r, Stage::Check);
         return advance(cx, r);
     }
     if has(&r, HAD_TEXT) {
-        r[FLAGS] = fixnum(flags(&r) | DECIDED_FIRST)?;
+        r[FLAGS] = checked_fixnum(flags(&r) | DECIDED_FIRST)?;
         if csr != Value::NIL {
             r[CODING] = csr;
             at(&mut r, Stage::Check);
@@ -199,7 +198,7 @@ fn read_undecided(cx: &mut Leaf<'_>, r: Vec<Value>) -> Next {
 /// after a decision made first and before one made after the read. The
 /// read-only checks, then the before-change Lisp when any can run.
 fn prepare(cx: &mut Leaf<'_>, mut r: Vec<Value>, resume: i64) -> Next {
-    r[PREPARED] = fixnum(resume)?;
+    r[PREPARED] = checked_fixnum(resume)?;
     let point = cx.point_char()?;
     let prepared = cx.prepare_change(point, point)?;
     (r[BEHIND], r[IN_FRONT]) = (prepared.behind, prepared.in_front);
@@ -209,7 +208,7 @@ fn prepare(cx: &mut Leaf<'_>, mut r: Vec<Value>, resume: i64) -> Next {
     }
     if prepared.before {
         let undoable = if prepared.undoable { Value::TRUE } else { Value::NIL };
-        let mut args = vec![cx.current_buffer()?, fixnum(point)?, fixnum(point)?, Value::NIL, undoable];
+        let mut args = vec![cx.current_buffer()?, checked_fixnum(point)?, checked_fixnum(point)?, Value::NIL, undoable];
         let mut f = cx.intern("romacs--before-change");
         if resume == RESUME_REPLACE && unvisited(cx, &r)? {
             args.insert(0, f);
@@ -307,7 +306,7 @@ fn auto_closure(cx: &mut Leaf<'_>, closure: Value, saved: &[Value]) -> Next {
     let mut r = saved.to_vec();
     let sample = r[DATA];
     r[DATA] = Value::NIL;
-    let n = fixnum(cx.string_view(sample)?.bytes().len() as i64)?;
+    let n = checked_fixnum(cx.string_view(sample)?.bytes().len() as i64)?;
     let directory = cx.variable_or_nil("default-directory")?;
     let name = encoded_name(cx, r[ORIG])?;
     let args = vec![name, n, directory, sample];
@@ -359,7 +358,7 @@ fn decide_empty(cx: &mut Leaf<'_>, mut r: Vec<Value>) -> Next {
     }
     // The name the function sees, encoded before the buffer changes.
     r[DATA] = r[ORIG];
-    if r[INSERTED] != fixnum(0)? && cx.variable_or_nil("set-auto-coding-function")? != Value::NIL {
+    if r[INSERTED] != checked_fixnum(0)? && cx.variable_or_nil("set-auto-coding-function")? != Value::NIL {
         r[DATA] = encoded_name(cx, r[ORIG])?;
     }
     cached_closure_then(
@@ -403,7 +402,7 @@ fn empty_decided(cx: &mut Leaf<'_>, value: Value, saved: &[Value]) -> Next {
     let (bytes, _) = cx.pair(r[DATA]).expect("decide data");
     let n = cx.file_bytes_len(bytes)?;
     if r[BYTES] != Value::NIL { r[BYTES] = bytes; }
-    r[INSERTED] = fixnum(n as i64)?;
+    r[INSERTED] = checked_fixnum(n as i64)?;
     r[DATA] = Value::NIL;
     r[CODING] = value;
     at(&mut r, Stage::Check);
@@ -498,8 +497,8 @@ fn advance(cx: &mut Leaf<'_>, mut r: Vec<Value>) -> Next {
 /// CODING_FOR_UNIBYTE: the coding system's :for-unibyte attribute.
 fn for_unibyte(cx: &mut Leaf<'_>, coding: Value) -> std::result::Result<bool, Fault> {
     let spec = cx.coding_spec(coding)?;
-    let attrs = cx.vector_get(spec, fixnum(0)?)?;
-    Ok(cx.vector_get(attrs, fixnum(12)?)? != Value::NIL)
+    let attrs = cx.vector_get(spec, checked_fixnum(0)?)?;
+    Ok(cx.vector_get(attrs, checked_fixnum(12)?)? != Value::NIL)
 }
 
 /// fileio.c:5086-5101: visiting by a for-unibyte coding makes the buffer
@@ -567,12 +566,12 @@ fn replace(cx: &mut Leaf<'_>, mut r: Vec<Value>) -> Next {
     let chars = |bytes: &[u8]| if multibyte { bytes.iter().filter(|&&b| b & 0xc0 != 0x80).count() } else { bytes.len() } as i64;
     let (from, to) = (begv + chars(&old[..start]), begv + chars(&old[..end]));
     let marker = cx.editor_point_marker()?;
-    let point = fixnum(cx.point_char()?)?;
-    r[POINT] = cx.list(&[marker, point, fixnum(to)?]);
+    let point = checked_fixnum(cx.point_char()?)?;
+    r[POINT] = cx.list(&[marker, point, checked_fixnum(to)?]);
     let middle = cx.make_string(new[middle].to_vec(), multibyte && cx.string_view(text)?.is_multibyte());
-    r[MIDDLE] = cx.cons(fixnum(from)?, middle);
+    r[MIDDLE] = cx.cons(checked_fixnum(from)?, middle);
     r[CODING] = name;
-    r[PREPARED] = fixnum(RESUME_REPLACE)?;
+    r[PREPARED] = checked_fixnum(RESUME_REPLACE)?;
     replace_delete(cx, Value::NIL, &r)
 }
 
@@ -666,27 +665,20 @@ fn decode(cx: &mut Leaf<'_>, r: &[Value]) -> std::result::Result<Option<(Value, 
 
 fn decode_bytes(cx: &mut Leaf<'_>, r: &[Value]) -> std::result::Result<Option<(Value, Value)>, Fault> {
     let (bytes, coding) = (cx.file_chunks_into_string(r[BYTES])?, r[CODING]);
-    let spec = cx.coding_spec(coding)?;
-    let attrs = cx.vector_get(spec, fixnum(0)?)?;
-    if cx.vector_get(attrs, fixnum(9)?)? != Value::NIL {
-        return Err(Fault::unsupported("insert-file-contents with a post-read-conversion coding system"));
-    }
-    if cx.vector_get(attrs, fixnum(6)?)? != Value::NIL {
-        return Err(Fault::unsupported("insert-file-contents with a decoding translation table"));
-    }
+    let (spec, attrs) = super::fileio::input_coding(cx, coding)?;
     let octets = cx.string_view(bytes)?.bytes().to_vec();
     // detect_coding, then decode_coding_gap's ASCII optimization for a
     // system that detected nothing: check_ascii's EOL picks the subsidiary.
     // The string decoder makes the same choices, but no ASCII EOL pick.
-    let eols = cx.vector_get(spec, fixnum(2)?)?;
+    let eols = cx.vector_get(spec, checked_fixnum(2)?)?;
     let mut coding = match cx.coding_detected_system(spec, attrs, &octets)? {
         Some(found) => found,
         None => coding,
     };
-    if coding == r[CODING] && cx.vector_get(attrs, fixnum(3)?)? != cx.intern("undecided")
+    if coding == r[CODING] && cx.vector_get(attrs, checked_fixnum(3)?)? != cx.intern("undecided")
         && cx.kind(eols) == crate::prim::leaf::Kind::Vector
         && let Some(index) = cx.coding_ascii_eol(&octets, attrs)? {
-        coding = cx.vector_get(eols, fixnum(index as i64)?)?;
+        coding = cx.vector_get(eols, checked_fixnum(index as i64)?)?;
     }
     let decoded = decode_with(cx, bytes, coding)?;
     let name = cx.variable_or_nil("last-coding-system-used")?;
@@ -720,7 +712,7 @@ fn insert_decoded(cx: &mut Leaf<'_>, mut r: Vec<Value>, decoded: Option<(Value, 
 }
 
 fn after_inserted(cx: &mut Leaf<'_>, mut r: Vec<Value>, inserted: usize) -> Next {
-    r[INSERTED] = fixnum(inserted as i64)?;
+    r[INSERTED] = checked_fixnum(inserted as i64)?;
     // fileio.c:5132: signal_after_change (PT, 0, INSERTED), point before the
     // text; a REPLACE's insert_from_buffer (4859) signals with point after
     // it, then puts point back before it.
@@ -739,7 +731,7 @@ fn replacing(r: &[Value]) -> bool { r[PREPARED].integer_value() == Some(RESUME_R
 fn signal_inserted(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
     let point = cx.point_char()?;
     let start = if replacing(saved) { point - count(saved) } else { point };
-    let mut args = vec![cx.current_buffer()?, fixnum(start)?, fixnum(start + count(saved))?, fixnum(0)?,
+    let mut args = vec![cx.current_buffer()?, checked_fixnum(start)?, checked_fixnum(start + count(saved))?, checked_fixnum(0)?,
                         saved[BEHIND], saved[IN_FRONT], saved[OVERLAYS]];
     let mut f = cx.intern("romacs--after-change");
     if replacing(saved) && unvisited(cx, saved)? {
@@ -783,14 +775,14 @@ pub(super) fn handled(cx: &mut Leaf<'_>, val: Value, saved: &[Value]) -> Next {
     let mut r = vec![Value::NIL; REGISTERS];
     r[ORIG] = saved[0];
     r[VISIT..=REPLACE].copy_from_slice(&saved[1..5]);
-    r[FLAGS] = fixnum(if saved[5] != Value::NIL { EMPTY_UNDO } else { 0 })?;
+    r[FLAGS] = checked_fixnum(if saved[5] != Value::NIL { EMPTY_UNDO } else { 0 })?;
     r[HANDLER] = saved[6];
     r[VAL] = val;
     let shape = cx.buffer_shape()?;
     let point = cx.point()?;
     let count = cx.pair(val).and_then(|(_, tail)| cx.pair(tail)).and_then(|(n, _)| n.integer_value())
         .filter(|n| (0..=shape.zv - point).contains(n));
-    r[INSERTED] = fixnum(count.unwrap_or(0))?;
+    r[INSERTED] = checked_fixnum(count.unwrap_or(0))?;
     visited(cx, r)
 }
 
@@ -931,9 +923,9 @@ fn format_decoded(cx: &mut Leaf<'_>, insval: Value, saved: &[Value]) -> Next {
     let tail = cx.variable_or_nil("after-insert-file-functions")?;
     f[F_TAIL] = tail;
     f[F_TORTOISE] = tail;
-    f[F_MAX] = fixnum(2)?;
-    f[F_N] = fixnum(0)?;
-    f[F_Q] = fixnum(2)?;
+    f[F_MAX] = checked_fixnum(2)?;
+    f[F_N] = checked_fixnum(0)?;
+    f[F_Q] = checked_fixnum(2)?;
     walk(cx, f)
 }
 
@@ -966,7 +958,7 @@ fn hooked(cx: &mut Leaf<'_>, insval: Value, saved: &[Value]) -> Next {
             false
         }
     };
-    (f[F_MAX], f[F_N], f[F_Q]) = (fixnum(max)?, fixnum(n)?, fixnum(q)?);
+    (f[F_MAX], f[F_N], f[F_Q]) = (checked_fixnum(max)?, checked_fixnum(n)?, checked_fixnum(q)?);
     if check && cx.pair(tail).is_some() && tail == f[F_TORTOISE] {
         return Err(Fault::Circular(tail));
     }
@@ -985,7 +977,7 @@ fn format_done(cx: &mut Leaf<'_>, f: &[Value]) -> Next {
             if let Some((beg, end)) = cx.pair(record)
                 && beg.integer_value().is_some()
                 && end.integer_value() == Some(point + old_inserted) {
-                let end = fixnum(point + inserted)?;
+                let end = checked_fixnum(point + inserted)?;
                 cx.setcdr(record, end)?;
             }
         }

@@ -110,8 +110,7 @@ fn placement(cx: &mut Leaf<'_>, proc: Value) -> Faulty<(Value, i64, i64, i64, i6
 /// The continuation's saved values (PROC, MARK, ...), from the positions
 /// point, BEGV, ZV and where the text went in.
 fn saved_state(proc: Value, mark: Value, was_read_only: Value, [point, begv, zv, at]: [i64; 4]) -> Faulty<[Value; 7]> {
-    let fixnum = |n: i64| Value::integer(n).map_err(Fault::Error);
-    Ok([proc, mark, fixnum(point)?, was_read_only, fixnum(begv)?, fixnum(zv)?, fixnum(at)?])
+    Ok([proc, mark, checked_fixnum(point)?, was_read_only, checked_fixnum(begv)?, checked_fixnum(zv)?, checked_fixnum(at)?])
 }
 
 /// A multibyte buffer refuses a five-byte character, which GNU holds:
@@ -138,9 +137,8 @@ fn inserted(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
     let moved = |at: Value, past: fn(i64, i64) -> bool| if past(int(at), before) { int(at) + delta } else { int(at) };
     let opoint = moved(saved[OPOINT], |at, before| at >= before);
     let (begv, zv) = (moved(saved[BEGV], |at, before| at > before), moved(saved[ZV], |at, before| at >= before));
-    let fixnum = |n: i64| Value::integer(n).map_err(Fault::Error);
     let (begv, zv) = if (begv, zv) == (begv_now, zv_now) { (begv, zv) } else {
-        cx.buffer_kernel(Primitive::Narrow, &[fixnum(begv)?, fixnum(zv)?])?;
+        cx.buffer_kernel(Primitive::Narrow, &[checked_fixnum(begv)?, checked_fixnum(zv)?])?;
         let (_, begv, zv) = cx.point_extent()?;
         (begv, zv)
     };

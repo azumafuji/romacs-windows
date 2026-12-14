@@ -126,6 +126,19 @@ fn visited_modtime_expanded(cx: &mut Leaf<'_>, name: Value, _: &[Value]) -> Next
     Ok(Step::Done(Value::NIL))
 }
 
+/// Both input paths reject the same conversions before decoding.
+pub(super) fn input_coding(cx: &mut Leaf<'_>, coding: Value) -> std::result::Result<(Value, Value), Fault> {
+    let spec = cx.coding_spec(coding)?;
+    let attrs = cx.vector_get(spec, checked_fixnum(0)?)?;
+    if cx.vector_get(attrs, checked_fixnum(9)?)? != Value::NIL {
+        return Err(Fault::unsupported("insert-file-contents with a post-read-conversion coding system"));
+    }
+    if cx.vector_get(attrs, checked_fixnum(6)?)? != Value::NIL {
+        return Err(Fault::unsupported("insert-file-contents with a decoding translation table"));
+    }
+    Ok((spec, attrs))
+}
+
 fn symbol_is(cx: &mut Leaf<'_>, v: Value, names: &[&str]) -> bool {
     cx.is_symbol(v) && cx.symbol_name(v).is_ok_and(|n| names.contains(&n.as_str()))
 }
@@ -538,9 +551,8 @@ fn write_visit_expanded(cx: &mut Leaf<'_>, visit_file: Value, saved: &[Value]) -
     }
     // A nil START widens (fileio.c:5593) and then means BEGV..ZV.
     let (b, e) = match region { Some(r) => r, None => (1, shape.z) };
-    let fixnum = |n: i64| Value::integer(n).map_err(Fault::Error);
     let widen = start == Value::NIL;
-    let (start, end) = if cx.is_string(start) { (start, end) } else { (fixnum(b)?, fixnum(e)?) };
+    let (start, end) = if cx.is_string(start) { (start, end) } else { (checked_fixnum(b)?, checked_fixnum(e)?) };
     // fileio.c:5583 save_restriction_save holds from here through the coding
     // choice and the write, across its Lisp calls and non-local exits. The
     // arguments reach the body live, not quoted: `eval' copies constants.

@@ -74,8 +74,18 @@ impl Leaf<'_> {
     }
 
     fn flag_variable(&mut self, name: &str) -> R<bool> {
-        let symbol = self.intern(name);
-        Ok(self.variable_value(symbol)?.is_some_and(|v| v != Value::NIL))
+        Ok(self.variable_or_nil(name)? != Value::NIL)
+    }
+
+    /// The null-byte and ISO escape overrides for both scan paths.
+    pub(in crate::prim) fn coding_detection_inhibitors(&mut self, attrs: Value) -> R<(bool, bool)> {
+        // inhibit_flag (encode_inhibit_flag (ATTR), VARIABLE).
+        let mut inhibit = |index: i64, variable: &str| -> R<bool> {
+            let flag = self.vector_get(attrs, num(index))?;
+            let encoded = if flag == Value::NIL { -1 } else if flag == Value::TRUE { 1 } else { 0 };
+            Ok(0 < encoded + i32::from(self.flag_variable(variable)?))
+        };
+        Ok((inhibit(27, "inhibit-null-byte-detection")?, inhibit(28, "inhibit-iso-escape-detection")?))
     }
 
     pub(super) fn coding_detect_pass(&mut self, bytes: &[u8], attrs: Value, pass: &mut Pass) -> R<(Option<Value>, Option<usize>)> {
@@ -149,14 +159,7 @@ impl Leaf<'_> {
     /// order. With HIGHEST the first complete category found ends it, and
     /// is returned.
     fn detect_scan(&mut self, bytes: &[u8], attrs: Value, highest: bool, pass: &mut Pass) -> R<(DetectScan, Option<(usize, Value)>)> {
-        // inhibit_flag (encode_inhibit_flag (ATTR), VARIABLE).
-        let inhibit = |this: &mut Self, index: i64, variable: &str| -> R<bool> {
-            let flag = this.vector_get(attrs, num(index))?;
-            let encoded = if flag == Value::NIL { -1 } else if flag == Value::TRUE { 1 } else { 0 };
-            Ok(0 < encoded + i32::from(this.flag_variable(variable)?))
-        };
-        let inhibit_nbd = inhibit(self, 27, "inhibit-null-byte-detection")?;
-        let inhibit_ied = inhibit(self, 28, "inhibit-iso-escape-detection")?;
+        let (inhibit_nbd, inhibit_ied) = self.coding_detection_inhibitors(attrs)?;
         let prefer_utf_8 = self.vector_get(attrs, num(29))? != Value::NIL;
         let scan_eol = !self.flag_variable("disable-ascii-optimization")? && !self.flag_variable("inhibit-eol-conversion")?;
         let systems = self.coding_category_state(CATEGORY_SYSTEMS)?;
