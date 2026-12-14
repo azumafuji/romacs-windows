@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 import subprocess
 import check_lang
+from bench import gnu, gnu_version
 
 EXTRA = [
     "(list 1 2 'a)", "(member \"x\" '(\"a\" \"x\" \"b\"))", "(nth 2 '(a b c))",
@@ -56,14 +57,13 @@ def main():
     parser.add_argument('--binary', required=True)
     parser.add_argument('--output', required=True)
     args = parser.parse_args()
+    version = gnu_version()
     sources = [s for group in check_lang.CASES.values() for s in group]
     import check_pending
     sources += list(check_pending.CASES.values())
     import check_s2  # replaces check_lang.CASES with additional cases
     sources += [s for group in check_lang.CASES.values() for s in group]
     sources += EXTRA
-    version = subprocess.check_output(['/usr/bin/emacs', '-Q', '--batch', '--eval', '(princ emacs-version)'], text=True)
-    assert version == '32.0.50', version
     rows = []
     for source in sources:
         expression = f'''(progn (set-language-environment "UTF-8") (set-terminal-coding-system 'utf-8-unix)
@@ -71,7 +71,7 @@ def main():
           (princ (decode-coding-string (json-serialize (condition-case e
             (vector "value" (prin1-to-string (eval (read {json.dumps(source, ensure_ascii=False)}) t)))
             (error (vector "error" (symbol-name (car e)))))) 'utf-8)))'''
-        output = subprocess.check_output(['/usr/bin/emacs', '-Q', '--batch', '--eval', expression], text=True)
+        output = subprocess.check_output([gnu(), '-Q', '--batch', '--eval', expression], text=True)
         kind, expected = json.loads(output)
         process = subprocess.run([args.binary], input=json.dumps({'source': source}), text=True, capture_output=True)
         actual = process.stdout.strip()

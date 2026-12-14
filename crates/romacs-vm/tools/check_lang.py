@@ -6,7 +6,7 @@ import argparse
 import json
 from pathlib import Path
 import subprocess
-from bench import DEBUG_BINARY, gnu, read_form
+from bench import DEBUG_BINARY, gnu, gnu_version, read_form
 
 CASES = {
     "lexical-binding": ["lexical-binding", "'lexical-binding"],
@@ -58,9 +58,7 @@ def main():
     parser.add_argument("--binary", default=DEBUG_BINARY)
     parser.add_argument("--evidence", help="also write the cases to this JSON file")
     args = parser.parse_args()
-    version = subprocess.check_output([gnu(), "-Q", "--batch", "--eval", "(princ emacs-version)"], text=True)
-    if version != "32.0.50":
-        raise RuntimeError(f"GNU 32.0.50 required, got {version}")
+    version = gnu_version()
     rows = []
     for form, sources in CASES.items():
         for source in sources:

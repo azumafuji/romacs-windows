@@ -5,7 +5,7 @@ This is intentionally NOT a passing-support claim or a replacement for check_lan
 import argparse
 import json
 import subprocess
-from bench import DEBUG_BINARY, gnu, read_form
+from bench import DEBUG_BINARY, gnu, gnu_version, read_form
 
 CASES = {
     "&optional": "(funcall (lambda (a &optional b) (if b (+ a b) a)) 4)",
@@ -29,8 +29,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--binary", default=DEBUG_BINARY)
     args = parser.parse_args()
-    version = subprocess.check_output([gnu(), "-Q", "--batch", "--eval", "(princ emacs-version)"], text=True)
-    assert version == "32.0.50", version
+    gnu_version()
     rows = []
     for category, source in CASES.items():
         data = read_form(source).decode()
