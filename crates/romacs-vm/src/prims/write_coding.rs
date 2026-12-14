@@ -63,7 +63,7 @@ pub(super) fn choose(cx: &mut Leaf<'_>, mut r: Vec<Value>) -> Next {
     if super::autosave::auto_saving(cx)?.is_some() && !super::fileio::auto_saving_into_visited(cx)? {
         r[VAL] = cx.intern("utf-8-emacs-unix");
         at(&mut r, Stage::Finish);
-        return advance(cx, r);
+        return finish(cx, r);
     }
     let csw = cx.variable_or_nil("coding-system-for-write")?;
     if csw != Value::NIL {
@@ -75,7 +75,7 @@ pub(super) fn choose(cx: &mut Leaf<'_>, mut r: Vec<Value>) -> Next {
             let args = vec![r[START], r[END], t_val, Value::NIL, r[FILENAME]];
             return Ok(Step::Call { f, args, then: answered, saved: r });
         }
-        return advance(cx, r);
+        return finish(cx, r);
     }
     // A local `buffer-file-coding-system' means the file was read with that
     // conversion or the user chose it: keep it even in a unibyte buffer.
@@ -123,8 +123,9 @@ fn realized(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
 /// Run the walk from the stage in FLAGS until it calls Lisp or finishes.
 fn advance(cx: &mut Leaf<'_>, mut r: Vec<Value>) -> Next {
     loop {
-        let stage = flags(&r) / STAGE;
-        let bits = flags(&r) % STAGE;
+        let flags = flags(&r);
+        let stage = flags / STAGE;
+        let bits = flags % STAGE;
         let force_raw = bits & FORCE_RAW_TEXT != 0;
         match stage {
             s if s == Stage::Alist as i64 => {
@@ -157,30 +158,45 @@ fn advance(cx: &mut Leaf<'_>, mut r: Vec<Value>) -> Next {
                 if r[VAL] != Value::NIL && let Err(name) = need(cx, r[VAL])? { return realize(cx, name, r); }
                 at(&mut r, Stage::Inherit);
             }
-            s if s == Stage::Inherit as i64 => {
-                if bits & USING_DEFAULT == 0 {
-                    let symbol = cx.intern("buffer-file-coding-system");
-                    let dflt = super::vars::default_value(cx, symbol)?.unwrap_or(Value::NIL);
-                    if dflt != Value::NIL {
-                        match inherit_eol(cx, r[VAL], dflt)? { Ok(val) => r[VAL] = val, Err(name) => return realize(cx, name, r) }
-                    }
-                }
-                // Not encoding: raw-text or the subsidiary with VAL's EOL.
-                if force_raw {
-                    match raw_text_coding_system(cx, r[VAL])? { Ok(val) => r[VAL] = val, Err(name) => return realize(cx, name, r) }
-                }
-                at(&mut r, Stage::Finish);
-            }
-            s if s == Stage::Finish as i64 => {
-                let val = match inherit_eol(cx, r[VAL], Value::NIL)? { Ok(val) => val, Err(name) => return realize(cx, name, r) };
-                // setup_coding_system: CHECK_CODING_SYSTEM_GET_ID.
-                if let Err(name) = need(cx, val)? { return realize(cx, name, r); }
-                r[VAL] = val;
-                return write_chosen(cx, &r);
-            }
+            s if s == Stage::Inherit as i64 => return inherit(cx, r, bits),
+            s if s == Stage::Finish as i64 => return finish(cx, r),
             _ => unreachable!("write-region coding stage {stage}"),
         }
     }
+}
+
+/// Resolve the default EOL before selecting raw text with the same EOL.
+/// Keep the intermediate choice in VAL across lazy coding definitions.
+fn inherit(cx: &mut Leaf<'_>, mut r: Vec<Value>, bits: i64) -> Next {
+    if bits & USING_DEFAULT == 0 {
+        let symbol = cx.intern("buffer-file-coding-system");
+        let dflt = super::vars::default_value(cx, symbol)?.unwrap_or(Value::NIL);
+        if dflt != Value::NIL {
+            r[VAL] = match inherit_eol(cx, r[VAL], dflt)? {
+                Ok(val) => val,
+                Err(name) => return realize(cx, name, r),
+            };
+        }
+    }
+    if bits & FORCE_RAW_TEXT != 0 {
+        r[VAL] = match raw_text_coding_system(cx, r[VAL])? {
+            Ok(val) => val,
+            Err(name) => return realize(cx, name, r),
+        };
+    }
+    at(&mut r, Stage::Finish);
+    finish(cx, r)
+}
+
+/// setup_coding_system: CHECK_CODING_SYSTEM_GET_ID on the final choice.
+fn finish(cx: &mut Leaf<'_>, mut r: Vec<Value>) -> Next {
+    let val = match inherit_eol(cx, r[VAL], Value::NIL)? {
+        Ok(val) => val,
+        Err(name) => return realize(cx, name, r),
+    };
+    if let Err(name) = need(cx, val)? { return realize(cx, name, r); }
+    r[VAL] = val;
+    write_chosen(cx, &r)
 }
 
 /// `Ffboundp (Vselect_safe_coding_system_function)': the function to call,

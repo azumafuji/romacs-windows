@@ -1,6 +1,7 @@
 //! GNU fileio.c save-side filesystem primitives. Native syscalls live behind
 //! Leaf; Lisp handlers return Step::Call so no evaluator runs inside a leaf.
 use super::*;
+use super::copy_file::{already_exists, copy_staged, expand_target, may_replace};
 use super::file_error::errno;
 use super::filename::utf8_file_names;
 use crate::host;
@@ -45,26 +46,13 @@ fn dir_to_file(
     }
 }
 
-use super::fileio::{expanding, handler};
+use super::fileio::{expanding, handler, metadata_missing};
 
 /// Fexpand_file_name (FILENAME, BVAR (current_buffer, directory)), as
 /// set-file-modes and set-file-times expand.
 fn expanding_in_buffer(cx: &mut Leaf<'_>, filename: Value, then: crate::prim::Then, saved: Vec<Value>) -> Next {
     let directory = cx.variable_or_nil("default-directory")?;
     super::expand_file_name::expanding(cx, filename, directory, then, saved)
-}
-
-/// fileio.c barf_or_query_if_file_exists refusing an existing NAME.
-fn already_exists(cx: &mut Leaf<'_>, name: Value) -> Fault {
-    let message = cx.string("File already exists");
-    let data = cx.cons(name, Value::NIL);
-    let data = cx.cons(message, data);
-    Fault::Signal(cx.intern("file-already-exists"), data)
-}
-
-// ENOENT and ENOTDIR are both nil for GNU's metadata queries.
-fn metadata_missing(error: &std::io::Error) -> bool {
-    matches!(error.raw_os_error(), Some(libc::ENOENT | libc::ENOTDIR))
 }
 
 defsubr! { name = "make-directory-internal", gnu = "fileio.c", effect = Global,
@@ -177,7 +165,7 @@ fn rename_file(cx, file: Value, newname: Value; optional overwrite: Value) -> St
 /// FILE expanded, then expand_cp_target (Fdirectory_file_name (FILE),
 /// NEWNAME), then the rename.
 fn rename_staged(cx: &mut Leaf<'_>, value: Value, saved: &[Value]) -> Next {
-    let (source_value, target_value) = match cp_stages(cx, value, saved, 3, true, rename_staged)? {
+    let (source_value, target_value) = match expand_target(cx, value, saved, 3, true, rename_staged)? {
         Ok(names) => names,
         Err(next) => return next,
     };
@@ -426,79 +414,6 @@ fn delete_directory_expanded(cx: &mut Leaf<'_>, expanded: Value, saved: &[Value]
     Ok(Step::Done(Value::NIL))
 }
 
-/// fileio.c expand_cp_target (FILE, NEWNAME) for a primitive whose N
-/// arguments lead SAVED, FILE first and NEWNAME second, VALUE being the
-/// last step's result: FILE expanded, the name whose last component is
-/// taken (FILE's directory file name under DIRECTORY_FILE, as
-/// `rename-file' takes it, else FILE), that component when NEWNAME is a
-/// directory name, else nil, and the target expanded. ME continues each
-/// step that calls Lisp; the expanded FILE and target, once both are known.
-fn cp_stages(cx: &mut Leaf<'_>, value: Value, saved: &[Value], n: usize, directory_file: bool, me: crate::prim::Then)
-    -> std::result::Result<std::result::Result<(Value, Value), Next>, Fault> {
-    let mut s = saved.to_vec();
-    s.push(value);
-    let newname = s[1];
-    let lisp = |step: Step, s: Vec<Value>| match step {
-        Step::Done(value) => Ok(Some(value)),
-        Step::Call { f, args, .. } => Err(Ok(Step::Call { f, args, then: me, saved: s })),
-        _ => unreachable!("a file name primitive returns or calls its handler"),
-    };
-    loop {
-        match s.len() - n {
-            1 => {
-                let step = if directory_file { super::savejourney::directory_file_name(cx, s[n])? } else { Step::Done(s[n]) };
-                match lisp(step, s.clone()) { Ok(v) => s.extend(v), Err(next) => return Ok(Err(next)) }
-            }
-            2 => {
-                if cx.string_bytes(newname)?.last() != Some(&b'/') {
-                    s.push(Value::NIL);
-                    return Ok(Err(expanding(cx, newname, me, s)));
-                }
-                let step = super::savejourney::file_name_nondirectory(cx, s[n + 1])?;
-                match lisp(step, s.clone()) { Ok(v) => s.extend(v), Err(next) => return Ok(Err(next)) }
-            }
-            3 => return Ok(Err(super::expand_file_name::expanding(cx, s[n + 2], newname, me, s))),
-            _ => return Ok(Ok((s[n], s[n + 3]))),
-        }
-    }
-}
-
-/// barf_or_query_if_file_exists for a NAME known to exist: nil signals,
-/// an integer asks, which a leaf cannot do; any other value replaces.
-fn may_replace(cx: &mut Leaf<'_>, ok: Value, name: Value, operation: &str) -> std::result::Result<(), Fault> {
-    if ok == Value::NIL {
-        return Err(already_exists(cx, name));
-    }
-    if ok.integer_value().is_some() {
-        return Err(Fault::unsupported(format_args!("{operation} interactive overwrite confirmation")));
-    }
-    Ok(())
-}
-
-/// INPUT's contents into OUTPUT, FILE's and NEWNAME's: a clone where the
-/// file system has one, else the rest read and written, whatever
-/// `copy_file_range` did, as GNU does.
-fn copy_contents(cx: &mut Leaf<'_>, output: &mut std::fs::File, input: &mut host::Input, file: Value, newname: Value) -> std::result::Result<(), Fault> {
-    if host::clone_file(output, input) { return Ok(()) }
-    let mut buffer = vec![0; 1 << 16];
-    loop {
-        let count = match input.read(&mut buffer) {
-            Ok(0) => return Ok(()),
-            Ok(count) => count,
-            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(e) => return Err(errno(cx, "Read error", &[file], &e)),
-        };
-        write_contents(output, &buffer[..count]).map_err(|e| errno(cx, "Write error", &[newname], &e))?;
-    }
-}
-
-/// `write_all` of BYTES to OUTPUT, its errors `write_all`'s own.
-fn write_contents(output: &mut std::fs::File, bytes: &[u8]) -> std::io::Result<()> {
-    use std::io::Write;
-    // HOST(escape, via copy_contents): writes `copy-file`'s bytes
-    output.write_all(bytes)
-}
-
 /// Create a name with CREATE; over an existing PATH, unlink it and try
 /// once more when OK allows (Fadd_name_to_file, Fmake_symbolic_link).
 fn create_name(
@@ -520,7 +435,7 @@ fn create_name(
 }
 
 /// The process umask, which GNU reads once at startup (fileio.c realmask).
-fn umask() -> std::result::Result<u32, Fault> {
+pub(super) fn umask() -> std::result::Result<u32, Fault> {
     host::umask().map_err(|e| Fault::Error(format!("VM2 umask: {e}")))
 }
 
@@ -534,108 +449,13 @@ fn copy_file(cx, file: Value, newname: Value; optional ok_if_already_exists: Val
     expanding(cx, file, copy_staged, vec![file, newname, ok_if_already_exists, keep_time, preserve_uid_gid, preserve_permissions])
 }}
 
-fn copy_staged(cx: &mut Leaf<'_>, value: Value, saved: &[Value]) -> Next {
-    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-    let (file, newname) = match cp_stages(cx, value, saved, 6, false, copy_staged)? {
-        Ok(names) => names,
-        Err(next) => return next,
-    };
-    let [_, _, ok_if_already_exists, keep_time, preserve_uid_gid, preserve_permissions] = saved[..6] else { unreachable!() };
-    let (source, target) = (cx.file_name_path(file)?, cx.file_name_path(newname)?);
-    let args = vec![file, newname, ok_if_already_exists, keep_time, preserve_uid_gid, preserve_permissions];
-    if let Some(call) = handler(cx, file, "copy-file", args.clone())? { return call; }
-    if let Some(call) = handler(cx, newname, "copy-file", args)? { return call; }
-    utf8_file_names(cx, "filesave")?;
-    let mut input = host::open_input(&source, libc::O_NONBLOCK)
-        .map_err(|e| errno(cx, "Opening input file", &[file], &e))?;
-    let status = input.stat().map_err(|e| errno(cx, "Input file status", &[file], &e))?;
-    if !status.file_type().is_file() {
-        let code = if status.file_type().is_dir() { libc::EISDIR } else { libc::EINVAL };
-        return Err(errno(cx, "Non-regular file", &[file], &std::io::Error::from_raw_os_error(code)));
-    }
-    if preserve_permissions != Value::NIL && input.has_acl() {
-        return Err(Fault::unsupported("copy-file ACL preservation"));
-    }
-    let new_mask = status.mode() & if preserve_uid_gid != Value::NIL { 0o700 } else { 0o777 };
-    let created = host::open_output(&target, host::OpenOptions::new().write(true).create_new(true).mode(new_mask));
-    let (mut output, already_exists) = match created {
-        Ok(output) => (output, false),
-        Err(e) if e.raw_os_error() == Some(libc::EEXIST) => {
-            may_replace(cx, ok_if_already_exists, newname, "copy-file")?;
-            // Opened without O_TRUNC, unlike GNU's (fileio.c:2393): the
-            // existing NEWNAME may be FILE itself through a link, and is
-            // truncated only once the check below rules that out.
-            let output = host::open_output(&target, host::OpenOptions::new().write(true))
-                .map_err(|e| errno(cx, "Opening output file", &[newname], &e))?;
-            (output, true)
-        }
-        Err(e) => return Err(errno(cx, "Opening output file", &[newname], &e)),
-    };
-    if already_exists {
-        // GNU has already truncated the output when it finds it is the input,
-        // losing FILE's data; here the check comes first (ledger/divergences
-        // VM2-COPY-FILE-SAME-FILE).
-        let existing = host::file_metadata(&output).map_err(|e| errno(cx, "Output file status", &[newname], &e))?;
-        if (existing.dev(), existing.ino()) == (status.dev(), status.ino()) {
-            let same = std::io::Error::from_raw_os_error(0);
-            return Err(errno(cx, "Input and output files are the same", &[file, newname], &same));
-        }
-        // GNU's O_TRUNC truncates a regular file and leaves anything else (a
-        // FIFO, a device) as it is; so does this.
-        if existing.file_type().is_file() {
-            host::truncate(&output).map_err(|e| errno(cx, "Opening output file", &[newname], &e))?;
-        }
-    }
-    copy_contents(cx, &mut output, &mut input, file, newname)?;
-    let realmask = umask()?;
-    let mut preserved = status.mode() & 0o7777;
-    let mut default = status.mode() & 0o777 & !realmask;
-    if preserve_uid_gid != Value::NIL
-        && host::fchown(&output, Some(status.uid()), Some(status.gid())).is_err()
-    {
-        if host::fchown(&output, None, Some(status.gid())).is_ok() {
-            preserved &= !0o4000;
-        } else {
-            // The group is wrong: drop set-id bits, give group the other bits.
-            preserved = (preserved & !0o6070) | ((preserved & 7) << 3);
-            default = (default & !0o70) | ((default & 7) << 3);
-        }
-    }
-    let mode = if preserve_permissions != Value::NIL {
-        Some(preserved)
-    } else if already_exists || new_mask & !realmask == default {
-        None
-    } else {
-        Some(default)
-    };
-    if let Some(mode) = mode {
-        // HOST(escape): `write-region`'s mode on the file it wrote: metadata others see, with no inverse
-        output.set_permissions(std::fs::Permissions::from_mode(mode))
-            .map_err(|e| errno(cx, "Copying permissions to", &[newname], &e))?;
-    }
-    if keep_time != Value::NIL {
-        let times = status.accessed().and_then(|atime| Ok(std::fs::FileTimes::new()
-            // HOST(pure): builds the times as a value; set_times below applies them
-            .set_accessed(atime).set_modified(status.modified()?)));
-        // HOST(escape): `copy-file`'s preserved times on the copy: metadata others see
-        if times.and_then(|times| output.set_times(times)).is_err() {
-            let message = cx.string("Cannot set file date");
-            let data = cx.cons(newname, Value::NIL);
-            let data = cx.cons(message, data);
-            return Err(Fault::Signal(cx.intern("file-date-error"), data));
-        }
-    }
-    cx.fileio_close_output(output).map_err(|e| errno(cx, "Write error", &[newname], &e))?;
-    Ok(Step::Done(Value::NIL))
-}
-
 defsubr! { name = "add-name-to-file", gnu = "fileio.c:2851", effect = Global,
 fn add_name_to_file(cx, file: Value, newname: Value; optional ok_if_already_exists: Value) -> Step {
     expanding(cx, file, add_name_staged, vec![file, newname, ok_if_already_exists])
 }}
 
 fn add_name_staged(cx: &mut Leaf<'_>, value: Value, saved: &[Value]) -> Next {
-    let (file, newname) = match cp_stages(cx, value, saved, 3, false, add_name_staged)? {
+    let (file, newname) = match expand_target(cx, value, saved, 3, false, add_name_staged)? {
         Ok(names) => names,
         Err(next) => return next,
     };
@@ -671,7 +491,7 @@ fn make_symbolic_link(cx, target: Value, linkname: Value; optional ok_if_already
 
 /// TARGET as stored, then expand_cp_target (TARGET, LINKNAME).
 fn link_staged(cx: &mut Leaf<'_>, value: Value, saved: &[Value]) -> Next {
-    let (target, linkname) = match cp_stages(cx, value, saved, 3, false, link_staged)? {
+    let (target, linkname) = match expand_target(cx, value, saved, 3, false, link_staged)? {
         Ok(names) => names,
         Err(next) => return next,
     };
@@ -764,16 +584,15 @@ fn newer_staged(cx: &mut Leaf<'_>, value: Value, saved: &[Value]) -> Next {
     if let Some(call) = handler(cx, absname2, "file-newer-than-file-p", args)? { return call; }
     utf8_file_names(cx, "filesave")?;
     // file_attribute_errno: a missing file is no error.
-    let missing = |e: &std::io::Error| matches!(e.raw_os_error(), Some(libc::ENOENT | libc::ENOTDIR));
     let modified = |m: &std::fs::Metadata| { use std::os::unix::fs::MetadataExt; (m.mtime(), m.mtime_nsec()) };
     let first = match host::metadata(cx.file_name_path(absname1)?) {
         Ok(m) => modified(&m),
-        Err(e) if missing(&e) => return Ok(Step::Done(Value::NIL)),
+        Err(e) if metadata_missing(&e) => return Ok(Step::Done(Value::NIL)),
         Err(e) => return Err(errno(cx, "Getting attributes", &[absname1], &e)),
     };
     let second = match host::metadata(cx.file_name_path(absname2)?) {
         Ok(m) => modified(&m),
-        Err(e) if missing(&e) => return Ok(Step::Done(Value::TRUE)),
+        Err(e) if metadata_missing(&e) => return Ok(Step::Done(Value::TRUE)),
         Err(e) => return Err(errno(cx, "Getting attributes", &[absname2], &e)),
     };
     Ok(Step::Done(if second < first { Value::TRUE } else { Value::NIL }))
@@ -956,32 +775,4 @@ fn set_file_selinux_context(cx, filename: Value, context: Value) -> Step {
 fn set_context_expanded(cx: &mut Leaf<'_>, absname: Value, saved: &[Value]) -> Next {
     if let Some(call) = handler(cx, absname, "set-file-selinux-context", vec![absname, saved[0]])? { return call; }
     Ok(Step::Done(Value::NIL))
-}
-
-#[cfg(test)]
-mod copy_write_tests {
-    /// A copy's write errs as `write_all` does: on a device that takes no
-    /// byte, and on a pipe that took a prefix and then filled.
-    #[test]
-    fn a_copys_write_errs_as_write_all_does() {
-        let mut full = std::fs::OpenOptions::new().write(true).open("/dev/full").unwrap();
-        assert_eq!(super::write_contents(&mut full, b"bytes").unwrap_err().raw_os_error(), Some(libc::ENOSPC));
-        let (reader, writer) = rustix::pipe::pipe().unwrap();
-        rustix::fs::fcntl_setfl(&writer, rustix::fs::OFlags::NONBLOCK).unwrap();
-        let mut pipe = std::fs::File::from(writer);
-        let failed = super::write_contents(&mut pipe, &vec![b'x'; 1 << 20]);
-        assert_eq!(failed.map_err(|e| e.kind()), Err(std::io::ErrorKind::WouldBlock));
-        let mut prefix = [0; 1];
-        assert_eq!(rustix::io::read(&reader, &mut prefix), Ok(1), "the prefix written before the error");
-    }
-
-    /// Bytes that fit are written whole.
-    #[test]
-    fn a_copys_write_writes_its_bytes() {
-        let (reader, writer) = rustix::pipe::pipe().unwrap();
-        super::write_contents(&mut std::fs::File::from(writer), b"bytes").unwrap();
-        let mut read = [0; 8];
-        assert_eq!(rustix::io::read(&reader, &mut read), Ok(5));
-        assert_eq!(&read[..5], b"bytes");
-    }
 }
