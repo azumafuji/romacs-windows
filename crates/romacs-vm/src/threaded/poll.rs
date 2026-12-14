@@ -52,7 +52,7 @@ fn polled<'x, 'b>(mut m: Orch<'_, 'b, '_>, mut gc: Gc<'_, 'b>, (pc, collect): (P
     // here, whatever collection left them, where the gate allows. The cheap
     // test first: most polls find neither, and a handler landing is one.
     let runner = m.leaf((), |e, ()| {
-        if !e.vm.aftermath_flagged() { return None; }
+        if !e.vm.aftermath.flagged() { return None; }
         let runner = e.safe_runner();
         plain_runner(e.vm, runner)
     });

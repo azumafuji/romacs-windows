@@ -265,7 +265,7 @@ fn start_idle<'b>(m: &mut M<'_, 'b>, gc: Gc<'_, 'b>, own: &RootFrame) -> Done<()
 /// aftermath (finalizers, `post-gc-hook`), a quit or an interrupt, or an
 /// inspection.
 fn safepoint_due(vm: &Vm) -> bool {
-    vm.collection_due() || vm.aftermath_flagged() || vm.process_safepoint_pending() || vm.quit_poll_due()
+    vm.collection_due() || vm.aftermath.flagged() || vm.process_safepoint_pending() || vm.quit_poll_due()
         || crate::host::inspect_pending()
 }
 

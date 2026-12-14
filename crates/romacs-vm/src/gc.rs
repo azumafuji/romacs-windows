@@ -543,63 +543,6 @@ impl Vm {
             _ => true,
         }
     }
-    /// Whether a collection ended since `post-gc-hook' last ran and the hook
-    /// has a function to run; with none, the flag clears. A run started for
-    /// finalizers takes the collection itself and looks at the hook after
-    /// them (`romacs--run-finalizers').
-    pub(crate) fn post_gc_hook_due(&mut self) -> bool {
-        // Asked after every collection: a hook never interned is nil, and
-        // asking interns nothing.
-        if self.aftermath.post_gc_due && let Some(&hook) = self.names.get("post-gc-hook") {
-            self.aftermath.post_gc_due = self.variable_value(hook).is_ok_and(|value| value != Value::NIL);
-        } else {
-            self.aftermath.post_gc_due = false;
-        }
-        self.aftermath.post_gc_due
-    }
-    /// `romacs--run-finalizers' when a collection left doomed finalizers or a
-    /// `post-gc-hook' to run, and the prelude defines it. Lisp runs them, never
-    /// the collector. With finalizers doomed the hook is not looked at here:
-    /// one of them may yet add to it.
-    pub(crate) fn finalizer_runner(&mut self) -> Option<Value> {
-        if !self.aftermath_pending() { return None; }
-        let &slot = self.names.get("romacs--run-finalizers")?;
-        let function = self.slots[slot].function;
-        (function != Value::NIL && function != Value::UNBOUND).then(|| Value::reference(slot + 1, 7))
-    }
-    /// The cheap test of a collection's aftermath: doomed finalizers, an undo
-    /// list to offer, or a collection whose `post-gc-hook` is not yet looked
-    /// at. Most polls find none.
-    #[inline]
-    pub(crate) fn aftermath_flagged(&self) -> bool {
-        self.aftermath.queued() || self.aftermath.post_gc_due
-    }
-    /// A collection's aftermath waits: doomed finalizers (one may yet add to
-    /// the hook), `undo-outer-limit-function` to ask, or a collection ended
-    /// with a `post-gc-hook` to run. Cheap,
-    /// for the places that make a poll come soon (a cleanup's end, an
-    /// engine's): the hook is read once per collection, the flag clearing
-    /// when it is nil (`post_gc_hook_due`).
-    pub(crate) fn aftermath_pending(&mut self) -> bool {
-        self.aftermath.queued() || self.post_gc_hook_due()
-    }
-    /// The gate for every automatic path, with OWN engines of its own running
-    /// (1 at an engine's poll or wait, 0 at a request's end): the runner, when
-    /// aftermath is pending, nothing holds it back (`Vm::aftermath_held`: no
-    /// escape unwound, no cleanup or run in progress, in any engine) and the
-    /// heap may be collected (VM2-GC-FINALIZER). An explicit `garbage-collect`
-    /// asks `finalizer_runner` itself.
-    pub(crate) fn safe_runner(&mut self, own: usize) -> Option<Value> {
-        if !self.may_collect(own) || self.aftermath_held() { return None; }
-        self.finalizer_runner()
-    }
-    /// Whether anything in progress holds aftermath back: an escape being
-    /// unwound, a run of aftermath, or a suspended engine's cleanup. A running
-    /// engine answers for its own cleanups (`Engine::safe_runner`), and an
-    /// engine that is neither fails `may_collect`.
-    pub(crate) fn aftermath_held(&self) -> bool {
-        self.mutator.unwinding != 0 || self.mutator.aftermath_runs != 0 || self.mutator_rest.suspended.iter().any(threaded::Suspended::in_cleanup)
-    }
     /// GNU `sweep_weak_table (h, false)`, run whenever the worklist drains:
     /// an entry whose keep rule already holds makes its other half live.
     /// LISTS, `lambda_lists` lent to the mark, is an ephemeron table too: a
