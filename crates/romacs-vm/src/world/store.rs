@@ -57,7 +57,7 @@ const BUILD_ENV: &str = "ROMACS_WORLD_BUILD";
 const LOCK_ENV: &str = "ROMACS_WORLD_LOCK_FD";
 /// How long a launch waits for a builder before it boots from source and
 /// counts the build as failed.
-const BUILD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(600);
+const BUILD_TIMEOUT: std::time::Duration = std::time::Duration::from_mins(10);
 /// A file's identity, as a publication changes it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct FileIdentity { device: u64, inode: u64, modified: (i64, i64) }
@@ -1601,7 +1601,7 @@ fn pause_for_test() {
     let Some(dir) = host::getenv("ROMACS_WORLD_TEST_PAUSE_LOCK").map(PathBuf::from) else { return };
     // HOST(thread): the world store's launcher side, which runs before any segment (romacs-vm-gui's main.rs, batch.rs)
     let _ = host::write_store_file(dir.join("paused"), b"");
-    let deadline = host::monotonic() + std::time::Duration::from_secs(60);
+    let deadline = host::monotonic() + std::time::Duration::from_mins(1);
     while !host::probe(host::Probe::Exists, dir.join("resume")) && host::monotonic() < deadline {
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
@@ -2288,7 +2288,7 @@ mod tests {
         std::fs::create_dir_all(dir.join("ids")).unwrap();
         let current = World { store: dir.clone(), key: [0xaa; 32], recipe: vec![] };
         let (old, held) = ("b".repeat(64), "c".repeat(64));
-        let week_ago = host::clock() - std::time::Duration::from_secs(8 * 86400);
+        let week_ago = host::clock() - std::time::Duration::from_hours(8 * 24);
         for key in [hex(&current.key), old.clone(), held.clone()] {
             for suffix in ["rwi", "json", "log", "lock", "use", "failed"] {
                 let file = std::fs::File::create(dir.join(format!("{key}.{suffix}"))).unwrap();

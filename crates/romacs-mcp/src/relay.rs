@@ -134,7 +134,7 @@ fn supervise(events: Receiver<Event>, timeout: Duration) -> Result<(), String> {
             .flatten()
             .min()
             .map(|d| d.saturating_duration_since(now))
-            .unwrap_or(Duration::from_secs(60));
+            .unwrap_or(Duration::from_mins(1));
         match events.recv_timeout(wait) {
             Ok(Event::Writing(d)) => {
                 let deadline = Some(Instant::now() + timeout);

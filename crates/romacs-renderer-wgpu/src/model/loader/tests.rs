@@ -188,7 +188,7 @@ fn drop_while_in(phase: &'static str) {
     let observer: Arc<dyn Fn(&'static str) + Send + Sync> = Arc::new(move |at| {
         if at == phase && !signalled.swap(true, Ordering::SeqCst) {
             let _ = entered.send(());
-            let _ = resume.lock().unwrap().recv_timeout(Duration::from_secs(60));
+            let _ = resume.lock().unwrap().recv_timeout(Duration::from_mins(1));
         }
     });
     let _registered = Probe::register(&path, observer);
@@ -204,7 +204,7 @@ fn drop_while_in(phase: &'static str) {
     // Dropped before the loader if the test fails, releasing the load.
     let go = go;
     inbox
-        .recv_timeout(Duration::from_secs(60))
+        .recv_timeout(Duration::from_mins(1))
         .unwrap_or_else(|_| panic!("the load never reached a {phase} checkpoint"));
     let start = Instant::now();
     go.send(()).unwrap();

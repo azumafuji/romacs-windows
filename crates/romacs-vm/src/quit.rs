@@ -1236,7 +1236,7 @@ mod deadline_tests {
         assert!(wait_due(&signal));
         crate::host::call_deadline::disarm(&signal);
         assert!(!signal.due(), "retired with its call");
-        crate::host::call_deadline::arm(signal.clone(), 4, Duration::from_secs(60));
+        crate::host::call_deadline::arm(signal.clone(), 4, Duration::from_mins(1));
         assert!(!signal.take_deadline(), "a later call takes nothing of an earlier one's");
         crate::host::call_deadline::disarm(&signal);
     }

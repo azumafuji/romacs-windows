@@ -93,7 +93,7 @@ fn uid() -> u32 {
 #[cfg(unix)]
 fn reconnecting(args: &[String]) -> Option<reconnect::Config> {
     let (mut socket, mut session, mut restart_pending) = (None, None, None);
-    let mut reply_timeout = std::time::Duration::from_secs(120);
+    let mut reply_timeout = std::time::Duration::from_mins(2);
     let mut args = args.iter();
     while let Some(arg) = args.next() {
         match arg.as_str() {

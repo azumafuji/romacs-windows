@@ -319,7 +319,7 @@ mod gpu {
 
     pub(super) fn wait(device: &wgpu::Device) {
         device
-            .poll(wgpu::PollType::Wait { submission_index: None, timeout: Some(Duration::from_secs(120)) })
+            .poll(wgpu::PollType::Wait { submission_index: None, timeout: Some(Duration::from_mins(2)) })
             .expect("device poll");
     }
 

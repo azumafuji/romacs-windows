@@ -33,7 +33,7 @@ fn debugger_line_after(name: &str, setup: &str, body: &str) -> String {
         .stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
     let start = Instant::now();
     while !dir.join("busy").exists() {
-        assert!(start.elapsed() < Duration::from_secs(60), "{name}: the session never began");
+        assert!(start.elapsed() < Duration::from_mins(1), "{name}: the session never began");
         std::thread::sleep(Duration::from_millis(20));
     }
     std::thread::sleep(Duration::from_millis(300));

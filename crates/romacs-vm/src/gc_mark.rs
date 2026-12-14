@@ -1493,7 +1493,7 @@ mod tests {
         test::SLOW_DROPS.store(true, Ordering::Release);
         let watchdog = std::thread::spawn(|| {
             let start = std::time::Instant::now();
-            while test::SLOW_DROPS.load(Ordering::Acquire) && start.elapsed() < Duration::from_secs(60) { std::thread::sleep(Duration::from_millis(10)); }
+            while test::SLOW_DROPS.load(Ordering::Acquire) && start.elapsed() < Duration::from_mins(1) { std::thread::sleep(Duration::from_millis(10)); }
             test::SLOW_DROPS.swap(false, Ordering::AcqRel)
         });
         let garbage = "(let ((i 0)) (while (< i 20000) (make-string 64 ?g) (ash 1 4000) (make-vector 8 nil) (setq i (1+ i))))";

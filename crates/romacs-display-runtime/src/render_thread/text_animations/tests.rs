@@ -24,7 +24,7 @@ fn motion_is_paced_capped_and_never_caught_up() {
     animations.focus(false);
     assert_eq!(animations.deadline(start + Duration::from_secs(6)), None);
     animations.focus(true);
-    assert!(animations.tick(start + Duration::from_secs(60)));
+    assert!(animations.tick(start + Duration::from_mins(1)));
     assert!((animations.running[&1].moved - 0.12).abs() < 1e-9);
 }
 

@@ -143,7 +143,7 @@ mod tests {
             socket_path: tmp.path().join("mail.sock"),
             tmp_dir: tmp.path().join("tmp"),
         };
-        let handle = start_server_with_rescan(paths.clone(), Duration::from_secs(600))
+        let handle = start_server_with_rescan(paths.clone(), Duration::from_mins(10))
             .expect("start")
             .expect("handle");
         let mut client = MailClient::connect(&paths.socket_path).expect("client");

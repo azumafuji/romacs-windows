@@ -155,7 +155,7 @@ pub fn configure(config: Config, compiling: Option<&Path>) {
         // HOST(thread): process startup, before any VM of this process runs
         host::die_with_parent(parent);
         std::thread::spawn(|| {
-            std::thread::sleep(std::time::Duration::from_secs(600));
+            std::thread::sleep(std::time::Duration::from_mins(10));
             // HOST(escape): stdout and stderr are sends another process reads
             // HOST(thread): the compile's watchdog thread, which holds no Vm
             eprintln!("romacs-compile: deadline passed");
@@ -416,7 +416,7 @@ fn run_compile(configured: &Configured, program: OsString, args: Vec<OsString>, 
 /// CHILD, a compile process, waited for until it ends: its status, or None
 /// once its deadline passed with it still running.
 fn await_compile(child: &mut std::process::Child) -> Option<std::process::ExitStatus> {
-    let deadline = host::monotonic() + std::time::Duration::from_secs(600);
+    let deadline = host::monotonic() + std::time::Duration::from_mins(10);
     loop {
         // HOST(take): reaps a finished child without blocking: its exit is consumed
         match child.try_wait() {

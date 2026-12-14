@@ -330,7 +330,7 @@ fn batch_prepares_one_world_for_every_locale_in_an_existing_store() {
     };
     // A builder publishes the image, then its manifest.
     let built = |count: usize| {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(600);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_mins(10);
         while stored(&dir, "rwi").iter().filter(|image| image.with_extension("json").is_file()).count() < count {
             assert!(std::time::Instant::now() < deadline, "no world {count} after 600 s");
             std::thread::sleep(std::time::Duration::from_millis(200));
@@ -425,7 +425,7 @@ fn a_batch_world_restores_under_another_processor_affinity() {
     };
     // A builder publishes the image, then its manifest.
     let built = |dir: &Path| {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(600);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_mins(10);
         while stored(dir, "rwi").iter().filter(|image| image.with_extension("json").is_file()).count() < 1 {
             assert!(std::time::Instant::now() < deadline, "no world after 600 s");
             std::thread::sleep(std::time::Duration::from_millis(200));

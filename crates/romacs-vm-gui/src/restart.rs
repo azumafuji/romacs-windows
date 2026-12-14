@@ -577,7 +577,7 @@ mod tests {
         assert_eq!(plan.target.set, [("ROMACS_RUNTIME_ROOT".to_owned(), "/new".to_owned())]);
         assert_eq!(plan.target.unset, ["ROMACS_LISP_DIR"]);
         assert_eq!(plan.old.exe, Path::new("/old/romacs-vm-gui"));
-        assert_eq!((plan.ready, plan.start), (Duration::from_secs(5), Duration::from_secs(180)));
+        assert_eq!((plan.ready, plan.start), (Duration::from_secs(5), Duration::from_mins(3)));
         let mut bad = example();
         bad["old"]["pid"] = json!(null);
         assert!(super::plan(&bad).is_err());

@@ -1500,7 +1500,7 @@ fn sync_and_periodic_rescan_index_local_maildir_deliveries() {
         socket_path: tmp.path().join("mail.sock"),
         tmp_dir: tmp.path().join("tmp"),
     };
-    let handle = start_server_with_rescan(paths.clone(), std::time::Duration::from_secs(600))
+    let handle = start_server_with_rescan(paths.clone(), std::time::Duration::from_mins(10))
         .expect("start")
         .expect("server handle");
     let mut client = MailClient::connect(&paths.socket_path).expect("connect");

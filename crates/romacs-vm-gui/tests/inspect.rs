@@ -41,7 +41,7 @@ fn session(name: &str, body: &str) -> Session {
         .stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
     let start = Instant::now();
     while !dir.join("ready").exists() {
-        assert!(start.elapsed() < Duration::from_secs(60), "{name}: the session never began");
+        assert!(start.elapsed() < Duration::from_mins(1), "{name}: the session never began");
         std::thread::sleep(Duration::from_millis(20));
     }
     Session { child, dir }
@@ -62,7 +62,7 @@ fn inspect_until(dir: &Path, done: impl Fn(&serde_json::Value) -> bool) -> (serd
     let start = Instant::now();
     loop {
         let (answer, took) = inspect(dir);
-        if done(&answer) || start.elapsed() > Duration::from_secs(60) { return (answer, took); }
+        if done(&answer) || start.elapsed() > Duration::from_mins(1) { return (answer, took); }
     }
 }
 
@@ -156,7 +156,7 @@ fn a_long_motion_is_inspected_and_finishes() {
     assert_eq!(answer["status"], "ok", "{answer}");
     assert!(calls(&answer, "vertical-motion"), "{answer}");
     while !session.dir.join("moved").exists() {
-        assert!(start.elapsed() < Duration::from_secs(120), "the motion never ended");
+        assert!(start.elapsed() < Duration::from_mins(2), "the motion never ended");
         std::thread::sleep(Duration::from_millis(20));
     }
     assert_eq!(std::fs::read_to_string(session.dir.join("moved")).unwrap(), "5000000");

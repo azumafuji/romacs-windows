@@ -144,7 +144,7 @@ fn a_batch_world_starts_in_the_stock_theme() {
     let (said, err) = session("1");
     assert!(said.contains("THEMES (default)") && err.contains(r#""mode":"source""#) && err.contains(r#""reason""#), "{said}\n{err}");
     let image = || std::fs::read_dir(&store).unwrap().filter_map(Result::ok).any(|e| e.path().extension().is_some_and(|x| x == "rwi"));
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(300);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_mins(5);
     while !image() && std::time::Instant::now() < deadline { std::thread::sleep(std::time::Duration::from_millis(500)); }
     assert!(image(), "no batch world was built in {}", store.display());
     // Restored, and as quiet as GNU's batch by default.
