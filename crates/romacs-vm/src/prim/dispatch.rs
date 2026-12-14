@@ -170,20 +170,20 @@ impl Vm {
         &mut self,
         target: Value,
         start: usize,
-        argc: usize,
+        count: usize,
     ) -> std::result::Result<Step, Option<(Value, Value)>> {
         let d = generated(target).expect("generated primitive");
         debug_assert!(!self.mutator.native_quit, "{} entered inside a caller's quit scope", d.name);
-        self.arity_check(d, target, argc)?;
+        self.arity_check(d, target, count)?;
         // Copied off the register stack, which the body may widen; on the
         // native stack for the common argument counts.
         let mut small = [Value::NIL; 8];
         let heap;
-        let args: &[Value] = if argc <= small.len() {
-            small[..argc].copy_from_slice(&self.mutator.stack[start..start + argc]);
-            &small[..argc]
+        let args: &[Value] = if count <= small.len() {
+            small[..count].copy_from_slice(&self.mutator.stack[start..start + count]);
+            &small[..count]
         } else {
-            heap = self.mutator.stack[start..start + argc].to_vec();
+            heap = self.mutator.stack[start..start + count].to_vec();
             &heap
         };
         self.turn_claims.enter();
@@ -281,6 +281,7 @@ impl Vm {
                 let p = self.intern(pred);
                 self.condition("wrong-type-argument", &[p, v])
             }
+            Fault::TypeMismatch(a, b) => self.condition("type-mismatch", &[a, b]),
             Fault::NotUnicode(v) => self.condition("not-unicode-string", &[v]),
             Fault::Error(message) => {
                 let text = self.make_lisp_string(message.into_bytes(), true);

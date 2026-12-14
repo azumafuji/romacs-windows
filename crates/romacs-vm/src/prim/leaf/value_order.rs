@@ -1,13 +1,6 @@
 use super::{Fault, Leaf, Value, data};
 
 impl Leaf<'_> {
-    pub(crate) fn value_order_record(&self, value: Value) -> Vec<Value> {
-        let Some(data::Object::Record(values)) = self.vm.object_if(value) else {
-            unreachable!("value ordering checks the record kind")
-        };
-        values.clone()
-    }
-
     pub(crate) fn value_order_marker_buffer(&self, value: Value) -> Value {
         let Some(data::Object::Marker(marker)) = self.vm.object_if(value) else {
             unreachable!("value ordering checks the marker kind")
@@ -15,15 +8,14 @@ impl Leaf<'_> {
         marker.buffer
     }
 
-    pub(crate) fn value_order_symbol_name(
+    /// A retained Lisp name takes precedence over the key, even for
+    /// ASCII symbols. Compare its text in place like `string-lessp`.
+    pub(crate) fn symbol_name_order(
         &self,
-        value: Value,
-    ) -> std::result::Result<crate::lstring::OwnedStr, Fault> {
-        if let Some(name) = self.vm.kept_symbol_name(value) {
-            return self.string_view(name);
-        }
-        // No name made yet: the one its key stands for, not the key.
-        let key = self.symbol_key(value).ok_or_else(|| Fault::Wrong("symbolp", value))?;
-        Ok(self.read_symbol_name(value, key, crate::lstring::OwnedStr::copy))
+        a: Value,
+        b: Value,
+    ) -> std::result::Result<std::cmp::Ordering, Fault> {
+        let name = |symbol| self.vm.kept_symbol_name(symbol).unwrap_or(symbol);
+        self.string_order(name(a), name(b))
     }
 }

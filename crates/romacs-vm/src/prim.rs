@@ -48,6 +48,8 @@ pub(crate) enum Effect {
 pub(crate) enum Fault {
     /// `(wrong-type-argument PREDICATE VALUE)`, GNU `wrong_type_argument`.
     Wrong(&'static str, Value),
+    /// `(type-mismatch LEFT RIGHT)` at the first incomparable pair.
+    TypeMismatch(Value, Value),
     /// Named boundary for strings that cannot be consumed as Unicode text.
     NotUnicode(Value),
     /// `(error MESSAGE)`, preserving the complete diagnostic.
