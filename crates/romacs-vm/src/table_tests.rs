@@ -1,6 +1,7 @@
 //! A table's colours, allocation, sweeps, generations and cards, tested
 //! apart from the table (`super`).
 use super::*;
+use super::barrier::LOG_GIVES_UP;
 
 /// The table for a full's mark, as these tests use it.
 pub(super) fn raw_of<T>(t: &mut Table<T>) -> RawTable<T> {

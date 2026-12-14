@@ -91,9 +91,13 @@ fn a_store_into_a_permanent_entry_is_remembered_before_its_dirt_is_cleared() {
         start(&mut t);
         assert!(t.is_remembered(7) && !t.permanent(7), "the store is recorded");
     }
-    let mut t = image(10);
-    t.set(7, Value::NIL);
-    assert_eq!(t.remembered(), vec![2, 5, 7], "a full's roots in the image");
+    let mut t = image(137);
+    let writes = [7, 8, 63, 64, 127, 136];
+    for i in writes { t.set(i, Value::NIL); }
+    let young = t.alloc(Value::TRUE);
+    t.set(young, Value::NIL);
+    assert_eq!(t.remembered(), [2, 5, 7, 8, 63, 64, 127, 136], "full includes the partial last word");
+    assert_eq!(t.read_again(&t.touched()), writes, "minor rereads only old entries");
 }
 
 /// A compaction keeps every image entry where it is: the image is dense and
