@@ -544,28 +544,4 @@ mod leaf_tests;
 #[cfg(test)]
 mod quit_reach_tests;
 #[cfg(test)]
-mod tests;
-
-#[cfg(test)]
-mod site_leaf_tests {
-    /// `site_leaf' runs Pure and Reads leaves and `SITE_WRITERS' with no
-    /// activation, so none of them may read the stack: such a primitive is a
-    /// `Step' one.
-    #[test]
-    fn stack_readers_keep_their_frame() {
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/prims");
-        for entry in std::fs::read_dir(dir).unwrap() {
-            let path = entry.unwrap().path();
-            let Ok(text) = std::fs::read_to_string(&path) else { continue };
-            for form in text.split("defsubr! {").skip(1) {
-                let header = form.split('{').next().unwrap();
-                let quiet = header.contains("effect = Pure") || header.contains("effect = Reads")
-                    || super::SITE_WRITERS.iter().any(|name| header.contains(&format!("name = \"{name}\"")));
-                let reads_stack = form.split("defsubr!").next().unwrap().split("\n}}").next().unwrap()
-                    .contains("cx.backtrace") || form.split("\n}}").next().unwrap().contains("cx.inspect_frames");
-                assert!(!(quiet && reads_stack && !header.contains("-> Step")),
-                    "{}: a stack reader must be a Step primitive: {}", path.display(), header.trim());
-            }
-        }
-    }
-}
+mod dispatch_tests;

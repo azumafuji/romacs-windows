@@ -262,6 +262,46 @@ fn widened_arity_many_and_optional_many_work_for_both_tiers() {
 mod arity_registry {
     include!(concat!(env!("CARGO_MANIFEST_DIR"), "/build.rs"));
 
+    /// A site leaf has no activation. A primitive that reads the stack
+    /// must keep its frame by declaring a Step body.
+    fn check_stack_readers(path: &Path, text: &str) {
+        let ts = tokens(path, text);
+        for (i, pair) in ts.windows(2).enumerate() {
+            if pair[0].text != "defsubr" || pair[1].text != "!" { continue; }
+            let row = declaration(path, &ts, i, "", "");
+            let quiet = matches!(row.effect.as_str(), "Pure" | "Reads")
+                || crate::prim::SITE_WRITERS.contains(&row.name.as_str());
+            if !quiet { continue; }
+
+            let mut group = Header { tokens: &ts, pos: i + 2, path, line: row.line };
+            group.group();
+            let form = &ts[i + 3..group.pos];
+            let returns_step = form.iter().take_while(|t| t.text != "{").last().is_some_and(|t| t.text == "Step");
+            let reads_stack = form.windows(2).any(|p| p[0].text == "."
+                && (p[1].text.starts_with("backtrace") || p[1].text == "inspect_frames"));
+            assert!(returns_step || !reads_stack,
+                "{}:{}: stack reader {} must be a Step primitive", path.display(), row.line, row.name);
+        }
+    }
+
+    #[test]
+    fn stack_readers_keep_their_frame() {
+        let mut files = Vec::new();
+        rust_files(&Path::new(env!("CARGO_MANIFEST_DIR")).join("src/prims"), &mut files);
+        for path in files {
+            check_stack_readers(&path, &fs::read_to_string(&path).unwrap());
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "stack reader probe must be a Step primitive")]
+    fn a_stack_reader_in_a_leaf_is_rejected() {
+        check_stack_readers(Path::new("probe.rs"), r#"defsubr! {
+            name = "probe", gnu = "eval.c:1", effect = Reads,
+            fn probe(context) { Ok(context.inspect_frames()) }
+        }"#);
+    }
+
     #[test]
     fn widened_arity_registry_accepts_optional_and_many() {
         for (signature, min, max) in [
