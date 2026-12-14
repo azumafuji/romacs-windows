@@ -34,6 +34,19 @@ fn entry_barrier_regexp_unibyte_reads_stay_clean() {
 }
 
 #[test]
+fn negative_match_end_stays_signed_after_extracting_a_multibyte_slice() -> crate::Result<()> {
+    let mut vm = Vm::new();
+    let slice = vm.eval_source_raw(r#"(progn (set-match-data '(1 -1)) (match-string 0 "xβy"))"#)?;
+    assert_eq!(vm.display(slice)?, r#""β""#);
+    let raw = vm.eval_source_raw("(list (match-data t) (match-end 0))")?;
+    assert_eq!(vm.display(raw)?, "((1 -1) -1)");
+    vm.regexp_translate_match_data(2);
+    let positions = vm.eval_source_raw("(match-data t)")?;
+    assert_eq!(vm.display(positions)?, "(3 1)");
+    Ok(())
+}
+
+#[test]
 fn looking_at_fastmap_rejection_builds_no_search_view() {
     let mut vm = Vm::new();
     vm.eval_source_raw("(insert \"hello world\") (goto-char 1)").unwrap();

@@ -9,6 +9,11 @@ pub(crate) fn register_position(register: usize) -> i64 {
     (register as u64).cast_signed()
 }
 
+/// A match position is signed even where an error reports it verbatim.
+pub(crate) fn register_value(word: usize) -> crate::Result<Value> {
+    Value::integer(register_position(word))
+}
+
 fn position_word(position: i64) -> usize {
     let bits = position.cast_unsigned();
     // On a narrow host each register carries one native word.
@@ -176,7 +181,7 @@ impl Vm {
             let Some((start, end)) = span else {
                 return Err(Fault::Signal(
                     "args-out-of-range",
-                    vec![string, Value::integer(a)?, Value::integer(b)?],
+                    vec![string, register_value(a)?, register_value(b)?],
                 ));
             };
             let copied = source.copy(start..end);
@@ -192,8 +197,8 @@ impl Vm {
                 "args-out-of-range",
                 vec![
                     self.buffer_cell(),
-                    Value::expect_fixnum(a),
-                    Value::expect_fixnum(b),
+                    Value::expect_fixnum(register_position(a)),
+                    Value::expect_fixnum(register_position(b)),
                 ],
             )
         };
@@ -248,7 +253,7 @@ impl Vm {
                 values.push(match position {
                     None => Value::NIL,
                     Some(p) if markers => self.match_marker(p, buffer_slot)?,
-                    Some(p) => Value::integer(p)?,
+                    Some(p) => register_value(p)?,
                 });
             }
         }
@@ -269,7 +274,7 @@ impl Vm {
             bias: romacs_store::Bias::Left,
             last_position: 0,
         })));
-        Ok(self.set_marker_object(marker, Value::integer(position)?, self.var(buffer_slot))?)
+        Ok(self.set_marker_object(marker, register_value(position)?, self.var(buffer_slot))?)
     }
 
     /// Overwrite a nonempty reuse list, checking and reseating each cell

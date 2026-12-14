@@ -1,11 +1,18 @@
 //! GNU search.c:2344 replace-match: the string replacement, and the buffer
 //! replacement up to `replace_range` (prims/search.rs).
 use super::{Fault, Leaf, Value, data};
-use crate::regexp::register_position;
+use crate::regexp::{register_position, register_value};
 
 type Piece = (Value, usize, usize);
 
 const INVALID_BACKSLASH: &str = "Invalid use of `\\' in replacement text";
+
+fn invalid_match_range(start: usize, end: usize) -> Fault {
+    match (register_value(start), register_value(end)) {
+        (Ok(a), Ok(b)) => Fault::Range(a, b),
+        (Err(error), _) | (_, Err(error)) => Fault::Error(error),
+    }
+}
 
 impl Leaf<'_> {
     /// The registers of match group N, if it matched.
@@ -124,7 +131,7 @@ impl Leaf<'_> {
         let (sub, start, end) = self.replace_match_group(newtext, Value::NIL, subexp)?;
         let (_, begv, zv) = self.point_extent()?;
         if register_position(start) < begv || register_position(end) > zv {
-            return Err(Fault::Range(Value::integer(start).map_err(Fault::Error)?, Value::integer(end).map_err(Fault::Error)?));
+            return Err(invalid_match_range(start, end));
         }
         let replacement = self.string_view(newtext)?;
         let case = if fixedcase == Value::NIL && replacement.chars != 0 {
@@ -181,7 +188,7 @@ impl Leaf<'_> {
         let (_, start, end) = self.replace_match_group(newtext, string, subexp)?;
         let (source_chars, source_multibyte) = self.string_shape(string)?;
         if start > end || end > source_chars {
-            return Err(Fault::Range(Value::integer(start).map_err(Fault::Error)?, Value::integer(end).map_err(Fault::Error)?));
+            return Err(invalid_match_range(start, end));
         }
         let (new_chars, new_multibyte) = self.string_shape(newtext)?;
         let case_action = if fixedcase == Value::NIL && new_chars != 0 {
@@ -228,7 +235,7 @@ impl Leaf<'_> {
         for &(value, a, b) in pieces {
             let view = vm.str_view(value).ok_or_else(|| Fault::Wrong("stringp", value))?;
             if a > b || b > view.chars {
-                return Err(Fault::Range(Value::integer(a).map_err(Fault::Error)?, Value::integer(b).map_err(Fault::Error)?));
+                return Err(invalid_match_range(a, b));
             }
             // Bytes and characters agree in a unibyte or an ASCII string.
             let byte = |count: usize| {

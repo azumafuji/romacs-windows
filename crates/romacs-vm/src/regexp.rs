@@ -14,7 +14,7 @@ mod entry_tests;
 mod compile;
 #[path = "regexp_registers.rs"]
 mod registers;
-pub(crate) use registers::register_position;
+pub(crate) use registers::{register_position, register_value};
 #[path = "regexp_search.rs"]
 mod search;
 #[path = "regexp_matcher.rs"]
@@ -615,7 +615,7 @@ impl Vm {
                 self.regexp_syntax_primitive(p, &args)
             }
             Op::MatchBeginning | Op::MatchEnd => self.regexp_group(args[0])?
-                .map_or(Ok(Value::NIL), |(a, b)| Value::integer(if p == Op::MatchBeginning { a } else { b }))
+                .map_or(Ok(Value::NIL), |(a, b)| register_value(if p == Op::MatchBeginning { a } else { b }))
                 .map_err(Into::into),
             Op::MatchString => self.regexp_match_string(args[0], args[1]),
             Op::MatchData => self.regexp_match_data(args[0], args[1], args[2]),
