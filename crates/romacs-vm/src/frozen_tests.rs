@@ -57,6 +57,24 @@ fn thaw_gives_a_private_mutable_copy() {
 }
 
 #[test]
+fn placed_sequences_keep_only_their_value_slots() -> Result<()> {
+    let mut vm = vm();
+    let frozen = vm.eval_source_raw("(freeze (list (vector 1 2) (record 'point 3 4)))")?;
+    let region = vm.regions[region_of(frozen.payload())].as_ref().ok_or("missing region")?;
+    assert_eq!(region.conses.capacity(), region.conses.len());
+    let private = vm.thaw(frozen).map_err(|_| "thaw failed")?;
+    for list in [frozen, private] {
+        let (vector, tail) = vm.cons_pair(list)?;
+        let (record, _) = vm.cons_pair(tail)?;
+        let Some(Object::Vector(items)) = vm.object_if(vector) else { return Err("expected vector".into()) };
+        assert_eq!(items.capacity(), items.len());
+        let Some(Object::Record(items)) = vm.object_if(record) else { return Err("expected record".into()) };
+        assert_eq!(items.capacity(), items.len());
+    }
+    Ok(())
+}
+
+#[test]
 fn uncaptured_notes_name_the_object_and_the_path() {
     let mut vm = vm();
     assert_eq!(eval(&mut vm, "(condition-case e (freeze (list 1 (vector 2 (current-buffer)))) (error (list (car e) (cadr e) (eq (caddr e) (current-buffer)) (nth 3 e))))"), "(error \"Cannot freeze\" t (cdr car (aref 1)))");

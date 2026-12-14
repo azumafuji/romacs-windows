@@ -1,5 +1,5 @@
 //! Little-endian words shared by data and code graphs.
-use super::Result;
+use super::{Counts, Edge, Result};
 
 pub(super) struct Writer(pub(super) Vec<u8>);
 
@@ -67,6 +67,15 @@ impl<'a> Reader<'a> {
         Ok(n)
     }
 
+    /// Only reserve for complete words. Parse in order so an invalid edge
+    /// still reports its own error before a later truncation.
+    pub(super) fn edges(&mut self, counts: &Counts) -> Result<Vec<Edge>> {
+        let n = self.count()?;
+        let mut edges = Vec::with_capacity(n.min(self.remaining.len() / 8));
+        for _ in 0..n { edges.push(Edge::parse(self.u64()?, counts)?); }
+        Ok(edges)
+    }
+
     #[inline]
     pub(super) fn bytes(&mut self) -> Result<&'a [u8]> {
         let n = self.count()?;
@@ -78,7 +87,7 @@ impl<'a> Reader<'a> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Reader, Result, Writer};
+    use super::{Counts, Reader, Result, Writer};
 
     #[test]
     fn byte_strings_consume_the_length_and_body_once() -> Result<()> {
@@ -93,6 +102,19 @@ mod tests {
         for len in 8..19 {
             let mut short = Reader::new(&writer.0[..len], 8)?;
             assert!(short.bytes().is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn edge_lists_report_the_first_invalid_word_or_truncation() -> Result<()> {
+        let counts = Counts::default();
+        for (word, expected) in [(3u64, "frozen region edge is invalid"), (1, "truncated frozen region")] {
+            let mut writer = Writer(Vec::new());
+            writer.u64(2);
+            writer.u64(word);
+            let mut reader = Reader::new(&writer.0, 0)?;
+            assert_eq!(reader.edges(&counts).err().as_deref(), Some(expected));
         }
         Ok(())
     }

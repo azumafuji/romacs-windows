@@ -180,8 +180,8 @@ pub(crate) struct Refusal { object: Value, path: Vec<Label> }
 struct Walk<'a> {
     vm: &'a Vm,
     nodes: Vec<Node>,
-    /// Source value bits to the edge it encodes as.
-    memo: HashMap<u64, Edge>,
+    /// A source value already carries its tag. Keep just its index in the corresponding table.
+    memo: HashMap<u64, usize>,
     cons_nodes: Vec<usize>,
     object_nodes: Vec<usize>,
     symbols: Vec<(String, bool)>,
@@ -298,7 +298,7 @@ impl<'a> Walk<'a> {
         // A frozen graph is closed, so a cons reached through a frozen
         // value is always readable.
         let Ok((car, cdr)) = self.vm.cons_pair(value) else { return Err(self.refusal(node)) };
-        self.memo.insert(value.0, Edge::Cons(self.cons_nodes.len()));
+        self.memo.insert(value.0, self.cons_nodes.len());
         self.cons_nodes.push(node);
         pending.push((cdr, Some(node), Label::Cdr));
         pending.push((car, Some(node), Label::Car));
@@ -309,7 +309,7 @@ impl<'a> Walk<'a> {
         -> std::result::Result<Step, Refusal>
     {
         let Some(object) = self.vm.object_if(value).filter(|o| self.freezable(o)) else { return Err(self.refusal(node)) };
-        self.memo.insert(value.0, Edge::Object(self.object_nodes.len()));
+        self.memo.insert(value.0, self.object_nodes.len());
         self.object_nodes.push(node);
         match object {
             Object::String(s) | Object::RawString(s) => {
@@ -349,7 +349,11 @@ impl<'a> Walk<'a> {
         match v.tag() {
             7 if v != Value::UNBOUND => Edge::Symbol(self.symbol_memo[&v.0]),
             7 => Edge::Unbound,
-            3 | 4 | 5 | 6 | 0 if v != Value::NIL && v != Value::TRUE => self.memo[&v.0],
+            0 if v != Value::NIL => Edge::Object(self.memo[&v.0]),
+            3 => Edge::Cons(self.memo[&v.0]),
+            4 => Edge::Closure(self.memo[&v.0]),
+            5 => Edge::Cell(self.memo[&v.0]),
+            6 => Edge::Subr(self.memo[&v.0]),
             _ => Edge::Immediate(v),
         }
     }
@@ -584,8 +588,7 @@ fn decode_object(bytes: &[u8], counts: &Counts) -> Result<DecodedObject> {
     let object = match r.u8()? {
         KIND_STRING => decode_string(&mut r, &edge)?,
         kind @ (KIND_VECTOR | KIND_RECORD) => {
-            let n = r.count()?;
-            let items = (0..n).map(|_| edge(r.u64()?)).collect::<Result<Vec<_>>>()?;
+            let items = r.edges(counts)?;
             if kind == KIND_RECORD && items.is_empty() { return Err("frozen record is empty".into()); }
             if kind == KIND_VECTOR { DecodedObject::Vector(items) } else { DecodedObject::Record(items) }
         }

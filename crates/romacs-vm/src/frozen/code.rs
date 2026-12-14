@@ -196,7 +196,7 @@ impl<'a> CodeWalk<'a> {
         match value.tag() {
             4 => {
                 let Some(closure) = value.index_if(4).and_then(|i| vm.closures.get(i)) else { return Err(Stop::Refused(self.data.refusal(node))) };
-                self.data.memo.insert(value.0, Edge::Closure(self.closures.len()));
+                self.data.memo.insert(value.0, self.closures.len());
                 self.closures.push(node);
                 items.push(Item::Function(closure.function, parent));
                 if let Some(entry) = self.interactive(value) { items.push(Item::Value(entry, parent, Label::Interactive)); }
@@ -206,14 +206,14 @@ impl<'a> CodeWalk<'a> {
             }
             5 => {
                 let Some(cell) = value.index_if(5) else { return Err(Stop::Refused(self.data.refusal(node))) };
-                self.data.memo.insert(value.0, Edge::Cell(self.cells.len()));
+                self.data.memo.insert(value.0, self.cells.len());
                 self.cells.push(node);
                 let content = vm.cell_pairs.get(cell).unwrap_or_else(|| vm.read_capture_cell(cell));
                 items.push(Item::Value(content, parent, Label::Cell));
             }
             _ => {
                 if prim::name(value).is_none() { return Err(Stop::Refused(self.data.refusal(node))); }
-                self.data.memo.insert(value.0, Edge::Subr(self.subrs.len()));
+                self.data.memo.insert(value.0, self.subrs.len());
                 self.subrs.push(node);
             }
         }
@@ -481,8 +481,7 @@ fn decode_closure(bytes: &[u8], counts: &Counts) -> Result<ClosureEntry> {
     let mut r = Reader::new(bytes, 0)?;
     // An ordinal into the graph's functions, bounded by `validate`.
     let function = usize::try_from(r.u64()?).map_err(|_| "frozen closure function is invalid")?;
-    let mut edges = || -> Result<Vec<Edge>> { let n = r.count()?; (0..n).map(|_| Edge::parse(r.u64()?, counts)).collect() };
-    let (captures, metadata) = (edges()?, edges()?);
+    let (captures, metadata) = (r.edges(counts)?, r.edges(counts)?);
     let (document, interactive) = (Edge::parse(r.u64()?, counts)?, Edge::parse(r.u64()?, counts)?);
     if !r.done() { return Err("frozen closure has trailing bytes".into()); }
     Ok(ClosureEntry { function, captures, metadata, document, interactive })

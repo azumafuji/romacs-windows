@@ -436,8 +436,11 @@ impl Vm {
     /// each edge. Hash tables are placed empty: their index is built once
     /// their keys can be read.
     fn place(&mut self, decoded: Decoded, value: &dyn Fn(Edge) -> Value) -> Result<Placed> {
-        let pairs = |edges: Vec<(Edge, Edge)>| edges.into_iter().map(|(a, b)| (value(a), value(b))).collect();
-        let conses = pairs(decoded.conses);
+        // An Edge is larger than a Value. Collect from slices so the graph
+        // does not retain the decoder's buffers for its entire lifetime.
+        let pairs = |edges: &[(Edge, Edge)]| edges.iter().map(|&(a, b)| (value(a), value(b))).collect();
+        let slots = |edges: &[Edge]| edges.iter().copied().map(value).collect();
+        let conses = pairs(&decoded.conses);
         let mut objects = Vec::with_capacity(decoded.objects.len());
         let mut tables = Vec::new();
         for (index, object) in decoded.objects.into_iter().enumerate() {
@@ -454,8 +457,8 @@ impl Vm {
                     }
                     if string.is_utf8() { Object::String(Box::new(string)) } else { Object::RawString(Box::new(string)) }
                 }
-                DecodedObject::Vector(items) => Object::Vector(items.into_iter().map(value).collect()),
-                DecodedObject::Record(items) => Object::Record(items.into_iter().map(value).collect()),
+                DecodedObject::Vector(items) => Object::Vector(slots(&items)),
+                DecodedObject::Record(items) => Object::Record(slots(&items)),
                 DecodedObject::Float(f) => Object::Float(f),
                 DecodedObject::Bignum(bytes) => Object::Bignum(data::Bignum::from_signed_bytes_le(&bytes)),
                 DecodedObject::BoolVector { len, bytes } => {
@@ -465,7 +468,7 @@ impl Vm {
                     Object::BoolVector(Box::new(vector))
                 }
                 DecodedObject::HashTable { test, entries } => {
-                    tables.push(PendingTable { index, test, entries: pairs(entries) });
+                    tables.push(PendingTable { index, test, entries: pairs(&entries) });
                     Object::HashTable(Box::new(hash::HashTable::new(test, hash::Weakness::None, 0)))
                 }
                 DecodedObject::CharTable { purpose, default, parent, extras, runs } => {
