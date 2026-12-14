@@ -471,8 +471,9 @@ SUSPEND, when non-nil, imports themata as suspended."
   (let ((themata-params nil)
         (extras-params nil)
         (tag-params nil)
+        (empty-str (gnosis-sqlite--serialize ""))
         (suspend-val (if suspend 1 0)))
-    ;; Build param lists
+    ;; Build param lists in reverse, then `nreverse' once (O(N)).
     (cl-loop for item in items
              for id in ids
              do (let ((type (plist-get item :type))
@@ -485,26 +486,25 @@ SUSPEND, when non-nil, imports themata as suspended."
                               (if (and extra-tag (not (member extra-tag tl)))
                                   (append tl (list extra-tag))
                                 tl))))
-                  ;; themata: id, type, keimenon, hypothesis,
-                  ;; answer, source_guid
+                  ;; themata: id, type, keimenon, hypothesis, answer, source_guid.
                   ;; Lisp fields retain text nil; source_guid stays raw.
-                  (setq themata-params
-                        (nconc themata-params
-                               (list id (gnosis-sqlite--serialize type)
-                                     (gnosis-sqlite--serialize keimenon)
-                                     (gnosis-sqlite--serialize hypothesis)
-                                     (gnosis-sqlite--serialize answer)
-                                     guid)))
+                  (push id themata-params)
+                  (push (gnosis-sqlite--serialize type) themata-params)
+                  (push (gnosis-sqlite--serialize keimenon) themata-params)
+                  (push (gnosis-sqlite--serialize hypothesis) themata-params)
+                  (push (gnosis-sqlite--serialize answer) themata-params)
+                  (push guid themata-params)
                   ;; extras: id, parathema, review-image
-                  (setq extras-params
-                        (nconc extras-params
-                               (list id (gnosis-sqlite--serialize parathema)
-                                     (gnosis-sqlite--serialize ""))))
+                  (push id extras-params)
+                  (push (gnosis-sqlite--serialize parathema) extras-params)
+                  (push empty-str extras-params)
                   ;; thema_tag: id, tag (variable per item)
                   (dolist (tag tags)
-                    (setq tag-params
-                          (nconc tag-params
-                                 (list id (gnosis-sqlite--serialize tag)))))))
+                    (push id tag-params)
+                    (push (gnosis-sqlite--serialize tag) tag-params))))
+    (setq themata-params (nreverse themata-params)
+          extras-params (nreverse extras-params)
+          tag-params (nreverse tag-params))
     (gnosis-sqlite-with-transaction db
       (sqlite-execute db
 		      (concat "INSERT INTO themata (id, type, keimenon, hypothesis, answer, source_guid) VALUES "

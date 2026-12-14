@@ -540,24 +540,74 @@ a call that ended well is its row (while a command runs, its last lines
 show)."
   (romacs-agent-log--output (romacs-agent-log--failure (romacs-agent-rows-clip output)) 'romacs-agent-log-denied full))
 
+(defun romacs-agent-log--live-clip (str)
+  "Keep at most the trailing 64K of STR."
+  (if (> (length str) 65536) (substring str (- (length str) 65536)) str))
+
+(defun romacs-agent-log--live-state (block limit)
+  "Return BLOCK's rolling-tail state vector sized for at least LIMIT lines.
+State is [RING WRITE FILL PARTIAL ENDS-NL OFFS]."
+  (let ((cur (romacs-agent-log-call-streamed block)) (cap (max 1 limit)))
+    (cond
+     ((and (vectorp cur) (>= (length (aref cur 0)) cap)) cur)
+     ((vectorp cur)
+      (let* ((old (aref cur 0)) (ocap (length old)) (w (aref cur 1)) (fill (aref cur 2))
+             (ring (make-vector cap nil)))
+        (dotimes (k fill) (aset ring k (aref old (% (+ w (- ocap fill) k) ocap))))
+        (aset cur 0 ring) (aset cur 1 (% fill cap)) (aset cur 5 (make-vector (1+ cap) nil))
+        cur))
+     (t (let ((st (vector (make-vector cap nil) 0 0 "" nil (make-vector (1+ cap) nil))))
+          (when (stringp cur) (romacs-agent-log--live-push st cur))
+          (setf (romacs-agent-log-call-streamed block) st))))))
+
+(defun romacs-agent-log--live-push (st text)
+  "Advance rolling-tail state ST by TEXT; return the newline count in TEXT."
+  (let* ((ring (aref st 0)) (cap (length ring)) (offs (aref st 5)) (cap1 (1+ cap))
+         (n 0) (pos 0) (nl nil))
+    (while (setq nl (string-search "\n" text pos))
+      (aset offs (% n cap1) nl) (setq n (1+ n) pos (1+ nl)))
+    (if (zerop n)
+        (when (> (length text) 0)
+          (aset st 3 (romacs-agent-log--live-clip (concat (aref st 3) text)))
+          (aset st 4 nil))
+      (let ((w (if (> n cap) 0 (aref st 1))) (fill (if (> n cap) 0 (aref st 2)))
+            (start (max 0 (- n cap))))
+        (cl-loop for i from start below n
+                 for end = (aref offs (% i cap1))
+                 for line = (if (zerop i) (concat (aref st 3) (substring text 0 end))
+                              (substring text (1+ (aref offs (% (1- i) cap1))) end))
+                 do (aset ring w (romacs-agent-log--live-clip line))
+                    (setq w (% (1+ w) cap) fill (min cap (1+ fill))))
+        (let* ((tail-beg (1+ (aref offs (% (1- n) cap1)))) (ends-nl (= tail-beg (length text))))
+          (aset st 1 w) (aset st 2 fill)
+          (aset st 3 (if ends-nl "" (romacs-agent-log--live-clip (substring text tail-beg))))
+          (aset st 4 ends-nl))))
+    n))
+
+(defun romacs-agent-log--live-shown (st limit)
+  "Return up to LIMIT most recent lines from rolling-tail state ST."
+  (when (> limit 0)
+    (let* ((ring (aref st 0)) (cap (length ring)) (w (aref st 1)) (fill (aref st 2))
+           (ends-nl (aref st 4)) (take (min fill (if ends-nl limit (1- limit))))
+           (out (unless ends-nl (list (aref st 3)))))
+      (dotimes (k take) (push (aref ring (% (+ w cap -1 (- k)) cap)) out))
+      out)))
+
 (defun romacs-agent-log--live (block text)
   "BLOCK's output streamed so far grows by TEXT: its last lines show under
 its call, in place of those shown before."
-  (let* ((streamed (concat (romacs-agent-log-call-streamed block) text))
-         (streamed (substring streamed (max 0 (- (length streamed) 65536))))
-         (count (+ (romacs-agent-log-call-count block) (cl-count ?\n text)))
+  (let* ((limit romacs-agent-log-output-lines)
+         (st (romacs-agent-log--live-state block limit))
+         (count (+ (romacs-agent-log-call-count block)
+                   (romacs-agent-log--live-push st text)))
          ;; Lines whole and the one under way.
-         (total (+ count (if (string-suffix-p "\n" streamed) 0 1)))
-         (shown (last (let ((lines (split-string streamed "\n")))
-                        ;; The empty piece after a final newline is no line.
-                        (if (string-suffix-p "\n" streamed) (butlast lines) lines))
-                      romacs-agent-log-output-lines))
+         (total (+ count (if (aref st 4) 0 1)))
+         (shown (romacs-agent-log--live-shown st limit))
          (prefix (concat romacs-agent-log--tool-indent "  " (romacs-agent-glyph 'running) " "))
          (hang (romacs-agent-glyph-hang prefix))
          (under (romacs-agent-log-call-under block))
          (live (or (romacs-agent-log-call-live block) (copy-marker under))))
-    (setf (romacs-agent-log-call-streamed block) streamed
-          (romacs-agent-log-call-live block) live
+    (setf (romacs-agent-log-call-live block) live
           (romacs-agent-log-call-count block) count)
     (romacs-agent-log--writing (delete-region live under))
     (romacs-agent-log--put (romacs-agent-log--indent

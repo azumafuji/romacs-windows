@@ -612,48 +612,31 @@ behavior."
     (if (ediff-nonempty-string-p merge-autostore-dir)
 	(setq merge-autostore-dir
 	      (file-name-as-directory merge-autostore-dir)))
-    (setq common (seq-intersection lis1 lis2 #'string=))
-
-    ;; In merge with ancestor jobs, we don't intersect with lis3.
-    ;; If there is no ancestor, we'll offer to merge without the ancestor.
-    ;; So, we intersect with lis3 only when we are doing 3-way file comparison
-    (if (and lis3 (ediff-comparison-metajob3 jobname))
-        (setq common (seq-intersection common lis3 #'string=)))
-
-    ;; copying is needed because sort sorts via side effects
-    (setq common (sort (copy-sequence common) #'string-lessp))
-
-    ;; compute difference list
-    (setq difflist (seq-difference
-                    (seq-union (seq-union lis1 lis2 #'string=)
-                               lis3
-                               #'string=)
-		    common
-		    #'string=)
-	  difflist (delete "."  difflist)
-	  ;; copying is needed because sort sorts via side effects
-          difflist (sort (copy-sequence (delete ".." difflist))
-			 #'string-lessp))
-
-    (setq difflist (mapcar (lambda (elt) (cons elt 1)) difflist))
-
-    ;; check for files belonging to lis1/2/3
-    ;; Each elt is of the norm (file . number)
-    ;; Number encodes the directories to which file belongs.
-    ;; It is a product of a subset of ediff-membership-code1=2,
-    ;; ediff-membership-code2=3, and ediff-membership-code3=5.
-    ;; If file belongs to dir 1 only, the membership code is 2.
-    ;; If it is in dir1 and dir3, then the membership code is 2*5=10;
-    ;; if it is in dir1 and dir2, then the membership code is 2*3=6, etc.
-    (mapc (lambda (elt)
-	    (if (member (car elt) lis1)
-		(setcdr elt (* (cdr elt) ediff-membership-code1)))
-	    (if (member (car elt) lis2)
-		(setcdr elt (* (cdr elt) ediff-membership-code2)))
-	    (if (member (car elt) lis3)
-		(setcdr elt (* (cdr elt) ediff-membership-code3)))
-	    )
-	  difflist)
+    ;; Map each filename to a bitmask of which directories contain it:
+    ;; bit 1 = dir1, bit 2 = dir2, bit 4 = dir3.
+    (let ((codes (make-hash-table :test #'equal
+                                  :size (+ (length lis1) (length lis2) (length lis3))))
+          ;; In merge with ancestor jobs, we don't intersect with lis3.
+          ;; If there is no ancestor, we'll offer to merge without the ancestor.
+          ;; So, we intersect with lis3 only when we are doing 3-way file comparison.
+          (three-way (and lis3 (ediff-comparison-metajob3 jobname))))
+      (dolist (elt lis1) (puthash elt 1 codes))
+      (dolist (elt lis2) (puthash elt (logior (gethash elt codes 0) 2) codes))
+      (dolist (elt lis3) (puthash elt (logior (gethash elt codes 0) 4) codes))
+      ;; Each difflist elt is (file . number), where number is a product of a subset
+      ;; of ediff-membership-code1=2, ediff-membership-code2=3, ediff-membership-code3=5.
+      (maphash
+       (lambda (elt mask)
+         (if (if three-way (= mask 7) (= (logand mask 3) 3))
+             (push elt common)
+           (unless (or (string= elt ".") (string= elt ".."))
+             (push (cons elt (* (if (/= 0 (logand mask 1)) ediff-membership-code1 1)
+                                (if (/= 0 (logand mask 2)) ediff-membership-code2 1)
+                                (if (/= 0 (logand mask 4)) ediff-membership-code3 1)))
+                   difflist))))
+       codes))
+    (setq common (sort common #'string-lessp)
+          difflist (sort difflist (lambda (a b) (string-lessp (car a) (car b)))))
     (setq difflist (cons
 		    ;; diff metalist header
 		    (ediff-make-new-meta-list-header regexp
