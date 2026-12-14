@@ -244,13 +244,13 @@ impl Vm {
         match self.node_symbol(Node::V(value)) {
             // GNU eval_sub: nil, t and non-symbol atoms evaluate to themselves.
             None | Some(Symbol::Named("nil" | "t")) => Ok(Self::constant(b, value)),
-            Some(Symbol::Generated(id)) => self.expr_unexpanded(b, &Form::Generated(id)),
+            Some(Symbol::Generated(id)) => Ok(b.read_variable(&Name::Generated(id), |name| self.name_slot(name))),
             Some(Symbol::Named(name)) => {
                 let name = name.to_owned();
                 if name.starts_with(':') {
                     Ok(Self::constant(b, self.intern(&name)))
                 } else {
-                    Ok(self.lookup(b, &name))
+                    Ok(b.read_variable(&Name::Source(name), |name| self.name_slot(name)))
                 }
             }
         }

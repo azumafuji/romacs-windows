@@ -105,3 +105,26 @@ fn repeat_map_records_quoted_commands_even_when_the_map_is_bound() -> Result<()>
     assert_eq!(vm.display(value)?, "(kept node-repeat node-repeat)");
     Ok(())
 }
+
+/// GNU keeps the outer lexical pair visible through both dynamic bindings
+/// when the variable becomes special after the closure was made.
+#[test]
+fn reads_and_writes_follow_the_same_shadow_chain() -> Result<()> {
+    let mut vm = Vm::new();
+    vm.set_collection_floor(1);
+    vm.eval_source_raw(
+        "(setq node-probe
+           (eval '(let ((node-shadow 7))
+                    (lambda ()
+                      (list (let ((node-shadow 9))
+                              (let ((node-shadow 13))
+                                (setq node-shadow (1+ node-shadow))
+                                (list node-shadow (symbol-value 'node-shadow))))
+                            node-shadow (symbol-value 'node-shadow)))) t))",
+    )?;
+    vm.eval_source_raw("(defvar node-shadow 41)")?;
+    vm.collect_compacting();
+    let value = vm.eval_source_raw("(list (funcall node-probe) (funcall node-probe))")?;
+    assert_eq!(vm.display(value)?, "(((8 13) 8 41) ((9 13) 9 41))");
+    Ok(())
+}

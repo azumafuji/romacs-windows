@@ -33,7 +33,7 @@ impl Vm {
         let value = b.reg();
         let turn = b.emit(Op::MapCall(value, function, start, 0));
         if result.source() != Some("nil") {
-            self.set_variable(b, &result, value)?;
+            b.write_variable(&result, value, |name| self.name_slot(name));
         }
         self.progn_nodes(b, &rest[4..])?;
         b.emit(Op::MapNext(start, turn));

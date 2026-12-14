@@ -201,17 +201,6 @@ impl Vm {
         Ok(out)
     }
 
-    pub(crate) fn lookup(&mut self, b: &mut Builder, name: &str) -> usize {
-        let r = b.reg();
-        if let Some(&v) = b.env.get(&Name::Source(name.to_owned())) {
-            self.read_binding(b, &Name::Source(name.to_owned()), v, r);
-        } else {
-            let s = self.slot(name);
-            b.emit(Op::Global(r, s));
-        }
-        r
-    }
-
     pub(crate) fn lambda(&mut self, b: &mut Builder, args: &[Form], body: &[Node<'_>]) -> Result<usize> {
         // A lambda inside another's body that sees no lexical binding, as
         // `with-eval-after-load' wraps a `defun', compiles at its first
@@ -502,17 +491,7 @@ impl Vm {
                 let value = self.intern(s);
                 emit_const(b, value)
             }
-            Form::Sym(s) => Ok(self.lookup(b, s)),
-            Form::Generated(id) => {
-                let r = b.reg();
-                if let Some(&binding) = b.env.get(&Name::Generated(*id)) {
-                    self.read_binding(b, &Name::Generated(*id), binding, r);
-                } else {
-                    let symbol = self.generated_symbol(*id);
-                    b.emit(Op::Global(r, symbol.index(7)? - 1));
-                }
-                Ok(r)
-            }
+            Form::Sym(_) | Form::Generated(_) => Ok(b.read_variable(&f.name()?, |name| self.name_slot(name))),
             Form::List(a) if a.is_empty() => emit_const(b, Value::NIL),
             Form::List(a) => {
                 if !matches!(&a[0], Form::Sym(_) | Form::Generated(_)) {
@@ -618,14 +597,6 @@ impl Vm {
         }
     }
 
-    /// The symbol slot of NAME.
-    pub(crate) fn name_slot(&mut self, name: &Name) -> usize {
-        match name {
-            Name::Source(source) => self.slot(source),
-            Name::Generated(id) => self.generated_symbol(*id).index(7).expect("a generated symbol") - 1,
-        }
-    }
-
     /// Bind NAME as BINDING says, in B's environment: 1 when the binding
     /// is a static dynamic one (`Op::Bind`), else 0.  A late binding stays
     /// late whatever the forms compiled since declared (its cleanup is
@@ -648,50 +619,6 @@ impl Vm {
         } else {
             b.env.insert(name.clone(), *binding);
             0
-        }
-    }
-
-    /// Read binding V of the variable NAME into R.  A late one that hides
-    /// another (`Binding::shadow`) reads that while it is dynamic.
-    pub(crate) fn read_binding(&mut self, b: &mut Builder, name: &Name, v: Binding, r: usize) {
-        if !v.late {
-            b.emit(if v.cell { Op::ReadCell(r, v.reg) } else { Op::Move(r, v.reg) });
-            return;
-        }
-        let slot = self.name_slot(name);
-        if let Some(outer) = v.shadow.and_then(|id| b.env.get(&Name::Generated(id)).copied()) {
-            let flag = b.reg();
-            b.emit(Op::LateForwarded(flag, v.reg));
-            let lexical = b.emit(Op::Unless(flag, 0));
-            self.read_binding(b, name, outer, r);
-            let end = b.emit(Op::Jump(0));
-            b.code[lexical] = Op::Unless(flag, b.code.len());
-            b.emit(Op::ReadLate(r, v.reg, slot));
-            b.code[end] = Op::Jump(b.code.len());
-        } else {
-            b.emit(Op::ReadLate(r, v.reg, slot));
-        }
-    }
-
-    /// Set binding V of the variable NAME to register VALUE, as
-    /// `read_binding` reads it.
-    pub(crate) fn write_binding(&mut self, b: &mut Builder, name: &Name, v: Binding, value: usize) {
-        if !v.late {
-            b.emit(if v.cell { Op::WriteCell(v.reg, value) } else { Op::Move(v.reg, value) });
-            return;
-        }
-        let slot = self.name_slot(name);
-        if let Some(outer) = v.shadow.and_then(|id| b.env.get(&Name::Generated(id)).copied()) {
-            let flag = b.reg();
-            b.emit(Op::LateForwarded(flag, v.reg));
-            let lexical = b.emit(Op::Unless(flag, 0));
-            self.write_binding(b, name, outer, value);
-            let end = b.emit(Op::Jump(0));
-            b.code[lexical] = Op::Unless(flag, b.code.len());
-            b.emit(Op::WriteLate(v.reg, value, slot));
-            b.code[end] = Op::Jump(b.code.len());
-        } else {
-            b.emit(Op::WriteLate(v.reg, value, slot));
         }
     }
 }

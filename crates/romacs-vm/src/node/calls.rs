@@ -51,7 +51,7 @@ impl Vm {
         id: GeneratedName,
         args: &[Node<'_>],
     ) -> Result<usize> {
-        let slot = self.generated_symbol(id).index(7)? - 1;
+        let slot = self.intern_generated(id);
         if let Some(form) = self.special_form_alias_at(slot) {
             return self.call_alias(b, form, args);
         }

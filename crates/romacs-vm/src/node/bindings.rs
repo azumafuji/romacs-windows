@@ -3,6 +3,69 @@
 use super::{Node, Symbol};
 use crate::{Binding, Builder, Form, Name, Op, Result, Value, Vm, let_forms};
 
+#[derive(Clone, Copy)]
+enum Access {
+    Read(usize),
+    Write(usize),
+}
+
+impl Access {
+    fn local(self, binding: Binding) -> Op {
+        let reg = binding.reg;
+        match self {
+            Self::Read(dest) if binding.cell => Op::ReadCell(dest, reg),
+            Self::Write(value) if binding.cell => Op::WriteCell(reg, value),
+            Self::Read(dest) => Op::Move(dest, reg),
+            Self::Write(value) => Op::Move(reg, value),
+        }
+    }
+}
+
+impl Builder {
+    pub(crate) fn read_variable(&mut self, name: &Name, slot: impl FnOnce(&Name) -> usize) -> usize {
+        let dest = self.reg();
+        if let Some(&binding) = self.env.get(name) {
+            self.access(binding, Access::Read(dest), binding.late.then(|| slot(name)));
+        } else {
+            self.emit(Op::Global(dest, slot(name)));
+        }
+        dest
+    }
+
+    pub(crate) fn write_variable(&mut self, name: &Name, value: usize, slot: impl FnOnce(&Name) -> usize) {
+        if let Some(&binding) = self.env.get(name) {
+            self.access(binding, Access::Write(value), binding.late.then(|| slot(name)));
+        } else {
+            self.emit(Op::SetGlobal(slot(name), value));
+        }
+    }
+
+    /// Do not intern purely lexical variables. A late binding that forwards
+    /// dynamically exposes any lexical binding of the same symbol it hides.
+    fn access(&mut self, binding: Binding, access: Access, late_slot: Option<usize>) {
+        let Some(slot) = late_slot else {
+            self.emit(access.local(binding));
+            return;
+        };
+        let op = match access {
+            Access::Read(dest) => Op::ReadLate(dest, binding.reg, slot),
+            Access::Write(value) => Op::WriteLate(binding.reg, value, slot),
+        };
+        if let Some(outer) = binding.shadow.and_then(|id| self.env.get(&Name::Generated(id)).copied()) {
+            let flag = self.reg();
+            self.emit(Op::LateForwarded(flag, binding.reg));
+            let lexical = self.emit(Op::Unless(flag, 0));
+            self.access(outer, access, outer.late.then_some(slot));
+            let end = self.emit(Op::Jump(0));
+            self.code[lexical] = Op::Unless(flag, self.code.len());
+            self.emit(op);
+            self.finish_jump(end);
+        } else {
+            self.emit(op);
+        }
+    }
+}
+
 /// Lexical bindings need no dynamic cleanup. Late bindings decide at run
 /// time whether to pop, so their order relative to dynamic ones matters.
 enum Cleanup {
@@ -52,24 +115,9 @@ impl Vm {
                 return Err("cannot set a constant".into());
             }
             value = self.expr_node(b, init)?;
-            self.set_variable(b, &name, value)?;
+            b.write_variable(&name, value, |name| self.name_slot(name));
         }
         Ok(value)
-    }
-
-    /// Set the variable NAME to register VALUE, as `setq` does: its lexical
-    /// binding, else its global value.
-    pub(crate) fn set_variable(&mut self, b: &mut Builder, name: &Name, value: usize) -> Result<()> {
-        if let Some(&v) = b.env.get(name) {
-            self.write_binding(b, name, v, value);
-        } else {
-            let slot = match *name {
-                Name::Source(ref source) => self.slot(source),
-                Name::Generated(id) => self.generated_symbol(id).index(7)? - 1,
-            };
-            b.emit(Op::SetGlobal(slot, value));
-        }
-        Ok(())
     }
 
     pub(super) fn expr_let(
