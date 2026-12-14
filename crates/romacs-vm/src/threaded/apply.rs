@@ -58,7 +58,7 @@ fn remembered_leaf(e: &Engine<'_>, site: usize, target: Value, list: Value, fixe
         let (function, unsure) = match slot {
             Some(slot) => {
                 let cell = e.vm.slots.get(slot)?;
-                (cell.function, cell.is_macro || cell.home.reclaimable())
+                (cell.function, cell.is_macro() || cell.home.reclaimable())
             }
             None => (target, false),
         };

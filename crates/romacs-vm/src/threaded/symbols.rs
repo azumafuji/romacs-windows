@@ -75,7 +75,7 @@ fn resolve_and_remember(e: &mut Engine<'_>, target: Value) -> Option<Value> {
 #[inline(never)]
 pub(super) fn remember_symbol_entry(e: &mut Engine<'_>, symbol: Value, resolved: Value, target: SymbolTarget, simple_arity: usize) {
     let Some(slot) = symbol.index_if(7).and_then(|i| i.checked_sub(1)) else { return };
-    if e.vm.slots.get(slot).is_none_or(|cell| cell.function != resolved || cell.is_macro || cell.home.reclaimable()) {
+    if e.vm.slots.get(slot).is_none_or(|cell| cell.function != resolved || cell.is_macro() || cell.home.reclaimable()) {
         return;
     }
     // The set's newer entry, unless it is SLOT's own, becomes its older.
@@ -116,7 +116,7 @@ pub(super) fn remember_symbol(e: &mut Engine<'_>, site: usize, symbol: Value, cl
         return;
     }
     let Some(slot) = symbol.index_if(7).and_then(|i| i.checked_sub(1)) else { return };
-    if e.vm.slots.get(slot).is_none_or(|cell| cell.function != closure || cell.is_macro || cell.home.reclaimable()) {
+    if e.vm.slots.get(slot).is_none_or(|cell| cell.function != closure || cell.is_macro() || cell.home.reclaimable()) {
         return;
     }
     e.entries[site].target = symbol;
@@ -131,7 +131,7 @@ pub(super) fn remember_leaf(e: &mut Engine<'_>, site: usize, symbol: Value, targ
     let leaf = prim::generated(target).and_then(|d| prim::site_leaf(d, argc))?;
     let slot = symbol.index_if(7).and_then(|i| i.checked_sub(1))?;
     if e.vm.profiler.next_call
-        || e.vm.slots.get(slot).is_none_or(|cell| cell.function != target || cell.is_macro || cell.home.reclaimable())
+        || e.vm.slots.get(slot).is_none_or(|cell| cell.function != target || cell.is_macro() || cell.home.reclaimable())
         || site >= e.entries.len()
     {
         return None;
@@ -155,7 +155,7 @@ pub(super) fn t2_resolve(e: &mut Engine<'_>, target: Value) -> Option<Value> {
             fail(e, "invalid symbol");
             return None;
         };
-        if entry.is_macro && !e.vm.mutator.expanding.contains(&slot) {
+        if entry.is_macro() && !e.vm.mutator.expanding.contains(&slot) {
             fail(e, &format!("invalid function: macro {} is not callable", e.vm.symbol_names[slot]));
             return None;
         }

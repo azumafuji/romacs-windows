@@ -36,11 +36,8 @@ pub(crate) struct Slot {
     /// variable binds it dynamically.
     pub(crate) declared_special: bool,
     pub(crate) written_since_restore: bool,
-    /// Whether `function` holds a macro expander rather than a callable.
-    pub(crate) is_macro: bool,
-    /// A macro's function cell as GNU's `symbol-function` reads it: the
-    /// `(macro . EXPANDER)` cons, whose cdr is `function`. Nil unless
-    /// `is_macro`; written with it by `Vm::define_function` alone.
+    /// The `(macro . EXPANDER)` cons returned by `symbol-function`, or
+    /// nil for a non-macro. Its cdr is `function` (see `Vm::define_function`).
     pub(crate) macro_cell: Value,
     /// A built-in symbol whose initial properties aren't on `plist` yet
     /// (`Vm::observe_builtin_plist`).
@@ -73,6 +70,12 @@ impl Home {
     }
 }
 impl Slot {
+    /// Whether the stored definition is a macro, even when expansion is inhibited.
+    #[inline]
+    pub(crate) fn is_macro(&self) -> bool {
+        self.macro_cell != Value::NIL
+    }
+
     pub(crate) const fn new() -> Self {
         Self {
             value: Value::UNBOUND,
@@ -82,7 +85,6 @@ impl Slot {
             localness: crate::Localness::Never,
             declared_special: false,
             written_since_restore: false,
-            is_macro: false,
             macro_cell: Value::NIL,
             builtin_plist_pending: false,
             home: Home::Kept,
@@ -155,7 +157,7 @@ impl crate::Vm {
     /// are not temporarily inhibited (`annotations.rs`).
     #[inline]
     pub(crate) fn is_macro(&self, slot: usize) -> bool {
-        !self.macros_inhibited && self.slots.get(slot).is_some_and(|cell| cell.is_macro)
+        !self.macros_inhibited && self.slots.get(slot).is_some_and(Slot::is_macro)
     }
 }
 
@@ -352,8 +354,7 @@ mod tests {
     use super::Slot;
     use crate::{Value, Vm};
 
-    /// `is_macro` sits in padding; a macro's cell (`macro_cell`) is the one
-    /// word added to the four cells and the version.
+    /// The macro cons adds one word to the four cells and the version.
     #[test]
     fn slot_size_holds_its_cells_and_a_macros_cons() {
         assert_eq!(std::mem::size_of::<Slot>(), 48);
