@@ -412,6 +412,19 @@ pub fn layout(snapshot: &WindowSnapshot, presentation: u64) -> Result<FrameGlyph
 struct BoxStep { boxed: bool, lead: f32, trail: f32, side: f32, top: f32, ends: bool, open: bool }
 
 impl BoxStep {
+    fn new(boxed: romacs_layout_input::BoxLine, pads: bool, open: bool, ends: bool) -> Self {
+        let side = f32::from(boxed.vertical.max(0));
+        BoxStep {
+            boxed: true,
+            lead: if open || !pads { 0.0 } else { side },
+            trail: if ends && pads { side } else { 0.0 },
+            side,
+            top: f32::from(boxed.horizontal.max(0)),
+            ends,
+            open: !ends,
+        }
+    }
+
     /// A character outside any box run.
     const NONE: BoxStep = BoxStep { boxed: false, lead: 0.0, trail: 0.0, side: 0.0, top: 0.0, ends: false, open: false };
 }
@@ -423,16 +436,7 @@ fn box_step(faces: &[Face], text: &TextSlice, (default, index): (u32, usize), (b
     let ends = if next >= utf8.len() { !tail } else {
         utf8[next..].starts_with('\n') || faces[face_at(text, next, default) as usize].decor.boxed.is_none()
     };
-    let side = f32::from(boxed.vertical.max(0));
-    BoxStep {
-        boxed: true,
-        lead: if open || !pads { 0.0 } else { side },
-        trail: if ends && pads { side } else { 0.0 },
-        side,
-        top: f32::from(boxed.horizontal.max(0)),
-        ends,
-        open: !ends,
-    }
+    BoxStep::new(boxed, pads, open, ends)
 }
 
 /// A normal window owns a cursor. The minibuffer owns one only while

@@ -376,7 +376,7 @@ impl LineHandle {
         let line = self.line(kept);
         let mut walk = Walk { line: &line, context: &self.context, faces: kept.faces, fonts: kept.fonts.reborrow() };
         match walk.row(&walk.standing(&row.restart, false), &row.restart, Ask { goal: Some(goal), ..Ask::default() }) {
-            Walked::At(standing) => standing.at,
+            Walked::At(standing) => standing.state.at,
             Walked::Row { .. } if row.continued && row.end > row.restart.at => {
                 walk.line.text[..row.end].char_indices().next_back().map_or(row.restart.at, |(at, _)| at)
             }
