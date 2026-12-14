@@ -632,7 +632,7 @@ fn changed_frame(vm: &mut Vm, shown: &Shown, next: Frame, presentation: u64, for
 /// yields its budget, without entering Emacs idle mode or blocking.
 fn service_non_idle(vm: &mut Vm, waits: &mut romacs_vm_gui::turn_waits::TurnWaits) -> Result<bool, String> {
     vm.timer_stop_idle();
-    let process_ran = !vm.eval_source("(and (fboundp 'romacs--process-idle) (romacs--process-idle))")?.is_nil();
+    let process_ran = timers::process_turn(vm, waits)?;
     // Ensure a process filter cannot leave idleness active before running ordinary timers.
     vm.timer_stop_idle();
     let timer_ran = if vm.next_timer_deadline()?.is_some_and(|left| left.is_zero()) {
@@ -1889,7 +1889,7 @@ fn evaluate(
             }
         }
     }); }
-    loop {
+    'passes: loop {
         if live {
             terminate(&mut vm, &host, Lent { live: &mut live_presentation, width: &mut width, height: &mut height })?;
             // Background callbacks are Lisp the loop runs, and may prompt.
@@ -1902,8 +1902,7 @@ fn evaluate(
                 return shutdown_editor(&mut vm, sender, exit::Exit::new("window-close", "", 0));
             }
             // Parked commands whose waits ended, or a C-g in their buffers quit.
-            let (quits, handed) = (vm.take_turn_quits(), vm.take_handed_turns());
-            for (id, woke) in turn_waits.take_ready(Instant::now(), &quits, &handed) {
+            for (id, woke) in turn_waits.take_turns(&mut vm, Instant::now()) {
                 let lent = Lent { live: &mut live_presentation, width: &mut width, height: &mut height };
                 let (outcome, closed) = lent.run(&host, |live| live.resume_command_turn(&mut vm, id, woke, &mut turn_waits));
                 leave_evaluator_busy(&mut vm, sender);
@@ -1921,13 +1920,13 @@ fn evaluate(
                 }
             }
         }
-        // This pass handles the input that arrived before it, and any a read
-        // inside it took from the channel; later input waits for the next.
+        // Limit this pass to input already here, including keys taken by reads.
         let available = sender.input().len();
         romacs_vm_gui::watchdog::input_taken();
         presentation::admit(&mut queue(&host), sender.input().try_iter().take(available).filter(|event| !sender.input_discarded(event)), available);
         let mut unread_budget = presentation::UNREAD_PER_PASS;
         loop {
+            if vm.parked_prompt().is_some() { continue 'passes; }
             let event = match presentation::next_pass_input(&mut vm, live, &mut queue(&host), &mut unread_budget) {
                 presentation::PassInput::Unread => None,
                 presentation::PassInput::Host(event) => Some(event),
@@ -2310,8 +2309,7 @@ struct Native {
     /// A terminal's output changed a displayed buffer, or a background
     /// callback returned non-nil (lisp/vm/process.el): a frame is due.
     shown: bool,
-    /// Background callbacks ran: whatever they returned, the redisplay
-    /// trigger asks whether they left the frame stale.
+    /// Callbacks ran, so the redisplay trigger checks for a stale frame.
     ran: bool,
 }
 
@@ -2325,7 +2323,7 @@ fn service_native(vm: &mut Vm) -> Result<Native, String> {
         native.ran = true;
         if let Err(error) = vm.eval_source("(when (fboundp 'romacs-term--on-events) (romacs-term--on-events))") { echo::show(vm, &format!("Terminal event: {error}"))?; native.shown = true; }
     }
-    if vm.background_processes_ready() {
+    if vm.parked_prompt().is_none() && vm.background_processes_ready() {
         native.ran = true;
         vm.enter_non_command_busy();
         let outcome = vm.eval_source("(if (fboundp 'romacs-process-dispatch-ready) (romacs-process-dispatch-ready) (progn (romacs--process-ready) nil))")
