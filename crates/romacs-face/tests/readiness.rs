@@ -160,6 +160,34 @@ fn alias_cycles_fail_before_publishing() {
     assert!(df.alias("b", "a").is_err(), "alias cycles must be rejected");
 }
 #[test]
+fn absolute_height_scaling_uses_double_precision_then_truncates() {
+    let scale = |factor, height| Height::Relative(factor).merge(Some(Height::Absolute(height)));
+    assert_eq!(scale(1.5, 105), Height::Absolute(157));
+    assert_eq!(scale(-1.5, 105), Height::Absolute(-157));
+    assert_eq!(scale(1.0, (1 << 53) + 1), Height::Absolute(1 << 53));
+    assert_eq!(scale(2.0, i64::MAX), Height::Absolute(i64::MAX));
+    assert_eq!(scale(2.0, i64::MIN), Height::Absolute(i64::MIN));
+    assert_eq!(scale(f64::NAN, 105), Height::Absolute(0));
+}
+
+#[test]
+fn rejected_live_attributes_leave_the_definition_intact() {
+    let mut def = FaceDef::default();
+    def.set("default", ":height", &d("120")).unwrap();
+    def.set("default", ":inherit", &d("(one two)")).unwrap();
+    let original = def.clone();
+    for (key, bad) in [
+        (":height", "1.5"),
+        (":inherit", "(one 2)"),
+        (":extend", "bad"),
+        (":family", "\"\""),
+    ] {
+        assert!(def.set("default", key, &d(bad)).is_err());
+        assert_eq!(def, original, "{key}");
+    }
+}
+
+#[test]
 fn c_height_merge_truncates_each_inheritance_step() {
     let t = theme(&[
         ("absolute", "((t :height 105))"),
