@@ -9,7 +9,7 @@
 //! store in per-buffer variables (`buffer-file-name`), which the buffer's own
 //! `visit_values_but` traces (`forwarded/per_buffer.rs`).
 use super::{Fault, Kind, Leaf, Value, data};
-use crate::coordinates::ByteOffset;
+use crate::coordinates::{ByteOffset, text_count};
 use crate::properties::Key;
 mod stream;
 
@@ -300,8 +300,8 @@ impl Leaf<'_> {
                 .props_ref_at(pos.0)
                 .and_then(|(s, _)| s.get(crate::store_val::store_key(Key::READ_ONLY)))
                 .map_or(Value::NIL, |p| self.vm.store_pool.resolve(&p.value));
-            let sticks = member(self, ro)? || (direct == Value::NIL && member(self, cat)?);
-            if front == sticks {
+            let applies = member(self, ro)? || (direct == Value::NIL && member(self, cat)?);
+            if front == applies {
                 let condition = self.intern("text-read-only");
                 let data = if matches!(self.kind(value), Kind::String | Kind::Bytes) { self.cons(value, Value::NIL) } else { Value::NIL };
                 return Err(Fault::Signal(condition, data));
@@ -334,7 +334,7 @@ impl Leaf<'_> {
         let (inserted, at) = inserted?;
         if inserted > 0 {
             self.vm.display_state.version += 1;
-            self.vm.record_insert(index, at, inserted as i64, unmodified).map_err(Fault::Error)?;
+            self.vm.record_insert(index, at, text_count(inserted), unmodified).map_err(Fault::Error)?;
         }
         Ok(inserted)
     }
@@ -412,11 +412,8 @@ impl Leaf<'_> {
     }
 
     /// Flatten a `FileChunks` value into a unibyte Lisp string for fallback decoding.
-    pub fn file_chunks_into_string(&mut self, value: Value) -> std::result::Result<Value, Fault> {
-        let Some(piece) = self.take_file_chunks(value) else {
-            return Ok(value);
-        };
-        Ok(self.make_string(piece.to_raw_vec(), false))
+    pub fn file_chunks_into_string(&mut self, value: Value) -> Value {
+        self.take_file_chunks(value).map_or(value, |piece| self.make_string(piece.to_raw_vec(), false))
     }
 
     /// The text properties of decoded STRING (the `charset` runs of a
