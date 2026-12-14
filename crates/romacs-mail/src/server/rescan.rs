@@ -56,9 +56,7 @@ pub(super) fn run_index_pass(
     if unchanged && quiet && !emitted_progress.load(Ordering::Relaxed) {
         return;
     }
-    let (msgs, threads) = read_counts(conn);
-    shared.msg_count.store(msgs, Ordering::Relaxed);
-    shared.thread_count.store(threads, Ordering::Relaxed);
+    let msgs = shared.refresh_counts(conn);
     // A pass that found nothing new (every `configure` runs one) leaves
     // the index as it is: reading it is seconds on a cold disk.
     if !unchanged
@@ -82,10 +80,8 @@ fn publish_index_outcome(
     if stats.messages_added > 0 {
         shared.find.refresh_book(&shared.paths.index_path);
     }
-    if !stats.changed_threads.is_empty() {
-        shared.emit_changed(&stats.changed_threads, true);
-    } else if stats.messages_added > 0 {
-        shared.broadcast(&format_event_line("changed", &json!({ "threads": [] })));
+    if !stats.changed_threads.is_empty() || stats.messages_added > 0 {
+        shared.emit_changed(&stats.changed_threads);
     }
     if msgs > 0
         && crate::spam::needs_auto_train(conn).is_ok_and(|need| need)
@@ -190,7 +186,7 @@ mod tests {
             staged_files: vec![s1, s2],
             ..SyncCommit::default()
         };
-        let err = handle.shared.commit(commit);
+        let err = std::sync::Arc::downgrade(&handle.shared).commit(commit);
         std::fs::set_permissions(&blocked_new, std::fs::Permissions::from_mode(0o755)).expect("rw");
         assert!(err.is_err());
 
@@ -221,8 +217,7 @@ mod tests {
         use super::super::SharedState;
         use crate::db::fast_index::FastIndex;
         use crate::model::{MailConfig, MailError};
-        use std::sync::Arc;
-        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::atomic::Ordering;
         let tmp = tempfile::tempdir().expect("tempdir");
         let paths = ServerPaths {
             index_path: tmp.path().join("index.sqlite"),
@@ -231,9 +226,8 @@ mod tests {
         };
         let mut conn = crate::db::schema::open_writer(&paths.index_path).expect("writer");
         let (writer_tx, _writer_rx) = crossbeam_channel::unbounded();
-        let shutdown = Arc::new(AtomicBool::new(false));
         let shared =
-            SharedState::new(paths, writer_tx, MailConfig::default(), (0, 0), FastIndex::default(), shutdown);
+            SharedState::new(paths, writer_tx, MailConfig::default(), (0, 0), FastIndex::default());
         shared.spam_training.store(true, Ordering::SeqCst);
         super::apply_spam_model(&mut conn, Err(MailError::Internal("busy".into())), &shared);
         assert!(!shared.spam_training.load(Ordering::SeqCst));
