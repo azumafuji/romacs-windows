@@ -6,7 +6,7 @@
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{self, Write};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread;
 
 use romacs_remote_proto::frame::MAX_FRAME_LEN;
@@ -19,7 +19,7 @@ pub(super) type ExitStatus = (Option<i32>, Option<i32>);
 #[derive(Default)]
 pub(super) struct Processes {
     pending: HashMap<String, Pending>,
-    pipes: HashMap<ProcKey, Arc<Mutex<Sink>>>,
+    pipes: HashMap<ProcKey, Arc<Bridge>>,
 }
 
 #[derive(Default)]
@@ -29,10 +29,14 @@ struct Pending {
     early: HashMap<u64, Vec<Event>>,
 }
 
+struct Bridge {
+    sink: Mutex<Sink>,
+    exit: OnceLock<ExitStatus>,
+}
+
 struct Sink {
     stdout: Option<File>,
     stderr: Option<File>,
-    exit: Option<ExitStatus>,
     early: Vec<Event>,
 }
 
@@ -87,25 +91,28 @@ pub(super) fn deliver(table: &ProcTable, key: ProcKey, ev: Event) {
     let mut guard = lock(table);
     if let Some(sink) = guard.pipes.get(&key).cloned() {
         drop(guard);
-        lock(&sink).write(Some(ev));
+        sink.write(Some(ev));
     } else if let Some(pending) = guard.pending.get_mut(&key.0) {
         pending.push(key.1, ev);
     }
 }
 
-impl Sink {
+impl Bridge {
     /// Whichever writer gets here first must drain early events first.
-    fn write(&mut self, live: Option<Event>) {
-        for event in std::mem::take(&mut self.early).into_iter().chain(live) {
+    fn write(&self, live: Option<Event>) {
+        let mut sink = lock(&self.sink);
+        let sink = &mut *sink;
+        for event in std::mem::take(&mut sink.early).into_iter().chain(live) {
             match event {
                 Event::ProcOutput { stderr, data, .. } => {
-                    let target = if stderr { self.stderr.as_mut().or(self.stdout.as_mut()) } else { self.stdout.as_mut() };
+                    let target = if stderr { sink.stderr.as_mut().or(sink.stdout.as_mut()) } else { sink.stdout.as_mut() };
                     if let Some(file) = target { let _ = file.write_all(&data); }
                 }
                 Event::ProcExit { exit_code, signal, .. } => {
-                    self.stdout = None;
-                    self.stderr = None;
-                    self.exit = Some((exit_code, signal));
+                    // The VM takes the status once, as soon as it sees EOF.
+                    let _ = self.exit.set((exit_code, signal));
+                    sink.stdout = None;
+                    sink.stderr = None;
                 }
                 _ => {}
             }
@@ -120,10 +127,11 @@ impl Spawn<'_> {
         let pending = table.pending.get_mut(self.1).ok_or_else(|| io::Error::other("missing spawn"))?;
         let early = pending.take(id)?;
         let replay = !early.is_empty();
-        let sink = Arc::new(Mutex::new(Sink { stdout: Some(stdout), stderr, exit: None, early }));
+        let sink = Mutex::new(Sink { stdout: Some(stdout), stderr, early });
+        let sink = Arc::new(Bridge { sink, exit: OnceLock::new() });
         if replay {
             let writer = Arc::clone(&sink);
-            thread::Builder::new().name(format!("romacs-rpreplay-{id}")).spawn(move || lock(&writer).write(None))?;
+            thread::Builder::new().name(format!("romacs-rpreplay-{id}")).spawn(move || writer.write(None))?;
         }
         table.pipes.insert((self.1.to_owned(), id), sink);
         Ok(())
@@ -133,7 +141,7 @@ impl Spawn<'_> {
 /// A status poll must never wait for the caller to drain its own pipe.
 pub(super) fn take_exit(table: &ProcTable, key: &ProcKey) -> Option<ExitStatus> {
     let mut guard = lock(table);
-    let status = guard.pipes.get(key)?.try_lock().ok()?.exit?;
+    let status = *guard.pipes.get(key)?.exit.get()?;
     guard.pipes.remove(key);
     Some(status)
 }
@@ -142,7 +150,6 @@ pub(super) fn take_exit(table: &ProcTable, key: &ProcKey) -> Option<ExitStatus> 
 mod tests {
     use super::*;
     use std::io::Read;
-    use std::time::{Duration, Instant};
 
     fn output(data: &[u8]) -> Event {
         Event::ProcOutput { proc_id: 1, stderr: false, data: data.to_vec() }
@@ -162,32 +169,21 @@ mod tests {
         (read, File::from(std::os::fd::OwnedFd::from(write)))
     }
 
-    fn exit_of(table: &ProcTable) -> Option<ExitStatus> {
-        let deadline = Instant::now() + Duration::from_secs(10);
-        loop {
-            if let Some(status) = take_exit(table, &key()) {
-                return Some(status);
-            }
-            if Instant::now() > deadline {
-                return None;
-            }
-            thread::sleep(Duration::from_millis(1));
-        }
-    }
-
     #[test]
     fn output_and_exit_before_the_claim_reach_its_pipe_and_close_it() {
         let table = ProcTable::default();
         let spawn = spawning(&table, "mock");
         deliver(&table, key(), output(b"40 120\n"));
         deliver(&table, key(), output(b"PTY_OK\n"));
-        deliver(&table, key(), exit(0));
+        deliver(&table, key(), exit(7));
         let (mut read, write) = pipe();
         spawn.claim(1, write, None).unwrap();
         let mut text = String::new();
         read.read_to_string(&mut text).unwrap();
         assert_eq!(text, "40 120\nPTY_OK\n", "every early output, in order, then end of file");
-        assert_eq!(exit_of(&table), Some((Some(0), None)));
+        let bridge = Arc::clone(&lock(&table).pipes[&key()]);
+        let _still_writing = lock(&bridge.sink);
+        assert_eq!(take_exit(&table, &key()), Some((Some(7), None)));
     }
 
     #[test]
@@ -217,7 +213,7 @@ mod tests {
         assert_eq!(bytes.len(), 128 * chunk.len() + 4);
         assert!(bytes[..64 * chunk.len()].iter().all(|&b| b == b'x'));
         assert!(bytes.ends_with(b"ytail"), "output after the claim follows the early output");
-        assert_eq!(exit_of(&table), Some((Some(3), None)));
+        assert_eq!(take_exit(&table, &key()), Some((Some(3), None)));
     }
 
     #[test]
