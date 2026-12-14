@@ -1,32 +1,31 @@
 //! A character no installed font has a glyph for shows as GNU's glyphless
 //! glyph for the frame's `no-font` method, measured as it is painted,
 //! and never stops layout.
-use romacs_display_protocol::{FrameGlyph, FrameGlyphBuffer};
+pub mod support;
+
+use romacs_display_protocol::{FrameGlyph, FrameGlyphBuffer, Px};
 use romacs_layout::LayoutEngine;
-use romacs_layout_input::{BandMarks, Face, FaceHandle, FaceRun, FrameSnapshot, MeasureInput, NoFont, PaneHeaderSnapshot, PaneHeaders, PlacedWindowSnapshot, Segment, TabBarSnapshot, TextSlice, WindowSnapshot};
+use romacs_layout_input::{BandMarks, Face, FaceHandle, FaceRun, FrameSnapshot, MeasureInput, NoFont, PaneHeaderSnapshot,
+    PaneHeaders, Segment, TabBarSnapshot, WindowSnapshot};
+use support::slice;
 
 /// An unassigned code point: no font has a glyph for it.
 const NONE: char = '\u{0378}';
 
 fn face(family: &str) -> Face {
-    Face { decor: Default::default(), foreground: [255, 255, 255], background: [0, 0, 64], family: family.into(), pixel_size: 20.0, weight: 400, italic: false, width: 5 }
-}
-
-fn slice(text: &str) -> TextSlice {
-    TextSlice { extends: vec![], raw: vec![], utf8: text.into(), face_runs: vec![] }
+    Face { background: [0, 0, 64], ..support::face(family, 20.0) }
 }
 
 fn window(text: &str, faces: Vec<Face>) -> WindowSnapshot {
-    WindowSnapshot { underline_rules: Default::default(), band_stretches: Default::default(), header_line_rule: None, id: 1, width: 400, height: 100, start_byte: 0, point_byte: 0, buffer_version: 1,
-        mode_line: Some(slice(&format!("m{NONE}l"))), mode_line_face: FaceHandle(0), header_line: None, header_line_face: FaceHandle(0),
-        vscroll_px: 0, hscroll: Default::default(), tab_width: 8, wrap: Default::default(), cursor_off: false, cursor: Default::default(), stretches: vec![], images: vec![], wrap_flips: vec![],
-        line_numbers: None, chrome: Default::default(), text: slice(text), faces }
+    WindowSnapshot {
+        mode_line: Some(slice(format!("m{NONE}l"))),
+        ..support::window(400, 100, slice(text), faces)
+    }
 }
 
 fn frame(text: &str, no_font: NoFont) -> FrameSnapshot {
-    FrameSnapshot { id: 1, font_selection: Default::default(), font_alternatives: Default::default(), fontsets: Default::default(), width: 400, height: 100,
-        windows: vec![PlacedWindowSnapshot { buffer_id: None, x: 0, y: 0, snapshot: window(text, vec![face("Liberation Mono")]) }], background_alpha: 1.0,
-        children: vec![], tab_bar: None, chrome: Default::default(), pane_headers: None, no_font }
+    let window = window(text, vec![face("Liberation Mono")]);
+    FrameSnapshot { no_font, ..support::frame(400, 100, vec![support::placed(0, 0, window)]) }
 }
 
 fn lay_out(text: &str, no_font: NoFont) -> FrameGlyphBuffer {
@@ -34,8 +33,10 @@ fn lay_out(text: &str, no_font: NoFont) -> FrameGlyphBuffer {
 }
 
 fn measured(text: &str, no_font: NoFont) -> Vec<u32> {
-    let input = MeasureInput { font_selection: Default::default(), font_alternatives: Default::default(), fontsets: Default::default(), faces: vec![face("Liberation Mono")],
-        text: slice(text), no_font };
+    let input = MeasureInput {
+        no_font,
+        ..support::measure_input(slice(text), vec![face("Liberation Mono")])
+    };
     LayoutEngine::new().unwrap().measure(&input, &romacs_layout_input::OneColumn).expect("measuring a character no font has succeeds").glyphs.iter().map(|g| g.0).collect()
 }
 
@@ -64,7 +65,7 @@ fn hex_code_paints_a_box_of_the_code_as_wide_as_measured() {
     let shown = chars(&frame);
     let (a, b) = (shown.iter().find(|c| c.0 == 'a').unwrap(), shown.iter().find(|c| c.0 == 'b').unwrap());
     // `b' starts where the glyph the measurement answered ends.
-    assert_eq!(b.1 - (a.1 + a.3), widths[1] as f32, "{shown:?} {widths:?}");
+    assert_eq!(Px(b.1 - (a.1 + a.3)), Px(support::px(widths[1])), "{shown:?} {widths:?}");
     assert!(widths[1] > widths[0], "GNU's two rows of four digits and bars are wider than a cell here: {widths:?}");
     // Its code in two rows, "03" over "78", in smaller characters, inside it.
     let digits: Vec<_> = shown.iter().filter(|c| c.1 > a.1 && c.1 < b.1).collect();
@@ -74,8 +75,8 @@ fn hex_code_paints_a_box_of_the_code_as_wide_as_measured() {
     let bars = bars(&frame, [255, 255, 255]);
     let x0 = a.1 + a.3;
     assert_eq!(bars.len(), 4, "{bars:?}");
-    assert!(bars.iter().all(|&(x, _, w, h)| x >= x0 && x + w <= b.1 && (w == 1.0 || h == 1.0)), "{bars:?}");
-    assert!(bars.iter().any(|&(x, _, w, _)| x == x0 && w == widths[1] as f32), "{bars:?}");
+    assert!(bars.iter().all(|&(x, _, w, h)| x >= x0 && x + w <= b.1 && (w.eq(&1.0) || h.eq(&1.0))), "{bars:?}");
+    assert!(bars.iter().any(|&(x, _, w, _)| (x, w) == (x0, support::px(widths[1]))), "{bars:?}");
     // The mode line shows one too.
     assert!(frame.glyph_list().iter().any(|g| matches!(g, FrameGlyph::Char { char: '7', row_role: romacs_display_protocol::GlyphRowRole::ModeLine, .. })));
     // Nothing is drawn for the character itself.

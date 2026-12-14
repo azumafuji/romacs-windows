@@ -1,12 +1,12 @@
-use romacs_display_protocol::{Color, CursorStyle};
+pub mod support;
+
+use romacs_display_protocol::{Color, CursorStyle, Px};
 use romacs_vm::Vm;
 
 #[test]
 fn point_uses_text_geometry_and_selection_switches_cursor_kind() {
     let mut vm = Vm::new();
-    let face = vm.display_default_face().unwrap();
-    let (line, col) = romacs_layout::frame_metrics(&face).unwrap();
-    vm.set_frame_geometry(800, 600, line, col).unwrap();
+    let (line, col) = support::set_geometry(&mut vm, 800, 600);
     vm.eval_source("(setq a (selected-window)) (set-window-new-pixel a 400) (setq b (split-window-internal a 400 t 0.5)) (set-buffer (get-buffer-create \"cursor\")) (insert \"abc\\nλz\\n\") (set-window-buffer a (current-buffer)) (set-window-buffer b (current-buffer)) (setq mode-line-format '(\"%b\")) (select-window a) (goto-char 2)").unwrap();
     let mut snap = vm.frame_snapshot(800, 600).unwrap();
     let first = snap.windows[0].snapshot.id;
@@ -15,16 +15,16 @@ fn point_uses_text_geometry_and_selection_switches_cursor_kind() {
     let (frame, _) = romacs_layout::layout_frame_with_cursors(&snap, 1, first, rum).unwrap();
     assert_eq!(frame.window_cursors.len(), 2, "minibuffer has no cursor");
     let cursor = frame.active_cursor().unwrap();
-    assert_eq!(cursor.window_id.get(), first as i64);
+    assert_eq!(cursor.window_id.get(), first.cast_signed());
     assert_eq!(cursor.style, CursorStyle::FilledBox);
     assert_eq!(cursor.color, rum);
-    assert_eq!(cursor.x, col as f32);
+    assert_eq!(Px(cursor.x), Px(support::px(col)));
     assert_eq!(frame.window_cursors[1].style, CursorStyle::Hollow);
     snap.windows[0].snapshot.point_byte = snap.windows[0].snapshot.text.utf8.len();
     let (frame, _) = romacs_layout::layout_frame_with_cursors(&snap, 2, second, rum).unwrap();
-    assert_eq!(frame.active_cursor().unwrap().window_id.get(), second as i64);
-    assert_eq!(frame.window_cursors[0].y, 2.0 * line as f32, "EOF after newline owns a cursor slot");
-    assert_eq!(frame.window_cursors[0].x, 0.0);
+    assert_eq!(frame.active_cursor().unwrap().window_id.get(), second.cast_signed());
+    let eof = &frame.window_cursors[0];
+    assert_eq!((eof.x, eof.y), (0.0, 2.0 * support::px(line)), "EOF after newline owns a cursor slot");
     let mut engine = romacs_layout::LayoutEngine::new().unwrap();
     for revision in 3..8 {
         let (cached, cached_ends) = engine.layout_frame(&std::rc::Rc::new(snap.clone()), revision, Some((second, rum))).unwrap();
@@ -32,7 +32,7 @@ fn point_uses_text_geometry_and_selection_switches_cursor_kind() {
         assert_eq!(cached.glyph_list(), fresh.glyph_list());
         assert_eq!(cached_ends, fresh_ends);
         assert_eq!(cached.fonts.len(), fresh.fonts.len());
-        assert_eq!(cached.active_cursor().unwrap().x, fresh.active_cursor().unwrap().x);
+        assert_eq!(Px(cached.active_cursor().unwrap().x), Px(fresh.active_cursor().unwrap().x));
         // The snapshot and resolver are wholly owned; VM compaction cannot invalidate either.
         vm.collect_garbage();
     }
@@ -45,15 +45,13 @@ fn point_uses_text_geometry_and_selection_switches_cursor_kind() {
 fn cursor_type_kinds_are_the_published_cursor_styles() {
     use romacs_layout_input::{CursorKind, CursorKinds};
     let mut vm = Vm::new();
-    let face = vm.display_default_face().unwrap();
-    let (line, col) = romacs_layout::frame_metrics(&face).unwrap();
-    vm.set_frame_geometry(800, 600, line, col).unwrap();
+    let (line, col) = support::set_geometry(&mut vm, 800, 600);
     vm.eval_source("(setq a (selected-window)) (set-window-new-pixel a 400) (setq b (split-window-internal a 400 t 0.5)) (set-buffer (get-buffer-create \"kinds\")) (insert \"abc\") (set-window-buffer a (current-buffer)) (set-window-buffer b (current-buffer))").unwrap();
     let mut snap = vm.frame_snapshot(800, 600).unwrap();
     let (first, rum) = (snap.windows[0].snapshot.id, Color::from_pixel(0x90_99_d9));
     let styles = |snap: &romacs_layout_input::FrameSnapshot| {
         let (frame, _) = romacs_layout::layout_frame_with_cursors(snap, 1, first, rum).unwrap();
-        frame.window_cursors.iter().map(|c| (c.window_id.get() == first as i64, c.style)).collect::<Vec<_>>()
+        frame.window_cursors.iter().map(|c| (c.window_id.get() == first.cast_signed(), c.style)).collect::<Vec<_>>()
     };
     for window in &mut snap.windows[..2] {
         window.snapshot.cursor = CursorKinds { selected: CursorKind::Bar(3), unselected: CursorKind::Hbar(2) };
@@ -63,7 +61,7 @@ fn cursor_type_kinds_are_the_published_cursor_styles() {
     for window in &mut snap.windows[..2] {
         window.snapshot.cursor = CursorKinds { selected: CursorKind::Bar(100), unselected: CursorKind::Hbar(100) };
     }
-    assert_eq!(styles(&snap), [(true, CursorStyle::Bar(col as f32)), (false, CursorStyle::Hbar(line as f32))]);
+    assert_eq!(styles(&snap), [(true, CursorStyle::Bar(support::px(col))), (false, CursorStyle::Hbar(support::px(line)))]);
     for window in &mut snap.windows[..2] {
         window.snapshot.cursor = CursorKinds { selected: CursorKind::Box, unselected: CursorKind::None };
     }
@@ -82,12 +80,7 @@ fn cursor_type_kinds_are_the_published_cursor_styles() {
 fn unused_faces_do_not_multiply_unicode_bindings() {
     let vm = Vm::new();
     let face = vm.display_default_face().unwrap();
-    let snapshot = romacs_layout_input::WindowSnapshot { underline_rules: Default::default(), band_stretches: Default::default(), header_line_rule: None,
-        id: 1, width: 800, height: 400, start_byte: 0, point_byte: 0, buffer_version: 1,
-        text: romacs_layout_input::TextSlice { extends: vec![], utf8: "Καλημέρα Жизнь".into(), face_runs: vec![], raw: vec![] },
-        mode_line: None, mode_line_face: romacs_layout_input::FaceHandle(0), header_line: None, header_line_face: romacs_layout_input::FaceHandle(0), vscroll_px: 0, hscroll: Default::default(), tab_width: 8, wrap: Default::default(), cursor_off: false, cursor: Default::default(), stretches: vec![], images: vec![], wrap_flips: vec![], line_numbers: None, chrome: Default::default(),
-        faces: vec![face; 24],
-    };
+    let snapshot = support::window(800, 400, support::slice("Καλημέρα Жизнь"), vec![face; 24]);
     let mut engine = romacs_layout::LayoutEngine::new().unwrap();
     let frame = engine.layout(&snapshot, 1).unwrap();
     assert_eq!(frame.char_fonts.len(), 1, "only the face that uses Unicode needs bindings");
@@ -102,9 +95,7 @@ fn unused_faces_do_not_multiply_unicode_bindings() {
 #[test]
 fn selected_minibuffer_shows_the_active_cursor_at_point() {
     let mut vm = Vm::new();
-    let face = vm.display_default_face().unwrap();
-    let (line, col) = romacs_layout::frame_metrics(&face).unwrap();
-    vm.set_frame_geometry(800, 600, line, col).unwrap();
+    let (_, col) = support::set_geometry(&mut vm, 800, 600);
     vm.eval_source("(setq mode-line-format '(\"%b\")) (set-buffer (get-buffer-create \" *Minibuf-1*\")) (insert \"Name: abc\") (set-window-buffer (minibuffer-window) (current-buffer)) (select-window (minibuffer-window))").unwrap();
     let snap = vm.frame_snapshot(800, 600).unwrap();
     let mini = snap.windows.last().unwrap().snapshot.id;
@@ -112,10 +103,10 @@ fn selected_minibuffer_shows_the_active_cursor_at_point() {
     let rum = Color::from_pixel(0x90_99_d9);
     let (frame, _) = romacs_layout::layout_frame_with_cursors(&snap, 1, mini, rum).unwrap();
     let cursor = frame.active_cursor().expect("the active minibuffer has a cursor");
-    assert_eq!(cursor.window_id.get(), mini as i64);
+    assert_eq!(cursor.window_id.get(), mini.cast_signed());
     assert_eq!(cursor.style, CursorStyle::FilledBox);
-    assert_eq!(cursor.x, 9.0 * col as f32, "after \"Name: abc\"");
-    let main_cursor = frame.window_cursors.iter().find(|c| c.window_id.get() == main as i64).unwrap();
+    assert_eq!(Px(cursor.x), Px(9.0 * support::px(col)), "after \"Name: abc\"");
+    let main_cursor = frame.window_cursors.iter().find(|c| c.window_id.get() == main.cast_signed()).unwrap();
     assert_eq!(main_cursor.style, CursorStyle::Hollow);
 }
 
@@ -125,9 +116,7 @@ fn selected_minibuffer_shows_the_active_cursor_at_point() {
 #[test]
 fn a_cursor_shown_off_is_not_published() {
     let mut vm = Vm::new();
-    let face = vm.display_default_face().unwrap();
-    let (line, col) = romacs_layout::frame_metrics(&face).unwrap();
-    vm.set_frame_geometry(800, 600, line, col).unwrap();
+    support::set_geometry(&mut vm, 800, 600);
     vm.eval_source("(setq a (selected-window)) (set-window-new-pixel a 400) (setq b (split-window-internal a 400 t 0.5)) (set-buffer (get-buffer-create \"blink\")) (insert \"abc\") (set-window-buffer a (current-buffer)) (set-window-buffer b (current-buffer)) (setq mode-line-format '(\"%b\")) (select-window a)").unwrap();
     let rum = Color::from_pixel(0x90_99_d9);
     let cursors = |vm: &mut Vm| {
@@ -135,7 +124,7 @@ fn a_cursor_shown_off_is_not_published() {
         let (selected, other) = (snap.windows[0].snapshot.id, snap.windows[1].snapshot.id);
         let (frame, _) = romacs_layout::layout_frame_with_cursors(&snap, 1, selected, rum).unwrap();
         let ids: Vec<i64> = frame.window_cursors.iter().map(|c| c.window_id.get()).collect();
-        (ids, selected as i64, other as i64)
+        (ids, selected.cast_signed(), other.cast_signed())
     };
     let (ids, selected, other) = cursors(&mut vm);
     assert_eq!(ids, [selected, other]);
@@ -152,9 +141,7 @@ fn a_cursor_shown_off_is_not_published() {
 #[test]
 fn a_buffer_without_a_cursor_is_not_a_blink() {
     let mut vm = Vm::new();
-    let face = vm.display_default_face().unwrap();
-    let (line, col) = romacs_layout::frame_metrics(&face).unwrap();
-    vm.set_frame_geometry(800, 600, line, col).unwrap();
+    support::set_geometry(&mut vm, 800, 600);
     vm.eval_source("(progn (set-buffer (get-buffer-create \"none\")) (set-window-buffer nil (current-buffer)) (insert \"text\"))").unwrap();
     let cursor = |vm: &mut Vm| {
         let snap = vm.frame_snapshot(800, 600).unwrap();
@@ -178,9 +165,7 @@ fn a_buffer_without_a_cursor_is_not_a_blink() {
 #[test]
 fn a_cursor_only_change_reuses_the_last_layout() {
     let mut vm = Vm::new();
-    let face = vm.display_default_face().unwrap();
-    let (line, col) = romacs_layout::frame_metrics(&face).unwrap();
-    vm.set_frame_geometry(800, 600, line, col).unwrap();
+    support::set_geometry(&mut vm, 800, 600);
     vm.eval_source("(set-buffer (get-buffer-create \"reuse\")) (insert \"abc\\ndef\") (set-window-buffer nil (current-buffer)) (setq mode-line-format '(\"%b\")) (goto-char 2)").unwrap();
     let rum = Color::from_pixel(0x90_99_d9);
     let mut snap = vm.frame_snapshot(800, 600).unwrap();
@@ -191,14 +176,14 @@ fn a_cursor_only_change_reuses_the_last_layout() {
     snap.windows[0].snapshot.buffer_version += 1;
     let (off, off_ends) = engine.layout_frame(&std::rc::Rc::new(snap.clone()), 2, Some((id, rum))).unwrap();
     assert_eq!((off.rows == on.rows, off_ends == ends), (true, true));
-    assert!(off.window_cursors.iter().all(|c| c.window_id.get() != id as i64), "the hidden cursor is not published");
+    assert!(off.window_cursors.iter().all(|c| c.window_id.get() != id.cast_signed()), "the hidden cursor is not published");
     assert_eq!(off.presentation_id.get(), 2);
     snap.windows[0].snapshot.cursor_off = false;
     let (again, _) = engine.layout_frame(&std::rc::Rc::new(snap.clone()), 3, Some((id, rum))).unwrap();
     assert_eq!(again.window_cursors.iter().map(|c| (c.x, c.y)).collect::<Vec<_>>(), on.window_cursors.iter().map(|c| (c.x, c.y)).collect::<Vec<_>>());
     snap.windows[0].snapshot.point_byte = 5;
     let (moved, _) = engine.layout_frame(&std::rc::Rc::new(snap.clone()), 4, Some((id, rum))).unwrap();
-    assert_ne!(moved.active_cursor().unwrap().y, on.active_cursor().unwrap().y, "a moved point is laid out again");
+    assert_ne!(Px(moved.active_cursor().unwrap().y), Px(on.active_cursor().unwrap().y), "a moved point is laid out again");
 }
 
 /// Under a header line taller than a row (`:height 1.1`), point on a
@@ -210,9 +195,7 @@ fn a_cursor_only_change_reuses_the_last_layout() {
 fn a_cursor_under_a_tall_header_line_is_its_settled_glyph_s_cell() {
     use romacs_display_protocol::{FrameGlyph, GlyphRowRole};
     let mut vm = Vm::new();
-    let face = vm.display_default_face().unwrap();
-    let (line, col) = romacs_layout::frame_metrics(&face).unwrap();
-    vm.set_frame_geometry(800, 600, line, col).unwrap();
+    support::set_geometry(&mut vm, 800, 600);
     vm.eval_source("(set-buffer (get-buffer-create \"search\")) (internal-make-lisp-face 'header-line) (internal-set-lisp-face-attribute 'header-line :height 1.1 0) (insert \"x\" (propertize \"abc\" 'face '(:box (:line-width 9))) \"\\nnext\\n\") (setq header-line-format \"Search\") (set-window-buffer (selected-window) (current-buffer)) (goto-char 1)").unwrap();
     let snap = vm.frame_snapshot(800, 600).unwrap();
     let id = snap.windows[0].snapshot.id;
@@ -244,9 +227,7 @@ fn an_oversized_current_line_number_is_not_what_the_box_inverts() {
     use romacs_display_protocol::{FrameGlyph, GlyphRowRole};
     use romacs_layout_input::{FaceHandle, LineNumbers};
     let mut vm = Vm::new();
-    let face = vm.display_default_face().unwrap();
-    let (line, col) = romacs_layout::frame_metrics(&face).unwrap();
-    vm.set_frame_geometry(800, 600, line, col).unwrap();
+    support::set_geometry(&mut vm, 800, 600);
     vm.eval_source("(set-buffer (get-buffer-create \"numbered\")) (insert \"abc\\n\") (set-window-buffer nil (current-buffer)) (goto-char 1)").unwrap();
     let mut snap = vm.frame_snapshot(800, 600).unwrap();
     let window = &mut snap.windows[0].snapshot;
@@ -280,9 +261,7 @@ fn an_oversized_current_line_number_is_not_what_the_box_inverts() {
 fn a_zero_width_mark_and_the_character_after_it_invert_alone() {
     use romacs_display_protocol::{FrameGlyph, FrameGlyphBuffer};
     let mut vm = Vm::new();
-    let face = vm.display_default_face().unwrap();
-    let (line, col) = romacs_layout::frame_metrics(&face).unwrap();
-    vm.set_frame_geometry(800, 600, line, col).unwrap();
+    support::set_geometry(&mut vm, 800, 600);
     vm.eval_source("(set-buffer (get-buffer-create \"marks\")) (insert \"xa\u{301}B\\n\") (set-window-buffer nil (current-buffer)) (goto-char 1)").unwrap();
     let mut snap = vm.frame_snapshot(800, 600).unwrap();
     let id = snap.windows[0].snapshot.id;
