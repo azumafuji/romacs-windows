@@ -4,7 +4,14 @@ use super::casing::CaseReader;
 
 /// Characters between two looks at the quit probe.
 const POLL: usize = super::quit_poll::POLL_STEPS as usize;
-use crate::coordinates::CharOffset;
+use crate::coordinates::{CharOffset, text_count};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Case {
+    Upper,
+    Lower,
+    Both,
+}
 
 struct CharacterSet {
     negate: bool,
@@ -12,8 +19,7 @@ struct CharacterSet {
     /// The ISO C `[:NAME:]` classes, as the regex engine's class bits,
     /// but for [:upper:] and [:lower:], which read the case tables.
     classes: u32,
-    upper: bool,
-    lower: bool,
+    case: Option<Case>,
     multibyte: bool,
     /// The ASCII characters in the set, bit C for character C, when ranges
     /// alone decide it: no class and no case table.
@@ -43,14 +49,15 @@ impl CharacterSet {
         let negate = chars.first() == Some(&u32::from(b'^'));
         let mut at = usize::from(negate);
         let mut ranges = Vec::with_capacity(chars.len());
-        let (mut classes, mut upper, mut lower, mut unclosed) = (0, false, false, false);
+        let (mut classes, mut case, mut unclosed) = (0, None, false);
         while at < chars.len() {
             if let Some(class) = iso_class(&chars[at..], &mut unclosed) {
                 let (bit, used) = class?;
-                if Some(bit) == romacs_regex::char_class_bit("upper") { upper = true; }
-                else if Some(bit) == romacs_regex::char_class_bit("lower") { lower = true; }
-                else { classes |= bit; }
                 at += used;
+                let kind = if Some(bit) == romacs_regex::char_class_bit("upper") { Case::Upper }
+                    else if Some(bit) == romacs_regex::char_class_bit("lower") { Case::Lower }
+                    else { classes |= bit; continue; };
+                case = Some(if case.is_none_or(|old| old == kind) { kind } else { Case::Both });
                 continue;
             }
             let mut start = chars[at];
@@ -71,7 +78,7 @@ impl CharacterSet {
             }
             if start <= end { ranges.push((start, end)); }
         }
-        let ascii = (classes == 0 && !upper && !lower).then(|| {
+        let ascii = (classes == 0 && case.is_none()).then(|| {
             // Bits A..=B of each range under 128, as a mask: bits below B+1
             // minus bits below A.
             let below = |n: u32| if n >= 128 { u128::MAX } else { (1u128 << n) - 1 };
@@ -79,7 +86,7 @@ impl CharacterSet {
                 .fold(0u128, |bits, &(a, b)| bits | (below(b.saturating_add(1)) & !below(a)));
             if negate { !bits } else { bits }
         });
-        Ok(Self { negate, ranges, classes, upper, lower, multibyte: string.is_multibyte(), ascii })
+        Ok(Self { negate, ranges, classes, case, multibyte: string.is_multibyte(), ascii })
     }
 
     /// SYNTAX is the buffer's table, present when the set has classes; CASE
@@ -89,9 +96,9 @@ impl CharacterSet {
         if let Some(syntax) = syntax && romacs_regex::char_in_classes(code, self.classes, syntax) {
             return Ok(!self.negate);
         }
-        if let Some([downcase, upcase]) = case {
+        if let (Some(kind), Some([downcase, upcase])) = (self.case, case) {
             let upper = downcase.of(code)? != code;
-            if (self.upper && upper) || (self.lower && !upper && upcase.of(code)? != code) {
+            if (kind != Case::Lower && upper) || (kind != Case::Upper && !upper && upcase.of(code)? != code) {
                 return Ok(!self.negate);
             }
         }
@@ -141,6 +148,47 @@ fn skip_unibyte(
     Ok(false)
 }
 
+/// Skip the multibyte portion of one poll interval, using bytes for ASCII runs.
+fn skip_multibyte(
+    buffer: &crate::annotations::AnnotatedBuffer,
+    set: &CharacterSet,
+    syntax: Option<&dyn romacs_regex::SyntaxLookup>,
+    tables: Option<&[CaseReader<'_>; 2]>,
+    at: &mut usize,
+    limit: usize,
+    forward: bool,
+) -> std::result::Result<bool, Fault> {
+    // A run of ASCII is a byte a character: read where it
+    // lies, chunk by chunk, up to the first byte the
+    // set refuses or that starts a wider character.
+    if let Some(ascii) = set.ascii {
+        let taken = |b: &u8| *b < 0x80 && ascii >> b & 1 == 1;
+        let mut byte = buffer.byte_of_char(CharOffset(*at)).map_err(Fault::Error)?.0;
+        while *at != limit {
+            let (run, whole) = if forward {
+                let chunk = buffer.chunk_from(byte);
+                let chunk = &chunk[..chunk.len().min(limit - *at)];
+                (chunk.iter().take_while(|b| taken(b)).count(), chunk.len())
+            } else {
+                let (chunk, _) = buffer.chunk_before(byte);
+                let chunk = &chunk[chunk.len().saturating_sub(*at - limit)..];
+                (chunk.iter().rev().take_while(|b| taken(b)).count(), chunk.len())
+            };
+            if forward { *at += run; byte += run; } else { *at -= run; byte -= run; }
+            if run < whole || whole == 0 { break; }
+        }
+    }
+    let store = buffer.store_text();
+    let mut cursor = buffer.body().cursor_mut();
+    while *at != limit {
+        let character = if forward { *at } else { *at - 1 };
+        let Some(code) = cursor.char_at_char(store, character) else { return Ok(true); };
+        if !set.contains(code, true, syntax, tables)? { return Ok(true); }
+        if forward { *at += 1; } else { *at -= 1; }
+    }
+    Ok(false)
+}
+
 impl Leaf<'_> {
     pub fn skip_characters(&mut self, string: Value, limit: Value, forward: bool) -> super::super::Out {
         let set = CharacterSet::parse(self.vm.str_view(string).ok_or_else(|| Fault::Wrong("stringp", string))?)?;
@@ -154,16 +202,18 @@ impl Leaf<'_> {
             })
         };
         let source = if set.classes != 0 { Some(self.vm.word_motion_syntax()?) } else { None };
-        let tables = if set.upper || set.lower { Some([self.case_table(true)?, self.case_table(false)?]) } else { None };
+        let tables = if set.case.is_some() { Some([self.case_table(true)?, self.case_table(false)?]) } else { None };
         let index = self.vm.buffer_index().map_err(Fault::Error)?;
         let (point, low, high) = self.point_extent()?;
-        let start = (point - 1) as usize;
-        let bound = (limit.unwrap_or(if forward { high } else { low }).clamp(low, high) - 1) as usize;
+        let offset = |position| CharOffset::from_position(position)
+            .ok_or_else(|| Fault::Error("invalid buffer position".into()));
+        let start = offset(point)?.0;
+        let bound = offset(limit.unwrap_or(if forward { high } else { low }).clamp(low, high))?.0;
         // A quit stops the scan before point moves; a poll that does not
         // quit goes on from where the scan stopped.
         let mut at = start;
         loop {
-            let syntax = source.clone().map(|source| crate::regexp::VmSyntax::new(self.vm, source));
+            let syntax = source.map(|source| crate::regexp::VmSyntax::new(self.vm, source));
             let syntax = syntax.as_ref().map(|s| s as &dyn romacs_regex::SyntaxLookup);
             let tables = tables.map(|tables| tables.map(|table| table.reader(self.vm)));
             // A chunk at a time, the probe asked between chunks: the scan of
@@ -174,34 +224,7 @@ impl Leaf<'_> {
                 let limit = if forward { bound.min(at + POLL) } else { bound.max(at.saturating_sub(POLL)) };
                 match &self.vm.objects[index] {
                     data::Object::Buffer(buffer) => {
-                        // A run of ASCII is a byte a character: read where it
-                        // lies, chunk by chunk, up to the first byte the
-                        // set refuses or that starts a wider character.
-                        if let Some(ascii) = set.ascii {
-                            let taken = |b: &u8| *b < 0x80 && ascii >> b & 1 == 1;
-                            let mut byte = buffer.byte_of_char(CharOffset(at)).map_err(Fault::Error)?.0;
-                            while at != limit {
-                                let (run, whole) = if forward {
-                                    let chunk = buffer.chunk_from(byte);
-                                    let chunk = &chunk[..chunk.len().min(limit - at)];
-                                    (chunk.iter().take_while(|b| taken(b)).count(), chunk.len())
-                                } else {
-                                    let (chunk, _) = buffer.chunk_before(byte);
-                                    let chunk = &chunk[chunk.len().saturating_sub(at - limit)..];
-                                    (chunk.iter().rev().take_while(|b| taken(b)).count(), chunk.len())
-                                };
-                                if forward { at += run; byte += run; } else { at -= run; byte -= run; }
-                                if run < whole || whole == 0 { break; }
-                            }
-                        }
-                        let store = buffer.store_text();
-                        let mut cursor = buffer.body().cursor_mut();
-                        while at != limit {
-                            let character = if forward { at } else { at - 1 };
-                            let Some(code) = cursor.char_at_char(store, character) else { ended = true; break; };
-                            if !set.contains(code, true, syntax, tables.as_ref())? { ended = true; break; }
-                            if forward { at += 1; } else { at -= 1; }
-                        }
+                        ended = skip_multibyte(buffer, &set, syntax, tables.as_ref(), &mut at, limit, forward)?;
                     }
                     data::Object::ByteBuffer(buffer) => {
                         ended = skip_unibyte(buffer, &set, syntax, tables.as_ref(), &mut at, limit, forward)?;
@@ -216,6 +239,6 @@ impl Leaf<'_> {
         }
         let point = self.vm.text_at(index).map_err(Fault::Error)?.byte_of_char(CharOffset(at)).map_err(Fault::Error)?;
         self.vm.put_point(index, point)?;
-        Value::integer(at as i64 - start as i64).map_err(Fault::Error)
+        Value::integer(text_count(at) - text_count(start)).map_err(Fault::Error)
     }
 }

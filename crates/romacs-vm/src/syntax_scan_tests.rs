@@ -21,7 +21,7 @@ fn lisp(c: u8) -> i32 {
 fn scan<T>(text: &str, f: impl FnOnce(&mut Scanner<'_, Plain<fn(u8) -> i32>>) -> T) -> T {
     let plain = Plain { text: text.as_bytes().to_vec(), table: lisp as fn(u8) -> i32 };
     let ppss = BTreeMap::new();
-    let options = Options { ignore_comments: true, open_paren_in_column_0_is_defun_start: true, ..Options::default() };
+    let options = Options { ignore_comments: true, comment_start: CommentOrigin::Defun, ..Options::default() };
     let mut scanner = Scanner { begv: plain.pos(1), zv: plain.pos(i64::MAX), text: &plain, options, ppss: &ppss, defun_start: None, modiff: 1 };
     f(&mut scanner)
 }
@@ -400,7 +400,7 @@ fn a_resumed_scan_is_a_replayed_one() {
         let text = mutable(&fixture, &table);
         let options = Options {
             ignore_comments: rng.chance(80), comment_end_can_be_escaped: rng.chance(40),
-            open_paren_in_column_0_is_defun_start: rng.chance(50), comment_use_syntax_ppss: rng.chance(70),
+            comment_start: CommentOrigin::from_flags(rng.chance(50), rng.chance(70)),
             ..Options::default()
         };
         let from = position(rng.below(fixture.len() + 1));

@@ -1,5 +1,5 @@
 //! Lisp search boundary. Only owned text and integer offsets reach the engine.
-use crate::{coordinates::{ByteOffset, CharOffset}, data::Object, variable_runtime::Places, HashMap, HashSet, Primitive, Result, Value, Vm, annotations, data, prim};
+use crate::{coordinates::{ByteOffset, CharOffset}, data::Object, variable_runtime::Places, HashMap, Primitive, Result, Value, Vm, data, prim};
 use romacs_regex::{self as regex, MatchRegisters};
 use std::borrow::Cow;
 use std::ops::Range;
@@ -12,6 +12,14 @@ pub(crate) use syntax::{parse_syntax_descriptor, VmSyntax};
 mod entry_tests;
 #[path = "regexp_compile.rs"]
 mod compile;
+#[path = "regexp_registers.rs"]
+mod registers;
+pub(crate) use registers::{register_position, register_value};
+#[path = "regexp_search.rs"]
+mod search;
+#[path = "regexp_matcher.rs"]
+mod matcher;
+pub(crate) use matcher::StringMatcher;
 #[path = "regexp_plain.rs"]
 mod plain;
 pub(crate) use plain::FileNamePatterns;
@@ -181,14 +189,6 @@ fn place_registers(registers: &mut MatchRegisters, at: impl Fn(usize) -> SearchR
     Ok(())
 }
 
-/// REGISTERS as group spans at the positions AT gives their bytes.
-fn register_spans(registers: &MatchRegisters, at: impl Fn(usize) -> SearchResult<usize>)
-    -> SearchResult<Vec<Option<(usize, usize)>>> {
-    registers.start.iter().zip(&registers.end)
-        .map(|(&a, &b)| (a >= 0 && b >= 0).then(|| Ok((at(a as usize)?, at(b as usize)?))).transpose())
-        .collect()
-}
-
 enum Fault {
     Signal(&'static str, Vec<Value>),
     Text(&'static str, String),
@@ -291,13 +291,13 @@ impl PatternCache {
         self.len -= 1;
     }
     /// The slot of SOURCE's cached pattern that MATCHES accepts.
-    #[inline(always)]
+    #[inline]
     fn find(&self, source: &[u8], matches: impl Fn(&CachedPattern) -> bool) -> Option<usize> {
         self.index.get(source)?.iter().copied().find(|&slot| self.entries[slot].as_ref().is_some_and(&matches))
     }
     /// The pattern in SLOT (`find`), its use counted, and set for a search
     /// of MULTIBYTE text when given.
-    #[inline(always)]
+    #[inline]
     fn touch(&mut self, slot: usize, multibyte: Option<bool>) -> Option<PatternId> {
         self.clock += 1;
         let entry = self.entries.get_mut(slot)?.as_mut()?;
@@ -306,7 +306,7 @@ impl PatternCache {
         Some(PatternId { slot, serial: entry.serial })
     }
     /// The slot of SOURCE's cached pattern that MATCHES accepts, its use counted.
-    #[inline(always)]
+    #[inline]
     fn hit(&mut self, source: &[u8], matches: impl Fn(&CachedPattern) -> bool) -> Option<PatternId> {
         let slot = self.find(source, matches)?;
         self.touch(slot, None)
@@ -326,11 +326,11 @@ impl PatternCache {
         id
     }
     /// The pattern ID names, unless it left the cache.
-    #[inline(always)]
+    #[inline]
     fn pattern(&self, id: PatternId) -> Option<&regex::CompiledPattern> {
         self.entries.get(id.slot)?.as_ref().filter(|e| e.serial == id.serial).map(|e| &*e.compiled)
     }
-    #[inline(always)]
+    #[inline]
     fn pattern_mut(&mut self, id: PatternId) -> Option<&mut regex::CompiledPattern> {
         self.entries.get_mut(id.slot)?.as_mut().filter(|e| e.serial == id.serial).map(|e| &mut *e.compiled)
     }
@@ -372,274 +372,7 @@ const PATTERN_CACHE_SIZE: usize = 1024;
 /// collects or compiles there, so this is a bug.
 const STALE: &str = "a cached regexp left the cache before its search";
 
-/// Patterns to test many strings, each found in the pattern cache once:
-/// no Lisp runs between the tests, so the patterns, the current buffer's
-/// syntax table and the case translation hold throughout. A pattern that
-/// left the cache meanwhile is compiled again.
-pub(crate) struct StringMatcher {
-    sources: Vec<Value>,
-    patterns: Vec<Option<PatternId>>,
-    key: Translation,
-    translation: Option<regex::CaseTranslation>,
-    syntax: syntax::SyntaxSource,
-}
-
-enum MatcherText<'a> {
-    String(Value),
-    Multibyte(&'a [u8]),
-}
-
-impl StringMatcher {
-    fn new(sources: &[Value], key: Translation, translation: Option<regex::CaseTranslation>, syntax: syntax::SyntaxSource) -> Self {
-        Self { sources: sources.to_vec(), patterns: vec![None; sources.len()], key, translation, syntax }
-    }
-}
-
 impl Vm {
-    /// PATTERNS (strings) to compile once each with TRANSLATION and test
-    /// strings with [`Self::string_matcher_matches`]. None while
-    /// `parse-sexp-lookup-properties' makes each string's own `syntax-table'
-    /// properties part of its match: those strings take
-    /// [`Self::string_match_no_data`].
-    pub(crate) fn string_matcher(&mut self, patterns: &[Value], key: Translation, translation: Option<regex::CaseTranslation>)
-        -> std::result::Result<Option<StringMatcher>, prim::Fault> {
-        if self.string_syntax_properties() { return Ok(None); }
-        let syntax = self.regexp_syntax(None).map_err(|fault| self.regexp_fault(fault))?;
-        Ok(Some(StringMatcher::new(patterns, key, translation, syntax)))
-    }
-
-    /// A matcher for text that has no syntax properties of its own.
-    pub(crate) fn plain_string_matcher(&mut self, patterns: &[Value], key: Translation,
-                                       translation: Option<regex::CaseTranslation>)
-        -> std::result::Result<StringMatcher, prim::Fault> {
-        let syntax = self.regexp_syntax(Some(Value::NIL)).map_err(|fault| self.regexp_fault(fault))?;
-        Ok(StringMatcher::new(patterns, key, translation, syntax))
-    }
-
-    /// Whether plain multibyte text matches every pattern, in order.
-    pub(crate) fn string_matcher_matches_bytes(&mut self, matcher: &mut StringMatcher, bytes: &[u8])
-        -> std::result::Result<bool, prim::Fault> {
-        for i in 0..matcher.sources.len() {
-            if self.string_matcher_search(matcher, i, MatcherText::Multibyte(bytes))?.is_none() { return Ok(false); }
-        }
-        Ok(true)
-    }
-
-    /// Whether `parse-sexp-lookup-properties' makes a string's own
-    /// `syntax-table' properties part of what a regexp matches in it.
-    pub(crate) fn string_syntax_properties(&self) -> bool {
-        self.var(self.names["parse-sexp-lookup-properties"]) != Value::NIL
-    }
-
-    /// Whether each ASCII character is a word constituent in the current
-    /// syntax table, as `\<' and `\b' read a string.
-    pub(crate) fn ascii_word_syntax(&mut self) -> std::result::Result<[bool; 128], prim::Fault> {
-        let source = self.regexp_syntax(None).map_err(|fault| self.regexp_fault(fault))?;
-        let table = self.char_table_reader(source.table());
-        Ok(std::array::from_fn(|c| table.get(u32::try_from(c).expect("an ASCII code")).is_ok_and(|entry| self.syntax_entry_class(entry) == regex::SyntaxClass::Word)))
-    }
-
-    /// Whether STRING matches every pattern of MATCHER, in order.
-    pub(crate) fn string_matcher_matches(&mut self, matcher: &mut StringMatcher, string: Value) -> std::result::Result<bool, prim::Fault> {
-        for i in 0..matcher.sources.len() {
-            if self.string_matcher_search(matcher, i, MatcherText::String(string))?.is_none() { return Ok(false); }
-        }
-        Ok(true)
-    }
-
-    /// The groups, in character positions, of the first match of
-    /// MATCHER's pattern I in STRING; None when it does not match.
-    pub(crate) fn string_matcher_groups(&mut self, matcher: &mut StringMatcher, i: usize, string: Value)
-        -> std::result::Result<Option<crate::line_events::Registers>, prim::Fault> {
-        let Some(registers) = self.string_matcher_search(matcher, i, MatcherText::String(string))? else { return Ok(None) };
-        let view = self.str_view(string).ok_or_else(|| prim::Fault::Wrong("stringp", string))?;
-        let input = Input::new(view.bytes(), view.chars, view.is_multibyte());
-        let groups = register_spans(&registers, |byte| Ok(input.character(byte)));
-        Ok(Some(groups.map_err(|fault| self.regexp_fault(fault))?))
-    }
-
-    fn string_matcher_search(&mut self, matcher: &mut StringMatcher, i: usize, text: MatcherText<'_>)
-        -> std::result::Result<Option<MatchRegisters>, prim::Fault> {
-        let id = self.string_matcher_pattern(matcher, i)?;
-        let run = |vm: &mut Self| -> SearchResult<Option<MatchRegisters>> {
-            let multibyte = match text {
-                MatcherText::String(string) => vm.str_view(string).ok_or_else(|| Fault::Wrong("stringp", string))?.is_multibyte(),
-                MatcherText::Multibyte(_) => true,
-            };
-            vm.regexp_aim(id, multibyte)?;
-            let armed = vm.arm_regexp_quit();
-            let bytes = match text {
-                MatcherText::String(string) => vm.str_view(string).ok_or_else(|| Fault::Wrong("stringp", string))?.bytes(),
-                MatcherText::Multibyte(bytes) => bytes,
-            };
-            let pattern = vm.regexp_cached(id)?;
-            let syntax = syntax::VmSyntax::new(vm, matcher.syntax.clone());
-            let found = regex::re_search(pattern, bytes, 0, bytes.len().cast_signed(), &syntax, usize::MAX);
-            vm.regexp_quit(armed)?;
-            if regex::take_matcher_overflow() {
-                return Err(Fault::Text("error", regex::MATCHER_OVERFLOW_MESSAGE.into()));
-            }
-            Ok(found.map(|(_, registers)| registers))
-        };
-        let found = if crate::host::inspect_enabled() { self.with_site_leaf(run) } else { run(self) };
-        found.map_err(|fault| self.regexp_fault(fault))
-    }
-
-    fn string_matcher_pattern(&mut self, matcher: &mut StringMatcher, i: usize)
-        -> std::result::Result<PatternId, prim::Fault> {
-        let id = match matcher.patterns[i] {
-            Some(id) if self.mutator_rest.regexp_cache.pattern(id).is_some() => id,
-            _ => {
-                let id = self.regexp_input(matcher.sources[i])
-                    .and_then(|source| self.regexp_pattern(&source, false, matcher.key, || matcher.translation.clone(), &matcher.syntax))
-                    .map_err(|fault| self.regexp_fault(fault))?;
-                matcher.patterns[i] = Some(id);
-                id
-            }
-        };
-        Ok(id)
-    }
-
-    /// PATTERNS compiled for a search of multibyte text, each still cached:
-    /// a compile that collects drops the table-bound patterns compiled
-    /// before it, which compile again.
-    fn regexp_compiled_all(&mut self, patterns: &[Input<'_>], source: &syntax::SyntaxSource) -> SearchResult<Vec<PatternId>> {
-        for _ in 0..3 {
-            let ids = patterns.iter().map(|p| self.regexp_compiled(p, true, false, false, source)).collect::<SearchResult<Vec<_>>>()?;
-            if ids.iter().all(|&id| self.mutator_rest.regexp_cache.pattern(id).is_some()) {
-                return Ok(ids);
-            }
-        }
-        Err(Fault::Internal(STALE.into()))
-    }
-
-    /// Drop the patterns whose compilation read a table's content: a
-    /// syntax table's (`used_syntax`) or a case table's (a completion
-    /// translation, which folds by the canon table's effective ranges, its
-    /// parents' included, and a syntax table may be one of those parents).
-    /// Every other pattern reads the syntax table only while it matches,
-    /// from the table current then. After `modify-syntax-entry`, as GNU's
-    /// `clear_regexp_cache` (search.c) does for the syntax-bound ones, and
-    /// after a collection, which may move the tables.
-    pub(crate) fn forget_table_bound_patterns(&mut self) {
-        self.mutator_rest.regexp_cache.retain(|e| e.syntax.is_none() && !matches!(e.translation, Translation::Completion(_)));
-    }
-
-    /// GNU `fast_looking_at` over the current buffer's accessible text, for
-    /// each of PATTERNS: case-sensitive, current syntax, no match data. BODY
-    /// gets a `BidiText` view, point's byte in it, and a matcher from a
-    /// pattern's index and a byte of the text to the length of its match there.
-    pub(crate) fn with_buffer_looking_at<T>(&mut self, patterns: &[Value],
-        body: impl FnOnce(&dyn romacs_core::bidi::BidiText, usize, &mut dyn FnMut(usize, usize) -> Option<usize>) -> T) -> std::result::Result<T, prim::Fault> {
-        let run = |vm: &mut Self| -> SearchResult<T> {
-            let index = vm.buffer_index()?;
-            if !matches!(vm.objects[index], Object::Buffer(_)) { return Err(Fault::Internal("multibyte buffer required".into())) }
-            let patterns = patterns.iter().map(|&p| vm.regexp_input(p)).collect::<SearchResult<Vec<_>>>()?;
-            let source = vm.regexp_syntax(None)?;
-            let ids = vm.regexp_compiled_all(&patterns, &source)?;
-            let index = vm.buffer_index()?;
-            let Object::Buffer(b) = &vm.objects[index] else { return Err(Fault::Internal("multibyte buffer required".into())) };
-            let accessible = b.accessible();
-            let (low, high) = (accessible.start.0, accessible.end.0);
-            let point = b.point.0.clamp(low, high) - low;
-            let store_text = b.store_text();
-            let bidi_text = chunked::StoreBidiText::new(store_text, low, high);
-            let compiled = ids.iter().map(|&id| vm.regexp_cached(id)).collect::<SearchResult<Vec<_>>>()?;
-            let syntax = syntax::VmSyntax::new(vm, source);
-            let mut search = chunked::ChunkSearch::new(store_text, low, high, low + point);
-            let mut cursor = store_text.cursor();
-            let rebase = |base| syntax.set_base(base);
-            let mut looks = |pattern: usize, at: usize| {
-                search.overflow = false;
-                let found = search.match_at(&mut cursor, compiled[pattern], &syntax, &rebase, low + at, high);
-                (!search.overflow).then_some(found).flatten().map(|(end, _)| end - (low + at))
-            };
-            Ok(body(&bidi_text, point, &mut looks))
-        };
-        run(self).map_err(|fault| self.regexp_fault(fault))
-    }
-
-    /// Whether PATTERN matches somewhere in BYTES, GNU internal text:
-    /// treesit.c's `fast_c_string_match` of a node type and its `#match?`
-    /// `search_buffer` narrowed to a node. Case-sensitive, no match data.
-    /// SPAN, a buffer and the byte BYTES start at, gives the search that
-    /// buffer's syntax there; without it the current buffer's table holds.
-    pub(crate) fn bytes_search(&mut self, pattern: Value, bytes: &[u8], multibyte: bool, span: Option<(Value, usize)>) -> std::result::Result<bool, prim::Fault> {
-        let run = |vm: &mut Self| -> SearchResult<bool> {
-            let pattern = vm.regexp_input(pattern)?;
-            let source = match span {
-                Some((buffer, base)) => vm.regexp_buffer_syntax(buffer, base)?,
-                None => vm.regexp_syntax(None)?,
-            };
-            let id = vm.regexp_pattern(&pattern, false, Translation::None, || None, &source)?;
-            vm.regexp_aim(id, multibyte)?;
-            let compiled = vm.regexp_cached(id)?;
-            let syntax = syntax::VmSyntax::new(vm, source);
-            let found = regex::re_search(compiled, bytes, 0, bytes.len().cast_signed(), &syntax, usize::MAX).is_some();
-            if regex::take_matcher_overflow() {
-                return Err(Fault::Text("error", regex::MATCHER_OVERFLOW_MESSAGE.into()));
-            }
-            Ok(found)
-        };
-        run(self).map_err(|fault| self.regexp_fault(fault))
-    }
-
-    /// [`Self::string_match_no_data`]'s match, as its groups in character positions.
-    pub(crate) fn string_match_groups(&mut self, pattern: Value, string: Value, key: Translation,
-                                      translation: Option<regex::CaseTranslation>)
-        -> std::result::Result<Option<crate::line_events::Registers>, prim::Fault> {
-        let groups = self.string_search(pattern, string, key, translation)?
-            .map(|(input, _, registers)| register_spans(&registers, |byte| Ok(input.character(byte))))
-            .transpose();
-        groups.map_err(|fault| self.regexp_fault(fault))
-    }
-
-    fn string_search(&mut self, pattern: Value, string: Value, key: Translation, translation: Option<regex::CaseTranslation>)
-        -> std::result::Result<Option<(Input<'static>, usize, MatchRegisters)>, prim::Fault> {
-        let run = |vm: &mut Self| -> SearchResult<Option<(Input<'static>, usize, MatchRegisters)>> {
-            let pattern = vm.regexp_input(pattern)?;
-            let input = vm.regexp_input(string)?;
-            let source = vm.regexp_syntax(Some(string))?;
-            let id = vm.regexp_pattern(&pattern, false, key, move || translation, &source)?;
-            vm.regexp_aim(id, input.multibyte)?;
-            let compiled = vm.regexp_cached(id)?;
-            let syntax = syntax::VmSyntax::new(vm, source);
-            let armed = vm.arm_regexp_quit();
-            let found = regex::re_search(compiled, &input.bytes, 0, input.bytes.len().cast_signed(), &syntax, usize::MAX);
-            vm.regexp_quit(armed)?;
-            if regex::take_matcher_overflow() {
-                return Err(Fault::Text("error", regex::MATCHER_OVERFLOW_MESSAGE.into()));
-            }
-            Ok(found.map(|(at, registers)| (input, at, registers)))
-        };
-        // A leaf reaches this search, and the matcher answers inspections.
-        let found = if crate::host::inspect_enabled() { self.with_site_leaf(run) } else { run(self) };
-        found.map_err(|fault| self.regexp_fault(fault))
-    }
-
-    /// The character where PATTERN, matched at character AT of STRING (byte
-    /// `AT_BYTE`) and no earlier, ends; case-sensitive, without match data, as
-    /// composite.c's `fast_looking_at` reads the string where it lies: a match
-    /// costs what it reads, not the string.
-    pub(crate) fn string_looking_at(&mut self, string: Value, pattern: Value, at: usize, at_byte: usize)
-        -> std::result::Result<Option<usize>, prim::Fault> {
-        let run = |vm: &mut Self| -> SearchResult<Option<usize>> {
-            let pattern = vm.regexp_input(pattern)?;
-            let source = vm.regexp_syntax(Some(string))?;
-            let id = vm.regexp_pattern(&pattern, false, Translation::None, || None, &source)?;
-            let multibyte = vm.regexp_subject(string)?.multibyte;
-            vm.regexp_aim(id, multibyte)?;
-            let compiled = vm.regexp_cached(id)?;
-            let input = vm.regexp_subject(string)?;
-            input.remember(at_byte, at);
-            let syntax = syntax::VmSyntax::new(vm, source);
-            let found = regex::re_match(compiled, &input.bytes, at_byte, input.bytes.len(), &syntax, usize::MAX);
-            if regex::take_matcher_overflow() { return Ok(None); }
-            Ok(found.map(|(end, _)| input.character(end)))
-        };
-        run(self).map_err(|fault| self.regexp_fault(fault))
-    }
-
     fn regexp_fault(&mut self, fault: Fault) -> prim::Fault {
         match fault {
             Fault::Wrong(predicate, value) => prim::Fault::Wrong(predicate, value),
@@ -658,92 +391,6 @@ impl Vm {
         }
     }
 
-    /// search.c `update_search_regs`: OLDSTART..OLDEND became OLDSTART..NEWEND.
-    /// Registers inside the old text go to OLDSTART, those after it shift
-    /// with it, whatever the last match searched. A start at OLDSTART stays
-    /// and an end at OLDEND moves, so a group the change touches encloses
-    /// the new text (an empty change is an insertion at both).
-    pub(crate) fn regexp_update_search_regs(&mut self, oldstart: i64, oldend: i64, newend: i64) {
-        let change = newend - oldend;
-        let start_moved = |at: i64| if at <= oldstart { at } else if at >= oldend { at + change } else { oldstart };
-        let end_moved = |at: i64| if at >= oldend { at + change } else if at > oldstart { oldstart } else { at };
-        for (start, end) in self.mutator.regexp.groups.iter_mut().flatten() {
-            (*start, *end) = (start_moved(*start as i64) as usize, end_moved(*end as i64) as usize);
-        }
-    }
-
-    pub(crate) fn regexp_translate_match_data(&mut self, delta: i64) {
-        if self.mutator.regexp.succeeded {
-            for (start, end) in self.mutator.regexp.groups.iter_mut().flatten() {
-                // set-match-data retains signed offsets in usize slots. Recover
-                // their signed meaning before adding, including negative ends.
-                *start = (*start as i64).wrapping_add(delta).max(0) as usize;
-                *end = (*end as i64).wrapping_add(delta).max(0) as usize;
-            }
-        }
-    }
-
-    pub(crate) fn regexp_set_match_data(&mut self, list: Value, reseat: Value) -> std::result::Result<Value, prim::Fault> {
-        use prim::Fault;
-        if list != Value::NIL && list.tag() != 3 {
-            return Err(Fault::Wrong("listp", list));
-        }
-        let buffer_slot = self.names["#:vm2-match-buffer"];
-        self.set_var(buffer_slot, Value::NIL);
-        // GNU validates the complete proper list before updating registers.
-        // Only Rust memory is allocated below: retained cells cannot move.
-        let mut cells = Vec::new();
-        let mut tail = list;
-        let mut seen = HashSet::default();
-        while tail.tag() == 3 {
-            if !seen.insert(tail.0) { return Err(Fault::Circular(list)); }
-            let (value, next) = self.cons_pair(tail).map_err(Fault::Error)?;
-            cells.push((tail, value));
-            tail = next;
-        }
-        if tail != Value::NIL { return Err(Fault::Wrong("listp", tail)); }
-        self.mutator.regexp.succeeded = true;
-        let length = cells.len() / 2;
-        self.mutator.regexp.groups.resize(self.mutator.regexp.groups.len().max(length), None);
-        let mut i = 0;
-        while i * 2 < cells.len() {
-            let (cell, from) = cells[i * 2];
-            if matches!(self.object_if(from), Some(Object::Buffer(_) | Object::ByteBuffer(_))) {
-                self.set_var(buffer_slot, from);
-                break;
-            }
-            if i >= length { break; }
-            if from == Value::NIL {
-                self.mutator.regexp.groups[i] = None;
-            } else {
-                if let Some(Object::Marker(m)) = self.object_if(from)
-                    && m.buffer != Value::NIL { self.set_var(buffer_slot, m.buffer); }
-                let a = self.regexp_match_position(from)?;
-                self.regexp_reseat(cell, from, reseat)?;
-                let (end_cell, end) = cells[i * 2 + 1];
-                let b = self.regexp_match_position(end)?;
-                self.mutator.regexp.groups[i] = (a >= 0).then_some((a as usize, b as usize));
-                self.regexp_reseat(end_cell, end, reseat)?;
-            }
-            i += 1;
-        }
-        self.mutator.regexp.groups[i..].fill(None);
-        Ok(Value::NIL)
-    }
-    fn regexp_match_position(&self, value: Value) -> std::result::Result<i64, prim::Fault> {
-        if matches!(self.object_if(value), Some(Object::Marker(_))) {
-            return Ok(self.marker_position_value(value).map_err(prim::Fault::Error)?.integer_value().unwrap_or(0));
-        }
-        value.as_integer().map_err(|_| prim::Fault::Wrong("integer-or-marker-p", value))
-    }
-    fn regexp_reseat(&mut self, cell: Value, value: Value, reseat: Value) -> std::result::Result<(), prim::Fault> {
-        if reseat != Value::NIL && matches!(self.object_if(value), Some(Object::Marker(_))) {
-            if Self::image_value(cell) { return Err(prim::Fault::Error("Attempt to modify read-only object".into())); }
-            self.set_marker_object(value, Value::NIL, Value::NIL).map_err(prim::Fault::Error)?;
-            self.conses.set_car(cell.index(3).map_err(prim::Fault::Error)?, Value::NIL);
-        }
-        Ok(())
-    }
     /// The string V's text, copied: what outlives a borrow of the VM.
     fn regexp_input(&self, v: Value) -> SearchResult<Input<'static>> {
         #[cfg(test)]
@@ -870,7 +517,7 @@ impl Vm {
         let (from, to) = (byte(first)?, byte(last)?);
         Ok(Some(scan(self.buffer_store_text(index), from..to, multibyte)))
     }
-    fn regexp_int(&self, v: Value) -> SearchResult<i64> {
+    fn regexp_int(v: Value) -> SearchResult<i64> {
         v.as_integer().map_err(|_| Fault::Wrong("fixnump", v))
     }
     #[inline]
@@ -936,198 +583,6 @@ impl Vm {
         let [fold] = self.search_values(|slots| &mut slots.case_fold)?;
         Ok(fold != Value::NIL)
     }
-    /// REGISTERS, positions already (`place_registers`), as the match data,
-    /// of the current buffer when BUFFER: into the groups GNU's one
-    /// `search_regs` is, which a match as wide as the last allocates
-    /// nothing to fill.
-    fn regexp_save(&mut self, registers: &MatchRegisters, buffer: bool) {
-        let (starts, ends) = (&registers.start[..], &registers.end[..]);
-        let groups = &mut self.mutator.regexp.groups;
-        groups.clear();
-        for (i, &start) in starts.iter().enumerate() {
-            groups.push(match (register(start), register(ends[i])) {
-                (Some(start), Some(end)) => Some((start, end)),
-                _ => None,
-            });
-        }
-        self.mutator.regexp.succeeded = true;
-        let slot = self.search_slots().match_buffer;
-        self.set_var(slot, if buffer {
-            self.buffer_cell()
-        } else {
-            Value::NIL
-        });
-    }
-    /// `match-beginning' (or with END `match-end') of N on the threaded
-    /// path: a fixnum N >= 0 after a successful search reads its register;
-    /// anything else is UNBOUND, for the primitive and its errors.
-    pub(crate) fn match_limit_kernel(&self, n: Value, end: bool) -> Value {
-        let Some(n) = n.index_value() else { return Value::UNBOUND };
-        if !self.mutator.regexp.succeeded {
-            return Value::UNBOUND;
-        }
-        match self.mutator.regexp.groups.get(n).copied().flatten() {
-            Some((start, stop)) => Value::fixnum((if end { stop } else { start }) as i64).unwrap_or(Value::UNBOUND),
-            None => Value::NIL,
-        }
-    }
-    fn regexp_group(&self, v: Value) -> SearchResult<Option<(usize, usize)>> {
-        let n = self.regexp_int(v)?;
-        if n < 0 {
-            return Err(Fault::Signal(
-                "args-out-of-range",
-                vec![v, Value::integer(0)?],
-            ));
-        }
-        if !self.mutator.regexp.succeeded {
-            return Err(Fault::Text(
-                "error",
-                "No match data, because no search succeeded".into(),
-            ));
-        }
-        Ok(self.mutator.regexp.groups.get(n as usize).copied().flatten())
-    }
-    fn regexp_match_string(&mut self, group: Value, string: Value) -> SearchResult<Value> {
-        let Some((a, b)) = self.regexp_group(group)? else {
-            return Ok(Value::NIL);
-        };
-        // Copy the complete outgoing object (including annotations) before any
-        // allocation. Never retain a borrowed string or a movable object index.
-        let object = if string != Value::NIL {
-            let source = self.array_source(string).ok_or_else(|| Fault::Wrong("arrayp", string))?;
-            let size = source.len() as i64;
-            let bound = |at: usize| { let at = at as i64; if at < 0 { at + size } else { at } };
-            let (start, end) = (bound(a), bound(b));
-            if !(0 <= start && start <= end && end <= size) {
-                return Err(Fault::Signal(
-                    "args-out-of-range",
-                    vec![string, Value::integer(a)?, Value::integer(b)?],
-                ));
-            }
-            let copied = source.copy(start as usize..end as usize);
-            self.copied(copied)
-        } else {
-            let index = self.buffer_index()?;
-            let fail = || {
-                Fault::Signal(
-                    "args-out-of-range",
-                    vec![
-                        self.buffer_cell(),
-                        Value::integer(a).expect("position fits"),
-                        Value::integer(b).expect("position fits"),
-                    ],
-                )
-            };
-            let start = a.min(b).checked_sub(1).ok_or_else(fail)?;
-            let end = a.max(b).checked_sub(1).ok_or_else(fail)?;
-            match &self.objects[index] {
-                Object::Buffer(t) => {
-                    let start = t.byte_of_char(CharOffset(start)).map_err(|_| fail())?;
-                    let end = t.byte_of_char(CharOffset(end)).map_err(|_| fail())?;
-                    let accessible = t.accessible();
-                    if start < accessible.start || end > accessible.end {
-                        return Err(fail());
-                    }
-                    self.string_object(t.lisp_string(start..end)?)
-                }
-                Object::ByteBuffer(t) => {
-                    if start < t.restriction.start.0 || end > t.restriction.end.0 {
-                        return Err(fail());
-                    }
-                    t.text_object(ByteOffset(start)..ByteOffset(end))
-                }
-                _ => unreachable!("buffer_index validates"),
-            }
-        };
-        Ok(self.allocate_object(object))
-    }
-    /// `Fmatch_data (Qnil, Qnil, Qnil)` for `save_match_data_load` (autoload.rs).
-    pub(super) fn regexp_match_data_saved(&mut self) -> Option<Value> {
-        self.regexp_match_data(Value::NIL, Value::NIL, Value::NIL).ok()
-    }
-    fn regexp_match_data(
-        &mut self,
-        integers: Value,
-        reuse: Value,
-        reseat: Value,
-    ) -> SearchResult<Value> {
-        if !self.mutator.regexp.succeeded {
-            return Ok(Value::NIL);
-        }
-        let groups = self.mutator.regexp.groups.clone();
-        let len = groups
-            .iter()
-            .rposition(Option::is_some)
-            .map_or(0, |i| i + 1);
-        let buffer_slot = self.names["#:vm2-match-buffer"];
-        let buffer_search = self.var(buffer_slot) != Value::NIL;
-        let binary_buffer = matches!(
-            self.object_if(self.var(buffer_slot)),
-            Some(Object::ByteBuffer(_))
-        );
-        let integer_positions = integers != Value::NIL || binary_buffer;
-        let mut values = Vec::new();
-        for group in &groups[..len] {
-            for position in [group.map(|p| p.0), group.map(|p| p.1)] {
-                let value = match position {
-                    None => Value::NIL,
-                    Some(p) if !buffer_search || integer_positions => Value::integer(p)?,
-                    Some(p) => {
-                        let m =
-                            self.allocate_object(Object::Marker(Box::new(annotations::Marker {
-                                buffer: Value::NIL,
-                                anchor: None,
-                                bias: romacs_store::Bias::Left, last_position: 0
-                            })));
-                        self.set_marker_object(
-                            m,
-                            Value::integer(p)?,
-                            self.var(buffer_slot),
-                        )?
-                    }
-                };
-                values.push(value);
-            }
-        }
-        if buffer_search && integers != Value::NIL {
-            values.push(self.var(buffer_slot));
-        }
-        if reuse.tag() != 3 {
-            return Ok(self.list_value(&values));
-        }
-        let mut tail = reuse;
-        let mut previous = None;
-        let mut i = 0;
-        let mut seen = HashSet::default();
-        while tail.tag() == 3 {
-            if !seen.insert(tail.0) {
-                return Err(Fault::Text(
-                    "error",
-                    "Circular match-data reuse list".into(),
-                ));
-            }
-            if Self::image_value(tail) {
-                return Err(Fault::Text(
-                    "error",
-                    "Attempt to modify read-only object".into(),
-                ));
-            }
-            let index = tail.index(3)?;
-            let (old, next) = self.conses[index];
-            if reseat != Value::NIL && matches!(self.object_if(old), Some(Object::Marker(_))) {
-                self.set_marker_object(old, Value::NIL, Value::NIL)?;
-            }
-            self.conses.set_car(index, values.get(i).copied().unwrap_or(Value::NIL));
-            previous = Some(index);
-            tail = next;
-            i += 1;
-        }
-        if i < values.len() {
-            let rest = self.list_value(&values[i..]);
-            self.conses.set_cdr(previous.expect("nonempty reuse"), rest);
-        }
-        Ok(reuse)
-    }
     fn regexp_primitive(&mut self, primitive: Primitive, start: usize, n: usize) -> SearchResult<Value> {
         use Primitive as Op;
         // search.c: each posix- primitive is its plain search compiled for
@@ -1160,176 +615,12 @@ impl Vm {
                 self.regexp_syntax_primitive(p, &args)
             }
             Op::MatchBeginning | Op::MatchEnd => self.regexp_group(args[0])?
-                .map(|(a, b)| Value::integer(if p == Op::MatchBeginning { a } else { b }))
-                .unwrap_or(Ok(Value::NIL))
+                .map_or(Ok(Value::NIL), |(a, b)| register_value(if p == Op::MatchBeginning { a } else { b }))
                 .map_err(Into::into),
             Op::MatchString => self.regexp_match_string(args[0], args[1]),
             Op::MatchData => self.regexp_match_data(args[0], args[1], args[2]),
             Op::StringMatch => self.regexp_string_match(&args, posix),
             _ => self.regexp_buffer_search(p, posix, &args),
-        }
-    }
-    /// `string-match` of PATTERN in STRING from START, unless INHIBIT
-    /// leaving the match data; for the longest match when POSIX.
-    fn regexp_string_match(&mut self, &[pattern, string, start, inhibit]: &[Value; 4], posix: bool) -> SearchResult<Value> {
-        if !self.regexp_stringp(pattern) {
-            return Err(Fault::Wrong("stringp", pattern));
-        }
-        let (chars, multibyte) = {
-            let view = self.str_view(string).ok_or_else(|| Fault::Wrong("stringp", string))?;
-            (view.chars, view.is_multibyte())
-        };
-        let from = if start == Value::NIL { 0 } else { self.regexp_int(start)? };
-        let from = if from < 0 { i64::try_from(chars).map_or(from, |chars| chars + from) } else { from };
-        let Some(from) = usize::try_from(from).ok().filter(|&from| from <= chars) else {
-            return Err(Fault::Signal("args-out-of-range", vec![string, start]));
-        };
-        let folded = self.regexp_case_fold()?;
-        let key = if folded { Translation::Standard } else { Translation::None };
-        let (id, source) = if let Some(id) = self.regexp_plain_hit(pattern, posix, key, multibyte) {
-            (id, None)
-        } else {
-            let source = self.regexp_syntax(Some(string))?;
-            (self.regexp_compiled_string(pattern, multibyte, posix, folded, &source)?, Some(source))
-        };
-        let save = inhibit == Value::NIL && !self.regexp_preserve();
-        let armed = self.arm_regexp_quit();
-        // The string is read where it lies: nothing moves or changes it
-        // while the search borrows the VM.
-        let found = {
-            let input = self.regexp_subject(string)?;
-            // The string's own cursor places FROM (GNU string_char_to_byte),
-            // so a scan at increasing STARTs walks no prefix again.
-            if !input.bytewise && from < chars {
-                let all = input.bytes.len();
-                let rest = self.str_view_from(string, from).map_or(0, |view| view.bytes.len());
-                input.remember(all - rest, from);
-            }
-            let compiled = self.regexp_cached(id)?;
-            let byte = input.byte(from);
-            // GNU at_dot compares the text pointer with buffer point; a
-            // standalone string cannot contain that buffer address.
-            let range = (input.bytes.len() - byte).cast_signed();
-            let found = if let Some(source) = source {
-                regex::re_search(compiled, &input.bytes, byte, range, &syntax::VmSyntax::new(self, source), usize::MAX)
-            } else {
-                regex::re_search(compiled, &input.bytes, byte, range, &regex::DefaultSyntaxLookup, usize::MAX)
-            };
-            match found {
-                Some((at, mut registers)) => {
-                    // The match data's positions are characters of the string.
-                    if save && !input.bytewise {
-                        place_registers(&mut registers, |byte| Ok(input.character(byte)))?;
-                    }
-                    Some((input.character(at), registers))
-                }
-                None => None,
-            }
-        };
-        self.regexp_quit(armed)?;
-        if regex::take_matcher_overflow() {
-            return Err(Fault::Text("error", regex::MATCHER_OVERFLOW_MESSAGE.into()));
-        }
-        let Some((at, registers)) = found else { return Ok(Value::NIL) };
-        if save {
-            self.regexp_save(&registers, false);
-        }
-        Ok(Value::integer(i64::try_from(at).map_err(|e| Fault::Internal(e.to_string()))?)?)
-    }
-    /// `looking-at' (P) of PATTERN at point, and the searches from point
-    /// for it, as a regexp or as a literal, to BOUND, REPEAT times: for the
-    /// longest match when POSIX. BOUND is `looking-at''s INHIBIT-MODIFY.
-    /// Positions stay bytes until Lisp is to see them: the match data, a
-    /// search's value, and a bound it gave.
-    fn regexp_buffer_search(&mut self, p: Primitive, posix: bool, &[pattern, bound, noerror, repeat]: &[Value; 4]) -> SearchResult<Value> {
-        use Primitive::{LookingAt, ReSearchBackward, SearchBackward, SearchForward};
-        let looking = p == LookingAt;
-        let count = if !looking && repeat != Value::NIL { self.regexp_int(repeat)? } else { 1 };
-        let count = if matches!(p, ReSearchBackward | SearchBackward) { -count } else { count };
-        if !self.regexp_stringp(pattern) {
-            return Err(Fault::Wrong("stringp", pattern));
-        }
-        let buffer = self.regexp_search_buffer()?;
-        let SearchBuffer { index, point: origin, multibyte, .. } = buffer;
-        let (low, high) = (buffer.accessible.start, buffer.accessible.end);
-        let limit = if looking || bound == Value::NIL {
-            if looking || count > 0 { high } else { low }
-        } else {
-            self.regexp_bound(&buffer, bound, count > 0)?
-        };
-        if count == 0 {
-            let point = self.regexp_buffer_char(index, origin)?;
-            return Ok(Value::integer(i64::try_from(point).map_err(|e| Fault::Internal(e.to_string()))?)?);
-        }
-        let folded = self.regexp_case_fold()?;
-        let literal = matches!(p, SearchForward | SearchBackward);
-        // A cached pattern that reads no syntax or category table needs
-        // no syntax prepared (regexp_plain.rs), as string-match's.
-        let key = if folded { Translation::Standard } else { Translation::None };
-        let plain = if literal { None } else { self.regexp_plain_hit(pattern, posix, key, multibyte) };
-        let (id, source) = match plain {
-            Some(id) => (id, None),
-            None => {
-                let source = self.regexp_syntax_of(index, None)?;
-                let id = if literal {
-                    self.regexp_compiled_literal(pattern, multibyte, posix, folded, &source)?
-                } else {
-                    self.regexp_compiled_string(pattern, multibyte, posix, folded, &source)?
-                };
-                (id, Some(source))
-            }
-        };
-        if looking && self.looking_at_fastmap_rejects(index, id, origin, high)? { return Ok(Value::NIL); }
-        let save = (!looking || bound == Value::NIL) && !self.regexp_preserve();
-        let armed = self.arm_regexp_quit();
-        let mut point = origin;
-        let (mut matched, failed, overflow) = {
-            let compiled = self.regexp_cached(id)?;
-            let store_text = self.buffer_store_text(index);
-            let prepared = source.map(|source| syntax::VmSyntax::new(self, source));
-            let syntax: &dyn regex::SyntaxLookup = match &prepared { Some(prepared) => prepared, None => &regex::DefaultSyntaxLookup };
-            let rebase = |base| { if let Some(p) = &prepared { p.set_base(base); } };
-            let mut search = chunked::ChunkSearch::new(store_text, low, high, origin);
-            let (matched, failed) = search.run_repeat(chunked::Query { pat: compiled, syntax, rebase: &rebase }, looking, count, limit, &mut point);
-            (matched, failed, search.overflow)
-        };
-        let character = |vm: &Self, byte: usize| vm.regexp_buffer_char(index, byte);
-        if save && let Some(registers) = &mut matched {
-            self.place_buffer_registers(index, multibyte, registers)?;
-        }
-        let value = if failed || looking {
-            None
-        } else if save && let Some(registers) = &matched {
-            register(if count > 0 { registers.end[0] } else { registers.start[0] })
-        } else {
-            Some(character(self, point)?)
-        };
-        if failed && noerror != Value::NIL && noerror != Value::TRUE {
-            point = limit;
-        }
-        self.regexp_quit(armed)?;
-        if save && let Some(registers) = &matched {
-            self.regexp_save(registers, true);
-        }
-        if overflow {
-            return Err(Fault::Text("error", regex::MATCHER_OVERFLOW_MESSAGE.into()));
-        }
-        if looking {
-            return Ok(if failed { Value::NIL } else { Value::TRUE });
-        }
-        if failed {
-            if noerror == Value::NIL {
-                return Err(Fault::Signal("search-failed", vec![pattern]));
-            }
-            if noerror == Value::TRUE {
-                return Ok(Value::NIL);
-            }
-        }
-        // A legacy primitive, entered with no park: its claim goes through.
-        self.put_point(index, ByteOffset(point)).map_err(|_| Fault::Internal("point".into()))?;
-        match value {
-            Some(position) => Ok(Value::integer(i64::try_from(position).map_err(|e| Fault::Internal(e.to_string()))?)?),
-            None => Ok(Value::NIL),
         }
     }
     pub(super) fn regexp_call(

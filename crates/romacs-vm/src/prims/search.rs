@@ -1,5 +1,6 @@
 //! GNU search.c match-register translation, in character coordinates.
 use super::{Fault, Leaf, Next, Step, Value};
+use crate::regexp::{register_position, register_value};
 
 defsubr! { name = "match-data--translate", gnu = "search.c:3062", effect = Global,
 fn match_data_translate(cx, n: Value) {
@@ -20,7 +21,12 @@ fn replace_match(cx, newtext: Value; optional fixedcase: Value, literal: Value, 
     }
     let (sub, start, end, case, text) = cx.buffer_replacement(newtext, fixedcase, literal, subexp)?;
     let newpoint = start + cx.string_shape(text)?.0;
-    let args = vec![Value::expect_fixnum(start), Value::expect_fixnum(end), text, Value::TRUE];
+    let args = vec![
+        register_value(start).map_err(Fault::Error)?,
+        register_value(end).map_err(Fault::Error)?,
+        text,
+        Value::TRUE,
+    ];
     let saved = vec![Value::expect_fixnum(sub), Value::expect_fixnum(newpoint), Value::expect_fixnum(case)];
     Ok(Step::Call { f: cx.intern("romacs--replace-range"), args, then: replaced, saved })
 }}
@@ -34,7 +40,7 @@ fn replaced(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
     let sub = saved[0].saved_index();
     // A hook that ran a search may have left SUB unmatched, which
     // validate_region refuses as GNU's -1 start.
-    let start = cx.match_group(sub).map_or(-1, |(start, _)| start as i64);
+    let start = cx.match_group(sub).map_or(-1, |(start, _)| register_position(start));
     let args = vec![Value::expect_fixnum(start), saved[1], Value::NIL];
     Ok(Step::Call { f: cx.intern(function), args, then: moved, saved: saved.to_vec() })
 }
@@ -55,17 +61,14 @@ fn string_search(cx, needle: Value, haystack: Value; optional start_pos: Value) 
     let start = if start_pos == Value::NIL { 0 } else {
         start_pos.integer_value().ok_or_else(|| Fault::Wrong("fixnump", start_pos))?
     };
-    if start < 0 || start as usize > len {
-        return Err(Fault::Range1(start_pos));
-    }
-    let start = start as usize;
+    let start = usize::try_from(start).ok().filter(|&at| at <= len).ok_or(Fault::Range1(start_pos))?;
     if needle.len() > len - start { return Ok(Value::NIL); }
     // The needle's bytes as they lie, re-encoded only when its
     // representation differs from the haystack's.
     let pattern: std::borrow::Cow<'_, [u8]> = if multibyte && !needle.is_multibyte() && !needle.bytes().is_ascii() {
         let mut pattern = Vec::new();
-        for code in needle.chars() {
-            let code = if code >= 128 { code + crate::lstring::BYTE8_OFFSET } else { code };
+        for &byte in needle.bytes() {
+            let code = romacs_regex::emacs_char::unibyte_to_char(byte);
             let mut encoded = [0; 5];
             let width = crate::lstring::char_string(code, &mut encoded);
             pattern.extend_from_slice(&encoded[..width]);
@@ -74,10 +77,8 @@ fn string_search(cx, needle: Value, haystack: Value; optional start_pos: Value) 
     } else if !multibyte && needle.is_multibyte() {
         let mut pattern = Vec::new();
         for code in needle.chars() {
-            if code < 128 { pattern.push(code as u8); }
-            else if code >= crate::lstring::BYTE8_OFFSET + 128 {
-                pattern.push((code - crate::lstring::BYTE8_OFFSET) as u8);
-            } else { return Ok(Value::NIL); }
+            if code >= 128 && !romacs_regex::emacs_char::char_byte8_p(code) { return Ok(Value::NIL); }
+            pattern.push(romacs_regex::emacs_char::char_to_byte8(code));
         }
         pattern.into()
     } else {
@@ -96,7 +97,7 @@ fn string_search(cx, needle: Value, haystack: Value; optional start_pos: Value) 
         None => Value::NIL,
         Some(offset) => {
             let before = crate::lstring::StrView { bytes: &rest.bytes()[..offset], chars: 0, multibyte };
-            Value::integer(i64::try_from(start + before.chars().count()).expect("a string index is a fixnum")).unwrap()
+            Value::expect_fixnum(start + before.chars().count())
         }
     })
 }}

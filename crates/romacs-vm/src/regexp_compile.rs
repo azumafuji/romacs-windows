@@ -40,7 +40,7 @@ impl Vm {
         let mut compiled = regex::regex_compile_lisp_with_translation(
             &EmacsStr::new(&pattern.bytes, pattern.multibyte), posix, translation(),
         ).map_err(|e| Fault::Text("invalid-regexp", e.to_string()))?;
-        compiled.rebind_syntax_table(&syntax::VmSyntax::new(self, source.clone()));
+        compiled.rebind_syntax_table(&syntax::VmSyntax::new(self, *source));
         let entry = CachedPattern { multibyte: pattern.multibyte, posix, translation: key, syntax: compiled.used_syntax().then_some(table),
             reads_lookup: compiled.reads_lookup(), compiled: Box::new(compiled), used: 0, serial: 0 };
         Ok(self.mutator_rest.regexp_cache.insert(&pattern.bytes, entry))
@@ -65,14 +65,14 @@ impl Vm {
     }
 
     /// The cached pattern ID names, set for a search of MULTIBYTE text.
-    #[inline(always)]
+    #[inline]
     pub(super) fn regexp_aim(&mut self, id: PatternId, multibyte: bool) -> SearchResult<()> {
         self.mutator_rest.regexp_cache.pattern_mut(id).ok_or_else(|| Fault::Internal(STALE.into()))?.set_target_multibyte(multibyte);
         Ok(())
     }
 
     /// The cached pattern ID names, for a search to borrow where it lies.
-    #[inline(always)]
+    #[inline]
     pub(super) fn regexp_cached(&self, id: PatternId) -> SearchResult<&regex::CompiledPattern> {
         self.mutator_rest.regexp_cache.pattern(id).ok_or_else(|| Fault::Internal(STALE.into()))
     }

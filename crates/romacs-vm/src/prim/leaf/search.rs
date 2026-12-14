@@ -1,8 +1,18 @@
 //! GNU search.c:2344 replace-match: the string replacement, and the buffer
 //! replacement up to `replace_range` (prims/search.rs).
 use super::{Fault, Leaf, Value, data};
+use crate::regexp::{register_position, register_value};
+
+type Piece = (Value, usize, usize);
 
 const INVALID_BACKSLASH: &str = "Invalid use of `\\' in replacement text";
+
+fn invalid_match_range(start: usize, end: usize) -> Fault {
+    match (register_value(start), register_value(end)) {
+        (Ok(a), Ok(b)) => Fault::Range(a, b),
+        (Err(error), _) | (_, Err(error)) => Fault::Error(error),
+    }
+}
 
 impl Leaf<'_> {
     /// The registers of match group N, if it matched.
@@ -51,20 +61,18 @@ impl Leaf<'_> {
         }
         let sub = if subexp == Value::NIL { 0 } else {
             let n = self.bigint_value(subexp).ok_or_else(|| Fault::Wrong("integerp", subexp))?;
-            let last = Value::integer(register_count as i64 - 1).map_err(Fault::Error)?;
+            let last = Value::integer(register_count - 1).map_err(Fault::Error)?;
             usize::try_from(n).ok().filter(|&n| n < register_count)
-                .ok_or_else(|| Fault::Range3(subexp, Value::integer(0).unwrap(), last))?
+                .ok_or_else(|| Fault::Range3(subexp, Value::expect_fixnum(0), last))?
         };
-        match self.vm.mutator.regexp.groups.get(sub).copied().flatten() {
-            Some((start, end)) => Ok((sub, start, end)),
-            None => {
-                let condition = self.intern("error");
-                let message = self.string("replace-match subexpression does not exist");
-                let tail = self.cons(subexp, Value::NIL);
-                let data = self.cons(message, tail);
-                Err(Fault::Signal(condition, data))
-            }
-        }
+        let Some((start, end)) = self.match_group(sub) else {
+            let condition = self.intern("error");
+            let message = self.string("replace-match subexpression does not exist");
+            let tail = self.cons(subexp, Value::NIL);
+            let data = self.cons(message, tail);
+            return Err(Fault::Signal(condition, data));
+        };
+        Ok((sub, start, end))
     }
 
     /// The `case_action` `Freplace_match` infers from the replaced text
@@ -110,7 +118,7 @@ impl Leaf<'_> {
     /// The characters of FROM..TO of the current buffer: a unibyte
     /// buffer's bytes.
     fn buffer_codes(&mut self, from: usize, to: usize) -> std::result::Result<(Vec<u32>, bool), Fault> {
-        let text = self.region_text(from as i64, to as i64)?;
+        let text = self.region_text(register_position(from), register_position(to))?;
         let view = self.string_view(text)?;
         Ok((view.chars().collect(), view.multibyte))
     }
@@ -122,8 +130,8 @@ impl Leaf<'_> {
     pub fn buffer_replacement(&mut self, newtext: Value, fixedcase: Value, literal: Value, subexp: Value) -> std::result::Result<(usize, usize, usize, u8, Value), Fault> {
         let (sub, start, end) = self.replace_match_group(newtext, Value::NIL, subexp)?;
         let (_, begv, zv) = self.point_extent()?;
-        if (start as i64) < begv || end as i64 > zv {
-            return Err(Fault::Range(Value::integer(start).map_err(Fault::Error)?, Value::integer(end).map_err(Fault::Error)?));
+        if register_position(start) < begv || register_position(end) > zv {
+            return Err(invalid_match_range(start, end));
         }
         let replacement = self.string_view(newtext)?;
         let case = if fixedcase == Value::NIL && replacement.chars != 0 {
@@ -140,7 +148,7 @@ impl Leaf<'_> {
         let as_buffer = |c: u32| if multibyte { if !replacement.multibyte && c >= 128 { c + crate::lstring::BYTE8_OFFSET } else { c } }
             else if c >= crate::lstring::BYTE8_OFFSET { c - crate::lstring::BYTE8_OFFSET } else { c & 0xff };
         let chars: Vec<u32> = replacement.chars().map(as_buffer).collect();
-        let groups = self.vm.mutator.regexp.groups.clone();
+        let register_count = self.vm.mutator.regexp.groups.len();
         let mut out = Vec::with_capacity(chars.len());
         let mut i = 0;
         while i < chars.len() {
@@ -153,7 +161,7 @@ impl Leaf<'_> {
             // or whose start is below 1 (a string's match), inserts nothing.
             let (a, b) = match c.and_then(char::from_u32) {
                 Some('&') => (start, end),
-                Some(n @ '1'..='9') if (n as usize - '0' as usize) < groups.len() => match groups[n as usize - '0' as usize] {
+                Some(n @ '1'..='9') if (n as usize - '0' as usize) < register_count => match self.match_group(n as usize - '0' as usize) {
                     Some(range) if range.0 >= 1 => range,
                     _ => continue,
                 },
@@ -170,7 +178,7 @@ impl Leaf<'_> {
                 bytes.extend_from_slice(&encoded[..n]);
             }
             bytes
-        } else { out.into_iter().map(|c| c as u8).collect() };
+        } else { out.into_iter().map(|c| c.to_le_bytes()[0]).collect() };
         Ok((sub, start, end, case, self.make_string(bytes, multibyte)))
     }
 
@@ -180,7 +188,7 @@ impl Leaf<'_> {
         let (_, start, end) = self.replace_match_group(newtext, string, subexp)?;
         let (source_chars, source_multibyte) = self.string_shape(string)?;
         if start > end || end > source_chars {
-            return Err(Fault::Range(Value::integer(start).map_err(Fault::Error)?, Value::integer(end).map_err(Fault::Error)?));
+            return Err(invalid_match_range(start, end));
         }
         let (new_chars, new_multibyte) = self.string_shape(newtext)?;
         let case_action = if fixedcase == Value::NIL && new_chars != 0 {
@@ -196,30 +204,9 @@ impl Leaf<'_> {
         if literal {
             pieces.push((newtext, 0, new_chars));
         } else {
-            let chars: Vec<u32> = self.string_view_from(newtext, 0)?.chars().collect();
-            let groups = self.vm.mutator.regexp.groups.clone();
-            let mut i = 0;
-            let mut last = 0;
-            while i < chars.len() {
-                if chars[i] != u32::from(b'\\') { i += 1; continue; }
-                let escape = i;
-                i += 1;
-                let Some(&c) = chars.get(i) else { return Err(self.formatted_error(INVALID_BACKSLASH)) };
-                i += 1;
-                let group = if c == u32::from(b'&') { Some(Some((start, end))) }
-                    else if (u32::from(b'1')..=u32::from(b'9')).contains(&c) { Some(groups.get((c - u32::from(b'0')) as usize).copied().flatten()) }
-                    else { None };
-                if let Some(group) = group {
-                    pieces.push((newtext, last, escape));
-                    if let Some((a, b)) = group { pieces.push((string, a, b)); }
-                    last = i;
-                } else if c == u32::from(b'\\') {
-                    pieces.push((newtext, last, i - 1)); last = i;
-                } else if c != u32::from(b'?') {
-                    return Err(self.formatted_error(INVALID_BACKSLASH));
-                }
-            }
-            pieces.push((newtext, last, chars.len()));
+            let view = self.string_view_from(newtext, 0)?;
+            string_substitutions(view, newtext, (string, start, end), &self.vm.mutator.regexp.groups, &mut pieces)
+                .map_err(|message| self.formatted_error(message))?;
         }
         let multibyte = source_multibyte || (new_multibyte && (literal || pieces.iter().any(|&(v, a, b)| v == newtext && a < b)));
         if case_action != 0 {
@@ -239,7 +226,7 @@ impl Leaf<'_> {
 
     /// The string of PIECES, each a string's characters A..B, with their
     /// text properties: read in place, one allocation.
-    fn join_replacement_parts(&mut self, pieces: &[(Value, usize, usize)], multibyte: bool) -> std::result::Result<Value, Fault> {
+    fn join_replacement_parts(&mut self, pieces: &[Piece], multibyte: bool) -> std::result::Result<Value, Fault> {
         let mut output = data::LispString::from_bytes(Vec::new(), multibyte);
         let vm = &*self.vm;
         // Room for each piece's whole string: no regrowth as they join.
@@ -248,7 +235,7 @@ impl Leaf<'_> {
         for &(value, a, b) in pieces {
             let view = vm.str_view(value).ok_or_else(|| Fault::Wrong("stringp", value))?;
             if a > b || b > view.chars {
-                return Err(Fault::Range(Value::integer(a).map_err(Fault::Error)?, Value::integer(b).map_err(Fault::Error)?));
+                return Err(invalid_match_range(a, b));
             }
             // Bytes and characters agree in a unibyte or an ASCII string.
             let byte = |count: usize| {
@@ -275,4 +262,36 @@ impl Leaf<'_> {
         let object = self.vm.string_object(output);
         Ok(self.vm.allocate_object(object))
     }
+}
+
+/// Resolve backreferences while the source and match registers are borrowed.
+/// In string replacements `\?` stays literal and absent groups expand to "".
+fn string_substitutions(
+    view: crate::lstring::StrView<'_>, newtext: Value, matched: Piece,
+    groups: &[Option<(usize, usize)>], pieces: &mut Vec<Piece>,
+) -> Result<(), &'static str> {
+    let mut chars = view.chars().enumerate();
+    let mut last = 0;
+    while let Some((escape, code)) = chars.next() {
+        if code != u32::from(b'\\') { continue; }
+        let (at, code) = chars.next().ok_or(INVALID_BACKSLASH)?;
+        match char::from_u32(code) {
+            Some('?') => continue,
+            Some('\\') => pieces.push((newtext, last, at)),
+            Some('&') => {
+                pieces.push((newtext, last, escape));
+                pieces.push(matched);
+            }
+            Some(digit @ '1'..='9') => {
+                pieces.push((newtext, last, escape));
+                if let Some(&(start, end)) = groups.get(digit as usize - '0' as usize).and_then(Option::as_ref) {
+                    pieces.push((matched.0, start, end));
+                }
+            }
+            _ => return Err(INVALID_BACKSLASH),
+        }
+        last = at + 1;
+    }
+    pieces.push((newtext, last, view.chars));
+    Ok(())
 }
