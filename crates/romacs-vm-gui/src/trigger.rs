@@ -4,7 +4,7 @@
 //! asked before a redisplay cycle is entered. The loop marks its
 //! presentation changed only for a stale frame, so Lisp that changed
 //! nothing shown runs no cycle.
-use crate::{Shown, presentation::Presentation, prompt, title, tracing};
+use crate::{render::Shown, presentation::Presentation, prompt, title, tracing};
 use romacs_display_runtime::paint_host::PaintSender;
 use romacs_vm::{DisplayAcceptance, Staleness, Vm};
 use serde_json::json;

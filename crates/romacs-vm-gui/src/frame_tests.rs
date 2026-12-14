@@ -1,3 +1,4 @@
+use crate::render::{self, Frame, Shown, changed_frame, frames_alike};
 use romacs_layout_input::{BandMarks, FaceHandle};
 use romacs_vm::Vm;
 
@@ -8,8 +9,8 @@ fn workspace() -> Vm {
     vm
 }
 
-fn frame(vm: &mut Vm) -> super::Frame {
-    super::frame(vm, false, 1200, 800).unwrap()
+fn frame(vm: &mut Vm) -> Frame {
+    render::frame(vm, false, 1200, 800).unwrap()
 }
 
 /// The live loop skips a repaint whose frame equals the last one painted,
@@ -51,7 +52,7 @@ fn frames_differ_exactly_when_the_paint_would() {
 #[test]
 fn a_selected_window_no_paint_shows_is_painted_unselected() {
     let mut vm = workspace();
-    let selected = |vm: &mut romacs_vm::Vm| super::frame(vm, false, 1200, 800).map(|f| f.selected);
+    let selected = |vm: &mut romacs_vm::Vm| render::frame(vm, false, 1200, 800).map(|f| f.selected);
     let root = selected(&mut vm).unwrap();
     assert!(root.is_some());
     vm.eval_source("(setq probe-root (selected-window) \
@@ -72,11 +73,11 @@ fn a_selected_window_no_paint_shows_is_painted_unselected() {
 #[test]
 fn a_prompt_presented_since_the_last_paint_forces_the_next_one() {
     let mut vm = workspace();
-    let shown = super::Shown { frame: frame(&mut vm), ends: vec![], presentation: 4, tab_bar: vec![] };
+    let shown = Shown { frame: frame(&mut vm), ends: vec![], presentation: 4, tab_bar: vec![] };
     let same = frame(&mut vm);
-    assert!(super::changed_frame(&mut vm, &shown, same, 4, false).unwrap().is_none(), "an unchanged frame still on screen repaints");
+    assert!(changed_frame(&mut vm, &shown, same, 4, false).unwrap().is_none(), "an unchanged frame still on screen repaints");
     let same = frame(&mut vm);
-    assert!(super::changed_frame(&mut vm, &shown, same, 5, false).unwrap().is_some(), "a prompt's presentation left the frame unrepainted");
+    assert!(changed_frame(&mut vm, &shown, same, 5, false).unwrap().is_some(), "a prompt's presentation left the frame unrepainted");
 }
 
 /// A button over the painted tab bar runs its binding with the column
@@ -89,7 +90,7 @@ fn a_click_over_the_tab_bar_names_its_column() {
     let mut painted = frame(&mut vm);
     std::rc::Rc::make_mut(&mut painted.snapshot).tab_bar = Some(romacs_layout_input::TabBarSnapshot { height: 20, face: FaceHandle::default(), faces: vec![],
         text: romacs_layout_input::TextSlice { extends: vec![], utf8: "ab".into(), face_runs: vec![], raw: vec![] } });
-    let shown = super::Shown { frame: painted, ends: vec![], presentation: 1, tab_bar: vec![(0.0, 10.0), (10.0, 12.0)] };
+    let shown = Shown { frame: painted, ends: vec![], presentation: 1, tab_bar: vec![(0.0, 10.0), (10.0, 12.0)] };
     let click = |x, y, button, pressed| super::tab_bar_click(&shown, &InputEvent::PositionedPointer(PositionedPointerInput {
         position: PointerPosition { x, y, target_frame_id: 1 }, target: PointerTarget::Unpresented,
         action: PointerAction::Button { button, pressed, modifiers: 0 } }));
@@ -120,7 +121,7 @@ fn the_workspace_has_the_stock_theme_s_own_faces() {
 fn a_chrome_value_alone_repaints() {
     let mut vm = workspace();
     let painted = frame(&mut vm);
-    assert!(super::render::frames_alike(&painted.snapshot, &painted.snapshot.clone()));
+    assert!(frames_alike(&painted.snapshot, &painted.snapshot.clone()));
     let changes: [fn(&mut romacs_layout_input::FrameChrome); 5] = [
         |c| c.cursor = Some([1, 2, 3]), |c| c.radius += 1, |c| c.dim += 0.01,
         |c| c.style.band_radius += 1.0, |c| c.style.layer_radius += 1.0,
@@ -128,13 +129,13 @@ fn a_chrome_value_alone_repaints() {
     for change in changes {
         let mut other = (*painted.snapshot).clone();
         change(&mut other.chrome);
-        assert!(!super::render::frames_alike(&painted.snapshot, &other));
+        assert!(!frames_alike(&painted.snapshot, &other));
     }
     vm.eval_source("(let ((r (selected-frame))) (setq c (romacs--create-frame `((parent-frame . ,r) (cursor-color . \"#dc8a78\") (width . 30) (height . 2) (left . 10) (top . 10)))) (select-frame c))").unwrap();
     let before = frame(&mut vm);
     vm.eval_source("(modify-frame-parameters c '((cursor-color . \"#8839ef\")))").unwrap();
     let after = frame(&mut vm);
-    assert!(!super::render::frames_alike(&before.snapshot, &after.snapshot));
+    assert!(!frames_alike(&before.snapshot, &after.snapshot));
 }
 
 /// A frame differing only in a pane header or its tab bar paints
@@ -156,11 +157,11 @@ fn a_frame_band_alone_repaints() {
         |f| f.tab_bar.as_mut().unwrap().text.utf8 = "*Messages*".into(),
         |f| f.tab_bar = None,
     ];
-    assert!(super::render::frames_alike(&base, &base.clone()));
+    assert!(frames_alike(&base, &base.clone()));
     for change in changes {
         let mut other = base.clone();
         change(&mut other);
-        assert!(!super::render::frames_alike(&base, &other));
+        assert!(!frames_alike(&base, &other));
     }
 }
 
@@ -176,9 +177,9 @@ fn a_kept_paint_keeps_its_window_ends() {
     vm.display_apply_layout(&ends).unwrap();
     let end = vm.eval_source("(window-end)").unwrap().display().unwrap();
     assert_ne!(end, vm.eval_source("(point-max)").unwrap().display().unwrap(), "the window shows part of the buffer");
-    let shown = super::Shown { frame: painted, ends, presentation: 1, tab_bar: vec![] };
+    let shown = Shown { frame: painted, ends, presentation: 1, tab_bar: vec![] };
     vm.eval_source("(romacs-select-buffer (current-buffer))").unwrap();
     let next = frame(&mut vm);
-    assert!(super::changed_frame(&mut vm, &shown, next, 1, false).unwrap().is_none(), "the frame did not change");
+    assert!(changed_frame(&mut vm, &shown, next, 1, false).unwrap().is_none(), "the frame did not change");
     assert_eq!(vm.eval_source("(window-end)").unwrap().display().unwrap(), end);
 }

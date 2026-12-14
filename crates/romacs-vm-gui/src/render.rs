@@ -1,10 +1,11 @@
 //! Frame comparison, layout and submission for redisplay and nested prompt reads.
-use super::{SCENE_DUMPS, diagnostics, latency, prompt, queue, residency, selected_window, snapshot_dump, tracing};
+use super::{SCENE_DUMPS, diagnostics, latency, prompt, queue, selected_window, snapshot_dump, tracing};
 use romacs_display_protocol::FrameGlyphBuffer;
 use romacs_display_protocol::submission::{SubmissionReceipt, SubmittedWindow};
 use romacs_display_runtime::paint_host::PaintSender;
 use romacs_display_runtime::thread_comm::InputEvent;
 use romacs_layout_input::FrameSnapshot;
+use romacs_vm_gui::fonts::residency;
 use romacs_vm::{Vm, cursor_colour, placed_animations};
 use serde_json::{Value as Json, json};
 use std::time::Instant;
