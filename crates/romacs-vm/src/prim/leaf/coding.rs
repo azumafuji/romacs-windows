@@ -126,7 +126,7 @@ impl Leaf<'_> {
 
     pub(crate) fn coding_convert_string(&mut self, string: Value, coding: Value, nocopy: Value, buffer: Value, encode: bool) -> Out {
         let source = self.string_view(string)?;
-        self.coding_symbol(coding)?;
+        self.check_symbol(coding)?;
         let last = self.intern("last-coding-system-used");
         let mut name = coding;
         if name == Value::NIL {

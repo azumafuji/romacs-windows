@@ -24,8 +24,8 @@ impl Leaf<'_> {
         })
     }
     pub(crate) fn ts_parser_create(&mut self, language: Value, buffer: Value, no_reuse: Value, tag: Value) -> Out {
-        self.ts_symbol(language)?;
-        self.ts_symbol(tag)?;
+        self.check_symbol(language)?;
+        self.check_symbol(tag)?;
         let buffer = self.ts_buffer_arg(buffer)?;
         let base = self.ts_base(buffer);
         if tag == Value::TRUE {
@@ -35,14 +35,14 @@ impl Leaf<'_> {
         }
         self.ts_check_size(base)?;
         let remapped = self.ts_remap(language)?;
-        self.ts_symbol(remapped)?;
+        self.check_symbol(remapped)?;
         if no_reuse == Value::NIL && let Some(parser) = self.ts_reused_parser(base, buffer, language, tag) {
             return Ok(parser);
         }
         let lang = self.ts_language(remapped)?;
         let mut native = native::Parser::new();
         native.set_language(&lang);
-        let tracking = self.ts_value("treesit-languages-require-line-column-tracking")?;
+        let tracking = self.variable_or_nil("treesit-languages-require-line-column-tracking")?;
         let tracks = self.ts_list_values(tracking).contains(&remapped);
         let region = self.ts_region(buffer)?;
         let text = self.ts_text(buffer)?;
@@ -246,7 +246,7 @@ impl Leaf<'_> {
     }
     pub(crate) fn ts_add_notifier(&mut self, parser: Value, function: Value) -> Out {
         self.ts_check_parser(parser)?;
-        self.ts_symbol(function)?;
+        self.check_symbol(function)?;
         let functions = self.ts_parser(parser)?.notifiers;
         if !self.ts_list_values(functions).contains(&function) {
             let functions = self.cons(function, functions);
@@ -256,7 +256,7 @@ impl Leaf<'_> {
     }
     pub(crate) fn ts_remove_notifier(&mut self, parser: Value, function: Value) -> Out {
         self.ts_check_parser(parser)?;
-        self.ts_symbol(function)?;
+        self.check_symbol(function)?;
         let functions: Vec<Value> = self.ts_list_values(self.ts_parser(parser)?.notifiers).into_iter().filter(|&f| f != function).collect();
         let functions = self.list(&functions);
         self.ts_parser_mut(parser).notifiers = functions;

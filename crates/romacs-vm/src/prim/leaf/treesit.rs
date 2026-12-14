@@ -109,13 +109,6 @@ impl Leaf<'_> {
     fn ts_text_value(&mut self, bytes: &[u8]) -> Value {
         self.make_string(bytes.to_vec(), !bytes.is_ascii())
     }
-    fn ts_symbol(&self, v: Value) -> R<()> {
-        if self.kind(v) == Kind::Symbol { Ok(()) } else { Err(Fault::Wrong("symbolp", v)) }
-    }
-    fn ts_value(&mut self, name: &str) -> R<Value> {
-        let symbol = self.intern(name);
-        Ok(self.variable_value(symbol)?.unwrap_or(Value::NIL))
-    }
     fn ts_list_values(&self, mut list: Value) -> Vec<Value> {
         let mut out = Vec::new();
         while let Some((car, cdr)) = self.pair(list) {

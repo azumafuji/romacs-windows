@@ -603,10 +603,6 @@ fn memory_state(values: &[Value]) -> ParseState {
 }
 
 impl Leaf<'_> {
-    fn syntax_var(&mut self, name: &str) -> std::result::Result<Value, Fault> {
-        let symbol = self.intern(name);
-        Ok(self.variable_value(symbol)?.unwrap_or(Value::NIL))
-    }
     /// `forward-comment-function', which replaces `forward-comment' when set.
     pub(crate) fn forward_comment_function(&mut self) -> std::result::Result<Value, Fault> {
         let function = self.vm.forward_comment_function().map_err(Fault::Error)?;
@@ -783,7 +779,7 @@ impl Leaf<'_> {
         if self.syntax_chars_modiff()? != chars_modiff {
             return Err(Fault::Error("internal--syntax-propertize modified the buffer!".into()));
         }
-        let done = self.syntax_var("syntax-propertize--done")?.integer_value().unwrap_or(-1);
+        let done = self.variable_or_nil("syntax-propertize--done")?.integer_value().unwrap_or(-1);
         if done <= charpos && done < arg {
             return Err(Fault::Error("internal--syntax-propertize did not move syntax-propertize--done".into()));
         }

@@ -3,6 +3,9 @@ use super::{Fault, HashSet, Kind, Leaf, Value, data, obarray};
 use crate::prim::Out;
 
 impl Leaf<'_> {
+    pub(super) fn check_symbol(&self, v: Value) -> std::result::Result<(), Fault> {
+        if self.kind(v) == Kind::Symbol { Ok(()) } else { Err(Fault::Wrong("symbolp", v)) }
+    }
     /// V's slot when it is a symbol other than nil and t, or one with
     /// position while `symbols-with-pos-enabled` is set; builds no error.
     #[inline]

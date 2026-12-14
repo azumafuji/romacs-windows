@@ -10,22 +10,22 @@ static LANGUAGES: std::sync::Mutex<Vec<(String, Grammar)>> = std::sync::Mutex::n
 impl Leaf<'_> {
     /// resolve_language_symbol: LANGUAGE through `treesit-language-remap-alist'.
     pub(super) fn ts_remap(&mut self, language: Value) -> R<Value> {
-        let alist = self.ts_value("treesit-language-remap-alist")?;
+        let alist = self.variable_or_nil("treesit-language-remap-alist")?;
         Ok(self.ts_assq(language, alist)?.and_then(|e| self.pair(e)).map_or(language, |(_, to)| to))
     }
     /// BASE's stem under `user-emacs-directory`'s tree-sitter/, expanded.
     fn ts_user_stem(&mut self, base: &[u8]) -> R<Vec<u8>> {
-        let user = self.ts_value("user-emacs-directory")?;
+        let user = self.variable_or_nil("user-emacs-directory")?;
         let mut sub = b"tree-sitter/".to_vec();
         sub.extend_from_slice(base);
         self.ts_expand(&sub, user)
     }
     /// The library and function explicitly named for LANGUAGE.
     fn ts_grammar_override(&mut self, language: Value) -> R<Option<(Vec<u8>, Vec<u8>)>> {
-        let overrides = self.ts_value("treesit-load-name-override-list")?;
+        let overrides = self.variable_or_nil("treesit-load-name-override-list")?;
         for entry in self.ts_list_values(overrides) {
             let Some((lang, rest)) = self.pair(entry) else { return Err(Fault::Wrong("listp", entry)) };
-            self.ts_symbol(lang)?;
+            self.check_symbol(lang)?;
             if lang == language {
                 let items = self.ts_list_values(rest);
                 let library = items.first().copied().unwrap_or(Value::NIL);
@@ -51,7 +51,7 @@ impl Leaf<'_> {
     }
 
     fn ts_open_grammar(&mut self, language: Value, name: &str) -> R<std::result::Result<Grammar, Value>> {
-        let extra = self.ts_value("treesit-extra-load-path")?;
+        let extra = self.variable_or_nil("treesit-extra-load-path")?;
         if extra != Value::NIL && self.pair(extra).is_none() {
             return Err(Fault::Wrong("listp", extra));
         }
@@ -66,7 +66,7 @@ impl Leaf<'_> {
             stems.push(self.ts_expand(&base, dir)?);
         }
         stems.push(self.ts_user_stem(&base)?);
-        let suffixes = self.ts_value("dynamic-library-suffixes")?;
+        let suffixes = self.variable_or_nil("dynamic-library-suffixes")?;
         let suffixes: Vec<Vec<u8>> = self.ts_list_values(suffixes).into_iter().filter_map(|s| self.string_bytes(s).ok()).collect();
         let mut errors = Vec::new();
         let mut opened = native::open_first(&stems, &suffixes, &mut errors);
@@ -127,7 +127,7 @@ impl Leaf<'_> {
     }
 
     pub(crate) fn ts_language_available_p(&mut self, language: Value, detail: Value) -> Out {
-        self.ts_symbol(language)?;
+        self.check_symbol(language)?;
         Ok(match (self.ts_load(language)?, detail == Value::NIL) {
             (Ok(_), true) => Value::TRUE,
             (Ok(_), false) => self.cons(Value::TRUE, Value::NIL),
@@ -136,7 +136,7 @@ impl Leaf<'_> {
         })
     }
     pub(crate) fn ts_language_abi_version(&mut self, language: Value) -> Out {
-        self.ts_symbol(language)?;
+        self.check_symbol(language)?;
         Ok(match self.ts_load(language)? {
             Ok((lang, _)) => fixnum(i64::from(lang.abi_version())),
             Err(_) => Value::NIL,
@@ -156,7 +156,7 @@ impl Leaf<'_> {
         Ok(self.list(&out))
     }
     pub(crate) fn ts_grammar_location(&mut self, language: Value) -> Out {
-        self.ts_symbol(language)?;
+        self.check_symbol(language)?;
         Ok(match self.ts_load(language)? {
             Ok((_, Some(file))) => {
                 // DECODE_FILE of the grammar's file name.

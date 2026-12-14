@@ -43,10 +43,10 @@ impl Leaf<'_> {
         self.coding_init()?;
         self.coding_short(args, 13)?;
         let mut attrs = [Value::NIL; 30];
-        self.coding_symbol(args[0])?;
+        self.check_symbol(args[0])?;
         attrs[0] = args[0];
         attrs[2] = self.coding_character(args[1], true)?;
-        self.coding_symbol(args[2])?;
+        self.check_symbol(args[2])?;
         attrs[3] = args[2];
         let kind_name = self.symbol_name(args[2])?;
         let kind = if args[2] == self.intern(&kind_name) { kind_name.as_str() } else { "" };
@@ -135,9 +135,9 @@ impl Leaf<'_> {
         attrs[6] = args[5];
         self.coding_translation(args[6])?;
         attrs[7] = args[6];
-        self.coding_symbol(args[7])?;
+        self.check_symbol(args[7])?;
         attrs[9] = args[7];
-        self.coding_symbol(args[8])?;
+        self.check_symbol(args[8])?;
         attrs[10] = args[8];
         attrs[11] = self.coding_default_char(args[9])?;
         attrs[12] = if args[10] == Value::NIL { Value::NIL } else { Value::TRUE };
@@ -196,7 +196,7 @@ impl Leaf<'_> {
             });
         }
         attrs[5] = Value::NIL;
-        self.coding_symbol(args[14])?;
+        self.check_symbol(args[14])?;
         let endian = if args[14] == Value::NIL { self.intern("big") } else { args[14] };
         let little = self.intern("little");
         let big = self.intern("big");
