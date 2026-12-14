@@ -21,6 +21,15 @@ impl Leaf<'_> {
         self.vm.list_value(items)
     }
 
+    /// Intern keys as supplied, including the leading colon on keywords.
+    pub(crate) fn plist(&mut self, items: &[(&str, Value)]) -> Value {
+        items.iter().rev().fold(Value::NIL, |tail, (key, value)| {
+            let key = self.intern(key);
+            let tail = self.cons(*value, tail);
+            self.cons(key, tail)
+        })
+    }
+
     pub fn setcar(&mut self, v: Value, value: Value) -> std::result::Result<Value, Fault> {
         self.set_pair(v, value, true)
     }
