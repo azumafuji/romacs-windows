@@ -183,6 +183,14 @@ impl Session {
         }
     }
 
+    /// A frame can arrive before we read the previous navigation's end.
+    fn wait_for_load(&mut self, page: u64, load: u32) {
+        let end = self.until(&format!("page {page} load {load}"), |push| {
+            matches!(push, Push::Event { page: p, load: n, .. } if (*p, *n) == (page, load))
+        });
+        assert!(matches!(end, Push::Event { event: PageEvent::LoadFinished, .. }), "{end:?}");
+    }
+
     /// Pushes until one that FOUND accepts, which is returned.
     fn until(&mut self, what: &str, mut found: impl FnMut(&Push) -> bool) -> Push {
         let deadline = Instant::now() + BOUND;
@@ -304,7 +312,7 @@ fn a_page_opens_answers_navigates_and_closes() {
     let first = fixture(&dir, "first.html", "First fixture");
     session.send(&Request::Open { page: 1, url: first, viewport: viewport(), hidden: false, load: 1 });
     session.until("the first title", |push| matches!(push, Push::State { page: 1, state: PageState { title, .. } } if title == "First fixture"));
-    session.until("the first load", |push| matches!(push, Push::Event { page: 1, event: PageEvent::LoadFinished, load: 1, .. }));
+    session.wait_for_load(1, 1);
 
     session.send(&Request::Call { page: 1, request: 41, method: "Runtime.evaluate".into(), params: r#"{"expression":"1+1","returnByValue":true}"#.into() });
     let Push::Reply { ok, result, .. } = session.until("the reply", |push| matches!(push, Push::Reply { request: 41, .. })) else { unreachable!() };
@@ -483,6 +491,7 @@ fn a_framed_page_paints_at_its_rate_only_while_it_changes_and_shows() {
     let (mut child, mut session, display) = framed(&dir, &runtime, &gpu, None);
     let moving = animation(&dir);
     session.send(&Request::Open { page: 1, url: moving.clone(), viewport: viewport(), hidden: false, load: 1 });
+    session.wait_for_load(1, 1);
     display.after(0);
     let rate = f64::from(display.over(Duration::from_secs(5))) / 5.0;
     println!("animated: {rate:.2} paints/s at 120");
@@ -490,13 +499,14 @@ fn a_framed_page_paints_at_its_rate_only_while_it_changes_and_shows() {
     display.check(&gpu.1);
 
     session.send(&Request::Navigate { page: 1, url: fixture(&dir, "still.html", "Still"), load: 2 });
-    session.until("the still load", |push| matches!(push, Push::Event { page: 1, event: PageEvent::LoadFinished, .. }));
+    session.wait_for_load(1, 2);
     std::thread::sleep(Duration::from_secs(1));
     let still = display.over(Duration::from_secs(5));
     println!("still: {still} paints over 5 s");
     assert_eq!(still, 0);
 
     session.send(&Request::Navigate { page: 1, url: moving, load: 3 });
+    session.wait_for_load(1, 3);
     display.after(display.count());
     session.send(&Request::Hidden { page: 1, hidden: true });
     std::thread::sleep(Duration::from_millis(500));
@@ -618,7 +628,7 @@ fn text_commits_into_password_and_text_inputs() {
     std::fs::write(&path, html).expect("fixture");
     let url = format!("file://{}", path.display());
     session.send(&Request::Open { page: 1, url, viewport: viewport(), hidden: false, load: 1 });
-    session.until("inputs loaded", |push| matches!(push, Push::Event { page: 1, event: PageEvent::LoadFinished, load: 1, .. }));
+    session.wait_for_load(1, 1);
 
     let mut req = 10u64;
     let mut expect_text = |session: &mut Session, setup: &str, blur_host: bool, text: &str, read: &str| {
@@ -701,7 +711,7 @@ fn close_during_bootstrap_keeps_helper_alive() {
         session.until("Closed", |push| matches!(push, Push::Closed { page: p, .. } if *p == page));
     }
     session.send(&Request::Open { page: 1, url: "about:blank".into(), viewport: viewport(), hidden: false, load: 1 });
-    session.until("blank loaded", |push| matches!(push, Push::Event { page: 1, event: PageEvent::LoadFinished, load: 1, .. }));
+    session.wait_for_load(1, 1);
     assert_eq!(session.evaluate(10, "1+1"), Some(serde_json::json!(2)));
     session.send(&Request::Close { page: 1 });
     session.until("Closed", |push| matches!(push, Push::Closed { page: 1, .. }));
@@ -723,7 +733,7 @@ fn reload_stop_and_history_during_bootstrap() {
     // B2: Open(load=1) -> immediate Go(Reload, load=2) must settle serial 2.
     session.send(&Request::Open { page: 1, url: url.clone(), viewport: viewport(), hidden: false, load: 1 });
     session.send(&Request::Go { page: 1, go: Go::Reload, load: 2 });
-    session.until("reload settled", |push| matches!(push, Push::Event { page: 1, event: PageEvent::LoadFinished, load: 2, .. }));
+    session.wait_for_load(1, 2);
 
     // B3: Fresh HTTP open has exactly 1 navigation history entry (no about:blank) and can_go_back == false.
     session.send(&Request::Call { page: 1, request: 20, method: "Page.getNavigationHistory".into(), params: "{}".into() });
@@ -748,7 +758,7 @@ fn reload_stop_and_history_during_bootstrap() {
 
     // Direct about:blank open still settles serial 1 cleanly.
     session.send(&Request::Open { page: 3, url: "about:blank".into(), viewport: viewport(), hidden: false, load: 1 });
-    session.until("blank settled", |push| matches!(push, Push::Event { page: 3, event: PageEvent::LoadFinished, load: 1, .. }));
+    session.wait_for_load(3, 1);
     session.send(&Request::Close { page: 3 });
     session.until("Closed 3", |push| matches!(push, Push::Closed { page: 3, .. }));
 
@@ -770,7 +780,7 @@ fn page_with(dir: &Path, runtime: &Runtime, body: &str) -> (Child, Session) {
     let path = dir.join("page.html");
     std::fs::write(&path, format!("<!doctype html><title>Asks</title>{body}")).expect("fixture");
     session.send(&Request::Open { page: 1, url: format!("file://{}", path.display()), viewport: viewport(), hidden: false, load: 1 });
-    session.until("the page", |push| matches!(push, Push::Event { page: 1, event: PageEvent::LoadFinished, load: 1, .. }));
+    session.wait_for_load(1, 1);
     (child, session)
 }
 
@@ -858,7 +868,7 @@ fn moving_on_drops_the_pages_dialogs() {
     let next = fixture(&dir, "next.html", "Next");
     session.send(&Request::Navigate { page: 1, url: next, load: 2 });
     session.until("the dialog gone", |push| matches!(push, Push::PromptGone { page: 1, prompt: p } if *p == prompt));
-    session.until("the next page", |push| matches!(push, Push::Event { page: 1, event: PageEvent::LoadFinished, load: 2, .. }));
+    session.wait_for_load(1, 2);
     assert_eq!(session.evaluate(12, "document.title"), Some(serde_json::json!("Next")));
     shut(child, session);
 }
@@ -997,7 +1007,7 @@ fn moving_on_drops_a_credentials_question() {
     let next = fixture(&dir, "next.html", "Next");
     session.send(&Request::Navigate { page: 1, url: next, load: 3 });
     session.until("the question gone", |push| matches!(push, Push::PromptGone { page: 1, prompt: p } if *p == prompt));
-    session.until("the next page", |push| matches!(push, Push::Event { page: 1, event: PageEvent::LoadFinished, load: 3, .. }));
+    session.wait_for_load(1, 3);
     assert_eq!(session.evaluate(12, "document.title"), Some(serde_json::json!("Next")));
     stop.store(true, Ordering::Release);
     shut(child, session);
@@ -1012,7 +1022,7 @@ fn media_access_is_the_sessions_to_give() {
     let (url, stop) = http_serve(|_| http_response("200 OK", "Content-Type: text/html\r\n", "<!doctype html><title>Media</title>"));
     let (child, mut session) = page_with(&dir, &runtime, "<p>media");
     session.send(&Request::Navigate { page: 1, url, load: 2 });
-    session.until("the served page", |push| matches!(push, Push::Event { page: 1, event: PageEvent::LoadFinished, load: 2, .. }));
+    session.wait_for_load(1, 2);
     let ask = "navigator.mediaDevices.getUserMedia({audio: true}).then(() => document.title = 'granted', e => document.title = e.name); true";
     for (request, ok) in [(11, false), (12, true)] {
         evaluate_call(&mut session, request, ask);
@@ -1064,7 +1074,7 @@ fn window_open_makes_a_linked_page_that_closes_itself() {
     let opened = session.until("the popup", |push| matches!(push, Push::PopupOpened { .. }));
     assert_eq!(opened, Push::PopupOpened { opener: 1, page: POPUP, url: url.clone(), disposition: PopupDisposition::Popup });
     assert_eq!(value_of(&mut session, 11), serde_json::json!(true));
-    session.until("its load", |push| matches!(push, Push::Event { page: POPUP, event: PageEvent::LoadFinished, load: 1, .. }));
+    session.wait_for_load(POPUP, 1);
     let deadline = Instant::now() + BOUND;
     while session.evaluate(12, "window.got.join()") != Some(serde_json::json!("oauth-ok")) {
         assert!(Instant::now() < deadline, "the opener never got the popup's message");
@@ -1099,7 +1109,7 @@ fn a_blank_target_link_opens_a_page_at_its_url() {
     let opened = session.until("the new page", |push| matches!(push, Push::PopupOpened { .. }));
     assert_eq!(opened, Push::PopupOpened { opener: 1, page: POPUP, url: next.clone(), disposition: PopupDisposition::ForegroundTab });
     session.until("its title", |push| matches!(push, Push::State { page: POPUP, state: PageState { title, .. } } if title == "Next"));
-    session.until("its load", |push| matches!(push, Push::Event { page: POPUP, event: PageEvent::LoadFinished, load: 1, .. }));
+    session.wait_for_load(POPUP, 1);
     session.send(&Request::Resize { page: POPUP, viewport: Viewport { width: 640, height: 480, scale: 1.0 } });
     evaluate_on(&mut session, POPUP, 12, "innerWidth");
     assert_eq!(value_of(&mut session, 12), serde_json::json!(640), "it takes its own size");
@@ -1130,7 +1140,7 @@ fn a_popup_asks_and_blocks_as_any_page() {
     let (child, mut session) = spawn(&staged, &dir.join("profile"));
     session.until("Ready", |push| matches!(push, Push::Ready { .. }));
     session.send(&Request::Open { page: 1, url: base.clone(), viewport: viewport(), hidden: false, load: 1 });
-    session.until("the opener", |push| matches!(push, Push::Event { page: 1, event: PageEvent::LoadFinished, load: 1, .. }));
+    session.wait_for_load(1, 1);
     let rules = serde_json::json!({ "enabled": true, "rulesText": "/ads/x.js" }).to_string();
     session.send(&Request::Call { page: 1, request: 10, method: "Romacs.adblock.configure".into(), params: rules });
     let Push::Reply { ok, result, .. } = session.until("the rules", |push| matches!(push, Push::Reply { request: 10, .. })) else { unreachable!() };
@@ -1160,10 +1170,10 @@ fn a_framed_popup_paints_once_shown() {
     let (child, mut session, display) = framed(&dir, &runtime, &gpu, None);
     let still = fixture(&dir, "still.html", "Still");
     session.send(&Request::Open { page: 1, url: still.clone(), viewport: viewport(), hidden: false, load: 1 });
-    session.until("the opener", |push| matches!(push, Push::Event { page: 1, event: PageEvent::LoadFinished, load: 1, .. }));
+    session.wait_for_load(1, 1);
     evaluate_call(&mut session, 11, &format!("open({}, 'p', 'width=300,height=200') !== null", serde_json::json!(still)));
     session.until("the popup", |push| matches!(push, Push::PopupOpened { page: POPUP, .. }));
-    session.until("its load", |push| matches!(push, Push::Event { page: POPUP, event: PageEvent::LoadFinished, load: 1, .. }));
+    session.wait_for_load(POPUP, 1);
     std::thread::sleep(Duration::from_millis(500));
     let popup_paints = || display.paints.lock().expect("paints").iter().filter(|(_, paint)| paint.page == POPUP).count();
     let before = popup_paints();
@@ -1189,7 +1199,7 @@ fn an_empty_popup_takes_the_location_its_opener_sets() {
     assert!(matches!(&opened, Push::PopupOpened { opener: 1, page: POPUP, url, .. } if url.is_empty() || url == "about:blank"), "{opened:?}");
     // Its blank document is its first load; the location the opener sets
     // is the page's own navigation, as a link it follows would be.
-    session.until("its blank load", |push| matches!(push, Push::Event { page: POPUP, event: PageEvent::LoadFinished, load: 1, .. }));
+    session.wait_for_load(POPUP, 1);
     session.until("the location set", |push| matches!(push, Push::State { page: POPUP, state: PageState { url, title, .. } } if *url == next && title == "Next"));
     session.until("its end", |push| matches!(push, Push::Event { page: POPUP, event: PageEvent::LoadFinished, .. }));
     shut(child, session);
@@ -1207,7 +1217,7 @@ fn fedcm_is_disabled_on_windowless_pages() {
     let (child, mut session) = spawn(&staged, &dir.join("profile"));
     session.until("Ready", |push| matches!(push, Push::Ready { .. }));
     session.send(&Request::Open { page: 1, url, viewport: viewport(), hidden: false, load: 1 });
-    session.until("loaded", |push| matches!(push, Push::Event { page: 1, event: PageEvent::LoadFinished, load: 1, .. }));
+    session.wait_for_load(1, 1);
     assert_eq!(
         session.evaluate(11, "isSecureContext && typeof window.IdentityCredential === 'undefined'"),
         Some(serde_json::json!(true)),
