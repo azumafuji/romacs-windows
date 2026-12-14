@@ -11,9 +11,7 @@ fn assert_color_eq(actual: &Color, expected: &Color) {
             && (actual.g - expected.g).abs() < 1e-5
             && (actual.b - expected.b).abs() < 1e-5
             && (actual.a - expected.a).abs() < 1e-5,
-        "Colors differ: actual {:?} vs expected {:?}",
-        actual,
-        expected,
+        "Colors differ: actual {actual:?} vs expected {expected:?}",
     );
 }
 
@@ -106,7 +104,7 @@ fn add_char_appends_char_glyph() {
             assert!(!buf.glyph_list()[0].row_role().unwrap().is_chrome());
             assert!(composed.is_none());
         }
-        other => panic!("Expected Char glyph, got {:?}", other),
+        other => panic!("Expected Char glyph, got {other:?}"),
     }
 }
 
@@ -227,7 +225,7 @@ fn add_char_resolves_its_face_from_the_table() {
             assert_eq!(rf.overline_color, Some(Color::BLUE));
             assert!(buf.glyph_list()[0].row_role().unwrap().is_chrome());
         }
-        other => panic!("Expected Char glyph, got {:?}", other),
+        other => panic!("Expected Char glyph, got {other:?}"),
     }
 }
 
@@ -295,7 +293,7 @@ fn add_composed_char_stores_text_and_base() {
             assert_eq!(&**composed.as_ref().unwrap(), composed_text);
             assert_eq!(Px(*width), Px(24.0));
         }
-        other => panic!("Expected Char glyph, got {:?}", other),
+        other => panic!("Expected Char glyph, got {other:?}"),
     }
 }
 
@@ -331,7 +329,7 @@ fn add_composed_char_uses_its_face_and_edges() {
             assert_color_eq(&rf.fg, &fg);
             assert_eq!(rf.bg, Color::TRANSPARENT);
         }
-        other => panic!("Expected Char glyph, got {:?}", other),
+        other => panic!("Expected Char glyph, got {other:?}"),
     }
 }
 
@@ -417,8 +415,7 @@ fn add_cursor_all_styles() {
     for (i, expected_style) in expected.iter().enumerate() {
         assert_eq!(
             buf.window_cursors[i].style, *expected_style,
-            "Cursor {} has wrong style",
-            i
+            "Cursor {i} has wrong style"
         );
     }
 }
@@ -469,7 +466,7 @@ fn add_stretch_appends_stretch_glyph() {
             assert_eq!(*face_id, FaceId::new(5));
             assert!(!buf.glyph_list()[0].row_role().unwrap().is_chrome());
         }
-        other => panic!("Expected Stretch glyph, got {:?}", other),
+        other => panic!("Expected Stretch glyph, got {other:?}"),
     }
 }
 
@@ -722,7 +719,7 @@ fn add_background_adds_glyph() {
             assert_eq!(*bounds, Rect::new(10.0, 20.0, 780.0, 560.0));
             assert_color_eq(color, &bg);
         }
-        other => panic!("Expected Background glyph, got {:?}", other),
+        other => panic!("Expected Background glyph, got {other:?}"),
     }
 }
 
@@ -753,7 +750,7 @@ fn add_border_appends_border_glyph() {
             assert_eq!(Px(*height), Px(600.0));
             assert_color_eq(color, &border_color);
         }
-        other => panic!("Expected Border glyph, got {:?}", other),
+        other => panic!("Expected Border glyph, got {other:?}"),
     }
 }
 
@@ -802,7 +799,7 @@ fn add_image_appends_image_glyph() {
             assert_eq!(Px(*width), Px(320.0));
             assert_eq!(Px(*height), Px(240.0));
         }
-        other => panic!("Expected Image glyph, got {:?}", other),
+        other => panic!("Expected Image glyph, got {other:?}"),
     }
 }
 
