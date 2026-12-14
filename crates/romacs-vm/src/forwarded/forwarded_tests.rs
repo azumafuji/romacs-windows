@@ -40,7 +40,7 @@ fn per_buffer_resets_and_visits_use_the_declared_places() {
     assert_eq!(per_buffer::VISIT_PLACES.map(name), [
         "buffer-file-name", "buffer-file-truename", "buffer-read-only", "buffer-file-format",
     ]);
-    assert_eq!(ALWAYS_LOCAL.len(), store.buffer_vars.len());
+    assert_eq!(per_buffer::ALWAYS_LOCAL.len(), store.buffer_vars.len());
 }
 
 fn garbage(vm: &mut Vm) {
@@ -50,6 +50,60 @@ fn garbage(vm: &mut Vm) {
 fn fwd(vm: &mut Vm, name: &str) -> Fwd {
     let slot = vm.slot(name);
     vm.forwarding(slot).expect("a built-in variable")
+}
+
+#[test]
+fn gc_elapsed_rounds_nanoseconds_before_converting_to_seconds() -> Result<()> {
+    let mut vm = Vm::new();
+    let elapsed = fwd(&mut vm, "gc-elapsed");
+    vm.count_collection((1_u64 << 53) + 3);
+    assert_eq!(vm.forwarded.object(elapsed), Value::UNBOUND);
+    let value = vm.forwarded_value(elapsed)?;
+    let seconds = 9_007_199_254_740_996_f64 / 1e9;
+    assert!(matches!(vm.object_if(value), Some(data::Object::Float(f)) if f.to_bits() == seconds.to_bits()));
+    assert_eq!(vm.forwarded_value(elapsed)?, value);
+
+    vm.gc.collection_log.explicit = true;
+    vm.reset_collection_counters();
+    assert_eq!(vm.forwarded.integer("gcs-done"), 0);
+    assert_eq!(vm.forwarded.object(elapsed), Value::UNBOUND);
+    assert_eq!(vm.gc.stats.elapsed_ns, 0);
+    assert!(!vm.gc.collection_log.explicit);
+    Ok(())
+}
+
+#[test]
+fn collection_factor_can_exceed_the_exact_float_range() -> Result<()> {
+    let mut vm = Vm::new();
+    vm.set_gc_stress(0);
+    vm.install_lisp_prelude()?;
+    let result = vm.eval_source_raw("(let* ((zero (garbage-collect-maybe 0))
+                                          (pair (cons 1 2))
+                                          (large (garbage-collect-maybe 9007199254740993)))
+                                     (list zero large pair))")?;
+    assert_eq!(vm.display(result)?, "(nil t (1 . 2))");
+    Ok(())
+}
+
+#[test]
+fn fraction_predicate_distinguishes_range_and_type_errors() -> Result<()> {
+    let mut vm = Vm::new();
+    for n in [0, 1] {
+        assert!(vm.check_fraction(Value::integer(n)?).is_ok());
+    }
+    for n in [-1, 2, Value::MAX_FIXNUM] {
+        assert!(matches!(vm.check_fraction(Value::integer(n)?), Err(Fault::Error(_))));
+    }
+    for n in [-0.0, 0.5, 1.0] {
+        let value = vm.allocate_object(data::Object::Float(n));
+        assert!(vm.check_fraction(value).is_ok());
+    }
+    for n in [f64::NAN, -f64::EPSILON, 1.0 + f64::EPSILON] {
+        let value = vm.allocate_object(data::Object::Float(n));
+        assert!(matches!(vm.check_fraction(value), Err(Fault::Error(_))));
+    }
+    assert!(matches!(vm.check_fraction(Value::TRUE), Err(Fault::Wrong("numberp", Value::TRUE))));
+    Ok(())
 }
 
 /// The Value stored for minibuffer-local-map is an index into the cons

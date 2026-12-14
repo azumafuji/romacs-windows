@@ -1,5 +1,6 @@
 //! Explicit collection is an engine request, never a collecting leaf.
 use super::{Fault, Step, Value};
+use crate::numbers::bignum_ops::NumRef;
 
 defsubr! { name = "garbage-collect", gnu = "alloc.c:6030", effect = Global,
 fn garbage_collect(_cx) -> Step {
@@ -28,7 +29,7 @@ defsubr! { name = "garbage-collect-maybe", gnu = "alloc.c:6110", effect = Global
 fn garbage_collect_maybe(cx, factor: Value) -> Next {
     let factor = factor.integer_value().filter(|n| *n >= 0).ok_or_else(|| Fault::Wrong("wholenump", factor))?;
     let (allocated, budget) = cx.collection_budget();
-    if factor >= 1 && allocated > budget / factor as f64 {
+    if factor >= 1 && allocated > budget / NumRef::Fix(factor).to_f64() {
         // The collector itself, as GNU calls it: no advice or redefinition.
         let collect = crate::prim::subr_named("garbage-collect").expect("garbage-collect subr");
         return Ok(Step::Call { f: collect, args: vec![], then: super::RETURN_TRUE, saved: vec![] });

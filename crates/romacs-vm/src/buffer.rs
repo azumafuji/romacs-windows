@@ -391,7 +391,7 @@ impl Vm {
         if let Some(b) = self.per_buffer(index) {
             slots.extend(b.locals().iter().filter_map(|(symbol, _)| symbol.index_if(7).map(|i| i - 1)));
             slots.extend(b.set_indices()
-                .filter(|&i| !self.per_buffer_always_local(i))
+                .filter(|&i| !crate::forwarded::PerBuffer::always_local(i))
                 .filter_map(|i| self.per_buffer_slot(usize::from(i))));
         }
         slots.sort_unstable();

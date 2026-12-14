@@ -77,6 +77,11 @@ pub(crate) fn always_local_names() -> &'static [&'static str] {
 }
 
 impl PerBuffer {
+    /// Whether GNU's `PER_BUFFER_VALUE_P` holds for I in every buffer.
+    #[inline]
+    pub(crate) fn always_local(i: u16) -> bool {
+        ALWAYS_LOCAL[usize::from(i)]
+    }
     /// How many per-buffer variables it has a slot for, each at its
     /// forwarded place (`Fwd::Buffer`).
     pub(crate) fn slots(&self) -> usize {
