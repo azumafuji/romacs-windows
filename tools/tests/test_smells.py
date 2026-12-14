@@ -79,6 +79,7 @@ def span(file='src/lib.rs', line=1, called_from=None):
 
 
 FINISHED = json.dumps({'reason': 'build-finished', 'success': True})
+PEDANTIC = {'clippy::doc_markdown', 'clippy::float_cmp'}
 
 
 class VmReplacementTest(unittest.TestCase):
@@ -226,7 +227,7 @@ def now(allows=2, todos=1, long_files=1, long_file_sizes=None, lint=3, root=('cr
 
 
 def rises(base, tree):
-    return smells.rises(smells.summary(base), smells.summary(tree))
+    return smells.rises(smells.summary(base), smells.summary(tree), PEDANTIC)
 
 
 class RatchetTest(unittest.TestCase):
@@ -271,9 +272,17 @@ class RatchetTest(unittest.TestCase):
 
     def test_a_new_lint_is_a_rise_from_zero(self):
         tree = now()
-        tree['lints']['clippy::new_lint'] = 1
+        tree['lints'] = Counter({'clippy::float_cmp': 1})
         (problem,) = rises(now(), tree)
-        self.assertTrue(problem.startswith('lint clippy::new_lint: 1, above the 0 of its merge-base'))
+        self.assertTrue(problem.startswith('lint clippy::float_cmp: 1, above the 0 of its merge-base'))
+
+    def test_a_drop_in_default_warnings_still_requires_zero(self):
+        base, tree = now(), now()
+        base['lints']['dead_code'] = 2
+        tree['lints']['dead_code'] = 1
+        self.assertEqual([problem.split(';')[0] for problem in rises(base, tree)],
+                         ['lint dead_code: 1, none allowed (2 at the merge-base)'])
+        self.assertEqual(rises(base, now()), [])
 
     def test_moving_a_smell_between_crates_is_no_rise(self):
         self.assertEqual(rises(now(), now(crate='b')), [])
@@ -463,6 +472,10 @@ class ClippyTreeTest(unittest.TestCase):
             smells.run_clippy(checkout)
         tree = smells.clippy_tree(self.base, checkout)
         self.assertEqual((tree / smells.OWNER).read_text(), str(checkout.resolve()))
+        run.assert_called_once()
+        self.assertEqual(run.call_args.args[0], ('cargo', 'clippy', '--locked', '--offline', '--workspace',
+                                                 '--all-targets', '--message-format=json', '--',
+                                                 '-W', 'clippy::pedantic', '--cap-lints', 'warn'))
         self.assertEqual(run.call_args.kwargs['env']['CARGO_TARGET_DIR'], str(tree))
 
 
@@ -476,7 +489,7 @@ class BaseCountsTest(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.repo)
         self.addCleanup(shutil.rmtree, self.cache)
         self.measured = []
-        for name, value in (('measure', self.measure), ('counting', lambda: self.how),
+        for name, value in (('measure', self.measure), ('counting', lambda root: (self.how, PEDANTIC)),
                             ('cache_dir', lambda: Path(self.cache))):
             patch = mock.patch.object(smells, name, value)
             patch.start()
@@ -592,6 +605,16 @@ class TwoLanesTest(unittest.TestCase):
     the merge passes; an undeclared one fails. Measured for real, Clippy aside."""
 
     LIB = 'pub fn a() {}\n'
+    LEVELS = 'clippy::doc-markdown allow\nclippy::float-cmp allow\nclippy::single-range-in-vec-init warn\n'
+    GROUP = '    clippy::pedantic   clippy::doc-markdown, clippy::float-cmp\n'
+
+    def metadata(self, command, *, cwd, text=False):
+        self.assertEqual(Path(cwd), self.repo)
+        if text:
+            self.assertEqual(command, ['clippy-driver', '-W', 'help'])
+            return self.LEVELS + self.GROUP
+        self.assertIn(command, (['cargo', 'clippy', '-V'], ['clippy-driver', '-V']))
+        return b'clippy 1'
 
     def setUp(self):
         self.repo = Path(tempfile.mkdtemp())
@@ -601,7 +624,7 @@ class TwoLanesTest(unittest.TestCase):
         finished = [json.dumps({'reason': 'build-finished', 'success': True})]
         for patch in (mock.patch.dict(os.environ, {'ROMACS_SMELLS_CACHE': self.cache}),
                       mock.patch.object(smells, 'run_clippy', lambda root: finished),
-                      mock.patch.object(smells, 'counting', lambda: 'one way')):
+                      mock.patch.object(subprocess, 'check_output', side_effect=self.metadata)):
             patch.start()
             self.addCleanup(patch.stop)
         self.write('Cargo.toml', '[workspace]\nmembers = ["crates/romacs-vm"]\n')
@@ -625,12 +648,45 @@ class TwoLanesTest(unittest.TestCase):
         self.git('add', '-A')
         self.git('commit', '-q', '-m', message)
 
-    def check(self):
+    def check(self, *flags):
         """(check's status, its problems)."""
-        with mock.patch.object(sys, 'argv', ['smells.py', 'check', '--root', str(self.repo), '--base', 'trunk']), \
+        args = ['smells.py', 'check', '--root', str(self.repo), '--base', 'trunk', *flags]
+        with mock.patch.object(sys, 'argv', args), \
                 contextlib.redirect_stderr(io.StringIO()) as said:
             status = smells.main()
         return status, [line for line in said.getvalue().splitlines() if 'measuring the merge-base' not in line]
+
+    def test_only_pedantic_warnings_can_survive_at_the_merge_base(self):
+        manifest = str(self.repo / 'crates/romacs-vm/Cargo.toml')
+        strict = ['clippy::new_lint', 'clippy::single_range_in_vec_init', 'dead_code']
+        warnings = [message(manifest, code) for code in [*strict, 'clippy::doc_markdown']]
+        lines = [*warnings, *warnings, FINISHED]
+        supplied = Path(self.cache) / 'clippy.json'
+        supplied.write_text('\n'.join(lines))
+        with mock.patch.object(smells, 'run_clippy', return_value=lines) as run:
+            for flags in ([], ['--clippy-json', str(supplied)]):
+                with self.subTest(flags=flags):
+                    status, problems = self.check(*flags)
+                    self.assertEqual(status, 1, problems)
+                    self.assertEqual([problem.split(';')[0] for problem in problems], [
+                        f'smells: lint {code}: 1, none allowed (1 at the merge-base)' for code in strict])
+            run.assert_called_once_with(str(self.repo))
+
+    def test_check_refuses_an_absent_or_mismatched_driver(self):
+        for driver, why in ((FileNotFoundError('missing clippy-driver'), 'missing clippy-driver'),
+                            (b'clippy 2', 'same version')):
+            with self.subTest(driver=driver), mock.patch.object(subprocess, 'check_output',
+                                                                side_effect=[b'clippy 1', driver]):
+                status, problems = self.check()
+                self.assertEqual(status, 1)
+                self.assertIn(why, problems[0])
+
+    def test_pedantic_group_requires_known_default_allow_lints(self):
+        self.assertEqual(smells.pedantic_lints(self.LEVELS + self.GROUP), PEDANTIC)
+        for group in ('', self.GROUP * 2, 'clippy::pedantic  clippy::missing',
+                      'clippy::pedantic  clippy::doc-markdown,', 'clippy::pedantic clippy::single-range-in-vec-init'):
+            with self.subTest(group=group), self.assertRaisesRegex(ValueError, 'clippy::pedantic'):
+                smells.pedantic_lints(self.LEVELS + group)
 
     def lane(self, name, path, text):
         self.git('checkout', '-q', '-b', name, 'trunk')
