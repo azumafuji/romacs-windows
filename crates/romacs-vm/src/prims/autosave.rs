@@ -34,7 +34,7 @@ fn keyboard_installed(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
 }
 
 fn half_installed(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
-    Ok(Step::Call { f: cx.intern("romacs--do-auto-save"), args: saved.to_vec(), then: super::fileio::returned, saved: vec![] })
+    Ok(Step::Call { f: cx.intern("romacs--do-auto-save"), args: saved.to_vec(), then: super::RETURNED, saved: vec![] })
 }
 
 // Internal: fileio.c auto_save_1 for the current buffer. The auto-save file
@@ -68,7 +68,7 @@ fn write_auto_save(cx: &mut Leaf<'_>, bits: Value, _: &[Value]) -> Next {
     let name = cx.variable_or_nil("buffer-auto-save-file-name")?;
     let visit = if cx.variable_or_nil("auto-save-visited-file-name")? == Value::NIL { cx.intern("lambda") } else { Value::TRUE };
     let args = vec![Value::NIL, Value::NIL, name, Value::NIL, visit, Value::NIL, Value::NIL];
-    Ok(Step::Call { f: cx.intern("write-region"), args, then: super::fileio::returned, saved: vec![] })
+    Ok(Step::Call { f: cx.intern("write-region"), args, then: super::RETURNED, saved: vec![] })
 }
 
 // Internal: do_auto_save_unwind's `auto_saving = 0'.

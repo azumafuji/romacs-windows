@@ -35,7 +35,7 @@ fn message(cx, format_string: Value; rest args) -> Next {
         // the installed Lisp half can have left one.
         let end_line = cx.intern("romacs--message-log-end-line");
         if cx.symbol_function(end_line)? != Value::NIL {
-            return Ok(Step::Call { f: end_line, args: vec![], then: value, saved: vec![format_string] });
+            return Ok(Step::Call { f: end_line, args: vec![], then: super::RETURN_SAVED, saved: vec![format_string] });
         }
         return Ok(Step::Done(format_string));
     }
@@ -69,7 +69,7 @@ pub(super) fn log_printed(cx: &mut Leaf<'_>, text: Value, extended: bool, result
 }
 
 fn printed(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
-    Ok(Step::Call { f: cx.intern(DOLOG), args: vec![saved[0], saved[1]], then: value, saved: vec![saved[2]] })
+    Ok(Step::Call { f: cx.intern(DOLOG), args: vec![saved[0], saved[1]], then: super::RETURN_SAVED, saved: vec![saved[2]] })
 }
 
 // Called with the log buffer current and undo disabled by message.el.
@@ -79,8 +79,6 @@ fn message_log_append(cx, text: Value, part: Value, limit: Value) {
     cx.append_message_log(text, part != Value::NIL, max)?;
     Ok(Value::NIL)
 }}
-
-fn value(_: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next { Ok(Step::Done(saved[0])) }
 
 /// `message_dolog` logs nothing while `message-log-max` is nil.
 fn logging(cx: &mut Leaf<'_>) -> std::result::Result<bool, Fault> {

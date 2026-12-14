@@ -22,7 +22,7 @@ fn other_window(cx, count: Value; optional all_frames: Value, interactive: Value
         let key = cx.known_symbol(Known::OtherWindow);
         let function = cx.windows().parameter(original, key)?;
         if super::vars::function_p(cx, function)? {
-            return Ok(Step::Call { f: function, args: vec![count, all_frames], then: answered, saved: vec![] });
+            return Ok(Step::Call { f: function, args: vec![count, all_frames], then: super::RETURNED, saved: vec![] });
         }
     }
     let mut count = count.integer_value().ok_or_else(|| Fault::Wrong("fixnump", count))?;
@@ -49,8 +49,6 @@ fn other_window(cx, count: Value; optional all_frames: Value, interactive: Value
     }
     super::window::select(cx, window, false, Some(Value::NIL))
 }}
-
-fn answered(_: &mut Leaf<'_>, value: Value, _: &[Value]) -> Next { Ok(Step::Done(value)) }
 
 fn messaged(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
     super::window::select(cx, saved[0], false, Some(Value::NIL))

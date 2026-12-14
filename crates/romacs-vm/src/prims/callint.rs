@@ -90,7 +90,7 @@ pub(super) fn prefix_numeric(cx: &mut Leaf<'_>, raw: Value) -> Value {
 // Keep the call visible to Lisp (ledger/divergences VM2-CALLINT1).
 defsubr! { name = "funcall-interactively", gnu = "callint.c:239", effect = Global,
 fn funcall_interactively(cx, function: Value; rest args) -> Step {
-    Step::Call { f: function, args: args.to_vec(), then: super::returned, saved: vec![] }
+    Step::Call { f: function, args: args.to_vec(), then: super::RETURNED, saved: vec![] }
 }}
 
 // ---------------------------------------------------------------------------
@@ -141,7 +141,7 @@ fn form_of(cx: &mut Leaf<'_>, cmd: Value) -> Next {
         Kind::Closure => match cx.interactive_spec(fun) {
             Some((spec, _)) => Ok(Step::Done(cx.list(&[interactive, spec]))),
             None if oclosure_p(cx, fun) =>
-                Ok(Step::Call { f: cx.intern("oclosure-interactive-form"), args: vec![fun], then: super::returned, saved: vec![] }),
+                Ok(Step::Call { f: cx.intern("oclosure-interactive-form"), args: vec![fun], then: super::RETURNED, saved: vec![] }),
             None => Ok(Step::Done(Value::NIL)) },
         Kind::Cons => {
             let head = cx.pair(fun).expect("cons").0;
@@ -449,7 +449,7 @@ fn run_command(cx: &mut Leaf<'_>, saved: &[Value]) -> Next {
     }
     args[1..].reverse();
     let f = cx.known_symbol(Known::FuncallInteractively);
-    Ok(Step::Call { f, args, then: super::returned, saved: vec![] })
+    Ok(Step::Call { f, args, then: super::RETURNED, saved: vec![] })
 }
 
 /// The spec's codes: a subr's own spec in place (`plain_subr_spec`), else

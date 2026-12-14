@@ -18,11 +18,7 @@ fn compose_text(cx: &mut Leaf<'_>, from: i64, to: i64, components: Value, functi
     let head = cx.cons(length, components);
     let prop = cx.cons(head, function);
     let args = vec![Value::integer(from).unwrap(), Value::integer(to).unwrap(), cx.intern("composition"), prop, object];
-    Ok(Step::Call { f: cx.intern("put-text-property"), args, then: composed, saved: vec![result] })
-}
-
-fn composed(_: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
-    Ok(Step::Done(saved[0]))
+    Ok(Step::Call { f: cx.intern("put-text-property"), args, then: super::RETURN_SAVED, saved: vec![result] })
 }
 
 defsubr! { name = "compose-region-internal", gnu = "composite.c:2009", effect = Global,

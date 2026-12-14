@@ -84,7 +84,7 @@ fn attributes_expanded(cx: &mut Leaf<'_>, expanded: Value, saved: &[Value]) -> N
         }
         let mut args = vec![operation, expanded];
         if id_format != Value::NIL { args.push(id_format); }
-        return Ok(Step::Call { f: handler, args, then: super::returned, saved: vec![] });
+        return Ok(Step::Call { f: handler, args, then: super::RETURNED, saved: vec![] });
     }
     Ok(Step::Done(native_attributes(cx, &path, id_format)?))
 }
@@ -131,7 +131,7 @@ fn symlink_expanded(cx: &mut Leaf<'_>, filename: Value, _: &[Value]) -> Next {
     let operation = cx.intern("file-symlink-p");
     let handler = super::fileio::find_file_name_handler(cx, filename, operation)?;
     if handler != Value::NIL {
-        return Ok(Step::Call { f: handler, args: vec![operation, filename], then: super::returned, saved: vec![] });
+        return Ok(Step::Call { f: handler, args: vec![operation, filename], then: super::RETURNED, saved: vec![] });
     }
     let path = cx.file_name_path(filename)?;
     Ok(Step::Done(symlink_target(cx, &path).unwrap_or(Value::NIL)))
@@ -272,7 +272,7 @@ fn case_expanded(cx: &mut Leaf<'_>, expanded: Value, _: &[Value]) -> Next {
     let operation = cx.intern("file-name-case-insensitive-p");
     let handler = super::fileio::find_file_name_handler(cx, expanded, operation)?;
     if handler != Value::NIL {
-        return Ok(Step::Call { f: handler, args: vec![operation, expanded], then: super::returned, saved: vec![] });
+        return Ok(Step::Call { f: handler, args: vec![operation, expanded], then: super::RETURNED, saved: vec![] });
     }
     let path = cx.file_name_path(expanded)?;
     Ok(Step::Done(Value::from_bool(folds_case(&path))))

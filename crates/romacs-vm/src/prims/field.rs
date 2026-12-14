@@ -29,10 +29,8 @@ fn over_field(cx: &mut Leaf<'_>, f: &str, pos: Value) -> Next {
     if f == "delete-region" && beg == end {
         return Ok(Step::Done(Value::NIL));
     }
-    Ok(Step::Call { f: cx.intern(f), args, then: done, saved: vec![] })
+    Ok(Step::Call { f: cx.intern(f), args, then: super::RETURNED, saved: vec![] })
 }
-
-fn done(_: &mut Leaf<'_>, value: Value, _: &[Value]) -> Next { Ok(Step::Done(value)) }
 
 defsubr! { name = "field-string", gnu = "editfns.c:499", effect = Reads,
 fn field_string(cx; optional pos: Value) -> Next { over_field(cx, "buffer-substring", pos) }}

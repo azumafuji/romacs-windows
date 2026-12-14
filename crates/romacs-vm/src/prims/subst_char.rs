@@ -45,11 +45,7 @@ fn substitute(cx: &mut Leaf<'_>, before: Value, saved: &[Value]) -> Next {
     if !cx.after_change_runs(overlays != Value::NIL, false)? { return Ok(Step::Done(Value::NIL)); }
     let buffer = cx.current_buffer()?;
     let args = vec![buffer, Value::expect_fixnum(changed), Value::expect_fixnum(last), Value::expect_fixnum(last - changed), Value::NIL, Value::NIL, overlays];
-    Ok(Step::Call { f: cx.intern("romacs--after-change"), args, then: substituted, saved: vec![] })
-}
-
-fn substituted(_: &mut Leaf<'_>, _: Value, _: &[Value]) -> Next {
-    Ok(Step::Done(Value::NIL))
+    Ok(Step::Call { f: cx.intern("romacs--after-change"), args, then: super::RETURN_NIL, saved: vec![] })
 }
 
 #[cfg(test)]

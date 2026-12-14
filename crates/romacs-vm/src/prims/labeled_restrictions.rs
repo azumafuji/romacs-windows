@@ -24,10 +24,5 @@ defsubr! { name = "internal--labeled-widen", gnu = "editfns.c:3028", effect = Gl
 fn internal_labeled_widen(cx, label: Value) -> Next {
     cx.pop_labeled_if(label)?;
     let f = cx.intern("widen");
-    Ok(Step::Call { f, args: vec![], then: widened, saved: vec![] })
+    Ok(Step::Call { f, args: vec![], then: super::RETURN_NIL, saved: vec![] })
 }}
-
-#[expect(clippy::unnecessary_wraps, reason = "a Step::Call continuation's type")]
-fn widened(_: &mut Leaf<'_>, _: Value, _: &[Value]) -> Next {
-    Ok(Step::Done(Value::NIL))
-}

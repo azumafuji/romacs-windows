@@ -13,9 +13,5 @@ fn provide(cx, feature: Value; optional subfeatures: Value) -> Next {
 // Fmapc (Qfuncall, XCDR (tem)) for an entry that is a cons.
 fn hooks(cx: &mut Leaf<'_>, entry: Value, saved: &[Value]) -> Next {
     let Some((_, functions)) = cx.pair(entry) else { return Ok(Step::Done(saved[0])) };
-    Ok(Step::Call { f: cx.intern("mapc"), args: vec![cx.intern("funcall"), functions], then: provided, saved: saved.to_vec() })
-}
-
-fn provided(_: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
-    Ok(Step::Done(saved[0]))
+    Ok(Step::Call { f: cx.intern("mapc"), args: vec![cx.intern("funcall"), functions], then: super::RETURN_SAVED, saved: saved.to_vec() })
 }

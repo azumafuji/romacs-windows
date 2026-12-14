@@ -6,7 +6,6 @@ use super::{Fault, Leaf, Next, Step, Value};
 fn fixnum(value: Value) -> std::result::Result<i64, Fault> {
     value.integer_value().ok_or_else(|| Fault::Wrong("fixnump", value))
 }
-fn done(_: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next { Ok(Step::Done(saved[0])) }
 
 defsubr! { name = "insert-char", gnu = "editfns.c:1444", effect = Global,
 fn insert_char(cx, character: Value; optional count: Value, inherit: Value) -> Next {
@@ -34,7 +33,7 @@ fn insert_copies(cx: &mut Leaf<'_>, unit: &[u8], multibyte: bool, count: Value, 
     }
     args.push(cx.make_string(unit.repeat(total - full * per_chunk), multibyte));
     let f = cx.intern(if inherit == Value::NIL { "insert" } else { "insert-and-inherit" });
-    Ok(Step::Call { f, args, then: done, saved: vec![Value::NIL] })
+    Ok(Step::Call { f, args, then: super::RETURN_NIL, saved: vec![] })
 }
 
 defsubr! { name = "current-indentation", gnu = "indent.c:997", effect = Reads,
@@ -62,11 +61,11 @@ fn indent_to_steps(cx: &mut Leaf<'_>, column: i64, minimum: i64) -> Next {
         return Ok(Step::Call { f: insert, args: vec![Value::integer(9).unwrap(), Value::integer(tabs).unwrap(), Value::TRUE],
             then: indent_spaces, saved: vec![result, spaces] });
     }
-    Ok(Step::Call { f: insert, args: vec![Value::integer(32).unwrap(), spaces, Value::TRUE], then: done, saved: vec![result] })
+    Ok(Step::Call { f: insert, args: vec![Value::integer(32).unwrap(), spaces, Value::TRUE], then: super::RETURN_SAVED, saved: vec![result] })
 }
 fn indent_spaces(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
     let insert = cx.intern("insert-char");
-    Ok(Step::Call { f: insert, args: vec![Value::integer(32).unwrap(), saved[1], Value::TRUE], then: done, saved: vec![saved[0]] })
+    Ok(Step::Call { f: insert, args: vec![Value::integer(32).unwrap(), saved[1], Value::TRUE], then: super::RETURN_SAVED, saved: vec![saved[0]] })
 }
 
 defsubr! { name = "indent-to", gnu = "indent.c:947", effect = Global,
@@ -137,5 +136,5 @@ fn insert_byte(cx, byte: Value, count: Value; optional inherit: Value) -> Next {
     }
     let c = if b >= 128 { b + i64::from(crate::lstring::BYTE8_OFFSET) } else { b };
     let insert = crate::prim::subr_named("insert-char").expect("insert-char subr");
-    Ok(Step::Call { f: insert, args: vec![Value::integer(c).unwrap(), count, inherit], then: done, saved: vec![Value::NIL] })
+    Ok(Step::Call { f: insert, args: vec![Value::integer(c).unwrap(), count, inherit], then: super::RETURN_NIL, saved: vec![] })
 }}

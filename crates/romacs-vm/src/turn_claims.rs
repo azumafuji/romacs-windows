@@ -380,5 +380,5 @@ fn claimed(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
     if !written.is_some_and(|id| cx.vm_mut().buffer_with_id_live(id)) {
         return Err(Fault::Error("Selecting deleted buffer".into()));
     }
-    Ok(Step::Call { f: saved[1], args: saved[2..].to_vec(), then: crate::prim::prims::returned, saved: Vec::new() })
+    Ok(Step::Call { f: saved[1], args: saved[2..].to_vec(), then: crate::prim::prims::RETURNED, saved: Vec::new() })
 }

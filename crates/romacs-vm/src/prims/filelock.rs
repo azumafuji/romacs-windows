@@ -7,7 +7,6 @@ use crate::host;
 use std::os::unix::{ffi::OsStrExt, fs::PermissionsExt};
 use std::path::Path;
 
-fn nil_done(_: &mut Leaf<'_>, _: Value, _: &[Value]) -> Next { Ok(Step::Done(Value::NIL)) }
 fn call(cx: &mut Leaf<'_>, name: &str, args: Vec<Value>, then: crate::prim::Then, saved: Vec<Value>) -> Next {
     Ok(Step::Call { f: cx.intern(name), args, then, saved })
 }
@@ -138,7 +137,6 @@ fn lock_name_expanded(cx: &mut Leaf<'_>, name: Value, saved: &[Value]) -> Next {
     if !cx.fboundp(naming) { return got_lock_name(cx, Value::NIL, saved); }
     call(cx, "make-lock-file-name", vec![name], got_lock_name, saved.to_vec())
 }
-fn query_done(_: &mut Leaf<'_>, result: Value, _: &[Value]) -> Next { Ok(Step::Done(result)) }
 fn got_lock_name(cx: &mut Leaf<'_>, lock: Value, saved: &[Value]) -> Next {
     let mode = saved[1].integer_value().unwrap();
     if lock == Value::NIL { return Ok(Step::Done(Value::NIL)); }
@@ -160,7 +158,7 @@ fn got_lock_name(cx: &mut Leaf<'_>, lock: Value, saved: &[Value]) -> Next {
         if let Err(e) = result && e.raw_os_error() != Some(libc::ENOENT) {
             let Fault::Signal(condition, data) = io_fault(cx, "Unlocking file", saved[0], &e) else { unreachable!() };
             let error = cx.cons(condition, data);
-            return call(cx, "userlock--handle-unlock-error", vec![error], nil_done, vec![]);
+            return call(cx, "userlock--handle-unlock-error", vec![error], super::RETURN_NIL, vec![]);
         }
         return Ok(Step::Done(Value::NIL));
     }
@@ -231,7 +229,7 @@ fn lock_buffer(cx; optional file: Value) -> Next {
     let file = if file == Value::NIL { current_truename(cx)? } else { cx.string_view(file)?; file };
     let state = cx.buffer_modification(Value::NIL)?;
     if file == Value::NIL || state.modiff <= state.save_modiff { return Ok(Step::Done(Value::NIL)); }
-    dispatch(cx, file, 1, nil_done)
+    dispatch(cx, file, 1, super::RETURN_NIL)
 }}
 defsubr! { name = "unlock-buffer", gnu = "filelock.c:744", effect = Global,
 fn unlock_buffer(cx) -> Next {
@@ -239,20 +237,20 @@ fn unlock_buffer(cx) -> Next {
     if state.modiff <= state.save_modiff { return Ok(Step::Done(Value::NIL)); }
     let file = current_truename(cx)?;
     if file == Value::NIL { return Ok(Step::Done(Value::NIL)); }
-    dispatch(cx, file, 2, nil_done)
+    dispatch(cx, file, 2, super::RETURN_NIL)
 }}
 defsubr! { name = "lock-file", gnu = "filelock.c:677", effect = Global,
 fn lock_file(cx, file: Value) -> Next {
     cx.string_view(file)?;
-    dispatch(cx, file, 1, query_done)
+    dispatch(cx, file, 1, super::RETURNED)
 }}
 defsubr! { name = "unlock-file", gnu = "filelock.c:700", effect = Global,
 fn unlock_file(cx, file: Value) -> Next {
     cx.string_view(file)?;
-    dispatch(cx, file, 2, nil_done)
+    dispatch(cx, file, 2, super::RETURN_NIL)
 }}
 defsubr! { name = "file-locked-p", gnu = "filelock.c:770", effect = Global,
-fn file_locked_p(cx, filename: Value) -> Next { dispatch(cx, filename, 0, query_done) }}
+fn file_locked_p(cx, filename: Value) -> Next { dispatch(cx, filename, 0, super::RETURNED) }}
 
 fn default_lock_path(path: &Path) -> std::io::Result<std::path::PathBuf> {
     let name = path.file_name().ok_or_else(|| errno(libc::EINVAL))?;

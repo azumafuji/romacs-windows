@@ -67,10 +67,12 @@ pub(crate) fn lisp_half(cx: &mut Leaf<'_>, path: &str) -> std::result::Result<Va
     Ok(cx.pair(form).expect("read-from-string returns (OBJECT . POSITION)").0)
 }
 
-/// The continuation of a `Step::Call` whose value is the primitive's own.
-pub(crate) fn returned(_: &mut Leaf<'_>, value: Value, _: &[Value]) -> Next {
-    Ok(Step::Done(value))
-}
+/// A primitive can forward a Lisp call's result, discard it for a fixed
+/// answer, or return the value it kept in the first saved register.
+pub(crate) const RETURNED: Then = |_, value, _| Ok(Step::Done(value));
+const RETURN_NIL: Then = |_, _, _| Ok(Step::Done(Value::NIL));
+const RETURN_TRUE: Then = |_, _, _| Ok(Step::Done(Value::TRUE));
+const RETURN_SAVED: Then = |_, _, saved| Ok(Step::Done(saved[0]));
 
 // Compile-fail probes for the T1 boundary. `tests/primitive_gc_boundary.rs`
 // checks this crate with `--cfg vm2_gc_probe="..."`, which places a fixture

@@ -197,13 +197,8 @@ fn run_window_scroll_functions(cx; optional window: Value) -> Next {
     let bindings = cx.list(&[binding]);
     let form = cx.list(&[let_, bindings, protected]);
     let eval = cx.intern("eval");
-    Ok(Step::Call { f: eval, args: vec![form, Value::TRUE], then: scrolled, saved: vec![] })
+    Ok(Step::Call { f: eval, args: vec![form, Value::TRUE], then: super::RETURN_NIL, saved: vec![] })
 }}
-
-/// `Frun_window_scroll_functions` returns nil whatever the hook returned.
-fn scrolled(_: &mut Leaf<'_>, _: Value, _: &[Value]) -> Next {
-    Ok(Step::Done(Value::NIL))
-}
 
 defsubr! { name = "set-window-new-total", gnu = "window.c:4667", effect = Global,
 fn set_window_new_total(cx, window: Value, size: Value; optional add: Value) {
@@ -329,9 +324,8 @@ fn set_window_buffer(cx, window: Value, buffer_or_name: Value; optional keep_mar
 fn show_buffer(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
     cx.windows().set_window_buffer(saved[0], saved[1], saved[2])?;
     let run = cx.known_symbol(crate::Known::RunWindowScrollFunctions);
-    Ok(Step::Call { f: run, args: vec![saved[0]], then: shown, saved: vec![] })
+    Ok(Step::Call { f: run, args: vec![saved[0]], then: super::RETURN_NIL, saved: vec![] })
 }
-fn shown(_: &mut Leaf<'_>, _: Value, _: &[Value]) -> Next { Ok(Step::Done(Value::NIL)) }
 
 defsubr! { name = "window-display-table", gnu = "window.c:2365", effect = Reads,
 fn window_display_table(cx; optional window: Value) {
@@ -587,9 +581,8 @@ pub(super) fn select(cx: &mut Leaf<'_>, window: Value, norecord: bool, value: Op
         return Ok(Step::Done(value));
     }
     let hook = cx.intern("buffer-list-update-hook");
-    Ok(Step::Call { f: cx.intern("run-hooks"), args: vec![hook], then: selected, saved: vec![value] })
+    Ok(Step::Call { f: cx.intern("run-hooks"), args: vec![hook], then: super::RETURN_SAVED, saved: vec![value] })
 }
-fn selected(_: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next { Ok(Step::Done(saved[0])) }
 
 defsubr! { name = "window-end", gnu = "window.c:1782", effect = Reads,
 fn window_end(cx; optional window: Value, update: Value) {

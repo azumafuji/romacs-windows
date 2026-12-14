@@ -315,12 +315,8 @@ fn timer_run_ripe(cx) -> Next {
     let Due::Ripe(timer) = choose_live(cx, timers, idle_timers) else { return Ok(Step::Done(Value::NIL)) };
     let f = cx.known_symbol(Known::RomacsTimerRun);
     let args = cx.step_vec(&[timer]);
-    Ok(Step::Call { f, args, then: ran_ripe, saved: Vec::new() })
+    Ok(Step::Call { f, args, then: super::RETURN_TRUE, saved: Vec::new() })
 }}
-
-fn ran_ripe(_: &mut Leaf<'_>, _: Value, _: &[Value]) -> Next {
-    Ok(Step::Done(Value::TRUE))
-}
 
 defsubr! { name = "romacs--timer-check-idle", gnu = "keyboard.c:2830", effect = Global,
 fn timer_check_idle(cx) -> Next {
@@ -417,7 +413,7 @@ fn micros(cx: &Leaf<'_>, seconds: Value) -> Result<i64, Fault> {
 defsubr! { name = "romacs--timer-start-idle", gnu = "keyboard.c:4695", effect = Global,
 fn timer_start_idle(cx) -> Next {
     match start_idle(cx)? {
-        Some(redefined) => Ok(Step::Call { f: redefined, args: Vec::new(), then: started, saved: Vec::new() }),
+        Some(redefined) => Ok(Step::Call { f: redefined, args: Vec::new(), then: super::RETURN_NIL, saved: Vec::new() }),
         None => Ok(Step::Done(Value::NIL)),
     }
 }}
@@ -435,11 +431,6 @@ pub(crate) fn start_idle(cx: &mut Leaf<'_>) -> Result<Option<Value>, Fault> {
     if crate::prim::name(definition) != Some("internal-timer-start-idle") { return Ok(Some(f)); }
     rearm_idle_timers(cx)?;
     Ok(None)
-}
-
-#[expect(clippy::unnecessary_wraps, reason = "a continuation's signature")]
-fn started(_: &mut Leaf<'_>, _: Value, _: &[Value]) -> Next {
-    Ok(Step::Done(Value::NIL))
 }
 
 defsubr! { name = "romacs--timer-stop-idle", gnu = "keyboard.c:4706", effect = Global,

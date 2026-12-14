@@ -15,17 +15,15 @@ pub(super) fn lisp_body(cx: &mut Leaf<'_>, command: Known, args: Vec<Value>) -> 
     if function == Value::NIL || crate::prim::name(function).is_some() {
         return Err(Fault::Signal(cx.intern("void-function"), cx.cons(symbol, Value::NIL)));
     }
-    Ok(Step::Call { f: function, args, then: answered, saved: vec![] })
+    Ok(Step::Call { f: function, args, then: super::RETURNED, saved: vec![] })
 }
-
-pub(super) fn answered(_: &mut Leaf<'_>, value: Value, _: &[Value]) -> Next { Ok(Step::Done(value)) }
 
 /// The function named NAME called on ARGS, its answer the caller's: for a
 /// case a primitive's index leaves to GNU's walk.
 #[expect(clippy::unnecessary_wraps, reason = "a primitive's body answers a Next")]
 pub(super) fn handed_to(cx: &mut Leaf<'_>, name: &str, args: &[Value]) -> Next {
     let (f, args) = (cx.intern(name), cx.step_vec(args));
-    Ok(Step::Call { f, args, then: answered, saved: Vec::new() })
+    Ok(Step::Call { f, args, then: super::RETURNED, saved: Vec::new() })
 }
 
 /// Whether variable K is nil or void.

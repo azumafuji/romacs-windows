@@ -41,8 +41,8 @@ impl Resume {
             Some(0) => super::insdel::insert_edit,
             Some(1) => super::insdel::insert_next,
             Some(2) => super::insdel::delete_edit,
-            Some(3) => super::insdel::delete_done,
-            _ => returned_nil,
+            Some(3) => super::RETURN_SAVED,
+            _ => super::RETURN_NIL,
         }
     }
     /// The value the primitive returns after this change, when it returns
@@ -54,10 +54,6 @@ impl Resume {
             _ => None,
         }
     }
-}
-
-fn returned_nil(_: &mut Leaf<'_>, _: Value, _: &[Value]) -> Next {
-    Ok(Step::Done(Value::NIL))
 }
 
 /// A change position from a register or an argument.
@@ -337,7 +333,7 @@ fn bounce(cx: &mut Leaf<'_>, name: Known, mut args: Vec<Value>) -> Next {
     args[bound] = Value::TRUE;
     let mut call = vec![cx.known_symbol(name)];
     call.extend(args);
-    Ok(Step::Call { f: cx.intern("romacs--bound-change"), args: call, then: super::returned, saved: vec![] })
+    Ok(Step::Call { f: cx.intern("romacs--bound-change"), args: call, then: super::RETURNED, saved: vec![] })
 }
 
 fn rebounce(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {

@@ -14,7 +14,7 @@ fn completing_read(cx, prompt: Value, collection: Value; optional predicate: Val
         f: function,
         args: vec![prompt, collection, predicate, require_match, initial_input,
                    hist, def, inherit_input_method],
-        then: super::returned,
+        then: super::RETURNED,
         saved: vec![],
     })
 }}

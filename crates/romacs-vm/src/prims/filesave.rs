@@ -245,10 +245,8 @@ fn across_devices(cx: &mut Leaf<'_>, file: Value, newname: Value, ok: Value, sou
 }
 
 fn across_devices_closure(_: &mut Leaf<'_>, closure: Value, saved: &[Value]) -> Next {
-    Ok(Step::Call { f: closure, args: saved.to_vec(), then: renamed, saved: vec![] })
+    Ok(Step::Call { f: closure, args: saved.to_vec(), then: super::RETURN_NIL, saved: vec![] })
 }
-
-fn renamed(_: &mut Leaf<'_>, _: Value, _: &[Value]) -> Next { Ok(Step::Done(Value::NIL)) }
 
 defsubr! { name = "make-temp-name", gnu = "fileio.c:830", effect = Global,
 fn make_temp_name(cx, prefix: Value) {
@@ -378,13 +376,10 @@ fn make_temp_file_internal(cx, prefix: Value, dir_flag: Value, suffix: Value, te
     let file = cx.make_string(path.into_bytes(), multibyte);
     if cx.string_view(text).is_ok_and(|view| !view.bytes().is_empty()) {
         let write = cx.intern("write-region");
-        return Ok(Step::Call { f: write, args: vec![text, Value::NIL, file], then: temp_file_written, saved: vec![file] });
+        return Ok(Step::Call { f: write, args: vec![text, Value::NIL, file], then: super::RETURN_SAVED, saved: vec![file] });
     }
     Ok(Step::Done(file))
 }}
-fn temp_file_written(_: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
-    Ok(Step::Done(saved[0]))
-}
 
 // Fdelete_file_internal: unlink the expanded FILENAME; a missing file is
 // not an error. files.el's `delete-file' handles handlers and trash.

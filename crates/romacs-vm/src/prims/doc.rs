@@ -152,9 +152,8 @@ fn finish(cx: &mut Leaf<'_>, doc: Value, raw: Value, strings_only: bool) -> Next
     } else { doc };
     let string = matches!(cx.kind(doc), Kind::String | Kind::Bytes);
     if raw != Value::NIL || (strings_only && !string) { return Ok(Step::Done(doc)); }
-    Ok(Step::Call { f: cx.intern("substitute-command-keys"), args: vec![doc], then: done, saved: vec![] })
+    Ok(Step::Call { f: cx.intern("substitute-command-keys"), args: vec![doc], then: super::RETURNED, saved: vec![] })
 }
-fn done(_: &mut Leaf<'_>, value: Value, _: &[Value]) -> Next { Ok(Step::Done(value)) }
 
 defsubr! { name = "documentation-property", gnu = "doc.c:402", effect = Global,
 fn documentation_property(cx, symbol: Value, prop: Value; optional raw: Value) -> Next {
@@ -180,14 +179,14 @@ fn documentation_property(cx, symbol: Value, prop: Value; optional raw: Value) -
 // An evaluated property is the documentation itself, never a DOC position.
 fn evaluated(cx: &mut Leaf<'_>, value: Value, saved: &[Value]) -> Next {
     if saved[0] != Value::NIL || !matches!(cx.kind(value), Kind::String | Kind::Bytes) { return Ok(Step::Done(value)); }
-    Ok(Step::Call { f: cx.intern("substitute-command-keys"), args: vec![value], then: done, saved: vec![] })
+    Ok(Step::Call { f: cx.intern("substitute-command-keys"), args: vec![value], then: super::RETURNED, saved: vec![] })
 }
 
 defsubr! { name = "documentation", gnu = "doc.c:333", effect = Global,
 fn documentation(cx, function: Value; optional raw: Value) -> Next {
     let property = cx.intern("function-documentation");
     if cx.kind(function) == Kind::Symbol && cx.face_property(function, property)? != Value::NIL {
-        return Ok(Step::Call { f: cx.intern("documentation-property"), args: vec![function, property, raw], then: done, saved: vec![] });
+        return Ok(Step::Call { f: cx.intern("documentation-property"), args: vec![function, property, raw], then: super::RETURNED, saved: vec![] });
     }
     let mut fun = function;
     let mut seen = Vec::new();

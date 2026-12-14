@@ -265,7 +265,7 @@ fn prepare(
         return Ok(Step::Call {
             f: collection,
             args: vec![input, predicate, flag],
-            then: super::returned,
+            then: super::RETURNED,
             saved: vec![],
         });
     }
@@ -528,7 +528,7 @@ fn call_predicate(cx: &Leaf<'_>, state: State, candidate: Value, associated: Val
     };
     let f = state.predicate;
     let (then, saved): (Then, _) = if state.mode == Mode::Test {
-        (super::returned, Vec::new())
+        (super::RETURNED, Vec::new())
     } else {
         (tested, state.save())
     };

@@ -120,11 +120,10 @@ fn bury_buffer_internal(cx, buffer: Value) -> Next {
     cx.bury_buffer_model(buffer)?;
     if cx.buffer_state(buffer).is_some_and(|s| !s.inhibit_buffer_hooks) {
         let hook = cx.intern("buffer-list-update-hook");
-        return Ok(Step::Call { f: cx.intern("run-hooks"), args: vec![hook], then: done_nil, saved: vec![] });
+        return Ok(Step::Call { f: cx.intern("run-hooks"), args: vec![hook], then: super::RETURN_NIL, saved: vec![] });
     }
     Ok(Step::Done(Value::NIL))
 }}
-fn done_nil(_: &mut Leaf<'_>, _: Value, _: &[Value]) -> Next { Ok(Step::Done(Value::NIL)) }
 
 // Romacs: the buffer list ordered with BUFFERS first, then the others in
 // their order, as one change with one `buffer-list-update-hook': a session
@@ -141,7 +140,7 @@ fn lead_buffer_list(cx, buffers: Value) -> Next {
     if tail != Value::NIL { return Err(Fault::Wrong("listp", buffers)); }
     cx.lead_buffer_order(&lead);
     let hook = cx.intern("buffer-list-update-hook");
-    Ok(Step::Call { f: cx.intern("run-hooks"), args: vec![hook], then: done_nil, saved: vec![] })
+    Ok(Step::Call { f: cx.intern("run-hooks"), args: vec![hook], then: super::RETURN_NIL, saved: vec![] })
 }}
 
 #[cfg(test)]

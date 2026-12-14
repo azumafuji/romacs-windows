@@ -103,11 +103,7 @@ fn edit(cx: &mut Leaf<'_>, saved: Vec<Value>, rows: crate::prim::leaf::PrintedRo
     if !cx.after_change_runs(overlays != Value::NIL, false)? { return Ok(Step::Done(count)); }
     let (buffer, point) = (cx.current_buffer()?, cx.point_char()?);
     let args = vec![buffer, saved[OPOINT], Value::expect_fixnum(point), Value::expect_fixnum(0), Value::NIL, Value::NIL, overlays];
-    Ok(Step::Call { f: cx.intern("romacs--after-change"), args, then: done, saved: vec![count] })
-}
-
-fn done(_: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
-    Ok(Step::Done(saved[0]))
+    Ok(Step::Call { f: cx.intern("romacs--after-change"), args, then: super::RETURN_SAVED, saved: vec![count] })
 }
 
 // The rows of ROWS, as `romacs-insert-rows' takes them, that the filter QUERY

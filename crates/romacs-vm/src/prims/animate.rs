@@ -1,6 +1,6 @@
 //! What the display tells Lisp's animations (lisp/ui/romacs-animate.el).
 //! The animations themselves travel with each frame (`Vm::text_animations`).
-use super::{Kind, Leaf, Next, Step, Value};
+use super::{Kind, Next, Step, Value};
 
 // Whether this display shows animation drawn frame by frame (Lisp's,
 // lisp/ui/romacs-animate.el): t on a GPU, nil on a software rasterizer (every
@@ -31,9 +31,8 @@ fn startup_progress(cx, stage: Value; optional label: Value, state: Value) -> Ne
     let running = { let key = cx.intern(":status"); let status = cx.plist_value(state, key); cx.kind(status) == Kind::Symbol && cx.symbol_name(status).is_ok_and(|s| s == "running") };
     let view = cx.intern("romacs-gui-loadup--progress-view");
     if (shown != Value::NIL && !running) || state == Value::NIL || !cx.fboundp(view) { return Ok(Step::Done(shown)); }
-    Ok(Step::Call { f: view, args: vec![shown], then: shown_by_view, saved: vec![shown] })
+    Ok(Step::Call { f: view, args: vec![shown], then: super::RETURN_SAVED, saved: vec![shown] })
 }}
-fn shown_by_view(_: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next { Ok(Step::Done(saved[0])) }
 // Where the pointer is over the host frame, in pixels: (X . Y), as GNU's
 // `mouse_position_hook' finds it; nil with no pointer over the frame, or no display.
 defsubr! { name = "romacs--pointer", gnu = "romacs:display", effect = Reads,

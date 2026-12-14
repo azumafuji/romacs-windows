@@ -177,7 +177,7 @@ fn completion_expanded(cx: &mut Leaf<'_>, directory: Value, saved: &[Value]) -> 
     let args = vec![file, directory, list, predicate];
     let helper = cx.intern(COMPLETION_LOOP);
     if cx.symbol_function(helper)? != Value::NIL {
-        return Ok(Step::Call { f: helper, args, then: super::returned, saved: vec![] });
+        return Ok(Step::Call { f: helper, args, then: super::RETURNED, saved: vec![] });
     }
     let form = super::lisp_half(cx, "vm/dired.el")?;
     Ok(Step::Call { f: cx.intern("eval"), args: vec![form, Value::TRUE], then: completion_loop, saved: args })
@@ -186,7 +186,7 @@ fn completion_expanded(cx: &mut Leaf<'_>, directory: Value, saved: &[Value]) -> 
 const COMPLETION_LOOP: &str = "romacs--file-name-completion";
 
 fn completion_loop(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
-    Ok(Step::Call { f: cx.intern(COMPLETION_LOOP), args: saved.to_vec(), then: super::returned, saved: vec![] })
+    Ok(Step::Call { f: cx.intern(COMPLETION_LOOP), args: saved.to_vec(), then: super::RETURNED, saved: vec![] })
 }
 
 /// `Fexpand_file_name` (DIRECTORY, Qnil) for THEN.
@@ -206,7 +206,7 @@ fn completion_directory(cx: &mut Leaf<'_>, operation: &str, file: Value, directo
         let handler = super::fileio::find_file_name_handler(cx, name, symbol)?;
         if handler != Value::NIL {
             let args = [symbol, file, directory].into_iter().chain(predicate).collect();
-            return Ok(Err(Step::Call { f: handler, args, then: super::returned, saved: vec![] }));
+            return Ok(Err(Step::Call { f: handler, args, then: super::RETURNED, saved: vec![] }));
         }
     }
     utf8_file_names(cx, operation)?;

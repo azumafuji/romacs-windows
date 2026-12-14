@@ -33,10 +33,8 @@ fn zlib_decompress_region(cx, start: Value, end: Value; optional allow_partial: 
 }}
 
 fn decompressed(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
-    Ok(Step::Call { f: cx.intern("romacs--decompressed"), args: saved.to_vec(), then: returned, saved: vec![] })
+    Ok(Step::Call { f: cx.intern("romacs--decompressed"), args: saved.to_vec(), then: super::RETURNED, saved: vec![] })
 }
-
-fn returned(_: &mut Leaf<'_>, value: Value, _: &[Value]) -> Next { Ok(Step::Done(value)) }
 
 // zlib-decompress-region's modify_text of FROM..TO: the before hooks, the
 // deactivated mark, then the modification bookkeeping, which GNU does even
@@ -84,7 +82,7 @@ fn decompress_change(cx, from: Value, to: Value, text: Value, prepared: Value) -
     let buffer = cx.current_buffer()?;
     let position = |n: i64| Value::integer(n).unwrap();
     let args = vec![buffer, position(from), position(changed_end), position(to - from), Value::NIL, Value::NIL, overlays];
-    Ok(Step::Call { f: cx.intern("romacs--after-change"), args, then: returned, saved: vec![] })
+    Ok(Step::Call { f: cx.intern("romacs--after-change"), args, then: super::RETURNED, saved: vec![] })
 }}
 
 /// inflate's work on one input: the bytes it produced, the input bytes it

@@ -29,7 +29,7 @@ const LISP_HALF: [&str; 4] = ["vm/hooks.el", "vm/keyboard.el", "vm/surface-event
 pub(crate) fn enter(cx: &mut Leaf<'_>, helper: &str, args: Vec<Value>) -> Next {
     let f = cx.intern(helper);
     if cx.symbol_function(f)? != Value::NIL {
-        return Ok(Step::Call { f, args, then: super::returned, saved: vec![] });
+        return Ok(Step::Call { f, args, then: super::RETURNED, saved: vec![] });
     }
     let saved = std::iter::once(f).chain(args).collect();
     install(cx, installed, saved)
@@ -67,7 +67,7 @@ pub(crate) fn is_installed(cx: &mut Leaf<'_>) -> std::result::Result<bool, Fault
 
 /// After the one-time install, enter the helper.
 fn installed(_: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
-    Ok(Step::Call { f: saved[0], args: saved[1..].to_vec(), then: super::returned, saved: vec![] })
+    Ok(Step::Call { f: saved[0], args: saved[1..].to_vec(), then: super::RETURNED, saved: vec![] })
 }
 
 /// character.c `char_resolve_modifier_mask`.
@@ -384,12 +384,8 @@ fn ding(cx; optional arg: Value) -> Next {
     if f == Value::NIL {
         return Ok(Step::Done(Value::NIL));
     }
-    Ok(Step::Call { f, args: vec![], then: done_nil, saved: vec![] })
+    Ok(Step::Call { f, args: vec![], then: super::RETURN_NIL, saved: vec![] })
 }}
-
-fn done_nil(_: &mut Leaf<'_>, _: Value, _: &[Value]) -> Next {
-    Ok(Step::Done(Value::NIL))
-}
 
 // Drain queued host input, then let the Lisp half end any macro being
 // defined and drop `unread-command-events'.

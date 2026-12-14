@@ -81,7 +81,7 @@ fn write_char(cx, character: Value; optional stream: Value) -> Next {
     let number = character.integer_value().ok_or_else(|| Fault::Wrong("fixnump", character))?;
     let stream = destination(cx, stream)?;
     if stream != Value::TRUE && !matches!(cx.kind(stream), leaf::Kind::Buffer | leaf::Kind::ByteBuffer | leaf::Kind::Marker) {
-        return Ok(Step::Call { f: stream, args: vec![Value::integer(number as u32).unwrap()], then: written, saved: vec![character] });
+        return Ok(Step::Call { f: stream, args: vec![Value::integer(number as u32).unwrap()], then: super::RETURN_SAVED, saved: vec![character] });
     }
     let code = u32::try_from(number).ok().filter(|&c| c <= crate::lstring::MAX_CHAR)
         .ok_or_else(|| Fault::Error("write-char outside the supported character range".into()))?;
@@ -98,12 +98,11 @@ fn flush_standard_output(cx) {
     Ok(Value::NIL)
 }}
 
-fn written(_: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next { Ok(Step::Done(saved[0])) }
 /// Printing with change hooks to run: the insertion's bracket, in Lisp.
 fn print_hooked(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
     let insert = crate::prim::subr_named("romacs--insert-printed").expect("print_finish subr");
     let args = vec![saved[2], saved[1], insert];
-    Ok(Step::Call { f: cx.intern("romacs--print-insert"), args, then: written, saved: vec![saved[0]] })
+    Ok(Step::Call { f: cx.intern("romacs--print-insert"), args, then: super::RETURN_SAVED, saved: vec![saved[0]] })
 }
 fn destination(cx: &mut Leaf<'_>, stream: Value) -> Out {
     if stream == Value::NIL {

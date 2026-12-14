@@ -194,7 +194,7 @@ pub(in crate::threaded) fn autoload_step<'x>(e: &mut Engine<'_>, retry: Box<(Pc<
     take_step(e, pc, loader, Ok(step))
 }
 
-const RETURN: prim::Then = prim::prims::returned;
+use prim::prims::RETURNED as RETURN;
 const RETRY: prim::Protect = prim::Protect {
     guard: prim::Guard::NONE, then: RETURN, caught: RETURN, thrown: RETURN,
     unwound: Some(RETURN), frame: crate::step_call::CallFrame::Retry,

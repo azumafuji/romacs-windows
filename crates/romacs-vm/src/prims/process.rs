@@ -724,12 +724,10 @@ fn network_lookup_address_info(cx, name: Value; optional family: Value, hint: Va
         Err(reason) => {
             let format = cx.string("%s");
             let report = cx.string(&format!("{text}/0 {reason}"));
-            Ok(Step::Call { f: cx.intern("message"), args: vec![format, report], then: lookup_nil, saved: vec![] })
+            Ok(Step::Call { f: cx.intern("message"), args: vec![format, report], then: super::RETURN_NIL, saved: vec![] })
         }
     }
 }}
-
-fn lookup_nil(_: &mut Leaf<'_>, _: Value, _: &[Value]) -> Next { Ok(Step::Done(Value::NIL)) }
 
 #[cfg(test)]
 mod tests {

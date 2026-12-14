@@ -38,9 +38,5 @@ fn swap(cx: &mut Leaf<'_>, before: Value, saved: &[Value]) -> Next {
     let buffer = cx.current_buffer()?;
     let (start, end) = (Value::expect_fixnum(span[0]), Value::expect_fixnum(span[3]));
     let args = vec![buffer, start, end, Value::expect_fixnum(span[3] - span[0]), Value::NIL, Value::NIL, overlays];
-    Ok(Step::Call { f: cx.intern("romacs--after-change"), args, then: swapped, saved: vec![] })
-}
-
-fn swapped(_: &mut Leaf<'_>, _: Value, _: &[Value]) -> Next {
-    Ok(Step::Done(Value::NIL))
+    Ok(Step::Call { f: cx.intern("romacs--after-change"), args, then: super::RETURN_NIL, saved: vec![] })
 }

@@ -22,7 +22,7 @@ fn read_process_output(cx, proc: Value; optional from_wait: Value) -> Next {
         return Ok(Step::Done(nread));
     }
     let args = cx.step_vec(&[proc, nread, text, from_wait]);
-    Ok(Step::Call { f: cx.known_symbol(Known::RomacsHandleProcessOutput), args, then: super::returned, saved: Vec::new() })
+    Ok(Step::Call { f: cx.known_symbol(Known::RomacsHandleProcessOutput), args, then: super::RETURNED, saved: Vec::new() })
 }}
 
 /// Whether TEXT, N bytes read, went to PROC's default filter with no Lisp

@@ -35,7 +35,7 @@ fn selected(cx: &mut Leaf<'_>, name: Value, operation: &str) -> std::result::Res
 defsubr! { name = "romacs-find-buffer-visiting", gnu = "files.el:2354", effect = Global,
 fn find_buffer_visiting(cx, filename: Value) -> Next {
     let lisp = |cx: &mut Leaf<'_>| Ok(Step::Call { f: cx.intern("find-buffer-visiting"), args: vec![filename],
-                                                  then: super::fileio::returned, saved: vec![] });
+                                                  then: super::RETURNED, saved: vec![] });
     let Some(expanded) = super::expand_file_name::expand(cx, filename, Value::NIL)? else { return lisp(cx) };
     // Visits are compared as host bytes (ENCODE_FILE): a raw-named visit
     // is found by its raw name.

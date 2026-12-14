@@ -569,7 +569,7 @@ fn delete_after_hook(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
     if cx.windows().frame_live_p(frame) == Value::NIL { return Ok(Step::Done(Value::NIL)); }
     if cx.windows().is_child_frame(frame)? {
         cx.windows().delete_frame(frame, force)?;
-        return run_frame_hook(cx, "after-delete-frame-functions", frame, deleted, vec![]);
+        return run_frame_hook(cx, "after-delete-frame-functions", frame, super::RETURN_NIL, vec![]);
     }
     check_top_deletable(cx, frame, force)?;
     // Don't let the frame remain selected: with `delete-frame-choose-selected'
@@ -583,9 +583,8 @@ fn delete_after_hook(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
         cx.windows().select_frame(next, Value::TRUE)?;
     }
     cx.windows().delete_top_frame(frame)?;
-    run_frame_hook(cx, "after-delete-frame-functions", frame, deleted, vec![])
+    run_frame_hook(cx, "after-delete-frame-functions", frame, super::RETURN_NIL, vec![])
 }
-fn deleted(_: &mut Leaf<'_>, _: Value, _: &[Value]) -> Next { Ok(Step::Done(Value::NIL)) }
 
 // frame.c Fframe_id: the frame's display identity, unique in the session.
 defsubr! { name = "frame-id", gnu = "frame.c:345", effect = Reads,

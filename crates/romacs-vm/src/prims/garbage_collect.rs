@@ -1,5 +1,5 @@
 //! Explicit collection is an engine request, never a collecting leaf.
-use super::{Fault, Leaf, Next, Step, Value};
+use super::{Fault, Next, Step, Value};
 
 defsubr! { name = "garbage-collect", gnu = "alloc.c:6030", effect = Global,
 fn garbage_collect(_cx) -> Step {
@@ -31,7 +31,7 @@ fn garbage_collect_maybe(cx, factor: Value) -> Next {
     if factor >= 1 && allocated > budget / factor as f64 {
         // The collector itself, as GNU calls it: no advice or redefinition.
         let collect = crate::prim::subr_named("garbage-collect").expect("garbage-collect subr");
-        return Ok(Step::Call { f: collect, args: vec![], then: collected, saved: vec![] });
+        return Ok(Step::Call { f: collect, args: vec![], then: super::RETURN_TRUE, saved: vec![] });
     }
     Ok(Step::Done(Value::NIL))
 }}
@@ -52,11 +52,6 @@ fn collection_share(cx; optional objects: Value) -> Value {
     };
     cx.float(share)
 }}
-
-/// `garbage-collect-maybe` after the collection it asked for.
-fn collected(_: &mut Leaf<'_>, _: Value, _: &[Value]) -> Next {
-    Ok(Step::Done(Value::TRUE))
-}
 
 // The collections since the last call, for the usage log: (DROPPED RECORD...),
 // each RECORD (KIND MS MET COMMAND T OBJECTS BYTES LATE) (`Vm::take_collections`).

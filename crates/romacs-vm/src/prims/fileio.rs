@@ -158,10 +158,6 @@ pub(super) fn auto_saving_into_visited(cx: &mut Leaf<'_>) -> std::result::Result
     Ok(cx.is_string(file) && cx.is_string(auto) && cx.string_bytes(file)? == cx.string_bytes(auto)?)
 }
 
-pub(super) fn returned(_: &mut Leaf<'_>, value: Value, _: &[Value]) -> Next {
-    Ok(Step::Done(value))
-}
-
 /// GNU's `handler = Ffind_file_name_handler (NAME, OPERATION); if
 /// (!NILP (handler)) return calln (handler, OPERATION, ARGS...)`: the
 /// call when a handler is selected, whose value the primitive returns.
@@ -171,7 +167,7 @@ pub(super) fn handler(cx: &mut Leaf<'_>, name: Value, operation: &str, args: Vec
     let f = find_file_name_handler(cx, name, operation)?;
     if f == Value::NIL { return Ok(None); }
     let args = std::iter::once(operation).chain(args).collect();
-    Ok(Some(Ok(Step::Call { f, args, then: returned, saved: vec![] })))
+    Ok(Some(Ok(Step::Call { f, args, then: super::RETURNED, saved: vec![] })))
 }
 
 /// GNU `file_offset` (fileio.c:3949): a non-negative integer, or a float
@@ -513,9 +509,8 @@ fn write_handled(cx: &mut Leaf<'_>, val: Value, saved: &[Value]) -> Next {
     Ok(Step::Done(val))
 }
 fn write_closure(_: &mut Leaf<'_>, closure: Value, saved: &[Value]) -> Next {
-    Ok(Step::Call { f: closure, args: saved.to_vec(), then: written, saved: vec![] })
+    Ok(Step::Call { f: closure, args: saved.to_vec(), then: super::RETURNED, saved: vec![] })
 }
-fn written(_: &mut Leaf<'_>, value: Value, _: &[Value]) -> Next { Ok(Step::Done(value)) }
 
 // Internal: write-region's tail inside its restriction extent, from the
 // coding choice on. Its arguments are write-region's, resolved as above.
@@ -615,7 +610,7 @@ fn write_unlocked(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
         cx.set_buffer_modified(Value::NIL, true)?;
     }
     if visit != Value::NIL && into_visited {
-        return Ok(Step::Call { f: cx.intern("unlock-file"), args: vec![saved[w::LOCKNAME]], then: written_nil, saved: vec![] });
+        return Ok(Step::Call { f: cx.intern("unlock-file"), args: vec![saved[w::LOCKNAME]], then: super::RETURN_NIL, saved: vec![] });
     }
     report_written(cx, saved[w::APPEND], visit, visit_file)
 }
@@ -631,10 +626,8 @@ fn report_written(cx: &mut Leaf<'_>, append: Value, visit: Value, visit_file: Va
     let format = if numeric_append(cx, append) { "Updated %s" }
         else if append != Value::NIL { "Added to %s" } else { "Wrote %s" };
     let format = cx.string(format);
-    Ok(Step::Call { f: cx.intern("message"), args: vec![format, visit_file], then: written_nil, saved: vec![] })
+    Ok(Step::Call { f: cx.intern("message"), args: vec![format, visit_file], then: super::RETURN_NIL, saved: vec![] })
 }
-
-fn written_nil(_: &mut Leaf<'_>, _: Value, _: &[Value]) -> Next { Ok(Step::Done(Value::NIL)) }
 
 /// Stream-encode and write the registers' region/string to the registers' file:
 /// its modtime as register data when visiting, else nil.

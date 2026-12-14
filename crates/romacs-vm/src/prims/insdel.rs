@@ -173,11 +173,6 @@ fn delete_one(cx: &mut Leaf<'_>, caller: &[Value], preserve: Value, overlays: Va
     }
 }
 
-/// The after entry's continuation: [RESULT].
-pub(super) fn delete_done(_: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
-    Ok(Step::Done(saved[0]))
-}
-
 defsubr! { name = "delete-region", gnu = "editfns.c:2681", effect = Global,
 fn delete_region(cx, start: Value, end: Value) -> Next {
     let (from, to) = cx.validate_region(start, end)?;
@@ -201,16 +196,12 @@ fn erase_buffer(cx) -> Next {
     delete_steps(cx, false, begv, zv)
 }}
 
-fn done(_: &mut Leaf<'_>, _: Value, _: &[Value]) -> Next {
-    Ok(Step::Done(Value::NIL))
-}
-
 // Fcombine_after_change_execute: only the Lisp half defers changes, so
 // without it none are pending.
 defsubr! { name = "combine-after-change-execute", gnu = "insdel.c:2475", effect = Global,
 fn combine_after_change_execute(cx) -> Next {
     if half_missing(cx)? { return Ok(Step::Done(Value::NIL)); }
-    Ok(Step::Call { f: cx.intern("romacs--combine-after-change-execute"), args: vec![], then: done, saved: vec![] })
+    Ok(Step::Call { f: cx.intern("romacs--combine-after-change-execute"), args: vec![], then: super::RETURN_NIL, saved: vec![] })
 }}
 
 // Fdelete_char: undo-auto-amalgamate for a single character, then
@@ -227,7 +218,7 @@ fn delete_char(cx, n: Value; optional killflag: Value) -> Next {
 fn delete_chars(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
     let n = saved[0].integer_value().expect("checked count");
     if saved[1] != Value::NIL {
-        return Ok(Step::Call { f: cx.intern("kill-forward-chars"), args: vec![saved[0]], then: done, saved: vec![] });
+        return Ok(Step::Call { f: cx.intern("kill-forward-chars"), args: vec![saved[0]], then: super::RETURN_NIL, saved: vec![] });
     }
     let (point, begv, zv) = cx.point_extent()?;
     let pos = point + n;
@@ -243,7 +234,7 @@ defsubr! { name = "delete-backward-char", gnu = "simple.el:1478", effect = Globa
 fn delete_backward_char(cx, n: Value; optional killflag: Value) -> Next {
     let count = n.integer_value().ok_or_else(|| Fault::Wrong("fixnump", n))?;
     let n = Value::integer(-count).map_err(Fault::Error)?;
-    Ok(Step::Call { f: cx.intern("delete-char"), args: vec![n, killflag], then: done, saved: vec![] })
+    Ok(Step::Call { f: cx.intern("delete-char"), args: vec![n, killflag], then: super::RETURN_NIL, saved: vec![] })
 }}
 
 /// `insert_family`'s KIND bit for self-insert-command: once inserted, run
@@ -346,7 +337,7 @@ fn amalgamation_plan(cx: &mut Leaf<'_>, count: Value, buffers: Value) -> std::re
 }
 
 fn self_insert(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
-    Ok(Step::Call { f: cx.intern("romacs--self-insert"), args: saved.to_vec(), then: done, saved: vec![] })
+    Ok(Step::Call { f: cx.intern("romacs--self-insert"), args: saved.to_vec(), then: super::RETURN_NIL, saved: vec![] })
 }
 
 /// `internal_self_insert` of character SAVED[0] once: natively when
@@ -434,7 +425,7 @@ fn replace_region_contents(cx, beg: Value, end: Value, source: Value; optional m
 }}
 
 fn replace_region(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
-    Ok(Step::Call { f: cx.intern("romacs--replace-region-contents"), args: saved.to_vec(), then: super::returned, saved: vec![] })
+    Ok(Step::Call { f: cx.intern("romacs--replace-region-contents"), args: saved.to_vec(), then: super::RETURNED, saved: vec![] })
 }
 
 // validate_region for the Lisp half: (FROM . TO) of the current buffer.
@@ -465,7 +456,7 @@ fn prepare_change(cx, beg: Value, end: Value) -> Next {
 }}
 
 fn prepare_installed(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
-    Ok(Step::Call { f: cx.intern("romacs--prepare-change"), args: saved.to_vec(), then: super::returned, saved: vec![] })
+    Ok(Step::Call { f: cx.intern("romacs--prepare-change"), args: saved.to_vec(), then: super::RETURNED, saved: vec![] })
 }
 
 fn change_prepared(cx: &mut Leaf<'_>, before: Value, saved: &[Value]) -> Next {
@@ -500,7 +491,7 @@ fn replace_range(cx, from: Value, to: Value, source: Value, adjust: Value) -> Ne
 }}
 
 fn replace_installed(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
-    Ok(Step::Call { f: cx.intern("romacs--replace-range"), args: saved.to_vec(), then: super::returned, saved: vec![] })
+    Ok(Step::Call { f: cx.intern("romacs--replace-range"), args: saved.to_vec(), then: super::RETURNED, saved: vec![] })
 }
 
 fn replace_prepared(cx: &mut Leaf<'_>, before: Value, saved: &[Value]) -> Next {
@@ -529,7 +520,7 @@ fn replace_edit(cx: &mut Leaf<'_>, from: i64, saved: &[Value], overlays: Value) 
     }
     let buffer = cx.current_buffer()?;
     let args = cx.step_vec(&[buffer, Value::expect_fixnum(from), Value::expect_fixnum(from + inserted), Value::expect_fixnum(to - from), behind, in_front, overlays]);
-    Ok(Step::Call { f: cx.intern("romacs--after-change"), args, then: done, saved: vec![] })
+    Ok(Step::Call { f: cx.intern("romacs--after-change"), args, then: super::RETURN_NIL, saved: vec![] })
 }
 
 /// Character codes as GNU compares them: a unibyte string's bytes above

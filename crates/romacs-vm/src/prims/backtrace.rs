@@ -33,9 +33,8 @@ fn backtrace_frame_internal(cx, function: Value, nframes: Value, base: Value) ->
     let Some(args) = cx.backtrace_frame_at(nframes, base)? else {
         return Ok(Step::Done(Value::NIL));
     };
-    Ok(Step::Call { f: function, args, then: frame_result, saved: vec![] })
+    Ok(Step::Call { f: function, args, then: super::RETURNED, saved: vec![] })
 }}
-fn frame_result(_: &mut Leaf<'_>, value: Value, _: &[Value]) -> Next { Ok(Step::Done(value)) }
 // The current call stack as bounded JSON text, a string: the snapshot an inspect
 // request's answer carries (inspect.rs).
 defsubr! { name = "romacs--inspect-frames", gnu = "romacs:inspect", effect = Reads,

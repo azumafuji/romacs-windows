@@ -31,7 +31,7 @@ defsubr! { name = "map-keymap", gnu = "keymap.c:625", effect = Global,
 fn map_keymap(cx, function: Value, keymap: Value; optional sort_first: Value) -> Next {
     if sort_first != Value::NIL {
         let f = cx.intern("map-keymap-sorted");
-        return Ok(Step::Call { f, args: vec![function, keymap], then: super::returned, saved: vec![] });
+        return Ok(Step::Call { f, args: vec![function, keymap], then: super::RETURNED, saved: vec![] });
     }
     let cursor = cx.map_cursor(keymap, false);
     start(cx, function, cursor)

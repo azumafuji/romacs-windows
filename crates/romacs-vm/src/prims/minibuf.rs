@@ -212,11 +212,8 @@ fn prompt_end(cx: &mut Leaf<'_>) -> std::result::Result<i64, Fault> {
 fn contents(cx: &mut Leaf<'_>, f: &str) -> Next {
     let (beg, end) = (prompt_end(cx)?, cx.buffer_shape()?.zv);
     let args = vec![Value::integer(beg).map_err(Fault::Error)?, Value::integer(end).map_err(Fault::Error)?];
-    Ok(Step::Call { f: cx.intern(f), args, then: done, saved: vec![] })
+    Ok(Step::Call { f: cx.intern(f), args, then: super::RETURNED, saved: vec![] })
 }
-
-#[expect(clippy::unnecessary_wraps, reason = "a continuation's signature")]
-fn done(_: &mut Leaf<'_>, value: Value, _: &[Value]) -> Next { Ok(Step::Done(value)) }
 
 defsubr! { name = "minibuffer-contents", gnu = "minibuf.c:527", effect = Reads,
 fn minibuffer_contents(cx) -> Next { contents(cx, "buffer-substring") }}

@@ -26,10 +26,8 @@ fn logged(cx: &mut Leaf<'_>, result: Value, error: Option<String>) -> Next {
     let call = { let f = cx.intern("message"); let tail = cx.cons(text, Value::NIL); let tail = cx.cons(format, tail); cx.cons(f, tail) };
     let quiet = { let v = cx.intern("inhibit-message"); let binding = cx.cons(Value::TRUE, Value::NIL); let binding = cx.cons(v, binding); cx.cons(binding, Value::NIL) };
     let form = { let body = cx.cons(call, Value::NIL); let body = cx.cons(quiet, body); let head = cx.intern("let"); cx.cons(head, body) };
-    Ok(Step::Call { f: cx.intern("eval"), args: vec![form], then: returned, saved: vec![result] })
+    Ok(Step::Call { f: cx.intern("eval"), args: vec![form], then: super::RETURN_SAVED, saved: vec![result] })
 }
-
-fn returned(_: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next { Ok(Step::Done(saved[0])) }
 
 defsubr! { name = "image-size", gnu = "image.c:1673", effect = Global,
 fn image_size(cx, spec: Value; optional pixels: Value, frame: Value) -> Next {
