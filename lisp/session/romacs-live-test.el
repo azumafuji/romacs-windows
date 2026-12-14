@@ -21,8 +21,8 @@
 
 (defvar romacs-live-ledger)
 (defvar romacs-live-last-source)
-(declare-function romacs-mcp-defer "romacs-mcp" (poll &optional deadline))
-(declare-function romacs-mcp--instance "romacs-mcp" (arguments))
+(declare-function romacs-mcp-defer "romacs-mcp-peer" (poll &optional deadline cleanup))
+(declare-function romacs-mcp--instance "romacs-mcp-peer" (arguments))
 
 (defcustom romacs-live-test-jobs 4
   "How many suite files `romacs-live-test' runs at once."

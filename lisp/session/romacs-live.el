@@ -45,8 +45,8 @@
 (declare-function isolate-on-done "isolate" (future callback))
 (declare-function isolate-await "isolate" (future &optional timeout))
 (declare-function isolate-main-p "isolate" ())
-(declare-function romacs-mcp-defer "romacs-mcp" (poll &optional deadline))
-(declare-function romacs-mcp--instance "romacs-mcp" (arguments))
+(declare-function romacs-mcp-defer "romacs-mcp-peer" (poll &optional deadline cleanup))
+(declare-function romacs-mcp--instance "romacs-mcp-peer" (arguments))
 (declare-function cl-struct-slot-info "cl-macs" (struct-type))
 
 (defgroup romacs-live nil

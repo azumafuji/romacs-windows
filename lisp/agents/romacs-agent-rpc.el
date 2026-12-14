@@ -57,7 +57,7 @@ is no JSON object."
 (defun romacs-agent-rpc-object (&rest pairs)
   "A JSON object of PAIRS, keys and values alternating."
   (let ((object (make-hash-table :test #'equal)))
-    (cl-loop for (key value) on pairs by #'cddr do (puthash key value object))
+    (while pairs (puthash (pop pairs) (pop pairs) object))
     object))
 
 (defun romacs-agent-rpc-result (id result)
