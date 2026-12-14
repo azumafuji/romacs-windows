@@ -478,14 +478,8 @@ pub struct Vm {
     #[snapshot(at_rest)]
     // GC_CLASS(Free)
     agent_logs: prim::AgentLogs,
-    /// Owner of syntax.c's defun-start cache (`BufferState::defun_start`).
     // GC_CLASS(Free)
-    defun_start_epoch: u64,
-    /// The last id given a forward list scan's leaf read carried across a
-    /// stop for Lisp (`syntax_index::forward`): one counter for every
-    /// buffer's index, so a rerun in another buffer never joins a read.
-    // GC_CLASS(Free)
-    pub(crate) suspension_ids: u64,
+    scan_ids: syntax_index::ScanIds,
     // An alias names a symbol slot, a Value in all but type.
     // GC_CLASS(Owed)
     variable_redirects: Vec<Option<VariableRedirect>>,
@@ -525,9 +519,8 @@ pub struct Vm {
     /// Counted-handle pool for Lisp values stored inside `romacs-store`.
     // GC_CLASS(Root)
     pub(crate) store_pool: store_val::StorePool,
-    /// Monotonic serial counter for `romacs_store::AnchorId` handles.
     // GC_CLASS(Free)
-    pub(crate) next_anchor_serial: u32,
+    anchor_ids: text_access::AnchorIds,
     // GC_CLASS(Root)
     slots: slots::Slots,
     // GC_CLASS(Free)

@@ -35,6 +35,40 @@ use crate::syntax_scan::{self as scan, ParseState, R, Scanner, Text};
 use crate::syntax_summary::{self as summary, Key, Span, Summary};
 use crate::syntax_summary::lists::{self as list_summary, Exact, Excursion, Mode};
 
+/// Identities shared by every buffer's syntax scanner. A switch of buffers
+/// must neither revive an old defun start nor join an unrelated leaf read.
+#[derive(Default, romacs_snapshot::Snapshot)]
+pub(crate) struct ScanIds {
+    defun_epoch: u64,
+    last_suspension: u64,
+}
+
+impl ScanIds {
+    pub(crate) fn defun_start(&self, cached: Option<(u64, scan::DefunStart)>) -> Option<scan::DefunStart> {
+        cached.filter(|&(owner, _)| owner == self.defun_epoch).map(|(_, start)| start)
+    }
+
+    pub(crate) fn stamp_defun(&mut self, start: scan::DefunStart) -> (u64, scan::DefunStart) {
+        self.defun_epoch += 1;
+        (self.defun_epoch, start)
+    }
+
+    /// The next id is reserved only if this run stores a new leaf read.
+    pub(crate) fn suspension(&self, saved: Option<i64>, max_id: u64) -> Suspension {
+        Suspension {
+            resumed: saved.and_then(|id| u64::try_from(id).ok()),
+            fresh: self.last_suspension.checked_add(1).filter(|&id| id <= max_id),
+            stored: false,
+        }
+    }
+
+    pub(crate) fn settle(&mut self, suspension: Suspension) {
+        if let Some(id) = suspension.fresh.filter(|_| suspension.stored) {
+            self.last_suspension = id;
+        }
+    }
+}
+
 /// A served parse of at least one part in this many of a text cuts all of
 /// it into leaves, if nothing has.
 const WHOLE: usize = 16;

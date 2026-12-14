@@ -852,12 +852,12 @@ impl Leaf<'_> {
             return Ok(Outcome::Done(value));
         }
         let mut listing = self.listing(op, args, (index, table), options, memory.as_ref().map(|memory| int(memory[MEMORY_HANDOVER])))?;
-        listing.suspension = self.suspension(memory.as_ref().map(|memory| int(memory[MEMORY_SUSPENSION])));
+        let saved = memory.as_ref().map(|memory| int(memory[MEMORY_SUSPENSION]));
+        listing.suspension = self.vm.scan_ids.suspension(saved, Value::MAX_FIXNUM as u64);
         let (begv, zv, point) = self.syntax_bounds(index)?;
-        let epoch = self.vm.defun_start_epoch;
         let (cached, modiff) = {
             let state = self.state_at(index);
-            (state.defun_start.filter(|&(owner, _)| owner == epoch).map(|(_, cache)| cache), state.modification.modiff)
+            (self.vm.scan_ids.defun_start(state.defun_start), state.modification.modiff)
         };
         // A rerun scans in the first run's bounds, whatever the call did
         // to point or the restriction, and goes on where it stopped.
@@ -948,9 +948,8 @@ impl Leaf<'_> {
             Err((Halt::Poll, _)) => unreachable!("polled above"),
         };
         if let Some(cache) = written {
-            self.vm.defun_start_epoch += 1;
-            let epoch = self.vm.defun_start_epoch;
-            self.buffer_state_mut(index).defun_start = Some((epoch, cache));
+            let stamped = self.vm.scan_ids.stamp_defun(cache);
+            self.buffer_state_mut(index).defun_start = Some(stamped);
         }
         self.finish_syntax_scan(index, result)
     }
@@ -960,9 +959,7 @@ impl Leaf<'_> {
     /// where the run then fails, so no later stop is given that id; and a
     /// check's mismatch is the error.
     fn settle_listing(&mut self, listing: &mut Listing) -> std::result::Result<(), Fault> {
-        if let Some(id) = listing.suspension.fresh.filter(|_| listing.suspension.stored) {
-            self.vm.suspension_ids = id;
-        }
+        self.vm.scan_ids.settle(listing.suspension);
         match listing.mismatch.take() {
             Some(mismatch) => Err(Fault::Error(mismatch)),
             None => Ok(()),
@@ -1074,17 +1071,6 @@ impl Leaf<'_> {
         let (begv, zv, _) = self.syntax_bounds(index)?;
         let span = zv.char - from.clamp(begv.char, zv.char);
         Ok(count > span && SyntaxIndex::pays(span))
-    }
-
-    /// A run's part in carrying a leaf read across a stop for Lisp: the id
-    /// SAVED in its memory, if any (-1 for none), and the next id of the
-    /// VM's counter while it stays a fixnum.
-    fn suspension(&self, saved: Option<i64>) -> Suspension {
-        Suspension {
-            resumed: saved.and_then(|id| u64::try_from(id).ok()),
-            fresh: self.vm.suspension_ids.checked_add(1).filter(|&id| i64::try_from(id).is_ok_and(|id| Value::integer(id).is_ok())),
-            stored: false,
-        }
     }
 
     /// After a run's poll: a first run that handed over is served from
