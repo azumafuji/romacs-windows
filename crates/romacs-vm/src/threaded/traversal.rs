@@ -229,34 +229,16 @@ pub(super) fn pair(vm: &Vm, value: Value) -> Option<(Value, Value)> {
     vm.conses.get(index).copied()
 }
 #[inline(always)]
-fn kernel<const P: usize>(vm: &mut Vm, x: Value, y: Value) -> Option<Value> {
+fn kernel<const P: usize>(vm: &Vm, x: Value, y: Value) -> Option<Value> {
     use Primitive::*;
     let p = prim::descriptor(P)?.legacy()?;
     match p {
-        Null => Some(if x == Value::NIL {
-            Value::TRUE
-        } else {
-            Value::NIL
-        }),
-        Eq => Some(if vm.lisp_eq(x, y) { Value::TRUE } else { Value::NIL }),
         Car | Cdr => {
             if x == Value::NIL {
                 return Some(x);
             }
             let (car, cdr) = pair(vm, x)?;
             Some(if p == Car { car } else { cdr })
-        }
-        Setcar | Setcdr => {
-            let i = x.index_if(3)?;
-            if i & crate::frozen::IMAGE != 0 || i >= vm.conses.len() {
-                return None;
-            }
-            if p == Setcar {
-                vm.conses.set_car(i, y);
-            } else {
-                vm.conses.set_cdr(i, y);
-            }
-            Some(y)
         }
         Nth => {
             let count = x.integer_value()?.max(0) as usize;
@@ -286,7 +268,7 @@ fn kernel<const P: usize>(vm: &mut Vm, x: Value, y: Value) -> Option<Value> {
 /// Dispatch a list-traversal kernel op for `hot`, returning UNBOUND
 /// when the general primitive path must run.
 #[inline(always)]
-pub(super) fn op(vm: &mut Vm, op: super::audited::TraversalOp, x: Value, y: Value) -> Value {
+pub(super) fn op(vm: &Vm, op: super::audited::TraversalOp, x: Value, y: Value) -> Value {
     use super::audited::TraversalOp::{Assq, Car, Cdr, Memq, Nth, PlistGet};
     match op {
         Car => kernel::<{ Primitive::Car as usize }>(vm, x, Value::NIL),

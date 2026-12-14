@@ -114,7 +114,7 @@ pub(super) fn take_step<'x>(
         Err(signal) => return step_escape(e, signal),
         Ok(step) => step,
     };
-    match step {
+    let entered = match step {
         // Collections are lends, which the dispatch makes (`continue_at`).
         prim::Step::Collect => {
             leave_native(e);
@@ -132,30 +132,22 @@ pub(super) fn take_step<'x>(
             return Continue::PollAfter(pc);
         }
         prim::Step::Done(value) => return finish_step(e, pc, value),
-        prim::Step::Call { f, args, then, saved } => {
-            if !caller.call(e, f, args, then, saved) { return Continue::Stop; }
-        }
-        prim::Step::Protected { f, args, protect, saved } => {
-            if !caller.protect(e, f, args, protect, saved) { return Continue::Stop; }
-        }
+        prim::Step::Call { f, args, then, saved } => caller.call(e, f, args, then, saved),
+        prim::Step::Protected { f, args, protect, saved } => caller.protect(e, f, args, protect, saved),
         // Only a continuation may ask again (`resume_step`).
         prim::Step::Again { .. } => {
             fail(e, "Step::Again outside a continuation");
             return Continue::Stop;
         }
-        prim::Step::Handle { body, handlers } => {
-            if !caller.call(e, body, Vec::new(), handler_bind_return, Vec::new()) {
-                return Continue::Stop;
-            }
-            bind_handlers(e, handlers);
-        }
+        prim::Step::Handle { body, handlers } => caller.handle(e, body, handlers),
         // A parked call has no callee. It resumes on what woke it, in K_RES.
         prim::Step::Park { wait, then, saved } => {
             if !caller.call(e, Value::NIL, Vec::new(), then, saved) { return lend::refused_park(e); }
             e.park = Some(*wait);
             return Continue::Park;
         }
-    }
+    };
+    if !entered { return Continue::Stop; }
     // Every Value of the request now lives in registers or traced handler storage.
     e.budget -= 1;
     if e.budget < 0 { Continue::Poll(Pc::k_call()) } else { step_at(e, Pc::k_call()) }
@@ -197,6 +189,20 @@ impl Caller<'_> {
         let index = protect_index(e, protect, &saved);
         write_activation(e, offset, self.target, index, f, saved, args);
         protect_call(e, protect);
+        true
+    }
+
+    /// Install handlers only after the body has its continuation frame.
+    fn handle(self, e: &mut Engine<'_>, body: Value, handlers: Vec<(Value, Value)>) -> bool {
+        if !self.call(e, body, Vec::new(), handler_bind_return, Vec::new()) {
+            return false;
+        }
+        let mark = e.vm.mutator.signal_handlers.len();
+        for (conditions, function) in handlers.into_iter().rev() {
+            e.vm.mutator.signal_handlers.push(SignalHandler::Bind { conditions, function, group: mark });
+        }
+        e.controls.push(Control { kind: ControlKind::HandlerBind { mark },
+            dest: 0, target: 0, dynamic: e.vm.mutator.dynamic.len(), registry: None });
         true
     }
 }
@@ -270,15 +276,6 @@ fn protect_index(e: &mut Engine<'_>, protect: &'static prim::Protect, saved: &[V
     }
     ((e.vm.mutator_rest.continuations.protect_index(protect) + 1) << K_PROTECT_SHIFT)
         | (usize::from(internal) * K_FREE_LEVEL)
-}
-
-fn bind_handlers(e: &mut Engine<'_>, handlers: Vec<(Value, Value)>) {
-    let mark = e.vm.mutator.signal_handlers.len();
-    for (conditions, function) in handlers.into_iter().rev() {
-        e.vm.mutator.signal_handlers.push(SignalHandler::Bind { conditions, function, group: mark });
-    }
-    e.controls.push(Control { kind: ControlKind::HandlerBind { mark },
-        dest: 0, target: 0, dynamic: e.vm.mutator.dynamic.len(), registry: None });
 }
 
 /// A completed continuation may still owe a handler exit or an unwind.
