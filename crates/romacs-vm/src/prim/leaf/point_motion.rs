@@ -2,7 +2,8 @@
 //! its accessible region; no buffer borrow escapes these non-collecting
 //! leaves.
 use super::{Fault, Leaf, Value};
-use crate::coordinates::{ByteOffset, CharOffset};
+use super::point_position::buffer_offset;
+use crate::coordinates::ByteOffset;
 
 impl Leaf<'_> {
     /// cmds.c `move_point`: point COUNT characters on, stopped at the
@@ -10,15 +11,16 @@ impl Leaf<'_> {
     /// `end-of-buffer` with point left there.
     pub fn move_point_chars(&mut self, count: i64) -> std::result::Result<(), Fault> {
         let index = self.vm.buffer_index().map_err(Fault::Error)?;
-        let (to, target, low, high) = {
+        let (to, boundary) = {
             let read = self.vm.text_at(index).map_err(Fault::Error)?;
             let point = read.pt().map_err(Fault::Error)?;
             let (low, high) = read.bounds().map_err(Fault::Error)?;
             let target = point.saturating_add(count);
-            (read.byte_of_char(CharOffset((target.clamp(low, high) - 1) as usize)).map_err(Fault::Error)?, target, low, high)
+            let offset = buffer_offset(target.clamp(low, high))?;
+            (read.byte_of_char(offset).map_err(Fault::Error)?, edge(target, low, high))
         };
         self.vm.put_point(index, to)?;
-        match edge(target, low, high) {
+        match boundary {
             Some(condition) => Err(Fault::Signal(self.intern(condition), Value::NIL)),
             None => Ok(()),
         }

@@ -4,8 +4,10 @@ use super::Value;
 // GNU compares the strings' internal bytes with gnulib filenvercmp.
 defsubr! { name = "string-version-lessp", gnu = "fns.c:577", effect = Pure,
 fn string_version_lessp(cx, first: Value, second: Value) {
-    let bytes = |value| cx.with_text(value, |text| text.bytes.to_vec());
-    Ok(if file_version_order(&bytes(first)?, &bytes(second)?).is_lt() { Value::TRUE } else { Value::NIL })
+    let order = cx.with_text(first, |left| cx.with_text(second, |right| {
+        file_version_order(left.bytes, right.bytes)
+    }))??;
+    Ok(if order.is_lt() { Value::TRUE } else { Value::NIL })
 }}
 
 /// gnulib filevercmp.c `file_prefixlen`: S without its longest suffix of
@@ -41,8 +43,8 @@ fn version_compare(a: &[u8], b: &[u8]) -> i32 {
     let (mut i, mut j) = (0, 0);
     while i < a.len() || j < b.len() {
         while (i < a.len() && !digit(a, i)) || (j < b.len() && !digit(b, j)) {
-            let (x, y) = (version_byte_order(a, i), version_byte_order(b, j));
-            if x != y { return x - y; }
+            let difference = version_byte_order(a, i) - version_byte_order(b, j);
+            if difference != 0 { return difference; }
             i += 1;
             j += 1;
         }

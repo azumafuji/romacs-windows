@@ -11,8 +11,8 @@ impl Leaf<'_> {
     /// `SANE_TAB_WIDTH` of the current buffer.
     pub(crate) fn tab_width(&mut self) -> std::result::Result<usize, Fault> {
         let variable = self.intern("tab-width");
-        Ok(self.variable_value(variable)?.and_then(Value::integer_value)
-            .filter(|n| (1..=1000).contains(n)).unwrap_or(8) as usize)
+        Ok(self.variable_value(variable)?.and_then(Value::index_value)
+            .filter(|n| (1..=1000).contains(n)).unwrap_or(8))
     }
     /// Point's line within the accessible text, point's byte offset in it,
     /// the line's absolute byte start, and how a character of it advances
@@ -56,11 +56,8 @@ impl Leaf<'_> {
     }
     /// Point to character position POSITION (1-based), already in range.
     pub fn goto_char_position(&mut self, position: i64) -> std::result::Result<(), Fault> {
-        let at = self
-            .vm
-            .current_text()
-            .and_then(|text| text.byte_of_char(crate::coordinates::CharOffset(position as usize - 1)))
-            .map_err(Fault::Error)?;
+        let text = self.vm.current_text().map_err(Fault::Error)?;
+        let at = text.byte_of_char(super::point_position::buffer_offset(position)?).map_err(Fault::Error)?;
         self.set_point_byte(at.0)
     }
     /// indent.c `position_indentation` from the start of point's line:

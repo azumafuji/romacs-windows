@@ -6,6 +6,10 @@ use crate::coordinates::{ByteOffset, CharOffset};
 use crate::point_reads::InPlace;
 use crate::prim::Out;
 
+pub(super) fn buffer_offset(position: i64) -> Result<CharOffset, Fault> {
+    CharOffset::from_position(position).ok_or_else(|| Fault::Error("invalid buffer position".into()))
+}
+
 impl Leaf<'_> {
     /// A line boundary without moving point (GNU editfns.c).
     pub fn line_boundary_position(&mut self, count: Value, end: bool) -> Out {
@@ -14,12 +18,9 @@ impl Leaf<'_> {
     }
     /// The position of byte BYTE of the current buffer's text.
     pub(crate) fn position_of_byte(&mut self, byte: usize) -> Out {
-        let index = self.vm.buffer_index().map_err(Fault::Error)?;
-        let position = match &self.vm.objects[index] {
-            data::Object::Buffer(b) => b.char_of_byte(crate::coordinates::ByteOffset(byte)).map_err(Fault::Error)?.0,
-            _ => byte,
-        };
-        Value::integer(position as i64 + 1).map_err(Fault::Error)
+        let position = self.vm.current_text()
+            .and_then(|text| text.position(ByteOffset(byte))).map_err(Fault::Error)?;
+        Value::integer(position).map_err(Fault::Error)
     }
     /// `line_boundary_position` as the byte offset of the current buffer's text.
     pub(crate) fn line_boundary_byte(&mut self, count: Value, end: bool) -> std::result::Result<usize, Fault> {
@@ -73,7 +74,7 @@ impl Leaf<'_> {
     }
 
     /// F's in-place case with argument X, None for the general one.
-    #[inline(always)]
+    #[inline]
     pub fn in_place(&mut self, f: InPlace, x: Value) -> Option<Value> {
         f(self.vm, x)
     }
@@ -116,32 +117,31 @@ impl Leaf<'_> {
 
     /// `Fgoto_char`: point to POSITION, within the accessible region.
     pub fn goto_position(&mut self, position: Value) -> Out {
-        let c = self.integer_or_marker(position)?.saturating_sub(1).max(0);
+        let target = self.integer_or_marker(position)?;
         let index = self.vm.buffer_index().map_err(Fault::Error)?;
         let at = {
             let text = self.vm.text_at(index).map_err(Fault::Error)?;
-            let c = (c as usize).min(text.len_chars());
+            let offset = CharOffset::clipped(target, text.len_chars());
             let r = text.accessible();
-            text.byte_of_char(CharOffset(c)).map_err(Fault::Error)?.clamp(r.start, r.end)
+            text.byte_of_char(offset).map_err(Fault::Error)?.clamp(r.start, r.end)
         };
         self.vm.put_point(index, at)?;
         Ok(position)
     }
 
-    /// `Fchar_after` of POSITION, nil for point: a marker's byte position,
-    /// from the marker's own buffer, is read against this buffer's
-    /// accessible region.
+    /// A marker gives its byte in its own buffer, even when char-after
+    /// and char-before will read a different buffer there.
+    pub(super) fn marker_byte(&self, position: Value) -> Result<Option<ByteOffset>, Fault> {
+        let Some(data::Object::Marker(marker)) = self.vm.object_if(position) else { return Ok(None) };
+        let byte = self.vm.marker_byte(marker).ok().flatten()
+            .ok_or_else(|| Fault::Error("Marker does not point anywhere".into()))?;
+        Ok(Some(ByteOffset(byte)))
+    }
+
+    /// `Fchar_after` of POSITION, nil for point.
     pub fn character_after(&mut self, position: Value) -> Out {
         let index = self.vm.buffer_index().map_err(Fault::Error)?;
-        let marker_byte = match self.vm.object_if(position) {
-            Some(data::Object::Marker(marker)) => {
-                let gone = || Fault::Error("Marker does not point anywhere".into());
-                let anchor = marker.anchor.ok_or_else(gone)?;
-                let owner = self.vm.marker_anchors(marker.buffer).map_err(|_| gone())?;
-                Some(owner.resolve(anchor).ok_or_else(gone)?)
-            }
-            _ => None,
-        };
+        let marker_byte = self.marker_byte(position)?;
         let scalar = if position == Value::NIL || marker_byte.is_some() {
             None
         } else if let Some(n) = position.integer_value() {
@@ -152,17 +152,18 @@ impl Leaf<'_> {
             return Err(Fault::Wrong("integer-or-marker-p", position));
         };
         let text = self.vm.text_at(index).map_err(Fault::Error)?;
-        let at = match scalar {
-            Some(c) if c < 1 || (c - 1) as usize > text.len_chars() => return Ok(Value::NIL),
-            Some(c) => text
-                .byte_of_char(CharOffset((c - 1) as usize))
-                .map_err(Fault::Error)?,
-            None => ByteOffset(marker_byte.unwrap_or(text.point().0)),
+        let at = if let Some(position) = scalar {
+            let Some(offset) = CharOffset::from_position(position).filter(|c| c.0 <= text.len_chars()) else {
+                return Ok(Value::NIL);
+            };
+            text.byte_of_char(offset).map_err(Fault::Error)?
+        } else {
+            marker_byte.unwrap_or(text.point())
         };
         if !text.accessible().contains(&at) {
             return Ok(Value::NIL);
         }
         let character = text.char_at(at).map_err(Fault::Error)?;
-        Ok(character.map_or(Value::NIL, |c| Value::integer(c).expect("a character is a fixnum")))
+        character.map_or(Ok(Value::NIL), |c| Value::integer(c).map_err(Fault::Error))
     }
 }
