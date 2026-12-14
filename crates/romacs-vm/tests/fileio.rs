@@ -51,8 +51,10 @@ fn lisp(path: &std::path::Path) -> String {
 /// decoding is proven in the loadup regime (real_ert_load.rs).
 const ORG: &str = "* Heading\nA body\n";
 
+/// A reviewed child must end, not end fast: its own bounds are a second
+/// or so, and a loaded machine starts and boots a child slowly.
 fn reviewed_child_output(child: std::process::Child, marker: &str) -> std::process::Output {
-    child_output_with_timeout(child, marker, std::time::Duration::from_secs(5))
+    child_output_with_timeout(child, marker, std::time::Duration::from_secs(30))
 }
 
 fn child_output_with_timeout(mut child: std::process::Child, marker: &str, timeout: std::time::Duration) -> std::process::Output {

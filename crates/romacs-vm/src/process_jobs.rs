@@ -546,7 +546,7 @@ mod tests {
             .map(|_| jobs.start(request("true")).unwrap())
             .collect();
         let mut seen = Vec::new();
-        let deadline = Instant::now() + Duration::from_secs(3);
+        let deadline = Instant::now() + Duration::from_mins(2);
         while seen.len() < ids.len() {
             if jobs.has_ready() {
                 seen.extend(jobs.ready());

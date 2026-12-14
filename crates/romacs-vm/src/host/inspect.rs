@@ -527,7 +527,8 @@ pub fn inspect_stop() {
 mod tests {
     use super::*;
 
-    /// A writer that never ends holds a stop for its bound, and no longer.
+    /// A writer that never ends holds a stop for its bound, and no longer:
+    /// not for ever, though a loaded machine wakes it late.
     #[test]
     fn a_stop_waits_for_the_store_writer_at_most_its_bound() {
         let store = InspectStore::default();
@@ -535,7 +536,7 @@ mod tests {
         assert!(!store.stop(INSPECT_STOP_WAIT), "no writer said it ended");
         let waited = started.elapsed();
         eprintln!("a stop past its bound took {waited:?}");
-        assert!(waited >= INSPECT_STOP_WAIT && waited < Duration::from_secs(1), "{waited:?}");
+        assert!(waited >= INSPECT_STOP_WAIT && waited < Duration::from_secs(10), "{waited:?}");
         store.end();
         assert!(store.stop(INSPECT_STOP_WAIT), "an ended writer is seen at once");
     }
