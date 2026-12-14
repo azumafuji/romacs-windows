@@ -228,7 +228,7 @@ fn converted_string(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
         return Ok(Step::Done(result));
     }
     // code_convert_string into BUFFER: the text at its point; the length.
-    Ok(Step::Call { f: cx.intern("romacs--coding-insert"), args: vec![buffer, result], then: super::returned, saved: vec![] })
+    Ok(Step::Call { f: cx.intern("romacs--coding-insert"), args: vec![buffer, result], then: super::RETURNED, saved: vec![] })
 }
 
 defsubr! { name = "detect-coding-string", gnu = "coding.c:9040", effect = Reads,
@@ -280,7 +280,7 @@ fn converted_region(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
     let result = cx.quittable(|cx| cx.coding_convert_string(text, coding, Value::TRUE, Value::NIL, encode))?;
     if destination == Value::TRUE { return Ok(Step::Done(result)); }
     if !own {
-        return Ok(Step::Call { f: cx.intern("romacs--coding-insert"), args: vec![destination, result], then: super::returned, saved: vec![] });
+        return Ok(Step::Call { f: cx.intern("romacs--coding-insert"), args: vec![destination, result], then: super::RETURNED, saved: vec![] });
     }
     let length = i64::try_from(cx.string_chars(result).expect("converted text")).expect("string length");
     if from == to && length == 0 { return Ok(Step::Done(Value::integer(0).expect("fixnum"))); }
