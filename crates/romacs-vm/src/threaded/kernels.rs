@@ -1,7 +1,7 @@
 //! Fast operations behind the audited instruction handlers.
 use super::*;
 
-/// Float arithmetic or comparison for `threaded_hot`'s non-fixnum fallback.
+/// Float arithmetic or comparison for `threaded/hot.rs`'s non-fixnum fallback.
 #[inline(always)]
 pub(super) fn float_op(vm: &mut Vm, op: audited::FloatOp, x: Value, y: Value) -> Value {
     let code = match op {
@@ -17,7 +17,7 @@ pub(super) fn float_op(vm: &mut Vm, op: audited::FloatOp, x: Value, y: Value) ->
     };
     vm.float_kernel(code, x, y)
 }
-/// Pure VM read kernel for `threaded_hot`: UNBOUND falls back to `sealed_call`.
+/// Pure VM read kernel for `threaded/hot.rs`: UNBOUND falls back to `sealed_call`.
 #[inline(always)]
 pub(super) fn through_op(e: &Engine<'_>, op: audited::ThroughOp, x: Value, y: Value) -> Value {
     use audited::ThroughOp::*;
@@ -32,7 +32,7 @@ pub(super) fn through_op(e: &Engine<'_>, op: audited::ThroughOp, x: Value, y: Va
         MatchEnd => e.vm.match_limit_kernel(x, true),
     }
 }
-/// In-place point/buffer read or motion for `threaded_hot`.
+/// In-place point/buffer read or motion for `threaded/hot.rs`.
 #[inline(always)]
 pub(super) fn point_op(vm: &mut Vm, op: audited::PointOp, x: Value) -> Option<Value> {
     use audited::PointOp::*;
@@ -56,7 +56,7 @@ pub(super) fn point_op(vm: &mut Vm, op: audited::PointOp, x: Value) -> Option<Va
         BackwardChar => point_reads::backward_char(vm, x),
     }
 }
-/// Heap-object type predicate for `threaded_hot` (out-of-line so no frame
+/// Heap-object type predicate for `threaded/hot.rs` (out-of-line so no frame
 /// address leaks into the handler).
 #[inline(always)]
 pub(super) fn type_pred(vm: &Vm, pred: audited::TypePred, x: Value) -> bool {
