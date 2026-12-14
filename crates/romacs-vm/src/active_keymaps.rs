@@ -7,7 +7,7 @@
 //! `emulation-mode-map-alists`, `minor-mode-overriding-map-alist`,
 //! `minor-mode-map-alist` and each mode's variable, the `keymap` and
 //! `local-map` properties, the buffer's local map and the global map.
-use crate::{coordinates::ByteOffset, data::Object, prim::Fault, Value, Vm};
+use crate::{coordinates::{ByteOffset, CharOffset}, data::Object, prim::Fault, Value, Vm};
 use crate::known::Known;
 use std::collections::HashSet;
 
@@ -16,11 +16,6 @@ type Faulty<T> = std::result::Result<T, Fault>;
 /// A buffer's positions, as characters from 1: the accessible region, point
 /// and the end of the whole text.
 struct Extent { begv: i64, point: i64, zv: i64, z: i64 }
-
-/// The position after OFFSET characters.
-fn position(offset: usize) -> i64 {
-    i64::try_from(offset).map_or(i64::MAX, |before| before + 1)
-}
 
 /// VALUE's car and cdr if it is a cons.  The tag first: a failed
 /// `cons_pair` formats its error.
@@ -103,7 +98,7 @@ impl Vm {
         let extent = |vm: &Vm| -> crate::Result<Extent> {
             let text = vm.text(buffer)?;
             let (begv, zv) = text.bounds()?;
-            Ok(Extent { begv, point: text.pt()?, zv, z: position(text.len_chars()) })
+            Ok(Extent { begv, point: text.pt()?, zv, z: CharOffset(text.len_chars()).position() })
         };
         extent(self).map_err(Fault::Error)
     }

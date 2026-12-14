@@ -74,7 +74,7 @@ fn offset(pos: i64) -> std::result::Result<usize, Fault> {
 
 /// The position of offset AT from the buffer start.
 fn position(at: usize) -> std::result::Result<i64, Fault> {
-    i64::try_from(at + 1).map_err(|_| Fault::Error("position out of range".into()))
+    crate::coordinates::CharOffset(at).checked_position().ok_or_else(|| Fault::Error("position out of range".into()))
 }
 
 /// The first text-property run change and the first overlay change of

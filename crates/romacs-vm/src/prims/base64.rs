@@ -286,7 +286,7 @@ fn encode_region(cx: &mut Leaf<'_>, beg: Value, end: Value, line_break: bool, pa
     // Encoded before the region changes.
     let octets = octets(cx, text)?;
     let encoded = encoded(cx, &octets, line_break, pad, url)?;
-    let length = encoded.len() as i64;
+    let length = crate::coordinates::text_count(encoded.len());
     let text = cx.make_string(encoded, false);
     replace_region(cx, from, to, text, length, false)
 }
@@ -310,7 +310,7 @@ fn base64_decode_region(cx, beg: Value, end: Value; optional base64url: Value, i
     let bytes = cx.string_bytes(text)?;
     // Decoded before the region changes.
     let decoded = decoded(cx, &bytes, base64url != Value::NIL, ignore_invalid != Value::NIL)?;
-    let length = decoded.len() as i64;
+    let length = crate::coordinates::text_count(decoded.len());
     let text = cx.make_string(decoded, false);
     replace_region(cx, from, to, text, length, true)
 }}

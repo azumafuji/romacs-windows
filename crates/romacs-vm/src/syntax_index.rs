@@ -287,11 +287,11 @@ fn resumable(state: &ParseState) -> bool {
 
 /// The character position of character offset AT.
 fn position(at: usize) -> i64 {
-    i64::try_from(at).expect("a text's length fits a position") + 1
+    crate::coordinates::CharOffset(at).position()
 }
 /// The character offset of position AT (at least 1).
 fn offset(at: i64) -> usize {
-    usize::try_from(at - 1).expect("a position in the text")
+    crate::coordinates::CharOffset::from_position(at).expect("a position in the text").0
 }
 
 /// A text's summaries: a B-tree over its leaves, absent until a parse

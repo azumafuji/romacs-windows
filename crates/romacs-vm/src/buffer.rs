@@ -570,17 +570,17 @@ impl Vm {
     }
     /// The byte offset of character POSITION in BUFFER.
     pub(crate) fn byte_position(&self, buffer: Value, position: i64) -> std::result::Result<ByteOffset, Fault> {
-        let index = usize::try_from(position - 1).map_err(|_| Fault::Error("position out of range".into()))?;
+        let offset = CharOffset::from_position(position).ok_or_else(|| Fault::Error("position out of range".into()))?;
         match self.object_if(buffer) {
-            Some(Object::Buffer(b)) => b.byte_of_char(CharOffset(index)).map_err(Fault::Error),
-            _ => Ok(ByteOffset(index)),
+            Some(Object::Buffer(b)) => b.byte_of_char(offset).map_err(Fault::Error),
+            _ => Ok(ByteOffset(offset.0)),
         }
     }
     /// The character position of byte AT in BUFFER.
     pub(crate) fn char_position(&self, buffer: Value, at: ByteOffset) -> std::result::Result<i64, Fault> {
         match self.object_if(buffer) {
-            Some(Object::Buffer(b)) => Ok(b.char_of_byte(at).map_err(Fault::Error)?.0 as i64 + 1),
-            _ => Ok(at.0 as i64 + 1),
+            Some(Object::Buffer(b)) => b.char_of_byte(at).map(CharOffset::position).map_err(Fault::Error),
+            _ => CharOffset(at.0).checked_position().ok_or_else(|| Fault::Error("position out of range".into())),
         }
     }
 }

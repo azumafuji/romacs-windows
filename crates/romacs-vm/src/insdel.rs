@@ -7,7 +7,7 @@
 //! and only when one can run: an edit with no hook and no undo-auto Lisp runs
 //! no Lisp at all.
 use super::{Primitive, Result, Value, Vm, annotations, data};
-use crate::coordinates::{ByteOffset, CharOffset};
+use crate::coordinates::{ByteOffset, CharOffset, text_count};
 use crate::known::Known;
 use crate::prim::Fault;
 use crate::properties::Key;
@@ -390,8 +390,8 @@ impl Vm {
         // Earlier hooks may have shrunk the buffer below the change's
         // original bounds; GNU still selects with those bounds.
         let z = match self.object_if(buffer) {
-            Some(Object::Buffer(b)) => b.len_chars() as i64 + 1,
-            Some(Object::ByteBuffer(b)) => b.len_bytes() as i64 + 1,
+            Some(Object::Buffer(b)) => CharOffset(b.len_chars()).position(),
+            Some(Object::ByteBuffer(b)) => CharOffset(b.len_bytes()).position(),
             _ => return Ok(Vec::new()),
         };
         if start > z || end > z {
@@ -413,8 +413,8 @@ impl Vm {
         let Some(Object::Buffer(b)) = self.object_if(buffer) else { return Ok(Vec::new()) };
         let mut found = Vec::new();
         for (s, e, overlay) in spans {
-            let s = b.char_of_byte(s).map_err(Fault::Error)?.0 as i64 + 1;
-            let e = b.char_of_byte(e).map_err(Fault::Error)?.0 as i64 + 1;
+            let s = b.char_of_byte(s).map_err(Fault::Error)?.position();
+            let e = b.char_of_byte(e).map_err(Fault::Error)?.position();
             found.push((s, e, overlay));
         }
         found.sort_by_key(|&(s, _, _)| s);
@@ -529,7 +529,7 @@ impl Vm {
             if self.undo_notice_due(buffer).ok()? { return None; }
         }
         let Object::Buffer(b) = &self.objects[index] else { return None };
-        let at = if interior { b.char_of_byte(b.point).ok()?.0 as i64 + 1 } else { b.len_chars() as i64 + 1 };
+        let at = if interior { b.char_of_byte(b.point).ok()?.position() } else { CharOffset(b.len_chars()).position() };
         let unmodified = !b.state.modified();
         // No intervals or overlays, and the notice is known not due.
         let buffer = self.current_buffer_value().ok()?;
@@ -552,7 +552,7 @@ impl Vm {
         // insert_from_string does nothing at all for an empty string.
         if length == 0 { return Ok(()); }
         if let Some((index, point, unmodified)) = quiet.undo {
-            self.record_insert(index, point, length as i64, unmodified).map_err(Fault::Error)?;
+            self.record_insert(index, point, text_count(length), unmodified).map_err(Fault::Error)?;
         }
         if !quiet.inhibited { self.store_deactivated(quiet.deactivate)?; }
         Ok(())
@@ -697,7 +697,7 @@ impl Vm {
         PLAIN_INSERTS.with(|n| n.set(n.get() + 1));
         self.display_state.version += 1;
         if self.undo_list_of(index) != Value::TRUE {
-            self.record_insert(index, point, text.chars().count() as i64, unmodified).map_err(Fault::Error)?;
+            self.record_insert(index, point, text_count(text.chars().count()), unmodified).map_err(Fault::Error)?;
         }
         Ok(true)
     }
@@ -780,7 +780,7 @@ impl Vm {
         let (point, begv, zv) = self.point_extent()?;
         let from = from.max(begv);
         let to = to.min(zv).max(from);
-        let inserted = self.str_view(text).ok_or_else(|| Fault::Wrong("stringp", text))?.chars().count() as i64;
+        let inserted = text_count(self.str_view(text).ok_or_else(|| Fault::Wrong("stringp", text))?.chars().count());
         if from == to && inserted == 0 {
             return Ok(None);
         }
@@ -933,7 +933,7 @@ impl Vm {
         moved.dedup_by_key(|&mut (_, marker, ..)| marker);
         let Object::Buffer(b) = &self.objects[index] else { unreachable!("buffer above") };
         moved.into_iter().map(|(_, marker, at, advances)| {
-            let position = b.char_of_byte(ByteOffset(at))?.0 as i64 + 1;
+            let position = b.char_of_byte(ByteOffset(at))?.position();
             Ok((marker, if advances { to } else { from } - position))
         }).collect()
     }

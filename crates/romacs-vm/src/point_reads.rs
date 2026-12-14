@@ -61,7 +61,7 @@ fn position(t: &AnnotatedBuffer, at: ByteOffset) -> Option<Value> {
 
 /// The byte of character position C, None past the text.
 fn byte_of_position(t: &AnnotatedBuffer, c: i64) -> Option<ByteOffset> {
-    let c = usize::try_from(c.checked_sub(1)?).ok()?;
+    let c = CharOffset::from_position(c)?.0;
     if c > t.len_chars() {
         return None;
     }
