@@ -58,11 +58,11 @@ const END: u32 = u32::MAX;
 
 #[inline]
 fn immediate_identity_key(key: Value) -> bool {
-    key.0 & 3 == 1 || symbol_identity_key(key)
+    key.tag_is(1) || symbol_identity_key(key)
 }
 #[inline]
 fn symbol_identity_key(key: Value) -> bool {
-    key.0 & 7 == 7 || key == Value::NIL || key == Value::TRUE
+    key.tag_is(7) || key == Value::NIL || key == Value::TRUE
 }
 
 #[derive(Clone, romacs_snapshot::Snapshot)]
@@ -103,6 +103,21 @@ impl HashTable {
             count: 0,
             stale: false,
         }
+    }
+    fn for_json(size: usize) -> Self {
+        let mut table = Self::new(Test::Equal, Weakness::None, size);
+        // Small objects fit without growing. Cap the reservation because a
+        // document can mention the same key any number of times.
+        let capacity = size.min(8);
+        table.keys.reserve_exact(capacity);
+        table.values.reserve_exact(capacity);
+        table.hashes.reserve_exact(capacity);
+        table.moving.reserve_exact(capacity);
+        table.next.reserve_exact(capacity);
+        if capacity > 4 {
+            table.buckets.resize(16, END);
+        }
+        table
     }
     pub(super) fn new_local_bindings() -> Self {
         let mut table = Self::new(Test::Eq, Weakness::Key, 65);
@@ -150,7 +165,7 @@ impl HashTable {
         let key = *self.keys.get(i)?;
         (key != UNUSED).then(|| (key, self.values[i]))
     }
-    pub(super) fn entries(&self) -> impl Iterator<Item = (usize, Value, Value)> + '_ {
+    pub(super) fn entries(&self) -> impl DoubleEndedIterator<Item = (usize, Value, Value)> + '_ {
         self.keys
             .iter()
             .zip(&self.values)
@@ -167,22 +182,31 @@ impl HashTable {
         let word = usize::try_from(bits).unwrap_or_else(|_| crate::repr::low_word(bits) as usize);
         word & (self.buckets.len() - 1)
     }
-    /// Head of the collision chain for `hash`; END when empty.
-    fn chain(&self, hash: u64) -> u32 {
+    #[inline]
+    fn chain(&self, hash: u64) -> impl Iterator<Item = usize> + '_ {
         debug_assert!(!self.stale, "hash table lookup through a stale index");
-        self.buckets[self.bucket(hash)]
+        let mut at = self.buckets[self.bucket(hash)];
+        std::iter::from_fn(move || {
+            if at == END { return None; }
+            let slot = at as usize;
+            at = self.next[slot];
+            Some(slot)
+        })
     }
     #[inline]
     fn identity_slot(&self, key: Value, hash: u64) -> Option<usize> {
-        let mut at = self.chain(hash);
-        while at != END {
-            let slot = at as usize;
-            if self.keys[slot] == key {
-                return Some(slot);
+        self.chain(hash).find(|&slot| self.keys[slot] == key)
+    }
+    /// GNU `hash_find`: identity first, then the stored hash and the test.
+    #[inline]
+    fn find(&self, key: Value, hash: u64, matches: impl Fn(Value) -> Hashed<bool>) -> Hashed<Option<usize>> {
+        for slot in self.chain(hash) {
+            let stored = self.keys[slot];
+            if key == stored || self.hashes[slot] == hash && matches(stored)? {
+                return Ok(Some(slot));
             }
-            at = self.next[slot];
         }
-        None
+        Ok(None)
     }
     /// Every native test handles fixnums by identity, as do `eq` and
     /// `eql` for symbols. Request the arena's barrier after the lookup.
@@ -198,7 +222,7 @@ impl HashTable {
         if let Some(slot) = found
             && outside_image
             && self.weakness == Weakness::None
-            && value.0 & 3 == 1
+            && value.tag_is(1)
         {
             self.values[slot] = value;
         } else {
@@ -312,6 +336,15 @@ impl HashTable {
         self.release(i);
         self.stale = true;
     }
+    #[cold]
+    fn rehash_identities(&mut self) {
+        for (slot, &key) in self.keys.iter().enumerate() {
+            if self.moving[slot] {
+                (self.hashes[slot], self.moving[slot]) = keys::identity_hash(key);
+            }
+        }
+        self.rebuild();
+    }
     fn rebuild(&mut self) {
         let wanted = (self.keys.len() * 2).next_power_of_two().max(8);
         self.buckets.clear();
@@ -323,6 +356,7 @@ impl HashTable {
                 self.link(i, self.hashes[i]);
             }
         }
+        self.stale = false;
     }
     /// A strong table's slots, its keys and its values in step, which the
     /// mark reads in parts; None for a weak one, whose entries the mark's
@@ -378,7 +412,7 @@ pub(super) enum HashFault {
     Wrong(&'static str, Value),
     Arity(Primitive, usize),
     Internal(String),
-    /// A polled `equal` walk its quit probe stopped (`Walk::polled`).
+    /// A polled `equal` walk its quit probe stopped (`Mode::Polled`).
     Stopped,
 }
 type Hashed<T> = std::result::Result<T, HashFault>;
@@ -423,21 +457,10 @@ impl Vm {
     /// have no older owner, so insertion into these local vectors cannot
     /// need a write barrier. An equal key keeps its slot and spelling.
     pub(super) fn table_from_json(&self, entries: &[[Value; 2]]) -> Hashed<HashTable> {
-        let mut table = HashTable::new(Test::Equal, Weakness::None, entries.len());
-        // Small objects fit without growing. Cap the reservation because a
-        // document can mention the same key any number of times.
-        let capacity = entries.len().min(8);
-        table.keys.reserve_exact(capacity);
-        table.values.reserve_exact(capacity);
-        table.hashes.reserve_exact(capacity);
-        table.moving.reserve_exact(capacity);
-        table.next.reserve_exact(capacity);
-        if capacity > 4 {
-            table.buckets.resize(16, END);
-        }
+        let mut table = HashTable::for_json(entries.len());
         for &[key, value] in entries {
             let (hash, moving) = self.hash_key(Test::Equal, key);
-            if let Some(slot) = self.table_key_slot(&table, key, hash)? {
+            if let Some(slot) = table.find(key, hash, |stored| self.equal(key, stored))? {
                 table.values[slot] = value;
             } else {
                 table.insert(key, value, hash, moving);
@@ -449,47 +472,26 @@ impl Vm {
     fn table_mut(&mut self, i: usize) -> (&mut HashTable, Stores<'_>) {
         self.objects.hash_mut(i).expect("checked hash table")
     }
-    /// Compute replacement hashes while the old table is still borrowed.
-    #[cold]
-    fn moving_hashes(&self, t: &HashTable) -> Vec<(usize, (u64, bool))> {
-        t.entries()
-            .filter(|(slot, _, _)| t.moving[*slot])
-            .map(|(slot, key, _)| (slot, self.hash_key(t.test, key)))
-            .collect()
-    }
-    /// The same keys and values, in new chains: nothing is stored.
-    #[cold]
-    fn fresh_table(&mut self, i: usize, hashes: Vec<(usize, (u64, bool))>) {
-        let (table, _) = self.table_mut(i);
-        for (slot, (hash, moving)) in hashes {
-            table.hashes[slot] = hash;
-            table.moving[slot] = moving;
-        }
-        table.rebuild();
-        table.stale = false;
-    }
-    /// Rehash TABLE if a collection left it stale, so that lookups in it
-    /// are indexed again. Frozen tables never become stale.
+    /// Rehash only stale private tables. Content tests must read the old
+    /// table's keys before borrowing it for mutation. `eq` works in place.
     pub(super) fn freshen_table(&mut self, table: Value) {
         let Ok(t) = self.table(table) else { return };
         if !t.stale { return; }
-        let Some(index) = table.index_if(0).and_then(|i| i.checked_sub(1)) else { return };
+        let Some(index) = table.object_index_if() else { return };
         if t.test == Test::Eq {
-            // An `eq` hash is its key's own: rehashed in place, nothing copied.
-            let (t, _) = self.table_mut(index);
-            for slot in 0..t.keys.len() {
-                if t.keys[slot] != UNUSED && t.moving[slot] {
-                    (t.hashes[slot], t.moving[slot]) = Self::identity_hash(t.keys[slot]);
-                }
-            }
-            t.rebuild();
-            t.stale = false;
-        } else {
-            let hashes = self.moving_hashes(t);
-            self.fresh_table(index, hashes);
+            self.table_mut(index).0.rehash_identities();
+            return;
         }
+        let hashes: Vec<_> = t.entries()
+            .filter(|(slot, _, _)| t.moving[*slot])
+            .map(|(slot, key, _)| (slot, self.hash_key(t.test, key)))
+            .collect();
+        let (t, _) = self.table_mut(index);
+        for (slot, hash) in hashes {
+            (t.hashes[slot], t.moving[slot]) = hash;
+        }
+        t.rebuild();
     }
-    /// GNU `hash_find`: `eq` first, then the stored hash and the test.
     fn table_lookup<T>(
         &mut self,
         table: Value,
@@ -508,27 +510,14 @@ impl Vm {
             (key.0, false, t.identity_slot(key, key.0))
         } else {
             let (hash, moving) = self.hash_key(t.test, key);
-            (hash, moving, self.table_key_slot(t, key, hash)?)
+            (hash, moving, t.find(key, hash, |stored| self.keys_match(t.test, key, stored))?)
         };
         let found = slot.map(|slot| hit(t, slot));
         Ok(Lookup { index, found, hash, moving })
     }
     #[inline]
-    fn table_key_slot(&self, table: &HashTable, key: Value, hash: u64) -> Hashed<Option<usize>> {
-        let mut at = table.chain(hash);
-        while at != END {
-            let slot = at as usize;
-            let stored = table.keys[slot];
-            if key == stored || table.hashes[slot] == hash && self.keys_match(table.test, key, stored)? {
-                return Ok(Some(slot));
-            }
-            at = table.next[slot];
-        }
-        Ok(None)
-    }
-    #[inline]
     fn hash_put(&mut self, table: Value, key: Value, value: Value) -> Hashed<Value> {
-        if key.0 & 3 == 1
+        if key.tag_is(1)
             && let Some(index) = table.index_if(0)
             && self.objects.put_hash_immediate_key::<true>(index.wrapping_sub(1), key, value)
         {

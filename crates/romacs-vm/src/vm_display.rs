@@ -70,7 +70,7 @@ impl Vm {
                 data::Object::SyntaxTable(_) => Ok("#<syntax-table>".into()),
                 data::Object::CharTable(_) => Ok("#<char-table>".into()),
                 data::Object::SubCharTable(_) => Ok("#<sub-char-table>".into()),
-                data::Object::HashTable(t) => self.display_table(t, depth),
+                data::Object::HashTable(t) => t.printed(None, |v| self.display_depth(v, depth + 1)),
                 data::Object::Obarray(t) => Ok(format!("#<obarray n={}>", self.obarray_count(t))),
                 data::Object::Free => Err("invalid object reference".into()),
                 data::Object::Bytes(v) => Ok(format!(

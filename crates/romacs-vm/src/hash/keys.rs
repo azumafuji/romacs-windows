@@ -17,14 +17,14 @@ fn fold_hash_bytes(bytes: &[u8], hash: u64) -> u64 {
 
 /// Only a standalone Lisp hash supplies a stop probe. Table hashing and
 /// rehashing always finish, and use the same byte fold.
-fn hash_bytes<const POLL: bool>(bytes: &[u8], vm: &Vm) -> Option<u64> {
+fn hash_bytes<const POLL: bool>(bytes: &[u8], stop: impl Fn() -> bool) -> Option<u64> {
     use crate::quit::KERNEL_CHUNK;
     if !POLL || bytes.len() <= KERNEL_CHUNK {
         return Some(fold_hash_bytes(bytes, HASH_OFFSET));
     }
     let mut hash = HASH_OFFSET;
     for (index, chunk) in bytes.chunks(KERNEL_CHUNK).enumerate() {
-        if index != 0 && vm.own_stop_due() { return None; }
+        if index != 0 && stop() { return None; }
         hash = fold_hash_bytes(chunk, hash);
     }
     Some(hash)
@@ -53,13 +53,33 @@ pub(super) enum Shape<'a> {
     Opaque,
 }
 
+fn moving_reference(v: Value) -> bool {
+    !Vm::image_value(v) && (matches!(v.tag(), 3..=5) || v.tag_is(0) && v != Value::NIL)
+}
+
+/// An `eq` hash: KEY's own bits, and whether a compaction can move it.
+pub(super) fn identity_hash(key: Value) -> (u64, bool) {
+    (key.0, moving_reference(key))
+}
+
+/// A public hash never exposes an arena index. A table hash starts stable
+/// and needs repair after compaction once it uses a moving reference.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum HashMode {
+    Public,
+    Stable,
+    Moving,
+}
+
+impl HashMode {
+    fn reference(&mut self, value: Value) -> u64 {
+        if *self == Self::Public { return 0; }
+        if moving_reference(value) { *self = Self::Moving; }
+        value.0
+    }
+}
+
 impl Vm {
-    fn moving_reference(v: Value) -> bool {
-        !Self::image_value(v) && (matches!(v.tag(), 3..=5) || v.tag() == 0 && v != Value::NIL)
-    }
-    fn anchor_byte(&self, buffer: Value, anchor: romacs_store::AnchorId) -> Option<u32> {
-        u32::try_from(self.marker_anchors(buffer).ok()?.resolve(anchor)?).ok()
-    }
     pub(super) fn shape(&self, v: Value) -> Shape<'_> {
         match v.tag() {
             3 => Shape::Cons,
@@ -86,7 +106,7 @@ impl Vm {
                 Some(data::Object::SymbolWithPos(symbol, pos)) => Shape::Positioned(*symbol, *pos),
                 Some(data::Object::Marker(m)) => Shape::Marker(
                     m.buffer,
-                    m.anchor.and_then(|a| self.anchor_byte(m.buffer, a)),
+                    self.marker_byte(m).ok().flatten().and_then(|byte| u32::try_from(byte).ok()),
                 ),
                 Some(data::Object::Overlay(o)) => Shape::Overlay(
                     o.buffer,
@@ -107,22 +127,23 @@ impl Vm {
     }
     /// Public hashes cannot expose the arena indices repaired by table rehashing.
     pub(crate) fn public_sxhash<const POLL: bool>(&self, v: Value) -> Option<u64> {
-        self.sxhash_mode::<POLL>(v, 0, &mut false, true)
+        self.sxhash_mode::<POLL>(v, 0, &mut HashMode::Public)
     }
 
-    fn sxhash_mode<const POLL: bool>(&self, v: Value, depth: usize, moving: &mut bool, public: bool) -> Option<u64> {
+    fn sxhash_mode<const POLL: bool>(&self, v: Value, depth: usize, mode: &mut HashMode) -> Option<u64> {
         if depth > SXHASH_MAX_DEPTH { return Some(0); }
+        let hash = |bytes: &[u8]| hash_bytes::<POLL>(bytes, || self.own_stop_due());
         Some(match self.shape(v) {
-            Shape::Atom if public && Self::moving_reference(v) => v.tag(),
+            Shape::Atom if *mode == HashMode::Public && moving_reference(v) => v.tag(),
             Shape::Atom => v.0,
             Shape::Float(bits) => bits,
-            Shape::Bignum(n) => hash_bytes::<POLL>(&n.to_signed_bytes_le(), self)?,
-            Shape::Text { bytes, .. } => hash_bytes::<POLL>(bytes, self)?,
-            Shape::BoolVector(bits) => combine(bits.len as u64, hash_bytes::<POLL>(&bits.bytes, self)?),
-            Shape::Cons => self.sxhash_cons::<POLL>(v, depth, moving, public)?,
+            Shape::Bignum(n) => hash(&n.to_signed_bytes_le())?,
+            Shape::Text { bytes, .. } => hash(bytes)?,
+            Shape::BoolVector(bits) => combine(bits.len as u64, hash(&bits.bytes)?),
+            Shape::Cons => self.sxhash_cons::<POLL>(v, depth, mode)?,
             Shape::Vector(items) | Shape::Record(items) => items.iter().take(SXHASH_MAX_LEN)
                 .try_fold(items.len() as u64, |h, &x| {
-                    Some(combine(h, self.sxhash_mode::<POLL>(x, depth + 1, moving, public)?))
+                    Some(combine(h, self.sxhash_mode::<POLL>(x, depth + 1, mode)?))
                 })?,
             // What every two `equal' closures share: the number of bindings
             // in a kept environment, or the number of captures.
@@ -130,10 +151,7 @@ impl Vm {
                 Some(&env) => crate::closure_key::environment_values(self, env).map_or(0, |values| values.len()) as u64,
                 None => closure.captures.len() as u64,
             },
-            Shape::Marker(buffer, at) => {
-                *moving |= Self::moving_reference(buffer);
-                combine(if public { 0 } else { buffer.0 }, at.map_or(0, u64::from))
-            }
+            Shape::Marker(buffer, at) => combine(mode.reference(buffer), at.map_or(0, u64::from)),
             Shape::Overlay(_, range, _) => {
                 let (a, b) = range.unwrap_or((0, 0));
                 combine(u64::from(a), u64::from(b))
@@ -144,36 +162,33 @@ impl Vm {
             // What every two `equal' tables share without a walk of their
             // characters: purpose, default and how many extra slots.
             Shape::CharTable(t) => combine(
-                combine(self.sxhash_mode::<POLL>(t.purpose(), depth + 1, moving, public)?,
-                        self.sxhash_mode::<POLL>(t.default(), depth + 1, moving, public)?),
+                combine(self.sxhash_mode::<POLL>(t.purpose(), depth + 1, mode)?,
+                        self.sxhash_mode::<POLL>(t.default(), depth + 1, mode)?),
                 t.extras().len() as u64),
             // Its symbol's, coherent with `equal' with the flag on or off.
-            Shape::Positioned(symbol, _) => self.sxhash_mode::<POLL>(symbol, depth, moving, public)?,
-            Shape::Opaque => {
-                *moving |= Self::moving_reference(v);
-                if public { 0 } else { v.0 }
-            }
+            Shape::Positioned(symbol, _) => self.sxhash_mode::<POLL>(symbol, depth, mode)?,
+            Shape::Opaque => mode.reference(v),
         })
     }
 
-    fn sxhash_cons<const POLL: bool>(&self, mut tail: Value, depth: usize, moving: &mut bool, public: bool) -> Option<u64> {
+    fn sxhash_cons<const POLL: bool>(&self, mut tail: Value, depth: usize, mode: &mut HashMode) -> Option<u64> {
         let mut hash = 0;
         if depth < SXHASH_MAX_DEPTH {
             for _ in 0..SXHASH_MAX_LEN {
-                let Ok((car, cdr)) = self.cons_pair(tail) else { break };
-                hash = combine(hash, self.sxhash_mode::<POLL>(car, depth + 1, moving, public)?);
+                let Some((car, cdr)) = self.cons_pair_if(tail) else { break };
+                hash = combine(hash, self.sxhash_mode::<POLL>(car, depth + 1, mode)?);
                 tail = cdr;
             }
         }
         if tail != Value::NIL {
-            hash = combine(hash, self.sxhash_mode::<POLL>(tail, depth + 1, moving, public)?);
+            hash = combine(hash, self.sxhash_mode::<POLL>(tail, depth + 1, mode)?);
         }
         Some(hash)
     }
 
     /// The table's hash function: (hash, depends on a moving heap index).
     pub(super) fn hash_key(&self, test: Test, key: Value) -> (u64, bool) {
-        let identity = || Self::identity_hash(self.sympos_bare(key));
+        let identity = || identity_hash(self.sympos_bare(key));
         match test {
             Test::Eq => identity(),
             Test::Eql => match self.object_if(key) {
@@ -182,9 +197,9 @@ impl Vm {
                 _ => identity(),
             },
             Test::Equal | Test::User(_, Native::EqualIncludingProperties) => {
-                let mut moving = false;
-                let hash = self.sxhash_mode::<false>(key, 0, &mut moving, false).unwrap_or_else(|| unreachable!());
-                (hash, moving)
+                let mut mode = HashMode::Stable;
+                let hash = self.sxhash_mode::<false>(key, 0, &mut mode).unwrap_or_else(|| unreachable!());
+                (hash, mode == HashMode::Moving)
             }
             Test::User(_, Native::FunctionEqual) => match crate::profiler::code_identity(&self.closures, key) {
                 // A closure's compiled function is a stable index.
@@ -195,9 +210,5 @@ impl Vm {
                 _ => identity(),
             },
         }
-    }
-    /// An `eq` hash: KEY's own bits, and whether a compaction can move it.
-    pub(super) fn identity_hash(key: Value) -> (u64, bool) {
-        (key.0, Self::moving_reference(key))
     }
 }

@@ -133,7 +133,7 @@ impl Vm {
     }
 
     /// [`Self::native_stop_due`] for a walk its own primitive asked to poll
-    /// (`equal`'s, `Walk::polled`): that primitive's entry is the scope,
+    /// (`equal` in `Mode::Polled`): that primitive's entry is the scope,
     /// whatever the flag says, and every other caller of the walk asks
     /// nothing.
     pub(crate) fn own_stop_due(&self) -> bool {

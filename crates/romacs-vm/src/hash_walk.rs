@@ -1,51 +1,44 @@
-//! One `equal` walk's state (`equal_at` in `hash/equal.rs`): the pairs it has met
-//! past GNU's depth limit, and its quit poll. Only `equal` called as itself
-//! polls (`Walk::polled`); a hash lookup, `member` and every other caller walk
-//! unpolled, so none of them stops halfway whatever scope it runs in.
-use crate::Vm;
+//! Cycle detection and polling for one `equal` walk. Only the standalone
+//! `equal` primitive can quit. A hash lookup or `member` must always finish.
+use crate::Value;
 use rustc_hash::FxHashMap as HashMap;
 
 /// Steps of a spine or vector between two asks of a polled walk.
 pub(super) const WALK_CHUNK: usize = 4096;
 
-#[derive(Default)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Mode {
+    Plain,
+    Polled,
+    IncludingProperties,
+}
+
 pub(super) struct Walk {
+    pub(super) mode: Mode,
     /// The pairs met past GNU's depth limit, made when first needed.
-    pub(super) seen: Option<HashMap<u64, Vec<u64>>>,
-    polled: bool,
-    /// Steps since the walk last asked, over all its spines and vectors: a
-    /// structure of many short ones (2048 vectors of 2048) asks too.
+    seen: Option<HashMap<u64, Vec<u64>>>,
+    /// Count across all spines and vectors, including many short ones.
     steps: usize,
 }
 
 impl Walk {
-    pub(super) fn polled() -> Self {
-        Self { polled: true, ..Self::default() }
+    pub(super) fn new(mode: Mode) -> Self {
+        Self { mode, seen: None, steps: 0 }
     }
 
-    /// Whether the walk stops here, N more steps taken: polled, another
-    /// `WALK_CHUNK` steps taken since it last asked, and the quit probe due.
+    pub(super) fn seen_pair(&mut self, a: Value, b: Value) -> bool {
+        let pairs = self.seen.get_or_insert_default().entry(a.0).or_default();
+        if pairs.contains(&b.0) { return true; }
+        pairs.push(b.0);
+        false
+    }
+
     #[inline]
-    pub(super) fn stopped(&mut self, n: usize, vm: &Vm) -> bool {
-        if !self.polled { return false; }
+    pub(super) fn poll_due(&mut self, n: usize) -> bool {
+        if self.mode != Mode::Polled { return false; }
         self.steps += n;
         if self.steps < WALK_CHUNK { return false; }
         self.steps = 0;
-        probe_due(vm)
+        true
     }
-
-    /// [`Self::stopped`] at a spine's end, STEPS long: the steps past its last
-    /// whole chunk, which the spine's own asks did not count, count toward
-    /// the walk's next ask.
-    #[inline]
-    pub(super) fn spine_ended(&mut self, steps: usize, vm: &Vm) -> bool {
-        self.stopped(steps % WALK_CHUNK, vm)
-    }
-}
-
-/// `Vm::own_stop_due`, kept out of the walk's loops.
-#[cold]
-#[inline(never)]
-fn probe_due(vm: &Vm) -> bool {
-    vm.own_stop_due()
 }
