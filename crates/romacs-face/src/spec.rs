@@ -27,6 +27,7 @@ impl Background {
     /// exact `#RGB`-style colour: `color-dark-p` (faces.el), sRGB gamma 2.2,
     /// relative luminance below `color-luminance-dark-limit` (0.325).
     /// `None` for colour names, which need a colour database.
+    #[must_use]
     pub fn of_hex_color(spec: &str) -> Option<Background> {
         let hex = spec.strip_prefix('#')?;
         if hex.is_empty()
@@ -37,10 +38,10 @@ impl Background {
             return None;
         }
         let n = hex.len() / 3;
-        let max = (16f64).powi(n as i32) - 1.0;
+        let max = f64::from((1_u32 << (4 * n)) - 1);
         let c = |i: usize| -> Option<f64> {
-            let v = u64::from_str_radix(&hex[i * n..(i + 1) * n], 16).ok()?;
-            Some((v as f64 / max).powf(2.2))
+            let v = u16::from_str_radix(&hex[i * n..(i + 1) * n], 16).ok()?;
+            Some((f64::from(v) / max).powf(2.2))
         };
         let y = c(0)? * 0.2126 + c(1)? * 0.7152 + c(2)? * 0.0722;
         Some(if y < 0.325 {
@@ -50,6 +51,7 @@ impl Background {
         })
     }
 
+    #[must_use]
     pub fn name(self) -> &'static str {
         match self {
             Background::Light => "light",
@@ -74,18 +76,23 @@ impl FaceDef {
         &self.attrs
     }
 
+    #[must_use]
     pub fn inherit(&self) -> Option<&[Arc<str>]> {
         self.inherit.as_deref()
     }
 
-    /// One attribute of a live registry's vector: `Err` for a value this
-    /// model cannot hold, which leaves the definition as it was.
-    pub fn set(&mut self, face: &str, keyword: &str, value: &BoundedDatum) -> Result<(), FaceError> {
-        let pair = [Datum::symbol(keyword), (**value).clone()];
-        let mut next = self.clone();
-        next.apply_plist(face, &pair)?;
-        *self = next;
-        Ok(())
+    /// Apply one attribute of a live face vector. Unknown keywords are ignored.
+    ///
+    /// # Errors
+    /// Invalid attribute values and malformed `:inherit` lists leave the
+    /// definition unchanged.
+    pub fn set(
+        &mut self,
+        face: &str,
+        keyword: &str,
+        value: &BoundedDatum,
+    ) -> Result<(), FaceError> {
+        self.apply_attribute(face, keyword, value)
     }
 
     /// `default' as `face-spec-reset-face' leaves it on a graphical frame:
@@ -104,7 +111,8 @@ impl FaceDef {
             Attribute::Extend,
         ] {
             if matches!(self.attrs.get(a), Slot::Unspecified) {
-                self.attrs = self.attrs.with(a, Slot::Set(crate::attr::Value::Bool(false)));
+                self.attrs
+                    .set(a, Slot::Set(crate::attr::Value::Bool(false)));
             }
         }
     }
@@ -124,58 +132,52 @@ impl FaceDef {
     }
 
     pub(crate) fn apply_plist(&mut self, face: &str, plist: &[Datum]) -> Result<(), FaceError> {
-        let pairs: Vec<(&str, &Datum)> = plist
+        let pairs = plist
             .chunks(2)
-            .filter_map(|kv| {
-                let key = kv[0].as_symbol()?;
-                Some((key, kv.get(1).unwrap_or(&Datum::Nil)))
-            })
-            .collect();
-        let mut attrs = std::mem::take(&mut self.attrs);
-        // set-face-attribute: :family and :foundry first, last occurrence wins.
+            .filter_map(|kv| Some((kv[0].as_symbol()?, kv.get(1).unwrap_or(&Datum::Nil))));
+        // set-face-attribute takes only the last family and foundry, first.
         for kw in [":family", ":foundry"] {
-            if let Some((_, v)) = pairs.iter().rev().find(|(k, _)| *k == kw) {
-                let a = Attribute::from_keyword(kw).expect("known");
-                attrs.set(a, validate(face, a, v)?);
+            if let Some((_, value)) = pairs.clone().rfind(|(k, _)| *k == kw) {
+                self.apply_attribute(face, kw, value)?;
             }
         }
         for (key, value) in pairs {
-            match key {
-                ":family" | ":foundry" => {}
-                ":inherit" => self.inherit = parse_inherit(face, value)?,
-                // internal-set-lisp-face-attribute: :bold/:italic just set
-                // the weight/slant slot, in order (the set-face-attribute
-                // docstring's "ignored if :weight is specified" is not what
-                // the C does).
-                ":bold" | ":italic" => {
-                    let (a, on, off) = if key == ":bold" {
-                        (Attribute::Weight, "bold", "normal")
-                    } else {
-                        (Attribute::Slant, "italic", "normal")
-                    };
-                    let slot = match value.as_symbol() {
-                        Some("reset") => Slot::Reset,
-                        _ if value.is_nil() => validate(face, a, &Datum::symbol(off))?,
-                        _ => validate(face, a, &Datum::symbol(on))?,
-                    };
-                    attrs.set(a, slot);
-                }
-                // A font object cannot be expressed without a font backend;
-                // GNU also ignores :font on a non-window frame. Out of scope
-                // for this crate; see ledger/divergences.
-                ":font" => {}
-                k => {
-                    let Some(a) = Attribute::from_keyword(k) else {
-                        continue; // face-spec-set-2 drops unknown keywords
-                    };
-                    if a == Attribute::Extend {
-                        self.extend_mentioned = true;
-                    }
-                    attrs.set(a, validate(face, a, value)?);
-                }
+            if !matches!(key, ":family" | ":foundry") {
+                self.apply_attribute(face, key, value)?;
             }
         }
-        self.attrs = attrs;
+        Ok(())
+    }
+
+    fn apply_attribute(&mut self, face: &str, key: &str, value: &Datum) -> Result<(), FaceError> {
+        if key == ":inherit" {
+            self.inherit = parse_inherit(face, value)?;
+            return Ok(());
+        }
+        // GNU sets the weight/slant slot in order, even after :weight/:slant.
+        let (attr, slot) = match key {
+            ":bold" | ":italic" => {
+                let (attr, on) = if key == ":bold" {
+                    (Attribute::Weight, "bold")
+                } else {
+                    (Attribute::Slant, "italic")
+                };
+                let slot = if value.as_symbol() == Some("reset") {
+                    Slot::Reset
+                } else {
+                    let name = if value.is_nil() { "normal" } else { on };
+                    validate(face, attr, &Datum::symbol(name))?
+                };
+                (attr, slot)
+            }
+            // Drop unknown keys, including :font (needs a font backend).
+            _ => match Attribute::from_keyword(key) {
+                Some(attr) => (attr, validate(face, attr, value)?),
+                None => return Ok(()),
+            },
+        };
+        self.attrs.set(attr, slot);
+        self.extend_mentioned |= attr == Attribute::Extend;
         Ok(())
     }
 }
@@ -242,6 +244,7 @@ pub struct Collapsed {
 impl Collapsed {
     /// The definition for `mode`, or `None` when no branch matched (GNU's
     /// `no-match-retval`).
+    #[must_use]
     pub fn get(&self, mode: Background) -> Option<&Arc<FaceDef>> {
         match mode {
             Background::Light => self.light.as_ref(),
@@ -250,6 +253,7 @@ impl Collapsed {
     }
 
     /// Whether the two modes share one definition (the common case).
+    #[must_use]
     pub fn is_uniform(&self) -> bool {
         match (&self.light, &self.dark) {
             (Some(a), Some(b)) => Arc::ptr_eq(a, b),
@@ -260,6 +264,10 @@ impl Collapsed {
 
     /// Collapse SPEC once. Mirrors `face-spec-choose` and
     /// `face-spec-set-match-display` for a pgtk truecolour frame.
+    ///
+    /// # Errors
+    /// Reports malformed entries and display requirements encountered during
+    /// selection, or invalid attributes in either selected definition.
     pub fn collapse(face: &str, spec: &BoundedDatum) -> Result<Collapsed, FaceError> {
         let light = choose(face, spec, Background::Light)?;
         let dark = choose(face, spec, Background::Dark)?;
@@ -281,6 +289,7 @@ impl Collapsed {
     }
 
     /// A spec that is already a plain attribute plist for every display.
+    #[must_use]
     pub fn uniform(def: FaceDef) -> Collapsed {
         let d = Arc::new(def);
         Collapsed {

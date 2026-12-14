@@ -37,16 +37,14 @@ pub(crate) struct AnonymousFace {
     pub inherit: Vec<Layer>,
 }
 
-/// Parse a face reference into layers, highest precedence first.
-///
-/// Recursion here follows a [`BoundedDatum`], which is acyclic and at
-/// most [`crate::datum::MAX_DEPTH`] deep, so it is bounded by construction.
-/// Checked face reference. Only the bounded parser can construct it.
+/// Checked face reference, with the highest precedence layer first.
+#[must_use]
 #[derive(Clone, Debug)]
 pub struct FaceRef(Vec<Layer>);
 
 impl FaceRef {
     /// Every face it names.
+    #[must_use]
     pub fn names(&self) -> Vec<Arc<str>> {
         let mut named = Vec::new();
         layer_names(&self.0, &mut named);
@@ -54,6 +52,11 @@ impl FaceRef {
     }
 }
 
+/// Parse a face reference. Nesting cannot exceed [`crate::datum::MAX_DEPTH`].
+///
+/// # Errors
+/// Returns [`FaceError::Spec`] for a malformed reference, including invalid
+/// filters and inherited references. Invalid anonymous attributes are skipped.
 pub fn parse_face_ref(face_ref: &BoundedDatum) -> Result<FaceRef, FaceError> {
     parse_face_ref_raw(face_ref).map(FaceRef)
 }
@@ -77,7 +80,8 @@ fn push_face_ref(r: &Datum, out: &mut Vec<Layer>) -> Result<(), FaceError> {
                 _ => return Err(bad_ref(r)),
             };
             let slot = validate("", attr, tail).map_err(|_| bad_ref(r))?;
-            let attrs = Attrs::default().with(attr, slot);
+            let mut attrs = Attrs::default();
+            attrs.set(attr, slot);
             out.push(Layer::Anonymous(Arc::new(AnonymousFace {
                 attrs,
                 inherit: Vec::new(),
@@ -100,7 +104,7 @@ fn push_face_ref(r: &Datum, out: &mut Vec<Layer>) -> Result<(), FaceError> {
             });
         }
         Datum::List(items) if items.first().is_some_and(Datum::is_keyword) => {
-            out.push(Layer::Anonymous(Arc::new(parse_anonymous(items)?)))
+            out.push(Layer::Anonymous(Arc::new(parse_anonymous(items)?)));
         }
         Datum::List(items) => {
             for item in items {
@@ -125,10 +129,10 @@ fn parse_anonymous(plist: &[Datum]) -> Result<AnonymousFace, FaceError> {
         match kv[0].as_symbol() {
             Some(":inherit") => inherit = parse_face_ref_raw(value)?,
             Some(k) => {
-                if let Some((a, Ok(slot))) =
-                    Attribute::from_keyword(k).map(|a| (a, validate("", a, value)))
+                if let Some(a) = Attribute::from_keyword(k)
+                    && let Ok(slot) = validate("", a, value)
                 {
-                    attrs = attrs.with(a, slot);
+                    attrs.set(a, slot);
                 }
             }
             None => {}
@@ -174,6 +178,7 @@ pub struct Remap {
 }
 
 impl Remap {
+    #[must_use]
     pub fn empty() -> Arc<Remap> {
         Arc::new(Remap {
             generation: Generation::mint(),
@@ -184,6 +189,10 @@ impl Remap {
 
     /// Parse `((FACE . FACE-REF) ...)`. As with `assq`, the first entry for
     /// a face wins.
+    ///
+    /// # Errors
+    /// Returns [`FaceError::Spec`] for a malformed alist, a non-symbol key
+    /// or an invalid face reference, even in a later duplicate entry.
     pub fn from_alist(alist: &BoundedDatum) -> Result<Arc<Remap>, FaceError> {
         let items = alist.as_list().ok_or_else(|| bad_ref(alist))?;
         let mut entries: FxHashMap<Arc<str>, Vec<Layer>> = FxHashMap::default();
@@ -196,10 +205,10 @@ impl Remap {
             };
             let face: Arc<str> = face.ok_or_else(|| bad_ref(item))?.into();
             let layers = parse_face_ref_raw(&rest)?;
-            if !entries.contains_key(&face) {
-                order.push(face.clone());
-            }
-            entries.entry(face).or_insert(layers);
+            entries.entry(face).or_insert_with_key(|name| {
+                order.push(name.clone());
+                layers
+            });
         }
         Ok(Arc::new(Remap {
             generation: Generation::mint(),
@@ -208,15 +217,33 @@ impl Remap {
         }))
     }
 
+    fn normalized(&self, source: &impl FaceSource) -> Result<Arc<Self>, FaceError> {
+        let mut entries = FxHashMap::default();
+        for name in &self.order {
+            entries
+                .entry(Arc::from(source.canonical(name)))
+                .or_insert_with(|| self.entries[name].clone());
+        }
+        let normalized = Remap {
+            generation: self.generation,
+            entries,
+            order: self.order.clone(),
+        };
+        check_remap_cycles(source, &normalized)?;
+        Ok(Arc::new(normalized))
+    }
+
     pub fn generation(&self) -> Generation {
         self.generation
     }
 
+    #[must_use]
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
 
     /// Every face it remaps or names, for a host to define before binding.
+    #[must_use]
     pub fn names(&self) -> Vec<Arc<str>> {
         let mut out: Vec<Arc<str>> = self.order.clone();
         for layers in self.entries.values() {
@@ -228,6 +255,7 @@ impl Remap {
     }
 
     /// The window parameters its `:filtered` layers test, sorted, once each.
+    #[must_use]
     pub fn filter_parameters(&self) -> Vec<Arc<str>> {
         let mut names = Vec::new();
         for layers in self.entries.values() {
@@ -244,7 +272,11 @@ impl Remap {
     pub fn for_window(&self, matches: &dyn Fn(&str, &Datum) -> bool) -> Arc<Remap> {
         Arc::new(Remap {
             generation: Generation::mint(),
-            entries: self.entries.iter().map(|(face, layers)| (face.clone(), for_window(layers, matches))).collect(),
+            entries: self
+                .entries
+                .iter()
+                .map(|(face, layers)| (face.clone(), for_window(layers, matches)))
+                .collect(),
             order: self.order.clone(),
         })
     }
@@ -262,7 +294,9 @@ fn filter_names(layers: &[Layer], out: &mut Vec<Arc<str>>) {
         match layer {
             Layer::Named(_) => {}
             Layer::Anonymous(face) => filter_names(&face.inherit, out),
-            Layer::Filtered { parameter, layers, .. } => {
+            Layer::Filtered {
+                parameter, layers, ..
+            } => {
                 out.push(parameter.clone());
                 filter_names(layers, out);
             }
@@ -279,7 +313,11 @@ fn for_window(layers: &[Layer], matches: &dyn Fn(&str, &Datum) -> bool) -> Vec<L
                 attrs: face.attrs.clone(),
                 inherit: for_window(&face.inherit, matches),
             }))),
-            Layer::Filtered { parameter, value, layers } => {
+            Layer::Filtered {
+                parameter,
+                value,
+                layers,
+            } => {
                 if matches(parameter, value) {
                     out.extend(for_window(layers, matches));
                 }
@@ -299,51 +337,53 @@ pub struct View {
 }
 
 impl View {
-    /// Reject cycles between remapping entries, not valid inheritance backrefs.
-    /// Use `bind_or_unremapped` at the buffer boundary to retain a paintable view.
+    /// Bind the remapping to this theme's canonical face names.
+    ///
+    /// # Errors
+    /// Returns [`FaceError::InheritanceCycle`] for cycles between distinct
+    /// entries. A face may refer to its original definition.
     pub fn bind(theme: &Theme, remap: &Arc<Remap>) -> Result<View, FaceError> {
-        let mut entries = FxHashMap::default();
-        for name in &remap.order {
-            entries
-                .entry(Arc::from(theme.canonical_name(name)))
-                .or_insert_with(|| remap.entries[name].clone());
-        }
-        let normalized = Arc::new(Remap {
-            generation: remap.generation,
-            entries,
-            order: remap.order.clone(),
-        });
-        check_remap_cycles(theme, &normalized)?;
-        let default_realized = render_named(theme, &normalized, "default", theme.base_attrs());
-        Ok(View {
-            theme: theme.clone(),
-            remap: remap.clone(),
-            resolved: normalized,
-            default_realized,
-        })
+        Ok(Self::from_resolved(theme, remap, remap.normalized(theme)?))
     }
 
-    /// A rejected buffer remapping must not blank the buffer. Fall back to
-    /// the unremapped theme for this buffer and return the diagnostic for the
-    /// caller to report. Other buffers are unchanged.
+    fn from_resolved(theme: &Theme, remap: &Arc<Remap>, resolved: Arc<Remap>) -> Self {
+        let default_realized = render_named(theme, &resolved, "default", theme.base_attrs());
+        Self {
+            theme: theme.clone(),
+            remap: remap.clone(),
+            resolved,
+            default_realized,
+        }
+    }
+
+    /// Keep a buffer paintable if binding fails. Return the unremapped view
+    /// and the diagnostic for the caller to report.
+    #[must_use]
     pub fn bind_or_unremapped(theme: &Theme, remap: &Arc<Remap>) -> (View, Option<FaceError>) {
         match Self::bind(theme, remap) {
             Ok(view) => (view, None),
-            Err(error) => (
-                Self::bind(theme, &Remap::empty()).expect("empty remap is acyclic"),
-                Some(error),
-            ),
+            Err(error) => {
+                let empty = Remap::empty();
+                (
+                    Self::from_resolved(theme, &empty, empty.clone()),
+                    Some(error),
+                )
+            }
         }
     }
 
+    #[must_use]
     pub fn theme(&self) -> &Theme {
         &self.theme
     }
+
+    #[must_use]
     pub fn remap(&self) -> &Arc<Remap> {
         &self.remap
     }
 
     /// GNU's C `face-attributes-as-vector`, starting from unspecified slots.
+    #[must_use]
     pub fn effective(&self, face: &str) -> Option<Attrs> {
         let name = self.theme.canonical_name(face);
         if !self.theme.contains(name) && !self.resolved.entries.contains_key(name) {
@@ -377,6 +417,7 @@ impl View {
     }
 
     /// Replay the C merge over the absolute default, truncating each step.
+    #[must_use]
     pub fn realize(&self, face: &str) -> Option<Attrs> {
         let name = self.theme.canonical_name(face);
         if !self.theme.contains(name) && !self.resolved.entries.contains_key(name) {
@@ -429,6 +470,7 @@ impl FaceSource for LiveView {
 }
 
 impl LiveView {
+    #[must_use]
     pub fn new(base: &Base) -> LiveView {
         LiveView {
             defs: FxHashMap::default(),
@@ -440,6 +482,7 @@ impl LiveView {
     }
 
     /// Whether NAME was asked for already, as a face or as none.
+    #[must_use]
     pub fn known(&self, name: &str) -> bool {
         self.defs.contains_key(name) || self.aliases.contains_key(name)
     }
@@ -453,6 +496,7 @@ impl LiveView {
     }
 
     /// Whether NAME is a face here.
+    #[must_use]
     pub fn contains(&self, name: &str) -> bool {
         let name = self.canonical(name);
         self.def(name).is_some() || self.resolved.entries.contains_key(name)
@@ -460,19 +504,12 @@ impl LiveView {
 
     /// Make `default` and REMAP what the merge works from. `default` and
     /// every face REMAP names (`Remap::names`) must be defined first.
+    ///
+    /// # Errors
+    /// A cycle between distinct remap entries leaves this view unchanged
+    /// and returns [`FaceError::InheritanceCycle`].
     pub fn bind(&mut self, remap: &Arc<Remap>) -> Result<(), FaceError> {
-        let mut entries = FxHashMap::default();
-        for name in &remap.order {
-            entries
-                .entry(Arc::from(self.canonical(name)))
-                .or_insert_with(|| remap.entries[name].clone());
-        }
-        let normalized = Arc::new(Remap {
-            generation: remap.generation,
-            entries,
-            order: remap.order.clone(),
-        });
-        check_remap_cycles(self, &normalized)?;
+        let normalized = remap.normalized(self)?;
         let own = render_named(self, &Remap::empty(), "default", &Attrs::default());
         self.default_realized = resolve_reset(&own.merge(&self.base), &self.base);
         self.default_realized = render_named(self, &normalized, "default", &self.base);
@@ -502,18 +539,29 @@ impl LiveView {
 
     /// Whether the face sets nothing, itself or through what it inherits:
     /// text in it shows the face it is over.
+    #[must_use]
     pub fn blank(&self, face: &str) -> bool {
         let name = self.canonical(face);
         name != "default" && render_named(self, &self.resolved, name, &Attrs::default()).is_empty()
     }
 
     pub fn effective_ref(&self, face_ref: &FaceRef) -> Attrs {
-        render(self, &self.resolved, Task::Layers(&face_ref.0), &Attrs::default())
+        render(
+            self,
+            &self.resolved,
+            Task::Layers(&face_ref.0),
+            &Attrs::default(),
+        )
     }
 
     /// A text-property face reference made absolute by the C merge.
     pub fn realize_ref(&self, face_ref: &FaceRef) -> Attrs {
-        render(self, &self.resolved, Task::Layers(&face_ref.0), &self.default_realized)
+        render(
+            self,
+            &self.resolved,
+            Task::Layers(&face_ref.0),
+            &self.default_realized,
+        )
     }
 }
 
@@ -576,25 +624,44 @@ enum PointKind {
 
 enum Task<'a> {
     Named(&'a str),
-    Definition(&'a crate::FaceDef),
     Layers(&'a [Layer]),
     Attrs(&'a Attrs),
-    Pop,
+    Pop(&'a str, Option<PointKind>),
     FinishRemap,
 }
 
-pub(crate) fn render_named<S: FaceSource>(theme: &S, remap: &Remap, face: &str, under: &Attrs) -> Attrs {
+pub(crate) fn render_named<S: FaceSource>(
+    theme: &S,
+    remap: &Remap,
+    face: &str,
+    under: &Attrs,
+) -> Attrs {
     render(theme, remap, Task::Named(face), under)
 }
 
-/// Explicit-stack `merge_named_face`/`get_lface_attributes`/`merge_face_vectors`.
-/// A REMAP point hides earlier NORMAL points of the same face. A repeated
-/// REMAP falls back to the original definition, including transitively.
-fn render<'a, S: FaceSource>(theme: &'a S, remap: &'a Remap, first: Task<'a>, under: &Attrs) -> Attrs {
+fn push_layers<'a>(layers: &'a [Layer], work: &mut Vec<Task<'a>>) {
+    for layer in layers {
+        match layer {
+            Layer::Named(name) => work.push(Task::Named(name)),
+            Layer::Anonymous(face) => {
+                work.push(Task::Attrs(&face.attrs));
+                work.push(Task::Layers(&face.inherit));
+            }
+            Layer::Filtered { .. } => {}
+        }
+    }
+}
+
+/// A remap hides the normal merge point for its face. Referencing that
+/// face again uses the original definition until the merge unwinds.
+fn render<'a, S: FaceSource>(
+    theme: &'a S,
+    remap: &'a Remap,
+    first: Task<'a>,
+    under: &Attrs,
+) -> Attrs {
     let mut value = under.clone();
-    let mut points: Vec<(&str, PointKind, Option<PointKind>)> = Vec::new();
-    let mut latest: FxHashMap<&str, PointKind> = FxHashMap::default();
-    let mut remapping: FxHashSet<&str> = FxHashSet::default();
+    let mut latest = FxHashMap::default();
     let mut saved_values = Vec::new();
     let mut work = vec![first];
     while let Some(task) = work.pop() {
@@ -605,60 +672,34 @@ fn render<'a, S: FaceSource>(theme: &'a S, remap: &'a Remap, first: Task<'a>, un
                 if last == Some(PointKind::Normal) {
                     continue;
                 }
-                points.push((name, PointKind::Normal, last));
-                latest.insert(name, PointKind::Normal);
-                work.push(Task::Pop);
-                if let Some(layers) = remap
-                    .entries
-                    .get(name)
-                    .filter(|_| !remapping.contains(name))
+                work.push(Task::Pop(name, last));
+                if last.is_none()
+                    && let Some(layers) = remap.entries.get(name)
                 {
-                    points.push((name, PointKind::Remap, Some(PointKind::Normal)));
                     latest.insert(name, PointKind::Remap);
-                    remapping.insert(name);
-                    work.push(Task::Pop);
-                    saved_values.push(value);
+                    saved_values.push(std::mem::take(&mut value));
                     work.push(Task::FinishRemap);
-                    value = Attrs::default();
                     work.push(Task::Layers(layers));
-                } else if let Some(def) = theme.def(name) {
-                    work.push(Task::Definition(def));
-                }
-            }
-            Task::Definition(def) => {
-                work.push(Task::Attrs(def.attrs()));
-                for parent in def.parents() {
-                    work.push(Task::Named(parent));
-                }
-            }
-            Task::Layers(layers) => {
-                for layer in layers {
-                    match layer {
-                        Layer::Named(name) => work.push(Task::Named(name)),
-                        Layer::Anonymous(face) => {
-                            work.push(Task::Attrs(&face.attrs));
-                            work.push(Task::Layers(&face.inherit));
-                        }
-                        Layer::Filtered { .. } => {}
+                } else {
+                    latest.insert(name, PointKind::Normal);
+                    if let Some(def) = theme.def(name) {
+                        work.push(Task::Attrs(def.attrs()));
+                        work.extend(def.parents().iter().map(|parent| Task::Named(parent)));
                     }
                 }
             }
+            Task::Layers(layers) => push_layers(layers, &mut work),
             Task::Attrs(attrs) => {
-                value = resolve_reset(attrs, theme.realized_default()).merge(&value)
+                value = resolve_reset(attrs, theme.realized_default()).merge(&value);
             }
-            Task::Pop => {
-                let (name, kind, previous) = points.pop().expect("balanced merge points");
-                if kind == PointKind::Remap {
-                    remapping.remove(name);
-                }
-                if let Some(previous) = previous {
-                    latest.insert(name, previous);
-                } else {
-                    latest.remove(name);
-                }
+            Task::Pop(name, Some(previous)) => {
+                latest.insert(name, previous);
+            }
+            Task::Pop(name, None) => {
+                latest.remove(name);
             }
             Task::FinishRemap => {
-                value = value.merge(&saved_values.pop().expect("balanced remap values"))
+                value = value.merge(&saved_values.pop().expect("balanced remap values"));
             }
         }
     }

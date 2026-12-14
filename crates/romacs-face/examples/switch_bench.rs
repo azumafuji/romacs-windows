@@ -39,9 +39,8 @@ fn load(
         let s = table
             .iter()
             .find(|(n, _)| n == face)
-            .map(|(_, s)| s.clone())
-            .unwrap_or(Datum::Nil);
-        df.defface(face, &romacs_face::BoundedDatum::new(&s).unwrap())
+            .map_or(&Datum::Nil, |(_, spec)| spec);
+        df.defface(face, &romacs_face::BoundedDatum::new(s).unwrap())
             .unwrap();
         if let Some(ts) = v[1].as_list().and_then(|l| l.first()) {
             spec.set_face(face, &romacs_face::BoundedDatum::new(ts).unwrap())
