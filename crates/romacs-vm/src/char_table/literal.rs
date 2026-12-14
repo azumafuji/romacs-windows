@@ -1,5 +1,5 @@
 //! Raw reader constructors. No Lisp evaluation, collection, or normalization.
-use super::*;
+use super::{Arc, CharTable, CharTableNode, CharTableSlot, Result, Value, Vm, data};
 
 impl Vm {
     pub(crate) fn literal_table_slot(&self, value: Value) -> CharTableSlot {

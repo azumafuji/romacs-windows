@@ -1,6 +1,6 @@
 //! The leaf side of insdel.c's change bracket (`crate::insdel`) for the
 //! insertion and deletion state machines in prims/insdel.rs.
-use super::*;
+use super::{Fault, Leaf, Value};
 pub(crate) use crate::insdel::Prepared;
 
 /// The change protocol's holds and native reads (prims/change.rs).

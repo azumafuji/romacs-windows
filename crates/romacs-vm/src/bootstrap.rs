@@ -1,5 +1,5 @@
 //! Ordinary primitives first exercised by the unmodified bundled loadup.
-use super::*;
+use super::{Primitive, Result, Value, Vm, prim, symbols};
 impl Vm {
     /// data.c:1021: a non-nil DOCSTRING becomes SYMBOL's
     /// `function-documentation`.
@@ -16,7 +16,7 @@ impl Vm {
         start: usize,
         n: usize,
     ) -> Result<Value> {
-        use Primitive::*;
+        use Primitive::{BareSymbol, Boundp, Defalias, ExpandFileName, FileDirectoryP, Fset, Get, List, Max, Member, Nth, Put, Stringp};
         let arity = match p {
             List => None,
             Get | Fset => Some(2),

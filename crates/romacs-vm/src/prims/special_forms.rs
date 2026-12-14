@@ -3,7 +3,7 @@
 //! `special-form-p` see what GNU does. The compiler handles the forms by
 //! name; calling one as a function signals `invalid-function` with the subr,
 //! as `funcall_subr` does for UNEVALLED.
-use super::*;
+use super::{Fault, Leaf, Out, Value};
 
 /// Each special form and its minimum argument count (`subr-arity`): GNU's,
 /// and Romacs's own `romacs--map-list` (`map_list.rs`).

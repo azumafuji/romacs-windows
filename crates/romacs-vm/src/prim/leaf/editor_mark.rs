@@ -1,4 +1,4 @@
-use super::*;
+use super::{Fault, Leaf, Value, data};
 use crate::{buffer::detached_marker, data::Object, prim::Out};
 use romacs_store::Bias;
 

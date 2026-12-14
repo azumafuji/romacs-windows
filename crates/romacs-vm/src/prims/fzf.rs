@@ -6,7 +6,7 @@
 //! split across threads.  A pass whose completion generation advances
 //! (`romacs_vm::advance_completion_generation`) stops and signals
 //! `romacs-completion-stale`.
-use super::*;
+use super::{Fault, Leaf, Value};
 use super::orderless::{elements, number};
 use crate::fzf::{Corpus, Generation, Scratch};
 

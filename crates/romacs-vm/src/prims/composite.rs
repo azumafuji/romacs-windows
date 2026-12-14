@@ -1,5 +1,5 @@
 //! GNU composite.c primitives.
-use super::*;
+use super::{Fault, Leaf, Next, Step, Value};
 
 // GNU replaces its gstring cache and clears the face cache. Romacs composes no
 // characters and keeps neither cache (ledger/divergences VM2-COMPOSITE1).

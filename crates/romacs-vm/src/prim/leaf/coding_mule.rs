@@ -5,7 +5,7 @@
 //! are converted around them by the owner, as GNU's `decode_eol` and
 //! `consume_chars` do. Composition sequences signal (ledger/divergences
 //! VM2-CODING-COMPOSITION).
-use super::*;
+use super::{Fault, Leaf, Value};
 use super::coding::{CodingToken, Decoded, Runs, num};
 
 // coding.c CODING_ISO_FLAG_*.

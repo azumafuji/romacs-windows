@@ -9,7 +9,7 @@
 //! binary values, never a rounded float quotient. Romacs does the same with each
 //! double as an odd integer times a power of two, in big integers; fixnums
 //! divide directly.
-use super::*;
+use super::{Fault, Leaf, Out, Value};
 use crate::numbers::bignum_ops::{self, NumRef};
 use num_bigint::{BigInt, Sign};
 use num_integer::Integer;

@@ -1,7 +1,7 @@
 //! GNU process.c list-system-processes and process-attributes, with
 //! sysdep.c's /proc reading (the GNU/Linux branch). Reading is pure over the
 //! files' bytes; the host boundary supplies them.
-use super::*;
+use super::{Fault, Kind, Leaf, Out, Step, Value};
 
 defsubr! { name = "list-system-processes", gnu = "process.c:8524", effect = Global,
 fn list_system_processes(cx) -> Step {

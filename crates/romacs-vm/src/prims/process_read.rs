@@ -4,7 +4,7 @@
 //! nothing need be kept around it: no match data, no current buffer, no
 //! condition case (`prims/process_filter.rs` `insert_quietly`). Anything else
 //! goes to the Lisp `romacs--handle-process-output`.
-use super::*;
+use super::{Fault, Kind, Leaf, Step, Value};
 use crate::Known;
 use crate::subprocess::Slot;
 

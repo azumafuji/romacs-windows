@@ -1,4 +1,4 @@
-use super::*;
+use super::{Fault, Leaf, Value};
 use crate::prim::Out;
 use crate::terminal::binding::TerminalBinding;
 use crate::terminal::keys::{TerminalKeyMode, character_event, encode, encode_mouse, symbol_event};

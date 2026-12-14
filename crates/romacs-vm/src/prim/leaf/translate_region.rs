@@ -1,7 +1,7 @@
 //! editfns.c `Ftranslate_region_internal` over a multibyte buffer. Like the
 //! other text primitives it runs no change hooks and records no undo
 //! (ledger/divergences VM2-EDIT-HOOKS1).
-use super::*;
+use super::{Fault, Leaf, Value, data};
 use crate::coordinates::{ByteOffset, CharOffset};
 
 /// Fconcat's and `Fmake_string`'s check on a replacement character.

@@ -1,5 +1,5 @@
 //! G1a's single VM-owned frame/window. Only owned data leaves this module.
-use crate::{coordinates::ByteOffset, *};
+use crate::{coordinates::ByteOffset, BrowserHost, Result, TerminalHost, Value, Vm};
 #[cfg(test)]
 #[path = "display_tests.rs"]
 mod tests;

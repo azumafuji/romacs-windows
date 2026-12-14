@@ -21,7 +21,7 @@
 //! locally special, as in GNU: the form's `let` bindings of it, and those of
 //! the closures it makes, are dynamic, while an alist binding of the same
 //! name stays lexical.
-use super::*;
+use super::{Binding, Closure, Form, Name, NameMap, NameSet, Result, Value, Vm, threaded};
 use std::ops::ControlFlow;
 
 #[derive(Default)]

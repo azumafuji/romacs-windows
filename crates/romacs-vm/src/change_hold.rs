@@ -12,7 +12,7 @@
 //! position's buffer, or t for a cursor. A primitive's
 //! body pushes them as it asks for a Lisp call (`Vm::bind_for_step`), and the activation that
 //! call opens unbinds them on return and on escape (`unbind_one`).
-use crate::*;
+use crate::{Let, Result, Value, Vm, coordinates, data};
 use data::Object;
 use romacs_store::{AnchorId, Bias};
 

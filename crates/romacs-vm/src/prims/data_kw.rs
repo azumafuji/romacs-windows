@@ -1,5 +1,5 @@
 //! GNU src/data.c `Fkeywordp`.
-use super::*;
+use super::{Leaf, Value};
 
 defsubr! { name = "keywordp", gnu = "data.c:383", effect = Pure,
 fn keywordp(cx, object: Value) {

@@ -1,7 +1,7 @@
 //! Point's motion by characters and lines in the current buffer, within
 //! its accessible region; no buffer borrow escapes these non-collecting
 //! leaves.
-use super::*;
+use super::{Fault, Leaf, Value};
 use crate::coordinates::{ByteOffset, CharOffset};
 
 impl Leaf<'_> {

@@ -3,7 +3,7 @@
 //! same way, decided before anything is written. It declines, for the Lisp,
 //! on any value that Lisp would signal on or compare as other than fixnums,
 //! and while `syntax-propertize--done` has a watcher.
-use super::*;
+use super::{Fault, Leaf, Value, insdel};
 use crate::known::Known;
 
 type Answer<T> = std::result::Result<T, Fault>;

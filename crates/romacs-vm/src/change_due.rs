@@ -1,7 +1,7 @@
 //! What insdel.c's protocol finds due around a change of the current
 //! buffer, read natively for the protocol's entries (prims/change.rs):
 //! each answer is GNU's own test, read live where GNU reads it.
-use crate::*;
+use crate::{Known, Value, Vm, data, prim};
 use data::Object;
 use prim::Fault;
 

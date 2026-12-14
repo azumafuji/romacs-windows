@@ -1,5 +1,5 @@
 //! GNU standard value ordering, following src/fns.c `value_cmp`.
-use super::*;
+use super::{Fault, Leaf, Value};
 use crate::prim::Kind;
 use std::cmp::Ordering;
 

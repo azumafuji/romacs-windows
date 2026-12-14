@@ -1,4 +1,4 @@
-use super::*;
+use super::{Fault, Known, Leaf, Next, Step, Value};
 use super::hook_walk;
 
 defsubr! { name = "bufferp", gnu = "data.c:481", effect = Reads,

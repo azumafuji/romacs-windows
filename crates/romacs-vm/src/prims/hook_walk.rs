@@ -5,7 +5,7 @@
 //! native twin can answer for it; a twin declines whenever the Lisp would
 //! do anything at all, and every other member is called in Lisp in its
 //! place. Lisp chooses (the hook's members), Rust carries out.
-use super::*;
+use super::{Fault, Kind, Leaf, Next, Step, Value};
 use crate::known::Known;
 
 // A walk's registers, kept in its caller's saved registers between the

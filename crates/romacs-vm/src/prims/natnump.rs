@@ -1,5 +1,5 @@
 //! GNU data.c: integer sign, without converting bignums through floating point.
-use super::*;
+use super::Value;
 
 defsubr! { name = "natnump", gnu = "data.c:588", effect = Pure,
 fn natnump(cx, object: Value) {

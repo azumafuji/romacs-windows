@@ -1,5 +1,5 @@
 //! GNU category.c primitives over the leaf category-table substrate.
-use super::*;
+use super::{Fault, Leaf, Value};
 use crate::prim::leaf::Kind;
 
 /// `CHECK_CATEGORY`: a character from ` ` to `~`.

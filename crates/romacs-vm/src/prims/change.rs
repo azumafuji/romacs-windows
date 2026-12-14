@@ -13,7 +13,7 @@
 //! activation (`change_hold.rs`), which its return and its escapes unbind.
 //! A before-change list of twins only (`syntax-ppss-flush-cache`) runs here
 //! with no activation and no binding, which nothing it reads can tell.
-use super::*;
+use super::{Fault, Leaf, Next, Step, Then, Value};
 use super::hook_walk;
 use super::insdel::fixnum;
 use crate::insdel::Prepared;

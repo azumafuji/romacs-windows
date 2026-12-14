@@ -1,5 +1,5 @@
 #![expect(clippy::unnecessary_wraps, reason = "a leaf primitive's body returns Out; infallible primitives wrap in Ok")]
-use super::*;
+use super::{Integer, Value};
 
 // Start a terminal running SHELL in DIRECTORY, bound to the current buffer, COLUMNS
 // wide and ROWS tall, each at most 65535 (the GUI host takes at least 2 columns and 1 row),

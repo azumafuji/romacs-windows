@@ -1,5 +1,5 @@
 //! Zero-copy streaming file read/write and coding helpers for `prim::leaf::fileio`.
-use super::super::*;
+use super::super::{Fault, Leaf, Value, data};
 use crate::coordinates::CharOffset;
 use romacs_core::file_encoding::{EolMode, Utf8StreamScan, encode_eol_slice, encode_internal_slice, scan_ascii_special};
 

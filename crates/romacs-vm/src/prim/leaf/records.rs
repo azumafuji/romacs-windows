@@ -2,7 +2,7 @@
 //! live session (`cl-defstruct`). A record's Value indexes the object
 //! table, so new slots stored into its entry reach every reference, and
 //! `eq`, weak tables and every holder keep it.
-use super::*;
+use super::{Fault, Leaf, Value, data};
 
 /// A record's slots at most, its tag included: GNU's `PSEUDOVECTOR_SIZE_BITS`
 /// bound, which `make-record` and `record` keep (`Vm::allocate_record`).

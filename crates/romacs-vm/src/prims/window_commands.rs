@@ -2,7 +2,7 @@
 //! place of their Lisp while that Lisp is the world's own
 //! (`command_loop/dispatch.rs` `native`). Each does what its Lisp does,
 //! through the window primitives the Lisp calls.
-use super::*;
+use super::{Fault, Leaf, Next, Step, Value};
 use crate::known::Known;
 
 /// Whether `ignore-window-parameters` is nil.

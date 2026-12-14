@@ -6,7 +6,7 @@
 //! (`romacs--before-change` and `romacs--after-change` in lisp/vm/insdel.el)
 //! and only when one can run: an edit with no hook and no undo-auto Lisp runs
 //! no Lisp at all.
-use super::*;
+use super::{Primitive, Result, Value, Vm, annotations, data};
 use crate::coordinates::{ByteOffset, CharOffset};
 use crate::known::Known;
 use crate::prim::Fault;

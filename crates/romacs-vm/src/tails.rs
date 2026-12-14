@@ -27,11 +27,11 @@ pub(crate) enum TailEnd {
 /// Legacy primitives whose arity failure reports GNU's
 /// `(wrong-number-of-arguments #<subr NAME> COUNT)` (eval.c `funcall_subr`).
 pub(crate) fn reports_subr_arity(p: Primitive) -> bool {
-    use Primitive::*;
+    use Primitive as Op;
     matches!(
         p,
-        Car | Cdr | Cons | Length | Nreverse | Null | Stringp | Eq | Memq | Nth | DeepEqual
-            | FormatModeLine | Featurep | Provide | Consp | CarSafe | Symbolp
+        Op::Car | Op::Cdr | Op::Cons | Op::Length | Op::Nreverse | Op::Null | Op::Stringp | Op::Eq | Op::Memq | Op::Nth | Op::DeepEqual
+            | Op::FormatModeLine | Op::Featurep | Op::Provide | Op::Consp | Op::CarSafe | Op::Symbolp
     )
 }
 
@@ -75,7 +75,7 @@ impl Vm {
         argc: usize,
         error: &str,
     ) -> Option<Fault> {
-        use Primitive::*;
+        use Primitive::{Append, Length, Member, Memq, Nreverse};
         if error == "wrong primitive arity" && reports_subr_arity(p) {
             return Some(Fault::WrongNumberOfArguments(p.value(), Value::integer(argc as i64).ok()?));
         }

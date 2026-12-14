@@ -1,6 +1,6 @@
 //! GNU editfns.c user identity: uids and accounts from the C library
 //! (`user_db`), names from the launch environment as getenv sees it.
-use super::*;
+use super::{Fault, Leaf, Value, Vm, leaf};
 
 use crate::user_db::{self, Account};
 

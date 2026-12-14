@@ -1,5 +1,5 @@
 //! profiler.c's primitives over the VM's profilers (`src/profiler.rs`).
-use super::*;
+use super::{Fault, Value};
 
 defsubr! { name = "profiler-cpu-start", gnu = "profiler.c:459", effect = Global,
 fn profiler_cpu_start(cx, sampling_interval: Value) {

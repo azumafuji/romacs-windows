@@ -1,5 +1,5 @@
 //! GNU src/emacs.c: ending the session.
-use super::*;
+use super::{Fault, Leaf, Next, Step, Value};
 
 // emacs.c Fkill_emacs: `kill-emacs-hook', in batch as safe_run_hooks runs
 // it (the command loop's Lisp half, prims/keyboard.rs), interactively

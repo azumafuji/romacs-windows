@@ -5,7 +5,7 @@
 //! Compiling the datum runs Lisp (expanders, a macro's autoload, which
 //! loads): a run nested in the caller's engine, as any leaf's Lisp is
 //! (`Vm::leaf_lisp`), its registers set aside.
-use super::*;
+use super::{Fault, Guard, Leaf, Next, Protect, Step, Value};
 use crate::eval_form::Evaluation;
 
 defsubr! { name = "eval", gnu = "eval.c:2398", effect = Global,

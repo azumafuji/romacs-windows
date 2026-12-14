@@ -11,7 +11,7 @@
 //! before anything can take `&mut Vm`, so no phase of a collection overlaps a
 //! thread it did not start. What a sweep frees that owns memory is a `Grave`,
 //! `Send` by construction, dropped after the pause.
-use super::*;
+use super::{Arc, Closure, Form, Function, Name, Op, Value, VariableRedirect, Vm, data, threaded};
 use crate::gc::traced;
 use crate::table::{RangeSwept, RawTable};
 use crossbeam_deque::{Injector, Steal};
@@ -181,20 +181,20 @@ fn marked<T: UnwrittenInMark + Sync>(table: &RawTable<T>, i: usize) -> &T {
 impl<'a> Seen<'a> {
     /// What the mark and the sweep may read of OBJECT.
     fn of(object: &'a data::Object) -> Self {
-        use data::Object::*;
+        use data::Object;
         match object {
-            Free => Seen::Free,
-            Float(_) => Seen::Float,
-            Vector(values) | Record(values) => Seen::Values(values, values.capacity() - values.len()),
-            String(s) | RawString(s) => Seen::Text { bytes: s.bytes().len(), properties: !s.properties.is_empty() },
-            Bignum(_) | Bytes(..) | BoolVector(_) => Seen::Memory(data::payload_bytes(object)),
-            HashTable(t) => t.strong_slots().map_or(Seen::Other, |(keys, values)| Seen::Table(keys, values)),
-            SyntaxTable(_) | Sqlite(_) | Backing(_) | FileChunks(_) => Seen::Inert,
-            Finalizer(function) | SymbolWithPos(function, _) => Seen::Finalizer(*function),
-            Buffer(_) | ByteBuffer(_) => Seen::Buffer,
+            Object::Free => Seen::Free,
+            Object::Float(_) => Seen::Float,
+            Object::Vector(values) | Object::Record(values) => Seen::Values(values, values.capacity() - values.len()),
+            Object::String(s) | Object::RawString(s) => Seen::Text { bytes: s.bytes().len(), properties: !s.properties.is_empty() },
+            Object::Bignum(_) | Object::Bytes(..) | Object::BoolVector(_) => Seen::Memory(data::payload_bytes(object)),
+            Object::HashTable(t) => t.strong_slots().map_or(Seen::Other, |(keys, values)| Seen::Table(keys, values)),
+            Object::SyntaxTable(_) | Object::Sqlite(_) | Object::Backing(_) | Object::FileChunks(_) => Seen::Inert,
+            Object::Finalizer(function) | Object::SymbolWithPos(function, _) => Seen::Finalizer(*function),
+            Object::Buffer(_) | Object::ByteBuffer(_) => Seen::Buffer,
             // Each kind is named, so a new one is classified before it compiles.
-            Window(_) | Frame(_) | Terminal(_) | WindowConfiguration(_) | Treesit(_) | Process(_) | CharTable(_)
-            | SubCharTable(_) | Marker(_) | Overlay(_) | Obarray(_) => Seen::Other,
+            Object::Window(_) | Object::Frame(_) | Object::Terminal(_) | Object::WindowConfiguration(_) | Object::Treesit(_) | Object::Process(_) | Object::CharTable(_)
+            | Object::SubCharTable(_) | Object::Marker(_) | Object::Overlay(_) | Object::Obarray(_) => Seen::Other,
         }
     }
 }
@@ -248,12 +248,12 @@ impl Grave {
     /// no more. Every other kind has its side effects at a known time, on
     /// the collecting thread (`Swept::dead`).
     fn takes(object: &data::Object) -> bool {
-        use data::Object::*;
+        use data::Object::{Bignum, BoolVector, Bytes, Float, Free, RawString, Record, String, Vector};
         matches!(object, Free | Float(_) | Bignum(_) | String(_) | RawString(_) | Vector(_) | Record(_) | Bytes(..) | BoolVector(_))
     }
     /// What OBJECT, which `takes`, leaves to drop.
     fn of(object: data::Object) -> Option<Self> {
-        use data::Object::*;
+        use data::Object::{Bignum, BoolVector, Bytes, Float, Free, RawString, Record, String, Vector};
         match object {
             Free | Float(_) => None,
             Bignum(n) => Some(Self::Bignum(n)),

@@ -1,5 +1,5 @@
 //! Native completion with callback state in traced continuation registers.
-use super::*;
+use super::{Fault, Leaf, Next, Step, Then, Value};
 use crate::prim::Kind;
 use std::cmp::Ordering;
 use super::callint::Verdict;

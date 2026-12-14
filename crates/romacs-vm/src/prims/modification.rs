@@ -1,5 +1,5 @@
 //! GNU buffer.c:1518-1687. Counter state is integer-only and moves with buffers.
-use super::*;
+use super::{Fault, Leaf, Next, Step, Value};
 defsubr! { name = "buffer-modified-p", gnu = "buffer.c:1518", effect = Reads,
 fn buffer_modified_p(cx; optional buffer: Value) {
     let state = cx.buffer_modification(buffer)?;

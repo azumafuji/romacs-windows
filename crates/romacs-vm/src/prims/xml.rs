@@ -1,6 +1,6 @@
 //! Region bounds and Lisp trees for GNU xml.c and xml.el (VM2-LIBXML1).
 //! The readers in `romacs_core::markup` take plain text.
-use super::*;
+use super::{Fault, Kind, Leaf, Value};
 use romacs_core::markup::{self, Node, Read};
 
 defsubr! { name = "libxml-available-p", gnu = "xml.c:321", effect = Pure,

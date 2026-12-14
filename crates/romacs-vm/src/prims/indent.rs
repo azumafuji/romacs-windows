@@ -1,7 +1,7 @@
 //! GNU indent.c columns and insert-char. Insertion and deletion are ordinary
 //! T2 calls of `insert-and-inherit' and `delete-region', so modification
 //! hooks, undo and markers behave as for any insertion.
-use super::*;
+use super::{Fault, Leaf, Next, Step, Value};
 
 fn fixnum(value: Value) -> std::result::Result<i64, Fault> {
     value.integer_value().ok_or_else(|| Fault::Wrong("fixnump", value))

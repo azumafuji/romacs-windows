@@ -25,7 +25,7 @@
 //! record, FUNDEF and the saved match data in root frames, so a collection inside
 //! the load traces and forwards them all.
 pub(crate) mod parked;
-use super::*;
+use super::{Form, Result, Value, Vm, symbols, threaded};
 use crate::brand::{Gc, Mx};
 use crate::gc::RootFrame;
 

@@ -1,4 +1,4 @@
-use super::*;
+use super::{Fault, Value};
 
 defsubr! { name = "logb", gnu = "floatfns.c:305", effect = Pure,
 fn logb(cx, arg: Value) {

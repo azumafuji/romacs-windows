@@ -27,7 +27,7 @@
 //! `ert-simulate-keys`); with a host keyboard it reads that; otherwise Romacs
 //! behaves as batch GNU with an empty stdin (minibuf.c:659):
 //! `(end-of-file "Error reading from stdin")`.
-use super::*;
+use super::{Fault, Leaf, Next, Step, Then, Value, leaf};
 
 defsubr! { name = "read-from-minibuffer", gnu = "minibuf.c:1309", effect = Global,
 #[expect(clippy::too_many_arguments, reason = "a fixed-arity primitive: its parameters are its Lisp arguments")]

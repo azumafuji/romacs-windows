@@ -7,21 +7,21 @@ impl Vm {
     // SMELL(long-function): an arm for each Object variant, each kind one decision a reader checks in place.
     #[inline(never)]
     pub(crate) fn primitive(&mut self, p: Primitive, start: usize, n: usize) -> Result<Value> {
-        use Primitive::*;
-        if matches!(p, ClosureMetadata | ClosureDocument | MakeInterpretedClosure) { return self.interpreted_closure_primitive(p, start, n); }
-        if p == TempBuffer { return self.eval_buffer_primitive(p, start, n); }
-        if matches!(p, DeepEqual | Min | Append) { return self.eval_data_primitive(p, start, n); }
-        if matches!(p, GetBuffer | SwitchToBuffer | EmacsLispMode | MenuBarMode | ForceModeLineUpdate | LocateLibrary | Daemonp | DaemonInitialized) { return self.eval_buffer_primitive(p, start, n); }
-        if (p as usize) >= SymbolValue as usize {
+        use Primitive as Op;
+        if matches!(p, Op::ClosureMetadata | Op::ClosureDocument | Op::MakeInterpretedClosure) { return self.interpreted_closure_primitive(p, start, n); }
+        if p == Op::TempBuffer { return self.eval_buffer_primitive(p, start, n); }
+        if matches!(p, Op::DeepEqual | Op::Min | Op::Append) { return self.eval_data_primitive(p, start, n); }
+        if matches!(p, Op::GetBuffer | Op::SwitchToBuffer | Op::EmacsLispMode | Op::MenuBarMode | Op::ForceModeLineUpdate | Op::LocateLibrary | Op::Daemonp | Op::DaemonInitialized) { return self.eval_buffer_primitive(p, start, n); }
+        if (p as usize) >= Op::SymbolValue as usize {
             return self.variable_primitive(p, start, n);
         }
-        if matches!(p, MakeObsolete | MakeObsoleteVariable | SetAdvertisedCallingConvention) {
+        if matches!(p, Op::MakeObsolete | Op::MakeObsoleteVariable | Op::SetAdvertisedCallingConvention) {
             return self.metadata_primitive(p, start, n);
         }
-        if (p as usize) >= DefineKey as usize {
+        if (p as usize) >= Op::DefineKey as usize {
             return self.keymap_primitive(p, start, n);
         }
-        if matches!(p, Consp | CarSafe | Symbolp | Integerp | Fixnump | Bignump) {
+        if matches!(p, Op::Consp | Op::CarSafe | Op::Symbolp | Op::Integerp | Op::Fixnump | Op::Bignump) {
             return self.surface_primitive(p, start, n);
         }
         if regexp::is_regexp_primitive(p) {
@@ -32,44 +32,44 @@ impl Vm {
         }
         if matches!(
             p,
-            KillNew
-                | CurrentKill
-                | YankPart
-                | YankFinalize
-                | YankPropertyRun
-                | YankFontLockFace
-                | YankCategory
-                | InsertInherit
-                | Get
-                | Put
-                | RawPropertiesAt
-                | GetProperty
-                | GetCharProperty
-                | BufferSubstring
+            Op::KillNew
+                | Op::CurrentKill
+                | Op::YankPart
+                | Op::YankFinalize
+                | Op::YankPropertyRun
+                | Op::YankFontLockFace
+                | Op::YankCategory
+                | Op::InsertInherit
+                | Op::Get
+                | Op::Put
+                | Op::RawPropertiesAt
+                | Op::GetProperty
+                | Op::GetCharProperty
+                | Op::BufferSubstring
         ) {
             return self.annotation_primitive(p, start, n);
         }
         if matches!(
             p,
-            Car | Cdr | Null | Eq | Memq | Assq | Nth | Setcar | Setcdr
+            Op::Car | Op::Cdr | Op::Null | Op::Eq | Op::Memq | Op::Assq | Op::Nth | Op::Setcar | Op::Setcdr
         ) {
             return self.traversal_primitive(p, start, n);
         }
-        if matches!(p, Add | Sub | Mul | Div | Abs | Less | Equal | Inc | Dec) {
+        if matches!(p, Op::Add | Op::Sub | Op::Mul | Op::Div | Op::Abs | Op::Less | Op::Equal | Op::Inc | Op::Dec) {
             return self.numeric_primitive(p, start, n);
         }
-        if matches!(p, CacheStats | CacheClear | CacheEntries) {
+        if matches!(p, Op::CacheStats | Op::CacheClear | Op::CacheEntries) {
             return self.cache_primitive(p, n);
         }
         // The other loader primitives are lent from the engine (`loader_body`).
-        if matches!(p, Provide | Featurep) {
+        if matches!(p, Op::Provide | Op::Featurep) {
             let args = self.mutator.stack[start..start + n].to_vec();
             return self.feature_primitive(p, &args);
         }
-        if matches!(p, Load | Require | Eval | Macroexpand | AutoloadDoLoad | ReadHostEvent | FormatModeLine | EvalToplevel) {
+        if matches!(p, Op::Load | Op::Require | Op::Eval | Op::Macroexpand | Op::AutoloadDoLoad | Op::ReadHostEvent | Op::FormatModeLine | Op::EvalToplevel) {
             return Err("a loader primitive is lent from its engine (`loader_body`), never called here".into());
         }
-        if p == Message {
+        if p == Op::Message {
             // The echo area holds the last message; (message nil) clears it.
             let echo = self.slot(prim::ECHO_AREA_MESSAGE);
             if n >= 1 && self.mutator.stack[start] == Value::NIL {
@@ -97,18 +97,18 @@ impl Vm {
             let _ = std::io::Write::write_all(&mut std::io::stderr().lock(), &line);
             return Ok(value);
         }
-        if p == Fset || (List as usize..=Memq as usize).contains(&(p as usize)) {
+        if p == Op::Fset || (Op::List as usize..=Op::Memq as usize).contains(&(p as usize)) {
             return self.bootstrap_primitive(p, start, n);
         }
-        if p == ProcessLines {
+        if p == Op::ProcessLines {
             return self.process_lines(start, n);
         }
-        if p == Format {
+        if p == Op::Format {
             return self.format_polled(start, n);
         }
         if matches!(
             p,
-            Vector | Aref | Aset | CopySequence | Assq | Setcar | Setcdr
+            Op::Vector | Op::Aref | Op::Aset | Op::CopySequence | Op::Assq | Op::Setcar | Op::Setcdr
         ) {
             return self.data_primitive(p, start, n);
         }
@@ -120,19 +120,19 @@ impl Vm {
         }
         let a = &self.mutator.stack[start..start + n];
         let arity = match p {
-            Inc | Dec | Car | Cdr | Length | Nreverse => Some(1),
-            Cons => Some(2),
+            Op::Inc | Op::Dec | Op::Car | Op::Cdr | Op::Length | Op::Nreverse => Some(1),
+            Op::Cons => Some(2),
             _ => None,
         };
-        if arity.is_some_and(|arity| n != arity) || matches!(p, Sub | Less | Equal) && n == 0 {
+        if arity.is_some_and(|arity| n != arity) || matches!(p, Op::Sub | Op::Less | Op::Equal) && n == 0 {
             return Err("wrong primitive arity".into());
         }
         match p {
-            Cons => {
+            Op::Cons => {
                 Ok(self.alloc_cons(a[0], a[1]))
             }
-            Length if a[0].tag() == 4 => Value::integer(self.closure_length(a[0])? as i64),
-            Length => {
+            Op::Length if a[0].tag() == 4 => Value::integer(self.closure_length(a[0])? as i64),
+            Op::Length => {
                 if a[0] != Value::NIL && a[0].tag() == 0 {
                     // Heap and frozen strings/vectors and byte strings. Text
                     // counts scalars; byte strings count octets. Buffers are
@@ -176,7 +176,7 @@ impl Vm {
                     tails::TailEnd::Circular(_) => Err("circular list".into()),
                 }
             }
-            Nreverse => self.core_nreverse::<false>(a[0]),
+            Op::Nreverse => self.core_nreverse::<false>(a[0]),
             _ => Err("primitive requires executor adapter".into()),
         }
     }

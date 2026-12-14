@@ -2,7 +2,7 @@
 //! offsets (Snarf-documentation); Lisp formats them through
 //! substitute-command-keys. A primitive Romacs adds has no DOC record: its
 //! docstring is the comment above its defsubr!, which build.rs collects.
-use super::*;
+use super::{Fault, Leaf, Next, Out, Step, Value};
 use crate::prim::leaf::Kind;
 
 include!(concat!(env!("OUT_DIR"), "/primitive_docs.rs"));

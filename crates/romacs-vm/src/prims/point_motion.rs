@@ -1,6 +1,6 @@
 //! GNU cmds.c's point motion commands: by characters and by lines, within
 //! the accessible region.
-use super::*;
+use super::{Fault, Leaf, Out, Value};
 
 /// A motion command's count: nil is 1, else a fixnum (`CHECK_FIXNUM`).
 fn count(n: Value) -> std::result::Result<i64, Fault> {

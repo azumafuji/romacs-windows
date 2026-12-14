@@ -1,5 +1,5 @@
 //! Request-owned code uses stable slots. Explicit compile handles remain pinned.
-use super::*;
+use super::{Arc, Binding, Form, Function, HashSet, LocalSpecials, Name, NameMap, Node, Op, Result, Value, Vm};
 
 #[derive(Default, romacs_snapshot::Snapshot)]
 pub(super) struct RequestCode {

@@ -1,6 +1,6 @@
 //! coding.c's safe-coding search: which coding systems can encode a text,
 //! as `select-safe-coding-system` asks before writing or hashing.
-use super::*;
+use super::{Fault, HashSet, Kind, Leaf, Value, coding};
 use crate::coordinates::CharOffset;
 
 /// Text a primitive scans: internal bytes, their character count, and

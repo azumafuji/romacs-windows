@@ -1,5 +1,5 @@
 //! Inspect genuine call activations; callbacks run through ordinary T2 calls.
-use super::*;
+use super::{Fault, Leaf, Next, Step, Value};
 
 defsubr! { name = "mapbacktrace", gnu = "eval.c:4050", effect = Global,
 fn mapbacktrace(cx, function: Value; optional base: Value) -> Step {

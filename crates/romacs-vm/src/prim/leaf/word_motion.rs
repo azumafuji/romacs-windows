@@ -6,7 +6,7 @@
 //! implemented here. A find-word-boundary-function-table with entries takes
 //! `forward-word` and the case commands to lisp/vm/prelude.el's scan.
 //! The regex default boundary lookup is also a no-op, not a script provider.
-use super::*;
+use super::{Fault, Leaf, Value, data};
 use crate::coordinates::{ByteOffset, CharOffset};
 use romacs_regex::{SyntaxClass, SyntaxLookup};
 

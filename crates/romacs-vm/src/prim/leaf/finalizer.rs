@@ -1,6 +1,6 @@
 //! alloc.c finalizers: objects whose function runs once, after a
 //! collection finds them unreachable (gc.rs dooms them).
-use super::*;
+use super::{Leaf, Value, data};
 
 impl Leaf<'_> {
     /// `Fmake_finalizer`.

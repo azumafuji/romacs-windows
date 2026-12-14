@@ -1,4 +1,4 @@
-use super::*;
+use super::{Fault, Leaf, Next, Step, Value};
 
 defsubr! { name = "plist-member", gnu = "fns.c:2745", effect = Global,
 fn plist_member(cx, plist: Value, property: Value; optional predicate: Value) -> Step {

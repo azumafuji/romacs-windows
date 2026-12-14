@@ -7,7 +7,7 @@
 //! `arithcompare_driver` (data.c:2856) stops at the first failing pair, so an
 //! argument after it is never type-checked, and a single argument is not
 //! checked at all.
-use super::*;
+use super::{Leaf, Out, Value};
 use crate::numbers::bignum_ops::{self, IntRef, NumRef};
 use crate::prim::Fault;
 use num_bigint::{BigInt, Sign};

@@ -1,7 +1,7 @@
 //! Isolates' leaf primitives (vm-concurrency design §4): the substrate
 //! lisp/vm/isolate.el's `isolate-*` API runs on. Not in GNU
 //! (ledger/divergences VM2-ISOLATE). Peer 0 is a worker's parent.
-use super::*;
+use super::{Fault, Integer, Leaf, Value};
 
 fn id(cx: &Leaf<'_>, isolate: Value) -> std::result::Result<u64, Fault> {
     let _ = cx;

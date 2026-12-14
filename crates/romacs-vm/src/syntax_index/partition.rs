@@ -4,7 +4,7 @@
 //! (`materialize`), and each context checks a leaf's end when a scan it
 //! serves reaches that leaf (`ready`), so that what a scan costs the
 //! partition, in work and in memory, stays within what it reads.
-use super::*;
+use super::{EVERY, FANOUT, Node, R, Scanner, SyntaxIndex, Text, position, scan, update};
 
 /// A leaf some context has not checked: where it starts, its characters,
 /// the contexts that have not checked it, whether any found its end

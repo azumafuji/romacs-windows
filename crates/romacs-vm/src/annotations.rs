@@ -1,5 +1,5 @@
 //! Lisp annotation resolution. Raw per-key presence remains a storage concern.
-use crate::{coordinates::*, data::Object, properties::{Key, Plist, same_plist}, store_val::{StorePool, StoreVal, key_from_store, store_key}, *};
+use crate::{coordinates::CharOffset, data::Object, properties::{Key, Plist, same_plist}, store_val::{StorePool, StoreVal, key_from_store, store_key}, Closure, Form, NameMap, Primitive, Result, Value, Vm, data};
 
 /// Where one character's properties are: nowhere (`None`) or a store `PropSet`.
 pub(super) struct Place<'a>(Option<(&'a romacs_store::PropSet<StoreVal>, &'a StorePool)>);
@@ -209,7 +209,7 @@ impl Vm {
         self.assign_variable(slot, command)
     }
     fn annotation_yank_primitive(&mut self, p: Primitive, start: usize, n: usize) -> Result<Value> {
-        use Primitive::*;
+        use Primitive::{CurrentKill, KillNew, YankCategory, YankFinalize, YankFontLockFace, YankPart, YankPropertyRun};
         match p {
             KillNew => {
                 if !(1..=2).contains(&n) {
@@ -1042,23 +1042,23 @@ impl Vm {
         start: usize,
         n: usize,
     ) -> Result<Value> {
-        use Primitive::*;
+        use Primitive as Op;
         if matches!(
             p,
-            KillNew
-                | CurrentKill
-                | YankPart
-                | YankFinalize
-                | YankPropertyRun
-                | YankFontLockFace
-                | YankCategory
+            Op::KillNew
+                | Op::CurrentKill
+                | Op::YankPart
+                | Op::YankFinalize
+                | Op::YankPropertyRun
+                | Op::YankFontLockFace
+                | Op::YankCategory
         ) {
             return self.annotation_yank_primitive(p, start, n);
         }
-        if p == InsertInherit {
+        if p == Op::InsertInherit {
             return self.annotation_insert_inherit(start, n, false);
         }
-        if p == BufferSubstring {
+        if p == Op::BufferSubstring {
             if n != 2 {
                 return Err("wrong primitive arity".into());
             }
@@ -1082,19 +1082,19 @@ impl Vm {
             let object = self.text_substring_object(index, range, true)?;
             return Ok(self.allocate_object(object));
         }
-        if matches!(p, Get | Put) {
-            if n != if p == Get { 2 } else { 3 } {
+        if matches!(p, Op::Get | Op::Put) {
+            if n != if p == Op::Get { 2 } else { 3 } {
                 return Err("wrong primitive arity".into());
             }
             let symbol = self.mutator.stack[start];
             let key = self.mutator.stack[start + 1];
-            if p == Get {
+            if p == Op::Get {
                 return self.get_property_text(symbol, key);
             }
             let value = self.mutator.stack[start + 2];
             return self.put_symbol_property(symbol, key, value);
         }
-        let raw_query = p == RawPropertiesAt;
+        let raw_query = p == Op::RawPropertiesAt;
         if !(if raw_query {
             (1..=2).contains(&n)
         } else {

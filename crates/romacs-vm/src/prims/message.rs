@@ -4,7 +4,7 @@
 //! The Lisp half (lisp/vm/message.el) creates the buffer, runs its mode,
 //! and handles partial lines and watched variables. A bare VM installs
 //! it on first use; other VMs install it with the prelude.
-use super::*;
+use super::{Fault, Leaf, Next, Step, Then, Value};
 use std::io::Write;
 
 const DOLOG: &str = "romacs--message-dolog";

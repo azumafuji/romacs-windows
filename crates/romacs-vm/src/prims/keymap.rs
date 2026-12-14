@@ -1,5 +1,5 @@
 //! Dense keymap constructor and its character-table type boundary.
-use super::*;
+use super::{Fault, Kind, Leaf, Next, Out, Step, Value};
 
 defsubr! { name = "romacs--keymap-at-point", gnu = "intervals.c:2176", effect = Reads,
 fn keymap_at_point(cx, property: Value) { cx.keymap_at_point(property) }}

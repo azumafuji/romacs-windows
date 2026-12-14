@@ -3,7 +3,7 @@
 #[cfg(test)]
 use crate::properties::Key;
 use crate::store_val::{StoreVal, store_key};
-use crate::{Result, Value, coordinates::*, indirect::Shared};
+use crate::{Result, Value, coordinates::{ByteOffset, CharOffset}, indirect::Shared};
 use romacs_store::{Buffer as StoreBuffer, Insert, Op, Piece, Place, PropSet, Runs, Slice, Typed};
 use std::borrow::Cow;
 use std::ops::Range;

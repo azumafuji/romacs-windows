@@ -5,7 +5,7 @@
 //! cross the traced T2 boundary. The Lisp half (lisp/vm/treesit.el) is
 //! installed with the VM's prelude, or else the first time a primitive
 //! needs it.
-use super::*;
+use super::{Fault, Kind, Leaf, Next, Step, Then, Value};
 use crate::prim::leaf::treesit::Next as TsNext;
 
 

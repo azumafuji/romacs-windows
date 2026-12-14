@@ -2,7 +2,7 @@
 //! symbol interned in the initial obarray once, on first use, and found by
 //! its handle, a `Known`, afterwards. A call through a handle looks no name
 //! up.
-use super::*;
+use super::{Value, Vm};
 
 #[cfg(test)]
 #[path = "known_tests.rs"]

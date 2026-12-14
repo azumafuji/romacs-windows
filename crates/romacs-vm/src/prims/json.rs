@@ -1,5 +1,5 @@
 //! GNU json.c: native JSON serialization and parsing (`prim/leaf/json.rs`).
-use super::*;
+use super::{Leaf, Next, Step, Value};
 
 defsubr! { name = "json-serialize", gnu = "json.c:589", effect = Reads,
 fn json_serialize(cx, object: Value; rest args) {

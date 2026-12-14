@@ -1,5 +1,5 @@
 //! GNU editfns.c's host-name value and callable accessor.
-use super::*;
+use super::{Fault, Leaf, Next, Out, Step, Value, Vm, data};
 
 pub(crate) fn initial_value(vm: &mut Vm) -> Value {
     let host = crate::host::system_name().unwrap_or_else(|_| "unknown".into());

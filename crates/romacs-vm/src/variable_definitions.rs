@@ -1,6 +1,6 @@
 //! Compiler lowering for variable-defining macros. All Values use existing
 //! traced slots/plists; compiling these forms allocates nothing in `Vm::new`.
-use super::*;
+use super::{Builder, Form, NameSet, Result, Vm, expand};
 use crate::repr::{call, quote, sym};
 
 fn custom_locality(name: Form, expression: Form) -> Form {

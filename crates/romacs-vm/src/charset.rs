@@ -1,7 +1,7 @@
 //! Lazy GNU pre-Lisp charset registry, reused from vm2/charset-registry.
 //! MAP definitions read pinned mapping data; decoder/encoder realization and
 //! unification are separate operations, not simulated by this registry.
-use super::*;
+use super::{Value, Vm, data};
 #[path = "charset_map.rs"]
 pub(super) mod map;
 

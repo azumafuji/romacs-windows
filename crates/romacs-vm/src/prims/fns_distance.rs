@@ -1,5 +1,5 @@
 //! GNU fns.c:272, Levenshtein distance in GNU characters or storage bytes.
-use super::*;
+use super::{Fault, Leaf, Value};
 
 /// Cells of a row between two looks at the cell count.
 const RUN: usize = 1 << 16;

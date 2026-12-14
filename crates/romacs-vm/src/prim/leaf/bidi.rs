@@ -1,5 +1,5 @@
 //! xdisp.c `Fcurrent_bidi_paragraph_direction` over `romacs_core::bidi`'s search.
-use super::*;
+use super::{Fault, Leaf, Value};
 use crate::data::Object;
 use romacs_core::bidi::{self, Direction, Re};
 

@@ -1,5 +1,5 @@
 //! GNU Freverse at the held GNU pin.
-use super::*;
+use super::{Fault, Value};
 
 defsubr! { name = "reverse", gnu = "fns.c:2322", effect = Pure,
 fn reverse(cx, seq: Value) {

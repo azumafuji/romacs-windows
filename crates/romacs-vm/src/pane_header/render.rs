@@ -8,7 +8,7 @@ use super::click::{ClickPiece, ClickRecord};
 use super::cut::{ellipsis_cut, embedded_name_budget, end_cut, middle_cut, segment_cut, text_columns};
 use super::spec::{BarItem, Builtin, BUILTINS, HeaderLook};
 use super::mode_line::{self, Band, Target};
-use crate::{coordinates::ByteOffset, data::Object, width_rule::WidthRule, *};
+use crate::{coordinates::ByteOffset, data::Object, width_rule::WidthRule, Form, Known, Result, Value, Vm};
 use romacs_layout_input::{BandMarks, Face, FaceHandle, FaceRun, HeaderShape, Pill, Segment, TextSlice};
 use std::{borrow::Cow, fmt::Write as _};
 

@@ -3,7 +3,7 @@
 //! Lisp is the world's own (`command_loop/dispatch.rs` `native`). A twin
 //! does the common case itself and hands any other to the command's own
 //! Lisp (`lisp_body`), so each case does what the Lisp does.
-use super::*;
+use super::{Fault, Leaf, Next, Step, Value};
 use crate::known::Known;
 
 /// COMMAND's own Lisp called on ARGS, its answer the twin's: for a case the

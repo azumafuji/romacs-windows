@@ -8,7 +8,7 @@
 //! store with its notifications, until the engine that called it has published
 //! the call's outcome (`threaded::drained`). So those watchers run after the
 //! rest of the call, before the next instruction, and may collect and throw.
-use crate::*;
+use crate::{Result, Value, Vm, prim};
 use crate::gc::RootFrame;
 use crate::prim::Fault;
 

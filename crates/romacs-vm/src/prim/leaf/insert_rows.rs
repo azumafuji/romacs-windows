@@ -2,7 +2,7 @@
 //! (`prims/insert_rows.rs`): what a print reads once (here), the rows printed
 //! with no Lisp called and nothing allocated in the heap (print.rs), and
 //! their properties as the store's sets, made at the insertion (layers.rs).
-use super::*;
+use super::{Fault, Leaf, Value, data};
 use crate::properties::Key;
 use crate::store_val::{store_key, StoreVal};
 use crate::width_rule::WidthRule;

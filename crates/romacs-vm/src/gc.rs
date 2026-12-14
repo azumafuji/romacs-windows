@@ -1,7 +1,7 @@
 //! A strand's collector stops at wait points and compacts on request.
 //! `accounting` decides when to collect, `stress` forces collections for tests,
 //! `metrics` measures the heap and `aftermath` queues work for Lisp.
-use super::*;
+use super::{Arc, Closure, Function, HashSet, Value, VariableRedirect, Vm, annotations, bytes, char_table, data, gc_mark, hash, source_cache, threaded, undo};
 
 mod accounting;
 mod aftermath;

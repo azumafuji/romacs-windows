@@ -1,4 +1,4 @@
-use super::*;
+use super::{Fault, Leaf, Value, data};
 
 impl Leaf<'_> {
     pub(crate) fn value_order_record(&self, value: Value) -> Vec<Value> {

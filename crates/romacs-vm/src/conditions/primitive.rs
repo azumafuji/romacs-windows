@@ -15,25 +15,25 @@ pub(super) fn key_range_end(vm: &Vm, sequence: Value) -> Option<Value> {
 pub(super) fn classify(
     vm: &Vm, p: Primitive, start: usize, argc: usize, [x, y]: [Value; 2], error: &str,
 ) -> Option<Fault> {
-    use Primitive::*;
+    use Primitive as Op;
     Some(match (p, error) {
         (_, "Marker does not point anywhere" | "Stack overflow in equal"
             | "Attempt to store non-byte value into unibyte string") => Fault::Error(error.into()),
         (_, text) if text.starts_with("Cannot convert character at index") => Fault::Error(error.into()),
-        (Provide, "provide subfeatures list required") => Fault::Wrong("listp", y),
+        (Op::Provide, "provide subfeatures list required") => Fault::Wrong("listp", y),
         (_, text) if text.starts_with("not-unicode-string") => Fault::NotUnicode(x),
-        (Fset, "fset cyclic function indirection")
-        | (Defalias, "defalias cyclic function indirection") => Fault::CyclicFunctionIndirection(x),
-        (Fset, "fset setting constant")
-        | (Set | Makunbound | MakeLocalVariable, "setting constant") => Fault::SettingConstant(x),
-        (Fset, "fset symbol required") => Fault::Wrong("symbolp", x),
-        (SymbolValue, "unbound variable") => Fault::VoidVariable(x),
-        (Aset, "character required") => Fault::Wrong("characterp", vm.mutator.stack[start + 2]),
+        (Op::Fset, "fset cyclic function indirection")
+        | (Op::Defalias, "defalias cyclic function indirection") => Fault::CyclicFunctionIndirection(x),
+        (Op::Fset, "fset setting constant")
+        | (Op::Set | Op::Makunbound | Op::MakeLocalVariable, "setting constant") => Fault::SettingConstant(x),
+        (Op::Fset, "fset symbol required") => Fault::Wrong("symbolp", x),
+        (Op::SymbolValue, "unbound variable") => Fault::VoidVariable(x),
+        (Op::Aset, "character required") => Fault::Wrong("characterp", vm.mutator.stack[start + 2]),
         (_, text) if text.contains("index out of range") => match p {
             // validate_interval_range uses the position as both ends.
-            GetProperty | RawPropertiesAt => Fault::Range(x, x),
+            Op::GetProperty | Op::RawPropertiesAt => Fault::Range(x, x),
             // get_char_property_and_overlay signals with the position alone.
-            GetCharProperty => Fault::Range1(x),
+            Op::GetCharProperty => Fault::Range1(x),
             _ => Fault::Range(x, y),
         },
         (_, text) if text.contains("required") || text.contains("value type") => {
@@ -47,23 +47,23 @@ pub(super) fn classify(
 fn required_argument(
     vm: &Vm, p: Primitive, start: usize, argc: usize, [x, y]: [Value; 2], error: &str,
 ) -> Fault {
-    use Primitive::*;
+    use Primitive as Op;
     let (predicate, value) = match p {
-        Load => ("stringp", x),
-        Require | Provide | Featurep => ("symbolp", x),
-        Car | Cdr => ("listp", x),
-        Memq | Assq | Member => ("listp", y),
-        Nth if vm.bigint_value(x).is_none() => ("integerp", x),
-        Nth => ("listp", nth_list_error_argument(vm, x, y)),
-        Setcar | Setcdr => ("consp", x),
-        Length | Nreverse | CopySequence => ("sequencep", x),
-        Aref | Aset if vm.object_if(x).is_none() => ("arrayp", x),
-        Aref | Aset if error == "character index required" => ("characterp", y),
-        Aref | Aset => ("fixnump", y),
-        OverlaysAt | NextOverlayChange => ("integer-or-marker-p", x),
-        OverlaysIn => ("integer-or-marker-p", if vm.scalar_position(x).is_ok() { y } else { x }),
-        Add | Sub | Mul | Div | Abs | Less | Equal | Inc | Dec | Min | Max => {
-            let markers = p != Abs;
+        Op::Load => ("stringp", x),
+        Op::Require | Op::Provide | Op::Featurep => ("symbolp", x),
+        Op::Car | Op::Cdr => ("listp", x),
+        Op::Memq | Op::Assq | Op::Member => ("listp", y),
+        Op::Nth if vm.bigint_value(x).is_none() => ("integerp", x),
+        Op::Nth => ("listp", nth_list_error_argument(vm, x, y)),
+        Op::Setcar | Op::Setcdr => ("consp", x),
+        Op::Length | Op::Nreverse | Op::CopySequence => ("sequencep", x),
+        Op::Aref | Op::Aset if vm.object_if(x).is_none() => ("arrayp", x),
+        Op::Aref | Op::Aset if error == "character index required" => ("characterp", y),
+        Op::Aref | Op::Aset => ("fixnump", y),
+        Op::OverlaysAt | Op::NextOverlayChange => ("integer-or-marker-p", x),
+        Op::OverlaysIn => ("integer-or-marker-p", if vm.scalar_position(x).is_ok() { y } else { x }),
+        Op::Add | Op::Sub | Op::Mul | Op::Div | Op::Abs | Op::Less | Op::Equal | Op::Inc | Op::Dec | Op::Min | Op::Max => {
+            let markers = p != Op::Abs;
             let value = vm.mutator.stack[start..start + argc]
                 .iter()
                 .copied()

@@ -1,5 +1,5 @@
 //! GNU search.c match-register translation, in character coordinates.
-use super::*;
+use super::{Fault, Leaf, Next, Step, Value};
 use super::insdel::fixnum;
 
 defsubr! { name = "match-data--translate", gnu = "search.c:3062", effect = Global,

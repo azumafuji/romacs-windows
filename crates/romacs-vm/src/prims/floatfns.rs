@@ -1,7 +1,7 @@
 //! The rest of GNU floatfns.c: libm functions over `extract_float`, the
 //! float-only rounding functions, and `expt`.
 use super::leaf_scalars::number;
-use super::*;
+use super::{Fault, Leaf, Out, Value};
 
 fn libm(cx: &mut Leaf<'_>, arg: Value, f: fn(f64) -> f64) -> Out {
     let x = number(cx, arg)?;

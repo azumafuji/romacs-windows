@@ -3,7 +3,7 @@
 //! without converting it first. A `Value` node lives only while a compiler
 //! builder is open, which holds collection (`Vm::function`), so it neither
 //! moves nor is freed under the compiler.
-use super::*;
+use super::{Binding, Builder, Form, GeneratedName, Known, Name, Op, Result, Value, Vm, eval_depth, expand, let_forms, prim, sealed};
 use crate::data::Object;
 
 #[derive(Clone, Copy)]

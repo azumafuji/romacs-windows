@@ -1,5 +1,5 @@
 //! GNU editfns.c compare-buffer-substrings.
-use super::*;
+use super::{Leaf, Value};
 
 /// Characters compared whole at a time, and between two polls.
 const CHUNK: usize = 1 << 12;

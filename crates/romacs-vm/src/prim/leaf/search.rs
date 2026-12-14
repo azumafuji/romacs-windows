@@ -1,6 +1,6 @@
 //! GNU search.c:2344 replace-match: the string replacement, and the buffer
 //! replacement up to `replace_range` (prims/search.rs).
-use super::*;
+use super::{Fault, Leaf, Value, data};
 
 const INVALID_BACKSLASH: &str = "Invalid use of `\\' in replacement text";
 

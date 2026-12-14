@@ -1,4 +1,4 @@
-use super::*;
+use super::{Fault, Leaf, Next, Step, Value};
 
 defsubr! { name = "file-system-info", gnu = "fileio.c:6659", effect = Global,
 fn file_system_info(cx, filename: Value) -> Step {

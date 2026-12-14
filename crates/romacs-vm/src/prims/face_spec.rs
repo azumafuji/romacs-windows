@@ -3,7 +3,7 @@
 //! vector, so intermediate states, frame parameters, re-entry and errors
 //! land where GNU's do; what goes is the Lisp around each write
 //! (ledger/divergences VM2-FACE-ENGINE).
-use super::*;
+use super::{Fault, Leaf, Out, Value};
 use super::face::{carries_effects, display_supports, graphic_record, make_lisp_face, note_height, resolve, signal, slot, slot_effects, validate};
 use crate::prim::{FaceKeys, FaceProps, Kind};
 use romacs_face::registry::LFACE_VECTOR_SIZE;

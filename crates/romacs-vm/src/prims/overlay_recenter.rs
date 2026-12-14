@@ -1,7 +1,7 @@
 //! GNU buffer.c:4033-4064: overlay-lists and overlay-recenter, which has
 //! been a checked no-op since Emacs 29.1. Neither implementation needs a
 //! movable overlay centre, so overlay-lists keeps no "after" list.
-use super::*;
+use super::{Fault, Value};
 use crate::prim::leaf::Kind;
 
 defsubr! { name = "overlay-recenter", gnu = "buffer.c:4051", effect = Pure,

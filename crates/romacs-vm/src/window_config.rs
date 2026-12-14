@@ -2,7 +2,7 @@
 //! each window object of the frame with its buffer, markers, sizes and
 //! persistent parameters; `set-window-configuration` rebuilds that tree from
 //! the same objects, reviving windows deleted since, as GNU does.
-use super::*;
+use super::{Fault, HashMap, HashSet, Object, Out, Result, SELECTED, Value, Vm, Windows, coordinates, internal};
 
 #[derive(Clone, romacs_snapshot::Snapshot)]
 pub(crate) struct SavedWindow {

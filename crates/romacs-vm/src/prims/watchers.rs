@@ -2,7 +2,7 @@
 //! get-variable-watchers. Watchers are a list on the base variable's
 //! `watchers` property; the VM traps writes while it is non-empty and calls
 //! them through `notify_variable_watchers` (watchers.rs).
-use super::*;
+use super::{Fault, Leaf, Out, Value, leaf};
 
 fn base_variable(cx: &mut Leaf<'_>, symbol: Value) -> Out {
     if cx.kind(symbol) != leaf::Kind::Symbol { return Err(Fault::Wrong("symbolp", symbol)); }

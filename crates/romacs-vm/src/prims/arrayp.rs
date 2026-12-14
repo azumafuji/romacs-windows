@@ -1,5 +1,5 @@
 //! GNU data.c Farrayp: exact represented object kinds.
-use super::*;
+use super::Value;
 use crate::prim::leaf::Kind;
 
 defsubr! { name = "arrayp", gnu = "data.c:463", effect = Pure,

@@ -1,5 +1,5 @@
 //! GNU keymap.c:2092–2368: descriptions of character and symbolic events.
-use super::*;
+use super::{Fault, Leaf, Value};
 use crate::lstring::char_string;
 
 const ALT: i64 = 1 << 22;

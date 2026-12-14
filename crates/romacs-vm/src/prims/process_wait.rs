@@ -3,7 +3,7 @@
 //! deadline and a zero select run here with no Lisp; a ripe timer, a
 //! status change, the output read (with its filter) and a connection's end
 //! are Lisp calls, and a select that can block parks (`Step::Park`).
-use super::*;
+use super::{Fault, Leaf, Next, Step, Then, Value, checked_fixnum};
 use crate::prim::leaf::Select;
 use crate::subprocess::Slot;
 use crate::Known;

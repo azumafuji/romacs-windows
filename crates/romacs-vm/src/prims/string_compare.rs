@@ -1,5 +1,5 @@
 //! GNU fns.c string comparison, including representation and range semantics.
-use super::*;
+use super::{Fault, Leaf, Value};
 use crate::prim::leaf::Span;
 use std::cmp::Ordering;
 

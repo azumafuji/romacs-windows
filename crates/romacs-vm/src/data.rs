@@ -1,7 +1,7 @@
 //! Strand-owned literal and sequence storage. Tag zero with a nonzero index
 //! denotes an object; nil remains zero. Strings use GNU internal encoding,
 //! indexed by characters rather than bytes. No global mutator or table.
-use super::*;
+use super::{Closure, Form, Primitive, Result, Value, Vm, annotations, bytes, char_table, coordinates, frame, hash, obarray, threaded, window};
 pub(crate) use crate::bool_vector::BoolVector;
 pub(crate) use crate::numbers::bignum_ops::Bignum;
 #[cfg(test)]
@@ -1286,7 +1286,7 @@ impl Vm {
     }
     // SMELL(long-function): an arm for each Object variant, each kind one decision a reader checks in place.
     pub(super) fn data_primitive(&mut self, p: Primitive, start: usize, n: usize) -> Result<Value> {
-        use Primitive::*;
+        use Primitive::{Aref, Aset, CopySequence, Vector};
         let arity = match p {
             Vector => n,
             Aset => 3,

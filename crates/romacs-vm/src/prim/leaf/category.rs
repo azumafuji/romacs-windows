@@ -2,7 +2,7 @@
 //! `category-table` whose entries are 128-bit category sets (bool-vectors).
 //! Extra slot 0 holds the 95 category docstrings (` ` to `~`), slot 1 the
 //! `equal` hash table that interns category sets.
-use super::*;
+use super::{Fault, Leaf, Value, data};
 
 const STANDARD: &str = "#:vm2-standard-category-table";
 

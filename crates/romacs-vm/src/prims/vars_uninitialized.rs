@@ -3,7 +3,7 @@
 //! (eval.c:784-808) inspects saved interpreter environments only; Romacs's `eval`
 //! also compiles its input, so its interpreter-only lexical-conflict signal
 //! is not modeled here.
-use super::*;
+use super::{Fault, Kind, Value};
 
 defsubr! { name = "internal--define-uninitialized-variable", gnu = "eval.c:889", effect = Global,
 fn define_uninitialized_variable(cx, symbol: Value; optional doc: Value) {

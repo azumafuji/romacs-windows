@@ -5,7 +5,7 @@
 //! All of them may run Lisp, so they are T2 call-request state machines
 //! (PRIMITIVE-DOCTRINE section 3): every Value needed after a callback is a
 //! saved register of the continuation activation, never a Rust local.
-use super::*;
+use super::{Fault, Leaf, Next, Out, Step, Value};
 use crate::known::Known;
 use crate::prim::leaf::Kind;
 use super::intspec::subr_intspec;

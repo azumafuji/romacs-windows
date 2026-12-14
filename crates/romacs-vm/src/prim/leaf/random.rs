@@ -1,5 +1,5 @@
 //! fns.c `random` over the VM's generator (`crate::random`).
-use super::*;
+use super::{Fault, Kind, Leaf, Value};
 
 impl Leaf<'_> {
     pub(crate) fn random(&mut self, limit: Value) -> super::super::Out {

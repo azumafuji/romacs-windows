@@ -8,7 +8,7 @@
 //! move. The only Lisp objects the file primitives keep are the strings they
 //! store in per-buffer variables (`buffer-file-name`), which the buffer's own
 //! `visit_values_but` traces (`forwarded/per_buffer.rs`).
-use super::*;
+use super::{Fault, Kind, Leaf, Value, data};
 use crate::coordinates::ByteOffset;
 use crate::properties::Key;
 mod stream;

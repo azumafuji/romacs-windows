@@ -1,6 +1,6 @@
 //! Structured agent boundary. A batch is sequential and non-transactional;
 //! each element returns a value or error and later elements still run.
-use super::*;
+use super::{Form, PreparedHandle, Result, Value, Vm, data};
 use serde_json::{Value as Json, json};
 impl Vm {
     pub fn submit(&mut self, request: &Json) -> Result<Json> {

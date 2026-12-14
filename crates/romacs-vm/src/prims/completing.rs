@@ -1,7 +1,7 @@
 //! GNU src/minibuf.c:1986-2058: the C completing-read entrypoint only.
 //! Completion policy, input handling and defaults belong to GNU Lisp's
 //! completing-read-function, not to this primitive.
-use super::*;
+use super::{Fault, Step, Value};
 
 defsubr! { name = "completing-read", gnu = "minibuf.c:1986", effect = Global,
 #[expect(clippy::too_many_arguments, reason = "a fixed-arity primitive: its parameters are its Lisp arguments")]

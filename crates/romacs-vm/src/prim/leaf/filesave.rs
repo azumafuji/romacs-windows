@@ -1,4 +1,4 @@
-use super::*;
+use super::Leaf;
 
 impl Leaf<'_> {
     pub fn filesave_mkdir(&mut self, path: &std::path::Path) -> std::io::Result<()> {

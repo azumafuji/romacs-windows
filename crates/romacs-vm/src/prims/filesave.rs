@@ -1,6 +1,6 @@
 //! GNU fileio.c save-side filesystem primitives. Native syscalls live behind
 //! Leaf; Lisp handlers return `Step::Call` so no evaluator runs inside a leaf.
-use super::*;
+use super::{Fault, Leaf, Next, Step, Value};
 use super::copy_file::{already_exists, copy_staged, expand_target, may_replace};
 use super::file_error::errno;
 use super::filename::utf8_file_names;

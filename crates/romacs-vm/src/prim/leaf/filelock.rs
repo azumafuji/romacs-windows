@@ -1,5 +1,5 @@
 //! File lock ownership checks and nonce creation for the file primitives.
-use super::*;
+use super::Leaf;
 impl Leaf<'_> {
     pub(crate) fn filelock_process_exists(&self, pid: i32) -> bool {
         // Positive validated process ID only; signal zero cannot send a signal.

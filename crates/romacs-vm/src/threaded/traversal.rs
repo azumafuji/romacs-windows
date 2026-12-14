@@ -1,6 +1,6 @@
 //! Coarse list kernels shared by sealed handlers and indirect primitive calls.
 #![forbid(unsafe_code)]
-use super::*;
+use super::{Primitive, Result, Value, Vm, prim};
 
 impl Vm {
     /// GNU `Fget` (fns.c): KEY of SYMBOL's entry in
@@ -49,7 +49,7 @@ impl Vm {
     }
     #[inline(always)]
     pub(crate) fn traversal(&mut self, p: Primitive, x: Value, y: Value) -> Result<Value> {
-        use Primitive::*;
+        use Primitive::{Assq, Car, Cdr, Eq, Memq, Nth, Null, Setcar, Setcdr};
         match p {
             Null => Ok(if x == Value::NIL {
                 Value::TRUE
@@ -230,7 +230,7 @@ pub(super) fn pair(vm: &Vm, value: Value) -> Option<(Value, Value)> {
 }
 #[inline(always)]
 fn kernel<const P: usize>(vm: &Vm, x: Value, y: Value) -> Option<Value> {
-    use Primitive::*;
+    use Primitive::{Assq, Car, Cdr, Memq, Nth};
     let p = prim::descriptor(P)?.legacy()?;
     match p {
         Car | Cdr => {

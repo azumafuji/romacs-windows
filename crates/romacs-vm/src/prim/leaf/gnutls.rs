@@ -1,7 +1,7 @@
 //! GNU gnutls.c's process state for prims/gnutls.rs: `gnutls-boot' and
 //! gnutls_verify_boot over a channel's session (crate::tls), the session's
 //! stage, and the Lisp values `gnutls-peer-status' reports.
-use super::*;
+use super::{Fault, Kind, Leaf, Value};
 use crate::prim::Out;
 use crate::subprocess::Slot;
 use crate::tls::{self, BootError, Session, stage};

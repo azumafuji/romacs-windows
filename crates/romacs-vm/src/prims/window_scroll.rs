@@ -1,7 +1,7 @@
 //! GNU window.c `recenter`, `scroll-up`, `scroll-down` and
 //! `move-to-window-line`, and simple.el's `line-move`, directly over
 //! `romacs-layout`'s pure queries.
-use super::*;
+use super::{Fault, Leaf, Out, Value};
 
 defsubr! { name = "recenter", gnu = "window.c:7219", effect = Global,
 fn recenter(cx; optional arg: Value, redisplay: Value) {

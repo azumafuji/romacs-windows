@@ -1,6 +1,6 @@
 //! editfns.c fields: runs of text with an `eq` `field` char-property.
 //! `find_field` and constrain-to-field are prim/leaf/field.rs.
-use super::*;
+use super::{Fault, Leaf, Next, Step, Value};
 
 defsubr! { name = "current-column", gnu = "indent.c:298", effect = Reads,
 fn current_column(cx) { cx.quittable(Leaf::native_current_column) }}

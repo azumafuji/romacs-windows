@@ -1,5 +1,5 @@
 //! Native syntax-table word-motion prerequisite for GNU Lisp commands.
-use super::*;
+use super::{Fault, Leaf, Next, Step, Value};
 
 defsubr! { name = "forward-word", gnu = "syntax.c:1581", effect = Global,
 fn forward_word(cx; optional count: Value) -> Step {

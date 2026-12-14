@@ -5,7 +5,7 @@
 //! two symbols sharing a name never share one. The plist is a moving heap
 //! Value held by the symbol's slot; the collector marks and forwards it with
 //! the slot (gc.rs), never through a name.
-use super::*;
+use super::Value;
 use crate::prim::leaf::Kind;
 
 defsubr! { name = "symbol-plist", gnu = "data.c:818", effect = Reads,

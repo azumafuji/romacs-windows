@@ -6,7 +6,7 @@
 //! term.c `produce_glyphs` do. The window's buffer is current throughout.
 //! A `composition` property is not realized: composed text shows as its
 //! characters (ledger/divergences/VM2-COMPOSITE1.md).
-use super::*;
+use super::{Fault, Leaf, Value};
 use crate::coordinates::{ByteOffset, CharOffset};
 use crate::data::Object;
 use unicode_general_category::{get_general_category, GeneralCategory as Category};

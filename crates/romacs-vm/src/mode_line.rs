@@ -3,7 +3,7 @@
 //! `frame-title-format`, `format-mode-line`), a pane header's segments
 //! spliced in where a format names `romacs--pane-header-text`.
 //! Unsupported `%`-constructs render as `""` and log once via `display_diagnostic`.
-use crate::{data::Object, width_rule::WidthRule, *};
+use crate::{data::Object, width_rule::WidthRule, Form, Result, Value, Vm, prim};
 use std::{ops::Range, sync::Arc};
 
 #[derive(Clone, Copy, PartialEq, Eq)]

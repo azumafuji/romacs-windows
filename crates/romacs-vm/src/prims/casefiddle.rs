@@ -1,4 +1,4 @@
-use super::*;
+use super::{Fault, Leaf, Next, Step, Value};
 use super::insdel::fixnum;
 use crate::prim::leaf::RegionCase;
 

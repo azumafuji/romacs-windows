@@ -1,4 +1,4 @@
-use super::*;
+use super::{Fault, Leaf, Next, Step, Value};
 
 defsubr! { name = "local-variable-p", gnu = "data.c:2416", effect = Reads,
 fn local_variable_p(cx, variable: Value; optional buffer: Value) {

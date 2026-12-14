@@ -1,6 +1,6 @@
 //! GNU fns.c base64 coding of strings and buffer regions (RFC 4648, with
 //! the URL variant).
-use super::*;
+use super::{Fault, Leaf, Next, Step, Value};
 use super::insdel::fixnum;
 
 /// `MIME_LINE_LENGTH`: base64-encode-string breaks lines at 76 characters.

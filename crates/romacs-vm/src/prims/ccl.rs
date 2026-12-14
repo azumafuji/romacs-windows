@@ -2,7 +2,7 @@
 //! `resolve_symbol_ccl_program` (ccl.c:1885). Programs register as GNU
 //! records them; running them (`ccl-execute`, `ccl-execute-on-string`) is
 //! not implemented (ledger/divergences VM2-CCL1).
-use super::*;
+use super::{Fault, Leaf, Value};
 use crate::prim::leaf::Kind;
 
 /// `Vccl_program_table`: entries [NAME CCL-PROG RESOLVEDP UPDATEDP].

@@ -8,7 +8,7 @@
 //! the window tree. T2 bodies run Lisp through `Step::Call`. Nothing here
 //! collects; every Value a body returns is rooted in a window, a slot, or a
 //! fresh allocation.
-use super::*;
+use super::{Fault, Leaf, Next, Step, Value};
 
 defsubr! { name = "window-valid-p", gnu = "window.c:323", effect = Reads,
 fn window_valid_p(cx, object: Value) {

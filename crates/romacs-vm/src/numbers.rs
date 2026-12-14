@@ -1,6 +1,6 @@
 //! Numeric slow path for promoted integers and mixed floating arithmetic;
 //! leaf allocation does not introduce a GC safepoint.
-use super::*;
+use super::{Primitive, Result, Value, Vm, data};
 use num_bigint::{BigInt, Sign};
 use std::cmp::Ordering;
 
@@ -464,7 +464,7 @@ impl Vm {
         start: usize,
         n: usize,
     ) -> Result<Value> {
-        use Primitive::*;
+        use Primitive::{Abs, Add, Dec, Div, Equal, Inc, Less, Mul, Sub};
         if matches!(p, Abs | Inc | Dec) && n != 1 || matches!(p, Div | Less | Equal) && n == 0 {
             return Err("wrong primitive arity".into());
         }

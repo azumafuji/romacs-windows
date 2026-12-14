@@ -1,5 +1,5 @@
 //! Ordinary buffer/startup data-model operations; no window or redisplay ownership.
-use crate::{data::Object, *};
+use crate::{data::Object, Form, Primitive, Result, Value, Vm};
 use std::path::{Path, PathBuf};
 
 impl Vm {
@@ -34,21 +34,21 @@ impl Vm {
         start: usize,
         n: usize,
     ) -> Result<Value> {
-        use Primitive::*;
+        use Primitive as Op;
         let valid = match p {
-            GetBuffer => n == 1,
-            TempBuffer => n <= 1,
-            SwitchToBuffer => (1..=3).contains(&n),
-            MenuBarMode | ForceModeLineUpdate => n <= 1,
-            LocateLibrary => (1..=4).contains(&n),
-            EmacsLispMode | Daemonp | DaemonInitialized => n == 0,
+            Op::GetBuffer => n == 1,
+            Op::TempBuffer => n <= 1,
+            Op::SwitchToBuffer => (1..=3).contains(&n),
+            Op::MenuBarMode | Op::ForceModeLineUpdate => n <= 1,
+            Op::LocateLibrary => (1..=4).contains(&n),
+            Op::EmacsLispMode | Op::Daemonp | Op::DaemonInitialized => n == 0,
             _ => false,
         };
         if !valid {
             return Err("wrong primitive arity".into());
         }
         match p {
-            TempBuffer => {
+            Op::TempBuffer => {
                 if n == 0 {
                     let buffer = self.create_named_buffer(" *temp*", true)?;
                     self.buffer_state_mut(buffer)?.inhibit_buffer_hooks = true;
@@ -59,13 +59,13 @@ impl Vm {
                     Ok(Value::NIL)
                 }
             }
-            GetBuffer | SwitchToBuffer => {
+            Op::GetBuffer | Op::SwitchToBuffer => {
                 let arg = self.mutator.stack[start];
                 let value = if let Some(name) = self.buffer_name_text(arg) {
-                    if p == SwitchToBuffer && name.is_empty() {
+                    if p == Op::SwitchToBuffer && name.is_empty() {
                         return Err("empty buffer name".into());
                     }
-                    if p == SwitchToBuffer || (name == "*scratch*" && self.scratch_unmade()) {
+                    if p == Op::SwitchToBuffer || (name == "*scratch*" && self.scratch_unmade()) {
                         self.create_named_buffer(&name, false)?
                     } else { self.named_buffer(&name).unwrap_or(Value::NIL) }
                 } else if matches!(
@@ -76,13 +76,13 @@ impl Vm {
                 } else {
                     return Err("buffer or string required".into());
                 };
-                if p == SwitchToBuffer {
+                if p == Op::SwitchToBuffer {
                     self.require_live_buffer(value)?;
                     self.set_buffer_cell(value);
                 }
                 Ok(value)
             }
-            EmacsLispMode => {
+            Op::EmacsLispMode => {
                 self.buffer_index()?;
                 let slot = self.slot("major-mode");
                 self.make_local_variable(slot)?;
@@ -92,7 +92,7 @@ impl Vm {
                 self.write_from_native(crate::watchers::NativeWrite::set(slot, mode)).map_err(crate::watchers::fault_text)?;
                 Ok(Value::NIL)
             }
-            MenuBarMode => {
+            Op::MenuBarMode => {
                 let slot = self.slot("menu-bar-mode");
                 let toggle = self.intern("toggle");
                 let enabled = if n > 0 && self.mutator.stack[start] == toggle {
@@ -107,25 +107,25 @@ impl Vm {
                 self.write_from_native(crate::watchers::NativeWrite::set(slot, value)).map_err(crate::watchers::fault_text)?;
                 Ok(value)
             }
-            ForceModeLineUpdate => {
+            Op::ForceModeLineUpdate => {
                 let all = if n == 0 { Value::NIL } else { self.mutator.stack[start] };
                 self.force_mode_line_update(all != Value::NIL);
                 Ok(all)
             }
             // emacs.c Fdaemonp: a server's name, as `--fg-daemon=NAME''s.
-            Daemonp => match crate::host::daemon() {
+            Op::Daemonp => match crate::host::daemon() {
                 Some(name) => self.literal(&Form::String(name.to_owned())),
                 None => Ok(Value::NIL),
             },
             // emacs.c Fdaemon_initialized: a server is initialized once it
             // listens, before any Lisp can call this.
-            DaemonInitialized => Err(if crate::host::daemon().is_some() {
+            Op::DaemonInitialized => Err(if crate::host::daemon().is_some() {
                 "The daemon has already been initialized"
             } else {
                 "This function can only be called if emacs is run as a daemon"
             }
             .into()),
-            LocateLibrary => self.eval_locate_library(start, n),
+            Op::LocateLibrary => self.eval_locate_library(start, n),
             _ => unreachable!(),
         }
     }

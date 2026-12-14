@@ -2,7 +2,7 @@
 //! graph into an immutable region, `thaw` copies one back into the private
 //! heap, `frozen-p` tells the two apart. Not in GNU (ledger/divergences
 //! VM2-FROZEN).
-use super::*;
+use super::Value;
 
 // Freeze OBJECT: an immutable copy of its whole value graph in a new frozen region,
 // or OBJECT itself when it is a region's root already, a fixnum, nil or t.  A symbol is not

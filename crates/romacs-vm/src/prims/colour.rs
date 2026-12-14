@@ -6,7 +6,7 @@
 //! Portions Copyright (C) 2010-2026 Free Software Foundation, Inc.
 use super::leaf_scalars::number;
 use super::orderless::elements;
-use super::*;
+use super::{Fault, Leaf, Value};
 
 type Triple = [f64; 3];
 

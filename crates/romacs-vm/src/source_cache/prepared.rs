@@ -1,4 +1,4 @@
-use super::*;
+use super::{Entry, Result, Value, Vm, key, threaded};
 /// Opaque and VM-local. Dropping/clearing caches never recycles a handle.
 #[derive(Clone, Copy, Debug)]
 pub struct PreparedHandle(pub usize);

@@ -1,7 +1,7 @@
 //! Agent harnesses' own logs read a page at a time (`crate::agent_log`,
 //! over `prim/leaf/agent_log.rs`): a transcript open in this VM is a
 //! fixnum handle, which also names its one unread part, its hole.
-use super::*;
+use super::{Integer, Value};
 
 // (romacs--harness-log-open LOGS &optional HARNESS): open LOGS, a session's
 // logs in order, each a file name, or (FILE . END) read to END bytes; a log

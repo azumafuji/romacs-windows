@@ -6,7 +6,7 @@
 //! kind, so it travels with the text, as GNU swaps
 //! `enable_multibyte_characters`: the two objects trade places in the
 //! arena and their identities go back.
-use super::*;
+use super::{Result, Value, Vm, bytes, prim};
 use crate::coordinates::ByteOffset;
 use crate::data::Object;
 

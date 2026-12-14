@@ -1,5 +1,5 @@
 //! GNU data.c Fmarkerp: exact represented object kinds.
-use super::*;
+use super::Value;
 use crate::prim::leaf::Kind;
 
 defsubr! { name = "markerp", gnu = "data.c:490", effect = Pure,

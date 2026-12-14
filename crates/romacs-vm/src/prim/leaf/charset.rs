@@ -1,4 +1,4 @@
-use super::*;
+use super::{Fault, HashSet, Kind, Leaf, Value, data};
 include!("charset_define.rs");
 
 /// One FUNCTION call of `map-charset-chars`: its character range and the

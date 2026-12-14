@@ -111,7 +111,7 @@ mod reclamation_tests {
         assert_eq!(counts[0], counts[2], "locals take no symbol slots: {counts:?}");
     }
 }
-use super::*;
+use super::{Let, Localness, Primitive, Result, Value, VariableRedirect, Vm, data, forwarded};
 
 #[cfg(test)]
 thread_local! {
@@ -789,21 +789,21 @@ impl Vm {
         Ok(())
     }
     pub(super) fn variable_primitive(&mut self, p: Primitive, start: usize, n: usize) -> Result<Value> {
-        use Primitive::*;
-        if n != if matches!(p, DefvarSetDefault | Set) { 2 } else { 1 } { return Err("wrong primitive arity".into()); }
+        use Primitive as Op;
+        if n != if matches!(p, Op::DefvarSetDefault | Op::Set) { 2 } else { 1 } { return Err("wrong primitive arity".into()); }
         let symbol = self.mutator.stack[start];
-        if p == SymbolValue { return self.symbol_value(symbol); }
+        if p == Op::SymbolValue { return self.symbol_value(symbol); }
         if symbol == Value::NIL || symbol == Value::TRUE {
             return match p {
-                SpecialVariableP => Ok(Value::TRUE),
-                Fboundp | CustomVariableP => Ok(Value::NIL),
+                Op::SpecialVariableP => Ok(Value::TRUE),
+                Op::Fboundp | Op::CustomVariableP => Ok(Value::NIL),
                 _ => Err("setting constant".into())
             };
         }
         let slot = symbol.index(7).map_err(|_| "symbol required")?.checked_sub(1).ok_or("symbol required")?;
         // Every value operation acts on the variable at the end of the alias
         // chain; function-cell and declaration queries stay on SYMBOL itself.
-        if p == Makunbound && matches!(self.variable_redirects.get(slot), Some(Some(VariableRedirect::Alias(_)))) {
+        if p == Op::Makunbound && matches!(self.variable_redirects.get(slot), Some(Some(VariableRedirect::Alias(_)))) {
             // GNU data.c:782-786: makunbound of an alias undoes the alias and
             // leaves the alias itself void; the base keeps its value.
             if self.protected_variable_slot(slot) { return Err("setting constant".into()); }
@@ -811,15 +811,15 @@ impl Vm {
             return Ok(symbol);
         }
         let original = slot;
-        let slot = if matches!(p, Fboundp | SpecialVariableP | CustomVariableP) { slot } else { self.indirect_variable(slot) };
+        let slot = if matches!(p, Op::Fboundp | Op::SpecialVariableP | Op::CustomVariableP) { slot } else { self.indirect_variable(slot) };
         let truth = |b| if b {Value::TRUE} else {Value::NIL};
         match p {
-            Fboundp => Ok(truth(self.slots[slot].function != Value::UNBOUND && self.slots[slot].function != Value::NIL)),
-            Set | Makunbound => {
+            Op::Fboundp => Ok(truth(self.slots[slot].function != Value::UNBOUND && self.slots[slot].function != Value::NIL)),
+            Op::Set | Op::Makunbound => {
                 // ORIGINAL, not the resolved base: an alias of nil, t or a
                 // keyword is itself constant (GNU copies trapped_write).
                 if self.protected_variable_slot(original) || self.interned_keyword_slot(slot) { return Err("setting constant".into()); }
-                let value = if p == Set { self.mutator.stack[start+1] } else { Value::UNBOUND };
+                let value = if p == Op::Set { self.mutator.stack[start+1] } else { Value::UNBOUND };
                 // A write nothing hears stores at once; a heard one waits for
                 // its engine's drain (`Vm::write_from_native`).
                 if self.mutator.deferred_writes.is_empty() && !self.variable_trapped(slot) {
@@ -828,22 +828,22 @@ impl Vm {
                     // REENTRY(write_from_native, held): set and makunbound: queued for the legacy call's engine, which always runs here, so the watchers run at the drain; with no engine, at once with collection held (rooted_write unset)
                     self.write_from_native(crate::watchers::NativeWrite::set(slot, value)).map_err(crate::watchers::fault_text)?;
                 }
-                Ok(if p == Set { value } else { symbol })
+                Ok(if p == Op::Set { value } else { symbol })
             }
-            MakeLocalVariable => { self.make_local_variable(slot)?; Ok(symbol) }
-            SpecialVariableP => Ok(truth(self.slot_is_special(slot))),
-            CustomVariableP => {
+            Op::MakeLocalVariable => { self.make_local_variable(slot)?; Ok(symbol) }
+            Op::SpecialVariableP => Ok(truth(self.slot_is_special(slot))),
+            Op::CustomVariableP => {
                 let property = self.intern("standard-value");
                 Ok(truth(self.symbol_property(symbol, property)? != Value::NIL))
             }
-            MakeVariableBufferLocal if self.access_forwarding(slot).is_some() => {
+            Op::MakeVariableBufferLocal if self.access_forwarding(slot).is_some() => {
                 match self.access_forwarding(slot) {
                     Some(forwarded::Fwd::Buffer(_)) => Ok(symbol),
                     Some(forwarded::Fwd::Tracked(_)) => self.tracked(slot, crate::world::Access::Write, |vm| vm.variable_primitive(p, start, n)),
                     _ => { self.promote_forwarded_local(slot, false)?; Ok(symbol) }
                 }
             }
-            MakeVariableBufferLocal => {
+            Op::MakeVariableBufferLocal => {
                 // data.c Fmake_variable_buffer_local: a plain void variable's
                 // default becomes nil; a localized one keeps it.
                 if !self.localized(slot) && self.var(slot) == Value::UNBOUND { self.set_var(slot, Value::NIL); }
@@ -854,12 +854,12 @@ impl Vm {
             // A built-in variable is always bound (GNU Fboundp), so `defvar'
             // never replaces its value.
             // These read or write the toplevel or saved value, never a let's.
-            DefvarBoundp | DefvarSetDefault if matches!(self.native_forwarding(slot), Some(forwarded::Fwd::Tracked(_))) => {
-                let access = if p == DefvarBoundp { crate::world::Access::SavedRead } else { crate::world::Access::SavedWrite };
+            Op::DefvarBoundp | Op::DefvarSetDefault if matches!(self.native_forwarding(slot), Some(forwarded::Fwd::Tracked(_))) => {
+                let access = if p == Op::DefvarBoundp { crate::world::Access::SavedRead } else { crate::world::Access::SavedWrite };
                 self.tracked(slot, access, |vm| vm.variable_primitive(p, start, n))
             }
-            DefvarBoundp if self.native_forwarding(slot).is_some() => Ok(Value::TRUE),
-            DefvarSetDefault if self.native_forwarding(slot).is_some() => {
+            Op::DefvarBoundp if self.native_forwarding(slot).is_some() => Ok(Value::TRUE),
+            Op::DefvarSetDefault if self.native_forwarding(slot).is_some() => {
                 let fwd = self.native_forwarding(slot).unwrap();
                 let value = self.mutator.stack[start+1];
                 self.set_forwarded_default(slot, fwd, value, forwarded::SetFlag::Set).map_err(forwarded::fault_text)?;
@@ -867,7 +867,7 @@ impl Vm {
             }
             // GNU Fdefvar (eval.c:944): nothing to set when the current
             // default is bound and no let shadows an unbound toplevel value.
-            DefvarBoundp => {
+            Op::DefvarBoundp => {
                 // HOST(dynamic:saved): saved-binding accessor: defvar's boundp; variable_primitive
                 // checks a tracked variable first (F2)
                 let shadowed_unbound = self.mutator.dynamic.iter().find(|(s,_,_,kind)| *s==slot && *kind != Let::Local).is_some_and(|(_,v,_,_)| *v == Value::UNBOUND);
@@ -876,7 +876,7 @@ impl Vm {
             // GNU Fdefvar without a value at a loading file's own level: the
             // name is special for the rest of the file, and macroexp.el's
             // `macroexp--dynvars' records it as macroexpand--all-toplevel does.
-            DefvarFileLocal => {
+            Op::DefvarFileLocal => {
                 let name = self.symbol_names[original].clone();
                 if self.mutator.file_specials.insert(name) {
                     let dynvars = self.slot("macroexp--dynvars");
@@ -892,7 +892,7 @@ impl Vm {
             // binding's saved value written in place, without notification.
             // A current binding the value itself bound is set, as GNU sets it
             // where no let shadowed (DefvarBoundp decided before the value ran).
-            DefvarSetDefault => {
+            Op::DefvarSetDefault => {
                 let value = self.mutator.stack[start+1];
                 let shadow = if self.var(slot) == Value::UNBOUND { None } else {
                     // HOST(dynamic:saved): saved-binding accessor: defvar's set-default;

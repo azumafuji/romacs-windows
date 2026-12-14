@@ -1,4 +1,4 @@
-use super::*;
+use super::{Leaf, Value};
 
 impl Leaf<'_> {
     pub(crate) fn file_system_bytes(&self, path: &str) -> std::io::Result<[i128; 3]> {

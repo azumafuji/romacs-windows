@@ -1,5 +1,5 @@
 //! GNU fileio.c's POSIX searchable-directory predicate.
-use super::*;
+use super::{Fault, Leaf, Next, Step, Value};
 
 defsubr! { name = "file-accessible-directory-p", gnu = "fileio.c:3255", effect = Global,
 fn file_accessible_directory_p(cx, filename: Value) -> Step {

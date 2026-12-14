@@ -1,7 +1,7 @@
 //! Ordinary data calls. No allocation here is a collector safepoint: transient
 //! Values live only inside this synchronous call; returned graphs use the
 //! existing traced cons/object arenas and the caller's register roots.
-use super::*;
+use super::{HashMap, Known, Primitive, Result, Value, Vm, char_table, coordinates, data, hash, lstring, prim};
 #[path = "print_body.rs"]
 mod print_body;
 #[path = "print_options.rs"]
@@ -17,7 +17,7 @@ impl Vm {
         start: usize,
         n: usize,
     ) -> Result<Value> {
-        use Primitive::*;
+        use Primitive::{Append, DeepEqual, Min};
         match p {
             DeepEqual => {
                 if n != 2 {
@@ -572,9 +572,9 @@ impl Vm {
     /// hash table, bignum or bool-vector, so a buffer, marker, window,
     /// frame, process, overlay, obarray, symbol with position or primitive.
     fn print_unreadable(&self, value: Value) -> bool {
-        use data::Object::*;
-        prim::name(value).is_some() || matches!(self.object_if(value), Some(Buffer(_) | ByteBuffer(_) | Marker(_) | Window(_) | Frame(_)
-            | Terminal(_) | WindowConfiguration(_) | Process(_) | Overlay(_) | Obarray(_) | Sqlite(_) | Treesit(_) | SymbolWithPos(..)))
+        use data::Object;
+        prim::name(value).is_some() || matches!(self.object_if(value), Some(Object::Buffer(_) | Object::ByteBuffer(_) | Object::Marker(_) | Object::Window(_) | Object::Frame(_)
+            | Object::Terminal(_) | Object::WindowConfiguration(_) | Object::Process(_) | Object::Overlay(_) | Object::Obarray(_) | Object::Sqlite(_) | Object::Treesit(_) | Object::SymbolWithPos(..)))
     }
 
     /// print.c `PVEC_MARKER`: `#<marker [(moves after insertion) ]at N in

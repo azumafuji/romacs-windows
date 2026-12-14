@@ -1,6 +1,6 @@
 //! Character arrays retaining GNU's 64/16/32/128 subdivision history.
 //! Native nodes have stable identities, independent of the moving Lisp heap.
-use super::*;
+use super::{HashMap, HashSet, Result, Value, Vm, data};
 use std::sync::Arc;
 mod flat;
 mod literal;

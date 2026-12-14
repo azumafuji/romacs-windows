@@ -1,5 +1,5 @@
 //! GNU function-cell removal, distinct from variable-cell unbinding.
-use super::*;
+use super::{Fault, Value};
 
 defsubr! { name = "fmakunbound", gnu = "data.c:792", effect = Global,
 fn fmakunbound(cx, symbol: Value) {

@@ -1,5 +1,5 @@
 //! Lisp search boundary. Only owned text and integer offsets reach the engine.
-use crate::{coordinates::*, data::Object, variable_runtime::Places, *};
+use crate::{coordinates::{ByteOffset, CharOffset}, data::Object, variable_runtime::Places, HashMap, HashSet, Primitive, Result, Value, Vm, annotations, data, prim};
 use romacs_regex::{self as regex, MatchRegisters};
 use std::borrow::Cow;
 use std::ops::Range;
@@ -1129,14 +1129,14 @@ impl Vm {
         Ok(reuse)
     }
     fn regexp_primitive(&mut self, primitive: Primitive, start: usize, n: usize) -> SearchResult<Value> {
-        use Primitive::*;
+        use Primitive as Op;
         // search.c: each posix- primitive is its plain search compiled for
         // the longest match.
         let (p, posix) = match primitive {
-            PosixLookingAt => (LookingAt, true),
-            PosixStringMatch => (StringMatch, true),
-            PosixSearchForward => (ReSearchForward, true),
-            PosixSearchBackward => (ReSearchBackward, true),
+            Op::PosixLookingAt => (Op::LookingAt, true),
+            Op::PosixStringMatch => (Op::StringMatch, true),
+            Op::PosixSearchForward => (Op::ReSearchForward, true),
+            Op::PosixSearchBackward => (Op::ReSearchBackward, true),
             p => (p, false),
         };
         let valid = crate::prim::arity(primitive.value())
@@ -1156,16 +1156,16 @@ impl Vm {
         };
         let args = [arg(0), arg(1), arg(2), arg(3)];
         match p {
-            SyntaxTable | StandardSyntaxTable | CopySyntaxTable | SetSyntaxTable | ModifySyntaxEntry => {
+            Op::SyntaxTable | Op::StandardSyntaxTable | Op::CopySyntaxTable | Op::SetSyntaxTable | Op::ModifySyntaxEntry => {
                 self.regexp_syntax_primitive(p, &args)
             }
-            MatchBeginning | MatchEnd => self.regexp_group(args[0])?
-                .map(|(a, b)| Value::integer(if p == MatchBeginning { a } else { b } as i64))
+            Op::MatchBeginning | Op::MatchEnd => self.regexp_group(args[0])?
+                .map(|(a, b)| Value::integer(if p == Op::MatchBeginning { a } else { b } as i64))
                 .unwrap_or(Ok(Value::NIL))
                 .map_err(Into::into),
-            MatchString => self.regexp_match_string(args[0], args[1]),
-            MatchData => self.regexp_match_data(args[0], args[1], args[2]),
-            StringMatch => self.regexp_string_match(&args, posix),
+            Op::MatchString => self.regexp_match_string(args[0], args[1]),
+            Op::MatchData => self.regexp_match_data(args[0], args[1], args[2]),
+            Op::StringMatch => self.regexp_string_match(&args, posix),
             _ => self.regexp_buffer_search(p, posix, &args),
         }
     }

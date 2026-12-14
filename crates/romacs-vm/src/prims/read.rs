@@ -1,5 +1,5 @@
 //! GNU reader entry point; delegates to the VM reader, not an evaluator shim.
-use super::*;
+use super::Value;
 
 defsubr! { name = "read-from-string", gnu = "lread.c:2511", effect = Global,
 fn read_from_string(call, string: Value; optional start: Value, end: Value) -> Reader {

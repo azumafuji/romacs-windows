@@ -22,7 +22,7 @@
 //! its pane headers and tab bar) is compared with the frame accepted
 //! (`DisplayAcceptance`) and the frame itself. Anything the walk cannot
 //! vouch for reads as stale: the trigger only ever asks for a cycle.
-use crate::*;
+use crate::{Result, Value, Vm};
 use romacs_layout_input::FrameSnapshot;
 
 /// What a published frame stood for beyond its windows' own records,

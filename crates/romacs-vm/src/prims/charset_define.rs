@@ -1,4 +1,4 @@
-use super::*;
+use super::{Fault, Value};
 
 defsubr! { name = "define-charset-internal", gnu = "charset.c:838", effect = Global,
 #[expect(clippy::too_many_arguments, reason = "a fixed-arity primitive: its parameters are its Lisp arguments")]

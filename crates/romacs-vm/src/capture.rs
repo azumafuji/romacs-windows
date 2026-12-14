@@ -1,6 +1,6 @@
 //! Binder-resolved capture mutability. Registers identify bindings after macro
 //! expansion; spelling is never used to connect a parent and a child environment.
-use super::*;
+use super::{Arc, Binding, Builder, Form, HashMap, LazyBody, LocalSpecials, Name, NameMap, Node, Op, Result, Vm, optimize};
 
 #[cfg(test)]
 thread_local! {

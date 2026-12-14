@@ -1,6 +1,6 @@
 //! `equal`-based alist and sequence primitives, following GNU src/fns.c
 //! `Fassoc` and `Fdelete`, and data.c `Fnlistp`.
-use super::*;
+use super::{Fault, Leaf, Next, Out, Step, Value};
 
 defsubr! { name = "assoc", gnu = "fns.c:2006", effect = Global,
 fn assoc(cx, key: Value, alist: Value; optional testfn: Value) -> Step {

@@ -1,6 +1,9 @@
 //! Buffer identity, lifetime, selection and the objects that refer to a buffer.
 //! Lisp positions count characters from one. The store keeps byte offsets.
-use crate::{coordinates::*, data::Object, prim::Fault, text::Text, *};
+use crate::{
+    coordinates::{ByteOffset, CharOffset}, data::Object, prim::Fault, text::Text, HashMap, HashSet,
+    Known, Result, Value, Vm, bytes, lstring, table,
+};
 
 mod edit;
 mod encoding;

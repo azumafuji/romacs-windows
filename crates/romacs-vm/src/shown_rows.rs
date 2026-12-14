@@ -24,7 +24,10 @@
 //! starts and point shows, the row at ZV extending the default face, and
 //! the line numbers (a window showing them is converted for each question,
 //! as their width depends on point).
-use super::*;
+use super::{
+    ByteOffset, ElementFaces, FaceHandle, FaceRun, FaceTable, Result, ShownKey, ShownText, TableRef,
+    TextSlice, Value, Vm, WindowFaces, decorated, line_numbers, mini_window,
+};
 use romacs_layout_input::{Extend, InlineImage, Stretch};
 
 /// What converting a window's rows reads besides the rows: its key with

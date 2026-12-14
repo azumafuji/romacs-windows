@@ -13,7 +13,7 @@
 //! Content-hashed keys (numbers, symbols, strings, trees of those) are never
 //! re-hashed. Slot indices never move, so iteration order is independent of
 //! collection. No borrowed `&Value` outlives a single primitive call.
-use super::*;
+use super::{Primitive, Result, Value, Vm, data, prim};
 use crate::table::Stores;
 #[cfg(test)]
 #[path = "fixnum_hash_tests.rs"]
@@ -1199,7 +1199,7 @@ impl Vm {
     }
     #[inline]
     fn hash_primitive(&mut self, p: Primitive, start: usize, n: usize) -> Hashed<Value> {
-        use Primitive::*;
+        use Primitive::{Gethash, HashTableCount, Puthash, Remhash};
         let stack = &self.mutator.stack;
         match p {
             Gethash if n == 2 => self.hash_get(stack[start + 1], stack[start], Value::NIL),
@@ -1220,7 +1220,7 @@ impl Vm {
         Ok(found.found.unwrap_or(default))
     }
     fn hash_other_primitive(&mut self, p: Primitive, start: usize, n: usize) -> Hashed<Value> {
-        use Primitive::*;
+        use Primitive::{Clrhash, DefineHashTableTest, HashKeyAt, HashNext, HashTableContainsP, HashTableP, HashValueAt, MakeHashTable};
         let arity = match p {
             MakeHashTable => true,
             DefineHashTableTest => n == 3,
@@ -1258,11 +1258,11 @@ impl Vm {
         }
     }
     fn hash_table_property(&mut self, p: Primitive, value: Value) -> Hashed<Value> {
-        use Primitive::*;
+        use Primitive as Op;
         let table = self.table(value)?;
         match p {
-            HashTableSize => Ok(Value::integer(table.size() as i64).unwrap()),
-            HashTableTest => {
+            Op::HashTableSize => Ok(Value::integer(table.size() as i64).unwrap()),
+            Op::HashTableTest => {
                 let name = match table.test {
                     Test::Eq => "eq",
                     Test::Eql => "eql",
@@ -1271,7 +1271,7 @@ impl Vm {
                 };
                 Ok(self.intern(name))
             }
-            HashTableWeakness => {
+            Op::HashTableWeakness => {
                 let name = table.weakness.name();
                 Ok(if name == "nil" {
                     Value::NIL
@@ -1279,23 +1279,23 @@ impl Vm {
                     self.intern(name)
                 })
             }
-            HashTableRehashSize | HashTableRehashThreshold => {
-                let nominal = if p == HashTableRehashSize {
+            Op::HashTableRehashSize | Op::HashTableRehashThreshold => {
+                let nominal = if p == Op::HashTableRehashSize {
                     1.5
                 } else {
                     0.8125
                 };
                 Ok(self.allocate_object(data::Object::Float(nominal)))
             }
-            CopyHashTable => {
+            Op::CopyHashTable => {
                 let copy = table.clone();
                 Ok(self.allocate_object(data::Object::HashTable(Box::new(copy))))
             }
-            HashTableKeys | HashTableValues => {
+            Op::HashTableKeys | Op::HashTableValues => {
                 // subr-x pushes in maphash order, so the result is reversed.
                 let mut items: Vec<_> = table
                     .entries()
-                    .map(|(_, k, v)| if p == HashTableKeys { k } else { v })
+                    .map(|(_, k, v)| if p == Op::HashTableKeys { k } else { v })
                     .collect();
                 items.reverse();
                 Ok(self.list_value(&items))

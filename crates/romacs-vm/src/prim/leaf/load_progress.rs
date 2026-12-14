@@ -1,5 +1,5 @@
 //! `romacs--loads-in-progress`: the loader's steps still under way.
-use super::*;
+use super::{Fault, Leaf, Value};
 use crate::prim::Out;
 
 impl Leaf<'_> {

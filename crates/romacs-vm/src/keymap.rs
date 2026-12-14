@@ -1,6 +1,6 @@
 //! Keymaps use a traced, Lisp-mutable cons graph, with character tables for dense maps.
 //! No Rust side table caches bindings: setcdr/nconc edits remain authoritative.
-use super::*;
+use super::{Primitive, Result, Value, Vm, char_table, data};
 use data::Object;
 
 mod walk;
@@ -617,7 +617,7 @@ impl Vm {
         } else { Ok(self.allocate_object(Object::Vector(events))) }
     }
     pub(super) fn keymap_primitive(&mut self, p: Primitive, start: usize, n: usize) -> Result<Value> {
-        use Primitive::*;
+        use Primitive::{CurrentGlobalMap, DefineKey, GlobalSetKey, Kbd, Keymapp, LookupKey, MakeSparseKeymap, UseLocalMap};
         self.ensure_keymaps();
         let valid = match p { MakeSparseKeymap => n <= 1, Keymapp | UseLocalMap | Kbd => n == 1, DefineKey => (3..=4).contains(&n), LookupKey => (2..=3).contains(&n), GlobalSetKey => n == 2, CurrentGlobalMap => n == 0, _ => false };
         if !valid { return Err("wrong primitive arity".into()); }

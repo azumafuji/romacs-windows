@@ -1,5 +1,5 @@
 //! Widened declaration proving primitives and evaluator regression witnesses.
-use super::*;
+use super::{Fault, HashSet, Leaf, Out, Value};
 use crate::quit::{KERNEL_CHUNK, POLL_STEPS};
 
 defsubr! { name = "vectorp", gnu = "data.c:398", effect = Pure,

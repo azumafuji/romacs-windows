@@ -1,4 +1,4 @@
-use super::*;
+use super::Value;
 
 // GNU fns.c:49: return the argument itself, without copying or coercion.
 defsubr! { name = "identity", gnu = "fns.c:49", effect = Pure,

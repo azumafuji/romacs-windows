@@ -1,6 +1,6 @@
 //! First-class obarrays over the VM's stable symbol-slot arena.
 //! The initial name table remains authoritative; its Lisp wrapper is lazy.
-use super::*;
+use super::{HashMap, HashSet, Slot, Value, Vm, expand, prim};
 use crate::data::Object;
 use crate::slots::Home;
 #[cfg(test)]

@@ -5,7 +5,7 @@
 //! whose entries are read from the frame. Every reader of the call stack
 //! goes through `Cursor`: GNU's backtrace primitives, `backtrace-eval`'s
 //! unrewind, the debugger and the profilers.
-use super::*;
+use super::{Let, Result, Value, Vm, forwarded, prim};
 use crate::threaded::Frame;
 
 /// A point in the merged call stack: the frames and native activations

@@ -9,7 +9,10 @@
 //!
 //! The rows a window shows are what its redisplay fontifies
 //! ([`Vm::displayed_range`]), counted the same way.
-use crate::{coordinates::{ByteOffset, CharOffset}, data::Object, known::Known, text::{Newlines, TextBody}, *};
+use crate::{
+    coordinates::{ByteOffset, CharOffset}, data::Object, known::Known, text::{Newlines, TextBody},
+    Result, Value, Vm,
+};
 
 /// The byte where the `rows` logical lines from `from` end: after their last
 /// newline, or `zv`. The text's line index gives it: in a folded buffer the

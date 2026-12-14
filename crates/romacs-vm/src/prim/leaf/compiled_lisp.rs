@@ -1,6 +1,6 @@
 //! Background compiles of compiled Lisp (`crate::compiled_lisp`): what
 //! lisp/session/romacs-precompile.el's switch asks.
-use super::*;
+use super::{Fault, Leaf, Value};
 
 /// A delay past this (about 31 years, or infinity) is a delay never reached.
 const MAX_DELAY: std::time::Duration = std::time::Duration::from_secs(1_000_000_000);

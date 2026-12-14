@@ -1,5 +1,5 @@
 //! The host keyboard's state for prims/keyboard.rs.
-use super::*;
+use super::{Fault, Leaf, Value};
 
 impl Leaf<'_> {
     /// The input stream's command keys (`command_loop::Streams`).

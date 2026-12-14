@@ -1,5 +1,5 @@
 //! Buffer-owned overlay operations; no evaluation or collection at this boundary.
-use super::*;
+use super::{Fault, Leaf, Value};
 use crate::coordinates::ByteOffset;
 use crate::data::Object;
 

@@ -1,4 +1,4 @@
-use super::*;
+use super::{Fault, Kind, Leaf, Value};
 use crate::prim::Out;
 
 impl Leaf<'_> {

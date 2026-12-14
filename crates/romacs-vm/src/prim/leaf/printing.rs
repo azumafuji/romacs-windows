@@ -1,6 +1,6 @@
 mod message_log;
 
-use super::*;
+use super::{Fault, Kind, Leaf, Value, Vm, data};
 use crate::eval_data::PrintTarget;
 impl Leaf<'_> {
     pub(crate) fn current_message(&mut self) -> crate::prim::Out {

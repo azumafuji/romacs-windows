@@ -1,5 +1,5 @@
 //! Bulk edits reuse native annotation storage to preserve run ordering.
-use super::*;
+use super::{Fault, Leaf, Next, Step, Value};
 use crate::buffer::PropertyEdit;
 use crate::prim::leaf::{PropertyBegin, Retry};
 

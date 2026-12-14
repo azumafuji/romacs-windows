@@ -1,5 +1,5 @@
 //! GNU fns.c:2062, reverse association using structural equality.
-use super::*;
+use super::{Fault, Value};
 
 defsubr! { name = "rassoc", gnu = "fns.c:2062", effect = Pure,
 fn rassoc(cx, key: Value, alist: Value) {

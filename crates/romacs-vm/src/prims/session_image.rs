@@ -12,7 +12,7 @@
 //! synced, so a reader sees a whole image or none; a reader refuses an
 //! image any part of which differs from its digest, before any of it is
 //! used.
-use super::*;
+use super::{Fault, Leaf, Value};
 use crate::prim::leaf::io_text;
 use crate::host;
 use std::io::Write;

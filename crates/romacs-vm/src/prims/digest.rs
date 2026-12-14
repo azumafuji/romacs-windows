@@ -1,7 +1,7 @@
 //! fns.c's digests (`crate::digest`); `secure-hash` and `md5` choose and
 //! encode their data in Lisp, as `extract_data_from_object` does in C
 //! (lisp/vm/prelude.el).
-use super::*;
+use super::{Fault, Leaf, Value};
 
 // secure_hash after extract_data_from_object: BYTES is the encoded data.
 // An unknown ALGORITHM signals as GNU does, after the data was extracted.

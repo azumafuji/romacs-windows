@@ -2,7 +2,7 @@
 //! view `crate::syntax_scan` reads, the variables a scan obeys, argument
 //! checks, and parse states as Lisp lists. The view borrows the VM
 //! immutably, so nothing allocates or collects while the engine runs.
-use super::*;
+use super::{Fault, Leaf, Value, Vm, data};
 use crate::coordinates::{ByteOffset, CharOffset};
 use crate::syntax_index::{Context, Decline, Suspension, SyntaxIndex};
 use crate::syntax_scan::{self as scan, Halt, ParseState, Pos, Scanner};

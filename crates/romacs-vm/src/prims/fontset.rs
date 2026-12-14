@@ -5,7 +5,7 @@
 //! through its default face.
 use super::font;
 use super::str::{char_code, character};
-use super::*;
+use super::{Fault, Kind, Leaf, Out, Value};
 use romacs_layout_input::{FontDef, FontsetMode, FontsetTarget};
 use std::sync::Arc;
 

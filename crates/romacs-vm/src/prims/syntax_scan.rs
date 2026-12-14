@@ -5,7 +5,7 @@
 //! wait with the call's answer in the continuation's registers, and the
 //! scan goes on where it stopped, from the state it stopped in (the scan's
 //! memory), reading nothing twice, as GNU's single scan does.
-use super::*;
+use super::{Fault, Leaf, Next, Step, Value};
 use crate::prim::{SyntaxOp as Op, SyntaxOutcome as Outcome};
 
 defsubr! { name = "char-syntax", gnu = "syntax.c:1098", effect = Reads,

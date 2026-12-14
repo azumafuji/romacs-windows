@@ -2,7 +2,7 @@
 //! the symbol's own plist (eval.c:1978, subr.el:554). A built-in's go there
 //! the first time anything could see them, so a VM starts with no Lisp
 //! objects. `signal` reads the list once; a search holds it.
-use super::*;
+use super::{HashSet, Known, Primitive, Result, Value, Vm, annotations, data, prim, threaded, world};
 #[path = "conditions_builtin.rs"]
 mod builtins;
 mod primitive;
@@ -136,7 +136,7 @@ impl Vm {
         argc: usize,
         error: &str,
     ) -> Option<(Value, Value)> {
-        use Primitive::*;
+        use Primitive as Op;
         let arg = |i: usize| if i < argc { self.mutator.stack[start + i] } else { Value::NIL };
         let (x, y) = (arg(0), arg(1));
         if error == "buffer mutation refused: read-only" {
@@ -151,13 +151,13 @@ impl Vm {
             return Some((condition, data));
         }
         let key_error = match (p, error) {
-            (Format | Message, "floating-point overflow") => return Some((self.intern("overflow-error"), Value::NIL)),
-            (Featurep, "featurep subfeature fault") => {
+            (Op::Format | Op::Message, "floating-point overflow") => return Some((self.intern("overflow-error"), Value::NIL)),
+            (Op::Featurep, "featurep subfeature fault") => {
                 let fault = self.feature_subfeature_matches(x, y).err()?;
                 return Some(self.fault(fault));
             }
-            (LookupKey | UseLocalMap, "keymap required") => Some(("keymapp", x)),
-            (DefineKey, "character range end must be a character") => Some(("characterp", primitive::key_range_end(self, y)?)),
+            (Op::LookupKey | Op::UseLocalMap, "keymap required") => Some(("keymapp", x)),
+            (Op::DefineKey, "character range end must be a character") => Some(("characterp", primitive::key_range_end(self, y)?)),
             _ => None,
         };
         if let Some((predicate, value)) = key_error {
@@ -168,7 +168,7 @@ impl Vm {
         if let Some(fault) = self.core_condition(p, start, argc, error) {
             return Some(self.fault(fault));
         }
-        if matches!(p, Set | Makunbound | MakeLocalVariable | MakeVariableBufferLocal | DefvarSetDefault)
+        if matches!(p, Op::Set | Op::Makunbound | Op::MakeLocalVariable | Op::MakeVariableBufferLocal | Op::DefvarSetDefault)
             && let Some(condition) = self.forwarded_condition(error, y) {
             return Some(condition);
         }
@@ -199,7 +199,7 @@ impl Vm {
         }
     }
     fn condition_primitive(&mut self, p: Primitive, start: usize, n: usize) -> Checked<Value> {
-        use Primitive::*;
+        use Primitive::{DefineError, ErrorMessage, Get, Put};
         let valid = match p {
             DefineError => (2..=3).contains(&n),
             Get => n == 2,

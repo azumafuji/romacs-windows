@@ -12,7 +12,7 @@
 //! Coding systems and their limits are described in VM2-FILEIO1.
 //! Decoding follows the detection priorities in coding.c, then uses the
 //! string decoder. Encoding uses the same coding types as `encode-coding-string`.
-use super::*;
+use super::{Fault, Leaf, Next, Out, Step, Value, checked_fixnum};
 use crate::prim::leaf::Kind;
 use crate::forwarded::VisitedModtime;
 use crate::prim::leaf::{metadata_modtime, visited_modtime_matches};

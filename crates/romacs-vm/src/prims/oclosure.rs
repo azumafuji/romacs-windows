@@ -1,4 +1,4 @@
-use super::*;
+use super::Value;
 
 defsubr! { name = "romacs--oclosure-type", gnu = "lisp/emacs-lisp/oclosure.el:479", effect = Reads,
 fn oclosure_type(cx, object: Value) {

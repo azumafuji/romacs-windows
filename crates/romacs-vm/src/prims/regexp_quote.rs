@@ -1,5 +1,5 @@
 //! Literal regexp quoting, following GNU search.c.
-use super::*;
+use super::{Fault, Value};
 
 defsubr! { name = "regexp-quote", gnu = "search.c:3177", effect = Pure,
 fn regexp_quote(cx, string: Value) {

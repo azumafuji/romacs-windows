@@ -1,5 +1,5 @@
 //! GNU char-table construction and extra slots.
-use super::*;
+use super::{Fault, Leaf, Next, Out, Step, Value};
 
 defsubr! { name = "make-char-table", gnu = "chartab.c:104", effect = Reads,
 fn make_char_table(cx, purpose: Value; optional init: Value) {

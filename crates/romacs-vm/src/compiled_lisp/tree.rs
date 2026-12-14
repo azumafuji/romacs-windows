@@ -16,7 +16,10 @@
 //! on the `load-path` the first compile process said it searches. What it
 //! cannot tell (no such `load-path`, a library name under `~`) goes to a
 //! compile process, which tells.
-use super::*;
+use super::{
+    Configured, Json, NO_PRUNE, Path, PathBuf, Record, compile_command, configured, host, inputs_hold,
+    json, lisp_files, run_compile, store,
+};
 use std::collections::{HashSet, VecDeque};
 use std::sync::Mutex;
 

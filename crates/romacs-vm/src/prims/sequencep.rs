@@ -1,5 +1,5 @@
 //! GNU data.c Fsequencep: exact represented object kinds.
-use super::*;
+use super::Value;
 use crate::prim::leaf::Kind;
 
 defsubr! { name = "sequencep", gnu = "data.c:472", effect = Pure,

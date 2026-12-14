@@ -12,7 +12,10 @@
 //! outlives the arena. A block of the arena is freed into it whichever
 //! thread frees it while a pass holds it, and nothing outside the copy
 //! refers into it, so emptying it frees the copy whole.
-use super::*;
+use super::{
+    ARENA, AsFd, AtomicBool, BUILD, HEADER_BYTES, ImageFields, Layout, Lock, LockedOn, MAGIC,
+    Ordering, OwnedFd, Published, ROUTE, SAVING, Slot, allocate_with, map, reserve, state,
+};
 
 /// The save arena's lock: its own, so a copy's steps, which allocate there
 /// alone, never wait on a thread that took the allocator's and was

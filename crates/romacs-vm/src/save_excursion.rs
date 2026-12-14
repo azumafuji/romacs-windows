@@ -23,7 +23,7 @@ impl Vm {
     }
 
     pub(super) fn save_excursion(&mut self, b: &mut Builder, body: &[crate::node::Node<'_>]) -> Result<usize> {
-        use Primitive::*;
+        use Primitive::{Eq, SelectedWindow, SetWindowPoint, WindowBuffer, WindowLiveP};
         let subr = |name| crate::prim::subr_named(name).expect("save-excursion subr");
         let marker = Self::native_call(b, subr("romacs--save-excursion"), &[]);
         let window = Self::excursion_call(b, SelectedWindow, &[]);

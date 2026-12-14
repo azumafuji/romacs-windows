@@ -2,7 +2,7 @@
 //! properties as runs made with the text (Properties::graft);
 //! `romacs-match-rows': those a filter keeps.
 use super::insdel::{fixnum, found_overlays, half_missing, install_half};
-use super::*;
+use super::{Fault, Leaf, Next, Step, Value};
 
 // Registers across the change's Lisp:
 //   [ROWS, COLUMNS, PROPERTIES, START, COUNT, ELLIPSIS, BEFORE, OPOINT, INHIBITED, OVERLAYS]

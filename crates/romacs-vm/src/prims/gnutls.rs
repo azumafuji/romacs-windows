@@ -2,7 +2,7 @@
 //! X.509 sessions on network processes, their stage, verification and
 //! peer status. The crypto primitives (`gnutls-hash-*`, `gnutls-symmetric-*`)
 //! are absent, and `gnutls-available-p` does not claim them.
-use super::*;
+use super::{Fault, Kind, Value};
 
 defsubr! { name = "gnutls-available-p", gnu = "gnutls.c:2949", effect = Pure,
 fn gnutls_available_p(cx) {

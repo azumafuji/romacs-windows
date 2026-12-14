@@ -1,5 +1,5 @@
 //! Non-collecting character-set motion in current-buffer character coordinates.
-use super::*;
+use super::{Fault, Leaf, Value, data};
 use super::casing::CaseReader;
 
 /// Characters between two looks at the quit probe.

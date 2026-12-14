@@ -2,7 +2,7 @@
 //! fzf's extended search in its exact mode, over a row's cells as a line.
 use super::completion::CaseFold;
 use super::insert_rows::ROWS_A_POLL;
-use super::*;
+use super::{Fault, Leaf, Value};
 use crate::fzf::{Corpus, Kind, Query, Scratch};
 
 type R<T> = std::result::Result<T, Fault>;

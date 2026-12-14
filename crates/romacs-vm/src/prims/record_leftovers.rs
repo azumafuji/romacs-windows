@@ -1,5 +1,5 @@
 //! Small GNU-native array/list operations required by record witnesses.
-use super::*;
+use super::{Fault, Value};
 
 defsubr! { name = "make-list", gnu = "alloc.c:2743", effect = Pure,
 fn make_list(cx, length: Value, init: Value) {

@@ -1,6 +1,6 @@
 //! What `prims/process_wait.rs` reads of the VM by slot: the variables and
 //! symbols of its `WAIT_NAMES`, and a process's bytes read.
-use super::*;
+use super::{Fault, Leaf, Value};
 use crate::subprocess::Slot;
 use std::os::fd::AsRawFd;
 

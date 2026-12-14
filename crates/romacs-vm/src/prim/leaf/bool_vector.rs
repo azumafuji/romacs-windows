@@ -1,5 +1,5 @@
 //! Non-collecting bool-vector access; no borrowed heap references escape.
-use super::*;
+use super::{Fault, Leaf, Value, data};
 impl Leaf<'_> {
     /// `bool-vector-p`: where `bool_vector` answers, with nothing copied and
     /// no error built.

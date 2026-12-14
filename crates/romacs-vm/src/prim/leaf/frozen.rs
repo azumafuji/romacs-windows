@@ -1,6 +1,6 @@
 //! Frozen regions from a leaf (`crate::frozen`): a freeze or thaw never
 //! collects, so the Values it holds are valid throughout.
-use super::*;
+use super::{Fault, Leaf, Value, Vm};
 
 impl Leaf<'_> {
     /// Ask for a region collection, as regions under id pressure do

@@ -1,5 +1,5 @@
 //! Debugging the display from Lisp.
-use super::*;
+use super::Value;
 
 // Make the display lose its GPU device as a driver reset would, so its
 // device-loss recovery rebuilds the GPU state while the session runs: t when

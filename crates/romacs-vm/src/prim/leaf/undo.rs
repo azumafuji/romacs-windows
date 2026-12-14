@@ -1,5 +1,5 @@
 //! undo.c and buffer.c's undo switches over the VM's undo recording.
-use super::*;
+use super::{Fault, Kind, Leaf, Value};
 
 impl Leaf<'_> {
     pub(crate) fn undo_boundary(&mut self) -> super::super::Out {

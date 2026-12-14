@@ -1,4 +1,4 @@
-use super::*;
+use super::{Builder, Form, Name, Node, Op, Primitive, Result, Vm};
 
 impl Vm {
     pub(super) fn oclosure_argument(&mut self, b: &mut Builder, form: &Form) -> Result<usize> {

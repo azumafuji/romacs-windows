@@ -1,5 +1,5 @@
 //! GNU eval.c evaluation-depth storage and emergency reserve contract.
-use super::*;
+use super::{Result, Value, Vm};
 
 const MAX_DEPTH: &str = "max-lisp-eval-depth";
 const RESERVE: &str = "lisp-eval-depth-reserve";

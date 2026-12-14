@@ -1,4 +1,4 @@
-use super::*;
+use super::{Effect, Fault, Value};
 
 defsubr! { name = "subr-arity", gnu = "data.c:1038", effect = Pure,
 fn subr_arity(cx, subr: Value) {

@@ -1,4 +1,4 @@
-use super::*;
+use super::{Integer, Value};
 
  // Start the command ARGV, a list of strings, in the background in DIRECTORY, with the
  // string INPUT on its standard input, killed after SECONDS (0 for no timeout).  Returns its

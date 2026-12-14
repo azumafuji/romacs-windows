@@ -1,5 +1,5 @@
 //! GNU data.c `Fchar_or_string_p`: exact object-kind predicate.
-use super::*;
+use super::Value;
 use crate::prim::leaf::Kind;
 
 defsubr! { name = "char-or-string-p", gnu = "data.c:559", effect = Pure,

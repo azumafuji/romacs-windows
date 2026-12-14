@@ -1,6 +1,6 @@
 //! GNU image.c's primitives over the image cache (graphics.rs,
 //! prim/leaf/graphics.rs).
-use super::*;
+use super::{Fault, Kind, Leaf, Next, Step, Value};
 use crate::graphics::Dependency;
 use crate::prim::leaf::graphics::IMAGE_TYPES;
 

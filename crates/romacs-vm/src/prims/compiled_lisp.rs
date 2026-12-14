@@ -2,7 +2,7 @@
 //! switch lisp/session/romacs-precompile.el turns, and what the loads of
 //! compiled Lisp took. Not in GNU, whose `.elc` files an installation
 //! compiles ahead (ledger/divergences VM2-LOADPRECOMPILE).
-use super::*;
+use super::{Leaf, Value};
 
 // (romacs--compiled-lisp-background ON DELAY): with ON, compile in the
 // background whenever the session has been idle DELAY seconds; without,

@@ -1,5 +1,5 @@
 //! Source-addressed IR. Function IDs are stable; their constants remain GC roots.
-use super::*;
+use super::{Form, Known, NameMap, NameSet, Op, Primitive, Result, SpecialKind, Value, Vm, data, expand, threaded};
 use sha2::{Digest, Sha256};
 mod prepared;
 #[cfg(test)]

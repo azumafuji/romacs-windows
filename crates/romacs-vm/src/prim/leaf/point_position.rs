@@ -1,7 +1,7 @@
 //! The point primitives' general case (prims/point.rs): what their in-place
 //! case (`crate::point_reads`) leaves, a unibyte buffer, a marker or a
 //! bignum argument, and the first buffer made.
-use super::*;
+use super::{Fault, Leaf, Value, data};
 use crate::coordinates::{ByteOffset, CharOffset};
 use crate::point_reads::InPlace;
 use crate::prim::Out;

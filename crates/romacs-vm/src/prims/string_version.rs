@@ -1,5 +1,5 @@
 //! GNU fns.c string-version-lessp, with gnulib filevercmp.c's ordering.
-use super::*;
+use super::Value;
 
 // GNU compares the strings' internal bytes with gnulib filenvercmp.
 defsubr! { name = "string-version-lessp", gnu = "fns.c:577", effect = Pure,

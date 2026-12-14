@@ -1,6 +1,6 @@
 //! `backquote-process`, whose walk is the compiler's (expand.rs): every
 //! load expands its templates (ledger/divergences VM2-BACKQUOTE).
-use super::*;
+use super::{Fault, Leaf, Value};
 use crate::expand::{BadTemplate, Kind, Walk};
 
 /// The condition backquote.el signals for BAD.

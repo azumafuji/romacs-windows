@@ -2,7 +2,7 @@
 //! an image a worker adopts in place of the world (`world::save`). Not in
 //! GNU. The policy, when a pass is asked for and which image a zygote
 //! adopts, is Lisp's (lisp/vm/live-image.el).
-use super::*;
+use super::{Fault, Leaf, Value};
 
 /// KEY, 64 hexadecimal digits, as bytes.
 fn key_of(cx: &Leaf<'_>, key: Value) -> std::result::Result<[u8; 32], Fault> {

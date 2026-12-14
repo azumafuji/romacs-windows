@@ -1,6 +1,6 @@
 //! Test-only, compiled under the `test-hooks` feature alone (build.rs
 //! `source_gate`) and never shipped. Not in GNU.
-use super::*;
+use super::{Fault, Integer, Value};
 
 // (romacs--test-block SECONDS READY): write the file READY, then sleep
 // SECONDS in Rust, polling nothing and retrying a signal's EINTR. It exists

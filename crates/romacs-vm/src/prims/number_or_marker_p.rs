@@ -1,5 +1,5 @@
 //! GNU data.c `Fnumber_or_marker_p`: exact object-kind predicate.
-use super::*;
+use super::Value;
 use crate::prim::leaf::Kind;
 
 defsubr! { name = "number-or-marker-p", gnu = "data.c:609", effect = Pure,

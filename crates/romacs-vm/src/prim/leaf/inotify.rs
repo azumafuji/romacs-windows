@@ -3,7 +3,7 @@
 //! (lisp/vm/inotify.el keeps GNU's watch list). The keyboard waits poll it
 //! (`Vm::keyboard_notifications`); the records are read only when Lisp asks, so the
 //! kernel's queue is GNU's keyboard buffer for these events.
-use super::*;
+use super::{Fault, Leaf, Out, Value, io_text};
 use std::os::fd::AsFd;
 
 /// One `struct inotify_event`: its descriptor, mask, cookie and name bytes

@@ -8,7 +8,7 @@
 //! display table's glyphs publish each glyph, in its own face; a glyphless
 //! character publishes a stretch of the pixels GNU gives it
 //! (`produce_glyphless_glyph`), painted blank where GNU draws its box.
-use super::*;
+use super::{Fault, Leaf, Value};
 use super::display_elements::{Elem, Glyphless, Method, Shape, Source, View, R};
 use romacs_layout_input::{InlineImage, Stretch, StretchWidth};
 

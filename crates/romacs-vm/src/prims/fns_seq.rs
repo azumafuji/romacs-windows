@@ -1,5 +1,5 @@
 //! Plain leaf sequence operations, following GNU src/fns.c.
-use super::*;
+use super::{Fault, Leaf, Out, Value};
 
 defsubr! { name = "memql", gnu = "fns.c:1933", effect = Pure,
 fn memql(cx, elt: Value, list: Value) {

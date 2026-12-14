@@ -1,5 +1,5 @@
 //! GNU's non-unwinding error handlers are established by the engine.
-use super::*;
+use super::{Fault, Step, Value};
 
 defsubr! { name = "handler-bind-1", gnu = "eval.c:1551", effect = Global,
 fn handler_bind_1(cx, body: Value; rest clauses) -> Step {

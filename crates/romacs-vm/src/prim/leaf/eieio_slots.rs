@@ -5,7 +5,7 @@
 //! callers answer with GNU's own code: class-allocated and missing slots,
 //! unbound values, initarg names, oclosures, type checks and signals.
 //! Nothing is cached: each call reads the live class.
-use super::*;
+use super::{Kind, Leaf, Value, Vm, data};
 
 /// The layout `eieio-core.el' passes with every call (`eieio--slot-layout'),
 /// read from the struct definitions at load, so no offset is a Rust constant.

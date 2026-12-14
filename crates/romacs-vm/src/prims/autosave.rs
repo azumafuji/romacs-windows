@@ -4,7 +4,7 @@
 //! `auto_save_mode_bits` are `AUTO_SAVING`, nil or the mode bits, read by
 //! the write path (prims/fileio.rs), and `auto_save_failure_time` is
 //! per-buffer modification state.
-use super::*;
+use super::{Fault, Leaf, Next, Step, Value};
 
 /// GNU `auto_saving` and `auto_save_mode_bits`: nil, or the mode an
 /// auto-save file is created with while `do-auto-save` runs.

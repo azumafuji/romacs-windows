@@ -1,5 +1,5 @@
 //! GNU's closure type predicate, using the VM's closure representation.
-use super::*;
+use super::Value;
 use crate::prim::leaf::Kind;
 
 defsubr! { name = "closurep", gnu = "data.c:521", effect = Reads,

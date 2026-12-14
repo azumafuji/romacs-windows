@@ -1,7 +1,7 @@
 //! editfns.c `Fsubst_char_in_region`: same-width characters rewritten in
 //! place inside `modify_text`'s bracket (`prims/subst_char.rs`), each recorded
 //! as `record_change` does unless NOUNDO.
-use super::*;
+use super::{Fault, Leaf, Value};
 use crate::coordinates::CharOffset;
 
 impl Leaf<'_> {

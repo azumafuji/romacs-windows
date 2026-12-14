@@ -1,5 +1,5 @@
 //! Live Lisp face registry storage. Allocation does not collect inside a leaf.
-use super::*;
+use super::{Fault, Kind, Leaf, Value, Vm, data, hash};
 use crate::Known;
 
 /// The symbols the face primitives compare against, as `Known` resolves

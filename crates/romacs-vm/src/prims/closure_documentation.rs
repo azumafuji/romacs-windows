@@ -1,4 +1,4 @@
-use super::*;
+use super::{Fault, Value};
 
 defsubr! { name = "romacs--closure-document", gnu = "simple.el:2739", effect = Reads,
 fn closure_document(cx, function: Value) {

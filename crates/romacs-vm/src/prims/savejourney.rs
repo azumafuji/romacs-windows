@@ -1,5 +1,5 @@
 //! Native GNU fileio.c primitives reached by the real file-visiting journey.
-use super::*;
+use super::{Fault, Leaf, Next, Out, Step, Value};
 
 defsubr! { name = "get-truename-buffer", gnu = "buffer.c:524", effect = Global,
 fn get_truename_buffer(cx, filename: Value) {

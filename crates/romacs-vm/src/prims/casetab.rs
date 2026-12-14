@@ -1,4 +1,4 @@
-use super::*;
+use super::Value;
 
 defsubr! { name = "case-table-p", gnu = "casetab.c:35", effect = Pure,
 fn case_table_p(cx, value: Value) { Ok(if cx.case_table_p(value) { Value::TRUE } else { Value::NIL }) }}

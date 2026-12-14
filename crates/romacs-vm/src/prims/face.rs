@@ -1,7 +1,7 @@
 //! GNU xfaces.c's live face registry. The Lisp lface vectors are the one
 //! copy of a face: the display realizes from them when it shows a face, and
 //! a change on a displayed frame only drops what it had realized.
-use super::*;
+use super::{Fault, Leaf, Next, Out, Step, Value};
 use crate::prim::leaf::Kind;
 use crate::prim::FaceKeys;
 use romacs_face::registry::{new_lface, LFACE_ATTRIBUTES, LFACE_VECTOR_SIZE};
@@ -554,7 +554,7 @@ fn check_attribute(cx: &mut Leaf<'_>, index: usize, value: Value, default_face: 
 /// The frame parameter a named face's attribute mirrors into, if any:
 /// five faces carry one, so a write elsewhere pays one comparison each.
 fn mirrored_parameter(keys: &FaceKeys, face: Value, index: usize) -> Option<&'static str> {
-    use slot::*;
+    use slot::{BACKGROUND, FOREGROUND};
     if face == keys.default {
         match index { FOREGROUND => Some("foreground-color"), BACKGROUND => Some("background-color"), _ => None }
     } else if face == keys.scroll_bar {

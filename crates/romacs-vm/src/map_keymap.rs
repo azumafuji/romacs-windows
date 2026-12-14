@@ -1,6 +1,6 @@
 //! Resumable keymap/chartab walkers. Native handles retain precisely the active
 //! GNU subtable, even if a callback replaces its former parent's slot.
-use super::*;
+use super::{Arc, HashSet, Value, char_table};
 use crate::char_table::{
     CharTableNode, CharTableNodeHandle, CharTableSlot, collector_visit_node,
 };

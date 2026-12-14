@@ -3,7 +3,7 @@
 //! GNU implements these in `src/data.c` as `attributes: const` DEFUNs: total
 //! functions of one argument that signal nothing. They are `Effect::Pure` here
 //! for the same reason, which makes them stageable.
-use super::*;
+use super::Value;
 
 // GNU data.c:321 returns nil for a cons and t for everything else, so nil,
 // vectors, hash tables and all numbers are atoms. The complement of consp,

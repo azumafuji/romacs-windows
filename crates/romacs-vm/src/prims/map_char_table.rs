@@ -1,4 +1,4 @@
-use super::*;
+use super::{Leaf, Next, Step, Value};
 
 fn resume(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
     match cx.map_cursor_next(saved[1])? {

@@ -9,7 +9,7 @@
 //! what `truncate_undo_list` cuts. All of that is decided in the mark and written
 //! after the last point a key press can end the collection (`UndoEdit`), so
 //! that an abandoned mark leaves the lists as they were: GNU truncates first.
-use super::*;
+use super::{HashSet, Known, Result, Value, Vm, data, forwarded, gc_mark};
 use data::Object;
 use crate::coordinates::{ByteOffset, CharOffset};
 

@@ -1,7 +1,10 @@
 //! Writing an arena as an image: its used prefix copied by the kernel
 //! from the memory file behind it, with its free blocks zeroed first
 //! (`write_image`, a builder's; `save::write_save`, a session's).
-use super::*;
+use super::{
+    AsFd, BACKING, BINS, BorrowedFd, CLASSES, FIRST_ARENA, Heap, IMAGE_ARENA, ImageFields, Locked,
+    PAGE, RUN_HEAD, Run, active, class_size, map,
+};
 
 /// Write the arena to FILE as an image with FIELDS (its length is set
 /// here), with holes where the arena never touched a page. The caller

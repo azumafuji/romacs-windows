@@ -1,5 +1,5 @@
 //! Native GNU interlocking protocol (src/filelock.c), with traced T2 callbacks.
-use super::*;
+use super::{Fault, Leaf, Next, Out, Step, Value};
 use super::file_error::io_fault;
 use crate::forwarded::VisitedModtime;
 use std::io::Write;

@@ -4,7 +4,7 @@
 //! own and owns its native geometry (`TopGeometry'); a child frame
 //! (`parent-frame') is painted over its parent and never resizes its
 //! windows (ledger/divergences VM2-CHILD-FRAME).
-use crate::{data::Object, *};
+use crate::{data::Object, Result, Value, Vm};
 pub(super) const SELECTED_FRAME: &str = "#:vm2-frame";
 /// keyboard.c `internal_last_event_frame`.
 const LAST_EVENT_FRAME: &str = "#:vm2-last-event-frame";

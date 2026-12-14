@@ -1,6 +1,6 @@
 //! GNU undo.c's boundary and buffer.c's buffer-enable-undo
 //! (`prim/leaf/undo.rs`); the undo commands are GNU's simple.el.
-use super::*;
+use super::Value;
 
 defsubr! { name = "undo-boundary", gnu = "undo.c:251", effect = Global,
 fn undo_boundary(cx) {

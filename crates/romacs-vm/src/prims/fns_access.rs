@@ -1,5 +1,5 @@
 //! GNU fns.c sequence access.
-use super::*;
+use super::{Fault, Value};
 use crate::prim::leaf::Kind;
 
 // GNU Felt accepts ARRAYP, which excludes records and byte-code objects even

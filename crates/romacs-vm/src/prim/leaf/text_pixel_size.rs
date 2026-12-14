@@ -5,7 +5,7 @@
 //! (`Vm::lay_out_asking`; ledger/divergences VM2-WTPS1, VM2-VMOTION1): in
 //! the GUI's fonts, in a batch session's character cells. With no layout
 //! host, a window moves and measures by its buffer's lines.
-use super::*;
+use super::{Fault, Leaf, Value, Vm, coordinates};
 use super::display_elements::{Source, View, unsupported};
 use crate::data::Object;
 use crate::coordinates::ByteOffset;

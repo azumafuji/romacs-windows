@@ -1,5 +1,5 @@
 //! Unicode defaults with a thin, buffer-local Lisp case-table override.
-use super::*;
+use super::{Fault, Kind, Leaf, Value, Vm, data};
 use icu_casemap::CaseMapper;
 
 fn simple(code: u32, down: bool) -> u32 {

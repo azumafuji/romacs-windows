@@ -7,7 +7,7 @@
 //! `romacs--pane-header-text` (`romacs-pane-header-style` `none`, and
 //! `format-mode-line`).
 use super::mode_line;
-use crate::{data::Object, *};
+use crate::{data::Object, Known, Result, Value, Vm};
 use romacs_layout_input::Face;
 
 #[path = "spec.rs"]

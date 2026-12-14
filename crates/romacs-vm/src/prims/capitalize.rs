@@ -1,6 +1,6 @@
 //! GNU casefiddle.c:capitalize. Default case mappings are oracle-exported;
 //! word membership comes from the current buffer's syntax table.
-use super::*;
+use super::{Fault, Leaf, Out, Value};
 use crate::case_tables::{CASES, WORD_RANGES};
 use crate::lstring::{char_string, BYTE8_OFFSET};
 use crate::prim::leaf::CaseMapping;

@@ -8,7 +8,7 @@
 //! has been idle long enough (`note_idle`): one compile process at a time,
 //! at the idle CPU and I/O priority, which it spawns, waits for and reaps
 //! itself. The evaluator does no work for it and is never woken by it.
-use super::*;
+use super::{BACKGROUND, Config, Configured, Path, PathBuf, compile_command, configured, host, lisp_files, store};
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, Once, OnceLock};

@@ -1,6 +1,6 @@
 //! GNU data.c:352: a symbol, and not one with position (`symbols/with_pos.rs`),
 //! whatever `symbols-with-pos-enabled` says.
-use super::*;
+use super::Value;
 use crate::prim::leaf::Kind;
 
 defsubr! { name = "bare-symbol-p", gnu = "data.c:352", effect = Pure,

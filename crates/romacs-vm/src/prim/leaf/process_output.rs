@@ -1,7 +1,7 @@
 //! The buffer state `prims/process_filter.rs` reads and sets, held directly:
 //! the default filter's switch, point and mark moves, with no primitive
 //! call between them. The rare restores go through `buffer_kernel`.
-use super::*;
+use super::{Fault, Leaf, Value};
 use crate::prim::Out;
 
 impl Leaf<'_> {

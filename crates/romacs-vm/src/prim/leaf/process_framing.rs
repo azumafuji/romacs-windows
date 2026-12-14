@@ -1,7 +1,7 @@
 //! `set-process-framing`: a process's output split into whole frames in
 //! the read itself (`crate::framing`), so its filter is called once a read
 //! with the messages it completed, and the size of what it holds unsent.
-use super::*;
+use super::{Fault, Leaf, Value};
 use crate::framing::{Frame, Framer, Kind};
 use crate::prim::Out;
 use crate::subprocess::Slot;

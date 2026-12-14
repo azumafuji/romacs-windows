@@ -3,7 +3,7 @@
 //! hole's token. The module reads the files itself, a page at a time, never
 //! past a fill's cap; a page's lines become Lisp strings only as it gives
 //! them.
-use super::*;
+use super::{Fault, Leaf, Out, Value};
 use crate::agent_log::rows::{self, SessionRow, SincePlace};
 use crate::agent_log::transcripts::{self, ScannedTranscript, TranscriptHarness, TranscriptPlace};
 use crate::agent_log::{Budget, Direction, Error, Format, Item, Log, Page, SeamKind, Transcript};

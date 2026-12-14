@@ -1,5 +1,5 @@
 //! Native access to the same annotation substrate as get-char-property.
-use super::*;
+use super::{Fault, Leaf, Primitive, Value};
 
 mod column_scan;
 use column_scan::ScanEnd;

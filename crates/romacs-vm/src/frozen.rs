@@ -36,7 +36,7 @@
 //! ids are taken (`pressure.rs`) the next engine poll collects (a generated
 //! primitive that attached a region ends the engine's budget, so the poll is
 //! near); with every id live, attachment signals `(error "Too many frozen regions" N)`.
-use super::*;
+use super::{Closure, Form, Function, GeneratedName, HashMap, HashSet, LazyBody, Local, Name, NameSet, Op, Result, Value, Vm, char_table, data, expand, hash, prim, threaded};
 use crate::data::Object;
 use std::sync::Arc;
 

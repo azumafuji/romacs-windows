@@ -6,7 +6,7 @@
 //! its characters use, all the frame's own. Its row is the frame's own
 //! too: the Lisp that makes it runs with the frame selected, as xdisp.c
 //! `update_tab_bar` selects it (`with_frame_selected`).
-use crate::{data::Object, *};
+use crate::{data::Object, Result, Value, Vm};
 use romacs_layout_input::{FaceHandle, FaceRun, TabBarSnapshot, TextSlice};
 
 impl Vm {

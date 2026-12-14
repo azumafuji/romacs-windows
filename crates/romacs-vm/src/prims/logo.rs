@@ -2,7 +2,7 @@
 //! `romacs--logo-frame`, the Romacs mark and wordmark in braille cells
 //! (lisp/ui/romacs-landing.el).
 use super::leaf_scalars::number;
-use super::*;
+use super::{Fault, Value};
 
 // The logo's frame, COLS by ROWS cells joined by newlines, for cells
 // CELL-ASPECT as wide as high, TIME seconds into its motion (0 when

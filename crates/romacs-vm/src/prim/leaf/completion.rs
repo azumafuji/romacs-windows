@@ -1,4 +1,4 @@
-use super::*;
+use super::{Fault, Kind, Leaf, Value, data};
 use crate::regexp::Translation;
 use romacs_regex::{CaseTable, CaseTranslation};
 

@@ -4,7 +4,7 @@
 //! `indicate-buffer-boundaries`, and the bitmaps those symbols name.
 //! Bitmap symbols carry GNU's `fringe` property, their number; a bitmap
 //! `define-fringe-bitmap` defined keeps its definition beside it.
-use crate::{display::TableRef, *};
+use crate::{display::TableRef, Result, Value, Vm};
 use romacs_layout_input::{BitmapAlign, FaceHandle, FringeBitmap, Indicators};
 
 /// The property holding a defined bitmap's (BITS WIDTH ALIGN PERIOD),

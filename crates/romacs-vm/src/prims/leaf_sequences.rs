@@ -1,5 +1,5 @@
 //! GNU fns.c sequence callbacks. All state crossing Lisp calls is traced.
-use super::*;
+use super::{Fault, Leaf, Next, Step, Value, leaf};
 use std::cmp::Ordering;
 use romacs_core::timsort::{Need, Register, REGISTERS, Slices, TimSort};
 

@@ -1,7 +1,7 @@
 //! json.c: JSON serialization to UTF-8 and strict parsing from GNU's internal
 //! encoding. The parser keeps nesting on an explicit stack, so its 10000-level
 //! limit cannot exhaust the native one.
-use super::*;
+use super::{Fault, Kind, Known, Leaf, Value, data};
 mod parser;
 use parser::Input;
 

@@ -1,6 +1,6 @@
 //! sqlite.c: databases and result sets as Lisp `sqlite` objects over
 //! `crate::sqlite`, with GNU's value binding, row conversion and signals.
-use super::*;
+use super::{Fault, HashSet, Kind, Leaf, Out, Value, data};
 use crate::sqlite::{Bind, Column, Connection, Handle, State, Statement, Step};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};

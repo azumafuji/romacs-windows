@@ -27,7 +27,10 @@
 //! way when one is asked, so what a run recorded before a stop for a poll
 //! stays, a derived cache made from the real text, and the scan goes on, if
 //! nothing quits, where its last fold or read left it.
-use super::*;
+use super::{
+    Context, Decline, Entry, Exact, Excursion, Mode, Node, Scanner, Stats, SyntaxIndex, Text,
+    list_summary, offset, position,
+};
 use crate::syntax_scan::{Halt, Scan, Stopped};
 use crate::syntax_summary::lists::{Flags, Key as ExactKey};
 

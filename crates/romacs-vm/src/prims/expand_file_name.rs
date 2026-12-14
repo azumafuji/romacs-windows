@@ -5,7 +5,7 @@
 //! Native callers run the same machine through [`expand`], which resolves
 //! the recursive expansions in Rust and stops at the first handler call, so a
 //! file primitive expands natively exactly when GNU would call no Lisp.
-use super::*;
+use super::{Fault, Leaf, Next, Step, Value};
 use super::fileio::find_file_name_handler;
 
 /// `CHECK_STRING` and `CHECK_STRING_NULL_BYTES`.

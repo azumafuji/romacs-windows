@@ -1,5 +1,5 @@
 //! GNU coding.c unencodable-char-position.
-use super::*;
+use super::{Leaf, Next, Step, Value};
 
 // Fcheck_coding_system first defines a coding system declared lazily.
 defsubr! { name = "unencodable-char-position", gnu = "coding.c:9209", effect = Global,

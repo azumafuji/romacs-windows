@@ -3,7 +3,7 @@
 //! `reverse` and `secure-hash-algorithms`, editfns.c `propertize`.
 //! Verified by value in `tests/frontier5.rs`. Every body is a T1 leaf: it reads its arguments into
 //! owned Rust data and allocates its one result; nothing collects in between.
-use super::*;
+use super::{Fault, Leaf, Value};
 use std::result::Result;
 
 // `memory-signal-data' (alloc.c:7508): `MEMORY_FULL' in gc.rs; Romacs has no such

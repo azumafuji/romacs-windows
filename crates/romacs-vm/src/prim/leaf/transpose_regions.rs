@@ -5,7 +5,7 @@
 //! their text, point and markers follow `transpose_markers` (or keep their
 //! characters with LEAVE-MARKERS), and overlays keep their characters, as
 //! GNU's overlay tree is not in the marker chain.
-use super::*;
+use super::{Fault, Leaf, Value, Vm, data};
 use romacs_store::AnchorId;
 use crate::coordinates::{ByteOffset, CharOffset};
 

@@ -286,7 +286,10 @@ mod tests {
     }
 }
 
-use super::*;
+use super::{
+    Arc, Binding, Builder, Closure, Form, Function, LazyBody, LocalSpecials, Name, NameMap, NameSet,
+    Op, Primitive, Result, Value, Vm, data, hash, lambda_arity, prim,
+};
 
 #[derive(Clone, Debug, romacs_snapshot::Snapshot)]
 pub(super) struct CaptureSlot {

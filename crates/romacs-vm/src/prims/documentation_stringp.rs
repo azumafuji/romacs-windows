@@ -1,4 +1,4 @@
-use super::*;
+use super::Value;
 use crate::prim::leaf::Kind;
 
 defsubr! { name = "documentation-stringp", gnu = "doc.c:319", effect = Pure,

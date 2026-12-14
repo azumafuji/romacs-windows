@@ -2,7 +2,7 @@
 //! `Vprocess_alist`, channels, status conversion and output decoding. Nothing
 //! here calls Lisp; lisp/vm/subprocess.el composes these with filters,
 //! sentinels and timers.
-use super::*;
+use super::{Fault, Leaf, Value, Vm, coding_safe, data};
 use romacs_store::Bias;
 use crate::annotations::Marker;
 use crate::prim::Out;

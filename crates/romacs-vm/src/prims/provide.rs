@@ -1,5 +1,5 @@
 //! fns.c Fprovide: record FEATURE, then run its `after-load-alist` entry.
-use super::*;
+use super::{Leaf, Next, Step, Value};
 
 defsubr! { name = "provide", gnu = "fns.c:3735", effect = Global,
 fn provide(cx, feature: Value; optional subfeatures: Value) -> Step {

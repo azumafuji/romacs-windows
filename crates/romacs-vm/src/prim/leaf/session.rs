@@ -1,5 +1,5 @@
 //! The session's end for `kill-emacs` (prims/emacs.rs, `session_host.rs`).
-use super::*;
+use super::{Fault, Leaf};
 
 impl Leaf<'_> {
     pub(crate) fn has_session_host(&self) -> bool { self.vm.has_session_host() }

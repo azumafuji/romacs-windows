@@ -1,7 +1,7 @@
 //! editfns.c fields: `find_field` over the `field` char-property, and
 //! constrain-to-field, which the field primitives and the field-respecting
 //! line and word motion share.
-use super::*;
+use super::{Fault, Leaf, Value, data};
 use crate::coordinates::{ByteOffset, CharOffset};
 
 impl Leaf<'_> {

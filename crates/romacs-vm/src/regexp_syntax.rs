@@ -1,6 +1,6 @@
 //! The current syntax table, read live for one engine call, as GNU's `SYNTAX()`
 //! reads it; the borrow of the VM keeps it unchanged for that call.
-use super::*;
+use super::{Fault, Object, Primitive, SearchResult, Value, Vm, data, regex};
 use crate::char_table::CharTable;
 use regex::{SyntaxClass, SyntaxLookup};
 
@@ -550,7 +550,7 @@ impl Vm {
         p: Primitive,
         args: &[Value; 4],
     ) -> SearchResult<Value> {
-        use Primitive::*;
+        use Primitive::{CopySyntaxTable, ModifySyntaxEntry, SetSyntaxTable, StandardSyntaxTable, SyntaxTable};
         match p {
             StandardSyntaxTable => Ok(self.regexp_standard_syntax()),
             SyntaxTable => self.regexp_current_syntax(),

@@ -1,5 +1,5 @@
 //! Small GNU scalar primitives, sharing only existing numeric/marker substrates.
-use super::*;
+use super::{Fault, Leaf, Value};
 
 // GNU XFLOATINT uses mpz_get_d_rounded: decimal rendering followed by
 // correctly rounded strtod (bignum.c:412), including overflow to infinity.

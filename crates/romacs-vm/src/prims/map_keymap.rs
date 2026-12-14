@@ -1,5 +1,5 @@
 //! GNU keymap.c:498-644; callbacks cross only the T2 traced boundary.
-use super::*;
+use super::{Leaf, Next, Step, Value};
 fn resume(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
     match cx.map_cursor_next(saved[1])? {
         crate::map_keymap::Advance::Load(definition, symbol) => {

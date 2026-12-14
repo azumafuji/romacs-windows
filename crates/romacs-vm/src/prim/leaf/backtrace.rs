@@ -1,4 +1,4 @@
-use super::*;
+use super::{Fault, Leaf, Value};
 impl Leaf<'_> {
     /// The call stack as bounded JSON (`inspect.rs`).
     pub(crate) fn inspect_frames(&mut self) -> Value {

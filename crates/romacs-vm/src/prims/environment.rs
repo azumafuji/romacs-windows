@@ -1,4 +1,4 @@
-use super::*;
+use super::{Fault, Leaf, Out, Value};
 
 defsubr! { name = "getenv-internal", gnu = "callproc.c:1765", effect = Reads,
 fn getenv_internal(cx, variable: Value; optional env: Value) {

@@ -1,5 +1,5 @@
 //! GNU eval.c Fmacroexpand: shallow, repeated expansion with an identity stop.
-use super::*;
+use super::{Form, HashSet, Primitive, Result, Value, Vm, threaded};
 
 impl Vm {
     fn macroexpand_fault<T>(&mut self, name: &str, data: &[Value]) -> Result<T> {

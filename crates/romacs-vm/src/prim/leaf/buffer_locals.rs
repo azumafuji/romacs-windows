@@ -1,4 +1,4 @@
-use super::*;
+use super::{Fault, Kind, Leaf, Value};
 use crate::forwarded::Fwd;
 use crate::prim::Out;
 use crate::data::Object;

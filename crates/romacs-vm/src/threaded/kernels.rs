@@ -20,7 +20,7 @@ pub(super) fn float_op(vm: &mut Vm, op: audited::FloatOp, x: Value, y: Value) ->
 /// Pure VM read kernel for `threaded/hot.rs`: UNBOUND falls back to `sealed_call`.
 #[inline(always)]
 pub(super) fn through_op(e: &Engine<'_>, op: audited::ThroughOp, x: Value, y: Value) -> Value {
-    use audited::ThroughOp::*;
+    use audited::ThroughOp::{DeepEqual, Get, MatchBeginning, MatchEnd, Member, Nthcdr, SymbolFunction, SymbolValue};
     match op {
         DeepEqual => e.vm.equal_site_kernel(x, y),
         Member => e.vm.member_kernel(x, y),
@@ -35,25 +35,25 @@ pub(super) fn through_op(e: &Engine<'_>, op: audited::ThroughOp, x: Value, y: Va
 /// In-place point/buffer read or motion for `threaded/hot.rs`.
 #[inline(always)]
 pub(super) fn point_op(vm: &mut Vm, op: audited::PointOp, x: Value) -> Option<Value> {
-    use audited::PointOp::*;
+    use audited::PointOp;
     use crate::point_reads;
     match op {
-        CurrentBuffer => point_reads::current_buffer(vm, x),
-        Point => point_reads::point(vm, x),
-        PointMin => point_reads::point_min(vm, x),
-        PointMax => point_reads::point_max(vm, x),
-        BufferSize => point_reads::buffer_size(vm, x),
-        GotoChar => point_reads::goto_char(vm, x),
-        CharAfter => point_reads::char_after(vm, x),
-        CharBefore => point_reads::char_before(vm, x),
-        FollowingChar => point_reads::following_char(vm, x),
-        PrecedingChar => point_reads::preceding_char(vm, x),
-        Bobp => point_reads::bobp(vm, x),
-        Eobp => point_reads::eobp(vm, x),
-        Bolp => point_reads::bolp(vm, x),
-        Eolp => point_reads::eolp(vm, x),
-        ForwardChar => point_reads::forward_char(vm, x),
-        BackwardChar => point_reads::backward_char(vm, x),
+        PointOp::CurrentBuffer => point_reads::current_buffer(vm, x),
+        PointOp::Point => point_reads::point(vm, x),
+        PointOp::PointMin => point_reads::point_min(vm, x),
+        PointOp::PointMax => point_reads::point_max(vm, x),
+        PointOp::BufferSize => point_reads::buffer_size(vm, x),
+        PointOp::GotoChar => point_reads::goto_char(vm, x),
+        PointOp::CharAfter => point_reads::char_after(vm, x),
+        PointOp::CharBefore => point_reads::char_before(vm, x),
+        PointOp::FollowingChar => point_reads::following_char(vm, x),
+        PointOp::PrecedingChar => point_reads::preceding_char(vm, x),
+        PointOp::Bobp => point_reads::bobp(vm, x),
+        PointOp::Eobp => point_reads::eobp(vm, x),
+        PointOp::Bolp => point_reads::bolp(vm, x),
+        PointOp::Eolp => point_reads::eolp(vm, x),
+        PointOp::ForwardChar => point_reads::forward_char(vm, x),
+        PointOp::BackwardChar => point_reads::backward_char(vm, x),
     }
 }
 /// Heap-object type predicate for `threaded/hot.rs` (out-of-line so no frame

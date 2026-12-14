@@ -3,7 +3,7 @@
 //! `insert-before-markers`'s: its quiet insertion where no Lisp runs, else
 //! one call of it, so change hooks, undo, text properties and markers are
 //! the insert's, as for any other insert.
-use super::*;
+use super::{Fault, Kind, Leaf, Next, Step, Value, checked_fixnum};
 use crate::Primitive;
 use crate::subprocess::Slot;
 use crate::Known;

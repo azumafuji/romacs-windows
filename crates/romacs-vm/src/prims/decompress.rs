@@ -3,7 +3,7 @@
 //! framing parsed here around flate2's raw DEFLATE, so consumption and
 //! partial output follow zlib's: a truncated stream keeps what it decoded
 //! and leaves no input unread; a bad header stops where zlib stops.
-use super::*;
+use super::{Fault, Leaf, Next, Step, Value};
 
 defsubr! { name = "zlib-available-p", gnu = "decompress.c:202", effect = Pure,
 fn zlib_available_p(_cx) { Ok(Value::TRUE) }}

@@ -1,5 +1,5 @@
 //! GNU window.c window configurations (`window_config.rs`).
-use super::*;
+use super::{Leaf, Next, Step, Value};
 
 defsubr! { name = "current-window-configuration", gnu = "window.c:8395", effect = Reads,
 fn current_window_configuration(cx; optional frame: Value) {

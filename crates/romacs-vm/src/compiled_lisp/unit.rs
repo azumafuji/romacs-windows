@@ -12,7 +12,7 @@
 use super::codec::{Reader, Writer};
 use crate::data::Object;
 use crate::function_codec::{self, BodyRefs, CodeRefs, Ref, Symbols, read_ref, read_refs, write_ref};
-use crate::*;
+use crate::{Arc, Closure, Function, HashMap, Result, Value, Vm, data};
 
 /// The artifact's interned symbol names, shared by its units.
 #[derive(Default)]

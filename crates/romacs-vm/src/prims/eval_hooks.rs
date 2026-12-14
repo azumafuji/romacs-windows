@@ -2,7 +2,7 @@
 //! `run_hook` -> `Frun_hook_with_args (1, &hook)`, and `run-hook-with-args`
 //! (eval.c:2908); both run `run_hook_with_args` (eval.c:3007-3062) with
 //! `funcall_nil`.
-use super::*;
+use super::{Fault, Leaf, Next, Step, Value};
 use super::vars::{default_value, find_symbol_value};
 
 // Tier (PRIMITIVE-DOCTRINE section 3): every hook function is a Lisp call, so

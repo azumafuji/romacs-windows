@@ -1,5 +1,5 @@
 //! GNU sqlite.c: `SQLite` databases and result sets (`prim/leaf/sqlite.rs`).
-use super::*;
+use super::{Fault, Kind, Leaf, Next, Step, Value};
 
 defsubr! { name = "sqlite-open", gnu = "sqlite.c:280", effect = Global,
 fn sqlite_open(cx; optional file: Value, readonly: Value, disable_uri: Value) -> Step {

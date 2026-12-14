@@ -1,5 +1,5 @@
 //! The open display's font host, fontsets and the frame's default face.
-use super::*;
+use super::{Fault, Leaf, Value, data};
 
 impl Leaf<'_> {
     pub(crate) fn set_font_alternative_families(&mut self, raw: Value, names: Vec<Vec<String>>) {

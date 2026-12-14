@@ -10,7 +10,7 @@
 //! (`host::cpu_sampler`), GNU's SIGPROF on `CLOCK_THREAD_CPUTIME_ID` as a
 //! sample of running time; the memory meter is the heap's growth. A collection is GNU's `Automatic GC` frame: the
 //! ticks it takes are the log's GC count.
-use super::*;
+use super::{CALL_PROFILER, Closure, HashMap, Value, Vm, data, hash};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 

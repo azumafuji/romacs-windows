@@ -4,7 +4,7 @@
 //! property vector (font.h `FONT_TYPE_INDEX` ... `FONT_EXTRA_INDEX`), a
 //! font-object followed by its name, full name, file and metrics. On the
 //! initial terminal no font opens, as on GNU's.
-use super::*;
+use super::{Fault, Leaf, Next, Out, Step, Value};
 use crate::display_host::{FontEntity, FontQuery, OpenedFont};
 use crate::prim::leaf::Kind;
 

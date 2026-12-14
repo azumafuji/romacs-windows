@@ -1,4 +1,4 @@
-use super::*;
+use super::{Fault, Kind, Leaf, Value, data};
 use crate::buffer::PropertyEdit;
 
 /// GNU's interval I before the change hooks: the characters-modified count,

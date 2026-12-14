@@ -8,7 +8,7 @@
 //! dispatch to Lisp. Work is bounded, not only output: a cons or vector is
 //! walked within a node budget and cut with `elided', so a circular list
 //! costs what a long one does. Redaction here needs no Lisp policy.
-use super::*;
+use super::{Value, Vm, backtrace};
 use crate::data::Object;
 
 /// The frames kept, innermost first; the rest are counted.

@@ -1,7 +1,7 @@
 //! VM-owned windows. GNU window.c's prepared-size transactions, not Lisp policy.
 //! Pure ID/dimension geometry lives in `romacs_core::window_geometry`; VM-side
 //! responsibilities are split across submodules under `window/`.
-use crate::{data::Object, prim::Fault, *};
+use crate::{data::Object, prim::Fault, HashMap, HashSet, Known, Result, Value, Vm, annotations, coordinates};
 
 #[path = "redisplay.rs"]
 mod redisplay;

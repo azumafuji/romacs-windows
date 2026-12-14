@@ -1,5 +1,5 @@
 //! Packed GNU bool vectors. All temporary storage is owned; leaves cannot collect.
-use super::*;
+use super::{Fault, Leaf, Out, Value};
 use crate::data::BoolVector;
 
 fn wrong_length(cx: &mut Leaf<'_>, a: Value, b: Value, c: Value) -> Fault {

@@ -36,7 +36,7 @@ mod unit;
 #[cfg(test)]
 mod compiled_lisp_tests;
 
-use crate::*;
+use crate::{Arc, BrowserHost, Form, NameSet, Result, TerminalHost, Value, Vm, host};
 pub(crate) use background::{note_idle, start as start_background, stop as stop_background};
 pub use tree::compile_tree;
 pub(crate) use stats::Route;

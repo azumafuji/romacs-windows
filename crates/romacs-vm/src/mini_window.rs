@@ -5,7 +5,7 @@
 //! candidates this way. Other windows do not show overlay strings yet:
 //! their point visibility and scrolling (redisplay.rs) count buffer lines,
 //! not display lines.
-use crate::{data::Object, overlay_order::OverlayEntry, *};
+use crate::{data::Object, overlay_order::OverlayEntry, Result, Value, Vm, coordinates, overlay_order};
 use crate::width_rule::WidthRule;
 use romacs_layout_input::{FaceRun, LineWrap};
 use std::ops::Range;

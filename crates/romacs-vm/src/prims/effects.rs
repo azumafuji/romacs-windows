@@ -1,6 +1,6 @@
 //! Renderer effects (lisp/ui/romacs-effects.el): the properties the renderer
 //! defines, published to Lisp and set from it.
-use super::*;
+use super::Value;
 
 // Set EFFECT's properties, given as keyword and value pairs; an unknown
 // effect or property, or a value of the wrong kind, is an error and

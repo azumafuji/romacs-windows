@@ -1,4 +1,4 @@
-use super::*;
+use super::{Fault, Leaf, Value};
 
 fn extract_float(cx: &Leaf<'_>, value: Value) -> std::result::Result<f64, Fault> {
     if let Some(n) = value.integer_value() {

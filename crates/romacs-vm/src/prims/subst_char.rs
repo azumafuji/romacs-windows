@@ -1,7 +1,7 @@
 //! GNU editfns.c subst-char-in-region: `modify_text`'s bracket from the
 //! first character to change to END, then the rewrite after its hooks,
 //! rescanned as GNU restarts, and one after-change over what changed.
-use super::*;
+use super::{Leaf, Next, Step, Value};
 use super::insdel::fixnum;
 
 // Registers between the steps:

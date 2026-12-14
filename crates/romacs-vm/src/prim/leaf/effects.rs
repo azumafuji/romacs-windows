@@ -1,7 +1,7 @@
 //! Renderer effects (lisp/ui/romacs-effects.el): the properties the renderer
 //! defines, published to Lisp and set from it. The evaluator keeps the
 //! requested snapshot; the open display receives each change.
-use super::*;
+use super::{Fault, Leaf, Value};
 use crate::prim::Out;
 use romacs_display_protocol::{EffectOperation, EffectValue, PropertyKind, schema_for};
 

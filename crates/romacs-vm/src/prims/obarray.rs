@@ -1,5 +1,5 @@
 //! GNU lread.c obarrays, with callback state held in traced T2 registers.
-use super::*;
+use super::{Fault, Leaf, Next, Step, Value};
 
 defsubr! { name = "obarrayp", gnu = "lread.c:5072", effect = Pure,
 fn obarrayp(cx, object: Value) {

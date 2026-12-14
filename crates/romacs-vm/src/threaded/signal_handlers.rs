@@ -1,5 +1,8 @@
 //! Pre-unwind signal search shared by ordinary and reentrant engines.
-use super::*;
+use super::{
+    Code, Control, ControlKind, Engine, Escape, Gc, Orch, Plain, Result, RootFrame, Value, Vm,
+    call_debugger, lend, signal_hook,
+};
 
 #[derive(Clone, romacs_snapshot::Snapshot)]
 pub(crate) enum SignalHandler {

@@ -1,5 +1,5 @@
 //! GNU data.c Ffloatp: exact object-kind predicate.
-use super::*;
+use super::Value;
 use crate::prim::leaf::Kind;
 
 defsubr! { name = "floatp", gnu = "data.c:619", effect = Pure,

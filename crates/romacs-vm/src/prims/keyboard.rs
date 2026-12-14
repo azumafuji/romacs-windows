@@ -14,7 +14,7 @@
 //! first use. This command's keys
 //! (`this-command-keys` and its siblings) are the input stream's. The Rust
 //! half also keeps `recent-keys` recording and `ding`.
-use super::*;
+use super::{Catches, Fault, Guard, Leaf, Next, Protect, Step, Then, Value};
 use crate::known::Known;
 
 /// The Lisp half, evaluated once per VM from the runtime tree, with the

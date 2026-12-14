@@ -21,7 +21,7 @@
 //! (`PIDFD_SIGNAL_PROCESS_GROUP`, Linux 6.9+); a kernel without the flag
 //! signals the leader alone and says so. SIGUSR1 is the interrupt the
 //! engine's safepoints turn into `quit` (`threaded/poll.rs`).
-use super::*;
+use super::{HashMap, Result, Value, Vm};
 use crate::frozen::{Backing, INLINE_LIMIT};
 use std::collections::VecDeque;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};

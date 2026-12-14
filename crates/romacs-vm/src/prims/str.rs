@@ -1,6 +1,6 @@
 //! GNU string leaves. A read takes what it needs of a string in place,
 //! never held across an allocation.
-use super::*;
+use super::{Fault, Leaf, Next, Out, Step, Value};
 use crate::lstring::{char_string, BYTE8_OFFSET, MAX_CHAR};
 use crate::prim::leaf::Kind;
 use std::result::Result;

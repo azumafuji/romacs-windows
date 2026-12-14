@@ -9,7 +9,7 @@ use crate::{
     coordinates::{ByteOffset, CharOffset},
     data::Object,
     overlay_order::SortItem,
-    *,
+    Primitive, Result, Value, Vm, annotations,
 };
 use romacs_store::Bias;
 
@@ -913,13 +913,13 @@ impl Vm {
     }
 
     pub(super) fn annotation_primitive(&mut self, p: Primitive, start: usize, n: usize) -> Result<Value> {
-        use Primitive::*;
-        if p == GetCharProperty {
+        use Primitive as Op;
+        if p == Op::GetCharProperty {
             if !(2..=3).contains(&n) { return Err("wrong primitive arity".into()); }
             let object = if n == 3 { self.mutator.stack[start + 2] } else { Value::NIL };
             return self.get_char_property_values(self.mutator.stack[start], self.mutator.stack[start + 1], object);
         }
-        if (p as usize) < MakeMarker as usize {
+        if (p as usize) < Op::MakeMarker as usize {
             return self.text_annotation_primitive(p, start, n);
         }
         if !annotation_arity(p, n) { return Err("wrong primitive arity".into()); }
@@ -933,21 +933,21 @@ impl Vm {
         let args = variable.as_deref().unwrap_or(&fixed[..n.min(5)]);
         let x = args.first().copied().unwrap_or(Value::NIL);
         match p {
-            InsertBeforeMarkers => self.insert_before_markers_primitive(args),
-            MakeOverlay => self.make_overlay_primitive(args),
-            MoveOverlay => self.move_overlay_primitive(x, args),
-            DeleteOverlay => self.delete_overlay_object(x).map(|()| Value::NIL),
-            OverlayStart | OverlayEnd => self.overlay_position_value(p, x),
-            OverlayGet => self.overlay_get(x, args[1]),
-            OverlayPut => self.overlay_put_primitive(x, args),
-            RemoveOverlays => self.remove_overlays_primitive(args),
-            OverlaysAt | OverlaysIn | NextOverlayChange => self.query_overlays_primitive(p, args),
+            Op::InsertBeforeMarkers => self.insert_before_markers_primitive(args),
+            Op::MakeOverlay => self.make_overlay_primitive(args),
+            Op::MoveOverlay => self.move_overlay_primitive(x, args),
+            Op::DeleteOverlay => self.delete_overlay_object(x).map(|()| Value::NIL),
+            Op::OverlayStart | Op::OverlayEnd => self.overlay_position_value(p, x),
+            Op::OverlayGet => self.overlay_get(x, args[1]),
+            Op::OverlayPut => self.overlay_put_primitive(x, args),
+            Op::RemoveOverlays => self.remove_overlays_primitive(args),
+            Op::OverlaysAt | Op::OverlaysIn | Op::NextOverlayChange => self.query_overlays_primitive(p, args),
             _ => self.marker_primitive(p, x, args),
         }
     }
 
     fn marker_primitive(&mut self, p: Primitive, x: Value, args: &[Value]) -> Result<Value> {
-        use Primitive::*;
+        use Primitive::{CopyMarker, MakeMarker, MarkerBuffer, MarkerInsertionType, MarkerPosition, SetMarker, SetMarkerInsertionType};
         let n = args.len();
         match p {
             MakeMarker => Ok(self.allocate_object(Object::Marker(Box::new(Marker {
@@ -1100,7 +1100,7 @@ impl Vm {
     }
 
     fn query_overlays_primitive(&mut self, p: Primitive, args: &[Value]) -> Result<Value> {
-        use Primitive::*;
+        use Primitive::{NextOverlayChange, OverlaysAt, OverlaysIn};
         let buffer = self.current_annotation_buffer()?;
         let (a, b) = if p == OverlaysIn {
             let Some((beg, end)) = self.overlays_in_bounds(buffer, args[0], args[1])? else { return Ok(Value::NIL); };
@@ -1208,20 +1208,20 @@ impl Vm {
 }
 
 fn annotation_arity(p: Primitive, n: usize) -> bool {
-    use Primitive::*;
+    use Primitive as Op;
     match p {
-        MakeMarker => n == 0,
-        SetMarker => (2..=3).contains(&n),
-        MoveOverlay => (3..=4).contains(&n),
-        CopyMarker => n <= 2,
-        MarkerPosition | MarkerBuffer | MarkerInsertionType | DeleteOverlay | OverlayStart
-        | OverlayEnd | NextOverlayChange => n == 1,
-        OverlaysAt => (1..=2).contains(&n),
-        SetMarkerInsertionType | OverlayGet | OverlaysIn => n == 2,
-        OverlayPut => n == 3,
-        MakeOverlay => (2..=5).contains(&n),
-        RemoveOverlays => n <= 4,
-        InsertBeforeMarkers => true,
+        Op::MakeMarker => n == 0,
+        Op::SetMarker => (2..=3).contains(&n),
+        Op::MoveOverlay => (3..=4).contains(&n),
+        Op::CopyMarker => n <= 2,
+        Op::MarkerPosition | Op::MarkerBuffer | Op::MarkerInsertionType | Op::DeleteOverlay | Op::OverlayStart
+        | Op::OverlayEnd | Op::NextOverlayChange => n == 1,
+        Op::OverlaysAt => (1..=2).contains(&n),
+        Op::SetMarkerInsertionType | Op::OverlayGet | Op::OverlaysIn => n == 2,
+        Op::OverlayPut => n == 3,
+        Op::MakeOverlay => (2..=5).contains(&n),
+        Op::RemoveOverlays => n <= 4,
+        Op::InsertBeforeMarkers => true,
         _ => false,
     }
 }

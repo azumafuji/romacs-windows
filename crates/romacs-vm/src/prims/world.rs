@@ -1,5 +1,5 @@
 //! World builds (DESIGN-M1 §3): the startup function's extent.
-use super::*;
+use super::Value;
 
 // Romacs-only. romacs-loadup-bootstrap.el wraps the startup steps of GNU's
 // `command-line' in (romacs--startup-phase t) ... (romacs--startup-phase nil):

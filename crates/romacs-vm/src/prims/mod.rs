@@ -5,7 +5,10 @@
 //! from a raw pointer, and build.rs rejects global and thread-local storage
 //! here, so no Value can outlive its call in a place the collector cannot see.
 #![forbid(unsafe_code)]
-use super::*;
+use super::{
+    Catches, Effect, Fault, Guard, HashSet, Integer, Kind, Known, Leaf, Next, Out, Protect, Step,
+    Then, Value, Vm, data, leaf,
+};
 include!(concat!(env!("OUT_DIR"), "/prims_mods.rs"));
 
 /// A fixnum for a primitive result or a saved continuation register.

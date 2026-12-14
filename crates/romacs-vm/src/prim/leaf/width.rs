@@ -1,7 +1,7 @@
 //! character.c's column widths: `CHARACTER_WIDTH` (buffer.h) over
 //! `char-width-table`, `tab-width` and `ctl-arrow`, and `char_width`'s
 //! display-table glyph sum.
-use super::*;
+use super::{Fault, Leaf, Value};
 
 /// Characters between two polls.
 const POLL: usize = super::quit_poll::POLL_STEPS as usize;

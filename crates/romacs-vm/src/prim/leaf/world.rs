@@ -1,5 +1,5 @@
 //! World builds: the startup phase (`crate::world`).
-use super::*;
+use super::{Fault, Leaf, Value};
 
 impl Leaf<'_> {
     pub(crate) fn startup_phase(&mut self, on: bool) {

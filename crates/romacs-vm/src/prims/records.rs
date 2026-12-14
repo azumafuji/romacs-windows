@@ -1,5 +1,5 @@
 //! GNU alloc.c records are distinct vectorlikes; their first slot is the type.
-use super::*;
+use super::{Fault, Leaf, Value, leaf};
 
 defsubr! { name = "record", gnu = "alloc.c:3516", effect = Pure,
 fn record(cx, tag: Value; rest slots) {

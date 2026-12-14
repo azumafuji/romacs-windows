@@ -1,5 +1,5 @@
 //! GNU numeric identity exposed through the existing equality substrate.
-use super::*;
+use super::Value;
 
 defsubr! { name = "eql", gnu = "fns.c:2800", effect = Pure,
 fn eql(cx, first: Value, second: Value) {

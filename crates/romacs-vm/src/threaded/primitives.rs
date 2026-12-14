@@ -60,60 +60,60 @@ pub(super) fn read_body<'x, 'b>(mut m: Orch<'_, 'b, '_>, mut gc: Gc<'_, 'b>, rea
 // Resolve the ordinary primitive family once per call site. Each cached call
 // enters its Rust kernel directly instead of walking Vm::primitive's chain.
 pub(crate) fn primitive_target(p: Primitive) -> Kernel {
-    use Primitive::*;
+    use Primitive as Op;
     match p {
-        ClosureMetadata | ClosureDocument | MakeInterpretedClosure => Vm::interpreted_closure_primitive,
+        Op::ClosureMetadata | Op::ClosureDocument | Op::MakeInterpretedClosure => Vm::interpreted_closure_primitive,
         // Their own entry, which raises a poll's escape (`primitive_value`).
-        DeepEqual => |vm, p, start, n| vm.inside_quit_scope(|vm| vm.eval_data_primitive(p, start, n)),
+        Op::DeepEqual => |vm, p, start, n| vm.inside_quit_scope(|vm| vm.eval_data_primitive(p, start, n)),
         // Granting their quit scope at their first chunk boundary
         // (`Vm::kernel_poll`), as Nreverse below.
-        Append => |vm, _, start, n| vm.append_values::<true>(start, n),
-        Min => |vm, _, start, n| vm.min_max::<true>(start, n, std::cmp::Ordering::Less),
-        Max => |vm, _, start, n| vm.min_max::<true>(start, n, std::cmp::Ordering::Greater),
-        TempBuffer | GetBuffer | SwitchToBuffer | EmacsLispMode | MenuBarMode
-        | ForceModeLineUpdate | LocateLibrary | Daemonp | DaemonInitialized => {
+        Op::Append => |vm, _, start, n| vm.append_values::<true>(start, n),
+        Op::Min => |vm, _, start, n| vm.min_max::<true>(start, n, std::cmp::Ordering::Less),
+        Op::Max => |vm, _, start, n| vm.min_max::<true>(start, n, std::cmp::Ordering::Greater),
+        Op::TempBuffer | Op::GetBuffer | Op::SwitchToBuffer | Op::EmacsLispMode | Op::MenuBarMode
+        | Op::ForceModeLineUpdate | Op::LocateLibrary | Op::Daemonp | Op::DaemonInitialized => {
             Vm::eval_buffer_primitive
         }
-        p if (p as usize) >= SymbolValue as usize => Vm::variable_primitive,
-        MakeObsolete | MakeObsoleteVariable | SetAdvertisedCallingConvention => {
+        p if (p as usize) >= Op::SymbolValue as usize => Vm::variable_primitive,
+        Op::MakeObsolete | Op::MakeObsoleteVariable | Op::SetAdvertisedCallingConvention => {
             Vm::metadata_primitive
         }
-        Fset => Vm::bootstrap_primitive,
-        Consp | CarSafe | Symbolp | Integerp | Fixnump | Bignump => Vm::surface_primitive,
+        Op::Fset => Vm::bootstrap_primitive,
+        Op::Consp | Op::CarSafe | Op::Symbolp | Op::Integerp | Op::Fixnump | Op::Bignump => Vm::surface_primitive,
         // Never invoked: `primitive_value` routes these through their signal adapter.
         p if hash::is_hash_primitive(p) => Vm::hash_primitive_result,
         p if regexp::is_regexp_primitive(p) => Vm::regexp_primitive_result,
-        p if (p as usize) >= DefineKey as usize => Vm::keymap_primitive,
-        p if (p as usize) >= DisplayDefineFace as usize => Vm::display_primitive,
-        Add => Vm::add_primitive,
-        Sub | Mul | Div | Abs | Less | Equal | Inc | Dec => Vm::numeric_primitive,
-        Vector | Aref | Aset => Vm::data_primitive,
+        p if (p as usize) >= Op::DefineKey as usize => Vm::keymap_primitive,
+        p if (p as usize) >= Op::DisplayDefineFace as usize => Vm::display_primitive,
+        Op::Add => Vm::add_primitive,
+        Op::Sub | Op::Mul | Op::Div | Op::Abs | Op::Less | Op::Equal | Op::Inc | Op::Dec => Vm::numeric_primitive,
+        Op::Vector | Op::Aref | Op::Aset => Vm::data_primitive,
         // A list's copy grants its quit scope at its first chunk boundary
         // (`Vm::kernel_poll`), as Nreverse below; nothing else here polls.
-        CopySequence => |vm, p, start, n| if n == 1 && vm.mutator.stack[start].tag() == 3 { vm.copy_list::<true>(vm.mutator.stack[start]) } else { vm.data_primitive(p, start, n) },
+        Op::CopySequence => |vm, p, start, n| if n == 1 && vm.mutator.stack[start].tag() == 3 { vm.copy_list::<true>(vm.mutator.stack[start]) } else { vm.data_primitive(p, start, n) },
         // Its own entry, granting its quit scope at its first chunk
         // boundary (`Vm::kernel_poll`): a shorter call never enters one.
-        Nreverse => |vm, _, start, n| if n == 1 { vm.core_nreverse::<true>(vm.mutator.stack[start]) } else { Err("wrong primitive arity".into()) },
-        EncodeUtf8 => |vm, _, start, n| if n == 1 { vm.string_as_unibyte::<true>(vm.mutator.stack[start]) } else { Err("wrong primitive arity".into()) },
-        CacheStats | CacheClear | CacheEntries => |vm, p, _, n| vm.cache_primitive(p, n),
-        ProcessLines => |vm, _, start, n| vm.process_lines(start, n),
-        Format => |vm, _, start, n| vm.inside_quit_scope(|vm| vm.format_polled(start, n)),
+        Op::Nreverse => |vm, _, start, n| if n == 1 { vm.core_nreverse::<true>(vm.mutator.stack[start]) } else { Err("wrong primitive arity".into()) },
+        Op::EncodeUtf8 => |vm, _, start, n| if n == 1 { vm.string_as_unibyte::<true>(vm.mutator.stack[start]) } else { Err("wrong primitive arity".into()) },
+        Op::CacheStats | Op::CacheClear | Op::CacheEntries => |vm, p, _, n| vm.cache_primitive(p, n),
+        Op::ProcessLines => |vm, _, start, n| vm.process_lines(start, n),
+        Op::Format => |vm, _, start, n| vm.inside_quit_scope(|vm| vm.format_polled(start, n)),
         // Traversal and Message retain their ordinary arity/error adapter.
-        Car | Cdr | Null | Eq | Memq | Assq | Nth | Setcar | Setcdr => {
+        Op::Car | Op::Cdr | Op::Null | Op::Eq | Op::Memq | Op::Assq | Op::Nth | Op::Setcar | Op::Setcdr => {
             Vm::traversal_primitive
         }
-        Message => Vm::primitive,
+        Op::Message => Vm::primitive,
         // The other loader primitives never come here: the engine lends them
         // (`loader_body`). These two run no Lisp.
-        Provide | Featurep => feature_call,
-        Load | Require | Eval | Macroexpand | AutoloadDoLoad | ReadHostEvent | FormatModeLine | EvalToplevel => |_, _, _, _| {
+        Op::Provide | Op::Featurep => feature_call,
+        Op::Load | Op::Require | Op::Eval | Op::Macroexpand | Op::AutoloadDoLoad | Op::ReadHostEvent | Op::FormatModeLine | Op::EvalToplevel => |_, _, _, _| {
             Err("a loader primitive is lent from its engine (`loader_body`), never called here".into())
         },
-        Get | Put | RawPropertiesAt | GetCharProperty | BufferSubstring
-        | InsertInherit | KillNew | CurrentKill | YankPart | YankFinalize | YankPropertyRun
-        | YankFontLockFace | YankCategory | GetProperty => Vm::annotation_primitive,
-        p if (List as usize..=Memq as usize).contains(&(p as usize)) => Vm::bootstrap_primitive,
-        p if (p as usize) >= Insert as usize => Vm::buffer_primitive,
+        Op::Get | Op::Put | Op::RawPropertiesAt | Op::GetCharProperty | Op::BufferSubstring
+        | Op::InsertInherit | Op::KillNew | Op::CurrentKill | Op::YankPart | Op::YankFinalize | Op::YankPropertyRun
+        | Op::YankFontLockFace | Op::YankCategory | Op::GetProperty => Vm::annotation_primitive,
+        p if (Op::List as usize..=Op::Memq as usize).contains(&(p as usize)) => Vm::bootstrap_primitive,
+        p if (p as usize) >= Op::Insert as usize => Vm::buffer_primitive,
         _ => Vm::primitive,
     }
 }

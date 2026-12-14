@@ -1,5 +1,5 @@
 //! GNU src/timefns.c timestamp encoding; no floating-point conversion.
-use super::*;
+use super::{Fault, Kind, Leaf, Out, Value};
 
 /// Nanoseconds since the epoch on the host clock, negative before it: every
 /// nanosecond kept, the magnitude of a reading before the epoch included.

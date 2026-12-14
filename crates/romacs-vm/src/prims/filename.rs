@@ -1,6 +1,6 @@
 //! GNU dired.c:379 and fileio.c:2046, C-owned filename operations.
 //! Lisp file-name handlers and substitute-env-in-file-name stay Lisp-owned.
-use super::*;
+use super::{Fault, Kind, Leaf, Next, Step, Value};
 use super::file_error::io_fault;
 use crate::prim::leaf::Span;
 

@@ -1,5 +1,5 @@
 //! Isolates from a leaf (`crate::isolate`).
-use super::*;
+use super::{Fault, Leaf, Out, Value, natural_number};
 use crate::prim::{Next, Step};
 use std::time::Duration;
 

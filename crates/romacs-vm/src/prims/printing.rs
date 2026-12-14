@@ -1,5 +1,5 @@
 //! GNU print.c output entry points; callbacks cross the traced T2 boundary.
-use super::*;
+use super::{Fault, Leaf, Next, Out, Step, Then, Value, leaf};
 use std::io::Write;
 
 // Each print first answers its unreadable objects (`answered'), then prints

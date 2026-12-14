@@ -1,6 +1,6 @@
 //! GNU get-file-buffer is expanded-name equality, NOT inode equality.
 //! The GUI's stronger visit lookup is deliberately separately named.
-use super::*;
+use super::{Fault, Leaf, Next, Step, Value};
 use super::fileio::find_file_name_handler;
 
 defsubr! { name = "get-file-buffer", gnu = "buffer.c:493", effect = Global,

@@ -1,5 +1,5 @@
 //! Frame and INITIAL-terminal primitives; no TTY backend is implied.
-use super::*; use crate::frame::ChildGeometry;
+use super::{Fault, HashSet, Leaf, Next, Out, Step, Value, leaf}; use crate::frame::ChildGeometry;
 
 defsubr! { name = "framep", gnu = "frame.c:286", effect = Reads,
 fn framep(cx, object: Value) { Ok(cx.windows().frame_p(object)) }}

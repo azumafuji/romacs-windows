@@ -1,4 +1,4 @@
-use super::*;
+use super::{Kind, Leaf, Next, Out, Step, Value};
 use crate::prim::Fault;
 defsubr! { name = "generate-new-buffer-name", gnu = "buffer.c:1252", effect = Reads,
 fn generate_new_buffer_name(cx, name: Value; optional ignore: Value) {

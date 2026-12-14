@@ -8,7 +8,7 @@
 //!
 //! The checks run in GNU's order, and the order is observable: BASE's value is
 //! copied from NEW *before* the let-binding check can still refuse.
-use super::*;
+use super::{Leaf, Value};
 use crate::prim::Fault;
 use crate::prim::leaf::Kind;
 

@@ -1,6 +1,6 @@
 //! GNU inotify.c's system calls (`prim/leaf/inotify.rs`), under the
 //! `inotify-*` functions and the event dispatch of lisp/vm/inotify.el.
-use super::*;
+use super::{Fault, Integer, Value};
 
 // (romacs--inotify-add-watch FILE MASK): FILE's watch descriptor, an
 // integer, for the inotify MASK.

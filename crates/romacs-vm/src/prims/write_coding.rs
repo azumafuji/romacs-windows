@@ -7,7 +7,7 @@
 //! the define form of a lazily defined coding system (`CHECK_CODING_SYSTEM` ->
 //! `Fcheck_coding_system`). Each is a `Step::Call`; the choice so far waits in
 //! the registers below and the walk resumes at its recorded stage.
-use super::*;
+use super::{Fault, Kind, Leaf, Next, Step, Value};
 use super::fileio::write_chosen;
 
 // Registers: write-region's arguments as GNU passes them on (START and END

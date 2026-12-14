@@ -1,6 +1,6 @@
 //! UTF-8/Latin-1 source loading. Feature state lives in the Lisp `features`
 //! variable, not a shadow Rust set. Unsupported coding/compiled files fail closed.
-use super::*;
+use super::{Arc, Form, Known, LocalSpecials, NameSet, Primitive, Result, Value, Vm, data, eval_depth, forwarded, hash, prim, threaded};
 use crate::brand::{Gc, Mx};
 use crate::gc::RootFrame;
 use std::path::{Path, PathBuf};

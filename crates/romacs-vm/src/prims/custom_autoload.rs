@@ -1,6 +1,6 @@
 //! Native Custom declaration metadata, without loading the GNU Custom UI,
 //! and the walk of a theme's settings.
-use super::*;
+use super::{Fault, Leaf, Out, Step, Value};
 
 defsubr! { name = "custom-autoload", gnu = "custom.el:681", effect = MutatesArgs,
 fn custom_autoload(cx, symbol: Value, load: Value; optional noset: Value) {

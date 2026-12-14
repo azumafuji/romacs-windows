@@ -3,7 +3,7 @@
 //! `&rest` entry. GNU's DOC has no record of them, so each docstring is the
 //! comment above it (subr.el's text). `ignore` is a command (intspec.rs
 //! `subr_intspec`); subr.el keeps their declarations.
-use super::*;
+use super::Value;
 
 // Ignore ARGUMENTS, do nothing, and return nil.
 // This function accepts any number of arguments in ARGUMENTS.

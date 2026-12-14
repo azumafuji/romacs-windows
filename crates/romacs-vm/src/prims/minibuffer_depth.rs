@@ -1,4 +1,4 @@
-use super::*;
+use super::Value;
 
 defsubr! { name = "minibuffer-depth", gnu = "minibuf.c:2241", effect = Reads,
 fn minibuffer_depth(cx) {

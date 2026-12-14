@@ -8,7 +8,7 @@
 //! `eval` the first time a change needs it, as minibuf.rs installs its own:
 //! a bare `Vm::new()` stays bare. Its `romacs--before-change` and
 //! `romacs--after-change` bridge the changes not yet on the native entries.
-use super::*;
+use super::{Fault, Kind, Leaf, Next, Step, Then, Value};
 use crate::known::Known;
 use super::change::{self, Entered, Resume};
 

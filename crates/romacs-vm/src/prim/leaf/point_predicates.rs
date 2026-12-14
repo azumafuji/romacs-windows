@@ -1,5 +1,5 @@
 //! Owned scalar snapshot; no buffer borrow escapes this non-collecting leaf.
-use super::*;
+use super::{Fault, Leaf, Value, data};
 use crate::coordinates::CharOffset;
 use std::ops::Range;
 

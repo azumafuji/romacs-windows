@@ -1,4 +1,4 @@
-use super::*;
+use super::{Fault, Kind, Leaf, Value, char_table, data};
 impl Leaf<'_> {
     fn unicode_property_table(&self, table: Value) -> Option<&crate::char_table::CharTable> {
         let data::Object::CharTable(table) = self.vm.object_if(table)? else {

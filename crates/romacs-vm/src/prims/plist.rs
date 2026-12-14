@@ -1,6 +1,6 @@
 //! GNU fns.c property-list mutation. Symbol `put` additionally owns its
 //! symbol slot and image-copy policy; here the caller's cons identity is kept.
-use super::*;
+use super::{Fault, Leaf, Next, Step, Value};
 use super::fns_equal::for_each_tail_step;
 
 defsubr! { name = "plist-put", gnu = "fns.c:2667", effect = Global,
