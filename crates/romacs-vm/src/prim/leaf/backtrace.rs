@@ -46,7 +46,7 @@ impl Leaf<'_> {
         let entry = self.vm.backtrace_frame_index(nframes, base)?
             .ok_or_else(|| Fault::Error("Activation frame not found!".into()))?;
         let span = self.vm.backtrace_unrewind(entry).map_err(Fault::Error)?;
-        let span = span.map(|n| Value::integer(n as i64).expect("backtrace span"));
+        let span = span.map(|n| Value::integer(n).expect("backtrace span"));
         Ok(self.vm.list_value(&span))
     }
     pub(crate) fn backtrace_rewind(&mut self, span: Value) -> super::super::Out {

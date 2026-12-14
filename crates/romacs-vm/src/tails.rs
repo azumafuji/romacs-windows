@@ -77,7 +77,7 @@ impl Vm {
     ) -> Option<Fault> {
         use Primitive::{Append, Length, Member, Memq, Nreverse};
         if error == "wrong primitive arity" && reports_subr_arity(p) {
-            return Some(Fault::WrongNumberOfArguments(p.value(), Value::integer(argc as i64).ok()?));
+            return Some(Fault::WrongNumberOfArguments(p.value(), Value::integer(argc).ok()?));
         }
         let arg = |i: usize| if i < argc { self.mutator.stack[start + i] } else { Value::NIL };
         match p {

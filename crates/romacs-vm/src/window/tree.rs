@@ -345,7 +345,7 @@ impl Vm {
             node.new_pixel = old_size;
             node.normal_lines = w.normal_lines;
             node.normal_cols = w.normal_cols;
-            node.new_total = Value::integer(i64::from(old_size / unit))?;
+            node.new_total = Value::integer(old_size / unit)?;
             node.new_normal = if horizontal { w.normal_cols } else { w.normal_lines };
         }
         // replace_window (window.c:2571-2574, SETFLAG true) hands OLD's

@@ -112,9 +112,9 @@ impl Vm {
             Primitive::WindowChild => Ok(self.window(v)?.children.first().copied().unwrap_or(Value::NIL)),
             Primitive::WindowNextSibling | Primitive::WindowPrevSibling => self.prim_window_sibling(v, p == Primitive::WindowNextSibling),
             Primitive::SetWindowNewPixel => self.prim_set_window_new_pixel(v, b, c != Value::NIL),
-            Primitive::WindowNewPixel => Value::integer(i64::from(self.window(v)?.new_pixel)),
-            Primitive::WindowPixelHeight => Value::integer(i64::from(self.window(v)?.height)),
-            Primitive::WindowPixelWidth => Value::integer(i64::from(self.window(v)?.width)),
+            Primitive::WindowNewPixel => Value::integer(self.window(v)?.new_pixel),
+            Primitive::WindowPixelHeight => Value::integer(self.window(v)?.height),
+            Primitive::WindowPixelWidth => Value::integer(self.window(v)?.width),
             Primitive::WindowTotalHeight | Primitive::WindowTotalWidth => self.prim_window_total_size(v, b, p == Primitive::WindowTotalHeight),
             Primitive::WindowParameter => Ok(self.window(v)?.parameters.iter().find(|(k, _)| *k == b).map_or(Value::NIL, |(_, v)| *v)),
             Primitive::SetWindowParameter => self.prim_set_window_parameter(v, b, c),
@@ -159,7 +159,7 @@ impl Vm {
         let pixels = window_geometry::compute_new_pixel(current, delta.as_integer()?, add)
             .ok_or("new pixel size out of range")?;
         self.window_mut(v)?.new_pixel = pixels;
-        Value::integer(i64::from(pixels))
+        Value::integer(pixels)
     }
 
     fn prim_window_total_size(&mut self, v: Value, round: Value, height: bool) -> Result<Value> {
@@ -192,8 +192,8 @@ impl Vm {
 
     fn prim_window_margins(&mut self, v: Value) -> Result<Value> {
         let (left, right) = { let w = self.window(v)?; (w.left_margin, w.right_margin) };
-        let l = if left == 0 { Value::NIL } else { Value::integer(i64::from(left))? };
-        let r = if right == 0 { Value::NIL } else { Value::integer(i64::from(right))? };
+        let l = if left == 0 { Value::NIL } else { Value::integer(left)? };
+        let r = if right == 0 { Value::NIL } else { Value::integer(right)? };
         Ok(self.alloc_cons(l, r))
     }
 

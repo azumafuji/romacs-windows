@@ -236,7 +236,7 @@ fn eol_of(cx: &mut Leaf<'_>, spec: Value) -> std::result::Result<Value, Fault> {
 /// The subsidiary of SPEC's EOL vector for EOL `unix`, `dos` or `mac`.
 fn subsidiary(cx: &mut Leaf<'_>, eols: Value, eol: Value) -> std::result::Result<Option<Value>, Fault> {
     let index = ["unix", "dos", "mac"].iter().position(|name| eol == cx.intern(name));
-    index.map(|i| cx.vector_get(eols, Value::integer(i as i64).unwrap())).transpose()
+    index.map(|i| cx.vector_get(eols, Value::integer(i).unwrap())).transpose()
 }
 
 /// `Qraw_text`. Bootstrap regime: before mule-conf.el defines `raw-text`, the

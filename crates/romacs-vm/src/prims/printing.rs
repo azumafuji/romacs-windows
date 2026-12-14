@@ -81,7 +81,7 @@ fn write_char(cx, character: Value; optional stream: Value) -> Next {
     let number = character.integer_value().ok_or_else(|| Fault::Wrong("fixnump", character))?;
     let stream = destination(cx, stream)?;
     if stream != Value::TRUE && !matches!(cx.kind(stream), leaf::Kind::Buffer | leaf::Kind::ByteBuffer | leaf::Kind::Marker) {
-        return Ok(Step::Call { f: stream, args: vec![Value::integer(i64::from(number as u32)).unwrap()], then: written, saved: vec![character] });
+        return Ok(Step::Call { f: stream, args: vec![Value::integer(number as u32).unwrap()], then: written, saved: vec![character] });
     }
     let code = u32::try_from(number).ok().filter(|&c| c <= crate::lstring::MAX_CHAR)
         .ok_or_else(|| Fault::Error("write-char outside the supported character range".into()))?;
@@ -163,8 +163,8 @@ fn next_char(cx: &mut Leaf<'_>, mut saved: Vec<Value>) -> Next {
     match cx.string_char_at(saved[1], at) {
         None => Ok(Step::Done(saved[0])),
         Some((code, width)) => {
-            saved[3] = Value::integer((at + width) as i64).unwrap();
-            Ok(Step::Call { f: saved[2], args: vec![Value::integer(i64::from(code)).unwrap()], then: emitted, saved })
+            saved[3] = Value::integer(at + width).unwrap();
+            Ok(Step::Call { f: saved[2], args: vec![Value::integer(code).unwrap()], then: emitted, saved })
         }
     }
 }
@@ -218,7 +218,7 @@ fn external_debugging_output(cx, character: Value) -> Next {
         if cx.kind(glyphs) == leaf::Kind::Vector {
             chars.clear();
             for i in 0..cx.vector_len(glyphs)? {
-                let glyph = cx.vector_get(glyphs, Value::integer(i as i64).unwrap())?;
+                let glyph = cx.vector_get(glyphs, Value::integer(i).unwrap())?;
                 if let Some(c) = glyph.integer_value().filter(|&c| (0..=i64::from(crate::lstring::MAX_CHAR)).contains(&c)) { chars.push(c as u32); }
             }
         }

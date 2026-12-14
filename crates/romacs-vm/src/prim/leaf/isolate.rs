@@ -72,7 +72,7 @@ impl Leaf<'_> {
 
     pub(crate) fn isolate_reap(&mut self, id: u64) -> Out {
         match self.vm.isolate_reap(id).map_err(Fault::Error)? {
-            Some(crate::isolate::Exit::Status(status)) => Value::integer(i64::from(status)).map_err(Fault::Error),
+            Some(crate::isolate::Exit::Status(status)) => Value::integer(status).map_err(Fault::Error),
             // Dead, its status known to its zygote alone.
             Some(crate::isolate::Exit::Unknown) => Ok(Value::TRUE),
             None => Ok(Value::NIL),
@@ -84,7 +84,7 @@ impl Leaf<'_> {
     }
 
     pub(crate) fn isolate_children(&mut self, id: u64) -> Out {
-        let pids: Vec<Value> = self.vm.isolate_children(id).into_iter().map(|p| Value::integer(i64::from(p)).expect("pid fits")).collect();
+        let pids: Vec<Value> = self.vm.isolate_children(id).into_iter().map(|p| Value::integer(p).expect("pid fits")).collect();
         Ok(self.vm.list_value(&pids))
     }
 
@@ -95,7 +95,7 @@ impl Leaf<'_> {
     }
 
     pub(crate) fn isolate_pid(&mut self, id: u64) -> Out {
-        Ok(self.vm.isolate_pid(id).map_or(Value::NIL, |p| Value::integer(i64::from(p)).expect("pid fits")))
+        Ok(self.vm.isolate_pid(id).map_or(Value::NIL, |p| Value::integer(p).expect("pid fits")))
     }
 
     pub(crate) fn isolate_frames(&self, id: u64) -> usize {
@@ -154,7 +154,7 @@ impl Leaf<'_> {
 
     pub(crate) fn isolate_fork(&mut self, generation: u64) -> Out {
         match self.vm.isolate_fork(generation).map_err(Fault::Error)? {
-            Some(pid) => Value::integer(i64::from(pid)).map_err(Fault::Error),
+            Some(pid) => Value::integer(pid).map_err(Fault::Error),
             None => Ok(Value::NIL),
         }
     }
@@ -204,7 +204,7 @@ impl Leaf<'_> {
 
     pub(crate) fn isolate_affinity(&mut self, tid: i32) -> Out {
         let Some((count, digest)) = crate::host::thread_affinity(tid) else { return Ok(Value::NIL) };
-        let count = Value::integer(i64::from(count)).map_err(Fault::Error)?;
+        let count = Value::integer(count).map_err(Fault::Error)?;
         // A fixnum: the digest's top bits dropped.
         let digest = Value::integer((digest >> 3).cast_signed()).map_err(Fault::Error)?;
         Ok(self.vm.keymap_cons(count, digest))

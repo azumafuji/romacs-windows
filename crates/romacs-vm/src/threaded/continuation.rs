@@ -255,7 +255,7 @@ fn reserve_activation(e: &mut Engine<'_>, pc: Pc<'_>, bound: usize, width: usize
 
 fn write_activation(e: &mut Engine<'_>, offset: usize, target: Value, index: usize, f: Value, saved: Vec<Value>, args: Vec<Value>) {
     let width = K_SAVED + saved.len() + args.len();
-    let count = |n: usize| Value::integer(n as i64).expect("register count");
+    let count = |n: usize| Value::integer(n).expect("register count");
     let header = [Value::NIL, count(index), f, count(saved.len()), count(args.len()), target];
     e.vm.mutator.stack[offset..offset + K_SAVED].copy_from_slice(&header);
     e.vm.mutator.stack[offset + K_SAVED..offset + K_SAVED + saved.len()].copy_from_slice(&saved);

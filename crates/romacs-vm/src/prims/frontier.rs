@@ -16,7 +16,7 @@ use crate::gc::MEMORY_FULL;
 /// between parts. Stopped, the poll quits, or, nothing to quit for after
 /// all, the codes are taken again unpolled: nothing is made from them yet.
 fn string_codes(cx: &mut Leaf<'_>, string: Value) -> Result<Vec<Value>, Fault> {
-    let code = |c: u32| Value::integer(i64::from(c)).map_err(Fault::Error);
+    let code = |c: u32| Value::integer(c).map_err(Fault::Error);
     let stop = cx.native_stop();
     let (mut codes, mut stopped) = (Vec::new(), false);
     for part in cx.string_view_from(string, 0)?.char_parts(crate::quit::KERNEL_CHUNK) {
@@ -86,7 +86,7 @@ fn propertize(cx, string: Value; rest properties) {
     let nargs = 1 + properties.len();
     if nargs.is_multiple_of(2) {
         let name = cx.intern("propertize");
-        return Err(Fault::WrongNumberOfArguments(name, Value::integer(nargs as i64).unwrap()));
+        return Err(Fault::WrongNumberOfArguments(name, Value::integer(nargs).unwrap()));
     }
     cx.string_view(string)?;
     // properties = (PN VN ... P1 V1); add_properties walks that list, so

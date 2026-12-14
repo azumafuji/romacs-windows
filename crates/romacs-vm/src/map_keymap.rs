@@ -269,7 +269,7 @@ impl Chartab {
     }
     fn sync_range(&self, cx: &mut Leaf<'_>) {
         if let Some(range) = self.range {
-            cx.setcar(range, Value::integer(self.from as i64).unwrap())
+            cx.setcar(range, Value::integer(self.from).unwrap())
                 .unwrap_or_else(|_| unreachable!("live traversal range"));
             cx.setcdr(range, Value::integer(self.to).unwrap())
                 .unwrap_or_else(|_| unreachable!("live traversal range"));
@@ -312,7 +312,7 @@ impl Chartab {
     }
 }
 fn key(cx: &mut Leaf<'_>, from: usize, to: i64) -> Value {
-    let from = Value::integer(from as i64).unwrap();
+    let from = Value::integer(from).unwrap();
     let to = Value::integer(to).unwrap();
     if from == to { from } else { cx.cons(from, to) }
 }
@@ -524,7 +524,7 @@ impl Cursor {
                         index: index + 1,
                         len,
                     });
-                    let k = Value::integer(index as i64).unwrap();
+                    let k = Value::integer(index).unwrap();
                     return Ok(Advance::Binding(k, cx.vector_get(vector, k)?));
                 }
                 MapFrame::Table { tail, mut table } => {

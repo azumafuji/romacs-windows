@@ -69,13 +69,13 @@ impl Leaf<'_> {
     pub fn decode_char(&mut self, name: Value, code: Value) -> super::super::Out {
         let i = self.charset_record(name)?;
         let code = self.charset_unsigned(code)?;
-        Ok(self.charset_decode(i, code)?.map_or(Value::NIL, |c| Value::integer(c.into()).unwrap()))
+        Ok(self.charset_decode(i, code)?.map_or(Value::NIL, |c| Value::integer(c).unwrap()))
     }
     /// charset.c `Fencode_char`.
     pub fn encode_char(&mut self, ch: Value, name: Value) -> super::super::Out {
         let i = self.charset_record(name)?;
         let c = ch.integer_value().filter(|&c| (0..=i64::from(crate::lstring::MAX_CHAR)).contains(&c)).ok_or_else(|| Fault::Wrong("characterp", ch))?;
-        Ok(self.charset_encode(i, c as u32)?.map_or(Value::NIL, |code| Value::integer(code.into()).unwrap()))
+        Ok(self.charset_encode(i, c as u32)?.map_or(Value::NIL, |code| Value::integer(code).unwrap()))
     }
     pub(super) fn named_charset_id(&mut self, name: &str) -> std::result::Result<usize, Fault> {
         let symbol = self.intern(name);
@@ -107,7 +107,7 @@ impl Leaf<'_> {
         let mut code = self.charset_encode(i, c)?.ok_or_else(|| Fault::Error("split-char: CH has no code in its charset".into()))?;
         let mut list = Value::NIL;
         for _ in 0..self.vm.charsets.records[i].dimension {
-            list = self.cons(Value::integer(i64::from(code & 0xff)).unwrap(), list);
+            list = self.cons(Value::integer(code & 0xff).unwrap(), list);
             code >>= 8;
         }
         let name = self.charset_id_name(id);
@@ -413,6 +413,6 @@ impl Leaf<'_> {
         };
         if iso { code &= 0x7F7F_7F7F; }
         let c = self.charset_decode(i, code)?.ok_or_else(|| Fault::Error("Invalid code(s)".into()))?;
-        Ok(Value::integer(c.into()).unwrap())
+        Ok(Value::integer(c).unwrap())
     }
 }

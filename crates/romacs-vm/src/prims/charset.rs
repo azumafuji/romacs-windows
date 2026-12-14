@@ -59,7 +59,7 @@ fn next_charset_call(cx: &mut Leaf<'_>, saved: &[Value]) -> Next {
     let &[function, arg, calls, at, range] = saved else { unreachable!("five registers") };
     let at = at.integer_value().unwrap() as usize;
     if at * 3 >= cx.vector_len(calls)? { return Ok(Step::Done(Value::NIL)); }
-    let field = |cx: &Leaf<'_>, k: usize| cx.vector_get(calls, Value::integer(k as i64).unwrap());
+    let field = |cx: &Leaf<'_>, k: usize| cx.vector_get(calls, Value::integer(k).unwrap());
     let (start, end, walk) = (field(cx, 3 * at)?, field(cx, 3 * at + 1)?, field(cx, 3 * at + 2)?);
     let shared = at > 0 && walk != Value::integer(-1).unwrap() && field(cx, 3 * at - 1)? == walk;
     let range = if shared { cx.setcar(range, start)?; cx.setcdr(range, end)?; range } else { cx.cons(start, end) };
@@ -68,7 +68,7 @@ fn next_charset_call(cx: &mut Leaf<'_>, saved: &[Value]) -> Next {
 }
 fn charset_called(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
     let at = saved[3].integer_value().unwrap() as usize - 1;
-    let walk = cx.vector_get(saved[2], Value::integer((3 * at + 2) as i64).unwrap())?;
+    let walk = cx.vector_get(saved[2], Value::integer(3 * at + 2).unwrap())?;
     if walk != Value::integer(-1).unwrap() { cx.setcar(saved[4], Value::NIL)?; }
     next_charset_call(cx, saved)
 }

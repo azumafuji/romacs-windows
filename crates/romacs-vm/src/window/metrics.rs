@@ -250,7 +250,7 @@ impl Windows<'_> {
         let w = self.valid(window)?;
         let x = self.get(w)?;
         let (column, line) = (self.vm.window_state.column.max(1), self.vm.window_state.line.max(1));
-        Value::integer(i64::from(if top { x.y / line } else { x.x / column })).map_err(internal)
+        Value::integer(if top { x.y / line } else { x.x / column }).map_err(internal)
     }
 
     /// window.c `Fwindow_scroll_bars`: `(nil 0 t nil 0 t nil)`.
@@ -263,7 +263,7 @@ impl Windows<'_> {
     pub(crate) fn window_pixel_edge(&mut self, window: Value, top: bool) -> Out {
         let w = self.valid(window)?;
         let x = self.get(w)?;
-        Value::integer(i64::from(if top { x.y } else { x.x })).map_err(internal)
+        Value::integer(if top { x.y } else { x.x }).map_err(internal)
     }
 
     pub(crate) fn window_body_size(&mut self, window: Value, pixelwise: Value, width: bool) -> Out {

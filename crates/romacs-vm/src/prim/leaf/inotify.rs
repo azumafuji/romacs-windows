@@ -57,7 +57,7 @@ impl Leaf<'_> {
         }
         let fd = self.vm.inotify.as_ref().expect("made above").as_fd();
         match crate::host::inotify_add_watch(fd, &name, mask) {
-            Ok(wd) => Ok(Value::integer(i64::from(wd)).expect("a watch descriptor is a fixnum")),
+            Ok(wd) => Ok(Value::integer(wd).expect("a watch descriptor is a fixnum")),
             Err(e) => Err(self.file_notify_error("Could not add watch for file", &e, file)),
         }
     }
@@ -84,9 +84,9 @@ impl Leaf<'_> {
         for record in records(&bytes) {
             let name = if record.name.is_empty() { Value::NIL } else { self.file_name_value(record.name) };
             let fields = [
-                Value::integer(i64::from(record.wd)).expect("fixnum"),
-                Value::integer(i64::from(record.mask)).expect("fixnum"),
-                Value::integer(i64::from(record.cookie)).expect("fixnum"),
+                Value::integer(record.wd).expect("fixnum"),
+                Value::integer(record.mask).expect("fixnum"),
+                Value::integer(record.cookie).expect("fixnum"),
                 name,
             ];
             events.push(self.vm.list_value(&fields));

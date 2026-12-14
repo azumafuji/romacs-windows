@@ -416,8 +416,8 @@ fn info_table(cx: &mut Leaf<'_>, id: usize, names: &mut OpenedNames) -> Out {
     let mut items = vec![fallback];
     for (from, to, group) in runs {
         let alist = info_alist(cx, &group, names)?;
-        let tail = cx.cons(Value::integer(i64::from(to)).unwrap(), alist);
-        items.push(cx.cons(Value::integer(i64::from(from)).unwrap(), tail));
+        let tail = cx.cons(Value::integer(to).unwrap(), alist);
+        items.push(cx.cons(Value::integer(from).unwrap(), tail));
     }
     Ok(cx.list(&items))
 }

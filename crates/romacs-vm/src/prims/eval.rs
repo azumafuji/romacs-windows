@@ -35,7 +35,7 @@ fn evaluate(cx: &mut Leaf<'_>, form: Value, lexical: Value, dispatch: Option<Val
         cx.vm_mut().request_code.released.push(entry);
         return Err(Fault::Escape);
     }
-    let id = Value::integer(entry as i64).expect("a request entry");
+    let id = Value::integer(entry).expect("a request entry");
     let saved = if let Some(f) = dispatch && captures.is_empty()
         && cx.vm_mut().mutator_rest.computation.is_none() && cx.vm_mut().independent_loop(entry)
     {

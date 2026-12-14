@@ -123,7 +123,7 @@ fn doc_variable_records(cx, filename: Value) {
     let mut list = Value::NIL;
     for (name, position) in variable_records(&file.bytes).into_iter().rev() {
         let name = cx.make_string(name.to_vec(), crate::environment::multibyte(name));
-        let position = Value::integer(position as i64).map_err(Fault::Error)?;
+        let position = Value::integer(position).map_err(Fault::Error)?;
         let record = cx.cons(name, position);
         list = cx.cons(record, list);
     }
@@ -139,7 +139,7 @@ fn internal_subr_documentation(cx, function: Value) {
     let position = doc_file(cx)?.and_then(|path| cx.doc_file_read(&path))
         .and_then(|file| file.subr_position(name)).unwrap_or(0);
     if position == 0 && let Some(doc) = romacs_doc(name) { return Ok(cx.string(doc)); }
-    Value::integer(position as i64).map_err(Fault::Error)
+    Value::integer(position).map_err(Fault::Error)
 }}
 
 /// The DOC lookup and substitute-command-keys tail shared by both entries.

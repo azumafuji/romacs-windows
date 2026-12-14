@@ -133,7 +133,7 @@ fn finish(cx: &mut Leaf<'_>, id: u64) -> Next {
     match sp::wait_blocking(child.pid) {
         Ok(status) => {
             let text = cx.make_string(child.bytes, false);
-            Ok(Step::Done(cx.cons(Value::integer(status.into()).expect("a wait status is a fixnum"), text)))
+            Ok(Step::Done(cx.cons(Value::integer(status).expect("a wait status is a fixnum"), text)))
         }
         Err(e) => Err(cx.file_errno("Waiting for process", &e)),
     }

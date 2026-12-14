@@ -208,7 +208,7 @@ fn execute_args_on(vm: &mut Vm, entry: Entry<'_>, floor: usize, once: bool) -> R
     vm.mutator.eval_depth = saved.saturating_add(1);
     let result = if vm.check_eval_depth().is_err() {
         let condition = vm.intern("excessive-lisp-nesting");
-        let data = vm.list_value(&[Value::integer(vm.mutator.eval_depth as i64).expect("representable eval depth")]);
+        let data = vm.list_value(&[Value::integer(vm.mutator.eval_depth).expect("representable eval depth")]);
         vm.mutator.propagated_escape = Some(Escape::Signal(condition, data));
         vm.mutator.propagated_escape_hooked = false;
         vm.mutator.propagated_eval_depth = Some(vm.mutator.eval_depth);

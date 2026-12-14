@@ -163,8 +163,8 @@ fn frame_alist(cx: &mut Leaf<'_>, frame: Value, font: bool) -> std::result::Resu
         let child = cx.windows().decode_live_frame(frame)?;
         let parent = cx.windows().frame_parent(child)?;
         store(&mut alist, cx.intern("parent-frame"), parent);
-        store(&mut alist, cx.intern("left"), Value::integer(i64::from(geometry.left)).unwrap());
-        store(&mut alist, cx.intern("top"), Value::integer(i64::from(geometry.top)).unwrap());
+        store(&mut alist, cx.intern("left"), Value::integer(geometry.left).unwrap());
+        store(&mut alist, cx.intern("top"), Value::integer(geometry.top).unwrap());
         let mini = minibuffer_window(cx, child)?;
         store(&mut alist, cx.intern("minibuffer"), mini);
         let visible = if cx.windows().frame_visible(child)? { Value::TRUE } else { Value::NIL };
@@ -172,7 +172,7 @@ fn frame_alist(cx: &mut Leaf<'_>, frame: Value, font: bool) -> std::result::Resu
         for key in ["child-frame-border-width", "internal-border-width"] {
             let key = cx.intern(key);
             if !alist.iter().any(|(k, v)| *k == key && v.integer_value().is_some()) {
-                store(&mut alist, key, Value::integer(i64::from(geometry.border)).unwrap());
+                store(&mut alist, key, Value::integer(geometry.border).unwrap());
             }
         }
         for key in ["no-accept-focus", "unsplittable"] {
@@ -191,7 +191,7 @@ fn frame_alist(cx: &mut Leaf<'_>, frame: Value, font: bool) -> std::result::Resu
     let lines = i64::from(cx.variable_value(menu)?.is_some_and(|v| v != Value::NIL));
     store(&mut alist, cx.intern("menu-bar-lines"), Value::integer(lines).unwrap());
     let ([left, right], tab_bar_lines) = cx.windows().frame_chrome(frame)?;
-    store(&mut alist, cx.intern("tab-bar-lines"), Value::integer(i64::from(tab_bar_lines)).unwrap());
+    store(&mut alist, cx.intern("tab-bar-lines"), Value::integer(tab_bar_lines).unwrap());
     // Fframe_parameters: t for a mini-window of its own, else the window
     // it borrows.
     let mini = minibuffer_window(cx, frame)?;
@@ -205,8 +205,8 @@ fn frame_alist(cx: &mut Leaf<'_>, frame: Value, font: bool) -> std::result::Resu
     // nil when unset (pgtkfns.c:1599 gui_default_parameter), and reports
     // its fringes' widths (gui_report_frame_params).
     if cx.windows().window_system(frame)? != Value::NIL {
-        store(&mut alist, cx.intern("left-fringe"), Value::integer(i64::from(left)).unwrap());
-        store(&mut alist, cx.intern("right-fringe"), Value::integer(i64::from(right)).unwrap());
+        store(&mut alist, cx.intern("left-fringe"), Value::integer(left).unwrap());
+        store(&mut alist, cx.intern("right-fringe"), Value::integer(right).unwrap());
         for key in ["alpha", "alpha-background", "borders-respect-alpha-background"] {
             let key = cx.intern(key);
             if !alist.iter().any(|(k, _)| *k == key) { alist.insert(0, (key, Value::NIL)); }
@@ -304,7 +304,7 @@ fn unspecified_colour(cx: &Leaf<'_>, value: Value) -> bool {
 fn natnum(value: Value) -> std::result::Result<u32, Fault> {
     let n = value.integer_value().ok_or_else(|| Fault::Wrong("integerp", value))?;
     u32::try_from(n.max(0)).ok().filter(|&n| n <= i32::MAX as u32)
-        .ok_or_else(|| Fault::Range(Value::integer(0).unwrap(), Value::integer(i64::from(i32::MAX)).unwrap()))
+        .ok_or_else(|| Fault::Range(Value::integer(0).unwrap(), Value::integer(i32::MAX).unwrap()))
 }
 
 /// `alpha` VALUE as `gui_set_alpha` reads it: the opacity while active and
@@ -613,7 +613,7 @@ fn frame_set_was_invisible(cx, frame: Value, was_invisible: Value) {
 defsubr! { name = "frame-position", gnu = "frame.c:4644", effect = Reads,
 fn frame_position(cx; optional frame: Value) {
     let (left, top) = cx.windows().child_geometry(frame)?.map_or((0, 0), |g| (g.left, g.top));
-    Ok(cx.cons(Value::integer(i64::from(left)).unwrap(), Value::integer(i64::from(top)).unwrap()))
+    Ok(cx.cons(Value::integer(left).unwrap(), Value::integer(top).unwrap()))
 }}
 defsubr! { name = "set-frame-position", gnu = "frame.c:4662", effect = Global,
 fn set_frame_position(cx, frame: Value, x: Value, y: Value) {
@@ -671,7 +671,7 @@ fn text_extent(cx: &mut Leaf<'_>, frame: Value, horizontal: bool, chars: bool) -
     let (width, height) = cx.windows().frame_text_area(frame)?;
     let pixels = if horizontal { width } else { height };
     let unit = if chars { char_size(cx, horizontal)? } else { 1 };
-    Ok(Value::integer(i64::from(pixels / unit)).unwrap())
+    Ok(Value::integer(pixels / unit).unwrap())
 }
 defsubr! { name = "frame-text-width", gnu = "frame.c:4475", effect = Reads,
 fn frame_text_width(cx; optional frame: Value) { text_extent(cx, frame, true, false) }}
@@ -684,12 +684,12 @@ fn frame_text_lines(cx; optional frame: Value) { text_extent(cx, frame, false, t
 defsubr! { name = "frame-total-cols", gnu = "frame.c:4461", effect = Reads,
 fn frame_total_cols(cx; optional frame: Value) {
     cx.windows().decode_live_frame(frame)?;
-    Ok(Value::integer(i64::from(native(cx, frame, true)? / char_size(cx, true)?)).unwrap())
+    Ok(Value::integer(native(cx, frame, true)? / char_size(cx, true)?).unwrap())
 }}
 defsubr! { name = "frame-total-lines", gnu = "frame.c:4468", effect = Reads,
 fn frame_total_lines(cx; optional frame: Value) {
     cx.windows().decode_live_frame(frame)?;
-    Ok(Value::integer(i64::from(native(cx, frame, false)? / char_size(cx, false)?)).unwrap())
+    Ok(Value::integer(native(cx, frame, false)? / char_size(cx, false)?).unwrap())
 }}
 defsubr! { name = "window-system", gnu = "frame.c:415", effect = Reads,
 fn window_system(cx; optional frame: Value) { cx.windows().window_system(frame) }}
@@ -798,10 +798,10 @@ fn frame_or_buffer_changed_p(cx; optional variable: Value) {
         else { cx.variable_set(variable, state)?; }
     }
     for (i, &entry) in entries.iter().enumerate() {
-        cx.vector_set(state, Value::integer(i as i64).unwrap(), entry)?;
+        cx.vector_set(state, Value::integer(i).unwrap(), entry)?;
     }
     for i in entries.len()..cx.vector_len(state)? {
-        cx.vector_set(state, Value::integer(i as i64).unwrap(), lambda)?;
+        cx.vector_set(state, Value::integer(i).unwrap(), lambda)?;
     }
     Ok(Value::TRUE)
 }}

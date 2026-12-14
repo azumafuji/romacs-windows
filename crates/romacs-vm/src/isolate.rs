@@ -920,7 +920,7 @@ impl Vm {
                 Value::NIL
             }
             Payload::Text(text) => self.make_lisp_string(text.into_bytes(), true),
-            Payload::Status(status) => Value::integer(i64::from(status))?,
+            Payload::Status(status) => Value::integer(status)?,
             Payload::Frozen(backing) => match self.take_backing(&backing) {
                 Ok(root) => root,
                 Err(crate::frozen::Taken::Full(error)) => {
@@ -1018,7 +1018,7 @@ impl Vm {
                     Err(e) => e.to_string(),
                 },
             };
-            let pid = Value::integer(i64::from(pid))?;
+            let pid = Value::integer(pid)?;
             let outcome = self.intern(&outcome);
             outcomes.push(self.keymap_cons(pid, outcome));
         }

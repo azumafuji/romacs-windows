@@ -87,7 +87,7 @@ impl Vm {
             let mut stopped = false;
             for (n, part) in text.char_parts(KERNEL_CHUNK).enumerate() {
                 if n > 0 && self.kernel_stop_due::<SCOPED>() { stopped = true; break; }
-                for c in part { prefix.push(Value::integer(i64::from(c))?); }
+                for c in part { prefix.push(Value::integer(c)?); }
             }
             stopped
         };
@@ -95,7 +95,7 @@ impl Vm {
             self.kernel_poll::<SCOPED>()?;
             prefix.truncate(before);
             let text = self.str_view(string).ok_or("string required")?;
-            for c in text.chars() { prefix.push(Value::integer(i64::from(c))?); }
+            for c in text.chars() { prefix.push(Value::integer(c)?); }
         }
         Ok(())
     }
@@ -396,8 +396,8 @@ impl Vm {
 
     fn print_sub_char_table_body(&self, node: &char_table::CharTableNodeHandle, quoted: bool, options: &PrintOptions, depth: usize) -> Result<String> {
         let slots = {
-            let mut slots = vec![char_table::CharTableSlot::value(Value::integer(node.depth() as i64)?),
-                char_table::CharTableSlot::value(Value::integer(node.min_char() as i64)?)];
+            let mut slots = vec![char_table::CharTableSlot::value(Value::integer(node.depth())?),
+                char_table::CharTableSlot::value(Value::integer(node.min_char())?)];
             slots.extend(node.slots().iter().cloned());
             slots
         };

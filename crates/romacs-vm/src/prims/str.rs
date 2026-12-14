@@ -112,7 +112,7 @@ fn widen_string(cx: &mut Leaf<'_>, value: Value) -> Out {
 defsubr! { name = "string-bytes", gnu = "fns.c:string-bytes", effect = Pure,
 fn string_bytes(cx, string: Value) {
     let bytes = cx.string_ref(string).ok_or_else(|| Fault::Wrong("stringp", string))?.bytes().len();
-    Ok(Value::integer(bytes as i64).unwrap())
+    Ok(Value::integer(bytes).unwrap())
 }}
 
 defsubr! { name = "characterp", gnu = "character.c:characterp", effect = Pure,
@@ -156,7 +156,7 @@ defsubr! { name = "unibyte-char-to-multibyte", gnu = "character.c:unibyte-char-t
 fn unibyte_char_to_multibyte(_cx, char: Value) {
     let code = character(char)?;
     if code > 255 { return Err(Fault::Error(format!("Not a unibyte character: {code}"))); }
-    Ok(Value::integer(i64::from(if code >= 128 { code + BYTE8_OFFSET } else { code })).unwrap())
+    Ok(Value::integer(if code >= 128 { code + BYTE8_OFFSET } else { code }).unwrap())
 }}
 
 defsubr! { name = "multibyte-char-to-unibyte", gnu = "character.c:multibyte-char-to-unibyte", effect = Pure,
@@ -266,7 +266,7 @@ fn string_lessp(cx, first: Value, second: Value) {
 defsubr! { name = "string-to-char", gnu = "editfns.c:176", effect = Pure,
 fn string_to_char(cx, string: Value) {
     // The first character, read in place: an empty string's is 0.
-    Ok(Value::integer(i64::from(cx.string_char(string, 0)?.unwrap_or(0))).unwrap())
+    Ok(Value::integer(cx.string_char(string, 0)?.unwrap_or(0)).unwrap())
 }}
 
 // GNU length_internal takes an int even though its callers hold EMACS_INT.
@@ -440,7 +440,7 @@ defsubr! { name = "fillarray", gnu = "fns.c:3308", effect = MutatesArgs,
 fn fillarray(cx, array: Value, item: Value) {
     if cx.kind(array) == Kind::Vector {
         let n=cx.vector_len(array)?;
-        for i in 0..n { cx.vector_set(array,Value::integer(i as i64).unwrap(),item)?; }
+        for i in 0..n { cx.vector_set(array,Value::integer(i).unwrap(),item)?; }
         Ok(array)
     } else if cx.kind(array) == Kind::BoolVector {
         let mut bits = cx.bool_vector(array)?;
@@ -498,7 +498,7 @@ fn get_byte(cx; optional position: Value, string: Value) -> Next {
         };
         // GNU reads the terminating NUL of an empty string.
         let Some(c) = cx.string_char(string, index)? else { return Ok(Step::Done(Value::integer(0).unwrap())) };
-        if !multibyte { return Ok(Step::Done(Value::integer(i64::from(c)).unwrap())); }
+        if !multibyte { return Ok(Step::Done(Value::integer(c).unwrap())); }
         return byte_of_char(i64::from(c)).map(Step::Done);
     }
     let (point, begv, zv) = cx.point_extent()?;
@@ -510,7 +510,7 @@ fn get_byte(cx; optional position: Value, string: Value) -> Next {
         let view = cx.string_view(next)?;
         let byte = match (view.is_multibyte(), view.chars().next()) {
             (_, None) => Ok(Value::integer(0).unwrap()),
-            (false, Some(_)) => Ok(Value::integer(i64::from(view.bytes()[0])).unwrap()),
+            (false, Some(_)) => Ok(Value::integer(view.bytes()[0]).unwrap()),
             (true, Some(c)) => byte_of_char(i64::from(c)),
         };
         return byte.map(Step::Done);

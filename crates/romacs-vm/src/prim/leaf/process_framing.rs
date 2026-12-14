@@ -9,7 +9,7 @@ use crate::subprocess::Slot;
 type Result<T> = std::result::Result<T, Fault>;
 
 fn fixnum(n: usize) -> Result<Value> {
-    Value::integer(i64::try_from(n).unwrap_or(i64::MAX)).map_err(Fault::Error)
+    Value::integer(n).map_err(Fault::Error)
 }
 
 impl Leaf<'_> {

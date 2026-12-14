@@ -18,7 +18,7 @@ fn system_name(cx) {
 
 defsubr! { name = "emacs-pid", gnu = "editfns.c:1292", effect = Reads,
 fn emacs_pid(_cx) -> Value {
-    Value::integer(i64::from(crate::host::pid())).expect("pid is a fixnum")
+    Value::integer(crate::host::pid()).expect("pid is a fixnum")
 }}
 
 // Fsleep_for: GNU waits in wait_reading_process_output, which also runs

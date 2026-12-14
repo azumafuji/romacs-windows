@@ -119,7 +119,7 @@ fn file_modes_expanded(cx: &mut Leaf<'_>, expanded: Value, saved: &[Value]) -> N
     utf8_file_names(cx, "filesave")?;
     let meta = if flag == Value::NIL { host::metadata(&path) } else { host::symlink_metadata(&path) };
     let value = match meta {
-        Ok(meta) => Value::integer(i64::from(meta.mode() & 0o7777)).map_err(Fault::Error)?,
+        Ok(meta) => Value::integer(meta.mode() & 0o7777).map_err(Fault::Error)?,
         Err(e) if metadata_missing(&e) => Value::NIL,
         Err(e) => return Err(errno(cx, "Getting attributes", &[expanded], &e)),
     };
@@ -148,7 +148,7 @@ fn set_file_modes_expanded(cx: &mut Leaf<'_>, expanded: Value, saved: &[Value]) 
 defsubr! { name = "default-file-modes", gnu = "fileio.c:3730", effect = Reads,
 fn default_file_modes(cx) {
     let _ = cx;
-    Value::integer(i64::from(!umask()? & 0o777)).map_err(Fault::Error)
+    Value::integer(!umask()? & 0o777).map_err(Fault::Error)
 }}
 defsubr! { name = "set-default-file-modes", gnu = "fileio.c:3700", effect = Global,
 fn set_default_file_modes(cx, mode: Value) {
@@ -296,7 +296,7 @@ fn check_file_access(cx: &mut Leaf<'_>, expanded: Value, saved: &[Value]) -> Nex
 }
 
 fn access(cx: &mut Leaf<'_>, filename: Value, mode: i32) -> Next {
-    expanding(cx, filename, check_file_access, vec![Value::integer(mode.into()).unwrap()])
+    expanding(cx, filename, check_file_access, vec![Value::integer(mode).unwrap()])
 }
 
 defsubr! { name = "file-exists-p", gnu = "fileio.c:3010", effect = Global,

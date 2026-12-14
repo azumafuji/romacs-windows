@@ -1,6 +1,6 @@
 use super::*;
 
-fn integer(n: usize) -> Value { Value::integer(n as i64).unwrap() }
+fn integer(n: usize) -> Value { Value::integer(n).unwrap() }
 fn sub(vm: &mut Vm, depth: usize, min: usize, value: Value) -> Value {
     let mut fields = vec![integer(depth), integer(min)];
     fields.extend(std::iter::repeat_n(value, CharTableNode::SIZES[depth]));

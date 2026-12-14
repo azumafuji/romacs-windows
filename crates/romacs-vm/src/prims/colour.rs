@@ -658,7 +658,7 @@ fn rgb16(cx: &mut Leaf<'_>, color: Value) -> std::result::Result<Option<[u16; 3]
 defsubr! { name = "xw-color-values", gnu = "xfns.c", effect = Pure,
 fn xw_color_values(cx, color: Value; optional _frame: Value) {
     let Some(rgb) = rgb16(cx, color)? else { return Ok(Value::NIL) };
-    let values = rgb.map(|c| Value::integer(i64::from(c)).unwrap());
+    let values = rgb.map(|c| Value::integer(c).unwrap());
     Ok(cx.list(&values))
 }}
 

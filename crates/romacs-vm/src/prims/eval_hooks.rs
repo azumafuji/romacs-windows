@@ -177,7 +177,7 @@ fn ran_global(cx: &mut Leaf<'_>, result: Value, saved: &[Value]) -> Next {
 // and the rest (run_hook_wrapped_funcall's swap).
 fn call_then(cx: &mut Leaf<'_>, f: Value, then: crate::prim::Then, args: &[Value], head: &[Value], hooks: &[Value], mode: Mode) -> Next {
     let mode_register = Value::integer(mode as i64).expect("hook mode register");
-    let mut saved = cx.step_vec(&[mode_register, Value::integer(args.len() as i64).expect("argument count is a fixnum")]);
+    let mut saved = cx.step_vec(&[mode_register, Value::integer(args.len()).expect("argument count is a fixnum")]);
     saved.extend_from_slice(args);
     saved.extend_from_slice(head);
     saved.extend_from_slice(hooks);

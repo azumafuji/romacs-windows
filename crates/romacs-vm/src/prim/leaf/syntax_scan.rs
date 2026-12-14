@@ -1129,7 +1129,7 @@ impl Leaf<'_> {
         }
         let code = entry_code(self.vm, &self.vm.char_table_reader(table), c) & 0xff;
         let spec = scan::SYNTAX_CODE_SPEC.get(code as usize).copied().unwrap_or(b' ');
-        Ok(Value::integer(i64::from(spec)).expect("character"))
+        Ok(Value::integer(spec).expect("character"))
     }
     /// `Fmatching_paren`.
     pub fn matching_paren(&mut self, character: Value) -> super::super::Out {

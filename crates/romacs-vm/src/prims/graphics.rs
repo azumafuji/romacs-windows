@@ -41,7 +41,7 @@ fn image_size(cx, spec: Value; optional pixels: Value, frame: Value) -> Next {
     let (w, h) = if pixels == Value::NIL {
         (cx.float(f64::from(width) / f64::from(env.column)), cx.float(f64::from(height) / f64::from(env.line)))
     } else {
-        (Value::integer(i64::from(width)).unwrap(), Value::integer(i64::from(height)).unwrap())
+        (Value::integer(width).unwrap(), Value::integer(height).unwrap())
     };
     let size = cx.cons(w, h);
     logged(cx, size, error)
@@ -81,13 +81,13 @@ fn image_metadata(cx, spec: Value; optional frame: Value) -> Next {
     let metadata = &entry.facts.metadata;
     // GNU's `img->lisp_data': a GIF's `(count N delay D extension-data E)',
     // a WebP's `(delay D count N)'.
-    let count = metadata.frame_count().map(|n| Value::integer(i64::from(n)).unwrap());
+    let count = metadata.frame_count().map(|n| Value::integer(n).unwrap());
     let delay = metadata.frame_delay().and_then(romacs_display_protocol::ImageFrameDelay::seconds).map(|s| cx.float(s));
     let mut extension = Value::NIL;
     for (code, data) in entry.extension.iter().rev() {
         let data = cx.make_string(data.clone(), false);
         extension = cx.cons(data, extension);
-        extension = cx.cons(Value::integer(i64::from(*code)).unwrap(), extension);
+        extension = cx.cons(Value::integer(*code).unwrap(), extension);
     }
     let order: &[&str] = if parsed.kind == "webp" { &["delay", "count"] } else { &["count", "delay", "extension-data"] };
     let mut list = Value::NIL;

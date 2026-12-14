@@ -53,7 +53,7 @@ impl Leaf<'_> {
             display.surfaces.insert(id, 0);
             Ok(id)
         }).unwrap_or_else(|| Err(error("Documents are shown on a graphical display")))?;
-        Value::integer(i64::from(id)).map_err(Fault::Error)
+        Value::integer(id).map_err(Fault::Error)
     }
 
     /// Send CHANGE to the live view ID.

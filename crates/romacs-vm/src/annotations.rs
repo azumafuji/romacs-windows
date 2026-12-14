@@ -331,7 +331,7 @@ impl Vm {
                             text.bytes()[..at].to_vec(),
                             text.is_multibyte(),
                         )
-                        .len() as i64,
+                        .len(),
                     )?
                 } else {
                     Value::NIL
@@ -371,7 +371,7 @@ impl Vm {
                         break;
                     }
                 }
-                let end = Value::integer((t.char_of_byte(at)?.0 + 1) as i64)?;
+                let end = Value::integer(t.char_of_byte(at)?.0 + 1)?;
                 Ok(self.allocate_object(Object::Vector(vec![value, end])))
             }
             YankFontLockFace | YankCategory => {

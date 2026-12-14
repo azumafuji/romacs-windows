@@ -105,7 +105,7 @@ defsubr! { name = "treesit-library-abi-version", gnu = "treesit.c:980", effect =
 fn treesit_library_abi_version(cx; optional min_compatible: Value) -> Value {
     let _ = cx;
     let version = if min_compatible == Value::NIL { crate::treesit::native::ABI_VERSION } else { crate::treesit::native::MIN_ABI_VERSION };
-    Value::integer(i64::from(version)).unwrap()
+    Value::integer(version).unwrap()
 }}
 
 defsubr! { name = "treesit-language-abi-version", gnu = "treesit.c:997", effect = Global,

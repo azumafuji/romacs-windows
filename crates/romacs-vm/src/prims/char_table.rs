@@ -148,7 +148,7 @@ fn put_unicode_property_internal(cx, table: Value, ch: Value, value: Value) {
             let values = extra(cx, table, 4)?;
             let mut known = cx.vector_values(values)?;
             let index = known.iter().position(|&v| v == value).unwrap_or(known.len());
-            let encoded = Value::integer(index as i64).unwrap();
+            let encoded = Value::integer(index).unwrap();
             if index == known.len() {
                 if kind == 1 {
                     let text = cx.string("Unicode property value");
@@ -166,6 +166,6 @@ fn put_unicode_property_internal(cx, table: Value, ch: Value, value: Value) {
         _ => value,
     };
     cx.uniprop_expand(table, c)?;
-    cx.set_char_table_range(table, Value::integer(c as i64).unwrap(), encoded)?;
+    cx.set_char_table_range(table, Value::integer(c).unwrap(), encoded)?;
     Ok(Value::NIL)
 }}

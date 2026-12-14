@@ -1320,8 +1320,8 @@ impl Vm {
                 if p == Aref {
                     return match self.object(x)? {
                         Object::String(s) | Object::RawString(s) => Value::integer(
-                            i64::from(s.char_code(coordinates::CharOffset(index))
-                                .ok_or("index out of range")?),
+                            s.char_code(coordinates::CharOffset(index))
+                                .ok_or("index out of range")?,
                         ),
                         Object::BoolVector(v) => v.get(index).map(|b| if b { Value::TRUE } else { Value::NIL }).ok_or_else(|| "index out of range".into()),
                         Object::CharTable(_) => self.char_table_get(x, index),
@@ -1330,7 +1330,7 @@ impl Vm {
                             .copied()
                             .ok_or_else(|| "index out of range".into()),
                         Object::Bytes(v) => {
-                            Value::integer(i64::from(*v.get(index).ok_or("index out of range")?))
+                            Value::integer(*v.get(index).ok_or("index out of range")?)
                         }
                         Object::SubCharTable(_)
                         | Object::Float(_)

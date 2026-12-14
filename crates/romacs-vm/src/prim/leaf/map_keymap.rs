@@ -211,7 +211,7 @@ impl Leaf<'_> {
         Ok(self.open_cursor(cursor))
     }
     fn open_cursor(&mut self, cursor: crate::map_keymap::Cursor) -> Value {
-        let index = Value::integer(self.vm.map_cursors.open(cursor) as i64).expect("a cursor's index fits a fixnum");
+        let index = Value::integer(self.vm.map_cursors.open(cursor)).expect("a cursor's index fits a fixnum");
         self.vm.hold_cursor(index);
         index
     }

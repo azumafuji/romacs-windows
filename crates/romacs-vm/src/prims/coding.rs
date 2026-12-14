@@ -101,7 +101,7 @@ fn define_next(cx: &mut Leaf<'_>, args: Vec<Value>, next: usize) -> Next {
             if name == Value::NIL {
                 return Err(Fault::Wrong("coding-system-p", name));
             }
-            let mut saved = vec![Value::integer((index + 1) as i64).unwrap(), name];
+            let mut saved = vec![Value::integer(index + 1).unwrap(), name];
             saved.extend_from_slice(&args);
             return realize(cx, name, saved, defined_bom);
         }

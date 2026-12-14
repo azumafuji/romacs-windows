@@ -5,10 +5,10 @@ fn subr_arity(cx, subr: Value) {
     let (minimum, maximum) = crate::prim::arity(subr).ok_or_else(|| Fault::Wrong("subrp", subr))?;
     // A special form's arity is (MIN . unevalled).
     let special = crate::prim::name(subr).and_then(super::special_forms::special_form_min);
-    let minimum = Value::integer(special.unwrap_or(minimum) as i64).unwrap();
+    let minimum = Value::integer(special.unwrap_or(minimum)).unwrap();
     let maximum = match maximum {
         _ if special.is_some() => cx.intern("unevalled"),
-        Some(maximum) => Value::integer(maximum as i64).unwrap(),
+        Some(maximum) => Value::integer(maximum).unwrap(),
         None => cx.intern("many"),
     };
     Ok(cx.cons(minimum, maximum))
@@ -84,7 +84,7 @@ fn romacs_rust_definition(cx, object: Value, kind: Value) {
         }
     };
     let Some((file, line, text)) = found else { return Ok(Value::NIL) };
-    let line = match line { Some(n) => Value::integer(i64::from(n)).unwrap(), None => Value::NIL };
+    let line = match line { Some(n) => Value::integer(n).unwrap(), None => Value::NIL };
     let (file, text) = (cx.make_string(file.as_bytes().to_vec(), true), cx.make_string(text.as_bytes().to_vec(), true));
     let tail = cx.cons(text, Value::NIL);
     let tail = cx.cons(line, tail);

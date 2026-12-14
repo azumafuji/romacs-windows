@@ -212,7 +212,7 @@ impl Vm {
                 condition: "wrong-number-of-arguments",
                 values: vec![
                     p.value(),
-                    Value::integer(n as i64).unwrap(),
+                    Value::integer(n).unwrap(),
                 ],
             });
         }

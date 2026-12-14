@@ -337,7 +337,7 @@ fn substitute_in_file_name(cx, filename: Value) -> Next {
             f: helper,
             args: vec![filename],
             then: substituted_environment,
-            saved: vec![filename, Value::integer(i64::from(multibyte)).unwrap()],
+            saved: vec![filename, Value::integer(multibyte).unwrap()],
         });
     }
     Ok(Step::Done(filename))

@@ -886,7 +886,7 @@ impl Vm {
             let symbol = self.intern(name);
             items.push(match n {
                 None => symbol,
-                Some(n) => { let n = Value::integer(n as i64).expect("index fits"); self.list_value(&[symbol, n]) }
+                Some(n) => { let n = Value::integer(n).expect("index fits"); self.list_value(&[symbol, n]) }
             });
         }
         self.list_value(&items)

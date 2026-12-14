@@ -31,7 +31,7 @@ impl Leaf<'_> {
                 plist = self.cons(value, plist);
                 plist = self.cons(key.symbol(), plist);
             }
-            let interval = [Value::integer(start as i64).map_err(Fault::Error)?, Value::integer(end as i64).map_err(Fault::Error)?, plist];
+            let interval = [Value::integer(start).map_err(Fault::Error)?, Value::integer(end).map_err(Fault::Error)?, plist];
             let interval = interval.into_iter().rev().fold(Value::NIL, |tail, v| self.cons(v, tail));
             out = self.cons(interval, out);
         }

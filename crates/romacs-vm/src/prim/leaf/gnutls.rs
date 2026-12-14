@@ -57,7 +57,7 @@ impl Leaf<'_> {
             tls::code::AGAIN => self.intern("gnutls-e-again"),
             tls::code::INTERRUPTED => self.intern("gnutls-e-interrupted"),
             -10 => self.intern("gnutls-e-invalid-session"),
-            _ => Value::integer(i64::from(code)).expect("gnutls code"),
+            _ => Value::integer(code).expect("gnutls code"),
         }
     }
     /// An error value's `GnuTLS` code: t is success; a symbol's is its
@@ -233,7 +233,7 @@ impl Leaf<'_> {
             Some(channel) => channel.tls.as_deref().map_or(channel.tls_stage, |s| s.stage),
             None => stage::EMPTY,
         };
-        Ok(Value::integer(i64::from(stage)).expect("stage"))
+        Ok(Value::integer(stage).expect("stage"))
     }
 
     /// `Fgnutls_bye`: the `close_notify`; CONT is the same to rustls.

@@ -600,7 +600,7 @@ impl Vm {
                     return Err(Fault::Signal("args-out-of-range", vec![args[0]]));
                 }
                 let entry = parsed.map_or(Value::NIL, |(code, matching)| {
-                    self.regexp_syntax_entry(code, matching.map_or(Value::NIL, |c| Value::integer(i64::from(c)).unwrap()))
+                    self.regexp_syntax_entry(code, matching.map_or(Value::NIL, |c| Value::integer(c).unwrap()))
                 });
                 self.char_table_mut(table)?.set_range(from as usize, to as usize, entry)?;
                 Ok(Value::NIL)

@@ -96,7 +96,7 @@ fn isolate_pid(cx, isolate: Value) {
 // (romacs--isolate-frames ID): frames read from peer ID and not yet taken.
 defsubr! { name = "romacs--isolate-frames", gnu = "romacs:isolate", effect = Reads,
 fn isolate_frames(cx, isolate: Value) {
-    Value::integer(cx.isolate_frames(id(cx, isolate)?) as i64).map_err(Fault::Error)
+    Value::integer(cx.isolate_frames(id(cx, isolate)?)).map_err(Fault::Error)
 }}
 
 // (romacs--isolate-parent-p): t in a worker, which has a parent peer 0.
@@ -208,7 +208,7 @@ fn isolate_name_process(cx, name: Value) {
 // (romacs--isolate-forked): in a zygote, its children not yet reaped.
 defsubr! { name = "romacs--isolate-forked", gnu = "romacs:isolate", effect = Reads,
 fn isolate_forked(cx) {
-    Value::integer(cx.isolate_forked() as i64).map_err(Fault::Error)
+    Value::integer(cx.isolate_forked()).map_err(Fault::Error)
 }}
 
 // (romacs--isolate-job-budget BYTES): in a child forked for one job, BYTES
@@ -223,7 +223,7 @@ fn isolate_job_budget(cx, bytes: Value) {
 // (romacs--isolate-thread-id): the calling thread's id.
 defsubr! { name = "romacs--isolate-thread-id", gnu = "romacs:isolate", effect = Reads,
 fn isolate_thread_id(_cx) {
-    Value::integer(i64::from(crate::host::thread_id())).map_err(Fault::Error)
+    Value::integer(crate::host::thread_id()).map_err(Fault::Error)
 }}
 
 // (romacs--isolate-affinity TID): (COUNT . DIGEST) of the processors thread

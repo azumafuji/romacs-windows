@@ -372,7 +372,7 @@ impl Vm {
 pub(crate) fn woke_value(vm: &mut Vm, woke: std::result::Result<Vec<i16>, i32>) -> Value {
     match woke {
         Ok(events) => {
-            let items: Vec<Value> = events.iter().map(|&e| Value::integer(i64::from(e)).expect("poll events")).collect();
+            let items: Vec<Value> = events.iter().map(|&e| Value::integer(e).expect("poll events")).collect();
             vm.list_value(&items)
         }
         Err(errno) => Value::integer(-i64::from(errno)).expect("an errno"),

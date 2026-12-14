@@ -52,7 +52,7 @@ fn casetab_four_disconnected_roots_survive_conversion_and_gc() {
     let mut roots = [Value::NIL; 4];
     for (i, root) in roots.iter_mut().enumerate() {
         let mut table = crate::char_table::CharTable::new(Value::NIL);
-        table.set(65, Value::integer((i + 100) as i64).unwrap()).unwrap();
+        table.set(65, Value::integer(i + 100).unwrap()).unwrap();
         *root = vm.allocate_object(Object::CharTable(Box::new(table)));
     }
     let Object::Buffer(buffer) = vm.objects.entry_mut(index) else { panic!() };

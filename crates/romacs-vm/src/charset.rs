@@ -270,7 +270,7 @@ impl Vm {
             let space_value = self.allocate_object(data::Object::Vector(
                 space
                     .iter()
-                    .map(|v| Value::integer(i64::from(*v)).unwrap())
+                    .map(|v| Value::integer(*v).unwrap())
                     .collect(),
             ));
             let props = [
@@ -293,7 +293,7 @@ impl Vm {
                     ":ascii-compatible-p",
                     if compatible { Value::TRUE } else { Value::NIL },
                 ),
-                (":code-offset", Value::integer(i64::from(offset)).unwrap()),
+                (":code-offset", Value::integer(offset).unwrap()),
             ];
             let mut plist = Value::NIL;
             for (key, value) in props.into_iter().rev() {

@@ -429,7 +429,7 @@ impl Vm {
             && name.chars().count() == 1 {
             // event-convert-list uses SREF, the first byte, even for a
             // one-character multibyte symbol (keyboard.c:7864-7866).
-            base = Value::integer(i64::from(name.as_bytes()[0]))?;
+            base = Value::integer(name.as_bytes()[0])?;
         }
         if let Some(mut code) = base.integer_value() {
             if mask & (1 << 25) != 0 && (97..=122).contains(&code) {
@@ -498,7 +498,7 @@ impl Vm {
             };
             let (c, width) = if multibyte { char_at(text, start) } else { text.get(start).map(|&b| (u32::from(b), 1)) }.ok_or(short)?;
             *at = Some(start + width);
-            (Value::integer(i64::from(c))?, !multibyte)
+            (Value::integer(c)?, !multibyte)
         } else { match self.object_if(key) {
             Some(Object::Vector(v)) => (*v.get(index).ok_or(short)?, false),
             _ => return Err("key sequence string or vector required".into()),

@@ -67,7 +67,7 @@ fn new_vector(cx: &mut Leaf<'_>) -> Value {
 fn reset(cx: &mut Leaf<'_>, vector: Value) -> Out {
     let unspecified = cx.intern("unspecified");
     for index in 1..LFACE_VECTOR_SIZE {
-        cx.vector_set(vector, Value::integer(index as i64).unwrap(), unspecified)?;
+        cx.vector_set(vector, Value::integer(index).unwrap(), unspecified)?;
     }
     Ok(vector)
 }
@@ -136,13 +136,13 @@ fn internal_copy_lisp_face(cx, from: Value, to: Value, frame: Value, new_frame: 
     }
     let copy = make_lisp_face(cx, to, target)?;
     for index in 0..LFACE_VECTOR_SIZE {
-        let index = Value::integer(index as i64).unwrap();
+        let index = Value::integer(index).unwrap();
         let value = cx.vector_get(lface, index)?;
         cx.vector_set(copy, index, value)?;
     }
     // A frame's realized faces follow its named faces (face_change).
     if target != Value::NIL && shows_changes(cx, to, target)? {
-        let height = cx.vector_get(copy, Value::integer(slot::HEIGHT as i64).unwrap())?;
+        let height = cx.vector_get(copy, Value::integer(slot::HEIGHT).unwrap())?;
         note_height(cx, to, height, target)?;
         cx.clear_face_cache();
     }
@@ -176,7 +176,7 @@ pub(super) fn merge_in_global(cx: &mut Leaf<'_>, face: Value, frame: Value) -> O
     if cx.vector_slots(global).is_some_and(|slots| slots[1..].iter().all(|&value| value == unspecified)) { return Ok(Value::NIL); }
     let mut wanted = Vec::new();
     for index in 1..LFACE_VECTOR_SIZE {
-        let value = cx.vector_get(global, Value::integer(index as i64).unwrap())?;
+        let value = cx.vector_get(global, Value::integer(index).unwrap())?;
         if value == ignore { wanted.push((index, unspecified)); }
         else if value != unspecified { wanted.push((index, value)); }
     }
@@ -185,13 +185,13 @@ pub(super) fn merge_in_global(cx: &mut Leaf<'_>, face: Value, frame: Value) -> O
     let local = local;
     let mut changes = Vec::new();
     for (index, value) in wanted {
-        let old = cx.vector_get(local, Value::integer(index as i64).unwrap())?;
+        let old = cx.vector_get(local, Value::integer(index).unwrap())?;
         if !cx.equal(old, value).map_err(|_| Fault::Circular(value))? { changes.push((index, value)); }
     }
     if changes.is_empty() { return Ok(Value::NIL); }
     let shown = shows_changes(cx, resolved, frame)?;
     for (index, value) in changes {
-        cx.vector_set(local, Value::integer(index as i64).unwrap(), value)?;
+        cx.vector_set(local, Value::integer(index).unwrap(), value)?;
         if shown && index == slot::HEIGHT { note_height(cx, resolved, value, frame)?; }
     }
     if shown { cx.clear_face_cache(); }
@@ -208,7 +208,7 @@ fn face_font(cx, face: Value; optional frame: Value, character: Value) {
         let mut result = Value::NIL;
         for (attribute, style) in [(":weight", "bold"), (":slant", "italic")] {
             let index = LFACE_ATTRIBUTES.iter().position(|name| *name == attribute).unwrap() + 1;
-            let value = cx.vector_get(vector, Value::integer(index as i64).unwrap())?;
+            let value = cx.vector_get(vector, Value::integer(index).unwrap())?;
             if value != cx.intern("unspecified") && value != cx.intern("normal") {
                 let style = cx.intern(style);
                 result = cx.cons(style, result);
@@ -422,7 +422,7 @@ pub(super) fn note_height(cx: &mut Leaf<'_>, face: Value, value: Value, frame: V
     let name = cx.symbol_name(face)?;
     let keys = cx.face_keys();
     let lface = cx.face_lookup(keys.default, frame)?;
-    let under = if lface == Value::NIL { None } else { cx.vector_get(lface, Value::integer(slot::HEIGHT as i64).unwrap())?.integer_value() };
+    let under = if lface == Value::NIL { None } else { cx.vector_get(lface, Value::integer(slot::HEIGHT).unwrap())?.integer_value() };
     let height = if value.integer_value().is_some() || cx.kind(value) == Kind::Float || is_special(&keys, value) { None }
         else { match under { Some(under) => function_height(cx, value, under)?, None => None } };
     cx.note_face_height(name, height);
@@ -642,7 +642,7 @@ pub(super) fn set_lisp_face_attribute(cx: &mut Leaf<'_>, face: Value, attr: Valu
     };
     let table = if global { Value::NIL } else { frame };
     let Some((index, value)) = validate(cx, &keys, face, attr, value, table, global)? else { return Ok(face); };
-    let at = Value::integer(index as i64).unwrap();
+    let at = Value::integer(index).unwrap();
     // A frame showing another's faces gets its own only when VALUE changes
     // what it shows.
     let mut lface = lface;
@@ -740,10 +740,10 @@ fn merge_named_face(cx: &mut Leaf<'_>, face: Value, frame: Value, attrs: &mut [V
     if lface == Value::NIL { return Ok(()); }
     let unspecified = cx.intern("unspecified");
     let inherit = lface_slot(":inherit");
-    let parent = cx.vector_get(lface, Value::integer(inherit as i64).unwrap())?;
+    let parent = cx.vector_get(lface, Value::integer(inherit).unwrap())?;
     if parent != unspecified { merge_face_ref(cx, parent, frame, attrs, depth + 1)?; }
     for (index, attr) in attrs.iter_mut().enumerate().take(LFACE_VECTOR_SIZE).skip(1) {
-        let value = cx.vector_get(lface, Value::integer(index as i64).unwrap())?;
+        let value = cx.vector_get(lface, Value::integer(index).unwrap())?;
         if value != unspecified && index != inherit { *attr = value; }
     }
     Ok(())
@@ -759,7 +759,7 @@ fn gui_supports(cx: &mut Leaf<'_>, attrs: &[Value], default: Value) -> std::resu
     let nil_by_default = [":extend", ":underline", ":overline", ":strike-through", ":box", ":inverse-video", ":stipple"]
         .map(lface_slot);
     let default_of = |cx: &mut Leaf<'_>, index: usize| {
-        let value = if default == Value::NIL { unspecified } else { cx.vector_get(default, Value::integer(index as i64).unwrap())? };
+        let value = if default == Value::NIL { unspecified } else { cx.vector_get(default, Value::integer(index).unwrap())? };
         Ok::<_, Fault>(if value == unspecified && nil_by_default.contains(&index) { Value::NIL } else { value })
     };
     for keyword in [":underline", ":inverse-video", ":extend", ":foreground", ":distant-foreground",
@@ -849,20 +849,20 @@ fn internal_lisp_face_equal_p(cx, face1: Value, face2: Value; optional frame: Va
     let (a, b) = (lface(cx, face1)?, lface(cx, face2)?);
     let mut equal = true;
     for index in 1..LFACE_VECTOR_SIZE {
-        let index = Value::integer(index as i64).unwrap();
+        let index = Value::integer(index).unwrap();
         let (x, y) = (cx.vector_get(a, index)?, cx.vector_get(b, index)?);
         if !face_attr_equal(cx, x, y)? { equal = false; break; }
     }
     // A face that inherits directly from the other, and whose other
     // attributes are its parent's or unspecified, equals it.
     if !equal && inherit != Value::NIL {
-        let slot = Value::integer(lface_slot(":inherit") as i64).unwrap();
+        let slot = Value::integer(lface_slot(":inherit")).unwrap();
         let unspecified = cx.intern("unspecified");
         for (child, parent, other) in [(a, b, face2), (b, a, face1)] {
             if cx.vector_get(child, slot)? != other { continue; }
             equal = true;
             for index in 1..LFACE_VECTOR_SIZE {
-                let at = Value::integer(index as i64).unwrap();
+                let at = Value::integer(index).unwrap();
                 if at == slot { continue; }
                 let (x, y) = (cx.vector_get(child, at)?, cx.vector_get(parent, at)?);
                 if !(x == unspecified || face_attr_equal(cx, x, y)?) { equal = false; break; }
@@ -925,7 +925,7 @@ fn face_attr_equal(cx: &mut Leaf<'_>, x: Value, y: Value) -> std::result::Result
 fn empty_lface(cx: &mut Leaf<'_>, lface: Value) -> std::result::Result<bool, Fault> {
     let unspecified = cx.intern("unspecified");
     for index in 1..LFACE_VECTOR_SIZE {
-        if cx.vector_get(lface, Value::integer(index as i64).unwrap())? != unspecified { return Ok(false); }
+        if cx.vector_get(lface, Value::integer(index).unwrap())? != unspecified { return Ok(false); }
     }
     Ok(true)
 }
@@ -933,7 +933,7 @@ fn empty_lface(cx: &mut Leaf<'_>, lface: Value) -> std::result::Result<bool, Fau
 /// Whether lface vectors A and B hold `equal` attributes.
 fn same_lface(cx: &mut Leaf<'_>, a: Value, b: Value) -> std::result::Result<bool, Fault> {
     for index in 1..LFACE_VECTOR_SIZE {
-        let index = Value::integer(index as i64).unwrap();
+        let index = Value::integer(index).unwrap();
         let (x, y) = (cx.vector_get(a, index)?, cx.vector_get(b, index)?);
         if !cx.equal(x, y).map_err(|_| Fault::Circular(x))? { return Ok(false); }
     }
@@ -949,7 +949,7 @@ fn color_values_from_color_spec(cx, spec: Value) {
         return Ok(Value::NIL);
     };
     let mut list = Value::NIL;
-    for c in [b, g, r] { list = cx.cons(Value::integer(i64::from(c)).unwrap(), list); }
+    for c in [b, g, r] { list = cx.cons(Value::integer(c).unwrap(), list); }
     Ok(list)
 }}
 

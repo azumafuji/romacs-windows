@@ -95,7 +95,7 @@ impl Leaf<'_> {
             .text(buffer)
             .map_err(|_| Fault::Wrong("bufferp", buffer))?
             .len_chars();
-        Value::integer(size as i64).map_err(Fault::Error)
+        Value::integer(size).map_err(Fault::Error)
     }
 
     /// POSITION's character position in the current buffer, a marker's

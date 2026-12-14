@@ -92,7 +92,7 @@ impl Leaf<'_> {
     /// (X . Y) of the pointer over the host frame, else nil.
     pub(crate) fn pointer(&mut self) -> Out {
         let Some((x, y)) = self.vm.with_host_input(crate::host_input::HostInput::pointer).flatten() else { return Ok(Value::NIL) };
-        let [x, y] = [x, y].map(|n| Value::integer(i64::from(n)).expect("a pixel is a fixnum"));
+        let [x, y] = [x, y].map(|n| Value::integer(n).expect("a pixel is a fixnum"));
         Ok(self.cons(x, y))
     }
 

@@ -59,7 +59,7 @@ fn romacs_native_stack_room(_cx) {
     // Bytes left on the evaluating thread's native stack segment, nil when
     // the bound is unknown: a loop that keeps native frames shows it shrinking.
     match stacker::remaining_stack() {
-        Some(bytes) => Value::integer(bytes as i64).map_err(Fault::Error),
+        Some(bytes) => Value::integer(bytes).map_err(Fault::Error),
         None => Ok(Value::NIL),
     }
 }}

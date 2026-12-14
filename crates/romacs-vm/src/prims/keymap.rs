@@ -318,7 +318,7 @@ fn lossage_size(cx; optional arg: Value) {
             return Err(Fault::Signal(cx.intern("user-error"), data));
         }
     }
-    Value::integer(cx.lossage_limit() as i64).map_err(Fault::Error)
+    Value::integer(cx.lossage_limit()).map_err(Fault::Error)
 }}
 
 // The count of keymap changes, which keymap.c keeps implicitly as the

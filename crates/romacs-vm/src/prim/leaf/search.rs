@@ -123,7 +123,7 @@ impl Leaf<'_> {
         let (sub, start, end) = self.replace_match_group(newtext, Value::NIL, subexp)?;
         let (_, begv, zv) = self.point_extent()?;
         if (start as i64) < begv || end as i64 > zv {
-            return Err(Fault::Range(Value::integer(start as i64).map_err(Fault::Error)?, Value::integer(end as i64).map_err(Fault::Error)?));
+            return Err(Fault::Range(Value::integer(start).map_err(Fault::Error)?, Value::integer(end).map_err(Fault::Error)?));
         }
         let replacement = self.string_view(newtext)?;
         let case = if fixedcase == Value::NIL && replacement.chars != 0 {
@@ -180,7 +180,7 @@ impl Leaf<'_> {
         let (_, start, end) = self.replace_match_group(newtext, string, subexp)?;
         let (source_chars, source_multibyte) = self.string_shape(string)?;
         if start > end || end > source_chars {
-            return Err(Fault::Range(Value::integer(start as i64).map_err(Fault::Error)?, Value::integer(end as i64).map_err(Fault::Error)?));
+            return Err(Fault::Range(Value::integer(start).map_err(Fault::Error)?, Value::integer(end).map_err(Fault::Error)?));
         }
         let (new_chars, new_multibyte) = self.string_shape(newtext)?;
         let case_action = if fixedcase == Value::NIL && new_chars != 0 {
@@ -248,7 +248,7 @@ impl Leaf<'_> {
         for &(value, a, b) in pieces {
             let view = vm.str_view(value).ok_or_else(|| Fault::Wrong("stringp", value))?;
             if a > b || b > view.chars {
-                return Err(Fault::Range(Value::integer(a as i64).map_err(Fault::Error)?, Value::integer(b as i64).map_err(Fault::Error)?));
+                return Err(Fault::Range(Value::integer(a).map_err(Fault::Error)?, Value::integer(b).map_err(Fault::Error)?));
             }
             // Bytes and characters agree in a unibyte or an ASCII string.
             let byte = |count: usize| {

@@ -26,7 +26,7 @@ impl Leaf<'_> {
             else if message.starts_with("end-of-file") { Fault::EndOfFile }
             else { Fault::ReadSyntax(message) }
         })?.map(|(value, _, end)| (value, end)).ok_or_else(|| Fault::EndOfFile)?;
-        let position = Value::integer((start + end) as i64).map_err(Fault::Error)?;
+        let position = Value::integer(start + end).map_err(Fault::Error)?;
         Ok(self.cons(value, position))
     }
     /// `read-from-string' with no permission, so calling no Lisp: no

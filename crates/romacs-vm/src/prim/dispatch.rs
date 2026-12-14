@@ -210,7 +210,7 @@ impl Vm {
     /// arguments, if it does.
     fn arity_check(&mut self, d: &PrimDesc, target: Value, argc: usize) -> std::result::Result<(), (Value, Value)> {
         if d.accepts(argc) { return Ok(()); }
-        let count = Value::integer(argc as i64).unwrap();
+        let count = Value::integer(argc).unwrap();
         Err(self.fault(Fault::WrongNumberOfArguments(target, count)))
     }
     /// The reading primitive TARGET's index, for `reader_body`, once ARGC

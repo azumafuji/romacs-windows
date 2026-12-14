@@ -529,8 +529,8 @@ fn bulk_overlay_removal_scaling_and_evaporation_roots() {
                     })));
                     vm.move_overlay_object(
                         overlay,
-                        Value::integer((i * 2 + 1) as i64).unwrap(),
-                        Value::integer((i * 2 + 2) as i64).unwrap(),
+                        Value::integer(i * 2 + 1).unwrap(),
+                        Value::integer(i * 2 + 2).unwrap(),
                         buffer,
                     )
                     .unwrap();

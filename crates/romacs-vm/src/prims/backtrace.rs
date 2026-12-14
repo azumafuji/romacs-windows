@@ -16,7 +16,7 @@ fn next_frame(cx: &mut Leaf<'_>, function: Value, token: usize) -> Next {
         then: next_result,
         saved: vec![
             function,
-            Value::integer(next as i64).expect("backtrace token"),
+            Value::integer(next).expect("backtrace token"),
         ],
     })
 }

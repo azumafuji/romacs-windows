@@ -34,5 +34,5 @@ fn elt(cx, sequence: Value, index: Value) {
         return cx.vector_get(sequence, index);
     }
     let code = cx.string_char(sequence, n)?.ok_or_else(|| Fault::Range(sequence, index))?;
-    Ok(Value::integer(i64::from(code)).unwrap())
+    Ok(Value::integer(code).unwrap())
 }}

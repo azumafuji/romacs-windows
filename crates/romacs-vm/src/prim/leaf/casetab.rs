@@ -21,7 +21,7 @@ impl Leaf<'_> {
                     3 if (65..=90).contains(&i) => i + 32,
                     _ => i,
                 };
-                table.set(i, Value::integer(mapped as i64).unwrap()).map_err(Fault::Error)?;
+                table.set(i, Value::integer(mapped).unwrap()).map_err(Fault::Error)?;
             }
             tables.push(table);
         }
@@ -272,7 +272,7 @@ impl Leaf<'_> {
         for &(from, to, elt) in &ranges {
             if elt.integer_value().is_some_and(|n| n >= 0) {
                 for c in from..=to {
-                    self.case_set(target, c, c, Value::integer(c as i64).unwrap())?;
+                    self.case_set(target, c, c, Value::integer(c).unwrap())?;
                 }
             }
         }
@@ -281,7 +281,7 @@ impl Leaf<'_> {
                 let n = usize::try_from(n).map_err(|_| Fault::Range(source, elt))?;
                 for c in from..=to {
                     let old = self.char_table_element(target, n)?;
-                    self.case_set(target, n, n, Value::integer(c as i64).unwrap())?;
+                    self.case_set(target, n, n, Value::integer(c).unwrap())?;
                     self.case_set(target, c, c, old)?;
                 }
             }

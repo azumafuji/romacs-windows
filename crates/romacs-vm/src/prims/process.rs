@@ -673,7 +673,7 @@ fn wait_status(_cx, status: Integer) {
     let w = status.0 as i32;
     let (kind, n) = if libc::WIFSIGNALED(w) { ("signal", libc::WTERMSIG(w)) } else { ("exit", libc::WEXITSTATUS(w)) };
     let kind = _cx.intern(kind);
-    Ok(_cx.cons(kind, Value::integer(n.into()).map_err(Fault::Error)?))
+    Ok(_cx.cons(kind, Value::integer(n).map_err(Fault::Error)?))
 }}
 
 // process.c:8628: sig2str's name for each number up to SIGNUM_BOUND,

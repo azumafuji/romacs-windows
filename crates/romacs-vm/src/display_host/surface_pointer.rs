@@ -109,7 +109,7 @@ impl Vm {
         if let Some(superseded) = superseded {
             self.forget_capture(superseded)?;
         }
-        let id = Value::integer(i64::from(surface))?;
+        let id = Value::integer(surface)?;
         let record = self.alloc_cons(id, self.buffer_cell());
         let capture = self.slot(SURFACE_CAPTURE);
         self.set_var(capture, record);
@@ -211,7 +211,7 @@ impl Vm {
     /// `(romacs-surface-pointer ID KIND U V DATA MODIFIERS)`.
     fn surface_pointer_value(&mut self, event: SurfacePointerEvent) -> Result<Value> {
         let head = self.intern("romacs-surface-pointer");
-        let id = Value::integer(i64::from(event.surface_id))?;
+        let id = Value::integer(event.surface_id)?;
         let kind = self.intern(event.kind.name());
         let (u, v) = place(event.kind);
         let (u, v) = (self.optional_float(u), self.optional_float(v));
@@ -233,7 +233,7 @@ impl Vm {
             vm.alloc_cons(dx, dy)
         };
         Ok(match kind {
-            SurfacePointerKind::Button { button, .. } => Value::integer(i64::from(button))?,
+            SurfacePointerKind::Button { button, .. } => Value::integer(button)?,
             SurfacePointerKind::Wheel { dx, dy, .. } => pair(self, f64::from(dx), f64::from(dy)),
             SurfacePointerKind::Relative { dx, dy } => pair(self, dx, dy),
             SurfacePointerKind::Capture(PointerCaptureState::Active) => self.intern("active"),

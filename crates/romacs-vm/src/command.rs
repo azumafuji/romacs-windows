@@ -59,8 +59,8 @@ impl PointerEvent {
         let head = vm.intern("romacs-pointer");
         let prefix = if self.modifiers.is_empty() { Value::NIL } else { vm.intern(&self.modifiers) };
         let base = vm.intern(&self.action.base());
-        let (x, y) = (Value::integer(i64::from(self.x))?, Value::integer(i64::from(self.y))?);
-        let lines = Value::integer(i64::from(self.action.lines()))?;
+        let (x, y) = (Value::integer(self.x)?, Value::integer(self.y)?);
+        let lines = Value::integer(self.action.lines())?;
         let age = Value::integer(i64::try_from(age.as_millis()).unwrap_or(i64::MAX >> 3))?;
         Ok(vm.list_value(&[head, prefix, base, x, y, lines, age]))
     }

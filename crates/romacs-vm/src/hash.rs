@@ -1261,7 +1261,7 @@ impl Vm {
         use Primitive as Op;
         let table = self.table(value)?;
         match p {
-            Op::HashTableSize => Ok(Value::integer(table.size() as i64).unwrap()),
+            Op::HashTableSize => Ok(Value::integer(table.size()).unwrap()),
             Op::HashTableTest => {
                 let name = match table.test {
                     Test::Eq => "eq",
@@ -1308,7 +1308,7 @@ impl Vm {
         let table = self.table(table)?;
         if p == Primitive::HashNext {
             let next = table.next_used(at);
-            return Ok(next.map_or(Value::NIL, |i| Value::integer(i as i64).unwrap()));
+            return Ok(next.map_or(Value::NIL, |i| Value::integer(i).unwrap()));
         }
         // Primitive calls never collect, so the slot found by HashNext
         // is still the one the lowered loop reads.
@@ -1386,7 +1386,7 @@ impl Vm {
                 "wrong-number-of-arguments",
                 vec![
                     p.value(),
-                    Value::integer(n as i64).unwrap(),
+                    Value::integer(n).unwrap(),
                 ],
             ),
             HashFault::Error("circular-list", Some(list)) => ("circular-list", vec![list]),

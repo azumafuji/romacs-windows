@@ -276,7 +276,7 @@ pub(super) fn buffer_unget(vm: &mut Vm, (root, code): (usize, u32)) -> Result<()
 pub(super) fn stream_call(vm: &mut Vm, (root, code): (usize, Option<u32>)) -> Result<RootFrame> {
     let function = vm.mutator.external_roots[root];
     Ok(match code {
-        Some(code) => { let code = Value::integer(i64::from(code))?; vm.root_frame(&[function, code]) }
+        Some(code) => { let code = Value::integer(code)?; vm.root_frame(&[function, code]) }
         None => vm.root_frame(&[function]),
     })
 }

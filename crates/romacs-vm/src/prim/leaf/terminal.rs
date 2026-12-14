@@ -111,7 +111,7 @@ impl Leaf<'_> {
         let id = u64::try_from(session).map_err(|_| Fault::Error("Invalid terminal session".into()))?;
         let version = self.vm.with_terminal_host(|host| host.helper_version(id)).map_err(Fault::Error)?;
         match version {
-            Some(v) => Value::integer(i64::from(v)).map_err(Fault::Error),
+            Some(v) => Value::integer(v).map_err(Fault::Error),
             None => Ok(Value::NIL),
         }
     }
@@ -451,9 +451,9 @@ impl Leaf<'_> {
             self.intern(":attach-state"),
             self.intern(attach_status_name(state.attach_state)),
             self.intern(":mouse-mode"),
-            Value::integer(i64::from(state.mouse_mode)).map_err(Fault::Error)?,
+            Value::integer(state.mouse_mode).map_err(Fault::Error)?,
             self.intern(":kitty-flags"),
-            Value::integer(i64::from(state.kitty_flags)).map_err(Fault::Error)?,
+            Value::integer(state.kitty_flags).map_err(Fault::Error)?,
             self.intern(":cursor-shape"),
             self.intern(cursor_shape_name(shape)),
             self.intern(":bell"),

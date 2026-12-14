@@ -221,8 +221,8 @@ impl Leaf<'_> {
         let priorities = self.coding_category_state(PRIORITIES)?;
         let mut chosen = None;
         for i in 0..CATEGORY_RAW_TEXT {
-            let cat = self.vector_get(priorities, Value::integer(i as i64).map_err(Fault::Error)?)?.integer_value().unwrap_or(0) as usize;
-            let sys = self.vector_get(systems, Value::integer(cat as i64).map_err(Fault::Error)?)?;
+            let cat = self.vector_get(priorities, Value::integer(i).map_err(Fault::Error)?)?.integer_value().unwrap_or(0) as usize;
+            let sys = self.vector_get(systems, Value::integer(cat).map_err(Fault::Error)?)?;
             if sys == Value::NIL || cat >= CATEGORY_RAW_TEXT { continue; }
             if prefer_utf_8 && !(CATEGORY_UTF_8_AUTO..=CATEGORY_UTF_8_NOSIG).contains(&cat) { continue; }
             chosen = Some((cat, sys));

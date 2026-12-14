@@ -135,7 +135,7 @@ impl Leaf<'_> {
             changed += if len == 1 && replacement.len() == 1 { 1 } else { replacement.len() };
             at += replacement.len();
         }
-        Ok(Value::integer(changed as i64).unwrap())
+        Ok(Value::integer(changed).unwrap())
     }
 
     fn apply_translation_edit(

@@ -392,7 +392,7 @@ mod tests {
         for step in 0..256usize {
             let start = (step * 97) % 256;
             let end = (start + step % 31).min(255);
-            let value = Value::integer((step % 5) as i64).unwrap();
+            let value = Value::integer(step % 5).unwrap();
             table.set_range(start, end, value).unwrap();
             expected[start..=end].fill(value);
             for (i, &want) in expected.iter().enumerate() { assert_eq!(table.get(i).unwrap(), want); }
@@ -607,14 +607,14 @@ pub(crate) fn uniprop_block(codes: &[u32]) -> Result<Vec<Value>> {
     if codes[0] == 1 {
         let start = chars.next().ok_or("incomplete Unicode property block")? as usize;
         for (index, code) in (start..128).zip(chars) {
-            values[index] = if code == 0 { Value::NIL } else { Value::integer(i64::from(code)).unwrap() };
+            values[index] = if code == 0 { Value::NIL } else { Value::integer(code).unwrap() };
         }
     } else {
         let mut index = 0;
         while let Some(code) = chars.next() {
             let count = if chars.peek().is_some_and(|&next| next >= 128) { chars.next().unwrap() as usize - 128 } else { 1 };
             if index + count > 128 { return Err("Unicode property block exceeds 128 characters".into()); }
-            values[index..index + count].fill(Value::integer(i64::from(code)).unwrap());
+            values[index..index + count].fill(Value::integer(code).unwrap());
             index += count;
         }
     }

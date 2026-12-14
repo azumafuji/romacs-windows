@@ -56,8 +56,8 @@ impl Leaf<'_> {
     pub(crate) fn string_width(&mut self, string: Value, from: usize, to: usize) -> super::super::Out {
         if from < to {
             let composition = self.intern("composition");
-            let end = Value::integer(to as i64).map_err(Fault::Error)?;
-            let start = Value::integer(from as i64).map_err(Fault::Error)?;
+            let end = Value::integer(to).map_err(Fault::Error)?;
+            let start = Value::integer(from).map_err(Fault::Error)?;
             if self.vm.property_textget(string, from as i64, composition)? != Value::NIL
                 || self.vm.next_single_property_change_values(start, composition, string, end)? != end {
                 return Err(Fault::Error("string-width of composed text (the `composition' property) is not implemented".into()));

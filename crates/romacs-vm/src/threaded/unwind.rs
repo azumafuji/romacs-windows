@@ -509,10 +509,10 @@ pub(super) fn wrong_type(e: &mut Engine<'_>, predicate: &str, value: Value) -> V
 #[inline(never)]
 pub(super) fn closure_arity_error(e: &mut Engine<'_>, function: usize, argc: usize) -> Value {
     let f = &e.vm.functions[function];
-    let min = Value::integer(f.required as i64).unwrap();
-    let max = Value::integer(f.arity as i64).unwrap();
+    let min = Value::integer(f.required).unwrap();
+    let max = Value::integer(f.arity).unwrap();
     let arity = e.vm.alloc_cons(min, max);
-    raise(e, "wrong-number-of-arguments", &[arity, Value::integer(argc as i64).unwrap()])
+    raise(e, "wrong-number-of-arguments", &[arity, Value::integer(argc).unwrap()])
 }
 /// GNU eval.c `funcall_general`: a function cell that resolves to nothing is
 /// `void-function`; any other non-function object (a string, a number, a

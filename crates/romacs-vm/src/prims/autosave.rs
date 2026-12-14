@@ -50,7 +50,7 @@ fn auto_save_1(cx) -> Next {
     match crate::host::metadata(cx.string_text(filename)?) {
         Ok(meta) => {
             use std::os::unix::fs::MetadataExt;
-            write_auto_save(cx, Value::integer(i64::from((meta.mode() | 0o600) & 0o777)).unwrap(), &[])
+            write_auto_save(cx, Value::integer((meta.mode() | 0o600) & 0o777).unwrap(), &[])
         }
         // Remote files don't cooperate with fstatat: ask `file-modes'.
         Err(_) => Ok(Step::Call { f: cx.intern("file-modes"), args: vec![filename, Value::NIL], then: remote_modes, saved: vec![] }),

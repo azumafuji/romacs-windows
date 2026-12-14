@@ -80,7 +80,7 @@ fn expt_integer(cx: &mut Leaf<'_>, base: num_bigint::BigInt, exponent: num_bigin
     let (one, minus_one) = (BigInt::from(1), BigInt::from(-1));
     if base == one { return Ok(cx.bigint(base)); }
     if base == BigInt::from(0) {
-        return Ok(Value::integer(i64::from(exponent == BigInt::from(0))).unwrap());
+        return Ok(Value::integer(exponent == BigInt::from(0)).unwrap());
     }
     if base == minus_one {
         let odd = (&exponent % 2u32) != BigInt::from(0);

@@ -131,7 +131,7 @@ impl Vm {
             Op::Cons => {
                 Ok(self.alloc_cons(a[0], a[1]))
             }
-            Op::Length if a[0].tag() == 4 => Value::integer(self.closure_length(a[0])? as i64),
+            Op::Length if a[0].tag() == 4 => Value::integer(self.closure_length(a[0])?),
             Op::Length => {
                 if a[0] != Value::NIL && a[0].tag() == 0 {
                     // Heap and frozen strings/vectors and byte strings. Text
@@ -166,12 +166,12 @@ impl Vm {
                         | data::Object::HashTable(_) => {
                             return Err("sequence required".into());
                         }
-                    } as i64);
+                    });
                 }
                 // fns.c list_length: GNU's FOR_EACH_TAIL; data.rs maps the
                 // failure to GNU's condition (tails.rs core_condition).
                 match self.gnu_tails(a[0]) {
-                    tails::TailEnd::Proper(len) => Value::integer(len as i64),
+                    tails::TailEnd::Proper(len) => Value::integer(len),
                     tails::TailEnd::Dotted(_) => Err("list required".into()),
                     tails::TailEnd::Circular(_) => Err("circular list".into()),
                 }

@@ -312,7 +312,7 @@ impl Vm {
         let m = self.marker(v)?;
         match self.marker_byte(m)? {
             Some(pos) => match self.object(m.buffer)? {
-                Object::Buffer(b) => Value::integer((b.char_of_byte(ByteOffset(pos))?.0 + 1) as i64),
+                Object::Buffer(b) => Value::integer(b.char_of_byte(ByteOffset(pos))?.0 + 1),
                 _ => Value::integer(pos as i64 + 1),
             },
             None => Ok(Value::NIL),
@@ -1057,12 +1057,12 @@ impl Vm {
         if let Some((a, b)) = self.overlay_range(x)? {
             let buffer = self.annotated(self.overlay(x)?.buffer)?;
             Value::integer(
-                (buffer
+                buffer
                     .char_of_byte(ByteOffset(
                         if p == Primitive::OverlayStart { a } else { b } as usize
                     ))?
                     .0
-                    + 1) as i64,
+                    + 1,
             )
         } else {
             Ok(Value::NIL)
@@ -1122,7 +1122,7 @@ impl Vm {
                 a as usize,
                 target.accessible().end.0,
             );
-            return Value::integer((target.char_of_byte(ByteOffset(next))?.0 + 1) as i64);
+            return Value::integer(target.char_of_byte(ByteOffset(next))?.0 + 1);
         }
         let mut found = Vec::new();
         target.store().overlays().visit_in(
@@ -1185,7 +1185,7 @@ impl Vm {
     fn exclude_overlay_span(&mut self, buffer: Value, overlay: Value, a: u32, b: u32) -> Result<()> {
         let Some((s, e)) = self.overlay_range(overlay)? else { return Ok(()) };
         let position = |vm: &Self, at| {
-            Value::integer((vm.annotated(buffer)?.char_of_byte(ByteOffset(at as usize))?.0 + 1) as i64)
+            Value::integer(vm.annotated(buffer)?.char_of_byte(ByteOffset(at as usize))?.0 + 1)
         };
         if s < a && e > b {
             let mut left = self.overlay(overlay)?.clone();

@@ -15,7 +15,7 @@ fn compare_strings(cx, first: Value, from: Value, to: Value, second: Value,
     Ok(match order {
         Ordering::Equal => Value::TRUE,
         Ordering::Less => Value::integer(-((matched + 1) as i64)).unwrap(),
-        Ordering::Greater => Value::integer((matched + 1) as i64).unwrap(),
+        Ordering::Greater => Value::integer(matched + 1).unwrap(),
     })
 }}
 

@@ -224,7 +224,7 @@ impl Leaf<'_> {
         let attribute = |cx: &mut Self, name: &str| -> std::result::Result<Value, Fault> {
             let index = romacs_face::registry::LFACE_ATTRIBUTES.iter().position(|k| *k == name).unwrap() + 1;
             if face == Value::NIL { return Ok(Value::NIL) }
-            cx.vector_get(face, Value::integer(index as i64).unwrap())
+            cx.vector_get(face, Value::integer(index).unwrap())
         };
         let color = |cx: &mut Self, name: &str, fallback: u32| -> std::result::Result<u32, Fault> {
             let value = attribute(cx, name)?;
@@ -575,7 +575,7 @@ impl Leaf<'_> {
         let Some((width, height)) = self.vm.with_window_system_host(|host| host.image_header_size(&path)).flatten() else {
             return Ok(Value::NIL);
         };
-        let (width, height) = (Value::integer(i64::from(width)).unwrap(), Value::integer(i64::from(height)).unwrap());
+        let (width, height) = (Value::integer(width).unwrap(), Value::integer(height).unwrap());
         Ok(self.cons(width, height))
     }
 

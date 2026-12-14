@@ -109,7 +109,7 @@ impl Leaf<'_> {
         Ok(match crate::regexp::parse_syntax_descriptor(&description).map_err(Fault::Error)? {
             None => Value::NIL,
             Some((code, matching)) => self.vm.regexp_syntax_entry(code,
-                matching.map_or(Value::NIL, |c| Value::integer(i64::from(c)).unwrap())),
+                matching.map_or(Value::NIL, |c| Value::integer(c).unwrap())),
         })
     }
 }

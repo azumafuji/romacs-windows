@@ -1001,7 +1001,7 @@ impl Vm {
             if !(0 <= start && start <= end && end <= size) {
                 return Err(Fault::Signal(
                     "args-out-of-range",
-                    vec![string, Value::integer(a as i64)?, Value::integer(b as i64)?],
+                    vec![string, Value::integer(a)?, Value::integer(b)?],
                 ));
             }
             let copied = source.copy(start as usize..end as usize);
@@ -1013,8 +1013,8 @@ impl Vm {
                     "args-out-of-range",
                     vec![
                         self.buffer_cell(),
-                        Value::integer(a as i64).expect("position fits"),
-                        Value::integer(b as i64).expect("position fits"),
+                        Value::integer(a).expect("position fits"),
+                        Value::integer(b).expect("position fits"),
                     ],
                 )
             };
@@ -1071,7 +1071,7 @@ impl Vm {
             for position in [group.map(|p| p.0), group.map(|p| p.1)] {
                 let value = match position {
                     None => Value::NIL,
-                    Some(p) if !buffer_search || integer_positions => Value::integer(p as i64)?,
+                    Some(p) if !buffer_search || integer_positions => Value::integer(p)?,
                     Some(p) => {
                         let m =
                             self.allocate_object(Object::Marker(Box::new(annotations::Marker {
@@ -1081,7 +1081,7 @@ impl Vm {
                             })));
                         self.set_marker_object(
                             m,
-                            Value::integer(p as i64)?,
+                            Value::integer(p)?,
                             self.var(buffer_slot),
                         )?
                     }
@@ -1144,7 +1144,7 @@ impl Vm {
         if !valid {
             return Err(Fault::Signal(
                 "wrong-number-of-arguments",
-                vec![primitive.value(), Value::integer(n as i64)?],
+                vec![primitive.value(), Value::integer(n)?],
             ));
         }
         let arg = |i| {
@@ -1160,7 +1160,7 @@ impl Vm {
                 self.regexp_syntax_primitive(p, &args)
             }
             Op::MatchBeginning | Op::MatchEnd => self.regexp_group(args[0])?
-                .map(|(a, b)| Value::integer(if p == Op::MatchBeginning { a } else { b } as i64))
+                .map(|(a, b)| Value::integer(if p == Op::MatchBeginning { a } else { b }))
                 .unwrap_or(Ok(Value::NIL))
                 .map_err(Into::into),
             Op::MatchString => self.regexp_match_string(args[0], args[1]),

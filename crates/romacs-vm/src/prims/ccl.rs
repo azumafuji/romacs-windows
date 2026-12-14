@@ -23,7 +23,7 @@ fn resolve(cx: &mut Leaf<'_>, ccl: Value) -> std::result::Result<Resolved, Fault
     let mut items = Vec::with_capacity(len);
     let mut unresolved = false;
     for i in 0..len {
-        let item = cx.vector_get(ccl, Value::integer(i as i64).unwrap())?;
+        let item = cx.vector_get(ccl, Value::integer(i).unwrap())?;
         if int(item) { items.push(item); continue; }
         let named = match cx.pair(item) {
             Some((symbol, property)) if cx.kind(symbol) == Kind::Symbol && cx.kind(property) == Kind::Symbol => {
@@ -75,19 +75,19 @@ fn register_ccl_program(cx, name: Value, ccl_prog: Value) {
     let table = match cx.hidden_value_if_bound(TABLE) { Some(table) => table, None => cx.vector_from(vec![Value::NIL; 32]) };
     let len = cx.vector_len(table)?;
     let mut entries = Vec::with_capacity(len + 1);
-    for i in 0..len { entries.push(cx.vector_get(table, Value::integer(i as i64).unwrap())?); }
+    for i in 0..len { entries.push(cx.vector_get(table, Value::integer(i).unwrap())?); }
     let free = entries.iter().position(|&slot| cx.kind(slot) != Kind::Vector).unwrap_or(len);
     for (idx, &slot) in entries[..free].iter().enumerate() {
         if cx.vector_get(slot, Value::integer(0).unwrap())? == name {
             for (i, v) in [(1, program), (2, resolved), (3, Value::TRUE)] { cx.vector_set(slot, Value::integer(i).unwrap(), v)?; }
-            return Value::integer(idx as i64).map_err(Fault::Error);
+            return Value::integer(idx).map_err(Fault::Error);
         }
     }
     let entry = cx.vector_from(vec![name, program, resolved, Value::TRUE]);
     if free == len { entries.push(entry); } else { entries[free] = entry; }
     let table = cx.vector_from(entries);
     cx.set_hidden_value(TABLE, table);
-    let idx = Value::integer(free as i64).map_err(Fault::Error)?;
+    let idx = Value::integer(free).map_err(Fault::Error)?;
     let key = cx.intern("ccl-program-idx");
     cx.put_symbol_property(name, key, idx)?;
     Ok(idx)

@@ -152,7 +152,7 @@ impl Leaf<'_> {
             display.surfaces.insert(id, count);
             Ok(id)
         }).unwrap_or_else(|| Err(error("Native models need a graphical display")))?;
-        Ok(Value::integer(i64::from(id)).expect("a surface id is a fixnum"))
+        Ok(Value::integer(id).expect("a surface id is a fixnum"))
     }
 
     /// Send CHANGE as request REQ to live model ID.

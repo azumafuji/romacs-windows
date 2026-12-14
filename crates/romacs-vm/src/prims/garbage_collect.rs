@@ -120,7 +120,7 @@ fn take_post_gc(cx) -> Value {
 defsubr! { name = "romacs--arena-census", gnu = "alloc.c:7154", effect = Global,
 fn arena_census(cx) -> Value {
     let Some(c) = crate::world::arena::census() else { return Value::NIL };
-    let int = |n: usize| Value::integer(n as i64).expect("byte count fits fixnum");
+    let int = |n: usize| Value::integer(n).expect("byte count fits fixnum");
     let classes = c.classes.iter().rev().fold(Value::NIL, |tail, &(size, free)| {
         let row = cx.cons(int(size), int(free));
         cx.cons(row, tail)

@@ -64,7 +64,7 @@ impl Vm {
         };
         let anchor = self.create_buffer_marker(buffer, HOLD_ORIGIN, byte, Bias::Left)?;
         let at = self.mutator.dynamic.len();
-        self.push_hold(Value::integer(i64::from(anchor.serial))?, buffer);
+        self.push_hold(Value::integer(anchor.serial)?, buffer);
         Ok(Some(at))
     }
 

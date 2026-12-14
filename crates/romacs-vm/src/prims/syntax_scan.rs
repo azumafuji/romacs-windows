@@ -16,7 +16,7 @@ fn syntax_class_to_char(cx, syntax: Value) {
     let class = syntax.integer_value().ok_or_else(|| Fault::Wrong("fixnump", syntax))?;
     let spec = crate::syntax_scan::SYNTAX_CODE_SPEC;
     match usize::try_from(class).ok().and_then(|class| spec.get(class)) {
-        Some(&c) => Ok(Value::integer(i64::from(c)).expect("character")),
+        Some(&c) => Ok(Value::integer(c).expect("character")),
         None => Err(Fault::Range(Value::integer(spec.len() as i64 - 1).expect("fixnum"), syntax)),
     }
 }}

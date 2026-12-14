@@ -79,7 +79,7 @@ impl Vm {
     pub(super) fn macroexpand_primitive(&mut self, args: &[Value]) -> Result<Value> {
         if args.is_empty() || args.len() > 2 {
             let name = Primitive::Macroexpand.value();
-            let count = Value::integer(args.len() as i64)?;
+            let count = Value::integer(args.len())?;
             return self.macroexpand_fault("wrong-number-of-arguments", &[name, count]);
         }
         // REENTRY(macroexpand_value, clean): ARGS are not used after the expansion

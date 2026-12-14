@@ -720,7 +720,7 @@ fn entity_slots(cx: &mut Leaf<'_>, entity: &FontEntity, slots: &mut [Value]) {
     slots[AVGWIDTH] = Value::integer(0).unwrap();
     // ftfont.c keeps the face's file and index as :font-entity.
     let file = cx.string(&entity.file);
-    let place = cx.cons(file, Value::integer(i64::from(entity.index)).unwrap());
+    let place = cx.cons(file, Value::integer(entity.index).unwrap());
     let key = cx.intern(":font-entity");
     let entry = cx.cons(key, place);
     slots[EXTRA] = cx.cons(entry, Value::NIL);
@@ -1340,7 +1340,7 @@ fn font_get_glyphs(cx, font_object: Value, from: Value, to: Value; optional obje
         let elements: Vec<Value> = if let Ok(values) = cx.vector_values(object) {
             values
         } else if let Ok(view) = cx.string_view(object) {
-            view.chars().map(|c| Value::integer(i64::from(c)).unwrap()).collect()
+            view.chars().map(|c| Value::integer(c).unwrap()).collect()
         } else {
             return Err(Fault::Wrong("arrayp", object));
         };
@@ -1425,7 +1425,7 @@ fn char_font(cx: &mut Leaf<'_>, ch: i64) -> Out {
     let request = cx.default_font_request()?;
     let Some((opened, code)) = cx.with_font_host(|host| host.char_font(&request, ch)).flatten() else { return Ok(Value::NIL) };
     let object = font_object(cx, &opened)?;
-    Ok(cx.cons(object, Value::integer(i64::from(code)).unwrap()))
+    Ok(cx.cons(object, Value::integer(code).unwrap()))
 }
 
 defsubr! { name = "internal-char-font", gnu = "font.c:4762", effect = Reads,
@@ -1480,7 +1480,7 @@ fn font_at_window(cx: &mut Leaf<'_>, buffer: Value, saved: &[Value]) -> Next {
     let ch = match usize::try_from(at) { Ok(at) => cx.string_char(string, at)?, Err(_) => None };
     let Some(ch) = ch else { return Err(Fault::Range(string, position)) };
     if !cx.has_font_host() { return Ok(Step::Done(Value::NIL)); }
-    font_object_of_char(cx, Value::integer(i64::from(ch)).unwrap(), &[])
+    font_object_of_char(cx, Value::integer(ch).unwrap(), &[])
 }
 fn font_object_of_char(cx: &mut Leaf<'_>, ch: Value, _: &[Value]) -> Next {
     let found = match ch.integer_value() { Some(c) => char_font(cx, c)?, None => Value::NIL };

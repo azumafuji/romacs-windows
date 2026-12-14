@@ -14,7 +14,7 @@ use romacs_face::registry::LFACE_VECTOR_SIZE;
 const RESET_SLOTS: [usize; 16] = [slot::FAMILY, slot::FOUNDRY, slot::WIDTH, slot::HEIGHT, slot::WEIGHT, slot::SLANT, slot::UNDERLINE,
     slot::OVERLINE, slot::EXTEND, slot::STRIKE, slot::BOX, slot::INVERSE, slot::FOREGROUND, slot::BACKGROUND, slot::STIPPLE, slot::INHERIT];
 
-fn slot_value(index: usize) -> Value { Value::integer(index as i64).unwrap() }
+fn slot_value(index: usize) -> Value { Value::integer(index).unwrap() }
 
 /// `car' and `cdr' at once: nil of nil, GNU's error on anything but a list.
 fn uncons(cx: &Leaf<'_>, value: Value) -> std::result::Result<(Value, Value), Fault> {
@@ -516,7 +516,7 @@ fn record_memo(cx: &mut Leaf<'_>, replay: &Replay, props: &FaceProps, resources:
         (at, held[MEMO_STABLE] != Value::NIL, (at - MEMO_RESULTS) / RESULT_SIZE)
     };
     if !stable { return Ok(()); }
-    let index = |n: usize| Value::integer(n as i64).unwrap();
+    let index = |n: usize| Value::integer(n).unwrap();
     if replay.inherits > 1 { cx.vector_set(memo, index(MEMO_STABLE), Value::NIL)?; return Ok(()); }
     let class = [replay.class.system, replay.class.cells, replay.class.display_type, replay.class.background];
     for (n, &value) in class.iter().enumerate() { cx.vector_set(memo, index(at + RESULT_CLASS + n), value)?; }
@@ -775,7 +775,7 @@ fn locally_modified(cx: &mut Leaf<'_>, scan: &ModifiedScan, face: Value) -> std:
     if !result_held(keys, held, at, vector) { return Ok(!matched(cx)?); }
     if answer != keys.unwritten { return Ok(answer == Value::NIL); }
     let result = matched(cx)?;
-    cx.vector_set(memo, Value::integer((at + RESULT_MATCH) as i64).unwrap(), if result { Value::TRUE } else { Value::NIL })?;
+    cx.vector_set(memo, Value::integer(at + RESULT_MATCH).unwrap(), if result { Value::TRUE } else { Value::NIL })?;
     Ok(!result)
 }
 

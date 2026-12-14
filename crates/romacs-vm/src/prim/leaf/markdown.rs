@@ -572,11 +572,11 @@ impl Leaf<'_> {
 
     /// The kind name and plist entries of BLOCK, using POSITIONS for offsets.
     fn markdown_block_entry(&mut self, block: &markdown::Block, positions: &Positions) -> R<(&'static str, Vec<Value>)> {
-        let depth = Value::integer(i64::from(block.depth)).map_err(Fault::Error)?;
+        let depth = Value::integer(block.depth).map_err(Fault::Error)?;
         let mut plist = vec![self.intern(":depth"), depth];
         let kind = match &block.kind {
             BlockKind::Heading(level) => {
-                plist.extend([self.intern(":level"), Value::integer(i64::from(*level)).map_err(Fault::Error)?]);
+                plist.extend([self.intern(":level"), Value::integer(*level).map_err(Fault::Error)?]);
                 "heading"
             }
             BlockKind::Code { language, body, lines } => {

@@ -6,7 +6,7 @@ fn logb(cx, arg: Value) {
         return if n == 0 {
             Ok(cx.float(f64::NEG_INFINITY))
         } else {
-            Ok(Value::integer(i64::from(n.unsigned_abs().ilog2())).expect("integer exponent"))
+            Ok(Value::integer(n.unsigned_abs().ilog2()).expect("integer exponent"))
         };
     }
     if let Some(n) = cx.bigint_value(arg) {

@@ -25,7 +25,7 @@ fn zlib_decompress_region(cx, start: Value, end: Value; optional allow_partial: 
     let inflated = inflate(&input);
     let (result, replacement) = if inflated.complete { (Value::TRUE, cx.make_string(inflated.out, false)) }
         else if allow_partial != Value::NIL {
-            (Value::integer((input.len() - inflated.consumed) as i64).unwrap(), cx.make_string(inflated.out, false))
+            (Value::integer(input.len() - inflated.consumed).unwrap(), cx.make_string(inflated.out, false))
         } else { (Value::NIL, Value::NIL) };
     let saved = vec![Value::integer(from).unwrap(), Value::integer(to).unwrap(), replacement, result];
     if super::insdel::half_missing(cx)? { return super::insdel::install_half(cx, decompressed, saved); }

@@ -203,7 +203,7 @@ fn lambda_list_failure(vm: &mut Vm, list: Value, args: Vec<Value>) -> Option<Lam
     let (mut params, _) = vm.cons_pair(tail).ok()?;
     let argc = args.len();
     let invalid = Some(("invalid-function", vec![list]));
-    let arity = Some(("wrong-number-of-arguments", vec![list, Value::integer(argc as i64).unwrap()]));
+    let arity = Some(("wrong-number-of-arguments", vec![list, Value::integer(argc).unwrap()]));
     let (mut bindings, mut optional, mut rest, mut previous_rest, mut i) = (vec![], false, false, false, 0);
     let failure = loop {
         let Ok((next, more)) = vm.cons_pair(params) else {

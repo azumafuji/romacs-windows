@@ -224,8 +224,10 @@ impl Value {
     pub(crate) fn payload(self) -> u64 {
         (self.0 >> 3) - u64::from(self.0 & 7 == 2 && self != Self::TRUE)
     }
-    pub fn integer(n: i64) -> Result<Self> {
-        Self::fixnum(n).ok_or_else(|| "fixnum overflow (bignums not implemented)".into())
+    /// Encode a signed number or native count without wrapping into a negative fixnum.
+    pub fn integer(n: impl TryInto<i64>) -> Result<Self> {
+        n.try_into().ok().and_then(Self::fixnum)
+            .ok_or_else(|| "fixnum overflow (bignums not implemented)".into())
     }
     /// The fixnum N, allocation-free for threaded handlers: a Result's error
     /// String, or an out-of-line call returning through a stack slot, stops
@@ -430,5 +432,24 @@ mod object_index_tests {
     #[test]
     fn a_release_build_signals_for_nils_entry() {
         assert!(Value::NIL.object_index().is_err());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Value;
+
+    #[test]
+    fn integer_accepts_counts_and_rejects_overflow_before_sign_conversion() {
+        for n in [Value::MIN_FIXNUM, -1, 0, Value::MAX_FIXNUM] {
+            assert_eq!(Value::integer(n).unwrap().integer_value(), Some(n));
+        }
+        assert_eq!(Value::integer(123_usize), Value::integer(123_i64));
+        for n in [Value::MIN_FIXNUM - 1, Value::MAX_FIXNUM + 1] {
+            assert!(Value::integer(n).is_err());
+        }
+        assert!(Value::integer(u64::MAX).is_err());
+        #[cfg(target_pointer_width = "64")]
+        assert!(Value::integer(usize::MAX).is_err());
     }
 }

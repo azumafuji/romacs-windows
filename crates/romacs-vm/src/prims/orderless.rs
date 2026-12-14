@@ -84,7 +84,7 @@ fn romacs_sort_by_history(cx, hist: Value, elems: Value) {
 }}
 
 pub(super) fn number(n: usize) -> Value {
-    Value::integer(n as i64).unwrap()
+    Value::integer(n).unwrap()
 }
 
 /// LIST's elements, through `FOR_EACH_TAIL`.

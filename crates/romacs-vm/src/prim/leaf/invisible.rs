@@ -78,7 +78,7 @@ impl Leaf<'_> {
                 _ => break,
             }
         }
-        Value::integer(column as i64).map_err(Fault::Error)
+        Value::integer(column).map_err(Fault::Error)
     }
     /// indent.c `current_column`: a line with hidden or `display` text is
     /// scanned as `scan_for_column` does; any other is folded in place.
@@ -99,7 +99,7 @@ impl Leaf<'_> {
             self.line_column(start, &rule, &crate::quit::NativeStop::never())?
                 .ok_or_else(|| Fault::Error("Column scan stopped without a quit probe".into()))?
         };
-        Value::integer(column as i64).map_err(Fault::Error)
+        Value::integer(column).map_err(Fault::Error)
     }
     /// Point's column in its line from byte START, its widths folded where
     /// the text lies, chunk by chunk, STOP asked between chunks: None once

@@ -23,7 +23,7 @@ pub(crate) fn capitalized(cx: &mut Leaf<'_>, object: Value, initials: bool) -> O
         let cased = word_start(code, |code| cx.case_mapping_character(code, false))?;
         if cased == code { return Ok(object); }
         let cased = if !multibyte && cased >= BYTE8_OFFSET { cased - BYTE8_OFFSET } else { cased };
-        return Ok(Value::integer(i64::from(cased | flags)).unwrap());
+        return Ok(Value::integer(cased | flags).unwrap());
     }
     let view = cx.string_view(object).map_err(|_| Fault::Wrong("char-or-string-p", object))?;
     if view.chars == 0 { return Ok(object); }

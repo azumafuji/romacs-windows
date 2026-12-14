@@ -823,7 +823,7 @@ fn encode_time(cx, time: Value; rest args) {
         fields
     } else if nargs < 6 {
         let name = cx.intern("encode-time");
-        return Err(Fault::WrongNumberOfArguments(name, Value::integer(nargs as i64).unwrap()));
+        return Err(Fault::WrongNumberOfArguments(name, Value::integer(nargs).unwrap()));
     } else {
         if nargs > 6 { zone = args[args.len() - 1]; }
         [time, args[0], args[1], args[2], args[3], args[4]]

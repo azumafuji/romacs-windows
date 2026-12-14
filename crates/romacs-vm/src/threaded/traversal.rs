@@ -158,7 +158,7 @@ impl Vm {
                 return Value::UNBOUND;
             }
         }
-        if tail == Value::NIL { Value::integer(length as i64).unwrap_or(Value::UNBOUND) } else { Value::UNBOUND }
+        if tail == Value::NIL { Value::integer(length).unwrap_or(Value::UNBOUND) } else { Value::UNBOUND }
     }
     /// `nthcdr` of a count below GNU's `SMALL_LIST_LEN_MAX` on a plain walk,
     /// else UNBOUND.

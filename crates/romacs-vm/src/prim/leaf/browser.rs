@@ -172,7 +172,7 @@ impl Leaf<'_> {
             display.surfaces.insert(surface, 0);
             Ok(Some(surface))
         }).transpose()?.flatten();
-        surface.map_or(Ok(Value::NIL), |surface| Value::integer(i64::from(surface)).map_err(Fault::Error))
+        surface.map_or(Ok(Value::NIL), |surface| Value::integer(surface).map_err(Fault::Error))
     }
 
     /// `romacs-browser--unbind-surface` ID SURFACE: SURFACE, which page

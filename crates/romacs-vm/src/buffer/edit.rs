@@ -30,7 +30,7 @@ fn convert_position(text: TextRef<'_>, p: Primitive, value: Value) -> Result<Val
         }
         text.char_of_byte(ByteOffset(at)).map(|c| c.0)
     };
-    result.map(|p| Value::integer((p + 1) as i64)).unwrap_or(Ok(Value::NIL))
+    result.map(|p| Value::integer(p + 1)).unwrap_or(Ok(Value::NIL))
 }
 
 impl Vm {
@@ -426,7 +426,7 @@ impl Vm {
         let at = text.read().point();
         text.replace(at..at, &inserted)?;
         text.set_point(at);
-        let count = Value::integer(inserted.len() as i64)?;
+        let count = Value::integer(inserted.len())?;
         Ok(self.list_value(&[filename, count]))
     }
 

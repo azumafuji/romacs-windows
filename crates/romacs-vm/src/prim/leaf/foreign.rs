@@ -38,7 +38,7 @@ impl Leaf<'_> {
         let arguments = arguments.iter().map(|&v| self.foreign_datum(v)).collect::<Result<Vec<_>>>()?;
         let address = self.foreign_address(function)?;
         let (value, errno) = self.foreign_effect(b"call", || native::call(address, &signature, &arguments))?;
-        Ok((self.foreign_value(value), Value::integer(i64::from(errno)).unwrap_or(Value::NIL)))
+        Ok((self.foreign_value(value), Value::integer(errno).unwrap_or(Value::NIL)))
     }
 
     pub(crate) fn foreign_read(&mut self, address: Value, ty: Value, offset: Value) -> Out {

@@ -566,7 +566,7 @@ impl Vm {
     pub(crate) fn garbage_collect_statistics(&mut self) -> Value {
         let rows = self.live_census().rows(&self.conses, &self.slots);
         let mut result = Value::NIL;
-        let count = |n: usize| Value::integer(n as i64).expect("heap count fits fixnum");
+        let count = |n: usize| Value::integer(n).expect("heap count fits fixnum");
         for (name, size, used, free) in rows.into_iter().rev() {
             let tail = match free {
                 Some(free) => self.list_value(&[count(size), count(used), count(free)]),
@@ -1833,7 +1833,7 @@ impl Vm {
     pub(crate) fn gc_phases(&mut self) -> Value {
         let times = self.gc.times;
         let counts = |vm: &mut Vm, name: &str, row: [usize; 4]| {
-            let list = vm.list_value(&row.map(|n| Value::integer(n as i64).expect("a count fits fixnum")));
+            let list = vm.list_value(&row.map(|n| Value::integer(n).expect("a count fits fixnum")));
             let symbol = vm.intern(name);
             vm.alloc_cons(symbol, list)
         };
@@ -1841,8 +1841,8 @@ impl Vm {
         let marked = counts(self, "marked", times.marked);
         let image = counts(self, "image", self.world_image.entries);
         let remembered = counts(self, "remembered", times.remembered);
-        let pool_live = Value::integer(self.store_pool.live_slots() as i64).unwrap_or(Value::NIL);
-        let pool_alloc = Value::integer(self.store_pool.allocated_slots() as i64).unwrap_or(Value::NIL);
+        let pool_live = Value::integer(self.store_pool.live_slots()).unwrap_or(Value::NIL);
+        let pool_alloc = Value::integer(self.store_pool.allocated_slots()).unwrap_or(Value::NIL);
         let pool_tail = self.list_value(&[pool_alloc, pool_live]);
         let pool_sym = self.intern("store-pool");
         let store_pool = self.alloc_cons(pool_sym, pool_tail);

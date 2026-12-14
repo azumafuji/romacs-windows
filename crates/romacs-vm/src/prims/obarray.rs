@@ -32,7 +32,7 @@ fn walk(cx: &mut Leaf<'_>, mut saved: Vec<Value>) -> Next {
     let Some((bucket, symbol)) = cx.obarray_next(saved[1], bucket, saved[3]) else {
         return Ok(Step::Done(Value::NIL));
     };
-    saved[2] = Value::integer(bucket as i64).unwrap();
+    saved[2] = Value::integer(bucket).unwrap();
     saved[3] = symbol;
     Ok(Step::Call { f: saved[0], args: vec![symbol], then: next, saved })
 }

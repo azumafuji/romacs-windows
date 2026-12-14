@@ -332,7 +332,7 @@ fn depth_room_cold(e: &mut Engine<'_>, attempted: usize) -> bool {
     e.vm.mutator.eval_depth = saved;
     if !fits {
         e.failed_eval_depth = Some(attempted);
-        raise(e, "excessive-lisp-nesting", &[Value::integer(attempted as i64).expect("depth")]);
+        raise(e, "excessive-lisp-nesting", &[Value::integer(attempted).expect("depth")]);
     }
     fits
 }

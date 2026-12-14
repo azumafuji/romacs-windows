@@ -100,7 +100,7 @@ fn romacs_command_epoch(cx) {
 }}
 
 fn number(n: usize) -> Value {
-    Value::integer(n as i64).unwrap()
+    Value::integer(n).unwrap()
 }
 fn index(n: Value) -> usize {
     n.integer_value().unwrap() as usize

@@ -21,7 +21,7 @@ fn make_category_set(cx, categories: Value) {
     }
     let mut bits = crate::data::BoolVector::new(128, false).map_err(Fault::Error)?;
     for &byte in view.bytes().iter().rev() {
-        let c = category(cx, Value::integer(i64::from(byte)).unwrap())?;
+        let c = category(cx, Value::integer(byte).unwrap())?;
         bits.set(c, true);
     }
     Ok(cx.bool_vector_from(bits))
@@ -50,7 +50,7 @@ defsubr! { name = "get-unused-category", gnu = "category.c:138", effect = Reads,
 fn get_unused_category(cx; optional table: Value) {
     let table = cx.check_category_table(table)?;
     for c in 32..=126 {
-        if cx.category_docstring(table, c)? == Value::NIL { return Ok(Value::integer(c as i64).unwrap()); }
+        if cx.category_docstring(table, c)? == Value::NIL { return Ok(Value::integer(c).unwrap()); }
     }
     Ok(Value::NIL)
 }}

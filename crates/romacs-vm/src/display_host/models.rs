@@ -46,7 +46,7 @@ impl Vm {
     /// `(romacs-model ID TYPE PLIST)`.
     pub(crate) fn model_event_value(&mut self, id: u32, event: &ModelEvent) -> Value {
         let kind = self.intern("romacs-model");
-        let id = Value::integer(i64::from(id)).expect("a surface id is a fixnum");
+        let id = Value::integer(id).expect("a surface id is a fixnum");
         let ty = self.intern(event.kind());
         let plist = self.model_event_plist(event);
         self.list_value(&[kind, id, ty, plist])

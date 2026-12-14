@@ -3,7 +3,7 @@ use super::{Fault, Leaf, Out, Value};
 use crate::data::BoolVector;
 
 fn wrong_length(cx: &mut Leaf<'_>, a: Value, b: Value, c: Value) -> Fault {
-    let size = |v| cx.bool_vector(v).map(|b| Value::integer(b.len as i64).unwrap());
+    let size = |v| cx.bool_vector(v).map(|b| Value::integer(b.len).unwrap());
     let a = match size(a) { Ok(n) => n, Err(e) => return e };
     let b = match size(b) { Ok(n) => n, Err(e) => return e };
     let c = if c == Value::NIL { None } else {
@@ -87,7 +87,7 @@ fn consecutive(cx, a: Value, b: Value, index: Value) {
         .ok_or_else(|| Fault::Wrong("wholenump", index))?;
     if i > bits.len { return Err(Fault::Range(a, index)); }
     let count = (i..bits.len).take_while(|&i| bits.get(i) == Some(b != Value::NIL)).count();
-    Ok(Value::integer(count as i64).unwrap())
+    Ok(Value::integer(count).unwrap())
 }}
 
 #[cfg(test)]
