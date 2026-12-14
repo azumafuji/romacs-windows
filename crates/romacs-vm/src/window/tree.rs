@@ -2,7 +2,7 @@
 //! to `romacs_core::window_geometry`, and `delete-other-windows` subtree
 //! expansion.
 use romacs_core::window_geometry::{
-    self, AxisPlacement, CellSize, PreparedNode, SplitAxis,
+    self, AxisPlacement, CellSize, PreparedNode, Rect, SplitAxis,
 };
 
 use super::{Out, SELECTED, WindowKind, Windows, internal};
@@ -107,9 +107,9 @@ impl Vm {
     }
 
     pub(crate) fn retire_window(&mut self, v: Value) -> Result<()> {
-        let children = self.window(v)?.children.clone();
-        for c in children {
-            self.retire_window(c)?;
+        for i in 0..self.window(v)?.children.len() {
+            let child = self.window(v)?.children[i];
+            self.retire_window(child)?;
         }
         // Prune here, not at the deletion site: this is the function that
         // recurses, so a descendant leaf retired as part of a subtree would
@@ -259,23 +259,23 @@ impl Vm {
         let side_name = self.display(side)?;
         let horizontal = side == Value::TRUE || side_name == "left" || side_name == "right";
         let before = side_name == "left" || side_name == "above";
-        let w = self.window(v)?.clone();
+        let w = self.window(v)?;
         if w.mini {
             return Err("Attempt to split minibuffer window".into());
         }
         let axis = SplitAxis::from_horizontal(horizontal);
-        let old_size = if horizontal { w.width } else { w.height };
-        if !window_geometry::split_sizes_fit(old_size, w.new_pixel, pixels, axis, self.cell_size())
+        let (rect, prepared) = (w.rect(), w.new_pixel);
+        let old_size = rect.extent(axis);
+        if !window_geometry::split_sizes_fit(old_size, prepared, pixels, axis, self.cell_size())
             || !self.prepared_check(v, horizontal, Value::NIL)?
         {
             return Err("Sum of sizes of old and new window don't fit".into());
         }
-        let new = self.allocate_split_sibling(v, &w, pixels)?;
+        let new = self.allocate_split_sibling(v, rect, pixels)?;
         let unit = self.cell_size().unit(axis);
-        let parent = self.ensure_split_parent(v, &w, horizontal, old_size, unit)?;
-        self.attach_split_child(parent, v, new, before, horizontal, unit, normal)?;
-        let origin = if horizontal { w.x } else { w.y };
-        let (old_edge, new_edge) = window_geometry::split_edges(origin, w.new_pixel, pixels, before);
+        let parent = self.ensure_split_parent(v, rect, axis, unit)?;
+        self.attach_split_child(parent, v, new, before, unit, normal)?;
+        let (old_edge, new_edge) = window_geometry::split_edges(rect.origin(axis), prepared, pixels, before);
         if before {
             self.apply_prepared(new, horizontal, new_edge)?;
             self.apply_prepared(v, horizontal, old_edge)?;
@@ -289,8 +289,9 @@ impl Vm {
         Ok(new)
     }
 
-    fn allocate_split_sibling(&mut self, v: Value, w: &super::Window, pixels: u32) -> Result<Value> {
-        let reference = if w.live() { v } else { self.window_root_peek(SELECTED) };
+    fn allocate_split_sibling(&mut self, v: Value, rect: Rect, pixels: u32) -> Result<Value> {
+        let live = self.window(v)?.live();
+        let reference = if live { v } else { self.window_root_peek(SELECTED) };
         let (buffer, left_margin, right_margin, fringes) = {
             let reference = self.window(reference)?;
             (reference.buffer, reference.left_margin, reference.right_margin, reference.fringes)
@@ -298,54 +299,47 @@ impl Vm {
         let new = self.allocate_window_showing(buffer)?;
         {
             let n = self.window_mut(new)?;
-            n.x = w.x;
-            n.y = w.y;
-            n.width = w.width;
-            n.height = w.height;
+            n.set_rect(rect);
             n.new_pixel = pixels;
             n.left_margin = left_margin;
             n.right_margin = right_margin;
             n.fringes = super::Fringes { persistent: false, ..fringes };
         }
-        if w.live() {
+        if live {
             let point = self.window_point_value(v)?;
             self.set_marker_object(self.window(new)?.point, point, buffer)?;
-            let start = self.marker_position_value(w.start)?;
+            let start = self.marker_position_value(self.window(v)?.start)?;
             self.set_marker_object(self.window(new)?.start, start, buffer)?;
         }
         Ok(new)
     }
 
-    fn ensure_split_parent(
-        &mut self,
-        v: Value,
-        w: &super::Window,
-        horizontal: bool,
-        old_size: u32,
-        unit: u32,
-    ) -> Result<Value> {
+    fn ensure_split_parent(&mut self, v: Value, rect: Rect, axis: SplitAxis, unit: u32) -> Result<Value> {
         let limit_slot = self.slot("window-combination-limit");
         let limit = self.variable_value(limit_slot)? == Value::TRUE;
-        if !limit && w.parent != Value::NIL && self.window(w.parent)?.horizontal() == horizontal {
+        let w = self.window(v)?;
+        if !limit && w.parent != Value::NIL && self.window(w.parent)?.horizontal() == axis.is_horizontal() {
             return Ok(w.parent);
         }
+        let (normal_lines, normal_cols) = (w.normal_lines, w.normal_cols);
+        let old_size = rect.extent(axis);
         let p = self.allocate_window(Value::NIL)?;
         {
             // make_parent_window copies OLD (window.c:5142); then
             // Fsplit_window_internal gives the parent OLD's pixel and
             // total size and OLD's normal size as its new ones (window.c:5506-5511).
             let node = self.window_mut(p)?;
-            node.combination_limit = if limit { Value::TRUE } else { Value::NIL };
-            node.x = w.x;
-            node.y = w.y;
-            node.width = w.width;
-            node.height = w.height;
-            node.kind = if horizontal { WindowKind::Horizontal } else { WindowKind::Vertical };
+            node.combination_limit = Value::from_bool(limit);
+            node.set_rect(rect);
+            node.kind = match axis {
+                SplitAxis::Horizontal => WindowKind::Horizontal,
+                SplitAxis::Vertical => WindowKind::Vertical,
+            };
             node.new_pixel = old_size;
-            node.normal_lines = w.normal_lines;
-            node.normal_cols = w.normal_cols;
+            node.normal_lines = normal_lines;
+            node.normal_cols = normal_cols;
             node.new_total = Value::integer(old_size / unit)?;
-            node.new_normal = if horizontal { w.normal_cols } else { w.normal_lines };
+            node.new_normal = if axis.is_horizontal() { normal_cols } else { normal_lines };
         }
         // replace_window (window.c:2571-2574, SETFLAG true) hands OLD's
         // normal sizes to the parent and resets OLD's own to 1.0.
@@ -362,14 +356,12 @@ impl Vm {
         Ok(p)
     }
 
-    #[expect(clippy::too_many_arguments, reason = "internal split helper wiring child into parent")]
     fn attach_split_child(
         &mut self,
         parent: Value,
         old: Value,
         new: Value,
         before: bool,
-        horizontal: bool,
         unit: u32,
         normal: Value,
     ) -> Result<()> {
@@ -387,7 +379,7 @@ impl Vm {
         // is NORMAL-SIZE.
         let parent_extent = {
             let p = self.window(parent)?;
-            if horizontal { p.width } else { p.height }
+            if p.horizontal() { p.width } else { p.height }
         };
         let mut sum = 0i64;
         for &c in &self.window(parent)?.children {
@@ -416,8 +408,9 @@ impl Vm {
                 w.normal_lines = w.new_normal;
             }
         }
-        for c in self.window(v)?.children.clone() {
-            self.install_normals(c, horizontal)?;
+        for i in 0..self.window(v)?.children.len() {
+            let child = self.window(v)?.children[i];
+            self.install_normals(child, horizontal)?;
         }
         Ok(())
     }
@@ -553,22 +546,15 @@ impl Windows<'_> {
     }
 
     fn fit_window_subtree(&mut self, w: Value, root: Value) -> std::result::Result<(), Fault> {
-        let r = self.get(root)?;
-        let (x, y, width, height) = (r.x, r.y, r.width, r.height);
-        let (line, column) = (self.vm.window_state.line, self.vm.window_state.column);
+        let rect = self.get(root)?.rect();
         let mut geometry = vec![];
         self.vm
-            .plan_window_geometry(w, x, y, width, height, (0, 0), line, column, &mut geometry)
+            .plan_window_geometry(w, rect, (0, 0), self.vm.cell_size(), &mut geometry)
             .map_err(internal)?;
         // Live-window start is intentionally unchanged: GNU's vmotion-based
         // scroll preservation is deferred (ledger/divergences VM2-WIN4).
-        for (v, x, y, wd, ht) in geometry {
-            let window = self.get_mut(v)?;
-            window.x = x;
-            window.y = y;
-            window.width = wd;
-            window.height = ht;
-            window.viewport.current = false;
+        for (v, rect) in geometry {
+            self.get_mut(v)?.set_rect(rect);
         }
         Ok(())
     }

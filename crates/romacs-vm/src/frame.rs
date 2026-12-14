@@ -5,6 +5,7 @@
 //! (`parent-frame') is painted over its parent and never resizes its
 //! windows (ledger/divergences VM2-CHILD-FRAME).
 use crate::{data::Object, Result, Value, Vm};
+use romacs_core::window_geometry::{CellSize, Rect};
 pub(super) const SELECTED_FRAME: &str = "#:vm2-frame";
 /// keyboard.c `internal_last_event_frame`.
 const LAST_EVENT_FRAME: &str = "#:vm2-last-event-frame";
@@ -449,27 +450,22 @@ impl Vm {
             f.root
         };
         let mut geometry = vec![];
-        let rest = height - mini_height;
         let (root_y, mini_y) = (border + mini_height, border);
-        if rest >= line || !hosts {
-            self.plan_window_geometry(root, border, root_y, width, rest, (0, 0), line, column, &mut geometry)?;
+        let area = Rect::new(border, root_y, width, height - mini_height);
+        if area.height >= line || !hosts {
+            self.plan_window_geometry(root, area, (0, 0), CellSize { line, column }, &mut geometry)?;
         } else if self.window(root)?.live() {
-            geometry.push((root, border, root_y, width, 0));
+            geometry.push((root, Rect { height: 0, ..area }));
         } else {
             return Err("a split child frame cannot give the minibuffer all its lines".into());
         }
         if hosts {
             let (x, y) = self.frame_origin(frame)?;
             let to = |n: i32, by: u32| u32::try_from(i64::from(n) + i64::from(by)).unwrap_or(0);
-            geometry.push((self.frame(top_level)?.minibuffer, to(x, border), to(y, mini_y), width, mini_height));
+            let mini = Rect::new(to(x, border), to(y, mini_y), width, mini_height);
+            geometry.push((self.frame(top_level)?.minibuffer, mini));
         }
-        for (v, x, y, w, h) in geometry {
-            let window = self.window_mut(v)?;
-            if (window.x, window.y, window.width, window.height) != (x, y, w, h) {
-                window.viewport.current = false;
-            }
-            (window.x, window.y, window.width, window.height) = (x, y, w, h);
-        }
+        self.apply_window_geometry(geometry)?;
         self.display_state.invalidate();
         Ok(())
     }

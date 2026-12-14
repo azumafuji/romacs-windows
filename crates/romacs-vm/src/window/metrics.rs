@@ -1,6 +1,6 @@
 //! Window display metrics, body/text size queries, fringes/bands/scroll-bars,
 //! visibility checks, and pixel hit-testing on the `Windows` surface.
-use romacs_core::window_geometry::{self, BodyWidthSpec, Part, Rect, WindowPartMetrics};
+use romacs_core::window_geometry::{self, BodyWidthSpec, Part, WindowPartMetrics};
 
 use super::{Out, SELECTED, Windows, internal};
 use crate::{Value, coordinates::{CharOffset, text_count}, data::Object, prim::Fault};
@@ -294,10 +294,10 @@ impl Windows<'_> {
         if width {
             let (win_rect, margins) = {
                 let x = self.get(w)?;
-                (Rect::new(x.x, x.y, x.width, x.height), [x.left_margin, x.right_margin])
+                (x.rect(), [x.left_margin, x.right_margin])
             };
             let root = self.vm.root_of(w).map_err(internal)?;
-            let root_rect = self.vm.window(root).ok().map(|r| Rect::new(r.x, r.y, r.width, r.height));
+            let root_rect = self.vm.window(root).ok().map(super::Window::rect);
             let fringes = self.vm.window_fringe_widths(w).map_err(internal)?;
             let [right_divider, _] = self.vm.window_dividers(w).map_err(internal)?;
             Ok(window_geometry::body_width_pixels(BodyWidthSpec {
