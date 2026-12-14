@@ -147,7 +147,8 @@ impl Vm {
             let Object::Buffer(b) = self.objects.entry_mut(member) else { continue };
             let (r, pt) = (b.accessible(), b.point);
             let place = romacs_store::Place { point: pt.0, begv: r.start.0, zv: r.end.0 };
-            b.store_mut().park(member as u32, &place);
+            let owner = b.overlay_owner;
+            b.store_mut().park(owner, &place);
             marks.push(member);
         }
         Some(FamilyMarks(marks))
@@ -159,7 +160,8 @@ impl Vm {
         let Some(FamilyMarks(marks)) = marks else { return };
         for member in marks {
             let Object::Buffer(b) = self.objects.entry_mut(member) else { continue };
-            let Some(place) = b.store_mut().unpark(member as u32) else { continue };
+            let owner = b.overlay_owner;
+            let Some(place) = b.store_mut().unpark(owner) else { continue };
             b.set_view(ByteOffset(place.begv)..ByteOffset(place.zv), ByteOffset(place.point));
         }
     }
