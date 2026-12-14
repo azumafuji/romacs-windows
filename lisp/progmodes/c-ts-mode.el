@@ -206,9 +206,10 @@ To set the default indent style globally, use
     (setq-local c-ts-mode-indent-style style)
     (c-ts-mode--simple-indent-rules (if (derived-mode-p 'c-ts-mode) 'c 'cpp))))
 
-(defcustom c-ts-mode-emacs-sources-support t
+(defcustom c-ts-mode-emacs-sources-support nil
   "Whether to enable Emacs source-specific C features.
-This enables detection of definitions of Lisp functions via
+This enables a second C parser for FOR_EACH_* macros and
+detection of definitions of Lisp functions via
 the DEFUN macro.
 This needs to be set before enabling `c-ts-mode'; if you change
 the value after enabling `c-ts-mode', toggle the mode off and on
