@@ -2,7 +2,7 @@
 //! media inlined as `data:` URIs, refresh/CSP metas, `<base>` and (unless
 //! allowed) scripts stripped, and a strict Content-Security-Policy first.
 
-use super::{hex_nibble, part_mime_type};
+use super::{part_mime_type, percent_decode};
 use base64::Engine as _;
 use mail_parser::{Message, MessageParser, MimeHeaders, PartType};
 use std::collections::HashMap;
@@ -99,29 +99,6 @@ fn cid_key(id: &str) -> String {
     let id = id.strip_prefix('<').unwrap_or(id);
     let id = id.strip_suffix('>').unwrap_or(id);
     id.trim().to_ascii_lowercase()
-}
-
-/// `s` with `%XX` escapes decoded.
-fn percent_decode(s: &str) -> String {
-    let bytes = s.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        let pair = bytes
-            .get(i + 1..i + 3)
-            .and_then(|p| Some((hex_nibble(p[0])?, hex_nibble(p[1])?)));
-        match (bytes[i], pair) {
-            (b'%', Some((h, l))) => {
-                out.push((h << 4) | l);
-                i += 3;
-            }
-            (b, _) => {
-                out.push(b);
-                i += 1;
-            }
-        }
-    }
-    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// `html` with each `cid:` URL that opens an attribute value or `url(...)`

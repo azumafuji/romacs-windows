@@ -417,6 +417,10 @@ fn tag_renames_notmuch_import_and_incremental_rescan() {
         ("a b".into(), vec!["inbox".into()])
     );
     assert_eq!(
+        parse_notmuch_dump_line("+a+b%2Cc +%C3%A9%zz -- id:bad%FF%4").unwrap(),
+        ("bad�%4".into(), vec!["a+b,c".into(), "é%zz".into()])
+    );
+    assert_eq!(
         parse_notmuch_dump_line(" -- id:untagged@example.test").unwrap(),
         ("untagged@example.test".into(), Vec::<String>::new())
     );

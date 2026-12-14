@@ -13,3 +13,13 @@ pub mod server;
 pub mod spam;
 pub mod sync;
 pub mod warm;
+
+fn now_unix() -> i64 {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    // HOST(SystemTime::now, pure): timestamp for mail queries and account sync.
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .and_then(|d| i64::try_from(d.as_secs()).ok())
+        .unwrap_or(0)
+}

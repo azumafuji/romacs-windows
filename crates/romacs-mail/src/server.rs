@@ -14,6 +14,7 @@ use crate::model::{
     AccountStatus, IndexStatus, IndexingProgress, MAX_LINE_BYTES, MailConfig, MailError,
     SearchReply, StatusPayload,
 };
+use crate::now_unix;
 use crate::net::{AccountConfig, send_message};
 use crate::proto::{
     ReadLineResult, RpcRequest, format_arrived_event, format_error_line, format_event_line,
@@ -32,7 +33,7 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 mod find;
 mod parts;
@@ -995,12 +996,4 @@ fn opt_str_list(params: &Value, key: &str) -> Result<Vec<String>, MailError> {
         out.push(s.to_owned());
     }
     Ok(out)
-}
-
-fn now_unix() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .ok()
-        .and_then(|d| i64::try_from(d.as_secs()).ok())
-        .unwrap_or(0)
 }
