@@ -88,11 +88,11 @@ impl Vm {
         while v.tag() == 7 && v != Value::UNBOUND && v != Value::NIL {
             let slot = v.payload() - 1;
             let cell = self.slots.get(slot).ok_or("invalid symbol")?;
-            let (f, is_macro) = (cell.function, cell.is_macro);
+            let f = cell.function;
             if f == Value::UNBOUND || f == Value::NIL {
                 return Ok(Value::NIL);
             }
-            if is_macro {
+            if cell.is_macro() {
                 return Ok(cell.macro_cell);
             }
             v = f;
@@ -278,11 +278,11 @@ impl Vm {
             return;
         }
         let cell = &self.slots[slot];
-        let (old, is_macro) = (cell.function, cell.is_macro);
+        let old = cell.function;
         if old == Value::UNBOUND || old == Value::NIL {
             return;
         }
-        let old = if is_macro { cell.macro_cell } else { old };
+        let old = if cell.is_macro() { cell.macro_cell } else { old };
         let record = self.definition_record(slot, old);
         let tail = self.var(queue);
         let tail = if tail == Value::TRUE { Value::NIL } else { tail };

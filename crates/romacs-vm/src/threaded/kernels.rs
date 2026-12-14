@@ -194,7 +194,7 @@ fn function_cell(vm: &Vm, x: Value) -> Option<Value> {
     }
     let slot = x.index_if(7)?.checked_sub(1)?;
     let cell = vm.slots.get(slot)?;
-    if cell.is_macro {
+    if cell.is_macro() {
         return None;
     }
     Some(if cell.function == Value::UNBOUND { Value::NIL } else { cell.function })

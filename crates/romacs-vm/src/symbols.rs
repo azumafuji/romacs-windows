@@ -44,7 +44,6 @@ impl Vm {
         let old = std::mem::replace(&mut self.slots[slot].function, value);
         self.charge_definition(old, value);
         let previous = std::mem::replace(&mut self.slots[slot].version, version);
-        self.slots[slot].is_macro = macro_cell != Value::NIL;
         self.slots[slot].macro_cell = macro_cell;
         self.world_version = world;
         self.command_set.changed(slot);
