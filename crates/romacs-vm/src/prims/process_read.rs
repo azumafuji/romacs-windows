@@ -47,7 +47,7 @@ fn disposed_quietly(cx: &mut Leaf<'_>, proc: Value, n: i64, text: Value) -> Faul
     // No text, no filter call.
     if cx.empty_text(text) { return Ok(true); }
     if !super::process_filter::insert_quietly(cx, proc, text)? { return Ok(false); }
-    if let Some(left) = spent { cx.assign_unwatched(Known::RomacsProcessDispatches, left)?; }
+    if spent != Value::NIL { cx.assign_unwatched(Known::RomacsProcessDispatches, spent)?; }
     // Changed only by the quiet insertion, which found it unwatched.
     if cx.known_value(Known::DeactivateMark)? != Some(deactivate) {
         cx.assign_unwatched(Known::DeactivateMark, deactivate)?;
@@ -55,13 +55,12 @@ fn disposed_quietly(cx: &mut Leaf<'_>, proc: Value, n: i64, text: Value) -> Faul
     Ok(true)
 }
 
-/// `romacs--process-dispatches` after this call counts: Some(None) with no
-/// bound, Some(Some(left)) with one, None where the count is not ours to
-/// make (watched, or not a number).
-fn dispatch_spent(cx: &mut Leaf<'_>) -> Faulty<Option<Option<Value>>> {
+/// The remaining dispatch count, nil for unbounded. None lets Lisp
+/// handle a watched variable or invalid limit.
+fn dispatch_spent(cx: &mut Leaf<'_>) -> Faulty<Option<Value>> {
     let Some(bound) = cx.known_value(Known::RomacsProcessDispatches)? else { return Ok(None) };
-    if bound == Value::NIL { return Ok(Some(None)); }
+    if bound == Value::NIL { return Ok(Some(bound)); }
     let Some(n) = bound.integer_value() else { return Ok(None) };
     if !cx.known_unwatched(Known::RomacsProcessDispatches) { return Ok(None); }
-    Ok(Some(Some(Value::integer(n - 1).map_err(Fault::Error)?)))
+    Value::integer(n - 1).map(Some).map_err(Fault::Error)
 }
