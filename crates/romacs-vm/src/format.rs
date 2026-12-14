@@ -68,12 +68,12 @@ impl Vm {
         if spec.conversion == 's' && let Some(view) = self.str_view(value) {
             let styled = self.format_style(value).map(|_| value);
             let raw = !view.is_multibyte();
-            if !spec.counts_columns() {
-                out.text(view.bytes(), raw, 0, styled);
-            } else {
+            if spec.counts_columns() {
                 let bytes = view.bytes().to_vec();
                 let (field, leading) = spec.text_field(bytes, !raw, Some(&self.width_rule()?));
                 out.text(&field, raw, leading, styled);
+            } else {
+                out.text(view.bytes(), raw, 0, styled);
             }
             return Ok(());
         }

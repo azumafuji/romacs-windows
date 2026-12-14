@@ -50,7 +50,7 @@ impl Vm {
     pub(super) fn initialize_conditions(&mut self) {
         for &(name, ancestors, _) in all_builtins() {
             let symbol = self.intern_symbol(name);
-            ancestors.iter().for_each(|name| { self.intern_symbol(name); });
+            for name in ancestors { self.intern_symbol(name); }
             let slot = symbol.index(7).expect("a built-in condition is a symbol") - 1;
             self.slots.startup_slot_mut(slot).condition_pending = true;
         }
@@ -330,13 +330,13 @@ impl Vm {
         }
         // user-error, end-of-file and file-error data print with princ.
         let princ = file_error || condition == self.intern_symbol("user-error") || condition == self.intern_symbol("end-of-file");
-        let print = |vm: &mut Self, value: Value, quoted: bool| vm.print_render(value, quoted, Value::NIL, true)
+        let render = |vm: &mut Self, value: Value, quoted: bool| vm.print_render(value, quoted, Value::NIL, true)
             .map_err(|message| Fault { condition: "error", values: vec![vm.allocate_object(data::Object::String(Box::new(data::LispString::new(&message))))] });
         let mut message = String::new();
         let mut separator = Some(": ");
         match self.str_view(template).map(|s| s.bytes().is_empty()) {
             None => message.push_str("peculiar error"),
-            Some(false) => message.push_str(&print(self, template, false)?),
+            Some(false) => message.push_str(&render(self, template, false)?),
             Some(true) => separator = None,
         }
         let mut seen = HashSet::default();
@@ -344,7 +344,7 @@ impl Vm {
             if !seen.insert(tail.0) { return Err(Fault { condition: "circular-list", values: vec![data] }); }
             message.push_str(separator.unwrap_or(""));
             separator = Some(", ");
-            message.push_str(&print(self, item, !princ)?);
+            message.push_str(&render(self, item, !princ)?);
             tail = rest;
         }
         Ok(self.printed_value(&message))

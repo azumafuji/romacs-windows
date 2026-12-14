@@ -1,5 +1,5 @@
 //! Move text properties from the template and its %s fields to the
-//! formatted string, as GNU styled_format does in editfns.c.
+//! formatted string, as GNU `styled_format` does in editfns.c.
 use crate::{Value, Vm, data::{Object, StringProperties}, lstring, store_val::StoreVal};
 use std::ops::Range;
 
