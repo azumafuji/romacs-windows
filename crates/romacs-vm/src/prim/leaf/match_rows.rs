@@ -61,7 +61,7 @@ impl Leaf<'_> {
             term.kind = match term.kind { Kind::Fuzzy => Kind::Exact, Kind::Exact => Kind::Fuzzy, kind => kind };
         }
         let cells = self.elements(cells)?.iter()
-            .map(|&n| n.integer_value().and_then(|n| usize::try_from(n).ok()).ok_or_else(|| Fault::Wrong("natnump", n)))
+            .map(|&n| n.index_value().ok_or_else(|| Fault::Wrong("natnump", n)))
             .collect::<R<Vec<_>>>()?;
         let words = Words::of(&query, fold.as_ref());
         let rows: Vec<Value> = self.elements(rows)?.iter().skip(start).take(count).copied().collect();

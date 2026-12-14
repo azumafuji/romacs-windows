@@ -962,7 +962,7 @@ impl Vm {
     /// path: a fixnum N >= 0 after a successful search reads its register;
     /// anything else is UNBOUND, for the primitive and its errors.
     pub(crate) fn match_limit_kernel(&self, n: Value, end: bool) -> Value {
-        let Some(n) = n.integer_value().and_then(|n| usize::try_from(n).ok()) else { return Value::UNBOUND };
+        let Some(n) = n.index_value() else { return Value::UNBOUND };
         if !self.mutator.regexp.succeeded {
             return Value::UNBOUND;
         }

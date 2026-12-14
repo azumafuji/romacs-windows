@@ -37,7 +37,7 @@ fn allocate_vector(cx: &mut Leaf<'_>, values: Vec<Value>) -> Value {
 defsubr! { name = "make-vector", gnu = "alloc.c:3530", effect = Pure,
 fn make_vector(cx, length: Value, init: Value) {
     // CHECK_TYPE (FIXNATP (length) && XFIXNAT (length) <= PTRDIFF_MAX, Qwholenump, length)
-    let n = length.integer_value().and_then(|n| usize::try_from(n).ok())
+    let n = length.index_value()
         .ok_or_else(|| Fault::Wrong("wholenump", length))?;
     // allocate_vectorlike: beyond VECTOR_ELTS_MAX, or a failed malloc, is
     // memory_full (alloc.c:4130), which signals `memory-signal-data`.

@@ -129,7 +129,7 @@ fn count(n: usize) -> Value {
     Value::integer(i64::try_from(n).unwrap_or(i64::MAX)).unwrap_or(Value::NIL)
 }
 fn counted(value: Value) -> usize {
-    value.integer_value().and_then(|n| usize::try_from(n).ok()).unwrap_or(0)
+    value.index_value().unwrap_or(0)
 }
 
 impl Vm {

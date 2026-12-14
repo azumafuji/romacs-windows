@@ -75,7 +75,7 @@ fn printed(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
 // Called with the log buffer current and undo disabled by message.el.
 defsubr! { name = "romacs--message-log-append", gnu = "xdisp.c:12333", effect = Global,
 fn message_log_append(cx, text: Value, part: Value, limit: Value) {
-    let max = limit.integer_value().and_then(|n| usize::try_from(n).ok());
+    let max = limit.index_value();
     cx.append_message_log(text, part != Value::NIL, max)?;
     Ok(Value::NIL)
 }}

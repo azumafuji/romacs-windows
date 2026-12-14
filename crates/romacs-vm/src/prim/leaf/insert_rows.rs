@@ -225,5 +225,5 @@ impl Leaf<'_> {
 
 /// V as a natural number.
 fn natural(v: Value) -> R<usize> {
-    v.integer_value().and_then(|n| usize::try_from(n).ok()).ok_or_else(|| Fault::Wrong("natnump", v))
+    v.index_value().ok_or_else(|| Fault::Wrong("natnump", v))
 }

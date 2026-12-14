@@ -52,7 +52,7 @@ fn evaluate(cx: &mut Leaf<'_>, form: Value, lexical: Value, dispatch: Option<Val
 const REQUEST: Protect = Protect { guard: Guard::NONE, then: returned, caught: returned, thrown: returned, unwound: Some(unwound), frame: crate::step_call::CallFrame::Eval };
 
 fn release(cx: &mut Leaf<'_>, saved: &[Value]) -> Option<usize> {
-    let entry = saved[0].integer_value().and_then(|entry| usize::try_from(entry).ok()).expect("a request entry");
+    let entry = saved[0].index_value().expect("a request entry");
     cx.vm_mut().request_code.released.push(entry);
     if saved.len() == 2 && cx.vm_mut().mutator_rest.computation.take() == Some((entry, 0)) {
         return Some(entry);

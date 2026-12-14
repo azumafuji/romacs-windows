@@ -34,7 +34,7 @@ impl Leaf<'_> {
     /// The command variables restored into the stream numbered STREAM
     /// (`Vm::restore_command_context`).
     pub(crate) fn restore_command_context(&mut self, stream: Value, values: [Value; 4]) -> std::result::Result<(), Fault> {
-        let stream = stream.integer_value().and_then(|n| usize::try_from(n).ok()).and_then(|n| self.vm.streams().id(n))
+        let stream = stream.index_value().and_then(|n| self.vm.streams().id(n))
             .ok_or_else(|| Fault::Error("call-interactively's saved stream is gone".into()))?;
         self.vm.restore_command_context(stream, values).map_err(Fault::Error)
     }

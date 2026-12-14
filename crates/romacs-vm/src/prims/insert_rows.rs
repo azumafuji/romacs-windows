@@ -57,7 +57,7 @@ fn romacs_insert_rows(cx, rows: Value, columns: Value; optional properties: Valu
 /// The rows as the registers ask for them, printed, or None where they can't be.
 fn printed(cx: &mut Leaf<'_>, saved: &[Value]) -> std::result::Result<Option<crate::prim::leaf::PrintedRows>, Fault> {
     let Some(spec) = cx.row_spec(saved[1], saved[2], saved[5])? else { return Ok(None) };
-    let number = |v: Value| v.integer_value().and_then(|n| usize::try_from(n).ok()).ok_or_else(|| Fault::Wrong("natnump", v));
+    let number = |v: Value| v.index_value().ok_or_else(|| Fault::Wrong("natnump", v));
     cx.print_rows(spec, saved[0], number(saved[3])?, number(saved[4])?).map(Some)
 }
 

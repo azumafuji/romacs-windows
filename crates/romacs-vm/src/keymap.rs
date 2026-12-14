@@ -222,7 +222,7 @@ impl Vm {
                 .map(|c| self.char_table_get(entry, c as usize)).transpose()?.filter(|&v| v != Value::NIL).map(Element::Binding),
             // access_keymap_1: a vector binds each character below its
             // length, a nil slot an explicit nil that shadows a parent.
-            Some(Object::Vector(slots)) => event.integer_value().and_then(|c| usize::try_from(c).ok()).and_then(|c| slots.get(c).copied()).map(Element::Binding),
+            Some(Object::Vector(slots)) => event.index_value().and_then(|c| slots.get(c).copied()).map(Element::Binding),
             Some(Object::SyntaxTable(_)) => return Err("dense keymaps are not supported".into()),
             _ => None,
         })
@@ -256,7 +256,7 @@ impl Vm {
                 // length, and the part of a range below it; the rest of the
                 // range, and a key past it, go after it.
                 let len = slots.len();
-                if let Some(c) = event.integer_value().and_then(|c| usize::try_from(c).ok()).filter(|&c| c < len) {
+                if let Some(c) = event.index_value().filter(|&c| c < len) {
                     self.keymap_vector_fill(entry, c, c, value)?;
                     return Ok(());
                 }

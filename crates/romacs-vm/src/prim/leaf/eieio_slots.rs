@@ -30,7 +30,7 @@ impl SlotLayout {
     /// The layout the vector LAYOUT holds, or None when it is not one.
     pub(crate) fn read(cx: &Leaf<'_>, layout: Value) -> Option<SlotLayout> {
         let Some(data::Object::Vector(v)) = cx.vm.object_if(layout) else { return None };
-        let offset = |i: usize| v.get(i)?.integer_value().and_then(|n| usize::try_from(n).ok());
+        let offset = |i: usize| v.get(i)?.index_value();
         Some(SlotLayout {
             index_table: offset(0)?,
             slots: offset(1)?,

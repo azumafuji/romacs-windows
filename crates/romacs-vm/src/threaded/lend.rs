@@ -547,7 +547,7 @@ pub(super) fn internal_call(e: &mut Engine<'_>, kind: crate::step_call::CallFram
         }
         CallFrame::Eval => {
             // Arm the trial after admission so refusal leaves no budget.
-            if let [id, _dispatch] = saved && let Some(id) = id.integer_value().and_then(|n| usize::try_from(n).ok()) {
+            if let [id, _dispatch] = saved && let Some(id) = id.index_value() {
                 e.vm.mutator_rest.computation = Some((id, 8));
             }
             // The ordinary entry derives its own unlisted frame. Only

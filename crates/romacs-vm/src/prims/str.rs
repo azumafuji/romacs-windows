@@ -180,7 +180,7 @@ defsubr! { name = "make-string", gnu = "alloc.c:make-string", effect = Pure,
 fn make_string(cx, length: Value, initial: Value; optional multibyte: Value) {
     // Bytes filled between two polls; a string of one part never polls.
     const PART: usize = 1 << 14;
-    let count = length.integer_value().and_then(|n| usize::try_from(n).ok())
+    let count = length.index_value()
         .ok_or_else(|| Fault::Wrong("wholenump", length))?;
     let code = character(initial)?;
     let multibyte = multibyte != Value::NIL || code >= 128;

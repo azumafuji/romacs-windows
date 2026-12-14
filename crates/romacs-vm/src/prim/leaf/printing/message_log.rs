@@ -66,7 +66,7 @@ impl Leaf<'_> {
         let limit = self
             .variable_value(symbol)?
             .ok_or_else(|| Fault::VoidVariable(symbol))?;
-        let max = limit.integer_value().and_then(|n| usize::try_from(n).ok());
+        let max = limit.index_value();
         self.append_message_log(text, false, max)
     }
 

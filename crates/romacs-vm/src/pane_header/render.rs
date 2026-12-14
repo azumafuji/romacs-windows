@@ -631,7 +631,7 @@ impl Vm {
     /// special or prose name (`*agent: Romacs*`) at its end, its readable
     /// start kept; a file's in its middle, its extension kept.
     fn shown_buffer_name<'a>(&mut self, name: &'a str, limit: usize, buf: Value, rule: &mut Option<WidthRule>) -> Result<Cow<'a, str>> {
-        let max_w = self.known_var(Known::RomacsPaneHeaderNameWidth).integer_value().and_then(|n| usize::try_from(n).ok()).unwrap_or(48);
+        let max_w = self.known_var(Known::RomacsPaneHeaderNameWidth).index_value().unwrap_or(48);
         let width = max_w.min(limit);
         if (!name.is_ascii() || name.len() > width) && rule.is_none() { *rule = Some(self.buffer_width_rule(buf)?); }
         let cut = if name.starts_with('*') || name.contains(' ') { end_cut } else { middle_cut };

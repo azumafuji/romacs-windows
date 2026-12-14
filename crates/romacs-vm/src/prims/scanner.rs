@@ -128,7 +128,7 @@ defsubr! { name = "romacs--scanner-run", gnu = "romacs:scanner", effect = Reads,
             let byte = entry.integer_value().and_then(|n| u8::try_from(n).ok()).filter(|&n| usize::from(n & 127) < states);
             packed.push(byte.ok_or_else(|| Fault::Wrong("romacs-scanner-table-p", table))?);
         }
-        let from = state.integer_value().and_then(|n| usize::try_from(n).ok()).filter(|&n| n < states)
+        let from = state.index_value().filter(|&n| n < states)
             .ok_or_else(|| Fault::Wrong("romacs-scanner-state-p", state))?;
         let first = start.integer_value().ok_or_else(|| Fault::Wrong("fixnump", start))?;
         let last = end.integer_value().ok_or_else(|| Fault::Wrong("fixnump", end))?;

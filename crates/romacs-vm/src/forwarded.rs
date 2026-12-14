@@ -760,7 +760,7 @@ impl Vm {
 
 /// The stream a stream cell's binding recorded (`Vm::forwarded_binding`).
 fn owner_stream(vm: &Vm, owner: Value) -> Option<crate::command_loop::StreamId> {
-    owner.integer_value().and_then(|n| usize::try_from(n).ok()).and_then(|n| vm.streams().id(n))
+    owner.index_value().and_then(|n| vm.streams().id(n))
 }
 
 const LOST_STREAM: &str = "a stream cell's binding records a live stream";

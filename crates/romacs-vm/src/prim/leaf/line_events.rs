@@ -120,7 +120,7 @@ impl Leaf<'_> {
     /// The numbers of the span vector SPANS.
     fn line_span_numbers(&mut self, spans: Value) -> R<Vec<usize>> {
         self.vector_values(spans)?.iter()
-            .map(|v| v.integer_value().and_then(|n| usize::try_from(n).ok()).ok_or_else(|| Fault::Wrong("natnump", *v)))
+            .map(|v| v.index_value().ok_or_else(|| Fault::Wrong("natnump", *v)))
             .collect()
     }
 }

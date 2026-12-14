@@ -387,7 +387,7 @@ fn ran(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
             return answer(cx, idle_form, true, Due::Ripe(Value::NIL));
         }
     }
-    let ordinary = saved[ORDINARY].integer_value().and_then(|n| usize::try_from(n).ok()).unwrap_or(0);
+    let ordinary = saved[ORDINARY].index_value().unwrap_or(0);
     let (timers, idle_timers) = saved[TIMERS..].split_at(ordinary);
     match choose(cx, earliest(cx, timers.iter().copied()), earliest(cx, idle_timers.iter().copied())) {
         Due::Ripe(timer) => {

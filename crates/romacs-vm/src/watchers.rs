@@ -106,7 +106,7 @@ impl Vm {
         }
     }
     fn queued_kind(&self, frame: &RootFrame, i: usize) -> WriteKind {
-        let index = self.rooted(frame, 4 * i + 3).integer_value().and_then(|index| usize::try_from(index).ok()).expect("a kind's index");
+        let index = self.rooted(frame, 4 * i + 3).index_value().expect("a kind's index");
         WRITE_KINDS[index]
     }
     fn perform_queued(&mut self, frame: &RootFrame, i: usize) -> std::result::Result<(), Fault> {

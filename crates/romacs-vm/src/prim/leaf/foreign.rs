@@ -57,7 +57,7 @@ impl Leaf<'_> {
 
     pub(crate) fn foreign_read_bytes(&mut self, address: Value, length: Value) -> Out {
         let at = self.foreign_pointer(address)?;
-        let length = length.integer_value().and_then(|n| usize::try_from(n).ok()).ok_or_else(|| Fault::Wrong("natnump", length))?;
+        let length = length.index_value().ok_or_else(|| Fault::Wrong("natnump", length))?;
         let bytes = self.foreign_effect(b"read", || Ok(native::read_bytes(at, length)))?;
         Ok(self.make_string(bytes, false))
     }

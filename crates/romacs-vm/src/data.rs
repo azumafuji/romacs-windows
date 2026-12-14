@@ -915,7 +915,7 @@ impl Vm {
     /// Store VALUE at index AT of private ARRAY when `aset` needs an in-place write.
     #[inline(never)]
     pub(super) fn aset_kernel(&mut self, array: Value, at: Value, value: Value) -> bool {
-        let Some(at) = at.integer_value().and_then(|n| usize::try_from(n).ok()) else { return false };
+        let Some(at) = at.index_value() else { return false };
         let Some(i) = self.private_object_quiet(array) else { return false };
         match self.objects.entry_mut(i) {
             Object::Vector(items) | Object::Record(items) => {

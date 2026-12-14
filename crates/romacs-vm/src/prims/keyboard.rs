@@ -275,7 +275,7 @@ fn input_stream_open(cx) {
 // world is built.
 defsubr! { name = "romacs--input-stream-select", gnu = "romacs:input-stream", effect = Global,
 fn input_stream_select(cx, id: Value) {
-    let n = id.integer_value().and_then(|n| usize::try_from(n).ok()).ok_or_else(|| Fault::Wrong("natnump", id))?;
+    let n = id.index_value().ok_or_else(|| Fault::Wrong("natnump", id))?;
     Value::integer(i64::try_from(cx.input_stream_select(n)?).unwrap_or(i64::MAX)).map_err(Fault::Error)
 }}
 

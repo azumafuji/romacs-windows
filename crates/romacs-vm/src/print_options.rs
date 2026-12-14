@@ -35,7 +35,7 @@ impl PrintOptions {
     pub(super) fn set(&mut self, option: PrintOption, value: Value) {
         let on = value != Value::NIL;
         match option {
-            PrintOption::Length => self.length = value.integer_value().and_then(|n| usize::try_from(n).ok()),
+            PrintOption::Length => self.length = value.index_value(),
             PrintOption::Level => self.level = value.integer_value(),
             PrintOption::Quoted => self.quoted = on,
             PrintOption::Newlines => self.newlines = on,

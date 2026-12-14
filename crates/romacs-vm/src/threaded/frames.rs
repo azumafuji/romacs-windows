@@ -289,7 +289,7 @@ pub(super) fn call_window<'a, const LISTED_ONLY: bool>(after: usize, regs: usize
     // UNSAFE(a frame's saved instruction and register addresses, the threaded calling convention)
     unsafe {
         let (function, start, argc) = if after == &K_CODE[1] as *const Inst as usize {
-            let count = |at: usize| (*r.add(at)).integer_value().and_then(|n| usize::try_from(n).ok());
+            let count = |at: usize| (*r.add(at)).index_value();
             if free_level_packed(count(K_THEN)?) { return None; }
             let (saved, argc) = (count(K_SAVED_N)?, count(K_ARGS_N)?);
             if LISTED_ONLY { return Some((Value::NIL, &[])); }

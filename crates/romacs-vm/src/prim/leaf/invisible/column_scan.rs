@@ -256,7 +256,7 @@ impl Leaf<'_> {
     fn display_spec_columns(&mut self, spec: Value, pos: i64, column: usize) -> std::result::Result<Option<usize>, Fault> {
         if self.vm.str_view(spec).is_some() {
             let size = self.string_shape(spec)?.0;
-            return Ok(self.uncomposed_width(spec, 0, size)?.integer_value().and_then(|w| usize::try_from(w).ok()));
+            return Ok(self.uncomposed_width(spec, 0, size)?.index_value());
         }
         let Some((head, plist)) = self.pair(spec) else { return Ok(None) };
         if head != self.intern("space") { return Ok(None); }

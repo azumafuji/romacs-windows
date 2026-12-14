@@ -18,5 +18,5 @@ fn maphash_from(cx: &mut Leaf<'_>, function: Value, table: Value, from: usize) -
 
 fn maphash_called(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
     let &[function, table, next] = saved else { unreachable!("maphash saves three registers") };
-    maphash_from(cx, function, table, next.integer_value().and_then(|n| usize::try_from(n).ok()).expect("a saved slot index"))
+    maphash_from(cx, function, table, next.index_value().expect("a saved slot index"))
 }

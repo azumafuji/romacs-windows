@@ -18,7 +18,7 @@ fn wrong_length(cx: &mut Leaf<'_>, a: Value, b: Value, c: Value) -> Fault {
 
 defsubr! { name = "make-bool-vector", gnu = "alloc.c:2202", effect = Pure,
 fn make_bool_vector(cx, length: Value, init: Value) {
-    let n = length.integer_value().and_then(|n| usize::try_from(n).ok())
+    let n = length.index_value()
         .ok_or_else(|| Fault::Wrong("wholenump", length))?;
     let bits = BoolVector::new(n, init != Value::NIL).map_err(Fault::Error)?;
     Ok(cx.bool_vector_from(bits))

@@ -126,8 +126,7 @@ fn romacs_model_obj_triangle(cx, file: Value; optional face: Value) {
         return Ok(count);
     }
     let idx = face
-        .integer_value()
-        .and_then(|n| usize::try_from(n).ok())
+        .index_value()
         .ok_or_else(|| user_error(cx, "Invalid face index"))?;
     let tri = mesh
         .triangles

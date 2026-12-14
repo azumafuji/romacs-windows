@@ -3,7 +3,7 @@ use super::{Fault, Value};
 
 defsubr! { name = "make-list", gnu = "alloc.c:2743", effect = Pure,
 fn make_list(cx, length: Value, init: Value) {
-    let count = length.integer_value().and_then(|n| usize::try_from(n).ok())
+    let count = length.index_value()
         .ok_or_else(|| Fault::Wrong("wholenump", length))?;
     // Leaf allocation does not collect or re-enter Lisp; the caller's arguments
     // and the completed spine remain rooted across the next VM safepoint.
