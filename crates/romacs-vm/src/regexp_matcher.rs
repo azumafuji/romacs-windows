@@ -157,7 +157,7 @@ impl Vm {
     fn file_name_slot(&mut self, pattern: Value) -> Option<usize> {
         let view = self.unexpanded_pattern(pattern)?;
         if let Some(slot) = self.file_name_patterns.find(view) { return Some(slot); }
-        let entry = FileNamePattern::compile(view)?;
+        let entry = FileNamePattern::new(view)?;
         Some(self.file_name_patterns.insert(entry))
     }
 
@@ -188,14 +188,14 @@ impl Vm {
     /// PATTERN with the subject's own syntax properties.
     fn string_pattern(&mut self, pattern: Value, string: Value, key: Translation,
                       translation: Option<regex::CaseTranslation>) -> std::result::Result<NativePattern, prim::Fault> {
-        let compile = |vm: &mut Self| -> SearchResult<_> {
+        let run = |vm: &mut Self| -> SearchResult<_> {
             let pattern = vm.regexp_input(pattern)?;
             vm.regexp_subject(string)?;
             let source = vm.regexp_syntax(Some(string))?;
             let id = vm.regexp_pattern(&pattern, false, key, || translation, &source)?;
             Ok(NativePattern::Cached(id, Some(source)))
         };
-        compile(self).map_err(|fault| self.regexp_fault(fault))
+        run(self).map_err(|fault| self.regexp_fault(fault))
     }
 
     /// A native match's groups in character positions. Borrow the string

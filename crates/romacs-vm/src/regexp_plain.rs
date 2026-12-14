@@ -55,7 +55,7 @@ enum KeptPattern {
 
 #[cfg(test)]
 thread_local! {
-    /// Compilations [`FileNamePattern::compile`] performed.
+    /// Patterns compiled when making file name cache entries.
     pub(super) static FILE_NAME_COMPILED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
@@ -65,7 +65,7 @@ const FILE_NAME_PATTERNS: usize = 64;
 impl FileNamePattern {
     /// Remember a table-dependent pattern too so future walks can go
     /// straight to the ordinary cache. Invalid patterns signal there.
-    pub(super) fn compile(pattern: EmacsStr<'_>) -> Option<Self> {
+    pub(super) fn new(pattern: EmacsStr<'_>) -> Option<Self> {
         #[cfg(test)]
         FILE_NAME_COMPILED.with(|c| c.set(c.get() + 1));
         let compiled = regex::regex_compile_lisp_with_translation(&pattern, false, None).ok()?;
