@@ -21,7 +21,8 @@ What counts, summed over the workspace (`report` shows each crate's share):
               --all-targets -- -W clippy::pedantic`, each distinct diagnostic
               once, however many targets compile its code. Lints are capped
               at warn, so a deny-by-default lint is counted rather than
-              stopping the count.
+              stopping the count. Only Clippy's pedantic lints may carry
+              warnings over from the merge-base, each up to its own count.
   legacy_primitives  primitives registered through the legacy enum, the
               second route beside `defsubr!` (tools/lib/primitive_index.py)
   primitives_outside_prims  `defsubr! { name = ... }` declarations outside
@@ -61,11 +62,10 @@ An undocumented unsafe site and a legacy primitive have no declaration.
 
 check holds a tree to its merge-base with BASE (--base, else $ROMACS_BASE,
 else beta): a count fails when it is above what the same count measures on
-the merge-base's tree, both counted by this code. A change answers for what it
-adds and for nothing else; a drop needs no record, and nothing is stored in
-the tree. Two rules hold whatever the merge-base had: every top-level entry
-is named in the Top level section of ARCHITECTURE.md, and every workspace
-member lives under crates/.
+the merge-base's tree, both counted by this code. A drop needs no record.
+Regardless of the merge-base, rustc and non-pedantic Clippy warnings must
+be zero, every top-level entry is named in the Top level section of
+ARCHITECTURE.md, and every workspace member lives under crates/.
 
 The merge-base is measured once and kept (`base_counts`), under
 $ROMACS_SMELLS_CACHE, else $XDG_CACHE_HOME/romacs/smells: one file per tree,
@@ -481,12 +481,18 @@ def declare(what):
     return DECLARE[kind].format(lint) if lint else DECLARE[what]
 
 
-def rises(base, tree):
-    """Why TREE adds a smell to BASE, one line each: both are summaries."""
-    had, have = base['totals'], tree['totals']
-    found = [f'{what}: {have[what]}, above the {had.get(what, 0)} of its merge-base; '
-             f'remove {have[what] - had.get(what, 0)}, or {declare(what)}'
-             for what in sorted(have) if have[what] > had.get(what, 0)]
+def rises(base, tree, pedantic):
+    """Where TREE exceeds BASE's limits. Only PEDANTIC lints inherit a count."""
+    found = []
+    for what, count in sorted(tree['totals'].items()):
+        previous = base['totals'].get(what, 0)
+        kind, _, lint = what.partition(' ')
+        if count and kind == 'lint' and lint not in pedantic:
+            found.append(f'{what}: {count}, none allowed ({previous} at the merge-base); '
+                         f'fix: remove {count}, or {declare(what)}')
+        elif count > previous:
+            found.append(f'{what}: {count}, above the {previous} of its merge-base; '
+                         f'remove {count - previous}, or {declare(what)}')
     return found + [f'generated: {name} is new; declare it with `SMELL(generated): reason` in its first lines'
                     for name in sorted(set(tree['generated']) - set(base['generated']))] \
         + long_files.rises(base.get('long_files', {}), tree.get('long_files', {})) \
@@ -587,12 +593,27 @@ def cargo_settings():
     return env, [(name, (home / name).read_text()) for name in ('config', 'config.toml') if (home / name).is_file()]
 
 
-def counting():
-    """What a tree's counts depend on beside the tree: this code, Clippy, and
-    Cargo's settings from outside the tree."""
+def pedantic_lints(help_text: str) -> set[str]:
+    """Clippy's pedantic group, checked against its default levels, in JSON spelling."""
+    rows = re.findall(r'^[ \t]*(clippy::[a-z0-9-]+)[ \t]+(allow|warn|deny|forbid)\b', help_text, re.M)
+    levels = dict(rows)
+    groups = re.findall(r'^[ \t]*clippy::pedantic[ \t]+(.*)$', help_text, re.M)
+    members = [name.strip() for name in groups[0].split(',')] if len(groups) == 1 else []
+    if not members or len(set(members)) != len(members) or len(levels) != len(rows) \
+            or any(levels.get(name) != 'allow' for name in members):
+        raise ValueError('missing or invalid clippy::pedantic group in `clippy-driver -W help`')
+    return {name.replace('-', '_') for name in members}
+
+
+def counting(root) -> tuple[str, set[str]]:
+    """The cache key for this code, Clippy and Cargo settings, and that Clippy's pedantic lints."""
     code = b''.join((Path(__file__).resolve().parent / name).read_bytes() for name in COUNTING)
-    clippy = subprocess.run(['cargo', 'clippy', '-V'], stdout=subprocess.PIPE, check=True).stdout
-    return hashlib.sha256(code + clippy + repr(cargo_settings()).encode()).hexdigest()
+    clippy = subprocess.check_output(['cargo', 'clippy', '-V'], cwd=root)
+    if not clippy.strip() or clippy != subprocess.check_output(['clippy-driver', '-V'], cwd=root):
+        raise ValueError('clippy-driver and cargo clippy must report the same version')
+    help_text = subprocess.check_output(['clippy-driver', '-W', 'help'], cwd=root, text=True)
+    key = hashlib.sha256(code + clippy + repr(cargo_settings()).encode()).hexdigest()
+    return key, pedantic_lints(help_text)
 
 
 def kept(tree, how):
@@ -665,11 +686,11 @@ def held_to_base(root, rev, tree, keep_own=True):
     was measured here, not from supplied diagnostics), so a tree that is its own
     merge-base, or a later branch's, is not measured twice."""
     commit = merge_base(root, rev)
-    how = counting()
+    how, pedantic = counting(root)
     own = keep_own and clean_tree(root)
     if own:
         keep(kept(own, how), tree)
-    return rises(base_counts(root, commit, how), tree)
+    return rises(base_counts(root, commit, how), tree, pedantic)
 
 
 def report(now, top=12):
@@ -724,7 +745,7 @@ def main():
                 return 0
             found = rules(args.root, now) + unread(now['unread']) + held_to_base(args.root, args.base, summary(now),
                                                          keep_own=not args.clippy_json)
-    except (ValueError, subprocess.CalledProcessError) as exc:
+    except (OSError, ValueError, subprocess.CalledProcessError) as exc:
         print(f'smells: {exc}', file=sys.stderr)
         return 1
     for problem in found:

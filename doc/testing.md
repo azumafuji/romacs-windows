@@ -41,6 +41,14 @@ or in the VM's `gnu` target if it boots GNU Lisp. Each package's
 test uses [own_test.rs](../crates/romacs-vm/tests/support/own_test.rs).
 Run `python3 tools/lib/test_modules.py targets PACKAGE` for the Cargo flags.
 
+`python3 tools/check-derived` runs `python3 tools/lib/smells.py check`.
+It counts each distinct compiler warning once across all workspace targets.
+Rustc and default Clippy warnings must be zero, even on the merge-base.
+Only lints in the pinned driver's `clippy::pedantic` group may have warnings,
+each up to its own merge-base count. The check reads `clippy-driver -W help`
+and requires the driver version to match `cargo clippy -V`. Use
+`python3 tools/lib/smells.py report` to see counts by lint and crate.
+
 ## Lisp
 
 Point `ROMACS_TEST_BINARY` at a prebuilt host or use the gate build in
