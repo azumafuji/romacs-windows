@@ -26,6 +26,7 @@ use crate::frozen::{Backing, INLINE_LIMIT};
 use std::collections::VecDeque;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
 
+mod memory;
 mod wait;
 
 const HEADER: usize = 10;
@@ -150,6 +151,10 @@ impl Peer {
         Peer { socket: std::sync::Arc::new(socket), inbox: VecDeque::new(), closed: false }
     }
 
+    fn send_hello(&self, boot: &str) -> Result<()> {
+        self.send(Kind::Hello, 0, &Payload::Text(hello(boot)), true).map_err(|e| e.to_string())
+    }
+
     /// Send a frame; with WAIT, a full peer buffer is waited for (the
     /// worker's replies are mandatory), giving up on termination or a
     /// closed peer.
@@ -189,12 +194,8 @@ impl Peer {
     /// Read every packet the socket holds now (`receive` each): how many.
     fn drain(&mut self, mut report: impl FnMut(Report)) -> std::io::Result<usize> {
         let mut read = 0;
-        while !self.closed {
-            match self.receive(&mut report) {
-                Ok(Received::Frame) => read += 1,
-                Ok(Received::Nothing) | Ok(Received::Closed) => break,
-                Err(e) => return Err(e),
-            }
+        while !self.closed && matches!(self.receive(&mut report)?, Received::Frame) {
+            read += 1;
         }
         Ok(read)
     }
@@ -331,41 +332,13 @@ impl Worker {
     }
 }
 
-/// The pool's memory, measured off the evaluator: reading a process's
-/// `smaps_rollup` walks its page tables, milliseconds each, tens with a
-/// pool running, which a session must not wait for at a dispatch.
-#[derive(Default)]
-struct PoolMemory {
-    /// The processes to measure, as the evaluator last saw them.
-    // CELL(Plain)
-    pids: std::sync::Mutex<Vec<i32>>,
-    /// Their proportional memory together, in kilobytes.
-    kilobytes: std::sync::atomic::AtomicU64,
-}
-
-impl PoolMemory {
-    /// Measure every half second, at a worker's priority, until the VM
-    /// that owns MEMORY is gone.
-    fn sample(memory: std::sync::Weak<PoolMemory>) {
-        // HOST(thread): the pool's memory sampler thread, which holds no Vm
-        crate::host::lower_priority(crate::host::Priority::Worker);
-        loop {
-            std::thread::sleep(std::time::Duration::from_millis(500));
-            let Some(memory) = memory.upgrade() else { return };
-            let pids = memory.pids.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
-            let total = pids.iter().filter_map(|&pid| crate::host::process_pss(pid)).sum();
-            memory.kilobytes.store(total, std::sync::atomic::Ordering::Relaxed);
-        }
-    }
-}
-
 #[derive(Default)]
 pub(crate) struct Isolates {
     /// The current waiters own this wake (isolate/wait.rs).
     awaiting: std::sync::Weak<OwnedFd>,
     workers: HashMap<u64, Worker>,
     /// In a spawner, from its first use (`isolate_pool_memory`).
-    pool_memory: Option<std::sync::Arc<PoolMemory>>,
+    pool_memory: Option<std::sync::Arc<memory::PoolMemory>>,
     next: u64,
     /// In a worker: the socket to its spawner.
     parent: Option<Peer>,
@@ -476,6 +449,15 @@ pub(crate) fn child_reaped(pid: i32) {
     }
 }
 
+/// Why this worker cannot fork now, or None.
+pub(crate) fn fork_refusal() -> Option<String> {
+    match crate::host::other_threads() {
+        Ok(others) if others.is_empty() => None,
+        Ok(others) => Some(format!("Threads {others:?} run beside the zygote's evaluator")),
+        Err(e) => Some(format!("Cannot list threads: {e}")),
+    }
+}
+
 impl Vm {
     /// Spawn a worker: PROGRAM with ARGS, its id. The first frame it sends
     /// is its hello, which `isolate_take` returns for the Lisp half to check.
@@ -512,7 +494,7 @@ impl Vm {
     /// caller and the parked main thread runs: a fork keeps only the caller.
     pub(crate) fn isolate_fork(&mut self, generation: u64) -> Result<Option<i32>> {
         let socket = self.isolates.fork_sockets.remove(&generation).ok_or_else(|| format!("no fork asked as {generation}"))?;
-        if let Some(refusal) = self.isolate_fork_refusal() { return Err(refusal); }
+        if let Some(refusal) = fork_refusal() { return Err(refusal); }
         let (gate, release) = crate::host::pipe().map_err(|e| format!("fork gate: {e}"))?;
         let zygote = crate::host::pid().cast_signed();
         let pid = crate::host::fork_isolate().map_err(|e| format!("fork: {e}"))?;
@@ -536,34 +518,6 @@ impl Vm {
             .map_err(|e| format!("Cannot report a fork: {e}"))?;
         if let Some(pidfd) = pidfd { self.isolates.forked.insert(pid, pidfd); }
         crate::host::open_gate(release).map_err(|e| format!("Cannot release a child: {e}"))
-    }
-
-    /// The proportional memory of worker ID, or of every live worker, in
-    /// kilobytes: a page shared between them counts once across the sum.
-    pub(crate) fn isolate_pss(&self, id: Option<u64>) -> Result<u64> {
-        let live = |worker: &Worker| if worker.status.is_none() && worker.pid != 0 { crate::host::process_pss(worker.pid) } else { None };
-        Ok(match id {
-            Some(id) => live(self.isolates.workers.get(&id).ok_or_else(|| format!("no isolate {id}"))?).unwrap_or(0),
-            None => self.isolates.workers.values().filter_map(live).sum(),
-        })
-    }
-
-    /// The pool's proportional memory in kilobytes, as last measured off
-    /// the evaluator; the first use measures here, the pool being new.
-    pub(crate) fn isolate_pool_memory(&mut self) -> u64 {
-        let pids: Vec<i32> = self.isolates.workers.values().filter(|w| w.status.is_none() && w.pid != 0).map(|w| w.pid).collect();
-        if let Some(memory) = &self.isolates.pool_memory {
-            *memory.pids.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = pids;
-            return memory.kilobytes.load(std::sync::atomic::Ordering::Relaxed);
-        }
-        let total: u64 = pids.iter().filter_map(|&pid| crate::host::process_pss(pid)).sum();
-        let memory = std::sync::Arc::new(PoolMemory { pids: std::sync::Mutex::new(pids), kilobytes: total.into() });
-        let sampler = std::sync::Arc::downgrade(&memory);
-        // Without the thread the figure stays as first measured.
-        // HOST(pure): starts a thread of this process, no outside resource (rule 5)
-        let _ = std::thread::Builder::new().name("romacs-pool-memory".into()).stack_size(64 * 1024).spawn(move || PoolMemory::sample(sampler));
-        self.isolates.pool_memory = Some(memory);
-        total
     }
 
     /// The job whose claim stands: its marker entry is still at its index on
@@ -603,15 +557,6 @@ impl Vm {
         self.isolates.forked.len()
     }
 
-    /// Why this worker cannot fork now, or None.
-    pub(crate) fn isolate_fork_refusal(&self) -> Option<String> {
-        match crate::host::other_threads() {
-            Ok(others) if others.is_empty() => None,
-            Ok(others) => Some(format!("Threads {others:?} run beside the zygote's evaluator")),
-            Err(e) => Some(format!("Cannot list threads: {e}")),
-        }
-    }
-
     /// In a child just forked from ZYGOTE, over SOCKET to the spawner: what
     /// is per process, reset (as `world_reinit` does for a restored
     /// process), then its hello. The heap, symbols and features are the
@@ -636,8 +581,7 @@ impl Vm {
         self.reset_collection_counters();
         // A finalizer runs once: in the zygote, not in each child.
         self.aftermath.clear();
-        let hello = Payload::Text(hello("fork"));
-        self.isolates.parent.as_ref().expect("adopted").send(Kind::Hello, 0, &hello, true).map_err(|e| e.to_string())
+        self.peer(0)?.send_hello("fork")
     }
 
     /// Reserve room in the heap's tables for NEEDED more entries: a
@@ -756,16 +700,12 @@ impl Vm {
                 Payload::Text(text.to_owned())
             }
             Kind::Bye | Kind::Interrupt => Payload::None,
-            _ => {
-                let backing = match self.frozen_backing(value) {
-                    Some(backing) => backing,
-                    None => {
-                        let bytes = self.encode_frozen(value).map_err(crate::frozen::FreezeError::Refused)?;
-                        Backing::new(bytes).map_err(|e| crate::frozen::FreezeError::Failed(e.to_string()))?
-                    }
-                };
-                Payload::Frozen(backing)
-            }
+            _ => Payload::Frozen(if let Some(backing) = self.frozen_backing(value) {
+                backing
+            } else {
+                let bytes = self.encode_frozen(value).map_err(crate::frozen::FreezeError::Refused)?;
+                Backing::new(bytes).map_err(|e| crate::frozen::FreezeError::Failed(e.to_string()))?
+            }),
         };
         let peer = self.peer(id).map_err(crate::frozen::FreezeError::Failed)?;
         // A worker's frames to its spawner are mandatory: they wait.
@@ -1026,8 +966,10 @@ impl Vm {
     }
 
     /// The children worker ID reported and has not retired.
-    pub(crate) fn isolate_children(&self, id: u64) -> Vec<i32> {
-        self.isolates.workers.get(&id).map(|w| w.children.keys().copied().collect()).unwrap_or_default()
+    pub(crate) fn isolate_children(&mut self, id: u64) -> Value {
+        let Some(worker) = self.isolates.workers.get(&id) else { return Value::NIL };
+        let pids: Vec<_> = worker.children.keys().copied().map(Value::expect_fixnum).collect();
+        self.list_value(&pids)
     }
 
     /// Forget worker ID: its socket closes; its pidfd is dropped.
@@ -1045,6 +987,10 @@ impl Vm {
 /// spawner PARENT checked against the pid this process has now (a parent
 /// gone before the prctl leaves another), the isolate signals caught, and
 /// descriptor FD taken as the control socket.
+///
+/// # Errors
+///
+/// Fails if the parent is gone or signal setup fails.
 pub fn worker_socket(fd: i32, parent: Option<i32>) -> std::result::Result<OwnedFd, String> {
     // Before any VM: a zygote must hold no thread, and an isolate inherits
     // whatever asks for them.
@@ -1082,9 +1028,8 @@ pub fn worker_socket(fd: i32, parent: Option<i32>) -> std::result::Result<OwnedF
 pub fn refuse(socket: OwnedFd, reason: &str) -> std::result::Result<(), String> {
     // HOST(thread): the isolate worker's own startup, before its VM serves
     let _ = crate::host::set_nonblocking(socket.as_fd());
-    let text = hello(&format!("{REFUSED}\n{}", reason.replace('\n', " ")));
     let mut peer = Peer::new(socket);
-    peer.send(Kind::Hello, 0, &Payload::Text(text), true).map_err(|e| e.to_string())?;
+    peer.send_hello(&format!("{REFUSED}\n{}", reason.replace('\n', " ")))?;
     while !peer.closed {
         crate::subprocess::poll(&[(peer.socket.as_raw_fd(), libc::POLLIN)], None).map_err(|e| e.to_string())?;
         peer.receive(&mut |_| {}).map_err(|e| e.to_string())?;
@@ -1109,10 +1054,13 @@ impl Vm {
     /// termination signal.
     /// A child forked from it serves the same loop, from the zygote's
     /// fork onward, and exits here: no main thread is left to return to.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the hello cannot be sent or the Lisp loop signals an error.
     pub fn serve_isolate(&mut self, socket: OwnedFd, boot: &str) -> std::result::Result<(), String> {
         self.isolate_adopt_parent(socket);
-        let text = hello(boot);
-        self.isolates.parent.as_ref().expect("adopted").send(Kind::Hello, 0, &Payload::Text(text), true).map_err(|e| e.to_string())?;
+        self.peer(0)?.send_hello(boot)?;
         let served = self.eval_source("(romacs--isolate-serve)").map(|_| ());
         if crate::host::forked_child() {
             let shutdown = self.shutdown_background_processes();
