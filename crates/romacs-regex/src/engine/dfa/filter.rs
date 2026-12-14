@@ -10,9 +10,9 @@ use crate::engine::dfa::nfa::{DfaIneligible, Nfa};
 use crate::engine::matcher::fail::{
     MatchScratch, fail_stack_overflow_free_span, matcher_overflow_pending,
 };
-use crate::engine::matcher::re_match_candidate_in;
+use crate::engine::matcher::match_search_candidate;
+use crate::engine::matcher::step::Subject;
 use crate::engine::pattern::{CompiledPattern, MatchRegisters};
-use crate::engine::syntax::SyntaxLookup;
 use std::cell::{RefCell, RefMut};
 
 /// `ROMACS_REGEX_DFA`: whether `re_search` filters candidates through the
@@ -91,11 +91,11 @@ pub fn with_cold_path<R>(on: bool, f: impl FnOnce() -> R) -> R {
 /// process.
 #[inline]
 pub fn cold_path_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     #[cfg(test)]
-    if let Some(on) = DFA_COLD_OVERRIDE.with(|slot| slot.get()) {
+    if let Some(on) = DFA_COLD_OVERRIDE.with(std::cell::Cell::get) {
         return on;
     }
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
         let on = !crate::engine::search::regex_knob_off(
             // HOST(std::env::var, pure): romacs-vm depends on this crate, so it cannot call host.rs;
@@ -111,11 +111,11 @@ pub fn cold_path_enabled() -> bool {
 /// The `ROMACS_REGEX_DFA` mode, read once per process.
 #[inline]
 pub fn dfa_mode() -> DfaMode {
+    static MODE: std::sync::OnceLock<DfaMode> = std::sync::OnceLock::new();
     #[cfg(test)]
-    if let Some(mode) = DFA_MODE_OVERRIDE.with(|slot| slot.get()) {
+    if let Some(mode) = DFA_MODE_OVERRIDE.with(std::cell::Cell::get) {
         return mode;
     }
-    static MODE: std::sync::OnceLock<DfaMode> = std::sync::OnceLock::new();
     *MODE.get_or_init(read_dfa_mode)
 }
 
@@ -152,11 +152,11 @@ pub fn with_first_step<R>(on: bool, f: impl FnOnce() -> R) -> R {
 /// transition within an eight-byte cached prefix before the general loop.
 #[inline]
 pub fn first_step_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     #[cfg(test)]
-    if let Some(on) = DFA_FIRST_STEP_OVERRIDE.with(|slot| slot.get()) {
+    if let Some(on) = DFA_FIRST_STEP_OVERRIDE.with(std::cell::Cell::get) {
         return on;
     }
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
         let on = !crate::engine::search::regex_knob_off(
             // HOST(std::env::var, pure): romacs-vm depends on this crate, so it cannot call host.rs;
@@ -290,7 +290,9 @@ impl LiveDfa {
 /// The state of a pattern's existence DFA.
 pub enum DfaSlot {
     /// Not built yet: admitted failed matcher entries seen so far.
-    Cold { failed: u32 },
+    Cold {
+        failed: u32,
+    },
     Live(Box<LiveDfa>),
     /// The reasons are kept for tests and debugging.
     Ineligible(#[allow(dead_code, reason = "read by tests and Debug")] DfaIneligible),
@@ -428,22 +430,33 @@ impl Drop for DfaLease<'_> {
     }
 }
 
-/// The matcher alone at one candidate (`re_search`'s own call).
-#[inline]
-#[allow(clippy::too_many_arguments)]
-fn classic_candidate(
-    scratch: &mut MatchScratch,
-    pattern: &CompiledPattern,
-    text: &[u8],
-    pos: usize,
-    stop: usize,
-    syntax: &dyn SyntaxLookup,
-    point: usize,
-    regs: &mut MatchRegisters,
-) -> Option<usize> {
-    #[cfg(test)]
-    crate::engine::matcher::route::MATCHER_ENTRY_COUNT.with(|c| c.set(c.get() + 1));
-    re_match_candidate_in(scratch, pattern, text, pos, stop, syntax, point, regs)
+fn verify(verdict: Exists, found: Option<usize>, hit_horizon: bool, pos: usize, stop: usize) {
+    let overflow = matcher_overflow_pending();
+    match verdict {
+        Exists::No { .. } if found.is_some() => {
+            stat(|s| s.verify_bad_no += 1);
+            tracing::error!(
+                target: "romacs::regex",
+                pos,
+                stop,
+                "existence DFA rejected a candidate the matcher matched"
+            );
+            #[cfg(test)]
+            panic!("ROMACS_REGEX_DFA=verify: a rejected candidate matched at {pos}");
+        }
+        Exists::Yes if found.is_none() && !overflow && !hit_horizon => {
+            stat(|s| s.verify_bad_yes += 1);
+            tracing::error!(
+                target: "romacs::regex",
+                pos,
+                stop,
+                "existence DFA accepted a candidate the matcher failed"
+            );
+            #[cfg(test)]
+            panic!("ROMACS_REGEX_DFA=verify: an accepted candidate failed at {pos}");
+        }
+        _ => {}
+    }
 }
 
 impl<'p> DfaLease<'p> {
@@ -502,7 +515,10 @@ impl<'p> DfaLease<'p> {
     /// its published slot serves later searches.
     #[cold]
     #[inline(never)]
-    pub fn after_cold_failure(pattern: &'p CompiledPattern, failed_candidates: u32) -> Option<Self> {
+    pub fn after_cold_failure(
+        pattern: &'p CompiledPattern,
+        failed_candidates: u32,
+    ) -> Option<Self> {
         debug_assert!((1..=2).contains(&failed_candidates));
         {
             let mut slot = pattern.dfa.slot.try_borrow_mut().ok()?;
@@ -573,18 +589,20 @@ impl<'p> DfaLease<'p> {
     /// verdict is a rejection the fail-stack bound allows acting on.
     /// Returns what `re_match_candidate_in` would, with its side effects.
     #[inline(never)]
-    #[allow(clippy::too_many_arguments)]
-    pub fn candidate<const FIRST_STEP: bool>(
+    pub(crate) fn candidate<const FIRST_STEP: bool>(
         &mut self,
         scratch: &mut MatchScratch,
-        pattern: &CompiledPattern,
-        text: &[u8],
+        subject: &Subject<'_>,
         pos: usize,
-        stop: usize,
-        syntax: &dyn SyntaxLookup,
-        point: usize,
         regs: &mut MatchRegisters,
     ) -> Option<usize> {
+        let Subject {
+            pattern,
+            text,
+            stop,
+            point,
+            ..
+        } = *subject;
         if self.mode == DfaMode::On
             && let DfaSlot::Live(live) = &mut *self.slot
         {
@@ -605,14 +623,12 @@ impl<'p> DfaLease<'p> {
                 self.skipped += 1;
                 return None;
             }
-            return self.settle(
-                verdict, scratch, pattern, text, pos, stop, syntax, point, regs,
-            );
+            return self.settle(verdict, scratch, subject, pos, regs);
         }
         // A pattern whose candidates keep matching never leaves the cold
         // state: it costs one branch more than the matcher alone.
         if let DfaSlot::Cold { failed } = &mut *self.slot {
-            let found = classic_candidate(scratch, pattern, text, pos, stop, syntax, point, regs);
+            let found = match_search_candidate(scratch, subject, pos, regs);
             if found.is_none() && !matcher_overflow_pending() {
                 *failed += 1;
                 if *failed >= COLD_THRESHOLD {
@@ -621,23 +637,18 @@ impl<'p> DfaLease<'p> {
             }
             return found;
         }
-        self.candidate_slow(scratch, pattern, text, pos, stop, syntax, point, regs)
+        self.candidate_slow(scratch, subject, pos, regs)
     }
 
     /// A live DFA's verdict that does not skip the candidate: the matcher
     /// runs (after retiring a DFA that gave up).
     #[inline(never)]
-    #[allow(clippy::too_many_arguments)]
     fn settle(
         &mut self,
         verdict: Exists,
         scratch: &mut MatchScratch,
-        pattern: &CompiledPattern,
-        text: &[u8],
+        subject: &Subject<'_>,
         pos: usize,
-        stop: usize,
-        syntax: &dyn SyntaxLookup,
-        point: usize,
         regs: &mut MatchRegisters,
     ) -> Option<usize> {
         if let DfaSlot::Live(live) = &*self.slot
@@ -647,7 +658,7 @@ impl<'p> DfaLease<'p> {
         } else if matches!(verdict, Exists::No { .. }) {
             self.overflow_guarded += 1;
         }
-        classic_candidate(scratch, pattern, text, pos, stop, syntax, point, regs)
+        match_search_candidate(scratch, subject, pos, regs)
     }
 
     #[cold]
@@ -660,35 +671,27 @@ impl<'p> DfaLease<'p> {
 
     /// Every candidate of a slot that is not live, and of verify mode.
     #[inline(never)]
-    #[allow(clippy::too_many_arguments)]
     fn candidate_slow(
         &mut self,
         scratch: &mut MatchScratch,
-        pattern: &CompiledPattern,
-        text: &[u8],
+        subject: &Subject<'_>,
         pos: usize,
-        stop: usize,
-        syntax: &dyn SyntaxLookup,
-        point: usize,
         regs: &mut MatchRegisters,
     ) -> Option<usize> {
         let classic = |scratch: &mut MatchScratch, regs: &mut MatchRegisters| {
-            classic_candidate(scratch, pattern, text, pos, stop, syntax, point, regs)
+            match_search_candidate(scratch, subject, pos, regs)
         };
-        let live = match &mut *self.slot {
-            DfaSlot::Live(live) => live,
-            DfaSlot::Cold { failed } => {
-                let found = classic(scratch, regs);
-                if found.is_none() && !matcher_overflow_pending() {
-                    *failed += 1;
-                    if *failed >= COLD_THRESHOLD {
-                        self.build(pattern);
-                    }
-                }
-                return found;
-            }
-            DfaSlot::Ineligible(_) | DfaSlot::Disabled(_) => return classic(scratch, regs),
+        // A cold slot was handled before candidate_slow.
+        let DfaSlot::Live(live) = &mut *self.slot else {
+            return classic(scratch, regs);
         };
+        let Subject {
+            pattern,
+            text,
+            stop,
+            point,
+            ..
+        } = *subject;
         let verdict = live.dfa.anchored_exists(pattern, text, pos, stop, point);
         live.note(verdict);
         if let Some(why) = live.dfa.gave_up() {
@@ -699,32 +702,7 @@ impl<'p> DfaLease<'p> {
         match (self.mode, verdict) {
             (DfaMode::Verify, verdict) => {
                 let found = classic(scratch, regs);
-                let overflow = matcher_overflow_pending();
-                match verdict {
-                    Exists::No { .. } if found.is_some() => {
-                        stat(|s| s.verify_bad_no += 1);
-                        tracing::error!(
-                            target: "romacs::regex",
-                            pos,
-                            stop,
-                            "existence DFA rejected a candidate the matcher matched"
-                        );
-                        #[cfg(test)]
-                        panic!("ROMACS_REGEX_DFA=verify: a rejected candidate matched at {pos}");
-                    }
-                    Exists::Yes if found.is_none() && !overflow && !scratch.hit_horizon => {
-                        stat(|s| s.verify_bad_yes += 1);
-                        tracing::error!(
-                            target: "romacs::regex",
-                            pos,
-                            stop,
-                            "existence DFA accepted a candidate the matcher failed"
-                        );
-                        #[cfg(test)]
-                        panic!("ROMACS_REGEX_DFA=verify: an accepted candidate failed at {pos}");
-                    }
-                    _ => {}
-                }
+                verify(verdict, found, scratch.hit_horizon, pos, stop);
                 found
             }
             (_, Exists::No { consumed }) => {

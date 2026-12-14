@@ -8,16 +8,47 @@ use crate::engine::fastmap::recompute_fastmap;
 use crate::engine::linear;
 use crate::engine::required::RequiredByte;
 use crate::engine::scan::{
-    FoldedScan, FoldedScans, SparseAsciiFastmap, TextRepr, build_folded_scan,
-    build_backward_literal, build_literal_prefilter, sparse_ascii_fastmap,
+    FoldedScan, FoldedScans, SparseAsciiFastmap, TextRepr, build_backward_literal,
+    build_folded_scan, build_literal_prefilter, sparse_ascii_fastmap,
 };
 use crate::engine::search::StartAnchor;
 use crate::engine::syntax::SyntaxLookup;
-use crate::engine::translate::CaseTranslation;
 use crate::engine::syntax_lead::{SyntaxLead, syntax_lead};
+use crate::engine::translate::CaseTranslation;
 use regex_automata::util::prefilter::Prefilter as RaPrefilter;
 use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
+
+/// The strongest syntax-table requirement among the pattern's atoms.
+/// A static POSIX class sets GNU's broad syntax indicator even if the
+/// pattern needs no host lookup. Word and space bake the table into the
+/// fastmap, so the host must also key the compilation cache by table.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
+pub(crate) enum SyntaxUse {
+    #[default]
+    None,
+    StaticClass,
+    Lookup,
+    CacheKey,
+}
+
+/// Only an ordinary leftmost-first pattern may run on the Pike VM.
+/// A lazy optional (`??`) requires the backtracker's skip-first split.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MatchMode {
+    First,
+    LazyOptional,
+    Posix,
+}
+
+/// An unbuilt map and a pattern that accepts the empty string both
+/// preclude candidate skipping. Only the latter is known nullable.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FastmapStatus {
+    Unbuilt,
+    Nullable,
+    Ready,
+}
 
 // The compiled-pattern layout is the backtracker's own; it is not part of
 // the crate's API, so its fields are crate-private.
@@ -49,8 +80,7 @@ pub struct CompiledPattern {
     /// a translated BYTE -- has to admit every non-ASCII leading byte.
     pub(crate) fastmap_translated: [bool; 256],
 
-    /// Whether the fastmap is valid (needs recomputation after compile).
-    pub(crate) fastmap_accurate: bool,
+    pub(crate) fastmap_status: FastmapStatus,
 
     /// The tiny ASCII candidate set used by memchr, derived on first use.
     /// Rebuilt with the fastmap, including syntax-table recomputation.
@@ -65,58 +95,12 @@ pub struct CompiledPattern {
     /// [`CompiledPattern::folded_scan`]).  Rebuilt with the fastmap.
     pub(crate) folded_scans: FoldedScans,
 
-    /// True if the pattern was compiled for POSIX backtracking.
-    pub(crate) posix: bool,
-
-    /// True if the source regexp string was multibyte.
-    pub(crate) multibyte: bool,
-
-    /// True if the current search target is multibyte.
-    pub(crate) target_multibyte: bool,
-
-    /// True if the pattern can match the empty string.
-    pub(crate) can_be_null: bool,
-
-    /// True if matching this pattern consults the syntax table at MATCH
-    /// time (`\b \B \< \> \_< \_> \w \W \sC \SC` and POSIX classes).
-    ///
-    /// This is informational only: the matcher resolves per-character
-    /// syntax through the `SyntaxLookup` passed to each `re_match` call,
-    /// so the compiled bytecode itself stays table-independent.  In
-    /// particular it does NOT disable the search fastmap — GNU gates the
-    /// fastmap skip solely on `fastmap_accurate && !can_be_null`
-    /// (regex-emacs.c:3483 `if (fastmap && startpos < total_size &&
-    /// !bufp->can_be_null)`), and syntax-dependent *leading* atoms
-    /// (`\w`, `\sC`) set `can_be_null` via `analyze_first` instead.
-    pub(crate) uses_syntax: bool,
-
-    /// True if the pattern tests a character's categories (`\cC`, `\CC`),
-    /// which the matcher reads through its `SyntaxLookup`.
+    pub(crate) mode: MatchMode,
+    pub(crate) source: TextRepr,
+    pub(crate) target: TextRepr,
+    pub(crate) syntax_use: SyntaxUse,
+    /// Categories are a separate host lookup (`\\cC` and `\\CC`).
     pub(crate) uses_categories: bool,
-
-    /// True if matching reads the syntax table: a syntax class, a word or
-    /// symbol boundary, or a bracket class that reads it (`[:space:]`,
-    /// `[:word:]`, `[:punct:]`). Unlike `uses_syntax`, which every bracket
-    /// class sets, this is exact.
-    pub(crate) reads_table: bool,
-
-    /// True if the compiled artifacts hardcode syntax-table CONTENT, so
-    /// the pattern is only valid for the syntax table it was compiled
-    /// against and the compile cache must key such entries by table.
-    ///
-    /// Mirrors GNU `re_pattern_buffer.used_syntax` (regex-emacs.h:112),
-    /// which is set only for `[[:space:]]` / `[[:word:]]` inside a
-    /// charset (regex-emacs.c:2096-2101: "In most cases the matching
-    /// rule for char classes only uses the syntax table for multibyte
-    /// chars ... SPACE and WORD are the two exceptions") and makes
-    /// `search.c:compile_pattern` key the cache entry by
-    /// `BVAR (current_buffer, syntax_table)`.
-    ///
-    /// In romacs the charset MATCH path re-derives ASCII class
-    /// membership per call from the active table, so only the FASTMAP
-    /// bakes table content (see `compile_fastmap`); the caching rule is
-    /// the same.
-    pub(crate) used_syntax: bool,
 
     /// Character translation table for case-folding.
     ///
@@ -141,13 +125,6 @@ pub struct CompiledPattern {
     /// Fx-hashed: probed per charset op while matching (57K probes per
     /// five org font-lock operations); `SipHash` on a `usize` key was 1.7M Ir/op.
     pub(crate) charset_class_bits: FxHashMap<usize, u32>,
-
-    /// True if the pattern used a non-greedy optional `??`.  Set at the sole
-    /// `??` emit site, which produces GNU's `on_failure_jump` + `jump` shape
-    /// (regex-emacs.c:2009-2015; no keep-string jump).  It keeps the pattern
-    /// off the Pike VM (see [`compute_pike_eligible`](crate::engine::compile::seal::compute_pike_eligible)), whose priority order
-    /// for that skip-first split has not been validated.
-    pub(crate) has_nongreedy_optional: bool,
 
     /// True if this pattern is eligible for the non-backtracking Pike VM
     /// fast path (see [`linear::run_anchored`](crate::engine::linear::run_anchored)).  Computed once at compile time by
@@ -227,6 +204,49 @@ pub struct CompiledPattern {
 pub(crate) const PREFILTER_MIN_BUILD_SPAN: usize = 256;
 
 impl CompiledPattern {
+    pub(crate) fn note_syntax(&mut self) {
+        self.syntax_use = self.syntax_use.max(SyntaxUse::Lookup);
+    }
+
+    pub(crate) fn note_classes(&mut self, bits: u32) {
+        use crate::engine::class::{
+            CHARSET_CLASS_BIT_SPACE, CHARSET_CLASS_BIT_WORD, posix_class_bits_read_syntax,
+        };
+        let usage = if bits & (CHARSET_CLASS_BIT_SPACE | CHARSET_CLASS_BIT_WORD) != 0 {
+            SyntaxUse::CacheKey
+        } else if posix_class_bits_read_syntax(bits) {
+            SyntaxUse::Lookup
+        } else {
+            SyntaxUse::StaticClass
+        };
+        self.syntax_use = self.syntax_use.max(usage);
+    }
+
+    #[inline]
+    pub(crate) fn posix(&self) -> bool {
+        self.mode == MatchMode::Posix
+    }
+
+    #[inline]
+    pub(crate) fn multibyte(&self) -> bool {
+        self.source == TextRepr::Multibyte
+    }
+
+    #[inline]
+    pub(crate) fn target_multibyte(&self) -> bool {
+        self.target == TextRepr::Multibyte
+    }
+
+    #[inline]
+    pub(crate) fn can_be_null(&self) -> bool {
+        self.fastmap_status == FastmapStatus::Nullable
+    }
+
+    #[inline]
+    pub(crate) fn can_skip(&self) -> bool {
+        self.fastmap_status == FastmapStatus::Ready
+    }
+
     pub(crate) fn sparse_ascii_fastmap(&self) -> Option<SparseAsciiFastmap> {
         *self
             .sparse_ascii_fastmap
@@ -258,7 +278,7 @@ impl CompiledPattern {
     /// short -- use the per-character loop.
     #[inline]
     pub fn folded_scan(&self, table: &CaseTranslation, may_build: bool) -> Option<&FoldedScan> {
-        let cell = match TextRepr::of(self.target_multibyte) {
+        let cell = match self.target {
             TextRepr::Unibyte => &self.folded_scans.unibyte,
             TextRepr::Multibyte => &self.folded_scans.multibyte,
         };
@@ -340,7 +360,15 @@ pub struct MatchRegisters {
     pub end: SmallVec<[i64; 8]>,
 }
 
+/// GNU stores signed offsets so -1 can denote a missing capture. Slice
+/// positions fit in isize and thus in i64 on every supported target.
+#[inline]
+pub(crate) fn register_position(position: usize) -> i64 {
+    i64::try_from(position).expect("a text slice is at most isize::MAX bytes")
+}
+
 impl MatchRegisters {
+    #[must_use]
     pub fn new(num_groups: usize) -> Self {
         Self {
             start: SmallVec::from_elem(-1, num_groups),
@@ -348,6 +376,7 @@ impl MatchRegisters {
         }
     }
 
+    #[must_use]
     pub fn num_regs(&self) -> usize {
         self.start.len()
     }
@@ -365,7 +394,7 @@ impl CompiledPattern {
     /// `\\b`, `[[:word:]]`, ...), so a result depends on the syntax table.
     #[inline]
     pub fn uses_syntax(&self) -> bool {
-        self.uses_syntax
+        self.syntax_use != SyntaxUse::None
     }
 
     /// Whether matching may consult the `SyntaxLookup` it is given: for a
@@ -376,14 +405,15 @@ impl CompiledPattern {
     /// compiler then removes (`\w\{0\}`) still counts.
     #[inline]
     pub fn reads_lookup(&self) -> bool {
-        self.reads_table || self.uses_categories
+        self.syntax_use >= SyntaxUse::Lookup || self.uses_categories
     }
 
     /// Whether the compiled fastmap rejects a match starting at `FIRST_BYTE`
     /// (or at EOF when `None`), without requiring the whole buffer.
     #[inline]
     pub fn fastmap_rejects_first_byte(&self, first_byte: Option<u8>) -> bool {
-        if !self.fastmap_accurate || self.can_be_null || self.reads_lookup()
+        if !self.can_skip()
+            || self.reads_lookup()
             || crate::engine::search::fastmap_force_disabled()
         {
             return false;
@@ -404,14 +434,14 @@ impl CompiledPattern {
     /// non-standard one.
     #[inline]
     pub fn used_syntax(&self) -> bool {
-        self.used_syntax
+        self.syntax_use == SyntaxUse::CacheKey
     }
 
     /// Whether the text this pattern will be matched against is multibyte.
     /// Compilation defaults it to the pattern's own multibyteness.
     #[inline]
     pub fn set_target_multibyte(&mut self, target_multibyte: bool) {
-        self.target_multibyte = target_multibyte;
+        self.target = TextRepr::of(target_multibyte);
     }
 
     /// Re-derive whatever this compiled pattern precomputed from a syntax

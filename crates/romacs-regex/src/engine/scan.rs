@@ -5,7 +5,7 @@
 //! GNU: the fastmap skip loop of `re_search_2` in regex-emacs.c, which
 //! these extend.
 
-use crate::engine::opcode::{RegexOp, extract_number};
+use crate::engine::opcode::{RegexOp, jump_target};
 use crate::engine::pattern::{CompiledPattern, LiteralPrefilter};
 use crate::engine::translate::{AsciiPreimage, CaseTranslation, ascii_translated_leading_code};
 use regex_automata::MatchKind;
@@ -94,7 +94,11 @@ pub(crate) fn build_literal_prefilter(pattern: &CompiledPattern) -> Option<Liter
         );
     }
     let max_len = literals.iter().map(Vec::len).max().unwrap_or(0);
-    Some(LiteralPrefilter { pf, offset: 0, max_len })
+    Some(LiteralPrefilter {
+        pf,
+        offset: 0,
+        max_len,
+    })
 }
 
 /// The literals one of which every match of PATTERN starts with, as the
@@ -104,27 +108,38 @@ fn prefix_literals(pattern: &CompiledPattern) -> Option<Vec<Vec<u8>>> {
     // Nullable patterns match the empty string, so no non-empty literal is
     // required.  `re_search` also disables the fastmap skip for these
     // (GNU regex-emacs.c:3483) — keep the same gate.
-    if pattern.can_be_null || pattern.buffer.is_empty() {
+    if pattern.can_be_null() || pattern.buffer.is_empty() {
         return None;
     }
     let mut literals: Vec<Vec<u8>> = Vec::new();
     let mut budget = PREFILTER_BUDGET;
     let mut visited: Vec<usize> = Vec::new();
-    collect_prefix_literals(pattern, 0, Vec::new(), &mut literals, &mut budget, &mut visited)?;
+    collect_prefix_literals(
+        pattern,
+        0,
+        Vec::new(),
+        &mut literals,
+        &mut budget,
+        &mut visited,
+    )?;
     (!literals.is_empty()).then_some(literals)
 }
 
 /// The reverse scan for an unfolded PATTERN every match of which starts
 /// with one literal of two bytes or more: a backward search tries the
 /// matcher only where that whole literal is.
-pub(crate) fn build_backward_literal(pattern: &CompiledPattern) -> Option<memchr::memmem::FinderRev<'static>> {
+pub(crate) fn build_backward_literal(
+    pattern: &CompiledPattern,
+) -> Option<memchr::memmem::FinderRev<'static>> {
     if pattern.translate.is_some() {
         return None;
     }
     let mut literals = prefix_literals(pattern)?;
     literals.dedup();
     match literals.as_slice() {
-        [literal] if literal.len() >= 2 => Some(memchr::memmem::FinderRev::new(literal).into_owned()),
+        [literal] if literal.len() >= 2 => {
+            Some(memchr::memmem::FinderRev::new(literal).into_owned())
+        }
         _ => None,
     }
 }
@@ -143,7 +158,7 @@ const FOLDED_VARIANTS_MAX: usize = 64;
 ///
 /// Sound: the pattern stores its literals translated, and the matcher
 /// accepts a text character `c` against a stored ASCII character `x` iff
-/// `translate(c) == x` (`match_exactn_char_at` and the `Exactn` run).  Under
+/// `translate(c) == x` (`Subject::literal_char` and the `Exactn` run).  Under
 /// `AsciiPreimage::AsciiOnly` every such `c` is an ASCII byte, one byte of
 /// text; a unibyte text's bytes from 0x80 up are characters from 0x80 up (or
 /// raw bytes, never translated), so they never match an ASCII `x` either.
@@ -244,14 +259,7 @@ fn collect_prefix_literals(
         }
         // End of pattern: a match may end here.  The prefix is required iff
         // non-empty (empty => a nullable/empty-arm path => unsound).
-        if pc >= bytecode.len() {
-            return finalize_prefix(prefix, out);
-        }
-        // Loop back-edge already on this path: stop and finalize.  The
-        // accumulated prefix (>= one body iteration's literal) is still
-        // required on the "took the loop" path; the exit branch (enumerated at
-        // the loop's on_failure_jump) covers the "skipped it" path.
-        if visited.contains(&pc) {
+        if pc >= bytecode.len() || visited.contains(&pc) {
             return finalize_prefix(prefix, out);
         }
         visited.push(pc);
@@ -273,21 +281,7 @@ fn collect_prefix_literals(
 
             // Zero-width assertions and bookkeeping: do not consume input or
             // shift the offset — walk through them, offset unchanged.
-            RegexOp::BegLine
-            | RegexOp::EndLine
-            | RegexOp::BegBuf
-            | RegexOp::EndBuf
-            | RegexOp::AtDot
-            | RegexOp::WordBound
-            | RegexOp::NotWordBound
-            | RegexOp::WordBeg
-            | RegexOp::WordEnd
-            | RegexOp::SymBeg
-            | RegexOp::SymEnd
-            | RegexOp::NoOp => {
-                pc += 1;
-            }
-
+            op if op == RegexOp::NoOp || op.is_assertion() => pc += 1,
             RegexOp::StartMemory | RegexOp::StopMemory => {
                 pc += 2;
             }
@@ -295,21 +289,16 @@ fn collect_prefix_literals(
             // Alternation / quantifier split: BOTH the fallthrough arm and the
             // jump target can begin a match, and every match takes exactly one
             // path, so the UNION of both arms' required literals is sound.
-            RegexOp::OnFailureJump
-            | RegexOp::OnFailureKeepStringJump
-            | RegexOp::OnFailureJumpLoop
-            | RegexOp::OnFailureJumpNastyloop
-            | RegexOp::OnFailureJumpSmart => {
+            op if op.is_split() => {
                 if pc + 2 >= bytecode.len() {
                     return None;
                 }
-                let offset = i64::from(extract_number(bytecode, pc + 1));
-                let target = ((pc as i64) + 3 + offset) as usize;
+                let target = jump_target(bytecode, pc);
                 let fallthrough = pc + 3;
-                let mut v1 = visited.clone();
-                collect_prefix_literals(buf, fallthrough, prefix.clone(), out, budget, &mut v1)?;
-                let mut v2 = visited.clone();
-                return collect_prefix_literals(buf, target, prefix, out, budget, &mut v2);
+                let mark = visited.len();
+                collect_prefix_literals(buf, fallthrough, prefix.clone(), out, budget, visited)?;
+                visited.truncate(mark);
+                pc = target;
             }
 
             // Every other op either consumes NON-literal input (AnyChar,
@@ -399,20 +388,21 @@ pub(crate) struct FoldedScans {
 #[inline(never)]
 pub(crate) fn build_folded_scan(pattern: &CompiledPattern, table: &CaseTranslation) -> FoldedScan {
     let scan = fold_translation_into_fastmap(pattern, table);
-    let multibyte = pattern.target_multibyte;
-    match &scan {
-        FoldedScan::Table(accept) => tracing::debug!(
+    let multibyte = pattern.target_multibyte();
+    if let FoldedScan::Table(accept) = &scan {
+        tracing::debug!(
             target: "romacs::regex",
             accepted_bytes = accept.iter().filter(|&&accepted| accepted).count(),
             multibyte,
             "case-folded candidate scan: table"
-        ),
-        _ => tracing::debug!(
+        );
+    } else {
+        tracing::debug!(
             target: "romacs::regex",
             ?scan,
             multibyte,
             "case-folded candidate scan"
-        ),
+        );
     }
     scan
 }
@@ -423,7 +413,7 @@ fn fold_translation_into_fastmap(pattern: &CompiledPattern, table: &CaseTranslat
         return FoldedScan::PerChar;
     }
     let mut accept = [false; 256];
-    match TextRepr::of(pattern.target_multibyte) {
+    match pattern.target {
         TextRepr::Multibyte => {
             // A non-ASCII leading code in the map needs the decoded character.
             if pattern.fastmap_translated[0x80..].contains(&true) {
@@ -451,12 +441,12 @@ fn fold_translation_into_fastmap(pattern: &CompiledPattern, table: &CaseTranslat
 pub(crate) fn sparse_ascii_fastmap(fastmap: &[bool; 256]) -> Option<SparseAsciiFastmap> {
     let mut bytes = [0; 3];
     let mut len = 0;
-    for (byte, &set) in fastmap.iter().enumerate() {
+    for (byte, &set) in (0..=u8::MAX).zip(fastmap) {
         if set {
             if byte >= 0x80 || len == bytes.len() {
                 return None;
             }
-            bytes[len] = byte as u8;
+            bytes[len] = byte;
             len += 1;
         }
     }

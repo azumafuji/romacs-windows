@@ -14,7 +14,7 @@ const NEWLINE: usize = b'\n' as usize;
 /// backreference. `^`, `$`, `` \` `` and `\'` read only their neighbours
 /// and the text's ends. An opcode this does not know is refused.
 pub fn pattern_is_line_local(pattern: &CompiledPattern) -> bool {
-    if pattern.reads_lookup() || pattern.posix {
+    if pattern.reads_lookup() || pattern.posix() {
         return false;
     }
     let code = &pattern.buffer;
@@ -34,18 +34,17 @@ pub fn pattern_is_line_local(pattern: &CompiledPattern) -> bool {
 /// Whether OP, LEN bytes at PC of PATTERN's bytecode, keeps a match on
 /// its line and reads only characters.
 fn op_is_line_local(pattern: &CompiledPattern, op: RegexOp, pc: usize, len: usize) -> bool {
-    use RegexOp::*;
     let code = &pattern.buffer;
     match op {
-        NoOp | Succeed | AnyChar | BegLine | EndLine | BegBuf | EndBuf | StartMemory | StopMemory
-        | Jump | OnFailureJump | OnFailureKeepStringJump | OnFailureJumpLoop
-        | OnFailureJumpNastyloop | OnFailureJumpSmart | SucceedN | JumpN | SetNumberAt => true,
-        Exactn => !code[pc + 2..pc + len].contains(&b'\n'),
-        Charset | CharsetNot => {
+        RegexOp::NoOp | RegexOp::Succeed | RegexOp::AnyChar | RegexOp::BegLine | RegexOp::EndLine | RegexOp::BegBuf | RegexOp::EndBuf | RegexOp::StartMemory | RegexOp::StopMemory
+        | RegexOp::Jump | RegexOp::OnFailureJump | RegexOp::OnFailureKeepStringJump | RegexOp::OnFailureJumpLoop
+        | RegexOp::OnFailureJumpNastyloop | RegexOp::OnFailureJumpSmart | RegexOp::SucceedN | RegexOp::JumpN | RegexOp::SetNumberAt => true,
+        RegexOp::Exactn => !code[pc + 2..pc + len].contains(&b'\n'),
+        RegexOp::Charset | RegexOp::CharsetNot => {
             let bitmap = &code[pc + 2..pc + len];
             let newline = bitmap.get(NEWLINE / 8).is_some_and(|byte| byte >> (NEWLINE % 8) & 1 != 0);
             let classes = pattern.charset_class_bits.get(&pc).copied().unwrap_or(0);
-            if op == Charset { !newline && !posix_class_bits_may_match_newline(classes) } else { newline }
+            if op == RegexOp::Charset { !newline && !posix_class_bits_may_match_newline(classes) } else { newline }
         }
         _ => false,
     }
