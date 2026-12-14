@@ -30,6 +30,7 @@ class ChangedFilter(unittest.TestCase):
         test_impact.workspace(self.repo)
         # The gate loads the selector from the submitted tree.
         (self.repo / 'tools/lib').mkdir(parents=True)
+        (self.repo / 'tools/gate').write_bytes((ROOT / 'tools/gate').read_bytes())
         for name in ('impact.py', 'git_changes.py', 'test_modules.py', 'python_tests.py'):
             (self.repo / 'tools/lib' / name).write_text((ROOT / 'tools/lib' / name).read_text())
         self.git('add', '.')
@@ -121,7 +122,7 @@ class ChangedFilter(unittest.TestCase):
         self.git('add', '.')
         test.write_text(test.read_text().replace('assertTrue(True)', 'fail("broken icon")'))
         def invoke(*args):
-            return subprocess.run([sys.executable, '-B', str(ROOT / 'tools/gate'), *args, 'changed'],
+            return subprocess.run([sys.executable, '-B', 'tools/gate', *args, 'changed'],
                                   cwd=self.repo, capture_output=True, text=True)
         # An unstaged selector must not bypass the staged test.
         selector = self.repo / 'tools/lib/impact.py'
@@ -135,6 +136,12 @@ class ChangedFilter(unittest.TestCase):
         self.assertNotEqual(failed.returncode, 0)
         self.assertIn('broken icon', failed.stderr)
         self.assertNotIn('GREEN', failed.stdout)
+        # The path reader is also part of the selection. Only the staged one counts.
+        self.git('add', 'tools/tests/test_install_desktop.py')
+        (self.repo / 'tools/lib/git_changes.py').write_text('def changed(*args, **kwargs): return []\n')
+        staged = invoke('--staged')
+        self.assertNotEqual(staged.returncode, 0, staged.stdout)
+        self.assertIn('broken icon', staged.stderr)
 
     def test_renames_keep_both_sides_and_untracked_paths_keep_spaces(self):
         old = 'crates/romacs-vm/src/gc.rs'
@@ -160,7 +167,8 @@ class ChangedFilter(unittest.TestCase):
         self.git('add', 'crates/romacs-vm/src/gc.rs')
         (self.repo / 'crates/romacs-vm/src/gc.rs').unlink()
         self.write('Cargo.lock')
-        staged = self.selected(staged=True)
+        with mock.patch('git_changes.changed', return_value=[]):
+            staged = self.selected(staged=True)
         self.assertIsNotNone(staged)
         self.assertIn('package(romacs-vm)', staged)
         self.assertIsNone(self.selected())

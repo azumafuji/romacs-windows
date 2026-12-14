@@ -917,26 +917,22 @@ def mirror_files(root):
             for p in root.rglob('*')}
 
 
-def impact(root=None):
-    """tools/lib/impact.py as a module, the one map from changed paths to what
-    must run: ROOT's, or the one beside this file. Loaded when asked: a run's
-    frozen copy of this file selects nothing."""
+def frozen_module(root, name):
+    """Load a selector from the submitted tree even if a local copy was imported."""
     import importlib.util
-    path = pathlib.Path(root) / 'tools/lib/impact.py' if root else pathlib.Path(__file__).resolve().parent / 'lib/impact.py'
-    spec = importlib.util.spec_from_file_location('romacs_impact', path)
+    path = pathlib.Path(root) / 'tools/lib' / f'{name}.py'
+    spec = importlib.util.spec_from_file_location(f'romacs_{name}', path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
 
 
 def changed_checks(wt, tree, base='beta'):
-    """Collect paths in the outer gate and use the frozen selector for all checks."""
-    sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent / 'lib'))
-    from git_changes import changed
-    names = changed(wt, base, tree=tree)
+    """Use the submission for both path discovery and test selection."""
     with tempfile.TemporaryDirectory() as work:
         sh('tar', '-x', '-C', work, input=out('git', 'archive', tree, cwd=wt))
-        selector = impact(work)
+        names = frozen_module(work, 'git_changes').changed(wt, base, tree=tree)
+        selector = frozen_module(work, 'impact')
         files = selector.python_files(names)
         if files:
             sh(sys.executable, '-B', 'tools/lib/python_tests.py', *files, cwd=work)
