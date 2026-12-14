@@ -185,7 +185,7 @@ fn watcher_and_ordinary_calls_report_the_target_and_argument_count() {
         assert_eq!(signal, wrong_arity);
         let (function, tail) = vm.cons_pair(data).unwrap();
         assert_eq!(function, target);
-        assert_eq!(vm.cons_pair(tail), Some((Value::integer(count).unwrap(), Value::NIL)));
+        assert_eq!(vm.cons_pair(tail), Ok((Value::integer(count).unwrap(), Value::NIL)));
     }
 }
 
