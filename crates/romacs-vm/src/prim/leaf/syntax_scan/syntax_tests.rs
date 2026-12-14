@@ -264,10 +264,10 @@ fn a_pending_quit_at_an_unbound_scan_counts_its_decline() {
 /// setup).
 #[test]
 fn a_pending_quit_stops_an_indexed_scan_on_entry() {
+    use crate::syntax_scan::{self as scan, Halt, Scanner};
     if !super::record_tests::own_process("tests::a_pending_quit_stops_an_indexed_scan_on_entry") {
         return;
     }
-    use crate::syntax_scan::{self as scan, Halt, Scanner};
     let mut vm = Vm::new();
     vm.install_lisp_prelude().unwrap();
     vm.eval_source_raw("(progn (set-buffer (get-buffer-create \"quit\")) (insert \"(\" (make-string 20000 ?x) \")\")

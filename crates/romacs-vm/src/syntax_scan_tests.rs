@@ -8,9 +8,12 @@ impl<F: Fn(u8) -> i32> Text for Plain<F> {
     fn char_at(&self, at: Pos) -> u32 { self.text.get(at.byte).copied().map_or(0, u32::from) }
     fn inc(&self, at: Pos) -> Pos { Pos { char: at.char + 1, byte: at.byte + 1 } }
     fn dec(&self, at: Pos) -> Pos { Pos { char: at.char - 1, byte: at.byte - 1 } }
-    fn pos(&self, charpos: i64) -> Pos { let c = charpos.clamp(1, self.text.len() as i64 + 1); Pos { char: c, byte: c as usize - 1 } }
+    fn pos(&self, charpos: i64) -> Pos {
+        let c = charpos.clamp(1, position(self.text.len()));
+        Pos { char: c, byte: usize::try_from(c - 1).expect("a position") }
+    }
     fn syntax(&self, at: Pos) -> i32 { self.table_syntax(self.char_at(at)) }
-    fn table_syntax(&self, c: u32) -> i32 { (self.table)(c as u8) }
+    fn table_syntax(&self, c: u32) -> i32 { (self.table)(u8::try_from(c).expect("a byte from Plain")) }
 }
 fn lisp(c: u8) -> i32 {
     match c {
@@ -67,7 +70,9 @@ impl Rng {
         self.0 ^= self.0 >> 27;
         self.0.wrapping_mul(0x2545_f491_4f6c_dd1d)
     }
-    pub fn below(&mut self, n: usize) -> usize { (self.next() % n as u64) as usize }
+    pub fn below(&mut self, n: usize) -> usize {
+        usize::try_from(self.next() % n as u64).expect("a remainder below n")
+    }
     pub fn chance(&mut self, percent: u64) -> bool { self.next() % 100 < percent }
 }
 
