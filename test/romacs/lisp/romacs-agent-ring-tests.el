@@ -193,7 +193,8 @@ def prompt(obj):
 
 emit({'type': 'system', 'subtype': 'init', 'session_id': native, 'model': 'claude-test'})
 while True:
-    for marker in sorted(control.glob('*.go')):
+    # write-region briefly creates a .#NAME.go lock beside the command.
+    for marker in sorted(control.glob('[!.]*.go')):
         marker.unlink()
         command(marker.stem)
     if select.select([sys.stdin], [], [], 0.02)[0]:
