@@ -161,6 +161,15 @@ fn count_calls(vm: &mut Vm, body: &str, expected: &str) -> usize {
 }
 
 #[test]
+fn string_to_number_borrows_the_input_even_with_a_long_suffix() {
+    let mut vm = Vm::new();
+    vm.set_collection_floor(usize::MAX / 4);
+    vm.eval_source(r#"(setq text (concat "10" (make-string 65536 ?x)))"#).unwrap();
+    let allocations = count_calls(&mut vm, "(string-to-number text 16)", "16");
+    assert!(allocations <= 8, "{allocations} allocations for 1000 parses");
+}
+
+#[test]
 fn value_order_borrows_sequences_until_the_first_difference() {
     let mut vm = Vm::new();
     vm.set_collection_floor(usize::MAX / 4);

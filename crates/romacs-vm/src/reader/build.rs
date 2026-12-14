@@ -389,41 +389,14 @@ fn number(vm: &mut Vm, token: &str) -> Result<Option<usize>> {
 }
 
 fn float_token(token: &str) -> Option<f64> {
-    // A lone `.' token here was followed by `)` or `]`, which GNU's dot
-    // test excludes (`dot_follows`): it is the symbol `.`, so `(a .)` is a
-    // list of `a` and `.`. Numeric-looking floats/bignums are not interned
-    // as symbols. Rust also parses "nan" and "inf" as floats; GNU interns
-    // those names. Only numeric-leading tokens can be numbers.
-    let unsigned = token.strip_prefix(['+', '-']).unwrap_or(token);
-    let numeric_leading = unsigned.starts_with(|c: char| c.is_ascii_digit())
-        || unsigned.strip_prefix('.').is_some_and(|s| s.starts_with(|c: char| c.is_ascii_digit()));
-    if numeric_leading && token.contains(['.', 'e', 'E']) {
-        special_float(token).or_else(|| token.parse::<f64>().ok())
-    } else {
-        None
-    }
+    // Rust accepts "nan" and "inf" as floats. GNU interns both names.
+    let bytes = token.strip_prefix(['+', '-']).unwrap_or(token).as_bytes();
+    if !matches!(bytes.first(), Some(b'.' | b'0'..=b'9')) { return None; }
+    let whole = bytes.iter().take_while(|c| c.is_ascii_digit()).count();
+    let (n, end) = crate::numbers::decimal::float_prefix(bytes, whole)?;
+    (end == bytes.len()).then_some(if token.starts_with('-') { -n } else { n })
 }
-/// GNU `string_to_number`'s infinities and NaNs: digits, a fraction or
-/// not, then `e+INF`, or `e+NaN`, a quiet NaN whose payload is the low 51
-/// bits of the leading integer (with none, GNU's `digit_to_number`'s -2 for
-/// the first character), its sign the token's.
-fn special_float(token: &str) -> Option<f64> {
-    let unsigned = token.strip_prefix(['+', '-']).unwrap_or(token);
-    let (significand, exponent) = unsigned.split_once(['e', 'E'])?;
-    let (lead, trail) = significand.split_once('.').unwrap_or((significand, ""));
-    if !(lead.bytes().chain(trail.bytes()).all(|c| c.is_ascii_digit()) && (!lead.is_empty() || !trail.is_empty())) {
-        return None;
-    }
-    let n = if lead.is_empty() { u64::MAX - 1 } else {
-        lead.bytes().fold(0u64, |n, c| n.wrapping_mul(10).wrapping_add(u64::from(c - b'0')))
-    };
-    let value = match exponent {
-        "+INF" => f64::INFINITY,
-        "+NaN" => f64::from_bits(0x7ff8_0000_0000_0000 | (n & 0x0007_ffff_ffff_ffff)),
-        _ => return None,
-    };
-    Some(if token.starts_with('-') { -value } else { value })
-}
+
 /// The string literal of the characters S: multibyte when UNICODE (GNU
 /// `read_string_literal`: only for a character above 127 that is not a raw byte).
 pub(super) fn string_literal(vm: &mut Vm, (s, unicode): (&[u32], bool)) -> usize {

@@ -1,5 +1,49 @@
-//! Decimal notation shared by the printer, `number-to-string` and `format`.
-//! Rust rounds finite floats. Integer inputs keep every digit until rounding.
+//! Decimal notation shared by the reader, printer, `string-to-number`,
+//! `number-to-string` and `format`. Integer inputs keep every digit until rounding.
+
+const NAN_PAYLOAD: u64 = 0x0007_ffff_ffff_ffff;
+
+/// GNU's quiet NaN carries the low 51 bits of the leading integer.
+/// A dot in place of its first digit contributes `digit_to_number`'s -2.
+fn nan(whole: &[u8]) -> f64 {
+    let payload = if whole.is_empty() {
+        u64::MAX - 1
+    } else {
+        whole.iter().fold(0u64, |n, &c| n.wrapping_mul(10).wrapping_add(u64::from(c - b'0')))
+    };
+    f64::from_bits(0x7ff8_0000_0000_0000 | (payload & NAN_PAYLOAD))
+}
+
+fn digits_end(bytes: &[u8], mut at: usize) -> usize {
+    while bytes.get(at).is_some_and(u8::is_ascii_digit) { at += 1; }
+    at
+}
+
+/// Unsigned bytes after scanning WHOLE integer digits. The Lisp reader
+/// requires a complete token, while `string-to-number` accepts a prefix.
+/// A dot alone after an integer leaves it an integer unless an exponent follows.
+pub(crate) fn float_prefix(bytes: &[u8], whole: usize) -> Option<(f64, usize)> {
+    let fraction = if bytes.get(whole) == Some(&b'.') {
+        digits_end(bytes, whole + 1)
+    } else {
+        whole
+    };
+    let has_fraction = fraction > whole + 1;
+    if whole == 0 && !has_fraction { return None; }
+    let mut end = fraction;
+    if matches!(bytes.get(end), Some(b'e' | b'E')) {
+        let exponent = &bytes[end + 1..];
+        if exponent.starts_with(b"+INF") { return Some((f64::INFINITY, end + 5)); }
+        if exponent.starts_with(b"+NaN") { return Some((nan(&bytes[..whole]), end + 5)); }
+        let signed = matches!(exponent.first(), Some(b'+' | b'-'));
+        let start = end + 1 + usize::from(signed);
+        let last = digits_end(bytes, start);
+        if last > start { end = last; }
+    }
+    if end == fraction && !has_fraction { return None; }
+    let text = std::str::from_utf8(&bytes[..end]).ok()?;
+    Some((text.parse().ok()?, end))
+}
 
 /// The mantissa and exponent of a number already rounded to precision.
 struct Decimal<'a> {
@@ -117,7 +161,7 @@ pub(crate) fn print_float(n: f64) -> String {
     if !n.is_finite() {
         let sign = if n.is_sign_negative() { "-" } else { "" };
         return if n.is_nan() {
-            format!("{sign}{}.0e+NaN", n.to_bits() & 0x0007_ffff_ffff_ffff)
+            format!("{sign}{}.0e+NaN", n.to_bits() & NAN_PAYLOAD)
         } else {
             format!("{sign}1.0e+INF")
         };
