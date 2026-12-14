@@ -1,21 +1,25 @@
 //! Unicode defaults with a thin, buffer-local Lisp case-table override.
 use super::{Fault, Kind, Leaf, Value, Vm, data};
+use crate::coordinates::{ByteOffset, CharOffset, text_count};
+use crate::text_access::TextRef;
 use icu_casemap::CaseMapper;
 
+const SIGMA: u32 = 0x3a3;
+const SIGMA_UTF8: [u8; 2] = [0xce, 0xa3];
+
+fn ascii_case(byte: u8, down: bool) -> u8 {
+    if down { byte.to_ascii_lowercase() } else { byte.to_ascii_uppercase() }
+}
+
 fn simple(code: u32, down: bool) -> u32 {
-    if code < 128 {
-        let byte = code as u8;
-        return u32::from(if down { byte.to_ascii_lowercase() } else { byte.to_ascii_uppercase() });
+    if let Ok(byte @ ..=127) = u8::try_from(code) {
+        return u32::from(ascii_case(byte, down));
     }
     let Some(c) = char::from_u32(code) else {
         return code;
     };
     let mapper = CaseMapper::new();
-    (if down {
-        mapper.simple_lowercase(c)
-    } else {
-        mapper.simple_uppercase(c)
-    }) as u32
+    u32::from(if down { mapper.simple_lowercase(c) } else { mapper.simple_uppercase(c) })
 }
 
 /// Characters a casing pass reads between two polls.
@@ -85,17 +89,13 @@ impl Leaf<'_> {
     }
 
     pub(crate) fn byte_case_result(code: u32, original: u32, down: bool) -> u8 {
-        if code >= crate::lstring::BYTE8_OFFSET + 128 {
-            return (code - crate::lstring::BYTE8_OFFSET) as u8;
-        }
-        if code < 128 {
-            return code as u8;
-        }
-        // Non-ASCII Unicode is not a raw octet. Never truncate it into binary data.
-        if original < 128 {
-            simple(original, down) as u8
+        if (128..crate::lstring::BYTE8_OFFSET + 128).contains(&code) {
+            // A non-ASCII Unicode override cannot represent a byte. Use the
+            // original unibyte text's octet, with its ordinary ASCII casing.
+            ascii_case(original.to_le_bytes()[0], down)
         } else {
-            original as u8
+            // Both ASCII and byte8 carry the raw octet in their low byte.
+            code.to_le_bytes()[0]
         }
     }
 }
@@ -148,13 +148,10 @@ impl CaseReader<'_> {
         }
         // GNU ignores non-natural-number entries, but they remain explicit
         // identity overrides rather than requests for the Unicode default.
-        let Some(mapped) = value.integer_value().filter(|n| *n >= 0) else {
+        if value.integer_value().is_none_or(|n| n < 0) {
             return Ok(Some(code));
-        };
-        if mapped > i64::from(crate::lstring::MAX_CHAR) {
-            return Err(Fault::Wrong("characterp", value));
         }
-        Ok(Some(mapped as u32))
+        super::charset::character(value).map(Some)
     }
 
     /// What casefiddle.c's `case_character` makes of CODE in a string or
@@ -229,7 +226,6 @@ impl Leaf<'_> {
     /// changed after a word character and before none becomes final sigma.
     /// `IN_BUFFER`, a character with the syntax prefix flag starts no word.
     pub(crate) fn case_mappings(&mut self, codes: &[u32], multibyte: bool, down: bool, in_buffer: bool) -> std::result::Result<Vec<CaseMapping>, Fault> {
-        const SIGMA: u32 = 0x3a3;
         let table = self.case_table(down)?;
         // Only a capital sigma reads word syntax.
         let (words, prefixes) = if multibyte && codes.contains(&SIGMA) {
@@ -248,7 +244,7 @@ impl Leaf<'_> {
                 inword = words.get(i).is_some_and(|&word| word && (was_inword || !prefixes[i]));
                 let cased = match table.case_mapping(code, multibyte, down)? {
                     CaseMapping::One(cased) => cased,
-                    expansion => { mappings.push(expansion); continue; }
+                    expansion @ CaseMapping::Expansion(_) => { mappings.push(expansion); continue; }
                 };
                 let last = !words.get(i + 1).copied().unwrap_or(false);
                 mappings.push(CaseMapping::One(if was_inword && code == SIGMA && cased != code && last { 0x3c2 } else { cased }));
@@ -280,7 +276,6 @@ impl Leaf<'_> {
         if source.chars == 0 {
             return Ok(value);
         }
-        const SIGMA_UTF8: [u8; 2] = [0xce, 0xa3];
         let bytes = if source.chars <= chunk && !(multibyte && source.bytes.windows(2).any(|pair| pair == SIGMA_UTF8)) {
             let table = table.reader(self.vm);
             let mut bytes = data::StrBytes::with_capacity(source.bytes.len());
@@ -376,21 +371,21 @@ impl Leaf<'_> {
     /// between chunks.
     fn region_codes(&mut self, range: std::ops::Range<usize>) -> std::result::Result<(bool, Vec<u32>), Fault> {
         let index = self.vm.buffer_index().map_err(Fault::Error)?;
-        let multibyte = match &self.vm.objects[index] {
-            data::Object::Buffer(_) => true,
-            data::Object::ByteBuffer(_) => false,
-            _ => return Err(Fault::Error("buffer required".into())),
-        };
+        let multibyte = self.vm.text_at(index).map_err(Fault::Error)?.multibyte();
         let mut codes = Vec::with_capacity(range.len());
         for from in range.clone().step_by(CASE_CHUNK) {
             if from > range.start { self.native_poll()?; }
             let part = from..range.end.min(from + CASE_CHUNK);
-            match &self.vm.objects[index] {
-                data::Object::Buffer(b) => for at in part {
-                    codes.push(b.character_of_char(crate::coordinates::CharOffset(at)).map_err(Fault::Error)?.unwrap_or(0));
-                },
-                data::Object::ByteBuffer(b) => codes.extend(b.slice_bytes(part).map_err(Fault::Error)?.iter().map(|&b| u32::from(b))),
-                _ => return Err(Fault::Error("buffer required".into())),
+            let text = self.vm.text_at(index).map_err(Fault::Error)?;
+            match text {
+                TextRef::Multibyte(_) => {
+                    let start = text.byte_of_char(CharOffset(part.start)).map_err(Fault::Error)?;
+                    let end = text.byte_of_char(CharOffset(part.end)).map_err(Fault::Error)?;
+                    codes.extend(text.char_codes(start..end).map_err(Fault::Error)?);
+                }
+                TextRef::Unibyte(b) => {
+                    codes.extend(b.slice_bytes(part).map_err(Fault::Error)?.iter().map(|&b| u32::from(b)));
+                }
             }
         }
         Ok((multibyte, codes))
@@ -407,7 +402,7 @@ impl Leaf<'_> {
         let chars = char_offsets(start, end)?;
         let index = self.vm.buffer_index().map_err(Fault::Error)?;
         let data::Object::Buffer(b) = &self.vm.objects[index] else { return Ok(None) };
-        let byte = |at: usize| b.byte_of_char(crate::coordinates::CharOffset(at)).map_err(Fault::Error);
+        let byte = |at: usize| b.byte_of_char(CharOffset(at)).map_err(Fault::Error);
         let (from, to) = (byte(chars.start)?.0, byte(chars.end)?.0);
         if b.has_non_utf8_in(from..to) { return Ok(None); }
         let mut span = CaseSpan::new(to - from);
@@ -427,7 +422,7 @@ impl Leaf<'_> {
     /// The byte offset of character offset AT of buffer INDEX.
     fn region_byte(&self, index: usize, at: usize) -> std::result::Result<usize, Fault> {
         match &self.vm.objects[index] {
-            data::Object::Buffer(b) => Ok(b.byte_of_char(crate::coordinates::CharOffset(at)).map_err(Fault::Error)?.0),
+            data::Object::Buffer(b) => Ok(b.byte_of_char(CharOffset(at)).map_err(Fault::Error)?.0),
             _ => Err(Fault::Error("buffer required".into())),
         }
     }
@@ -437,7 +432,6 @@ impl Leaf<'_> {
     /// the general path cases the region.
     fn case_fast_part(&mut self, index: usize, bytes: std::ops::Range<usize>, first: usize, down: bool, span: &mut CaseSpan,
                       several: &mut std::collections::HashMap<u32, bool>) -> std::result::Result<bool, Fault> {
-        const SIGMA: u32 = 0x3a3;
         let table = self.case_table(down)?;
         let data::Object::Buffer(b) = &self.vm.objects[index] else { return Ok(false) };
         let (from, to) = (bytes.start, bytes.end);
@@ -508,11 +502,13 @@ impl Leaf<'_> {
         if let Some(CaseSpan { out, span }) = span {
             let edited = match span {
                 Some((chars, bytes)) => {
+                    let base = char_offset(start)?.0;
+                    let (from, to) = (CharOffset(base + chars.start), CharOffset(base + chars.end));
                     let mut target = self.vm.text_at_mut(index).map_err(Fault::Error)?;
-                    let from = target.read().byte_of_char(crate::coordinates::CharOffset((start - 1) as usize + chars.start)).map_err(Fault::Error)?;
-                    let to = target.read().byte_of_char(crate::coordinates::CharOffset((start - 1) as usize + chars.end)).map_err(Fault::Error)?;
-                    target.overwrite(from..to, &out[bytes]).map_err(Fault::Error)?;
-                    Some((start + chars.start as i64, start + chars.end as i64, 0))
+                    let first = target.read().byte_of_char(from).map_err(Fault::Error)?;
+                    let last = target.read().byte_of_char(to).map_err(Fault::Error)?;
+                    target.overwrite(first..last, &out[bytes]).map_err(Fault::Error)?;
+                    Some((from.position(), to.position(), 0))
                 }
                 None => None,
             };
@@ -558,33 +554,34 @@ impl Leaf<'_> {
 
     fn casify_characters(&mut self, index: usize, start: i64, codes: &[u32], cased: &[CaseMapping], case: RegionCase)
         -> std::result::Result<(Option<i64>, i64, i64), Fault> {
+        let mut cursor = char_offset(start)?.0;
         let (mut first, mut last, mut added) = (None, 0, 0);
         let multibyte = self.vm.text_at(index).map_err(Fault::Error)?.multibyte();
         // NOPOLL: these edits are inside modify_text's bracket and between
         // its two undo records, which a quit would leave unpaired.
-        for (i, (&code, out)) in codes.iter().zip(cased).enumerate() {
+        for (&code, out) in codes.iter().zip(cased) {
+            let at = cursor;
             let out = out.as_slice();
-            let at = start - 1 + i as i64 + added;
             if multibyte {
+                cursor += out.len();
                 if out == [code] { continue; }
-                last = at + 1 + out.len() as i64;
-                added += self.rewrite_cased_character(index, at as usize, out)?;
+                self.rewrite_cased_character(index, at, out)?;
+                added += text_count(out.len()) - 1;
             } else {
+                cursor += 1;
                 let byte = Self::byte_case_result(out[0], code, matches!(case, RegionCase::Down));
                 if u32::from(byte) == code { continue; }
-                let pos = crate::coordinates::ByteOffset(at as usize);
                 self.vm.text_at_mut(index)
-                    .and_then(|mut t| t.overwrite(pos..crate::coordinates::ByteOffset(pos.0 + 1), &[byte]))
+                    .and_then(|mut t| t.overwrite(ByteOffset(at)..ByteOffset(cursor), &[byte]))
                     .map_err(Fault::Error)?;
-                last = at + 2;
             }
-            first.get_or_insert(at + 1);
+            first.get_or_insert(CharOffset(at).position());
+            last = CharOffset(cursor).position();
         }
         Ok((first, last, added))
     }
 
-    fn rewrite_cased_character(&mut self, index: usize, at: usize, out: &[u32]) -> std::result::Result<i64, Fault> {
-        use crate::coordinates::CharOffset;
+    fn rewrite_cased_character(&mut self, index: usize, at: usize, out: &[u32]) -> std::result::Result<(), Fault> {
         let mut scalar = [0; 5];
         let expanded;
         let text = if let [one] = out {
@@ -598,8 +595,7 @@ impl Leaf<'_> {
         let from = target.read().byte_of_char(CharOffset(at)).map_err(Fault::Error)?;
         let to = target.read().byte_of_char(CharOffset(at + 1)).map_err(Fault::Error)?;
         if out.len() == 1 && text.len() == to.0 - from.0 {
-            target.overwrite(from..to, text).map_err(Fault::Error)?;
-            return Ok(0);
+            return target.overwrite(from..to, text).map_err(Fault::Error);
         }
         // replace_range_2: one character for others, keeping its text properties.
         let marks = self.vm.family_record(index);
@@ -607,7 +603,7 @@ impl Leaf<'_> {
         self.vm.family_fetch(marks);
         edited.map_err(Fault::Error)?;
         self.vm.text_at_mut(index).map_err(Fault::Error)?.state_mut().record_text_change(out.len() + 1);
-        Ok(out.len() as i64 - 1)
+        Ok(())
     }
 }
 
@@ -619,10 +615,13 @@ struct CaseSpan {
     span: Option<(std::ops::Range<usize>, std::ops::Range<usize>)>,
 }
 
+pub(super) fn char_offset(position: i64) -> Result<CharOffset, Fault> {
+    CharOffset::from_position(position).ok_or_else(|| Fault::Error("Args out of range".into()))
+}
+
 /// START..END, buffer positions, as character offsets from the text's start.
-fn char_offsets(start: i64, end: i64) -> std::result::Result<std::ops::Range<usize>, Fault> {
-    let offset = |at: i64| usize::try_from(at - 1).map_err(|_| Fault::Error("Args out of range".into()));
-    Ok(offset(start)?..offset(end)?)
+pub(super) fn char_offsets(start: i64, end: i64) -> Result<std::ops::Range<usize>, Fault> {
+    Ok(char_offset(start)?.0..char_offset(end)?.0)
 }
 
 /// `region_case_plan`'s reading of a region: whether its buffer is
@@ -663,7 +662,16 @@ fn internal_bytes(codes: &[u32]) -> Vec<u8> {
 
 #[cfg(test)]
 mod tests {
-    use super::CaseSpan;
+    use super::{CaseSpan, Leaf};
+
+    #[test]
+    fn unibyte_case_preserves_the_original_octet_for_unicode_overrides() {
+        let map = Leaf::byte_case_result;
+        assert_eq!(map(u32::from('Ā'), 0xe9, true), 0xe9);
+        assert_eq!(map(u32::from('Ā'), u32::from('A'), true), b'a');
+        assert_eq!(map(crate::lstring::BYTE8_OFFSET + 0xff, 0x80, false), 0xff);
+        assert_eq!(map(u32::from('B'), 0x80, true), b'B');
+    }
 
     #[test]
     fn the_changes_are_one_span_from_the_first_to_the_last() {
