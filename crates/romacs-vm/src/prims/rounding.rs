@@ -15,20 +15,6 @@ use num_bigint::{BigInt, Sign};
 use num_integer::Integer;
 use std::result::Result;
 
-/// `CHECK_NUMBER`: an integer or a float, never a marker.
-#[inline]
-fn number<'a>(cx: &'a Leaf<'_>, v: Value) -> Result<NumRef<'a>, Fault> {
-    if let Some(n) = v.integer_value() {
-        return Ok(NumRef::Fix(n));
-    }
-    if let Some(n) = cx.bignum_ref(v) {
-        return Ok(NumRef::Big(n));
-    }
-    cx.float_value(v)
-        .map(NumRef::Float)
-        .map_err(|_| Fault::Wrong("numberp", v))
-}
-
 fn signal(cx: &mut Leaf<'_>, condition: &str) -> Fault {
     let condition = cx.intern(condition);
     Fault::Signal(condition, Value::NIL)
@@ -184,7 +170,7 @@ fn driver_float_only(cx: &mut Leaf<'_>, x: f64, mode: Mode) -> Out {
 }
 
 fn driver_mixed(cx: &mut Leaf<'_>, arg: Value, divisor: Value, mode: Mode) -> Out {
-    let (nf, df) = match (number(cx, arg)?, number(cx, divisor)?) {
+    let (nf, df) = match (cx.number(arg)?, cx.number(divisor)?) {
         (NumRef::Float(x), NumRef::Float(y)) => (Some(x), Some(y)),
         (NumRef::Float(x), _) => (Some(x), None),
         (_, NumRef::Float(y)) => (None, Some(y)),
@@ -204,20 +190,20 @@ fn driver_mixed(cx: &mut Leaf<'_>, arg: Value, divisor: Value, mode: Mode) -> Ou
         NumRef::Big(i) => (i.to_bigint(), 0),
         NumRef::Float(x) => decompose(x),
     };
-    let n = part(number(cx, arg)?);
-    let d = part(number(cx, divisor)?);
+    let n = part(cx.number(arg)?);
+    let d = part(cx.number(divisor)?);
     exact(cx, mode, n, d)
 }
 
 fn driver(cx: &mut Leaf<'_>, arg: Value, divisor: Value, mode: Mode) -> Out {
-    let n = number(cx, arg)?;
+    let n = cx.number(arg)?;
     if divisor == Value::NIL {
         return match n {
             NumRef::Fix(_) | NumRef::Big(_) => Ok(arg),
             NumRef::Float(x) => driver_float_only(cx, x, mode),
         };
     }
-    let d = number(cx, divisor)?;
+    let d = cx.number(divisor)?;
     match d {
         NumRef::Fix(0) => return Err(signal(cx, "arith-error")),
         NumRef::Float(0.0) => return Err(signal(cx, "arith-error")),

@@ -83,26 +83,8 @@ fn value_cmp(
         let kb = basic_kind(cx.kind(b));
         match ka {
             Kind::Integer | Kind::Float | Kind::Bignum => {
-                if let Some(order) = cx.quick_compare(a, b) {
-                    return Ok(order.unwrap_or(Ordering::Equal));
-                }
-                if let (Some(x), Some(y)) = (cx.int_ref(a), cx.int_ref(b)) {
-                    use crate::numbers::bignum_ops::IntRef;
-                    return Ok(match (x, y) {
-                        (IntRef::Fix(x), IntRef::Fix(y)) => x.cmp(&y),
-                        (IntRef::Big(x), IntRef::Big(y)) => x.cmp(y),
-                        (IntRef::Big(x), IntRef::Fix(y)) => x.cmp_i64(y),
-                        (IntRef::Fix(x), IntRef::Big(y)) => y.cmp_i64(x).reverse(),
-                    });
-                }
-                if let Some(x) = cx.bignum_ref(a) && kb == Kind::Float {
-                    return Ok(crate::numbers::bignum_ops::int_float_cmp(x, cx.float_value(b)?)
-                        .unwrap_or(Ordering::Equal));
-                }
-                if ka == Kind::Float && let Some(y) = cx.bignum_ref(b) {
-                    return Ok(crate::numbers::bignum_ops::int_float_cmp(y, cx.float_value(a)?)
-                        .unwrap_or(Ordering::Equal)
-                        .reverse());
+                if let (Some(x), Some(y)) = (cx.numeric_ref(a), cx.numeric_ref(b)) {
+                    return Ok(x.compare(y).unwrap_or(Ordering::Equal));
                 }
                 if ka == Kind::Bignum && !vectorlike(kb) {
                     return value_cmp(cx, b, a, depth).map(Ordering::reverse);

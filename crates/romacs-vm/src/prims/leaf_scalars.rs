@@ -1,17 +1,8 @@
 //! Small GNU scalar primitives, sharing only existing numeric/marker substrates.
 use super::{Fault, Leaf, Value};
 
-// GNU XFLOATINT uses mpz_get_d_rounded: decimal rendering followed by
-// correctly rounded strtod (bignum.c:412), including overflow to infinity.
 pub(super) fn number(cx: &Leaf<'_>, value: Value) -> std::result::Result<f64, Fault> {
-    if let Some(n) = value.integer_value() {
-        return Ok(n as f64);
-    }
-    if let Some(n) = cx.bignum_ref(value) {
-        return Ok(crate::numbers::integer_float(n));
-    }
-    cx.float_value(value)
-        .map_err(|_| Fault::Wrong("numberp", value))
+    Ok(cx.number(value)?.to_f64())
 }
 
 defsubr! { name = "atan", gnu = "floatfns.c:103", effect = Pure,

@@ -262,7 +262,37 @@ impl IntRef<'_> {
     }
 }
 
+/// A fixnum can round to a different integer in binary64. Break a tie
+/// against that rounded integer, as GNU's arithcompare does.
+fn fixnum_float_cmp(n: i64, f: f64) -> Option<Ordering> {
+    match NumRef::Fix(n).to_f64().partial_cmp(&f)? {
+        Ordering::Equal => {
+            #[expect(clippy::cast_possible_truncation, reason = "a double equal to a rounded fixnum is an integral value in the i64 range")]
+            let rounded = f as i64;
+            Some(n.cmp(&rounded))
+        }
+        order => Some(order),
+    }
+}
+
 impl NumRef<'_> {
+    /// Compare exactly across integer representations and floats. Only a
+    /// NaN is unordered, even when the integer cannot be represented in f64.
+    #[inline]
+    pub(crate) fn compare(self, other: Self) -> Option<Ordering> {
+        match (self, other) {
+            (Self::Fix(a), Self::Fix(b)) => Some(a.cmp(&b)),
+            (Self::Big(a), Self::Big(b)) => Some(a.cmp(b)),
+            (Self::Big(a), Self::Fix(b)) => Some(a.cmp_i64(b)),
+            (Self::Fix(a), Self::Big(b)) => Some(b.cmp_i64(a).reverse()),
+            (Self::Big(a), Self::Float(b)) => int_float_cmp(a, b),
+            (Self::Float(a), Self::Big(b)) => int_float_cmp(b, a).map(Ordering::reverse),
+            (Self::Fix(a), Self::Float(b)) => fixnum_float_cmp(a, b),
+            (Self::Float(a), Self::Fix(b)) => fixnum_float_cmp(b, a).map(Ordering::reverse),
+            (Self::Float(a), Self::Float(b)) => a.partial_cmp(&b),
+        }
+    }
+
     #[expect(
         clippy::cast_precision_loss,
         reason = "Emacs Lisp float conversion rounds 61-bit fixnums to nearest f64"

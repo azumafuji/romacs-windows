@@ -1,5 +1,6 @@
 //! Primitive access to pairs, vectors, numbers, equality and hashes.
 use super::{Fault, Leaf, Value, Vm, data, hash};
+use crate::numbers::bignum_ops::NumRef;
 use crate::prim::Out;
 
 /// A nonnegative fixnum for a host argument checked with `natnump`.
@@ -172,19 +173,21 @@ impl Leaf<'_> {
         }
     }
     /// A fixnum or float for display and motion calculations.
-    #[expect(clippy::cast_precision_loss, reason = "display coordinates use floating-point arithmetic")]
     pub(crate) fn number_value(&self, v: Value) -> Option<f64> {
-        v.integer_value().map(|n| n as f64).or_else(|| self.float_value(v).ok())
+        self.vm.number_value(v)
+    }
+    pub(crate) fn numeric_ref(&self, v: Value) -> Option<NumRef<'_>> {
+        self.vm.numeric_ref(v)
+    }
+    /// GNU `CHECK_NUMBER` accepts integers and floats, never markers.
+    pub(crate) fn number(&self, v: Value) -> std::result::Result<NumRef<'_>, Fault> {
+        self.numeric_ref(v).ok_or(Fault::Wrong("numberp", v))
     }
     pub fn eq(&self, a: Value, b: Value) -> bool {
         self.vm.lisp_eq(a, b)
     }
     pub fn eql(&self, a: Value, b: Value) -> bool {
         self.vm.eql(a, b)
-    }
-    /// `Vm::quick_cmp`.
-    pub fn quick_compare(&self, a: Value, b: Value) -> Option<Option<std::cmp::Ordering>> {
-        self.vm.quick_cmp(a, b)
     }
     /// Reuses GNU-compatible cycle/depth handling, preserving its typed errors.
     pub fn equal(&self, a: Value, b: Value) -> std::result::Result<bool, hash::HashFault> {

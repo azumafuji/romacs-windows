@@ -8,7 +8,7 @@
 //! argument after it is never type-checked, and a single argument is not
 //! checked at all.
 use super::{Leaf, Out, Value};
-use crate::numbers::bignum_ops::{self, IntRef, NumRef};
+use crate::numbers::bignum_ops::{IntRef, NumRef};
 use crate::prim::Fault;
 use num_bigint::{BigInt, Sign};
 use std::cmp::Ordering;
@@ -22,20 +22,15 @@ const EQ: u8 = 4;
 /// `not_number_or_marker` (data.c:2711).
 #[inline]
 fn number<'a>(cx: &'a Leaf<'_>, v: Value) -> std::result::Result<NumRef<'a>, Fault> {
-    if let Some(n) = v.integer_value() {
-        return Ok(NumRef::Fix(n));
-    }
-    if let Some(n) = cx.bignum_ref(v) {
-        return Ok(NumRef::Big(n));
+    if let Some(n) = cx.numeric_ref(v) {
+        return Ok(n);
     }
     if let Some(position) = cx.marker_position(v) {
         return position
             .map(NumRef::Fix)
             .ok_or_else(|| Fault::Error("Marker does not point anywhere".into()));
     }
-    cx.float_value(v)
-        .map(NumRef::Float)
-        .map_err(|_| Fault::Wrong("number-or-marker-p", v))
+    Err(Fault::Wrong("number-or-marker-p", v))
 }
 
 fn order_bits(order: Option<Ordering>) -> u8 {
@@ -57,27 +52,12 @@ fn unset_marker(cx: &Leaf<'_>, v: Value) -> std::result::Result<(), Fault> {
 }
 
 fn arithcompare(cx: &Leaf<'_>, a: Value, b: Value) -> std::result::Result<u8, Fault> {
-    if let Some(order) = cx.quick_compare(a, b) {
-        return Ok(order_bits(order));
+    if let (Some(x), Some(y)) = (cx.numeric_ref(a), cx.numeric_ref(b)) {
+        return Ok(order_bits(x.compare(y)));
     }
     unset_marker(cx, a)?;
     unset_marker(cx, b)?;
-    let x = number(cx, a)?;
-    let y = number(cx, b)?;
-    let order = match (x, y) {
-        (NumRef::Fix(x), NumRef::Fix(y)) => Some(x.cmp(&y)),
-        (NumRef::Big(x), NumRef::Big(y)) => Some(x.cmp(y)),
-        (NumRef::Big(x), NumRef::Fix(y)) => Some(x.cmp_i64(y)),
-        (NumRef::Fix(x), NumRef::Big(y)) => Some(y.cmp_i64(x).reverse()),
-        (NumRef::Float(x), NumRef::Float(y)) => x.partial_cmp(&y),
-        (NumRef::Big(x), NumRef::Float(y)) => bignum_ops::int_float_cmp(x, y),
-        (NumRef::Float(x), NumRef::Big(y)) => bignum_ops::int_float_cmp(y, x).map(Ordering::reverse),
-        (NumRef::Fix(x), NumRef::Float(y)) => crate::numbers::fixnum_float_cmp(x, y),
-        (NumRef::Float(x), NumRef::Fix(y)) => {
-            crate::numbers::fixnum_float_cmp(y, x).map(Ordering::reverse)
-        }
-    };
-    Ok(order_bits(order))
+    Ok(order_bits(number(cx, a)?.compare(number(cx, b)?)))
 }
 
 /// The numeric equality test in subr.el's `zerop`, including markers.

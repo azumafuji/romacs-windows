@@ -80,30 +80,8 @@ pub(super) fn print_float(n: f64) -> String {
     unreachable!("17 significant digits round-trip binary64")
 }
 
-/// I against F, exactly (data.c arithcompare): F meets the double nearest I,
-/// and a tie is settled between the integers, as that double may not be I.
-/// None for a NaN.
-pub(crate) fn fixnum_float_cmp(i: i64, f: f64) -> Option<Ordering> {
-    match (i as f64).partial_cmp(&f)? {
-        Ordering::Equal => Some(i.cmp(&(f as i64))),
-        order => Some(order),
-    }
-}
-
-pub(super) fn integer_float(n: &Bignum) -> f64 {
-    bignum_ops::bignum_to_f64(n)
-}
-
 enum Number {
     Integer(BigInt),
-    Float(f64),
-}
-
-/// A number the byte-op kernels compute on in place. A bignum or a marker
-/// is neither, and keeps its primitive.
-#[derive(Clone, Copy)]
-enum Quick {
-    Fixnum(i64),
     Float(f64),
 }
 
@@ -123,7 +101,7 @@ pub(super) mod op {
 impl Number {
     fn float(&self) -> f64 {
         match self {
-            Self::Integer(n) => integer_float(&Bignum::from_bigint(n)),
+            Self::Integer(n) => bignum_ops::bignum_to_f64(&Bignum::from_bigint(n)),
             Self::Float(n) => *n,
         }
     }
@@ -220,49 +198,55 @@ impl Vm {
         self.int_result(IntResult::from_bigint(n))
     }
 
+    /// An actual Lisp number, with no marker coercion or integer promotion.
+    #[inline]
+    pub(crate) fn numeric_ref(&self, v: Value) -> Option<NumRef<'_>> {
+        if let Some(n) = v.integer_value() {
+            return Some(NumRef::Fix(n));
+        }
+        match self.object_if(v)? {
+            data::Object::Bignum(n) => Some(NumRef::Big(n)),
+            data::Object::Float(n) => Some(NumRef::Float(*n)),
+            _ => None,
+        }
+    }
+
     pub(super) fn coerce_number(&self, v: Value, markers: bool) -> Result<Value> {
-        if v.integer_value().is_some()
-            || matches!(
-                self.object_if(v),
-                Some(data::Object::Bignum(_) | data::Object::Float(_))
-            )
-        {
-            return Ok(v);
+        if self.numeric_ref(v).is_some() {
+            Ok(v)
+        } else if markers && matches!(self.object_if(v), Some(data::Object::Marker(_))) {
+            self.marker_number(v)
+        } else {
+            Err("number required".into())
         }
-        if markers && matches!(self.object_if(v), Some(data::Object::Marker(_))) {
-            return self.marker_position_value(v).and_then(|position| {
-                if position == Value::NIL {
-                    Err("Marker does not point anywhere".into())
-                } else {
-                    Ok(position)
-                }
-            });
+    }
+
+    fn marker_number(&self, v: Value) -> Result<Value> {
+        let position = self.marker_position_value(v)?;
+        if position == Value::NIL {
+            Err("Marker does not point anywhere".into())
+        } else {
+            Ok(position)
         }
-        Err("number required".into())
+    }
+
+    fn require_number(&self, v: Value) -> Result<NumRef<'_>> {
+        self.numeric_ref(v).ok_or_else(|| "number required".into())
     }
 
     #[inline]
-    fn num_ref(&self, v: Value, markers: bool) -> Result<NumRef<'_>> {
-        if let Some(n) = v.integer_value() {
-            return Ok(NumRef::Fix(n));
-        }
-        match self.object_if(v) {
-            Some(data::Object::Bignum(n)) => Ok(NumRef::Big(n)),
-            Some(data::Object::Float(n)) => Ok(NumRef::Float(*n)),
-            Some(data::Object::Marker(_)) if markers => {
-                let pos = self.marker_position_value(v)?;
-                if pos == Value::NIL {
-                    Err("Marker does not point anywhere".into())
-                } else {
-                    Ok(NumRef::Fix(pos.as_integer()?))
-                }
+    fn number_or_marker(&self, v: Value) -> Result<NumRef<'_>> {
+        match self.numeric_ref(v) {
+            Some(n) => Ok(n),
+            None if matches!(self.object_if(v), Some(data::Object::Marker(_))) => {
+                Ok(NumRef::Fix(self.marker_number(v)?.as_integer()?))
             }
-            _ => Err("number required".into()),
+            None => Err("number required".into()),
         }
     }
 
     pub(super) fn number(&self, v: Value) -> Result<f64> {
-        Ok(self.num_ref(v, false)?.to_f64())
+        Ok(self.require_number(v)?.to_f64())
     }
 
     #[expect(
@@ -278,31 +262,19 @@ impl Vm {
         }
     }
 
+    /// The two representations handled directly by the byte-op kernels.
     #[inline]
-    fn quick_number(&self, v: Value) -> Option<Quick> {
-        match v.integer_value() {
-            Some(n) => Some(Quick::Fixnum(n)),
-            None => match self.object_if(v) {
-                Some(data::Object::Float(f)) => Some(Quick::Float(*f)),
-                _ => None,
-            },
-        }
+    fn quick_number(&self, v: Value) -> Option<NumRef<'_>> {
+        self.numeric_ref(v).filter(|n| !matches!(n, NumRef::Big(_)))
     }
 
-    /// X against Y when both are `Quick`: data.c arithcompare with no bignum
-    /// built. The inner None is a NaN.
-    pub(super) fn quick_cmp(&self, x: Value, y: Value) -> Option<Option<Ordering>> {
-        Some(match (self.quick_number(x)?, self.quick_number(y)?) {
-            (Quick::Fixnum(a), Quick::Fixnum(b)) => Some(a.cmp(&b)),
-            (Quick::Float(a), Quick::Float(b)) => a.partial_cmp(&b),
-            (Quick::Fixnum(a), Quick::Float(b)) => fixnum_float_cmp(a, b),
-            (Quick::Float(a), Quick::Fixnum(b)) => fixnum_float_cmp(b, a).map(Ordering::reverse),
-        })
+    /// A fixnum or float, as used in display and motion calculations.
+    pub(crate) fn number_value(&self, v: Value) -> Option<f64> {
+        self.quick_number(v).map(NumRef::to_f64)
     }
 
-    /// The byte op OP on X and Y, one of them not a fixnum. UNBOUND when
-    /// either is not `Quick`, or for two fixnums (an overflow or a zero
-    /// divisor), which the primitive answers.
+    /// The byte op on X and Y. Return UNBOUND to let the primitive handle
+    /// bignums, markers, errors, or a failed fixnum operation.
     #[inline(never)]
     pub(super) fn float_kernel(&mut self, kernel: u8, x: Value, y: Value) -> Value {
         if kernel < op::LESS
@@ -314,23 +286,19 @@ impl Vm {
         self.float_kernel_slow(kernel, x, y)
     }
 
-    #[expect(
-        clippy::cast_precision_loss,
-        reason = "Emacs Lisp mixed float/fixnum ops convert 61-bit fixnums to nearest f64"
-    )]
     #[cold]
     #[inline(never)]
     fn float_kernel_slow(&mut self, kernel: u8, x: Value, y: Value) -> Value {
+        let (Some(a), Some(b)) = (self.quick_number(x), self.quick_number(y)) else {
+            return Value::UNBOUND;
+        };
         if kernel < op::LESS {
-            let (a, b) = match (self.quick_number(x), self.quick_number(y)) {
-                (Some(Quick::Float(a)), Some(Quick::Float(b))) => (a, b),
-                (Some(Quick::Float(a)), Some(Quick::Fixnum(b))) => (a, b as f64),
-                (Some(Quick::Fixnum(a)), Some(Quick::Float(b))) => (a as f64, b),
-                _ => return Value::UNBOUND,
-            };
-            return self.allocate_float(float_arithmetic(kernel, a, b));
+            if matches!((a, b), (NumRef::Fix(_), NumRef::Fix(_))) {
+                return Value::UNBOUND;
+            }
+            return self.allocate_float(float_arithmetic(kernel, a.to_f64(), b.to_f64()));
         }
-        let Some(order) = self.quick_cmp(x, y) else { return Value::UNBOUND };
+        let order = a.compare(b);
         let holds = match kernel {
             op::LESS => order == Some(Ordering::Less),
             op::GREATER => order == Some(Ordering::Greater),
@@ -344,30 +312,19 @@ impl Vm {
     /// V, a marker read as its position (GNU `coerce_marker`).
     fn coerce_marker(&self, v: Value) -> Result<Value> {
         if matches!(self.object_if(v), Some(data::Object::Marker(_))) {
-            self.coerce_number(v, true)
+            self.marker_number(v)
         } else {
             Ok(v)
         }
     }
 
     pub(super) fn numeric_cmp(&self, x: Value, y: Value) -> Result<Option<Ordering>> {
-        if let Some(order) = self.quick_cmp(x, y) {
-            return Ok(order);
+        if let (Some(a), Some(b)) = (self.numeric_ref(x), self.numeric_ref(y)) {
+            return Ok(a.compare(b));
         }
-        // data.c arithcompare coerces both before it type-checks either.
+        // data.c arithcompare coerces both markers before it type-checks either.
         let (x, y) = (self.coerce_marker(x)?, self.coerce_marker(y)?);
-        let (nx, ny) = (self.num_ref(x, false)?, self.num_ref(y, false)?);
-        Ok(match (nx, ny) {
-            (NumRef::Fix(a), NumRef::Fix(b)) => Some(a.cmp(&b)),
-            (NumRef::Big(a), NumRef::Big(b)) => Some(a.cmp(b)),
-            (NumRef::Big(a), NumRef::Fix(b)) => Some(a.cmp_i64(b)),
-            (NumRef::Fix(a), NumRef::Big(b)) => Some(b.cmp_i64(a).reverse()),
-            (NumRef::Big(a), NumRef::Float(b)) => bignum_ops::int_float_cmp(a, b),
-            (NumRef::Float(a), NumRef::Big(b)) => bignum_ops::int_float_cmp(b, a).map(Ordering::reverse),
-            (NumRef::Fix(a), NumRef::Float(b)) => fixnum_float_cmp(a, b),
-            (NumRef::Float(a), NumRef::Fix(b)) => fixnum_float_cmp(b, a).map(Ordering::reverse),
-            (NumRef::Float(a), NumRef::Float(b)) => a.partial_cmp(&b),
-        })
+        Ok(self.require_number(x)?.compare(self.require_number(y)?))
     }
 
     pub(super) fn add_primitive(&mut self, p: Primitive, start: usize, n: usize) -> Result<Value> {
@@ -386,7 +343,7 @@ impl Vm {
 
     fn numeric_unary(&mut self, p: Primitive, first: Value) -> Result<Value> {
         use Primitive::{Abs, Dec, Div, Inc, Sub};
-        let n = self.num_ref(first, false)?;
+        let n = self.require_number(first)?;
         let res = match n {
             NumRef::Fix(x) => {
                 let x = i128::from(x);
@@ -427,8 +384,8 @@ impl Vm {
 
     fn numeric_binary(&mut self, prim: Primitive, lhs: Value, rhs: Value) -> Result<Value> {
         let kernel = kernel_of(prim);
-        let nx = self.num_ref(lhs, true)?;
-        let ny = self.num_ref(rhs, true)?;
+        let nx = self.number_or_marker(lhs)?;
+        let ny = self.number_or_marker(rhs)?;
         let pair = match (nx, ny) {
             (NumRef::Fix(a), NumRef::Fix(b)) => Some((IntRef::Fix(a), IntRef::Fix(b))),
             (NumRef::Big(a), NumRef::Big(b)) => Some((IntRef::Big(a), IntRef::Big(b))),
@@ -446,7 +403,7 @@ impl Vm {
 
     fn numeric_many(&mut self, p: Primitive, start: usize, n: usize, first: Value) -> Result<Value> {
         let kernel = kernel_of(p);
-        let mut acc = match self.num_ref(first, false)? {
+        let mut acc = match self.require_number(first)? {
             NumRef::Fix(x) => Number::Integer(BigInt::from(x)),
             NumRef::Big(x) => Number::Integer(x.to_bigint()),
             NumRef::Float(x) => Number::Float(x),
@@ -459,7 +416,7 @@ impl Vm {
             acc = Number::Float(acc.float());
         }
         for index in start + 1..start + n {
-            let next = self.num_ref(self.mutator.stack[index], true)?;
+            let next = self.number_or_marker(self.mutator.stack[index])?;
             acc = match (acc, next) {
                 (Number::Integer(x), NumRef::Fix(y)) => Number::Integer(match p {
                     Primitive::Add => x + y,

@@ -145,6 +145,17 @@ fn arithmetic_preserves_float_transition_and_integer_division() {
 }
 
 #[test]
+fn detached_markers_are_checked_before_the_other_operands_type() {
+    for op in ["<", "<=", ">", ">=", "=", "/="] {
+        check(
+            &format!("(condition-case e ({op} 'bad (make-marker)) (error e))"),
+            r#"(error "Marker does not point anywhere")"#,
+            "ARITHMETIC_MARKER_ORDER",
+        );
+    }
+}
+
+#[test]
 fn arithmetic_conditions_and_markers_keep_gnu_contracts() {
     for (source, expected) in [
         ("(/ 1 0)", "arith-error"),
