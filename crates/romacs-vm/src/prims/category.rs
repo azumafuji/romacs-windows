@@ -87,7 +87,7 @@ fn char_category_set(cx, ch: Value) {
 
 defsubr! { name = "category-set-mnemonics", gnu = "category.c:292", effect = Pure,
 fn category_set_mnemonics(cx, set: Value) {
-    let bits = cx.bool_vector(set).ok().filter(|b| b.len == 128).ok_or_else(|| Fault::Wrong("categorysetp", set))?;
+    let bits = cx.bool_vector_ref(set).ok().filter(|b| b.len == 128).ok_or_else(|| Fault::Wrong("categorysetp", set))?;
     let text: String = (b' '..=b'~').filter(|&c| bits.get(usize::from(c)) == Some(true)).map(char::from).collect();
     Ok(cx.string(&text))
 }}

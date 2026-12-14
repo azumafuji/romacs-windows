@@ -4,34 +4,29 @@
 //! Verified by value in `tests/frontier5.rs`. Every body is a T1 leaf: it reads its arguments into
 //! owned Rust data and allocates its one result; nothing collects in between.
 use super::{Fault, Leaf, Value};
+use crate::quit::KERNEL_CHUNK;
 use std::result::Result;
 
 // `memory-signal-data' (alloc.c:7508): `MEMORY_FULL' in gc.rs; Romacs has no such
 // variable, so GNU's startup.el:1738 rewrite is not observable (VM2-FR5-2).
 use crate::gc::MEMORY_FULL;
 
-/// Character codes of STRING as fns.c reads them: SREF bytes for unibyte,
-/// decoded characters (raw bytes as #x3FFF80..) for multibyte.
-/// STRING's character codes, a part at a time, the quit probe asked
-/// between parts. Stopped, the poll quits, or, nothing to quit for after
-/// all, the codes are taken again unpolled: nothing is made from them yet.
-fn string_codes(cx: &mut Leaf<'_>, string: Value) -> Result<Vec<Value>, Fault> {
-    let code = |c: u32| Value::integer(c).map_err(Fault::Error);
-    let stop = cx.native_stop();
-    let (mut codes, mut stopped) = (Vec::new(), false);
-    for part in cx.string_view_from(string, 0)?.char_parts(crate::quit::KERNEL_CHUNK) {
-        for c in part { codes.push(code(c)?); }
-        if stop.due() { stopped = true; break; }
-    }
-    if stopped {
+/// Append raw bytes for unibyte text and character codes for multibyte
+/// text. Release the view for a quit poll and resume at the next character.
+fn append_string(cx: &mut Leaf<'_>, string: Value, values: &mut Vec<Value>) -> Result<(), Fault> {
+    let start = values.len();
+    loop {
+        let stop = cx.native_stop();
+        let view = cx.string_view_from(string, values.len() - start)?;
+        values.reserve(view.len());
+        let mut stopped = false;
+        for part in view.char_parts(KERNEL_CHUNK) {
+            values.extend(part.map(Value::expect_fixnum));
+            if stop.due() { stopped = true; break; }
+        }
+        if !stopped { return Ok(()); }
         cx.native_poll()?;
-        codes = cx.string_view(string)?.chars().map(code).collect::<Result<_, _>>()?;
     }
-    Ok(codes)
-}
-
-fn allocate_vector(cx: &mut Leaf<'_>, values: Vec<Value>) -> Value {
-    cx.vector_from(values)
 }
 
 defsubr! { name = "make-vector", gnu = "alloc.c:3530", effect = Pure,
@@ -44,14 +39,36 @@ fn make_vector(cx, length: Value, init: Value) {
     let mut values = Vec::new();
     values.try_reserve_exact(n).map_err(|_| Fault::Error(MEMORY_FULL.into()))?;
     values.resize(n, init);
-    Ok(allocate_vector(cx, values))
+    Ok(cx.vector_from(values))
 }}
 
 defsubr! { name = "vconcat", gnu = "fns.c:750", effect = Pure,
 fn vconcat(cx; rest sequences) {
     // Its walks quit: the vector is made only after them.
-    cx.quittable(|cx| vconcat_values(cx, sequences)).map(|values| allocate_vector(cx, values))
+    cx.quittable(|cx| vconcat_values(cx, sequences)).map(|values| cx.vector_from(values))
 }}
+
+/// The walk borrows the source only between polls. A vector needs one
+/// slice copy per part. A bool vector expands each packed bit to a Lisp value.
+fn append_vector(cx: &mut Leaf<'_>, source: Value, values: &mut Vec<Value>) -> Result<(), Fault> {
+    let mut start = 0;
+    loop {
+        let limit = start + KERNEL_CHUNK;
+        let len = if let Some(slots) = cx.vector_slots(source) {
+            if start == 0 { values.reserve(slots.len()); }
+            values.extend_from_slice(&slots[start..limit.min(slots.len())]);
+            slots.len()
+        } else {
+            let bits = cx.bool_vector_ref(source)?;
+            if start == 0 { values.reserve(bits.len); }
+            values.extend((start..limit.min(bits.len)).map(|i| Value::from_bool(bits.get(i).unwrap())));
+            bits.len
+        };
+        if len <= limit { return Ok(()); }
+        cx.native_poll()?;
+        start = limit;
+    }
+}
 
 /// `concat_to_vector` (fns.c:1114): every argument's type and length is
 /// checked, in order, before the result exists.
@@ -61,17 +78,10 @@ fn vconcat_values(cx: &mut Leaf<'_>, sequences: &[Value]) -> Result<Vec<Value>, 
         if arg == Value::NIL { continue; }
         if cx.pair(arg).is_some() {
             values = super::widen::list_elements_into(cx, arg, values)?;
-        } else if let Ok(items) = cx.vector_values(arg) {
-            values.extend(items);
-        } else if let Ok(bits) = cx.bool_vector(arg) {
-            // Its bits (a copy) a chunk at a time, polled between.
-            let len = bits.len;
-            for start in (0..len).step_by(crate::quit::KERNEL_CHUNK) {
-                if start > 0 { cx.native_poll()?; }
-                values.extend((start..(start + crate::quit::KERNEL_CHUNK).min(len)).map(|i| if bits.get(i).unwrap() { Value::TRUE } else { Value::NIL }));
-            }
+        } else if cx.is_vector(arg) || cx.is_bool_vector(arg) {
+            append_vector(cx, arg, &mut values)?;
         } else if cx.is_readable_string(arg) {
-            values.extend(string_codes(cx, arg)?);
+            append_string(cx, arg, &mut values)?;
         } else {
             // GNU also accepts closures; Romacs closures have no GNU slots.
             return Err(Fault::Wrong("sequencep", arg));

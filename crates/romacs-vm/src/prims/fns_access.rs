@@ -26,7 +26,7 @@ fn elt(cx, sequence: Value, index: Value) {
     }
     let n = usize::try_from(n).map_err(|_| Fault::Range(sequence, index))?;
     if kind == Kind::BoolVector {
-        return cx.bool_vector(sequence)?.get(n)
+        return cx.bool_vector_ref(sequence)?.get(n)
             .map(|b| if b { Value::TRUE } else { Value::NIL })
             .ok_or_else(|| Fault::Range(sequence, index));
     }
