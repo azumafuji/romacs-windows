@@ -22,6 +22,19 @@ impl<'a> From<&'a Form> for Node<'a> {
     }
 }
 
+impl From<Value> for Node<'_> {
+    fn from(value: Value) -> Self {
+        Self::V(value)
+    }
+}
+
+/// A symbol in either representation. Only names from the initial obarray
+/// can designate a special form by spelling.
+enum Symbol<'a> {
+    Named(&'a str),
+    Generated(GeneratedName),
+}
+
 /// What a datum call of a head `expand.rs` rewrites compiles to.
 enum Rewrite {
     Done(usize),
@@ -37,65 +50,66 @@ pub(crate) fn form_nodes(forms: &[Form]) -> Vec<Node<'_>> {
 impl Vm {
     /// NODE's elements when it is a proper list (nil is the empty one), as
     /// `Form::list` reads a form.
-    pub(crate) fn node_items<'a>(&self, node: Node<'a>) -> Result<Vec<Node<'a>>> {
+    fn node_items<'a>(&self, node: Node<'a>) -> Result<Vec<Node<'a>>> {
         match node {
-            Node::F(form) => Ok(form.list()?.iter().map(Node::F).collect()),
-            Node::V(value) => self.value_items(value).map(|items| items.into_iter().map(Node::V).collect()).ok_or_else(|| "list required".into()),
+            Node::F(form) => Ok(form_nodes(form.list()?)),
+            Node::V(value) => self.value_items(value).ok_or_else(|| "list required".into()),
         }
     }
-    /// VALUE's elements when it is a proper list of bounded length.
-    pub(crate) fn value_items(&self, value: Value) -> Option<Vec<Value>> {
+
+    /// The macro expander wants values and the compiler wants nodes. Build
+    /// either list in one pass with the same bound on long or circular input.
+    fn value_items<T: From<Value>>(&self, mut tail: Value) -> Option<Vec<T>> {
         let mut items = vec![];
-        let mut tail = value;
         while let Some((item, next)) = self.cons_pair_if(tail) {
             if items.len() == LENGTH {
                 return None;
             }
-            items.push(item);
+            items.push(T::from(item));
             tail = next;
         }
         (tail == Value::NIL).then_some(items)
     }
+
     /// NODE as a variable's name, spelled as `datum_form` spells a symbol.
     pub(crate) fn node_name(&self, node: Node<'_>) -> Result<Name> {
-        match node {
-            Node::F(form) => form.name(),
-            Node::V(value) => match self.value_symbol(value) {
-                Some(Ok(name)) => Ok(Name::Source(name.to_owned())),
-                Some(Err(id)) => Ok(Name::Generated(id)),
-                None => Err("symbol required".into()),
-            },
+        match self.node_symbol(node) {
+            Some(Symbol::Named(name)) => Ok(Name::Source(name.to_owned())),
+            Some(Symbol::Generated(id)) => Ok(Name::Generated(id)),
+            None => Err("symbol required".into()),
         }
     }
-    /// VALUE's spelling when it is a symbol the reader can name, or its
-    /// generated identity; None for a non-symbol.
-    fn value_symbol(&self, value: Value) -> Option<std::result::Result<&str, GeneratedName>> {
-        if value == Value::NIL {
-            return Some(Ok("nil"));
-        }
-        if value == Value::TRUE {
-            return Some(Ok("t"));
-        }
-        let slot = value.index_if(7)?.checked_sub(1)?;
-        Some(match self.slots.identity(slot) {
-            Some(id) => Err(id),
-            None => Ok(self.symbol_names[slot].as_str()),
+
+    fn node_symbol<'a>(&'a self, node: Node<'a>) -> Option<Symbol<'a>> {
+        Some(match node {
+            Node::F(Form::Sym(name)) => Symbol::Named(name),
+            Node::F(Form::Generated(id)) => Symbol::Generated(*id),
+            Node::F(_) => return None,
+            Node::V(Value::NIL) => Symbol::Named("nil"),
+            Node::V(Value::TRUE) => Symbol::Named("t"),
+            Node::V(value) => {
+                let slot = value.index_if(7)?.checked_sub(1)?;
+                match self.slots.identity(slot) {
+                    Some(id) => Symbol::Generated(id),
+                    None => Symbol::Named(&self.symbol_names[slot]),
+                }
+            }
         })
     }
-    /// NODE's spelling when it is a named symbol (`Form::Sym`).
-    pub(crate) fn node_sym<'a>(&'a self, node: Node<'a>) -> Option<&'a str> {
-        match node {
-            Node::F(Form::Sym(name)) => Some(name),
-            Node::F(_) => None,
-            Node::V(value) => self.value_symbol(value)?.ok(),
+
+    fn node_sym<'a>(&'a self, node: Node<'a>) -> Option<&'a str> {
+        match self.node_symbol(node)? {
+            Symbol::Named(name) => Some(name),
+            Symbol::Generated(_) => None,
         }
     }
+
     /// Whether NODE is the symbol spelled NAME.
-    pub(crate) fn node_is(&self, node: Node<'_>, name: &str) -> bool {
+    fn node_is(&self, node: Node<'_>, name: &str) -> bool {
         self.node_sym(node) == Some(name)
     }
     /// Whether NODE is a list whose head is the symbol spelled NAME.
-    pub(crate) fn node_head_is(&self, node: Node<'_>, name: &str) -> bool {
+    fn node_head_is(&self, node: Node<'_>, name: &str) -> bool {
         match node {
             Node::F(Form::List(items) | Form::Dotted(items, _)) => matches!(items.first(), Some(Form::Sym(s)) if s == name),
             Node::F(_) => false,
@@ -103,7 +117,7 @@ impl Vm {
         }
     }
     /// Whether NODE is a string constant (`form_is_string`).
-    pub(crate) fn node_is_string(&self, node: Node<'_>) -> bool {
+    fn node_is_string(&self, node: Node<'_>) -> bool {
         match node {
             Node::F(form) => self.form_is_string(form),
             Node::V(value) => self.str_view(value).is_some(),
@@ -112,7 +126,7 @@ impl Vm {
     /// NODE as the compiler's tree: a `Value` converted as an expansion is
     /// (its objects carried as they are). For the forms the compiler builds
     /// around a node, and for the shapes only the tree compiler handles.
-    pub(crate) fn node_form(&self, node: Node<'_>) -> Result<Form> {
+    fn node_form(&self, node: Node<'_>) -> Result<Form> {
         match node {
             Node::F(form) => Ok(form.clone()),
             Node::V(value) => self.expansion_form(value, 0),
@@ -120,7 +134,7 @@ impl Vm {
     }
     /// NODE's value as a quoted constant: the datum itself, as GNU's `quote`
     /// returns it, or a tree's literal.
-    pub(crate) fn node_literal(&mut self, node: Node<'_>) -> Result<Value> {
+    fn node_literal(&mut self, node: Node<'_>) -> Result<Value> {
         match node {
             Node::F(form) => self.literal(form),
             Node::V(value) => Ok(value),
@@ -134,14 +148,6 @@ impl Vm {
 }
 
 impl Vm {
-    /// NODE's generated identity when it is a compiler-made symbol.
-    fn node_generated(&self, node: Node<'_>) -> Option<GeneratedName> {
-        match node {
-            Node::F(Form::Generated(id)) => Some(*id),
-            Node::F(_) => None,
-            Node::V(value) => self.value_symbol(value)?.err(),
-        }
-    }
     /// Whether NODE is a number constant.
     fn node_is_number(&self, node: Node<'_>) -> bool {
         match node {
@@ -151,7 +157,7 @@ impl Vm {
     }
     /// The tree form of the list WHOLE, for a shape only the tree compiler
     /// handles: compiled from its tree, converted once if it is a datum.
-    pub(crate) fn expr_converted(&mut self, b: &mut Builder, whole: Node<'_>) -> Result<usize> {
+    fn expr_converted(&mut self, b: &mut Builder, whole: Node<'_>) -> Result<usize> {
         match whole {
             Node::F(form) => self.expr_unexpanded(b, form),
             Node::V(_) => {
@@ -167,8 +173,7 @@ impl Vm {
         }
     }
     pub(crate) fn progn_nodes(&mut self, b: &mut Builder, forms: &[Node<'_>]) -> Result<usize> {
-        let mut out = b.reg();
-        b.emit(Op::Const(out, Value::NIL));
+        let mut out = Self::constant(b, Value::NIL);
         for &f in forms {
             out = self.expr_node(b, f)?;
         }
@@ -178,7 +183,7 @@ impl Vm {
     /// macro gets its arguments as they are and its expansion compiles as a
     /// datum in turn. The regimes that defer or interpret (`expr_inner`),
     /// and the shapes only the tree compiler handles, convert that node.
-    pub(crate) fn expr_value(&mut self, b: &mut Builder, value: Value) -> Result<usize> {
+    fn expr_value(&mut self, b: &mut Builder, value: Value) -> Result<usize> {
         if !eval_depth::native_stack_room() {
             return Err("native stack exhausted while compiling Lisp".into());
         }
@@ -209,34 +214,21 @@ impl Vm {
         let Some(items) = self.value_items(value) else {
             return self.expr_converted(b, Node::V(value));
         };
-        let items: Vec<Node<'_>> = items.into_iter().map(Node::V).collect();
         self.expr_call(b, Node::V(value), &items)
     }
     /// An atom datum: a constant, or a variable's value.
     fn expr_atom(&mut self, b: &mut Builder, value: Value) -> Result<usize> {
-        match self.value_symbol(value) {
-            Some(Ok("nil" | "t")) => {
-                let r = b.reg();
-                b.emit(Op::Const(r, value));
-                Ok(r)
-            }
-            Some(Ok(name)) if name.starts_with(':') => {
+        match self.node_symbol(Node::V(value)) {
+            // GNU eval_sub: nil, t and non-symbol atoms evaluate to themselves.
+            None | Some(Symbol::Named("nil" | "t")) => Ok(Self::constant(b, value)),
+            Some(Symbol::Generated(id)) => self.expr_unexpanded(b, &Form::Generated(id)),
+            Some(Symbol::Named(name)) => {
                 let name = name.to_owned();
-                let keyword = self.intern(&name);
-                let r = b.reg();
-                b.emit(Op::Const(r, keyword));
-                Ok(r)
-            }
-            Some(Ok(name)) => {
-                let name = name.to_owned();
-                Ok(self.lookup(b, &name))
-            }
-            Some(Err(id)) => self.expr_unexpanded(b, &Form::Generated(id)),
-            // GNU eval_sub: anything else evaluates to itself.
-            None => {
-                let r = b.reg();
-                b.emit(Op::Const(r, value));
-                Ok(r)
+                if name.starts_with(':') {
+                    Ok(Self::constant(b, self.intern(&name)))
+                } else {
+                    Ok(self.lookup(b, &name))
+                }
             }
         }
     }
@@ -246,31 +238,21 @@ impl Vm {
     /// A call form WHOLE, a proper list of ITEMS, its expansion done:
     /// `expr_unexpanded`'s list case, for a tree's form and a datum alike.
     pub(crate) fn expr_call(&mut self, b: &mut Builder, whole: Node<'_>, items: &[Node<'_>]) -> Result<usize> {
-        // A datum headed by a form `expand.rs' rewrites is lowered here as
-        // that rewrite would compile, or goes through the tree rewrite.
-        if let Node::V(_) = whole
-            && let Some(head) = self.node_sym(items[0]).filter(|&head| expand::rewrites(head))
-        {
-            let head = head.to_owned();
-            match self.datum_rewrite(b, &head, &items[1..])? {
+        let rest = &items[1..];
+        let head = match self.node_symbol(items[0]) {
+            Some(Symbol::Named(name)) => name.to_owned(),
+            Some(Symbol::Generated(id)) => return self.generated_call(b, whole, id, rest),
+            // A lambda, a function object or an invalid head needs the tree rewrites.
+            None => return self.expr_converted(b, whole),
+        };
+        let head = head.as_str();
+        if matches!(whole, Node::V(_)) && expand::rewrites(head) {
+            match self.datum_rewrite(b, head, rest)? {
                 Rewrite::Done(r) => return Ok(r),
                 Rewrite::Tree => return self.expr_converted(b, whole),
                 Rewrite::Call => {}
             }
         }
-        let head = match self.node_sym(items[0]) {
-            Some(head) => head.to_owned(),
-            None => {
-                if let Some(id) = self.node_generated(items[0]) {
-                    return self.generated_call(b, whole, id, &items[1..]);
-                }
-                // A lambda or function object in head position, or an
-                // invalid head: the tree compiler's rewrites.
-                return self.expr_converted(b, whole);
-            }
-        };
-        let head = head.as_str();
-        let rest = &items[1..];
         // The tree's own slice, for the shapes only the tree compiler handles.
         let tree = match whole { Node::F(Form::List(a)) => Some(&a[1..]), _ => None };
         // GNU eval_sub dispatches on the head's function: a symbol
@@ -442,13 +424,10 @@ impl Vm {
     }
     /// Whether NODE is a symbol that may be bound or set.
     fn node_bindable(&self, node: Node<'_>) -> bool {
-        match node {
-            Node::F(Form::Generated(_)) => true,
-            _ => match self.node_name(node) {
-                Ok(Name::Generated(_)) => true,
-                Ok(Name::Source(name)) => name != "nil" && name != "t" && !name.starts_with(':'),
-                Err(_) => false,
-            },
+        match self.node_symbol(node) {
+            Some(Symbol::Named(name)) => !matches!(name, "nil" | "t") && !name.starts_with(':'),
+            Some(Symbol::Generated(_)) => true,
+            None => false,
         }
     }
     /// `let_forms::well_formed_varlist` for a datum.
@@ -456,7 +435,7 @@ impl Vm {
         let Ok(elts) = self.node_items(varlist) else { return false };
         elts.into_iter().all(|elt| match elt {
             Node::V(value) if self.cons_pair_if(value).is_some() => {
-                matches!(self.value_items(value), Some(binding) if matches!(binding.len(), 1 | 2) && self.node_bindable(Node::V(binding[0])))
+                matches!(self.value_items(value), Some(binding) if matches!(binding.len(), 1 | 2) && self.node_bindable(binding[0]))
             }
             other => self.node_bindable(other),
         })
@@ -852,13 +831,6 @@ impl Vm {
 }
 
 impl Vm {
-    /// Whether NODE is a symbol.
-    fn node_is_symbol(&self, node: Node<'_>) -> bool {
-        match node {
-            Node::F(form) => matches!(form, Form::Sym(_) | Form::Generated(_)),
-            Node::V(value) => self.value_symbol(value).is_some(),
-        }
-    }
     /// A well-formed `let' (STAR: `let*') of REST: its varlist, then its body.
     fn let_form(&mut self, b: &mut Builder, star: bool, rest: &[Node<'_>]) -> Result<usize> {
         let saved = b.env.clone();
@@ -867,7 +839,7 @@ impl Vm {
         let mut order: Vec<(Binding, bool)> = vec![];
         let mut dyn_count = 0;
         for spec in self.node_items(rest[0])? {
-            let (name, init) = if self.node_is_symbol(spec) {
+            let (name, init) = if self.node_symbol(spec).is_some() {
                 (self.node_name(spec)?, None)
             } else {
                 match self.node_items(spec) {
