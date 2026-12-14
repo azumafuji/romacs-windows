@@ -23,12 +23,13 @@ mod storage;
 use super::{Let, Result, Value, VariableRedirect, Vm, data};
 use builtins::Predicate;
 pub(crate) use builtins::{C_VARIABLES, Init, Kind, StreamClass};
-use per_buffer::{ALWAYS_LOCAL, RESET_PLACES};
+use per_buffer::RESET_PLACES;
 pub(crate) use per_buffer::{LIFECYCLE_PLACES, UNDO_LIST_PLACE, always_local_indices, always_local_names};
 pub(crate) use specials::{C_SPECIALS, NOT_SPECIAL};
 use storage::NEXT_CALL;
 pub(crate) use storage::stream_class;
 use crate::local_vars::LocalVars;
+use crate::numbers::bignum_ops::NumRef;
 use crate::prim::Fault;
 use crate::world::Access;
 
@@ -168,32 +169,30 @@ impl Vm {
     pub(super) fn forwarding(&mut self, slot: usize) -> Option<Fwd> {
         let fwd = self.access_forwarding(slot)?;
         if !matches!(fwd, Fwd::Tracked(_)) { return Some(fwd); }
-        match self.tracked_forwarding(slot) {
-            Some(kept) => Some(kept),
+        match self.kept_redirect(slot) {
+            Some(VariableRedirect::Forwarded(kept)) => Some(kept),
             // A tracked buffer-local variable is no built-in.
-            None if matches!(self.kept_redirect(slot), Some(VariableRedirect::Localized | VariableRedirect::LocalizedForwarded(_))) => None,
-            None => Some(fwd),
+            Some(VariableRedirect::Localized | VariableRedirect::LocalizedForwarded(_)) => None,
+            _ => Some(fwd),
         }
     }
     /// [`Vm::forwarding`] as the access paths dispatch on it: every tracked
     /// variable is `Fwd::Tracked`.
     pub(super) fn access_forwarding(&mut self, slot: usize) -> Option<Fwd> {
-        self.resolve_redirect(slot);
-        match self.variable_redirects.get(slot).copied().flatten() {
+        let redirect = self.variable_redirects.get(slot).copied().flatten()
+            .or_else(|| self.initial_redirect(slot));
+        match redirect {
             Some(VariableRedirect::Forwarded(fwd)) => Some(fwd),
             _ => None,
         }
     }
-    /// Initialise interned SLOT's lazy redirect.
-    #[inline(always)]
-    fn resolve_redirect(&mut self, slot: usize) {
-        if self.variable_redirects.get(slot).copied().flatten().is_none()
-            && self.in_initial_obarray(slot)
-            && let Some(name) = self.symbol_names.get(slot)
-        {
-            let name = name.clone();
-            self.initialize_variable_redirect(&name, slot);
-        }
+    /// Only an interned symbol can acquire its name's built-in redirect.
+    #[cold]
+    fn initial_redirect(&mut self, slot: usize) -> Option<VariableRedirect> {
+        if !self.in_initial_obarray(slot) { return None; }
+        let name = self.symbol_names.get(slot)?.clone();
+        self.initialize_variable_redirect(&name, slot);
+        self.variable_redirects[slot]
     }
     /// [`Vm::forwarding`] without caching, for `&self` readers.
     pub(super) fn forwarding_ref(&self, slot: usize) -> Option<Fwd> {
@@ -249,12 +248,8 @@ impl Vm {
             _ => None,
         }
     }
-    /// GNU `PER_BUFFER_VALUE_P (buf, idx)`.
-    pub(super) fn per_buffer_always_local(&self, i: u16) -> bool {
-        ALWAYS_LOCAL[i as usize]
-    }
     pub(super) fn clear_forwarded_local(&mut self, buffer: usize, i: u16) {
-        if !self.per_buffer_always_local(i) {
+        if !PerBuffer::always_local(i) {
             self.per_buffer_mut(buffer).expect("buffer").clear_local(i);
         }
     }
@@ -279,12 +274,12 @@ impl Vm {
     fn forwarded_buffer_value_placed(&mut self, buffer: usize, i: u16) -> Value {
         // Not local in BUFFER, which is the one to read, and never filled in
         // place: the default, without finding the buffer again.
-        if i != UNDO_LIST_PLACE && !self.per_buffer_always_local(i) && self.per_buffer(buffer).is_some() {
+        if i != UNDO_LIST_PLACE && !PerBuffer::always_local(i) && self.per_buffer(buffer).is_some() {
             return self.per_buffer_default(i);
         }
         let buffer = self.per_buffer_owner(buffer, i);
         if let Some(value) = self.per_buffer(buffer).and_then(|p| p.get(i)) { return value; }
-        if self.per_buffer_always_local(i) {
+        if PerBuffer::always_local(i) {
             let value = self.per_buffer_initial(i);
             self.per_buffer_mut(buffer).expect("buffer").set(i, value);
             value
@@ -359,7 +354,7 @@ impl Vm {
         if let Some(locals) = self.per_buffer_mut(buffer) { locals.set(i, directory); }
     }
     pub(super) fn per_buffer_local_p(&self, buffer: usize, i: u16) -> bool {
-        self.per_buffer_always_local(i) || self.per_buffer(buffer).and_then(|p| p.get(i)).is_some()
+        PerBuffer::always_local(i) || self.per_buffer(buffer).and_then(|p| p.get(i)).is_some()
     }
     fn current_buffer_object(&mut self) -> std::result::Result<usize, Fault> {
         self.buffer_index().map_err(Fault::Error)
@@ -468,13 +463,13 @@ impl Vm {
     }
     /// data.c `check_fwd_predicate`'s `FWDPRED_Qfraction`: VALUE is a number
     /// in 0.0..=1.0, else `wrong_range`'s error.
-    fn check_fraction(&mut self, value: Value) -> std::result::Result<(), Fault> {
-        let number = match (value.integer_value(), self.object_if(value)) {
-            (Some(n), _) => n as f64,
-            (None, Some(data::Object::Float(f))) => *f,
+    fn check_fraction(&self, value: Value) -> std::result::Result<(), Fault> {
+        let valid = match self.numeric_ref(value) {
+            Some(NumRef::Fix(n)) => (0..=1).contains(&n),
+            Some(NumRef::Float(f)) => (0.0..=1.0).contains(&f),
             _ => return Err(Fault::Wrong("numberp", value)),
         };
-        if (0.0..=1.0).contains(&number) { return Ok(()); }
+        if valid { return Ok(()); }
         Err(Fault::Error(format!("{WRONG_VALUE}Value should be from 0.0 to 1.0")))
     }
     /// data.c `check_choice`: VALUE is one of CHOICE, else `wrong_choice`'s
@@ -537,8 +532,9 @@ impl Vm {
         Ok(())
     }
     /// GNU `let_shadows_buffer_binding_p`: a `let` of SLOT's default made
-    /// while BUFFER was current is in effect.
-    fn let_shadows_buffer_binding(&self, slot: usize, buffer: Value) -> bool {
+    /// in the current buffer is in effect.
+    fn let_shadows_buffer_binding(&self, slot: usize) -> bool {
+        let buffer = self.buffer_cell();
         // HOST(dynamic:saved): reads the bound variable, owner or flag, not the saved value
         self.mutator.dynamic.iter().any(|&(bound, _, owner, kind)| bound == slot && kind == Let::Default && owner == buffer)
     }
@@ -546,7 +542,7 @@ impl Vm {
     /// no local value in BUFFER, within a `let` of its default made there,
     /// sets the default through `set_default_internal`.
     pub(super) fn sets_shadowed_default(&self, slot: usize, i: u16, buffer: usize) -> bool {
-        !self.per_buffer_local_p(buffer, i) && self.let_shadows_buffer_binding(slot, self.buffer_cell())
+        !self.per_buffer_local_p(buffer, i) && self.let_shadows_buffer_binding(slot)
     }
     /// GNU `set_internal`, `SYMBOL_FORWARDED` arm (data.c:1791-1818).
     pub(super) fn set_forwarded(&mut self, slot: usize, fwd: Fwd, value: Value, flag: SetFlag) -> std::result::Result<(), Fault> {
@@ -560,7 +556,7 @@ impl Vm {
         if let Fwd::Buffer(i) = fwd {
             buffer = self.current_buffer_object()?;
             if flag == SetFlag::Set && !self.per_buffer_local_p(buffer, i) {
-                if self.sets_shadowed_default(slot, i, buffer) {
+                if self.let_shadows_buffer_binding(slot) {
                     self.set_forwarded_default(slot, fwd, value, flag)?;
                 } else {
                     // SET_PER_BUFFER_VALUE_P before the predicate check, as

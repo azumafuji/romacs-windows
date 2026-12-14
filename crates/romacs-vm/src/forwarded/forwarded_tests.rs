@@ -40,7 +40,7 @@ fn per_buffer_resets_and_visits_use_the_declared_places() {
     assert_eq!(per_buffer::VISIT_PLACES.map(name), [
         "buffer-file-name", "buffer-file-truename", "buffer-read-only", "buffer-file-format",
     ]);
-    assert_eq!(ALWAYS_LOCAL.len(), store.buffer_vars.len());
+    assert_eq!(per_buffer::ALWAYS_LOCAL.len(), store.buffer_vars.len());
 }
 
 fn garbage(vm: &mut Vm) {
@@ -82,6 +82,27 @@ fn collection_factor_can_exceed_the_exact_float_range() -> Result<()> {
                                           (large (garbage-collect-maybe 9007199254740993)))
                                      (list zero large pair))")?;
     assert_eq!(vm.display(result)?, "(nil t (1 . 2))");
+    Ok(())
+}
+
+#[test]
+fn fraction_predicate_distinguishes_range_and_type_errors() -> Result<()> {
+    let mut vm = Vm::new();
+    for n in [0, 1] {
+        assert!(vm.check_fraction(Value::integer(n)?).is_ok());
+    }
+    for n in [-1, 2, Value::MAX_FIXNUM] {
+        assert!(matches!(vm.check_fraction(Value::integer(n)?), Err(Fault::Error(_))));
+    }
+    for n in [-0.0, 0.5, 1.0] {
+        let value = vm.allocate_object(data::Object::Float(n));
+        assert!(vm.check_fraction(value).is_ok());
+    }
+    for n in [f64::NAN, -f64::EPSILON, 1.0 + f64::EPSILON] {
+        let value = vm.allocate_object(data::Object::Float(n));
+        assert!(matches!(vm.check_fraction(value), Err(Fault::Error(_))));
+    }
+    assert!(matches!(vm.check_fraction(Value::TRUE), Err(Fault::Wrong("numberp", Value::TRUE))));
     Ok(())
 }
 
