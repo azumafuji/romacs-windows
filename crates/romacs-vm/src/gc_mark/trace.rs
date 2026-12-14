@@ -55,13 +55,13 @@ impl Marking {
                 }
                 v = cdr;
             }
-            limit = limit.saturating_sub(self.trace_value(view, w, v));
+            limit = self.trace_value(view, w, v, limit);
         }
     }
 
     /// The caller counted V. Only inline vector and table walks cost extra.
     #[inline]
-    fn trace_value(&self, view: &MarkView<'_>, w: &mut Worker, v: Value) -> usize {
+    fn trace_value(&self, view: &MarkView<'_>, w: &mut Worker, v: Value, limit: usize) -> usize {
         let i = v.payload();
         match v.tag() {
             7 => {
@@ -74,7 +74,7 @@ impl Marking {
                 if crate::frozen::region_of(i) != 0 { w.serial.push(v); }
             }
             0 if v != Value::NIL && self.claim(&self.objects, i - 1, "object") => {
-                return self.trace_object(w, v, view.in_obarray);
+                return self.trace_object(w, v, view.in_obarray, limit);
             }
             4 if self.claim(&self.closures, i, "closure") => {
                 let closure = marked(&self.closures, i);
@@ -89,21 +89,20 @@ impl Marking {
             }
             _ => {}
         }
-        0
+        limit
     }
 
     /// Publish large ranges in parts so other threads can take them and
     /// the coordinator can check for input between them.
     #[inline]
-    fn trace_object(&self, w: &mut Worker, v: Value, in_obarray: &[bool]) -> usize {
+    fn trace_object(&self, w: &mut Worker, v: Value, in_obarray: &[bool], mut limit: usize) -> usize {
         let i = v.payload() - 1;
         let keep = |v: &Value| traced(*v, in_obarray);
-        let mut work = 0;
         match self.objects.seen(i) {
             Seen::Values(values, _) => {
                 w.payload += std::mem::size_of_val(values);
                 if values.len() <= RANGE {
-                    work = values.len();
+                    limit = limit.saturating_sub(values.len());
                     w.stack.extend(values.iter().copied().filter(keep));
                 } else {
                     for part in parts(values.len()) { self.publish(Work::VectorPart(i, part)); }
@@ -111,7 +110,7 @@ impl Marking {
             }
             Seen::Table(keys, values) => {
                 if keys.len() <= RANGE {
-                    work = keys.len();
+                    limit = limit.saturating_sub(keys.len());
                     w.stack.extend(table_entries(keys, values).filter(keep));
                 } else {
                     for part in parts(keys.len()) { self.publish(Work::TablePart(i, part)); }
@@ -129,7 +128,7 @@ impl Marking {
             Seen::Buffer | Seen::Other => w.serial.push(v),
         }
         if w.serial.len() >= 32 { self.hand_over(w); }
-        work
+        limit
     }
 
     /// What function ID holds: its literals, the symbols and functions it
