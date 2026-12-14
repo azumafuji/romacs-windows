@@ -136,7 +136,7 @@ even when its text matches the build."
               :bytes (cdr got) :text (romacs-live--text (cdr got))
               :old (romacs-live--text
                     (cond ((and file (file-regular-p file)) (romacs-live--bytes file))
-                          (previous (error "%s: retired copy missing. Run romacs-session-reset before reloading" path))
+                          (previous (error "%s: retired copy missing. Run romacs-restart before reloading" path))
                           (t (cdr installed))))
               :loaded (and (member path (plist-get request :loaded)) t))))))
 
