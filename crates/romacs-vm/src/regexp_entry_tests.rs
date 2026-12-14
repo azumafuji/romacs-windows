@@ -40,9 +40,124 @@ fn negative_match_end_stays_signed_after_extracting_a_multibyte_slice() -> crate
     assert_eq!(vm.display(slice)?, r#""β""#);
     let raw = vm.eval_source_raw("(list (match-data t) (match-end 0))")?;
     assert_eq!(vm.display(raw)?, "((1 -1) -1)");
-    vm.regexp_translate_match_data(2);
+    vm.mutator.regexp.translate(2);
     let positions = vm.eval_source_raw("(match-data t)")?;
     assert_eq!(vm.display(positions)?, "(3 1)");
+    Ok(())
+}
+
+/// Failed repeats publish the last success. NOERROR controls point, and
+/// a negative repeat reverses the search before clipping its bound.
+#[test]
+fn narrowed_repeats_keep_the_last_match_even_when_the_count_fails() -> crate::Result<()> {
+    let mut vm = Vm::new();
+    let result = vm.eval_source_raw(r#"(progn
+      (insert "xéλ-éλy") (narrow-to-region 2 7) (goto-char 2)
+      (list (re-search-forward "é\\(λ\\)\\(x\\)?" 100 t 3)
+            (point) (match-beginning 0) (match-end 1) (match-end 2)
+            (re-search-forward "é" nil 'move 3) (point)
+            (re-search-forward "é\\(λ\\)" -9 nil -2) (point) (match-string 1)
+            (looking-at "é" t) (match-string 1)))"#)?;
+    assert_eq!(vm.display(result)?, r#"(nil 2 5 7 nil nil 7 2 2 "λ" t "λ")"#);
+    Ok(())
+}
+
+#[test]
+fn bounds_signal_before_clipping_and_preserve_signed_arguments() -> crate::Result<()> {
+    let mut vm = Vm::new();
+    let result = vm.eval_source_raw(r#"(progn
+      (insert "aβcd") (goto-char 2)
+      (let ((m (make-marker)))
+        (list (condition-case err (re-search-forward "a" m) (error err))
+              (condition-case err (re-search-forward "a" 1 nil 1) (error err))
+              (condition-case err (re-search-forward "a" 3 t 0) (error err))
+              (condition-case err (string-match "x" "éβ" -3) (error err))
+              (progn (set-match-data '(1 -9))
+                     (condition-case err (match-string 0 "éβ") (error err))))))"#)?;
+    let wrong = r#"(error "Invalid search bound (wrong side of point)")"#;
+    assert_eq!(vm.display(result)?, format!(
+        r#"((error "Marker does not point anywhere") {wrong} {wrong} (args-out-of-range "éβ" -3) (args-out-of-range "éβ" 1 -9))"#
+    ));
+    Ok(())
+}
+
+#[test]
+fn set_match_data_checks_the_entire_list_before_reseating() -> crate::Result<()> {
+    let mut vm = Vm::new();
+    let result = vm.eval_source_raw(r#"(progn
+      (insert "aβcd")
+      (let* ((m (copy-marker 2)) (n (copy-marker 4)) (l (list m n 1 -1))
+             (h (copy-marker 3)) (bad (list h 2)))
+        (setcdr (cdr bad) bad)
+        (set-match-data l t)
+        (list l (marker-position m) (marker-position n)
+              (match-beginning 0) (match-end 0) (match-end 1)
+              (progn (set-match-data '(1 3)) (match-data))
+              (condition-case e (set-match-data (cons h '(4 . 1)) t) (error e))
+              (marker-position h)
+              (condition-case e (set-match-data bad t) (error (car e)))
+              (marker-position h)
+              (match-data))))"#)?;
+    assert_eq!(vm.display(result)?, "((nil nil 1 -1) nil nil 2 4 -1 (1 3) (wrong-type-argument listp 1) 3 circular-list 3 (1 3))");
+    Ok(())
+}
+
+fn match_pins(vm: &mut Vm) -> crate::Result<usize> {
+    let text = vm.current_text()?;
+    Ok(text.markers().between(0, text.len_bytes()).iter()
+        .filter(|(id, _, _)| id.origin == crate::match_save::PIN_ORIGIN).count())
+}
+
+/// Like saving two `(match-data)` lists and restoring each with RESEAT.
+/// Adjacent and nested captures sharing endpoints follow the same edits.
+#[test]
+fn shared_match_pins_follow_edits_and_restore_out_of_order() -> crate::Result<()> {
+    let mut vm = Vm::new();
+    vm.eval_source_raw(r#"(insert "aβcd!") (goto-char 1)
+        (re-search-forward "\\(a\\)\\(β\\)\\(\\(cd\\)\\)")"#)?;
+    let outer = vm.match_data_save(vm.buffer_cell())?;
+    let pinned = match_pins(&mut vm)?;
+    assert!(pinned < 10, "duplicate endpoints should share pins");
+
+    vm.eval_source_raw("(set-match-data (list 2 2 2 2 (current-buffer)))")?;
+    let inner = vm.match_data_save(vm.buffer_cell())?;
+    assert_eq!(match_pins(&mut vm)?, pinned + 1);
+    vm.eval_source_raw(r#"(goto-char 2) (insert-before-markers "X") (goto-char 1) (insert "é")"#)?;
+
+    vm.match_data_restore(outer, vm.buffer_cell())?;
+    let restored = vm.eval_source_raw("(list (match-beginning 0) (match-end 0) (match-beginning 1) (match-end 1)
+        (match-beginning 2) (match-end 2) (match-beginning 3) (match-end 3) (match-beginning 4) (match-end 4))")?;
+    assert_eq!(vm.display(restored)?, "(1 7 1 4 4 5 5 7 5 7)");
+    assert_eq!(match_pins(&mut vm)?, 1);
+
+    vm.match_data_restore(inner, vm.buffer_cell())?;
+    let restored = vm.eval_source_raw("(list (match-beginning 0) (match-end 0) (match-beginning 1) (match-end 1))")?;
+    assert_eq!(vm.display(restored)?, "(4 4 4 4)");
+    assert_eq!(match_pins(&mut vm)?, 0);
+    Ok(())
+}
+
+/// A long chain of adjacent groups has one more endpoint than groups.
+/// `buffer-swap-text` moves the entire chain into the other buffer.
+#[test]
+fn shared_match_pins_follow_their_text_across_a_buffer_swap() -> crate::Result<()> {
+    let mut vm = Vm::new();
+    vm.eval_source_raw("(insert (make-string 4096 ?a))
+        (let ((i 4096) (spans (list (current-buffer))))
+          (while (> i 0) (setq spans (cons i (cons (1+ i) spans)) i (1- i)))
+          (set-match-data spans))")?;
+    let saved = vm.match_data_save(vm.buffer_cell())?;
+    assert_eq!(match_pins(&mut vm)?, 4097);
+    vm.eval_source_raw(r#"(let ((original (current-buffer)) (other (get-buffer-create "other")))
+        (buffer-swap-text other)
+        (set-buffer other) (goto-char 2049) (insert-before-markers "X")
+        (set-buffer original))"#)?;
+    vm.match_data_restore(saved, vm.buffer_cell())?;
+    let restored = vm.eval_source_raw(r#"(list (eq (nth 8192 (match-data t)) (get-buffer "other"))
+        (match-beginning 0) (match-end 2047) (match-beginning 2048) (match-end 4095))"#)?;
+    assert_eq!(vm.display(restored)?, "(t 1 2050 2050 4098)");
+    vm.eval_source_raw(r#"(set-buffer "other")"#)?;
+    assert_eq!(match_pins(&mut vm)?, 0);
     Ok(())
 }
 

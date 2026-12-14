@@ -163,11 +163,9 @@ impl LineScan {
     fn run_window(&mut self, pattern: &regex::CompiledPattern, text: &[u8], base: usize, stop_at: usize) -> Result<Seek, Declined> {
         let found = regex::re_search(pattern, text, self.cursor - base, (stop_at - self.cursor).cast_signed(), &regex::DefaultSyntaxLookup, 0);
         if regex::take_matcher_overflow() { return Err(Declined); }
-        let byte = |offset: i64| usize::try_from(offset).ok().map(|offset| base + offset);
         Ok(match found {
             Some((_, registers)) => {
-                let registers: Registers = registers.start.iter().zip(&registers.end)
-                    .map(|(&a, &b)| byte(a).zip(byte(b))).collect();
+                let registers: Registers = super::registers::spans(&registers, |byte| base + byte).collect();
                 let Some(&Some(span)) = registers.first() else { return Err(Declined) };
                 Seek::Found(span, registers)
             }
@@ -221,7 +219,7 @@ impl Vm {
     }
 
     fn line_pattern_found(&mut self, index: usize, pattern: Value) -> SearchResult<Option<super::PatternId>> {
-        if !self.regexp_stringp(pattern) || self.regexp_preserve() {
+        if self.str_view(pattern).is_none() || self.regexp_preserve() {
             return Ok(None);
         }
         let spaces = self.slot("search-spaces-regexp");
@@ -235,7 +233,7 @@ impl Vm {
             Err(Fault::Signal(..) | Fault::Text(..)) => return Ok(None),
             Err(fault) => return Err(fault),
         };
-        Ok(regex::pattern_is_line_local(self.regexp_cached(id)?).then_some(id))
+        Ok(regex::pattern_is_line_local(self.mutator_rest.regexp_cache.pattern(id)?).then_some(id))
     }
 
     /// The accessible byte range of the multibyte buffer at object INDEX.
@@ -253,6 +251,6 @@ impl Vm {
 
     /// The compiled pattern ID, for a scan that borrows the VM.
     pub(crate) fn line_compiled(&self, id: super::PatternId) -> Option<&regex::CompiledPattern> {
-        self.regexp_cached(id).ok()
+        self.mutator_rest.regexp_cache.pattern(id).ok()
     }
 }

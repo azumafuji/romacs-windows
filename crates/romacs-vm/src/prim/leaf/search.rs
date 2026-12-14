@@ -17,10 +17,10 @@ fn invalid_match_range(start: usize, end: usize) -> Fault {
 impl Leaf<'_> {
     /// The registers of match group N, if it matched.
     pub(crate) fn match_group(&self, n: usize) -> Option<(usize, usize)> {
-        self.vm.mutator.regexp.groups.get(n).copied().flatten()
+        self.vm.mutator.regexp.group(n)
     }
     pub fn translate_match_data(&mut self, delta: i64) {
-        self.vm.regexp_translate_match_data(delta);
+        self.vm.mutator.regexp.translate(delta);
     }
     pub fn set_match_data(&mut self, list: Value, reseat: Value) -> std::result::Result<Value, Fault> {
         self.vm.regexp_set_match_data(list, reseat)
