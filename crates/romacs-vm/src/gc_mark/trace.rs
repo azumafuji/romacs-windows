@@ -11,7 +11,7 @@ impl Marking {
         view.code_marks.get(id).is_some_and(|mark| !mark.load(Ordering::Relaxed) && !mark.swap(true, Ordering::Relaxed))
     }
     fn share(&self, w: &mut Worker) {
-        if self.n == 1 || self.queue.len() >= self.n { return; }
+        if self.queue.len() >= self.n { return; }
         let values = if w.stack.len() > 2 * CHUNK { w.stack.split_off(w.stack.len() - CHUNK) } else { Vec::new() };
         let code = if w.code.len() > CHUNK / 32 { w.code.split_off(w.code.len() / 2) } else { Vec::new() };
         if !values.is_empty() || !code.is_empty() { self.publish(Work::Trace { values, code }); }
@@ -28,16 +28,17 @@ impl Marking {
     /// a value, an op. One function is walked whole, and a vector over RANGE
     /// in chunks. The units left.
     pub(super) fn drain(&self, view: &MarkView<'_>, w: &mut Worker, mut limit: usize) -> usize {
+        let parallel = self.n > 1;
         loop {
             while let Some(id) = w.code.pop() {
                 if Self::claim_code(view, id) { limit = limit.saturating_sub(Self::trace_code(view, id, w)); }
-                if w.code.len() > CHUNK / 32 { self.share(w); }
+                if parallel && w.code.len() > CHUNK / 32 { self.share(w); }
                 if limit == 0 { return 0; }
             }
             if limit == 0 { return 0; }
             limit -= 1;
             let Some(mut v) = w.stack.pop() else { return limit };
-            if w.stack.len() > 2 * CHUNK { self.share(w); }
+            if parallel && w.stack.len() > 2 * CHUNK { self.share(w); }
             // Walk the cdr spine directly: a list is the common editor graph,
             // not two worklist pushes and a generic type dispatch per cons.
             while v.tag() == 3 && !Vm::image_value(v) {
@@ -51,17 +52,17 @@ impl Marking {
                 let (car, cdr) = *marked(&self.conses, i);
                 if traced(car, view.in_obarray) {
                     w.stack.push(car);
-                    if w.stack.len() > 2 * CHUNK { self.share(w); }
+                    if parallel && w.stack.len() > 2 * CHUNK { self.share(w); }
                 }
                 v = cdr;
             }
-            limit = self.trace_value(view, w, v, limit);
+            limit = limit.saturating_sub(self.trace_value(view, w, v));
         }
     }
 
     /// The caller counted V. Only inline vector and table walks cost extra.
     #[inline]
-    fn trace_value(&self, view: &MarkView<'_>, w: &mut Worker, v: Value, limit: usize) -> usize {
+    fn trace_value(&self, view: &MarkView<'_>, w: &mut Worker, v: Value) -> usize {
         let i = v.payload();
         match v.tag() {
             7 => {
@@ -74,7 +75,7 @@ impl Marking {
                 if crate::frozen::region_of(i) != 0 { w.serial.push(v); }
             }
             0 if v != Value::NIL && self.claim(&self.objects, i - 1, "object") => {
-                return self.trace_object(w, v, view.in_obarray, limit);
+                return self.trace_object(w, v, view.in_obarray);
             }
             4 if self.claim(&self.closures, i, "closure") => {
                 let closure = marked(&self.closures, i);
@@ -89,20 +90,21 @@ impl Marking {
             }
             _ => {}
         }
-        limit
+        0
     }
 
     /// Publish large ranges in parts so other threads can take them and
     /// the coordinator can check for input between them.
     #[inline]
-    fn trace_object(&self, w: &mut Worker, v: Value, in_obarray: &[bool], mut limit: usize) -> usize {
+    fn trace_object(&self, w: &mut Worker, v: Value, in_obarray: &[bool]) -> usize {
         let i = v.payload() - 1;
         let keep = |v: &Value| traced(*v, in_obarray);
+        let mut work = 0;
         match self.objects.seen(i) {
             Seen::Values(values, _) => {
                 w.payload += std::mem::size_of_val(values);
                 if values.len() <= RANGE {
-                    limit = limit.saturating_sub(values.len());
+                    work = values.len();
                     w.stack.extend(values.iter().copied().filter(keep));
                 } else {
                     for part in parts(values.len()) { self.publish(Work::VectorPart(i, part)); }
@@ -110,7 +112,7 @@ impl Marking {
             }
             Seen::Table(keys, values) => {
                 if keys.len() <= RANGE {
-                    limit = limit.saturating_sub(keys.len());
+                    work = keys.len();
                     w.stack.extend(table_entries(keys, values).filter(keep));
                 } else {
                     for part in parts(keys.len()) { self.publish(Work::TablePart(i, part)); }
@@ -128,7 +130,7 @@ impl Marking {
             Seen::Buffer | Seen::Other => w.serial.push(v),
         }
         if w.serial.len() >= 32 { self.hand_over(w); }
-        limit
+        work
     }
 
     /// What function ID holds: its literals, the symbols and functions it
