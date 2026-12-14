@@ -304,7 +304,7 @@ fn write_in_place(
         file.seek(SeekFrom::Start(pos)).map_err(|e| RpcError::from_io(&e))?;
     }
     file.write_all(data).map_err(|e| RpcError::from_io(&e))?;
-    let attr = stat_path(path, false).ok().flatten();
+    let attr = stat_path(path, true).ok().flatten();
     Ok(Response::WriteOk { written: data.len() as u64, attr })
 }
 
@@ -312,14 +312,18 @@ fn write_in_place(
 /// symlink stays a link. A hard-linked file, or one another user owns, is
 /// truncated in place instead: a rename would split the link or change owner.
 fn write_file_atomic(path: &Path, data: &[u8], mode: Option<u32>) -> Result<Response, RpcError> {
-    let target = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let target = if path.is_symlink() {
+        fs::canonicalize(path).map_err(|e| RpcError::from_io(&e))?
+    } else {
+        path.to_path_buf()
+    };
     let meta = fs::metadata(&target).ok();
     if meta.as_ref().is_some_and(|m| !replaceable(m)) {
         return write_in_place(path, data, None, false, mode);
     }
     let mode = mode.or(meta.map(|m| m.mode() & 0o7777));
     replace_via_temp(&target, data, mode).map_err(|e| RpcError::from_io(&e))?;
-    let attr = stat_path(path, false).ok().flatten();
+    let attr = stat_path(path, true).ok().flatten();
     Ok(Response::WriteOk { written: data.len() as u64, attr })
 }
 
@@ -628,9 +632,20 @@ mod tests {
         let link = dir.path().join("link");
         fs::write(&real, b"old").unwrap();
         symlink(&real, &link).unwrap();
-        save(&link, b"new");
+        let response = write_file(&link, b"new", None, false, true, None).unwrap();
+        let Response::WriteOk { attr: Some(attr), .. } = response else { panic!("missing attributes") };
+        assert_eq!(attr.inode, fs::metadata(&real).unwrap().ino());
         assert!(fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
         assert_eq!(fs::read(&real).unwrap(), b"new");
+    }
+
+    #[test]
+    fn atomic_write_does_not_replace_a_dangling_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let link = dir.path().join("link");
+        symlink("missing", &link).unwrap();
+        assert!(write_file(&link, b"new", None, false, true, None).is_err());
+        assert_eq!(fs::read_link(link).unwrap(), Path::new("missing"));
     }
 
     #[test]

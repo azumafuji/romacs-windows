@@ -155,6 +155,26 @@ when the question is declined, as GNU's do."
           (should (equal (file-symlink-p link) missing)))
       (delete-directory tmp t))))
 
+(ert-deftest romacs-remote-test-visited-link-tracks-target ()
+  "A visiting save through a link must notice later edits to its target."
+  (let* ((tmp (make-temp-file "romacs-remote-ert-" t))
+         (real (expand-file-name "real" tmp))
+         (link (expand-file-name "link" tmp))
+         (remote (concat "/mock:local:" link)))
+    (unwind-protect
+        (with-temp-buffer
+          (romacs-remote-test--write real "one")
+          (make-symbolic-link real link)
+          (insert "two")
+          (write-region nil nil remote nil t)
+          (should (file-symlink-p link))
+          (should (verify-visited-file-modtime (current-buffer)))
+          (set-file-times real (seconds-to-time 1000000000))
+          (should-not (verify-visited-file-modtime (current-buffer)))
+          (set-visited-file-modtime)
+          (should (verify-visited-file-modtime (current-buffer))))
+      (delete-directory tmp t))))
+
 (ert-deftest romacs-remote-test-copy-directory-target ()
   "Remote `copy-directory' copies to NEWNAME itself, nests only under a
 directory name, and COPY-CONTENTS puts the children straight in, as GNU."

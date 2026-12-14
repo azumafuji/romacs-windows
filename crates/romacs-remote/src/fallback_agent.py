@@ -208,6 +208,9 @@ def _handle_read_file(path, offset, max_bytes, if_hash):
 def _handle_write_file(path, data_b64, offset, append, atomic, mode):
     data = base64.b64decode(data_b64)
     if atomic and not append and offset is None:
+        if os.path.islink(path):
+            path = os.path.realpath(path)
+            os.stat(path)
         existing_mode = None
         try:
             existing_mode = stat.S_IMODE(os.stat(path).st_mode)
@@ -237,7 +240,7 @@ def _handle_write_file(path, data_b64, offset, append, atomic, mode):
             os.write(fd, data)
         finally:
             os.close(fd)
-    return {"WriteOk": {"written": len(data), "attr": _stat_attr(path, False)}}
+    return {"WriteOk": {"written": len(data), "attr": _stat_attr(path, True)}}
 
 
 def _handle_exec(p, cancel_ev):

@@ -307,7 +307,7 @@
           (file (buffer-file-name)))
       (cond ((or (null file) (equal mtime 0)) t)
             ((equal mtime -1) (not (file-exists-p file)))
-            (t (when-let* ((attr (romacs--remote-stat file nil)))
+            (t (when-let* ((attr (romacs--remote-stat file t)))
                  (time-equal-p mtime (file-attribute-modification-time attr))))))))
 
 (defun romacs-remote--set-visited-file-modtime (&optional time-list)
@@ -317,7 +317,7 @@
     (if time-list
         (set-visited-file-modtime time-list)
       (when-let* ((file (buffer-file-name))
-                  (attr (romacs--remote-stat file nil)))
+                  (attr (romacs--remote-stat file t)))
         (set-visited-file-modtime (file-attribute-modification-time attr))))))
 
 (defun romacs-remote--make-nearby-temp-file (prefix &optional dir-flag suffix)
