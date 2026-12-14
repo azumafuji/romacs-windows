@@ -154,8 +154,7 @@ fn test_all_underline_styles_detected() {
         face.underline_style = *style;
         assert!(
             face.has_underline(),
-            "has_underline() should be true for {:?}",
-            style
+            "has_underline() should be true for {style:?}"
         );
     }
     // None should NOT be detected

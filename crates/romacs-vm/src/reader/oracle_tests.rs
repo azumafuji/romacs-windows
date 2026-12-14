@@ -856,7 +856,7 @@ fn reader_bindings_control_digits() {
 fn reader_control_digit_characters() {
     let mut vm = Vm::new();
     for digit in 0..10 {
-        let source = format!("[?\\C-{}]", digit);
+        let source = format!("[?\\C-{digit}]");
         let (value, _) = vm.read_source_raw(&source).unwrap().unwrap();
         let Object::Vector(items) = vm.object(value).unwrap() else {
             panic!("vector required")

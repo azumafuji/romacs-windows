@@ -89,8 +89,7 @@ fn colrv1_emoji_rasterizes_colored_pixels() {
     let mean = mean(&opaque);
     assert!(
         mean[0] > mean[1] + 15.0 && mean[2] > mean[1] + 15.0,
-        "expected purple grapes, got mean rgb {:?}",
-        mean
+        "expected purple grapes, got mean rgb {mean:?}"
     );
 }
 

@@ -735,7 +735,7 @@ mod gpu {
         times.extend((0..12).map(|i| 4.0 + f64::from(i) * 0.75));
         for (i, t) in times.iter().enumerate() {
             let picture = frame(&mut gpu, &g, &at(Policy::On, *t), true).expect("a picture");
-            write_png(&dir.join(format!("frame-{i:03}-t{:05.2}.png", t)), &picture);
+            write_png(&dir.join(format!("frame-{i:03}-t{t:05.2}.png")), &picture);
         }
         let still = frame(&mut gpu, &g, &at(Policy::Reduced, 0.0), true).expect("a picture");
         write_png(&dir.join("reduced-still.png"), &still);

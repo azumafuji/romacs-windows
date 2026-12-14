@@ -451,7 +451,7 @@ fn exempt_commands_stay_bounded_and_keep_their_effect() {
         tx.try_send(RenderCommand::Window(WindowCommand::DestroyWindow { frame: FrameRef::Frame(9) })).unwrap();
     }
     let queued: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok()).map(|command| match command {
-        RenderCommand::Window(WindowCommand::SetFrameAlpha { frame, alpha, .. }) => format!("{frame}:{:?}", alpha),
+        RenderCommand::Window(WindowCommand::SetFrameAlpha { frame, alpha, .. }) => format!("{frame}:{alpha:?}"),
         RenderCommand::Window(WindowCommand::DestroyWindow { .. }) => "destroy".to_owned(),
         _ => "other".to_owned(),
     }).collect();

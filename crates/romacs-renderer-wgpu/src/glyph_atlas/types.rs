@@ -359,8 +359,7 @@ impl fmt::Display for GlyphAtlasError {
                 actual,
             } => write!(
                 f,
-                "pixel buffer length mismatch for {:?}: expected {}, got {}",
-                material, expected, actual
+                "pixel buffer length mismatch for {material:?}: expected {expected}, got {actual}"
             ),
             Self::StaleAtlasEntry { material, page } => {
                 write!(f, "stale atlas entry for {material:?} page {page}")

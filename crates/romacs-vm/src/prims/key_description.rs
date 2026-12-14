@@ -256,7 +256,7 @@ mod tests {
         vm.eval_source("(defvar meta-prefix-char 27)").unwrap();
         for form in cases {
             let output = std::process::Command::new(&oracle).args(["--batch", "-Q", "--eval", &format!("(prin1 {form})")]).output().unwrap();
-            assert!(output.status.success(), "{form}: {:?}", output);
+            assert!(output.status.success(), "{form}: {output:?}");
             let expected = String::from_utf8(output.stdout).unwrap();
             let check = format!("(equal {form} '{expected})");
             assert_eq!(vm.eval_source_raw(&check).unwrap(), Value::TRUE, "{form}: {expected}");

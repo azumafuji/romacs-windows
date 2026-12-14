@@ -164,7 +164,7 @@ fn char_tables_keep_identity_and_refuse_what_runs_cannot_keep() {
                "(t nil t)");
     let slots = " nil".repeat(64);
     for (literal, why) in [(format!("#^[nil nil test 7{slots}]"), "ASCII slot"), (format!("#^[nil 5 test nil{slots}]"), "parent")] {
-        let datum = vm.eval_source_raw(&format!("(list 'quote (car (read-from-string {:?})))", literal)).unwrap();
+        let datum = vm.eval_source_raw(&format!("(list 'quote (car (read-from-string {literal:?})))")).unwrap();
         let form = vm.expansion_form(datum, 0).unwrap();
         let mut names = unit::Names::default();
         let refused = vm.compile_unit(&form, NameSet::default(), &mut names).expect_err(why);

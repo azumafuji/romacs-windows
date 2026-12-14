@@ -222,8 +222,7 @@ fn easing_roundtrip() {
         assert_eq!(
             easing.as_str().parse::<TransitionEasing>().unwrap(),
             *easing,
-            "Roundtrip failed for {:?}",
-            easing
+            "Roundtrip failed for {easing:?}"
         );
     }
 }
@@ -240,8 +239,7 @@ fn easing_clamps_input() {
     let spring_at_max = TransitionEasing::Spring.apply(10.0);
     assert!(
         (spring_at_max - 1.0).abs() < 0.01,
-        "Spring at clamped max should be ~1.0, got {}",
-        spring_at_max
+        "Spring at clamped max should be ~1.0, got {spring_at_max}"
     );
 }
 
@@ -259,9 +257,7 @@ fn easing_all_boundaries() {
         let at_one = easing.apply(1.0);
         assert!(
             at_zero.abs() < 0.001,
-            "{:?} at t=0 should be ~0, got {}",
-            easing,
-            at_zero
+            "{easing:?} at t=0 should be ~0, got {at_zero}"
         );
         // Spring uses exponential decay: 1-(1+w)*e^(-w) which doesn't
         // reach exactly 1.0 at t=1.0 for finite omega. Use wider tolerance.
@@ -272,9 +268,7 @@ fn easing_all_boundaries() {
         };
         assert!(
             (at_one - 1.0).abs() < tolerance,
-            "{:?} at t=1 should be ~1, got {}",
-            easing,
-            at_one
+            "{easing:?} at t=1 should be ~1, got {at_one}"
         );
     }
 }
@@ -295,11 +289,7 @@ fn easing_monotonicity() {
             let val = easing.apply(t);
             assert!(
                 val >= prev - 0.001,
-                "{:?} not monotonic at t={}: {} < {}",
-                easing,
-                t,
-                val,
-                prev
+                "{easing:?} not monotonic at t={t}: {val} < {prev}"
             );
             prev = val;
         }
@@ -312,16 +302,13 @@ fn easing_ease_out_cubic_deceleration() {
     let mid = TransitionEasing::EaseOutCubic.apply(0.5);
     assert!(
         mid > 0.5,
-        "EaseOutCubic at 0.5 should be > 0.5, got {}",
-        mid
+        "EaseOutCubic at 0.5 should be > 0.5, got {mid}"
     );
     // And it should be larger than EaseOutQuad at the same point
     let quad_mid = TransitionEasing::EaseOutQuad.apply(0.5);
     assert!(
         mid > quad_mid,
-        "EaseOutCubic({}) should > EaseOutQuad({}) at t=0.5",
-        mid,
-        quad_mid
+        "EaseOutCubic({mid}) should > EaseOutQuad({quad_mid}) at t=0.5"
     );
 }
 

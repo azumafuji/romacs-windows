@@ -32,7 +32,7 @@ impl BoolVector {
                 b'"' => out.push_str("\\\""),
                 b'\\' => out.push_str("\\\\"),
                 0..=127 => out.push(char::from(byte)),
-                _ => out.push_str(&format!("\\{:03o}", byte)),
+                _ => out.push_str(&format!("\\{byte:03o}")),
             }
         }
         out.push('"');

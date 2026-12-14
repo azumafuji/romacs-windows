@@ -217,8 +217,7 @@ pub fn assert_no_retention_growth(
 ) -> RetentionReport {
     assert!(
         sizes.len() >= 3,
-        "a retention probe needs at least three sizes to distinguish flat from growing, got {:?}",
-        sizes
+        "a retention probe needs at least three sizes to distinguish flat from growing, got {sizes:?}"
     );
     let before = vm.heap_stats().collections;
     let mut report = RetentionReport::default();

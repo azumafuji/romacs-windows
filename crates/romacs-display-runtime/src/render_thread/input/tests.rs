@@ -295,8 +295,7 @@ fn translate_key_f1_through_f12() {
         assert_eq!(
             RenderApp::translate_keysym(&Key::Named(named)),
             keysym,
-            "F-key mismatch for {:?}",
-            named
+            "F-key mismatch for {named:?}"
         );
     }
 }
@@ -323,8 +322,7 @@ fn translate_key_navigation_keys() {
         assert_eq!(
             RenderApp::translate_keysym(&Key::Named(named)),
             keysym,
-            "Navigation key mismatch for {:?}",
-            named
+            "Navigation key mismatch for {named:?}"
         );
     }
 }
@@ -403,8 +401,7 @@ fn translate_key_modifier_keys_suppressed() {
         assert_eq!(
             RenderApp::translate_keysym(&Key::Named(named)),
             0,
-            "Modifier {:?} should be suppressed (return 0)",
-            named
+            "Modifier {named:?} should be suppressed (return 0)"
         );
     }
 }
@@ -420,8 +417,7 @@ fn translate_key_ascii_characters() {
         assert_eq!(
             RenderApp::translate_key_input(&key),
             Some(FrontendKey::Character(ch)),
-            "Character key mismatch for '{}'",
-            ch
+            "Character key mismatch for '{ch}'"
         );
     }
 }
@@ -433,8 +429,7 @@ fn translate_key_digit_characters() {
         assert_eq!(
             RenderApp::translate_key_input(&key),
             Some(FrontendKey::Character(ch)),
-            "Digit key mismatch for '{}'",
-            ch
+            "Digit key mismatch for '{ch}'"
         );
     }
 }
@@ -446,8 +441,7 @@ fn translate_key_special_characters() {
         assert_eq!(
             RenderApp::translate_key_input(&key),
             Some(FrontendKey::Character(ch)),
-            "Special char mismatch for '{}'",
-            ch
+            "Special char mismatch for '{ch}'"
         );
     }
 }

@@ -875,7 +875,7 @@ fn cursor_visible_false_suppresses_cursor() {
             }
         }
     }
-    eprintln!("cursor_visible=false red pixels: {}", red);
+    eprintln!("cursor_visible=false red pixels: {red}");
     assert_eq!(red, 0, "cursor_visible=false must draw no cursor");
 }
 fn make_tex(r: &WgpuRenderer, label: &str) -> (wgpu::Texture, wgpu::TextureView) {

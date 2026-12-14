@@ -261,7 +261,7 @@ fn format_size(format: wgpu::VertexFormat) -> u64 {
     match format {
         wgpu::VertexFormat::Float32x2 => 8,
         wgpu::VertexFormat::Float32x4 => 16,
-        _ => panic!("Unexpected vertex format in test: {:?}", format),
+        _ => panic!("Unexpected vertex format in test: {format:?}"),
     }
 }
 

@@ -221,7 +221,7 @@ fn counts_over_many_lists_and_a_far_match() {
                         Call { from: 1, count, depth: 0, sexpflag: true }, &mut no_callback);
         fixed(text, 16, Call { from: 1, count, depth: 0, sexpflag: true }, plain.result, [0, 1]);
     }
-    let far = format!("({})", lists);
+    let far = format!("({lists})");
     let end = i64::try_from(far.len()).unwrap() + 1;
     fixed(far.as_bytes(), 16, Call { from: 1, count: 1, depth: 0, sexpflag: true }, Ok(Some(end)), [1, 0]);
     fixed(far.as_bytes(), 16, Call { from: 1, count: 1, depth: 0, sexpflag: false }, Ok(Some(end)), [1, 0]);

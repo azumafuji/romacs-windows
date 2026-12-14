@@ -80,7 +80,7 @@ fn rasterized_glyph_pixels_alpha_validation_wrong_length() {
             assert_eq!(expected, 4);
             assert_eq!(actual, 2);
         }
-        other => panic!("expected PixelDataLength, got {:?}", other),
+        other => panic!("expected PixelDataLength, got {other:?}"),
     }
 }
 

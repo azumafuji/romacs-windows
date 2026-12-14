@@ -352,7 +352,7 @@ fn test_ease_out_expo_monotonic() {
     for i in 1..=100 {
         let t = i as f32 / 100.0;
         let val = ease_out_expo(t);
-        assert!(val >= prev, "ease_out_expo not monotonic at t={}", t);
+        assert!(val >= prev, "ease_out_expo not monotonic at t={t}");
         prev = val;
     }
 }
@@ -368,9 +368,7 @@ fn test_srgb_to_linear_at_threshold_boundary() {
     let expected = 0.04045 / 12.92;
     assert!(
         (at_threshold - expected).abs() < 1e-6,
-        "at threshold: got {}, expected {}",
-        at_threshold,
-        expected
+        "at threshold: got {at_threshold}, expected {expected}"
     );
 }
 
@@ -381,9 +379,7 @@ fn test_srgb_to_linear_just_above_threshold() {
     let expected = ((0.04046 + 0.055) / 1.055_f32).powf(2.4);
     assert!(
         (above - expected).abs() < 1e-6,
-        "just above threshold: got {}, expected {}",
-        above,
-        expected
+        "just above threshold: got {above}, expected {expected}"
     );
 }
 
@@ -393,24 +389,21 @@ fn test_srgb_to_linear_known_reference_values() {
     let val_02 = Color::srgb_component_to_linear(0.2);
     assert!(
         (val_02 - 0.0331).abs() < 0.001,
-        "sRGB 0.2 -> linear: got {}, expected ~0.0331",
-        val_02
+        "sRGB 0.2 -> linear: got {val_02}, expected ~0.0331"
     );
 
     // Known reference: sRGB 0.8 -> linear ~0.604
     let val_08 = Color::srgb_component_to_linear(0.8);
     assert!(
         (val_08 - 0.604).abs() < 0.001,
-        "sRGB 0.8 -> linear: got {}, expected ~0.604",
-        val_08
+        "sRGB 0.8 -> linear: got {val_08}, expected ~0.604"
     );
 
     // Known reference: sRGB 0.5 -> linear ~0.2140
     let val_05 = Color::srgb_component_to_linear(0.5);
     assert!(
         (val_05 - 0.2140).abs() < 0.001,
-        "sRGB 0.5 -> linear: got {}, expected ~0.2140",
-        val_05
+        "sRGB 0.5 -> linear: got {val_05}, expected ~0.2140"
     );
 }
 
@@ -423,10 +416,7 @@ fn test_srgb_to_linear_monotonic() {
         let lin = Color::srgb_component_to_linear(srgb);
         assert!(
             lin >= prev,
-            "sRGB to linear not monotonic at sRGB={}: prev={}, current={}",
-            srgb,
-            prev,
-            lin
+            "sRGB to linear not monotonic at sRGB={srgb}: prev={prev}, current={lin}"
         );
         prev = lin;
     }
@@ -440,9 +430,7 @@ fn test_srgb_to_linear_output_range() {
         let lin = Color::srgb_component_to_linear(srgb);
         assert!(
             (0.0..=1.0).contains(&lin),
-            "sRGB {} mapped to linear {} which is outside [0,1]",
-            srgb,
-            lin
+            "sRGB {srgb} mapped to linear {lin} which is outside [0,1]"
         );
     }
 }
@@ -520,7 +508,7 @@ fn test_color_partial_eq() {
 #[test]
 fn test_color_debug_format() {
     let c = Color::new(1.0, 0.0, 0.5, 1.0);
-    let debug_str = format!("{:?}", c);
+    let debug_str = format!("{c:?}");
     assert!(debug_str.contains("Color"));
     assert!(debug_str.contains("1.0"));
     assert!(debug_str.contains("0.5"));
@@ -546,9 +534,7 @@ fn test_srgb_to_linear_reduces_mid_values() {
         let lin = Color::srgb_component_to_linear(srgb);
         assert!(
             lin <= srgb + 1e-6,
-            "linear {} should be <= sRGB {} for mid values",
-            lin,
-            srgb
+            "linear {lin} should be <= sRGB {srgb} for mid values"
         );
     }
 }
@@ -600,9 +586,7 @@ fn test_srgb_component_to_linear_continuity_at_threshold() {
     let above = Color::srgb_component_to_linear(0.04046);
     assert!(
         (above - below).abs() < 0.001,
-        "discontinuity at threshold: below={}, above={}",
-        below,
-        above
+        "discontinuity at threshold: below={below}, above={above}"
     );
 }
 
