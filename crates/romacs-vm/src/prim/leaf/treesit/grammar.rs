@@ -1,5 +1,5 @@
 //! Language remapping, grammar discovery, loading and the session cache.
-use super::{Fault, Leaf, Out, R, Value, fixnum, native, ts};
+use super::{Fault, Leaf, Out, R, Value, native, ts};
 
 type Grammar = (native::Language, Option<String>);
 
@@ -138,7 +138,7 @@ impl Leaf<'_> {
     pub(crate) fn ts_language_abi_version(&mut self, language: Value) -> Out {
         self.check_symbol(language)?;
         Ok(match self.ts_load(language)? {
-            Ok((lang, _)) => fixnum(i64::from(lang.abi_version())),
+            Ok((lang, _)) => Value::expect_fixnum(lang.abi_version()),
             Err(_) => Value::NIL,
         })
     }
@@ -150,7 +150,7 @@ impl Leaf<'_> {
         for grammar in ts::bundled_grammars() {
             let abi = native::Language::from_function(grammar.language).abi_version();
             let plist = [keys[0], self.intern(grammar.name), keys[1], self.string(grammar.url),
-                         keys[2], self.string(grammar.commit), keys[3], fixnum(i64::from(abi))];
+                         keys[2], self.string(grammar.commit), keys[3], Value::expect_fixnum(abi)];
             out.push(self.list(&plist));
         }
         Ok(self.list(&out))

@@ -1,5 +1,5 @@
 //! Coding category ids and priority order, shared by definitions and detection.
-use super::{Fault, Leaf, Out, R, Value, num};
+use super::{Fault, Leaf, Out, R, Value};
 
 /// coding.c `coding_categories`[].id: the coding system set up for each
 /// category (nil while its id is -1), and `coding_priorities`[].
@@ -60,7 +60,7 @@ impl Leaf<'_> {
             return Ok(value);
         }
         let initial: Vec<Value> = if name == PRIORITIES {
-            (0..CATEGORIES.len() as i64).map(num).collect()
+            (0..CATEGORIES.len()).map(Value::expect_fixnum).collect()
         } else {
             vec![Value::NIL; CATEGORIES.len()]
         };
@@ -78,14 +78,14 @@ impl Leaf<'_> {
         let mut order = Vec::with_capacity(CATEGORIES.len());
         for &system in systems {
             let spec = self.coding_required(system)?;
-            let attrs = self.vector_get(spec, num(0))?;
-            let category = self.vector_get(attrs, num(14))?.integer_value().unwrap_or(0) as usize;
+            let attrs = self.vector_get(spec, Value::expect_fixnum(0))?;
+            let category = self.vector_get(attrs, Value::expect_fixnum(14))?.integer_value().unwrap_or(0) as usize;
             if changed[category] {
                 continue;
             }
             changed[category] = true;
             order.push(category);
-            let index = num(category as i64);
+            let index = Value::expect_fixnum(category);
             if self.vector_get(categories, index)? != Value::NIL {
                 self.vector_set(categories, index, system)?;
             }
@@ -131,13 +131,13 @@ impl Leaf<'_> {
     }
 
     pub(super) fn priority_category(&self, priorities: Value, index: usize) -> R<usize> {
-        Ok(self.vector_get(priorities, num(index as i64))?.integer_value().unwrap_or(0) as usize)
+        Ok(self.vector_get(priorities, Value::expect_fixnum(index))?.integer_value().unwrap_or(0) as usize)
     }
 
     fn store_coding_order(&mut self, priorities: Value, order: &[usize]) -> Out {
         let mut names = Vec::with_capacity(order.len());
         for (i, &category) in order.iter().enumerate() {
-            self.vector_set(priorities, num(i as i64), num(category as i64))?;
+            self.vector_set(priorities, Value::expect_fixnum(i), Value::expect_fixnum(category))?;
             names.push(self.intern(&format!("coding-category-{}", CATEGORIES[category])));
         }
         let list = self.list(&names);
@@ -154,14 +154,14 @@ impl Leaf<'_> {
         let priorities = self.coding_category_state(PRIORITIES)?;
         let mut bases = Vec::new();
         for i in 0..CATEGORIES.len() {
-            let category = self.vector_get(priorities, num(i as i64))?;
+            let category = self.vector_get(priorities, Value::expect_fixnum(i))?;
             let system = self.vector_get(categories, category)?;
             if system == Value::NIL {
                 continue;
             }
             let spec = self.coding_spec(system)?;
-            let attrs = self.vector_get(spec, num(0))?;
-            let base = self.vector_get(attrs, num(0))?;
+            let attrs = self.vector_get(spec, Value::expect_fixnum(0))?;
+            let base = self.vector_get(attrs, Value::expect_fixnum(0))?;
             if highestp != Value::NIL {
                 return Ok(base);
             }

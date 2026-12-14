@@ -1,5 +1,5 @@
 //! The parser registry, included ranges and per-parser notifier lists.
-use super::{Fault, Kind, Leaf, Out, R, RefCell, Value, fixnum, native, ts};
+use super::{Fault, Kind, Leaf, Out, R, RefCell, Value, native, ts};
 use std::rc::Rc;
 
 impl Leaf<'_> {
@@ -163,14 +163,14 @@ impl Leaf<'_> {
                 if previous == Value::NIL { head = Value::NIL; } else { self.setcdr(previous, Value::NIL)?; }
                 break;
             } else {
-                if b < begv { self.setcar(range, fixnum(begv))?; }
-                if e > zv { self.setcdr(range, fixnum(zv))?; }
+                if b < begv { self.setcar(range, Value::expect_fixnum(begv))?; }
+                if e > zv { self.setcdr(range, Value::expect_fixnum(zv))?; }
             }
             previous = tail;
             tail = next;
         }
         if head == Value::NIL {
-            let zero = self.cons(fixnum(begv), fixnum(begv));
+            let zero = self.cons(Value::expect_fixnum(begv), Value::expect_fixnum(begv));
             head = self.cons(zero, Value::NIL);
         }
         self.ts_parser_mut(parser).last_set_ranges = head;

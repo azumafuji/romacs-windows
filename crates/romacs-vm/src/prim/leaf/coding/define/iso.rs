@@ -2,7 +2,7 @@
 use super::super::category::{
     CATEGORY_ISO_7, CATEGORY_ISO_7_ELSE, CATEGORY_ISO_7_TIGHT, CATEGORY_ISO_8_1, CATEGORY_ISO_8_2, CATEGORY_ISO_8_ELSE,
 };
-use super::{Attributes, Fault, Kind, Leaf, R, Value, num};
+use super::{Attributes, Fault, Kind, Leaf, R, Value};
 use crate::prim::leaf::coding_mule::{FULL_SUPPORT, LOCKING_SHIFT, SEVEN_BITS, SINGLE_SHIFT};
 
 impl Leaf<'_> {
@@ -23,7 +23,7 @@ impl Leaf<'_> {
         attrs[20] = self.vector(&initial);
         attrs[21] = args[14];
         attrs[22] = request_copy;
-        attrs[23] = num(flags);
+        attrs[23] = Value::expect_fixnum(flags);
         let category = self.iso_category(flags, full, initial[1]);
         if !matches!(category, CATEGORY_ISO_8_1 | CATEGORY_ISO_8_2) {
             attrs[5] = Value::NIL;
@@ -35,9 +35,9 @@ impl Leaf<'_> {
         let initial_copy = self.coding_copy_sequence(source)?;
         let mut initial = self.vector_values(initial_copy)?;
         for i in 0..4 {
-            let v = *initial.get(i).ok_or_else(|| Fault::Range(source, num(i as i64)))?;
+            let v = *initial.get(i).ok_or_else(|| Fault::Range(source, Value::expect_fixnum(i)))?;
             initial[i] = if v == Value::NIL {
-                num(-1)
+                Value::expect_fixnum(-1)
             } else {
                 let record = self.coding_charset(v)?;
                 let r = &self.vm.charsets.records[record];
@@ -61,7 +61,7 @@ impl Leaf<'_> {
                 return Err(if reg.integer_value().is_none() {
                     Fault::Wrong("integerp", reg)
                 } else {
-                    Fault::Range3(reg, num(0), num(3))
+                    Fault::Range3(reg, Value::expect_fixnum(0), Value::expect_fixnum(3))
                 });
             }
             self.setcar(entry, self.vm.charsets.records[record].attrs[0])?;
@@ -76,7 +76,7 @@ impl Leaf<'_> {
         for id in ids {
             let explicit = requests.iter().find_map(|&v| {
                 let (key, reg) = self.pair(v)?;
-                if key == num(id as i64) { reg.integer_value() } else { None }
+                if key == Value::expect_fixnum(id) { reg.integer_value() } else { None }
             });
             let r = self.charset_record_of(id);
             let reg = explicit.unwrap_or(if r.space[0] == 32 && r.space[1] == 127 { reg96 } else { reg94 });

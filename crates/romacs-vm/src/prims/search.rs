@@ -1,6 +1,5 @@
 //! GNU search.c match-register translation, in character coordinates.
 use super::{Fault, Leaf, Next, Step, Value};
-use super::insdel::fixnum;
 
 defsubr! { name = "match-data--translate", gnu = "search.c:3062", effect = Global,
 fn match_data_translate(cx, n: Value) {
@@ -21,8 +20,8 @@ fn replace_match(cx, newtext: Value; optional fixedcase: Value, literal: Value, 
     }
     let (sub, start, end, case, text) = cx.buffer_replacement(newtext, fixedcase, literal, subexp)?;
     let newpoint = start + cx.string_shape(text)?.0;
-    let args = vec![fixnum(start as i64), fixnum(end as i64), text, Value::TRUE];
-    let saved = vec![fixnum(sub as i64), fixnum(newpoint as i64), fixnum(i64::from(case))];
+    let args = vec![Value::expect_fixnum(start), Value::expect_fixnum(end), text, Value::TRUE];
+    let saved = vec![Value::expect_fixnum(sub), Value::expect_fixnum(newpoint), Value::expect_fixnum(case)];
     Ok(Step::Call { f: cx.intern("romacs--replace-range"), args, then: replaced, saved })
 }}
 
@@ -36,7 +35,7 @@ fn replaced(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
     // A hook that ran a search may have left SUB unmatched, which
     // validate_region refuses as GNU's -1 start.
     let start = cx.match_group(sub).map_or(-1, |(start, _)| start as i64);
-    let args = vec![fixnum(start), saved[1], Value::NIL];
+    let args = vec![Value::expect_fixnum(start), saved[1], Value::NIL];
     Ok(Step::Call { f: cx.intern(function), args, then: moved, saved: saved.to_vec() })
 }
 

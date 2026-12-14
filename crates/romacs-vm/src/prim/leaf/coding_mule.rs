@@ -6,7 +6,7 @@
 //! `consume_chars` do. Composition sequences signal (ledger/divergences
 //! VM2-CODING-COMPOSITION).
 use super::{Fault, Leaf, Value};
-use super::coding::{CodingToken, Decoded, Runs, num};
+use super::coding::{CodingToken, Decoded, Runs};
 
 // coding.c CODING_ISO_FLAG_*.
 const LONG_FORM: i64 = 0x1;
@@ -336,11 +336,11 @@ impl IsoDecoder<'_> {
 impl Leaf<'_> {
     /// `setup_coding_system`'s ISO-2022 state for ATTRS.
     fn iso_state(&mut self, attrs: Value) -> std::result::Result<IsoState, Fault> {
-        let flags = self.vector_get(attrs, num(23))?.integer_value().unwrap_or(0);
-        let initial_vector = self.vector_get(attrs, num(20))?;
+        let flags = self.vector_get(attrs, Value::expect_fixnum(23))?.integer_value().unwrap_or(0);
+        let initial_vector = self.vector_get(attrs, Value::expect_fixnum(20))?;
         let mut initial = [-1; 4];
         for (reg, slot) in initial.iter_mut().enumerate() {
-            *slot = self.vector_get(initial_vector, num(reg as i64))?.integer_value().unwrap_or(-1) as i32;
+            *slot = self.vector_get(initial_vector, Value::expect_fixnum(reg))?.integer_value().unwrap_or(-1) as i32;
         }
         let safe = self.iso_safe_charsets(attrs, flags)?;
         Ok(IsoState {
@@ -451,8 +451,8 @@ impl Leaf<'_> {
         } else {
             self.coding_charset_ids(attrs)?
         };
-        let ascii_compatible = self.vector_get(attrs, num(5))? != Value::NIL && flags & (DESIGNATION | LOCKING_SHIFT) == 0;
-        let default = self.vector_get(attrs, num(11))?.integer_value().unwrap_or(32) as u32;
+        let ascii_compatible = self.vector_get(attrs, Value::expect_fixnum(5))? != Value::NIL && flags & (DESIGNATION | LOCKING_SHIFT) == 0;
+        let default = self.vector_get(attrs, Value::expect_fixnum(11))?.integer_value().unwrap_or(32) as u32;
         let mut out = Vec::with_capacity(tokens.len());
         let mut bol_designation = flags & DESIGNATE_AT_BOL != 0;
         for (at, &token) in tokens.iter().enumerate() {
@@ -660,7 +660,7 @@ impl Leaf<'_> {
     /// coding.c `encode_coding_emacs_mule` over line-converted TOKENS.
     pub(super) fn coding_encode_emacs_mule(&mut self, attrs: Value, tokens: &[CodingToken]) -> std::result::Result<Vec<u8>, Fault> {
         let list = self.vm.charsets.mule_list.clone();
-        let default = self.vector_get(attrs, num(11))?.integer_value().unwrap_or(32) as u32;
+        let default = self.vector_get(attrs, Value::expect_fixnum(11))?.integer_value().unwrap_or(32) as u32;
         let mut out = Vec::with_capacity(tokens.len());
         for &token in tokens {
             let c = match token {
@@ -697,8 +697,8 @@ impl Leaf<'_> {
     /// [KANJI2]) or (ROMAN BIG5).
     pub(super) fn coding_encode_double(&mut self, attrs: Value, tokens: &[CodingToken], sjis: bool) -> std::result::Result<Vec<u8>, Fault> {
         let list = self.coding_charset_ids(attrs)?;
-        let ascii_compatible = self.vector_get(attrs, num(5))? != Value::NIL;
-        let default = self.vector_get(attrs, num(11))?.integer_value().unwrap_or(32) as u32;
+        let ascii_compatible = self.vector_get(attrs, Value::expect_fixnum(5))? != Value::NIL;
+        let default = self.vector_get(attrs, Value::expect_fixnum(11))?.integer_value().unwrap_or(32) as u32;
         let mut out = Vec::with_capacity(tokens.len());
         for &token in tokens {
             let c = match token {

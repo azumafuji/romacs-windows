@@ -144,10 +144,10 @@ pub(super) fn start(cx: &mut Leaf<'_>, read: Read) -> Next {
     r[VISIT..=REPLACE].copy_from_slice(&read.args);
     let inserted = read.bytes.as_ref().map_or(0, romacs_store::Piece::len);
     if let Some(piece) = read.bytes { r[BYTES] = cx.make_file_chunks(piece); }
-    r[INSERTED] = checked_fixnum(inserted as i64)?;
+    r[INSERTED] = checked_fixnum(inserted)?;
     r[MODTIME] = modtime_value(cx, read.modtime)?;
-    r[ERRNO] = checked_fixnum(read.errno.into())?;
-    r[TAIL] = match read.tail { Some(tail) => checked_fixnum(tail as i64)?, None => Value::NIL };
+    r[ERRNO] = checked_fixnum(read.errno)?;
+    r[TAIL] = match read.tail { Some(tail) => checked_fixnum(tail)?, None => Value::NIL };
     let bits = [(read.empty_undo, EMPTY_UNDO), (read.had_text, HAD_TEXT), (read.modifying, MODIFYING)]
         .iter().filter(|(on, _)| *on).map(|(_, bit)| bit).sum::<i64>();
     r[FLAGS] = checked_fixnum(bits)?;
@@ -306,7 +306,7 @@ fn auto_closure(cx: &mut Leaf<'_>, closure: Value, saved: &[Value]) -> Next {
     let mut r = saved.to_vec();
     let sample = r[DATA];
     r[DATA] = Value::NIL;
-    let n = checked_fixnum(cx.string_view(sample)?.bytes().len() as i64)?;
+    let n = checked_fixnum(cx.string_view(sample)?.bytes().len())?;
     let directory = cx.variable_or_nil("default-directory")?;
     let name = encoded_name(cx, r[ORIG])?;
     let args = vec![name, n, directory, sample];
@@ -402,7 +402,7 @@ fn empty_decided(cx: &mut Leaf<'_>, value: Value, saved: &[Value]) -> Next {
     let (bytes, _) = cx.pair(r[DATA]).expect("decide data");
     let n = cx.file_bytes_len(bytes)?;
     if r[BYTES] != Value::NIL { r[BYTES] = bytes; }
-    r[INSERTED] = checked_fixnum(n as i64)?;
+    r[INSERTED] = checked_fixnum(n)?;
     r[DATA] = Value::NIL;
     r[CODING] = value;
     at(&mut r, Stage::Check);
@@ -678,7 +678,7 @@ fn decode_bytes(cx: &mut Leaf<'_>, r: &[Value]) -> std::result::Result<Option<(V
     if coding == r[CODING] && cx.vector_get(attrs, checked_fixnum(3)?)? != cx.intern("undecided")
         && cx.kind(eols) == crate::prim::leaf::Kind::Vector
         && let Some(index) = cx.coding_ascii_eol(&octets, attrs)? {
-        coding = cx.vector_get(eols, checked_fixnum(index as i64)?)?;
+        coding = cx.vector_get(eols, checked_fixnum(index)?)?;
     }
     let decoded = decode_with(cx, bytes, coding)?;
     let name = cx.variable_or_nil("last-coding-system-used")?;
@@ -712,7 +712,7 @@ fn insert_decoded(cx: &mut Leaf<'_>, mut r: Vec<Value>, decoded: Option<(Value, 
 }
 
 fn after_inserted(cx: &mut Leaf<'_>, mut r: Vec<Value>, inserted: usize) -> Next {
-    r[INSERTED] = checked_fixnum(inserted as i64)?;
+    r[INSERTED] = checked_fixnum(inserted)?;
     // fileio.c:5132: signal_after_change (PT, 0, INSERTED), point before the
     // text; a REPLACE's insert_from_buffer (4859) signals with point after
     // it, then puts point back before it.

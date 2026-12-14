@@ -1,5 +1,5 @@
 //! Expand Lisp patterns, compile queries on demand and combine fontification settings.
-use super::{Fault, Kind, Leaf, Out, R, Value, fixnum, native, ts};
+use super::{Fault, Kind, Leaf, Out, R, Value, native, ts};
 
 /// `treesit_query_string_string`: STRING as a query string literal.
 fn query_string(bytes: &[u8]) -> Vec<u8> {
@@ -113,7 +113,7 @@ impl Leaf<'_> {
     }
     /// The `treesit-query-error` for the compiler's ERROR in SOURCE.
     fn ts_query_error(&mut self, (offset, message): (u32, &'static str), source: Value) -> Fault {
-        let data = [self.string(message), fixnum(i64::from(offset) + 1), source, self.string("Debug the query with `treesit-query-validate'")];
+        let data = [self.string(message), Value::expect_fixnum(i64::from(offset) + 1), source, self.string("Debug the query with `treesit-query-validate'")];
         self.ts_signal("treesit-query-error", &data)
     }
     /// The grammar of a query of LANGUAGE, remapped as GNU's
@@ -177,7 +177,7 @@ impl Leaf<'_> {
             let compiled = self.ts_ensure_compiled(query)?;
             text.extend_from_slice(&compiled.text);
             text.push(b'\n');
-            spans.push(self.cons(fixnum(i64::from(first)), overriding));
+            spans.push(self.cons(Value::expect_fixnum(first), overriding));
             first += compiled.query.pattern_count();
             parts.push(compiled);
         }

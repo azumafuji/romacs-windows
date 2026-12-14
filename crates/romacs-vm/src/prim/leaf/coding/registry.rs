@@ -1,6 +1,6 @@
 //! Registry bootstrap, aliases, lazy definitions and property access.
 use super::category::CATEGORIES;
-use super::{Fault, Kind, Leaf, Out, R, Value, num};
+use super::{Fault, Kind, Leaf, Out, R, Value};
 use crate::{HashSet, data, hash};
 
 const ROOT: &str = "#:vm2-coding-system-registry";
@@ -138,7 +138,7 @@ impl Leaf<'_> {
         if eol == Value::NIL {
             eol = self.coding_subsidiaries(name)?;
             for (i, suffix) in ["unix", "dos", "mac"].iter().enumerate() {
-                let child = self.vector_get(eol, num(i as i64))?;
+                let child = self.vector_get(eol, Value::expect_fixnum(i))?;
                 let aliases = self.cons(child, Value::NIL);
                 let kind = self.intern(suffix);
                 let spec = self.vector(&[attrs, aliases, kind]);
@@ -186,7 +186,7 @@ impl Leaf<'_> {
             ("open-network-stream", 3),
         ] {
             let operation = self.intern(operation);
-            self.put_symbol_property(operation, target_idx, num(index))?;
+            self.put_symbol_property(operation, target_idx, Value::expect_fixnum(index))?;
         }
         let list = self.list(&categories);
         let slot = self.vm.slot("coding-category-list");
@@ -199,10 +199,10 @@ impl Leaf<'_> {
     fn coding_seed_systems(&mut self, no_conversion: Value) -> R<()> {
         let mut args = [Value::NIL; 16];
         args[0] = no_conversion;
-        args[1] = num(61);
+        args[1] = Value::expect_fixnum(61);
         args[2] = self.intern("raw-text");
         args[4] = Value::TRUE;
-        args[9] = num(0);
+        args[9] = Value::expect_fixnum(0);
         args[10] = Value::TRUE;
         args[12] = self.intern("unix");
         let mut plist = Vec::new();
@@ -223,14 +223,14 @@ impl Leaf<'_> {
         args[11] = self.list(&plist);
         self.coding_define(&args[..13])?;
         args[0] = self.intern("undecided");
-        args[1] = num(45);
+        args[1] = Value::expect_fixnum(45);
         args[2] = args[0];
         let ascii = self.intern("ascii");
         args[3] = self.cons(ascii, Value::NIL);
         args[10] = Value::NIL;
         args[12] = Value::NIL;
-        args[13] = num(0);
-        args[14] = num(0);
+        args[13] = Value::expect_fixnum(0);
+        args[14] = Value::expect_fixnum(0);
         plist[1] = args[0];
         plist[3] = args[1];
         plist[5] = args[2];
@@ -255,8 +255,8 @@ impl Leaf<'_> {
         if coding == Value::NIL { return Ok(None); }
         let spec = self.coding_spec(coding).unwrap_or(Value::NIL);
         if spec == Value::NIL { return Ok(None); }
-        let attrs = self.vector_get(spec, num(0)).map_err(|_| "coding spec")?;
-        Ok(self.vector_get(attrs, num(2)).ok().and_then(Value::integer_value).and_then(|c| char::from_u32(c as u32)))
+        let attrs = self.vector_get(spec, Value::expect_fixnum(0)).map_err(|_| "coding spec")?;
+        Ok(self.vector_get(attrs, Value::expect_fixnum(2)).ok().and_then(Value::integer_value).and_then(|c| char::from_u32(c as u32)))
     }
 
     pub(crate) fn coding_p(&mut self, name: Value) -> Out {
@@ -299,11 +299,11 @@ impl Leaf<'_> {
             if spec == Value::NIL {
                 return Ok(Value::NIL);
             }
-            let eol = self.vector_get(spec, num(2))?;
+            let eol = self.vector_get(spec, Value::expect_fixnum(2))?;
             if self.kind(eol) == Kind::Vector {
                 return Ok(self.vector(&self.vector_values(eol)?));
             }
-            return Ok(num(if eol == self.intern("unix") {
+            return Ok(Value::expect_fixnum(if eol == self.intern("unix") {
                 0
             } else if eol == self.intern("dos") {
                 1
@@ -313,16 +313,16 @@ impl Leaf<'_> {
         }
         let spec = self.coding_required(name)?;
         if operation == 2 {
-            return self.vector_get(spec, num(1));
+            return self.vector_get(spec, Value::expect_fixnum(1));
         }
-        let attrs = self.vector_get(spec, num(0))?;
-        self.vector_get(attrs, num(if operation == 0 { 0 } else { 13 }))
+        let attrs = self.vector_get(spec, Value::expect_fixnum(0))?;
+        self.vector_get(attrs, Value::expect_fixnum(if operation == 0 { 0 } else { 13 }))
     }
 
     pub(crate) fn coding_alias(&mut self, alias: Value, name: Value) -> Out {
         self.check_symbol(alias)?;
         let spec = self.coding_required(name)?;
-        let mut aliases = self.vector_get(spec, num(1))?;
+        let mut aliases = self.vector_get(spec, Value::expect_fixnum(1))?;
         let mut seen = HashSet::default();
         loop {
             if !seen.insert(aliases.0) {
@@ -336,11 +336,11 @@ impl Leaf<'_> {
         }
         let new = self.cons(alias, Value::NIL);
         self.setcdr(aliases, new)?;
-        let eol = self.vector_get(spec, num(2))?;
+        let eol = self.vector_get(spec, Value::expect_fixnum(2))?;
         if self.kind(eol) == Kind::Vector {
             let children = self.coding_subsidiaries(alias)?;
             for i in 0..3 {
-                self.coding_alias(self.vector_get(children, num(i))?, self.vector_get(eol, num(i))?)?;
+                self.coding_alias(self.vector_get(children, Value::expect_fixnum(i))?, self.vector_get(eol, Value::expect_fixnum(i))?)?;
             }
         }
         self.coding_store(alias, spec)?;
@@ -349,7 +349,7 @@ impl Leaf<'_> {
 
     pub(super) fn coding_character(&self, value: Value, mnemonic: bool) -> Out {
         if mnemonic && matches!(self.kind(value), Kind::String | Kind::Bytes) {
-            return Ok(num(self.string_char_at(value, 0).map_or(0, |(c, _)| i64::from(c))));
+            return Ok(Value::expect_fixnum(self.string_char_at(value, 0).map_or(0, |(c, _)| i64::from(c))));
         }
         if value.integer_value().is_some_and(|n| (0..=0x3f_ff_ff).contains(&n)) {
             Ok(value)
@@ -359,7 +359,7 @@ impl Leaf<'_> {
     }
 
     pub(super) fn coding_default_char(&self, value: Value) -> Out {
-        if value == Value::NIL { Ok(num(32)) } else { self.coding_character(value, false) }
+        if value == Value::NIL { Ok(Value::expect_fixnum(32)) } else { self.coding_character(value, false) }
     }
 
     pub(super) fn coding_translation(&self, value: Value) -> R<()> {
@@ -372,7 +372,7 @@ impl Leaf<'_> {
 
     pub(crate) fn coding_put(&mut self, name: Value, prop: Value, mut value: Value) -> Out {
         let spec = self.coding_required(name)?;
-        let attrs = self.vector_get(spec, num(0))?;
+        let attrs = self.vector_get(spec, Value::expect_fixnum(0))?;
         let key_name = self.symbol_name(prop).unwrap_or_default();
         let key = if prop == self.intern(&key_name) { key_name.as_str() } else { "" };
         let index = match key {
@@ -396,11 +396,11 @@ impl Leaf<'_> {
             _ => None,
         };
         if let Some(index) = index {
-            self.vector_set(attrs, num(index), value)?;
+            self.vector_set(attrs, Value::expect_fixnum(index), value)?;
         }
-        let plist = self.vector_get(attrs, num(13))?;
+        let plist = self.vector_get(attrs, Value::expect_fixnum(13))?;
         let plist = self.coding_plist_put(plist, prop, value)?;
-        self.vector_set(attrs, num(13), plist)?;
+        self.vector_set(attrs, Value::expect_fixnum(13), plist)?;
         Ok(value)
     }
 }

@@ -1,5 +1,5 @@
 //! Accessible buffer text, character and byte positions, and line/column caches.
-use super::{Fault, Kind, Leaf, Out, R, Value, data, fixnum, ts};
+use super::{Fault, Kind, Leaf, Out, R, Value, data, ts};
 use crate::coordinates::{ByteOffset, CharOffset};
 use crate::treesit::{Linecol, owner::needs_multibyte};
 
@@ -98,7 +98,7 @@ impl Leaf<'_> {
     pub(super) fn ts_check_size(&mut self, buffer: Value) -> R<()> {
         let bytes = self.ts_buffer_text(buffer).map_or(0, |t| t.len_bytes());
         if bytes > u32::MAX as usize {
-            return Err(self.ts_message("treesit-buffer-too-large", "Buffer size cannot be larger than 4GB", &[fixnum(bytes as i64)]));
+            return Err(self.ts_message("treesit-buffer-too-large", "Buffer size cannot be larger than 4GB", &[Value::expect_fixnum(bytes)]));
         }
         Ok(())
     }
@@ -113,7 +113,7 @@ impl Leaf<'_> {
         let byte = self.ts_byte(buffer, pos)?;
         let text = self.ts_text(buffer)?;
         let linecol = ts::linecol_of_pos(text, byte, text.ts_linecols[1]);
-        Ok(self.cons(fixnum(linecol.line), fixnum(linecol.col)))
+        Ok(self.cons(Value::expect_fixnum(linecol.line), Value::expect_fixnum(linecol.col)))
     }
     pub(crate) fn ts_linecol_cache_set(&mut self, line: Value, col: Value, bytepos: Value) -> Out {
         let mut fields = [0; 3];
@@ -130,7 +130,7 @@ impl Leaf<'_> {
         let buffer = self.current_buffer()?;
         let cache = self.ts_linecols(buffer)[1];
         let keys = [self.intern(":line"), self.intern(":col"), self.intern(":bytepos")];
-        let plist = [keys[0], fixnum(cache.line), keys[1], fixnum(cache.col), keys[2], fixnum(cache.bytepos)];
+        let plist = [keys[0], Value::expect_fixnum(cache.line), keys[1], Value::expect_fixnum(cache.col), keys[2], Value::expect_fixnum(cache.bytepos)];
         Ok(self.list(&plist))
     }
 }

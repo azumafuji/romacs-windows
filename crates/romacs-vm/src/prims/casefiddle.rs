@@ -1,5 +1,4 @@
 use super::{Fault, Leaf, Next, Step, Value};
-use super::insdel::fixnum;
 use crate::prim::leaf::RegionCase;
 
 defsubr! { name = "upcase", gnu = "casefiddle.c:368", effect = Reads,
@@ -35,13 +34,13 @@ fn casify_region(cx: &mut Leaf<'_>, case: Value, beg: Value, end: Value, noncont
     if start == end { return word_done(cx, word, end); }
     let prepared = cx.prepare_change(start, end)?;
     if (prepared.before || cx.after_change_runs(false, false)?) && super::insdel::half_missing(cx)? {
-        return super::insdel::install_half(cx, casify_restart, vec![case, fixnum(start), fixnum(end), Value::NIL, word]);
+        return super::insdel::install_half(cx, casify_restart, vec![case, Value::expect_fixnum(start), Value::expect_fixnum(end), Value::NIL, word]);
     }
-    let saved = vec![fixnum(start), fixnum(end), case, Value::from_bool(prepared.inhibited), word];
+    let saved = vec![Value::expect_fixnum(start), Value::expect_fixnum(end), case, Value::from_bool(prepared.inhibited), word];
     if !prepared.before { return casify_edit(cx, Value::NIL, &saved); }
     let buffer = cx.current_buffer()?;
     let hooks = prepared.modification_hooks.iter().rev().fold(Value::NIL, |tail, &h| cx.cons(h, tail));
-    let args = vec![buffer, fixnum(start), fixnum(end), hooks, Value::from_bool(prepared.undoable)];
+    let args = vec![buffer, Value::expect_fixnum(start), Value::expect_fixnum(end), hooks, Value::from_bool(prepared.undoable)];
     Ok(Step::Call { f: cx.intern("romacs--before-change"), args, then: casify_edit, saved })
 }
 
@@ -65,8 +64,8 @@ fn casify_edit(cx: &mut Leaf<'_>, before: Value, saved: &[Value]) -> Next {
     let new_end = end + added;
     if !cx.after_change_runs(overlays != Value::NIL, false)? { return word_done(cx, word, new_end); }
     let buffer = cx.current_buffer()?;
-    let args = vec![buffer, fixnum(first), fixnum(last), fixnum(last - first - added), Value::NIL, Value::NIL, overlays];
-    Ok(Step::Call { f: cx.intern("romacs--after-change"), args, then: casified, saved: vec![word, fixnum(new_end)] })
+    let args = vec![buffer, Value::expect_fixnum(first), Value::expect_fixnum(last), Value::expect_fixnum(last - first - added), Value::NIL, Value::NIL, overlays];
+    Ok(Step::Call { f: cx.intern("romacs--after-change"), args, then: casified, saved: vec![word, Value::expect_fixnum(new_end)] })
 }
 
 fn casified(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
@@ -84,50 +83,50 @@ fn casify_word(cx: &mut Leaf<'_>, case: Value, count: Value) -> Next {
     let n = count.integer_value().ok_or_else(|| Fault::Wrong("fixnump", count))?;
     // scan_words calls the table's functions: as `forward-word' (word_motion.rs).
     if cx.word_boundary_functions()? {
-        let args = vec![fixnum(cx.point()?), count];
+        let args = vec![Value::expect_fixnum(cx.point()?), count];
         return Ok(Step::Call { f: cx.intern("romacs--scan-words"), args, then: word_scanned, saved: vec![case, count] });
     }
     let point = cx.point()?;
     let (farend, _) = cx.scan_words(n)?;
-    casify_region(cx, case, fixnum(point), fixnum(farend), Value::NIL, Value::TRUE)
+    casify_region(cx, case, Value::expect_fixnum(point), Value::expect_fixnum(farend), Value::NIL, Value::TRUE)
 }
 
 // casify_word after `romacs--scan-words': nil is the accessible text's edge.
 fn word_scanned(cx: &mut Leaf<'_>, farend: Value, saved: &[Value]) -> Next {
     let (point, begv, zv) = cx.point_extent()?;
     let edge = if saved[1].integer_value().is_some_and(|n| n <= 0) { begv } else { zv };
-    let farend = if farend == Value::NIL { fixnum(edge) } else { farend };
-    casify_region(cx, saved[0], fixnum(point), farend, Value::NIL, Value::TRUE)
+    let farend = if farend == Value::NIL { Value::expect_fixnum(edge) } else { farend };
+    casify_region(cx, saved[0], Value::expect_fixnum(point), farend, Value::NIL, Value::TRUE)
 }
 
 defsubr! { name = "upcase-region", gnu = "casefiddle.c:609", effect = Global,
 fn upcase_region(cx, beg: Value, end: Value; optional region_noncontiguous_p: Value) -> Next {
-    casify_region(cx, fixnum(0), beg, end, region_noncontiguous_p, Value::NIL)
+    casify_region(cx, Value::expect_fixnum(0), beg, end, region_noncontiguous_p, Value::NIL)
 }}
 
 defsubr! { name = "downcase-region", gnu = "casefiddle.c:621", effect = Global,
 fn downcase_region(cx, beg: Value, end: Value; optional region_noncontiguous_p: Value) -> Next {
-    casify_region(cx, fixnum(1), beg, end, region_noncontiguous_p, Value::NIL)
+    casify_region(cx, Value::expect_fixnum(1), beg, end, region_noncontiguous_p, Value::NIL)
 }}
 
 defsubr! { name = "capitalize-region", gnu = "casefiddle.c:632", effect = Global,
 fn capitalize_region(cx, beg: Value, end: Value; optional region_noncontiguous_p: Value) -> Next {
-    casify_region(cx, fixnum(2), beg, end, region_noncontiguous_p, Value::NIL)
+    casify_region(cx, Value::expect_fixnum(2), beg, end, region_noncontiguous_p, Value::NIL)
 }}
 
 defsubr! { name = "upcase-initials-region", gnu = "casefiddle.c:646", effect = Global,
 fn upcase_initials_region(cx, beg: Value, end: Value; optional region_noncontiguous_p: Value) -> Next {
-    casify_region(cx, fixnum(3), beg, end, region_noncontiguous_p, Value::NIL)
+    casify_region(cx, Value::expect_fixnum(3), beg, end, region_noncontiguous_p, Value::NIL)
 }}
 
 defsubr! { name = "upcase-word", gnu = "casefiddle.c:671", effect = Global,
-fn upcase_word(cx, arg: Value) -> Next { casify_word(cx, fixnum(0), arg) }}
+fn upcase_word(cx, arg: Value) -> Next { casify_word(cx, Value::expect_fixnum(0), arg) }}
 
 defsubr! { name = "downcase-word", gnu = "casefiddle.c:684", effect = Global,
-fn downcase_word(cx, arg: Value) -> Next { casify_word(cx, fixnum(1), arg) }}
+fn downcase_word(cx, arg: Value) -> Next { casify_word(cx, Value::expect_fixnum(1), arg) }}
 
 defsubr! { name = "capitalize-word", gnu = "casefiddle.c:696", effect = Global,
-fn capitalize_word(cx, arg: Value) -> Next { casify_word(cx, fixnum(2), arg) }}
+fn capitalize_word(cx, arg: Value) -> Next { casify_word(cx, Value::expect_fixnum(2), arg) }}
 
 #[cfg(test)]
 mod tests {

@@ -23,7 +23,7 @@ const STATE: usize = 3;
 const OWN: Value = Value::NIL;
 const IN_DEFAULT: Value = Value::TRUE;
 /// STATE of a whole function not yet called.
-fn whole() -> Value { super::insdel::fixnum(1) }
+fn whole() -> Value { Value::expect_fixnum(1) }
 
 /// The walk of HOOK's value (`run_hook_with_args`), None when it is void or
 /// nil.

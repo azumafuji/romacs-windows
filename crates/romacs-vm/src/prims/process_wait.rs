@@ -344,7 +344,7 @@ fn select(cx: &mut Leaf<'_>, wait: Wait) -> Faulty<Flow> {
         Select::Wait(fds, deadline) => {
             let mut saved = wait.save(cx)?;
             for &(fd, events) in &fds {
-                saved.extend([checked_fixnum(i64::from(fd))?, checked_fixnum(i64::from(events))?]);
+                saved.extend([checked_fixnum(fd)?, checked_fixnum(events)?]);
             }
             Ok(Flow::Step(Step::Park { wait: Box::new(super::process::select_wait(fds, deadline).selecting(held, just_this)), then: polled, saved }))
         }

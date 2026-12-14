@@ -1,5 +1,5 @@
 //! Query matches, predicate calls and fontification batches. Lisp values stay in the task.
-use super::{Fault, Leaf, Next, R, RefCell, Value, fixnum, native, ts};
+use super::{Fault, Leaf, Next, R, RefCell, Value, native, ts};
 use crate::coordinates::ByteOffset;
 
 /// One predicate's verdict on a match.
@@ -63,7 +63,7 @@ impl Leaf<'_> {
         };
         let values = &self.ts_task(task).values;
         let (name, node, spans) = (values[pair], values[pair + 1], values[CAPTURE_SPANS]);
-        let overriding = i64::try_from(setting).ok().and_then(|i| self.vector_get(spans, fixnum(i)).ok())
+        let overriding = i64::try_from(setting).ok().and_then(|i| self.vector_get(spans, Value::expect_fixnum(i)).ok())
             .and_then(|span| self.pair(span)).map_or(Value::NIL, |(_, o)| o);
         Some((name, node, overriding, start, end))
     }
@@ -130,7 +130,7 @@ impl Leaf<'_> {
                           flags: i64, fontify: Option<(ts::Fontify, Value)>) -> R<Next> {
         let mut names: Vec<Option<Value>> = Vec::new();
         let (fontify, overriding) = fontify.map_or((None, Value::NIL), |(f, o)| (Some(f), o));
-        let mut values = vec![n.parser, Value::NIL, overriding, fixnum(flags)];
+        let mut values = vec![n.parser, Value::NIL, overriding, Value::expect_fixnum(flags)];
         let mut matches = Vec::with_capacity(found.len());
         // The captures as Lisp: a query's, which writes nothing, stops anywhere.
         let mut steps = crate::quit::Steps::default();
@@ -241,7 +241,7 @@ impl Leaf<'_> {
     /// own error propagates unchanged.
     fn ts_predicate(&mut self, compiled: &ts::Compiled, predicate: &ts::Predicate, pairs: &[Value]) -> R<Verdict> {
         let args = predicate.args.as_slice();
-        let count = fixnum(args.len() as i64);
+        let count = Value::expect_fixnum(args.len());
         match predicate.name.as_slice() {
             b"eq?" => {
                 let [left, right] = args else {

@@ -1,7 +1,6 @@
 //! GNU fns.c base64 coding of strings and buffer regions (RFC 4648, with
 //! the URL variant).
 use super::{Fault, Leaf, Next, Step, Value};
-use super::insdel::fixnum;
 
 /// `MIME_LINE_LENGTH`: base64-encode-string breaks lines at 76 characters.
 const LINE_GROUPS: usize = 76 / 4;
@@ -251,7 +250,7 @@ fn position(v: Value) -> i64 { v.integer_value().expect("saved buffer position")
 /// With SIGNALS, an empty TEXT still gets its after-change, which `insert`
 /// skips: the decoder signals its insertion itself (fns.c:4391).
 fn replace_region(cx: &mut Leaf<'_>, from: i64, to: i64, text: Value, length: i64, signals: bool) -> Next {
-    let saved = vec![fixnum(from), fixnum(to), fixnum(cx.point_char()?), fixnum(length)];
+    let saved = vec![Value::expect_fixnum(from), Value::expect_fixnum(to), Value::expect_fixnum(cx.point_char()?), Value::expect_fixnum(length)];
     cx.goto_char_position(from)?;
     if length == 0 && signals && cx.after_change_runs(false, false)? {
         if super::insdel::half_missing(cx)? { return super::insdel::install_half(cx, signal_empty, saved); }
@@ -262,14 +261,14 @@ fn replace_region(cx: &mut Leaf<'_>, from: i64, to: i64, text: Value, length: i6
 }
 
 fn signal_empty(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
-    let args = vec![cx.current_buffer()?, saved[0], saved[0], fixnum(0)];
+    let args = vec![cx.current_buffer()?, saved[0], saved[0], Value::expect_fixnum(0)];
     Ok(Step::Call { f: cx.intern("romacs--after-change"), args, then: inserted, saved: saved.to_vec() })
 }
 
 fn inserted(_: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
     let (from, to, length) = (position(saved[0]), position(saved[1]), position(saved[3]));
     let delete = crate::prim::subr_named("delete-region").expect("delete-region subr");
-    Ok(Step::Call { f: delete, args: vec![fixnum(from + length), fixnum(to + length)], then: deleted, saved: saved.to_vec() })
+    Ok(Step::Call { f: delete, args: vec![Value::expect_fixnum(from + length), Value::expect_fixnum(to + length)], then: deleted, saved: saved.to_vec() })
 }
 
 /// Point outside the region is restored exactly, inside it goes to BEG.

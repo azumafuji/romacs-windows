@@ -70,7 +70,7 @@ fn kill_buffer(cx; optional arg: Value) -> Next {
     }
     let inhibit = cx.buffer_state(buffer).unwrap().inhibit_buffer_hooks;
     let mut saved = vec![Value::NIL; K_WIDTH];
-    saved[K_PHASE] = fixnum(QUERY);
+    saved[K_PHASE] = Value::expect_fixnum(QUERY);
     saved[K_BUFFER] = buffer;
     saved[K_INHIBIT] = Value::from_bool(inhibit);
     saved[K_PREVIOUS] = cx.current_buffer()?;
@@ -112,8 +112,6 @@ const UNLOCK: i64 = 11;
 const PROCESSES: i64 = 12;
 const FINISH: i64 = 13;
 
-fn fixnum(n: i64) -> Value { Value::integer(n).expect("a phase") }
-
 /// A Lisp call of the hooks' part, PREVIOUS held across it first.
 fn hooks_call(cx: &mut Leaf<'_>, mut saved: Vec<Value>, phase: i64, f: Value, args: Vec<Value>) -> Next {
     if saved[K_HELD] == Value::NIL {
@@ -123,12 +121,12 @@ fn hooks_call(cx: &mut Leaf<'_>, mut saved: Vec<Value>, phase: i64, f: Value, ar
         cx.make_current(buffer);
         saved[K_HELD] = Value::TRUE;
     }
-    saved[K_PHASE] = fixnum(phase);
+    saved[K_PHASE] = Value::expect_fixnum(phase);
     Ok(Step::Call { f, args, then: kill_called, saved })
 }
 
 fn call(mut saved: Vec<Value>, phase: i64, f: Value, args: Vec<Value>) -> Next {
-    saved[K_PHASE] = fixnum(phase);
+    saved[K_PHASE] = Value::expect_fixnum(phase);
     Ok(Step::Call { f, args, then: kill_called, saved })
 }
 
@@ -306,7 +304,7 @@ fn kill_called(cx: &mut Leaf<'_>, value: Value, saved: &[Value]) -> Next {
         QUERYING => {
             if value == Value::NIL {
                 saved[K_ALLOW] = Value::NIL;
-                saved[K_PHASE] = fixnum(RESTORE);
+                saved[K_PHASE] = Value::expect_fixnum(RESTORE);
             } else {
                 hook_walk::past(cx, &mut saved[K_WALK..]);
             }
@@ -314,7 +312,7 @@ fn kill_called(cx: &mut Leaf<'_>, value: Value, saved: &[Value]) -> Next {
         SAVE => {
             saved[K_ALLOW] = Value::from_bool(value != Value::NIL);
             if cx.lifecycle_live_p(buffer) { cx.make_current(buffer); }
-            saved[K_PHASE] = fixnum(HOOK);
+            saved[K_PHASE] = Value::expect_fixnum(HOOK);
         }
         HOOKING => hook_walk::past(cx, &mut saved[K_WALK..]),
         INDIRECTS => {
@@ -331,15 +329,15 @@ fn kill_called(cx: &mut Leaf<'_>, value: Value, saved: &[Value]) -> Next {
         }
         CURRENT => {
             if value != Value::NIL { chosen(cx, &mut saved, value); }
-            saved[K_PHASE] = fixnum(MINI);
+            saved[K_PHASE] = Value::expect_fixnum(MINI);
         }
         MINI => {
             if value == buffer { return Ok(Step::Done(Value::NIL)); }
-            saved[K_PHASE] = fixnum(UNLOCK);
+            saved[K_PHASE] = Value::expect_fixnum(UNLOCK);
         }
-        WINDOWS => saved[K_PHASE] = fixnum(CURRENT),
-        UNLOCK => saved[K_PHASE] = fixnum(PROCESSES),
-        _ => saved[K_PHASE] = fixnum(FINISH),
+        WINDOWS => saved[K_PHASE] = Value::expect_fixnum(CURRENT),
+        UNLOCK => saved[K_PHASE] = Value::expect_fixnum(PROCESSES),
+        _ => saved[K_PHASE] = Value::expect_fixnum(FINISH),
     }
     kill_run(cx, saved)
 }

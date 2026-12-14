@@ -2,7 +2,6 @@
 //! first character to change to END, then the rewrite after its hooks,
 //! rescanned as GNU restarts, and one after-change over what changed.
 use super::{Leaf, Next, Step, Value};
-use super::insdel::fixnum;
 
 // Registers between the steps:
 //   [START, END, FROMCHAR, TOCHAR, NOUNDO, POS, STOP, INHIBITED]
@@ -17,13 +16,13 @@ fn subst_char_in_region(cx, start: Value, end: Value, fromchar: Value, tochar: V
     if (prepared.before || cx.after_change_runs(false, false)?) && super::insdel::half_missing(cx)? {
         return super::insdel::install_half(cx, restart, vec![start, end, fromchar, tochar, noundo]);
     }
-    let saved = vec![start, end, fromchar, tochar, noundo, fixnum(pos), fixnum(stop), Value::from_bool(prepared.inhibited)];
+    let saved = vec![start, end, fromchar, tochar, noundo, Value::expect_fixnum(pos), Value::expect_fixnum(stop), Value::from_bool(prepared.inhibited)];
     if !prepared.before { return substitute(cx, Value::NIL, &saved); }
     let buffer = cx.current_buffer()?;
     let hooks = prepared.modification_hooks.iter().rev().fold(Value::NIL, |tail, &h| cx.cons(h, tail));
     // NOUNDO turns undo off around the change: no undo-auto call.
     let undoable = Value::from_bool(prepared.undoable && noundo == Value::NIL);
-    let args = vec![buffer, fixnum(pos), fixnum(stop), hooks, undoable];
+    let args = vec![buffer, Value::expect_fixnum(pos), Value::expect_fixnum(stop), hooks, undoable];
     Ok(Step::Call { f: cx.intern("romacs--before-change"), args, then: substitute, saved })
 }}
 
@@ -45,7 +44,7 @@ fn substitute(cx: &mut Leaf<'_>, before: Value, saved: &[Value]) -> Next {
     let last = last + 1;
     if !cx.after_change_runs(overlays != Value::NIL, false)? { return Ok(Step::Done(Value::NIL)); }
     let buffer = cx.current_buffer()?;
-    let args = vec![buffer, fixnum(changed), fixnum(last), fixnum(last - changed), Value::NIL, Value::NIL, overlays];
+    let args = vec![buffer, Value::expect_fixnum(changed), Value::expect_fixnum(last), Value::expect_fixnum(last - changed), Value::NIL, Value::NIL, overlays];
     Ok(Step::Call { f: cx.intern("romacs--after-change"), args, then: substituted, saved: vec![] })
 }
 
@@ -68,7 +67,7 @@ mod tests {
         vm.enter_busy();
         let end = vm.eval_source_raw("(progn (insert (make-string 50000 ?a)) (set-buffer-modified-p nil) (setq buffer-undo-list t deactivate-mark nil) (point-max))").unwrap();
         let character = |c: char| Value::integer(c as i64).unwrap();
-        let saved = [fixnum(1), end, character('a'), character('b'), Value::NIL, fixnum(1), end, Value::NIL];
+        let saved = [Value::expect_fixnum(1), end, character('a'), character('b'), Value::NIL, Value::expect_fixnum(1), end, Value::NIL];
         assert!(signal.interrupt(), "a busy evaluator takes the press");
         assert!(substitute(&mut Leaf::new(&mut vm), Value::NIL, &saved).is_err(), "no quit in the rescan");
         vm.mutator.propagated_escape = None;

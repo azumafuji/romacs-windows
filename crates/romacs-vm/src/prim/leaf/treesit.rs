@@ -27,9 +27,6 @@ pub(crate) enum Next {
     Call { f: Value, args: Vec<Value>, task: Value },
 }
 
-fn fixnum(n: i64) -> Value {
-    Value::integer(n).expect("fixnum")
-}
 /// GNU's C `ptrdiff_t -> uint32_t` offset conversion (treesit.c:3406, 3445):
 /// negative offsets before `visible_beg` wrap modulo 2^32 rather than clamping to 0.
 #[expect(clippy::cast_possible_truncation, reason = "matches GNU C ptrdiff_t-to-uint32_t wrap in treesit.c")]

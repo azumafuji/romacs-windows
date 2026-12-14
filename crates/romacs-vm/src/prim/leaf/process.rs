@@ -16,10 +16,6 @@ type SelectSet = (Vec<(RawFd, i16)>, Vec<(Value, Wake)>);
 /// `Vprocess_alist`: ((NAME . PROCESS) ...), newest first.
 const ALIST: &str = crate::subprocess::PROCESS_ALIST;
 
-fn fixnum(n: i64) -> Value {
-    Value::integer(n).expect("process integer is a fixnum")
-}
-
 impl Leaf<'_> {
     fn process_if(&self, v: Value) -> Option<&Process> {
         match self.vm.object_if(v) {
@@ -197,14 +193,14 @@ impl Leaf<'_> {
     fn status_convert(&mut self, w: i32) -> Value {
         if libc::WIFSTOPPED(w) {
             let stop = self.sym("stop");
-            self.list(&[stop, fixnum(libc::WSTOPSIG(w).into())])
+            self.list(&[stop, Value::expect_fixnum(libc::WSTOPSIG(w))])
         } else if libc::WIFEXITED(w) {
             let exit = self.sym("exit");
-            self.list(&[exit, fixnum(libc::WEXITSTATUS(w).into())])
+            self.list(&[exit, Value::expect_fixnum(libc::WEXITSTATUS(w))])
         } else if libc::WIFSIGNALED(w) {
             let signal = self.sym("signal");
             let core = if libc::WCOREDUMP(w) { Value::TRUE } else { Value::NIL };
-            let tail = self.cons(fixnum(libc::WTERMSIG(w).into()), core);
+            let tail = self.cons(Value::expect_fixnum(libc::WTERMSIG(w)), core);
             self.cons(signal, tail)
         } else {
             self.sym("run")
@@ -219,7 +215,7 @@ impl Leaf<'_> {
             l = head;
         }
         match self.pair(l) {
-            None => (l, fixnum(0), false),
+            None => (l, Value::expect_fixnum(0), false),
             Some((symbol, tail)) => {
                 let (code, rest) = self.pair(tail).unwrap_or((Value::NIL, Value::NIL));
                 (symbol, code, rest != Value::NIL)
@@ -287,19 +283,19 @@ impl Leaf<'_> {
         let status = self.process(proc)?.get(Slot::Status);
         Ok(match self.pair(status) {
             Some((_, tail)) => self.pair(tail).map_or(Value::NIL, |(code, _)| code),
-            None => fixnum(0),
+            None => Value::expect_fixnum(0),
         })
     }
     pub(crate) fn process_numeric(&mut self, proc: Value, field: &str) -> Out {
         let p = self.process(proc)?;
         Ok(match field {
-            "pid" => if p.pid != 0 { fixnum(p.pid) } else { Value::NIL },
+            "pid" => if p.pid != 0 { Value::expect_fixnum(p.pid) } else { Value::NIL },
             "kill-without-query" => if p.kill_without_query { Value::TRUE } else { Value::NIL },
             "inherit-coding" => if p.inherit_coding { Value::TRUE } else { Value::NIL },
             "pty-in" => if p.pty_in { Value::TRUE } else { Value::NIL },
             "pty-out" => if p.pty_out { Value::TRUE } else { Value::NIL },
             "alive" => if p.alive { Value::TRUE } else { Value::NIL },
-            "nbytes-read" => fixnum(p.nbytes_read.cast_signed()),
+            "nbytes-read" => Value::expect_fixnum(p.nbytes_read.cast_signed()),
             "infd" => if self.process_infd(proc) { Value::TRUE } else { Value::NIL },
             "outfd" => if self.channel(proc).is_some_and(|c| c.outfd.is_some()) { Value::TRUE } else { Value::NIL },
             "raw-status-new" => if p.raw_status.is_some() { Value::TRUE } else { Value::NIL },
@@ -601,7 +597,7 @@ impl Leaf<'_> {
         let remote = remote.map_or(Value::NIL, |a| self.address_lisp(&a));
         let local = local.map_or(Value::NIL, |a| self.address_lisp(&a));
         let connect = self.sym("connect");
-        Some(self.list(&[connect, proc, fixnum(errno.into()), remote, local]))
+        Some(self.list(&[connect, proc, Value::expect_fixnum(errno), remote, local]))
     }
 
     /// `read_process_output`'s read and decode: (NBYTES . TEXT), NBYTES < 0
@@ -617,8 +613,8 @@ impl Leaf<'_> {
     /// before or after: the carryover, then at most READMAX bytes read.
     fn process_read_into(&mut self, proc: Value, buf: &mut Vec<u8>) -> Out {
         let readmax = self.process(proc)?.readmax;
-        let Some(channel) = self.channel_mut(proc) else { return Ok(self.cons(fixnum(-1), fixnum(libc::EBADF.into()))) };
-        let Some(fd) = channel.infd.as_ref().map(|f| f.as_fd()) else { return Ok(self.cons(fixnum(-1), fixnum(libc::EBADF.into()))) };
+        let Some(channel) = self.channel_mut(proc) else { return Ok(self.cons(Value::expect_fixnum(-1), Value::expect_fixnum(libc::EBADF))) };
+        let Some(fd) = channel.infd.as_ref().map(|f| f.as_fd()) else { return Ok(self.cons(Value::expect_fixnum(-1), Value::expect_fixnum(libc::EBADF))) };
         let carried = channel.carryover.len();
         if buf.len() < carried + readmax {
             buf.resize(carried + readmax, 0);
@@ -633,7 +629,7 @@ impl Leaf<'_> {
             Ok(n) => n,
             Err(error) => {
                 let errno = error.raw_os_error().unwrap_or(libc::EIO);
-                return Ok(self.cons(fixnum(-1), fixnum(errno.into())));
+                return Ok(self.cons(Value::expect_fixnum(-1), Value::expect_fixnum(errno)));
             }
         };
         if self.channel(proc).is_some_and(|c| c.framer.is_some()) {
@@ -643,14 +639,14 @@ impl Leaf<'_> {
         channel.carryover.clear();
         if nbytes == 0 {
             if channel.last_block {
-                return Ok(self.cons(fixnum(0), Value::NIL));
+                return Ok(self.cons(Value::expect_fixnum(0), Value::NIL));
             }
             channel.last_block = true;
         }
         let last = channel.last_block;
         self.process_mut(proc).nbytes_read += nbytes as u64;
         let text = self.process_decode(proc, &buf[..carried + nbytes], last)?;
-        Ok(self.cons(fixnum((nbytes + carried) as i64), text))
+        Ok(self.cons(Value::expect_fixnum(nbytes + carried), text))
     }
     /// `decode_coding_c_string` into a string with PROC's decoding coding
     /// system, holding as carryover unless LAST an incomplete UTF-8 tail or
@@ -731,15 +727,15 @@ impl Leaf<'_> {
     /// Whether CODING decodes UTF-8 (or detects it, for `undecided`).
     fn coding_utf8_family(&mut self, coding: Value) -> Result<bool> {
         let spec = self.coding_spec_checked(coding)?;
-        let attrs = self.vector_get(spec, fixnum(0))?;
-        let kind = self.vector_get(attrs, fixnum(3))?;
+        let attrs = self.vector_get(spec, Value::expect_fixnum(0))?;
+        let kind = self.vector_get(attrs, Value::expect_fixnum(3))?;
         Ok(kind == self.intern("undecided") || kind == self.intern("utf-8"))
     }
     /// Whether CODING's end of line is DOS (not undetermined: GNU detects
     /// that from what has arrived).
     fn coding_eol_dos(&mut self, coding: Value) -> Result<bool> {
         let spec = self.coding_spec_checked(coding)?;
-        let eol = self.vector_get(spec, fixnum(2))?;
+        let eol = self.vector_get(spec, Value::expect_fixnum(2))?;
         Ok(eol == self.intern("dos"))
     }
     /// `decode_coding_c_string` of BYTES with CODING (nil: no-conversion),
@@ -751,9 +747,9 @@ impl Leaf<'_> {
     fn decode_output_stream(&mut self, bytes: &[u8], coding: Value, state: sp::StreamDecodeState, last: bool) -> Result<(Value, coding_safe::StreamPass)> {
         let coding = if coding == Value::NIL { self.sym("no-conversion") } else { coding };
         let spec = self.coding_spec_checked(coding)?;
-        let attrs = self.vector_get(spec, fixnum(0))?;
-        let kind = self.vector_get(attrs, fixnum(3))?;
-        let eol = self.vector_get(spec, fixnum(2))?;
+        let attrs = self.vector_get(spec, Value::expect_fixnum(0))?;
+        let kind = self.vector_get(attrs, Value::expect_fixnum(3))?;
+        let eol = self.vector_get(spec, Value::expect_fixnum(2))?;
         let last_used = self.intern("last-coding-system-used");
         let name = if kind == self.intern("undecided") {
             if bytes.is_ascii() && !bytes.contains(&b'\r') {
@@ -795,7 +791,7 @@ impl Leaf<'_> {
             self.deactivate_process(proc);
             if self.process(proc)?.get(Slot::Status) == run {
                 let exit = self.sym("exit");
-                let status = self.list(&[exit, fixnum(0)]);
+                let status = self.list(&[exit, Value::expect_fixnum(0)]);
                 self.process_mut(proc).set(Slot::Status, status);
             }
         } else {
@@ -804,7 +800,7 @@ impl Leaf<'_> {
             self.update_status(proc);
             if self.process(proc)?.get(Slot::Status) == run {
                 let exit = self.sym("exit");
-                let status = self.list(&[exit, fixnum(256)]);
+                let status = self.list(&[exit, Value::expect_fixnum(256)]);
                 self.process_mut(proc).set(Slot::Status, status);
             }
         }
@@ -1087,7 +1083,7 @@ impl Leaf<'_> {
         self.signal_target(proc)?;
         let pid = self.process(proc)?.pid as i32;
         let gid = self.channel(proc).and_then(|c| c.infd.as_ref()).and_then(|fd| sp::tty_pgrp(fd.as_fd())).unwrap_or(-1);
-        Ok(if gid == pid { Value::NIL } else if gid != -1 { fixnum(gid.into()) } else { Value::TRUE })
+        Ok(if gid == pid { Value::NIL } else if gid != -1 { Value::expect_fixnum(gid) } else { Value::TRUE })
     }
     /// delete-process's kill of a real process.
     pub(crate) fn process_kill_for_delete(&mut self, proc: Value) -> Result<bool> {
@@ -1105,7 +1101,7 @@ impl Leaf<'_> {
         let symbol = self.pair(status).map_or(status, |(head, _)| head);
         if symbol != self.intern("signal") && symbol != self.intern("exit") {
             let signal = self.sym("signal");
-            let status = self.list(&[signal, fixnum(libc::SIGKILL.into())]);
+            let status = self.list(&[signal, Value::expect_fixnum(libc::SIGKILL)]);
             self.process_mut(proc).set(Slot::Status, status);
         }
         self.process_tick(proc);
@@ -1153,7 +1149,7 @@ impl Leaf<'_> {
                                 connecting: nowait.then_some(rest), ..Channel::default() };
         self.attach_channel(proc, channel);
         let port = match local {
-            Some(sp::Address::V4(_, port) | sp::Address::V6(_, port)) => fixnum(port.into()),
+            Some(sp::Address::V4(_, port) | sp::Address::V6(_, port)) => Value::expect_fixnum(port),
             _ => Value::NIL,
         };
         let local = local.map_or(Value::NIL, |a| self.address_lisp(&a));
@@ -1232,11 +1228,11 @@ impl Leaf<'_> {
     /// socket's path as a unibyte string.
     fn address_lisp(&mut self, address: &sp::Address) -> Value {
         let (mut items, port): (Vec<Value>, u16) = match address {
-            sp::Address::V4(octets, port) => (octets.iter().map(|&b| fixnum(b.into())).collect(), *port),
-            sp::Address::V6(segments, port) => (segments.iter().map(|&s| fixnum(s.into())).collect(), *port),
+            sp::Address::V4(octets, port) => (octets.iter().map(|&b| Value::expect_fixnum(b)).collect(), *port),
+            sp::Address::V6(segments, port) => (segments.iter().map(|&s| Value::expect_fixnum(s)).collect(), *port),
             sp::Address::Local(path) => return self.make_string(path.clone(), false),
         };
-        items.push(fixnum(port.into()));
+        items.push(Value::expect_fixnum(port));
         self.vector(&items)
     }
     /// `server_accept_connection`'s accept: nil when it would block,
@@ -1251,7 +1247,7 @@ impl Leaf<'_> {
             Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => return Ok(Value::NIL),
             Err(error) => {
                 let error_symbol = self.sym("error");
-                return Ok(self.cons(error_symbol, fixnum(error.raw_os_error().unwrap_or(0).into())));
+                return Ok(self.cons(error_symbol, Value::expect_fixnum(error.raw_os_error().unwrap_or(0))));
             }
         };
         sp::set_nonblocking(fd.as_fd()).map_err(|e| self.file_errno("Setting socket", &e))?;
@@ -1263,18 +1259,18 @@ impl Leaf<'_> {
         let (host, service, suffix) = match &remote {
             Some(sp::Address::V4(octets, port)) => {
                 let host = octets.iter().map(u8::to_string).collect::<Vec<_>>().join(".");
-                (self.string(&host), fixnum((*port).into()), format!(" <{host}:{port}>"))
+                (self.string(&host), Value::expect_fixnum(*port), format!(" <{host}:{port}>"))
             }
             Some(sp::Address::V6(segments, port)) => {
                 let host = segments.iter().map(|s| format!("{s:x}")).collect::<Vec<_>>().join(":");
-                (self.string(&host), fixnum((*port).into()), format!(" <[{host}]:{port}>"))
+                (self.string(&host), Value::expect_fixnum(*port), format!(" <[{host}]:{port}>"))
             }
             _ => (Value::TRUE, Value::NIL, format!(" <{}>", self.vm.subprocesses.connect_counter)),
         };
         let remote = remote.map_or(Value::NIL, |a| self.address_lisp(&a));
         let local = local.map_or(Value::NIL, |a| self.address_lisp(&a));
         let suffix = self.string(&suffix);
-        Ok(self.list(&[fixnum(serial.cast_signed()), host, service, remote, local, suffix]))
+        Ok(self.list(&[Value::expect_fixnum(serial.cast_signed()), host, service, remote, local, suffix]))
     }
     /// Give PROC the accepted channel CONNECTION.
     pub(crate) fn process_attach(&mut self, proc: Value, connection: i64) -> Out {

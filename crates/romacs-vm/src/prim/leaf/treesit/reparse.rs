@@ -1,5 +1,5 @@
 //! Early and background trees, lazy parsing and the guard across Lisp notifiers.
-use super::{Fault, Leaf, Out, R, RefCell, Value, data, fixnum, native, ts};
+use super::{Fault, Leaf, Out, R, RefCell, Value, data, native, ts};
 use std::rc::Rc;
 
 impl Leaf<'_> {
@@ -275,13 +275,13 @@ impl Leaf<'_> {
         let Some(changed) = changed else {
             let region = self.ts_region(buffer)?;
             let (begv, zv) = (self.ts_char(buffer, region.begv_byte)?, self.ts_char(buffer, region.zv_byte)?);
-            let whole = self.cons(fixnum(begv), fixnum(zv));
+            let whole = self.cons(Value::expect_fixnum(begv), Value::expect_fixnum(zv));
             return Ok(self.cons(whole, Value::NIL));
         };
         let mut pairs = Vec::with_capacity(changed.len());
         for (b, e) in changed {
             let (b, e) = (self.ts_char(buffer, visible_beg + i64::from(b))?, self.ts_char(buffer, visible_beg + i64::from(e))?);
-            pairs.push(self.cons(fixnum(b), fixnum(e)));
+            pairs.push(self.cons(Value::expect_fixnum(b), Value::expect_fixnum(e)));
         }
         Ok(self.list(&pairs))
     }

@@ -5,7 +5,7 @@ use super::category::{
     CATEGORY_SYSTEMS, CATEGORY_UNDECIDED, CATEGORY_UTF_8_AUTO, CATEGORY_UTF_8_NOSIG, CATEGORY_UTF_8_SIG,
     CATEGORY_UTF_16_AUTO, CATEGORY_UTF_16_BE, CATEGORY_UTF_16_BE_NOSIG, CATEGORY_UTF_16_LE, CATEGORY_UTF_16_LE_NOSIG,
 };
-use super::{Fault, Kind, Leaf, Out, R, Value, num};
+use super::{Fault, Kind, Leaf, Out, R, Value};
 
 mod ccl;
 mod iso;
@@ -23,7 +23,7 @@ impl Leaf<'_> {
         if args.len() < min {
             let symbol = self.intern("define-coding-system-internal");
             let condition = self.intern("wrong-number-of-arguments");
-            let data = self.cons(symbol, num(args.len() as i64));
+            let data = self.cons(symbol, Value::expect_fixnum(args.len()));
             Err(Fault::Signal(condition, data))
         } else {
             Ok(())
@@ -125,7 +125,7 @@ impl Leaf<'_> {
     }
 
     fn charset_id_list(&mut self, ids: &[usize]) -> Value {
-        let values: Vec<_> = ids.iter().map(|&id| num(id as i64)).collect();
+        let values: Vec<_> = ids.iter().map(|&id| Value::expect_fixnum(id)).collect();
         self.list(&values)
     }
 
@@ -160,7 +160,7 @@ impl Leaf<'_> {
             }
             let start = (r.dimension as usize - 1) * 2;
             for byte in r.space[start]..=r.space[start + 1] {
-                valid[byte as usize].push(num(id as i64));
+                valid[byte as usize].push(Value::expect_fixnum(id));
             }
         }
         let mut values = Vec::with_capacity(256);
@@ -240,7 +240,7 @@ impl Leaf<'_> {
     }
 
     fn publish_definition(&mut self, name: Value, eol: Value, mut attrs: Attributes, category: usize) -> Out {
-        let category_id = num(category as i64);
+        let category_id = Value::expect_fixnum(category);
         attrs[14] = category_id;
         let cat = self.intern(&format!("coding-category-{}", CATEGORIES[category]));
         let prop = self.intern(":category");

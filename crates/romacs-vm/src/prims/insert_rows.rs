@@ -1,14 +1,13 @@
 //! `romacs-insert-rows': a table's rows inserted as one change, their
 //! properties as runs made with the text (Properties::graft);
 //! `romacs-match-rows': those a filter keeps.
-use super::insdel::{fixnum, found_overlays, half_missing, install_half};
+use super::insdel::{found_overlays, half_missing, install_half};
 use super::{Fault, Leaf, Next, Step, Value};
 
 // Registers across the change's Lisp:
 //   [ROWS, COLUMNS, PROPERTIES, START, COUNT, ELLIPSIS, BEFORE, OPOINT, INHIBITED, OVERLAYS]
 const BEFORE: usize = 6;
 const OPOINT: usize = 7;
-
 
 // Insert ROWS, a sequence of rows, each a vector or a list, at point as
 // lines, as one change.
@@ -46,12 +45,12 @@ defsubr! { name = "romacs-insert-rows", gnu = "romacs:list", effect = Global,
 #[expect(clippy::too_many_arguments, reason = "a fixed-arity primitive: its parameters are its Lisp arguments")]
 fn romacs_insert_rows(cx, rows: Value, columns: Value; optional properties: Value, start: Value, count: Value, ellipsis: Value, before: Value) -> Next {
     let natural = |v: Value, other: i64| match v.integer_value() {
-        Some(n) if n >= 0 => Ok(fixnum(n)),
-        None if v == Value::NIL => Ok(fixnum(other)),
+        Some(n) if n >= 0 => Ok(Value::expect_fixnum(n)),
+        None if v == Value::NIL => Ok(Value::expect_fixnum(other)),
         _ => Err(Fault::Wrong("natnump", v)),
     };
     let saved = vec![rows, columns, properties, natural(start, 0)?, natural(count, Value::MAX_FIXNUM)?, ellipsis, before, Value::NIL, Value::NIL, Value::NIL];
-    if !cx.takes_prepared()? { return Ok(Step::Done(fixnum(0))); }
+    if !cx.takes_prepared()? { return Ok(Step::Done(Value::expect_fixnum(0))); }
     insert_rows(cx, saved)
 }}
 
@@ -63,7 +62,7 @@ fn printed(cx: &mut Leaf<'_>, saved: &[Value]) -> std::result::Result<Option<cra
 }
 
 fn insert_rows(cx: &mut Leaf<'_>, mut saved: Vec<Value>) -> Next {
-    let none = Ok(Step::Done(fixnum(0)));
+    let none = Ok(Step::Done(Value::expect_fixnum(0)));
     let Some(rows) = printed(cx, &saved)?.filter(|rows| rows.rows() > 0) else { return none };
     let point = cx.point_char()?;
     let prepared = cx.prepare_change(point, point)?;
@@ -71,12 +70,12 @@ fn insert_rows(cx: &mut Leaf<'_>, mut saved: Vec<Value>) -> Next {
     if (prepared.before || cx.after_change_runs(false, false)?) && half_missing(cx)? {
         return install_half(cx, installed, saved);
     }
-    saved[OPOINT] = fixnum(point);
+    saved[OPOINT] = Value::expect_fixnum(point);
     saved[OPOINT + 1] = Value::from_bool(prepared.inhibited);
     if !prepared.before { return edit(cx, saved, rows); }
     // Its Lisp may change the rows: what was printed is dropped.
     let buffer = cx.current_buffer()?;
-    let args = vec![buffer, fixnum(point), fixnum(point), Value::NIL, Value::from_bool(prepared.undoable)];
+    let args = vec![buffer, Value::expect_fixnum(point), Value::expect_fixnum(point), Value::NIL, Value::from_bool(prepared.undoable)];
     Ok(Step::Call { f: cx.intern("romacs--before-change"), args, then: hooked, saved })
 }
 
@@ -91,19 +90,19 @@ fn hooked(cx: &mut Leaf<'_>, before: Value, saved: &[Value]) -> Next {
     saved[OPOINT + 2] = found_overlays(cx, before);
     match printed(cx, &saved)?.filter(|rows| rows.rows() > 0) {
         Some(rows) if cx.takes_prepared()? => edit(cx, saved, rows),
-        _ => Ok(Step::Done(fixnum(0))),
+        _ => Ok(Step::Done(Value::expect_fixnum(0))),
     }
 }
 
 /// The insertion of ROWS, then its after hooks when any run.
 fn edit(cx: &mut Leaf<'_>, saved: Vec<Value>, rows: crate::prim::leaf::PrintedRows) -> Next {
     cx.change_deactivates_mark(saved[OPOINT + 1] != Value::NIL)?;
-    let count = fixnum(rows.rows() as i64);
+    let count = Value::expect_fixnum(rows.rows());
     cx.insert_printed(rows, saved[BEFORE] != Value::NIL)?;
     let overlays = saved[OPOINT + 2];
     if !cx.after_change_runs(overlays != Value::NIL, false)? { return Ok(Step::Done(count)); }
     let (buffer, point) = (cx.current_buffer()?, cx.point_char()?);
-    let args = vec![buffer, saved[OPOINT], fixnum(point), fixnum(0), Value::NIL, Value::NIL, overlays];
+    let args = vec![buffer, saved[OPOINT], Value::expect_fixnum(point), Value::expect_fixnum(0), Value::NIL, Value::NIL, overlays];
     Ok(Step::Call { f: cx.intern("romacs--after-change"), args, then: done, saved: vec![count] })
 }
 

@@ -1,6 +1,6 @@
 //! CCL program validation and the set of byte ranges those programs accept.
 use super::super::category::CATEGORY_CCL;
-use super::{Attributes, Fault, Kind, Leaf, R, Value, num};
+use super::{Attributes, Fault, Kind, Leaf, R, Value};
 use crate::HashSet;
 
 impl Leaf<'_> {
@@ -86,5 +86,5 @@ fn ccl_byte(value: Value, from: u8) -> R<u8> {
     u8::try_from(n)
         .ok()
         .filter(|&byte| byte >= from)
-        .ok_or_else(|| Fault::Range3(value, num(i64::from(from)), num(255)))
+        .ok_or_else(|| Fault::Range3(value, Value::expect_fixnum(from), Value::expect_fixnum(255)))
 }

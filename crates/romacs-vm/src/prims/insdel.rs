@@ -39,10 +39,9 @@ const ARGS: usize = 5;
 pub(crate) fn found_overlays(cx: &Leaf<'_>, before: Value) -> Value {
     cx.pair(before).map_or(Value::NIL, |(_, overlays)| overlays)
 }
-pub(super) fn fixnum(n: i64) -> Value { Value::integer(n).expect("buffer position") }
 
 fn insert_family(cx: &mut Leaf<'_>, kind: i64, args: &[Value]) -> Next {
-    let mut saved = cx.step_vec(&[fixnum(kind), fixnum(0), Value::NIL, Value::NIL, Value::NIL]);
+    let mut saved = cx.step_vec(&[Value::expect_fixnum(kind), Value::expect_fixnum(0), Value::NIL, Value::NIL, Value::NIL]);
     saved.extend_from_slice(args);
     insert_from(cx, saved)
 }
@@ -61,20 +60,20 @@ fn insert_from(cx: &mut Leaf<'_>, mut saved: Vec<Value>) -> Next {
         // op puts it: before markers or not, with no bracket.
         let kind = saved[0].integer_value().unwrap_or(0);
         if kind & !2 == 0 && cx.quiet_insert_value(arg, kind & 2 != 0)? {
-            saved[1] = fixnum(next as i64 + 1);
+            saved[1] = Value::expect_fixnum(next + 1);
             continue;
         }
         let character = arg.integer_value().is_some_and(|c| (0..=i64::from(crate::lstring::MAX_CHAR)).contains(&c));
         if !character {
             match cx.string_chars(arg) {
-                Some(0) => { saved[1] = fixnum(next as i64 + 1); continue; }
+                Some(0) => { saved[1] = Value::expect_fixnum(next + 1); continue; }
                 Some(_) => {}
                 None => return Err(Fault::Wrong("char-or-string-p", arg)),
             }
         }
         let point = cx.point_char()?;
         let prepared = cx.prepare_change(point, point)?;
-        saved[2..ARGS].copy_from_slice(&[fixnum(point), prepared.behind, prepared.in_front]);
+        saved[2..ARGS].copy_from_slice(&[Value::expect_fixnum(point), prepared.behind, prepared.in_front]);
         let overlays = match change::before(cx, point, point, None, prepared, Resume::InsertEdit, &saved)? {
             Entered::Called(step) => { cx.give_step_vec(saved); return Ok(step) }
             Entered::Done(_, overlays) => overlays,
@@ -89,7 +88,7 @@ fn insert_one(cx: &mut Leaf<'_>, saved: &mut [Value], overlays: Value) -> std::r
     let next = saved[1].integer_value().expect("argument index");
     let arg = saved[ARGS + next as usize];
     if !cx.insert_plain(arg, kind & 1 != 0, kind & 2 != 0)? { cx.insert_change(arg, kind & 1 != 0, kind & 2 != 0)?; }
-    saved[1] = fixnum(next + 1);
+    saved[1] = Value::expect_fixnum(next + 1);
     let point = cx.point_char()?;
     let start = match cx.string_chars(arg) {
         Some(_) if kind & 4 == 0 => change::position(saved[2])?,
@@ -149,7 +148,7 @@ fn insert_printed(cx, text: Value) -> Next {
 /// entry, the deletion, the after entry. EXTRACT returns the text.
 fn delete_steps(cx: &mut Leaf<'_>, extract: bool, from: i64, to: i64) -> Next {
     let prepared = cx.prepare_change(from, to)?;
-    let caller = [Value::from_bool(extract), fixnum(to - from)];
+    let caller = [Value::from_bool(extract), Value::expect_fixnum(to - from)];
     match change::before(cx, from, to, Some(from), prepared, Resume::DeleteEdit, &caller)? {
         Entered::Called(step) => Ok(step),
         Entered::Done(preserve, overlays) => delete_one(cx, &caller, preserve, overlays),
@@ -313,7 +312,7 @@ fn amalgamate(cx: &mut Leaf<'_>) -> std::result::Result<bool, Fault> {
                 tail = rest;
             }
         }
-        Amalgamation::Reset => cx.variable_set(cause_symbol, fixnum(0))?,
+        Amalgamation::Reset => cx.variable_set(cause_symbol, Value::expect_fixnum(0))?,
         Amalgamation::Flag => {}
     }
     Ok(true)
@@ -363,7 +362,7 @@ fn self_insert_char(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
         return insert_family(cx, 1 | SELF_INSERT, &[c]);
     }
     if half_missing(cx)? { return install_half(cx, self_insert_char, saved.to_vec()); }
-    let args = cx.step_vec(&[c, fixnum(1)]);
+    let args = cx.step_vec(&[c, Value::expect_fixnum(1)]);
     Ok(Step::Call { f: cx.intern("romacs--internal-self-insert"), args, then: self_inserted, saved: Vec::new() })
 }
 
@@ -429,7 +428,7 @@ fn overlay_change_hooks(cx, beg: Value, end: Value) {
 defsubr! { name = "replace-region-contents", gnu = "editfns.c:1922", effect = Global,
 fn replace_region_contents(cx, beg: Value, end: Value, source: Value; optional max_secs: Value, max_costs: Value, inherit: Value) -> Next {
     let (from, to) = cx.validate_region(beg, end)?;
-    let saved = cx.step_vec(&[fixnum(from), fixnum(to), source, max_secs, max_costs, inherit]);
+    let saved = cx.step_vec(&[Value::expect_fixnum(from), Value::expect_fixnum(to), source, max_secs, max_costs, inherit]);
     if half_missing(cx)? { return install_half(cx, replace_region, saved); }
     replace_region(cx, Value::NIL, &saved)
 }}
@@ -442,7 +441,7 @@ fn replace_region(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
 defsubr! { name = "romacs--validate-region", gnu = "buffer.c:2504", effect = Reads,
 fn validate_region_pair(cx, beg: Value, end: Value) {
     let (from, to) = cx.validate_region(beg, end)?;
-    Ok(cx.cons(fixnum(from), fixnum(to)))
+    Ok(cx.cons(Value::expect_fixnum(from), Value::expect_fixnum(to)))
 }}
 
 // prepare_to_modify_buffer for BEG..END with no position to preserve: its
@@ -492,7 +491,7 @@ fn replace_range(cx, from: Value, to: Value, source: Value, adjust: Value) -> Ne
         return install_half(cx, replace_installed, vec![from, to, source, adjust]);
     }
     let mut saved = vec![Value::NIL; REPLACE_WIDTH];
-    saved.copy_from_slice(&[from, fixnum(end - start), source, adjust, Value::from_bool(prepared.inhibited), prepared.behind, prepared.in_front]);
+    saved.copy_from_slice(&[from, Value::expect_fixnum(end - start), source, adjust, Value::from_bool(prepared.inhibited), prepared.behind, prepared.in_front]);
     if !prepared.before { return replace_edit(cx, start, &saved, Value::NIL); }
     let buffer = cx.current_buffer()?;
     let hooks = cx.list(&prepared.modification_hooks);
@@ -512,7 +511,7 @@ fn replace_prepared(cx: &mut Leaf<'_>, before: Value, saved: &[Value]) -> Next {
 /// The text a replacement inserts: SOURCE itself, or BUFFER's BEG..END.
 fn replacement_text(cx: &mut Leaf<'_>, source: Value) -> std::result::Result<Value, Fault> {
     if cx.string_chars(source).is_some() { return Ok(source); }
-    let field = |i: i64| cx.vector_get(source, fixnum(i));
+    let field = |i: i64| cx.vector_get(source, Value::expect_fixnum(i));
     let (buffer, beg, end) = (field(0)?, field(1)?, field(2)?);
     let position = |v: Value| v.integer_value().ok_or_else(|| Fault::Wrong("fixnump", v));
     cx.buffer_region_text(buffer, position(beg)?, position(end)?)
@@ -529,7 +528,7 @@ fn replace_edit(cx: &mut Leaf<'_>, from: i64, saved: &[Value], overlays: Value) 
         return Ok(Step::Done(Value::NIL));
     }
     let buffer = cx.current_buffer()?;
-    let args = cx.step_vec(&[buffer, fixnum(from), fixnum(from + inserted), fixnum(to - from), behind, in_front, overlays]);
+    let args = cx.step_vec(&[buffer, Value::expect_fixnum(from), Value::expect_fixnum(from + inserted), Value::expect_fixnum(to - from), behind, in_front, overlays]);
     Ok(Step::Call { f: cx.intern("romacs--after-change"), args, then: done, saved: vec![] })
 }
 
@@ -558,7 +557,7 @@ fn replace_runs(cx, beg: Value, end: Value, source: Value, too_expensive: Value,
     let (min_b, text) = if cx.string_chars(source).is_some() {
         (0, source)
     } else {
-        let (buffer, sbeg, send) = (cx.vector_get(source, fixnum(0))?, cx.vector_get(source, fixnum(1))?, cx.vector_get(source, fixnum(2))?);
+        let (buffer, sbeg, send) = (cx.vector_get(source, Value::expect_fixnum(0))?, cx.vector_get(source, Value::expect_fixnum(1))?, cx.vector_get(source, Value::expect_fixnum(2))?);
         (position(sbeg)?, cx.buffer_region_text(buffer, position(sbeg)?, position(send)?)?)
     };
     let b = char_codes(cx, text)?;
@@ -572,7 +571,7 @@ fn replace_runs(cx, beg: Value, end: Value, source: Value, too_expensive: Value,
         return Ok(Value::TRUE);
     };
     let runs: Vec<Value> = super::compareseq::runs(&deletions, &insertions).into_iter().map(|(i, i_end, j, j_end)| {
-        let run = [min_a + i as i64, min_a + i_end as i64, min_b + j as i64, min_b + j_end as i64].map(fixnum);
+        let run = [min_a + i as i64, min_a + i_end as i64, min_b + j as i64, min_b + j_end as i64].map(Value::expect_fixnum);
         cx.list(&run)
     }).collect();
     Ok(cx.list(&runs))

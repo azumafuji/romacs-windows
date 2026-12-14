@@ -1,5 +1,5 @@
 //! Byte-to-charset tables and the Shift-JIS and Big5 decoders.
-use super::{CharsetRun, CodingToken, Decoded, Kind, Leaf, R, Value, coding_safe, num};
+use super::{CharsetRun, CodingToken, Decoded, Kind, Leaf, R, Value, coding_safe};
 use crate::prim::leaf::coding_mule::FULL_SUPPORT;
 
 /// `ADD_CHARSET_DATA` records a non-ASCII charset until the next one.
@@ -33,7 +33,7 @@ impl Runs {
 
 impl Leaf<'_> {
     pub(in crate::prim::leaf) fn coding_charset_ids(&self, attrs: Value) -> R<Vec<usize>> {
-        let list = self.vector_get(attrs, num(4))?;
+        let list = self.vector_get(attrs, Value::expect_fixnum(4))?;
         Ok(self.coding_items(list)?.into_iter().filter_map(Value::integer_value).map(|n| n as usize).collect())
     }
 
@@ -50,7 +50,7 @@ impl Leaf<'_> {
     /// system's list (every ISO charset for a full-support system) is
     /// designated to, 255 where none.
     pub(in crate::prim::leaf) fn iso_safe_charsets(&mut self, attrs: Value, flags: i64) -> R<Vec<u8>> {
-        let safe = self.vector_get(attrs, num(15))?;
+        let safe = self.vector_get(attrs, Value::expect_fixnum(15))?;
         if flags & FULL_SUPPORT == 0 && matches!(self.kind(safe), Kind::String | Kind::Bytes) {
             return Ok(self.string_view(safe)?.bytes().to_vec());
         }
@@ -60,8 +60,8 @@ impl Leaf<'_> {
             self.coding_charset_ids(attrs)?
         };
         let mut safe = vec![255u8; ids.iter().max().map_or(0, |m| m + 1)];
-        let request = self.vector_get(attrs, num(22))?;
-        let usage = self.vector_get(attrs, num(21))?;
+        let request = self.vector_get(attrs, Value::expect_fixnum(22))?;
+        let usage = self.vector_get(attrs, Value::expect_fixnum(21))?;
         let (reg94, reg96) =
             self.pair(usage).map_or((4, 4), |(a, b)| (a.integer_value().unwrap_or(4), b.integer_value().unwrap_or(4)));
         for id in ids {
@@ -112,7 +112,7 @@ impl Leaf<'_> {
     /// Also returns `ADD_CHARSET_DATA`'s runs: (from, to, charset id) over
     /// output characters, a run continuing across undecodable bytes.
     pub(super) fn coding_decode_charset(&mut self, attrs: Value, tokens: &[CodingToken]) -> R<Decoded> {
-        let valids = self.vector_get(attrs, num(16))?;
+        let valids = self.vector_get(attrs, Value::expect_fixnum(16))?;
         let ascii = self.named_charset_id("ascii")?;
         let mut runs = Runs::default();
         let mut out = Vec::with_capacity(tokens.len());
@@ -123,7 +123,7 @@ impl Leaf<'_> {
                 at += 1;
                 continue;
             };
-            let entry = self.vector_get(valids, num(i64::from(byte)))?;
+            let entry = self.vector_get(valids, Value::expect_fixnum(byte))?;
             let ids = if entry.integer_value().is_some() { vec![entry] } else { self.coding_items(entry)? };
             let mut decoded = None;
             for id in ids {
@@ -211,14 +211,14 @@ impl Leaf<'_> {
     /// by the first charset of the charset list that encodes them, else the
     /// default character.
     pub(super) fn coding_encode_charset(&mut self, attrs: Value, tokens: &[CodingToken], bytes: &mut Vec<u8>) -> R<()> {
-        let ascii_compatible = self.vector_get(attrs, num(5))? != Value::NIL;
-        let list = self.vector_get(attrs, num(4))?;
+        let ascii_compatible = self.vector_get(attrs, Value::expect_fixnum(5))? != Value::NIL;
+        let list = self.vector_get(attrs, Value::expect_fixnum(4))?;
         let charsets: Vec<usize> = self
             .coding_items(list)?
             .into_iter()
             .map(|id| self.vm.charsets.ids[id.integer_value().unwrap() as usize])
             .collect();
-        let default = self.vector_get(attrs, num(11))?.integer_value().unwrap_or(32) as u8;
+        let default = self.vector_get(attrs, Value::expect_fixnum(11))?.integer_value().unwrap_or(32) as u8;
         for &token in tokens {
             let c = match token {
                 CodingToken::Byte(byte) if byte >= 128 || ascii_compatible => {

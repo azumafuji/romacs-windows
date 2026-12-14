@@ -1,6 +1,6 @@
 //! Node validity, navigation, positions and subtree measurements.
 use super::{
-    Fault, Kind, Leaf, Out, R, RECURSION_LIMIT, Value, fixnum, native, ts, ts_byte_offset,
+    Fault, Kind, Leaf, Out, R, RECURSION_LIMIT, Value, native, ts, ts_byte_offset,
 };
 
 impl Leaf<'_> {
@@ -72,7 +72,7 @@ impl Leaf<'_> {
         if node == Value::NIL { return Ok(Value::NIL); }
         let (ts_node, buffer, beg) = self.ts_validate_node_buf(node)?;
         let offset = if end { ts_node.end() } else { ts_node.start() };
-        Ok(fixnum(self.ts_char(buffer, beg + i64::from(offset))?))
+        Ok(Value::expect_fixnum(self.ts_char(buffer, beg + i64::from(offset))?))
     }
     pub(crate) fn ts_node_string(&mut self, node: Value) -> Out {
         if node == Value::NIL { return Ok(Value::NIL); }
@@ -136,7 +136,7 @@ impl Leaf<'_> {
     pub(crate) fn ts_node_child_count(&mut self, node: Value, named: Value) -> Out {
         if node == Value::NIL { return Ok(Value::NIL); }
         let (ts_node, _) = self.ts_validate_node(node)?;
-        Ok(fixnum(i64::from(ts_node.child_count(named != Value::NIL))))
+        Ok(Value::expect_fixnum(ts_node.child_count(named != Value::NIL)))
     }
     pub(crate) fn ts_node_child_by_field_name(&mut self, node: Value, field: Value) -> Out {
         if node == Value::NIL { return Ok(Value::NIL); }
@@ -190,7 +190,7 @@ impl Leaf<'_> {
     pub(crate) fn ts_subtree_stat(&mut self, node: Value) -> Out {
         let ts_node = self.ts_node(node)?.node;
         let stat = native::subtree_stat(ts_node, None);
-        Ok(self.list(&[fixnum(stat.depth), fixnum(stat.width), fixnum(stat.count)]))
+        Ok(self.list(&[Value::expect_fixnum(stat.depth), Value::expect_fixnum(stat.width), Value::expect_fixnum(stat.count)]))
     }
     /// `romacs--treesit-subtree-exceeds`: whether NODE's subtree is deeper
     /// than DEPTH or has a node with more than WIDTH children, as
