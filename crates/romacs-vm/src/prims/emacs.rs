@@ -61,6 +61,28 @@ fn unlock_next(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
 
 /// `Fkill_emacs`'s exit code: an integer ARG's, else success.
 fn exit(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
-    let code = saved[0].integer_value().map_or(0, |n| if n < 0 { n as i32 | i32::MIN } else { n as i32 & !i32::MIN });
+    let code = saved[0].integer_value().map_or(0, exit_code);
     match cx.end_session(code)? {}
+}
+
+/// Truncate to the low word while preserving the original fixnum's sign.
+fn exit_code(n: i64) -> i32 {
+    let payload = crate::repr::low_word(n.cast_unsigned()).cast_signed() & i32::MAX;
+    if n < 0 { payload | i32::MIN } else { payload }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::exit_code;
+
+    #[test]
+    fn large_exit_codes_retain_the_fixnum_sign() {
+        for code in [i32::MIN, -1, 0, 42, i32::MAX] {
+            assert_eq!(exit_code(i64::from(code)), code);
+        }
+        assert_eq!(exit_code(1 << 31), 0);
+        assert_eq!(exit_code((1 << 32) + 7), 7);
+        assert_eq!(exit_code(-(1 << 32)), i32::MIN);
+        assert_eq!(exit_code(i64::from(i32::MIN) - 1), -1);
+    }
 }
