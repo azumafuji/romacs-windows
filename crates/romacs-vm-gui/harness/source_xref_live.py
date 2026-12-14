@@ -54,6 +54,39 @@ def wait(engine, form, timeout=15):
     return engine.ask(form)
 
 
+def check_definitions(engine, check):
+    tree = engine.ask('source-directory')
+    check('source-directory names the source tree', isinstance(tree, str) and Path(tree, 'crates/romacs-vm/src/prims').is_dir(), tree)
+    engine.ask(JOURNEY)
+    for word, file, text in (('read-string', 'crates/romacs-vm/src/prims/minibuf.rs', 'name = "read-string"'),
+                             ('car', 'crates/romacs-vm/src/legacy_prim/registry.rs', 'Car = "car"'),
+                             ('fill-column', 'crates/romacs-vm/src/forwarded/builtins.rs', 'CVariable { name: "fill-column"'),
+                             ('when', 'lisp/subr.el', '(defmacro when ')):
+        at(engine, word)
+        engine.keys(M('.'))
+        where = wait(engine, f'(and (not (equal (buffer-name) "*xref-journey*")) {WHERE})')
+        seen = engine.ask('(list (buffer-name) (point) (current-message) (with-current-buffer "*xref-journey*" (point)))')
+        check(f'M-. on {word} visits {file}', bool(where) and where[0] == file and text in where[2], [where, seen])
+        engine.keys(M(','))
+        back = wait(engine, '(equal (buffer-name) "*xref-journey*")')
+        check(f'M-, from {word} comes back', back in (True, 't'), back)
+
+
+def check_help_button(engine, check):
+    engine.keys(C('h'), T('f'))
+    wait(engine, '(minibufferp)')
+    engine.keys(T('read-string'), K('Return'))
+    shown = wait(engine, '(and (get-buffer "*Help*") (with-current-buffer "*Help*" (goto-char (point-min))'
+                         ' (and (search-forward "minibuf.rs" nil t) (let ((b (button-at (1- (point)))))'
+                         ' (list (buffer-substring-no-properties (line-beginning-position) (line-end-position)) (and b (symbol-name (button-type b))))))))')
+    check('C-h f read-string names its Rust file as a button',
+          bool(shown) and 'crates/romacs-vm/src/prims/minibuf.rs' in shown[0] and shown[1] == 'help-function-def', shown)
+    engine.ask('(progn (select-window (get-buffer-window "*Help*")) (goto-char (point-min)) (search-forward "minibuf.rs") (backward-char 2) t)')
+    engine.keys(K('Return'))
+    opened = wait(engine, f'(and (equal (file-name-nondirectory (or buffer-file-name "")) "minibuf.rs") {WHERE})')
+    check('its button opens the registration', bool(opened) and 'name = "read-string"' in opened[2], opened)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--binary', required=True)
@@ -71,33 +104,8 @@ def main():
     root, home, env = private_tree('romacs', Path(os.environ.get('TMPDIR', '/tmp')), a.tools)
     engine = romacs_engine(a.binary, root, home, env, INIT, None, 60, a.tools)
     try:
-        tree = engine.ask('source-directory')
-        check('source-directory names the source tree', isinstance(tree, str) and Path(tree, 'crates/romacs-vm/src/prims').is_dir(), tree)
-        engine.ask(JOURNEY)
-        for word, file, text in (('read-string', 'crates/romacs-vm/src/prims/minibuf.rs', 'name = "read-string"'),
-                                 ('car', 'crates/romacs-vm/src/legacy_prim/registry.rs', 'Car = "car"'),
-                                 ('fill-column', 'crates/romacs-vm/src/forwarded/builtins.rs', 'CVariable { name: "fill-column"'),
-                                 ('when', 'lisp/subr.el', '(defmacro when ')):
-            at(engine, word)
-            engine.keys(M('.'))
-            where = wait(engine, f'(and (not (equal (buffer-name) "*xref-journey*")) {WHERE})')
-            seen = engine.ask('(list (buffer-name) (point) (current-message) (with-current-buffer "*xref-journey*" (point)))')
-            check(f'M-. on {word} visits {file}', bool(where) and where[0] == file and text in where[2], [where, seen])
-            engine.keys(M(','))
-            back = wait(engine, '(equal (buffer-name) "*xref-journey*")')
-            check(f'M-, from {word} comes back', back in (True, 't'), back)
-        engine.keys(C('h'), T('f'))
-        wait(engine, '(minibufferp)')
-        engine.keys(T('read-string'), K('Return'))
-        shown = wait(engine, '(and (get-buffer "*Help*") (with-current-buffer "*Help*" (goto-char (point-min))'
-                             ' (and (search-forward "minibuf.rs" nil t) (let ((b (button-at (1- (point)))))'
-                             ' (list (buffer-substring-no-properties (line-beginning-position) (line-end-position)) (and b (symbol-name (button-type b))))))))')
-        check('C-h f read-string names its Rust file as a button',
-              bool(shown) and 'crates/romacs-vm/src/prims/minibuf.rs' in shown[0] and shown[1] == 'help-function-def', shown)
-        engine.ask('(progn (select-window (get-buffer-window "*Help*")) (goto-char (point-min)) (search-forward "minibuf.rs") (backward-char 2) t)')
-        engine.keys(K('Return'))
-        opened = wait(engine, f'(and (equal (file-name-nondirectory (or buffer-file-name "")) "minibuf.rs") {WHERE})')
-        check('its button opens the registration', bool(opened) and 'name = "read-string"' in opened[2], opened)
+        check_definitions(engine, check)
+        check_help_button(engine, check)
         errors = engine.ask('source-xref-errors')
         check('no command signalled', errors in (None, []), errors)
     except Exception as error:  # noqa: BLE001
