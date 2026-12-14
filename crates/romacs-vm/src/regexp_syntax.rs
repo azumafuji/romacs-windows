@@ -370,6 +370,13 @@ impl Vm {
                 .set_range(from.max(128) as usize, to as usize, entry)
                 .expect("valid Unicode membership range");
         }
+        self.fill_ascii_syntax(&mut table);
+        let cell_value = self.allocate_object(Object::CharTable(Box::new(table)));
+        self.set_var(slot, cell_value);
+    }
+
+    /// ASCII syntax classes and their matching delimiters.
+    fn fill_ascii_syntax(&mut self, table: &mut CharTable) {
         for code in 0..128 {
             let matching = match code {
                 40 => 41,
@@ -390,9 +397,8 @@ impl Vm {
             );
             table.set(code as usize, entry).expect("ASCII index");
         }
-        let cell_value = self.allocate_object(Object::CharTable(Box::new(table)));
-        self.set_var(slot, cell_value);
     }
+
     fn regexp_current_syntax(&mut self) -> SearchResult<Value> {
         let index = self.buffer_index()?;
         Ok(self.buffer_syntax_table(index))
