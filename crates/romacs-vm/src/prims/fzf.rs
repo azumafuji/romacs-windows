@@ -7,7 +7,7 @@
 //! (romacs_vm::advance_completion_generation) stops and signals
 //! `romacs-completion-stale'.
 use super::*;
-use super::orderless::{elements, list, number};
+use super::orderless::{elements, number};
 use crate::fzf::{Corpus, Generation, Scratch};
 
 // The CANDIDATES QUERY matches, best first: higher score, shorter, then
@@ -19,7 +19,7 @@ fn romacs_fzf_filter(cx, candidates: Value, query: Value, case: Value, parallel:
     let names = names_for(cx, &candidates, names)?;
     let order = ranked(cx, &names, query, case, parallel)?;
     let kept: Vec<Value> = order.into_iter().map(|i| candidates[i]).collect();
-    Ok(list(cx, &kept))
+    Ok(cx.list(&kept))
 }}
 
 // COMPLETIONS, those QUERY matches first in their rank, then the others
@@ -34,7 +34,7 @@ fn romacs_fzf_sort(cx, completions: Value, query: Value, case: Value, parallel: 
     for &i in &order { matched[i] = true; }
     let rest = (0..completions.len()).filter(|&i| !matched[i]);
     let sorted: Vec<Value> = order.iter().copied().chain(rest).map(|i| completions[i]).collect();
-    Ok(list(cx, &sorted))
+    Ok(cx.list(&sorted))
 }}
 
 // STRINGS with FACE added, as `add-face-text-property' does, where
@@ -69,7 +69,7 @@ fn romacs_fzf_highlight(cx, strings: Value, query: Value, case: Value, face: Val
         }
         out.push(string);
     }
-    Ok(list(cx, &out))
+    Ok(cx.list(&out))
 }}
 
 /// The indexes of NAMES that QUERY matches, in rank order.

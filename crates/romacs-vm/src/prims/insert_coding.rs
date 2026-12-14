@@ -120,7 +120,7 @@ pub(super) fn modtime_value(cx: &mut Leaf<'_>, modtime: VisitedModtime) -> std::
         VisitedModtime::Known { seconds, nanos, size } => {
             let size = fixnum(size.map_or(-1, |s| s as i64))?;
             let items = [fixnum(seconds)?, fixnum(nanos)?, size];
-            cx.coding_list(&items)
+            cx.list(&items)
         }
     })
 }
@@ -329,7 +329,7 @@ fn alist(cx: &mut Leaf<'_>, mut r: Vec<Value>, value: Value) -> Next {
     match cx.find_operation_coding(&args)? {
         Ok(pair) => alist_answered(cx, pair, &r),
         Err(function) => {
-            let list = cx.coding_list(&args);
+            let list = cx.list(&args);
             Ok(Step::Call { f: function, args: vec![list], then: alist_function_answered, saved: r })
         }
     }
@@ -568,7 +568,7 @@ fn replace(cx: &mut Leaf<'_>, mut r: Vec<Value>) -> Next {
     let (from, to) = (begv + chars(&old[..start]), begv + chars(&old[..end]));
     let marker = cx.editor_point_marker()?;
     let point = fixnum(cx.point_char()?)?;
-    r[POINT] = cx.coding_list(&[marker, point, fixnum(to)?]);
+    r[POINT] = cx.list(&[marker, point, fixnum(to)?]);
     let middle = cx.make_string(new[middle].to_vec(), multibyte && cx.string_view(text)?.is_multibyte());
     r[MIDDLE] = cx.cons(fixnum(from)?, middle);
     r[CODING] = name;

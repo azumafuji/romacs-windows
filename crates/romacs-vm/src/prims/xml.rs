@@ -21,16 +21,16 @@ fn dom(cx: &mut Leaf<'_>, node: &Node) -> Value {
         Node::Text(text) => string(cx, text),
         Node::Comment(text) => {
             let items = [cx.intern("comment"), Value::NIL, string(cx, text)];
-            cx.coding_list(&items)
+            cx.list(&items)
         }
         Node::Element { name, attrs, children } => {
             let attrs: Vec<Value> = attrs.iter().map(|(k, v)| {
                 let (k, v) = (cx.intern(k), string(cx, v));
                 cx.cons(k, v)
             }).collect();
-            let mut items = vec![cx.intern(name), cx.coding_list(&attrs)];
+            let mut items = vec![cx.intern(name), cx.list(&attrs)];
             items.extend(children.iter().map(|c| dom(cx, c)));
-            cx.coding_list(&items)
+            cx.list(&items)
         }
     }
 }
@@ -61,7 +61,7 @@ fn libxml_parse_html_region(cx; optional start: Value, end: Value, base_url: Val
     if discard_comments == Value::NIL && nodes.len() > 1 {
         let mut items = vec![cx.intern("top"), Value::NIL];
         items.extend(nodes.iter().map(|n| dom(cx, n)));
-        return Ok(cx.coding_list(&items));
+        return Ok(cx.list(&items));
     }
     Ok(nodes.iter().find(|n| matches!(n, Node::Element { .. })).map_or(Value::NIL, |root| dom(cx, root)))
 }}
@@ -83,7 +83,7 @@ fn libxml_parse_xml_region(cx; optional start: Value, end: Value, base_url: Valu
     let mut items = vec![cx.intern("top"), Value::NIL];
     items.extend(earlier.iter().filter(|n| !matches!(n, XmlNode::Other)).map(|n| xml_el(cx, n)));
     items.push(xml_el(cx, last));
-    Ok(cx.coding_list(&items))
+    Ok(cx.list(&items))
 }}
 
 /// A node of `crate::xml_read': an element as xml.el and make_dom build it,
@@ -96,7 +96,7 @@ fn xml_el(cx: &mut Leaf<'_>, node: &crate::xml_read::XmlNode) -> Value {
         XmlNode::Text(text) | XmlNode::Cdata(text) => string(cx, text),
         XmlNode::Comment(text) => {
             let items = [cx.intern("comment"), Value::NIL, string(cx, text)];
-            cx.coding_list(&items)
+            cx.list(&items)
         }
         XmlNode::Other => Value::NIL,
         XmlNode::Element { name, attrs, children } => {
@@ -104,9 +104,9 @@ fn xml_el(cx: &mut Leaf<'_>, node: &crate::xml_read::XmlNode) -> Value {
                 let (k, v) = (cx.intern(k), string(cx, v));
                 cx.cons(k, v)
             }).collect();
-            let mut items = vec![cx.intern(name), cx.coding_list(&attrs)];
+            let mut items = vec![cx.intern(name), cx.list(&attrs)];
             items.extend(children.iter().map(|c| xml_el(cx, c)));
-            cx.coding_list(&items)
+            cx.list(&items)
         }
     }
 }

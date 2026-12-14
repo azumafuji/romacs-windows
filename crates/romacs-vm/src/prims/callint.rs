@@ -75,10 +75,6 @@ fn proper_list(cx: &Leaf<'_>, list: Value) -> std::result::Result<Vec<Value>, Fa
     Ok(out)
 }
 
-fn list(cx: &mut Leaf<'_>, items: &[Value]) -> Value {
-    items.iter().rev().fold(Value::NIL, |tail, &v| cx.cons(v, tail))
-}
-
 // ---------------------------------------------------------------------------
 // prefix-numeric-value
 
@@ -146,7 +142,7 @@ fn form_of(cx: &mut Leaf<'_>, cmd: Value) -> Next {
     match cx.kind(fun) {
         Kind::Subr => match subr_intspec(fun) {
             None => Ok(Step::Done(Value::NIL)),
-            Some(None) => Ok(Step::Done(list(cx, &[interactive, Value::NIL]))),
+            Some(None) => Ok(Step::Done(cx.list(&[interactive, Value::NIL]))),
             Some(Some(spec)) => {
                 let spec = if spec.starts_with('(') {
                     let text = cx.string(spec);
@@ -155,13 +151,13 @@ fn form_of(cx: &mut Leaf<'_>, cmd: Value) -> Next {
                 } else {
                     cx.string(spec)
                 };
-                Ok(Step::Done(list(cx, &[interactive, spec])))
+                Ok(Step::Done(cx.list(&[interactive, spec])))
             }
         },
         // GNU's CLOSURE_INTERACTIVE slot is VM2's registration table; without it an OClosure asks
         // the generic `oclosure-interactive-form' (data.c:1186), other closures give nil.
         Kind::Closure => match cx.interactive_spec(fun) {
-            Some((spec, _)) => Ok(Step::Done(list(cx, &[interactive, spec]))),
+            Some((spec, _)) => Ok(Step::Done(cx.list(&[interactive, spec]))),
             None if oclosure_p(cx, fun) =>
                 Ok(Step::Call { f: cx.intern("oclosure-interactive-form"), args: vec![fun], then: super::returned, saved: vec![] }),
             None => Ok(Step::Done(Value::NIL)) },
@@ -179,7 +175,7 @@ fn form_of(cx: &mut Leaf<'_>, cmd: Value) -> Next {
                     return Ok(Step::Done(spec));
                 }
                 let spec = car(cx, cdr(cx, spec)?)?;
-                return Ok(Step::Done(list(cx, &[interactive, spec])));
+                return Ok(Step::Done(cx.list(&[interactive, spec])));
             }
             Ok(Step::Done(Value::NIL))
         }
@@ -308,7 +304,7 @@ fn call_interactively(cx, function: Value; optional record_flag: Value, keys: Va
                 let prefix = spec_variable(cx, Known::CurrentPrefixArg)?;
                 let count = prefix_numeric(cx, prefix);
                 let event = spec_variable(cx, Known::LastCommandEvent)?;
-                let values = list(cx, &[count, event]);
+                let values = cx.list(&[count, event]);
                 return got_values(cx, values, &saved);
             }
             if let Some(spec) = plain_subr_spec(cx, target) {
@@ -404,12 +400,12 @@ fn got_form(cx: &mut Leaf<'_>, form: Value, saved: &[Value]) -> Next {
 fn got_values(cx: &mut Leaf<'_>, values: Value, saved: &[Value]) -> Next {
     let mut saved = saved.to_vec();
     let args = proper_list(cx, values)?;
-    saved[ARGS] = list(cx, &args.iter().rev().copied().collect::<Vec<_>>());
+    saved[ARGS] = cx.list(&args.iter().rev().copied().collect::<Vec<_>>());
     if saved[RECORD] != Value::NIL {
         let mut quoted: Vec<Value> = args.iter().map(|&a| quotify(cx, a)).collect();
         fix_command(cx, saved[FUNCTION], &mut quoted)?;
         quoted.insert(0, saved[FUNCTION]);
-        let item = list(cx, &quoted);
+        let item = cx.list(&quoted);
         return add_to_history(cx, item, saved);
     }
     run_command(cx, &saved)
@@ -439,7 +435,7 @@ fn fix_command(cx: &mut Leaf<'_>, function: Value, values: &mut [Value]) -> std:
 fn quotify(cx: &mut Leaf<'_>, v: Value) -> Value {
     if cx.pair(v).is_some() || (symbolp(cx, v) && v != Value::NIL && v != Value::TRUE) {
         let quote = cx.intern("quote");
-        list(cx, &[quote, v])
+        cx.list(&[quote, v])
     } else {
         v
     }
@@ -650,7 +646,7 @@ fn push_position(cx: &mut Leaf<'_>, saved: &mut [Value], arg: Value, history: Va
 
 fn call_form(cx: &mut Leaf<'_>, name: &str) -> Value {
     let f = cx.intern(name);
-    list(cx, &[f])
+    cx.list(&[f])
 }
 
 /// One code letter per line (callint.c:449-762), from byte POS onward.
@@ -849,7 +845,7 @@ fn finish(cx: &mut Leaf<'_>, saved: Vec<Value>) -> Next {
             tail = rest;
         }
         items.extend(reversed.into_iter().rev());
-        let item = list(cx, &items);
+        let item = cx.list(&items);
         return add_to_history(cx, item, saved);
     }
     recorded(cx, Value::NIL, &saved)

@@ -732,7 +732,7 @@ fn network_lookup_address_info(cx, name: Value; optional family: Value, hint: Va
     match crate::host::lookup_addresses(&text, family, numeric) {
         Ok(addresses) => {
             let items: Vec<Value> = addresses.into_iter().map(|a| address_vector(cx, a)).collect();
-            Ok(Step::Done(cx.coding_list(&items)))
+            Ok(Step::Done(cx.list(&items)))
         }
         Err(reason) => {
             let format = cx.string("%s");

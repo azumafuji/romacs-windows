@@ -438,7 +438,7 @@ fn treesit_query_capture(cx, node: Value, query: Value; optional beg: Value, end
         }
         _ => {
             let predicates = ["or", "treesit-node-p", "treesit-parser-p", "symbolp"].map(|p| cx.intern(p));
-            let predicate = cx.ts_list(&predicates);
+            let predicate = cx.list(&predicates);
             return Err(cx.ts_signal("wrong-type-argument", &[predicate, node]));
         }
     };

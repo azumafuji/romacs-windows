@@ -2,9 +2,6 @@
 //! The evaluator only runs at Step::Call, never inside a Leaf.
 use super::*;
 
-fn list(cx: &mut Leaf<'_>, items: &[Value]) -> Value {
-    cx.coding_list(items)
-}
 pub(super) fn realize(cx: &mut Leaf<'_>, name: Value, saved: Vec<Value>, then: crate::prim::Then) -> Next {
     let form = cx.coding_define_form(name, true)?;
     if form == Value::NIL {
@@ -13,13 +10,13 @@ pub(super) fn realize(cx: &mut Leaf<'_>, name: Value, saved: Vec<Value>, then: c
     // GNU safe_eval calls (eval FORM t), binds inhibit-redisplay and catches
     // every signaled condition (including quit), but not a nonlocal throw.
     let condition_case = cx.intern("condition-case");
-    let handler = list(cx, &[Value::TRUE, Value::NIL]);
-    let protected = list(cx, &[condition_case, Value::NIL, form, handler]);
+    let handler = cx.list(&[Value::TRUE, Value::NIL]);
+    let protected = cx.list(&[condition_case, Value::NIL, form, handler]);
     let inhibit = cx.intern("inhibit-redisplay");
-    let binding = list(cx, &[inhibit, Value::TRUE]);
-    let bindings = list(cx, &[binding]);
+    let binding = cx.list(&[inhibit, Value::TRUE]);
+    let bindings = cx.list(&[binding]);
     let let_symbol = cx.intern("let");
-    let protected = list(cx, &[let_symbol, bindings, protected]);
+    let protected = cx.list(&[let_symbol, bindings, protected]);
     Ok(Step::Call {
         f: cx.intern("eval"),
         args: vec![protected, Value::TRUE],
@@ -362,7 +359,7 @@ fn find_operation_coding_system(cx, operation: Value; rest arguments) -> Step {
     match cx.find_operation_coding(&args)? {
         Ok(value) => Ok(Step::Done(value)),
         Err(function) => {
-            let list = cx.coding_list(&args);
+            let list = cx.list(&args);
             Ok(Step::Call { f: function, args: vec![list], then: operation_coding_found, saved: vec![] })
         }
     }

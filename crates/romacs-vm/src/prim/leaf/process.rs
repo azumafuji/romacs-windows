@@ -76,8 +76,8 @@ impl Leaf<'_> {
     pub(super) fn sym(&mut self, name: &str) -> Value {
         self.intern(name)
     }
-    pub(super) fn list(&mut self, items: &[Value]) -> Value {
-        items.iter().rev().fold(Value::NIL, |tail, &v| self.cons(v, tail))
+    pub(crate) fn list(&mut self, items: &[Value]) -> Value {
+        self.vm.list_value(items)
     }
 
     /// FOR_EACH_PROCESS: the processes of Vprocess_alist, in order.

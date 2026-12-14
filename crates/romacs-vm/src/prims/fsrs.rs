@@ -11,7 +11,7 @@
 use super::Value;
 use super::leaf_scalars::number;
 use crate::prim::{Fault, Leaf};
-use super::orderless::{elements, list};
+use super::orderless::elements;
 use std::collections::HashMap;
 use ::fsrs::{ComputeParametersInput, FSRSItem, FSRSReview, MemoryState, FSRS};
 
@@ -98,7 +98,7 @@ fn romacs_fsrs_compute_parameters(cx, reviews: Value) {
     let fitted = ::fsrs::compute_parameters(input).map_err(|e| failed(&e))?;
     let fitted: Vec<Value> = fitted.into_iter().map(|w| cx.float(f64::from(w))).collect();
     let items = [cx.intern(":parameters"), cx.vector(&fitted), cx.intern(":items"), count];
-    Ok(list(cx, &items))
+    Ok(cx.list(&items))
 }}
 
 /// The crate's model for PARAMETERS, nil meaning the defaults.
@@ -164,7 +164,7 @@ fn plist(cx: &mut Leaf<'_>, keys: &[&str], values: &[f32]) -> Value {
         items.push(cx.intern(key));
         items.push(cx.float(f64::from(value)));
     }
-    list(cx, &items)
+    cx.list(&items)
 }
 
 /// X at the crate's single precision, the nearest f32.

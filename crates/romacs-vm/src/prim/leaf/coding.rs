@@ -303,7 +303,7 @@ impl Leaf<'_> {
         let key = self.intern("charset");
         for (from, to, id) in runs {
             let name = self.vm.charsets.records[self.vm.charsets.ids[id]].attrs[1];
-            let properties = self.coding_list(&[key, name]);
+            let properties = self.list(&[key, name]);
             self.add_text_properties(num(from as i64), num(to as i64), properties, result)?;
         }
         Ok(result)
@@ -1007,12 +1007,6 @@ fn coding_charbuf(chars: &[i32], pass: &mut Pass) -> Vec<u32> {
 }
 
 impl Leaf<'_> {
-    pub fn coding_list(&mut self, items: &[Value]) -> Value {
-        items
-            .iter()
-            .rev()
-            .fold(Value::NIL, |tail, &v| self.cons(v, tail))
-    }
     pub(super) fn coding_items(&self, mut list: Value) -> std::result::Result<Vec<Value>, Fault> {
         let original = list;
         let mut seen = HashSet::default();
@@ -1078,7 +1072,7 @@ impl Leaf<'_> {
         if tail != Value::NIL {
             return Err(Fault::Wrong("plistp", plist));
         }
-        let new = self.coding_list(&[prop, value]);
+        let new = self.list(&[prop, value]);
         if let Some(last) = last {
             self.setcdr(last, new)?;
             Ok(plist)
@@ -1194,7 +1188,7 @@ impl Leaf<'_> {
             let operation = self.intern(operation);
             self.put_symbol_property(operation, target_idx, num(index))?;
         }
-        let list = self.coding_list(&categories);
+        let list = self.list(&categories);
         let slot = self.vm.slot("coding-category-list");
         self.vm.set_var(slot, list);
         self.vm.declare_special_name("coding-category-list");
@@ -1222,7 +1216,7 @@ impl Leaf<'_> {
             plist.push(value);
         }
         plist[13] = self.string("Do no conversion.\n\nWhen you visit a file with this coding, the file is read into a\nunibyte buffer as is, thus each byte of a file is treated as a\ncharacter.");
-        args[11] = self.coding_list(&plist);
+        args[11] = self.list(&plist);
         self.coding_define(&args[..13])?;
         args[0] = self.intern("undecided");
         args[1] = num(45);
@@ -1241,7 +1235,7 @@ impl Leaf<'_> {
         plist[11] = Value::NIL;
         plist[13] = self.string("No conversion on encoding, automatic conversion on decoding.");
         plist[15] = Value::NIL;
-        args[11] = self.coding_list(&plist);
+        args[11] = self.list(&plist);
         self.coding_define(&args)?;
         Ok(())
     }
@@ -1421,7 +1415,7 @@ impl Leaf<'_> {
             Kind::String | Kind::Bytes => self.propertized_copy(value, &[]),
             Kind::Cons => {
                 let values = self.coding_items(value)?;
-                Ok(self.coding_list(&values))
+                Ok(self.list(&values))
             }
             _ if value == Value::NIL => Ok(Value::NIL),
             _ => Err(Fault::Wrong("sequencep", value)),
@@ -1547,7 +1541,7 @@ impl Leaf<'_> {
                 };
                 ids = list.clone();
                 let values: Vec<_> = ids.iter().map(|&i| num(i as i64)).collect();
-                attrs[4] = self.coding_list(&values);
+                attrs[4] = self.list(&values);
             } else {
                 attrs[4] = args[3];
             }
@@ -1569,7 +1563,7 @@ impl Leaf<'_> {
                 ids.push(r.attrs[0].integer_value().unwrap() as usize);
             }
             let values: Vec<_> = ids.iter().map(|&i| num(i as i64)).collect();
-            attrs[4] = self.coding_list(&values);
+            attrs[4] = self.list(&values);
         }
         let mut safe = vec![255; ids.iter().max().copied().unwrap_or(0) + 1];
         for &id in &ids {
@@ -1622,7 +1616,7 @@ impl Leaf<'_> {
                     values.push(if entry.len() == 1 {
                         entry[0]
                     } else {
-                        self.coding_list(&entry)
+                        self.list(&entry)
                     });
                 }
                 attrs[16] = self.vector(&values);
@@ -1785,7 +1779,7 @@ impl Leaf<'_> {
                 if flags & 0x100000 != 0 && !full {
                     ids = self.vm.charsets.iso_list.clone();
                     let values: Vec<_> = ids.iter().map(|&id| num(id as i64)).collect();
-                    attrs[4] = self.coding_list(&values);
+                    attrs[4] = self.list(&values);
                     safe = vec![255; ids.iter().max().copied().unwrap_or(0) + 1];
                     for &id in &ids {
                         let explicit = requests.iter().find_map(|&v| {
@@ -1945,7 +1939,7 @@ impl Leaf<'_> {
             self.vector_set(priorities, num(i as i64), num(category as i64))?;
             names.push(self.intern(&format!("coding-category-{}", CATEGORIES[category])));
         }
-        let list = self.coding_list(&names);
+        let list = self.list(&names);
         let variable = self.intern("coding-category-list");
         self.store_variable(variable, list)?;
         Ok(Value::NIL)
@@ -1975,7 +1969,7 @@ impl Leaf<'_> {
             self.vector_set(priorities, num(i as i64), num(category as i64))?;
             names.push(self.intern(&format!("coding-category-{}", CATEGORIES[category])));
         }
-        let list = self.coding_list(&names);
+        let list = self.list(&names);
         let variable = self.intern("coding-category-list");
         self.store_variable(variable, list)?;
         Ok(Value::NIL)
@@ -1997,7 +1991,7 @@ impl Leaf<'_> {
             if highestp != Value::NIL { return Ok(base); }
             bases.push(base);
         }
-        Ok(self.coding_list(&bases))
+        Ok(self.list(&bases))
     }
 }
 
@@ -2755,7 +2749,7 @@ impl Leaf<'_> {
             let index = match seen { Some(EOL_SEEN_LF) => 0, Some(EOL_SEEN_CRLF) => 1, Some(EOL_SEEN_CR) => 2, _ => continue };
             *name = self.vector_get(eol, num(index))?;
         }
-        Ok(if highest { val.first().copied().unwrap_or(Value::NIL) } else { self.coding_list(&val) })
+        Ok(if highest { val.first().copied().unwrap_or(Value::NIL) } else { self.list(&val) })
     }
 
     /// detect_coding's choice for decoding BYTES with the system NAME
