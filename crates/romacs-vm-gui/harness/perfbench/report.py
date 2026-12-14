@@ -86,7 +86,8 @@ def grammar_note(meta):
     if not meta.get('c_grammar'):
         return []
     grammar = meta['c_grammar']
-    return [f'C grammar: GNU {grammar["gnu"]}; Romacs {grammar["romacs"]}.  c-ts-mode rows compare like for like; '
+    return [f'C grammar: GNU {grammar["gnu"]}; Romacs {grammar["romacs"]}.  c-ts-mode rows use each editor’s defaults. '
+            'GNU enables Emacs source support by default. Romacs makes it opt-in.  '
             f'"{common.CC_REFERENCE}" rows run GNU\'s CC Mode against Romacs\'s c-mode (c-ts-mode: Romacs has no CC Mode), '
             'a reference for what most GNU users run.', '']
 

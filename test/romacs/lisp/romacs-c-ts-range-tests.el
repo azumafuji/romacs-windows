@@ -3,6 +3,20 @@
 (require 'cl-lib)
 (require 'c-ts-mode)
 
+(ert-deftest romacs-c-ts-emacs-source-parser-is-opt-in ()
+  (skip-unless (treesit-language-available-p 'c))
+  (with-temp-buffer
+    (c-ts-mode)
+    (should (treesit-parser-list nil 'c))
+    (should-not (treesit-parser-list nil 'c 'for-each)))
+  (let ((c-ts-mode-emacs-sources-support t))
+    (with-temp-buffer
+      (insert "FOR_EACH_TAIL(int) outside;\n")
+      (c-ts-mode)
+      (should (treesit-parser-list nil 'c 'for-each))
+      (treesit-update-ranges)
+      (should c-ts-mode--for-each-tail-ranges))))
+
 (defun romacs-c-ts-range-tests--calls (beg end)
   "Count native range queries by the C macro range update on BEG..END."
   (let ((query-range (symbol-function 'treesit-query-range))
