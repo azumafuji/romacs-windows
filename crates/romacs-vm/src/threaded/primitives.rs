@@ -7,6 +7,7 @@ use super::{
 use super::calls::{PrimitivePath, primitive_path};
 use super::poll::{after_if, drain_after};
 use super::trace::{enter_native, leave_native};
+use crate::prim_call::{Adapter, Kernel};
 
 /// Enter a generated primitive from a call site (a caller's instruction or
 /// `K_CODE[0]`, when the callback is itself a generated primitive).
@@ -58,7 +59,7 @@ pub(super) fn read_body<'x, 'a, 'b>(mut m: Orch<'_, 'b, 'a>, mut gc: Gc<'_, 'b>,
 
 // Resolve the ordinary primitive family once per call site. Each cached call
 // enters its Rust kernel directly instead of walking Vm::primitive's chain.
-pub(crate) fn primitive_target(p: Primitive) -> crate::prim_call::Kernel {
+pub(crate) fn primitive_target(p: Primitive) -> Kernel {
     use Primitive::*;
     match p {
         ClosureMetadata | ClosureDocument | MakeInterpretedClosure => Vm::interpreted_closure_primitive,
@@ -127,30 +128,32 @@ fn feature_call(vm: &mut Vm, p: Primitive, start: usize, argc: usize) -> Result<
 pub(super) fn measured_primitive_value(e: &mut Engine<'_>, p: Primitive, start: usize, argc: usize, desc: &crate::prim_call::CallDesc) -> Option<Value> {
     let _native = crate::stall_sample::NativeGuard::enter(Value::reference(p as usize, 6).0);
     crate::gap_probe::enter(e.vm, move || crate::legacy_primitive_name(p));
-    let value = primitive_value(e, p, start, argc, desc);
+    let value = primitive_value(e, p, start, argc, desc.adapter, desc.kernel);
     crate::gap_probe::exit(e.vm);
     value
 }
 
 // The Result out-pointer and diagnostic allocations stay in this non-threaded
 // helper, so no escaped native stack address prevents the next tail dispatch.
+// Pass the kernel by value. A call through the first word of a descriptor
+// looks exactly like a call through an instruction's handler slot.
 #[inline(never)]
 fn primitive_value(
     e: &mut Engine<'_>,
     p: Primitive,
     start: usize,
     argc: usize,
-    desc: &crate::prim_call::CallDesc,
+    adapter: Adapter,
+    kernel: Kernel,
 ) -> Option<Value> {
-    use crate::prim_call::Adapter;
     e.vm.bare_symbol_argument(p, start, argc);
-    if desc.adapter == Adapter::DisplayError {
+    if adapter == Adapter::DisplayError {
         display_error(e, start, argc);
         return None;
     }
-    if matches!(desc.adapter, Adapter::Condition | Adapter::Hash | Adapter::Regexp) {
+    if matches!(adapter, Adapter::Condition | Adapter::Hash | Adapter::Regexp) {
         let mut signal = None;
-        let result = match desc.adapter {
+        let result = match adapter {
             Adapter::Regexp => e.vm.regexp_call(p, start, argc, &mut e.error, &mut signal),
             Adapter::Hash => e.vm.hash_call(p, start, argc, &mut e.error, &mut signal),
             _ => e.vm.condition_call(p, start, argc, &mut e.error, &mut signal),
@@ -160,7 +163,7 @@ fn primitive_value(
         }
         return result;
     }
-    match (desc.kernel)(e.vm, p, start, argc) {
+    match kernel(e.vm, p, start, argc) {
         Ok(value) => Some(value),
         Err(error) => {
             // A `defvar` watcher's own signal travels behind the write's text,
