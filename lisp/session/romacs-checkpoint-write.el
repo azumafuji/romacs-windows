@@ -29,22 +29,17 @@
 (require 'cl-lib)
 (require 'subr-x)
 (require 'warm-restart-kept-out)
+(require 'warm-restart-paths)
 
-(declare-function romacs--session-image-write "session_image.rs" (file form buffers))
-(declare-function warm-restart-unsaved-p "warm-restart" ())
-(declare-function warm-restart--blocker "warm-restart" ())
-(declare-function warm-restart--classify "warm-restart" ())
-(declare-function warm-restart--buffer-id "warm-restart" ())
-(declare-function warm-restart--record-or-companion "warm-restart" (entry blobs))
-(declare-function warm-restart--name-companions "warm-restart" (records))
-(declare-function warm-restart--based "warm-restart" (records))
-(declare-function warm-restart--print "warm-restart" (form))
-(defvar warm-restart-directory)
+(declare-function warm-restart-unsaved-p "warm-restart-capture" ())
+(declare-function warm-restart--blocker "warm-restart-capture" ())
+(declare-function warm-restart--classify "warm-restart-capture" ())
+(declare-function warm-restart--buffer-id "warm-restart-image" ())
+(declare-function warm-restart--record-or-companion "warm-restart-capture" (entry blobs))
+(declare-function warm-restart--write-records "warm-restart-capture" (file entries capture assemble))
 (defvar warm-restart-exclude-reason)
 (defvar warm-restart-blocker-functions)
 (defvar warm-restart--schema)
-(defvar warm-restart--staging)
-(defvar warm-restart--libraries)
 (defvar romacs-server-name)
 (defvar romacs-keeper-restarting)
 
@@ -177,17 +172,11 @@ writing or deleting it, and takes a token of its own."
         :boot-id (romacs-checkpoint--boot-id) :host (system-name)
         :server (bound-and-true-p romacs-server-name) :created-at (float-time)))
 
-(defun romacs-checkpoint--base-directory ()
-  "The warm-restart directory, computed without loading warm-restart.el."
-  (file-name-as-directory
-   (expand-file-name (or (bound-and-true-p warm-restart-directory)
-                         (expand-file-name "romacs/warm-restart/" (or (getenv "XDG_STATE_HOME") "~/.local/state"))))))
-
 (defun romacs-checkpoint--directory ()
   "The checkpoint directory (`romacs-checkpoint-directory')."
   (file-name-as-directory
    (expand-file-name (or romacs-checkpoint-directory
-                         (expand-file-name "checkpoints/" (romacs-checkpoint--base-directory))))))
+                         (expand-file-name "checkpoints/" (warm-restart--base-directory))))))
 
 (defun romacs-checkpoint--private-p (path expect-dir)
   "Non-nil when PATH is this user's private directory (EXPECT-DIR) or
@@ -328,17 +317,11 @@ the process META describes: no window, no global, no part."
 (defun romacs-checkpoint--write-image (file scan)
   "Write SCAN's buffers to FILE, whole or not at all; the ids of the
 buffers it holds."
-  (let ((blobs (cons 0 nil)) (warm-restart--staging (list nil))
-        (warm-restart--libraries (make-hash-table :test #'eq)))
-    (unwind-protect
-        (let* ((named (warm-restart--name-companions
-                       (mapcar (lambda (entry) (romacs-checkpoint--record entry blobs)) (plist-get scan :entries))))
-               (records (warm-restart--based (car named))))
-          (romacs--session-image-write
-           file (warm-restart--print (romacs-checkpoint--form records (plist-get scan :lost) (romacs-checkpoint--meta)))
-           (nreverse (cdr blobs)))
-          (cl-loop for record in records unless (plist-member record :lost) collect (plist-get record :id)))
-      (mapc #'kill-buffer (car warm-restart--staging)))))
+  (let ((form (warm-restart--write-records
+               file (plist-get scan :entries) #'romacs-checkpoint--record
+               (lambda (records _renames)
+                 (romacs-checkpoint--form records (plist-get scan :lost) (romacs-checkpoint--meta))))))
+    (mapcar (lambda (record) (plist-get record :id)) (plist-get form :buffers))))
 
 (defun romacs-checkpoint--clear ()
   "Delete this session's checkpoint, if it has one."

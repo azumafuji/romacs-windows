@@ -212,8 +212,8 @@ relative to its `load-path' directory); return its file."
 
 ;;;; Pruning the store
 
-(declare-function warm-restart--directory "warm-restart" ())
-(declare-function romacs-restart--directory "warm-restart" ())
+(declare-function warm-restart--directory "warm-restart-paths" ())
+(declare-function romacs-restart--directory "warm-restart-launch" ())
 
 (defvar romacs-live--touch-timer nil
   "The hourly timer marking the ledger's store directories used.")
