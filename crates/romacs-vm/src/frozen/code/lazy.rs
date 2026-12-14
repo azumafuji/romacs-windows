@@ -102,7 +102,7 @@ impl Vm {
         function_codec::fill_objects(self, &mut args, &mut args_objects.into_iter())?;
         let mut params = self.functions[id].params.clone();
         if let Some(params) = &mut params { function_codec::fill_objects(self, params, &mut params_objects.into_iter())?; }
-        let body = LazyBody { binders: self.binder_slots(&args, &lazy.names),
+        let body = LazyBody { binders: self.names.binder_slots(&args, &lazy.names),
             body: placed.resolve(lazy.body)?, args, names: lazy.names, cells: lazy.cells, lates: lazy.lates, shadows: lazy.shadows,
             local_specials: lazy.local_specials.into(), pending_specials: lazy.pending_specials, dynamic_scope: lazy.dynamic_scope,
             origin: lazy.origin, evaluated: lazy.evaluated, interpreting: lazy.interpreting,

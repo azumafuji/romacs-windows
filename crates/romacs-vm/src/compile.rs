@@ -1,6 +1,7 @@
 //! Register-VM Lisp compiler: forms and nodes to `Op` sequences, lazy bodies,
 //! deferred escapes, condition-case, and lexical/dynamic binding emission.
-use crate::ir::{optimize, used_captures};
+use crate::ir::optimize;
+use crate::repr::{call, quote, sym};
 use crate::{
     Binding, Builder, Form, Function, LocalSpecials, Name, NameMap, Node, Op,
     Result, Value, Vm, closure_key, eval_depth, expand, node, prim,
@@ -12,38 +13,26 @@ mod deferred;
 mod lazy;
 use deferred::take_deferred_escape_form;
 
-/// Remove unused capture registers from the frame prefix and remap operands.
-fn prune_unused_captures(b: &mut Builder, names: Vec<Name>, used: &[bool]) -> Vec<Name> {
-    let retained = used.iter().filter(|&&keep| keep).count();
-    let removed = names.len() - retained;
-    if removed == 0 {
-        return names;
-    }
-    let mut remap = vec![0; names.len()];
-    let mut next = 0;
-    for (i, &keep) in used.iter().enumerate() {
-        remap[i] = next;
-        next += usize::from(keep);
-    }
-    let mut map = |r: usize| {
-        if r < remap.len() {
-            remap[r]
-        } else {
-            r - removed
+/// GNU `eval_sub` rejects a single dotted argument list first. With more
+/// operands it checks the function before reaching the final atom. A
+/// lambda becomes a closure, while an existing function applies directly.
+fn indirect_call(items: &[Form], tail: Option<&Form>, function_object: bool) -> Form {
+    let head = &items[0];
+    let lambda = matches!(head, Form::List(parts)
+        if matches!(parts.first(), Some(Form::Sym(name)) if name == "lambda"));
+    let signal = |kind, data| call("signal", vec![quote(sym(kind)), quote(Form::List(data))]);
+    if let Some(tail) = tail {
+        if items.len() == 1 || matches!(head, Form::Sym(_) | Form::Generated(_)) || lambda || function_object {
+            return signal("wrong-type-argument", vec![sym("listp"), tail.clone()]);
         }
-    };
-    for op in &mut b.code {
-        op.map_registers(&mut map);
+    } else if lambda || function_object {
+        let function = if lambda { call("function", vec![head.clone()]) } else { head.clone() };
+        let mut forms = Vec::with_capacity(items.len() + 1);
+        forms.extend([sym("funcall"), function]);
+        forms.extend_from_slice(&items[1..]);
+        return Form::List(forms);
     }
-    for r in b.sites.iter_mut().flatten() {
-        *r = map(*r);
-    }
-    b.next -= removed;
-    names
-        .into_iter()
-        .zip(used.iter().copied())
-        .filter_map(|(name, keep)| keep.then_some(name))
-        .collect()
+    signal("invalid-function", vec![head.clone()])
 }
 
 struct FinishFn<'a> {
@@ -123,30 +112,15 @@ impl Vm {
         result
     }
 
-    fn bind_lambda_params(&mut self, b: &mut Builder, parameters: Vec<Name>) -> Result<usize> {
-        let mut dynamic = 0;
-        for name in parameters {
-            name.check_parameter()?;
-            let reg = b.reg();
-            // Deliberately does NOT consult `b.local_specials`, unlike `let`.
-            // GNU's `funcall_lambda` (`src/eval.c:3433`) binds arguments by
-            // consing onto `lexenv` whenever `lexenv` is non-nil and never
-            // checks a local-special marker, while `Flet`/`FletX` do check
-            // `declared_special` and the interpreter environment. So a
-            // one-argument `(defvar x)` reaches a later `let` but never a
-            // lambda parameter. Verified on live GNU 32.0.50 interpreted with
-            // `lexical-binding: t`: the parameter form signals `void-variable`
-            // while the `let` form answers 18.
-            if self.binds_dynamically(b, &name, false) {
-                let slot = self.name_slot(&name);
-                b.emit(Op::Bind(slot, reg));
-                dynamic += 1;
-            } else {
-                b.env.insert(name, Binding { reg, cell: true, late: false, shadow: None });
-                b.emit(Op::Cell(reg));
-            }
+    /// A compiler temporary is not a Lisp symbol. It stays lexical even
+    /// under dynamic scope, unlike a real uninterned symbol.
+    pub(crate) fn binds_dynamically(&self, name: &Name, locals: Option<&LocalSpecials>) -> bool {
+        match name {
+            Name::Generated(id) => self.mutator.dynamic_scope && self.slots.generated_slot(*id).is_some(),
+            Name::Source(n) => self.mutator.dynamic_scope || self.special_name(n)
+                || self.mutator.pending_specials.contains(n.as_str())
+                || locals.is_some_and(|specials| specials.contains(n.as_str())),
         }
-        Ok(dynamic)
     }
 
     fn finish_function(&mut self, mut b: Builder, meta: FinishFn<'_>) -> Result<(usize, Vec<Name>)> {
@@ -160,16 +134,7 @@ impl Vm {
         } else {
             None
         };
-        let keep_captures = keep_captures || retained.is_some();
-        let mutations = self.classify_bindings(&mut b);
-        // Nested sites already include their transitive free variables.
-        let used = used_captures(&mut b, names.len(), keep_captures);
-        let capture_mutations = mutations[..names.len()]
-            .iter()
-            .zip(&used)
-            .filter_map(|(&mutated, &keep)| keep.then_some(mutated || keep_captures))
-            .collect();
-        let names = prune_unused_captures(&mut b, names, &used);
+        let (names, capture_mutations) = b.finish_captures(&mut self.functions, names, keep_captures || retained.is_some());
         let environment = self.capture_layout(&names, outer, local_specials, Some(&b.code));
         let kept = self.kept_specials(local_specials);
         let key = source.map(|source| {
@@ -203,19 +168,17 @@ impl Vm {
             loader_order: std::mem::take(&mut self.mutator.loader_order_request),
             file_level: std::mem::take(&mut self.mutator.file_level_request),
         };
-        // Stable order is essential: HashMap iteration order is not a closure ABI.
-        let mut names: Vec<_> = outer.keys().cloned().collect();
-        if keep_captures && self.mutator.lazy_regime { names.sort_by_key(|name| outer[name].reg); } else { names.sort(); }
-        for name in &names {
-            let reg = b.reg();
-            b.env.insert(name.clone(), Binding { reg, ..outer[name] });
-        }
+        let names = b.capture_env(outer, keep_captures && self.mutator.lazy_regime);
         let mut parameters = Vec::with_capacity(args.len());
         let (arity, required, rest) = crate::ir::lambda_parameters(args, |name| {
             parameters.push(name);
             Ok(())
         })?;
-        let dynamic = self.bind_lambda_params(&mut b, parameters)?;
+        // GNU funcall_lambda ignores local-special declarations. A one-argument
+        // defvar reaches a later let, never a lambda parameter (VM2-VD1).
+        let dynamic = b.bind_parameters(parameters, |name| {
+            self.binds_dynamically(name, None).then(|| self.name_slot(name))
+        })?;
         // BODY holds the executable forms, its metadata already parsed
         // (`closure'). Leading `declare' forms run nothing: do not invoke a
         // user-defined `declare' macro for them.
@@ -224,7 +187,7 @@ impl Vm {
             code = &code[1..];
         }
         let deferred = self.deferred_escapes;
-        let r = self.progn_nodes(&mut b, code)?;
+        let r = b.sequence(code, |b, &node| self.expr_node(b, node))?;
         // An escape deferred while this body compiled belongs to the
         // evaluation that compiled it. A reach it passed over has not taken
         // it, so the body's end does, inside that same evaluation; every
@@ -239,26 +202,6 @@ impl Vm {
             arity, required, rest,
         };
         self.finish_function(b, meta)
-    }
-
-    pub(crate) fn progn(&mut self, b: &mut Builder, forms: &[Form]) -> Result<usize> {
-        let mut out = b.reg();
-        b.emit(Op::Const(out, Value::NIL));
-        for f in forms {
-            out = self.expr(b, f)?;
-        }
-        Ok(out)
-    }
-
-    pub(crate) fn lookup(&mut self, b: &mut Builder, name: &str) -> usize {
-        let r = b.reg();
-        if let Some(&v) = b.env.get(&Name::Source(name.to_owned())) {
-            self.read_binding(b, &Name::Source(name.to_owned()), v, r);
-        } else {
-            let s = self.slot(name);
-            b.emit(Op::Global(r, s));
-        }
-        r
     }
 
     pub(crate) fn lambda(&mut self, b: &mut Builder, args: &[Form], body: &[Node<'_>]) -> Result<usize> {
@@ -357,8 +300,8 @@ impl Vm {
         if !matches!(head, Form::Sym(name) if !name.starts_with("#:")) && !matches!(head, Form::Generated(_)) {
             return self.expr_now(b, f);
         }
-        if let Some(body) = self.native_save_match_data(f) {
-            return self.save_match_data(b, body);
+        if let Some(result) = self.native_save_match_data(b, f) {
+            return result;
         }
         if self.head_slot(head).is_none_or(|slot| self.function_void(slot)) {
             let slot = self.name_slot(&head.name()?);
@@ -398,9 +341,7 @@ impl Vm {
     /// call is reached (GNU expands F then, eval.c `eval_sub`).
     pub(super) fn reach_thunk(&mut self, b: &mut Builder, f: Node<'_>) -> Result<usize> {
         let thunk = self.lazy_lambda(b, &[], &[f], true)?;
-        let r = b.reg();
-        b.emit(Op::Call(r, thunk, b.next, 0));
-        Ok(r)
+        Ok(b.call_thunk(thunk))
     }
 
     /// The special form HEAD's function names through a chain of symbol
@@ -431,25 +372,6 @@ impl Vm {
         matches!(self.slots[slot].function, Value::UNBOUND | Value::NIL)
     }
 
-    /// SLOT's cell read when reached: a void one takes the call at once, with
-    /// no arguments, so its (void-function HEAD) comes before any argument
-    /// runs. The caller compiles the call and points the jump returned past it.
-    pub(crate) fn void_cell_guard(&mut self, b: &mut Builder, slot: usize) -> usize {
-        let symbol = b.reg();
-        b.emit(Op::Const(symbol, Value::reference(slot + 1, 7)));
-        let cell = b.reg();
-        let reader = self.slot("symbol-function");
-        b.emit(Op::Sealed(cell, reader, symbol, 1));
-        let void = b.emit(Op::Unless(cell, 0));
-        let bound = b.emit(Op::Jump(0));
-        b.code[void] = Op::Unless(cell, b.code.len());
-        let r = b.reg();
-        b.emit(Op::Direct(r, slot, b.next, 0));
-        let after = b.emit(Op::Jump(0));
-        b.code[bound] = Op::Jump(b.code.len());
-        after
-    }
-
     /// The slot of a call's head: by name, or for a symbol no name reaches
     /// (uninterned, or of another obarray) by its identity.
     pub(crate) fn head_slot(&self, head: &Form) -> Option<usize> {
@@ -461,8 +383,8 @@ impl Vm {
     }
 
     pub(crate) fn expr_now(&mut self, b: &mut Builder, f: &Form) -> Result<usize> {
-        if let Some(body) = self.native_save_match_data(f) {
-            return self.save_match_data(b, body);
+        if let Some(result) = self.native_save_match_data(b, f) {
+            return result;
         }
         // REENTRY(expand_macro, held): an open compiler builder holds collection
         if let Some(expanded) = self.expand_macro(f)? {
@@ -471,104 +393,33 @@ impl Vm {
         self.expr_unexpanded(b, f)
     }
 
-    /// GNU `eval_sub` checks the argument list before the head, so a
-    /// one-element dotted form is (wrong-type-argument listp TAIL); with
-    /// more elements a non-symbol head is invalid, and a function call
-    /// signals on the final atom when it walks its arguments.
-    fn compile_dotted(&mut self, b: &mut Builder, items: &[Form], tail: &Form) -> Result<usize> {
-        let quote = |f: Form| Form::List(vec![Form::Sym("quote".into()), f]);
-        // A function object (closure, subr) is a function head too.
-        let lambda = matches!(&items[0], Form::List(l) if matches!(l.first(), Some(Form::Sym(s)) if s == "lambda"))
-            || matches!(&items[0], Form::Object(object) if object.value(self).is_ok_and(|v| matches!(v.tag(), 4 | 6)));
-        let (condition, data) = if items.len() == 1 || matches!(items[0], Form::Sym(_) | Form::Generated(_)) || lambda {
-            ("wrong-type-argument", vec![Form::Sym("listp".into()), tail.clone()])
-        } else {
-            ("invalid-function", vec![items[0].clone()])
-        };
-        let signal = Form::List(vec![
-            Form::Sym("signal".into()),
-            quote(Form::Sym(condition.into())),
-            quote(Form::List(data)),
-        ]);
-        self.expr(b, &signal)
-    }
-
-    /// GNU `eval_sub` (src/eval.c) passes a non-symbol head through `function`:
-    /// a lambda becomes a closure applied to the evaluated arguments; a
-    /// function object applies directly; any other head signals
-    /// `(invalid-function HEAD)` before an argument is evaluated.
-    fn compile_non_symbol_head(&mut self, b: &mut Builder, a: &[Form]) -> Result<usize> {
-        match &a[0] {
-            Form::List(l) if matches!(l.first(), Some(Form::Sym(s)) if s == "lambda") => {
-                let function = Form::List(vec![Form::Sym("function".into()), a[0].clone()]);
-                let mut call = vec![Form::Sym("funcall".into()), function];
-                call.extend(a[1..].iter().cloned());
-                self.expr(b, &Form::List(call))
-            }
-            Form::Object(object) if object.value(self).is_ok_and(|v| matches!(v.tag(), 4 | 6)) => {
-                let mut call = vec![Form::Sym("funcall".into()), a[0].clone()];
-                call.extend(a[1..].iter().cloned());
-                self.expr(b, &Form::List(call))
-            }
-            head => {
-                let quote = |f: Form| Form::List(vec![Form::Sym("quote".into()), f]);
-                let signal = Form::List(vec![
-                    Form::Sym("signal".into()),
-                    quote(Form::Sym("invalid-function".into())),
-                    quote(Form::List(vec![head.clone()])),
-                ]);
-                self.expr(b, &signal)
-            }
-        }
-    }
-
     /// F, no call of a Lisp macro, compiled.
     pub(crate) fn expr_unexpanded(&mut self, b: &mut Builder, f: &Form) -> Result<usize> {
         if let Some(expanded) = expand::expand(f)? {
             return self.expr(b, &expanded);
         }
-        let emit_const = |b: &mut Builder, value: Value| {
-            let r = b.reg();
-            b.emit(Op::Const(r, value));
-            Ok(r)
-        };
         match f {
-            Form::Dotted(items, tail) => self.compile_dotted(b, items, tail),
-            Form::Float(_) | Form::String(_) | Form::Bytes(_) | Form::Vector(_) => {
-                let value = self.literal(f)?;
-                emit_const(b, value)
+            Form::Int(_) | Form::Float(_) | Form::String(_) | Form::Bytes(_) | Form::Vector(_) => {
+                Ok(b.constant(self.literal(f)?))
             }
-            Form::Int(n) => emit_const(b, Value::integer(*n)?),
             // GNU eval_sub: an object that is neither a symbol nor a cons
             // evaluates to itself; one with position asks the flag as it runs.
             Form::Object(object) => {
                 let value = object.value(self)?;
                 if let Some(form) = self.positioned_form(value)? { return self.expr(b, &form); }
-                emit_const(b, value)
+                Ok(b.constant(value))
             }
-            Form::Sym(s) if s == "nil" || s == "t" => emit_const(b, if s == "nil" { Value::NIL } else { Value::TRUE }),
-            Form::Sym(s) if s.starts_with(':') => {
-                let value = self.intern(s);
-                emit_const(b, value)
+            Form::Sym(s) if s == "nil" || s == "t" || s.starts_with(':') => Ok(b.constant(self.intern(s))),
+            Form::Sym(_) | Form::Generated(_) => Ok(b.read_variable(&f.name()?, |name| self.name_slot(name))),
+            Form::List(items) if items.is_empty() => Ok(b.constant(Value::NIL)),
+            Form::List(items) if matches!(items[0], Form::Sym(_) | Form::Generated(_)) => {
+                self.expr_call(b, Node::F(f), &node::form_nodes(items))
             }
-            Form::Sym(s) => Ok(self.lookup(b, s)),
-            Form::Generated(id) => {
-                let r = b.reg();
-                if let Some(&binding) = b.env.get(&Name::Generated(*id)) {
-                    self.read_binding(b, &Name::Generated(*id), binding, r);
-                } else {
-                    let symbol = self.generated_symbol(*id);
-                    b.emit(Op::Global(r, symbol.index(7)? - 1));
-                }
-                Ok(r)
-            }
-            Form::List(a) if a.is_empty() => emit_const(b, Value::NIL),
-            Form::List(a) => {
-                if !matches!(&a[0], Form::Sym(_) | Form::Generated(_)) {
-                    return self.compile_non_symbol_head(b, a);
-                }
-                let items: Vec<node::Node<'_>> = a.iter().map(node::Node::F).collect();
-                self.expr_call(b, node::Node::F(f), &items)
+            Form::Dotted(items, _) | Form::List(items) => {
+                let object = matches!(&items[0], Form::Object(object)
+                    if object.value(self).is_ok_and(|value| matches!(value.tag(), 4 | 6)));
+                let tail = match f { Form::Dotted(_, tail) => Some(tail.as_ref()), _ => None };
+                self.expr(b, &indirect_call(items, tail, object))
             }
         }
     }
@@ -596,10 +447,11 @@ impl Vm {
         }
         let dest = b.reg();
         let payload = b.reg();
-        let mut handlers = Vec::new();
+        let first = b.code.len();
         for (_, conditions) in clauses.iter().rev() {
-            handlers.push(b.emit(Op::Condition(payload, *conditions, 0)));
+            b.emit(Op::Condition(payload, *conditions, 0));
         }
+        let handlers = first..b.code.len();
         let value = self.expr(b, &rest[1])?;
         b.emit(Op::Move(dest, value));
         b.emit(Op::PopHandlers(clauses.len()));
@@ -608,140 +460,15 @@ impl Vm {
             self.condition_arm(b, &variable, payload, &clause[1..], dest)?;
         }
         let mut ends = vec![b.emit(Op::Jump(0))];
-        for ((clause, conditions), handler) in clauses.into_iter().zip(handlers.into_iter().rev()) {
+        for ((clause, conditions), handler) in clauses.into_iter().zip(handlers.rev()) {
             b.code[handler] = Op::Condition(payload, conditions, b.code.len());
             // All clauses belong to one dynamic scope; the unwinder removes its
             // siblings before entering this arm, not just the matching clause.
             self.condition_arm(b, &variable, payload, &clause[1..], dest)?;
             ends.push(b.emit(Op::Jump(0)));
         }
-        let end = b.code.len();
-        for jump in ends {
-            b.code[jump] = Op::Jump(end);
-        }
+        for jump in ends { b.finish_jump(jump); }
         Ok(dest)
-    }
-
-    fn condition_arm(
-        &mut self,
-        b: &mut Builder,
-        variable: &Name,
-        payload: usize,
-        body: &[Form],
-        dest: usize,
-    ) -> Result<()> {
-        let saved = b.env.clone();
-        let dynamic = if variable.source() == Some("nil") {
-            0
-        } else {
-            let reg = b.reg();
-            b.emit(Op::Move(reg, payload));
-            let cell = !self.binds_dynamically(b, variable, false);
-            if cell {
-                b.emit(Op::Cell(reg));
-            }
-            self.bind(
-                b,
-                &(variable.clone(), Binding { reg, cell, late: false, shadow: None }),
-            )
-        };
-        let result = self.progn(b, body)?;
-        b.emit(Op::Move(dest, result));
-        if dynamic != 0 {
-            b.emit(Op::Unbind(dynamic));
-        }
-        b.env = saved;
-        Ok(())
-    }
-
-    /// Whether a binding of NAME is dynamic: every binding of a symbol
-    /// under dynamic scope, an uninterned one's too, as GNU's specbind binds
-    /// the symbol object; otherwise a special variable's, B's local specials
-    /// counting when LOCAL. A compiler temporary is no Lisp symbol, so it
-    /// stays a local and never takes a symbol slot.
-    pub(crate) fn binds_dynamically(&self, b: &Builder, name: &Name, local: bool) -> bool {
-        match name {
-            Name::Generated(id) => self.mutator.dynamic_scope && self.slots.generated_slot(*id).is_some(),
-            Name::Source(n) => self.mutator.dynamic_scope || self.special_name(n) || self.mutator.pending_specials.contains(n.as_str())
-                || (local && b.local_specials.contains(n.as_str())),
-        }
-    }
-
-    /// The symbol slot of NAME.
-    pub(crate) fn name_slot(&mut self, name: &Name) -> usize {
-        match name {
-            Name::Source(source) => self.slot(source),
-            Name::Generated(id) => self.generated_symbol(*id).index(7).expect("a generated symbol") - 1,
-        }
-    }
-
-    /// Bind NAME as BINDING says, in B's environment: 1 when the binding
-    /// is a static dynamic one (`Op::Bind`), else 0.  A late binding stays
-    /// late whatever the forms compiled since declared (its cleanup is
-    /// `Op::UnbindLate`), and keeps the lexical binding of NAME it hides.
-    pub(crate) fn bind(&mut self, b: &mut Builder, (name, binding): &(Name, Binding)) -> usize {
-        if binding.late {
-            let slot = self.name_slot(name);
-            b.emit(Op::BindLate(slot, binding.reg));
-            let shadow = b.env.get(name).copied().map(|outer| {
-                let id = expand::generated_id();
-                b.env.insert(Name::Generated(id), outer);
-                id
-            });
-            b.env.insert(name.clone(), Binding { shadow, ..*binding });
-            0
-        } else if self.binds_dynamically(b, name, true) {
-            let slot = self.name_slot(name);
-            b.emit(Op::Bind(slot, binding.reg));
-            1
-        } else {
-            b.env.insert(name.clone(), *binding);
-            0
-        }
-    }
-
-    /// Read binding V of the variable NAME into R.  A late one that hides
-    /// another (`Binding::shadow`) reads that while it is dynamic.
-    pub(crate) fn read_binding(&mut self, b: &mut Builder, name: &Name, v: Binding, r: usize) {
-        if !v.late {
-            b.emit(if v.cell { Op::ReadCell(r, v.reg) } else { Op::Move(r, v.reg) });
-            return;
-        }
-        let slot = self.name_slot(name);
-        if let Some(outer) = v.shadow.and_then(|id| b.env.get(&Name::Generated(id)).copied()) {
-            let flag = b.reg();
-            b.emit(Op::LateForwarded(flag, v.reg));
-            let lexical = b.emit(Op::Unless(flag, 0));
-            self.read_binding(b, name, outer, r);
-            let end = b.emit(Op::Jump(0));
-            b.code[lexical] = Op::Unless(flag, b.code.len());
-            b.emit(Op::ReadLate(r, v.reg, slot));
-            b.code[end] = Op::Jump(b.code.len());
-        } else {
-            b.emit(Op::ReadLate(r, v.reg, slot));
-        }
-    }
-
-    /// Set binding V of the variable NAME to register VALUE, as
-    /// `read_binding` reads it.
-    pub(crate) fn write_binding(&mut self, b: &mut Builder, name: &Name, v: Binding, value: usize) {
-        if !v.late {
-            b.emit(if v.cell { Op::WriteCell(v.reg, value) } else { Op::Move(v.reg, value) });
-            return;
-        }
-        let slot = self.name_slot(name);
-        if let Some(outer) = v.shadow.and_then(|id| b.env.get(&Name::Generated(id)).copied()) {
-            let flag = b.reg();
-            b.emit(Op::LateForwarded(flag, v.reg));
-            let lexical = b.emit(Op::Unless(flag, 0));
-            self.write_binding(b, name, outer, value);
-            let end = b.emit(Op::Jump(0));
-            b.code[lexical] = Op::Unless(flag, b.code.len());
-            b.emit(Op::WriteLate(v.reg, value, slot));
-            b.code[end] = Op::Jump(b.code.len());
-        } else {
-            b.emit(Op::WriteLate(v.reg, value, slot));
-        }
     }
 }
 

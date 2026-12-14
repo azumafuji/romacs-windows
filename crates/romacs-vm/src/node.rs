@@ -8,7 +8,7 @@ mod calls;
 mod control;
 mod definitions;
 
-use super::{Builder, Form, GeneratedName, Known, Name, Op, Result, Value, Vm, eval_depth, expand};
+use super::{Builder, Form, GeneratedName, Known, Name, Result, Value, Vm, eval_depth, expand};
 use crate::prim::prims::special_forms::special_form_min;
 use crate::repr::nil;
 
@@ -49,6 +49,15 @@ impl From<Value> for Node<'_> {
 enum Symbol<'a> {
     Named(&'a str),
     Generated(GeneratedName),
+}
+
+impl Symbol<'_> {
+    fn bindable(self) -> bool {
+        match self {
+            Self::Named(name) => !matches!(name, "nil" | "t") && !name.starts_with(':'),
+            Self::Generated(_) => true,
+        }
+    }
 }
 
 /// FORMS as nodes.
@@ -113,17 +122,12 @@ impl Vm {
         }
     }
 
-    /// Whether NODE is the symbol spelled NAME.
-    fn node_is(&self, node: Node<'_>, name: &str) -> bool {
-        self.node_spelling(node) == Some(name)
-    }
-
     /// Whether NODE is a list whose head is the symbol spelled NAME.
     fn node_head_is(&self, node: Node<'_>, name: &str) -> bool {
         match node {
             Node::F(Form::List(items) | Form::Dotted(items, _)) => matches!(items.first(), Some(Form::Sym(s)) if s == name),
             Node::F(_) => false,
-            Node::V(value) => self.cons_pair_if(value).is_some_and(|(head, _)| self.node_is(Node::V(head), name)),
+            Node::V(value) => self.cons_pair_if(value).is_some_and(|(head, _)| self.node_spelling(Node::V(head)) == Some(name)),
         }
     }
 
@@ -187,20 +191,6 @@ impl Vm {
         }
     }
 
-    pub(crate) fn constant(b: &mut Builder, value: Value) -> usize {
-        let reg = b.reg();
-        b.emit(Op::Const(reg, value));
-        reg
-    }
-
-    pub(crate) fn progn_nodes(&mut self, b: &mut Builder, forms: &[Node<'_>]) -> Result<usize> {
-        let mut out = Self::constant(b, Value::NIL);
-        for &f in forms {
-            out = self.expr_node(b, f)?;
-        }
-        Ok(out)
-    }
-
     /// A datum compiled as `expr` compiles its tree. Expanded where it is: a
     /// macro gets its arguments as they are and its expansion compiles as a
     /// datum in turn. The regimes that defer or interpret (`expr_inner`),
@@ -213,9 +203,9 @@ impl Vm {
             return self.expr_converted(b, Node::V(value));
         }
         let Some((head, args)) = self.cons_pair_if(value) else {
-            return self.expr_atom(b, value);
+            return Ok(self.expr_atom(b, value));
         };
-        if self.node_is(Node::V(head), "save-match-data") {
+        if self.node_spelling(Node::V(head)) == Some("save-match-data") {
             return self.expr_converted(b, Node::V(value));
         }
         if let Some(head_slot) = head.index_if(7).and_then(|slot| slot.checked_sub(1)) {
@@ -240,20 +230,18 @@ impl Vm {
     }
 
     /// An atom datum: a constant, or a variable's value.
-    fn expr_atom(&mut self, b: &mut Builder, value: Value) -> Result<usize> {
-        match self.node_symbol(Node::V(value)) {
+    fn expr_atom(&mut self, b: &mut Builder, value: Value) -> usize {
+        let name = match self.node_symbol(Node::V(value)) {
             // GNU eval_sub: nil, t and non-symbol atoms evaluate to themselves.
-            None | Some(Symbol::Named("nil" | "t")) => Ok(Self::constant(b, value)),
-            Some(Symbol::Generated(id)) => self.expr_unexpanded(b, &Form::Generated(id)),
+            None | Some(Symbol::Named("nil" | "t")) => return b.constant(value),
+            Some(Symbol::Generated(id)) => Name::Generated(id),
             Some(Symbol::Named(name)) => {
                 let name = name.to_owned();
-                if name.starts_with(':') {
-                    Ok(Self::constant(b, self.intern(&name)))
-                } else {
-                    Ok(self.lookup(b, &name))
-                }
+                if name.starts_with(':') { return b.constant(self.intern(&name)); }
+                Name::Source(name)
             }
-        }
+        };
+        b.read_variable(&name, |name| self.name_slot(name))
     }
 }
 
@@ -288,14 +276,15 @@ impl Vm {
         if !special && let Some(form) = self.special_form_alias(head) {
             return self.call_alias(b, form, rest);
         }
+        let emit = |b: &mut Builder, &node: &Node<'_>| self.expr_node(b, node);
         match (head, rest) {
-            ("save-excursion", _) => self.save_excursion(b, rest),
-            ("save-restriction", _) => self.save_restriction(b, rest),
-            ("progn", _) => self.progn_nodes(b, rest),
-            ("catch", [tag, body @ ..]) => self.expr_catch(b, *tag, body),
-            ("unwind-protect", [form, cleanup @ ..]) => self.expr_unwind(b, *form, cleanup),
-            ("if", [test, yes, no @ ..]) => self.expr_if(b, *test, *yes, no),
-            ("while", [test, body @ ..]) => self.expr_while(b, *test, body),
+            ("save-excursion", _) => b.save_excursion(|b| b.sequence(rest, emit)),
+            ("save-restriction", _) => b.save_restriction(|b| b.sequence(rest, emit)),
+            ("progn", _) => b.sequence(rest, emit),
+            ("catch", [tag, body @ ..]) => b.expr_catch(tag, body, emit),
+            ("unwind-protect", [form, cleanup @ ..]) => b.expr_unwind(form, cleanup, emit),
+            ("if", [test, yes, no @ ..]) => b.expr_if(test, yes, no, emit),
+            ("while", [test, body @ ..]) => b.expr_while(test, body, emit),
             ("function", [form]) if self.node_list_head_is(*form, "lambda") => {
                 let parts = self.node_items(*form)?;
                 if parts.len() < 2 {
@@ -304,7 +293,7 @@ impl Vm {
                 self.lambda_node(b, *form, &parts[1..])
             }
             ("lambda", [_, _, ..]) => self.lambda_node(b, whole, rest),
-            ("quote" | "function", [form]) => Ok(Self::constant(b, self.node_literal(*form)?)),
+            ("quote" | "function", [form]) => Ok(b.constant(self.node_literal(*form)?)),
             ("interactive", _) => self.expr(b, &nil()),
             ("setq", _) => self.expr_setq(b, whole, rest),
             ("romacs--map-list", [_, _, _, _, ..]) => self.map_list(b, rest),
@@ -338,7 +327,7 @@ impl Vm {
                 (Some(self.closure_documentation(b, &documentation)?), rest)
             }
             [first, rest @ ..] if !rest.is_empty() && self.node_is_string(*first) => {
-                (Some(Self::constant(b, self.node_literal(*first)?)), rest)
+                (Some(b.constant(self.node_literal(*first)?)), rest)
             }
             _ => (None, body),
         };

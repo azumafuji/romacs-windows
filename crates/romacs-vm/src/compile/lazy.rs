@@ -1,9 +1,71 @@
 //! Creation and first-call compilation of unexpanded function bodies.
-use crate::{Builder, Form, Function, LazyBody, Name, Node, Result, Vm, closure_key, lambda_arity, macro_record};
+use crate::{Binding, Builder, Form, Function, LazyBody, LocalSpecials, Name, NameMap, Node, Result, Vm,
+    closure_key, lambda_arity, macro_record, names::Names, slots::Slots};
 use crate::ir::LazyOrigin;
 use std::sync::Arc;
 
+impl Names {
+    /// Generated names already have identity. For ordinary names keep the
+    /// slot seen by the retained syntax, without interning unused binders.
+    pub(crate) fn binder_slots(&self, args: &[Form], names: &[Name]) -> Box<[usize]> {
+        args.iter().map(|arg| arg.sym().ok()).chain(names.iter().map(Name::source))
+            .map(|name| name.and_then(|s| self.get(s)).copied().unwrap_or(usize::MAX))
+            .collect()
+    }
+}
+
+impl LazyBody {
+    /// The datum reader recovers a generated name for an uninterned symbol.
+    /// Apply the same change to the binders outside that datum. Keep the
+    /// published capture order even when the new names sort differently.
+    fn source_binders(self: &Arc<Self>, slots: &Slots) -> Arc<Self> {
+        let mut result = self.clone();
+        for (index, slot) in self.binders.iter().enumerate() {
+            if *slot == usize::MAX { continue; }
+            let Some(id) = slots.identity(*slot) else { continue };
+            let body = Arc::make_mut(&mut result);
+            if index < body.args.len() {
+                body.args[index] = Form::Generated(id);
+            } else {
+                body.names[index - body.args.len()] = Name::Generated(id);
+            }
+            body.binders[index] = usize::MAX;
+        }
+        result
+    }
+}
+
 impl Vm {
+    /// Save a body with the exact capture order its closure will supply.
+    /// A later expansion may read or write any binding visible here.
+    pub(super) fn lambda_source(
+        &mut self, args: &[Form], body: &[Node<'_>], names: &[Name],
+        outer: &NameMap<Name, Binding>, specials: &LocalSpecials,
+    ) -> Result<LazyBody> {
+        let body = self.node_list_literal(body)?;
+        let binders = self.names.binder_slots(args, names);
+        let mut cells = Vec::with_capacity(names.len());
+        let mut lates = Vec::with_capacity(names.len());
+        let mut shadows = Vec::with_capacity(names.len());
+        for name in names {
+            let binding = outer[name];
+            cells.push(binding.cell);
+            lates.push(binding.late);
+            shadows.push(binding.shadow);
+        }
+        Ok(LazyBody {
+            body, binders, cells, lates, shadows,
+            args: args.to_vec(),
+            names: names.to_vec(),
+            local_specials: specials.clone(),
+            pending_specials: self.mutator.pending_specials.clone(),
+            dynamic_scope: self.mutator.dynamic_scope,
+            evaluated: self.mutator.evaluating,
+            interpreting: self.mutator.interpreting_source,
+            origin: LazyOrigin::Lambda,
+        })
+    }
+
     /// R215: a closure over an UNEXPANDED body, compiled at its first call.
     /// It captures every visible lexical binding, since free variables are unknown
     /// until expansion. Each capture is reported as mutated, so no binding
@@ -44,7 +106,7 @@ impl Vm {
         let Some(original) = self.functions.get(id).and_then(|f| f.lazy.clone()) else {
             return Ok(());
         };
-        let lazy = self.source_binders(&original);
+        let lazy = original.source_binders(&self.slots);
         let (compiled, names) = self.compile_lazy_body(&lazy)?;
         if names != lazy.names {
             return Err("lazy body changed its capture layout".into());

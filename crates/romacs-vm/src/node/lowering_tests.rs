@@ -90,3 +90,76 @@ fn uninterned_head_follows_its_alias_then_its_redefinition() -> Result<()> {
     assert_eq!(vm.display(value)?, "(22 (3 (3 . 4)))");
     Ok(())
 }
+
+#[test]
+fn repeat_map_records_quoted_commands_even_when_the_map_is_bound() -> Result<()> {
+    let mut vm = Vm::new();
+    vm.set_collection_floor(1);
+    let value = vm.eval_source_raw(
+        r#"
+        (setq node-repeat 'kept)
+        (defvar-keymap node-repeat :repeat t
+          "a" 'node-forward "b" #'node-backward "c" (error "already bound"))
+        (list node-repeat (get 'node-forward 'repeat-map) (get 'node-backward 'repeat-map))"#,
+    )?;
+    assert_eq!(vm.display(value)?, "(kept node-repeat node-repeat)");
+    Ok(())
+}
+
+/// GNU keeps the outer lexical pair visible through both dynamic bindings
+/// when the variable becomes special after the closure was made.
+#[test]
+fn reads_and_writes_follow_the_same_shadow_chain() -> Result<()> {
+    let mut vm = Vm::new();
+    vm.set_collection_floor(1);
+    vm.eval_source_raw(
+        "(setq node-probe
+           (eval '(let ((node-shadow 7))
+                    (lambda ()
+                      (list (let ((node-shadow 9))
+                              (let ((node-shadow 13))
+                                (setq node-shadow (1+ node-shadow))
+                                (list node-shadow (symbol-value 'node-shadow))))
+                            node-shadow (symbol-value 'node-shadow)))) t))",
+    )?;
+    vm.eval_source_raw("(defvar node-shadow 41)")?;
+    vm.collect_compacting();
+    let value = vm.eval_source_raw("(list (funcall node-probe) (funcall node-probe))")?;
+    assert_eq!(vm.display(value)?, "(((8 13) 8 41) ((9 13) 9 41))");
+    Ok(())
+}
+
+#[test]
+fn nested_cleanups_run_before_restoring_point_and_restriction() -> Result<()> {
+    let mut vm = Vm::new();
+    vm.set_collection_floor(1);
+    let value = vm.eval_source_raw(
+        r#"(with-temp-buffer
+             (insert "abcd")
+             (goto-char 2)
+             (let ((seen nil))
+               (list (catch 'stop
+                       (save-excursion
+                         (save-restriction
+                           (narrow-to-region 3 4)
+                           (goto-char 4)
+                           (unwind-protect (throw 'stop 42)
+                             (setq seen (list (point-min) (point) (point-max)))))))
+                     seen (point-min) (point) (point-max))))"#,
+    )?;
+    assert_eq!(vm.display(value)?, "(42 (3 4 4) 1 2 5)");
+    Ok(())
+}
+
+#[test]
+fn handler_arms_distinguish_cleanup_errors_from_success() -> Result<()> {
+    let mut vm = Vm::new();
+    let value = vm.eval_source_raw(
+        r#"(list (condition-case e
+                     (catch 'stop (unwind-protect (throw 'stop :ignored) (error "interrupt")))
+                   (error (car e)) (:success e))
+                 (condition-case x 7 (error nil) nil (:success (1+ x))))"#,
+    )?;
+    assert_eq!(vm.display(value)?, "(error 8)");
+    Ok(())
+}

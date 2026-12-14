@@ -53,10 +53,14 @@ impl Vm {
                 }
             }
             ("defvar-local" | "defcustom" | "defgroup" | "defvar-keymap", _) => {
-                self.variable_definition(b, head, tree)
+                let form = crate::variable_definitions::lower(head, tree, |object| {
+                    let value = object.value(self).ok()?;
+                    Some(self.str_view(value)?.chars().collect())
+                })?;
+                self.expr(b, &form)
             }
             ("define-obsolete-function-alias", _) if (3..=4).contains(&tree.len()) => {
-                self.progn(b, &obsolete_alias(tree))
+                b.sequence(&obsolete_alias(tree), |b, form| self.expr(b, form))
             }
             ("defun" | "defmacro", [name, params, body @ ..]) if !body.is_empty() => {
                 self.define_function_node(b, head, name, params, body)
@@ -84,7 +88,7 @@ impl Vm {
             Op::Define(slot, self.closure(b, params, body, true, false)?)
         };
         b.emit(definition);
-        Ok(Self::constant(b, Value::reference(slot + 1, 7)))
+        Ok(b.constant(Value::reference(slot + 1, 7)))
     }
 
     pub(super) fn defvar_node(
@@ -124,7 +128,7 @@ impl Vm {
                 None => self.initialize_datum(b, head, symbol, args)?,
             }
         }
-        Ok(Self::constant(b, symbol))
+        Ok(b.constant(symbol))
     }
 
     /// GNU's loader binds one interpreter environment for the file.
@@ -142,7 +146,7 @@ impl Vm {
             if let Some(forms) = tree {
                 self.expr(b, &call("#:vm2-defvar-file-local", vec![quote(forms[0].clone())]))?;
             } else {
-                let quoted = Self::constant(b, symbol);
+                let quoted = b.constant(symbol);
                 self.call_registers(b, "#:vm2-defvar-file-local", &[quoted]);
             }
         }
@@ -167,12 +171,12 @@ impl Vm {
     }
 
     fn initialize_datum(&mut self, b: &mut Builder, head: &str, symbol: Value, args: &[Node<'_>]) -> Result<()> {
-        let quoted = Self::constant(b, symbol);
+        let quoted = b.constant(symbol);
         let doc = match args.get(2) {
             Some(&doc) => self.node_literal(doc)?,
             None => Value::NIL,
         };
-        let doc = Self::constant(b, doc);
+        let doc = b.constant(doc);
         if head == "defconst" {
             let value = self.expr_node(b, args[1])?;
             self.call_registers(b, "defconst-1", &[quoted, value, doc]);
