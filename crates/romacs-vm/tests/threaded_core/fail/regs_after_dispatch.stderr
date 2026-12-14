@@ -9,12 +9,12 @@ error[E0382]: borrow of moved value: `r`
    |                 ^^^^^^ value borrowed here after move
    |
 note: consider changing this parameter type in function `go` to borrow instead if owning the value isn't necessary
-  --> tests/threaded_core/fail/../../../src/threaded_audited.rs
+  --> tests/threaded_core/fail/../../../src/threaded/audited.rs
    |
    | pub(super) fn go<'f>(hot: Hot<'f, '_, '_>, r: Regs<'f>, to: Next<'f>) -> Value {
    |               -- in this function             ^^^^^^^^ this parameter takes ownership of the value
 note: if `Regs<'_>` implemented `Clone`, you could clone the value
-  --> tests/threaded_core/fail/../../../src/threaded_audited.rs
+  --> tests/threaded_core/fail/../../../src/threaded/audited.rs
    |
    | pub(super) struct Regs<'f>(*mut Value, Brand<'f>);
    | ^^^^^^^^^^^^^^^^^^^^^^^^^^ consider implementing `Clone` for this type

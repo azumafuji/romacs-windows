@@ -1,5 +1,5 @@
 //! What the rooting types (`romacs_brand`) leave to source checks, over the
-//! converted modules (`CONVERTED`):
+//! converted modules (`converted`):
 //!
 //! - A dispatch moves the raw handler's engine (`Eng`), so nothing after it
 //!   reaches the engine; a store through the raw register pointer, or a stale
@@ -17,9 +17,32 @@ mod rust_tokens;
 use rust_tokens::{tokens, Token};
 use std::path::Path;
 
-/// Modules converted to rooting as a type (`romacs_brand`): these checks cover
-/// what the types leave.
-const CONVERTED: &[&str] = &["autoload.rs", "command.rs", "command_loop/keyremap.rs", "command_loop/keyseq.rs", "command_loop/mod.rs", "command_loop/read_char.rs", "command_loop/stream.rs", "host_input.rs", "prims/read.rs", "reader/mod.rs", "reader/parse.rs", "threaded.rs", "threaded_signal.rs", "threaded_lend.rs", "threaded_load.rs", "traversal.rs"];
+/// Modules converted to rooting as a type, including every part of the engine.
+fn converted() -> impl Iterator<Item = String> {
+    [
+        "autoload.rs", "command.rs", "command_loop/keyremap.rs", "command_loop/keyseq.rs",
+        "command_loop/mod.rs", "command_loop/read_char.rs", "command_loop/stream.rs",
+        "host_input.rs", "prims/read.rs", "reader/mod.rs", "reader/parse.rs", "threaded.rs",
+    ].into_iter().map(str::to_owned)
+        .chain(rust_files("threaded").into_iter().filter(|file| !file.ends_with("_tests.rs")))
+}
+
+fn rust_files(dir: &str) -> Vec<String> {
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut stack = vec![src.join(dir)];
+    let mut files = Vec::new();
+    while let Some(dir) = stack.pop() {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                stack.push(path);
+            } else if path.extension().is_some_and(|e| e == "rs") {
+                files.push(path.strip_prefix(&src).unwrap().to_string_lossy().replace('\\', "/"));
+            }
+        }
+    }
+    files
+}
 
 fn source(name: &str) -> String {
     std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src").join(name)).unwrap()
@@ -257,7 +280,12 @@ fn non_tail_handoffs(files: &[(String, Vec<Token>)]) -> (Vec<String>, usize) {
                 let captured = !around.is_empty();
                 // An argument of a call: `CALLEE ( .. e .. )`, the call in
                 // tail position.
-                let in_call = matches!(prev, Punct('(' | ',')) && matches!(next, Some(Punct(',' | ')')));
+                // A typed handler takes the same handle inside the
+                // audited core's Hot. Its call must still be in tail position.
+                let hot = matches!(toks.get(k - 3..k + 7),
+                    Some([Punct('('), Ident(ty), Punct('{'), _, Punct(','), Ident(field), Punct(':'), Ident(brand), Punct('}'), Punct(',')])
+                        if ty == "Hot" && field == "_f" && brand == "PhantomData");
+                let in_call = hot || matches!(prev, Punct('(' | ',')) && matches!(next, Some(Punct(',' | ')')));
                 let call_open = (open..k).rev().find(|&j| toks[j] == Punct('(') && close[j].is_some_and(|c| c > k));
                 let at_tail = in_call && call_open.is_some_and(|call_open| {
                     let mut start = call_open;
@@ -315,7 +343,10 @@ fn non_tail_handoffs(files: &[(String, Vec<Token>)]) -> (Vec<String>, usize) {
 
 #[test]
 fn converted_modules_hand_their_engine_on_only_in_tail_position() {
-    let files: Vec<(String, Vec<Token>)> = CONVERTED.iter().map(|f| (f.to_string(), production(&source(f)))).collect();
+    let files: Vec<_> = converted().map(|file| {
+        let tokens = production(&source(&file));
+        (file, tokens)
+    }).collect();
     let (problems, handoffs) = non_tail_handoffs(&files);
     assert!(handoffs > 100, "found the engine's handoffs: {handoffs}");
     assert!(problems.is_empty(), "{}", problems.join("\n"));
@@ -358,6 +389,11 @@ fn the_tail_check_tells_handoffs_apart() {
                 B => { stuff(); next(e, r, pc) }
                 _ => return unsafe { next(e, r, pc) },
             }
+        }
+        fn typed(e: Eng<'_, '_>) -> Value { body(Hot { e, _f: PhantomData }, r, pc) }
+        fn typed_bound(e: Eng<'_, '_>) -> Value {
+            let v = body(Hot { e, _f: PhantomData }, r, pc);
+            v
         }
         unsafe fn bound(e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value {
             let v = next(e, r, pc);
@@ -436,7 +472,7 @@ fn the_tail_check_tells_handoffs_apart() {
     "#;
     let (problems, _) = non_tail_handoffs(&[("seeded.rs".into(), tokens(source))]);
     let flagged: Vec<&str> = problems.iter().map(|p| p.split(": ").nth(1).unwrap().split(' ').next().unwrap()).collect();
-    assert_eq!(flagged, ["bound", "statement", "argument", "wrapped", "bare_closure", "rebound", "returned_method", "turbofish",
+    assert_eq!(flagged, ["typed_bound", "bound", "statement", "argument", "wrapped", "bare_closure", "rebound", "returned_method", "turbofish",
                          "aliased", "pointer_local", "nested_shadow", "other_field", "renamed", "name"], "{problems:?}");
 }
 
@@ -446,8 +482,8 @@ fn the_tail_check_tells_handoffs_apart() {
 #[test]
 fn orchestration_bodies_keep_their_own_frames() {
     let mut problems = vec![];
-    for file in CONVERTED {
-        let text = source(file);
+    for file in converted() {
+        let text = source(&file);
         let lines: Vec<&str> = text.lines().collect();
         for (n, line) in lines.iter().enumerate() {
             let Some(at) = line.find("fn ") else { continue };
@@ -549,27 +585,15 @@ fn the_state_and_key_checks_find_their_targets() {
 
 #[test]
 fn no_global_state_holds_a_value() {
-    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut problems = vec![];
-    let mut stack = vec![src.clone()];
-    while let Some(dir) = stack.pop() {
-        for entry in std::fs::read_dir(&dir).unwrap() {
-            let path = entry.unwrap().path();
-            if path.is_dir() {
-                stack.push(path);
-                continue;
-            }
-            if path.extension().is_none_or(|e| e != "rs") {
-                continue;
-            }
-            let text = std::fs::read_to_string(&path).unwrap();
-            let relative = path.strip_prefix(&src).unwrap().to_string_lossy().into_owned();
-            for name in statics_holding_value(&text) {
-                problems.push(format!("{relative}: the static {name} holds a Value"));
-            }
-            if CONVERTED.contains(&relative.as_str()) {
-                problems.extend(global_state(&relative, &text));
-            }
+    let converted: std::collections::BTreeSet<_> = converted().collect();
+    for file in rust_files("") {
+        let text = source(&file);
+        for name in statics_holding_value(&text) {
+            problems.push(format!("{file}: the static {name} holds a Value"));
+        }
+        if converted.contains(&file) {
+            problems.extend(global_state(&file, &text));
         }
     }
     problems.extend(global_state("romacs-brand", &source(BRAND)));
@@ -623,20 +647,8 @@ const MINTS: &[(&str, &[&str], usize)] = &[
 
 #[test]
 fn permissions_come_from_one_key_and_counted_mints() {
-    let mut keys = 0;
-    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    let mut stack = vec![src.clone()];
-    while let Some(dir) = stack.pop() {
-        for entry in std::fs::read_dir(&dir).unwrap() {
-            let path = entry.unwrap().path();
-            if path.is_dir() {
-                stack.push(path);
-            } else if path.extension().is_some_and(|e| e == "rs") {
-                keys += key_impls(&std::fs::read_to_string(&path).unwrap());
-            }
-        }
-    }
-    assert_eq!(keys, 1, "one key (`src/threaded_lend.rs`)");
+    let keys: usize = rust_files("").iter().map(|file| key_impls(&source(file))).sum();
+    assert_eq!(keys, 1, "one key (`src/threaded/lend.rs`)");
     let brand = source(BRAND);
     assert!(brand.contains("pub unsafe trait Key"), "the rules read the rooting types");
     assert_eq!(key_impls(&brand), 0, "a key is its user's, not the rooting types'");
@@ -644,8 +656,8 @@ fn permissions_come_from_one_key_and_counted_mints() {
     for &pattern in MINT_PATTERNS {
         assert_eq!(count(&toks, pattern), 0, "romacs-brand mints `{}`", pattern.concat());
     }
-    for &file in CONVERTED {
-        let toks = production(&source(file));
+    for file in converted() {
+        let toks = production(&source(&file));
         for &pattern in MINT_PATTERNS {
             let ratchet = MINTS.iter().find(|&&(f, p, _)| f == file && p == pattern).map_or(0, |&(_, _, n)| n);
             let found = count(&toks, pattern);

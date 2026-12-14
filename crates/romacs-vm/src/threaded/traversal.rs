@@ -205,7 +205,7 @@ impl Vm {
 // tail-threaded handler. Even a cold address escape can inhibit LLVM tail
 // calls, so the pair comes back in two registers, not through a pointer to
 // the handler's frame an Option would need: UNBOUND twice for no pair,
-// which no cons holds (`threaded_dispatch_tests.rs`).
+// which no cons holds (`threaded/dispatch_tests.rs`).
 #[inline(never)]
 fn mapped_pair(vm: &Vm, value: Value) -> (Value, Value) {
     vm.cons_pair(value).unwrap_or((Value::UNBOUND, Value::UNBOUND))
@@ -292,7 +292,7 @@ fn kernel<const P: usize>(vm: &mut Vm, x: Value, y: Value) -> Option<Value> {
     }
 }
 
-/// Dispatch a list-traversal kernel op for `threaded_hot`, returning UNBOUND
+/// Dispatch a list-traversal kernel op for `hot`, returning UNBOUND
 /// when the general primitive path must run.
 #[inline(always)]
 pub(super) fn op(vm: &mut Vm, op: super::audited::TraversalOp, x: Value, y: Value) -> Value {

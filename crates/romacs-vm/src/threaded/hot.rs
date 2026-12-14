@@ -1,5 +1,5 @@
 //! The hot handlers, about 85% of the ops a Lisp benchmark runs, as safe
-//! Rust over the audited core's capabilities (`threaded_audited.rs`,
+//! Rust over the audited core's capabilities (`threaded/audited.rs`,
 //! lisp-speed.md §13.6). A window is a `[Value; 257]` indexed by byte
 //! operands, or one past a byte for a kernel's second argument, so no bounds
 //! check is emitted; a frame whose operands do not

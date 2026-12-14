@@ -11,7 +11,7 @@ error[E0505]: cannot move out of `e` because it is borrowed
    |         ------------ borrow later used here
    |
 note: if `Hot<'_, '_, '_>` implemented `Clone`, you could clone the value
-  --> tests/threaded_core/fail/../../../src/threaded_audited.rs
+  --> tests/threaded_core/fail/../../../src/threaded/audited.rs
    |
    | pub(super) struct Hot<'f, 'x, 'a> {
    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ consider implementing `Clone` for this type

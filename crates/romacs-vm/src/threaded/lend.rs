@@ -689,7 +689,6 @@ pub(crate) mod test_requests {
     }
 }
 
-#[path = "threaded_load.rs"]
 mod load;
 pub(super) use load::{autoload_step, resume_load, start_load};
 

@@ -126,7 +126,7 @@ ALLOWED_LINT = re.compile(r'(?<![:\w])(?:dead_code|unused(?:_\w+)?)\b')
 REASON = re.compile(r'\breason\s*=')
 TODO = re.compile(r'\b(?:TODO|FIXME|XXX|HACK)\b(?!\([\w.-]*#\d+\))')
 DEFSUBR = re.compile(r'\bdefsubr\s*!\s*\{\s*name\s*=')
-ENGINE = re.compile(r'crates/romacs-vm/src/(?:threaded\w*|traversal)\.rs')
+ENGINE = re.compile(r'crates/romacs-vm/src/threaded(?:/\w+)*\.rs')
 TEST_FILE = re.compile(r'_tests?\.rs$')
 CFG_TEST = re.compile(r'#\s*\[\s*cfg\s*\(\s*test\s*\)\s*\]')
 # A place that holds a VM, its register file or its mutator's context: a

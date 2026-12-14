@@ -4,7 +4,7 @@ error[E0599]: no method named `wide_b` found for struct `Pc<'f, Kernel>` in the 
 11 |         *r.slot(&mut e, pc.wide_b()) = Value::NIL;
    |                            ^^^^^^ method not found in `Pc<'f, Kernel>`
    |
-  ::: tests/threaded_core/fail/../../../src/threaded_audited.rs
+  ::: tests/threaded_core/fail/../../../src/threaded/audited.rs
    |
    | pub(super) struct Pc<'f, K>(*const Inst, Brand<'f>, PhantomData<K>);
    | --------------------------- method `wide_b` not found for this struct

@@ -1,7 +1,7 @@
 //! A lowered instruction, split by how often it is read. Dispatch reads
 //! `Inst`, 32 bytes and two to a cache line: the handler and the operands
 //! its typed handler takes. `Cold` keeps the rest, one per instruction
-//! beside the code (`threaded_code.rs`): the checked operation, a kernel's
+//! beside the code (`threaded/code.rs`): the checked operation, a kernel's
 //! other cases, a primitive call's target and a direct kernel's cell
 //! version. A slow path finds an instruction's `Cold` by the index it
 //! carries (`Engine::cold`); validation alone writes an `Inst`

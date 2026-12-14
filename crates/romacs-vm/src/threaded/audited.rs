@@ -1,8 +1,8 @@
 //! The audited core of the threaded engine (lisp-speed.md §13.6): every
-//! `unsafe` the typed handlers (`threaded_hot.rs`, which forbids it) rely
+//! `unsafe` the typed handlers (`threaded/hot.rs`, which forbids it) rely
 //! on, behind capabilities they cannot forge, keep or mix.
 //!
-//! The trusted base is this module, `threaded_code.rs` (validation),
+//! The trusted base is this module, `threaded/code.rs` (validation),
 //! `registers.rs` (the files' one owner) and `threaded.rs` (lowering, and
 //! the legacy handlers, `unsafe fn`s with their own contracts). The typed
 //! handlers' bodies are not trusted: whatever safe code they hold, they
@@ -16,7 +16,7 @@
 //!   through `Hot`.
 //! - I2 and I5, windows: a view borrows its `Regs` and the `Hot` exclusively,
 //!   so nothing else reads or writes the file while it lives.
-//! - I3, validated code: a `Code` is made only by `threaded_code.rs`, which
+//! - I3, validated code: a `Code` is made only by `threaded/code.rs`, which
 //!   holds every register operand inside its frame, one register wide or
 //!   more, and every branch inside the code, ends it with `terminator`, whose
 //!   handler is here, and installs every typed handler itself, from the
@@ -729,7 +729,7 @@ pub(super) fn terminator(mut e: Eng<'_, '_>, _: *mut Value, _: *const Inst) -> V
 
 /// Each typed handler as a `Handler`: an aligned entry of its own, which
 /// makes the capabilities from what dispatch passes. `link_section` needs
-/// `unsafe`, so the entries live here; the bodies are `threaded_hot.rs`'s.
+/// `unsafe`, so the entries live here; the bodies are `threaded/hot.rs`'s.
 /// Each names its kind, the `Pc` its body gets (I3); `is_typed` names them
 /// all, for validation.
 macro_rules! handlers {
