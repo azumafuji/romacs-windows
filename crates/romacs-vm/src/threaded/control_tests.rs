@@ -1,4 +1,6 @@
 use super::*;
+use super::program::{EntryTarget, InlineOperand, SPARE_SITES};
+use super::unwind::cold_exit_control;
 
 #[test]
 fn frame_is_40_bytes_without_drop() {
@@ -127,42 +129,7 @@ fn forgotten_code_keeps_no_room_from_its_peak() {
 }
 
 fn empty_engine(vm: &mut Vm) -> Engine<'_> {
-    Engine {
-        vm,
-        code: vec![],
-        frames_base: 0,
-        native_mark: None,
-        apply_function: None,
-        apply_mark: None,
-        stack_used: 0,
-        used_limit: 0,
-        spread_end: 0,
-        call_flags: 0,
-        depth_base: 0,
-        free_levels: 0,
-        depth_offset: 1,
-        regs: std::ptr::null_mut(),
-        function: 0,
-        dynamic: 0,
-        error: None,
-        fatal_image_failure: false,
-        escape: None,
-        escape_hooked: false,
-        failed_eval_depth: None,
-        leaf_fault: None,
-        native_floor: 0,
-        propagate: false,
-        controls: vec![],
-        controls_base: 0,
-        budget: 0,
-        entries: vec![],
-        inline_bodies: vec![],
-        free_entries: vec![],
-        symbol_entries: [SymbolEntry::default(); SYMBOL_ENTRIES],
-        park: None,
-        #[cfg(debug_assertions)]
-        resume: None,
-    }
+    Engine { function: 0, budget: 0, ..Engine::empty(vm, 0) }
 }
 
 #[test]
@@ -239,30 +206,6 @@ fn suspended_caller_regions_are_exclusive_forwarded_roots() {
     let payload = vm.list_value(&[Value::integer(42).unwrap()]);
     let conditions = vm.list_value(&[Value::integer(73).unwrap()]);
     let mut e = Engine {
-        vm: &mut vm,
-        code: vec![],
-        frames_base: 0,
-        native_mark: None,
-        apply_function: None,
-        apply_mark: None,
-        stack_used: 0,
-        used_limit: 0,
-        spread_end: 0,
-        call_flags: 0,
-        depth_base: 0,
-        free_levels: 0,
-        depth_offset: 1,
-        regs: std::ptr::null_mut(),
-        function: 0,
-        dynamic: 0,
-        error: None,
-        fatal_image_failure: false,
-        escape: None,
-        escape_hooked: false,
-        failed_eval_depth: None,
-        leaf_fault: None,
-        native_floor: 0,
-        propagate: false,
         controls: vec![Control {
             kind: ControlKind::Resume {
                 exit: Escape::Throw(tag, payload),
@@ -275,14 +218,7 @@ fn suspended_caller_regions_are_exclusive_forwarded_roots() {
             registry: None,
         }],
         controls_base: 4,
-        budget: 0,
-        entries: vec![],
-        inline_bodies: vec![],
-        free_entries: vec![],
-        symbol_entries: [SymbolEntry::default(); SYMBOL_ENTRIES],
-        park: None,
-        #[cfg(debug_assertions)]
-        resume: None,
+        ..empty_engine(&mut vm)
     };
     e.controls.extend([
         Control {

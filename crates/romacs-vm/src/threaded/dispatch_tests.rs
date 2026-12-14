@@ -41,9 +41,9 @@ const DRIVER: &[&str] = &["execute_args_inner", "lend::Nested::run", "lend::Nest
 /// once per instruction.
 const ALLOWED: &[(&str, &[&str], &str)] = &[
     ("execute_args_inner", &["stack", "slot-call"], "the engine's driver: it runs the first dispatch and each landing, and returns when the run does"),
-    ("resolve_entry", &["stack"], "a call site's callee lowered or forced, then entered; its loop is a constant-stack case (alternating closures)"),
-    ("retry_call", &["stack"], "resumes a call an autoload or a lambda list retried; its loop is a constant-stack case (lambda list by name)"),
-    ("t2_enter_closure", &["stack"], "a T2 continuation's closure entry forces its callee first; its loop is a constant-stack case (T2 closure callback)"),
+    ("calls::resolve_entry", &["stack"], "a call site's callee lowered or forced, then entered; its loop is a constant-stack case (alternating closures)"),
+    ("slow_call::retry_call", &["stack"], "resumes a call an autoload or a lambda list retried; its loop is a constant-stack case (lambda list by name)"),
+    ("closures::t2_enter_closure", &["stack"], "a T2 continuation's closure entry forces its callee first; its loop is a constant-stack case (T2 closure callback)"),
 ];
 
 /// The profile that built this binary, when it is one the list marks.

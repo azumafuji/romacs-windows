@@ -73,68 +73,76 @@ impl Vm {
                 }
                 Ok(y)
             }
-            Nth => {
-                let count = match self.bigint_value(x).filter(|_| x.integer_value().is_none()) {
-                    Some(big) => prim::prims::fns::big_nth_count(&big, y, |t| self.cons_pair(t).ok().map(|p| p.1)) as usize,
-                    None => x.as_integer()?.max(0) as usize,
-                };
-                let mut tail = y;
-                // Brent's cycle detector is needed only for counts larger than
-                // the heap's possible proper-list length. Reduce the remaining
-                // count modulo the cycle, rather than rejecting a valid nth.
-                let mut anchor = tail;
-                let mut power = 1usize;
-                let mut period = 0usize;
-                let mut remaining = count;
-                while remaining != 0 {
-                    if tail == Value::NIL {
-                        return Ok(tail);
-                    }
-                    tail = self.cons_pair(tail)?.1;
-                    remaining -= 1;
-                    if count > self.list_limit() {
-                        period += 1;
-                        if tail == anchor {
-                            remaining %= period;
-                        } else if period == power {
-                            anchor = tail;
-                            power = power.saturating_mul(2);
-                            period = 0;
-                        }
-                    }
-                }
-                Ok(if tail == Value::NIL {
-                    tail
-                } else {
-                    self.cons_pair(tail)?.0
-                })
-            }
-            Memq | Assq => {
-                let (key, mut tail) = (x, y);
-                // Single mutator: neither the arena length nor the mapped-image
-                // size can change during this kernel. Keep the circularity bound.
-                let limit = self.list_limit();
-                let mut steps = 0;
-                while tail != Value::NIL {
-                    let (item, next) = self.cons_pair(tail)?;
-                    if p == Memq {
-                        if self.lisp_eq(item, key) {
-                            return Ok(tail);
-                        }
-                    } else if item.tag_is(3) && self.lisp_eq(self.cons_pair(item)?.0, key) {
-                        return Ok(item);
-                    }
-                    tail = next;
-                    steps += 1;
-                    if steps > limit {
-                        return Err("circular list".into());
-                    }
-                }
-                Ok(Value::NIL)
-            }
+            Nth => nth(self, x, y),
+            Memq | Assq => search_list(p, y, self.list_limit(), |v| self.cons_pair(v),
+                |v| self.lisp_eq(v, x), || "circular list".into()),
             _ => unreachable!("traversal dispatch"),
         }
     }
+}
+
+fn nth(vm: &Vm, index: Value, list: Value) -> Result<Value> {
+    let count = match vm.bigint_value(index).filter(|_| index.integer_value().is_none()) {
+        Some(big) => prim::prims::fns::big_nth_count(&big, list, |t| vm.cons_pair(t).ok().map(|p| p.1)) as usize,
+        None => index.as_integer()?.max(0) as usize,
+    };
+    let mut tail = list;
+    // Brent's cycle detector is needed only for counts larger than
+    // the heap's possible proper-list length. Reduce the remaining
+    // count modulo the cycle, rather than rejecting a valid nth.
+    let mut anchor = tail;
+    let mut power = 1usize;
+    let mut period = 0usize;
+    let mut remaining = count;
+    while remaining != 0 {
+        if tail == Value::NIL {
+            return Ok(tail);
+        }
+        tail = vm.cons_pair(tail)?.1;
+        remaining -= 1;
+        if count > vm.list_limit() {
+            period += 1;
+            if tail == anchor {
+                remaining %= period;
+            } else if period == power {
+                anchor = tail;
+                power = power.saturating_mul(2);
+                period = 0;
+            }
+        }
+    }
+    Ok(if tail == Value::NIL {
+        tail
+    } else {
+        vm.cons_pair(tail)?.0
+    })
+}
+
+/// memq returns the matching tail, assq its first pair. The fast path
+/// declines malformed lists and positioned symbols, leaving diagnosis
+/// and symbol comparison to the primitive.
+#[inline(always)]
+fn search_list<E>(
+    p: Primitive,
+    mut tail: Value,
+    limit: usize,
+    read: impl Fn(Value) -> std::result::Result<(Value, Value), E>,
+    matches: impl Fn(Value) -> bool,
+    circular: impl FnOnce() -> E,
+) -> std::result::Result<Value, E> {
+    let mut steps = 0;
+    while tail != Value::NIL {
+        let (item, next) = read(tail)?;
+        if p == Primitive::Memq {
+            if matches(item) { return Ok(tail); }
+        } else if item.tag_is(3) && matches(read(item)?.0) {
+            return Ok(item);
+        }
+        tail = next;
+        steps += 1;
+        if steps > limit { return Err(circular()); }
+    }
+    Ok(Value::NIL)
 }
 
 impl Vm {
@@ -267,26 +275,9 @@ fn kernel<const P: usize>(vm: &mut Vm, x: Value, y: Value) -> Option<Value> {
             })
         }
         Memq | Assq => {
-            // Positioned symbols take the general path (`Vm::traversal`).
-            let (key, mut tail) = if vm.symbols_with_pos_enabled() { return None } else { (x, y) };
-            let limit = vm.list_limit();
-            let mut steps = 0;
-            while tail != Value::NIL {
-                let (item, next) = pair(vm, tail)?;
-                if p == Memq {
-                    if item == key {
-                        return Some(tail);
-                    }
-                } else if item.tag_is(3) && pair(vm, item)?.0 == key {
-                    return Some(item);
-                }
-                tail = next;
-                steps += 1;
-                if steps > limit {
-                    return None;
-                }
-            }
-            Some(Value::NIL)
+            // Positioned symbols take the general path.
+            if vm.symbols_with_pos_enabled() { return None; }
+            search_list(p, y, vm.list_limit(), |v| pair(vm, v).ok_or(()), |v| v == x, || ()).ok()
         }
         _ => unreachable!("traversal handler"),
     }

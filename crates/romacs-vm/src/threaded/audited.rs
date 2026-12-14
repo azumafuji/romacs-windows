@@ -2,9 +2,9 @@
 //! `unsafe` the typed handlers (`threaded/hot.rs`, which forbids it) rely
 //! on, behind capabilities they cannot forge, keep or mix.
 //!
-//! The trusted base is this module, `threaded/code.rs` (validation),
-//! `registers.rs` (the files' one owner) and `threaded.rs` (lowering, and
-//! the legacy handlers, `unsafe fn`s with their own contracts). The typed
+//! The trusted base includes `registers.rs` (the files' owner), the code
+//! validator (`threaded/code.rs`), lowering (`threaded/program.rs`),
+//! dispatch (`threaded.rs`) and the legacy handlers. The typed
 //! handlers' bodies are not trusted: whatever safe code they hold, they
 //! reach the engine only through what `Hot`, `Regs`, `Pc` and `Next` offer
 //! here. Each site names the invariant it rests on:

@@ -634,7 +634,7 @@ const MINTS: &[(&str, &[&str], usize)] = &[
     // The engine's entry for callers not yet converted (S1 gives them `Gc`).
     ("threaded.rs", &["Gc", ":", ":", "unchecked"], 1),
     // A lazy body's expansion runs under its builder's hold (`lend::deferred`).
-    ("threaded.rs", &["lend", ":", ":", "deferred"], 1),
+    ("threaded/calls.rs", &["lend", ":", ":", "deferred"], 1),
     // The embedder's command: its Rust caller holds no Value (`Toplevel` closes this).
     ("command.rs", &["threaded", ":", ":", "toplevel"], 1),
     // `autoload_do_load` for callers not yet converted: `macroexpand_steps` and

@@ -1,4 +1,5 @@
 use super::*;
+use super::program::EntryTarget;
 
 #[test]
 fn traversal_calls_have_specialized_handlers() {
