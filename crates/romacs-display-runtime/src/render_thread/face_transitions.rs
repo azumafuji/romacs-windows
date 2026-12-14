@@ -19,9 +19,10 @@
 //! foreground.  The copy's id is derived from the face and the quantized
 //! colour, so it means the same face in every frame that names it and a
 //! retained root picture repaints just the cells that changed.
+use romacs_display_protocol::display_rows::{DisplayRow, FrameRow, PlacedRow, RowKind};
 use romacs_display_protocol::font::CharFontTable;
 use romacs_display_protocol::{Color, FaceAttributes, FaceId, FrameFaceMap, FrameGlyph, FrameGlyphBuffer, GlyphRowRole};
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -106,10 +107,120 @@ struct Changes {
     bulk: bool,
 }
 
+/// Inline-or-heap palette styles for a `PlacedRow`: single-slot rows (3 inks)
+/// avoid heap allocation on every `observe`.
+#[derive(PartialEq)]
+enum PaletteStyles {
+    Inline { len: u8, items: [Option<Cell>; 3] },
+    Heap(Box<[Option<Cell>]>),
+}
+
+fn hash_cell(hasher: &mut rustc_hash::FxHasher, cell: Option<Cell>) {
+    use std::hash::Hash;
+    if let Some(c) = cell {
+        (1u8, c.fg.r.to_bits(), c.fg.g.to_bits(), c.fg.b.to_bits(), c.fg.a.to_bits(),
+         c.bg.r.to_bits(), c.bg.g.to_bits(), c.bg.b.to_bits(), c.bg.a.to_bits(),
+         c.weight, c.italic).hash(hasher);
+    } else {
+        0u8.hash(hasher);
+    }
+}
+
+impl PaletteStyles {
+    fn from_placed(placed: &PlacedRow, faces: &FrameFaceMap) -> (Self, u64) {
+        use std::hash::Hasher;
+        let mut hasher = rustc_hash::FxHasher::default();
+        if placed.palette.len() <= 3 {
+            let mut items = [None; 3];
+            for (dst, &id) in items.iter_mut().zip(placed.palette.iter()) {
+                let cell = face_cell(faces, id);
+                hash_cell(&mut hasher, cell);
+                *dst = cell;
+            }
+            return (Self::Inline { len: placed.palette.len() as u8, items }, hasher.finish());
+        }
+        let boxed: Box<[Option<Cell>]> = placed.palette.iter().map(|&id| {
+            let cell = face_cell(faces, id);
+            hash_cell(&mut hasher, cell);
+            cell
+        }).collect();
+        (Self::Heap(boxed), hasher.finish())
+    }
+
+    fn get(&self, idx: usize) -> Option<Cell> {
+        match self {
+            Self::Inline { len, items } => (idx < usize::from(*len)).then(|| items[idx]).flatten(),
+            Self::Heap(items) => items.get(idx).copied().flatten(),
+        }
+    }
+}
+
+/// Cached identity and resolved palette styles of a lasting `PlacedRow`.
+struct KeptRow {
+    window: i64,
+    origin_x: f32,
+    origin_y: f32,
+    row: Arc<DisplayRow>,
+    palette: PaletteStyles,
+    palette_hash: u64,
+    /// Cached plain-char count, computed lazily once and carried across unchanged frames.
+    char_count: std::cell::Cell<Option<usize>>,
+}
+
+impl KeptRow {
+    fn from_placed(placed: &PlacedRow, faces: &FrameFaceMap) -> Self {
+        let (palette, palette_hash) = PaletteStyles::from_placed(placed, faces);
+        Self {
+            window: placed.window.get(),
+            origin_x: placed.origin.0,
+            origin_y: placed.origin.1,
+            row: Arc::clone(&placed.row),
+            palette,
+            palette_hash,
+            char_count: std::cell::Cell::new(None),
+        }
+    }
+
+    fn matches(&self, other: &Self) -> bool {
+        self.row.id == other.row.id
+            && self.origin_x.to_bits() == other.origin_x.to_bits()
+            && self.origin_y.to_bits() == other.origin_y.to_bits()
+            && self.palette_hash == other.palette_hash
+            && self.palette == other.palette
+    }
+
+    fn y_range(&self) -> (f32, f32) {
+        (self.origin_y + self.row.extent.0, self.origin_y + self.row.extent.1)
+    }
+
+    fn char_count(&self) -> usize {
+        if let Some(n) = self.char_count.get() { return n; }
+        let n = self.row.glyphs.iter().filter(|g| {
+            g.kind == RowKind::Char && self.palette.get(g.look.ink().at(g.slot)).is_some()
+        }).count();
+        self.char_count.set(Some(n));
+        n
+    }
+
+    fn unpack(&self, out: &mut Vec<(CellKey, Cell)>) {
+        for g in self.row.glyphs.iter() {
+            if g.kind != RowKind::Char { continue; }
+            let Some(look) = self.palette.get(g.look.ink().at(g.slot)) else { continue };
+            let ch = char::from_u32(g.ch).unwrap_or(char::REPLACEMENT_CHARACTER);
+            let x = self.origin_x + g.x;
+            let at = self.origin_y + g.y;
+            let y = if g.dy == 0.0 { at } else { at + g.dy };
+            out.push(((self.window, y.to_bits(), x.to_bits()), Cell { ch, ..look }));
+        }
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct FaceTransitions {
-    /// The last observed frame's text cells, sorted by key.
+    /// The last observed frame's text cells, sorted by key (loose / fallback path).
     cells: Vec<(CellKey, Cell)>,
+    /// The last observed frame's lasting placed text rows (fast path).
+    rows: Vec<KeptRow>,
     /// The cells of the frame being observed; its allocation is kept.
     scratch: Vec<(CellKey, Cell)>,
     active: FxHashMap<CellKey, Transition>,
@@ -129,9 +240,23 @@ impl FaceTransitions {
         }
         // Finished ones neither go on nor count towards the cap.
         self.prune(now);
+        if let Some(new_rows) = collect_placed_rows(frame)
+            && self.cells.is_empty()
+        {
+            self.observe_placed(new_rows, now, duration);
+            return;
+        }
+        if !self.rows.is_empty() {
+            unpack_kept_rows(&self.rows, &mut self.cells);
+            self.rows.clear();
+        }
         snapshot(frame, &mut self.scratch);
-        let Changes { started, kept, bulk } = self.compare(now, duration);
+        let changes = self.compare(now, duration);
         std::mem::swap(&mut self.cells, &mut self.scratch);
+        self.apply_changes(changes, now);
+    }
+
+    fn apply_changes(&mut self, Changes { started, kept, bulk }: Changes, now: Instant) {
         self.active = kept.into_iter().collect();
         if bulk {
             self.active.clear();
@@ -141,13 +266,73 @@ impl FaceTransitions {
         }
     }
 
-    /// What changed from the last cells to the new (`scratch`) at NOW, in
-    /// windows that kept their text in place: only their cells count
-    /// towards the bulk cap, and no more than it plus one are collected.
-    fn compare(&self, now: Instant, duration: Duration) -> Changes {
-        let stable = stable_windows(&self.cells, &self.scratch);
+    /// Row-identity diffing for frames whose text rows are all lasting `PlacedRow`s:
+    /// unchanged rows are skipped in O(1) without unpacking glyphs.
+    fn observe_placed(&mut self, new_rows: Vec<KeptRow>, now: Instant, duration: Duration) {
+        let mut prev_by_key: FxHashMap<(i64, u32), usize> = FxHashMap::with_capacity_and_hasher(self.rows.len(), Default::default());
+        for (i, row) in self.rows.iter().enumerate() {
+            prev_by_key.insert((row.window, row.origin_y.to_bits()), i);
+        }
+        let mut prev_matched = vec![false; self.rows.len()];
+        let mut new_matched = vec![false; new_rows.len()];
+        for (j, new_row) in new_rows.iter().enumerate() {
+            if let Some(&i) = prev_by_key.get(&(new_row.window, new_row.origin_y.to_bits()))
+                && self.rows[i].matches(new_row)
+            {
+                if let Some(n) = self.rows[i].char_count.get() { new_row.char_count.set(Some(n)); }
+                (prev_matched[i], new_matched[j]) = (true, true);
+            }
+        }
+        if prev_matched.iter().all(|&m| m) && new_matched.iter().all(|&m| m) {
+            self.rows = new_rows;
+            return;
+        }
+        promote_overlapping(&self.rows, &new_rows, &mut prev_matched, &mut new_matched);
+        let changes = self.diff_placed(&new_rows, &prev_matched, &new_matched, now, duration);
+        for (j, new_row) in new_rows.iter().enumerate() {
+            if new_matched[j] && new_row.char_count.get().is_none()
+                && let Some(&i) = prev_by_key.get(&(new_row.window, new_row.origin_y.to_bits()))
+            {
+                new_row.char_count.set(self.rows[i].char_count.get());
+            }
+        }
+        self.rows = new_rows;
+        self.apply_changes(changes, now);
+    }
+
+    fn diff_placed(&self, new_rows: &[KeptRow], prev_matched: &[bool], new_matched: &[bool], now: Instant, duration: Duration) -> Changes {
+        let mut counts: Vec<WindowCount> = Vec::new();
+        let (mut prev_diff, mut new_diff) = (Vec::new(), Vec::new());
+        for (row, &matched) in self.rows.iter().zip(prev_matched) {
+            if matched {
+                let c = row.char_count();
+                let wc = window_count(&mut counts, row.window);
+                (wc.before, wc.now, wc.kept) = (wc.before + c, wc.now + c, wc.kept + c);
+            } else {
+                row.unpack(&mut prev_diff);
+            }
+        }
+        for (row, &matched) in new_rows.iter().zip(new_matched) {
+            if !matched { row.unpack(&mut new_diff); }
+        }
+        sort_cells(&mut prev_diff);
+        sort_cells(&mut new_diff);
+        for ((window, ..), _) in &prev_diff { window_count(&mut counts, *window).before += 1; }
+        join(&prev_diff, &new_diff, |(window, ..), prev, cell| {
+            let wc = window_count(&mut counts, window);
+            wc.now += 1;
+            wc.kept += usize::from(prev.is_some_and(|p| p.ch == cell.ch));
+        });
+        let stable: FxHashSet<i64> = counts.iter().filter(|c| c.stable()).map(|c| c.window).collect();
         let mut changes = Changes { started: Vec::new(), kept: Vec::new(), bulk: false };
-        join(&self.cells, &self.scratch, |key, prev, new| {
+        keep_matched_active(&self.active, new_rows, new_matched, &stable, &mut changes.kept);
+        self.collect_diff(&prev_diff, &new_diff, &stable, now, duration, &mut changes);
+        changes.bulk = changes.started.len() + changes.kept.len() > MAX_BULK_CELLS;
+        changes
+    }
+
+    fn collect_diff(&self, old: &[(CellKey, Cell)], new: &[(CellKey, Cell)], stable: &FxHashSet<i64>, now: Instant, duration: Duration, changes: &mut Changes) {
+        join(old, new, |key, prev, new| {
             if !stable.contains(&key.0) { return; }
             let Some(prev) = prev.filter(|prev| prev.ch == new.ch) else { return };
             let running = if self.active.is_empty() { None } else { self.active.get(&key) };
@@ -161,6 +346,15 @@ impl FaceTransitions {
                 }
             }
         });
+    }
+
+    /// What changed from the last cells to the new (`scratch`) at NOW, in
+    /// windows that kept their text in place: only their cells count
+    /// towards the bulk cap, and no more than it plus one are collected.
+    fn compare(&self, now: Instant, duration: Duration) -> Changes {
+        let stable: FxHashSet<i64> = stable_windows(&self.cells, &self.scratch).into_iter().collect();
+        let mut changes = Changes { started: Vec::new(), kept: Vec::new(), bulk: false };
+        self.collect_diff(&self.cells, &self.scratch, &stable, now, duration, &mut changes);
         // Running and new together: more than the cap easing at once is bulk.
         changes.bulk = changes.started.len() + changes.kept.len() > MAX_BULK_CELLS;
         changes
@@ -177,11 +371,15 @@ impl FaceTransitions {
             self.next_frame = None;
             return false;
         }
+        let active_ys = index_active_ys(&self.active);
+        if !frame.rows.rows().any(|row| row_overlaps_active(row, &active_ys)) {
+            return false;
+        }
         let frame = Arc::make_mut(frame);
         let FrameGlyphBuffer { rows, faces, char_fonts, .. } = frame;
         let mut made: FxHashMap<(FaceId, Ink), Option<FaceId>> = FxHashMap::default();
         let mut changed = false;
-        rows.update(0..usize::MAX, |_, glyph| {
+        rows.update_rows(|row| row_overlaps_active(row, &active_ys), |_, glyph| {
             let FrameGlyph::Char { window_id, row_role: GlyphRowRole::Text, composed: None, x, y, char, face_id, .. } = glyph else {
                 return;
             };
@@ -246,11 +444,123 @@ impl FaceTransitions {
     pub(crate) fn settle(&mut self) {
         self.active.clear();
         self.cells.clear();
+        self.rows.clear();
     }
 
     fn prune(&mut self, now: Instant) {
         self.active.retain(|_, t| !t.settled(now));
     }
+}
+
+fn face_cell(faces: &FrameFaceMap, id: FaceId) -> Option<Cell> {
+    faces.get(&id).map(|face| Cell {
+        ch: '\0',
+        fg: face.foreground,
+        bg: face.background,
+        weight: face.font_weight,
+        italic: face.attributes.contains(FaceAttributes::ITALIC),
+    })
+}
+
+fn sort_cells(cells: &mut [(CellKey, Cell)]) {
+    if !cells.is_sorted_by_key(|(key, _)| *key) {
+        cells.sort_unstable_by_key(|(key, _)| *key);
+    }
+}
+
+/// Collect lasting placed text rows of FRAME when every plain text cell lives in
+/// a lasting `PlacedRow` with a unique `(window, origin_y)` key.
+fn collect_placed_rows(frame: &FrameGlyphBuffer) -> Option<Vec<KeptRow>> {
+    let mut out = Vec::new();
+    let mut seen: FxHashSet<(i64, u32)> = FxHashSet::default();
+    for row in frame.rows.rows() {
+        match row {
+            FrameRow::Placed(placed) => {
+                if placed.role != GlyphRowRole::Text { continue; }
+                if !placed.row.id.lasts() || !seen.insert((placed.window.get(), placed.origin.1.to_bits())) {
+                    return None;
+                }
+                out.push(KeptRow::from_placed(placed, &frame.faces));
+            }
+            FrameRow::Loose { glyphs, .. } => {
+                if glyphs.iter().any(|g| matches!(g, FrameGlyph::Char { row_role: GlyphRowRole::Text, composed: None, .. })) {
+                    return None;
+                }
+            }
+        }
+    }
+    Some(out)
+}
+
+fn unpack_kept_rows(rows: &[KeptRow], out: &mut Vec<(CellKey, Cell)>) {
+    out.clear();
+    for row in rows { row.unpack(out); }
+    sort_cells(out);
+}
+
+/// Unmatch any matched row whose Y extent overlaps an unmatched row in the same
+/// window, so cross-row Y collisions are handled identically to a full diff.
+fn promote_overlapping(prev: &[KeptRow], new: &[KeptRow], prev_matched: &mut [bool], new_matched: &mut [bool]) {
+    let mut dirty: FxHashMap<i64, Vec<(f32, f32)>> = FxHashMap::default();
+    for (row, &m) in prev.iter().zip(prev_matched.iter()) {
+        if !m { dirty.entry(row.window).or_default().push(row.y_range()); }
+    }
+    for (row, &m) in new.iter().zip(new_matched.iter()) {
+        if !m { dirty.entry(row.window).or_default().push(row.y_range()); }
+    }
+    let overlaps = |row: &KeptRow, ranges: &[(f32, f32)]| {
+        let (t, b) = row.y_range();
+        ranges.iter().any(|&(dt, db)| t <= db && dt <= b)
+    };
+    for (row, m) in prev.iter().zip(prev_matched.iter_mut()) {
+        if *m && dirty.get(&row.window).is_some_and(|rs| overlaps(row, rs)) { *m = false; }
+    }
+    for (row, m) in new.iter().zip(new_matched.iter_mut()) {
+        if *m && dirty.get(&row.window).is_some_and(|rs| overlaps(row, rs)) { *m = false; }
+    }
+}
+
+/// Retain active transitions belonging to unchanged matched rows in stable windows.
+fn keep_matched_active(
+    active: &FxHashMap<CellKey, Transition>, new_rows: &[KeptRow], new_matched: &[bool],
+    stable: &FxHashSet<i64>, kept: &mut Vec<(CellKey, Transition)>,
+) {
+    if active.is_empty() { return; }
+    let mut ranges: FxHashMap<i64, Vec<(f32, f32)>> = FxHashMap::default();
+    for (row, &m) in new_rows.iter().zip(new_matched) {
+        if m && stable.contains(&row.window) {
+            ranges.entry(row.window).or_default().push(row.y_range());
+        }
+    }
+    for (&key, &t) in active {
+        let y = f32::from_bits(key.1);
+        if ranges.get(&key.0).is_some_and(|rs| rs.iter().any(|&(top, bot)| y >= top && y <= bot)) {
+            kept.push((key, t));
+        }
+    }
+}
+
+/// Active transition Y coordinates per window, sorted and deduplicated.
+fn index_active_ys(active: &FxHashMap<CellKey, Transition>) -> FxHashMap<i64, Vec<f32>> {
+    let mut by_window: FxHashMap<i64, Vec<f32>> = FxHashMap::default();
+    for &(window, y_bits, _) in active.keys() {
+        by_window.entry(window).or_default().push(f32::from_bits(y_bits));
+    }
+    for ys in by_window.values_mut() {
+        ys.sort_unstable_by(f32::total_cmp);
+        ys.dedup();
+    }
+    by_window
+}
+
+/// Whether ROW can hold any active transition in ACTIVE_YS.
+fn row_overlaps_active(row: &FrameRow, active_ys: &FxHashMap<i64, Vec<f32>>) -> bool {
+    let FrameRow::Placed(placed) = row else { return true };
+    if placed.role != GlyphRowRole::Text { return false; }
+    let Some(ys) = active_ys.get(&placed.window.get()) else { return false };
+    let (top, bot) = (placed.origin.1 + placed.row.extent.0, placed.origin.1 + placed.row.extent.1);
+    let at = ys.partition_point(|&y| y < top);
+    ys.get(at).is_some_and(|&y| y <= bot)
 }
 
 /// FRAME's plain text cells into CELLS, sorted by key.
@@ -266,13 +576,7 @@ fn snapshot(frame: &FrameGlyphBuffer, cells: &mut Vec<(CellKey, Cell)>) {
         let look = match last {
             Some((id, look)) if id == *face_id => look,
             _ => {
-                let look = frame.faces.get(face_id).map(|face| Cell {
-                    ch: '\0',
-                    fg: face.foreground,
-                    bg: face.background,
-                    weight: face.font_weight,
-                    italic: face.attributes.contains(FaceAttributes::ITALIC),
-                });
+                let look = face_cell(&frame.faces, *face_id);
                 last = Some((*face_id, look));
                 look
             }
@@ -280,9 +584,7 @@ fn snapshot(frame: &FrameGlyphBuffer, cells: &mut Vec<(CellKey, Cell)>) {
         let Some(look) = look else { continue };
         cells.push(((window_id.get(), y.to_bits(), x.to_bits()), Cell { ch: *char, ..look }));
     }
-    if !cells.is_sorted_by_key(|(key, _)| *key) {
-        cells.sort_unstable_by_key(|(key, _)| *key);
-    }
+    sort_cells(cells);
 }
 
 /// Visit each of NEW's cells with OLD's cell at its key, if any.  Both are
@@ -399,3 +701,83 @@ fn dequantize(ink: Ink) -> Color {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod placed_row_tests {
+    use super::*;
+    use romacs_display_protocol::display_rows::{DisplayRow, Look, RowGlyph, RowInk, RowKind};
+    use romacs_display_protocol::face::{BoxVerticalEdges, Face};
+    use romacs_display_protocol::types::DisplayWindowId;
+
+    fn make_row(text: &str) -> Arc<DisplayRow> {
+        let glyphs: Vec<RowGlyph> = text.chars().enumerate().map(|(c, ch)| RowGlyph {
+            x: (c as f32) * 8.0, y: 0.0, dy: 0.0, width: 8.0, height: 16.0, ascent: 12.0,
+            ch: ch as u32, byte: c as u32, slot: 0, kind: RowKind::Char,
+            look: Look::new(BoxVerticalEdges::Both, RowInk::Face),
+        }).collect();
+        Arc::new(DisplayRow::new(glyphs, vec![]).lasting())
+    }
+
+    fn make_frame(window: i64, rows: &[(Arc<DisplayRow>, u32)], fg1: Color, fg2: Color) -> Arc<FrameGlyphBuffer> {
+        let mut frame = FrameGlyphBuffer::new();
+        frame.char_width = 8.0;
+        frame.layout_identity = 11;
+        for (id, fg) in [(1u32, fg1), (2u32, fg2)] {
+            let mut f = Face::new(FaceId::new(id));
+            f.foreground = fg;
+            f.background = Color::BLACK;
+            frame.faces.insert(f.id, f);
+        }
+        for (r, (row, face)) in rows.iter().enumerate() {
+            let id = FaceId::new(*face);
+            frame.rows.place(PlacedRow {
+                origin: (0.0, (r as f32) * 16.0), window: DisplayWindowId::new(window),
+                role: GlyphRowRole::Text, clip: None, ink_clip: None, cell: (8.0, 16.0),
+                palette: Arc::from([id, id, id]), row: Arc::clone(row),
+            });
+        }
+        Arc::new(frame)
+    }
+
+    fn to_loose(frame: &FrameGlyphBuffer) -> Arc<FrameGlyphBuffer> {
+        let mut out = frame.clone();
+        out.rows = romacs_display_protocol::display_rows::FrameRows::from(frame.glyphs().collect::<Vec<_>>());
+        Arc::new(out)
+    }
+
+    #[test]
+    fn placed_row_observe_and_paint_match_loose_and_keep_untouched_rows_placed() {
+        let (grey, blue, green) = (Color::rgb(0.4, 0.4, 0.4), Color::rgb(0.1, 0.2, 0.9), Color::rgb(0.1, 0.8, 0.2));
+        let shared: Vec<Arc<DisplayRow>> = (0..40).map(|i| make_row(&format!("row-{i:02}-abcdefgh"))).collect();
+        let f1 = make_frame(1, &shared.iter().map(|r| (Arc::clone(r), 1)).collect::<Vec<_>>(), grey, blue);
+        let mut rows2: Vec<_> = shared.iter().map(|r| (Arc::clone(r), 1)).collect();
+        rows2[17].1 = 2;
+        let f2 = make_frame(1, &rows2, grey, blue);
+        // CLOCK: unit test synthetic base instant for FaceTransitions::observe and paint
+        let t0 = Instant::now();
+        let dur = Duration::from_millis(100);
+        let (mut fast, mut slow) = (FaceTransitions::default(), FaceTransitions::default());
+        fast.observe(&f1, t0, dur);
+        slow.observe(&to_loose(&f1), t0, dur);
+        fast.observe(&f2, t0 + Duration::from_millis(10), dur);
+        slow.observe(&to_loose(&f2), t0 + Duration::from_millis(10), dur);
+        assert_eq!(fast.active.len(), slow.active.len());
+        assert_eq!(fast.active.len(), "row-17-abcdefgh".len());
+        // Painting only unpacks row 17; the other 39 rows stay FrameRow::Placed.
+        let mut drawn_fast = Arc::clone(&f2);
+        let mut drawn_slow = to_loose(&f2);
+        assert!(fast.paint(&mut drawn_fast, t0 + Duration::from_millis(50)));
+        assert!(slow.paint(&mut drawn_slow, t0 + Duration::from_millis(50)));
+        assert_eq!(drawn_fast.glyphs().collect::<Vec<_>>(), drawn_slow.glyphs().collect::<Vec<_>>());
+        let placed_count = drawn_fast.rows.rows().filter(|r| matches!(r, FrameRow::Placed(_))).count();
+        assert_eq!(placed_count, 39, "39 untouched rows must remain Placed");
+        // Unchanged re-observe keeps active transitions; palette change on row 5 starts new ones.
+        fast.observe(&f2, t0 + Duration::from_millis(20), dur);
+        slow.observe(&to_loose(&f2), t0 + Duration::from_millis(20), dur);
+        assert_eq!(fast.active.len(), slow.active.len());
+        let f3 = make_frame(1, &rows2, grey, green);
+        fast.observe(&f3, t0 + Duration::from_millis(30), dur);
+        slow.observe(&to_loose(&f3), t0 + Duration::from_millis(30), dur);
+        assert_eq!(fast.active.len(), slow.active.len());
+    }
+}

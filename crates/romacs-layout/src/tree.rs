@@ -44,11 +44,7 @@ pub(crate) fn connector(tree: &Snapshot) -> TreeConnector {
 /// stayed scrolled above the viewport.
 pub(crate) fn extend_stretches(frame: &mut romacs_display_protocol::FrameGlyphBuffer, from: usize, top: f32, height: f32, visible: bool) {
     if !visible {
-        let trees: Vec<usize> = frame.rows.glyphs_from(from).enumerate()
-            .filter_map(|(k, glyph)| matches!(glyph, romacs_display_protocol::FrameGlyph::Stretch { tree: Some(_), .. }).then_some(from + k)).collect();
-        for k in trees.into_iter().rev() {
-            frame.rows.remove(k);
-        }
+        frame.rows.retain_from(from, |glyph| !matches!(glyph, romacs_display_protocol::FrameGlyph::Stretch { tree: Some(_), .. }));
         return;
     }
     frame.rows.update(from..frame.rows.len(), |_, glyph| if let romacs_display_protocol::FrameGlyph::Stretch { y, height: h, tree: Some(_), .. } = glyph {

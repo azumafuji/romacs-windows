@@ -49,13 +49,29 @@ struct Pass<'a> {
     /// What every face of the table shows in the window's whole text and
     /// its bands, once something asked.
     shown: Option<Vec<Shows>>,
+    /// Faces kept regardless of text usage (band faces, fringe bitmaps, extends).
+    keep: Vec<bool>,
     /// The first line's start.
     from: usize,
 }
 
+fn build_keep(snapshot: &WindowSnapshot) -> Vec<bool> {
+    let mut keep = vec![false; snapshot.faces.len()];
+    let mut mark = |index: usize| { if let Some(slot) = keep.get_mut(index) { *slot = true; } };
+    if snapshot.header_line.is_some() { mark(snapshot.header_line_face.0 as usize); }
+    if snapshot.mode_line.is_some() { mark(snapshot.mode_line_face.0 as usize); }
+    for face in fringe::bitmap_faces(&snapshot.chrome) { mark(face); }
+    for extend in &snapshot.text.extends { mark(extend.face.0 as usize); }
+    keep
+}
+
 impl<'a> Pass<'a> {
     fn new(snapshot: &'a WindowSnapshot, from: usize) -> Self {
-        Pass { snapshot, table: Table::new(&snapshot.faces), view: LineView::default(), lines: Lines::from(snapshot, from), seen: vec![], slots: vec![], shown: None, from }
+        Pass {
+            snapshot, table: Table::new(&snapshot.faces), view: LineView::default(),
+            lines: Lines::from(snapshot, from), seen: vec![], slots: vec![],
+            shown: None, keep: build_keep(snapshot), from,
+        }
     }
 
     /// Line N from the window start's line, read now if not yet.
@@ -75,11 +91,7 @@ impl<'a> Pass<'a> {
     /// of the fringes' bitmaps set their colours, and an extend face
     /// paints with no character.
     fn keeps(&self, index: usize) -> bool {
-        let snapshot = self.snapshot;
-        let bands = [(&snapshot.header_line, snapshot.header_line_face), (&snapshot.mode_line, snapshot.mode_line_face)];
-        bands.iter().any(|(band, face)| band.is_some() && face.0 as usize == index)
-            || fringe::bitmap_faces(&snapshot.chrome).any(|face| face == index)
-            || snapshot.text.extends.iter().any(|e| e.face.0 as usize == index)
+        self.keep.get(index).copied().unwrap_or(false)
     }
 
     /// What each face of the table shows in the window: `face_text`, from
@@ -281,7 +293,7 @@ pub(crate) enum Paint { No, Whole, Cursor }
 /// its box, or as PAINT says only its cursor, with CURSOR where it owns one.
 // SMELL(long-function): the window's one pass, from its inputs to its paint, kept in its order.
 pub(crate) fn append_window(snapshot: &WindowSnapshot, mut frame: Option<&mut FrameGlyphBuilder<'_>>, kept: &mut Kept, (ox, oy): (f32, f32), padding: ink::Room,
-                            cursor: Option<(bool, Color)>, paint: Paint) -> Result<WindowEnd, String> {
+                            cursor: Option<(bool, Color)>, (paint, next_face): (Paint, &mut u32)) -> Result<WindowEnd, String> {
     // A body width of zero is legal: an empty body paints nothing and
     // displays nothing, which makes window-end equal window-start.
     if validate(snapshot)? {
@@ -291,13 +303,25 @@ pub(crate) fn append_window(snapshot: &WindowSnapshot, mut frame: Option<&mut Fr
     let line_start = text[..snapshot.start_byte].rfind('\n').map_or(0, |at| at + 1);
     let mut pass = Pass::new(snapshot, line_start);
     // Above every face id an earlier window took, its band's copies included.
-    let face_base = frame.as_deref().map_or(0, |frame| frame.faces.keys().map(|id| id.get() + 1).max().unwrap_or(0));
+    let face_base = if paint == Paint::Whole && frame.is_some() { *next_face } else { 0 };
+    let mut max_face = face_base;
+    let mut has_glyphless = false;
     // A paint publishes the window's faces first: its glyphs name them.
     let published = match frame.as_deref_mut().filter(|_| paint == Paint::Whole) {
         Some(frame) => {
             let shown = pass.shown(kept)?.to_vec();
-            let keep: Vec<bool> = (0..snapshot.faces.len()).map(|index| pass.keeps(index)).collect();
-            Some(faces::publish(&mut pass.table, &shown, |index| keep[index], frame, face_base, snapshot.underline_rules, kept.faces, kept.fonts)?)
+            let Pass { table, keep, .. } = &mut pass;
+            let before_faces = frame.faces.len();
+            let mut base_count = 0usize;
+            for index in 0..snapshot.faces.len() {
+                if index == 0 || keep[index] || shown[index].used {
+                    base_count += 1;
+                    max_face = face_base + index as u32 + 1;
+                }
+            }
+            let out = faces::publish(table, &shown, |index| keep[index], frame, face_base, snapshot.underline_rules, kept.faces, kept.fonts)?;
+            has_glyphless = frame.faces.len() > before_faces + base_count;
+            Some(out)
         }
         None => None,
     };
@@ -388,13 +412,22 @@ pub(crate) fn append_window(snapshot: &WindowSnapshot, mut frame: Option<&mut Fr
         let bounds = Rect::new(band_x, window_top, band_width, header_height);
         let stretches = (&snapshot.band_stretches.header_line[..], px::of(left));
         crate::paint_band(frame, snapshot, band, snapshot.header_line_face, bounds, stretches, GlyphRowRole::HeaderLine, (face_base, copy), (&metrics, &glyphless))?;
+        crate::bars::advance_band_face_max(frame, face_base, ids.len * copy, band, snapshot.header_line_face.0 as usize, &mut max_face);
     }
     if let Some(band) = &snapshot.mode_line {
         copy += 1;
         let bounds = Rect::new(band_x, oy + body_height, band_width, px::of(snapshot.height) - header_height - body_height);
         let stretches = (&snapshot.band_stretches.mode_line[..], px::of(left));
         crate::paint_band(frame, snapshot, band, snapshot.mode_line_face, bounds, stretches, GlyphRowRole::ModeLine, (face_base, copy), (&metrics, &glyphless))?;
+        crate::bars::advance_band_face_max(frame, face_base, ids.len * copy, band, snapshot.mode_line_face.0 as usize, &mut max_face);
     }
+    if has_glyphless {
+        let derived = ids.len.saturating_mul(3).saturating_add(face_base);
+        if let Some(id) = (derived..glyphless.end).rev().find(|&id| frame.faces.contains_key(&FaceId::new(id))) {
+            max_face = max_face.max(id + 1);
+        }
+    }
+    *next_face = max_face;
     Ok(view.end)
 }
 

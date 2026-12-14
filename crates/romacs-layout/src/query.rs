@@ -356,6 +356,13 @@ impl LineHandle {
         self.row(index, kept).filter(|row| row.restart.at == at).map(|_| index)
     }
 
+    fn len_and_last_height(&self, kept: &Kept<'_, '_>) -> (usize, Option<f32>) {
+        match &self.kind {
+            LineKind::Cached { key, layout, .. } => kept.cache.len_and_last_height(*key, *layout),
+            LineKind::Direct { rows, .. } => { let r = rows.borrow(); (r.len(), r.last().map(|(row, _)| row.height)) }
+            LineKind::Fast { row, .. } => (1, Some(row.height)),
+        }
+    }
     fn all_rows(&self, kept: &mut Kept<'_, '_>) -> Vec<Wrapped> {
         let mut out = Vec::new();
         let mut i = 0;
@@ -435,35 +442,32 @@ fn rows_down<'v>(
     start: usize, from: usize, n: i64,
 ) -> Result<MotionRows, String> {
     let zv = view.bounds().end;
-    let (mut cur, mut past_from, mut last_le, mut moved, mut last_h) = (start, false, (from, env.metrics0.1), 0i64, env.metrics0.1);
+    let (mut cur, mut past_from, mut moved, mut last_h) = (start, false, 0i64, env.metrics0.1);
     let row_next = |h: &LineHandle, r: &Wrapped| if r.continued { Some(h.start + r.end) } else { h.next_line_start(view, zv) };
+    if n == 0 {
+        let handle = env.read_line(view, kept, cur, zv, false, None)?;
+        let i = handle.row_holding(from.saturating_sub(handle.start), kept);
+        let Some(row) = handle.row(i, kept) else { return Ok(MotionRows { pos: from, moved: 0, height: env.metrics0.1, next: handle.next_line_start(view, zv) }); };
+        let rstart = handle.start + row.restart.at;
+        let next = if rstart > from { Some(rstart) } else if row.continued { handle.row(i + 1, kept).map(|r| handle.start + r.restart.at).or_else(|| handle.next_line_start(view, zv)) } else { handle.next_line_start(view, zv) };
+        let (pos, height) = if rstart <= from { (rstart, row.height) } else { (from, env.metrics0.1) };
+        return Ok(MotionRows { pos, moved: 0, height, next });
+    }
     loop {
         let handle = env.read_line(view, kept, cur, zv, false, None)?;
-        let mut i = 0;
-        while let Some(row) = handle.row(i, kept) {
-            let rstart = handle.start + row.restart.at;
-            last_h = row.height;
-            if past_from {
-                moved += 1;
-                if moved == n { return Ok(MotionRows { pos: rstart, moved, height: row.height, next: row_next(&handle, &row) }); }
-            } else if rstart <= from {
-                last_le = (rstart, row.height);
-            } else {
-                past_from = true;
-                if n == 0 { return Ok(MotionRows { pos: last_le.0, moved: 0, height: last_le.1, next: Some(rstart) }); }
-                moved += 1;
-                if moved == n { return Ok(MotionRows { pos: rstart, moved, height: row.height, next: row_next(&handle, &row) }); }
-            }
-            if !row.continued { break; }
-            i += 1;
+        let base = if past_from { 0 } else {
+            let i = handle.row_holding(from.saturating_sub(handle.start), kept);
+            match handle.row(i, kept) { Some(r) if handle.start + r.restart.at <= from => { last_h = r.height; i + 1 } _ => i }
+        };
+        let want = usize::try_from(n - moved).unwrap_or(usize::MAX);
+        if let Some(row) = handle.row(base.saturating_add(want - 1), kept) {
+            return Ok(MotionRows { pos: handle.start + row.restart.at, moved: n, height: row.height, next: row_next(&handle, &row) });
         }
-        if !past_from && n == 0 {
-            return Ok(MotionRows { pos: last_le.0, moved: 0, height: last_le.1, next: handle.next_line_start(view, zv) });
-        }
-        past_from = true;
-        if let Some(next) = handle.next_line_start(view, zv) { cur = next; } else {
-            return Ok(MotionRows { pos: zv, moved, height: last_h, next: None });
-        }
+        let (len, tail_h) = handle.len_and_last_height(kept);
+        if let Some(h) = tail_h { last_h = h; }
+        (moved, past_from) = (moved + i64::try_from(len.saturating_sub(base)).unwrap_or(i64::MAX), true);
+        let Some(next) = handle.next_line_start(view, zv) else { return Ok(MotionRows { pos: zv, moved, height: last_h, next: None }); };
+        cur = next;
     }
 }
 
@@ -579,13 +583,9 @@ fn x_of<'v>(env: &mut Env<'_, 'v>, view: &'v dyn TextView, kept: &mut Kept<'_, '
     let start = line_start(view, pos);
     let handle = env.read_line(view, kept, start, view.bounds().end, true, Some(pos))?;
     let local = pos - handle.start;
-    let mut i = 0;
-    while let Some(row) = handle.row(i, kept) {
-        if row.restart.at <= local && (local < row.end || !row.continued) {
-            return Ok(handle.probe(&row.restart, local, None, kept).1.map_or_else(PointPlace::default, |p| p.place));
-        }
-        if !row.continued { break; }
-        i += 1;
+    let i = handle.row_holding(local, kept);
+    if let Some(row) = handle.row(i, kept) && row.restart.at <= local && (local < row.end || !row.continued) {
+        return Ok(handle.probe(&row.restart, local, None, kept).1.map_or_else(PointPlace::default, |p| p.place));
     }
     Ok(PointPlace::default())
 }
@@ -802,7 +802,7 @@ fn rows_below_height<'v>(
     let (mut found, mut taken, mut total) = (false, 0usize, 0.0f32);
     while taken < lines {
         let handle = env.read_line(view, kept, cur, zv, false, None)?;
-        let mut i = 0;
+        let mut i = if found { 0 } else { handle.row_holding(pos.saturating_sub(handle.start), kept) };
         while let Some(row) = handle.row(i, kept) {
             let rstart = handle.start + row.restart.at;
             if (found || !row.continued || pos < handle.start + row.end) && (found || rstart <= pos) {
@@ -1243,5 +1243,37 @@ mod tests {
         assert_eq!((placed.vpos, placed.row_start), (3, starts[303]));
         let vis = eng.just_visible(&view, &ctx, &OneColumn, starts[300], starts[340] + 1, 0.0, false, true).unwrap();
         assert_eq!((vis.start, vis.point), (starts[331], starts[340] + 1));
+    }
+
+    #[test]
+    fn rows_down_x_of_and_rows_below_height_seek_deep_in_long_line() {
+        let (mut eng, hold) = (LayoutEngine::cells(10, 10), CtxHold::new());
+        let words = (0..600).map(|i| format!("word{i} ")).collect::<Vec<_>>().concat();
+        let slice = plain_slice(&format!("{words}\nnext\nend"));
+        let (view, ctx) = (SliceView::new(&slice), hold.ctx(130, 100.0, LineWrap::Word, Hscroll::default()));
+        let starts: Vec<usize> = q_span(&mut eng, &view, &ctx, 0, words.len()).rows.iter().map(|r| r.start).collect();
+        let last = starts.len() - 1;
+        // rows_down: n = 0, small n, large n, crossing into next line, past EOF.
+        for (k, n, want_pos, want_moved) in [
+            (300, 0, starts[300], 0),
+            (300, 1, starts[301], 1),
+            (300, 50, starts[350], 50),
+            (last, 0, starts[last], 0),
+            (last, 1, words.len() + 1, 1),
+            (last - 2, 3, words.len() + 1, 3),
+            (last - 2, 100, slice.utf8.len(), 4),
+        ] {
+            let r = q_rows(&mut eng, &view, &ctx, starts[k] + 1, n);
+            assert_eq!((r.pos, r.moved), (want_pos, want_moved), "row {k} down {n}");
+        }
+        // x_of deep in the wrapped line matches column offset on its row.
+        for k in [0, 150, 350, last] {
+            let p = eng.query(&view, &ctx, &OneColumn, Query::XOf { pos: starts[k] + 2 }).unwrap();
+            let Reply::XOf(place) = p else { panic!("expected XOf") };
+            assert_eq!(place.x, 20.0, "row {k}");
+        }
+        // centre with negative row uses rows_below_height deep in the wrapped line.
+        assert_eq!(eng.centre(&view, &ctx, &OneColumn, starts[350] + 1, Some(-3), 0.0).unwrap(), Some(starts[343]));
+        assert_eq!(eng.centre(&view, &ctx, &OneColumn, starts[last] + 1, Some(-3), 0.0).unwrap(), Some(starts[last - 7]));
     }
 }
