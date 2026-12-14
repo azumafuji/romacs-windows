@@ -1,4 +1,4 @@
-//! Non-collecting bool-vector access; no borrowed heap references escape.
+//! Non-collecting bool-vector access within a leaf.
 use super::{Fault, Leaf, Value, data};
 impl Leaf<'_> {
     /// `bool-vector-p`: where `bool_vector` answers, with nothing copied and
@@ -6,11 +6,15 @@ impl Leaf<'_> {
     pub(crate) fn is_bool_vector(&self, value: Value) -> bool {
         matches!(self.vm.object_if(value), Some(data::Object::BoolVector(_)))
     }
-    pub(crate) fn bool_vector(&self, value: Value) -> std::result::Result<data::BoolVector, Fault> {
+    /// A read may borrow packed bits until the leaf next mutates the VM.
+    pub(crate) fn bool_vector_ref(&self, value: Value) -> std::result::Result<&data::BoolVector, Fault> {
         match self.vm.object_if(value) {
-            Some(data::Object::BoolVector(bits)) => Ok((**bits).clone()),
+            Some(data::Object::BoolVector(bits)) => Ok(bits),
             _ => Err(Fault::Wrong("bool-vector-p", value)),
         }
+    }
+    pub(crate) fn bool_vector(&self, value: Value) -> std::result::Result<data::BoolVector, Fault> {
+        self.bool_vector_ref(value).cloned()
     }
     pub(crate) fn bool_vector_from(&mut self, bits: data::BoolVector) -> Value {
         self.vm.allocate_object(data::Object::BoolVector(Box::new(bits)))
