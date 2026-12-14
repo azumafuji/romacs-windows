@@ -7,7 +7,7 @@ use crate::db::schema::{expand_tilde, load_config, open_reader, open_writer, sav
 use crate::db::search::{clear_search_results, drop_search_result, execute_count, execute_search};
 use crate::db::show::{show_message, show_thread};
 use crate::db::tree::thread_tree;
-use crate::db::tag::apply_tags_shown;
+use crate::db::tag::{TagEdit, apply_tags_with_index};
 use crate::db::tags::{folders, tag_counts};
 use crate::maildir::{resolve_sent_folder, write_sent_maildir_copy};
 use crate::model::{
@@ -886,16 +886,10 @@ fn write_configure(
 
 fn write_tag(conn: &mut Connection, cmd: &TagCmd, shared: &SharedState) {
     let readonly = shared.config.lock().is_ok_and(|c| c.readonly);
-    match apply_tags_shown(
-        conn,
-        &cmd.query,
-        cmd.shown,
-        &cmd.add,
-        &cmd.remove,
-        cmd.now_unix,
-        cmd.utc_offset,
-        readonly,
-    ) {
+    let clock = Clock { now: cmd.now_unix, utc_offset: cmd.utc_offset };
+    let edit = TagEdit { query: &cmd.query, shown: cmd.shown, add: &cmd.add, remove: &cmd.remove, clock, readonly };
+    let res = apply_tags_with_index(conn, shared.fast_index.read().ok().as_deref(), &edit);
+    match res {
         Ok(tag_res) => {
             if !tag_res.changed_threads.is_empty()
                 && let Ok(mut fi) = shared.fast_index.write()
