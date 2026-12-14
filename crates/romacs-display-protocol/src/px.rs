@@ -22,6 +22,17 @@ pub fn signed(n: i64) -> f32 {
     n as f32
 }
 
+/// A signed pixel offset for double-precision measurements such as tab
+/// and stretch advances. Integers through 2⁵³ in magnitude are exact.
+#[must_use]
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "use the precision of the layout formula before narrowing for display"
+)]
+pub fn signed64(n: i64) -> f64 {
+    n as f64
+}
+
 /// A cell or glyph count for scaling by a display advance.
 #[must_use]
 #[expect(
