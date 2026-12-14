@@ -76,22 +76,14 @@ fn casify_edit(cx: &mut Leaf<'_>, before: Value, saved: &[Value]) -> Next {
     let buffer = cx.current_buffer()?;
     let args = vec![buffer, fixnum(first), fixnum(last), fixnum(last - first - added), Value::NIL, Value::NIL, overlays];
     if let Some(fault) = deferred {
-        let saved = match fault {
-            Fault::Signal(cond, data) => vec![fixnum(1), cond, data],
-            Fault::Error(msg) => vec![fixnum(2), cx.string(&msg)],
-            other => return Err(other),
-        };
+        let saved = cx.save_deferred_fault(fault);
         return Ok(Step::Call { f: cx.intern("romacs--after-change"), args, then: casified_interrupted, saved });
     }
     Ok(Step::Call { f: cx.intern("romacs--after-change"), args, then: casified, saved: vec![word, fixnum(new_end)] })
 }
 
 fn casified_interrupted(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
-    match saved {
-        [tag, cond, data] if tag.integer_value() == Some(1) => Err(Fault::Signal(*cond, *data)),
-        [tag, msg] if tag.integer_value() == Some(2) => Err(Fault::Error(cx.string_text(*msg)?)),
-        _ => Err(Fault::Error("region casing interrupted".into())),
-    }
+    Err(cx.restore_deferred_fault(saved))
 }
 
 fn casified(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {

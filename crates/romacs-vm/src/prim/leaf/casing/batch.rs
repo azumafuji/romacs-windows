@@ -140,19 +140,26 @@ fn edit_delta(e: &CaseEdit) -> isize {
     e.new_len as isize - (e.old_end - e.old_start) as isize
 }
 
-fn map_point_byte(orig_pt: usize, edits: &[CaseEdit]) -> usize {
+fn map_point_byte_polled(
+    cx: &mut Leaf<'_>,
+    orig_pt: usize,
+    edits: &[CaseEdit],
+) -> std::result::Result<usize, Fault> {
     let mut delta = 0isize;
-    for e in edits {
+    for (idx, e) in edits.iter().enumerate() {
+        if idx > 0 && idx % PREP_POLL_ITEMS == 0 {
+            cx.native_poll()?;
+        }
         if e.in_place { continue; }
         if orig_pt <= e.old_start {
-            return orig_pt.wrapping_add_signed(delta);
+            return Ok(orig_pt.wrapping_add_signed(delta));
         }
         if orig_pt <= e.old_end {
-            return e.old_start.wrapping_add_signed(delta) + e.new_len;
+            return Ok(e.old_start.wrapping_add_signed(delta) + e.new_len);
         }
         delta += edit_delta(e);
     }
-    orig_pt.wrapping_add_signed(delta)
+    Ok(orig_pt.wrapping_add_signed(delta))
 }
 
 const PREP_POLL_ITEMS: usize = 4096;
@@ -165,9 +172,11 @@ fn remap_markers_polled(
     let mut out = Vec::new();
     out.try_reserve(saved.len())
         .map_err(|_| Fault::Error("Memory exhausted".into()))?;
-    let (mut ei, mut delta) = (0usize, 0isize);
-    for (k, (id, orig, bias)) in saved.into_iter().enumerate() {
-        if k > 0 && k % PREP_POLL_ITEMS == 0 {
+    let (mut ei, mut delta, mut steps) = (0usize, 0isize, 0usize);
+    for (id, orig, bias) in saved {
+        steps += 1;
+        if steps >= PREP_POLL_ITEMS {
+            steps = 0;
             cx.native_poll()?;
         }
         while ei < edits.len() {
@@ -180,6 +189,11 @@ fn remap_markers_polled(
             } else {
                 break;
             }
+            steps += 1;
+            if steps >= PREP_POLL_ITEMS {
+                steps = 0;
+                cx.native_poll()?;
+            }
         }
         let new_pos = match edits.get(ei) {
             Some(e) if orig > e.old_start && orig < e.old_end => {
@@ -191,6 +205,21 @@ fn remap_markers_polled(
         out.push((id, new_pos, bias));
     }
     Ok(out)
+}
+
+fn push_prop_run(
+    runs: &mut Vec<(usize, romacs_store::PropSet<crate::store_val::StoreVal>)>,
+    len: usize,
+    set: romacs_store::PropSet<crate::store_val::StoreVal>,
+) -> std::result::Result<(), Fault> {
+    if let Some(last) = runs.last_mut() && last.1 == set {
+        last.0 += len;
+        return Ok(());
+    }
+    runs.try_reserve(1)
+        .map_err(|_| Fault::Error("Memory exhausted".into()))?;
+    runs.push((len, set));
+    Ok(())
 }
 
 fn build_spliced_props_polled(
@@ -206,22 +235,20 @@ fn build_spliced_props_polled(
     let mut cursor = plan.span_start;
     let mut steps = 0usize;
     for e in &plan.edits {
+        steps += 1;
+        if steps >= PREP_POLL_ITEMS {
+            steps = 0;
+            cx.native_poll()?;
+        }
         if e.in_place { continue; }
         if cursor < e.old_start {
             collect_prop_runs_polled(cx, index, cursor..e.old_start, &mut runs, &mut steps)?;
         }
         if e.new_len > 0 {
-            steps += 1;
-            if steps >= PREP_POLL_ITEMS {
-                steps = 0;
-                cx.native_poll()?;
-            }
             let data::Object::Buffer(b) = &cx.vm.objects[index] else {
                 return Err(Fault::Error("buffer required".into()));
             };
-            runs.try_reserve(1)
-                .map_err(|_| Fault::Error("Memory exhausted".into()))?;
-            runs.push((e.new_len, b.store().props_at(e.old_start)));
+            push_prop_run(&mut runs, e.new_len, b.store().props_at(e.old_start))?;
         }
         cursor = e.old_end;
     }
@@ -246,9 +273,7 @@ fn collect_prop_runs_polled(
             };
             let mut end = at;
             for (seg, set) in b.store().prop_runs(at..range.end) {
-                runs.try_reserve(1)
-                    .map_err(|_| Fault::Error("Memory exhausted".into()))?;
-                runs.push((seg.len(), set.clone()));
+                push_prop_run(runs, seg.len(), set.clone())?;
                 end = seg.end;
                 *steps += 1;
                 if *steps >= PREP_POLL_ITEMS {
@@ -283,7 +308,7 @@ pub(super) fn prepare_bulk_apply(
         };
         (b.point.0, b.store().markers().between(plan.span_start, plan.span_end))
     };
-    let new_pt = map_point_byte(orig_pt, &plan.edits);
+    let new_pt = map_point_byte_polled(cx, orig_pt, &plan.edits)?;
     let remapped = remap_markers_polled(cx, saved_markers, &plan.edits)?;
     let spliced_props = build_spliced_props_polled(cx, index, plan)?;
     plan.prepared = Some(PreparedBulk { new_pt, remapped, spliced_props });

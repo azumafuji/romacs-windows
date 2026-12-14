@@ -75,40 +75,70 @@ fn rewrite_until(
 ) -> Result<DecodeStop, Error> {
     let mut cursor = Cursor { input, at: 0 };
     let mut from = 0;
-    let mut next_poll = DECODE_POLL_BYTES;
-    while let Some(plain) = input[cursor.at..].iter().position(|&byte| byte == b'\\') {
-        let slash = cursor.at + plain;
-        if slash >= next_poll {
-            if stop() {
-                return Ok(DecodeStop::Stopped);
+    let mut chunk_budget = DECODE_POLL_BYTES;
+    while cursor.at < input.len() {
+        let limit = input.len().min(cursor.at.saturating_add(chunk_budget));
+        let window = &input[cursor.at..limit];
+        if let Some(plain) = window.iter().position(|&byte| byte == b'\\') {
+            let prev_at = cursor.at;
+            let slash = cursor.at + plain;
+            cursor.at = slash + 1;
+            let (scalar, repaired) = match cursor.escape(policy) {
+                Ok(escape) => escape,
+                Err(kind) => {
+                    return Err(Error {
+                        kind,
+                        position: cursor.at,
+                    });
+                }
+            };
+            if which == Rewrite::All || repaired {
+                output.extend_from_slice(&input[from..slash]);
+                output.extend_from_slice(scalar.encode_utf8(&mut [0; 4]).as_bytes());
+                from = cursor.at;
             }
-            next_poll = slash.saturating_add(DECODE_POLL_BYTES);
-        }
-        cursor.at = slash + 1;
-        let (scalar, repaired) = match cursor.escape(policy) {
-            Ok(escape) => escape,
-            Err(kind) => {
-                return Err(Error {
-                    kind,
-                    position: cursor.at,
-                });
+            chunk_budget = chunk_budget.saturating_sub(cursor.at - prev_at);
+            if chunk_budget == 0 {
+                if stop() {
+                    return Ok(DecodeStop::Stopped);
+                }
+                chunk_budget = DECODE_POLL_BYTES;
             }
-        };
-        if which == Rewrite::All || repaired {
-            output.extend_from_slice(&input[from..slash]);
-            output.extend_from_slice(scalar.encode_utf8(&mut [0; 4]).as_bytes());
-            from = cursor.at;
+        } else {
+            cursor.at = limit;
+            if limit < input.len() {
+                if which == Rewrite::All {
+                    output.extend_from_slice(&input[from..limit]);
+                    from = limit;
+                }
+                if stop() {
+                    return Ok(DecodeStop::Stopped);
+                }
+                chunk_budget = DECODE_POLL_BYTES;
+            }
         }
     }
-    let mut tail = &input[from..];
-    while tail.len() > DECODE_POLL_BYTES {
-        let (chunk, rest) = tail.split_at(DECODE_POLL_BYTES);
-        output.extend_from_slice(chunk);
-        tail = rest;
-        if stop() {
-            return Ok(DecodeStop::Stopped);
-        }
-    }
-    output.extend_from_slice(tail);
+    output.extend_from_slice(&input[from..]);
     Ok(DecodeStop::Ok)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decode_string_until_polls_on_16kib_plain_chunks_before_escape() {
+        let mut inside = vec![b'a'; 65_536];
+        inside.extend_from_slice(b"\\n");
+        let mut out = b"keep:".to_vec();
+        let mut polls = 0usize;
+        let step = decode_string_until(&inside, &mut out, &mut || {
+            polls += 1;
+            polls >= 2
+        })
+        .unwrap();
+        assert_eq!(step, DecodeStop::Stopped);
+        assert_eq!(polls, 2);
+        assert_eq!(out, b"keep:");
+    }
 }

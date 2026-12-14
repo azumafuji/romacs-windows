@@ -612,3 +612,27 @@ fn run_parser(
     }
     .parse(whole, truncated)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_bigint_polled_quits_when_interrupted() {
+        let mut vm = crate::Vm::new();
+        let signal = std::sync::Arc::new(crate::QuitSignal::new());
+        vm.share_quit_signal(signal.clone());
+        vm.enter_busy();
+        let quit = vm.intern("quit");
+        let digits = vec![b'9'; 20_000];
+        assert!(signal.interrupt());
+        let mut leaf = Leaf { vm: &mut vm };
+        let res = leaf.quittable(|cx| {
+            parse_bigint_polled(cx, &digits, 0).map_err(|e| match e {
+                StepErr::Fault(f) => f,
+                StepErr::Scan(err) => Fault::Error(err.to_string()),
+            })
+        });
+        assert!(matches!(res, Err(Fault::Signal(sym, _)) if sym == quit));
+    }
+}

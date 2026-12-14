@@ -12,6 +12,7 @@ pub(crate) enum DagNode {
 
 pub(crate) struct TranslationDag {
     pub(crate) nodes: Vec<DagNode>,
+    pub(crate) shared: Vec<bool>,
     pub(crate) root: Option<usize>,
 }
 
@@ -21,16 +22,34 @@ impl TranslationDag {
     }
 }
 
+fn push_dag_table(
+    nodes: &mut Vec<DagNode>,
+    refs: &mut Vec<u8>,
+    val: Value,
+) -> std::result::Result<usize, Fault> {
+    nodes.try_reserve(1).map_err(|_| Fault::Error("Memory exhausted".into()))?;
+    refs.try_reserve(1).map_err(|_| Fault::Error("Memory exhausted".into()))?;
+    let id = nodes.len();
+    nodes.push(DagNode::Table(val));
+    refs.push(0);
+    Ok(id)
+}
+
 fn combine_dag_children(
     nodes: &mut Vec<DagNode>,
+    refs: &mut Vec<u8>,
     head: Option<usize>,
     tail: Option<usize>,
 ) -> std::result::Result<Option<usize>, Fault> {
     match (head, tail) {
         (Some(a), Some(b)) => {
             nodes.try_reserve(1).map_err(|_| Fault::Error("Memory exhausted".into()))?;
+            refs.try_reserve(1).map_err(|_| Fault::Error("Memory exhausted".into()))?;
+            refs[a] = refs[a].saturating_add(1);
+            refs[b] = refs[b].saturating_add(1);
             let id = nodes.len();
             nodes.push(DagNode::Pair(a, b));
+            refs.push(0);
             Ok(Some(id))
         }
         (Some(a), None) | (None, Some(a)) => Ok(Some(a)),
@@ -79,12 +98,12 @@ impl Leaf<'_> {
     pub(crate) fn translation_dag(&mut self, table: Value) -> std::result::Result<TranslationDag, Fault> {
         enum Frame { Enter(Value), Exit(u64, bool) }
         if self.kind(table) == Kind::CharTable {
-            return Ok(TranslationDag { nodes: vec![DagNode::Table(table)], root: Some(0) });
+            return Ok(TranslationDag { nodes: vec![DagNode::Table(table)], shared: vec![false], root: Some(0) });
         }
         if self.pair(table).is_none() {
-            return Ok(TranslationDag { nodes: Vec::new(), root: None });
+            return Ok(TranslationDag { nodes: Vec::new(), shared: Vec::new(), root: None });
         }
-        let mut nodes = Vec::new();
+        let (mut nodes, mut refs) = (Vec::new(), Vec::new());
         let mut stack = vec![Frame::Enter(table)];
         let mut results: Vec<Option<usize>> = Vec::new();
         let mut active: HashSet<u64> = HashSet::default();
@@ -95,10 +114,7 @@ impl Leaf<'_> {
             match frame {
                 Frame::Enter(val) => {
                     if self.kind(val) == Kind::CharTable {
-                        nodes.try_reserve(1).map_err(|_| Fault::Error("Memory exhausted".into()))?;
-                        let id = nodes.len();
-                        nodes.push(DagNode::Table(val));
-                        results.push(Some(id));
+                        results.push(Some(push_dag_table(&mut nodes, &mut refs, val)?));
                     } else if let Some((car, cdr)) = self.pair(val) {
                         if let Some(&cached) = built.get(&val.0) {
                             results.push(cached);
@@ -119,17 +135,18 @@ impl Leaf<'_> {
                     active.remove(&cell);
                     let tail = if has_cdr { results.pop().flatten() } else { None };
                     let head = results.pop().flatten();
-                    let combined = combine_dag_children(&mut nodes, head, tail)?;
+                    let combined = combine_dag_children(&mut nodes, &mut refs, head, tail)?;
                     built.insert(cell, combined);
                     results.push(combined);
                 }
             }
         }
-        Ok(TranslationDag { nodes, root: results.pop().flatten() })
+        let shared = refs.into_iter().map(|r| r > 1).collect();
+        Ok(TranslationDag { nodes, shared, root: results.pop().flatten() })
     }
 
     /// Apply a deduplicated [`TranslationDag`] to character `c` iteratively
-    /// with per-node memoization and quit polling.
+    /// with per-character shared-node memoization (`O(shared nodes)`) and quit polling.
     pub(crate) fn apply_translation_dag(
         &mut self,
         dag: &TranslationDag,
@@ -141,26 +158,34 @@ impl Leaf<'_> {
         if let DagNode::Table(tbl) = dag.nodes[root] {
             return self.translate_one_table(tbl, c);
         }
+        memo.clear();
         let mut stack = vec![Eval::Enter(root)];
         let mut steps = super::quit_poll::Steps::default();
         while let Some(frame) = stack.pop() {
             if steps.tick() { self.native_poll()?; }
             match frame {
-                Eval::Leave(node, orig) => { memo.insert((node, orig), c); }
+                Eval::Leave(node, orig) => {
+                    memo.try_reserve(1).map_err(|_| Fault::Error("Memory exhausted".into()))?;
+                    memo.insert((node, orig), c);
+                }
                 Eval::Enter(node) => {
-                    if let Some(&mapped) = memo.get(&(node, c)) {
+                    let is_shared = dag.shared[node];
+                    if is_shared && let Some(&mapped) = memo.get(&(node, c)) {
                         c = mapped;
                         continue;
                     }
                     match dag.nodes[node] {
                         DagNode::Table(tbl) => {
                             let next = self.translate_one_table(tbl, c)?;
-                            memo.insert((node, c), next);
+                            if is_shared {
+                                memo.try_reserve(1).map_err(|_| Fault::Error("Memory exhausted".into()))?;
+                                memo.insert((node, c), next);
+                            }
                             c = next;
                         }
                         DagNode::Pair(a, b) => {
                             stack.try_reserve(3).map_err(|_| Fault::Error("Memory exhausted".into()))?;
-                            stack.push(Eval::Leave(node, c));
+                            if is_shared { stack.push(Eval::Leave(node, c)); }
                             stack.push(Eval::Enter(b));
                             stack.push(Eval::Enter(a));
                         }

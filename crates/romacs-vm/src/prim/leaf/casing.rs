@@ -555,6 +555,55 @@ impl Leaf<'_> {
 
     /// casify_region's change of START..END of the current buffer once
     /// modify_text's hooks ran: the region's undo records, then the planned
+    /// Capture a deferred fault (including `Fault::Escape` pending in
+    /// `propagated_escape`) into GC-rooted `Value`s across a `Step::Call`.
+    pub(crate) fn save_deferred_fault(&mut self, fault: Fault) -> Vec<Value> {
+        let tag = |n: i64| Value::integer(n).unwrap_or(Value::NIL);
+        match fault {
+            Fault::Signal(cond, data) => vec![tag(1), cond, data],
+            Fault::Error(msg) => vec![tag(2), self.string(&msg)],
+            Fault::Escape => {
+                let hooked = if std::mem::take(&mut self.vm.mutator.propagated_escape_hooked) { Value::TRUE } else { Value::NIL };
+                match self.vm.mutator.propagated_escape.take() {
+                    Some(crate::threaded::Escape::Throw(t, v)) => vec![tag(3), t, v, hooked],
+                    Some(crate::threaded::Escape::Signal(c, d)) => vec![tag(1), c, d],
+                    Some(crate::threaded::Escape::Error { condition, object, conditions, .. }) => {
+                        vec![tag(4), condition, object, conditions, hooked]
+                    }
+                    Some(crate::threaded::Escape::Normal(_)) | None => vec![tag(5)],
+                }
+            }
+            other => {
+                let (cond, data) = self.vm.fault(other);
+                vec![tag(1), cond, data]
+            }
+        }
+    }
+
+    /// Restore a fault previously captured by [`Self::save_deferred_fault`].
+    pub(crate) fn restore_deferred_fault(&mut self, saved: &[Value]) -> Fault {
+        match saved {
+            [t, cond, data] if t.integer_value() == Some(1) => Fault::Signal(*cond, *data),
+            [t, msg] if t.integer_value() == Some(2) => match self.string_text(*msg) {
+                Ok(text) => Fault::Error(text),
+                Err(fault) => fault,
+            },
+            [t, tag, val, hooked] if t.integer_value() == Some(3) => {
+                self.vm.mutator.propagated_escape = Some(crate::threaded::Escape::Throw(*tag, *val));
+                self.vm.mutator.propagated_escape_hooked = *hooked != Value::NIL;
+                Fault::Escape
+            }
+            [t, cond, obj, conds, hooked] if t.integer_value() == Some(4) => {
+                self.vm.mutator.propagated_escape = Some(crate::threaded::Escape::Error {
+                    condition: *cond, object: *obj, conditions: *conds, target: None,
+                });
+                self.vm.mutator.propagated_escape_hooked = *hooked != Value::NIL;
+                Fault::Escape
+            }
+            _ => Fault::Error("region casing interrupted".into()),
+        }
+    }
+
     /// Committed change span `(first, last, added)` paired with any deferred
     /// fault (such as mid-stepwise quit or unstorable char error after a
     /// committed prefix).
@@ -778,5 +827,37 @@ mod tests {
                    (with-current-buffer \"case-quit-ind\" (buffer-size)))",
         ).unwrap();
         assert_eq!(vm.display(after).unwrap(), "(856 (1 . 857) ((1 513 256)) 856)");
+
+        // Same mid-stepwise quit with `throw-on-input` bound to `t`:
+        // `romacs--after-change` must fire AND the `Escape::Throw(t, t)` must be preserved and catchable!
+        vm.eval_source_raw(
+            "(progn
+               (set-buffer \"case-quit\")
+               (erase-buffer)
+               (insert (make-string 600 ?ß))
+               (make-overlay 1 10)
+               (setq case-quit-log nil)
+               (setq after-change-functions
+                     (list (lambda (b e l) (setq case-quit-log (cons (list b e l) case-quit-log)))))
+               (setq throw-on-input t))",
+        ).unwrap();
+        assert!(signal.interrupt());
+        let step = entry(&mut super::Leaf::new(&mut vm), &args).ok().unwrap();
+        let crate::prim::Step::Call { f, args: hook_args, then, saved } = step else {
+            panic!("expected romacs--after-change Step::Call on throw-on-input");
+        };
+        assert!(vm.mutator.propagated_escape.is_none());
+        let list = hook_args.iter().rev().fold(crate::Value::NIL, |t, &v| super::Leaf::new(&mut vm).cons(v, t));
+        vm.assign_variable(slot_f, f).unwrap();
+        vm.assign_variable(slot_a, list).unwrap();
+        let hook_res = vm.eval_source_raw("(apply case-quit--f case-quit--a)").unwrap();
+        let resumed = then(&mut super::Leaf::new(&mut vm), hook_res, &saved);
+        assert!(matches!(resumed, Err(crate::prim::Fault::Escape)));
+        assert!(matches!(
+            vm.mutator.propagated_escape.take(),
+            Some(crate::threaded::Escape::Throw(tag, val)) if tag == crate::Value::TRUE && val == crate::Value::TRUE
+        ));
+        let log = vm.eval_source_raw("(prog1 case-quit-log (setq throw-on-input nil))").unwrap();
+        assert_eq!(vm.display(log).unwrap(), "((1 513 256))");
     }
 }

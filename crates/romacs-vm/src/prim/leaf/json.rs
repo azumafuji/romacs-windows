@@ -507,9 +507,13 @@ mod tests {
             vm.enter_busy();
             let val = vm.eval_source_raw("big-json").unwrap();
             assert!(signal.interrupt());
+            let quit = vm.intern("quit");
             let mut leaf = super::Leaf { vm: &mut vm };
             let res = leaf.quittable(|cx| cx.json_parse_string(val, &[]));
-            assert!(res.is_err(), "expected quit on {setup}");
+            assert!(
+                matches!(res, Err(crate::prim::Fault::Signal(sym, _)) if sym == quit),
+                "expected quit on {setup}"
+            );
         }
         // Also verify exact giant BigInt value (> 4096 digits) when not interrupted!
         let mut vm = Vm::new();

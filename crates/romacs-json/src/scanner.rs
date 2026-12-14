@@ -160,6 +160,11 @@ impl Stack {
         }
         self.len -= 1;
     }
+
+    fn truncate(&mut self, len: usize) {
+        self.len = len;
+        self.overflow.truncate(len.saturating_sub(INLINE_DEPTH));
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -235,7 +240,7 @@ impl Scanner {
         input: &[u8],
         stop: &mut impl FnMut() -> bool,
     ) -> Result<ScanStep, Error> {
-        let (saved_at, saved_phase) = (self.at, self.phase);
+        let (saved_at, saved_phase, saved_stack_len) = (self.at, self.phase, self.stack.len);
         let mut cursor = Cursor { input, at: self.at };
         match self.event(&mut cursor, stop) {
             Ok(Some(event)) => {
@@ -249,6 +254,7 @@ impl Scanner {
             Err(StepFault::Stopped) => {
                 self.at = saved_at;
                 self.phase = saved_phase;
+                self.stack.truncate(saved_stack_len);
                 Ok(ScanStep::Stopped)
             }
             Err(StepFault::Kind(kind)) => {
@@ -764,5 +770,32 @@ mod tests {
         while whole.skip_space_within(b"[ 1 ]   ", 1) || whole.next(b"[ 1 ]   ").unwrap().is_some() {}
         while whole.skip_suffix_within(b"[ 1 ]   ", 1) {}
         assert_eq!((whole.position(), whole.finish(b"[ 1 ]   ")), (8, Ok(())));
+    }
+
+    #[test]
+    fn next_until_restores_stack_depth_on_stop_for_first_element_and_key() {
+        let big = "x".repeat(20_000);
+        for raw in [format!("[\"{big}\"]"), format!("{{\"{big}\":1}}")] {
+            let input = raw.as_bytes();
+            let mut plain = Scanner::new(1);
+            let mut expected = Vec::new();
+            while let Some(ev) = plain.next(input).unwrap() {
+                expected.push(ev);
+            }
+            let mut resumed = Scanner::new(1);
+            let mut got = Vec::new();
+            let mut stopped_once = false;
+            loop {
+                match resumed.next_until(input, &mut || {
+                    if stopped_once { false } else { stopped_once = true; true }
+                }).unwrap() {
+                    ScanStep::Event(ev) => got.push(ev),
+                    ScanStep::Done => break,
+                    ScanStep::Stopped => {}
+                }
+            }
+            assert!(stopped_once);
+            assert_eq!(got, expected);
+        }
     }
 }
