@@ -73,13 +73,9 @@ of this user's that nothing answers at."
 (defun romacs-agent-service--listen (socket accept)
   "Listen on SOCKET, its connections made by ACCEPT, in a directory of this
 user's alone, replacing only a stale socket of this user's."
-  (server-ensure-safe-dir (file-name-directory socket))
-  (when (or (file-exists-p socket) (file-symlink-p socket))
-    (let ((stale (romacs-mcp--stale-socket-id socket)))
-      (unless stale (user-error "%s is there and is no stale socket of yours" socket))
-      (unless (equal stale (romacs-mcp--owned-socket-snapshot socket))
-        (user-error "%s changed while the service started" socket))
-      (let (delete-by-moving-to-trash) (delete-file socket))))
+  (romacs-mcp--prepare-socket
+   socket (format "%s is there and is no stale socket of yours" socket)
+   (format "%s changed while the service started" socket))
   (let ((process (make-network-process :name "romacs-agent-service" :family 'local :service socket
                                        :server t :noquery t :coding 'no-conversion
                                        :filter #'romacs-agent-service--filter

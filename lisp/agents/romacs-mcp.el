@@ -391,6 +391,23 @@ probe, so the caller can check that the node it deletes is the one probed."
                    (string-match-p "refused" reason)
                    identity)))))))
 
+(defun romacs-mcp--prepare-socket (socket occupied changed)
+  "Prepare SOCKET for a listener, removing only a stale socket we own.
+Report OCCUPIED for an existing node or CHANGED if it moved during probing."
+  (server-ensure-safe-dir (file-name-directory socket))
+  (when (or (file-exists-p socket) (file-symlink-p socket))
+    (let ((stale (romacs-mcp--stale-socket-id socket)))
+      (unless stale
+        (user-error "%s" occupied))
+      ;; Another editor may have replaced the stale node with its own live
+      ;; socket while this one probed; never delete a node other than the
+      ;; one probed.  A replacement between this check and the deletion
+      ;; is not excluded: no system call unlinks only a given node.
+      (unless (equal stale (romacs-mcp--owned-socket-snapshot socket))
+        (user-error "%s" changed))
+      (let (delete-by-moving-to-trash)
+        (delete-file socket)))))
+
 (defun romacs-mcp--inspect-start (socket)
   "Serve inspect requests beside SOCKET, off the evaluator's thread.
 This endpoint is what answers while the evaluator is too busy for MCP
@@ -414,19 +431,7 @@ Loading the library alone never starts a listener."
                (not (file-remote-p socket)))
     (user-error "MCP requires an absolute local socket"))
   (when romacs-mcp--listener (user-error "MCP is already started"))
-  (server-ensure-safe-dir (file-name-directory socket))
-  (when (or (file-exists-p socket) (file-symlink-p socket))
-    (let ((stale (romacs-mcp--stale-socket-id socket)))
-      (unless stale
-        (user-error "MCP socket already exists"))
-      ;; Another editor may have replaced the stale node with its own live
-      ;; socket while this one probed; never delete a node other than the
-      ;; one probed.  A replacement between this check and the deletion
-      ;; is not excluded: no system call unlinks only a given node.
-      (unless (equal stale (romacs-mcp--owned-socket-snapshot socket))
-        (user-error "MCP socket changed while starting"))
-      (let (delete-by-moving-to-trash)
-        (delete-file socket))))
+  (romacs-mcp--prepare-socket socket "MCP socket already exists" "MCP socket changed while starting")
   (cl-incf romacs-mcp--generation)
   (let ((listener (make-network-process
                    :name "romacs-mcp" :family 'local :service socket

@@ -922,6 +922,17 @@ itself."
         (should (wait (cl-find 'changed (car log) :key #'cadr)))
         (should (equal (gethash "state" (gethash "row" (nth 2 (cl-find 'changed (car log) :key #'cadr)))) "idle"))))))
 
+(ert-deftest romacs-agent-service-preserves-an-occupied-relay-path ()
+  (romacs-agent-service-tests--with
+    (let ((relay (expand-file-name "service-relay.sock" root)))
+      (with-temp-file relay (insert "other file"))
+      (should-error (romacs-agent-service-start socket) :type 'user-error)
+      (should-not romacs-agent-service--listeners)
+      (should-not (file-exists-p socket))
+      (with-temp-buffer
+        (insert-file-contents relay)
+        (should (equal (buffer-string) "other file"))))))
+
 (ert-deftest romacs-agent-service-binds-a-relay-s-caller ()
   ;; On the relay's socket the first message says who called; hello then
   ;; answers that identity.  Anything else first closes the connection.
