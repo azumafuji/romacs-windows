@@ -16,7 +16,7 @@ impl Source<'_, '_> {
             self.leaf.vm.note_read(vector);
             for code in self.leaf.vector_values(vector).unwrap_or_default() {
                 let face = self.glyph_face(code).unwrap_or(Value::NIL);
-                self.vector_glyph(origin, self.glyph_char(code).unwrap_or(0x20), None, Some(face));
+                self.vector_glyph(origin, self.leaf.glyph_char(code).unwrap_or(0x20), None, Some(face));
             }
         } else {
             for _ in 0..3 {
@@ -32,21 +32,8 @@ impl Source<'_, '_> {
         }
     }
 
-    /// `GLYPH_CODE_CHAR`: pairs carry a character and a face ID, packed
-    /// codes put the face above the character's low 22 bits.
-    fn glyph_char(&self, glyph: Value) -> Option<u32> {
-        let c = match self.leaf.pair(glyph) {
-            Some((c, face)) => {
-                if face.integer_value()? < 0 { return None; }
-                c.integer_value().filter(|c| (0..=0x3f_ff_ff).contains(c))?
-            }
-            None => glyph.integer_value().filter(|&g| g >= 0)? & 0x3f_ff_ff,
-        };
-        u32::try_from(c).ok()
-    }
-
     fn table_glyph(&self, slot: usize) -> Option<u32> {
-        self.glyph_char(self.extra(slot)?)
+        self.leaf.glyph_char(self.extra(slot)?)
     }
 
     /// `GLYPH_CODE_FACE`: the face a glyph code names by `face-id`, if any.
@@ -69,7 +56,7 @@ impl Source<'_, '_> {
                 self.leaf.vm.note_read(entry);
                 for code in items {
                     let face = self.glyph_face(code);
-                    self.vector_glyph(origin, self.glyph_char(code).unwrap_or(0x20), face, None);
+                    self.vector_glyph(origin, self.leaf.glyph_char(code).unwrap_or(0x20), face, None);
                 }
                 return Ok(());
             }

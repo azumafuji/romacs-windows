@@ -25,26 +25,30 @@ impl Leaf<'_> {
         }
         Ok(None)
     }
+    /// `GLYPH_CODE_CHAR`: pairs carry a character and a face ID, packed
+    /// codes put the face above the character's low 22 bits.
+    pub(super) fn glyph_char(&self, glyph: Value) -> Option<u32> {
+        let c = match self.pair(glyph) {
+            Some((c, face)) => {
+                if face.integer_value()? < 0 { return None; }
+                c.integer_value().filter(|c| (0..=0x3f_ff_ff).contains(c))?
+            }
+            None => glyph.integer_value().filter(|&g| g >= 0)? & 0x3f_ff_ff,
+        };
+        u32::try_from(c).ok()
+    }
+
     /// `char_width`: a display-table vector entry is the sum of its glyphs'
     /// widths (a glyph code's character, or a character).
-    fn char_width_in(&mut self, c: u32, display: Option<Value>, rule: &crate::width_rule::WidthRule) -> std::result::Result<i64, Fault> {
+    fn char_width_in(&self, c: u32, display: Option<Value>, rule: &crate::width_rule::WidthRule) -> std::result::Result<usize, Fault> {
         if let Some(table) = display {
             let entry = self.vm.char_table_get(table, c as usize).map_err(Fault::Error)?;
-            if let Ok(glyphs) = self.vector_values(entry) {
-                let mut width = 0;
-                for glyph in glyphs {
-                    let c = match self.pair(glyph) {
-                        Some((c, face)) if c.integer_value().is_some_and(|c| (0..=0x3f_ff_ff).contains(&c))
-                            && face.integer_value().is_some_and(|f| f >= 0) => c.integer_value(),
-                        Some(_) => None,
-                        None => glyph.integer_value().filter(|&g| g >= 0).map(|g| g & 0x3f_ff_ff),
-                    };
-                    if let Some(c) = c { width += rule.width(c as u32) as i64; }
-                }
-                return Ok(width);
+            if let Some(glyphs) = self.vector_slots(entry) {
+                return Ok(glyphs.iter().filter_map(|&glyph| self.glyph_char(glyph))
+                    .map(|code| rule.width(code)).sum());
             }
         }
-        Ok(rule.width(c) as i64)
+        Ok(rule.width(c))
     }
     pub(crate) fn char_width(&mut self, c: u32) -> super::super::Out {
         let display = self.display_table()?;
@@ -58,7 +62,7 @@ impl Leaf<'_> {
             let composition = self.intern("composition");
             let end = Value::integer(to).map_err(Fault::Error)?;
             let start = Value::integer(from).map_err(Fault::Error)?;
-            if self.vm.property_textget(string, from as i64, composition)? != Value::NIL
+            if self.vm.property_textget(string, crate::coordinates::text_count(from), composition)? != Value::NIL
                 || self.vm.next_single_property_change_values(start, composition, string, end)? != end {
                 return Err(Fault::Error("string-width of composed text (the `composition' property) is not implemented".into()));
             }
@@ -77,7 +81,7 @@ impl Leaf<'_> {
         let compositions = if multibyte && from < to { self.composition_table()? } else { None };
         // FROM..TO and the PREV-CHARS a rule looks ahead (3), decoded once.
         let mut text = self.characters(string, from, to - from + 3)?;
-        let (mut width, mut i) = (0i64, 0);
+        let (mut width, mut i) = (0usize, 0);
         let mut next_poll = POLL;
         while from + i < to {
             if i >= next_poll {
@@ -153,15 +157,46 @@ impl Leaf<'_> {
             let mut rules = self.vm.char_table_get(table, text[start + k].0 as usize).map_err(Fault::Error)?;
             while let Some((item, rest)) = self.pair(rules) {
                 rules = rest;
-                let Ok(rule) = self.vector_values(item) else { continue };
-                if rule.len() != 3 || rule[1].integer_value() != Some(k as i64) { continue; }
-                let end = if rule[0] == Value::NIL { Some(start + 1) } else if self.is_readable_string(rule[0]) {
-                    self.vm.string_looking_at(string, rule[0], from + start, text[start].1)?
+                let Some(&[pattern, previous, function]) = self.vector_slots(item) else { continue };
+                if previous.index_value() != Some(k) { continue; }
+                let end = if pattern == Value::NIL { Some(start + 1) } else if self.is_readable_string(pattern) {
+                    self.vm.string_looking_at(string, pattern, from + start, text[start].1)?
                         .map(|end| end - from).filter(|&end| end > start)
                 } else { None };
-                if let Some(end) = end { return Ok(Some((end, rule[2] == emoji))); }
+                if let Some(end) = end { return Ok(Some((end, function == emoji))); }
             }
         }
         Ok(None)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Leaf, Value};
+    use crate::prim::leaf::display_elements::{Method, Shape, Source, View};
+
+    #[test]
+    fn display_table_glyphs_are_decoded_for_columns_and_display() -> crate::Result<()> {
+        let mut vm = crate::Vm::new();
+        let widths = vm.eval_source_raw(r#"(progn
+            (put 'display-table 'char-table-extra-slots 18)
+            (setq buffer-display-table (make-char-table 'display-table nil))
+            (aset buffer-display-table 88 [#x400041 (66 . 0) -1 (100 . -1)])
+            (insert "X")
+            (list (char-width 88) (string-width "X")))"#)?;
+        // Invalid glyphs contribute no width. Display substitutes a space for each.
+        assert_eq!(vm.display(widths)?, "(2 2)");
+        let mut leaf = Leaf::new(&mut vm);
+        let view = View {
+            window: Value::NIL, buffer: leaf.current_buffer().map_err(|_| "current buffer")?,
+            begv: 1, zv: 2, column: 1, box_width: 80, left_margin: 0, right_margin: 0, lnum: 0,
+        };
+        let mut source = Source::new(&mut leaf, view, 1).map_err(|_| "display source")?;
+        for (index, code) in [65, 66, 32, 32].into_iter().enumerate() {
+            let item = source.slot(index).map_err(|_| "display slot")?.elem.ok_or("missing glyph")?;
+            assert_eq!(item.method, Method::Vector);
+            assert_eq!(item.shape, Shape::Glyph(code));
+        }
+        Ok(())
     }
 }
