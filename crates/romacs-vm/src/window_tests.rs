@@ -1052,7 +1052,7 @@ fn unchanged_windows_redisplay_their_header_line_too() {
 /// whole rows.
 fn whole(snapshot: &romacs_layout_input::WindowSnapshot) -> crate::WindowEnd {
     let len = snapshot.text.utf8.len();
-    crate::WindowEnd { id: snapshot.id, end: len, visible_end: len + 1, body_height: snapshot.height as f32, rows: vec![], origin_y: 0.0, point: None }
+    crate::WindowEnd { id: snapshot.id, end: len, visible_end: len + 1, body_height: romacs_display_protocol::px::of(snapshot.height), rows: vec![], origin_y: 0.0, point: None }
 }
 
 /// Overlay calls that change nothing a window may show leave its record
