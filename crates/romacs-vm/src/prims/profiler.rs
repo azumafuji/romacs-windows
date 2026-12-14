@@ -82,4 +82,3 @@ fn romacs_redisplay_since_mark(cx; optional mark: Value) {
         None => Ok(Value::NIL),
     }
 }}
-

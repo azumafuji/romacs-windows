@@ -505,4 +505,3 @@ pub fn camera_views_cancellable(
     }
     Ok(kept)
 }
-
