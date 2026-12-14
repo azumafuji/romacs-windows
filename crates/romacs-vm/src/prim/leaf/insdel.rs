@@ -117,12 +117,12 @@ impl Leaf<'_> {
         true
     }
     #[inline]
-    pub(crate) fn typing_function_own(&mut self, s: crate::known::Known) -> bool {
-        self.vm.typing_function_own(s)
+    pub(crate) fn original_function(&mut self, s: crate::known::Known) -> bool {
+        self.vm.original_function(s)
     }
     #[inline]
-    pub(crate) fn typing_variable_plain(&mut self, s: crate::known::Known) -> bool {
-        self.vm.typing_variable_plain(s)
+    pub(crate) fn plain_variable(&mut self, s: crate::known::Known) -> bool {
+        self.vm.plain_variable(s)
     }
     pub(crate) fn quiet_insert_value(&mut self, arg: Value, before: bool) -> std::result::Result<bool, Fault> {
         self.vm.quiet_insert_value(arg, before)

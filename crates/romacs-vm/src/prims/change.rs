@@ -119,7 +119,7 @@ pub(crate) fn before(cx: &mut Leaf<'_>, beg: i64, end: i64, preserve: Option<i64
 /// the quiet insertion's own.
 pub(crate) fn quiet_before(cx: &mut Leaf<'_>, prepared: &Prepared, at: i64) -> Answer<bool> {
     if !prepared.before { return Ok(true); }
-    if prepared.others || prepared.inhibited || !cx.typing_variable_plain(Known::InhibitModificationHooks) {
+    if prepared.others || prepared.inhibited || !cx.plain_variable(Known::InhibitModificationHooks) {
         return Ok(false);
     }
     let hook = cx.known_symbol(Known::BeforeChangeFunctions);
@@ -245,7 +245,7 @@ fn signal(cx: &mut Leaf<'_>, saved: &mut [Value]) -> Answer<Option<(Value, Vec<V
     let mut walk = [Value::NIL; hook_walk::WIDTH];
     let mut lisp = first;
     if !first {
-        let watched = !cx.typing_variable_plain(Known::InhibitModificationHooks);
+        let watched = !cx.plain_variable(Known::InhibitModificationHooks);
         let hook = cx.known_symbol(Known::BeforeChangeFunctions);
         if let Some(w) = hook_walk::start(cx, hook)? {
             walk = w;

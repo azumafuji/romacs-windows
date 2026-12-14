@@ -978,22 +978,3 @@ pub(crate) fn plain_inserts() -> usize {
 pub(crate) fn prepares() -> usize {
     PREPARES.with(std::cell::Cell::get)
 }
-
-impl Vm {
-    /// Whether a native write of the variable S names would be a plain
-    /// store: no watcher hears it, and no watched write waits before it.
-    #[inline]
-    pub(crate) fn typing_variable_plain(&mut self, s: Known) -> bool {
-        let slot = self.known_slot(s);
-        self.mutator.deferred_writes.is_empty() && !self.variable_trapped(self.indirect_variable(slot))
-    }
-
-    /// Whether the function S names is still its world's own: defined and
-    /// not written since the world was restored (`romacs--written-p` nil).
-    #[inline]
-    pub(crate) fn typing_function_own(&mut self, s: Known) -> bool {
-        let slot = self.known_slot(s);
-        let cell = &self.slots[slot];
-        !cell.written_since_restore && cell.function != Value::UNBOUND && cell.function != Value::NIL
-    }
-}

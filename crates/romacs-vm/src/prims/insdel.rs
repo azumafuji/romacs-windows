@@ -276,7 +276,7 @@ fn amalgamate(cx: &mut Leaf<'_>) -> std::result::Result<bool, Fault> {
     let function = cx.known_symbol(Known::UndoAutoAmalgamate);
     if cx.symbol_function(function)? == Value::NIL { return Ok(true); }
     for name in [Known::UndoAutoAmalgamate, Known::UndoAutoLastBoundaryAmalgamatingNumber] {
-        if !cx.typing_function_own(name) { return Ok(false); }
+        if !cx.original_function(name) { return Ok(false); }
     }
     let cause_symbol = cx.known_symbol(Known::UndoAutoLastBoundaryCause);
     let Some(cause) = cx.variable_value(cause_symbol)? else { return Ok(false) };
@@ -284,9 +284,9 @@ fn amalgamate(cx: &mut Leaf<'_>) -> std::result::Result<bool, Fault> {
     let Some(plan) = amalgamation_plan(cx, count, buffers)? else { return Ok(false) };
     // A watched variable among those written is left to the Lisp, whose
     // setqs its watchers hear in order: decided before anything is written.
-    if !cx.typing_variable_plain(Known::UndoAutoThisCommandAmalgamating)
-        || (plan == Amalgamation::Pop && !cx.typing_variable_plain(Known::BufferUndoList))
-        || (plan == Amalgamation::Reset && !cx.typing_variable_plain(Known::UndoAutoLastBoundaryCause)) {
+    if !cx.plain_variable(Known::UndoAutoThisCommandAmalgamating)
+        || (plan == Amalgamation::Pop && !cx.plain_variable(Known::BufferUndoList))
+        || (plan == Amalgamation::Reset && !cx.plain_variable(Known::UndoAutoLastBoundaryCause)) {
         return Ok(false);
     }
     let flag = cx.known_symbol(Known::UndoAutoThisCommandAmalgamating);
