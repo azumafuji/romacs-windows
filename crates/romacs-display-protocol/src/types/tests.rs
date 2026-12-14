@@ -50,19 +50,13 @@ fn test_rect_contains() {
 #[test]
 fn test_color_new_and_components() {
     let c = Color::new(0.1, 0.2, 0.3, 0.4);
-    assert_eq!(c.r, 0.1);
-    assert_eq!(c.g, 0.2);
-    assert_eq!(c.b, 0.3);
-    assert_eq!(c.a, 0.4);
+    assert_eq!(c, Color { r: 0.1, g: 0.2, b: 0.3, a: 0.4 });
 }
 
 #[test]
 fn test_color_rgb_sets_alpha_to_one() {
     let c = Color::rgb(0.5, 0.6, 0.7);
-    assert_eq!(c.a, 1.0);
-    assert_eq!(c.r, 0.5);
-    assert_eq!(c.g, 0.6);
-    assert_eq!(c.b, 0.7);
+    assert_eq!(c, Color { r: 0.5, g: 0.6, b: 0.7, a: 1.0 });
 }
 
 #[test]
@@ -107,7 +101,7 @@ fn test_srgb_to_linear_mid_gray() {
 #[test]
 fn test_srgb_to_linear_preserves_alpha() {
     let c = Color::new(0.5, 0.5, 0.5, 0.75).srgb_to_linear();
-    assert_eq!(c.a, 0.75);
+    assert_eq!(c.a.to_bits(), 0.75_f32.to_bits());
 }
 
 #[test]
@@ -164,8 +158,7 @@ fn test_from_pixel_pure_black() {
 #[test]
 fn test_point_new_and_zero() {
     let p = Point::new(3.0, 4.0);
-    assert_eq!(p.x, 3.0);
-    assert_eq!(p.y, 4.0);
+    assert_eq!(p, Point { x: 3.0, y: 4.0 });
     assert_eq!(Point::ZERO, Point::new(0.0, 0.0));
 }
 
@@ -206,8 +199,7 @@ fn test_point_default_is_zero() {
 #[test]
 fn test_size_new_and_zero() {
     let s = Size::new(100.0, 200.0);
-    assert_eq!(s.width, 100.0);
-    assert_eq!(s.height, 200.0);
+    assert_eq!(s, Size { width: 100.0, height: 200.0 });
     assert_eq!(Size::ZERO, Size::new(0.0, 0.0));
 }
 
@@ -223,12 +215,9 @@ fn test_size_default_is_zero() {
 #[test]
 fn test_rect_new_and_accessors() {
     let r = Rect::new(10.0, 20.0, 100.0, 50.0);
-    assert_eq!(r.x, 10.0);
-    assert_eq!(r.y, 20.0);
-    assert_eq!(r.width, 100.0);
-    assert_eq!(r.height, 50.0);
-    assert_eq!(r.right(), 110.0);
-    assert_eq!(r.bottom(), 70.0);
+    assert_eq!(r, Rect { x: 10.0, y: 20.0, width: 100.0, height: 50.0 });
+    assert_eq!(Px(r.right()), Px(110.0));
+    assert_eq!(Px(r.bottom()), Px(70.0));
 }
 
 #[test]
@@ -325,10 +314,7 @@ fn test_rect_zero_size_intersects_behavior() {
 #[test]
 fn test_rect_zero_constant() {
     let r = Rect::ZERO;
-    assert_eq!(r.x, 0.0);
-    assert_eq!(r.y, 0.0);
-    assert_eq!(r.width, 0.0);
-    assert_eq!(r.height, 0.0);
+    assert_eq!(r, Rect { x: 0.0, y: 0.0, width: 0.0, height: 0.0 });
 }
 
 #[test]
@@ -349,8 +335,8 @@ fn test_ease_out_expo_endpoints() {
 #[test]
 fn test_ease_out_expo_monotonic() {
     let mut prev = ease_out_expo(0.0);
-    for i in 1..=100 {
-        let t = i as f32 / 100.0;
+    for i in 1_u16..=100 {
+        let t = f32::from(i) / 100.0;
         let val = ease_out_expo(t);
         assert!(val >= prev, "ease_out_expo not monotonic at t={t}");
         prev = val;
@@ -411,8 +397,8 @@ fn test_srgb_to_linear_known_reference_values() {
 fn test_srgb_to_linear_monotonic() {
     // sRGB to linear should be monotonically increasing
     let mut prev = Color::srgb_component_to_linear(0.0);
-    for i in 1..=1000 {
-        let srgb = i as f32 / 1000.0;
+    for i in 1_u16..=1000 {
+        let srgb = f32::from(i) / 1000.0;
         let lin = Color::srgb_component_to_linear(srgb);
         assert!(
             lin >= prev,
@@ -425,8 +411,8 @@ fn test_srgb_to_linear_monotonic() {
 #[test]
 fn test_srgb_to_linear_output_range() {
     // All sRGB values [0,1] should map to [0,1] in linear
-    for i in 0..=1000 {
-        let srgb = i as f32 / 1000.0;
+    for i in 0_u16..=1000 {
+        let srgb = f32::from(i) / 1000.0;
         let lin = Color::srgb_component_to_linear(srgb);
         assert!(
             (0.0..=1.0).contains(&lin),
@@ -472,7 +458,7 @@ fn test_from_pixel_alpha_zero_treated_as_opaque() {
 fn test_from_pixel_alpha_nonzero_preserved() {
     // When alpha is non-zero, it should be preserved as-is
     let c = Color::from_pixel(0x4080_4020);
-    let expected_a = 0x40 as f32 / 255.0;
+    let expected_a = f32::from(0x40_u8) / 255.0;
     assert!(
         (c.a - expected_a).abs() < 0.01,
         "alpha 0x40: got {}, expected {}",
@@ -529,8 +515,8 @@ fn test_srgb_to_linear_idempotent_at_extremes() {
 fn test_srgb_to_linear_reduces_mid_values() {
     // For sRGB values in (0, 1) exclusive, linear should always be less
     // than or equal to sRGB (the sRGB curve is above the linear diagonal)
-    for i in 1..1000 {
-        let srgb = i as f32 / 1000.0;
+    for i in 1_u16..1000 {
+        let srgb = f32::from(i) / 1000.0;
         let lin = Color::srgb_component_to_linear(srgb);
         assert!(
             lin <= srgb + 1e-6,
@@ -550,10 +536,7 @@ fn test_color_rgb_vs_new_with_alpha_one() {
 #[test]
 fn test_color_transparent_components() {
     let t = Color::TRANSPARENT;
-    assert_eq!(t.r, 0.0);
-    assert_eq!(t.g, 0.0);
-    assert_eq!(t.b, 0.0);
-    assert_eq!(t.a, 0.0);
+    assert_eq!(t, Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 });
 }
 
 #[test]
@@ -574,8 +557,8 @@ fn test_from_pixel_emacs_typical_colors() {
     let gray = Color::from_pixel(0x007F_7F7F);
     // sRGB 127/255 ~ 0.498, linear ~ 0.212
     assert!((gray.r - 0.212).abs() < 0.02);
-    assert_eq!(gray.r, gray.g);
-    assert_eq!(gray.g, gray.b);
+    assert_eq!(gray.r.to_bits(), gray.g.to_bits());
+    assert_eq!(gray.g.to_bits(), gray.b.to_bits());
 }
 
 #[test]
@@ -632,7 +615,8 @@ fn linear_component_to_srgb_u8_matches_the_arithmetic_form() {
     // across the domain, including out-of-range and non-finite inputs.
     let arithmetic = |c: f32| -> u8 {
         let srgb = Color::rgb(c, c, c).linear_to_srgb();
-        (srgb.r.clamp(0.0, 1.0) * 255.0).round() as u8
+        let rounded = (srgb.r.clamp(0.0, 1.0) * 255.0).round();
+        u8::try_from(crate::px::extent(rounded)).unwrap()
     };
     // At a quantization midpoint (255 * linear_to_srgb(c) within float noise
     // of x.5) the two forms may legitimately disagree by 1: powf's forward
@@ -640,7 +624,7 @@ fn linear_component_to_srgb_u8_matches_the_arithmetic_form() {
     // rounding there was itself a coin flip. Everywhere else they must match.
     let scaled = |c: f32| Color::rgb(c, c, c).linear_to_srgb().r.clamp(0.0, 1.0) * 255.0;
     for i in -20_000i32..=220_000 {
-        let c = i as f32 / 200_000.0;
+        let c = crate::px::narrow(f64::from(i)) / 200_000.0;
         let got = Color::linear_component_to_srgb_u8(c);
         let want = arithmetic(c);
         if got != want {

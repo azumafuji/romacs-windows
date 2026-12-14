@@ -241,7 +241,11 @@ impl std::fmt::Display for Cell {
 /// `srgb_component_to_linear` formula so table lookups are
 /// bit-identical to the direct computation.
 static SRGB_U8_TO_LINEAR: std::sync::LazyLock<[f32; 256]> = std::sync::LazyLock::new(|| {
-    std::array::from_fn(|i| Color::srgb_component_to_linear(i as f32 / 255.0))
+    let mut values = [0.0; 256];
+    for channel in 0..=u8::MAX {
+        values[usize::from(channel)] = Color::srgb_component_to_linear(f32::from(channel) / 255.0);
+    }
+    values
 });
 
 /// Linear-space decision boundaries for quantizing a linear component
@@ -252,12 +256,18 @@ static SRGB_U8_TO_LINEAR: std::sync::LazyLock<[f32; 256]> = std::sync::LazyLock:
 /// replaces a `powf` per component.
 static LINEAR_TO_SRGB_U8_BOUNDARIES: std::sync::LazyLock<[f32; 255]> =
     std::sync::LazyLock::new(|| {
-        std::array::from_fn(|j| Color::srgb_component_to_linear((j as f32 + 0.5) / 255.0))
+        let mut bounds = [0.0; 255];
+        for channel in 0..u8::MAX {
+            bounds[usize::from(channel)] =
+                Color::srgb_component_to_linear((f32::from(channel) + 0.5) / 255.0);
+        }
+        bounds
     });
 
 /// RGBA color with f32 components (0.0 - 1.0)
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+#[must_use]
 pub struct Color {
     pub r: f32,
     pub g: f32,
@@ -278,17 +288,14 @@ impl Color {
     /// Performs sRGB→linear conversion since Emacs colors are sRGB
     /// and the GPU surface uses an sRGB format (expects linear values).
     pub fn from_pixel(pixel: u32) -> Self {
-        let a = ((pixel >> 24) & 0xFF) as u8;
-        let r = ((pixel >> 16) & 0xFF) as usize;
-        let g = ((pixel >> 8) & 0xFF) as usize;
-        let b = (pixel & 0xFF) as usize;
+        let [a, r, g, b] = pixel.to_be_bytes();
         // If alpha is 0, assume fully opaque
         let a = if a == 0 { 255 } else { a };
         let lut = &*SRGB_U8_TO_LINEAR;
         Self {
-            r: lut[r],
-            g: lut[g],
-            b: lut[b],
+            r: lut[usize::from(r)],
+            g: lut[usize::from(g)],
+            b: lut[usize::from(b)],
             a: f32::from(a) / 255.0,
         }
     }
@@ -344,6 +351,7 @@ impl Color {
     /// midpoint boundaries instead of a `powf`. Used where sRGB bytes are
     /// needed outside the sRGB surface: box tessellation and busy-logo
     /// textures in the wgpu renderer, and `#rrggbb` diagnostics.
+    #[must_use]
     pub fn linear_component_to_srgb_u8(c: f32) -> u8 {
         let bounds = &*LINEAR_TO_SRGB_U8_BOUNDARIES;
         // A missing ordering routes NaN to 0, matching the saturating `as u8`
@@ -354,7 +362,7 @@ impl Color {
         if c >= bounds[254] {
             return 255;
         }
-        bounds.partition_point(|&bound| bound <= c) as u8
+        u8::try_from(bounds.partition_point(|&bound| bound <= c)).unwrap_or(u8::MAX)
     }
 
     // Common colors
@@ -507,6 +515,7 @@ pub enum CursorLookStyle {
 // ---------------------------------------------------------------------------
 
 /// Ease-out exponential: `1 − 2^(−10t)` — sharp deceleration.
+#[must_use]
 pub fn ease_out_expo(t: f32) -> f32 {
     if t >= 1.0 {
         1.0
