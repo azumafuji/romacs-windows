@@ -136,11 +136,14 @@ impl Presentation {
 
     /// How many times a frame was asked for: a frame built after only one
     /// request shows that request's changes alone.
+    #[must_use]
     pub fn changes(&self) -> u64 { self.changes }
 
+    #[must_use]
     pub fn ready(&self) -> bool { self.dirty && self.in_flight.is_none() }
 
     /// A frame is due, drawn now or once the one in flight is.
+    #[must_use]
     pub fn pending(&self) -> bool { self.dirty }
 
     /// A frame left work for the next (`Vm::deferred_parse_done`): ask for
@@ -155,11 +158,15 @@ impl Presentation {
 
     /// With several native surfaces a compositor may never acknowledge
     /// the selected one. Its newer scenes coalesce in its own mailbox.
+    #[must_use]
     pub fn after_batch(&self, peers: bool) -> bool {
         self.pending() && (self.in_flight.is_none() || peers)
     }
 
     /// Keys one at a time (`Commands::dispatch`), for tests.
+    ///
+    /// # Errors
+    /// Propagates errors from key dispatch, echo area updates and last-sexp evaluation.
     pub fn command(
         &mut self,
         vm: &mut romacs_vm::Vm,
@@ -173,6 +180,9 @@ impl Presentation {
 
     /// One command whose keys the Lisp command loop reads (`Vm::host_command`),
     /// FIRST being the host key that starts it, if one does.
+    ///
+    /// # Errors
+    /// Propagates errors from the host command loop or its echo and evaluation handlers.
     pub fn host_command(&mut self, vm: &mut romacs_vm::Vm, first: Option<&romacs_vm::CommandEvent>) -> Result<Option<romacs_vm::CommandOutcome>, String> {
         // read_char ends the message when it reads the key, once an input
         // method can still refer to it; the display follows after the command.
@@ -181,6 +191,9 @@ impl Presentation {
 
     /// `host_command` as a turn that may park at its wait (`Vm::run_command_turn`):
     /// None then, the turn in WAITS until the host resumes it.
+    ///
+    /// # Errors
+    /// Propagates errors starting the turn or running its command handlers.
     pub fn host_command_turn(&mut self, vm: &mut romacs_vm::Vm, first: Option<&romacs_vm::CommandEvent>,
                              waits: &mut crate::turn_waits::TurnWaits) -> Result<Option<romacs_vm::CommandOutcome>, String> {
         self.around(vm, false, first, |_| Ok(()), |vm| {
@@ -195,6 +208,9 @@ impl Presentation {
     /// Command turn ID, parked at its wait, resumed with WOKE: its outcome
     /// once it ends, None when it parks again. No key starts it, so the
     /// echo area and a pending confirmation stay as they are.
+    ///
+    /// # Errors
+    /// Propagates errors resuming the Lisp or command turn or updating its echo area.
     pub fn resume_command_turn(&mut self, vm: &mut romacs_vm::Vm, id: romacs_core::TurnId, woke: romacs_core::Woke,
                                waits: &mut crate::turn_waits::TurnWaits) -> Result<Option<romacs_vm::CommandOutcome>, String> {
         self.changed();
@@ -248,6 +264,10 @@ impl Presentation {
         outcome
     }
 
+    /// Ask Lisp whether the window may close.
+    ///
+    /// # Errors
+    /// Returns a Lisp error if the quit command or its confirmation state cannot be evaluated.
     pub fn window_close(&mut self, vm: &mut romacs_vm::Vm) -> Result<bool, String> {
         if vm.eval_source("(fboundp 'romacs-gui-quit)")?.is_nil() { return Ok(true); }
         self.changed();
@@ -270,6 +290,7 @@ impl Presentation {
         self.in_flight = Some((presentation, since));
     }
 
+    #[must_use]
     pub fn in_flight(&self) -> Option<(u64, Instant)> { self.in_flight }
 
     /// A prompt's paint left in flight (main.rs `Lent`): it becomes this
@@ -281,6 +302,7 @@ impl Presentation {
     }
 
     /// The in-flight paint has waited past STALL for its render.
+    #[must_use]
     pub fn stalled(&self, stall: Duration) -> bool {
         self.in_flight.is_some_and(|(_, since)| since.elapsed() >= stall)
     }
@@ -305,6 +327,7 @@ impl Presentation {
     /// A launcher may send keys once the first paint has retired, or the
     /// host has reported a hidden window. A prompt may have retired it
     /// and already submitted a different paint.
+    #[must_use]
     pub fn first_settled(&self, first: u64) -> bool {
         self.warned || self.in_flight.is_none_or(|(id, _)| id != first)
     }
@@ -314,6 +337,7 @@ impl Presentation {
     /// paint's completion wakes the wait itself (`PaintSender::on_render`),
     /// so nothing polls for it; None otherwise, and once stalled (a hidden
     /// window may stay undrawn for hours): until input or a wake.
+    #[must_use]
     pub fn wait(&self, stall: Duration) -> Option<Duration> {
         // The deadline can pass between checking the stall and going idle.
         if self.warned { return None; }
@@ -350,7 +374,7 @@ mod tests {
         assert!(!live.owe() && live.pending(), "a submitted one owes it once its paint retires");
     }
 
-    struct PromptKeys(std::collections::VecDeque<i64>);
+    struct PromptKeys(std::collections::VecDeque<char>);
 
     impl romacs_vm::HostInput for PromptKeys {
         fn input_pending(&mut self) -> bool { false }
@@ -369,7 +393,7 @@ mod tests {
     #[test]
     fn prompt_quit_shows_gnus_message_and_the_command_loop_continues() {
         let mut vm = workspace();
-        vm.set_host_input(Some(Box::new(PromptKeys([7, 122, 10].into()))));
+        vm.set_host_input(Some(Box::new(PromptKeys(['\x07', 'z', '\n'].into()))));
         vm.eval_source(r#"
             (defun presentation-prompt () (interactive)
               (setq presentation-answer (read-string "P: ")))
@@ -389,7 +413,7 @@ mod tests {
         assert!(next.signal.is_none(), "{next:?}");
         assert_eq!(vm.eval_source("presentation-answer").unwrap().display().unwrap(), "\"z\"");
         assert_eq!(crate::echo::text(&mut vm).unwrap(), "");
-        presentation.command(&mut vm, &mut commands, key(97)).unwrap();
+        presentation.command(&mut vm, &mut commands, key('a')).unwrap();
         assert_eq!(vm.eval_source("(buffer-string)").unwrap().display().unwrap(), "\"a\"");
     }
 
@@ -401,30 +425,30 @@ mod tests {
     fn a_close_question_and_its_answer_keep_the_echo_area() {
         let mut vm = workspace();
         vm.set_echo_area_host(true);
-        vm.set_host_input(Some(Box::new(PromptKeys([110].into()))));
+        vm.set_host_input(Some(Box::new(PromptKeys(['n'].into()))));
         let mut presentation = Presentation::default();
         vm.eval_source("(setq buffer-file-name \"/nonexistent/close-question\") (insert \"unsaved\") (message \"Quit\")").unwrap();
         crate::echo::show_current_message(&mut vm).unwrap();
         assert!(!presentation.window_close(&mut vm).unwrap(), "a modified file asks first");
         crate::echo::sync_current_message(&mut vm).unwrap();
         assert!(crate::echo::text(&mut vm).unwrap().starts_with("Modified file buffers exist;"), "THE_QUESTION_SHOWS");
-        presentation.host_command(&mut vm, Some(&key(110))).unwrap();
+        presentation.host_command(&mut vm, Some(&key('n'))).unwrap();
         assert_eq!(vm.eval_source("romacs-gui-pending").unwrap().display().unwrap(), "nil", "N_ANSWERS");
         crate::echo::sync_current_message(&mut vm).unwrap();
         assert_eq!(crate::echo::text(&mut vm).unwrap(), "Cancelled", "THE_ANSWER_STAYS_AFTER_THE_IDLE_SYNC");
     }
 
-    fn native_key(code: i64) -> InputEvent {
+    fn native_key(code: char) -> InputEvent {
         use romacs_display_runtime::host_types::FrontendKey;
         InputEvent::Key {
-            key: FrontendKey::Character(char::from_u32(code as u32).unwrap()),
+            key: FrontendKey::Character(code),
             modifiers: 0,
             pressed: true,
             emacs_frame_id: 1,
         }
     }
 
-    fn key(code: i64) -> romacs_vm::CommandEvent {
+    fn key(code: char) -> romacs_vm::CommandEvent {
         crate::native::translate(native_key(code)).unwrap()
     }
 
@@ -432,7 +456,7 @@ mod tests {
     fn finite_input_batch_does_not_starve_dirty_presentation_under_continuous_arrivals() {
         let mut pending = std::collections::VecDeque::new();
         let mut presentation = Presentation::default();
-        let mut arrivals = std::iter::repeat_with(|| native_key(97));
+        let mut arrivals = std::iter::repeat_with(|| native_key('a'));
         admit(&mut pending, &mut arrivals, 3);
         assert_eq!(pending.len(), 3);
         pending.clear();
@@ -459,7 +483,7 @@ mod tests {
         let mut presentation = Presentation::default();
         presentation.submitted(1, Instant::now());
         let collections = vm.heap_stats().collections;
-        for event in ['a' as i64, 'Δ' as i64, 2, 'λ' as i64].into_iter().map(native_key) {
+        for event in ['a', 'Δ', '\x02', 'λ'].into_iter().map(native_key) {
             let event = crate::native::translate(event).unwrap();
             let outcome = presentation.command(&mut vm, &mut commands, event).unwrap().unwrap();
             assert!(!outcome.bell, "{outcome:?}");
@@ -481,14 +505,14 @@ mod tests {
         let mut vm = workspace();
         let mut commands = crate::command::Commands::default();
         let mut presentation = Presentation::default();
-        for code in ['a' as i64, 'Δ' as i64, 2, 'λ' as i64] {
+        for code in ['a', 'Δ', '\x02', 'λ'] {
             presentation.command(&mut vm, &mut commands, key(code)).unwrap();
         }
         let snapshot = vm.frame_snapshot(1200, 800).unwrap();
         let mut engine = romacs_layout::LayoutEngine::new().unwrap();
         let (before, _) = engine.layout_frame(&std::rc::Rc::new(snapshot.clone()), 2, None).unwrap();
         presentation.submitted(2, Instant::now());
-        presentation.command(&mut vm, &mut commands, key('!' as i64)).unwrap();
+        presentation.command(&mut vm, &mut commands, key('!')).unwrap();
         vm.collect_garbage();
         assert_eq!(snapshot.windows[0].snapshot.text.utf8, "aλΔ");
         assert_eq!(snapshot.windows[0].snapshot.point_byte, 3);
@@ -509,7 +533,7 @@ mod tests {
         vm.eval_source("(defun presentation-fail () (interactive) (insert \"!\") (error \"failed\")) (global-set-key [102] 'presentation-fail)").unwrap();
         let mut commands = crate::command::Commands::default();
         let mut presentation = Presentation::default();
-        let outcome = presentation.command(&mut vm, &mut commands, key(102)).unwrap().unwrap();
+        let outcome = presentation.command(&mut vm, &mut commands, key('f')).unwrap().unwrap();
         assert_eq!(outcome.signal.unwrap().condition, "error");
         assert!(presentation.ready());
         let snapshot = vm.frame_snapshot(1200, 800).unwrap();
@@ -580,7 +604,7 @@ mod tests {
         let mut vm = workspace();
         for event in [InputEvent::WindowClose { emacs_frame_id: 7 }, crate::quit::quit_key(7)] {
             vm.eval_source("(setq unread-command-events (list ?a))").unwrap();
-            let mut queue = std::collections::VecDeque::from([native_key(98), event]);
+            let mut queue = std::collections::VecDeque::from([native_key('b'), event]);
             let mut budget = UNREAD_PER_PASS;
             let input = next_pass_input(&mut vm, true, &mut queue, &mut budget);
             assert!(matches!(input, PassInput::Unread));
@@ -677,13 +701,13 @@ mod tests {
             action: PointerAction::Button { button: 1, pressed: false, modifiers: 0 },
         });
         let mut queue = std::collections::VecDeque::from([
-            wrap(native_key(i64::from(b'x'))),
+            wrap(native_key('x')),
             resize,
-            native_key(i64::from(b'y')),
+            native_key('y'),
             focus,
             release,
             wrap(crate::quit::quit_key(1)),
-            wrap(native_key(i64::from(b'z'))),
+            wrap(native_key('z')),
         ]);
         let mut budget = UNREAD_PER_PASS;
         let got = next_pass_input(&mut vm, true, &mut queue, &mut budget);
@@ -705,11 +729,11 @@ mod tests {
         let wrap = |event| InputEvent::Tracked { delivery: InputDelivery::new(), event: Box::new(event) };
         let mut vm = workspace();
         vm.set_echo_area_host(true);
-        vm.set_host_input(Some(Box::new(PromptKeys([i64::from(b'y')].into()))));
+        vm.set_host_input(Some(Box::new(PromptKeys(['y'].into()))));
         vm.eval_source("(setq buffer-file-name \"/nonexistent/close-spin\") (insert \"unsaved\")
                         (setq unread-command-events (list ?a))").unwrap();
         let mut queue = std::collections::VecDeque::from([
-            wrap(native_key(i64::from(b'x'))),
+            wrap(native_key('x')),
             InputEvent::WindowResize { width: 800, height: 600, scale_factor: 1.0, emacs_frame_id: 1 },
             InputEvent::WindowClose { emacs_frame_id: 1 },
         ]);
@@ -729,7 +753,7 @@ mod tests {
 
         let mut empty = std::collections::VecDeque::new();
         assert!(matches!(next_pass_input(&mut vm, true, &mut empty, &mut budget), PassInput::Yield));
-        presentation.host_command(&mut vm, Some(&key(i64::from(b'y')))).unwrap();
+        presentation.host_command(&mut vm, Some(&key('y'))).unwrap();
         assert_eq!(vm.variable_non_nil("romacs-gui-pending"), Some(false));
         assert_eq!(vm.variable_non_nil("romacs-gui-quit-requested"), Some(true));
     }

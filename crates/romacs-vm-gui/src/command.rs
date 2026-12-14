@@ -7,6 +7,7 @@ use romacs_vm::{CommandEvent, CommandOutcome, Vm};
 use romacs_vm::Fixed;
 use romacs_display_runtime::thread_comm::InputEvent;
 
+#[must_use]
 pub fn unwrap_event(event: InputEvent) -> InputEvent {
     match event {
         InputEvent::Tracked { event, .. } => unwrap_event(*event),
@@ -24,7 +25,12 @@ pub fn unwrap_event(event: InputEvent) -> InputEvent {
 pub struct Commands { pending: Vec<CommandEvent> }
 impl Commands {
     /// True between the keys of a prefix sequence such as C-x.
+    #[must_use]
     pub fn in_prefix(&self) -> bool { !self.pending.is_empty() }
+    /// Queue the event until it completes a command.
+    ///
+    /// # Errors
+    /// Propagates errors looking up the key binding or executing the sequence.
     pub fn dispatch(&mut self, vm: &mut Vm, event: CommandEvent) -> Result<Option<CommandOutcome>, String> {
         if event == CommandEvent::Character(7) { self.pending.clear(); }
         self.pending.push(event);
@@ -61,10 +67,11 @@ mod tests {
         fn input_pending(&mut self) -> bool { false }
         fn redisplay(&mut self, _: romacs_vm::HostFrame) -> Result<Vec<romacs_vm::WindowEnd>, String> { Ok(vec![]) }
         fn next_event(&mut self, _: Option<std::time::Duration>) -> Result<romacs_vm::HostEvent, String> {
-            match self.0.pop_front().ok_or("keys exhausted")? {
-                Some(key) => Ok(romacs_vm::HostEvent::Key(key)),
-                None => { std::thread::sleep(std::time::Duration::from_millis(500)); Ok(romacs_vm::HostEvent::Background) }
+            if let Some(key) = self.0.pop_front().ok_or("keys exhausted")? {
+                return Ok(romacs_vm::HostEvent::Key(key));
             }
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            Ok(romacs_vm::HostEvent::Background)
         }
     }
 
