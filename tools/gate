@@ -413,13 +413,19 @@ def freeze(wt, staged=False):
         return subprocess.check_output(['git', 'write-tree'], cwd=wt, env=e).decode().strip()
 
 
+def group_dir(group):
+    # Cargo embeds CARGO_TARGET_TMPDIR in tests. World stores reject symlinks
+    # anywhere in that path, including the compatibility link at CACHE.
+    return (CACHE / 'lanes' / group).resolve()
+
+
 def mirror(group):
-    return CACHE / 'lanes' / group / 'src'
+    return group_dir(group) / 'src'
 
 
 def group_lease(group):
     """Hold GROUP's mirror and target for the job, or return None if busy."""
-    path = CACHE / 'lanes' / group / 'lease'
+    path = group_dir(group) / 'lease'
     path.parent.mkdir(parents=True, exist_ok=True)
     stream = open(path, 'a')
     try:
@@ -1204,7 +1210,7 @@ def job_environment(group, args):
     """The caller's environment for the inner gate, with the group's target and
     the job's parallelism."""
     threads = args.threads + args.display_threads
-    return dict(os.environ, CARGO_TARGET_DIR=str(CACHE / 'lanes' / group / 'target'),
+    return dict(os.environ, CARGO_TARGET_DIR=str(group_dir(group) / 'target'),
                 CARGO_BUILD_JOBS=str(args.jobs or default_jobs()),
                 NEXTEST_TEST_THREADS=str(threads), RUST_TEST_THREADS=str(threads))
 
@@ -1212,7 +1218,7 @@ def job_environment(group, args):
 def group_queue(group):
     """GROUP's queue lock, open and held: one gate of a group runs at a time,
     the next waiting here for it."""
-    path = CACHE / 'lanes' / group / 'queue.lock'
+    path = group_dir(group) / 'queue.lock'
     path.parent.mkdir(parents=True, exist_ok=True)
     stream = open(path, 'a')
     try:

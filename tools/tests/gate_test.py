@@ -567,7 +567,7 @@ class GateArguments(unittest.TestCase):
         with mock.patch.object(gate, 'ORACLE', gate.ORACLE):
             cmd = self.slot_command(['--oracle', str(self.oracle), '--require', 'pkg::bin$probe'])
         payload = self.payload
-        self.assertEqual(payload[payload.index('--oracle') + 1], str(self.oracle))
+        self.assertEqual(payload[payload.index('--oracle') + 1], str(self.oracle.resolve()))
         self.assertEqual(payload[payload.index('--require') + 1], 'pkg::bin$probe')
         self.assertEqual(payload[-1], 'focused')
 
@@ -616,7 +616,7 @@ class GateArguments(unittest.TestCase):
             self.assertEqual(gate.main(), 23)
         call.assert_called_once()
         cmd = call.call_args.args[0]
-        self.assertEqual(self.environment['CARGO_TARGET_DIR'], str(gate.CACHE / 'lanes/velocity-N4/target'))
+        self.assertEqual(self.environment['CARGO_TARGET_DIR'], str((gate.CACHE / 'lanes/velocity-N4/target').resolve()))
         self.assertTrue((gate.CACHE / 'lanes/velocity-N4/queue.lock').is_file())
         return cmd
 
@@ -861,6 +861,7 @@ class Receipts(unittest.TestCase):
             self.assertEqual(repeat, getattr(self, "repeat", 1))
             suites.update(FIXTURE_SUITES)
             self.captured.append((src / 'f.rs').read_text())
+            self.cargo_env = gate.test_env(src, self.root / 'private')
             failed = []
             if run:
                 for suite, events in self.events.items():
@@ -877,6 +878,20 @@ class Receipts(unittest.TestCase):
 
     def reuse(self, *args):
         return self.invoke('--lane', 'reviewer', '--group', 'shared', 'reuse', str(self.run_dir), *args)
+
+    def test_legacy_cache_keeps_logs_under_romacs_but_passes_physical_paths_to_cargo(self):
+        old = self.root / '.cache/emax-gate'
+        old.mkdir(parents=True)
+        cache = self.root / '.cache/romacs-gate'
+        os.environ.pop('ROMACS_GATE_CACHE', None)
+        with mock.patch.multiple(gate, DEFAULT_CACHE=cache, CACHE=cache):
+            self.assertEqual(self.submit(), 0)
+            self.assertEqual(self.run_dir.parent, cache / 'runs')
+            self.assertTrue(cache.samefile(old))
+            lane = old.resolve() / 'lanes/shared'
+            self.assertEqual((self.cargo_env['CARGO_TARGET_DIR'], self.cargo_env['CARGO_WORKSPACE_DIR']),
+                             (str(lane / 'target'), str(lane / 'src')))
+            self.assertEqual(self.reuse(), 0)
 
     def test_inner_receipt_reuses_from_caller_without_vacuity_git_root(self):
         # Real admission is a child: inner's exports must not leak to reuse.
