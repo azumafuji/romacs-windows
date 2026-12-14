@@ -1,7 +1,7 @@
 //! `SVG ` table behavior on synthetic documents, plus one real document from
 //! the pinned `COLRv1` emoji fixture.
 
-use super::test_support::{fixture_with_tables, glyph, rasterize_at};
+use super::test_support::{cpal_table, fixture_with_tables, glyph, pixel, rasterize_at};
 use super::*;
 use std::io::Write as _;
 
@@ -23,8 +23,9 @@ fn svg_table(documents: &[(u16, u16, Vec<u8>, bool)]) -> Vec<u8> {
     table.extend_from_slice(&0u16.to_be_bytes()); // version
     table.extend_from_slice(&header.to_be_bytes()); // svgDocumentListOffset
     table.extend_from_slice(&0u32.to_be_bytes()); // reserved
-    table.extend_from_slice(&(documents.len() as u16).to_be_bytes());
-    let mut offset = 2 + 12 * documents.len() as u32;
+    let count = u16::try_from(documents.len()).expect("document count");
+    table.extend_from_slice(&count.to_be_bytes());
+    let mut offset = 2 + 12 * u32::from(count);
     let mut payloads = Vec::new();
     for (start, end, data, gzip) in documents {
         let payload = if *gzip {
@@ -35,8 +36,9 @@ fn svg_table(documents: &[(u16, u16, Vec<u8>, bool)]) -> Vec<u8> {
         table.extend_from_slice(&start.to_be_bytes());
         table.extend_from_slice(&end.to_be_bytes());
         table.extend_from_slice(&offset.to_be_bytes());
-        table.extend_from_slice(&(payload.len() as u32).to_be_bytes());
-        offset += payload.len() as u32;
+        let length = u32::try_from(payload.len()).expect("document length");
+        table.extend_from_slice(&length.to_be_bytes());
+        offset += length;
         payloads.push(payload);
     }
     for payload in payloads {
@@ -61,27 +63,6 @@ fn rect_document(glyph_id: u16, fill: &str) -> Vec<u8> {
         "<g id=\"glyph{glyph_id}\">\
          <rect x=\"100\" y=\"-600\" width=\"400\" height=\"500\" fill=\"{fill}\"/></g>"
     ))
-}
-
-/// One palette with `colors` in RGBA order.
-fn cpal_table(colors: &[[u8; 4]]) -> Vec<u8> {
-    let mut table = Vec::new();
-    table.extend_from_slice(&0u16.to_be_bytes()); // version
-    table.extend_from_slice(&(colors.len() as u16).to_be_bytes()); // numPaletteEntries
-    table.extend_from_slice(&1u16.to_be_bytes()); // numPalettes
-    table.extend_from_slice(&(colors.len() as u16).to_be_bytes()); // numColorRecords
-    table.extend_from_slice(&14u32.to_be_bytes()); // colorRecordsArrayOffset
-    table.extend_from_slice(&0u16.to_be_bytes()); // colorRecordIndices[0]
-    for [red, green, blue, alpha] in colors {
-        // CPAL color records are BGRA.
-        table.extend_from_slice(&[*blue, *green, *red, *alpha]);
-    }
-    table
-}
-
-fn pixel(raster: &ColorGlyphRaster, x: u32, y: u32) -> [u8; 4] {
-    let index = ((y * raster.width + x) * 4) as usize;
-    raster.rgba[index..index + 4].try_into().expect("pixel")
 }
 
 fn ink(raster: &ColorGlyphRaster) -> usize {

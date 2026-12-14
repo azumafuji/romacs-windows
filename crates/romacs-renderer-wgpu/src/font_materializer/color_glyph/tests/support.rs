@@ -98,3 +98,25 @@ pub(super) fn rasterize_at(
             },
         )
 }
+
+/// One palette with `colors` in RGBA order.
+pub(super) fn cpal_table(colors: &[[u8; 4]]) -> Vec<u8> {
+    let count = u16::try_from(colors.len()).expect("palette length");
+    let mut table = Vec::new();
+    table.extend_from_slice(&0u16.to_be_bytes()); // version
+    table.extend_from_slice(&count.to_be_bytes()); // numPaletteEntries
+    table.extend_from_slice(&1u16.to_be_bytes()); // numPalettes
+    table.extend_from_slice(&count.to_be_bytes()); // numColorRecords
+    table.extend_from_slice(&14u32.to_be_bytes()); // colorRecordsArrayOffset
+    table.extend_from_slice(&0u16.to_be_bytes()); // colorRecordIndices[0]
+    for [red, green, blue, alpha] in colors {
+        // CPAL color records are BGRA.
+        table.extend_from_slice(&[*blue, *green, *red, *alpha]);
+    }
+    table
+}
+
+pub(super) fn pixel(raster: &ColorGlyphRaster, x: u32, y: u32) -> [u8; 4] {
+    let index = ((y * raster.width + x) * 4) as usize;
+    raster.rgba[index..index + 4].try_into().expect("pixel")
+}
