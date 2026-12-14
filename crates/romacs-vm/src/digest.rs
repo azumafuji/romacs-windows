@@ -126,16 +126,11 @@ pub(crate) fn hmac(algorithm: &str, key: &[u8], message: &[u8]) -> Option<Vec<u8
     })
 }
 
-/// The digest of BYTES under ALGORITHM, a `secure-hash-algorithms` name.
-pub(crate) fn digest(algorithm: &str, bytes: &[u8]) -> Option<Vec<u8>> {
-    digest_until(algorithm, bytes, &|| false).map(|digest| digest.expect("never stopped"))
-}
-
 /// Bytes hashed between two looks at a stop: a millisecond or two.
 const CHUNK: usize = 1 << 20;
 
-/// `digest`, hashed a chunk at a time with STOP asked between chunks (a
-/// quit probe): None for no such algorithm.
+/// Hash BYTES in chunks, checking STOP for quit between chunks.
+/// Return None for an unknown `secure-hash-algorithms` name.
 pub(crate) fn digest_until(algorithm: &str, bytes: &[u8], stop: &dyn Fn() -> bool) -> Option<Result<Vec<u8>, crate::quit::Stopped>> {
     fn chunked<D: sha2::Digest>(bytes: &[u8], stop: &dyn Fn() -> bool) -> Result<Vec<u8>, crate::quit::Stopped> {
         let mut digest = D::new();
