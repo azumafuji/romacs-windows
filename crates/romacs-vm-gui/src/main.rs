@@ -44,6 +44,7 @@ mod isolate_worker;
 mod documents;
 mod exit;
 mod client;
+mod cli;
 mod restart;
 mod snapshot_dump;
 #[cfg(test)]
@@ -720,43 +721,6 @@ fn snapshot(vm: &mut Vm, g1: bool, width: u32, height: u32) -> Result<romacs_lay
     } else { vm.frame_snapshot(width, height) }
 }
 
-/// `--help`.
-const USAGE: &str = "\
-usage: romacs-vm-gui [--loadup | --gnu-lisp | --no-gnu-lisp] [OPTION...] [FILE...]
-  --version             print the Romacs release and exit
-  --loadup              run GNU's loadup chain; a live launch boots from its world
-  --world-store DIR     keep worlds in DIR (default $XDG_CACHE_HOME/romacs/worlds)
-  --world-build         prepare the live and batch worlds without opening
-                        a window, then exit. Before --batch, prepare only
-                        the batch world in the selected store.
-  --world-census        print what the base world of a live --loadup launch
-                        holds, kind by kind (JSON), reading the store only
-  --world-reset         forget the store's failed builds and what builds could
-                        not capture, so the next launch builds again
-  --world-reset=all     remove the store's worlds and files altogether
-  --geometry WxH        the window's size
-  -Q, -q, --no-init     do not load the user's init file
-  -l, --load FILE       load FILE after the init, in order with the files
-  -f, --funcall FUNC    call FUNC (as a command when it is one) there
-  --eval EXPR           evaluate EXPR there
-  --restore IMAGE       restore the session image IMAGE (`romacs-restart') there
-  --batch ARG...        GNU's `emacs --batch ARG...', from a batch world of its own
-                        once one is prepared in an existing store
-  --compile-lisp FILE   compile FILE into the compiled-Lisp store (what a
-                        compiled load runs on a miss)
-  --compile-lisp-tree [--jobs N]  compile the installation's Lisp into its
-                        compiled-Lisp store ahead of use, N at a time (default 4)
-  ROMACS_WORLD=off      boot from source, without a world
-  ROMACS_COMPILED_LISP=on|off  load GNU-compiled-kind files through compiled
-                        artifacts (default: on in a live session, off in --batch)
-  ROMACS_DIAGNOSTICS=1  print each paint, message, the render thread's frame counters
-                        and the loadup tables on stderr (harnesses)
-  ROMACS_SNAPSHOT_DUMP=FILE  append each frame redisplay publishes to FILE, one
-                        line, face handles resolved (harnesses comparing builds)
-  ROMACS_RENDER_STALL_MS=N  call a paint the window has not drawn in N ms
-                        stalled (default 2000): editing goes on, once told
-";
-
 /// A session marks on several threads. Only sessions ask: an isolate worker
 /// and the tools may fork, and must hold no thread.
 fn use_collector_threads() {
@@ -808,124 +772,13 @@ fn run() -> Result<Option<exit::Exit>, String> {
     // helper while the window and the world open; each font resolver waits
     // for them (`bundled_fonts::bundled_fonts_registered`).
     bundled_fonts::register_bundled_fonts_soon();
-    let mut args = argv.into_iter();
-    let mut serve = None;
-    let mut serve_frame = false;
-    let mut serve_landing = false;
-    let mut socket = None;
-    let mut floor = None;
-    let mut force_gc = false;
-    let mut g1 = false;
-    let mut geometry = None;
-    let mut live = true;
-    let mut trace_latency = false;
-    let mut trace_scene = false;
-    let mut load_user_init = true;
-    let mut quick = false;
-    // Default standalone workspace. Running loadup.el by default was measured and
-    // reverted: launch-to-ready 0.13s -> 0.95s (median of 5) with zero journey steps gained
-    // and zero journey keys taken over by GNU.
-    let mut launch = startup::Launch::Workspace;
-    let mut world_store = None;
-    let mut world_reset = None;
-    let mut world_build = false;
-    let mut world_census = false;
-    while let Some(arg) = args.next() {
-        match arg.as_str() {
-            "--world-build" => world_build = true,
-            "--world-census" => world_census = true,
-            // The server a client started (client.rs): no window until a client asks.
-            // It is GNU's daemon (`--fg-daemon=NAME') from here: `daemonp'.
-            "--serve" => {
-                let name = client::server_name(&args.next().ok_or("--serve needs a NAME")?)?;
-                romacs_vm::host::set_daemon(&name);
-                serve = Some(name);
-            }
-            // The client that starts a server and asks for its window: the
-            // window comes up while the world restores, as a session's does.
-            "--serve-frame" => serve_frame = true,
-            // Its client has nothing to visit: the first paint is the landing.
-            "--serve-landing" => serve_landing = true,
-            "--world-store" => world_store = Some(std::path::absolute(args.next().ok_or("missing world store")?).map_err(|e| e.to_string())?),
-            "--world-reset" => world_reset = Some(false),
-            "--world-reset=all" => world_reset = Some(true),
-            "--help" => { print!("{USAGE}"); return Ok(None); }
-            "--version" => { println!("Romacs {}", env!("CARGO_PKG_VERSION")); return Ok(None); }
-            "--wayland" => { socket = Some(args.next().ok_or("missing socket")?); live = false; },
-            "--geometry" => geometry = Some(parse_geometry(&args.next().ok_or("missing geometry WIDTHxHEIGHT")?)?),
-            "--live" => live = true,
-            "-Q" => (quick, load_user_init) = (true, false),
-            "--no-init" | "-q" | "-no-init-file" | "--no-init-file" => load_user_init = false,
-            "--trace-latency" => trace_latency = true,
-            "--trace-scene" => trace_scene = true,
-            "--gc-floor" => {
-                let value = args.next().ok_or("missing GC floor")?;
-                floor = Some(value.parse::<usize>().map_err(|e| e.to_string())?);
-            }
-            "--gc-between-snapshot-and-paint" => force_gc = true,
-            "--g1" => g1 = true,
-            "--gnu-lisp" => launch = startup::Launch::GnuOnly,
-            "--loadup" => launch = startup::Launch::Loadup,
-            "--no-gnu-lisp" => launch = startup::Launch::Workspace,
-            "--loadup-report" => return loadup_report(args.collect()).map(|()| None),
-            "--batch" if world_build => {
-                if romacs_vm::world::store::disabled() { return Err("--world-build with ROMACS_WORLD=off".into()); }
-                let store = world_store.or_else(|| world::default_store(|name| std::env::var_os(name))).ok_or("no world store")?;
-                return batch::prepare(store).map(|()| None);
-            }
-            "--batch" => {
-                use_collector_threads();
-                return batch::run(args.collect(), quick, world_store).map(|()| None);
-            }
-            "--compile-lisp-tree" => {
-                let jobs = match (args.next().as_deref(), args.next()) {
-                    (None, _) => 4,
-                    (Some("--jobs"), Some(n)) => n.parse::<usize>().map_err(|e| format!("--jobs: {e}"))?,
-                    _ => return Err("usage: --compile-lisp-tree [--jobs N]".into()),
-                };
-                return batch::compile_lisp_tree(jobs).map(|()| None);
-            }
-            "--compile-lisp" => {
-                let file = args.next().ok_or("--compile-lisp needs a FILE")?;
-                return batch::compile_lisp(file.into(), world_store).map(|()| None);
-            }
-            // A worker's own end is its spawner's to report; its failure says why here.
-            // The versions of terminal helper this build's sessions read: what
-            // a session about to restart into this build asks first.
-            "--terminal-versions" => {
-                let versions = romacs_vm_gui::terminal::proto::VERSIONS;
-                println!("{} {}", versions.start(), versions.end());
-                return Ok(None);
-            }
-            // A terminal's helper process (terminal/helper.rs): no VM, no display.
-            "--terminal-helper" => return Ok(romacs_vm_gui::terminal::helper::run(&args.next().unwrap_or_default()).err()
-                                              .map(|error| exit::Exit::new("terminal-helper-error", error, 1))),
-            "--isolate" => return Ok(isolate_worker::run(std::iter::once(arg).chain(args).collect()).err()
-                                     .map(|error| exit::Exit::new("isolate-error", error, 1))),
-            "--" => {
-                startup::visit_at_startup("--");
-                for file in args.by_ref() { startup::visit_at_startup(&file); }
-            },
-            option if startup::StartupOption::parse(option).is_some() => {
-                startup::visit_at_startup(option);
-                startup::visit_at_startup(&args.next().ok_or_else(|| format!("{option} needs an argument"))?);
-            }
-            // GNU's `--OPTION=VALUE' spelling of the same options.
-            packed if packed.split_once('=').is_some_and(|(o, _)| o.starts_with("--") && startup::StartupOption::parse(o).is_some()) => {
-                let (option, value) = packed.split_once('=').unwrap();
-                startup::visit_at_startup(option);
-                startup::visit_at_startup(value);
-            }
-            file if !file.starts_with('-') => startup::visit_at_startup(file),
-            _ => return Err(format!("unknown option {arg}")),
-        }
-    }
-    if let Some(everything) = world_reset {
-        let store = world_store.or_else(|| world::default_store(|name| std::env::var_os(name))).ok_or("no world store to reset")?;
-        let removed = romacs_vm::world::store::reset(&store, everything).map_err(|e| e.to_string())?;
-        romacs_vm::host::event_line("romacs-world", &serde_json::json!({"event": "reset", "store": store, "everything": everything, "removed": removed}));
-        return Ok(None);
-    }
+    let options = match cli::parse(argv)? {
+        cli::Command::Finished(end) => return Ok(end),
+        cli::Command::Session(options) => options,
+    };
+    let cli::Options { session, worlds, trace_latency, trace_scene } = options;
+    let live = session.live;
+    let geometry = session.geometry;
     use_collector_threads();
     TRACE_LATENCY.store(trace_latency, std::sync::atomic::Ordering::Relaxed);
     SCENE_DUMPS.store(!live || trace_scene, std::sync::atomic::Ordering::Relaxed);
@@ -942,54 +795,13 @@ fn run() -> Result<Option<exit::Exit>, String> {
     let mut phases = trace_latency.then(startup::Phases::from_exec);
     if let Some(phases) = &mut phases { phases.mark("main"); }
     let (width, height) = geometry.unwrap_or(if live { (1600, 1000) } else { (400, 300) });
-    // --world-census: what the base world of this launch holds, kind by
-    // kind, as JSON on standard output; the store is only read.
-    if world_census {
-        if !(live && launch == startup::Launch::Loadup) { return Err("--world-census needs a live --loadup launch".into()); }
-        // As a launch finds its world: the store named, else the
-        // installation's when it holds this launch's, else the user's.
-        let user = || world::default_store(|name| std::env::var_os(name)).ok_or_else(|| "no world store".to_owned())
-            .and_then(|store| world::census(&store));
-        let census = match world_store {
-            Some(store) => world::census(&store),
-            None => world::installed_store().map(|store| world::census(&store)).filter(Result::is_ok).unwrap_or_else(user),
-        };
-        println!("{}", census?);
+    let Some(cli::Store { path: world_store, try_installed: from_installed }) = worlds.prepare(&session)? else {
         return Ok(None);
-    }
-    // --world-build: the world this launch would boot from, made usable
-    // (built here, or waited for), with no window, and a batch session's
-    // beside it (batch.rs); then exit. What an installer runs so a user's
-    // first launch and first batch session restore.
-    if world_build {
-        if !(live && launch == startup::Launch::Loadup) { return Err("--world-build needs a live --loadup launch".into()); }
-        if romacs_vm::world::store::disabled() { return Err("--world-build with ROMACS_WORLD=off".into()); }
-        let store = world_store.or_else(|| world::default_store(|name| std::env::var_os(name))).ok_or("no world store")?;
-        world::prepare(&world::open(store.clone())?)?;
-        batch::prepare_beside(store);
-        return Ok(None);
-    }
-    // A live --loadup launch boots from its world, in --world-store or by
-    // default in the user's cache (world::default_store), unless
-    // ROMACS_WORLD=off. Its builder builds here, before any window; a launch
-    // opens and maps the world on the evaluator's thread while this one
-    // brings up the window and the GPU.
-    let named_store = world_store.clone();
-    let from_installed = named_store.is_none();
-    let world_store = match (live && launch == startup::Launch::Loadup, romacs_vm::world::store::disabled()) {
-        (true, false) => world_store.or_else(|| world::default_store(|name| std::env::var_os(name))),
-        (true, true) => {
-            romacs_vm::host::event_line("romacs-world", &serde_json::json!({"mode": "source", "reason": "ROMACS_WORLD=off"}));
-            None
-        }
-        (false, _) => None,
     };
-    if let Some(store) = world_store.as_ref().filter(|_| romacs_vm::world::store::building()) {
-        world::build_here(&world::open(store.clone())?)?;
-    }
-    if live && launch == startup::Launch::Loadup && !romacs_vm::world::store::building() {
-        batch::configure_compiled_lisp(named_store.as_deref(), true, None);
-    }
+    let cli::Session { launch, init, server, socket, g1, force_gc, floor, .. } = session;
+    let cli::Server { name: serve, frame: serve_frame, landing: serve_landing } = server;
+    let quick = init == cli::Init::Quick;
+    let load_user_init = init == cli::Init::User;
     // The session from here: its every end says why.
     exit::install();
     let display = DisplaySelection::from_env(socket.as_deref().map(std::ffi::OsStr::new))?;
@@ -1237,23 +1049,6 @@ fn hold_failed_startup(screen: loading::Loading, sender: &PaintSender, host: &st
         };
     }
     drop(screen);
-}
-/// `--loadup-report [EXPR...]`: run `--loadup`'s GNU Lisp chain exactly as
-/// the GUI's startup does, on the same 64 MiB evaluator, with no window; print
-/// the per-site table, then each EXPR evaluated in that VM and its printed value.
-fn loadup_report(exprs: Vec<String>) -> Result<(), String> {
-    spawn_evaluator(move || -> Result<(), String> {
-        let mut vm = Vm::new();
-        let report = startup::drive_loadup(&mut vm, &startup::lisp_dir())?;
-        print!("{}", report.table());
-        eprintln!("romacs: {} ({:.1}s); GNU's dump would stop at {}", report.status(), report.seconds,
-                  report.gnu_would_stop().unwrap_or_else(|| "nothing".into()));
-        for expr in exprs {
-            let printed = vm.eval_source(&expr).and_then(romacs_vm::Local::display);
-            println!("eval\t{expr}\t{}", match printed { Ok(p) => p, Err(e) => format!("ERROR {e}") });
-        }
-        Ok(())
-    })?.join().map_err(|_| "evaluator panicked".to_owned())?
 }
 /// A command's end: its bell, and under diagnostics its reply, a harness
 /// protocol (a daily session's log keeps no record of its commands, signals
@@ -2344,12 +2139,4 @@ fn shutdown_editor(vm: &mut Vm, sender: &PaintSender, end: exit::Exit) -> Result
     vm.shutdown_background_processes()?;
     sender.shutdown()?;
     Ok(end)
-}
-
-fn parse_geometry(value: &str) -> Result<(u32, u32), String> {
-    let (w, h) = value.split_once('x').ok_or("geometry must be WIDTHxHEIGHT")?;
-    let w = w.parse::<u32>().map_err(|e| e.to_string())?;
-    let h = h.parse::<u32>().map_err(|e| e.to_string())?;
-    if !(320..=16384).contains(&w) || !(200..=16384).contains(&h) { return Err("geometry out of range".into()); }
-    Ok((w, h))
 }
