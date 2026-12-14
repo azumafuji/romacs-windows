@@ -9,7 +9,7 @@ use std::process::Command;
 
 /// A file the bootstrap loads through a load site of its own.
 const SITE: &str = "lisp/frame.el";
-/// A file the bootstrap loads from inside one of its forms, after `simple'.
+/// A file the bootstrap loads from inside one of its forms, after `simple`.
 const FOLLOWED: &str = "lisp/completion/romacs-commands.el";
 /// The bootstrap the chain drives.
 const BOOTSTRAP: &str = "lisp/session/romacs-loadup-bootstrap.el";

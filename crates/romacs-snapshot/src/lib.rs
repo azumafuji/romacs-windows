@@ -16,12 +16,12 @@
 //! The contract is a trait, derived from a type's definition
 //! (`#[derive(Snapshot)]`, romacs-snapshot-derive): the derive meets every
 //! field of every variant, so none is left out, and each one's type must be
-//! SnapshotSafe itself. A field of the image's root whose type can hold a
+//! `SnapshotSafe` itself. A field of the image's root whose type can hold a
 //! resource, but whose value a VM at rest never does, is declared at rest
 //! (`#[snapshot(at_rest)]`, a root's alone): romacs-vm's
 //! `Vm::world_quiescent` checks each such field, and the object inventory,
 //! before a capture, and its `world::image::capture` takes only
-//! SnapshotSafe values. An enum variant declared at rest is the one payload
+//! `SnapshotSafe` values. An enum variant declared at rest is the one payload
 //! no walk reaches: the type keeps it inert in an image (romacs-vm's
 //! `Object::foreign_resource`), and should one hold an address of the
 //! executable anyway, following it faults where the restore could reserve

@@ -1195,7 +1195,7 @@ fn an_empty_popup_takes_the_location_its_opener_sets() {
     shut(child, session);
 }
 
-/// FedCM's native account-picker bubble dereferences NULL in windowless CEF
+/// `FedCM`'s native account-picker bubble dereferences NULL in windowless CEF
 /// (no Chrome browser window); `--disable-features=FedCm` keeps it off on
 /// secure origins such as localhost.
 #[test]

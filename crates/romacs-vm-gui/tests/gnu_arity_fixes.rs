@@ -1,11 +1,11 @@
-//! The primitives whose arity the GNU DEFUN audit (gnu_arity_audit.rs)
-//! found short, against pinned GNU on the same script: `overlays-at' SORTED
-//! (buffer.c sort_overlays/compare_overlays: priorities, cons priorities,
+//! The primitives whose arity the GNU DEFUN audit (`gnu_arity_audit.rs`)
+//! found short, against pinned GNU on the same script: `overlays-at` SORTED
+//! (buffer.c `sort_overlays`/`compare_overlays`: priorities, cons priorities,
 //! ties, nested and equal ranges, equal starts in tree order (also after
-//! `move-overlay' and in a clone), the comparator's non-transitive cases, a
+//! `move-overlay` and in a clone), the comparator's non-transitive cases, a
 //! window, markers, empty overlays, the narrowing; and the running choice
-//! of `get-char-property' and `get-pos-property'), `plist-get' PREDICATE, `local-variable-if-set-p' BUFFER and
-//! `make-interpreted-closure' with its optional DOCSTRING and IFORM.
+//! of `get-char-property` and `get-pos-property`), `plist-get` PREDICATE, `local-variable-if-set-p` BUFFER and
+//! `make-interpreted-closure` with its optional DOCSTRING and IFORM.
 #[path = "support/installed.rs"]
 mod installed;
 use std::process::Command;

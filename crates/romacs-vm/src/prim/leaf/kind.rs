@@ -112,9 +112,9 @@ impl Leaf<'_> {
         match v.tag() {
             1 => Kind::Integer,
             3 if self.pair(v).is_some() => Kind::Cons,
-            4 if (v.payload() as usize) < self.vm.closures.len() => Kind::Closure,
-            5 if (v.payload() as usize) < self.vm.cells.len() => Kind::Cell,
-            6 if crate::prim::descriptor(v.payload() as usize).is_some() => Kind::Subr,
+            4 if (v.payload()) < self.vm.closures.len() => Kind::Closure,
+            5 if (v.payload()) < self.vm.cells.len() => Kind::Cell,
+            6 if crate::prim::descriptor(v.payload()).is_some() => Kind::Subr,
             7 if self.symbol_index(v).is_some() => Kind::Symbol,
             // `object_if` checks the private table before the frozen image.
             0 => self.object_kind(v),
@@ -139,7 +139,6 @@ impl Leaf<'_> {
             Some(data::Object::ByteBuffer(_)) => Kind::ByteBuffer,
             Some(data::Object::HashTable(_)) => Kind::HashTable,
             Some(data::Object::Obarray(_)) => Kind::Obarray,
-            Some(data::Object::Free) => Kind::Invalid,
             Some(data::Object::SyntaxTable(_)) => Kind::SyntaxTable,
             Some(data::Object::CharTable(_)) => Kind::CharTable,
             Some(data::Object::SubCharTable(_)) => Kind::SubCharTable,
@@ -152,14 +151,13 @@ impl Leaf<'_> {
             Some(data::Object::Finalizer(_)) => Kind::Finalizer,
             Some(data::Object::SymbolWithPos(..)) => Kind::SymbolWithPos,
             Some(data::Object::Backing(_)) => Kind::Backing,
-            Some(data::Object::FileChunks(_)) => Kind::Invalid,
             Some(data::Object::Treesit(t)) => match &**t {
                 crate::treesit::Object::Parser(_) => Kind::TreesitParser,
                 crate::treesit::Object::Node(_) => Kind::TreesitNode,
                 crate::treesit::Object::Query(_) => Kind::TreesitQuery,
                 crate::treesit::Object::Task(_) => Kind::Invalid,
             },
-            None => Kind::Invalid,
+            Some(data::Object::FileChunks(_) | data::Object::Free) | None => Kind::Invalid,
         }
     }
 

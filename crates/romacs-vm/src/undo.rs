@@ -9,9 +9,9 @@
 //! what `truncate_undo_list` cuts. All of that is decided in the mark and written
 //! after the last point a key press can end the collection (`UndoEdit`), so
 //! that an abandoned mark leaves the lists as they were: GNU truncates first.
-use super::*;
+use super::{HashSet, Known, Result, Value, Vm, data, gc_mark};
 use data::Object;
-use crate::coordinates::{ByteOffset, CharOffset};
+use crate::coordinates::text_count;
 
 mod replay;
 
@@ -428,38 +428,13 @@ impl Vm {
         self.buffer_index()
     }
 
-    /// buffer_visited_file_modtime: 0 when unknown, -1 when the visited
-    /// file did not exist, else the time in the current-time-list form.
-    fn visited_modtime_value(&mut self, buffer: usize) -> Result<Value> {
-        let state = self.per_buffer(buffer).ok_or("buffer required")?.modtime;
-        Ok(match state {
-            forwarded::VisitedModtime::Unknown => Value::integer(0)?,
-            forwarded::VisitedModtime::Missing => Value::integer(-1)?,
-            forwarded::VisitedModtime::Known { seconds, nanos, .. } => {
-                let slot = self.slot("current-time-list");
-                let list = self.variable_value(slot)?;
-                if list == Value::NIL || list == Value::UNBOUND {
-                    let ticks = i64::try_from(i128::from(seconds) * 1_000_000_000 + i128::from(nanos))
-                        .map_err(|_| "VM2 undo timestamps requiring bignum ticks are unsupported")?;
-                    let ticks = Value::integer(ticks)?;
-                    let hz = Value::integer(1_000_000_000)?;
-                    self.alloc_cons(ticks, hz)
-                } else {
-                    let parts = [seconds.div_euclid(65536), seconds.rem_euclid(65536), nanos / 1000, nanos % 1000 * 1000];
-                    let parts = parts.into_iter().map(Value::integer).collect::<Result<Vec<_>>>()?;
-                    self.list_value(&parts)
-                }
-            }
-        })
-    }
-
     fn push_undo(&mut self, buffer: usize, entry: Value) {
         let list = self.undo_list_of(buffer);
         let cons = self.alloc_cons(entry, list);
         self.set_undo_list_of(buffer, cons);
     }
 
-    /// record_first_change: (t . VISITED-MODTIME), unless undo is off.
+    /// `record_first_change`: (t . VISITED-MODTIME), unless undo is off.
     pub(crate) fn record_first_change(&mut self) -> Result<()> {
         let buffer = self.current_undo_buffer()?;
         self.record_first_change_in(buffer)
@@ -472,7 +447,7 @@ impl Vm {
         Ok(())
     }
 
-    /// record_point for a change at BEG of buffer BUFFER, UNMODIFIED before
+    /// `record_point` for a change at BEG of buffer BUFFER, UNMODIFIED before
     /// it: the first-change entry, then, right after a boundary, point as
     /// it was before the last command or undo-boundary when the change does
     /// not put it back there itself.
@@ -494,7 +469,7 @@ impl Vm {
         Ok(())
     }
 
-    /// record_insert: LENGTH characters inserted at BEG, extending a
+    /// `record_insert`: LENGTH characters inserted at BEG, extending a
     /// directly preceding (BEG0 . BEG) insertion entry.
     pub(crate) fn record_insert(&mut self, buffer: usize, beg: i64, length: i64, unmodified: bool) -> Result<()> {
         if self.undo_list_of(buffer) == Value::TRUE { return Ok(()); }
@@ -514,13 +489,13 @@ impl Vm {
         Ok(())
     }
 
-    /// record_delete: TEXT deleted from BEG, (TEXT . BEG), or (TEXT . -BEG)
-    /// when point was at its end; with RECORD_MARKERS, first each marker in
+    /// `record_delete`: TEXT deleted from BEG, (TEXT . BEG), or (TEXT . -BEG)
+    /// when point was at its end; with `RECORD_MARKERS`, first each marker in
     /// the text that reinserting it would not put back, (MARKER . ADJUSTMENT).
     pub(crate) fn record_delete(&mut self, buffer: usize, beg: i64, text: Value, record_markers: bool) -> Result<()> {
         if self.undo_list_of(buffer) == Value::TRUE { return Ok(()); }
         let unmodified = !self.buffer_state(Value::reference(buffer + 1, 0))?.modified();
-        let length = self.str_view(text).ok_or("deleted text required")?.len() as i64;
+        let length = text_count(self.str_view(text).ok_or("deleted text required")?.len());
         let at_end = self.text_at(buffer)?.pt()? == beg + length;
         self.record_point(buffer, beg, unmodified)?;
         if record_markers {
@@ -547,7 +522,7 @@ impl Vm {
         Ok(())
     }
 
-    /// record_property_change: (nil PROP VALUE BEG . END) for characters
+    /// `record_property_change`: (nil PROP VALUE BEG . END) for characters
     /// BEG..END of the current buffer, after a first-change entry if the
     /// buffer is unmodified.
     pub(crate) fn record_property_change(&mut self, beg: i64, end: i64, prop: Value, value: Value) -> Result<()> {
@@ -563,31 +538,23 @@ impl Vm {
         Ok(())
     }
 
-    /// record_change: the character at BEG of buffer BUFFER is about to be
+    /// `record_change`: the character at BEG of buffer BUFFER is about to be
     /// replaced by one other, recorded as its deletion and an insertion.
     pub(crate) fn record_change(&mut self, buffer: usize, beg: i64) -> Result<()> {
         self.record_change_span(buffer, beg, 1)
     }
 
-    /// record_change of LENGTH characters from BEG: their text, with its
+    /// `record_change` of LENGTH characters from BEG: their text, with its
     /// properties, recorded as deleted and as many inserted.
     pub(crate) fn record_change_span(&mut self, buffer: usize, beg: i64, length: i64) -> Result<()> {
         if self.undo_list_of(buffer) == Value::TRUE || length == 0 { return Ok(()); }
-        let (from, to) = ((beg - 1) as usize, (beg - 1 + length) as usize);
-        let object = match &self.objects[buffer] {
-            Object::Buffer(b) => {
-                let (a, z) = (b.byte_of_char(CharOffset(from))?, b.byte_of_char(CharOffset(to))?);
-                data::string_object(b.lisp_string(a..z)?)
-            }
-            Object::ByteBuffer(b) => b.text_object(ByteOffset(from)..ByteOffset(to)),
-            _ => return Err("buffer required".into()),
-        };
-        let text = self.allocate_object(object);
+        let end = beg.checked_add(length).ok_or("position out of range")?;
+        let text = self.buffer_substring_at(buffer, beg..end, true)?;
         self.record_delete(buffer, beg, text, false)?;
         self.record_insert(buffer, beg, length, false)
     }
 
-    /// Fundo_boundary: a nil boundary unless one is already on top.
+    /// `Fundo_boundary`: a nil boundary unless one is already on top.
     pub(crate) fn undo_boundary(&mut self) -> Result<Value> {
         let buffer = self.current_undo_buffer()?;
         let list = self.undo_list_of(buffer);
@@ -602,8 +569,8 @@ impl Vm {
         Ok(Value::NIL)
     }
 
-    /// point_before_last_command_or_undo and its buffer, as the command
-    /// loop and undo-boundary record them for record_point.
+    /// `point_before_last_command_or_undo` and its buffer, as the command
+    /// loop and undo-boundary record them for `record_point`.
     pub(crate) fn note_command_point(&mut self) -> Result<()> {
         let buffer = self.current_undo_buffer()?;
         let point = self.text_at(buffer)?.pt()?;

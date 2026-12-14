@@ -8,10 +8,8 @@
 use romacs_vm::Vm;
 use std::path::Path;
 use std::process::Command;
-
-fn eval(vm: &mut Vm, source: &str) -> Result<String, String> {
-    vm.eval_source(source).and_then(|v| v.display())
-}
+include!("support/eval.rs");
+use self::eval_display as eval;
 
 fn collecting_vm() -> Vm {
     let mut vm = Vm::new();

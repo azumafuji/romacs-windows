@@ -7,6 +7,7 @@
 use romacs_vm::{QuitSignal, Vm};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+include!("support/eval_or_error.rs");
 
 /// How long after a press a woken wait may take to return: well under
 /// the 38 ms a slice would leave after a press 2 ms into it.
@@ -20,10 +21,6 @@ fn busy_vm() -> (Vm, Arc<QuitSignal>) {
     vm.share_quit_signal(signal.clone());
     vm.enter_busy();
     (vm, signal)
-}
-
-fn eval(vm: &mut Vm, source: &str) -> String {
-    vm.eval_source(source).and_then(romacs_vm::Local::display).unwrap_or_else(|e| format!("ERROR {e}"))
 }
 
 /// Until SIGNAL's VM has begun its wait (`QuitSignal::wait_began`), then

@@ -31,7 +31,7 @@ pub(super) fn global_now(vm: &Vm, slot: usize) -> Value {
     }
 }
 
-/// The value of SLOT's variable, void signalling as GNU's eval_sub does.
+/// The value of SLOT's variable, void signalling as GNU's `eval_sub` does.
 fn global_value(e: &mut Engine<'_>, slot: usize) -> Result<Value> {
     let v = e.vm.variable_value(slot)?;
     if v == Value::UNBOUND {
@@ -43,7 +43,7 @@ fn global_value(e: &mut Engine<'_>, slot: usize) -> Result<Value> {
 
 /// Store directly when SLOT holds a writable plain variable. A plain
 /// `let` saves the old value and leaves the current one in the slot.
-#[inline(always)]
+#[inline]
 pub(super) fn set_global_now(e: &mut Engine<'_>, slot: usize, value: Value) -> bool {
     if !matches!(e.vm.variable_redirects.get(slot), Some(Some(VariableRedirect::PlainWritable))) {
         return false;
@@ -69,7 +69,7 @@ fn set_global_checked(e: &mut Engine<'_>, slot: usize, reg: usize) -> Option<Res
 }
 /// A watched set of SLOT to register REG of the current frame, read again
 /// after the watchers.
-fn set_global_lent<'a, 'b>(m: &mut Orch<'_, 'b, 'a>, gc: Gc<'_, 'b>, slot: usize, reg: usize) -> Result<()> {
+fn set_global_lent<'b>(m: &mut Orch<'_, 'b, '_>, gc: Gc<'_, 'b>, slot: usize, reg: usize) -> Result<()> {
     lend::watched(m, gc, Write::Set(slot, reg), reg, |e, reg, outcome| {
         let value = e.reg(reg);
         write_failed(e, outcome, value)
@@ -90,11 +90,13 @@ fn write_failed(e: &mut Engine<'_>, outcome: Result<()>, value: Value) -> Result
 /// A late binding lives in a shared cell or, when unboxed, the register itself.
 fn late_value(e: &Engine<'_>, reg: usize) -> Value {
     let v = e.reg(reg);
-    if v.tag_is(5) { e.vm.read_capture_cell(v.payload() as usize) } else { v }
+    v.index_if(5).map_or(v, |cell| e.vm.read_capture_cell(cell))
 }
 fn late_store(e: &mut Engine<'_>, reg: usize, value: Value) {
-    let v = e.reg(reg);
-    if v.tag_is(5) { e.vm.write_capture_cell(v.payload() as usize, value) } else { e.set_reg(reg, value) }
+    match e.reg(reg).index_if(5) {
+        Some(cell) => e.vm.write_capture_cell(cell, value),
+        None => e.set_reg(reg, value),
+    }
 }
 
 /// specbind of SLOT to VALUE from compiled code or a call site when no
@@ -117,7 +119,7 @@ fn bind_special_now(e: &mut Engine<'_>, slot: usize, value: Value) -> Option<Res
 /// specbind of SLOT to the value rooted in FRAME at I, from orchestration:
 /// a watched variable's watchers may collect, and the value is read back
 /// for a fault's data.
-pub(super) fn bind_special<'a, 'b>(m: &mut Orch<'_, 'b, 'a>, gc: Gc<'_, 'b>, slot: usize, frame: &RootFrame, i: usize) -> Result<()> {
+pub(super) fn bind_special<'b>(m: &mut Orch<'_, 'b, '_>, gc: Gc<'_, 'b>, slot: usize, frame: &RootFrame, i: usize) -> Result<()> {
     let now = m.leaf((slot, frame, i), |e, (slot, frame, i)| {
         let value = e.vm.rooted(frame, i);
         bind_special_now(e, slot, value)
@@ -154,7 +156,7 @@ pub(super) fn cold_lent(e: Eng<'_, '_>, pc: Pc<'_>) -> Value {
     };
     orchestrate(e, pc, lent, continue_at)
 }
-/// Allocate a closure capturing from frame address REGS_ADDR at SITE.
+/// Allocate a closure capturing from frame address `REGS_ADDR` at SITE.
 #[inline(never)]
 pub(super) fn make_closure_at(e: &mut Engine<'_>, regs_addr: usize, function: usize, site: usize) -> Value {
     let base = regs_addr.wrapping_sub(e.vm.mutator.stack.as_ptr() as usize) / std::mem::size_of::<Value>();
@@ -182,10 +184,7 @@ pub(super) fn unbind_step(e: &mut Engine<'_>, n: usize) -> Option<bool> {
     if n > e.vm.mutator.dynamic.len() - e.dynamic {
         return Some(stepped(e, Err("invalid image dynamic binding depth".into())));
     }
-    let signal = unbind_now(e, n)?;
-    if let Some(signal) = signal {
-        e.escape = Some(signal);
-    }
+    unbind_now(e, n)?;
     Some(e.escape.is_none())
 }
 /// Keep the checked write's `Result` return slot off the dispatcher's stack.
@@ -195,13 +194,13 @@ fn assign_global_step(e: &mut Engine<'_>, slot: usize, reg: usize) -> Option<boo
     set_global_checked(e, slot, reg).map(|outcome| stepped(e, outcome))
 }
 #[inline(never)]
-fn assign_lent<'x, 'a, 'b>(mut m: Orch<'_, 'b, 'a>, mut gc: Gc<'_, 'b>, pc: Pc<'x>) -> Continue<'x> {
+fn assign_lent<'x, 'b>(mut m: Orch<'_, 'b, '_>, mut gc: Gc<'_, 'b>, pc: Pc<'x>) -> Continue<'x> {
     let (slot, reg) = pc.set_global();
     let outcome = set_global_lent(&mut m, gc.by_ref(), slot, reg);
     after_if(m.leaf(outcome, |e, outcome| stepped(e, outcome)), pc)
 }
 #[inline(never)]
-fn bind_lent<'x, 'a, 'b>(mut m: Orch<'_, 'b, 'a>, mut gc: Gc<'_, 'b>, pc: Pc<'x>) -> Continue<'x> {
+fn bind_lent<'x, 'b>(mut m: Orch<'_, 'b, '_>, mut gc: Gc<'_, 'b>, pc: Pc<'x>) -> Continue<'x> {
     let (slot, reg) = pc.bind();
     let frame = m.leaf(reg, |e, reg| { let value = e.reg(reg); e.vm.root_frame(&[value]) });
     let outcome = bind_special(&mut m, gc.by_ref(), slot, &frame, 0);
@@ -211,7 +210,7 @@ fn bind_lent<'x, 'a, 'b>(mut m: Orch<'_, 'b, 'a>, mut gc: Gc<'_, 'b>, pc: Pc<'x>
     }), pc)
 }
 #[inline(never)]
-fn unbind_lent_at<'x, 'a, 'b>(mut m: Orch<'_, 'b, 'a>, mut gc: Gc<'_, 'b>, pc: Pc<'x>) -> Continue<'x> {
+fn unbind_lent_at<'x, 'b>(mut m: Orch<'_, 'b, '_>, mut gc: Gc<'_, 'b>, pc: Pc<'x>) -> Continue<'x> {
     unbind_lent(&mut m, gc.by_ref(), pc.unbind_count());
     after_if(m.leaf((), |e, ()| e.escape.is_none()), pc)
 }
@@ -280,16 +279,14 @@ fn unbind_late_now(e: &mut Engine<'_>, cell: usize) -> Option<Result<()>> {
     if e.vm.mutator.dynamic.len() <= e.dynamic {
         return Some(Err("invalid late dynamic binding depth".into()));
     }
-    if let Some(signal) = unbind_now(e, 1)? {
-        e.escape = Some(signal);
-    }
+    unbind_now(e, 1)?;
     Some(Ok(()))
 }
 
-/// Op::BindLate's watched binding: the slot bound to the late binding's
+/// `Op::BindLate`'s watched binding: the slot bound to the late binding's
 /// cell value, then the cell forwarding to the dynamic value.
 #[inline(never)]
-fn bind_late_lent<'x, 'a, 'b>(mut m: Orch<'_, 'b, 'a>, mut gc: Gc<'_, 'b>, pc: Pc<'x>) -> Continue<'x> {
+fn bind_late_lent<'x, 'b>(mut m: Orch<'_, 'b, '_>, mut gc: Gc<'_, 'b>, pc: Pc<'x>) -> Continue<'x> {
     let (slot, cell) = pc.late_bind();
     let frame = m.leaf(cell, |e, cell| { let value = late_value(e, cell); e.vm.root_frame(&[value]) });
     let outcome = bind_special(&mut m, gc.by_ref(), slot, &frame, 0);
@@ -301,15 +298,15 @@ fn bind_late_lent<'x, 'a, 'b>(mut m: Orch<'_, 'b, 'a>, mut gc: Gc<'_, 'b>, pc: P
         stepped(e, outcome)
     }), pc)
 }
-/// Op::UnbindLate's watched unbinding.
+/// `Op::UnbindLate`'s watched unbinding.
 #[inline(never)]
-fn unbind_late_lent<'x, 'a, 'b>(mut m: Orch<'_, 'b, 'a>, mut gc: Gc<'_, 'b>, pc: Pc<'x>) -> Continue<'x> {
+fn unbind_late_lent<'x, 'b>(mut m: Orch<'_, 'b, '_>, mut gc: Gc<'_, 'b>, pc: Pc<'x>) -> Continue<'x> {
     unbind_lent(&mut m, gc.by_ref(), 1);
     after_if(m.leaf((), |e, ()| e.escape.is_none()), pc)
 }
-/// Op::WriteLate's watched set of its slot.
+/// `Op::WriteLate`'s watched set of its slot.
 #[inline(never)]
-fn write_late_lent<'x, 'a, 'b>(mut m: Orch<'_, 'b, 'a>, mut gc: Gc<'_, 'b>, pc: Pc<'x>) -> Continue<'x> {
+fn write_late_lent<'x, 'b>(mut m: Orch<'_, 'b, '_>, mut gc: Gc<'_, 'b>, pc: Pc<'x>) -> Continue<'x> {
     let (slot, reg) = pc.late_write();
     let outcome = set_global_lent(&mut m, gc.by_ref(), slot, reg);
     after_if(m.leaf(outcome, |e, outcome| stepped(e, outcome)), pc)

@@ -1,4 +1,4 @@
-//! Buffer selection and byte edits for xdisp.c's message_dolog.
+//! Buffer selection and byte edits for xdisp.c's `message_dolog`.
 use super::super::{Fault, Leaf, Result, Value, data::Object};
 use crate::{coordinates::ByteOffset, text::Newlines};
 use std::ops::Range;
@@ -66,7 +66,7 @@ impl Leaf<'_> {
         let limit = self
             .variable_value(symbol)?
             .ok_or_else(|| Fault::VoidVariable(symbol))?;
-        let max = limit.integer_value().and_then(|n| usize::try_from(n).ok());
+        let max = limit.index_value();
         self.append_message_log(text, false, max)
     }
 
@@ -121,7 +121,8 @@ impl Leaf<'_> {
         let extra = usize::from(!part);
         let mut bytes = if unibyte && view.multibyte {
             let mut bytes = Vec::with_capacity(view.len() + extra);
-            bytes.extend(view.chars().map(|code| code as u8));
+            // A unibyte message log retains each character's low byte.
+            bytes.extend(view.chars().map(|code| code.to_le_bytes()[0]));
             bytes
         } else if !unibyte && !view.multibyte && !view.bytes.is_ascii() {
             crate::text::octets_to_multibyte(view.bytes)
@@ -195,7 +196,7 @@ impl Leaf<'_> {
         self.vm.family_fetch(marks);
         let emptied = edited.map_err(Fault::Error)?;
         self.vm
-            .evaporate_overlays(self.vm.buffer_cell(), emptied)
+            .evaporate_overlays(self.vm.buffer_cell(), &emptied)
             .map_err(Fault::Error)?;
         self.vm.display_state.version += 1;
         Ok(())

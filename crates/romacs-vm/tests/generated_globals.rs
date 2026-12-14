@@ -41,6 +41,6 @@ fn escaped_generated_variable_can_be_set_without_interning_its_spelling() {
         3
     );
     let spelling = vm.eval_source("leaked").unwrap().display().unwrap();
-    let same = vm.eval_source(&format!("(eq leaked (intern {:?}))", spelling)).unwrap();
+    let same = vm.eval_source(&format!("(eq leaked (intern {spelling:?}))")).unwrap();
     assert!(same.is_nil(), "generated symbol must not be the interned {spelling}");
 }

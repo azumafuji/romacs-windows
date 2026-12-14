@@ -2,6 +2,7 @@
 //! segments (`BandMarks`), placed in zones by their painter and by the
 //! VM alike.
 use crate::{Face, FaceHandle, TextSlice};
+use romacs_display_protocol::{Px, px};
 use std::ops::Range;
 
 /// The root frame's pane headers (GNU's per-window tab-line slot, above
@@ -16,9 +17,9 @@ pub struct PaneHeaders {
 /// One window's pane header: one row of TEXT, HEIGHT pixels tall at X, Y
 /// and WIDTH wide in the frame (its pane's box, above the window's body),
 /// on FACE's background, drawn as SHAPE says. RULE is the face of its
-/// hairline: across the right-align marker's room (`Pill'), along its
-/// bottom edge (`Strip'). ACCENT is the colour of the bar at its left edge
-/// (`strip', the focused pane's). A `Float` header is inset in its pane's
+/// hairline: across the right-align marker's room (`Pill`), along its
+/// bottom edge (`Strip`). ACCENT is the colour of the bar at its left edge
+/// (`strip`, the focused pane's). A `Float` header is inset in its pane's
 /// top left corner, over the body, rather than above it.
 #[derive(Clone, Debug, PartialEq, romacs_snapshot::Snapshot)]
 pub struct PaneHeaderSnapshot {
@@ -65,16 +66,15 @@ impl PaneHeaderSnapshot {
     /// Where each character goes (`BandMarks::places`), inside the
     /// header's padding: the painter and the VM's clicks place by this.
     #[must_use]
-    #[expect(clippy::cast_precision_loss, reason = "a header is far under 2^24 px wide")]
     pub fn places(&self, advances: &[f32]) -> Vec<Option<(f32, f32)>> {
-        self.marks.places(&self.text, self.width as f32, self.shape.pad(), advances)
+        self.marks.places(&self.text, px::of(self.width), self.shape.pad(), advances)
     }
 }
 
 /// What a marked band's painter reads of its text besides faces
 /// (VM2-PANE-HEADER): the segments it is made of, each a pill on its own
 /// background or not, and the characters drawn as icons (byte, the icon's
-/// character). A segment named `right-align' splits the band: what comes
+/// character). A segment named `right-align` splits the band: what comes
 /// after it is laid out from the right edge.
 #[derive(Clone, Debug, Default, PartialEq, romacs_snapshot::Snapshot)]
 pub struct BandMarks {
@@ -92,7 +92,7 @@ pub struct Segment {
 
 /// A rounded background behind a segment's text: its colour, corner
 /// radius in pixels, the colour of the text on it where the pill gives
-/// its own (`romacs-pill-text'), and of its 1 px outline where it has one
+/// its own (`romacs-pill-text`), and of its 1 px outline where it has one
 /// (a floating header's, read over bright and dark content alike).
 #[derive(Clone, Copy, Debug, PartialEq, romacs_snapshot::Snapshot)]
 pub struct Pill {
@@ -103,11 +103,13 @@ pub struct Pill {
 }
 
 impl BandMarks {
-    /// The bytes of the `right-align' marker, where the band splits.
+    /// The bytes of the `right-align` marker, where the band splits.
+    #[must_use]
     pub fn right_align(&self) -> Option<Range<usize>> { self.marker("right-align") }
 
-    /// The bytes of the `centre-align' marker, where the band's centred zone
+    /// The bytes of the `centre-align` marker, where the band's centred zone
     /// starts.
+    #[must_use]
     pub fn centre(&self) -> Option<Range<usize>> { self.marker("centre-align") }
 
     fn marker(&self, name: &str) -> Option<Range<usize>> {
@@ -118,6 +120,7 @@ impl BandMarks {
     /// zone, the `centre-align' marker's, the centred zone, the `right-align'
     /// marker's, the right zone. A missing marker is empty, and so is the
     /// zone it starts.
+    #[must_use]
     pub fn zones(&self, text: &TextSlice) -> [Range<usize>; 5] {
         let starts: Vec<usize> = text.utf8.char_indices().map(|(at, _)| at).collect();
         let n = starts.len();
@@ -128,7 +131,7 @@ impl BandMarks {
     }
 }
 
-/// The width of a band's accent block at its left edge (a `strip' pane
+/// The width of a band's accent block at its left edge (a `strip` pane
 /// header's on the focused pane), which no character covers.
 pub const BAND_ACCENT: f32 = 3.0;
 
@@ -143,9 +146,8 @@ pub(crate) const BAND_ZONE_GAP: f32 = 24.0;
 /// The characters a band WIDTH pixels wide fits in COLUMN-wide cells: its
 /// width less its padding.
 #[must_use]
-#[expect(clippy::cast_precision_loss, clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "a band is far under 2^24 px wide")]
 pub fn band_columns(width: u32, column: u32) -> usize {
-    ((width as f32 - 2.0 * BAND_PAD).max(0.0) / column.max(1) as f32) as usize
+    px::cells(((px::of(width) - 2.0 * BAND_PAD) / px::of(column.max(1))).floor())
 }
 
 impl BandMarks {
@@ -153,16 +155,17 @@ impl BandMarks {
     /// room at either end, goes in text order, given ADVANCES, their
     /// advances: its x from the band's left edge and its advance, or None
     /// where the band clips it (modeline.md §14). The right zone, after
-    /// the `right-align' marker, is flush with the right end and shows
+    /// the `right-align` marker, is flush with the right end and shows
     /// whole when it fits beside the left zone; where it does not, the
     /// left zone (the buffer's tab) shows first and the right zone a
-    /// prefix after it. The centred zone, between the `centre-align' marker
+    /// prefix after it. The centred zone, between the `centre-align` marker
     /// and that one, is centred on the band and held at least
-    /// `BAND_ZONE_GAP' from either side, pushed as little as that
+    /// `BAND_ZONE_GAP` from either side, pushed as little as that
     /// needs; with no room for both gaps it follows the left zone, both
     /// clipped where the right zone starts. Each zone shows a prefix of
     /// its characters, and a marker's characters span the room before the
     /// zone it starts.
+    #[must_use]
     pub fn places(&self, text: &TextSlice, width: f32, pad: f32, advances: &[f32]) -> Vec<Option<(f32, f32)>> {
         let inner = (width - 2.0 * pad).max(0.0);
         let [left, centre_marker, centre, right_marker, right] = self.zones(text);
@@ -182,7 +185,7 @@ impl BandMarks {
             let mut x = from;
             let mut end = from;
             for &advance in &advances[range] {
-                let fits = x + advance <= limit + 0.001 && end == x;
+                let fits = x + advance <= limit + 0.001 && Px(end) == Px(x);
                 places.push(fits.then_some((x, advance)));
                 if fits { end = x + advance; }
                 x += advance;
@@ -213,10 +216,11 @@ impl BandMarks {
         places.into_iter().map(|place| place.map(|(x, w)| (x + pad, w))).collect()
     }
 
-    /// What a marked band of TEXT shows, placed by PLACES (`places'):
+    /// What a marked band of TEXT shows, placed by PLACES (`places`):
     /// each shown character, an icon's character where it is drawn as
     /// one, and for each marker's room as many spaces as COLUMN-wide cells
     /// fill it.
+    #[must_use]
     pub fn shown_text(&self, text: &TextSlice, places: &[Option<(f32, f32)>], column: f32) -> String {
         let [_, centre_marker, _, right_marker, _] = self.zones(text);
         let mut icons = self.icons.iter().peekable();
@@ -226,7 +230,7 @@ impl BandMarks {
             let Some((_, width)) = place else { continue };
             if centre_marker.contains(&i) || right_marker.contains(&i) {
                 if i == centre_marker.start || i == right_marker.start {
-                    shown.extend(std::iter::repeat_n(' ', (width / column.max(1.0)).floor() as usize));
+                    shown.extend(std::iter::repeat_n(' ', px::cells((width / column.max(1.0)).floor())));
                 }
                 continue;
             }
@@ -236,5 +240,66 @@ impl BandMarks {
     }
 
     /// Whether the band has anything a marked painter draws.
+    #[must_use]
     pub fn is_empty(&self) -> bool { self.segments.is_empty() && self.icons.is_empty() }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{BandMarks, Segment, TextSlice, BAND_ZONE_GAP};
+
+    /// A band of TEXT with a `centre-align' marker at byte C and a `right-align'
+    /// one at byte R (each one character), placed WIDTH wide with 12 px
+    /// padding, a 10 px advance each.
+    fn zoned(text: &str, c: usize, r: usize, width: f32) -> Vec<Option<(f32, f32)>> {
+        let marker = |at: usize, name: &str| Segment { bytes: at..at + 1, name: name.into(), pill: None };
+        let marks = BandMarks { segments: vec![marker(c, "centre-align"), marker(r, "right-align")], icons: vec![] };
+        let text = TextSlice { extends: vec![], utf8: text.into(), face_runs: vec![], raw: vec![] };
+        marks.places(&text, width, 12.0, &vec![10.0; text.utf8.chars().count()])
+    }
+
+    /// The centred zone is centred on the band; a side that would come
+    /// within the gap pushes it away as little as needed; with no room for
+    /// both gaps it follows the left zone, clipped where the right zone
+    /// starts; the right zone is flush with the padding, and where the
+    /// left zone leaves it no room, clipped after it.
+    #[test]
+    fn the_centre_zone_centres_yields_and_flows() {
+        // "ab|NAME|xy": left 20, centre 40, right 20 in a 400 px band.
+        let places = zoned("ab NAME xy", 2, 7, 400.0);
+        assert_eq!(places[3], Some((180.0, 10.0)), "centred: 200 - 20");
+        assert_eq!(places[9].map(|(x, w)| x + w), Some(388.0), "flush right inside the padding");
+        assert_eq!(places[2], Some((32.0, 148.0)), "the centre marker spans the room before the name");
+        // A long left side pushes the centre right, the gap kept.
+        let places = zoned(&format!("{} NAME xy", "l".repeat(16)), 16, 21, 400.0);
+        assert_eq!(places[17].map(|(x, _)| x), Some(12.0 + 160.0 + BAND_ZONE_GAP));
+        // A long right side pushes it left.
+        let places = zoned(&format!("ab NAME {}", "r".repeat(16)), 2, 7, 400.0);
+        let right_x = places[8].unwrap().0;
+        assert_eq!(places[6].map(|(x, w)| x + w), Some(right_x - BAND_ZONE_GAP));
+        // Both: the name follows the left side, the right side whole.
+        let places = zoned(&format!("{} NAME {}", "l".repeat(15), "r".repeat(15)), 15, 20, 400.0);
+        assert_eq!(places[16], Some((12.0 + 150.0, 10.0)), "flows after the left zone");
+        assert!(places[21..].iter().all(Option::is_some));
+        // Too narrow for both sides: the centre clipped where the right starts, a prefix.
+        let places = zoned(&format!("{} NAME xy", "l".repeat(12)), 12, 17, 200.0);
+        let right_x = places[18].unwrap().0;
+        assert!((0..12).all(|i| places[i].is_some_and(|(x, w)| x + w <= right_x + 0.01)), "the left zone whole");
+        let name: Vec<usize> = (13..17).filter(|&i| places[i].is_some()).collect();
+        assert_eq!(name, [13, 14, 15], "a prefix of the name, after the left zone");
+        assert!(name.iter().all(|&i| places[i].is_some_and(|(x, w)| x + w <= right_x + 0.01)));
+        // A right zone wider than the left leaves: the left zone shows whole,
+        // the right a prefix after it, never over it.
+        let places = zoned(&format!("ab NAME {}", "r".repeat(30)), 2, 7, 200.0);
+        assert_eq!(places[..2], [Some((12.0, 10.0)), Some((22.0, 10.0))]);
+        let right: Vec<usize> = (8..38).filter(|&i| places[i].is_some()).collect();
+        assert_eq!(places[right[0]].map(|(x, _)| x), Some(32.0), "the right zone starts after the left");
+        assert!(right.windows(2).all(|w| w[1] == w[0] + 1), "a prefix");
+        assert!(places[right[right.len() - 1]].is_some_and(|(x, w)| x + w <= 188.01));
+        // A left zone too wide for the band: a prefix of it, nothing after.
+        let places = zoned(&format!("{} NAME xy", "l".repeat(30)), 30, 35, 200.0);
+        let shown: Vec<usize> = (0..30).filter(|&i| places[i].is_some()).collect();
+        assert!(shown.windows(2).all(|w| w[1] == w[0] + 1) && shown.len() == 17, "{shown:?}");
+        assert!(places[36..].iter().all(Option::is_none));
+    }
 }

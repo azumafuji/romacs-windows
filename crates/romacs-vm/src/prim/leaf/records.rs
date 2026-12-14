@@ -2,7 +2,7 @@
 //! live session (`cl-defstruct`). A record's Value indexes the object
 //! table, so new slots stored into its entry reach every reference, and
 //! `eq`, weak tables and every holder keep it.
-use super::*;
+use super::{Fault, Leaf, Value, data};
 
 /// A record's slots at most, its tag included: GNU's `PSEUDOVECTOR_SIZE_BITS`
 /// bound, which `make-record` and `record` keep (`Vm::allocate_record`).
@@ -31,9 +31,9 @@ impl Leaf<'_> {
     }
 
     /// A record's slots, its type first; None for anything else.
-    pub(crate) fn record_slots(&self, value: Value) -> Option<Vec<Value>> {
+    pub(crate) fn record_slots(&self, value: Value) -> Option<&[Value]> {
         match self.vm.object_if(value) {
-            Some(data::Object::Record(slots)) => Some(slots.clone()),
+            Some(data::Object::Record(slots)) => Some(slots),
             _ => None,
         }
     }
@@ -43,7 +43,7 @@ impl Leaf<'_> {
             return Err(Fault::Wrong("recordp", record));
         }
         let object = self.writable_object(record)?;
-        self.vm.update_element(object, index, value).map_err(|_| Fault::Range(record, Value::integer(index as i64).unwrap()))
+        self.vm.update_element(object, index, value).map_err(|_| Fault::Range(record, Value::integer(index).unwrap()))
     }
 
     /// The private records whose slot 0 is one of TAGS, in table order: one

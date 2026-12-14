@@ -32,7 +32,7 @@ impl CellPairs {
         self.by_cell.get(&cell).copied()
     }
     /// Whether CELL has a lexical pair.
-    #[inline(always)]
+    #[inline]
     pub(crate) fn is_paired(&self, cell: usize) -> bool {
         self.paired.get(cell / 64).is_some_and(|w| w >> (cell % 64) & 1 == 1)
     }
@@ -82,7 +82,7 @@ impl CellPairs {
         self.mark_paired();
     }
     /// Under verify: the two maps are one relation, and every entry names a
-    /// cell CELL_LIVE takes and a pair PAIR_LIVE takes.
+    /// cell `CELL_LIVE` takes and a pair `PAIR_LIVE` takes.
     pub(crate) fn check(&self, cell_live: impl Fn(usize) -> bool, pair_live: impl Fn(Value) -> bool) {
         assert_eq!(self.by_cell.len(), self.by_pair.len(), "lexical pairs: the maps differ in size");
         let marked: usize = self.paired.iter().map(|w| w.count_ones() as usize).sum();
@@ -136,7 +136,7 @@ mod tests {
         }
         pairs.retain(|cell| cell % 2 == 0);
         assert_eq!((pairs.cell_of(pair(11)), pairs.cell_of(pair(12))), (None, Some(2)));
-        pairs.rewrite(|cell, p| (cell != 0).then(|| (cell + 100, pair(p.payload() as usize + 100))));
+        pairs.rewrite(|cell, p| (cell != 0).then(|| (cell + 100, pair(p.payload() + 100))));
         assert_eq!((pairs.cell_of(pair(112)), pairs.get(102), pairs.iter().count()), (Some(102), Some(pair(112)), 1));
         assert!(pairs.is_paired(102) && !pairs.is_paired(2), "the bits follow a rewrite");
         pairs.check(|_| true, |_| true);

@@ -14,22 +14,23 @@ use romacs_vm::{
 use super::proto::{self, Cell, Damage, GridDamage, State};
 use super::wire_sideband::{CommandMarks, MarkAt};
 
-fn symbolic_color(color: Color) -> TerminalColor {
-    let indexed = |index: usize| {
-        let dims = NamedColor::DimBlack as usize..=NamedColor::DimWhite as usize;
-        let fallback = if index < 16 {
-            TerminalFallback::Ansi(u8::try_from(index).unwrap_or(0))
-        } else if dims.contains(&index) {
-            TerminalFallback::DimAnsi(u8::try_from(index - NamedColor::DimBlack as usize).unwrap_or(0))
-        } else {
-            match index {
-                n if n == NamedColor::BrightForeground as usize => TerminalFallback::Foreground,
-                n if n == NamedColor::DimForeground as usize => TerminalFallback::DimForeground,
-                _ => TerminalFallback::Rgb(proto::default_color(index)),
-            }
-        };
-        TerminalColor::Palette { index: u16::try_from(index).unwrap_or(0), fallback }
+fn indexed(index: usize) -> TerminalColor {
+    let dims = NamedColor::DimBlack as usize..=NamedColor::DimWhite as usize;
+    let fallback = if index < 16 {
+        TerminalFallback::Ansi(u8::try_from(index).unwrap_or(0))
+    } else if dims.contains(&index) {
+        TerminalFallback::DimAnsi(u8::try_from(index - NamedColor::DimBlack as usize).unwrap_or(0))
+    } else {
+        match index {
+            n if n == NamedColor::BrightForeground as usize => TerminalFallback::Foreground,
+            n if n == NamedColor::DimForeground as usize => TerminalFallback::DimForeground,
+            _ => TerminalFallback::Rgb(proto::default_color(index)),
+        }
     };
+    TerminalColor::Palette { index: u16::try_from(index).unwrap_or(0), fallback }
+}
+
+fn symbolic_color(color: Color) -> TerminalColor {
     match color {
         Color::Spec(rgb) => TerminalColor::Rgb([rgb.r, rgb.g, rgb.b]),
         Color::Named(NamedColor::Foreground) => TerminalColor::Foreground,
@@ -61,10 +62,9 @@ fn cell_style(cell: &Cell) -> TerminalStyle {
         Color::Named(name) if (cell.flags & Flags::DIM_BOLD).intersects(Flags::DIM) => {
             symbolic_color(Color::Named(name.to_dim()))
         }
-        Color::Indexed(index) if cell.flags & Flags::DIM_BOLD == Flags::DIM && index < 8 => TerminalColor::Palette {
-            index: (NamedColor::DimBlack as usize + usize::from(index)) as u16,
-            fallback: TerminalFallback::DimAnsi(index),
-        },
+        Color::Indexed(index) if cell.flags & Flags::DIM_BOLD == Flags::DIM && index < 8 => {
+            indexed(NamedColor::DimBlack as usize + usize::from(index))
+        }
         Color::Indexed(index) if cell.flags & Flags::DIM_BOLD == Flags::DIM && index < 16 => {
             symbolic_color(Color::Indexed(index - 8))
         }
@@ -90,23 +90,22 @@ pub(crate) struct Projected {
     pub(crate) styles: Vec<TerminalStyleRun>,
     pub(crate) links: Vec<TerminalLinkRun>,
     pub(crate) cursor: Option<usize>,
-    columns: Vec<(u16, i32)>,
+    /// (column, byte) after each cell whose text was not one byte.
+    /// Both fit the protocol's 32-bit row length.
+    columns: Vec<(u32, u32)>,
     cells: usize,
 }
 
 impl Projected {
     fn record_column(&mut self, column: usize) {
-        let displacement = self.text.len() as i32 - column as i32;
-        if self.columns.last().map_or(0, |&(_, shift)| shift) != displacement {
-            self.columns.push((column as u16, displacement));
-        }
+        self.columns.push((proto::count(column), proto::count(self.text.len())));
     }
 
     fn column_byte(&self, column: usize) -> usize {
         let column = column.min(self.cells);
-        let at = self.columns.partition_point(|&(cell, _)| usize::from(cell) <= column);
-        let shift = at.checked_sub(1).map_or(0, |i| self.columns[i].1);
-        (column as i32 + shift) as usize
+        let at = self.columns.partition_point(|&(cell, _)| cell as usize <= column);
+        let &(cell, byte) = self.columns[..at].last().unwrap_or(&(0, 0));
+        byte as usize + (column - cell as usize)
     }
 
     fn cell_bytes(&self, column: usize) -> std::ops::Range<usize> {
@@ -155,7 +154,9 @@ pub(crate) fn project(row: &[Cell], columns: usize, cursor: Option<(usize, bool)
         let start = out.text.len();
         out.text.push(if c.c == '\t' { ' ' } else { c.c });
         out.text.extend(c.zero_width.iter());
-        out.record_column(column + 1);
+        if out.text.len() != start + 1 {
+            out.record_column(column + 1);
+        }
         let style = cell_style(c);
         if style != TerminalStyle::default() {
             match out.styles.last_mut() {
@@ -576,6 +577,21 @@ mod tests {
     }
 
     #[test]
+    fn bytes_cover_combining_marks_and_skip_wide_spacers() {
+        let row = [
+            Cell { c: 'a', zero_width: vec!['\u{301}'], ..Cell::default() },
+            Cell { c: 'b', ..Cell::default() },
+            Cell { c: '界', flags: Flags::WIDE_CHAR, ..Cell::default() },
+            Cell { flags: Flags::WIDE_CHAR_SPACER, ..Cell::default() },
+            Cell { c: 'c', ..Cell::default() },
+        ];
+        let projected = project(&row, row.len(), None, true);
+        assert_eq!(projected.text, "a\u{301}b界c");
+        let offsets = (0..=row.len()).map(|column| projected.column_byte(column)).collect::<Vec<_>>();
+        assert_eq!(offsets, [0, 3, 4, 7, 7, 8]);
+    }
+
+    #[test]
     fn cell_style_projects_bold_italic_undercurl_strike_and_underline_color() {
         let row = [Cell {
             c: 'A',
@@ -598,7 +614,7 @@ mod tests {
             ("x\r\n", 16, "\x1b[H\x1b[8P\x1b[2;1H", "", 0..1),
             ("abcdefgh\r\n", 4, "", "\x1b[H\x1b[4P\x1b[2;1H", 4..8),
         ] {
-            let mut term = alacritty_terminal::Term::new(Default::default(), &Size(8, 4), VoidListener);
+            let mut term = alacritty_terminal::Term::new(alacritty_terminal::term::Config::default(), &Size(8, 4), VoidListener);
             let mut parser = Processor::<StdSyncHandler>::new();
             let mut publisher = Publisher::default();
             let mut projection = Projection::default();

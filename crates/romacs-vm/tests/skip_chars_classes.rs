@@ -1,9 +1,9 @@
 use romacs_vm::Vm;
 
-/// skip_chars (syntax.c:1666) reads `[:NAME:]` with re_wctype_parse and
-/// tests each character with re_iswctype: classes combine with characters
-/// and ranges, `^' negates them too, `[:space:]' and `[:word:]' read the
-/// buffer's syntax table, an unknown name signals, and `[:' with no `:]'
+/// `skip_chars` (syntax.c:1666) reads `[:NAME:]` with `re_wctype_parse` and
+/// tests each character with `re_iswctype`: classes combine with characters
+/// and ranges, `^` negates them too, `[:space:]` and `[:word:]` read the
+/// buffer's syntax table, an unknown name signals, and `[:` with no `:]`
 /// is two ordinary characters.
 #[test]
 fn skip_chars_iso_classes_match_gnu() {

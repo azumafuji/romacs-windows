@@ -1,7 +1,7 @@
 //! Expand Lisp patterns, compile queries on demand and combine fontification settings.
-use super::{Fault, Kind, Leaf, Out, R, Value, fixnum, native, ts};
+use super::{Fault, Kind, Leaf, Out, R, Value, native, ts};
 
-/// treesit_query_string_string: STRING as a query string literal.
+/// `treesit_query_string_string`: STRING as a query string literal.
 fn query_string(bytes: &[u8]) -> Vec<u8> {
     let mut out = vec![b'"'];
     for &c in bytes {
@@ -48,7 +48,7 @@ impl Leaf<'_> {
         let vector = self.kind(pattern) == Kind::Vector;
         if vector || self.pair(pattern).is_some() {
             out.bytes.push(if vector { b'[' } else { b'(' });
-            let items = if vector { self.vector_values(pattern)? } else { self.ts_proper_list(pattern)? };
+            let items = if vector { self.vector_values(pattern)? } else { self.list_elements(pattern)? };
             for (i, item) in items.into_iter().enumerate() {
                 if i > 0 { out.bytes.push(b' '); }
                 self.ts_expand_pattern(item, out)?;
@@ -81,7 +81,7 @@ impl Leaf<'_> {
     /// treesit-query-expand: the patterns of QUERY joined by spaces.
     fn ts_query_expand_bytes(&mut self, query: Value) -> R<Expanded> {
         let mut out = Expanded::default();
-        let items = if self.kind(query) == Kind::Vector { self.vector_values(query)? } else { self.ts_proper_list(query)? };
+        let items = if self.kind(query) == Kind::Vector { self.vector_values(query)? } else { self.list_elements(query)? };
         for (i, item) in items.into_iter().enumerate() {
             if i > 0 { out.bytes.push(b' '); }
             self.ts_expand_pattern(item, &mut out)?;
@@ -98,11 +98,11 @@ impl Leaf<'_> {
     }
 
     /// SOURCE (a string, or a sexp expanded) compiled for LANGUAGE, or the
-    /// `treesit-query-error' it signals.
-    pub(super) fn ts_compile(&mut self, language: native::Language, source: Value) -> R<std::sync::Arc<ts::Compiled>> {
+    /// `treesit-query-error` it signals.
+    pub(super) fn ts_compile(&mut self, language: &native::Language, source: Value) -> R<std::sync::Arc<ts::Compiled>> {
         let expanded = if self.pair(source).is_some() { Some(self.ts_query_expand_bytes(source)?) } else { None };
         let text = match &expanded { Some(e) => std::borrow::Cow::Borrowed(&e.bytes[..]), None => self.string_bytes(source)?.into() };
-        match self.vm.treesit_queries.compiled(&language, &text) {
+        match self.vm.treesit_queries.compiled(language, &text) {
             Ok(compiled) => Ok(compiled),
             Err(error) => {
                 // The signal names the text compiled: a sexp's expansion.
@@ -113,7 +113,7 @@ impl Leaf<'_> {
     }
     /// The `treesit-query-error` for the compiler's ERROR in SOURCE.
     fn ts_query_error(&mut self, (offset, message): (u32, &'static str), source: Value) -> Fault {
-        let data = [self.string(message), fixnum(i64::from(offset) + 1), source, self.string("Debug the query with `treesit-query-validate'")];
+        let data = [self.string(message), Value::expect_fixnum(i64::from(offset) + 1), source, self.string("Debug the query with `treesit-query-validate'")];
         self.ts_signal("treesit-query-error", &data)
     }
     /// The grammar of a query of LANGUAGE, remapped as GNU's
@@ -126,7 +126,7 @@ impl Leaf<'_> {
         }
         self.ts_language(remapped)
     }
-    /// treesit_ensure_query_compiled for the compiled query QUERY.
+    /// `treesit_ensure_query_compiled` for the compiled query QUERY.
     pub(super) fn ts_ensure_compiled(&mut self, query: Value) -> R<std::sync::Arc<ts::Compiled>> {
         let q = self.ts_query(query)?;
         if let Some(compiled) = &q.compiled {
@@ -134,7 +134,7 @@ impl Leaf<'_> {
         }
         let (language, source) = (q.language, q.source);
         let lang = self.ts_query_language(language)?;
-        let compiled = self.ts_compile(lang, source)?;
+        let compiled = self.ts_compile(&lang, source)?;
         if let ts::Object::Query(q) = self.ts_mut(query) {
             q.compiled = Some(compiled.clone());
         }
@@ -177,7 +177,7 @@ impl Leaf<'_> {
             let compiled = self.ts_ensure_compiled(query)?;
             text.extend_from_slice(&compiled.text);
             text.push(b'\n');
-            spans.push(self.cons(fixnum(i64::from(first)), overriding));
+            spans.push(self.cons(Value::expect_fixnum(first), overriding));
             first += compiled.query.pattern_count();
             parts.push(compiled);
         }

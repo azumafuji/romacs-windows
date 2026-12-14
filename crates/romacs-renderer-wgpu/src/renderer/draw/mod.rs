@@ -33,6 +33,8 @@ impl WgpuRenderer {
         );
     }
 
+    /// # Panics
+    /// Panics if the target format differs from the renderer's pipeline format.
     pub fn begin_draw<'r, 't>(&'r mut self, target: RenderTarget<'t>) -> DrawContext<'r, 't> {
         assert_eq!(
             target.view.texture().format(),

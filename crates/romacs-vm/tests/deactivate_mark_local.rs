@@ -1,4 +1,4 @@
-//! `deactivate-mark' is automatically buffer-local (keyboard.c:14043), so a
+//! `deactivate-mark` is automatically buffer-local (keyboard.c:14043), so a
 //! change in another buffer leaves this buffer's region alone. The expected
 //! answers are pinned GNU's.
 use romacs_vm::Vm;

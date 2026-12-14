@@ -1,17 +1,8 @@
 //! Small GNU scalar primitives, sharing only existing numeric/marker substrates.
-use super::*;
+use super::{Fault, Leaf, Value};
 
-// GNU XFLOATINT uses mpz_get_d_rounded: decimal rendering followed by
-// correctly rounded strtod (bignum.c:412), including overflow to infinity.
 pub(super) fn number(cx: &Leaf<'_>, value: Value) -> std::result::Result<f64, Fault> {
-    if let Some(n) = value.integer_value() {
-        return Ok(n as f64);
-    }
-    if let Some(n) = cx.bignum_ref(value) {
-        return Ok(crate::numbers::integer_float(n));
-    }
-    cx.float_value(value)
-        .map_err(|_| Fault::Wrong("numberp", value))
+    Ok(cx.number(value)?.to_f64())
 }
 
 defsubr! { name = "atan", gnu = "floatfns.c:103", effect = Pure,
@@ -62,79 +53,29 @@ fn decimal(n: i64, digits: &mut [u8; 20]) -> &[u8] {
     &digits[at..]
 }
 
-fn scientific(n: f64, precision: usize) -> String {
-    let raw = format!("{n:.precision$e}");
-    let (mantissa, exponent) = raw.split_once('e').expect("Rust scientific format");
-    let exponent: i32 = exponent.parse().expect("Rust exponent");
-    format!("{mantissa}e{exponent:+03}")
-}
-
-fn general(n: f64, precision: usize) -> String {
-    let raw = scientific(n, precision - 1);
-    let (mantissa, exponent) = raw.split_once('e').unwrap();
-    let exponent: i32 = exponent.parse().unwrap();
-    if exponent < -4 || exponent >= precision as i32 {
-        let mantissa = if mantissa.contains('.') {
-            mantissa.trim_end_matches('0').trim_end_matches('.')
-        } else {
-            mantissa
-        };
-        format!("{mantissa}e{exponent:+03}")
-    } else {
-        let places = (precision as i32 - exponent - 1).max(0) as usize;
-        let raw = format!("{n:.places$}");
-        if raw.contains('.') {
-            raw.trim_end_matches('0').trim_end_matches('.').to_owned()
-        } else {
-            raw
-        }
-    }
-}
-
 fn float_text(n: f64, custom: Option<&str>) -> String {
-    if n.is_nan() {
-        let payload = n.to_bits() & 0x0007_ffff_ffff_ffff;
-        return format!(
-            "{}{payload}.0e+NaN",
-            if n.is_sign_negative() { "-" } else { "" }
-        );
-    }
-    if n.is_infinite() {
+    if !n.is_finite() {
         return crate::numbers::print_float(n);
     }
     if let Some(format) = custom
-        .map(|s| s.split('\0').next().unwrap())
+        .map(|s| s.split_once('\0').map_or(s, |(first, _)| first))
         .and_then(|s| s.strip_prefix("%."))
     {
-        let (digits, mode) = format.split_at(format.char_indices().last().map_or(0, |(i, _)| i));
+        let Some(mode) = format.chars().next_back() else { return crate::numbers::print_float(n) };
+        let digits = &format[..format.len() - mode.len_utf8()];
         let precision = if digits.is_empty() { Ok(0) } else { digits.parse::<usize>() };
-        if digits.bytes().all(|b| b.is_ascii_digit()) && matches!(mode, "f" | "e" | "g")
+        if digits.bytes().all(|b| b.is_ascii_digit()) && matches!(mode, 'f' | 'e' | 'g')
             && let Ok(p) = precision
-            && p <= 15 && (p != 0 || mode == "f" || digits.is_empty())
+            && p <= 15 && (p != 0 || mode == 'f' || digits.is_empty())
         {
-            let mut out = match mode {
-                "f" => format!("{n:.p$}"),
-                "e" => scientific(n, p),
-                _ => general(n, p.max(1)),
-            };
-            if !(out.contains(['.', 'e']) || (p == 0 && mode == "f" && !digits.is_empty())) {
+            let mut out = crate::numbers::decimal::float_field(n, mode, p, false);
+            if !(out.contains(['.', 'e']) || (p == 0 && mode == 'f' && !digits.is_empty())) {
                 out.push_str(".0");
             }
             return out;
         }
     }
-    // GNU dtoastr starts at one significant digit for subnormals, DBL_DIG
-    // otherwise, increasing until strtod round-trips (lib/ftoastr.c:144).
-    for p in if n.is_subnormal() { 1 } else { 15 }..=17 {
-        let mut out = general(n, p);
-        if out.parse::<f64>().is_ok_and(|v| v.to_bits() == n.to_bits()) {
-            if !out.contains(['.', 'e']) {
-                out.push_str(".0");
-            }
-            return out;
-        }
-    }
-    unreachable!("17 digits round-trip binary64")
+    crate::numbers::print_float(n)
 }
 
 #[cfg(test)]

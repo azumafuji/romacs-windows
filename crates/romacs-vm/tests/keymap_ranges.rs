@@ -1,11 +1,11 @@
 use romacs_vm::Vm;
 
-/// store_in_keymap (keymap.c:730) with a (FROM . TO) character range, the
+/// `store_in_keymap` (keymap.c:730) with a (FROM . TO) character range, the
 /// key map-keymap hands its function for a char-table run: the keymap's
 /// char-table takes the range, alist bindings inside it are set or removed,
 /// a keymap without a char-table gains one, and lookups and prefix keys use
-/// the range's EVENT_HEAD. A range that is not the last event is refused
-/// (GNU's refusal reaches message_with_string with the cons, which signals
+/// the range's `EVENT_HEAD`. A range that is not the last event is refused
+/// (GNU's refusal reaches `message_with_string` with the cons, which signals
 /// an accidental wrong-type-argument stringp; Romacs signals the message).
 #[test]
 fn character_ranges_store_as_gnus_store_in_keymap() {

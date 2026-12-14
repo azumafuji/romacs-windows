@@ -1,12 +1,13 @@
-//! `parse-partial-sexp' over texts long enough that the syntax summaries
+//! `parse-partial-sexp` over texts long enough that the syntax summaries
 //! serve it (crates/romacs-vm/src/syntax_index.rs), against pinned GNU:
-//! from `point-min' and from the states earlier calls returned, as
-//! `syntax-ppss' resumes, before and after edits that keep or flip the
+//! from `point-min` and from the states earlier calls returned, as
+//! `syntax-ppss` resumes, before and after edits that keep or flip the
 //! state below them. The tables cover two-character comments split across
 //! leaves, comment styles, nesting, fences, escaped comment ends, a
 //! character that both opens a list and starts a comment, nesting past
 //! GNU's 100 levels, closes past the outermost level and multibyte text.
 use romacs_vm::Vm;
+include!("support/eval.rs");
 
 /// `syn' selects a new table of SPECS; `build' inserts SNIPPET COUNT times,
 /// numbered; `probe' parses from 1 to positions across the buffer;
@@ -41,7 +42,7 @@ fn run(source: &str) -> (String, Result<String, String>) {
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     let mut vm = Vm::new();
     vm.install_lisp_prelude().unwrap();
-    (String::from_utf8(output.stdout).unwrap(), vm.eval_source(source).and_then(romacs_vm::Local::display).map_err(|e| format!("{e:?}")))
+    (String::from_utf8(output.stdout).unwrap(), eval_display(&mut vm, source).map_err(|e| format!("{e:?}")))
 }
 
 #[test]
@@ -71,7 +72,7 @@ fn summaries_serve_the_long_parses() {
             let source = PRELUDE.replace("EXPR", &format!("(progn {COUNTED} {setting} {expression})"));
             let mut vm = Vm::new();
             vm.install_lisp_prelude().unwrap();
-            let shown = vm.eval_source(&source).and_then(romacs_vm::Local::display).unwrap_or_else(|e| panic!("{expression}: {e:?}"));
+            let shown = eval_display(&mut vm, &source).unwrap_or_else(|e| panic!("{expression}: {e:?}"));
             let (value, served) = shown.trim_end_matches(')').rsplit_once(' ').expect("(VALUE SERVED)");
             (value.to_owned(), served.parse().expect("a count"))
         };
@@ -109,7 +110,7 @@ fn closes_past_the_bottom_and_deep_nesting_are_served_from_kept_summaries() {
              result))");
         let mut vm = Vm::new();
         vm.install_lisp_prelude().unwrap();
-        let shown = vm.eval_source(&PRELUDE.replace("EXPR", &expression)).and_then(romacs_vm::Local::display).unwrap_or_else(|e| panic!("{fixture}: {e:?}"));
+        let shown = eval_display(&mut vm, &PRELUDE.replace("EXPR", &expression)).unwrap_or_else(|e| panic!("{fixture}: {e:?}"));
         assert_eq!(shown, "(0 0)", "{fixture}: leaf scans a warm round added, leaves ever scanned outside a summary");
     }
 }
@@ -135,11 +136,11 @@ fn a_write_through_a_shared_node_leaves_the_other_table() {
                (plist-get (romacs-syntax-summaries-stats) :served))))"##;
     let mut vm = Vm::new();
     vm.install_lisp_prelude().unwrap();
-    let shown = vm.eval_source(source).and_then(romacs_vm::Local::display).unwrap();
+    let shown = eval_display(&mut vm, source).unwrap();
     assert_eq!(shown, "(0 0 2)", "depth served, depth scanned, parses served");
 }
 
-/// What `parse-partial-sexp' gives over the current buffer with summaries
+/// What `parse-partial-sexp` gives over the current buffer with summaries
 /// and then with them inhibited, after FORM ran: "(SERVED PLAIN)".
 fn served_and_plain(setup: &str, form: &str) -> String {
     let source = format!(r#"(progn
@@ -155,7 +156,7 @@ fn served_and_plain(setup: &str, form: &str) -> String {
                         (prog1 (car (parse-partial-sexp 1 (point-max))) (setq romacs-inhibit-syntax-summaries nil)))))))"#);
     let mut vm = Vm::new();
     vm.install_lisp_prelude().unwrap();
-    vm.eval_source(&source).and_then(romacs_vm::Local::display).unwrap()
+    eval_display(&mut vm, &source).unwrap()
 }
 
 /// Two literals holding one detached ASCII node (not reached from their
@@ -171,7 +172,7 @@ fn a_write_through_a_shared_detached_ascii_node_leaves_the_other_table() {
     assert_eq!(served_and_plain(setup, "(aset other ?y '(4 . 41))"), "(0 0)");
 }
 
-/// `optimize-char-table' reads ASCII from the root again, which changes a
+/// `optimize-char-table` reads ASCII from the root again, which changes a
 /// literal whose detached ASCII node said otherwise.
 #[test]
 fn an_optimized_table_is_read_again() {
@@ -180,7 +181,7 @@ fn an_optimized_table_is_read_again() {
 }
 
 /// Long parses that meet text not yet propertized are the scanner's,
-/// stopping for `internal--syntax-propertize' where GNU's does: the calls,
+/// stopping for `internal--syntax-propertize` where GNU's does: the calls,
 /// what they change before the stop, and the values are GNU's.
 #[test]
 fn propertizing_parses_match_pinned_gnu() {
@@ -294,7 +295,7 @@ fn undisturbed(expression: &str) -> String {
     for _ in 0..100 {
         let mut vm = Vm::new();
         vm.install_lisp_prelude().unwrap();
-        let shown = vm.eval_source(&PRELUDE.replace("EXPR", expression)).and_then(romacs_vm::Local::display).unwrap();
+        let shown = eval_display(&mut vm, &PRELUDE.replace("EXPR", expression)).unwrap();
         if let Some(counts) = shown.strip_suffix(" 0)") {
             return format!("{counts})");
         }

@@ -1,7 +1,5 @@
 //! Node validity, navigation, positions and subtree measurements.
-use super::{
-    Fault, Kind, Leaf, Out, R, RECURSION_LIMIT, Value, fixnum, native, ts, ts_byte_offset,
-};
+use super::{Fault, Kind, Leaf, Out, R, RECURSION_LIMIT, Value, native, ts};
 
 impl Leaf<'_> {
     /// The root node of PARSER's current tree; a parser never parsed (its
@@ -14,7 +12,7 @@ impl Leaf<'_> {
         match tree {
             Some(tree) => {
                 let node = tree.root();
-                Ok(self.ts_allocate(ts::Object::Node(ts::Node { parser, node, tree, timestamp })))
+                Ok(self.ts_allocate(ts::Object::Node(ts::LispNode { parser, node, tree, timestamp })))
             }
             None => Err(self.ts_signal("treesit-parse-error", &[buffer])),
         }
@@ -40,8 +38,8 @@ impl Leaf<'_> {
         if !self.lifecycle_live_p(buffer) { return Err(self.ts_signal("treesit-node-buffer-killed", &[node])); }
         Ok((ts_node, buffer, visible_beg))
     }
-    /// treesit_check_node: an up-to-date node of a live buffer.
-    pub(crate) fn ts_check_node(&mut self, node: Value) -> R<ts::Node> {
+    /// `treesit_check_node`: an up-to-date node of a live buffer.
+    pub(crate) fn ts_check_node(&mut self, node: Value) -> R<ts::LispNode> {
         self.ts_validate_node(node)?;
         Ok(self.ts_node(node)?.clone())
     }
@@ -50,7 +48,7 @@ impl Leaf<'_> {
         (p.buffer, p.core.borrow().visible.0)
     }
     /// A node's tree offset as a buffer position.
-    pub(crate) fn ts_offset_pos(&self, n: &ts::Node, offset: u32) -> R<i64> {
+    pub(crate) fn ts_offset_pos(&self, n: &ts::LispNode, offset: u32) -> R<i64> {
         let (buffer, beg) = self.ts_parser_buffer(n.parser);
         self.ts_char(buffer, beg + i64::from(offset))
     }
@@ -60,7 +58,7 @@ impl Leaf<'_> {
             let n = self.ts_node(origin).ok().expect("a node");
             (n.parser, n.tree.clone(), n.timestamp)
         };
-        self.ts_allocate(ts::Object::Node(ts::Node { parser, node, tree, timestamp }))
+        self.ts_allocate(ts::Object::Node(ts::LispNode { parser, node, tree, timestamp }))
     }
 
     pub(crate) fn ts_node_type(&mut self, node: Value) -> Out {
@@ -72,7 +70,7 @@ impl Leaf<'_> {
         if node == Value::NIL { return Ok(Value::NIL); }
         let (ts_node, buffer, beg) = self.ts_validate_node_buf(node)?;
         let offset = if end { ts_node.end() } else { ts_node.start() };
-        Ok(fixnum(self.ts_char(buffer, beg + i64::from(offset))?))
+        Ok(Value::expect_fixnum(self.ts_char(buffer, beg + i64::from(offset))?))
     }
     pub(crate) fn ts_node_string(&mut self, node: Value) -> Out {
         if node == Value::NIL { return Ok(Value::NIL); }
@@ -95,8 +93,7 @@ impl Leaf<'_> {
         let mut index = n.integer_value().unwrap_or(i64::MAX);
         if index < 0 { index += i64::from(count); }
         if index < 0 { return Ok(None); }
-        if index > i64::from(u32::MAX) { return Err(Fault::Range1(n)); }
-        Ok(Some(index as u32))
+        u32::try_from(index).map(Some).map_err(|_| Fault::Range1(n))
     }
     pub(crate) fn ts_node_child(&mut self, node: Value, n: Value, named: Value) -> Out {
         if node == Value::NIL { return Ok(Value::NIL); }
@@ -136,7 +133,7 @@ impl Leaf<'_> {
     pub(crate) fn ts_node_child_count(&mut self, node: Value, named: Value) -> Out {
         if node == Value::NIL { return Ok(Value::NIL); }
         let (ts_node, _) = self.ts_validate_node(node)?;
-        Ok(fixnum(i64::from(ts_node.child_count(named != Value::NIL))))
+        Ok(Value::expect_fixnum(ts_node.child_count(named != Value::NIL)))
     }
     pub(crate) fn ts_node_child_by_field_name(&mut self, node: Value, field: Value) -> Out {
         if node == Value::NIL { return Ok(Value::NIL); }
@@ -159,11 +156,11 @@ impl Leaf<'_> {
         if node == Value::NIL { return Ok(Value::NIL); }
         let (ts_node, buffer, beg) = self.ts_validate_node_buf(node)?;
         let delta = self.ts_position_byte(pos, buffer)? - beg;
-        let target = ts_byte_offset(delta);
+        let target = ts::relative(delta);
         let named = named != Value::NIL;
         // treesit_cursor_first_child_for_byte (bug#60127).
         let child = native::with_scratch_cursor(ts_node, |cursor| {
-            if cursor.first_child_for_byte(target) == -1 && !cursor.first_child() { return None; }
+            if !cursor.first_child_for_byte(target) && !cursor.first_child() { return None; }
             while i64::from(cursor.node().end()) <= delta { if !cursor.next_sibling() { return None; } }
             while named && !cursor.node().is_named() { if !cursor.next_sibling() { return None; } }
             Some(cursor.node())
@@ -174,7 +171,7 @@ impl Leaf<'_> {
         if node == Value::NIL { return Ok(Value::NIL); }
         let (ts_node, buffer, visible) = self.ts_validate_node_buf(node)?;
         let (beg_byte, end_byte) = self.ts_position_bytes(beg, end, buffer)?;
-        let (b, e) = (ts_byte_offset(beg_byte - visible), ts_byte_offset(end_byte - visible));
+        let (b, e) = (ts::relative(beg_byte - visible), ts::relative(end_byte - visible));
         let found = ts_node.descendant_for_range(b, e, named != Value::NIL);
         Ok(self.ts_wrap_node(node, found))
     }
@@ -190,7 +187,7 @@ impl Leaf<'_> {
     pub(crate) fn ts_subtree_stat(&mut self, node: Value) -> Out {
         let ts_node = self.ts_node(node)?.node;
         let stat = native::subtree_stat(ts_node, None);
-        Ok(self.list(&[fixnum(stat.depth), fixnum(stat.width), fixnum(stat.count)]))
+        Ok(self.list(&[Value::expect_fixnum(stat.depth), Value::expect_fixnum(stat.width), Value::expect_fixnum(stat.count)]))
     }
     /// `romacs--treesit-subtree-exceeds`: whether NODE's subtree is deeper
     /// than DEPTH or has a node with more than WIDTH children, as
@@ -201,5 +198,23 @@ impl Leaf<'_> {
         let (depth, width) = (self.ts_depth(depth)?, self.ts_depth(width)?);
         let stat = native::subtree_stat(ts_node, Some((depth, width)));
         Ok(Value::from_bool(stat.depth > depth || stat.width > width))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Fault, Leaf, Value};
+
+    #[test]
+    fn child_indices_count_from_the_end_and_reject_overflow() {
+        let mut vm = crate::Vm::new();
+        let leaf = Leaf::new(&mut vm);
+        let index = |n: i64| leaf.ts_index(Value::expect_fixnum(n), 2);
+        assert!(matches!(index(-3), Ok(None)));
+        assert!(matches!(index(-2), Ok(Some(0))));
+        assert!(matches!(index(-1), Ok(Some(1))));
+        assert!(matches!(index(i64::from(u32::MAX)), Ok(Some(u32::MAX))));
+        let wide = i64::from(u32::MAX) + 1;
+        assert!(matches!(index(wide), Err(Fault::Range1(n)) if n.integer_value() == Some(wide)));
     }
 }

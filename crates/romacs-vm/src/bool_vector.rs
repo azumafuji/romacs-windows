@@ -1,4 +1,6 @@
 //! Packed, pointer-free storage; unused high bits are always zero.
+use std::fmt::Write as _;
+
 #[derive(Clone, Debug, PartialEq, Eq, romacs_snapshot::Snapshot)]
 // GC_PUBLIC: bool-vector accessors
 pub(crate) struct BoolVector {
@@ -32,7 +34,7 @@ impl BoolVector {
                 b'"' => out.push_str("\\\""),
                 b'\\' => out.push_str("\\\\"),
                 0..=127 => out.push(char::from(byte)),
-                _ => out.push_str(&format!("\\{:03o}", byte)),
+                _ => { let _ = write!(out, "\\{byte:03o}"); }
             }
         }
         out.push('"');

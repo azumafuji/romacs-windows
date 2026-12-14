@@ -27,20 +27,20 @@ impl Leaf<'_> {
         self.symbol_name_ref(v).map(str::to_owned)
     }
 
-    /// V's key when it is a symbol (`nil' and `t' too): its name, escaped
-    /// where it is not Unicode text (`symkey'), so read through
-    /// `read_symbol_name' wherever it is compared as text.
+    /// V's key when it is a symbol (`nil` and `t` too): its name, escaped
+    /// where it is not Unicode text (`symkey`), so read through
+    /// `read_symbol_name` wherever it is compared as text.
     pub(crate) fn symbol_key(&self, v: Value) -> Option<&str> {
         if v == Value::NIL { Some("nil") } else if v == Value::TRUE { Some("t") }
             else { self.symbol_index(v).map(|slot| self.vm.symbol_names[slot].as_str()) }
     }
-    /// F of symbol V's name, KEY its key, as `symbol-name' gives it: an
-    /// ASCII key as itself; else the string an obarray or `make-symbol'
-    /// kept, else the name KEY stands for (`symkey::with_name').  The one place a symbol's
+    /// F of symbol V's name, KEY its key, as `symbol-name` gives it: an
+    /// ASCII key as itself; else the string an obarray or `make-symbol`
+    /// kept, else the name KEY stands for (`symkey::with_name`).  The one place a symbol's
     /// name is read as text to compare it: string=, string-lessp,
     /// string-version-lessp and string-collate-equalp reach it through
-    /// `with_text', assoc-string and Fcompare_strings' other callers
-    /// through `with_compared', and value< directly.
+    /// `with_text`, assoc-string and `Fcompare_strings`' other callers
+    /// through `with_compared`, and value< directly.
     pub(crate) fn read_symbol_name<R>(&self, v: Value, key: &str, f: impl FnOnce(crate::lstring::StrView<'_>) -> R) -> R {
         if key.is_ascii() {
             return f(crate::lstring::StrView { bytes: key.as_bytes(), chars: key.len(), multibyte: true });
@@ -59,7 +59,7 @@ impl Leaf<'_> {
         self.vm.intern(name)
     }
 
-    /// Fresh symbol whose name is the caller's Lisp string (GNU Fmake_symbol).
+    /// Fresh symbol whose name is the caller's Lisp string (GNU `Fmake_symbol`).
     pub fn make_named_symbol(&mut self, name: Value) -> Out {
         let view = self.vm.str_view(name).ok_or_else(|| Fault::Wrong("stringp", name))?;
         let key = crate::symkey::from_name(view).into_owned();
@@ -71,7 +71,7 @@ impl Leaf<'_> {
     }
     pub fn make_obarray(&mut self, size: Value) -> Out {
         let bits = if size == Value::NIL { obarray::DEFAULT_BITS } else {
-            let n = size.integer_value().filter(|&n| n >= 0).ok_or_else(|| Fault::Wrong("wholenump", size))? as u64;
+            let n = size.integer_value().filter(|&n| n >= 0).ok_or_else(|| Fault::Wrong("wholenump", size))?.cast_unsigned();
             let bits = 64 - n.leading_zeros();
             if bits > 31 { return Err(Fault::Range1(size)); }
             bits
@@ -79,15 +79,15 @@ impl Leaf<'_> {
         Ok(self.vm.allocate_object(data::Object::Obarray(Box::new(obarray::Obarray::new(bits, false)))))
     }
     pub fn resolve_obarray(&mut self, value: Value) -> Out { self.vm.resolve_obarray(value) }
-    /// `Vm::initial_name_lookup': NAME in the initial obarray, when
+    /// `Vm::initial_name_lookup`: NAME in the initial obarray, when
     /// OBARRAY names it and NAME is a string.
     #[inline]
-    pub fn initial_name_lookup(&self, name: Value, obarray: Value) -> Option<Option<Value>> {
+    pub fn initial_name_lookup(&self, name: Value, obarray: Value) -> obarray::InitialName {
         self.vm.initial_name_lookup(name, obarray)
     }
     pub fn intern_in(&mut self, table: Value, name: Value) -> Out { self.vm.obarray_intern(table, name) }
     /// The Lisp name NAME looks a symbol up by: a string itself, or a
-    /// symbol's `symbol-name' (decoded from its key, symkey.rs).
+    /// symbol's `symbol-name` (decoded from its key, symkey.rs).
     fn lookup_name(&mut self, name: Value) -> std::result::Result<Value, Fault> {
         if self.kind(name) == Kind::Symbol { self.symbol_name_value(name) }
         else if self.vm.str_view(name).is_some() { Ok(name) }
@@ -153,7 +153,7 @@ impl Leaf<'_> {
         self.vm.slots.len()
     }
 
-    /// Fget: SYMBOL's KEY property, read as `symbol-plist' reads it.
+    /// Fget: SYMBOL's KEY property, read as `symbol-plist` reads it.
     pub(crate) fn symbol_property(&mut self, symbol: Value, key: Value) -> std::result::Result<Value, Fault> {
         let plist = self.observed_symbol_plist(symbol)?;
         Ok(self.vm.plist_lookup(plist, key))

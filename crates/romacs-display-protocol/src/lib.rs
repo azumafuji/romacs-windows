@@ -1,11 +1,5 @@
 //! Shared protocol types between layout, renderer, and runtime crates.
 
-// The wide scene-/glyph-builder and FFI-index constructors in this crate
-// (frame_glyphs) mirror fixed wire/data
-// layouts; folding their parameters into structs is a separate refactor, so
-// `too_many_arguments` is allowed crate-wide rather than at each of the ~15 sites.
-#![allow(clippy::too_many_arguments)]
-
 pub mod call_count;
 pub mod busy_logo;
 pub mod cursor;
@@ -34,6 +28,7 @@ pub mod present_mapping;
 pub mod present_trace;
 pub mod presentation_point;
 pub(crate) mod presented_frame;
+pub mod px;
 pub mod submission;
 pub mod surface_fit;
 pub mod surface_stream;
@@ -79,6 +74,7 @@ pub enum TransportModifierBit {
 
 impl TransportModifierBit {
     /// The wire mask for this bit.
+    #[must_use]
     pub const fn mask(self) -> u32 {
         match self {
             TransportModifierBit::Shift => 1 << 0,

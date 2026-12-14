@@ -462,12 +462,12 @@ fn terminal_tab_cells_and_soft_wrap_project_cleanly() {
     let id = service.create("/bin/sh", "/", 8, 4).unwrap();
     let mut view = View::new();
     service
-        .send(id, "stty -echo; printf '\\033[2J\\033[Habc界éXYZ\\r\\nHARD\\033[4;7H'; sleep 30\n".as_bytes())
+        .send(id, "stty -echo; printf '\\033[2J\\033[Habc界e\u{301}XYZ\\r\\nHARD\\033[4;7H'; sleep 30\n".as_bytes())
         .unwrap();
     wait(&mut service, id, &mut view, |v| {
-        v.text.get(v.screen_start_byte..).is_some_and(|s| s.starts_with("abc界éXYZ\nHARD\n")) && v.cursor_byte >= 10
+        v.text.get(v.screen_start_byte..).is_some_and(|s| s.starts_with("abc界e\u{301}XYZ\nHARD\n")) && v.cursor_byte >= 10
     });
-    assert!(!view.text.contains("abc界é\nXYZ"));
+    assert!(!view.text.contains("abc界e\u{301}\nXYZ"));
     assert_eq!(view.text[view.cursor_byte..].chars().next(), None);
     assert!(view.text.ends_with("\n      "));
     service.close(id).unwrap();
@@ -667,160 +667,40 @@ fn stale_screen_generation_input_is_dropped_by_helper() {
     service.close(session).unwrap();
 }
 
+#[path = "terminal_service/helper.rs"]
+mod helper;
+
 #[test]
 fn direct_helper_pty_writer_drops_stale_input_gen_bypassing_service() {
-    use romacs_keeper::spawn::{self, End, Spec};
-    use romacs_record::{Decoder, Hello, channel, record};
-    use romacs_vm_gui::terminal::proto;
-    use std::io::Write;
-    use std::os::fd::AsFd;
-    use std::os::unix::ffi::OsStrExt;
-    use std::os::unix::net::UnixStream;
+    use romacs_vm_gui::terminal::proto::kind;
 
-    let binary = std::env::current_exe()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .join("romacs-vm-gui");
-    let spec = Spec {
-        argv: vec![
-            binary.as_os_str().as_bytes().to_vec(),
-            b"--terminal-helper".to_vec(),
-            b"/bin/sh".to_vec(),
-        ],
-        env: vec![b"PATH=/usr/bin:/bin".to_vec()],
-        cwd: b"/tmp".to_vec(),
-        umask: 0o022,
-        setsid: true,
-        fds: vec![(0, End::Null), (1, End::Null), (2, End::Null), (3, End::Socket)],
-        ..Spec::default()
-    };
-    let mut child = spawn::spawn(&spec).unwrap();
-    let our_ctrl = UnixStream::from(child.fds.remove(0));
-
-    let (mut talk, helper_end) = UnixStream::pair().unwrap();
-    channel::send_all(&our_ctrl, b"c", &[helper_end.as_fd()]).unwrap();
-    #[cfg(target_os = "linux")]
-    drop(helper_end);
-
-    let send_rec = |stream: &mut UnixStream, kind: u16, payload: &[u8]| {
-        let mut buf = Vec::new();
-        record::encode(0, proto::CLASS, kind, payload, &mut buf);
-        stream.write_all(&buf).unwrap();
-    };
-    let mut wire = Vec::new();
-    Hello { epoch: 0, pid: std::process::id(), classes: vec![proto::session_class()] }
-        .record()
-        .encode_into(&mut wire);
-    talk.write_all(&wire).unwrap();
-    talk.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-
-    let mut decoder = Decoder::default();
-    let mut buf = [0u8; 8192];
-    let mut read_next = |stream: &UnixStream, decoder: &mut Decoder| -> record::Record {
-        loop {
-            if let Some(rec) = decoder.pop().unwrap() {
-                return rec;
-            }
-            let n = channel::receive(stream, &mut buf, &mut Vec::new()).unwrap();
-            assert!(n > 0, "helper closed unexpectedly");
-            decoder.push(&buf[..n]);
-        }
-    };
-    let hello = read_next(&talk, &mut decoder);
-    assert!(Hello::read(&hello).is_ok());
-    // Kept until the helper answers, as the service keeps it: macOS can
-    // flush a socket closed in flight.
-    #[cfg(target_os = "macos")]
-    drop(helper_end);
-
-    // OPEN 80x24.
-    let mut open = Vec::new();
-    open.extend_from_slice(&80u16.to_le_bytes());
-    open.extend_from_slice(&24u16.to_le_bytes());
-    send_rec(&mut talk, proto::kind::OPEN, &open);
-
-    // Switch into alternate screen and wait for helper DAMAGE with screen_gen >= 1.
-    send_rec(&mut talk, proto::kind::INPUT, b"printf '\\033[?1049h'\n");
-    let mut current_gen = 0u64;
-    let mut parts = Vec::new();
+    let mut helper = helper::Helper::open(80, 24);
+    helper.send(kind::INPUT, b"printf '\\033[?1049h'\n");
     let deadline = Instant::now() + Duration::from_secs(5);
-    while Instant::now() < deadline {
-        let rec = read_next(&talk, &mut decoder);
-        if rec.kind == proto::kind::PART {
-            parts.extend_from_slice(&rec.payload);
-        } else if rec.kind == proto::kind::DAMAGE {
-            parts.extend_from_slice(&rec.payload);
-            let mut incoming = proto::Incoming::start(&std::mem::take(&mut parts)).unwrap();
-            loop {
-                let next = read_next(&talk, &mut decoder);
-                if next.kind == proto::kind::ROWS {
-                    incoming.push(&next.payload).unwrap();
-                } else if next.kind == proto::kind::COMMIT {
-                    break;
-                }
-            }
-            let damage = incoming.finish().unwrap();
-            send_rec(&mut talk, proto::kind::ACK, &damage.state.revision.to_le_bytes());
-            if damage.state.screen_gen >= 1 {
-                current_gen = damage.state.screen_gen;
-                break;
-            }
-        }
+    let mut current_gen = 0;
+    while let Some(damage) = helper.damage(deadline) {
+        current_gen = damage.state.screen_gen;
+        if current_gen >= 1 { break; }
     }
     assert!(current_gen >= 1, "expected alternate screen_gen >= 1");
 
-    // Send raw INPUT_GEN with stale gen 0 directly to helper (bypassing Service),
-    // followed by fresh gen `current_gen`.
-    let mut stale = Vec::new();
-    stale.extend_from_slice(&0u64.to_le_bytes());
-    stale.extend_from_slice(b"printf 'STALE-%s\\n' LEAKED\n");
-    send_rec(&mut talk, proto::kind::INPUT_GEN, &stale);
-
-    let mut fresh = Vec::new();
-    fresh.extend_from_slice(&current_gen.to_le_bytes());
-    fresh.extend_from_slice(b"printf 'FRESH-%s\\n' ARRIVED\n");
-    send_rec(&mut talk, proto::kind::INPUT_GEN, &fresh);
+    helper.input(0, b"printf 'STALE-%s\\n' LEAKED\n");
+    helper.input(current_gen, b"printf 'FRESH-%s\\n' ARRIVED\n");
 
     let mut seen = String::new();
     let deadline = Instant::now() + Duration::from_secs(5);
-    while Instant::now() < deadline {
-        let rec = read_next(&talk, &mut decoder);
-        if rec.kind == proto::kind::PART {
-            parts.extend_from_slice(&rec.payload);
-        } else if rec.kind == proto::kind::DAMAGE {
-            parts.extend_from_slice(&rec.payload);
-            let mut incoming = proto::Incoming::start(&std::mem::take(&mut parts)).unwrap();
-            loop {
-                let next = read_next(&talk, &mut decoder);
-                if next.kind == proto::kind::ROWS {
-                    incoming.push(&next.payload).unwrap();
-                } else if next.kind == proto::kind::COMMIT {
-                    break;
-                }
-            }
-            let damage = incoming.finish().unwrap();
-            for grid in &damage.grids {
-                for (_, row) in &grid.rows {
-                    for cell in row {
-                        seen.push(cell.c);
-                    }
-                    seen.push('\n');
-                }
-            }
-            send_rec(&mut talk, proto::kind::ACK, &damage.state.revision.to_le_bytes());
-            if seen.contains("FRESH-ARRIVED") {
-                break;
+    while let Some(damage) = helper.damage(deadline) {
+        for grid in &damage.grids {
+            for (_, row) in &grid.rows {
+                seen.extend(row.iter().map(|cell| cell.c));
+                seen.push('\n');
             }
         }
+        if seen.contains("FRESH-ARRIVED") { break; }
     }
     assert!(seen.contains("FRESH-ARRIVED"), "fresh INPUT_GEN did not reach PTY: {seen:?}");
     assert!(!seen.contains("STALE-LEAKED"), "stale INPUT_GEN leaked through helper PTY writer: {seen:?}");
-
-    send_rec(&mut talk, proto::kind::CLOSE, &[]);
-    let _ = spawn::signal(&child.pidfd, Some(child.pid), libc::SIGTERM);
+    helper.send(kind::CLOSE, &[]);
 }
 
 #[test]

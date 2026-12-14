@@ -1,6 +1,6 @@
 //! GNU casefiddle.c:capitalize. Default case mappings are oracle-exported;
 //! word membership comes from the current buffer's syntax table.
-use super::*;
+use super::{Fault, Leaf, Out, Value};
 use crate::case_tables::{CASES, WORD_RANGES};
 use crate::lstring::{char_string, BYTE8_OFFSET};
 use crate::prim::leaf::CaseMapping;
@@ -12,10 +12,10 @@ fn mapping(code: u32) -> Option<&'static (u32, u32, &'static [u32], &'static [u3
 pub(crate) fn capitalized(cx: &mut Leaf<'_>, object: Value, initials: bool) -> Out {
     if let Some(n) = object.integer_value().filter(|n| *n >= 0) {
         // casefiddle.c narrows XFIXNAT to int before checking the range.
-        let ch = n as i32;
-        if !(0..=0x0fff_ffff).contains(&ch) { return Ok(object); }
-        let flags = ch as u32 & 0x0fc0_0000;
-        let code = ch as u32 & !0x0fc0_0000;
+        let ch = crate::repr::low_word(n.cast_unsigned());
+        if ch > 0x0fff_ffff { return Ok(object); }
+        let flags = ch & 0x0fc0_0000;
+        let code = ch & !0x0fc0_0000;
         let multibyte = cx.buffer_multibyte()? || code >= 256;
         let code = if !multibyte && (128..256).contains(&code) {
             code + BYTE8_OFFSET
@@ -23,9 +23,9 @@ pub(crate) fn capitalized(cx: &mut Leaf<'_>, object: Value, initials: bool) -> O
         let cased = word_start(code, |code| cx.case_mapping_character(code, false))?;
         if cased == code { return Ok(object); }
         let cased = if !multibyte && cased >= BYTE8_OFFSET { cased - BYTE8_OFFSET } else { cased };
-        return Ok(Value::integer(i64::from(cased | flags)).unwrap());
+        return super::checked_fixnum(cased | flags);
     }
-    let view = cx.string_view(object).map_err(|_| Fault::Wrong("char-or-string-p", object))?;
+    let view = cx.string_ref(object).ok_or_else(|| Fault::Wrong("char-or-string-p", object))?;
     if view.chars == 0 { return Ok(object); }
     let multibyte = view.is_multibyte();
     let chars: Vec<u32> = view.chars().map(|c| if !multibyte && c >= 128 { c + BYTE8_OFFSET } else { c }).collect();
@@ -47,7 +47,7 @@ pub(crate) fn capitalized(cx: &mut Leaf<'_>, object: Value, initials: bool) -> O
        else { cx.buffer_name_string(object, bytes, false) })
 }
 
-/// case_character over CHARS for `capitalize', or `upcase-initials' when
+/// `case_character` over CHARS for `capitalize`, or `upcase-initials` when
 /// INITIALS: what each character becomes. In a buffer, a character with
 /// the syntax prefix flag (PREFIXES) starts no word.
 pub(crate) fn capitalized_chars(cx: &mut Leaf<'_>, chars: &[u32], prefixes: Option<&[bool]>, initials: bool) -> std::result::Result<Vec<CaseMapping>, Fault> {
@@ -106,7 +106,7 @@ fn upcase_initials(cx, object: Value) {
     capitalized(cx, object, true)
 }}
 
-/// case_character's one-character titlecase of CODE at a word start: its
+/// `case_character`'s one-character titlecase of CODE at a word start: its
 /// titlecase property when that changes it, a titlecase letter itself
 /// (its uppercase differs), else the current upcase table.
 fn word_start(code: u32, upper: impl FnOnce(u32) -> std::result::Result<u32, Fault>) -> std::result::Result<u32, Fault> {

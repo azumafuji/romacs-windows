@@ -27,7 +27,6 @@ mod texture_discipline_test;
 pub use svg::SvgResourceContext;
 pub mod vertex;
 
-
 pub use gpu_policy::{choose_adapter, new_instance, request_renderer_device};
 pub use image_cache::{ImageCache, ImageMetadata};
 pub use image_probe::{ImageProbeSource, admit, probe_image_layout};
@@ -39,7 +38,7 @@ pub use shader_surface::{
     ShaderValidationError, SurfaceContract, SurfaceUniformInit, compose_surface_wgsl,
     validate_surface_wgsl,
 };
-pub use vertex::{Uniforms};
+pub use vertex::Uniforms;
 pub use glyph_atlas::{WgpuGlyphAtlas, allocator, pages, types};
 pub use shader_surface_cache::ShaderSurfaceCache;
 
@@ -48,6 +47,7 @@ pub use shader_surface_cache::ShaderSurfaceCache;
 ///
 /// Keep this match exhaustive: extending the shared capability domain should
 /// fail this crate's build until the renderer makes an explicit decision.
+#[must_use]
 pub const fn supports_graphical_face_attribute(
     attribute: romacs_display_protocol::GraphicalFaceAttribute,
 ) -> bool {

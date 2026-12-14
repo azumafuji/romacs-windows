@@ -1,5 +1,5 @@
 //! Ordinary buffer/startup data-model operations; no window or redisplay ownership.
-use crate::{data::Object, *};
+use crate::{data::Object, Form, Primitive, Result, Value, Vm};
 use std::path::{Path, PathBuf};
 
 impl Vm {
@@ -19,8 +19,12 @@ impl Vm {
     }
     /// BUFFER's mode line is to be updated (`bset_update_mode_line`).
     pub(crate) fn bump_mode_line_tick(&mut self, buffer: Value) {
-        if let Ok(Object::Buffer(b)) = self.object_mut(buffer) { b.state.mode_line_tick = b.state.mode_line_tick.wrapping_add(1); }
-        else if let Ok(Object::ByteBuffer(b)) = self.object_mut(buffer) { b.state.mode_line_tick = b.state.mode_line_tick.wrapping_add(1); }
+        let tick = match self.object_mut(buffer) {
+            Ok(Object::Buffer(b)) => &mut b.state.mode_line_tick,
+            Ok(Object::ByteBuffer(b)) => &mut b.state.mode_line_tick,
+            _ => return,
+        };
+        *tick = tick.wrapping_add(1);
     }
     /// What BUFFER's mode line was last asked to update by: the frame-wide
     /// epoch and its own tick, both only ever advancing.
@@ -34,100 +38,93 @@ impl Vm {
         start: usize,
         n: usize,
     ) -> Result<Value> {
-        use Primitive::*;
-        let valid = match p {
-            GetBuffer => n == 1,
-            TempBuffer => n <= 1,
-            SwitchToBuffer => (1..=3).contains(&n),
-            MenuBarMode | ForceModeLineUpdate => n <= 1,
-            LocateLibrary => (1..=4).contains(&n),
-            EmacsLispMode | Daemonp | DaemonInitialized => n == 0,
-            _ => false,
-        };
-        if !valid {
-            return Err("wrong primitive arity".into());
-        }
-        match p {
-            TempBuffer => {
-                if n == 0 {
-                    let buffer = self.create_named_buffer(" *temp*", true)?;
-                    self.buffer_state_mut(buffer)?.inhibit_buffer_hooks = true;
-                    Ok(buffer)
-                }
-                else {
-                    self.kill_buffer_model(self.mutator.stack[start])?;
-                    Ok(Value::NIL)
-                }
+        use Primitive as Op;
+        match (p, n) {
+            (Op::TempBuffer, 0) => {
+                let buffer = self.create_named_buffer(" *temp*", true)?;
+                self.buffer_state_mut(buffer)?.inhibit_buffer_hooks = true;
+                Ok(buffer)
             }
-            GetBuffer | SwitchToBuffer => {
-                let arg = self.mutator.stack[start];
-                let value = if let Some(name) = self.buffer_name_text(arg) {
-                    if p == SwitchToBuffer && name.is_empty() {
-                        return Err("empty buffer name".into());
-                    }
-                    if p == SwitchToBuffer || (name == "*scratch*" && self.scratch_unmade()) {
-                        self.create_named_buffer(&name, false)?
-                    } else { self.named_buffer(&name).unwrap_or(Value::NIL) }
-                } else if matches!(
-                    self.object_if(arg),
-                    Some(Object::Buffer(_) | Object::ByteBuffer(_))
-                ) {
-                    arg
-                } else {
-                    return Err("buffer or string required".into());
-                };
-                if p == SwitchToBuffer {
-                    self.require_live_buffer(value)?;
-                    self.set_buffer_cell(value);
-                }
-                Ok(value)
+            (Op::TempBuffer, 1) => {
+                self.kill_buffer_model(self.mutator.stack[start])?;
+                Ok(Value::NIL)
             }
-            EmacsLispMode => {
+            (Op::GetBuffer, 1) | (Op::SwitchToBuffer, 1..=3) => {
+                self.eval_named_buffer(self.mutator.stack[start], p == Op::SwitchToBuffer)
+            }
+            (Op::EmacsLispMode, 0) => {
                 self.buffer_index()?;
                 let slot = self.slot("major-mode");
                 self.make_local_variable(slot)?;
                 let mode = self.intern("emacs-lisp-mode");
-                // As `set` writes: a watcher runs at the engine's drain.
-                // REENTRY(write_from_native, held): the bootstrap's emacs-lisp-mode and menu-bar-mode, as set writes: queued for the legacy call's engine, which always runs here, so the watchers run at the drain; with no engine, at once with collection held (rooted_write unset)
-                self.write_from_native(crate::watchers::NativeWrite::set(slot, mode)).map_err(crate::watchers::fault_text)?;
+                self.write_bootstrap_mode(slot, mode)?;
                 Ok(Value::NIL)
             }
-            MenuBarMode => {
-                let slot = self.slot("menu-bar-mode");
-                let toggle = self.intern("toggle");
-                let enabled = if n > 0 && self.mutator.stack[start] == toggle {
-                    self.variable_value(slot)? == Value::NIL
-                } else if n > 0 && (self.mutator.stack[start].integer_value().is_some() || matches!(self.object_if(self.mutator.stack[start]), Some(Object::Float(_)))) {
-                    self.number(self.mutator.stack[start])?.partial_cmp(&1.0) != Some(std::cmp::Ordering::Less)
-                } else {
-                    true
-                };
-                let value = if enabled { Value::TRUE } else { Value::NIL };
-                // REENTRY(write_from_native, held): the bootstrap's emacs-lisp-mode and menu-bar-mode, as set writes: queued for the legacy call's engine, which always runs here, so the watchers run at the drain; with no engine, at once with collection held (rooted_write unset)
-                self.write_from_native(crate::watchers::NativeWrite::set(slot, value)).map_err(crate::watchers::fault_text)?;
-                Ok(value)
+            (Op::MenuBarMode, 0..=1) => {
+                let arg = (n == 1).then(|| self.mutator.stack[start]);
+                self.eval_menu_bar_mode(arg)
             }
-            ForceModeLineUpdate => {
+            (Op::ForceModeLineUpdate, 0..=1) => {
                 let all = if n == 0 { Value::NIL } else { self.mutator.stack[start] };
                 self.force_mode_line_update(all != Value::NIL);
                 Ok(all)
             }
             // emacs.c Fdaemonp: a server's name, as `--fg-daemon=NAME''s.
-            Daemonp => match crate::host::daemon() {
+            (Op::Daemonp, 0) => match crate::host::daemon() {
                 Some(name) => self.literal(&Form::String(name.to_owned())),
                 None => Ok(Value::NIL),
             },
             // emacs.c Fdaemon_initialized: a server is initialized once it
             // listens, before any Lisp can call this.
-            DaemonInitialized => Err(if crate::host::daemon().is_some() {
+            (Op::DaemonInitialized, 0) => Err(if crate::host::daemon().is_some() {
                 "The daemon has already been initialized"
             } else {
                 "This function can only be called if emacs is run as a daemon"
             }
             .into()),
-            LocateLibrary => self.eval_locate_library(start, n),
-            _ => unreachable!(),
+            (Op::LocateLibrary, 1..=4) => self.eval_locate_library(start, n),
+            _ => Err("wrong primitive arity".into()),
         }
+    }
+
+    fn eval_named_buffer(&mut self, arg: Value, switch: bool) -> Result<Value> {
+        let value = if let Some(name) = self.buffer_name_text(arg) {
+            if switch && name.is_empty() { return Err("empty buffer name".into()); }
+            if switch || (name == "*scratch*" && self.scratch_unmade()) {
+                self.create_named_buffer(&name, false)?
+            } else {
+                self.named_buffer(&name).unwrap_or(Value::NIL)
+            }
+        } else if self.buffer_state_if(arg).is_some() {
+            arg
+        } else {
+            return Err("buffer or string required".into());
+        };
+        if switch {
+            self.require_live_buffer(value)?;
+            self.set_buffer_cell(value);
+        }
+        Ok(value)
+    }
+
+    fn eval_menu_bar_mode(&mut self, arg: Option<Value>) -> Result<Value> {
+        let slot = self.slot("menu-bar-mode");
+        let toggle = self.intern("toggle");
+        let enabled = match arg {
+            Some(arg) if arg == toggle => self.variable_value(slot)? == Value::NIL,
+            Some(arg) if arg.integer_value().is_some() || matches!(self.object_if(arg), Some(Object::Float(_))) => {
+                self.number(arg)?.partial_cmp(&1.0) != Some(std::cmp::Ordering::Less)
+            }
+            _ => true,
+        };
+        let value = Value::from_bool(enabled);
+        self.write_bootstrap_mode(slot, value)?;
+        Ok(value)
+    }
+
+    fn write_bootstrap_mode(&mut self, slot: usize, value: Value) -> Result<()> {
+        // REENTRY(write_from_native, held): the bootstrap mode writes queue watchers for the legacy call's engine to drain. Without an engine they run at once with collection held.
+        self.write_from_native(crate::watchers::NativeWrite::set(slot, value)).map_err(crate::watchers::fault_text)
     }
 
     fn eval_locate_library(&mut self, start: usize, n: usize) -> Result<Value> {

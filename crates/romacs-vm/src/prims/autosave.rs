@@ -1,24 +1,24 @@
-//! GNU fileio.c auto-saving and the process-stream DEFUNs. `do-auto-save'
+//! GNU fileio.c auto-saving and the process-stream DEFUNs. `do-auto-save`
 //! is a subr whose loop is the Lisp half (lisp/vm/auto-save.el), over
-//! the C state it shares with `write-region': `auto_saving' and
-//! `auto_save_mode_bits' are AUTO_SAVING, nil or the mode bits, read by
-//! the write path (prims/fileio.rs), and `auto_save_failure_time' is
+//! the C state it shares with `write-region`: `auto_saving` and
+//! `auto_save_mode_bits` are `AUTO_SAVING`, nil or the mode bits, read by
+//! the write path (prims/fileio.rs), and `auto_save_failure_time` is
 //! per-buffer modification state.
-use super::*;
+use super::{Fault, Leaf, Next, Step, Value};
 
-/// GNU `auto_saving' and `auto_save_mode_bits': nil, or the mode an
-/// auto-save file is created with while `do-auto-save' runs.
+/// GNU `auto_saving` and `auto_save_mode_bits`: nil, or the mode an
+/// auto-save file is created with while `do-auto-save` runs.
 pub(super) const AUTO_SAVING: &str = "#:vm2-auto-saving";
 
 /// GNU `auto_saving': the mode bits an auto-save file is created with while
 /// `do-auto-save' writes, else None.
 pub(super) fn auto_saving(cx: &mut Leaf<'_>) -> std::result::Result<Option<u32>, Fault> {
     let auto_saving = cx.vm_mut().own_symbol(AUTO_SAVING);
-    Ok(cx.variable_value(auto_saving)?.and_then(Value::integer_value).map(|bits| bits as u32))
+    Ok(cx.variable_value(auto_saving)?.and_then(Value::integer_value).map(|bits| crate::repr::low_word(bits.cast_unsigned())))
 }
 
 defsubr! { name = "do-auto-save", gnu = "fileio.c:6315", effect = Global,
-fn do_auto_save(cx; optional no_message: Value, current_only: Value) -> Step {
+fn do_auto_save(cx; optional no_message: Value, current_only: Value) -> Next {
     // The loop runs `auto-save-hook' as keyboard.c safe_run_hooks does,
     // which the command loop's Lisp half defines.
     let args = vec![no_message, current_only];
@@ -27,14 +27,16 @@ fn do_auto_save(cx; optional no_message: Value, current_only: Value) -> Step {
 }}
 
 fn keyboard_installed(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
-    let helper = cx.intern("romacs--do-auto-save");
-    if cx.symbol_function(helper)? != Value::NIL { return half_installed(cx, Value::NIL, saved); }
+    const HELPER: &str = "romacs--do-auto-save";
+    let helper = cx.intern(HELPER);
+    if cx.symbol_function(helper)? != Value::NIL {
+        return Ok(Step::Call { f: helper, args: saved.to_vec(), then: super::RETURNED, saved: vec![] });
+    }
     let form = super::lisp_half(cx, "vm/auto-save.el")?;
-    Ok(Step::Call { f: cx.intern("eval"), args: vec![form, Value::TRUE], then: half_installed, saved: saved.to_vec() })
-}
-
-fn half_installed(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
-    Ok(Step::Call { f: cx.intern("romacs--do-auto-save"), args: saved.to_vec(), then: super::fileio::returned, saved: vec![] })
+    Ok(Step::Call {
+        f: cx.intern("eval"), args: vec![form, Value::TRUE], saved: saved.to_vec(),
+        then: |cx, _, args| Ok(Step::Call { f: cx.intern(HELPER), args: args.to_vec(), then: super::RETURNED, saved: vec![] }),
+    })
 }
 
 // Internal: fileio.c auto_save_1 for the current buffer. The auto-save file
@@ -42,15 +44,15 @@ fn half_installed(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
 // write runs with `auto_saving' set, which stays set until
 // `romacs--auto-save-done', as GNU's does until do_auto_save_unwind.
 defsubr! { name = "romacs--auto-save-1", gnu = "fileio.c:6249", effect = Global,
-fn auto_save_1(cx) -> Step {
+fn auto_save_1(cx) -> Next {
     let filename = cx.variable_or_nil("buffer-file-name")?;
     if !matches!(cx.kind(filename), crate::prim::leaf::Kind::String | crate::prim::leaf::Kind::Bytes) {
-        return write_auto_save(cx, Value::integer(0o666).unwrap(), &[]);
+        return write_auto_save(cx, Value::expect_fixnum(0o666));
     }
     match crate::host::metadata(cx.string_text(filename)?) {
         Ok(meta) => {
             use std::os::unix::fs::MetadataExt;
-            write_auto_save(cx, Value::integer(i64::from((meta.mode() | 0o600) & 0o777)).unwrap(), &[])
+            write_auto_save(cx, Value::expect_fixnum((meta.mode() | 0o600) & 0o777))
         }
         // Remote files don't cooperate with fstatat: ask `file-modes'.
         Err(_) => Ok(Step::Call { f: cx.intern("file-modes"), args: vec![filename, Value::NIL], then: remote_modes, saved: vec![] }),
@@ -59,16 +61,16 @@ fn auto_save_1(cx) -> Step {
 
 fn remote_modes(cx: &mut Leaf<'_>, modes: Value, _: &[Value]) -> Next {
     let bits = modes.integer_value().map_or(0o666, |m| (m | 0o600) & 0o777);
-    write_auto_save(cx, Value::integer(bits).unwrap(), &[])
+    write_auto_save(cx, Value::expect_fixnum(bits))
 }
 
-fn write_auto_save(cx: &mut Leaf<'_>, bits: Value, _: &[Value]) -> Next {
+fn write_auto_save(cx: &mut Leaf<'_>, bits: Value) -> Next {
     let auto_saving = cx.vm_mut().own_symbol(AUTO_SAVING);
     cx.store_variable(auto_saving, bits)?;
     let name = cx.variable_or_nil("buffer-auto-save-file-name")?;
     let visit = if cx.variable_or_nil("auto-save-visited-file-name")? == Value::NIL { cx.intern("lambda") } else { Value::TRUE };
     let args = vec![Value::NIL, Value::NIL, name, Value::NIL, visit, Value::NIL, Value::NIL];
-    Ok(Step::Call { f: cx.intern("write-region"), args, then: super::fileio::returned, saved: vec![] })
+    Ok(Step::Call { f: cx.intern("write-region"), args, then: super::RETURNED, saved: vec![] })
 }
 
 // Internal: do_auto_save_unwind's `auto_saving = 0'.
@@ -101,7 +103,7 @@ fn write_auto_save_list(cx, file: Value, text: Value) {
     if let Ok(mut out) = crate::host::open_output(&path, &options) {
         // HOST(escape): writes the auto-save file
         let _ = out.write_all(&bytes);
-        let _ = cx.fileio_close_output(out);
+        let _ = Leaf::fileio_close_output(out);
     }
     Ok(Value::NIL)
 }}
@@ -134,7 +136,7 @@ fn unix_sync(cx) {
     Ok(Value::NIL)
 }}
 
-/// file_for_stream: the standard stream STREAM names, as its descriptor.
+/// `file_for_stream`: the standard stream STREAM names, as its descriptor.
 fn standard_stream(cx: &mut Leaf<'_>, stream: Value) -> std::result::Result<i32, Fault> {
     if cx.kind(stream) != crate::prim::leaf::Kind::Symbol { return Err(Fault::Wrong("symbolp", stream)); }
     match cx.symbol_name(stream)?.as_str() {

@@ -1,6 +1,6 @@
 //! VM adapters (`BufferView`) and `WindowCtx` construction for pure layout
 //! queries (`LayoutHost::query`). Plain buffers borrow `&TextBody` and
-//! `FaceTable::faces_borrow()` directly, reading the text's `face' and the
+//! `FaceTable::faces_borrow()` directly, reading the text's `face` and the
 //! overlays' faces as the query asks for them (`ViewFaces`); buffers with
 //! display specs, invisible text, overlays that show more than a face, line
 //! numbers, or mini-window splicing use `ShownText`.
@@ -11,6 +11,7 @@ use crate::known::Known;
 use crate::properties::Key;
 use crate::text::{Text, TextBody};
 use crate::{Result, Value, Vm};
+use romacs_display_protocol::px;
 use romacs_layout_input::{Face, FaceHandle, FaceRun, Query, Reply, Slice, SliceView, TextView, WindowCtx, WindowSnapshot};
 use std::cell::RefCell;
 use std::ops::Range;
@@ -46,8 +47,8 @@ impl<'a> BufferView<'a> {
 }
 
 /// What a `BufferView` reads for its faces as a query asks (L3-3): the
-/// handles WINDOW's face table holds for the text's `face' under the faces
-/// of the overlays there, as ShownText merges them (`Vm::element_face`).
+/// handles WINDOW's face table holds for the text's `face` under the faces
+/// of the overlays there, as `ShownText` merges them (`Vm::element_face`).
 /// The query borrows the table's rows, so it cannot make a face: one the
 /// table lacks is noted in MISSING, and `Vm::query_plain` makes it and
 /// asks again.
@@ -58,7 +59,7 @@ struct ViewFaces<'a> {
     text: &'a AnnotatedBuffer,
     table: &'a FaceTable,
     window: Value,
-    /// The symbols `face', `window' and `priority'.
+    /// The symbols `face`, `window` and `priority`.
     keys: [Value; 3],
     /// Whether the buffer has overlays to read, and those read last.
     overlaid: bool,
@@ -152,8 +153,8 @@ impl<'a> ViewFaces<'a> {
             let shown_in = get(window);
             if start >= end || matches!(self.vm.object_if(shown_in), Some(Object::Window(_))) && shown_in != self.window { return; }
             let (priority, secondary) = self.vm.sort_priority(get(priority));
-            let item = crate::overlay_order::SortItem { overlay, start: start as u32, end: end as u32, priority, secondary, inserted: o.inserted };
-            out.push((item, start, end, get(face)));
+            let item = crate::overlay_order::SortItem { overlay, start, end, priority, secondary, inserted: o.inserted };
+            out.push((item, get(face)));
         });
         out
     }
@@ -184,9 +185,12 @@ impl<'a> ViewFaces<'a> {
         let key = layers_hash(layers);
         let known = self.seen.borrow().get(&key).and_then(|bucket| bucket.iter().find(|(seen, _)| seen.as_slice() == layers).map(|&(_, face)| face));
         if let Some(face) = known { return face; }
-        match self.vm.known_face(self.table, layers) {
-            Some(face) => { self.seen.borrow_mut().entry(key).or_default().push((layers.to_vec(), face)); face }
-            None => { self.missing.borrow_mut().push(layers.to_vec()); FaceHandle(0) }
+        if let Some(face) = self.vm.known_face(self.table, layers) {
+            self.seen.borrow_mut().entry(key).or_default().push((layers.to_vec(), face));
+            face
+        } else {
+            self.missing.borrow_mut().push(layers.to_vec());
+            FaceHandle(0)
         }
     }
 }
@@ -235,9 +239,6 @@ pub(crate) struct QueryOpts {
     pub(crate) point_byte: Option<usize>,
 }
 
-#[expect(clippy::cast_precision_loss, reason = "window pixel dimensions fit in f32")]
-pub(crate) fn px_f32(v: u32) -> f32 { v as f32 }
-
 impl Vm {
     /// O(1) check whether WINDOW showing BUFFER can use zero-copy `BufferView`.
     pub(crate) fn is_plain_for_query(&mut self, window: Value, buffer: Value) -> Result<bool> {
@@ -277,8 +278,8 @@ impl Vm {
     }
 
     /// Whether BUFFER's overlays at most give its text faces: none has a
-    /// non-nil property that shows something else (`display', `invisible', a
-    /// string, a prefix, a line height) or a `category' that could. Read
+    /// non-nil property that shows something else (`display`, `invisible`, a
+    /// string, a prefix, a line height) or a `category` that could. Read
     /// once per overlay revision.
     fn overlays_only_face(&mut self, buffer: Value) -> bool {
         let Some(store) = self.overlay_store(buffer) else { return true };
@@ -305,12 +306,12 @@ impl Vm {
     /// QUERY's reply over WINDOW, and the faces a plain view, reading
     /// TABLE's faces, lacked for it; SHOWN's own faces when given.
     fn query_window(&mut self, window: Value, buffer: Value, shown: Option<&ShownText>, table: Option<&TableRef>, opts: QueryOpts, q: Query) -> Result<(Option<Reply>, Vec<Vec<Value>>)> {
-        if !self.has_layout_host() { return Ok((None, vec![])); }
+        if !self.ui.has_layout() { return Ok((None, vec![])); }
         // What a plain view's faces read: none in text without properties
         // or overlays.
-        let faced = shown.is_none() && (self.shown_text(buffer).is_ok_and(|text| !text.store().props_is_empty())
+        let needs_faces = shown.is_none() && (self.shown_text(buffer).is_ok_and(|text| !text.store().props_is_empty())
             || self.overlay_store(buffer).is_some_and(|store| !store.overlay_values.is_empty()));
-        let keys = if faced { [self.known_symbol(Known::Face), self.intern("window"), self.intern("priority")] } else { [Value::NIL; 3] };
+        let keys = if needs_faces { [self.known_symbol(Known::Face), self.intern("window"), self.intern("priority")] } else { [Value::NIL; 3] };
         let (columns, (width, height)) = (self.buffer_width_rule(buffer)?, self.window_body_size(window)?);
         let (window_id, vscroll) = { let w = self.window(window)?; (w.id, w.vscroll_px) };
         let [left_fringe, right_fringe] = self.window_fringe_widths(window)?;
@@ -326,30 +327,26 @@ impl Vm {
             _ => unreachable!(),
         };
         let ctx = WindowCtx {
-            window_id, width: opts.width.unwrap_or(width), body_height: opts.body_height.unwrap_or(px_f32(height)),
+            window_id, width: opts.width.unwrap_or(width), body_height: opts.body_height.unwrap_or(px::of(height)),
             vscroll_px: opts.vscroll_px.unwrap_or(vscroll), hscroll, wrap, tab_width, left_fringe, right_fringe,
             line_glyphs, line_numbers: shown.and_then(ShownText::line_numbers), faces, point_byte: opts.point_byte,
             font_selection: self.display_state.font_selection_order,
             font_alternatives: &self.display_state.font_alternatives, fontsets: &fontsets, no_font: &no_font,
         };
-        match shown {
-            Some(s) => {
-                // A query over copied text, and its bytes: copies per query.
-                crate::host_calls::count("layout.shown-query");
-                crate::host_calls::add("layout.shown-bytes", s.text.utf8.len() as u64);
-                Ok((self.ui_layout(|host| host.query(&s.view(), &ctx, &columns, q)).transpose()?, vec![]))
-            }
-            None => {
-                let Ok(text) = self.shown_text(buffer) else { return Ok((None, vec![])) };
-                let mut view = BufferView::new(text);
-                let overlaid = !text.overlay_values.is_empty();
-                if faced && let Some(table) = table {
-                    view.faces = Some(ViewFaces { vm: self, props: RefCell::default(), text, table: self.face_table(table), window, keys, overlaid, overlays: RefCell::default(), missing: RefCell::default(), seen: RefCell::default() });
-                }
-                let reply = self.ui_layout(|host| host.query(&view, &ctx, &columns, q)).transpose()?;
-                Ok((reply, view.faces.map(|f| f.missing.into_inner()).unwrap_or_default()))
-            }
+        if let Some(s) = shown {
+            // A query over copied text, and its bytes: copies per query.
+            crate::host_calls::count("layout.shown-query");
+            crate::host_calls::add("layout.shown-bytes", s.text.utf8.len() as u64);
+            return Ok((self.ui.with_layout(|host| host.query(&s.view(), &ctx, &columns, q)).transpose()?, vec![]));
         }
+        let Ok(text) = self.shown_text(buffer) else { return Ok((None, vec![])) };
+        let mut view = BufferView::new(text);
+        let overlaid = !text.overlay_values.is_empty();
+        if needs_faces && let Some(table) = table {
+            view.faces = Some(ViewFaces { vm: self, props: RefCell::default(), text, table: self.face_table(table), window, keys, overlaid, overlays: RefCell::default(), missing: RefCell::default(), seen: RefCell::default() });
+        }
+        let reply = self.ui.with_layout(|host| host.query(&view, &ctx, &columns, q)).transpose()?;
+        Ok((reply, view.faces.map(|f| f.missing.into_inner()).unwrap_or_default()))
     }
 
     /// Run QUERY over a plain buffer's `TextBody` with zero text/face copies,
@@ -378,13 +375,13 @@ impl Vm {
 
     /// Run QUERY directly over an already-published `WindowSnapshot`.
     pub(crate) fn query_snapshot(&mut self, snapshot: &WindowSnapshot, buffer: Value, q: Query) -> Result<Option<Reply>> {
-        if !self.has_layout_host() { return Ok(None); }
+        if !self.ui.has_layout() { return Ok(None); }
         let columns = self.buffer_width_rule(buffer)?;
         if self.font_alternatives_moved() { self.font_alternative_state()?; }
         let (fontsets, no_font) = (self.fontset_state(), self.no_font_display());
         let view = SliceView::with_elements(&snapshot.text, &snapshot.stretches, &snapshot.images, &snapshot.wrap_flips);
         let ctx = WindowCtx {
-            window_id: snapshot.id, width: snapshot.width, body_height: px_f32(snapshot.height),
+            window_id: snapshot.id, width: snapshot.width, body_height: px::of(snapshot.height),
             vscroll_px: snapshot.vscroll_px, hscroll: snapshot.hscroll, wrap: snapshot.wrap,
             tab_width: snapshot.tab_width, left_fringe: snapshot.chrome.left_fringe,
             right_fringe: snapshot.chrome.right_fringe, line_glyphs: snapshot.chrome.line_glyphs,
@@ -392,7 +389,7 @@ impl Vm {
             point_byte: Some(snapshot.point_byte), font_selection: self.display_state.font_selection_order,
             font_alternatives: &self.display_state.font_alternatives, fontsets: &fontsets, no_font: &no_font,
         };
-        self.ui_layout(|host| host.query(&view, &ctx, &columns, q)).transpose()
+        self.ui.with_layout(|host| host.query(&view, &ctx, &columns, q)).transpose()
     }
 }
 
@@ -441,7 +438,7 @@ mod tests {
         let narrow = BufferView::new(&text);
         assert_eq!((narrow.bounds(), narrow.newline_before(11, 0), narrow.newline_after(24, full.len())), (6..26, None, None));
         assert_eq!(read_str(&narrow, 0..full.len()), &full[6..26]);
-        let raw_text = Text::from_piece(romacs_store::Piece::from_raw(vec![0x80, b'\n', 0xFF, b'x'], true));
+        let raw_text = Text::from_piece(&romacs_store::Piece::from_raw(vec![0x80, b'\n', 0xFF, b'x'], true));
         let raw_view = BufferView::new(&raw_text);
         assert_eq!((raw_view.newline_after(0, raw_text.len_bytes()), raw_view.newline_before(raw_text.len_bytes(), 0)), (Some(2), Some(2)));
         let mut raw_out = Vec::new();

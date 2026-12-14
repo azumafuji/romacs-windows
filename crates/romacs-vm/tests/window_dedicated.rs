@@ -3,11 +3,12 @@
 //! each. (Batch GNU cannot restore a window configuration inside the
 //! oracle's condition-case, so configurations are not compared here.)
 use romacs_vm::Vm;
+include!("support/eval.rs");
 
 /// One expression per line.
-const CASES: &str = r###"
+const CASES: &str = r#"
 (let ((w (selected-window)) (a (get-buffer-create "da")) (b (get-buffer-create "db"))) (set-window-buffer w a) (list (window-dedicated-p) (set-window-dedicated-p nil 'soft) (window-dedicated-p w) (progn (set-window-buffer w b) (window-dedicated-p w)) (set-window-dedicated-p w t) (condition-case e (set-window-buffer w a) (error e)) (eq (window-buffer w) b) (set-window-buffer w b) (window-dedicated-p w) (progn (set-window-dedicated-p w nil) (set-window-buffer w a) (window-dedicated-p w)) (condition-case e (set-window-dedicated-p 1 t) (error e)) (condition-case e (window-dedicated-p 'x) (error e))))
-"###;
+"#;
 
 #[test]
 fn window_dedication_matches_pinned_gnu() {
@@ -21,7 +22,7 @@ fn window_dedication_matches_pinned_gnu() {
         let expected = String::from_utf8(output.stdout).unwrap();
         let mut vm = Vm::new();
         vm.install_lisp_prelude().unwrap();
-        let actual = vm.eval_source(&source).and_then(|v| v.display());
+        let actual = eval_display(&mut vm, &source);
         if actual.as_deref() != Ok(expected.as_str()) {
             let text = |codes: &str| codes.trim_matches(|c| c == '(' || c == ')').split_whitespace()
                 .filter_map(|n| n.parse::<u32>().ok().and_then(char::from_u32)).collect::<String>();

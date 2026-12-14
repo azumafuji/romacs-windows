@@ -1,14 +1,14 @@
-//! The digests of fns.c `secure-hash': MD5, SHA-1 and SHA-2 from their
+//! The digests of fns.c `secure-hash`: MD5, SHA-1 and SHA-2 from their
 //! crates, and SHA-3 (FIPS 202) over Keccak-f[1600] here, as gnulib's
 //! sha3.c computes it.
 
 const RC: [u64; 24] = [
-    0x0000000000000001, 0x0000000000008082, 0x800000000000808a, 0x8000000080008000,
-    0x000000000000808b, 0x0000000080000001, 0x8000000080008081, 0x8000000000008009,
-    0x000000000000008a, 0x0000000000000088, 0x0000000080008009, 0x000000008000000a,
-    0x000000008000808b, 0x800000000000008b, 0x8000000000008089, 0x8000000000008003,
-    0x8000000000008002, 0x8000000000000080, 0x000000000000800a, 0x800000008000000a,
-    0x8000000080008081, 0x8000000000008080, 0x0000000080000001, 0x8000000080008008,
+    0x0000_0000_0000_0001, 0x0000_0000_0000_8082, 0x8000_0000_0000_808a, 0x8000_0000_8000_8000,
+    0x0000_0000_0000_808b, 0x0000_0000_8000_0001, 0x8000_0000_8000_8081, 0x8000_0000_0000_8009,
+    0x0000_0000_0000_008a, 0x0000_0000_0000_0088, 0x0000_0000_8000_8009, 0x0000_0000_8000_000a,
+    0x0000_0000_8000_808b, 0x8000_0000_0000_008b, 0x8000_0000_0000_8089, 0x8000_0000_0000_8003,
+    0x8000_0000_0000_8002, 0x8000_0000_0000_0080, 0x0000_0000_0000_800a, 0x8000_0000_8000_000a,
+    0x8000_0000_8000_8081, 0x8000_0000_0000_8080, 0x0000_0000_8000_0001, 0x8000_0000_8000_8008,
 ];
 /// The rho rotations along the pi lane order.
 const RHO: [u32; 24] = [1, 3, 6, 10, 15, 21, 28, 36, 45, 55, 2, 14, 27, 41, 56, 8, 25, 43, 62, 18, 39, 61, 20, 44];
@@ -126,16 +126,11 @@ pub(crate) fn hmac(algorithm: &str, key: &[u8], message: &[u8]) -> Option<Vec<u8
     })
 }
 
-/// The digest of BYTES under ALGORITHM, a `secure-hash-algorithms' name.
-pub(crate) fn digest(algorithm: &str, bytes: &[u8]) -> Option<Vec<u8>> {
-    digest_until(algorithm, bytes, &|| false).map(|digest| digest.expect("never stopped"))
-}
-
 /// Bytes hashed between two looks at a stop: a millisecond or two.
 const CHUNK: usize = 1 << 20;
 
-/// `digest`, hashed a chunk at a time with STOP asked between chunks (a
-/// quit probe): None for no such algorithm.
+/// Hash BYTES in chunks, checking STOP for quit between chunks.
+/// Return None for an unknown `secure-hash-algorithms` name.
 pub(crate) fn digest_until(algorithm: &str, bytes: &[u8], stop: &dyn Fn() -> bool) -> Option<Result<Vec<u8>, crate::quit::Stopped>> {
     fn chunked<D: sha2::Digest>(bytes: &[u8], stop: &dyn Fn() -> bool) -> Result<Vec<u8>, crate::quit::Stopped> {
         let mut digest = D::new();
@@ -162,7 +157,15 @@ pub(crate) fn digest_until(algorithm: &str, bytes: &[u8], stop: &dyn Fn() -> boo
 
 /// BYTES in lower-case hex, two digits a byte.
 pub(crate) fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
+    data_encoding::HEXLOWER.encode(bytes)
+}
+
+/// Read exactly 32 hexadecimal bytes. World keys accept either case.
+pub(crate) fn parse_sha256(text: &[u8]) -> Option<[u8; 32]> {
+    if text.len() != 64 { return None; }
+    let mut digest = [0; 32];
+    data_encoding::HEXLOWER_PERMISSIVE.decode_mut(text, &mut digest).ok()?;
+    Some(digest)
 }
 
 pub(crate) fn sha256(bytes: &[u8]) -> [u8; 32] {

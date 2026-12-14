@@ -6,7 +6,7 @@ import argparse
 import json
 from pathlib import Path
 import subprocess
-from bench import DEBUG_BINARY, gnu, read_form
+from bench import DEBUG_BINARY, gnu, gnu_version, read_form
 
 CASES = {
     "lexical-binding": ["lexical-binding", "'lexical-binding"],
@@ -53,14 +53,19 @@ CASES = {
 }
 
 
+def signalled(result, expected):
+    """The VM prints a Lisp condition, including its arguments."""
+    condition = result.stderr.strip()
+    return (result.returncode == 1 and not result.stdout
+            and condition.startswith(f"romacs-vm: ({expected} ".encode()) and condition.endswith(b")"))
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--binary", default=DEBUG_BINARY)
     parser.add_argument("--evidence", help="also write the cases to this JSON file")
     args = parser.parse_args()
-    version = subprocess.check_output([gnu(), "-Q", "--batch", "--eval", "(princ emacs-version)"], text=True)
-    if version != "32.0.50":
-        raise RuntimeError(f"GNU 32.0.50 required, got {version}")
+    version = gnu_version()
     rows = []
     for form, sources in CASES.items():
         for source in sources:
@@ -75,10 +80,7 @@ def main():
             if kind == "value":
                 passed = result.returncode == 0 and got == expected
             else:
-                # The VM prints a Lisp condition, including its arguments.
-                condition = result.stderr.strip()
-                passed = (kind == "error" and result.returncode == 1 and not result.stdout
-                          and condition.startswith(f"vm2: ({expected} ".encode()) and condition.endswith(b")"))
+                passed = kind == "error" and signalled(result, expected)
             rows.append(dict(form=form, source=source, transport=json.loads(data), expected=expected, kind=kind,
                 actual=got, error=result.stderr.decode(), passed=passed,
                 ir_ok=ir.returncode == 0, ir=ir.stdout.decode()))

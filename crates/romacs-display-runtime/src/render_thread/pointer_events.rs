@@ -1,5 +1,6 @@
 //! Pointer, wheel, and hover handling for winit window events.
 
+use romacs_display_protocol::px;
 use super::RenderApp;
 use super::frame_windows::GuiFrameWindowState;
 use super::surface_pointer::LispHit;
@@ -83,8 +84,9 @@ impl ModelWheel {
             .map_or(0.0, |r| r.notches);
         let total = (carried + step).clamp(-MODEL_WHEEL_MAX_NOTCHES, MODEL_WHEEL_MAX_NOTCHES);
         // Whole notches toward zero; the fraction waits for the next event.
-        let whole = total.trunc();
-        let left = total - whole;
+        #[expect(clippy::cast_possible_truncation, reason = "wheel input is capped at ±10 and carries the fraction forward")]
+        let whole = total as i32;
+        let left = total - f64::from(whole);
         if left != 0.0 && !matches!(phase, TouchPhase::Ended | TouchPhase::Cancelled) {
             self.remainder = Some(WheelRemainder {
                 device,
@@ -93,7 +95,7 @@ impl ModelWheel {
                 at: now,
             });
         }
-        whole as i32
+        whole
     }
 
     /// The wheel left the models: nothing carries into a later gesture.
@@ -442,12 +444,12 @@ impl RenderApp {
         let pointer_frame = self.frame_windows.event_frame_for_winit(window_id);
         let Some(window_state) = self.frame_windows.get_by_winit_mut(window_id) else { return };
         let scale = window_state.scale_factor();
-        let (lx, ly) = ((position.x / scale) as f32, (position.y / scale) as f32);
+        let (lx, ly) = (px::narrow(position.x / scale), px::narrow(position.y / scale));
         window_state.render.set_mouse_pos((lx, ly));
         window_state.set_mouse_hidden_for_typing(false);
         let frame_id = window_state.render.emacs_frame_id;
         if let Some(frame) = pointer_frame {
-            self.comms.tell(crate::thread_comm::Fact::PointerOver { frame, at: Some((lx as i32, ly as i32)) });
+            self.comms.tell(crate::thread_comm::Fact::PointerOver { frame, at: Some((px::position(lx), px::position(ly))) });
         }
         let Some(at) = self.pointer_at(window_id, self.motion_wants_hit()) else { return };
         // A model orbit owns the motion of its capture: it is not

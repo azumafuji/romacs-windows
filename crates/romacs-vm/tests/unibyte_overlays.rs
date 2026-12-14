@@ -2,9 +2,10 @@
 //! moving and deleting them, the queries, edits, `get-char-property',
 //! and `set-buffer-multibyte' either way.
 use romacs_vm::Vm;
+include!("support/eval.rs");
 
 /// One expression per line; each runs in a unibyte buffer of raw bytes.
-const CASES: &str = r###"
+const CASES: &str = r#"
 (let ((o (make-overlay 2 4))) (list (overlay-start o) (overlay-end o) (eq (overlay-buffer o) (current-buffer))))
 (let ((o (make-overlay 2 4))) (overlay-put o 'x 1) (list (length (overlays-at 2)) (length (overlays-at 4)) (length (overlays-in 1 8)) (next-overlay-change 1) (previous-overlay-change 8) (get-char-property 2 'x) (get-char-property 4 'x) (get-pos-property 3 'x)))
 (let ((o (make-overlay 2 4))) (goto-char 3) (insert "z") (list (overlay-start o) (overlay-end o)))
@@ -51,7 +52,7 @@ const CASES: &str = r###"
 (let ((o (make-overlay 3 3))) (replace-region-contents 2 4 "y" 0) (list (overlay-start o) (overlay-end o)))
 (let ((o (make-overlay 1 2))) (replace-region-contents 2 4 (unibyte-string 255 254 253) 0) (list (overlay-start o) (overlay-end o) (buffer-size)))
 (progn (dotimes (i 3) (make-overlay (1+ i) (+ i 3))) (mapcar (lambda (o) (overlay-start o)) (sort (overlays-in 1 8) (lambda (a b) (< (overlay-start a) (overlay-start b))))))
-"###;
+"#;
 const SETUP: &str = "(with-temp-buffer (set-buffer-multibyte nil) (insert (unibyte-string 65 195 169 10 66 255 67)) ";
 
 #[test]
@@ -66,7 +67,7 @@ fn overlays_in_a_unibyte_buffer_match_pinned_gnu() {
         let expected = String::from_utf8(output.stdout).unwrap();
         let mut vm = Vm::new();
         vm.install_lisp_prelude().unwrap();
-        let actual = vm.eval_source(&source).and_then(|v| v.display());
+        let actual = eval_display(&mut vm, &source);
         // `display' prints a string with its quotes, `princ' without.
         if actual.as_deref().map(|a| a.trim_matches('"')) != Ok(expected.as_str()) {
             failures.push(format!("{expression}\n  GNU    {expected}\n  Romacs {actual:?}"));

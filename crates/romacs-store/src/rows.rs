@@ -9,7 +9,7 @@
 //! ends are left-biased anchors: nothing but the item's own edits inserts
 //! at them.
 
-use crate::anchors::{AnchorId, Bias};
+use crate::anchors::{AnchorId, Bias, ROW_ORIGIN};
 use crate::buffer::{Buffer, Error, Place};
 use crate::ops::{Change, Insert, Op};
 use crate::props::{Key, PropSet, Typed, Value};
@@ -127,9 +127,6 @@ pub fn follow<V: Value>(text: &Buffer<V>, from: u64, pos: usize) -> Option<usize
 
 /// A hole's line.
 const HOLE: &str = "\u{22ef}\n";
-
-/// The anchor maker named items use, apart from markers' and parked places'.
-const ROWS: u32 = u32::MAX - 1;
 
 /// TEXT's RUNS, clipped to it, then the rest plain and EXTRA plain bytes.
 fn runs_over<V>(text: &str, runs: &[(usize, PropSet<V>)], extra: usize) -> Vec<(usize, PropSet<V>)>
@@ -328,7 +325,7 @@ impl<V: Value> Rows<V> {
 
     fn anchor(&mut self, pos: usize) -> Result<AnchorId, Error> {
         let id = AnchorId {
-            origin: ROWS,
+            origin: ROW_ORIGIN,
             serial: self.serial,
         };
         self.serial = self.serial.wrapping_add(1);

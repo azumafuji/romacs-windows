@@ -1,19 +1,15 @@
-//! The UI a host attaches to a VM: its hosts, held on the host's thread
-//! and never in the `Vm`, so a `Vm` stays `Send` while the hosts (trait
-//! objects, callbacks) never cross threads (lanes/s2-send S8-DESIGN).
+//! The VM owns its input state and display settings. Attached hosts stay
+//! on their thread so callbacks can use thread-local types.
 //!
-//! A host's thread keeps one entry per VM in [`UIS`], under a key the VM
-//! takes at its first attach ([`UiKey`]). The VM keeps only the key: a VM
-//! on another thread, or a second VM on this one, finds no entry and runs
-//! headless, as batch does. A setter given `None`, dropping its host, is a
-//! detach: the last one removes the entry and the key. A key is at rest
-//! (`world_quiescent` requires none), so a restored VM never names another
-//! VM's entry.
+//! The first attachment gives the VM a key into this thread's host map.
+//! The last detach removes the entry. Only a detached VM can be saved
+//! in a world or moved to another thread.
 use crate::Vm;
 use crate::display_host::{Display, DisplayHost};
 use crate::host_input::{HostInput, HostWait};
 use crate::layout_host::LayoutHost;
-use crate::session_host::SessionHost;
+use crate::browser_host::{Browser, BrowserHost};
+use romacs_display_protocol::VisualConfig;
 use crate::terminal::TerminalHost;
 use std::cell::RefCell;
 use rustc_hash::{FxBuildHasher, FxHashMap};
@@ -22,21 +18,21 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 /// The hosts a VM's UI owner attached. Not `Send`, by its contents.
 #[derive(Default)]
-pub(crate) struct Ui {
+pub(crate) struct Attached {
     pub(crate) layout_host: Option<Box<dyn LayoutHost>>,
     pub(crate) session_host: Option<SessionHost>,
     /// The window system, closed until the session opens it.
     pub(crate) display: Option<Display>,
     pub(crate) terminal_host: Option<Box<dyn TerminalHost>>,
     /// The browser service (`browser_host.rs`).
-    pub(crate) browser: Option<crate::browser_host::Browser>,
-    /// The embedder's keyboard while one is attached (host_input.rs).
+    pub(crate) browser: Option<Browser>,
+    /// The embedder's keyboard while one is attached (`host_input.rs`).
     pub(crate) host_input: Option<Box<dyn HostInput>>,
     /// A host wait in progress, its host moved out of `host_input`.
     pub(crate) host_wait: Option<HostWait>,
 }
 
-impl Ui {
+impl Attached {
     /// Whether no host is attached.
     fn is_empty(&self) -> bool {
         self.layout_host.is_none() && self.session_host.is_none() && self.display.is_none() && self.terminal_host.is_none()
@@ -46,11 +42,11 @@ impl Ui {
 }
 
 /// An entry, shared between the thread's map and a borrow in progress: for a
-/// host call (`Vm::ui`) the map's borrow ends before the entry's starts, so a
+/// host call (`Ui::with`) the map's borrow ends before the entry's starts, so a
 /// host that runs Lisp in another VM reaches that VM's entry, never this
-/// one's borrow. A read that runs no host code (`Vm::ui_ref`) holds both.
+/// one's borrow. A read that runs no host code (`Ui::read`) holds both.
 // CELL(Plain): hosts, no Lisp value.
-type UiEntry = Rc<RefCell<Ui>>;
+type UiEntry = Rc<RefCell<Attached>>;
 
 thread_local! {
     /// This thread's UIs, by VM key: read on every host query, so hashed
@@ -65,7 +61,7 @@ static NEXT_KEY: AtomicU64 = AtomicU64::new(1);
 /// entry and its hosts when dropped on that thread; elsewhere the entry
 /// goes with its thread.
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) struct UiKey(u64);
+struct UiKey(u64);
 
 impl UiKey {
     fn new() -> Self {
@@ -82,27 +78,71 @@ impl Drop for UiKey {
     }
 }
 
-/// `Send`, as a `Vm` moving to another thread needs its UI key to be.
-const _: fn() = || { fn send<T: Send>() {} send::<UiKey>(); };
+/// No thread-local host travels with the VM.
+const _: fn() = || { fn send<T: Send>() {} send::<Ui>(); };
 
-impl Vm {
+/// State available even before the embedder attaches any hosts.
+#[derive(Default)]
+pub(crate) struct Ui {
+    key: Option<UiKey>,
+    pub(crate) visual: Box<VisualConfig>,
+    /// A key preceded by a `switch-frame` event and the frame it came from.
+    pub(crate) deferred_key: Option<(crate::HostEvent, u64)>,
+    /// When the command loop began waiting idle for a key, while it does.
+    pub(crate) idle_since: Option<std::time::Instant>,
+}
+
+impl Ui {
+    pub(crate) fn detached(&self) -> bool { self.key.is_none() }
+
+    pub(crate) fn has_layout(&self) -> bool {
+        self.read(|ui| ui.layout_host.is_some()).unwrap_or(false)
+    }
+
+    /// GNU's `FRAME_WINDOW_P` on this display.
+    pub(crate) fn window_system_open(&self) -> bool {
+        self.read(|ui| ui.display.as_ref().is_some_and(|display| display.open)).unwrap_or(false)
+    }
+
+    /// Publish the requested effects as the first frame opens.
+    pub(crate) fn open_display(&mut self) -> bool {
+        self.configured_display(|display, visual| {
+            display.open = true;
+            if *visual != VisualConfig::default() { display.host.set_visual_config(visual); }
+        }).is_some()
+    }
+
+    pub(crate) fn set_visual(&mut self, next: VisualConfig) {
+        if *self.visual == next { return; }
+        *self.visual = next;
+        self.configured_display(|display, visual| {
+            if display.open { display.host.set_visual_config(visual); }
+        });
+    }
+
+    fn configured_display<R>(&mut self, f: impl FnOnce(&mut Display, &VisualConfig) -> R) -> Option<R> {
+        let entry = self.entry()?;
+        let mut hosts = entry.borrow_mut();
+        hosts.display.as_mut().map(|display| f(display, &self.visual))
+    }
+
     /// This VM's entry on this thread, if it has one.
-    fn ui_lookup(&self) -> Option<UiEntry> {
-        let key = self.ui_key.as_ref()?.0;
+    fn lookup(&self) -> Option<UiEntry> {
+        let key = self.key.as_ref()?.0;
         UIS.with(|uis| uis.borrow().get(&key).cloned())
     }
 
-    /// `ui_lookup` for a host's use: a key with no entry here is a VM that
+    /// `lookup` for a host's use: a key with no entry here is a VM that
     /// moved with its hosts attached.
-    fn ui_entry(&self) -> Option<UiEntry> {
-        let entry = self.ui_lookup();
-        debug_assert!(entry.is_some() || self.ui_key.is_none(), "a VM with hosts attached moved to another thread: detach them first");
+    fn entry(&self) -> Option<UiEntry> {
+        let entry = self.lookup();
+        debug_assert!(entry.is_some() || self.key.is_none(), "a VM with hosts attached moved to another thread: detach them first");
         entry
     }
 
     /// F on this VM's UI, None when it has none here. F has no `Vm`.
-    pub(crate) fn ui<R>(&mut self, f: impl FnOnce(&mut Ui) -> R) -> Option<R> {
-        let entry = self.ui_entry()?;
+    pub(crate) fn with<R>(&mut self, f: impl FnOnce(&mut Attached) -> R) -> Option<R> {
+        let entry = self.entry()?;
         let mut ui = entry.borrow_mut();
         Some(f(&mut ui))
     }
@@ -110,16 +150,16 @@ impl Vm {
     /// Run a pure read-only layout host call without requiring `&mut Vm`, so
     /// callers can borrow `TextBody` and `FaceTable` directly into `TextView`
     /// and `WindowCtx`. Layout hosts run no Lisp and never reenter the VM.
-    pub(crate) fn ui_layout<R>(&self, f: impl FnOnce(&mut dyn LayoutHost) -> R) -> Option<R> {
-        let entry = self.ui_entry()?;
+    pub(crate) fn with_layout<R>(&self, f: impl FnOnce(&mut dyn LayoutHost) -> R) -> Option<R> {
+        let entry = self.entry()?;
         let mut ui = entry.borrow_mut();
         ui.layout_host.as_mut().map(|host| f(&mut **host))
     }
 
     /// F on this VM's UI for a read that runs no host code: read in place,
     /// under the map's borrow, as F reaches no other VM.
-    pub(crate) fn ui_ref<R>(&self, f: impl FnOnce(&Ui) -> R) -> Option<R> {
-        let key = self.ui_key.as_ref()?.0;
+    pub(crate) fn read<R>(&self, f: impl FnOnce(&Attached) -> R) -> Option<R> {
+        let key = self.key.as_ref()?.0;
         UIS.with(|uis| {
             let uis = uis.borrow();
             let entry = uis.get(&key);
@@ -129,23 +169,23 @@ impl Vm {
     }
 
     /// This VM's entry, entered on this thread at its first attach.
-    fn ui_attach(&mut self) -> UiEntry {
-        if let Some(entry) = self.ui_entry() {
+    fn attach(&mut self) -> UiEntry {
+        if let Some(entry) = self.entry() {
             return entry;
         }
         let key = UiKey::new();
         let entry = UiEntry::default();
         UIS.with(|uis| uis.borrow_mut().insert(key.0, entry.clone()));
-        self.ui_key = Some(key);
+        self.key = Some(key);
         entry
     }
 
     /// After a detach: the entry and the key go once no host is attached,
     /// and a key with no entry on this thread (a VM moved with its hosts)
     /// goes too.
-    pub(crate) fn ui_settle(&mut self) {
-        if self.ui_lookup().is_none_or(|entry| entry.borrow().is_empty()) {
-            self.ui_key = None;
+    fn settle(&mut self) {
+        if self.lookup().is_none_or(|entry| entry.borrow().is_empty()) {
+            self.key = None;
         }
     }
 
@@ -153,48 +193,117 @@ impl Vm {
     /// for a host and settling it for none; the host replaced drops after
     /// the entry's borrow ends and the UI has settled, so a host whose drop
     /// panics leaves no empty entry behind.
-    pub(crate) fn ui_set<T>(&mut self, host: Option<T>, slot: impl FnOnce(&mut Ui) -> &mut Option<T>) {
+    pub(crate) fn set<T>(&mut self, host: Option<T>, slot: impl FnOnce(&mut Attached) -> &mut Option<T>) {
         let old = match host {
-            Some(host) => slot(&mut self.ui_attach().borrow_mut()).replace(host),
-            None => self.ui_lookup().and_then(|entry| slot(&mut entry.borrow_mut()).take()),
+            Some(host) => slot(&mut self.attach().borrow_mut()).replace(host),
+            None => self.lookup().and_then(|entry| slot(&mut entry.borrow_mut()).take()),
         };
-        self.ui_settle();
+        self.settle();
         drop(old);
     }
 
     /// F on the open display's host, None while the frame is on the
     /// initial terminal.
-    pub(crate) fn with_window_system_host<R>(&mut self, f: impl FnOnce(&mut (dyn DisplayHost + 'static)) -> R) -> Option<R> {
-        self.ui(|ui| ui.display.as_mut().filter(|display| display.open).map(|display| f(display.host.as_mut()))).flatten()
+    pub(crate) fn with_window_system<R>(&mut self, f: impl FnOnce(&mut (dyn DisplayHost + 'static)) -> R) -> Option<R> {
+        self.with_display(|display| display.open.then(|| f(display.host.as_mut()))).flatten()
     }
 
     /// F on the attached display, open or not.
     pub(crate) fn with_display<R>(&mut self, f: impl FnOnce(&mut Display) -> R) -> Option<R> {
-        self.ui(|ui| ui.display.as_mut().map(f)).flatten()
+        self.configured_display(|display, _| f(display))
     }
 
     /// F on the attached keyboard, None with none (or during a host wait,
     /// which holds it).
-    pub(crate) fn with_host_input<R>(&mut self, f: impl FnOnce(&mut (dyn HostInput + 'static)) -> R) -> Option<R> {
-        self.ui(|ui| ui.host_input.as_mut().map(|host| f(host.as_mut()))).flatten()
+    pub(crate) fn with_input<R>(&mut self, f: impl FnOnce(&mut (dyn HostInput + 'static)) -> R) -> Option<R> {
+        self.with(|ui| ui.host_input.as_mut().map(|host| f(host.as_mut()))).flatten()
+    }
+
+    /// A key deferred by `switch-frame` precedes any more host input.
+    pub(crate) fn input_pending(&mut self) -> bool {
+        self.deferred_key.is_some() || self.with_input(HostInput::input_pending).unwrap_or(false)
+    }
+
+    pub(crate) fn top_level_frames(&mut self) -> bool {
+        self.with_input(HostInput::top_level_frames).unwrap_or(false)
     }
 
     /// Whether a keyboard is attached and not in a host wait.
-    pub(crate) fn has_host_input(&self) -> bool {
-        self.ui_ref(|ui| ui.host_input.is_some()).unwrap_or(false)
+    pub(crate) fn has_keyboard(&self) -> bool {
+        self.read(|ui| ui.host_input.is_some()).unwrap_or(false)
     }
 
     /// F on the terminal service, or the error a terminal command gives
     /// without one.
-    pub(crate) fn with_terminal_host<R>(&mut self, f: impl FnOnce(&mut (dyn TerminalHost + 'static)) -> R) -> Result<R, String> {
-        self.ui(|ui| ui.terminal_host.as_mut().map(|host| f(host.as_mut()))).flatten().ok_or_else(|| "No terminal host attached".into())
+    pub(crate) fn with_terminal<R>(&mut self, f: impl FnOnce(&mut (dyn TerminalHost + 'static)) -> R) -> Result<R, String> {
+        self.with(|ui| ui.terminal_host.as_mut().map(|host| f(host.as_mut()))).flatten().ok_or_else(|| "No terminal host attached".into())
+    }
+
+    /// F on the browser service, or the error a browser call gives without one.
+    pub(crate) fn with_browser<R>(&mut self, f: impl FnOnce(&mut (dyn BrowserHost + 'static)) -> R) -> Result<R, String> {
+        self.with(|ui| ui.browser.as_mut().map(|browser| f(browser.host.as_mut()))).flatten()
+            .ok_or_else(|| "No browser service in this session".into())
+    }
+}
+
+/// Ends the session with an exit code; never returns.
+pub type SessionHost = Box<dyn FnMut(i32) -> std::convert::Infallible>;
+
+impl Vm {
+    /// Attach (Some) or detach (None) the session's end.
+    pub fn set_session_host(&mut self, host: Option<SessionHost>) {
+        self.ui.set(host, |ui| &mut ui.session_host);
+    }
+
+    /// Attach the browser service (None detaches it).
+    pub fn set_browser_host(&mut self, host: Option<Box<dyn BrowserHost>>) {
+        let browser = host.map(|host| {
+            let mut host = Box::new(crate::host_calls::Counted(host)) as Box<dyn BrowserHost>;
+            Browser { pending: host.pending_flag(), host }
+        });
+        self.ui.set(browser, |ui| &mut ui.browser);
+    }
+
+    /// Whether page events wait for `romacs--browser-dispatch`: one load.
+    pub fn browser_events_pending(&self) -> bool {
+        self.ui.read(|ui| ui.browser.as_ref().is_some_and(|browser| browser.pending.load(Ordering::Acquire))).unwrap_or(false)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{DisplayHost, HostInput, LayoutHost, UIS, VisualConfig, Vm};
+    use crate::{FaceFont, FontEntity, FontQuery, OpenedFont};
     use romacs_layout_input::{FrameSnapshot, MeasureInput, Measured, WindowEnd};
+
+    // CELL(Plain): settings received by the display during the test.
+    struct Effects(std::rc::Rc<std::cell::RefCell<Vec<VisualConfig>>>);
+
+    impl DisplayHost for Effects {
+        fn window_system(&self) -> &'static str { "pgtk" }
+        fn display_name(&self) -> String { String::new() }
+        fn list_fonts(&mut self, _: &FontQuery) -> Vec<FontEntity> { vec![] }
+        fn font_families(&mut self) -> Vec<String> { vec![] }
+        fn open_font(&mut self, _: &FontEntity, _: i64) -> Option<OpenedFont> { None }
+        fn char_font(&mut self, _: &FaceFont, _: char) -> Option<(OpenedFont, u32)> { None }
+        fn set_visual_config(&mut self, config: &VisualConfig) { self.0.borrow_mut().push(config.clone()); }
+    }
+
+    #[test]
+    fn opening_the_display_publishes_pending_effects_and_only_changes_follow() {
+        let mut vm = Vm::new();
+        let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let mut requested = VisualConfig::default();
+        requested.motion.reduced = !requested.motion.reduced;
+        vm.ui.set_visual(requested.clone());
+        assert!(!vm.open_display());
+        vm.set_display_host(Some(Box::new(Effects(seen.clone()))));
+        assert!(seen.borrow().is_empty());
+        assert!(vm.open_display());
+        vm.ui.set_visual(requested.clone());
+        vm.ui.set_visual(VisualConfig::default());
+        assert_eq!(*seen.borrow(), [requested, VisualConfig::default()]);
+    }
 
     struct NoLayout;
     impl LayoutHost for NoLayout {
@@ -218,15 +327,15 @@ mod tests {
     fn a_host_attaches_on_its_thread_and_detaching_the_last_drops_the_entry() {
         let mut vm = Vm::new();
         let before = entries();
-        assert!(vm.ui_key.is_none());
+        assert!(vm.ui.detached());
         vm.set_layout_host(Some(Box::new(NoLayout)));
-        assert!(vm.has_layout_host() && vm.ui_key.is_some());
+        assert!(vm.ui.has_layout() && !vm.ui.detached());
         assert_eq!(entries(), before + 1);
         vm.set_session_host(Some(Box::new(|_| -> std::convert::Infallible { unreachable!("not ended") })));
         vm.set_layout_host(None);
-        assert!(!vm.has_layout_host() && vm.ui_key.is_some(), "the session host keeps the entry");
+        assert!(!vm.ui.has_layout() && !vm.ui.detached(), "the session host keeps the entry");
         vm.set_session_host(None);
-        assert!(vm.ui_key.is_none(), "the last detach removes the key");
+        assert!(vm.ui.detached(), "the last detach removes the key");
         assert_eq!(entries(), before);
     }
 
@@ -236,24 +345,39 @@ mod tests {
         a.set_layout_host(Some(Box::new(NoLayout)));
         b.set_layout_host(Some(Box::new(NoLayout)));
         b.set_layout_host(None);
-        assert!(a.has_layout_host(), "B's detach leaves A's host");
-        assert!(!b.has_layout_host() && b.ui_key.is_none());
-        assert!(!c.has_layout_host() && c.ui_key.is_none());
+        assert!(a.ui.has_layout(), "B's detach leaves A's host");
+        assert!(!b.ui.has_layout() && b.ui.detached());
+        assert!(!c.ui.has_layout() && c.ui.detached());
     }
 
     #[test]
     fn a_keyboard_is_a_host_of_the_ui() {
         let (mut a, mut b) = (Vm::new(), Vm::new());
         a.set_host_input(Some(Box::new(NoKeys)));
-        assert!(a.has_host_input() && a.ui_key.is_some());
-        assert_eq!(a.with_host_input(|host| host.input_pending()), Some(false));
-        assert!(!b.has_host_input() && b.with_host_input(|host| host.input_pending()).is_none(), "B has no keyboard of A's");
+        assert!(a.ui.has_keyboard() && !a.ui.detached());
+        assert_eq!(a.ui.with_input(super::super::host_input::HostInput::input_pending), Some(false));
+        assert!(!b.ui.has_keyboard() && b.ui.with_input(super::super::host_input::HostInput::input_pending).is_none(), "B has no keyboard of A's");
         a.set_layout_host(Some(Box::new(NoLayout)));
         a.set_host_input(None);
-        assert!(!a.has_host_input() && a.ui_key.is_some(), "the layout host keeps the entry");
+        assert!(!a.ui.has_keyboard() && !a.ui.detached(), "the layout host keeps the entry");
         a.set_layout_host(None);
-        assert!(a.ui_key.is_none(), "the last detach removes the key");
+        assert!(a.ui.detached(), "the last detach removes the key");
         b.set_host_input(None);
+    }
+
+    #[test]
+    fn a_host_callback_can_attach_and_detach_a_second_vm() {
+        let (mut owner, mut peer) = (Vm::new(), Vm::new());
+        owner.set_host_input(Some(Box::new(NoKeys)));
+        let before = entries();
+        let result = owner.ui.with_input(|_| {
+            peer.set_layout_host(Some(Box::new(NoLayout)));
+            assert_eq!(entries(), before + 1);
+            peer.set_layout_host(None);
+        });
+        assert_eq!(result, Some(()));
+        assert_eq!(entries(), before);
+        assert!(owner.ui.has_keyboard());
     }
 
     #[test]
@@ -270,10 +394,10 @@ mod tests {
     fn a_host_taken_out_and_put_back_keeps_the_key() {
         let mut vm = Vm::new();
         vm.set_layout_host(Some(Box::new(NoLayout)));
-        let host = vm.ui(|ui| ui.layout_host.take()).flatten();
-        assert!(host.is_some() && vm.ui_key.is_some(), "a loan is no detach");
-        vm.ui(|ui| ui.layout_host = host);
-        assert!(vm.has_layout_host());
+        let host = vm.ui.with(|ui| ui.layout_host.take()).flatten();
+        assert!(host.is_some() && !vm.ui.detached(), "a loan is no detach");
+        vm.ui.with(|ui| ui.layout_host = host);
+        assert!(vm.ui.has_layout());
     }
 
     #[test]

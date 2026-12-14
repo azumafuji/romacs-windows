@@ -1,6 +1,6 @@
 //! Primitive requests, continuation activations and their resumption.
 use super::{
-    CF_NATIVE, CF_SPREAD, Continue, Control, ControlKind, Eng, Engine, Escape, Frame, Inst,
+    CF_NATIVE, CF_SPREAD, Continue, Control, ControlKind, Eng, Engine, Escape, Inst,
     NO_MARK, Pc, Primitive, SignalHandler, Slow, Value, WINDOW, audited, continue_at, depth_room,
     fail, lend, orchestrate, prim, release_control, release_requests,
 };
@@ -47,8 +47,8 @@ pub(super) const K_PRIM: usize = 5;
 pub(super) const K_SAVED: usize = 6;
 // Never an entry-cache index: K_CODE calls do not use the site caches.
 pub(super) static K_CODE: [Inst; 6] = [Inst::k(t2_call, 0), Inst::k(t2_resume, 1), Inst::k(audited::t_return, 2), Inst::k(t2_resume, 3), Inst::k(t2_resume, 4), Inst::k(t2_resume, 5)];
-/// GNU counts one level for `eval' and one for its form's `eval_sub',
-/// whose function call adds none; here `eval''s continuation activation and
+/// GNU counts one level for `eval` and one for its form's `eval_sub`,
+/// whose function call adds none; here `eval`'s continuation activation and
 /// its request closure each hold a frame, and the callee a third. So while a
 /// non-counting activation is live its engine counts one level
 /// fewer: COUNTS false as it is pushed, true as its last continuation is done.
@@ -88,12 +88,9 @@ enum Landing {
     Thrown,
     Unwound,
 }
-pub(super) fn k_count(v: Value) -> usize {
-    v.integer_value().expect("continuation count register") as usize
-}
 /// Registers used by a continuation activation with these count registers.
 pub(super) fn k_width(saved_n: Value, args_n: Value) -> usize {
-    K_SAVED + k_count(saved_n) + k_count(args_n)
+    K_SAVED + saved_n.saved_index() + args_n.saved_index()
 }
 
 /// Act on a Step produced at `pc`: a call site, or `K_CODE[1]` when a
@@ -194,7 +191,7 @@ impl Caller<'_> {
 
     /// Install handlers only after the body has its continuation frame.
     fn handle(self, e: &mut Engine<'_>, body: Value, handlers: Vec<(Value, Value)>) -> bool {
-        if !self.call(e, body, Vec::new(), handler_bind_return, Vec::new()) {
+        if !self.call(e, body, Vec::new(), prim::prims::RETURNED, Vec::new()) {
             return false;
         }
         let mark = e.vm.mutator.signal_handlers.len();
@@ -234,28 +231,17 @@ fn reserve_activation(e: &mut Engine<'_>, pc: Pc<'_>, bound: usize, width: usize
         return None;
     }
     if !resuming {
-        e.vm.mutator_rest.frames.push(Frame {
-            pc: pc.get().wrapping_add(1) as usize,
-            regs: e.regs as usize,
-            dest: pc.a() as u32,
-            function: e.function as u32,
-            dynamic: e.dynamic as u32,
-            entry_dynamic: (e.vm.mutator.dynamic.len() - bound) as u32,
-            controls_base: e.controls_base as u32,
-            mark: e.native_mark.take().unwrap_or(NO_MARK) as u32,
-        });
+        let mark = e.native_mark.take().unwrap_or(NO_MARK);
         e.call_flags &= !CF_NATIVE;
-        e.controls_base = e.controls.len();
-        e.regs = e.vm.mutator.stack.as_mut_ptr().wrapping_add(offset);
-        e.function = K_FUNCTION;
-        e.dynamic = e.vm.mutator.dynamic.len() - bound;
+        let regs = e.vm.mutator.stack.as_mut_ptr().wrapping_add(offset);
+        e.enter_frame(pc, regs, K_FUNCTION, e.vm.mutator.dynamic.len() - bound, mark);
     }
     Some(offset)
 }
 
 fn write_activation(e: &mut Engine<'_>, offset: usize, target: Value, index: usize, f: Value, saved: Vec<Value>, args: Vec<Value>) {
     let width = K_SAVED + saved.len() + args.len();
-    let count = |n: usize| Value::integer(n as i64).expect("register count");
+    let count = |n: usize| Value::integer(n).expect("register count");
     let header = [Value::NIL, count(index), f, count(saved.len()), count(args.len()), target];
     e.vm.mutator.stack[offset..offset + K_SAVED].copy_from_slice(&header);
     e.vm.mutator.stack[offset + K_SAVED..offset + K_SAVED + saved.len()].copy_from_slice(&saved);
@@ -312,9 +298,6 @@ pub(super) fn step_at<'x>(e: &Engine<'_>, pc: Pc<'x>) -> Continue<'x> {
 fn step_after<'x>(e: &Engine<'_>, pc: Pc<'x>) -> Continue<'x> {
     if e.vm.mutator.deferred_writes.is_empty() { Continue::After(pc) } else { Continue::DrainAfter(pc) }
 }
-fn handler_bind_return(_: &mut prim::Leaf<'_>, value: Value, _: &[Value]) -> prim::Next {
-    Ok(prim::Step::Done(value))
-}
 
 fn landed(e: &mut Engine<'_>, landing: Landing, packed: usize) -> (prim::Then, Value) {
     let mut result = e.reg(K_RES);
@@ -343,13 +326,13 @@ fn landed(e: &mut Engine<'_>, landing: Landing, packed: usize) -> (prim::Then, V
     (then, result)
 }
 
-/// Run the continuation of the current activation on K_RES and its saved
+/// Run the continuation of the current activation on `K_RES` and its saved
 /// registers, copied for the duration of a leaf call that cannot collect.
 #[inline(never)]
 fn resume_step(e: &mut Engine<'_>, landing: Landing) -> Continue<'static> {
-    let packed = k_count(e.reg(K_THEN));
+    let packed = e.reg(K_THEN).saved_index();
     let (then, result) = landed(e, landing, packed);
-    let n = k_count(e.reg(K_SAVED_N));
+    let n = e.reg(K_SAVED_N).saved_index();
     // Copied off the register stack, which the continuation may widen; on
     // the native stack for the common counts, as a primitive's arguments
     // are (`Vm::call_generated`).
@@ -429,14 +412,14 @@ fn unwound_outcome(e: &mut Engine<'_>) -> Value {
     };
     exit.outcome(&mut prim::Leaf::new(e.vm))
 }
-/// `K_CODE[0]`: call K_F on the argument registers.
+/// `K_CODE[0]`: call `K_F` on the argument registers.
 #[cfg_attr(not(test), expect(unused_mut, reason = "test counter writes e.vm.test_stats.k_entry_hits"))]
 fn t2_call(mut e: Eng<'_, '_>, _r: *mut Value, raw_pc: *const Inst) -> Value {
     let pc = Pc::k_call();
     debug_assert!(std::ptr::eq(raw_pc, pc.get()), "t2_call runs only at K_CODE[0]");
     let _ = raw_pc;
-    let saved = k_count(e.reg(K_SAVED_N));
-    let argc = k_count(e.reg(K_ARGS_N));
+    let saved = e.reg(K_SAVED_N).saved_index();
+    let argc = e.reg(K_ARGS_N).saved_index();
     let target = e.reg(K_F);
     if let Some((slot, entry)) = remembered_slot(&e, target) {
         match entry.target {

@@ -22,7 +22,21 @@ impl HostInput for SlowPaint {
     }
 }
 
-/// `romacs--redisplay-since-mark' answers the first redisplay after its
+#[test]
+fn a_current_frame_settles_a_mark_even_when_no_time_elapsed() {
+    let mut vm = Vm::new();
+    vm.redisplay_found_current(std::time::Duration::from_micros(3));
+    assert_eq!(shown(&mut vm, "(romacs--redisplay-since-mark t)"), "nil");
+    vm.redisplay_found_current(std::time::Duration::ZERO);
+    vm.redisplay_found_current(std::time::Duration::from_micros(7));
+    assert_eq!(shown(&mut vm, "(romacs--redisplay-since-mark)"), "0");
+    // Resetting counters does not consume, renew or forget a profiling mark.
+    vm.eval_source("(romacs--display-stats t)").unwrap();
+    assert_eq!(shown(&mut vm, "(romacs--redisplay-since-mark t)"), "0");
+    assert_eq!(shown(&mut vm, "(romacs--redisplay-since-mark)"), "nil");
+}
+
+/// `romacs--redisplay-since-mark` answers the first redisplay after its
 /// mark, not a later one, and nil after a new mark until one runs. The
 /// first paints for 100 ms and the second at once, so an answer of 100
 /// ms or more is the first's.
@@ -31,12 +45,9 @@ fn the_first_redisplay_after_a_mark_is_timed() {
     let mut vm = Vm::new();
     vm.set_frame_geometry(800, 600, 20, 10).unwrap();
     vm.set_host_input(Some(Box::new(SlowPaint(vec![120, 121], vec![100, 0]))));
-    let got = vm
-        .eval_source("(list (romacs--redisplay-since-mark t) (romacs--redisplay-since-mark)
+    let got = shown(&mut vm, "(list (romacs--redisplay-since-mark t) (romacs--redisplay-since-mark)
                             (progn (romacs--read-host-event) (romacs--read-host-event) (romacs--redisplay-since-mark t))
-                            (romacs--redisplay-since-mark))")
-        .map(|v| v.display().unwrap())
-        .unwrap_or_else(|e| format!("VM-ERROR {e}"));
+                            (romacs--redisplay-since-mark))");
     let words: Vec<&str> = got.trim_matches(|c| c == '(' || c == ')').split(' ').collect();
     assert_eq!((words[0], words[1], words[3]), ("nil", "nil", "nil"), "{got}");
     let first: u64 = words[2].parse().expect(&got);
@@ -69,7 +80,7 @@ fn a_collection_in_a_prompts_redisplay_is_recorded_as_met() {
     vm.set_host_input(Some(Box::new(SlowPaint(vec![120], vec![0]))));
     vm.eval_source("(setq mode-line-format '(:eval (progn (garbage-collect) \"m\")))").unwrap();
     vm.take_collections();
-    vm.idle_since = Some(crate::host::monotonic());
+    vm.ui.idle_since = Some(crate::host::monotonic());
     vm.eval_source("(romacs--read-host-event)").unwrap();
     let taken = vm.take_collections();
     let got = vm.display(taken).unwrap();
@@ -84,10 +95,7 @@ fn t2_continuation_reaches_the_read_as_engine_control() {
     vm.set_frame_geometry(800, 600, 20, 10).unwrap();
     vm.set_collection_floor(1);
     vm.set_host_input(Some(Box::new(Keys(vec![120]))));
-    let got = vm
-        .eval_source("(let ((keep (list 5 6))) (list (romacs--t2-assoc nil '((romacs--read-host-event)) #'apply) keep))")
-        .map(|v| v.display().unwrap())
-        .unwrap_or_else(|e| format!("VM-ERROR {e}"));
+    let got = shown(&mut vm, "(let ((keep (list 5 6))) (list (romacs--t2-assoc nil '((romacs--read-host-event)) #'apply) keep))");
     assert_eq!(got, "((romacs--read-host-event) (5 6))");
 }
 
@@ -168,7 +176,7 @@ fn the_waits_lisp_may_collect() {
     let before = vm.heap_stats().collections;
     assert_eq!(shown(&mut vm, "(list (romacs--read-host-event) (make-string 2 ?k))"), "(120 \"kk\")");
     assert!(vm.heap_stats().collections > before, "the wait's Lisp collected");
-    assert!(vm.has_host_input(), "the host is back after the read");
+    assert!(vm.ui.has_keyboard(), "the host is back after the read");
 }
 
 /// A resize while waiting resizes the root window (Lisp, a request) and
@@ -188,7 +196,7 @@ fn a_resize_during_the_wait_resizes_and_waits_on() {
 fn a_closed_frame_quits_the_wait() {
     let mut vm = waiting(vec![HostEvent::Closed]);
     assert_eq!(shown(&mut vm, "(condition-case e (romacs--read-host-event) (quit e))"), "(quit . frame-closed)");
-    assert!(vm.has_host_input(), "the host is back after the quit");
+    assert!(vm.ui.has_keyboard(), "the host is back after the quit");
 }
 
 /// A read from a redisplay's Lisp, inside a wait, sees no host and reads
@@ -198,7 +206,7 @@ fn a_nested_read_sees_no_host() {
     let mut vm = waiting(vec![HostEvent::Key(CommandEvent::Character(120))]);
     shown(&mut vm, "(setq nested 'unread mode-line-format '(:eval (progn (setq nested (list (romacs--read-host-event))) \"m\")))");
     assert_eq!(shown(&mut vm, "(list (romacs--read-host-event) nested)"), "(120 (nil))");
-    assert!(vm.has_host_input(), "the host is back after the read");
+    assert!(vm.ui.has_keyboard(), "the host is back after the read");
 }
 
 /// A wait holds the UI's last host: a detach of the keyboard then keeps
@@ -208,12 +216,28 @@ fn a_nested_read_sees_no_host() {
 fn a_wait_keeps_the_ui_through_a_detach() {
     let mut vm = Vm::new();
     vm.set_host_input(Some(Box::new(Keys(vec![]))));
-    vm.ui(|ui| {
-        let host = ui.host_input.take().expect("attached");
-        ui.host_wait = Some(HostWait { host, deadline: None, event: None });
-    });
+    assert!(vm.ui.begin_wait(None));
     vm.set_host_input(None);
-    assert!(vm.ui_key.is_some() && !vm.has_host_input(), "the waiting host keeps the UI");
-    vm.ui_set(None, |ui| &mut ui.host_wait);
-    assert!(vm.ui_key.is_none(), "the wait held the last host");
+    assert!(!vm.ui.detached() && !vm.ui.has_keyboard(), "the waiting host keeps the UI");
+    vm.ui.set(None, |ui| &mut ui.host_wait);
+    assert!(vm.ui.detached(), "the wait held the last host");
+}
+
+#[test]
+fn a_pending_quit_precedes_the_deferred_key_and_keeps_its_frame() {
+    let key = |n| HostEvent::Key(CommandEvent::Character(n));
+    let mut vm = waiting(vec![key(122)]);
+    vm.ui.deferred_key = Some((key(120), 17));
+    assert!(vm.ui.input_pending());
+    assert!(vm.ui.begin_wait(None));
+    assert!(!vm.ui.begin_wait(None));
+    let quit = key(QUIT_CHAR);
+    assert_eq!(vm.ui.read_key(Some(quit.clone()), None), (Ok(quit), None));
+    assert_eq!(vm.ui.read_key(None, None), (Ok(key(120)), Some(17)));
+    assert_eq!(vm.ui.read_key(None, None), (Ok(key(122)), None));
+    assert_eq!(vm.ui.restore_keyboard(Err("cancelled".into())), Err("cancelled".into()));
+    assert!(vm.ui.has_keyboard());
+    vm.ui.deferred_key = Some((key(121), 18));
+    vm.ui.discard_input();
+    assert!(!vm.ui.input_pending());
 }

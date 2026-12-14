@@ -1,13 +1,12 @@
 //! GNU data.c's symbols with position (`symbols/with_pos.rs`): the
 //! predicate, accessors and constructor, which all ignore
 //! `symbols-with-pos-enabled`.
-#![expect(clippy::unnecessary_wraps, reason = "a leaf primitive's body returns Out; `remove-pos-from-symbol` cannot fail")]
 use super::{Fault, Leaf, Out, Value};
 use crate::prim::leaf::Kind;
 
 defsubr! { name = "symbol-with-pos-p", gnu = "data.c:362", effect = Pure,
-fn symbol_with_pos_p(cx, object: Value) {
-    Ok(if cx.symbol_with_pos(object).is_some() { Value::TRUE } else { Value::NIL })
+fn symbol_with_pos_p(cx, object: Value) -> Value {
+    if cx.symbol_with_pos(object).is_some() { Value::TRUE } else { Value::NIL }
 }}
 
 defsubr! { name = "bare-symbol", gnu = "data.c:840", effect = Pure,
@@ -21,8 +20,8 @@ fn symbol_with_pos_pos(cx, sympos: Value) {
 }}
 
 defsubr! { name = "remove-pos-from-symbol", gnu = "data.c:862", effect = Pure,
-fn remove_pos_from_symbol(cx, arg: Value) {
-    Ok(cx.symbol_with_pos(arg).map_or(arg, |(symbol, _)| symbol))
+fn remove_pos_from_symbol(cx, arg: Value) -> Value {
+    cx.symbol_with_pos(arg).map_or(arg, |(symbol, _)| symbol)
 }}
 
 defsubr! { name = "position-symbol", gnu = "data.c:876", effect = Pure,
@@ -36,7 +35,7 @@ fn position_symbol(cx, sym: Value, pos: Value) {
     Ok(cx.make_symbol_with_pos(symbol, position))
 }}
 
-/// Fbare_symbol: SYM itself when a bare symbol, its symbol when one with
+/// `Fbare_symbol`: SYM itself when a bare symbol, its symbol when one with
 /// position, else `(wrong-type-argument (symbolp symbol-with-pos-p) SYM)`.
 fn bare(cx: &mut Leaf<'_>, sym: Value) -> Out {
     if let Some((symbol, _)) = cx.symbol_with_pos(sym) {

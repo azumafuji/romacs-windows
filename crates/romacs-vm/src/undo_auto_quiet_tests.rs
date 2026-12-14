@@ -85,8 +85,8 @@ fn quiet_interiors() -> usize {
 /// takes the general call.
 #[test]
 fn a_quiet_notice_lets_an_interior_insertion_take_the_quiet_path() {
-    let state = r#"(list (buffer-string) (point) (marker-position m-at) (marker-position m-at-t)
-                         buffer-undo-list (buffer-modified-p) n1-calls)"#;
+    let state = r"(list (buffer-string) (point) (marker-position m-at) (marker-position m-at-t)
+                         buffer-undo-list (buffer-modified-p) n1-calls)";
     let run = |edit: &str| {
         let mut vm = vm();
         vm.eval_source(r#"(progn (insert "aé€bcd") (undo-boundary) (goto-char 3)

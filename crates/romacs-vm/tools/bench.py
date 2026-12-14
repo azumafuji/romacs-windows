@@ -39,9 +39,24 @@ def load(path, name):
 
 
 @cache
-def gnu() -> str:
+def gnu_identity(binary: str | None = None) -> dict[str, str]:
     """Verify the pinned oracle once, when an experiment first needs it."""
-    return load(LIB / "gnu_oracle.py", "gnu_oracle").require()["path"]
+    oracle = load(LIB / "gnu_oracle.py", "gnu_oracle")
+    if binary is not None:
+        return oracle.require(oracle.path({oracle.ENV: binary}))
+    return oracle.require()
+
+
+def gnu() -> str:
+    return gnu_identity()["path"]
+
+
+def gnu_version() -> str:
+    """The historical language probes also require this GNU version."""
+    version = gnu_identity()["version"]
+    if version != "32.0.50":
+        raise RuntimeError(f"GNU 32.0.50 required, got {version}")
+    return version
 
 
 def slope_parser(*, require_source=True) -> argparse.ArgumentParser:

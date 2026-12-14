@@ -3,15 +3,16 @@
 //! linear light and the hardware encodes on store.
 
 use super::draw::Color;
+use romacs_display_protocol::Color as Rgba;
 
 pub(super) fn linear_premultiplied(color: Color, opacity: f32) -> [f32; 4] {
     let alpha = (color.a * opacity).clamp(0.0, 1.0);
-    [
-        srgb_to_linear(color.r) * alpha,
-        srgb_to_linear(color.g) * alpha,
-        srgb_to_linear(color.b) * alpha,
-        alpha,
-    ]
+    let rgb = Rgba::rgb(
+        color.r.clamp(0.0, 1.0),
+        color.g.clamp(0.0, 1.0),
+        color.b.clamp(0.0, 1.0),
+    ).srgb_to_linear();
+    [rgb.r * alpha, rgb.g * alpha, rgb.b * alpha, alpha]
 }
 
 /// A target clear colour: premultiplied linear, as `wgpu::Color` wants.
@@ -22,15 +23,6 @@ pub(super) fn clear_color(color: Color) -> wgpu::Color {
         g: f64::from(g),
         b: f64::from(b),
         a: f64::from(a),
-    }
-}
-
-fn srgb_to_linear(c: f32) -> f32 {
-    let c = c.clamp(0.0, 1.0);
-    if c <= 0.04045 {
-        c / 12.92
-    } else {
-        ((c + 0.055) / 1.055).powf(2.4)
     }
 }
 
@@ -47,9 +39,7 @@ mod tests {
 
     #[test]
     fn components_are_clamped() {
-        assert_eq!(
-            linear_premultiplied(Color::rgba(2.0, -1.0, 0.0, 3.0), 1.0),
-            [1.0, 0.0, 0.0, 1.0]
-        );
+        let [r, g, b, a] = linear_premultiplied(Color::rgba(2.0, -1.0, 0.0, 3.0), 1.0);
+        assert_eq!(Rgba::new(r, g, b, a), Rgba::rgb(1.0, 0.0, 0.0));
     }
 }

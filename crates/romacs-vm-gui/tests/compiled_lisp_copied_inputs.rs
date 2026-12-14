@@ -11,7 +11,7 @@ use std::path::Path;
 use std::process::Command;
 
 /// A batch session in the fresh HOME ROOT/NAME over ROOT's store, LIB on
-/// its `load-path': how many files it compiled (traced).
+/// its `load-path`: how many files it compiled (traced).
 fn session(root: &Path, name: &str) -> usize {
     let home = root.join(name);
     std::fs::create_dir_all(home.join("tmp")).unwrap();

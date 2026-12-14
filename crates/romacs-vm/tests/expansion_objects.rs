@@ -1,12 +1,12 @@
 //! GNU's evaluator works on Lisp objects, not on printed source: a macro may
-//! expand to a form carrying any object (a closure, a buffer), and `eval' may
-//! be handed such a form (src/eval.c Feval, eval_sub). Self-evaluating
+//! expand to a form carrying any object (a closure, a buffer), and `eval` may
+//! be handed such a form (src/eval.c Feval, `eval_sub`). Self-evaluating
 //! objects return themselves, quoted ones are the identical object, and a
 //! function object in head position is called.
 //!
 //! The case that blocked GNU's own Lisp, macroexp.el's
 //!     (eval-when-compile (add-hook 'emacs-startup-hook (lambda () ...)))
-//! `eval-when-compile' (byte-run.el:674) expands to `(quote VALUE)' where
+//! `eval-when-compile` (byte-run.el:674) expands to `(quote VALUE)` where
 //! VALUE is the hook list add-hook returns -- a list holding a closure.
 //! GNU transcript (emacs 32.0.50 -Q --batch):
 //!   (eval (list (lambda (x) (* x 2)) 21) t)                     => 42
@@ -18,11 +18,8 @@
 //!   (funcall (car (eval-when-compile (list (lambda () 9)))))      => 9
 use romacs_vm::Vm;
 use std::path::PathBuf;
-
-fn shown(vm: &mut Vm, source: &str) -> String {
-    let value = vm.eval_source(source).unwrap_or_else(|e| panic!("{source}: {e}"));
-    value.display().unwrap()
-}
+include!("support/eval_ok.rs");
+use self::eval as shown;
 
 /// byte-run.el's own definition, verbatim in effect.
 const EVAL_WHEN_COMPILE: &str = "(defalias 'eo-ewc (cons 'macro (function (lambda (&rest body) (list 'quote (eval (cons 'progn body) t))))))";

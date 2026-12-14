@@ -5,12 +5,13 @@
 //! is already exact, so `HarfRust` shapes in it directly; the output is the
 //! same [`ResolvedGlyph`] stream a layout-shaped cluster carries.
 
+use romacs_display_protocol::px;
 use romacs_display_protocol::font::{ResolvedFont, ResolvedGlyph, ResolvedGlyphId};
 
 use super::variations::variation_settings;
 use crate::font_materializer::ExactFace;
 
-/// Shape TEXT at FONT_SIZE logical pixels in FACE, the exact face of FONT,
+/// Shape TEXT at `FONT_SIZE` logical pixels in FACE, the exact face of FONT,
 /// in DIRECTION, else the direction its script reads in.
 ///
 /// `None` when the face cannot be shaped or lacks a glyph the text needs:
@@ -36,24 +37,22 @@ pub(super) fn shape_in_exact_face(
         buffer.set_direction(direction);
     }
     buffer.guess_segment_properties();
-    let shaped = shaper.shape(buffer, &[]);
+    let run = shaper.shape(buffer, &[]);
     let units_per_em = shaper.units_per_em();
     if units_per_em <= 0 {
         return None;
     }
-    #[expect(clippy::cast_precision_loss, reason = "units per em fit an f32 exactly")]
-    let scale = font_size / units_per_em as f32;
+    let scale = font_size / px::signed(i64::from(units_per_em));
     let mut pen_x = 0.0;
-    let mut glyphs = Vec::with_capacity(shaped.len());
-    for (info, position) in shaped.glyph_infos().iter().zip(shaped.glyph_positions()) {
+    let mut glyphs = Vec::with_capacity(run.len());
+    for (info, position) in run.glyph_infos().iter().zip(run.glyph_positions()) {
         if info.glyph_id == 0 {
             return None;
         }
-        #[expect(clippy::cast_precision_loss, reason = "font-unit positions fit an f32")]
         let (x_offset, y_offset, x_advance) = (
-            position.x_offset as f32 * scale,
-            position.y_offset as f32 * scale,
-            position.x_advance as f32 * scale,
+            px::signed(i64::from(position.x_offset)) * scale,
+            px::signed(i64::from(position.y_offset)) * scale,
+            px::signed(i64::from(position.x_advance)) * scale,
         );
         glyphs.push(ResolvedGlyph {
             resolved_font_id: font.id,

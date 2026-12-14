@@ -2,6 +2,7 @@
 //! (data.c defalias, LOADHIST_ATTACH), so `symbol-file' names the file that
 //! defined a function, as pinned GNU does.
 use romacs_vm::Vm;
+include!("support/eval_printed.rs");
 
 #[test]
 fn defalias_attaches_defun_entries_like_pinned_gnu() {
@@ -21,7 +22,7 @@ fn defalias_attaches_defun_entries_like_pinned_gnu() {
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     let expected = String::from_utf8(output.stdout).unwrap();
     let mut vm = Vm::new();
-    let actual = vm.eval_source(&source).and_then(|v| v.display()).map(|s| serde_json::from_str::<String>(&s).unwrap_or(s));
+    let actual = eval_printed(&mut vm, &source);
     std::fs::remove_dir_all(&dir).unwrap();
     assert_eq!(actual.as_deref(), Ok(expected.as_str()));
 }

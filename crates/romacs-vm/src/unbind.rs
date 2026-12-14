@@ -50,10 +50,10 @@ impl Vm {
 
     /// GNU `unbind_to` for the innermost binding: pop it, then notify its
     /// watchers and restore (`do_one_unbind`). A watcher's signal, left in
-    /// propagated_escape, aborts the restore. A plain variable reports
-    /// `unlet'; a localized default (SPECPDL_LET_DEFAULT, or a SPECPDL_LET
-    /// whose variable became local) restores through set_default_internal,
-    /// which reports `set'.
+    /// `propagated_escape`, aborts the restore. A plain variable reports
+    /// `unlet`; a localized default (`SPECPDL_LET_DEFAULT`, or a `SPECPDL_LET`
+    /// whose variable became local) restores through `set_default_internal`,
+    /// which reports `set`.
     pub(crate) fn unbind_one(&mut self) -> Result<()> {
         // HOST(dynamic:saved): unbind: restores the saved value as the binding ends
         let (slot, value, owner, kind) = self.mutator.dynamic.pop().expect("compiler balances bindings");

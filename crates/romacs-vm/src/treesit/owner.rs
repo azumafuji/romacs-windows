@@ -121,9 +121,9 @@ impl Vm {
             return;
         }
         let byte = |pos: Value| {
-            let pos = usize::try_from(pos.integer_value().unwrap_or(1) - 1).unwrap_or(0).min(text.len_chars());
-            let at = text.byte_of_char(CharOffset(pos)).map_or(0, |b| b.0);
-            u32::try_from(i64::try_from(at).unwrap_or(i64::MAX).saturating_add(1) - visible_beg).unwrap_or(0)
+            let pos = super::zero_based(pos.integer_value().unwrap_or(1)).min(text.len_chars());
+            let at = text.byte_of_char(CharOffset(pos)).map_or(1, super::byte_position);
+            u32::try_from(at - visible_beg).unwrap_or(0)
         };
         let (mut ranges, mut bytes) = (p.last_set_ranges, Vec::new());
         while let Some((range, rest)) = self.cons_pair_if(ranges) {
@@ -152,9 +152,7 @@ fn view(text: &mut Text, tracks: bool) -> ((i64, i64), Option<(Linecol, Linecol)
     if tracks && text.ts_linecols[0].bytepos == 0 {
         text.ts_linecols = [BOB_LINECOL; 3];
     }
-    let byte = |offset: usize| i64::try_from(offset).unwrap_or(i64::MAX).saturating_add(1);
-    let region = text.accessible();
-    let visible = (byte(region.start.0), byte(region.end.0));
+    let visible = super::visible_bytes(text);
     let linecols = tracks.then(|| {
         let beg = linecol_of_pos(text, visible.0, BOB_LINECOL);
         (beg, linecol_of_pos(text, visible.1, beg))

@@ -12,6 +12,7 @@
 //! grammars for its process.
 use romacs_vm::{SharedGraphsCheck, Vm};
 use std::collections::{BTreeMap, BTreeSet};
+include!("support/eval.rs");
 #[path = "support/gnu_lisp.rs"]
 mod gnu_lisp;
 
@@ -51,7 +52,7 @@ fn set_up(vm: &mut Vm, mode: &str, level: &str) -> String {
                   (mapcar #'treesit-parser-language (treesit-parser-list))) \
               (error (list 'error error)))) \
           (kill-buffer buffer)))");
-    vm.eval_source(&form).and_then(|v| v.display()).unwrap_or_else(|e| format!("VM-ERROR {e}"))
+    eval_display(vm, &form).unwrap_or_else(|e| format!("VM-ERROR {e}"))
 }
 
 #[derive(Default)]

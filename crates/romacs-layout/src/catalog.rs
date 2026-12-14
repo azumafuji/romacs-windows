@@ -6,7 +6,7 @@
 //! fonts were resolved under.
 
 use romacs_display_protocol::font::FontCatalogGeneration;
-use romacs_display_protocol::{DisplayFrameId, FrameGlyphBuffer, ParentFrameRect, PresentationId, PresentedFramePlacement};
+use romacs_display_protocol::{DisplayFrameId, FrameGlyphBuffer, px, ParentFrameRect, PresentationId, PresentedFramePlacement};
 use romacs_font::FontResolver;
 
 use super::{Backend, Store};
@@ -30,7 +30,7 @@ impl Store {
 /// Top-level frame ID, WIDTH by HEIGHT, stamped as PRESENTATION under CATALOG.
 pub(super) fn new_frame(id: u64, width: u32, height: u32, presentation: u64, catalog: FontCatalogGeneration) -> Result<FrameGlyphBuffer, String> {
     if width == 0 || height == 0 { return Err("invalid frame extent or presentation".into()); }
-    let mut frame = FrameGlyphBuffer::with_size(width as f32, height as f32);
+    let mut frame = FrameGlyphBuffer::with_size(px::of(width), px::of(height));
     stamp(&mut frame, id, presentation, catalog)?;
     Ok(frame)
 }

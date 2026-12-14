@@ -14,7 +14,7 @@ use std::cell::Cell;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
 
 /// `a*ab` over `aaab` matches only after backtracking out of the greedy
-/// `a*`, so the matcher reaches its quit poll at `goto_fail`.
+/// `a*`, so the matcher reaches its quit poll on retry.
 #[test]
 fn installed_quit_probe_aborts_a_backtracking_match() {
     let compiled = regex_compile("a*ab", false, false).unwrap();
@@ -26,7 +26,7 @@ fn installed_quit_probe_aborts_a_backtracking_match() {
                     &compiled,
                     text,
                     0,
-                    text.len() as isize,
+                    text.len().cast_signed(),
                     &DefaultSyntaxLookup,
                     0,
                 )
@@ -36,15 +36,15 @@ fn installed_quit_probe_aborts_a_backtracking_match() {
     };
     let previous = host::set_quit_probe(None);
     assert_eq!(run(), Some(0), "no probe: the match completes");
-    host::set_quit_probe(Some(|| true));
+    let _ = host::set_quit_probe(Some(|| true));
     assert_eq!(run(), None, "a pending quit aborts the match");
-    host::set_quit_probe(Some(|| false));
+    let _ = host::set_quit_probe(Some(|| false));
     assert_eq!(
         run(),
         Some(0),
         "a probe with no quit pending lets it complete"
     );
-    host::set_quit_probe(previous);
+    let _ = host::set_quit_probe(previous);
 }
 
 /// `^\\|$` matches at its first start after one jump and no failure, as
@@ -63,9 +63,9 @@ fn installed_quit_probe_aborts_a_match_that_polls_once() {
     };
     let previous = host::set_quit_probe(None);
     assert_eq!(run(), Some(0), "no probe: the match completes");
-    host::set_quit_probe(Some(|| true));
+    let _ = host::set_quit_probe(Some(|| true));
     assert_eq!(run(), None, "a pending quit aborts the one-jump match");
-    host::set_quit_probe(previous);
+    let _ = host::set_quit_probe(previous);
 }
 
 thread_local! {
@@ -83,17 +83,17 @@ fn a_quit_after_the_first_poll_aborts_a_backtracking_search() {
     let run = || {
         with_backtracker_forced(|| {
             dfa::filter::with_dfa_mode(dfa::filter::DfaMode::Off, || {
-                re_search(&compiled, text.as_bytes(), 0, text.len() as isize, &DefaultSyntaxLookup, 0).map(|(at, _)| at)
+                re_search(&compiled, text.as_bytes(), 0, text.len().cast_signed(), &DefaultSyntaxLookup, 0).map(|(at, _)| at)
             })
         })
     };
     let previous = host::set_quit_probe(None);
     assert_eq!(run(), Some(21), "no probe: the match completes");
     PROBES.with(|n| n.set(0));
-    host::set_quit_probe(Some(|| PROBES.with(|n| { n.set(n.get() + 1); n.get() > 1 })));
+    let _ = host::set_quit_probe(Some(|| PROBES.with(|n| { n.set(n.get() + 1); n.get() > 1 })));
     assert_eq!(run(), None, "a quit pending from the second probe aborts the search");
     assert!(PROBES.with(Cell::get) >= 2, "the probe was read again");
-    host::set_quit_probe(previous);
+    let _ = host::set_quit_probe(previous);
 }
 
 /// A lookup over a mutable host table: `x` is a word constituent or not.
@@ -137,7 +137,7 @@ fn a_pattern_reading_the_lookup_follows_the_host_table() {
     let run = || {
         dfa::filter::with_dfa_mode(dfa::filter::DfaMode::On, || {
             dfa::filter::with_cold_path(false, || {
-                re_search(&compiled, text, 0, text.len() as isize, &lookup, 0).map(|(at, _)| at)
+                re_search(&compiled, text, 0, text.len().cast_signed(), &lookup, 0).map(|(at, _)| at)
             })
         })
     };

@@ -1,6 +1,6 @@
 use romacs_vm::Vm;
 
-/// editfns.c Fsubst_char_in_region, as the pinned GNU does it: characters
+/// editfns.c `Fsubst_char_in_region`, as the pinned GNU does it: characters
 /// of other widths and a raw byte between the hits, a unibyte buffer's
 /// bytes above 127 and its FROMCHAR and TOCHAR cut to their low octet,
 /// the undo records, NOUNDO, and a narrowed

@@ -1,5 +1,7 @@
 //! The mark in the existing lower-right busy overlay.
 
+use romacs_display_protocol::px;
+use super::geometry::{add_rect, add_rounded_rect};
 use super::WgpuRenderer;
 use super::svg_mask::{MAX_TEXTURE_EDGE, MaskLayers, mark_vertices, outline};
 use super::ui_overlays::{BadgeLine, BadgePiece};
@@ -28,14 +30,14 @@ fn placement(
     }
     let left = (area.x * scale).round().max(0.0);
     let top = (area.y * scale).round().max(0.0);
-    let right = (area.right() * scale).round().min(width as f32);
-    let bottom = (area.bottom() * scale).round().min(height as f32);
+    let right = (area.right() * scale).round().min(px::of(width));
+    let bottom = (area.bottom() * scale).round().min(px::of(height));
     let inset = (frame.char_width * scale).round().max(PLATE_PAD + 1.0);
     let mark = Rect::new(
-        right - inset - w as f32,
-        bottom - inset - h as f32,
-        w as f32,
-        h as f32,
+        right - inset - px::of(w),
+        bottom - inset - px::of(h),
+        px::of(w),
+        px::of(h),
     );
     (mark.x - PLATE_PAD >= left && mark.y - PLATE_PAD >= top)
         .then(|| (Rect::new(left, top, right - left, bottom - top), mark))
@@ -287,6 +289,7 @@ impl BadgeGeometry {
 
 impl WgpuRenderer {
     /// Whether this presentation has room for the entire busy mark and plate.
+    #[must_use]
     pub fn busy_logo_fits(frame: &FrameGlyphBuffer, size: (u32, u32), scale: f32, owners: &[u64]) -> bool {
         frame.busy_logo_areas(owners).any(|area| placement(frame, area, size, scale).is_some())
     }
@@ -337,10 +340,10 @@ impl WgpuRenderer {
         let Some((area, mark)) = placement(frame, area, size, scale) else {
             return;
         };
-        let Some(texture) = self.mark_mask((mark.width as u32, mark.height as u32)) else {
+        let Some(texture) = self.mark_mask((px::extent(mark.width), px::extent(mark.height))) else {
             return;
         };
-        let screen = [size.0 as f32, size.1 as f32];
+        let screen = [px::of(size.0), px::of(size.1)];
         let foreground = frame.resolved_face(FaceId::of_default()).fg;
         let (mut color, radius) = frame.busy_plate.unwrap_or((frame.background, 0.0));
         color.a = 1.0;
@@ -360,7 +363,7 @@ impl WgpuRenderer {
         let visible_areas = frame.busy_logo_owner_areas.len().max(1);
         let snapped = cache.snapped(key, visible_areas, || self.snap_plate(frame, atlas.as_deref_mut(), key));
         let clamped_radius = (radius * scale).min(0.5 * badge.plate.width.min(badge.plate.height));
-        let (rounded, mut rects) = self.plate_vertices(badge.plate, snapped, color, radius * scale);
+        let (rounded, mut rects) = Self::plate_vertices(badge.plate, snapped, color, radius * scale);
         if badge.text.is_some() {
             self.append_hairline(&mut rects, badge.plate, clamped_radius, (color, accent), glitch);
         }
@@ -424,15 +427,14 @@ impl WgpuRenderer {
             return;
         };
         let rest = blend_srgb(plate_color, accent, HAIRLINE_WEIGHT);
-        self.add_rect(rects, hairline.base.x, hairline.base.y, hairline.base.width, hairline.base.height, &rest);
+        add_rect(rects, hairline.base.x, hairline.base.y, hairline.base.width, hairline.base.height, &rest);
         if let Some(glint) = hairline.glint {
             let highlight = blend_srgb(plate_color, accent, BURST_GLINT_WEIGHT);
-            self.add_rect(rects, glint.x, glint.y, glint.width, glint.height, &highlight);
+            add_rect(rects, glint.x, glint.y, glint.width, glint.height, &highlight);
         }
     }
 
     fn plate_vertices(
-        &self,
         plate: Rect,
         snapped: &[Rect],
         color: Color,
@@ -442,7 +444,7 @@ impl WgpuRenderer {
         let mut rects = Vec::new();
         let radius = radius.min(0.5 * plate.width.min(plate.height));
         if radius > 0.0 {
-            self.add_rounded_rect(
+            add_rounded_rect(
                 &mut rounded,
                 plate.x,
                 plate.y,
@@ -453,7 +455,7 @@ impl WgpuRenderer {
                 &color,
             );
         } else {
-            self.add_rect(
+            add_rect(
                 &mut rects,
                 plate.x,
                 plate.y,
@@ -463,7 +465,7 @@ impl WgpuRenderer {
             );
         }
         for r in snapped {
-            self.add_rect(&mut rects, r.x, r.y, r.width, r.height, &color);
+            add_rect(&mut rects, r.x, r.y, r.width, r.height, &color);
         }
         (rounded, rects)
     }
@@ -472,6 +474,7 @@ impl WgpuRenderer {
 
 #[cfg(test)]
 mod tests {
+    use romacs_display_protocol::types::Px;
     use super::*;
 
     fn test_frame(width: f32, height: f32, plate_bg: u32, fg: u32, comment: u32, accent: u32, radius: f32) -> FrameGlyphBuffer {
@@ -490,12 +493,11 @@ mod tests {
 
     #[test]
     fn busy_logo_plate_clamps_the_radius_to_fit_either_dimension() {
-        let renderer = crate::gpu_policy::test_gpu::renderer(96, 64).expect("GPU required");
         for (width, height) in [(56.0, 32.0), (12.0, 32.0)] {
             let plate = Rect::new(0.0, 0.0, width, height);
-            let (rounded, _) = renderer.plate_vertices(plate, &[], Color::BLACK, 128.0);
+            let (rounded, _) = crate::WgpuRenderer::plate_vertices(plate, &[], Color::BLACK, 128.0);
             assert!(!rounded.is_empty());
-            assert!(rounded.iter().all(|v| v.params[1] == width.min(height) / 2.0));
+            assert!(rounded.iter().all(|v| Px(v.params[1]) == Px(width.min(height) / 2.0)));
         }
     }
 
@@ -567,10 +569,8 @@ mod tests {
         assert_eq!(plate_extension(glyph, None, area, plate, 1.0), None);
         let ink = Rect::new(55.0, 16.0, 13.0, 13.0);
         assert_eq!(
-            plate_extension(glyph, Some(ink), area, plate, 1.0)
-                .unwrap()
-                .right(),
-            68.0
+            plate_extension(glyph, Some(ink), area, plate, 1.0),
+            Some(Rect::new(55.0, 15.0, 13.0, 14.0))
         );
     }
 

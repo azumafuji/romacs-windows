@@ -76,6 +76,13 @@ fn push_node_ref_edges(kind: &Kind, scene_id: SceneId, consumer: Unit, out: &mut
 /// A topological order of `units` under `edges` (sources first), or a cycle.
 ///
 /// Deterministic: among ready units the smallest goes first.
+///
+/// # Errors
+/// Returns a dependency cycle when the units cannot be ordered.
+///
+/// # Panics
+/// Only if the internal consumer list contains a unit absent from the
+/// pending counts. Both are built from the same filtered edges.
 pub fn order(units: &BTreeSet<Unit>, edges: &[Edge]) -> Result<Vec<Unit>, Vec<Unit>> {
     let mut pending: BTreeMap<Unit, usize> = units.iter().map(|u| (*u, 0)).collect();
     let mut consumers: BTreeMap<Unit, Vec<Unit>> = BTreeMap::new();
@@ -105,19 +112,15 @@ pub fn order(units: &BTreeSet<Unit>, edges: &[Edge]) -> Result<Vec<Unit>, Vec<Un
     if out.len() == units.len() {
         return Ok(out);
     }
-    let done: BTreeSet<Unit> = out.into_iter().collect();
-    Err(find_cycle(
-        units
-            .iter()
-            .filter(|u| !done.contains(u))
-            .copied()
-            .collect(),
-        edges,
-    ))
+    let stuck = pending
+        .into_iter()
+        .filter_map(|(unit, count)| (count > 0).then_some(unit))
+        .collect();
+    Err(find_cycle(&stuck, edges))
 }
 
 /// A cycle among `stuck`, every one of which lies on or leads to a cycle.
-fn find_cycle(stuck: BTreeSet<Unit>, edges: &[Edge]) -> Vec<Unit> {
+fn find_cycle(stuck: &BTreeSet<Unit>, edges: &[Edge]) -> Vec<Unit> {
     let next = |u: Unit| {
         edges
             .iter()

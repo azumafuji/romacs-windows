@@ -1,8 +1,8 @@
 use romacs_vm::Vm;
 
-/// keyboard.c parse_modifiers caches an event symbol's elements, which
-/// subr.el's `event-basic-type' and `event-modifiers' read, whenever a key
-/// lookup or definition takes the symbol (keymap.c reorder_modifiers):
+/// keyboard.c `parse_modifiers` caches an event symbol's elements, which
+/// subr.el's `event-basic-type` and `event-modifiers` read, whenever a key
+/// lookup or definition takes the symbol (keymap.c `reorder_modifiers`):
 /// before that a fresh symbol has none, after it GNU's (BASE MODIFIERS...),
 /// with or without modifiers. Checked against the pinned GNU.
 #[test]

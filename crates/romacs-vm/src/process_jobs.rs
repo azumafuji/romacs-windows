@@ -3,6 +3,10 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
+use std::{
+    io::{ErrorKind, Read, Write},
+    os::{fd::{AsFd, AsRawFd, RawFd}, unix::process::CommandExt},
+};
 
 /// How often a job's worker looks at its cancellation and its child's exit
 /// when its pipes are quiet. Data or room on a pipe wakes it at once.
@@ -15,7 +19,7 @@ pub struct Request {
     pub timeout: Duration,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct Output {
     pub status: Option<i32>,
     pub stdout: Vec<u8>,
@@ -35,7 +39,7 @@ pub type Wake = Arc<dyn Fn() + Send + Sync>;
 
 #[derive(Default)]
 pub struct Jobs {
-    jobs: BTreeMap<u64, Job>,
+    entries: BTreeMap<u64, Job>,
     next_id: u64,
     completions: Arc<AtomicUsize>,
     workers: Vec<std::thread::JoinHandle<()>>,
@@ -45,7 +49,7 @@ pub struct Jobs {
 impl Jobs {
     /// No job and no worker: nothing of this process's threads.
     pub(crate) fn is_idle(&self) -> bool {
-        self.jobs.is_empty() && self.workers.is_empty() && self.wake.is_none()
+        self.entries.is_empty() && self.workers.is_empty() && self.wake.is_none()
     }
 
     /// Wake the embedder's wait when a job completes, so it need not poll.
@@ -54,7 +58,7 @@ impl Jobs {
     pub(crate) fn wake(&self) -> Option<Wake> { self.wake.clone() }
 
     pub fn start(&mut self, request: Request) -> Result<u64, String> {
-        if request.argv.first().is_none_or(|arg| arg.is_empty()) {
+        if request.argv.first().is_none_or(String::is_empty) {
             return Err("CLI job requires a program".into());
         }
         if !request.directory.is_absolute() {
@@ -75,7 +79,7 @@ impl Jobs {
             .name(format!("cli-job-{id}"))
             // HOST(pure): starts a thread of this process, no outside resource (rule 5)
             .spawn(move || {
-                let output = run(request, command, worker_cancel);
+                let output = run(&request, command, &worker_cancel);
                 if sender.send(Arc::new(output)).is_ok() {
                     completions.fetch_add(1, Ordering::Release);
                     if let Some(wake) = wake { wake(); }
@@ -84,7 +88,7 @@ impl Jobs {
             .map_err(|error| error.to_string())?;
         self.workers.push(worker);
         self.next_id = id;
-        self.jobs.insert(
+        self.entries.insert(
             id,
             Job {
                 cancel,
@@ -97,14 +101,14 @@ impl Jobs {
     }
 
     pub fn result(&mut self, id: u64) -> Result<Option<Arc<Output>>, String> {
-        let job = self.jobs.get_mut(&id).ok_or("unknown CLI job")?;
+        let job = self.entries.get_mut(&id).ok_or("unknown CLI job")?;
         refresh(job);
         Ok(job.output.clone())
     }
 
     pub fn ready(&mut self) -> Vec<u64> {
         self.completions.swap(0, Ordering::AcqRel);
-        self.jobs
+        self.entries
             .iter_mut()
             .filter_map(|(&id, job)| {
                 refresh(job);
@@ -119,7 +123,7 @@ impl Jobs {
     }
 
     pub fn shutdown(&mut self) -> Result<(), String> {
-        for job in self.jobs.values() {
+        for job in self.entries.values() {
             job.cancel.store(true, Ordering::Release);
         }
         let deadline = crate::host::monotonic() + Duration::from_secs(1);
@@ -138,7 +142,7 @@ impl Jobs {
     }
 
     pub fn forget(&mut self, id: u64) -> Result<(), String> {
-        let job = self.jobs.remove(&id).ok_or("unknown CLI job")?;
+        let job = self.entries.remove(&id).ok_or("unknown CLI job")?;
         job.cancel.store(true, Ordering::Release);
         Ok(())
     }
@@ -158,19 +162,16 @@ fn refresh(job: &mut Job) {
     }
 }
 
-/// Write what is left of INPUT, from WRITTEN, to STDIN, as a nonblocking
-/// pipe takes it; STDIN closed once all of it is written or its reader
-/// went. An error ends the job.
-fn feed(stdin: &mut Option<std::process::ChildStdin>, input: &[u8], written: &mut usize) -> Result<(), String> {
-    use std::io::Write;
-    if *written == input.len() {
+/// Advance INPUT as the nonblocking pipe takes it. Close STDIN once
+/// all of it is written or its reader has gone.
+fn feed(stdin: &mut Option<std::process::ChildStdin>, input: &mut &[u8]) -> Result<(), String> {
+    if input.is_empty() {
         stdin.take();
     } else if let Some(pipe) = stdin.as_mut() {
-        match pipe.write(&input[*written..]) {
-            Ok(count) => *written += count,
-            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}
-            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
-            Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => {
+        match pipe.write(input) {
+            Ok(count) => *input = &input[count..],
+            Err(error) if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) => {}
+            Err(error) if error.kind() == ErrorKind::BrokenPipe => {
                 stdin.take();
             }
             Err(error) => return Err(error.to_string()),
@@ -179,32 +180,89 @@ fn feed(stdin: &mut Option<std::process::ChildStdin>, input: &[u8], written: &mu
     Ok(())
 }
 
-// SMELL(long-function): one job's whole life (spawn, feed, drain, cancel, reap) in one poll loop, its length as Linux's alone had it.
-fn run(request: Request, mut command: std::process::Command, cancel: Arc<AtomicBool>) -> Output {
-    use std::io::Read;
-    use std::os::fd::{AsFd, AsRawFd};
-    use std::os::unix::process::CommandExt;
+fn nonblocking(child: &std::process::Child) -> Result<(), String> {
+    let (Some(out), Some(err), Some(input)) = (&child.stdout, &child.stderr, &child.stdin) else {
+        return Err("Missing CLI job pipe".into());
+    };
+    for pipe in [out.as_fd(), err.as_fd(), input.as_fd()] {
+        // HOST(thread): the job's watcher thread, which holds no Vm
+        crate::host::set_nonblocking(pipe).map_err(|error| error.to_string())?;
+    }
+    Ok(())
+}
 
-    /// Read what READER holds into BYTES: whether it is still open.
-    fn drain(reader: &mut impl Read, bytes: &mut Vec<u8>) -> Result<bool, String> {
-        let mut buffer = [0; 8192];
-        loop {
-            match reader.read(&mut buffer) {
-                Ok(0) => return Ok(false),
-                Ok(count) => bytes.extend_from_slice(&buffer[..count]),
-                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => return Ok(true),
-                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
-                Err(error) => return Err(error.to_string()),
-            }
+/// Read all available bytes. A closed pipe must not be polled again.
+fn drain(reader: &mut (impl Read + AsRawFd), bytes: &mut Vec<u8>) -> Result<Option<RawFd>, String> {
+    let mut buffer = [0; 8192];
+    loop {
+        match reader.read(&mut buffer) {
+            Ok(0) => return Ok(None),
+            Ok(count) => bytes.extend_from_slice(&buffer[..count]),
+            Err(error) if error.kind() == ErrorKind::WouldBlock => return Ok(Some(reader.as_raw_fd())),
+            Err(error) if error.kind() == ErrorKind::Interrupted => {}
+            Err(error) => return Err(error.to_string()),
         }
     }
+}
 
-    let mut output = Output {
-        status: None,
-        stdout: Vec::new(),
-        stderr: Vec::new(),
-        error: None,
+fn read_output(child: &mut std::process::Child, output: &mut Output) -> Result<[Option<RawFd>; 2], String> {
+    let (Some(out), Some(err)) = (&mut child.stdout, &mut child.stderr) else {
+        return Err("Missing CLI job pipe".into());
     };
+    Ok([drain(out, &mut output.stdout)?, drain(err, &mut output.stderr)?])
+}
+
+fn pump(
+    child: &mut std::process::Child, output: &mut Output, request: &Request,
+    cancel: &AtomicBool, started: std::time::Instant,
+) -> Result<(), String> {
+    let mut input = request.input.as_slice();
+    let mut watched = Vec::with_capacity(3);
+    loop {
+        if cancel.load(Ordering::Acquire) { return Err("CLI job cancelled".into()); }
+        let elapsed = crate::host::monotonic().saturating_duration_since(started);
+        if !request.timeout.is_zero() && elapsed >= request.timeout {
+            return Err("CLI job timed out".into());
+        }
+        let open = read_output(child, output)?;
+        feed(&mut child.stdin, &mut input)?;
+        if crate::subprocess::child_exited(child.id().cast_signed()).map_err(|e| e.to_string())? {
+            return Ok(());
+        }
+        // Wake as soon as a pipe has data or room. A tick per buffer
+        // instead of per idle wait can run a fast producer out of time.
+        watched.clear();
+        watched.extend(open.into_iter().flatten().map(|fd| (fd, libc::POLLIN)));
+        if !input.is_empty() && let Some(pipe) = &child.stdin {
+            watched.push((pipe.as_raw_fd(), libc::POLLOUT));
+        }
+        let wait = if request.timeout.is_zero() { TICK } else { TICK.min(request.timeout.saturating_sub(elapsed)) };
+        crate::subprocess::poll(&watched, Some(wait)).map_err(|e| e.to_string())?;
+    }
+}
+
+fn reap(child: &mut std::process::Child, output: &mut Output) {
+    let pid = child.id().cast_signed();
+    // Keep the leader unreaped until its group is killed, pinning the numeric PID.
+    // HOST(thread): the job's watcher thread, which holds no Vm
+    let _ = crate::host::kill(-pid, libc::SIGKILL);
+    // HOST(thread): the job's watcher thread, which holds no Vm
+    let _ = crate::host::kill(pid, libc::SIGKILL);
+    child.stdin.take();
+    // HOST(block): waits for the child to end
+    // HOST(thread): the job's watcher thread, which holds no Vm
+    let waited = child.wait();
+    crate::isolate::child_reaped(pid);
+    match waited {
+        Ok(status) => output.status = status.code(),
+        Err(error) => {
+            output.error.get_or_insert_with(|| error.to_string());
+        }
+    }
+}
+
+fn run(request: &Request, mut command: std::process::Command, cancel: &AtomicBool) -> Output {
+    let mut output = Output::default();
     if cancel.load(Ordering::Acquire) {
         output.error = Some("CLI job cancelled".into());
         return output;
@@ -227,97 +285,14 @@ fn run(request: Request, mut command: std::process::Command, cancel: Arc<AtomicB
             return output;
         }
     };
-    let pid = child.id() as libc::pid_t;
+    let pid = child.id().cast_signed();
     crate::isolate::child_spawned(pid);
-    let mut stdin = child.stdin.take();
-    let mut stdout = child.stdout.take().unwrap();
-    let mut stderr = child.stderr.take().unwrap();
-    // HOST(thread): the job's watcher thread, which holds no Vm
-    let setup = crate::host::set_nonblocking(stdout.as_fd())
-        // HOST(thread): the job's watcher thread, which holds no Vm
-        .and_then(|()| crate::host::set_nonblocking(stderr.as_fd()))
-        // HOST(thread): the job's watcher thread, which holds no Vm
-        .and_then(|()| crate::host::set_nonblocking(stdin.as_ref().unwrap().as_fd()));
-    let mut written = 0;
-    if let Err(error) = &setup {
-        output.error = Some(error.to_string());
-    }
-    while output.error.is_none() {
-        if cancel.load(Ordering::Acquire) {
-            output.error = Some("CLI job cancelled".into());
-            break;
-        }
-        let elapsed = crate::host::monotonic().saturating_duration_since(started);
-        if !request.timeout.is_zero() && elapsed >= request.timeout {
-            output.error = Some("CLI job timed out".into());
-            break;
-        }
-        let open = match drain(&mut stdout, &mut output.stdout)
-            .and_then(|out| Ok((out, drain(&mut stderr, &mut output.stderr)?)))
-        {
-            Ok(open) => open,
-            Err(error) => {
-                output.error = Some(error);
-                break;
-            }
-        };
-        if let Err(error) = feed(&mut stdin, &request.input, &mut written) {
-            output.error = Some(error);
-            break;
-        }
-        match crate::subprocess::child_exited(pid) {
-            Ok(true) => break,
-            Ok(false) => {}
-            Err(error) => {
-                output.error = Some(error.to_string());
-                break;
-            }
-        }
-        // Wait for a pipe to have data or room, at most a tick: a child's
-        // output is read as fast as it writes it, not a pipe's buffer a tick,
-        // which bounded a job to some 13 MiB/s and let a loaded host's late
-        // wakes run a fast producer out of its time. A closed pipe is not
-        // watched, as it would wake every call.
-        let pending = stdin.as_ref().filter(|_| written < request.input.len());
-        let watched: Vec<_> = [
-            open.0.then_some((stdout.as_raw_fd(), libc::POLLIN)),
-            open.1.then_some((stderr.as_raw_fd(), libc::POLLIN)),
-            pending.map(|pipe| (pipe.as_raw_fd(), libc::POLLOUT)),
-        ]
-        .into_iter()
-        .flatten()
-        .collect();
-        let wait = if request.timeout.is_zero() {
-            TICK
-        } else {
-            TICK.min(request.timeout.saturating_sub(elapsed))
-        };
-        if let Err(error) = crate::subprocess::poll(&watched, Some(wait)) {
-            output.error = Some(error.to_string());
-            break;
-        }
-    }
-    // Keep the leader unreaped until its group is killed, pinning the numeric PID.
-    // HOST(thread): the job's watcher thread, which holds no Vm
-    let _ = crate::host::kill(-pid, libc::SIGKILL);
-    // HOST(thread): the job's watcher thread, which holds no Vm
-    let _ = crate::host::kill(pid, libc::SIGKILL);
-    stdin.take();
-    // HOST(block): waits for the child to end
-    // HOST(thread): the job's watcher thread, which holds no Vm
-    let waited = child.wait();
-    crate::isolate::child_reaped(pid);
-    match waited {
-        Ok(status) => output.status = status.code(),
-        Err(error) => {
-            output.error.get_or_insert_with(|| error.to_string());
-        }
-    }
+    let setup = nonblocking(&child);
+    let ready = setup.is_ok();
+    output.error = setup.and_then(|()| pump(&mut child, &mut output, request, cancel, started)).err();
+    reap(&mut child, &mut output);
     // Never await EOF: a descendant may have escaped the group with inherited pipes.
-    if setup.is_ok()
-        && let Err(error) = drain(&mut stdout, &mut output.stdout)
-            .and_then(|_| drain(&mut stderr, &mut output.stderr))
-    {
+    if ready && let Err(error) = read_output(&mut child, &mut output) {
         output.error.get_or_insert(error);
     }
     output
@@ -454,7 +429,8 @@ mod tests {
     /// Whether PID is gone or a zombie, as its /proc stat says.
     #[cfg(target_os = "linux")]
     fn dead(pid: i32) -> bool {
-        std::fs::read_to_string(format!("/proc/{pid}/stat")).map(|stat| stat.split_once(") ").unwrap().1.starts_with('Z')).unwrap_or(true)
+        std::fs::read_to_string(format!("/proc/{pid}/stat"))
+            .map_or(true, |stat| stat.split_once(") ").unwrap().1.starts_with('Z'))
     }
 
     /// Whether PID is gone or a zombie, as ps sees it: macOS has no /proc.
@@ -504,8 +480,7 @@ mod tests {
                 let reaped = !exists(pids[0]);
                 if !reaped {
                     // Settle the owned fixture before failing; no leaked probe child.
-                    while exists(pids[0]) && Instant::now() < deadline
-                    {
+                    while exists(pids[0]) && Instant::now() < deadline {
                         std::thread::sleep(Duration::from_millis(1));
                     }
                 }

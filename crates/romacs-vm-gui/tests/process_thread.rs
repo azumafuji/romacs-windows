@@ -1,8 +1,8 @@
-//! `process-thread' through the code that reads it, in `romacs-vm-gui -Q
-//! --batch' against pinned GNU's `emacs -Q --batch': the process menu, with
+//! `process-thread` through the code that reads it, in `romacs-vm-gui -Q
+//! --batch` against pinned GNU's `emacs -Q --batch`: the process menu, with
 //! real processes of each kind. Romacs is the threadless build: a process's
-//! thread is nil, so the menu's Thread column is `--' where pinned GNU's is
-//! `Main'.
+//! thread is nil, so the menu's Thread column is `--` where pinned GNU's is
+//! `Main`.
 #[path = "support/installed.rs"]
 mod installed;
 use std::process::Command;

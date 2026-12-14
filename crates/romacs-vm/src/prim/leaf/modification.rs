@@ -1,4 +1,4 @@
-use super::*;
+use super::{Fault, Leaf, Value, data};
 impl Leaf<'_> {
     pub fn buffer_modification(&mut self, buffer: Value) -> std::result::Result<crate::modification::Modification, Fault> {
         let index = if buffer == Value::NIL {

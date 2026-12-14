@@ -215,7 +215,7 @@ fn defalias_refuses_a_cyclic_alias_even_inside_an_autoload() {
 }
 
 /// A nested autoload that SUCCEEDS discards its own level's records when it
-/// returns (unbind_to restores the caller's queue), so the caller's later
+/// returns (`unbind_to` restores the caller's queue), so the caller's later
 /// failure undoes the caller's redefinitions and keeps the inner file's.
 #[test]
 fn a_succeeding_nested_autoload_hands_back_the_callers_queue() {
@@ -253,7 +253,7 @@ fn a_failed_require_restores_redefinitions_and_features() {
 }
 
 /// An autoload retains nothing once it returns: no undo queue, no FUNDEF, no
-/// saved match data. Measured through `load_file` (eval_source keeps its
+/// saved match data. Measured through `load_file` (`eval_source` keeps its
 /// results live), after a forced collection, in live objects AND bytes: a
 /// cycle that redefines through a successful autoload and runs a failing one
 /// must leave the heap exactly where the previous identical cycle left it.

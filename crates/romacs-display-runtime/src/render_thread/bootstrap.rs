@@ -1,3 +1,4 @@
+use romacs_display_protocol::px;
 use super::startup::{self, InitialWindowSize, RenderLoopError};
 use super::RenderApp;
 use crate::render_thread::frame_windows::{FrameLifecycle, GuiFrameNativeWindowState};
@@ -135,7 +136,7 @@ impl RenderApp {
             pending_width,
             pending_height,
             format,
-            pending_scale_factor as f32,
+            px::narrow(pending_scale_factor),
         );
 
         tracing::info!(
@@ -338,7 +339,7 @@ impl RenderApp {
         // Everything re-renders from the kept CPU frames on the next pass.
         self.frame_windows.mark_top_level_dirty();
         self.frame_windows
-            .for_each_top_level_window(|window_state| window_state.request_redraw());
+            .for_each_top_level_window(super::frame_windows::GuiFrameWindowState::request_redraw);
 
         // Tell the evaluator: declarative surfaces re-create on the
         // next redisplay walk, video memo IDs remain stable for the restored
@@ -373,7 +374,7 @@ fn native_window_on(
 
 /// SURFACE configured on DEVICE for USAGE at the window's physical SIZE:
 /// an sRGB format when it offers one, the pacing's present mode and the
-/// composite mode `composite_alpha_mode' picks.
+/// composite mode `composite_alpha_mode` picks.
 fn configure_surface(
     surface: &wgpu::Surface<'static>,
     adapter: &wgpu::Adapter,
@@ -381,7 +382,7 @@ fn configure_surface(
     size: winit::dpi::PhysicalSize<u32>,
 ) -> wgpu::SurfaceConfiguration {
     let caps = surface.get_capabilities(adapter);
-    let format = caps.formats.iter().copied().find(|f| f.is_srgb()).unwrap_or(caps.formats[0]);
+    let format = caps.formats.iter().copied().find(wgpu::TextureFormat::is_srgb).unwrap_or(caps.formats[0]);
     let config = wgpu::SurfaceConfiguration {
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
         format,
@@ -451,7 +452,7 @@ pub(crate) fn build_render_event_loop_wayland_stream(
 /// Run the render loop on the current OS thread, opening its first window
 /// at SIZE. Product GUI startup uses this path so winit ownership stays on
 /// the process main thread; evaluator-to-render traffic must wake it via
-/// EventLoopProxy.
+/// `EventLoopProxy`.
 pub(crate) fn run_render_loop_current_thread(
     event_loop: EventLoop,
     comms: RenderComms,

@@ -1,14 +1,14 @@
-use super::*;
+use super::{Effect, Fault, Value};
 
 defsubr! { name = "subr-arity", gnu = "data.c:1038", effect = Pure,
 fn subr_arity(cx, subr: Value) {
     let (minimum, maximum) = crate::prim::arity(subr).ok_or_else(|| Fault::Wrong("subrp", subr))?;
     // A special form's arity is (MIN . unevalled).
     let special = crate::prim::name(subr).and_then(super::special_forms::special_form_min);
-    let minimum = Value::integer(special.unwrap_or(minimum) as i64).unwrap();
+    let minimum = Value::integer(special.unwrap_or(minimum)).unwrap();
     let maximum = match maximum {
         _ if special.is_some() => cx.intern("unevalled"),
-        Some(maximum) => Value::integer(maximum as i64).unwrap(),
+        Some(maximum) => Value::integer(maximum).unwrap(),
         None => cx.intern("many"),
     };
     Ok(cx.cons(minimum, maximum))
@@ -26,7 +26,7 @@ fn marker_last_position(cx, marker: Value) { cx.marker_last_position(marker) }}
 
 // Fgap_size: a buffer's text is a rope, with no gap.
 defsubr! { name = "gap-size", gnu = "editfns.c:925", effect = Pure,
-fn gap_size(cx) { let _ = cx; Ok(Value::integer(0).unwrap()) }}
+fn gap_size(cx) -> Value { let _ = cx; Value::integer(0).unwrap() }}
 
 // Fsubr_type: a native-compiled subr's declared type; no subr here has one.
 defsubr! { name = "subr-type", gnu = "data.c:1089", effect = Pure,
@@ -78,13 +78,13 @@ fn romacs_rust_definition(cx, object: Value, kind: Value) {
             // A defsubr's file!() is the path its module was included by:
             // from the crate on.
             Some(crate::prim::Descriptor::Generated(d)) => Some((d.file.rfind("crates/romacs-vm/").map_or(d.file, |i| &d.file[i..]), Some(d.line), format!("name = \"{}\"", d.name))),
-            Some(crate::prim::Descriptor::Legacy(name, p)) => Some((crate::PRIMITIVES_FILE,
-                Some(crate::prim::LEGACY_SITES[p as usize]), format!("{p:?} = {name:?}"))),
+            Some(crate::prim::Descriptor::Legacy(p)) => Some((crate::PRIMITIVES_FILE,
+                Some(crate::prim::LEGACY_SITES[p as usize]), format!("{p:?} = {:?}", p.name()))),
             None => None,
         }
     };
     let Some((file, line, text)) = found else { return Ok(Value::NIL) };
-    let line = match line { Some(n) => Value::integer(i64::from(n)).unwrap(), None => Value::NIL };
+    let line = match line { Some(n) => Value::integer(n).unwrap(), None => Value::NIL };
     let (file, text) = (cx.make_string(file.as_bytes().to_vec(), true), cx.make_string(text.as_bytes().to_vec(), true));
     let tail = cx.cons(text, Value::NIL);
     let tail = cx.cons(line, tail);

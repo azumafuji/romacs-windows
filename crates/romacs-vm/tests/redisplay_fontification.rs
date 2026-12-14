@@ -1,7 +1,7 @@
-//! Redisplay runs `fontification-functions' over the text a window shows,
-//! as GNU's display iterator does in `handle_fontified_prop' (xdisp.c).
+//! Redisplay runs `fontification-functions` over the text a window shows,
+//! as GNU's display iterator does in `handle_fontified_prop` (xdisp.c).
 //!
-//! GNU batch never redisplays its initial frame, but `window-text-pixel-size'
+//! GNU batch never redisplays its initial frame, but `window-text-pixel-size`
 //! walks the same iterator over FROM..TO, so the oracle runs it over exactly
 //! the rows a Romacs window of ten rows displays (window start through the
 //! end of its tenth line). To find FROM's line start it first moves back to
@@ -14,6 +14,8 @@
 //! The GNU log text (*Messages*) is not compared: Romacs has no *Messages*
 //! buffer and prints closures differently.
 use romacs_vm::Vm;
+include!("support/eval_ok.rs");
+use self::eval as printed;
 
 /// Ten rows of 20 pixels, no mode line: the window shows lines 6 to 15.
 const SETUP: &str = r#"
@@ -49,7 +51,7 @@ const SETUP: &str = r#"
   (set-window-point nil romacs-fl-start))
 "#;
 
-const REPORT: &str = r#"(list (romacs-fl-distinct (reverse romacs-fl-log)) (romacs-fl-runs 'fontified) (romacs-fl-runs 'face) (buffer-name))"#;
+const REPORT: &str = r"(list (romacs-fl-distinct (reverse romacs-fl-log)) (romacs-fl-runs 'fontified) (romacs-fl-runs 'face) (buffer-name))";
 
 /// (name, form run in the displayed buffer after SETUP).
 const CASES: &[(&str, &str)] = &[
@@ -73,10 +75,6 @@ fn romacs_vm(case: &str) -> Vm {
     vm.eval_source(SETUP).unwrap();
     vm.eval_source(case).unwrap();
     vm
-}
-
-fn printed(vm: &mut Vm, source: &str) -> String {
-    vm.eval_source(source).and_then(|v| v.display()).unwrap()
 }
 
 fn gnu(case: &str) -> String {
@@ -123,10 +121,10 @@ fn unchanged_redisplay_calls_nothing() {
 fn first_snapshot_shows_the_fontified_faces() {
     let mut vm = romacs_vm(CASES[0].1);
     let snapshot = vm.display_snapshot(400, 200).unwrap();
-    let red = snapshot.faces.iter().position(|face| face.foreground == [255, 0, 0]).expect("the red face") as u32;
+    let red = snapshot.faces.iter().position(|face| face.foreground == [255, 0, 0]).expect("the red face");
     let start = snapshot.start_byte;
     let run = snapshot.text.face_runs.iter().find(|run| run.bytes.start == start).unwrap();
-    assert_eq!((run.bytes.clone(), run.face.0), (start..start + 4, red));
+    assert_eq!((run.bytes.clone(), run.face.0), (start..start + 4, u32::try_from(red).unwrap()));
 }
 
 /// Collections inside the functions move nothing redisplay still reads.

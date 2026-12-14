@@ -2,7 +2,7 @@
 
 use super::geometric::{self, GeometricCellBox};
 use super::{GlyphKey, GlyphPixelKind, RasterizeResult, WgpuGlyphAtlas};
-use romacs_display_protocol::{BoxVerticalEdges, DeviceScale};
+use romacs_display_protocol::{BoxVerticalEdges, DeviceScale, px};
 use romacs_display_protocol::face::{BoxLineWidth, BoxType, Face};
 use romacs_display_protocol::types::FaceId;
 
@@ -79,11 +79,6 @@ impl GlyphKey {
 
 /// Rasterize GNU's `font_not_found_p` representation: a one-pixel empty
 /// rectangle occupying the missing glyph's full advance and line height.
-#[expect(
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    reason = "clamped positive pixel dimensions"
-)]
 pub(super) fn rasterize_missing_glyph_box(
     advance_width: f32,
     line_height: f32,
@@ -100,8 +95,8 @@ pub(super) fn rasterize_missing_glyph_box(
     } else {
         1.0
     };
-    let width = (advance_width * scale).round().max(1.0) as u32;
-    let height = (line_height * scale).round().max(1.0) as u32;
+    let width = px::extent((advance_width * scale).round().max(1.0));
+    let height = px::extent((line_height * scale).round().max(1.0));
     let mut pixel_data = vec![0; (width * height) as usize];
     for y in 0..height {
         for x in 0..width {
@@ -144,16 +139,14 @@ impl WgpuGlyphAtlas {
         let logical_height = face.font_ascent.checked_add(face.font_descent)?;
         let logical_height_u32 = u32::try_from(logical_height).ok()?;
         let logical_ascent_u32 = u32::try_from(face.font_ascent).ok()?;
-        let width = geometric::f32_to_u32_clamped((cell_advance * scale).round());
-        let height = geometric::f32_to_u32_clamped(
-            (geometric::u32_to_f32(logical_height_u32) * scale).round(),
+        let width = geometric::cell_size((cell_advance * scale).round());
+        let height = geometric::cell_size(
+            (px::of(logical_height_u32) * scale).round(),
         );
         if width == 0 || height == 0 {
             return None;
         }
-        let ascent = geometric::f32_to_i32_clamped(
-            (geometric::u32_to_f32(logical_ascent_u32) * scale).round(),
-        );
+        let ascent = geometric::cell_offset(px::of(logical_ascent_u32) * scale);
         Some(GeometricCellBox {
             width,
             height,
@@ -182,10 +175,10 @@ impl WgpuGlyphAtlas {
             width: bitmap.width,
             height: bitmap.height,
             pixel_data: bitmap.pixels,
-            bearing_x: geometric::i32_to_f32(resolved_box.bearing_x),
-            bearing_y: geometric::i32_to_f32(resolved_box.ascent),
+            bearing_x: px::signed(i64::from(resolved_box.bearing_x)),
+            bearing_y: px::signed(i64::from(resolved_box.ascent)),
             pixel_kind: GlyphPixelKind::AlphaMask,
-            advance_width: geometric::u32_to_f32(resolved_box.width),
-            })
+            advance_width: px::of(resolved_box.width),
+        })
     }
 }

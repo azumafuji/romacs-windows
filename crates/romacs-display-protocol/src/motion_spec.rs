@@ -76,16 +76,16 @@ pub enum TransitionEasing {
 impl TransitionEasing {
     /// Apply easing to a normalized time parameter t ∈ [0, 1].
     ///
-    /// For non-spring easings this is a simple function.
-    /// Spring easing requires a separate simulation (see [`SpringState`]).
+    /// Spring uses a critically damped approximation. For a cubic Bézier
+    /// with its own control points, use [`UnitBezier::apply`].
+    #[must_use]
     pub fn apply(&self, t: f32) -> f32 {
         let t = t.clamp(0.0, 1.0);
         match self {
             Self::EaseOutQuad => 1.0 - (1.0 - t).powi(2),
             Self::EaseOutCubic => 1.0 - (1.0 - t).powi(3),
-            Self::Linear => t,
+            Self::Linear | Self::CubicBezier => t,
             Self::EaseOutExpo => crate::types::ease_out_expo(t),
-            Self::CubicBezier => t,
             Self::EaseInOutCubic => {
                 if t < 0.5 {
                     4.0 * t * t * t
@@ -103,6 +103,7 @@ impl TransitionEasing {
         }
     }
 
+    #[must_use]
     pub fn as_str(&self) -> &'static str {
         (*self).into()
     }
@@ -207,6 +208,10 @@ pub struct AngularFrequency(f32);
 #[serde(transparent)]
 pub struct DampingRatio(f32);
 
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "nutype passes its const validator a reference to the inner value"
+)]
 const fn validate_positive_motion_parameter(value: &f32) -> Result<(), MotionSpecError> {
     if !value.is_finite() {
         Err(MotionSpecError::NotFinite)
@@ -331,7 +336,7 @@ impl UnitBezier {
                 low = guess;
             }
         }
-        self.y_for_t(f64::midpoint(low, high)) as f32
+        crate::px::narrow(self.y_for_t(f64::midpoint(low, high)))
     }
 }
 

@@ -5,7 +5,7 @@
 //! `leaf` groups operations by subject. `dispatch` runs the generated
 //! bodies, checks arity and turns faults into Lisp conditions.
 //!
-//! * A leaf receives `&mut Leaf` and returns `Out`. Allocation never collects.
+//! * A leaf receives `&mut Leaf` and returns a value or a fault. Allocation never collects.
 //!   The engine checks the collection count in debug builds.
 //! * A callback returns a `Step`. The engine traces the saved registers
 //!   across Lisp calls and gives them back to a plain function pointer.
@@ -15,7 +15,6 @@ use super::{HashSet, Known, PRIMITIVES, Primitive, Result, Value, Vm, data};
 
 mod dispatch;
 mod leaf;
-mod legacy_arity;
 mod lines;
 
 pub(crate) use dispatch::{alias_now, call_native_watcher, clear_local_slot, land, native_watcher};
@@ -48,6 +47,8 @@ pub(crate) enum Effect {
 pub(crate) enum Fault {
     /// `(wrong-type-argument PREDICATE VALUE)`, GNU `wrong_type_argument`.
     Wrong(&'static str, Value),
+    /// `(type-mismatch LEFT RIGHT)` at the first incomparable pair.
+    TypeMismatch(Value, Value),
     /// Named boundary for strings that cannot be consumed as Unicode text.
     NotUnicode(Value),
     /// `(error MESSAGE)`, preserving the complete diagnostic.
@@ -79,7 +80,7 @@ pub(crate) enum Fault {
     /// `(setting-constant SYMBOL)`, GNU `data.c:908`.
     SettingConstant(Value),
     /// A variable watcher's signal, already raised and searched, waiting in
-    /// `propagated_escape': the engine resumes it rather than signalling
+    /// `propagated_escape`: the engine resumes it rather than signalling
     /// again, so handlers run once.
     Escape,
     /// Another turn holds this buffer (`turn_claims.rs`): the running turn,
@@ -100,15 +101,15 @@ pub(crate) type Out = std::result::Result<Value, Fault>;
 
 /// The variable slot holding the closure -> interactive-spec table.
 pub(crate) const INTERACTIVE_TABLE: &str = "#:vm2-interactive-specs";
-/// The echo area's current message (xdisp.c echo_area_buffer contents).
+/// The echo area's current message (xdisp.c `echo_area_buffer` contents).
 pub(crate) const ECHO_AREA_MESSAGE: &str = "#:vm2-echo-area-message";
 /// Non-nil once an embedder renders the echo area (`Vm::set_echo_area_host`).
 pub(crate) const ECHO_AREA_HOST: &str = "#:vm2-echo-area-host";
 /// The echo-area message printing last made, which later prints extend.
 pub(crate) const ECHO_AREA_PRINTED: &str = "#:vm2-echo-area-printed";
-/// Lazy native root, traced and forwarded like INTERACTIVE_TABLE.
+/// Lazy native root, traced and forwarded like `INTERACTIVE_TABLE`.
 pub(crate) const FONT_ALTERNATIVE_FAMILIES: &str = "#:vm2-font-alternative-families";
-/// xfaces.c Vface_alternative_font_registry_alist: staticpro'd, not a Lisp variable.
+/// xfaces.c `Vface_alternative_font_registry_alist`: staticpro'd, not a Lisp variable.
 pub(crate) const FONT_ALTERNATIVE_REGISTRIES: &str = "#:vm2-font-alternative-registries";
 /// The open display's font-objects, a vector `Display::font_objects` indexes:
 /// traced as this slot's value, as GNU's font cache is.
@@ -121,7 +122,7 @@ pub(crate) type Then = fn(&mut Leaf<'_>, Value, &[Value]) -> Next;
 pub(crate) enum Step {
     /// Request collection at the engine's traced boundary, never inside a leaf.
     Collect,
-    /// The command loop's idle collection there (`Vm::collect_garbage_until_key'):
+    /// The command loop's idle collection there (`Vm::collect_garbage_until_key`):
     /// t when it collected, nil when held or abandoned for a key press.
     CollectIdle,
     /// Poll for collection, job memory, aftermath and quit (`threaded::poll_resume`).
@@ -213,9 +214,9 @@ impl Guard {
 pub(crate) enum Catches {
     /// None: no condition case.
     Nothing,
-    /// t: every signal, quit included (keyboard.c safe_run_hooks).
+    /// t: every signal, quit included (keyboard.c `safe_run_hooks`).
     Everything,
-    /// `error' and its children.
+    /// `error` and its children.
     Errors,
     /// `(debug t)`: every signal, the debugger considered first
     /// (keyboard.c's C handler `error` of `command_loop`).
@@ -291,7 +292,7 @@ pub(crate) trait Arg: Sized {
     fn check(cx: &Leaf<'_>, v: Value) -> std::result::Result<Self, Fault>;
 }
 impl Arg for Value {
-    #[inline(always)]
+    #[inline]
     fn check(_: &Leaf<'_>, v: Value) -> std::result::Result<Self, Fault> {
         Ok(v)
     }
@@ -299,7 +300,7 @@ impl Arg for Value {
 /// A fixnum argument checked with the `integerp` predicate.
 pub(crate) struct Integer(pub i64);
 impl Arg for Integer {
-    #[inline(always)]
+    #[inline]
     fn check(_: &Leaf<'_>, v: Value) -> std::result::Result<Self, Fault> {
         v.integer_value()
             .map(Integer)
@@ -309,15 +310,11 @@ impl Arg for Integer {
 
 /// Declare required arguments, then `; optional a: Ty, b: Ty`, then
 /// `; rest args` (MANY). Omitted optional arguments are checked as nil;
-/// rest is an uncoerced `&[Value]`. Both suffixes work with T1 and `-> Step` T2.
+/// rest is an uncoerced `&[Value]`. A leaf returns `Out` by default, or
+/// `Value` when only the argument checks can fail. A callback returns
+/// `Next` or an infallible `Step`. Only the adapter needs the uniform ABI.
 /// Arity and the adapter's left-to-right checks are derived from the signature.
 macro_rules! defsubr {
-    // Either tier's body may declare an expected lint, `#[expect(LINT,
-    // reason = "...")]`: one that cannot fail, say.
-    (name = $name:literal, gnu = $gnu:literal, effect = $eff:ident,
-     $(#[$meta:meta])? fn $id:ident ($($params:tt)*) -> Step $body:block) => {
-        $crate::prim::defsubr!(@emit $name, $gnu, $eff, Call, Next, [$($meta)?], $id, ($($params)*), $body);
-    };
     // A reading primitive: the header gives its arity, and its arguments
     // stay in the engine's registers (`ReadCall`), for its leaves to read.
     (name = $name:literal, gnu = $gnu:literal, effect = $eff:ident,
@@ -338,17 +335,32 @@ macro_rules! defsubr {
     };
     (name = $name:literal, gnu = $gnu:literal, effect = $eff:ident,
      $(#[$meta:meta])? fn $id:ident ($($params:tt)*) $body:block) => {
-        $crate::prim::defsubr!(@emit $name, $gnu, $eff, Leaf, Out, [$($meta)?], $id, ($($params)*), $body);
+        $crate::prim::defsubr!(@emit $name, $gnu, $eff, Leaf, Out => Out, [$($meta)?], $id, ($($params)*), $body);
     };
+    (name = $name:literal, gnu = $gnu:literal, effect = $eff:ident,
+     $(#[$meta:meta])? fn $id:ident ($($params:tt)*) -> Value $body:block) => {
+        $crate::prim::defsubr!(@emit $name, $gnu, $eff, Leaf, Value => Out, [$($meta)?], $id, ($($params)*), $body);
+    };
+    (name = $name:literal, gnu = $gnu:literal, effect = $eff:ident,
+     $(#[$meta:meta])? fn $id:ident ($($params:tt)*) -> Next $body:block) => {
+        $crate::prim::defsubr!(@emit $name, $gnu, $eff, Call, Next => Next, [$($meta)?], $id, ($($params)*), $body);
+    };
+    (name = $name:literal, gnu = $gnu:literal, effect = $eff:ident,
+     $(#[$meta:meta])? fn $id:ident ($($params:tt)*) -> Step $body:block) => {
+        $crate::prim::defsubr!(@emit $name, $gnu, $eff, Call, Step => Next, [$($meta)?], $id, ($($params)*), $body);
+    };
+    (@result Value, $call:expr) => { Ok($call) };
+    (@result Step, $call:expr) => { Ok($call) };
+    (@result $fallible:ident, $call:expr) => { $call };
     (@max $count:expr) => { Some($count) };
     (@max $count:expr, $rest:ident) => { None };
-    (@emit $name:literal, $gnu:literal, $eff:ident, $tier:ident, $out:ident, [$($meta:meta)?], $id:ident,
+    (@emit $name:literal, $gnu:literal, $eff:ident, $tier:ident, $ret:ident => $out:ident, [$($meta:meta)?], $id:ident,
      ($cx:ident $(, $arg:ident : $ty:ty)*
       $(; optional $($opt:ident : $oty:ty),+)? $(; rest $rest:ident)? $(,)?), $body:block) => {
         $(#[$meta])?
         #[allow(unused_variables, unused_mut)]
         pub(crate) fn $id($cx: &mut $crate::prim::Leaf<'_> $(, $arg: $ty)*
-            $($(, $opt: $oty)+)? $(, $rest: &[Value])?) -> $crate::prim::$out $body
+            $($(, $opt: $oty)+)? $(, $rest: &[Value])?) -> $crate::prim::$ret $body
         #[allow(non_snake_case)]
         pub(crate) mod $id {
             use super::*;
@@ -370,7 +382,7 @@ macro_rules! defsubr {
                 $($( let $opt = <$oty as $crate::prim::Arg>::check(
                     cx, args.get(i).copied().unwrap_or(Value::NIL))?; i += 1; )+)?
                 $(let $rest = args.get(i..).unwrap_or(&[]);)?
-                super::$id(cx $(, $arg)* $($(, $opt)+)? $(, $rest)?)
+                $crate::prim::defsubr!(@result $ret, super::$id(cx $(, $arg)* $($(, $opt)+)? $(, $rest)?))
             }
         }
     };
@@ -386,45 +398,42 @@ include!(concat!(env!("OUT_DIR"), "/variable_sites.rs"));
 /// The single ordinal lookup boundary for legacy and generated subrs.
 #[derive(Clone, Copy)]
 pub(crate) enum Descriptor {
-    Legacy(&'static str, Primitive),
+    Legacy(Primitive),
     Generated(&'static PrimDesc),
 }
 impl Descriptor {
     pub(crate) fn name(self) -> &'static str {
         match self {
-            Self::Legacy(name, _) => name,
+            Self::Legacy(p) => p.name(),
             Self::Generated(d) => d.name,
         }
     }
     // Traversal kernels specialize a legacy descriptor at compile time. Keep
     // this projection inline across gate-profile codegen units so their next
     // handler remains a sibling call (traversal's bounded-stack regression).
-    #[inline(always)]
+    #[inline]
     pub(crate) fn legacy(self) -> Option<Primitive> {
         match self {
-            Self::Legacy(_, p) => Some(p),
+            Self::Legacy(p) => Some(p),
             Self::Generated(_) => None,
         }
     }
 }
-#[inline(always)]
+#[inline]
 pub(crate) fn descriptor(index: usize) -> Option<Descriptor> {
-    if index < PRIMITIVES.len() {
-        let &(name, p) = PRIMITIVES.get(index)?;
-        Some(Descriptor::Legacy(name, p))
-    } else {
-        GENERATED
-            .get(index - PRIMITIVES.len())
-            .map(Descriptor::Generated)
+    match PRIMITIVES.get(index) {
+        Some(&(_, p)) => Some(Descriptor::Legacy(p)),
+        None => GENERATED.get(index - PRIMITIVES.len()).map(Descriptor::Generated),
     }
 }
+#[inline]
 pub(crate) fn legacy(v: Value) -> Option<Primitive> {
     descriptor(v.index_if(6)?)?.legacy()
 }
 
 pub(crate) fn arity(value: Value) -> Option<(usize, Option<usize>)> {
     Some(match descriptor(value.index_if(6)?)? {
-        Descriptor::Legacy(_, primitive) => legacy_arity::arity(primitive),
+        Descriptor::Legacy(primitive) => primitive.arity(),
         Descriptor::Generated(desc) => (desc.min, desc.max),
     })
 }
@@ -456,11 +465,11 @@ pub(crate) fn count() -> usize {
 }
 
 /// Tag-6 payloads at or above `PRIMITIVES.len()` name generated primitives.
-#[inline(always)]
+#[inline]
 pub(crate) fn generated(v: Value) -> Option<&'static PrimDesc> {
     match descriptor(v.index_if(6)?)? {
         Descriptor::Generated(d) => Some(d),
-        _ => None,
+        Descriptor::Legacy(_) => None,
     }
 }
 
@@ -468,18 +477,18 @@ pub(crate) fn generated(v: Value) -> Option<&'static PrimDesc> {
 pub(crate) const LEAF_ARGUMENTS: usize = 8;
 
 /// Leaves that write and still run with no activation, audited: they run no
-/// Lisp, read no frame and do not collect. `intern' may make a symbol;
-/// `romacs--timer-stop-idle' ends idleness, once or twice a key; the point
-/// motions (prims/point_motion.rs) and `goto-char' write only point, and `set-buffer' only
-/// the current buffer's cell (or makes `*scratch*').
+/// Lisp, read no frame and do not collect. `intern` may make a symbol;
+/// `romacs--timer-stop-idle` ends idleness, once or twice a key; the point
+/// motions (`prims/point_motion.rs`) and `goto-char` write only point, and `set-buffer` only
+/// the current buffer's cell (or makes `*scratch*`).
 pub(crate) const SITE_WRITERS: &[&str] = &["intern", "intern-soft", "romacs--timer-stop-idle",
     "forward-char", "backward-char", "forward-line", "beginning-of-line", "end-of-line", "set-buffer", "goto-char"];
 
 /// Whether a call site may run D with ARGC arguments and no activation:
-/// nothing can see the missing frame. Stack readers are `Step' primitives
-/// (`stack_readers_keep_their_frame'), and Lisp the leaf reaches records the
-/// frame first (`Vm::record_site_leaf'). A leaf that writes is kept out
-/// unless it is one of `SITE_WRITERS', which were audited for this.
+/// nothing can see the missing frame. Stack readers are `Body::Call` primitives
+/// (`stack_readers_keep_their_frame`), and Lisp the leaf reaches records the
+/// frame first (`Vm::record_site_leaf`). A leaf that writes is kept out
+/// unless it is one of `SITE_WRITERS`, which were audited for this.
 pub(crate) fn site_leaf(d: &PrimDesc, argc: usize) -> Option<LeafBody> {
     let Body::Leaf(f) = d.body else { return None };
     let audited =

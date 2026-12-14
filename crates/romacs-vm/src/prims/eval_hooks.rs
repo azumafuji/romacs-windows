@@ -2,7 +2,7 @@
 //! `run_hook` -> `Frun_hook_with_args (1, &hook)`, and `run-hook-with-args`
 //! (eval.c:2908); both run `run_hook_with_args` (eval.c:3007-3062) with
 //! `funcall_nil`.
-use super::*;
+use super::{Fault, Leaf, Next, Step, Value};
 use super::vars::{default_value, find_symbol_value};
 
 // Tier (PRIMITIVE-DOCTRINE section 3): every hook function is a Lisp call, so
@@ -21,7 +21,7 @@ use super::vars::{default_value, find_symbol_value};
 // global (eval.c:44, not a DEFVAR) that is nil only before initialisation
 // and while dying, neither of which Lisp can observe in Romacs.
 defsubr! { name = "run-hooks", gnu = "eval.c:2883", effect = Global,
-fn run_hooks(cx; rest hooks) -> Step {
+fn run_hooks(cx; rest hooks) -> Next {
     next_hook(cx, &[], hooks, Mode::All)
 }}
 
@@ -29,12 +29,12 @@ fn run_hooks(cx; rest hooks) -> Step {
 // nil (RET never leaves Qnil, and the whole-value branch returns
 // funcall_nil's nil), recorded live.
 defsubr! { name = "run-hook-with-args", gnu = "eval.c:2908", effect = Global,
-fn run_hook_with_args(cx, hook: Value; rest args) -> Step {
+fn run_hook_with_args(cx, hook: Value; rest args) -> Next {
     next_hook(cx, args, std::slice::from_ref(&hook), Mode::All)
 }}
 
-/// run_hook_with_args's FUNCALL: funcall_nil runs every function;
-/// until-failure (funcall_not) stops at nil; until-success stops at non-nil.
+/// `run_hook_with_args`'s FUNCALL: `funcall_nil` runs every function;
+/// until-failure (`funcall_not`) stops at nil; until-success stops at non-nil.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mode { All, UntilFailure, UntilSuccess, Wrapped }
 impl Mode {
@@ -51,8 +51,7 @@ impl Mode {
 }
 
 fn split_args(saved: &[Value]) -> (&[Value], &[Value]) {
-    let n = saved[0].integer_value().expect("hook argument count register") as usize;
-    (&saved[1..1 + n], &saved[1 + n..])
+    saved[1..].split_at(saved[0].saved_index())
 }
 
 // One `run_hook_with_args' per remaining HOOKS element, in order. The value is
@@ -70,7 +69,7 @@ fn next_hook(cx: &mut Leaf<'_>, args: &[Value], hooks: &[Value], mode: Mode) -> 
         };
         // FUNCTIONP of a cons is its car's being `lambda' (eval.c:3124).
         if cx.pair(val).is_none_or(|(head, _)| head == cx.known_symbol(crate::known::Known::Lambda)) {
-            return call_then(cx, val, ran_whole, args, &[], hooks, mode);
+            return Ok(call_then(cx, val, ran_whole, args, &[], hooks, mode));
         }
         return walk_local(cx, args, sym, val, hooks, mode);
     }
@@ -92,14 +91,14 @@ fn ran_whole(cx: &mut Leaf<'_>, result: Value, saved: &[Value]) -> Next {
 // walk.
 fn walk_local(cx: &mut Leaf<'_>, args: &[Value], sym: Value, val: Value, hooks: &[Value], mode: Mode) -> Next {
     let next = local_next(cx, sym, val)?;
-    follow_local(cx, args, sym, next, hooks, mode)
+    follow_local(cx, args, sym, &next, hooks, mode)
 }
 
 /// What the local walk does next.
 enum Local {
-    /// Call F, the element of the cons VAL (or its global value, for `t').
+    /// Call F, the element of the cons VAL (or its global value, for `t`).
     Call { f: Value, val: Value },
-    /// Walk GLOBAL, the global value `t' at VAL stands for.
+    /// Walk GLOBAL, the global value `t` at VAL stands for.
     Global { val: Value, global: Value },
     /// The list ended: the next hook.
     Done,
@@ -122,9 +121,9 @@ fn local_next(cx: &mut Leaf<'_>, sym: Value, mut val: Value) -> std::result::Res
     Ok(Local::Done)
 }
 
-fn follow_local(cx: &mut Leaf<'_>, args: &[Value], sym: Value, next: Local, hooks: &[Value], mode: Mode) -> Next {
-    match next {
-        Local::Call { f, val } => call_then(cx, f, ran_local, args, &[sym, val], hooks, mode),
+fn follow_local(cx: &mut Leaf<'_>, args: &[Value], sym: Value, next: &Local, hooks: &[Value], mode: Mode) -> Next {
+    match *next {
+        Local::Call { f, val } => Ok(call_then(cx, f, ran_local, args, &[sym, val], hooks, mode)),
         Local::Global { val, global } => walk_global(cx, args, sym, val, global, hooks, mode),
         Local::Done => next_hook(cx, args, hooks, mode),
     }
@@ -144,7 +143,7 @@ fn ran_local(cx: &mut Leaf<'_>, result: Value, saved: &[Value]) -> Next {
     match local_next(cx, sym, tail)? {
         // VAL's register: after the mode, the count and the arguments, and SYM.
         Local::Call { f, val } if mode != Mode::Wrapped => Ok(Step::Again { f, register: args.len() + 3, value: val }),
-        next => follow_local(cx, args, sym, next, hooks, mode),
+        next => follow_local(cx, args, sym, &next, hooks, mode),
     }
 }
 
@@ -153,7 +152,7 @@ fn ran_local(cx: &mut Leaf<'_>, result: Value, saved: &[Value]) -> Next {
 fn walk_global(cx: &mut Leaf<'_>, args: &[Value], sym: Value, val: Value, mut global: Value, hooks: &[Value], mode: Mode) -> Next {
     while let Some((element, tail)) = cx.pair(global) {
         if element != Value::TRUE {
-            return call_then(cx, element, ran_global, args, &[sym, val, global], hooks, mode);
+            return Ok(call_then(cx, element, ran_global, args, &[sym, val, global], hooks, mode));
         }
         global = tail;
     }
@@ -175,9 +174,8 @@ fn ran_global(cx: &mut Leaf<'_>, result: Value, saved: &[Value]) -> Next {
 // args[0], the function slot, changes between calls). In `run-hook-wrapped'
 // ARGS starts with WRAP-FUNCTION, which is called with the hook function
 // and the rest (run_hook_wrapped_funcall's swap).
-fn call_then(cx: &mut Leaf<'_>, f: Value, then: crate::prim::Then, args: &[Value], head: &[Value], hooks: &[Value], mode: Mode) -> Next {
-    let mode_register = Value::integer(mode as i64).expect("hook mode register");
-    let mut saved = cx.step_vec(&[mode_register, Value::integer(args.len() as i64).expect("argument count is a fixnum")]);
+fn call_then(cx: &mut Leaf<'_>, f: Value, then: crate::prim::Then, args: &[Value], head: &[Value], hooks: &[Value], mode: Mode) -> Step {
+    let mut saved = cx.step_vec(&[Value::expect_fixnum(mode as i64), Value::expect_fixnum(args.len())]);
     saved.extend_from_slice(args);
     saved.extend_from_slice(head);
     saved.extend_from_slice(hooks);
@@ -185,25 +183,25 @@ fn call_then(cx: &mut Leaf<'_>, f: Value, then: crate::prim::Then, args: &[Value
         let (&wrap, rest) = args.split_first().expect("run-hook-wrapped's WRAP-FUNCTION");
         let mut args = cx.step_vec(&[f]);
         args.extend_from_slice(rest);
-        return Ok(Step::Call { f: wrap, args, then, saved });
+        return Step::Call { f: wrap, args, then, saved };
     }
     let args = cx.step_vec(args);
-    Ok(Step::Call { f, args, then, saved })
+    Step::Call { f, args, then, saved }
 }
 
 
 defsubr! { name = "run-hook-with-args-until-failure", gnu = "eval.c:2951", effect = Global,
-fn run_hook_with_args_until_failure(cx, hook: Value; rest args) -> Step {
+fn run_hook_with_args_until_failure(cx, hook: Value; rest args) -> Next {
     next_hook(cx, args, std::slice::from_ref(&hook), Mode::UntilFailure)
 }}
 
 defsubr! { name = "run-hook-with-args-until-success", gnu = "eval.c:2927", effect = Global,
-fn run_hook_with_args_until_success(cx, hook: Value; rest args) -> Step {
+fn run_hook_with_args_until_success(cx, hook: Value; rest args) -> Next {
     next_hook(cx, args, std::slice::from_ref(&hook), Mode::UntilSuccess)
 }}
 
 defsubr! { name = "run-hook-wrapped", gnu = "eval.c:2981", effect = Global,
-fn run_hook_wrapped(cx, hook: Value, wrap_function: Value; rest args) -> Step {
+fn run_hook_wrapped(cx, hook: Value, wrap_function: Value; rest args) -> Next {
     let args: Vec<Value> = std::iter::once(wrap_function).chain(args.iter().copied()).collect();
     next_hook(cx, &args, std::slice::from_ref(&hook), Mode::Wrapped)
 }}

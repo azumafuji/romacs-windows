@@ -189,22 +189,26 @@ pub struct Color {
 impl Color {
     pub const TRANSPARENT: Color = Color::rgba(0.0, 0.0, 0.0, 0.0);
 
+    #[must_use]
     pub const fn rgba(r: f32, g: f32, b: f32, a: f32) -> Self {
         Self { r, g, b, a }
     }
 
+    #[must_use]
     pub const fn rgb8(r: u8, g: u8, b: u8) -> Self {
         Self::rgba(r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0, 1.0)
     }
 
     /// `#rrggbb`, as the Omarchy palette files write colours.
+    #[must_use]
     pub fn hex(text: &str) -> Option<Self> {
         let digits = text.strip_prefix('#')?;
         let value = u32::from_str_radix(digits, 16).ok()?;
-        (digits.len() == 6)
-            .then(|| Self::rgb8((value >> 16) as u8, (value >> 8) as u8, value as u8))
+        let [_, r, g, b] = value.to_be_bytes();
+        (digits.len() == 6).then(|| Self::rgb8(r, g, b))
     }
 
+    #[must_use]
     pub const fn with_alpha(self, a: f32) -> Self {
         Self::rgba(self.r, self.g, self.b, a)
     }

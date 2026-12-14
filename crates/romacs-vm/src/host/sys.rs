@@ -20,16 +20,18 @@
 use std::ffi::{CStr, CString};
 use std::fs::File;
 use std::io;
+#[cfg(target_os = "linux")]
+use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::fd::{BorrowedFd, IntoRawFd, OwnedFd, RawFd};
 use std::time::Duration;
 
 /// A C call's 0-or-error result.
-fn status(result: libc::c_int) -> io::Result<()> {
-    if result == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
+fn status(result: impl Into<libc::c_long>) -> io::Result<()> {
+    if result.into() == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
 }
 
-/// close(2) of FD, with its error, which dropping an OwnedFd discards.
-/// FD is the caller's to give up: an OwnedFd's, or a descriptor no one
+/// close(2) of FD, with its error, which dropping an `OwnedFd` discards.
+/// FD is the caller's to give up: an `OwnedFd`'s, or a descriptor no one
 /// else will use again.
 pub(super) fn close(fd: RawFd) -> io::Result<()> {
     // UNSAFE(rustix's close and try_close are unsafe fns: closing a raw number is unsafe in every crate)
@@ -43,7 +45,7 @@ pub(super) fn close_owned(fd: OwnedFd) -> io::Result<()> {
     close(fd.into_raw_fd())
 }
 
-/// ioprio_set(2) of the calling thread to IO (class << 13 | level); best
+/// `ioprio_set(2)` of the calling thread to IO (class << 13 | level); best
 /// effort. rustix has no ioprio call.
 #[cfg(target_os = "linux")]
 pub(super) fn set_io_priority(io: libc::c_long) {
@@ -59,7 +61,7 @@ pub(super) fn set_io_priority(io: libc::c_long) {
 pub(super) fn set_io_priority(_io: libc::c_long) {}
 
 /// sysconf(3) of NAME: the C library's answer, which for the processor
-/// counts and ARG_MAX no kernel interface rustix wraps gives.
+/// counts and `ARG_MAX` no kernel interface rustix wraps gives.
 pub(super) fn sysconf(name: libc::c_int) -> libc::c_long {
     // UNSAFE(rustix has no sysconf: the processor counts and ARG_MAX are the C library's own answers)
     // SAFETY: sysconf takes an integer and reads no memory of ours.
@@ -71,10 +73,10 @@ pub(super) fn sysconf(name: libc::c_int) -> libc::c_long {
 /// A passwd entry's fields, as the C library's bytes.
 pub struct Passwd {
     pub uid: u32,
-    /// pw_name, absent when the entry has none.
+    /// `pw_name`, absent when the entry has none.
     pub name: Option<Vec<u8>>,
     pub gecos: Vec<u8>,
-    /// pw_dir, absent when the entry has none.
+    /// `pw_dir`, absent when the entry has none.
     pub dir: Option<Vec<u8>>,
 }
 
@@ -89,7 +91,7 @@ fn passwd_fields(entry: &libc::passwd) -> Passwd {
     Passwd { uid: entry.pw_uid, name: field(entry.pw_name), gecos: field(entry.pw_gecos).unwrap_or_default(), dir: field(entry.pw_dir) }
 }
 
-/// getpwuid_r (KEY a uid) or getpwnam_r (a name) into a BUFFER-byte
+/// `getpwuid_r` (KEY a uid) or `getpwnam_r` (a name) into a BUFFER-byte
 /// buffer, so NSS sources count: the entry, or the status, 0 when there is
 /// none.
 pub(super) fn passwd(key: Result<u32, &CStr>, buffer: usize) -> Result<Passwd, i32> {
@@ -102,8 +104,8 @@ pub(super) fn passwd(key: Result<u32, &CStr>, buffer: usize) -> Result<Passwd, i
     // and a non-null FOUND is ENTRY filled, its strings in BUFFER.
     unsafe {
         let status = match key {
-            Ok(uid) => libc::getpwuid_r(uid, entry.as_mut_ptr(), buffer.as_mut_ptr(), buffer.len(), &mut found),
-            Err(name) => libc::getpwnam_r(name.as_ptr(), entry.as_mut_ptr(), buffer.as_mut_ptr(), buffer.len(), &mut found),
+            Ok(uid) => libc::getpwuid_r(uid, entry.as_mut_ptr(), buffer.as_mut_ptr(), buffer.len(), &raw mut found),
+            Err(name) => libc::getpwnam_r(name.as_ptr(), entry.as_mut_ptr(), buffer.as_mut_ptr(), buffer.len(), &raw mut found),
         };
         if status != 0 || found.is_null() {
             return Err(status);
@@ -112,7 +114,7 @@ pub(super) fn passwd(key: Result<u32, &CStr>, buffer: usize) -> Result<Passwd, i
     }
 }
 
-/// getgrgid_r (KEY a gid) or getgrnam_r (a name) into a BUFFER-byte
+/// `getgrgid_r` (KEY a gid) or `getgrnam_r` (a name) into a BUFFER-byte
 /// buffer: the group's name, if it has one, and gid, or the status, 0 when
 /// there is none.
 pub(super) fn group(key: Result<u32, &CStr>, buffer: usize) -> Result<(Option<Vec<u8>>, u32), i32> {
@@ -125,8 +127,8 @@ pub(super) fn group(key: Result<u32, &CStr>, buffer: usize) -> Result<(Option<Ve
     // non-null name points into BUFFER.
     unsafe {
         let status = match key {
-            Ok(gid) => libc::getgrgid_r(gid, entry.as_mut_ptr(), buffer.as_mut_ptr(), buffer.len(), &mut found),
-            Err(name) => libc::getgrnam_r(name.as_ptr(), entry.as_mut_ptr(), buffer.as_mut_ptr(), buffer.len(), &mut found),
+            Ok(gid) => libc::getgrgid_r(gid, entry.as_mut_ptr(), buffer.as_mut_ptr(), buffer.len(), &raw mut found),
+            Err(name) => libc::getgrnam_r(name.as_ptr(), entry.as_mut_ptr(), buffer.as_mut_ptr(), buffer.len(), &raw mut found),
         };
         if status != 0 || found.is_null() {
             return Err(status);
@@ -161,7 +163,7 @@ pub(super) fn account_names(groups: bool) -> Vec<Vec<u8>> {
 // Counters and clocks.
 
 /// A pinned counter of the calling thread's user-space instructions
-/// (perf_event_open, which rustix lacks); None where the kernel refuses.
+/// (`perf_event_open`, which rustix lacks); None where the kernel refuses.
 #[cfg(target_os = "linux")]
 pub(super) fn open_instruction_counter() -> Option<OwnedFd> {
     // perf_event_attr, PERF_ATTR_SIZE_VER0: type HARDWARE (0) and size,
@@ -176,7 +178,8 @@ pub(super) fn open_instruction_counter() -> Option<OwnedFd> {
     // a non-negative result is a new descriptor this thread owns.
     unsafe {
         let fd = libc::syscall(libc::SYS_perf_event_open, attr.as_ptr(), 0, -1, -1, PERF_FLAG_FD_CLOEXEC);
-        (fd >= 0).then(|| <OwnedFd as std::os::fd::FromRawFd>::from_raw_fd(fd as RawFd))
+        let fd = RawFd::try_from(fd).ok()?;
+        (fd >= 0).then(|| OwnedFd::from_raw_fd(fd))
     }
 }
 
@@ -184,7 +187,7 @@ pub(super) fn open_instruction_counter() -> Option<OwnedFd> {
 #[cfg(target_os = "macos")]
 pub(super) fn open_instruction_counter() -> Option<OwnedFd> { None }
 
-/// getrusage(RUSAGE_SELF)'s user and system times.
+/// `getrusage(RUSAGE_SELF)`'s user and system times.
 pub(super) fn self_usage() -> io::Result<(Duration, Duration)> {
     let mut usage = std::mem::MaybeUninit::<libc::rusage>::zeroed();
     // UNSAFE(rustix has no getrusage; its process CPU clock gives the sum, not user and system apart)
@@ -196,7 +199,10 @@ pub(super) fn self_usage() -> io::Result<(Duration, Duration)> {
         }
         usage.assume_init()
     };
-    let part = |t: libc::timeval| Duration::new(t.tv_sec.max(0) as u64, (t.tv_usec.clamp(0, 999_999) as u32) * 1000);
+    let part = |t: libc::timeval| {
+        let micros = u64::try_from(t.tv_usec.clamp(0, 999_999)).unwrap_or(0);
+        Duration::from_secs(t.tv_sec.max(0).cast_unsigned()) + Duration::from_micros(micros)
+    };
     Ok((part(usage.ru_utime), part(usage.ru_stime)))
 }
 
@@ -215,7 +221,7 @@ impl ThreadCpuClock {
         let mut clock: libc::clockid_t = 0;
         // UNSAFE(rustix has no pthread_getcpuclockid: a thread's clock id is the C library's encoding)
         // SAFETY: CLOCK is a live local; pthread_self is the calling thread.
-        match unsafe { libc::pthread_getcpuclockid(libc::pthread_self(), &mut clock) } {
+        match unsafe { libc::pthread_getcpuclockid(libc::pthread_self(), &raw mut clock) } {
             0 => Ok(Self(clock)),
             error => Err(io::Error::from_raw_os_error(error)),
         }
@@ -250,26 +256,6 @@ impl WatchedClock {
     }
 }
 
-/// sysinfo(2)'s RAM and swap totals and free amounts, in bytes: (total
-/// RAM, free RAM, total swap, free swap).
-#[cfg(target_os = "linux")]
-#[expect(clippy::unnecessary_wraps, reason = "macOS's twin reads sysctls, which can fail")]
-pub(super) fn memory_info() -> Option<[u64; 4]> {
-    let si = rustix::system::sysinfo();
-    let unit = u64::from(si.mem_unit);
-    Some([si.totalram as u64 * unit, si.freeram as u64 * unit, si.totalswap as u64 * unit, si.freeswap as u64 * unit])
-}
-
-/// The RAM and swap totals and free amounts, in bytes, from macOS's
-/// sysctls: `hw.memsize`, `vm.page_free_count` pages and `vm.swapusage`.
-#[cfg(target_os = "macos")]
-pub(super) fn memory_info() -> Option<[u64; 4]> {
-    let total = sysctl::<u64>(c"hw.memsize")?;
-    let free = u64::from(sysctl::<u32>(c"vm.page_free_count")?) * rustix::param::page_size() as u64;
-    let swap = sysctl::<libc::xsw_usage>(c"vm.swapusage")?;
-    Some([total, free, swap.xsu_total, swap.xsu_avail])
-}
-
 /// What a sysctl's bytes are read as: integers and plain C records, each
 /// bit pattern of whose size is a value. Sealed: these impls are all.
 #[cfg(target_os = "macos")]
@@ -293,14 +279,6 @@ pub(super) fn sysctl<T: sysctl_value::SysctlValue>(name: &CStr) -> Option<T> {
         (libc::sysctlbyname(name.as_ptr(), value.as_mut_ptr().cast(), &raw mut len, std::ptr::null_mut(), 0) == 0 && len == size_of::<T>())
             .then(|| value.assume_init())
     }
-}
-
-/// The 1, 5 and 15 minute load averages, as glibc derives them from
-/// `sysinfo(2)`'s fixed-point loads (`SI_LOAD_SHIFT`, 16 bits).
-#[cfg(target_os = "linux")]
-#[expect(clippy::unnecessary_wraps, reason = "macOS's twin calls getloadavg, which can fail")]
-pub(super) fn load_average() -> Option<Vec<f64>> {
-    Some(rustix::system::sysinfo().loads.iter().map(|&load| load as f64 / 65536.0).collect())
 }
 
 /// getloadavg(3): the 1, 5 and 15 minute load averages.
@@ -335,9 +313,11 @@ pub(super) fn peer_uid(stream: &std::os::unix::net::UnixStream) -> Option<u32> {
 /// refuses it.
 pub(super) fn chmod(path: &CStr, mode: u32, nofollow: bool) -> io::Result<()> {
     let flags = if nofollow { libc::AT_SYMLINK_NOFOLLOW } else { 0 };
+    #[cfg(target_os = "macos")]
+    let mode = libc::mode_t::try_from(mode & 0xffff).map_err(io::Error::other)?;
     // UNSAFE(rustix's chmodat refuses NOFOLLOW with OPNOTSUPP; the C library calls fchmodat2 or emulates it)
     // SAFETY: PATH is NUL-terminated and only read.
-    status(unsafe { libc::fchmodat(libc::AT_FDCWD, path.as_ptr(), mode as libc::mode_t, flags) })
+    status(unsafe { libc::fchmodat(libc::AT_FDCWD, path.as_ptr(), mode, flags) })
 }
 
 /// mkostemp, as the C library's: a new file named TEMPLATE with its
@@ -391,12 +371,12 @@ fn temp_file_from(template: &[u8], mut random: impl FnMut() -> io::Result<[u8; 6
 
 /// `posix_spawn`'s flag that starts the child in a session of its own.
 #[cfg(target_os = "linux")]
-const SPAWN_SETSID: libc::c_int = libc::POSIX_SPAWN_SETSID as libc::c_int;
+const SPAWN_SETSID: libc::c_short = libc::POSIX_SPAWN_SETSID;
 
 /// `posix_spawn`'s flag that starts the child in a session of its own:
 /// macOS's `<spawn.h>` value, which the libc crate does not declare.
 #[cfg(target_os = "macos")]
-const SPAWN_SETSID: libc::c_int = 0x0400;
+const SPAWN_SETSID: libc::c_short = 0x0400;
 
 /// macOS's flag that closes in the child every descriptor no file action
 /// names: one made before its close-on-exec flag was set (a pipe or a
@@ -407,7 +387,7 @@ const SPAWN_CLOEXEC_DEFAULT: libc::c_int = 0;
 #[cfg(target_os = "macos")]
 const SPAWN_CLOEXEC_DEFAULT: libc::c_int = libc::POSIX_SPAWN_CLOEXEC_DEFAULT;
 
-/// GNU's emacs_spawn by posix_spawn, as `host::spawn_child` describes:
+/// GNU's `emacs_spawn` by `posix_spawn`, as `host::spawn_child` describes:
 /// ARGV run with ENV in DIR, FDS as its standard streams, in a session of
 /// its own, with SIGINT, SIGQUIT, SIGPROF and SIGPIPE at their defaults and
 /// no signal blocked, and on macOS no other descriptor. Its pid.
@@ -415,7 +395,7 @@ pub(super) fn spawn(argv: &[CString], env: &[CString], dir: &CStr, fds: [RawFd; 
     let invalid = || io::Error::from_raw_os_error(libc::EINVAL);
     let program = argv.first().ok_or_else(invalid)?;
     let pointers = |list: &[CString]| list.iter().map(|c| c.as_ptr().cast_mut()).chain([std::ptr::null_mut()]).collect::<Vec<_>>();
-    let (argp, envp) = (pointers(argv), pointers(env));
+    let (arguments, environment) = (pointers(argv), pointers(env));
     let ok = |r: libc::c_int| if r == 0 { Ok(()) } else { Err(io::Error::from_raw_os_error(r)) };
     // UNSAFE(rustix has no posix_spawn, and std's Command reaches a session of its own and these signal defaults only through an unsafe pre_exec)
     // SAFETY: the actions and attributes are initialized before use and
@@ -430,27 +410,30 @@ pub(super) fn spawn(argv: &[CString], env: &[CString], dir: &CStr, fds: [RawFd; 
         }
         let (actions, attr) = (actions.as_mut_ptr(), attr.as_mut_ptr());
         let prepared = (|| -> io::Result<()> {
-            for (target, fd) in fds.into_iter().enumerate() {
+            let streams = [libc::STDIN_FILENO, libc::STDOUT_FILENO, libc::STDERR_FILENO];
+            for (target, fd) in streams.into_iter().zip(fds) {
                 #[cfg(target_os = "linux")]
-                ok(libc::posix_spawn_file_actions_adddup2(actions, fd, target as libc::c_int))?;
+                ok(libc::posix_spawn_file_actions_adddup2(actions, fd, target))?;
                 #[cfg(target_os = "macos")]
-                ok(spawn_keeps(actions, fd, target as libc::c_int))?;
+                ok(spawn_keeps(actions, fd, target))?;
             }
             ok(libc::posix_spawn_file_actions_addchdir_np(actions, dir.as_ptr()))?;
             let mut defaults: libc::sigset_t = std::mem::zeroed();
-            libc::sigemptyset(&mut defaults);
+            libc::sigemptyset(&raw mut defaults);
             for signal in [libc::SIGINT, libc::SIGQUIT, libc::SIGPROF, libc::SIGPIPE] {
-                libc::sigaddset(&mut defaults, signal);
+                libc::sigaddset(&raw mut defaults, signal);
             }
-            ok(libc::posix_spawnattr_setsigdefault(attr, &defaults))?;
+            ok(libc::posix_spawnattr_setsigdefault(attr, &raw const defaults))?;
             let mut mask: libc::sigset_t = std::mem::zeroed();
-            libc::sigemptyset(&mut mask);
-            ok(libc::posix_spawnattr_setsigmask(attr, &mask))?;
-            let flags = SPAWN_SETSID | SPAWN_CLOEXEC_DEFAULT | libc::POSIX_SPAWN_SETSIGDEF | libc::POSIX_SPAWN_SETSIGMASK;
-            ok(libc::posix_spawnattr_setflags(attr, flags as libc::c_short))
+            libc::sigemptyset(&raw mut mask);
+            ok(libc::posix_spawnattr_setsigmask(attr, &raw const mask))?;
+            let flags = libc::c_int::from(SPAWN_SETSID) | SPAWN_CLOEXEC_DEFAULT | libc::POSIX_SPAWN_SETSIGDEF | libc::POSIX_SPAWN_SETSIGMASK;
+            ok(libc::posix_spawnattr_setflags(attr, libc::c_short::try_from(flags).map_err(|_| invalid())?))
         })();
         let mut pid: libc::pid_t = 0;
-        let spawned = prepared.and_then(|()| ok(libc::posix_spawn(&mut pid, program.as_ptr(), actions, attr, argp.as_ptr(), envp.as_ptr())));
+        let spawned = prepared.and_then(|()| {
+            ok(libc::posix_spawn(&raw mut pid, program.as_ptr(), actions, attr, arguments.as_ptr(), environment.as_ptr()))
+        });
         libc::posix_spawnattr_destroy(attr);
         libc::posix_spawn_file_actions_destroy(actions);
         spawned.map(|()| pid)
@@ -465,13 +448,13 @@ pub(super) fn kill(pid: i32, signal: i32) -> io::Result<()> {
     status(unsafe { libc::kill(pid, signal) })
 }
 
-/// pidfd_send_signal(2) with FLAGS, which rustix's takes none of.
+/// `pidfd_send_signal(2)` with FLAGS, which rustix's takes none of.
 #[cfg(target_os = "linux")]
 pub(super) fn pidfd_send_signal(pidfd: BorrowedFd<'_>, signal: i32, flags: libc::c_uint) -> io::Result<()> {
     // UNSAFE(rustix's pidfd_send_signal takes no flags and only named signals)
     // SAFETY: a null siginfo asks for the kernel's default; the rest are
     // integers.
-    status(unsafe { libc::syscall(libc::SYS_pidfd_send_signal, std::os::fd::AsRawFd::as_raw_fd(&pidfd), signal, std::ptr::null::<libc::siginfo_t>(), flags) } as libc::c_int)
+    status(unsafe { libc::syscall(libc::SYS_pidfd_send_signal, pidfd.as_raw_fd(), signal, std::ptr::null::<libc::siginfo_t>(), flags) })
 }
 
 /// Refused: macOS has no pidfd.
@@ -484,7 +467,7 @@ pub(super) fn pidfd_send_signal(_pidfd: BorrowedFd<'_>, _signal: i32, _flags: li
 #[cfg(target_os = "linux")]
 pub(super) fn set_thread_name(name: &CStr) -> io::Result<()> { Ok(rustix::thread::set_name(name)?) }
 
-/// Name the calling thread NAME: macOS's pthread_setname_np, which names
+/// Name the calling thread NAME: macOS's `pthread_setname_np`, which names
 /// only the caller.
 #[cfg(target_os = "macos")]
 pub(super) fn set_thread_name(name: &CStr) -> io::Result<()> {
@@ -500,7 +483,7 @@ pub(super) fn set_thread_name(name: &CStr) -> io::Result<()> {
 #[cfg(target_os = "linux")]
 pub(super) fn thread_id() -> i32 { rustix::thread::gettid().as_raw_nonzero().get() }
 
-/// pathconf(PATH, _PC_CASE_SENSITIVE): whether the filesystem holding PATH
+/// `pathconf(PATH, _PC_CASE_SENSITIVE)`: whether the filesystem holding PATH
 /// tells names apart by case, which macOS's may not.
 #[cfg(target_os = "macos")]
 pub(super) fn case_sensitive(path: &CStr) -> io::Result<bool> {
@@ -552,8 +535,8 @@ pub(super) fn catch_signal(signal: i32, handler: extern "C" fn(libc::c_int), fla
         let mut action: libc::sigaction = std::mem::zeroed();
         action.sa_sigaction = handler as *const () as usize;
         action.sa_flags = flags;
-        libc::sigemptyset(&mut action.sa_mask);
-        status(libc::sigaction(signal, &action, std::ptr::null_mut()))
+        libc::sigemptyset(&raw mut action.sa_mask);
+        status(libc::sigaction(signal, &raw const action, std::ptr::null_mut()))
     }
 }
 
@@ -637,14 +620,16 @@ fn set_signal_mask(mask: Option<&libc::sigset_t>) -> libc::sigset_t {
 // Sockets.
 
 /// getaddrinfo for NAME, datagram sockets of FAMILY, numeric only with
-/// NUMERIC: its IPv4 and IPv6 addresses in its order, or gai_strerror's
+/// NUMERIC: its IPv4 and IPv6 addresses in its order, or `gai_strerror`'s
 /// reason. std's resolver takes no family or flags.
 pub(super) fn lookup_addresses(name: &CStr, family: i32, numeric: bool) -> Result<Vec<std::net::IpAddr>, String> {
-    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+    use std::net::IpAddr;
     // UNSAFE(rustix has no getaddrinfo, and std's resolver takes no family or flags)
     // SAFETY: an all-zero addrinfo is the documented "no hints" value;
     // NAME and HINTS outlive the call; each node of the list getaddrinfo
-    // returns holds a sockaddr of its family; the list is freed once.
+    // returns holds a sockaddr of its family. Read just the address
+    // field at its native offset as network-order octets, whose array
+    // has alignment one, then free the whole list once.
     unsafe {
         let mut hints: libc::addrinfo = std::mem::zeroed();
         hints.ai_family = family;
@@ -653,7 +638,7 @@ pub(super) fn lookup_addresses(name: &CStr, family: i32, numeric: bool) -> Resul
             hints.ai_flags = libc::AI_NUMERICHOST;
         }
         let mut res: *mut libc::addrinfo = std::ptr::null_mut();
-        let ret = libc::getaddrinfo(name.as_ptr(), std::ptr::null(), &hints, &mut res);
+        let ret = libc::getaddrinfo(name.as_ptr(), std::ptr::null(), &raw const hints, &raw mut res);
         if ret != 0 {
             return Err(CStr::from_ptr(libc::gai_strerror(ret)).to_string_lossy().into_owned());
         }
@@ -662,12 +647,14 @@ pub(super) fn lookup_addresses(name: &CStr, family: i32, numeric: bool) -> Resul
         while let Some(ai) = entry.as_ref() {
             match ai.ai_family {
                 libc::AF_INET => {
-                    let sin = &*(ai.ai_addr as *const libc::sockaddr_in);
-                    addresses.push(IpAddr::V4(Ipv4Addr::from(u32::from_be(sin.sin_addr.s_addr))));
+                    let offset = std::mem::offset_of!(libc::sockaddr_in, sin_addr.s_addr);
+                    let octets = ai.ai_addr.wrapping_byte_add(offset).cast::<[u8; 4]>();
+                    addresses.push(IpAddr::from(octets.read()));
                 }
                 libc::AF_INET6 => {
-                    let sin6 = &*(ai.ai_addr as *const libc::sockaddr_in6);
-                    addresses.push(IpAddr::V6(Ipv6Addr::from(sin6.sin6_addr.s6_addr)));
+                    let offset = std::mem::offset_of!(libc::sockaddr_in6, sin6_addr.s6_addr);
+                    let octets = ai.ai_addr.wrapping_byte_add(offset).cast::<[u8; 16]>();
+                    addresses.push(IpAddr::from(octets.read()));
                 }
                 _ => {}
             }
@@ -706,6 +693,17 @@ pub(super) fn signal_text(signal: i32) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn numeric_addresses_keep_network_order_in_both_families() -> Result<(), String> {
+        for (name, family) in [(c"192.0.2.17", libc::AF_INET), (c"2001:db8:31::ab", libc::AF_INET6)] {
+            let addresses = lookup_addresses(name, family, true)?;
+            assert_eq!(addresses.len(), 1);
+            assert_eq!(addresses[0].to_string().as_bytes(), name.to_bytes());
+        }
+        assert!(lookup_addresses(c"192.0.2.17", libc::AF_INET6, true).is_err());
+        Ok(())
+    }
 
     #[test]
     fn passwd_keeps_absent_fields_absent() {

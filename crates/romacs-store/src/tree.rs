@@ -101,17 +101,17 @@ pub(crate) type Placed<'a, T> = (&'a T, usize);
 /// The edge byte a range search stopped at, and the item there unless a whole subtree matched.
 pub(crate) type Hit<'a, T> = (usize, Option<Placed<'a, T>>);
 
-#[inline(always)]
+#[inline]
 fn total<T: Summarized>(link: Option<&Arc<Node<T>>>) -> usize {
     link.map_or(0, |n| n.summary.len())
 }
 
-#[inline(always)]
+#[inline]
 fn item_len<T: Summarized>(n: &Node<T>) -> usize {
     n.item.item_len()
 }
 
-#[inline(always)]
+#[inline]
 fn count<T: Summarized>(link: Option<&Arc<Node<T>>>) -> usize {
     link.map_or(0, |n| n.count)
 }
@@ -193,7 +193,7 @@ fn mix_priority(n: u32) -> u32 {
 }
 
 /// LINK cut at AT, an item AT falls inside cut too: its second half heads the
-/// right tree with SPLIT_PRIO, merged in at the top. Hung where the cut was,
+/// right tree with `SPLIT_PRIO`, merged in at the top. Hung where the cut was,
 /// under a lower priority, it broke the heap order, and edits made a spine.
 fn split_with_prio<T: Item>(link: Link<T>, at: usize, split_prio: u32) -> (Link<T>, Link<T>)
 where
@@ -251,18 +251,18 @@ fn insert_interior<T: Item>(
     let Some(node) = link.as_mut() else { return };
     if node.prio < p1.max(p2) {
         let (left, mut rest) = split_with_prio(link.take(), at, p2);
-        shrink_first(&mut rest, -(len as isize), shrink);
+        shrink_first(&mut rest, -len.cast_signed(), shrink);
         let with_now = merge(Some(single(now, p1)), rest);
         *link = merge(left, with_now);
         return;
     }
     let n = Arc::make_mut(node);
     let before = total(n.left.as_ref());
-    let ilen = item_len(n);
+    let item_bytes = item_len(n);
     if at < before {
         insert_interior(&mut n.left, at, len, now, p1, p2, shrink, update);
-    } else if at >= before + ilen {
-        insert_interior(&mut n.right, at - before - ilen, len, now, p1, p2, shrink, update);
+    } else if at >= before + item_bytes {
+        insert_interior(&mut n.right, at - before - item_bytes, len, now, p1, p2, shrink, update);
     } else {
         let (left_part, mut tail) = n.item.split(at - before);
         shrink(&mut tail);
@@ -426,12 +426,12 @@ impl<T: Summarized> Default for Tree<T> {
 
 impl<T: Summarized> Tree<T> {
     /// Borrow the root summary without cloning.
-    #[inline(always)]
+    #[inline]
     pub(crate) fn summary_ref(&self) -> Option<&T::Summary> {
         self.root.as_ref().map(|n| &n.summary)
     }
 
-    #[inline(always)]
+    #[inline]
     pub(crate) fn len(&self) -> usize {
         self.root.as_ref().map_or(0, |n| n.summary.len())
     }

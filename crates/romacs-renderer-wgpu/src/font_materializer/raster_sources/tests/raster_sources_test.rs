@@ -9,7 +9,7 @@ const TRUE_TYPE: u32 = 0x0001_0000;
 fn face_with_tables(tables: &[(&[u8; 4], u32)]) -> Vec<u8> {
     let mut bytes = vec![0u8; 12 + tables.len() * 16];
     bytes[..4].copy_from_slice(&TRUE_TYPE.to_be_bytes());
-    bytes[4..6].copy_from_slice(&(tables.len() as u16).to_be_bytes());
+    bytes[4..6].copy_from_slice(&u16::try_from(tables.len()).expect("table count").to_be_bytes());
     for (index, (tag, length)) in tables.iter().enumerate() {
         let record = 12 + index * 16;
         bytes[record..record + 4].copy_from_slice(&tag[..]);
@@ -130,9 +130,9 @@ fn a_collection_classifies_each_face_from_its_own_directory() {
     collection[..4].copy_from_slice(b"ttcf");
     collection[8..12].copy_from_slice(&2u32.to_be_bytes());
     let first_offset = header;
-    collection[12..16].copy_from_slice(&(first_offset as u32).to_be_bytes());
+    collection[12..16].copy_from_slice(&u32::try_from(first_offset).expect("fixture offset").to_be_bytes());
     let second_offset = first_offset + first.len();
-    collection[16..20].copy_from_slice(&(second_offset as u32).to_be_bytes());
+    collection[16..20].copy_from_slice(&u32::try_from(second_offset).expect("fixture offset").to_be_bytes());
     collection.extend_from_slice(&first);
     collection.extend_from_slice(&second);
 

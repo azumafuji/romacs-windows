@@ -1,5 +1,5 @@
-//! GNU data.c Ftype_of preserves `integer` for both integer representations.
-use super::*;
+//! GNU data.c `Ftype_of` preserves `integer` for both integer representations.
+use super::{Fault, Leaf, Out, Value};
 use crate::known::Known;
 
 defsubr! { name = "type-of", gnu = "data.c:187", effect = Pure,

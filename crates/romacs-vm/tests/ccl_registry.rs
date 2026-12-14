@@ -1,4 +1,4 @@
-//! ccl.c:2245 register-ccl-program with resolve_symbol_ccl_program: the
+//! ccl.c:2245 register-ccl-program with `resolve_symbol_ccl_program`: the
 //! index a program name gets, re-registration in place, symbols resolved
 //! through their id properties, and GNU's refusals. Pinned GNU 32.0.50.
 use romacs_vm::Vm;

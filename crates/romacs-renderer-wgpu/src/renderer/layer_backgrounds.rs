@@ -1,6 +1,7 @@
 //! Background collection and overlay-background draw phases of
 //! `render_frame_glyphs` (z-order steps 1 and 5).
 
+use super::geometry::{add_rect, add_rounded_rect, fringe_bitmap};
 use rustc_hash::FxHashMap;
 
 use romacs_display_protocol::FrameFaceMap;
@@ -38,7 +39,7 @@ impl OpaquePills {
             pass.set_pipeline(pipeline);
             if let Some(binding) = binding { pass.set_bind_group(0, binding, &[]); }
             pass.set_vertex_buffer(0, upload.buffer_slice());
-            pass.draw(0..u32::try_from(vertices.len()).unwrap_or(u32::MAX), 0..1);
+            pass.draw(0..crate::vertex::draw_count(vertices), 0..1);
         }
     }
 }
@@ -358,31 +359,31 @@ fn cached_face(
 impl WgpuRenderer {
     /// Add GLYPH's background, or its fringe bitmap, to OUT: a text row's
     /// as tall as BANDS make its row.
-    pub(super) fn push_background(&self, out: &mut BackgroundBuckets, params: &FrameParams<'_>, bands: &RowBgBands, glyph: &FrameGlyph) {
+    pub(super) fn push_background(out: &mut BackgroundBuckets, params: &FrameParams<'_>, bands: &RowBgBands, glyph: &FrameGlyph) {
         let (frame, faces, (dx, dy)) = (params.frame_glyphs, params.faces, params.offset);
         match glyph {
             FrameGlyph::Background { bounds, color } => {
-                self.add_rect(&mut out.window, bounds.x + dx, bounds.y + dy, bounds.width, bounds.height, color);
+                add_rect(&mut out.window, bounds.x + dx, bounds.y + dy, bounds.width, bounds.height, color);
             }
             FrameGlyph::Stretch { x, y, width, height, bg, face_id, row_role, clip_rect, .. } if row_role.is_chrome() => {
                 let paint = super::clip::FacePaint::new(*face_id, Rect::new(*x, *y, *width, *height), *clip_rect);
-                self.add_paint_rect(&mut out.chrome_stretch, bg, paint, dx, dy);
+                Self::add_paint_rect(&mut out.chrome_stretch, bg, paint, dx, dy);
             }
             FrameGlyph::Stretch { window_id, x, y, width, height, bg, face_id, clip_rect, .. } => {
                 let (by, bh) = bands.stretch_span(*window_id, *face_id, faces, *bg, *y, *height);
                 let paint = super::clip::FacePaint::new(*face_id, Rect::new(*x, by, *width, bh), *clip_rect);
-                self.add_paint_rect(&mut out.stretch, bg, paint, dx, dy);
+                Self::add_paint_rect(&mut out.stretch, bg, paint, dx, dy);
             }
             FrameGlyph::Char { x, y, width, height, face_id, row_role, clip_rect, .. } if row_role.is_chrome() => {
                 let paint = super::clip::FacePaint::new(*face_id, Rect::new(*x, *y, *width, *height), *clip_rect);
                 let rf = cached_face(&mut out.chrome_face, frame, paint.face_id());
-                self.add_paint_rect(&mut out.chrome_char, &rf.bg, paint, dx, dy);
+                Self::add_paint_rect(&mut out.chrome_char, &rf.bg, paint, dx, dy);
             }
             FrameGlyph::Char { window_id, x, y, baseline, width, height, face_id, clip_rect, .. } => {
                 let rf = cached_face(&mut out.text_face, frame, *face_id);
                 let (by, bh) = bands.char_span(*window_id, *face_id, faces, *baseline, rf.bg, *y, *height);
                 let paint = super::clip::FacePaint::new(*face_id, Rect::new(*x, by, *width, bh), *clip_rect);
-                self.add_paint_rect(&mut out.char, &rf.bg, paint, dx, dy);
+                Self::add_paint_rect(&mut out.char, &rf.bg, paint, dx, dy);
             }
             // The image texture covers only its margin-inset content rect,
             // so its face's background fills the whole box behind it, as
@@ -391,9 +392,9 @@ impl WgpuRenderer {
             FrameGlyph::Image { face_id, row_role, clip_rect, box_rect, .. } if !row_role.is_chrome() => {
                 let paint = super::clip::FacePaint::new(*face_id, *box_rect, *clip_rect);
                 let rf = cached_face(&mut out.text_face, frame, paint.face_id());
-                self.add_paint_rect(&mut out.image, &rf.bg, paint, dx, dy);
+                Self::add_paint_rect(&mut out.image, &rf.bg, paint, dx, dy);
             }
-            FrameGlyph::FringeBitmap { .. } => self.push_fringe(&mut out.fringes, frame, glyph, params.offset),
+            FrameGlyph::FringeBitmap { .. } => Self::push_fringe(&mut out.fringes, frame, glyph, params.offset),
             _ => {}
         }
     }
@@ -401,11 +402,11 @@ impl WgpuRenderer {
     /// Add GLYPH's fringe bitmap, in its own fringe column, to OUT: drawn
     /// with the backgrounds so it sits below the text (magit's section
     /// fold arrows).
-    fn push_fringe(&self, out: &mut Vec<RectInstance>, frame: &FrameGlyphBuffer, glyph: &FrameGlyph, (dx, dy): (f32, f32)) {
+    fn push_fringe(out: &mut Vec<RectInstance>, frame: &FrameGlyphBuffer, glyph: &FrameGlyph, (dx, dy): (f32, f32)) {
         let FrameGlyph::FringeBitmap { x, y, width, height, bitmap_index, face_id, .. } = glyph else { return };
         let Some(bitmap) = frame.fringe_bitmaps.get(bitmap_index) else { return };
         let face = frame.resolved_face(*face_id);
-        self.render_fringe_bitmap(out, *x + dx, *y + dy, *width, *height, &face.fg, bitmap);
+        fringe_bitmap(out, Rect::new(*x + dx, *y + dy, *width, *height), &face.fg, bitmap);
     }
 
     /// Draw rounded background VERTICES at OPACITY, as `draw_background_rects`.
@@ -417,10 +418,10 @@ impl WgpuRenderer {
             }
         }
         if let Some(upload) = self.arenas.rounded.upload(&self.device, &self.queue, &vertices) {
-            ctx.pass.set_blend_constant(wgpu::Color { r: 0.0, g: 0.0, b: 0.0, a: opacity as f64 });
-            ctx.pass.set_pipeline(if opacity == 1.0 { ctx.pipes.rounded_rect() } else { ctx.pipes.background_rounded_rect() });
+            ctx.pass.set_blend_constant(wgpu::Color { r: 0.0, g: 0.0, b: 0.0, a: f64::from(opacity) });
+            ctx.pass.set_pipeline(if super::is_opaque(opacity) { ctx.pipes.rounded_rect() } else { ctx.pipes.background_rounded_rect() });
             ctx.pass.set_vertex_buffer(0, upload.buffer_slice());
-            ctx.pass.draw(0..u32::try_from(vertices.len()).unwrap_or(u32::MAX), 0..1);
+            ctx.pass.draw(0..crate::vertex::draw_count(&vertices), 0..1);
         }
     }
 
@@ -431,32 +432,32 @@ impl WgpuRenderer {
         let Some(band) = frame.layer.selection else { return };
         let (dx, dy) = ctx.params.offset;
         let mut vertices = Vec::new();
-        self.add_rounded_rect(&mut vertices, band.x + dx, band.y + dy, band.width, band.height, 0.0, band.radius, &band.color);
+        add_rounded_rect(&mut vertices, band.x + dx, band.y + dy, band.width, band.height, 0.0, band.radius, &band.color);
         self.draw_background_rounded_rects(ctx, &vertices, frame.background_alpha);
     }
 
     /// FILL, a chrome row's rounded background, moved OFFSET: filled, and
     /// outlined 1 px over it where it has a border.
-    pub(super) fn add_rounded_fill(&self, vertices: &mut Vec<RoundedRectVertex>, fill: &romacs_display_protocol::RoundedFill, (x, y): (f32, f32)) {
+    pub(super) fn add_rounded_fill(vertices: &mut Vec<RoundedRectVertex>, fill: &romacs_display_protocol::RoundedFill, (x, y): (f32, f32)) {
         let b = fill.bounds;
-        self.add_rounded_rect(vertices, b.x + x, b.y + y, b.width, b.height, 0.0, fill.radius, &fill.color);
+        add_rounded_rect(vertices, b.x + x, b.y + y, b.width, b.height, 0.0, fill.radius, &fill.color);
         if let Some(border) = fill.border {
-            self.add_rounded_rect(vertices, b.x + x, b.y + y, b.width, b.height, 1.0, fill.radius, &border);
+            add_rounded_rect(vertices, b.x + x, b.y + y, b.width, b.height, 1.0, fill.radius, &border);
         }
     }
 
     /// FILLS, chrome rows' rounded backgrounds, moved OFFSET onto VERTICES,
     /// but for the opaque ones (a floating header's pills), which it gives
     /// back apart (`OpaquePills`), each on its halo.
-    pub(super) fn add_rounded_fills(&self, vertices: &mut Vec<RoundedRectVertex>, fills: &[romacs_display_protocol::RoundedFill], (x, y): (f32, f32)) -> OpaquePills {
+    pub(super) fn add_rounded_fills(vertices: &mut Vec<RoundedRectVertex>, fills: &[romacs_display_protocol::RoundedFill], (x, y): (f32, f32)) -> OpaquePills {
         let mut opaque = OpaquePills::default();
         for fill in fills {
-            if !fill.opaque { self.add_rounded_fill(vertices, fill, (x, y)); continue; }
+            if !fill.opaque { Self::add_rounded_fill(vertices, fill, (x, y)); continue; }
             let (b, (side, top, bottom, corner)) = (fill.bounds, PILL_HALO);
-            self.add_rounded_rect(&mut opaque.fills, b.x + x - side, b.y + y - top, b.width + 2.0 * side, b.height + top + bottom,
+            add_rounded_rect(&mut opaque.fills, b.x + x - side, b.y + y - top, b.width + 2.0 * side, b.height + top + bottom,
                                   0.0, fill.radius + corner, &PILL_HALO_COLOR);
-            self.add_rounded_rect(&mut opaque.fills, b.x + x, b.y + y, b.width, b.height, 0.0, fill.radius, &fill.color);
-            if let Some(border) = fill.border { self.add_rounded_rect(&mut opaque.outlines, b.x + x, b.y + y, b.width, b.height, 1.0, fill.radius, &border); }
+            add_rounded_rect(&mut opaque.fills, b.x + x, b.y + y, b.width, b.height, 0.0, fill.radius, &fill.color);
+            if let Some(border) = fill.border { add_rounded_rect(&mut opaque.outlines, b.x + x, b.y + y, b.width, b.height, 1.0, fill.radius, &border); }
         }
         opaque
     }
@@ -473,7 +474,7 @@ impl WgpuRenderer {
 
         // Chrome rows' rounded backgrounds (the pane headers' pills), the opaque apart.
         let mut overlay_box_fill: Vec<RoundedRectVertex> = Vec::new();
-        let opaque_fill = self.add_rounded_fills(&mut overlay_box_fill, &frame.rounded_fills, offset);
+        let opaque_fill = Self::add_rounded_fills(&mut overlay_box_fill, &frame.rounded_fills, offset);
         self.draw_background_rounded_rects(ctx, &overlay_box_fill, opacity);
         let pipelines = (ctx.pipes.rounded_fill(), ctx.pipes.rounded_rect());
         opaque_fill.draw(&mut ctx.pass, pipelines, None, (&*self.device, &*self.queue, &mut self.arenas.rounded));
@@ -483,10 +484,9 @@ impl WgpuRenderer {
 /// Draw background RECTS, uploaded coloured at OPACITY (`at_opacity`),
 /// the frame's, into CTX's pass: replacing what is under them where it is
 /// below one rather than blending over it.
-#[expect(clippy::float_cmp, reason = "an opaque frame's opacity is exactly 1")]
 pub(super) fn draw_background_quads(ctx: &mut FramePassCtx<'_, '_>, rects: Option<&Upload>, opacity: f32) {
     let Some(rects) = rects else { return };
-    if opacity == 1.0 {
+    if super::is_opaque(opacity) {
         rects.draw_quads(&mut ctx.pass, ctx.pipes.quad());
         return;
     }
@@ -496,9 +496,8 @@ pub(super) fn draw_background_quads(ctx: &mut FramePassCtx<'_, '_>, rects: Optio
 
 /// Background RECTS as drawn at OPACITY: their colours scaled by it, which
 /// the blend then replaces what is under them by.
-#[expect(clippy::float_cmp, reason = "an opaque frame's opacity is exactly 1, as `draw_background_quads` reads it")]
 pub(super) fn at_opacity(rects: &[RectInstance], opacity: f32) -> std::borrow::Cow<'_, [RectInstance]> {
-    if opacity == 1.0 {
+    if super::is_opaque(opacity) {
         return std::borrow::Cow::Borrowed(rects);
     }
     rects.iter().map(|rect| {

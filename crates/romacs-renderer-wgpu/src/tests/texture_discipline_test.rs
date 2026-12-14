@@ -5,7 +5,7 @@
 //! `GpuBudget` bounds the full-frame textures whose size follows a frame
 //! window — the ones that cost tens of megabytes each and are resident for as
 //! long as the window is. The media budget bounds the content-sized ones —
-//! decoded images, video frames, WebView surfaces, imported DMA-BUFs, atlas
+//! decoded images, video frames, `WebView` surfaces, imported DMA-BUFs, atlas
 //! pages — whose size follows what is being displayed rather than how big the
 //! window is.
 //!

@@ -1,7 +1,7 @@
 //! Agent harnesses' own logs read a page at a time (`crate::agent_log`,
 //! over `prim/leaf/agent_log.rs`): a transcript open in this VM is a
 //! fixnum handle, which also names its one unread part, its hole.
-use super::*;
+use super::{Integer, Value};
 
 // (romacs--harness-log-open LOGS &optional HARNESS): open LOGS, a session's
 // logs in order, each a file name, or (FILE . END) read to END bytes; a log
@@ -33,9 +33,9 @@ fn agent_log_fill(cx, handle: Integer, direction: Value, lines: Integer, bytes: 
 // (romacs--harness-log-close HANDLE): close HANDLE's transcript, its files
 // with it. A handle closed already, or never given, is nothing to close.
 defsubr! { name = "romacs--harness-log-close", gnu = "romacs:agent-log", effect = Global,
-fn agent_log_close(cx, handle: Integer) {
+fn agent_log_close(cx, handle: Integer) -> Value {
     cx.agent_log_close(handle.0);
-    Ok(Value::NIL)
+    Value::NIL
 }}
 
 // (romacs--journal-turn-count PATH): count completed turns in `journal.jsonl'

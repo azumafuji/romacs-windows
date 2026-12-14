@@ -33,7 +33,7 @@ impl Bignum {
         }
     }
 
-    pub(crate) fn from_bigint(n: BigInt) -> Self {
+    pub(crate) fn from_bigint(n: &BigInt) -> Self {
         let negative = n.sign() == Sign::Minus;
         let limbs: Box<[u64]> = n.magnitude().iter_u64_digits().collect();
         Self::from_limbs(negative, limbs)
@@ -59,7 +59,7 @@ impl Bignum {
     }
 
     pub(crate) fn from_signed_bytes_le(bytes: &[u8]) -> Self {
-        Self::from_bigint(BigInt::from_signed_bytes_le(bytes))
+        Self::from_bigint(&BigInt::from_signed_bytes_le(bytes))
     }
 
     #[expect(
@@ -235,16 +235,35 @@ impl IntResult {
 
     #[inline]
     pub(crate) fn from_bigint(n: BigInt) -> Self {
-        if let Ok(small) = i64::try_from(&n)
-            && let Some(v) = Value::fixnum(small)
-        {
-            return Self::Fix(v);
+        match i64::try_from(n) {
+            Ok(small) => Self::from_i128(i128::from(small)),
+            Err(large) => Self::Big(Bignum::from_bigint(&large.into_original())),
         }
-        Self::Big(Bignum::from_bigint(n))
     }
 }
 
 impl IntRef<'_> {
+    pub(crate) fn try_to_i64(self) -> Option<i64> {
+        match self {
+            Self::Fix(n) => Some(n),
+            Self::Big(n) => n.try_to_i64(),
+        }
+    }
+
+    pub(crate) fn to_bigint(self) -> BigInt {
+        match self {
+            Self::Fix(n) => BigInt::from(n),
+            Self::Big(n) => n.to_bigint(),
+        }
+    }
+
+    pub(crate) fn is_odd(self) -> bool {
+        match self {
+            Self::Fix(n) => n & 1 != 0,
+            Self::Big(n) => n.limbs.first().is_some_and(|word| word & 1 != 0),
+        }
+    }
+
     #[inline]
     pub(crate) fn is_zero(self) -> bool {
         match self {
@@ -264,7 +283,46 @@ impl IntRef<'_> {
     }
 }
 
-impl NumRef<'_> {
+/// A fixnum can round to a different integer in binary64. Break a tie
+/// against that rounded integer, as GNU's arithcompare does.
+fn fixnum_float_cmp(n: i64, f: f64) -> Option<Ordering> {
+    match NumRef::Fix(n).to_f64().partial_cmp(&f)? {
+        Ordering::Equal => {
+            #[expect(clippy::cast_possible_truncation, reason = "a double equal to a rounded fixnum is an integral value in the i64 range")]
+            let rounded = f as i64;
+            Some(n.cmp(&rounded))
+        }
+        order => Some(order),
+    }
+}
+
+impl<'a> NumRef<'a> {
+    #[inline]
+    pub(crate) fn integer(self) -> Option<IntRef<'a>> {
+        match self {
+            Self::Fix(n) => Some(IntRef::Fix(n)),
+            Self::Big(n) => Some(IntRef::Big(n)),
+            Self::Float(_) => None,
+        }
+    }
+
+    /// Compare exactly across integer representations and floats. Only a
+    /// NaN is unordered, even when the integer cannot be represented in f64.
+    #[inline]
+    pub(crate) fn compare(self, other: Self) -> Option<Ordering> {
+        match (self, other) {
+            (Self::Fix(a), Self::Fix(b)) => Some(a.cmp(&b)),
+            (Self::Big(a), Self::Big(b)) => Some(a.cmp(b)),
+            (Self::Big(a), Self::Fix(b)) => Some(a.cmp_i64(b)),
+            (Self::Fix(a), Self::Big(b)) => Some(b.cmp_i64(a).reverse()),
+            (Self::Big(a), Self::Float(b)) => int_float_cmp(a, b),
+            (Self::Float(a), Self::Big(b)) => int_float_cmp(b, a).map(Ordering::reverse),
+            (Self::Fix(a), Self::Float(b)) => fixnum_float_cmp(a, b),
+            (Self::Float(a), Self::Fix(b)) => fixnum_float_cmp(b, a).map(Ordering::reverse),
+            (Self::Float(a), Self::Float(b)) => a.partial_cmp(&b),
+        }
+    }
+
     #[expect(
         clippy::cast_precision_loss,
         reason = "Emacs Lisp float conversion rounds 61-bit fixnums to nearest f64"

@@ -1,5 +1,5 @@
 //! Accessible buffer text, character and byte positions, and line/column caches.
-use super::{Fault, Kind, Leaf, Out, R, Value, data, fixnum, ts};
+use super::{Fault, Kind, Leaf, Out, R, Value, data, ts};
 use crate::coordinates::{ByteOffset, CharOffset};
 use crate::treesit::{Linecol, owner::needs_multibyte};
 
@@ -44,27 +44,20 @@ impl Leaf<'_> {
         }
     }
     pub(super) fn ts_region(&self, buffer: Value) -> R<Region> {
-        let a = self.ts_text(buffer)?.accessible();
-        Ok(Region { begv_byte: a.start.0 as i64 + 1, zv_byte: a.end.0 as i64 + 1 })
+        let (begv_byte, zv_byte) = ts::visible_bytes(self.ts_text(buffer)?);
+        Ok(Region { begv_byte, zv_byte })
     }
-    /// BUF_BYTEPOS_TO_CHARPOS for a 1-based byte.
+    /// `BUF_BYTEPOS_TO_CHARPOS` for a 1-based byte.
     pub(super) fn ts_char(&self, buffer: Value, byte: i64) -> R<i64> {
         let text = self.ts_text(buffer)?;
-        let byte = (byte - 1).clamp(0, text.len_bytes() as i64) as usize;
-        Ok(text.char_of_byte(ByteOffset(byte)).map_or(1, |c| c.0 as i64 + 1))
+        let byte = ts::zero_based(byte).min(text.len_bytes());
+        Ok(text.char_of_byte(ByteOffset(byte)).map_or(1, CharOffset::position))
     }
-    /// BUF_CHARPOS_TO_BYTEPOS for a 1-based character.
+    /// `BUF_CHARPOS_TO_BYTEPOS` for a 1-based character.
     pub(super) fn ts_byte(&self, buffer: Value, pos: i64) -> R<i64> {
         let text = self.ts_text(buffer)?;
-        let pos = (pos - 1).clamp(0, text.len_chars() as i64) as usize;
-        Ok(text.byte_of_char(CharOffset(pos)).map_or(1, |b| b.0 as i64 + 1))
-    }
-    fn ts_position_arg(&self, pos: Value) -> R<i64> {
-        match self.kind(pos) {
-            Kind::Integer => Ok(pos.integer_value().unwrap_or(0)),
-            Kind::Marker => self.marker_position(pos).flatten().ok_or_else(|| Fault::Error("Marker does not point anywhere".into())),
-            _ => Err(Fault::Wrong("integer-or-marker-p", pos)),
-        }
+        let pos = ts::zero_based(pos).min(text.len_chars());
+        Ok(text.byte_of_char(CharOffset(pos)).map_or(1, ts::byte_position))
     }
     /// `ts_position` + `ts_byte` in one buffer lookup.
     pub(super) fn ts_position_byte(&mut self, pos: Value, buffer: Value) -> R<i64> {
@@ -72,33 +65,32 @@ impl Leaf<'_> {
     }
     /// Validate BEG and END and convert both to 1-based bytes in one buffer lookup.
     pub(super) fn ts_position_bytes(&mut self, beg: Value, end: Value, buffer: Value) -> R<(i64, i64)> {
-        let to_pos = |n: usize| i64::try_from(n).unwrap_or(i64::MAX - 1) + 1;
-        let b = self.ts_position_arg(beg)?;
-        let e = if beg == end { b } else { self.ts_position_arg(end)? };
+        let b = self.fixnum_or_marker(beg)?;
+        let e = if beg == end { b } else { self.fixnum_or_marker(end)? };
         let text = self.ts_text(buffer)?;
         let a = text.accessible();
-        let begv = if a.start.0 == 0 { 1 } else { text.char_of_byte(a.start).map_or(1, |c| to_pos(c.0)) };
-        let zv = if a.end.0 == text.len_bytes() { to_pos(text.len_chars()) } else { text.char_of_byte(a.end).map_or(1, |c| to_pos(c.0)) };
+        let begv = if a.start.0 == 0 { 1 } else { text.char_of_byte(a.start).map_or(1, CharOffset::position) };
+        let zv = if a.end.0 == text.len_bytes() { CharOffset(text.len_chars()).position() } else { text.char_of_byte(a.end).map_or(1, CharOffset::position) };
         if b < begv || b > zv { return Err(Fault::Range1(beg)); }
         if e < begv || e > zv { return Err(Fault::Range1(end)); }
-        let bb = text.byte_of_char(CharOffset(usize::try_from(b - 1).unwrap_or(0))).map_or(1, |x| to_pos(x.0));
-        let eb = if b == e { bb } else { text.byte_of_char(CharOffset(usize::try_from(e - 1).unwrap_or(0))).map_or(1, |x| to_pos(x.0)) };
-        Ok((bb, eb))
+        let byte = |position| text.byte_of_char(CharOffset(ts::zero_based(position))).map_or(1, ts::byte_position);
+        let start = byte(b);
+        Ok((start, if b == e { start } else { byte(e) }))
     }
-    /// treesit_check_position: POS, an integer or marker, within BUFFER's
+    /// `treesit_check_position`: POS, an integer or marker, within BUFFER's
     /// accessible region.
     pub(super) fn ts_position(&mut self, pos: Value, buffer: Value) -> R<i64> {
-        let n = self.ts_position_arg(pos)?;
+        let n = self.fixnum_or_marker(pos)?;
         let region = self.ts_region(buffer)?;
         let (begv, zv) = (self.ts_char(buffer, region.begv_byte)?, self.ts_char(buffer, region.zv_byte)?);
         if n < begv || n > zv { return Err(Fault::Range1(pos)); }
         Ok(n)
     }
-    /// treesit_check_buffer_size.
+    /// `treesit_check_buffer_size`.
     pub(super) fn ts_check_size(&mut self, buffer: Value) -> R<()> {
         let bytes = self.ts_buffer_text(buffer).map_or(0, |t| t.len_bytes());
         if bytes > u32::MAX as usize {
-            return Err(self.ts_message("treesit-buffer-too-large", "Buffer size cannot be larger than 4GB", &[fixnum(bytes as i64)]));
+            return Err(self.ts_message("treesit-buffer-too-large", "Buffer size cannot be larger than 4GB", &[Value::expect_fixnum(bytes)]));
         }
         Ok(())
     }
@@ -113,7 +105,7 @@ impl Leaf<'_> {
         let byte = self.ts_byte(buffer, pos)?;
         let text = self.ts_text(buffer)?;
         let linecol = ts::linecol_of_pos(text, byte, text.ts_linecols[1]);
-        Ok(self.cons(fixnum(linecol.line), fixnum(linecol.col)))
+        Ok(self.cons(Value::expect_fixnum(linecol.line), Value::expect_fixnum(linecol.col)))
     }
     pub(crate) fn ts_linecol_cache_set(&mut self, line: Value, col: Value, bytepos: Value) -> Out {
         let mut fields = [0; 3];
@@ -130,7 +122,7 @@ impl Leaf<'_> {
         let buffer = self.current_buffer()?;
         let cache = self.ts_linecols(buffer)[1];
         let keys = [self.intern(":line"), self.intern(":col"), self.intern(":bytepos")];
-        let plist = [keys[0], fixnum(cache.line), keys[1], fixnum(cache.col), keys[2], fixnum(cache.bytepos)];
+        let plist = [keys[0], Value::expect_fixnum(cache.line), keys[1], Value::expect_fixnum(cache.col), keys[2], Value::expect_fixnum(cache.bytepos)];
         Ok(self.list(&plist))
     }
 }

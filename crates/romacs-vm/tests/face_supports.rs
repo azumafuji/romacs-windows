@@ -1,9 +1,9 @@
-//! `display-supports-face-attributes-p' as xfaces.c answers it: nil in
-//! batch and without a graphic display, else gui_supports_face_attributes_p:
+//! `display-supports-face-attributes-p` as xfaces.c answers it: nil in
+//! batch and without a graphic display, else `gui_supports_face_attributes_p`:
 //! every specified attribute differs from the default face's, and one that
 //! selects a font selects another installed font than the default face's.
-//! defface's `(supports ...)' clauses read it, so completion-preview's
-//! `completion-preview-common' takes its underline on a GUI as in GNU.
+//! defface's `(supports ...)` clauses read it, so completion-preview's
+//! `completion-preview-common` takes its underline on a GUI as in GNU.
 use romacs_vm::{DisplayHost, FontEntity, FontQuery, OpenedFont, Vm};
 
 /// A display whose fonts are "Mono" in regular, bold and italic and
@@ -14,7 +14,7 @@ fn font(family: &str, weight: i64, slant: i64) -> FontEntity {
                  registry: "iso10646-1".into(), file: format!("{family}-{weight}-{slant}.ttf"), index: 0 }
 }
 impl DisplayHost for Fonts {
-    fn window_system(&self) -> &str { "pgtk" }
+    fn window_system(&self) -> &'static str { "pgtk" }
     fn display_name(&self) -> String { String::new() }
     fn list_fonts(&mut self, query: &FontQuery) -> Vec<FontEntity> {
         [font("Mono", 80, 100), font("Mono", 200, 100), font("Mono", 80, 200), font("Plain", 80, 100)]

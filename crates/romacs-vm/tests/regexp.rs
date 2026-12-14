@@ -1,4 +1,5 @@
 use romacs_vm::Vm;
+include!("support/eval_printed.rs");
 
 #[test]
 fn binary_match_data_uses_integer_registers() {
@@ -53,13 +54,13 @@ fn match_string_after_actual_compaction() {
 /// to four-byte UTF-8, raw bytes), in strings and buffers, against pinned GNU.
 #[test]
 fn match_positions_over_mixed_widths_match_pinned_gnu() {
-    const CASES: &str = r###"
+    const CASES: &str = r#"
 (let ((s (concat "aé😀b" (string (unibyte-char-to-multibyte #xe9)) "λc😀d"))) (list (string-match "\\(😀\\)\\(.\\)" s) (match-data) (string-match "😀\\(.\\)" s 3) (match-data) (string-match "x" s) (string-match "d\\'" s)))
 (with-temp-buffer (insert "ab😀λ\n" (string (unibyte-char-to-multibyte #xff)) "😀c\nλd") (goto-char 2) (list (re-search-forward "\\(λ\\)\n\\(.\\)" nil t) (match-data t) (point) (re-search-backward "😀" nil t) (point) (looking-at "😀\\(.\\)") (match-data t) (progn (goto-char (point-max)) (re-search-backward "^\\(.\\)" nil t)) (match-data t) (re-search-forward "zz" nil t)))
 (with-temp-buffer (insert "aé😀λb😀\nλ😀c" (string (unibyte-char-to-multibyte #xe9)) "d😀") (goto-char (point-max)) (list (re-search-backward "😀" 8 t) (match-data t) (re-search-backward "😀\\(.\\)" 2 t) (match-data t) (progn (goto-char 12) (re-search-forward "d" (1- (point-max)) t)) (point) (progn (goto-char 13) (re-search-backward "λ" 9 t)) (point)))
 (let ((s "aé😀λb😀λc")) (list (string-match "λ" s -3) (match-data) (string-match "😀\\(.\\)" s -4) (match-data) (string-match "a" s -8) (condition-case e (string-match "a" s -9) (error e))))
 (with-temp-buffer (insert "é😀éé😀") (narrow-to-region 3 6) (goto-char (point-min)) (list (re-search-forward "é+" nil t) (match-data t) (re-search-forward "😀" nil t)))
-"###;
+"#;
     assert_matches_pinned_gnu(CASES.lines().filter(|line| !line.is_empty()));
 }
 
@@ -76,9 +77,7 @@ fn assert_matches_pinned_gnu<'a>(expressions: impl IntoIterator<Item = &'a str>)
         let expected = String::from_utf8(output.stdout).unwrap();
         let mut vm = Vm::new();
         vm.install_lisp_prelude().unwrap();
-        let actual = vm.eval_source(&source).and_then(|v| v.display()).map(|printed| {
-            serde_json::from_str::<String>(&printed).unwrap_or(printed)
-        }).unwrap_or_else(|e| format!("ERR {e}"));
+        let actual = eval_printed(&mut vm, &source).unwrap_or_else(|e| format!("ERR {e}"));
         if actual != expected {
             failures.push(format!("{expression}\n  GNU    {expected}\n  Romacs {actual}"));
         }
@@ -94,7 +93,7 @@ fn assert_matches_pinned_gnu<'a>(expressions: impl IntoIterator<Item = &'a str>)
 /// scripts, which the engine's word boundary does not model yet.
 #[test]
 fn searches_between_edits_match_pinned_gnu() {
-    const RANDOM: &str = r###"
+    const RANDOM: &str = r#"
 (with-temp-buffer
   (let ((seed 7) (h 0) (i 0) (r nil) (pos 1) (pat nil)
         (pieces (vector "word " "é" "→" "\n" "Foo_bar " "x" "a" "z" "AB" "  " "\t" "→é " "ü\n\n"))
@@ -153,7 +152,7 @@ fn searches_between_edits_match_pinned_gnu() {
       (setq found (cons (point) found))
       (replace-match "" t t nil 1))
     (list (length found) (car found) (nth 300 found) (buffer-size) (buffer-substring 1 40))))
-"###;
+"#;
     assert_matches_pinned_gnu(RANDOM.split("\n;;\n").map(str::trim));
 }
 
@@ -162,7 +161,7 @@ fn searches_between_edits_match_pinned_gnu() {
 /// unibyte, narrowing, and syntax-table properties match pinned GNU.
 #[test]
 fn multi_chunk_seam_searches_match_pinned_gnu() {
-    const SEAMS: &str = r###"
+    const SEAMS: &str = r#"
 (with-temp-buffer
   (insert (make-string 32765 ?x) "foobar" (make-string 32763 ?y) "aaaab\nfoo_bar éé→\n" (make-string 32764 ?z) "word1 word2")
   (let ((out nil))
@@ -214,6 +213,6 @@ fn multi_chunk_seam_searches_match_pinned_gnu() {
             (setq out (cons (list regs (buffer-substring-no-properties (1+ pad) (+ pad 11))) out))))))
     (setq cases (cdr cases)))
   (nreverse out))
-"###;
+"#;
     assert_matches_pinned_gnu(SEAMS.split("\n;;\n").map(str::trim));
 }

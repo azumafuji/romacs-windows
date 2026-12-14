@@ -8,7 +8,7 @@
 //!
 //! The checks run in GNU's order, and the order is observable: BASE's value is
 //! copied from NEW *before* the let-binding check can still refuse.
-use super::*;
+use super::{Leaf, Value};
 use crate::prim::Fault;
 use crate::prim::leaf::Kind;
 
@@ -54,11 +54,10 @@ fn defvaralias(cx, new_alias: Value, base_variable: Value; optional docstring: V
         // eval.c:682-685: old code that set NEW before the alias existed
         // keeps working. A void NEW leaves BASE void.
         (None, Some(value)) => cx.variable_bound(base_variable, value)?,
-        (None, None) => {}
-        (Some(base), Some(new)) if !cx.eq(base, new) => cx.batch_warning("defvaralias", &format!(
+        (Some(base), Some(new)) if !cx.eq(base, new) => Leaf::batch_warning("defvaralias", &format!(
             "Overwriting value of \u{2018}{}\u{2019} by aliasing to \u{2018}{}\u{2019}",
             cx.symbol_name(new_alias)?, cx.symbol_name(base_variable)?)),
-        (Some(_), _) => {}
+        (None, None) | (Some(_), _) => {}
     }
     if cx.variable_let_bound(new_alias)? {
         return Err(Fault::Error(format!(
@@ -181,7 +180,7 @@ fn set_default(cx, symbol: Value, value: Value) {
 }}
 
 /// An empty value cell read as GNU would: SYMBOL itself when it is an
-/// interned keyword (see `default_value'), else void.
+/// interned keyword (see `default_value`), else void.
 fn interned_keyword(cx: &mut Leaf<'_>, v: Value) -> std::result::Result<Option<Value>, Fault> {
     let name = cx.symbol_name(v)?;
     Ok((name.starts_with(':') && cx.obarray_lookup(&name) == Some(v)).then_some(v))
@@ -189,8 +188,8 @@ fn interned_keyword(cx: &mut Leaf<'_>, v: Value) -> std::result::Result<Option<V
 
 /// GNU `find_symbol_value` (data.c:1619): the current binding through
 /// aliases and buffer-local values, `None` when void; a non-symbol signals
-/// `(wrong-type-argument symbolp X)' (CHECK_SYMBOL). An interned keyword's
-/// empty cell reads as the keyword, as in `default_value'.
+/// `(wrong-type-argument symbolp X)` (`CHECK_SYMBOL`). An interned keyword's
+/// empty cell reads as the keyword, as in `default_value`.
 pub(crate) fn find_symbol_value(cx: &mut Leaf<'_>, v: Value) -> std::result::Result<Option<Value>, Fault> {
     let v = symbol(cx, v)?;
     match cx.variable_value(v)? {

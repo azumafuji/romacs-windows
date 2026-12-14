@@ -9,6 +9,7 @@ description = "Romacs Icons, Romacs's icon font, and its glyphs' names, built fr
 workspace = true
 
 [build-dependencies]
+data-encoding.workspace = true
 # Symbols Nerd Font Mono's tables in, each table's bytes out; build.rs lays
 # out the font file around them.
 allsorts.workspace = true

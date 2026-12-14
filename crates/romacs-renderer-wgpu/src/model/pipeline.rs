@@ -177,13 +177,13 @@ fn pipeline(
         vertex: wgpu::VertexState {
             module: shader,
             entry_point: Some(spec.vertex),
-            compilation_options: Default::default(),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
             buffers: &[],
         },
         fragment: Some(wgpu::FragmentState {
             module: shader,
             entry_point: Some(spec.fragment),
-            compilation_options: Default::default(),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
             targets: &[Some(wgpu::ColorTargetState {
                 format: spec.format,
                 blend: spec.blend,
@@ -198,8 +198,8 @@ fn pipeline(
             format: DEPTH_FORMAT,
             depth_write_enabled: Some(spec.depth_write),
             depth_compare: Some(spec.compare),
-            stencil: Default::default(),
-            bias: Default::default(),
+            stencil: wgpu::StencilState::default(),
+            bias: wgpu::DepthBiasState::default(),
         }),
         multisample: wgpu::MultisampleState {
             count: spec.samples,

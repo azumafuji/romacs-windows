@@ -26,7 +26,7 @@ fn runtime_hierarchy_and_success_arm() {
             ["condition-case", "e", ["signal", ["quote", "s49-child"], "nil"], ["s49-parent", 7], ["error", 9]],
             ["condition-case", "e", 42, [":success", ["+", "e", 1]]]]])).unwrap();
     let entry = vm.compile(&form).unwrap();
-    let result = vm.execute(entry).and_then(|v| v.display());
+    let result = vm.execute(entry).and_then(romacs_vm::Local::display);
     assert_eq!(result, Ok("[7 43]".into()));
 
     // Reproduce json.el's change in error ancestry with `define-error'
@@ -65,7 +65,7 @@ fn runtime_hierarchy_and_success_arm() {
         );
         let actual = vm
             .eval_form(&projection)
-            .and_then(|value| value.display());
+            .and_then(romacs_vm::Local::display);
         assert_eq!(actual, Ok(expected), "json ancestry world {index}");
         for parent in &ancestors[1..] {
             let handler = Form::from_json(json!([
@@ -76,7 +76,7 @@ fn runtime_hierarchy_and_success_arm() {
                 ["t", 9]
             ]))
             .unwrap();
-            let actual = vm.eval_form(&handler).and_then(|value| value.display());
+            let actual = vm.eval_form(&handler).and_then(romacs_vm::Local::display);
             assert_eq!(
                 actual,
                 Ok("7".into()),

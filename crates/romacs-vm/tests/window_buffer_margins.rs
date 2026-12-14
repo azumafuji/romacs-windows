@@ -1,6 +1,7 @@
-//! `set-window-buffer' gives the window its buffer's margin widths unless
+//! `set-window-buffer` gives the window its buffer's margin widths unless
 //! KEEP-MARGINS (window.c:4397), as keymap-popup's buffers rely on.
 use romacs_vm::Vm;
+include!("support/eval_printed.rs");
 
 const EXPRESSIONS: &[&str] = &[
     r#"(let ((b (get-buffer-create "margins")) (w (selected-window)))
@@ -27,8 +28,7 @@ fn window_buffer_margins_match_pinned_gnu() {
             .unwrap();
         assert!(output.status.success(), "{expression}: {}", String::from_utf8_lossy(&output.stderr));
         let expected = String::from_utf8(output.stdout).unwrap();
-        let actual = vm.eval_source(&source).and_then(|v| v.display())
-            .map(|printed| serde_json::from_str::<String>(&printed).unwrap_or(printed));
+        let actual = eval_printed(&mut vm, &source);
         assert_eq!(actual.as_deref(), Ok(expected.as_str()), "{expression}");
     }
 }

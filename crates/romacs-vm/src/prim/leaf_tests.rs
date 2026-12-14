@@ -1,6 +1,7 @@
 use super::*;
 use super::leaf::Kind;
-use crate::{GeneratedName, bytes};
+use crate::{GeneratedName, bytes, forwarded::PerBuffer};
+use std::collections::BTreeMap;
 
 fn ok<T>(result: std::result::Result<T, Fault>) -> T {
     result.unwrap_or_else(|_| panic!("unexpected Leaf fault"))
@@ -160,7 +161,7 @@ fn leaf_gnu_float_bits_identity_and_structural_equality() {
 #[test]
 fn leaf_symbols_and_default_obarray_preserve_identity_and_cells() {
     let mut vm = Vm::new();
-    let generated = vm.generated_symbol(GeneratedName(987654));
+    let generated = vm.generated_symbol(GeneratedName(987_654));
     let mut cx = Leaf::new(&mut vm);
     assert_eq!(cx.obarray_lookup("leaf-new-symbol"), None);
     let symbol = cx.intern("leaf-new-symbol");
@@ -217,11 +218,12 @@ fn leaf_kind_covers_every_current_storage_variant() {
         cases.push((vm.eval_source_raw(source).unwrap_or_else(|e| panic!("{source}: {e}")), kind));
     }
     cases.push((Primitive::Car.value(), Kind::Subr));
-    cases.push((vm.allocate_object(data::Object::SyntaxTable(Default::default())), Kind::SyntaxTable));
+    cases.push((vm.allocate_object(data::Object::SyntaxTable(BTreeMap::new())), Kind::SyntaxTable));
     cases.push((vm.byte_string(b"\xffraw"), Kind::Bytes));
     vm.cells.push(Value::NIL);
     cases.push((Value::reference(vm.cells.len()-1, 5), Kind::Cell));
-    cases.push((vm.allocate_object(data::Object::ByteBuffer(Box::new(bytes::ByteBuffer::empty(Default::default(), Default::default())))), Kind::ByteBuffer));
+    let bytes = bytes::ByteBuffer::empty(bytes::BufferState::default(), PerBuffer::default());
+    cases.push((vm.allocate_object(data::Object::ByteBuffer(Box::new(bytes))), Kind::ByteBuffer));
     cases.push((vm.eval_source_raw("(freeze \"x\")").unwrap(), Kind::String));
     cases.push((vm.allocate_object(data::Object::Free), Kind::Invalid));
     cases.push((Value::reference(usize::MAX >> 3, 0), Kind::Invalid));

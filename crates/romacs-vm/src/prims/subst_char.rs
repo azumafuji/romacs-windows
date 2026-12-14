@@ -1,29 +1,28 @@
-//! GNU editfns.c subst-char-in-region: modify_text's bracket from the
+//! GNU editfns.c subst-char-in-region: `modify_text`'s bracket from the
 //! first character to change to END, then the rewrite after its hooks,
 //! rescanned as GNU restarts, and one after-change over what changed.
-use super::*;
-use super::insdel::fixnum;
+use super::{Leaf, Next, Step, Value};
 
 // Registers between the steps:
 //   [START, END, FROMCHAR, TOCHAR, NOUNDO, POS, STOP, INHIBITED]
 // POS..STOP is the region modify_text prepared, as positions before its
 // hooks; the overlay hooks are those `romacs--before-change' returns.
 defsubr! { name = "subst-char-in-region", gnu = "editfns.c:2294", effect = Global,
-fn subst_char_in_region(cx, start: Value, end: Value, fromchar: Value, tochar: Value; optional noundo: Value) -> Step {
+fn subst_char_in_region(cx, start: Value, end: Value, fromchar: Value, tochar: Value; optional noundo: Value) -> Next {
     // Quittable before the change starts, as the rescan after the hooks is.
     let (hits, stop) = cx.quittable(|cx| cx.subst_char_hits(start, end, fromchar, tochar))?;
     let Some(&pos) = hits.first() else { return Ok(Step::Done(Value::NIL)) };
     let prepared = cx.prepare_change(pos, stop)?;
-    if (prepared.before || cx.after_change_runs(false, false)?) && super::insdel::half_missing(cx)? {
+    if (prepared.runs_before() || cx.after_change_runs(false, false)?) && super::insdel::half_missing(cx)? {
         return super::insdel::install_half(cx, restart, vec![start, end, fromchar, tochar, noundo]);
     }
-    let saved = vec![start, end, fromchar, tochar, noundo, fixnum(pos), fixnum(stop), Value::from_bool(prepared.inhibited)];
-    if !prepared.before { return substitute(cx, Value::NIL, &saved); }
+    let saved = vec![start, end, fromchar, tochar, noundo, Value::expect_fixnum(pos), Value::expect_fixnum(stop), Value::from_bool(prepared.inhibited)];
+    if !prepared.runs_before() { return substitute(cx, Value::NIL, &saved); }
     let buffer = cx.current_buffer()?;
     let hooks = prepared.modification_hooks.iter().rev().fold(Value::NIL, |tail, &h| cx.cons(h, tail));
     // NOUNDO turns undo off around the change: no undo-auto call.
-    let undoable = Value::from_bool(prepared.undoable && noundo == Value::NIL);
-    let args = vec![buffer, fixnum(pos), fixnum(stop), hooks, undoable];
+    let undoable = Value::from_bool(prepared.undo_notice_due() && noundo == Value::NIL);
+    let args = vec![buffer, Value::expect_fixnum(pos), Value::expect_fixnum(stop), hooks, undoable];
     Ok(Step::Call { f: cx.intern("romacs--before-change"), args, then: substitute, saved })
 }}
 
@@ -45,12 +44,8 @@ fn substitute(cx: &mut Leaf<'_>, before: Value, saved: &[Value]) -> Next {
     let last = last + 1;
     if !cx.after_change_runs(overlays != Value::NIL, false)? { return Ok(Step::Done(Value::NIL)); }
     let buffer = cx.current_buffer()?;
-    let args = vec![buffer, fixnum(changed), fixnum(last), fixnum(last - changed), Value::NIL, Value::NIL, overlays];
-    Ok(Step::Call { f: cx.intern("romacs--after-change"), args, then: substituted, saved: vec![] })
-}
-
-fn substituted(_: &mut Leaf<'_>, _: Value, _: &[Value]) -> Next {
-    Ok(Step::Done(Value::NIL))
+    let args = vec![buffer, Value::expect_fixnum(changed), Value::expect_fixnum(last), Value::expect_fixnum(last - changed), Value::NIL, Value::NIL, overlays];
+    Ok(Step::Call { f: cx.intern("romacs--after-change"), args, then: super::RETURN_NIL, saved: vec![] })
 }
 
 #[cfg(test)]
@@ -68,7 +63,7 @@ mod tests {
         vm.enter_busy();
         let end = vm.eval_source_raw("(progn (insert (make-string 50000 ?a)) (set-buffer-modified-p nil) (setq buffer-undo-list t deactivate-mark nil) (point-max))").unwrap();
         let character = |c: char| Value::integer(c as i64).unwrap();
-        let saved = [fixnum(1), end, character('a'), character('b'), Value::NIL, fixnum(1), end, Value::NIL];
+        let saved = [Value::expect_fixnum(1), end, character('a'), character('b'), Value::NIL, Value::expect_fixnum(1), end, Value::NIL];
         assert!(signal.interrupt(), "a busy evaluator takes the press");
         assert!(substitute(&mut Leaf::new(&mut vm), Value::NIL, &saved).is_err(), "no quit in the rescan");
         vm.mutator.propagated_escape = None;

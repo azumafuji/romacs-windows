@@ -14,10 +14,10 @@ fn a_settle_gives_back_free_blocks_and_joins_free_runs() {
     assert!(arena::census().is_some(), "the arena serves this process");
     // Each 64-byte block freed onto its class's list, 20,000 of them side
     // by side in their slabs.
-    let blocks: Vec<Box<[u8; 64]>> = (0..20_000).map(|i| Box::new([i as u8; 64])).collect();
+    let blocks: Vec<Box<[u8; 64]>> = (0..=u8::MAX).cycle().take(20_000).map(|i| Box::new([i; 64])).collect();
     // Runs of 20 pages, side by side: below the length freed runs give
     // their pages back at once.
-    let runs: Vec<Vec<u8>> = (0..100).map(|i| vec![i as u8; 20 * 4096]).collect();
+    let runs: Vec<Vec<u8>> = (0..100_u8).map(|i| vec![i; 20 * 4096]).collect();
     // Something live above them, so the runs never reach the top.
     let above = vec![1u8; 4096 * 4];
     drop(blocks);

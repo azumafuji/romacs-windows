@@ -276,14 +276,18 @@ fn run(
         let ready = select.select();
         let index = Some(ready.index());
         if index == tell {
-            match ready.recv(facts) {
-                Ok(fact) => kept.take(fact),
-                Err(_) => { facts_open = false; kept.abandon(); }
+            if let Ok(fact) = ready.recv(facts) {
+                kept.take(fact);
+            } else {
+                facts_open = false;
+                kept.abandon();
             }
         } else if index == read {
-            match ready.recv(input) {
-                Ok(event) => if !accept_input(&mut held, out, cutoff, event) { return kept.abandon(); },
-                Err(_) => { input_open = false; kept.abandon(); }
+            if let Ok(event) = ready.recv(input) {
+                if !accept_input(&mut held, out, cutoff, event) { return kept.abandon(); }
+            } else {
+                input_open = false;
+                kept.abandon();
             }
         } else if index == room {
             let Some(event) = held.pop_front() else { continue };

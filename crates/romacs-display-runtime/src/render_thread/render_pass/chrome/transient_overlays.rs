@@ -28,15 +28,7 @@ fn frame_ime_preedit_overlay<'a>(
     let preedit = preedit?;
 
     let target = target?;
-    let (offset_x, offset_y) = if target.frame_id != root_frame_id {
-        child_frames
-            .frames
-            .get(&target.frame_id)
-            .map(|entry| (entry.abs_x, entry.abs_y))
-            .unwrap_or((0.0, 0.0))
-    } else {
-        (0.0, 0.0)
-    };
+    let (offset_x, offset_y) = child_frames.ime_offset(root_frame_id, target.frame_id);
 
     Some(GuiFrameImeOverlay {
         text: &preedit.text,

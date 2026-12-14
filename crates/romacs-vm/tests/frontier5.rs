@@ -8,6 +8,7 @@
 //! `#<subr>`) are asserted through `text-properties-at`/`car` instead of the
 //! printer.
 use romacs_vm::Vm;
+include!("support/eval_printed.rs");
 
 /// SOURCE evaluated in a fresh VM collecting at every safepoint, printed as
 /// `(ok VALUE)` / `(sig CONDITION)`.
@@ -15,8 +16,7 @@ fn gnu(source: &str) -> String {
     let mut vm = Vm::new();
     vm.set_collection_floor(1);
     let wrapped = format!("(prin1-to-string (condition-case e (list 'ok {source}) (error (list 'sig e))))");
-    let printed = vm.eval_source(&wrapped).and_then(|v| v.display()).unwrap_or_else(|e| format!("VM-ERROR {e}"));
-    serde_json::from_str::<String>(&printed).unwrap_or(printed)
+    eval_printed(&mut vm, &wrapped).unwrap_or_else(|e| format!("VM-ERROR {e}"))
 }
 
 fn check(rows: &[(&str, &str)]) {
@@ -152,7 +152,7 @@ fn retention(make: &str, read: &str, expected: &str, objects: usize, bytes: usiz
     let before = vm.heap_stats().collections;
     vm.collect_garbage();
     assert!(vm.heap_stats().collections > before, "{make}: no collection ran");
-    let shown = vm.eval_source(&format!("(condition-case e {read} (error (list 'sig e)))")).and_then(|v| v.display()).unwrap_or_else(|e| format!("VM-ERROR {e}"));
+    let shown = eval_display(&mut vm, &format!("(condition-case e {read} (error (list 'sig e)))")).unwrap_or_else(|e| format!("VM-ERROR {e}"));
     assert_eq!(shown, expected, "{make}: contents after a moving collection");
     vm.collect_garbage();
     let held = vm.heap_stats();

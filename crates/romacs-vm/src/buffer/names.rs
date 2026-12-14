@@ -7,7 +7,7 @@ use crate::{data::{self, Object}, lstring};
 /// (ledger/divergences VM2-BUFNAME-RAW1). `buffer_name_text` and
 /// `buffer_name_value` convert at the Lisp boundary; `buffer_name_shown`
 /// gives the text GNU shows for it (`\NNN`).
-const RAW_NAME_BASE: u32 = 0x10ff00;
+const RAW_NAME_BASE: u32 = 0x10_ff_00;
 
 /// F of the key text of the slot registering the buffer named NAME,
 /// `#:vm2-buffer:NAME`, built in one string the thread reuses (F may build

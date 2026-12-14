@@ -1,5 +1,5 @@
 //! Native GNU fileio.c primitives reached by the real file-visiting journey.
-use super::*;
+use super::{Fault, Leaf, Next, Out, Step, Value};
 
 defsubr! { name = "get-truename-buffer", gnu = "buffer.c:524", effect = Global,
 fn get_truename_buffer(cx, filename: Value) {
@@ -16,21 +16,6 @@ fn get_truename_buffer(cx, filename: Value) {
     Ok(Value::NIL)
 }}
 
-
-fn attribute_time(cx: &mut Leaf<'_>, seconds: i64, nanos: i64) -> std::result::Result<Value, Fault> {
-    let variable = cx.intern("current-time-list");
-    if cx.variable_value(variable)?.unwrap_or(Value::NIL) == Value::NIL {
-        let ticks = cx.bigint((i128::from(seconds) * 1_000_000_000 + i128::from(nanos)).into());
-        return Ok(cx.cons(ticks, Value::integer(1_000_000_000).unwrap()));
-    }
-    let mut list = Value::NIL;
-    for field in [seconds.div_euclid(65536), seconds.rem_euclid(65536), nanos / 1000, nanos % 1000 * 1000].into_iter().rev() {
-        let field = cx.bigint(field.into());
-        list = cx.cons(field, list);
-    }
-    Ok(list)
-}
-
 fn file_mode_string(mode: u32) -> Vec<u8> {
     let mut out = b"----------".to_vec();
     // POSIX's S_IF* values, the same on Linux and macOS (whose libc types them u16).
@@ -45,7 +30,7 @@ fn file_mode_string(mode: u32) -> Vec<u8> {
 }
 
 defsubr! { name = "file-attributes", gnu = "dired.c:953", effect = Global,
-fn file_attributes(cx, filename: Value; optional id_format: Value) -> Step {
+fn file_attributes(cx, filename: Value; optional id_format: Value) -> Next {
     // dired.c:974: internal_condition_case_2 (Fexpand_file_name, FILENAME,
     // Qnil, Qt, Fidentity): any condition, a handler's among them, is the
     // value, and a value that is not a string answers nil.
@@ -85,9 +70,16 @@ fn attributes_expanded(cx: &mut Leaf<'_>, expanded: Value, saved: &[Value]) -> N
         }
         let mut args = vec![operation, expanded];
         if id_format != Value::NIL { args.push(id_format); }
-        return Ok(Step::Call { f: handler, args, then: super::returned, saved: vec![] });
+        return Ok(Step::Call { f: handler, args, then: super::RETURNED, saved: vec![] });
     }
     Ok(Step::Done(native_attributes(cx, &path, id_format)?))
+}
+
+/// Decode a link target like any other file name, including raw bytes.
+fn symlink_target(cx: &mut Leaf<'_>, path: &std::path::Path) -> Option<Value> {
+    use std::os::unix::ffi::OsStrExt;
+    let target = crate::host::read_link(path).ok()?;
+    Some(cx.file_name_value(target.as_os_str().as_bytes()))
 }
 
 /// The attributes of the file PATH names, not following a symlink, in
@@ -96,22 +88,21 @@ pub(super) fn native_attributes(cx: &mut Leaf<'_>, path: &std::path::Path, id_fo
     use std::os::unix::fs::MetadataExt;
     let integer = cx.intern("integer");
     let named = id_format != Value::NIL && id_format != integer;
-    let metadata = match crate::host::symlink_metadata(path) {
-        Ok(metadata) => metadata,
-        Err(_) => return Ok(Value::NIL),
+    let Ok(metadata) = crate::host::symlink_metadata(path) else { return Ok(Value::NIL) };
+    let file_type = if metadata.file_type().is_dir() {
+        Value::TRUE
+    } else if metadata.file_type().is_symlink() {
+        let Some(target) = symlink_target(cx, path) else { return Ok(Value::NIL) };
+        target
+    } else {
+        Value::NIL
     };
-    let file_type = if metadata.file_type().is_dir() { Value::TRUE }
-    else if metadata.file_type().is_symlink() {
-        let target = match crate::host::read_link(path) { Ok(target) => target, Err(_) => return Ok(Value::NIL) };
-        let target = target.to_str().ok_or_else(|| Fault::Error("VM2 file-attributes non-UTF-8 symlink target decoding unsupported".into()))?;
-        cx.make_string(target.as_bytes().to_vec(), !target.is_ascii())
-    } else { Value::NIL };
     let links = cx.bigint(metadata.nlink().into());
     let uid = cx.file_attribute_identity(metadata.uid(), false, named);
     let gid = cx.file_attribute_identity(metadata.gid(), true, named);
-    let atime = attribute_time(cx, metadata.atime(), metadata.atime_nsec())?;
-    let mtime = attribute_time(cx, metadata.mtime(), metadata.mtime_nsec())?;
-    let ctime = attribute_time(cx, metadata.ctime(), metadata.ctime_nsec())?;
+    let atime = cx.lisp_time(super::time_value::nanos(metadata.atime(), metadata.atime_nsec()))?;
+    let mtime = cx.lisp_time(super::time_value::nanos(metadata.mtime(), metadata.mtime_nsec()))?;
+    let ctime = cx.lisp_time(super::time_value::nanos(metadata.ctime(), metadata.ctime_nsec()))?;
     let size = cx.bigint(metadata.size().into());
     let mode = cx.make_string(file_mode_string(metadata.mode()), false);
     let inode = cx.bigint(metadata.ino().into());
@@ -126,19 +117,14 @@ fn symlink_expanded(cx: &mut Leaf<'_>, filename: Value, _: &[Value]) -> Next {
     let operation = cx.intern("file-symlink-p");
     let handler = super::fileio::find_file_name_handler(cx, filename, operation)?;
     if handler != Value::NIL {
-        return Ok(Step::Call { f: handler, args: vec![operation, filename], then: super::returned, saved: vec![] });
+        return Ok(Step::Call { f: handler, args: vec![operation, filename], then: super::RETURNED, saved: vec![] });
     }
     let path = cx.file_name_path(filename)?;
-    let target = match crate::host::read_link(path) {
-        Ok(target) => target,
-        Err(_) => return Ok(Step::Done(Value::NIL)),
-    };
-    use std::os::unix::ffi::OsStrExt;
-    Ok(Step::Done(cx.file_name_value(target.as_os_str().as_bytes())))
+    Ok(Step::Done(symlink_target(cx, &path).unwrap_or(Value::NIL)))
 }
 
 defsubr! { name = "file-symlink-p", gnu = "fileio.c:3162", effect = Global,
-fn file_symlink_p(cx, filename: Value) -> Step {
+fn file_symlink_p(cx, filename: Value) -> Next {
     if cx.string_bytes(filename)?.contains(&0) {
         return Err(Fault::Wrong("filenamep", filename));
     }
@@ -146,7 +132,7 @@ fn file_symlink_p(cx, filename: Value) -> Step {
 }}
 
 defsubr! { name = "file-name-nondirectory", gnu = "fileio.c:534", effect = Global,
-fn file_name_nondirectory(cx, filename: Value) -> Step {
+fn file_name_nondirectory(cx, filename: Value) -> Next {
     cx.string_bytes(filename)?;
     let operation = cx.intern("file-name-nondirectory");
     let handler = super::fileio::find_file_name_handler(cx, filename, operation)?;
@@ -192,7 +178,7 @@ fn file_name_concat(cx, directory: Value; rest components) {
 }}
 
 defsubr! { name = "file-name-as-directory", gnu = "fileio.c:634", effect = Global,
-fn file_name_as_directory(cx, file: Value) -> Step {
+fn file_name_as_directory(cx, file: Value) -> Next {
     cx.string_bytes(file)?;
     let operation = cx.intern("file-name-as-directory");
     let handler = super::fileio::find_file_name_handler(cx, file, operation)?;
@@ -200,7 +186,7 @@ fn file_name_as_directory(cx, file: Value) -> Step {
         return Ok(Step::Call { f: handler, args: vec![operation, file], then: directory_file_returned, saved: vec![] });
     }
     let multibyte = cx.string_view(file)?.is_multibyte();
-    let mut bytes = cx.string_bytes(file)?.to_vec();
+    let mut bytes = cx.string_bytes(file)?;
     if bytes.is_empty() { bytes.extend_from_slice(b"./"); }
     else if bytes.last() != Some(&b'/') { bytes.push(b'/'); }
     Ok(Step::Done(cx.make_string(bytes, multibyte)))
@@ -212,7 +198,7 @@ fn directory_file_returned(cx: &mut Leaf<'_>, value: Value, _: &[Value]) -> Next
 }
 
 defsubr! { name = "directory-file-name", gnu = "fileio.c:727", effect = Global,
-fn directory_file_name(cx, directory: Value) -> Step {
+fn directory_file_name(cx, directory: Value) -> Next {
     cx.string_bytes(directory)?;
     let operation = cx.intern("directory-file-name");
     let handler = super::fileio::find_file_name_handler(cx, directory, operation)?;
@@ -220,24 +206,24 @@ fn directory_file_name(cx, directory: Value) -> Step {
         return Ok(Step::Call { f: handler, args: vec![operation, directory], then: directory_file_returned, saved: vec![] });
     }
     let multibyte = cx.string_view(directory)?.is_multibyte();
-    let mut bytes = cx.string_bytes(directory)?.to_vec();
+    let mut bytes = cx.string_bytes(directory)?;
     if !(bytes.len() == 2 && bytes[0] == b'/') {
         while bytes.len() > 1 && bytes.last() == Some(&b'/') { bytes.pop(); }
     }
     Ok(Step::Done(cx.make_string(bytes, multibyte)))
 }}
 
-fn directory_returned(cx: &mut Leaf<'_>, value: Value, _: &[Value]) -> Next {
+const DIRECTORY_RETURNED: super::Then = |cx, value, _| {
     Ok(Step::Done(if cx.is_readable_string(value) { value } else { Value::NIL }))
-}
+};
 
 defsubr! { name = "file-name-directory", gnu = "fileio.c:509", effect = Global,
-fn file_name_directory(cx, filename: Value) -> Step {
+fn file_name_directory(cx, filename: Value) -> Next {
     cx.string_bytes(filename)?;
     let operation = cx.intern("file-name-directory");
     let handler = super::fileio::find_file_name_handler(cx, filename, operation)?;
     if handler != Value::NIL {
-        return Ok(Step::Call { f: handler, args: vec![operation, filename], then: directory_returned, saved: vec![] });
+        return Ok(Step::Call { f: handler, args: vec![operation, filename], then: DIRECTORY_RETURNED, saved: vec![] });
     }
     let view = cx.string_view(filename)?;
     let multibyte = view.is_multibyte();
@@ -249,8 +235,8 @@ fn file_name_directory(cx, filename: Value) -> Step {
     Ok(Step::Done(cx.make_string(bytes, multibyte)))
 }}
 
-/// A unibyte non-ASCII NAME is an encoded file name (ENCODE_FILE's output,
-/// which `set-auto-coding-function' receives). Romacs file names are UTF-8, so
+/// A unibyte non-ASCII NAME is an encoded file name (`ENCODE_FILE`'s output,
+/// which `set-auto-coding-function` receives). Romacs file names are UTF-8, so
 /// its bytes name the same file as the multibyte string they spell.
 fn decoded_name(cx: &mut Leaf<'_>, name: Value) -> std::result::Result<Value, Fault> {
     let view = cx.string_view(name)?;
@@ -262,7 +248,7 @@ fn decoded_name(cx: &mut Leaf<'_>, name: Value) -> std::result::Result<Value, Fa
 }
 
 defsubr! { name = "file-name-case-insensitive-p", gnu = "fileio.c:2688", effect = Global,
-fn file_name_case_insensitive_p(cx, filename: Value) -> Step {
+fn file_name_case_insensitive_p(cx, filename: Value) -> Next {
     cx.string_bytes(filename)?;
     let filename = decoded_name(cx, filename)?;
     super::fileio::expanding(cx, filename, case_expanded, vec![])
@@ -272,10 +258,10 @@ fn case_expanded(cx: &mut Leaf<'_>, expanded: Value, _: &[Value]) -> Next {
     let operation = cx.intern("file-name-case-insensitive-p");
     let handler = super::fileio::find_file_name_handler(cx, expanded, operation)?;
     if handler != Value::NIL {
-        return Ok(Step::Call { f: handler, args: vec![operation, expanded], then: super::returned, saved: vec![] });
+        return Ok(Step::Call { f: handler, args: vec![operation, expanded], then: super::RETURNED, saved: vec![] });
     }
     let path = cx.file_name_path(expanded)?;
-    Ok(Step::Done(if folds_case(&path) { Value::TRUE } else { Value::NIL }))
+    Ok(Step::Done(Value::from_bool(folds_case(&path))))
 }
 
 // Deliberately differs from pinned GNU, whose GNU/Linux answer is nil by
@@ -286,7 +272,7 @@ fn case_expanded(cx: &mut Leaf<'_>, expanded: Value, _: &[Value]) -> Next {
 #[cfg(target_os = "linux")]
 fn folds_case(path: &std::path::Path) -> bool {
     let Some(directory) = containing_directory(path) else { return false };
-    classify_case(crate::host::filesystem_type(&directory), || crate::host::directory_flags(&directory))
+    classify_case(crate::host::filesystem_type(&directory).ok(), || crate::host::directory_flags(&directory))
 }
 
 // macOS asks the filesystem, as GNU does there (fileio.c, DARWIN_OS).
@@ -323,13 +309,13 @@ mod case_magic {
     /// linux/fs.h: "case-insensitive name lookup" on this directory.
     pub(super) const FS_CASEFOLD_FL: u32 = 0x4000_0000;
 
-    /// Whether a filesystem of type FS_TYPE folds case: by its type, or, where
+    /// Whether a filesystem of type `FS_TYPE` folds case: by its type, or, where
     /// folding is a per-directory attribute, by the directory's FLAGS, asked
     /// only there. Any error answers nil, as GNU does when it cannot tell.
-    pub(super) fn classify_case(fs_type: std::io::Result<u32>, flags: impl FnOnce() -> std::io::Result<u32>) -> bool {
+    pub(super) fn classify_case(fs_type: Option<u32>, flags: impl FnOnce() -> std::io::Result<u32>) -> bool {
         match fs_type {
-            Ok(MSDOS_SUPER_MAGIC | EXFAT_SUPER_MAGIC | NTFS_SB_MAGIC | HFS_SUPER_MAGIC | HFSPLUS_SUPER_MAGIC) => true,
-            Ok(EXT4_SUPER_MAGIC | F2FS_SUPER_MAGIC | TMPFS_MAGIC) => flags().is_ok_and(|f| f & FS_CASEFOLD_FL != 0),
+            Some(MSDOS_SUPER_MAGIC | EXFAT_SUPER_MAGIC | NTFS_SB_MAGIC | HFS_SUPER_MAGIC | HFSPLUS_SUPER_MAGIC) => true,
+            Some(EXT4_SUPER_MAGIC | F2FS_SUPER_MAGIC | TMPFS_MAGIC) => flags().is_ok_and(|f| f & FS_CASEFOLD_FL != 0),
             _ => false,
         }
     }
@@ -339,14 +325,17 @@ use case_magic::classify_case;
 
 #[cfg(all(test, target_os = "linux"))]
 mod case_tests {
-    use super::case_magic::*;
+    use super::case_magic::{
+        EXFAT_SUPER_MAGIC, EXT4_SUPER_MAGIC, F2FS_SUPER_MAGIC, FS_CASEFOLD_FL, HFS_SUPER_MAGIC,
+        HFSPLUS_SUPER_MAGIC, MSDOS_SUPER_MAGIC, NTFS_SB_MAGIC, TMPFS_MAGIC, classify_case,
+    };
     fn error(errno: i32) -> std::io::Result<u32> { Err(std::io::Error::from_raw_os_error(errno)) }
     fn unasked() -> std::io::Result<u32> { panic!("flags asked of a filesystem without casefold") }
 
     #[test]
     fn a_folding_filesystem_type_answers_t_without_flags() {
         for magic in [MSDOS_SUPER_MAGIC, EXFAT_SUPER_MAGIC, NTFS_SB_MAGIC, HFS_SUPER_MAGIC, HFSPLUS_SUPER_MAGIC] {
-            assert!(classify_case(Ok(magic), unasked), "{magic:#x}");
+            assert!(classify_case(Some(magic), unasked), "{magic:#x}");
         }
     }
 
@@ -355,17 +344,17 @@ mod case_tests {
         // btrfs, xfs, ntfs3 (case-sensitive unless mounted nocase), CIFS,
         // SMB2 (the server and mount options decide), FUSE.
         for magic in [0x9123_683e, 0x5846_5342, 0x7366_746e, 0xff53_4d42, 0xfe53_4d42, 0x6573_5546] {
-            assert!(!classify_case(Ok(magic), unasked), "{magic:#x}");
+            assert!(!classify_case(Some(magic), unasked), "{magic:#x}");
         }
     }
 
     #[test]
     fn a_casefold_capable_filesystem_answers_from_the_directory_flag() {
         for magic in [EXT4_SUPER_MAGIC, F2FS_SUPER_MAGIC, TMPFS_MAGIC] {
-            assert!(classify_case(Ok(magic), || Ok(FS_CASEFOLD_FL | 0x80000)), "{magic:#x}");
-            assert!(!classify_case(Ok(magic), || Ok(0x80000)), "{magic:#x}");
+            assert!(classify_case(Some(magic), || Ok(FS_CASEFOLD_FL | 0x80000)), "{magic:#x}");
+            assert!(!classify_case(Some(magic), || Ok(0x80000)), "{magic:#x}");
             for errno in [libc::ENOTTY, libc::EPERM, libc::EACCES, libc::ELOOP] {
-                assert!(!classify_case(Ok(magic), || error(errno)), "{magic:#x} {errno}");
+                assert!(!classify_case(Some(magic), || error(errno)), "{magic:#x} {errno}");
             }
         }
     }
@@ -373,7 +362,7 @@ mod case_tests {
     #[test]
     fn a_statfs_error_answers_nil() {
         for errno in [libc::EACCES, libc::ENOENT, libc::ENOSYS] {
-            assert!(!classify_case(error(errno), unasked), "{errno}");
+            assert!(!classify_case(error(errno).ok(), unasked), "{errno}");
         }
     }
 }

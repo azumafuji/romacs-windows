@@ -1,7 +1,8 @@
 //! Window text preparation, shown-text byte mapping, mini-window splicing,
 //! and display-element detection.
 use super::{FaceTable, TableRef, WindowFaces, buffer_of, decorated, mini_window, shown_rows};
-use crate::{Result, Value, Vm, coordinates::ByteOffset};
+use crate::{Result, Value, Vm, coordinates::{ByteOffset, CharOffset, text_count}};
+use romacs_display_protocol::px;
 use romacs_layout_input::{Face, FaceHandle, FaceRun, TextSlice};
 
 /// A window's question, its rows unless a span, its highlighted region and
@@ -32,9 +33,9 @@ pub(crate) struct ShownText {
     /// the window can show.
     pub(crate) at_zv: bool,
     pub(super) table: TableRef,
-    /// The merged face rows FACES gained, by `face' value.
+    /// The merged face rows FACES gained, by `face` value.
     pub(super) merged: std::collections::HashMap<u64, FaceHandle>,
-    /// Where TEXT is the display elements of the buffer (`display'
+    /// Where TEXT is the display elements of the buffer (`display`
     /// strings and spaces, overlay strings, invisible text left out), not
     /// its characters: which buffer bytes its bytes show, and its stretches.
     /// BASE is then 0 and the segments hold buffer bytes.
@@ -42,7 +43,7 @@ pub(crate) struct ShownText {
     pub(super) stretches: Vec<romacs_layout_input::Stretch>,
     /// The characters shown as images, in byte order.
     pub(super) images: Vec<romacs_layout_input::InlineImage>,
-    pub(super) wrap_flips: Vec<u32>,
+    pub(super) wrap_flips: Vec<usize>,
     pub(super) line_numbers: Option<romacs_layout_input::LineNumbers>,
     /// Which of its kept walk's marks TEXT's elements are, when one is kept
     /// (`shown_rows::Walk::published`).
@@ -103,7 +104,7 @@ pub(super) fn line_numbers(
 ) -> romacs_layout_input::LineNumbers {
     let face = vm.named(table, "line-number").unwrap_or(FaceHandle(0));
     let current = vm.named(table, "line-number-current-line").unwrap_or(face);
-    let line_of = |byte| text.line_of_byte(crate::coordinates::ByteOffset(byte)).unwrap_or(0) as i64;
+    let line_of = |byte| text_count(text.line_of_byte(ByteOffset(byte)).unwrap_or(0));
     let first = line_of(begv);
     let mut out = vec![];
     for (display, buffer) in starts {
@@ -111,7 +112,7 @@ pub(super) fn line_numbers(
         let line = line_of(buffer) - first;
         out.push((display, labels.label(line), line == labels.point_line));
     }
-    romacs_layout_input::LineNumbers { columns: (labels.width + 2) as u32, face, current, labels: out }
+    romacs_layout_input::LineNumbers { columns: labels.width + 2, face, current, labels: out }
 }
 
 /// Whether every byte of CHUNK shows as itself: printable ASCII, a
@@ -154,7 +155,7 @@ impl Vm {
         self.note_string();
         let TextSlice { utf8, face_runs, raw, extends } = &shown.text;
         let mut strings = vec![];
-        let ft = self.display_state.table(&shown.table);
+        let ft = self.face_table(&shown.table);
         for (bytes, value) in &spliced.string_faces {
             strings.push(FaceRun { bytes: bytes.clone(), face: self.face_handle(ft, &mut shown.merged, *value) });
         }
@@ -162,12 +163,13 @@ impl Vm {
         // Each buffer segment's raw bytes, where the splice put it.
         let raw = spliced.segments.iter().filter(|s| !s.string).flat_map(|s| {
             let (display, from, len) = (s.display, s.buffer, s.len);
-            raw.iter().filter(move |&&p| (from..from + len).contains(&(p as usize))).map(move |&p| p - from as u32 + display as u32)
+            let first = raw.partition_point(|&p| p < from);
+            raw[first..].iter().take_while(move |&&p| p < from + len).map(move |&p| p - from + display)
         }).collect();
         // Each buffer newline's end-of-line face where the splice put
         // it, the end's at the new end, and a string's newlines in
         // the string's face (extend_face_to_end_of_line's `it->s').
-        let end = utf8.len() as u32;
+        let end = utf8.len();
         let mut moved: Vec<romacs_layout_input::Extend> = vec![];
         for s in &spliced.segments {
             if s.string {
@@ -175,16 +177,16 @@ impl Vm {
                     let byte = s.display + offset;
                     let face = runs.iter().find(|run| run.bytes.contains(&byte)).map_or(FaceHandle(0), |run| run.face);
                     if c == '\n' && (face != FaceHandle(0) || decorated(&shown.faces.default)) {
-                        moved.push(romacs_layout_input::Extend { byte: byte as u32, face });
+                        moved.push(romacs_layout_input::Extend { byte, face });
                     }
                 }
             } else {
-                let (from, len, display) = (s.buffer as u32, s.len as u32, s.display as u32);
+                let (from, len, display) = (s.buffer, s.len, s.display);
                 moved.extend(extends.iter().filter(|e| e.byte != end && (from..from + len).contains(&e.byte))
                     .map(|e| romacs_layout_input::Extend { byte: e.byte - from + display, face: e.face }));
             }
         }
-        moved.extend(extends.iter().filter(|e| e.byte == end).map(|e| romacs_layout_input::Extend { byte: spliced.text.len() as u32, face: e.face }));
+        moved.extend(extends.iter().filter(|e| e.byte == end).map(|e| romacs_layout_input::Extend { byte: spliced.text.len(), face: e.face }));
         moved.sort_by_key(|e| e.byte);
         moved.dedup_by_key(|e| e.byte);
         let (start, point) = (spliced.before_strings(shown.start_byte), spliced.cursor(shown.point_byte));
@@ -223,11 +225,11 @@ impl Vm {
                 return Err("Unicode display buffer required".into());
             };
             let (point_byte, point) = match at {
-                Some(at) => (at, b.char_of_byte(ByteOffset(at))?.0 as i64 + 1),
-                None => (b.byte_of_char(crate::coordinates::CharOffset((point - 1) as usize))?.0, point),
+                Some(at) => (at, b.char_of_byte(ByteOffset(at))?.position()),
+                None => (b.byte_of_char(CharOffset::from_position(point).ok_or("index out of range")?)?.0, point),
             };
             let start_byte = match &span { Some(span) => span.start, None => b
-                .byte_of_char(crate::coordinates::CharOffset((start - 1) as usize))?
+                .byte_of_char(CharOffset::from_position(start).ok_or("index out of range")?)?
                 .0 };
             // The mini-window splices overlay strings into its whole buffer.
             // Any other window publishes only the bytes its rows can show, so a
@@ -239,7 +241,7 @@ impl Vm {
             };
             let at_zv = shown.end >= accessible.end.0;
             // The display starts at START_BYTE, SPAN's start when given.
-            let start = b.char_of_byte(ByteOffset(start_byte.clamp(accessible.start.0, accessible.end.0)))?.0 as i64 + 1;
+            let start = b.char_of_byte(ByteOffset(start_byte.clamp(accessible.start.0, accessible.end.0)))?.position();
             (shown, start_byte, start, point_byte, point, at_zv, rows)
         };
         // Labelled as from START, a span's too: GNU's iterator sizes them
@@ -261,20 +263,17 @@ impl Vm {
         // walk is kept only while its window is converted (`keep_walk`):
         // a question outside that keys none.
         let elements = !mini && self.shows_elements(window, buffer, question.shown.clone())?;
-        let converting = self.display_state.converting == Some(self.window(window)?.id);
+        let converting = self.display_state.converting(self.window(window)?.id);
         let keyed = kept && converting && !mini && question.labels.is_none();
         let walk = if elements { self.element_walk(window, &mut question, rows, region.as_ref(), keyed)? } else { None };
-        let walk = match walk {
-            Some(walk) => walk,
-            None => {
-                let key = keyed.then(|| self.walk_key(window, region.as_ref(), false)).transpose()?;
-                self.walk_over(window, question.shown.clone(), false, region.as_ref(), key)?.ok_or("window text unconverted")?
-            }
+        let walk = if let Some(walk) = walk { walk } else {
+            let key = keyed.then(|| self.walk_key(window, region.as_ref(), false)).transpose()?;
+            self.walk_over(window, question.shown.clone(), false, region.as_ref(), key)?.ok_or("window text unconverted")?
         };
         let shown = self.shown_from(window, &walk, question)?;
-        if asked.is_none() { self.note_shown(self.window(window)?.id, &shown); }
+        if asked.is_none() { self.display_state.faces.note_shown(self.window(window)?.id, &shown); }
         self.keep_walk(window, walk)?;
-        if keyed && self.display_check() { self.check_rows(window, height, asked, &shown)?; }
+        if keyed && self.display_check() { self.check_rows(window, height, asked.as_ref(), &shown)?; }
         Ok(shown)
     }
     /// The element walk QUESTION's rows need, for a window of ROWS rows
@@ -290,7 +289,7 @@ impl Vm {
             let Some(walk) = self.walk_over(window, question.shown.clone(), true, region, key.clone())? else { return Ok(None) };
             let Ok(b) = self.shown_text(buffer) else { return Err("Unicode display buffer required".into()) };
             let accessible = b.accessible();
-            let to = b.char_of_byte(ByteOffset(question.shown.end))?.0 as i64 + 1;
+            let to = b.char_of_byte(ByteOffset(question.shown.end))?.position();
             let shown = walk.newlines(question, to, question.shown.end >= accessible.end.0);
             let Some(rows) = rows.filter(|&rows| !question.at_zv && shown < rows) else { return Ok(Some(walk)) };
             lines *= 2;
@@ -299,22 +298,16 @@ impl Vm {
             self.keep_walk(window, walk)?;
         }
     }
-    /// produce_stretch_glyph: each RELATIVE space FACTOR times the pixel
+    /// `produce_stretch_glyph`: each RELATIVE space FACTOR times the pixel
     /// width of its glyph C in FACES, among STRETCHES by byte.
     pub(super) fn relative_stretches(&mut self, relative: Vec<(usize, FaceHandle, char, f64)>, mut faces: Vec<Face>,
                                      stretches: &mut Vec<romacs_layout_input::Stretch>) -> Result<()> {
         for (byte, face, c, factor) in relative {
-            let input = romacs_layout_input::MeasureInput {
-                font_selection: self.display_state.font_selection_order,
-                font_alternatives: self.font_alternative_state()?,
-                fontsets: self.fontset_state(),
-                no_font: self.no_font_display(),
-                faces,
-                text: TextSlice { extends: vec![], utf8: c.to_string(), face_runs: vec![FaceRun { bytes: 0..c.len_utf8(), face }], raw: vec![] },
-            };
-            let advance = if self.has_layout_host() { self.host_layout(&input)?.glyphs[0].0 } else { self.window_state.column };
+            let runs = vec![FaceRun { bytes: 0..c.len_utf8(), face }];
+            let input = self.measure_input(faces, c.to_string(), runs)?;
+            let advance = if self.ui.has_layout() { self.host_layout(&input)?.glyphs[0].0 } else { self.window_state.column };
             faces = input.faces;
-            let width = romacs_layout_input::StretchWidth::Width { width: (factor * f64::from(advance)) as i64, zero_ok: false };
+            let width = romacs_layout_input::StretchWidth::Width { width: px::truncate64(factor * f64::from(advance)), zero_ok: false };
             let at = stretches.partition_point(|s: &romacs_layout_input::Stretch| s.byte < byte);
             stretches.insert(at, romacs_layout_input::Stretch { byte, width, tree: None, rule: None });
         }

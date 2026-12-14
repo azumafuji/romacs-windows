@@ -403,17 +403,16 @@ mod tests {
         assert_eq!(msgs[10].body.as_deref(), Some(small.as_str()));
         assert!(msgs[10].body_file.is_none());
         let spilled_count = msgs.iter().filter(|m| m.body.is_none()).count();
-        assert!(spilled_count >= 4 && spilled_count < 10);
-        // Spilled indices must be the highest-index big ones (9, 8, ...).
-        for i in (10 - spilled_count)..10 {
-            assert!(msgs[i].body.is_none(), "msg {i} should be spilled");
-            assert_eq!(
-                std::fs::read_to_string(msgs[i].body_file.as_ref().expect("path")).expect("read"),
-                big
-            );
+        assert!((4..10).contains(&spilled_count));
+        let (inline, spilled) = msgs[..10].split_at(10 - spilled_count);
+        for msg in inline {
+            assert_eq!(msg.body.as_deref(), Some(big.as_str()));
+            assert!(msg.body_file.is_none());
         }
-        for i in 0..(10 - spilled_count) {
-            assert!(msgs[i].body.is_some(), "msg {i} should remain inline");
+        for msg in spilled {
+            assert!(msg.body.is_none());
+            let path = msg.body_file.as_ref().expect("path");
+            assert_eq!(std::fs::read_to_string(path).expect("read"), big);
         }
     }
 }

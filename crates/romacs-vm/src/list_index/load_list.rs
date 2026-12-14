@@ -3,7 +3,7 @@
 //! so only the cells consed on since are walked, where GNU walks the whole
 //! list each time; its cells are watched, so a `setcar` or `setcdr` into
 //! one walks it whole again.
-use super::{Kind, Stamp};
+use super::{Kind, Stamp, Watch};
 use crate::{Value, Vm};
 
 pub(crate) struct LoadList {
@@ -18,31 +18,31 @@ impl Vm {
     /// load, a `require` is a dependency only then.
     pub(crate) fn load_list_ends_in_file(&mut self, list: Value) -> bool {
         let stamp = self.list_stamp(Kind::LoadList);
-        let (mut cursor, current) = match self.list_indexes.load_list.take() {
-            Some(cursor) if cursor.stamp == stamp => (cursor, true),
-            stale => {
-                let mut cells = stale.map(|cursor| cursor.cells).unwrap_or_default();
-                self.unwatch_values(&mut cells, Kind::LoadList);
-                (LoadList { head: Value::NIL, ends_in_file: false, stamp, cells }, false)
-            }
-        };
-        let (mut tail, mut ends_in_file, mut reached, mut walked) = (list, false, false, Vec::new());
+        let mut cursor = self.list_indexes.load_list.take().unwrap_or_else(|| LoadList {
+            head: Value::NIL, ends_in_file: false, stamp, cells: Vec::new(),
+        });
+        let old = cursor.cells.len();
+        let stop = if cursor.stamp == stamp { cursor.head } else { Value::NIL };
+        let mut tail = list;
+        let mut ends_in_file = false;
         for _ in 0..self.list_limit() {
-            if current && tail == cursor.head && tail != Value::NIL {
-                (ends_in_file, reached) = (cursor.ends_in_file, true);
-                break;
-            }
+            if tail == stop { break; }
             let Some((entry, rest)) = self.cons_pair_if(tail) else { break };
-            walked.push(tail);
-            ends_in_file = rest == Value::NIL && self.source_string(entry).is_ok();
+            cursor.cells.push(tail);
+            ends_in_file = rest == Value::NIL && self.source_string_if(entry).is_some();
             tail = rest;
         }
-        // A list that does not reach the cursor's, another binding say,
-        // replaces the cells watched rather than adding to them.
-        if !reached { self.unwatch_values(&mut cursor.cells, Kind::LoadList); }
-        for &cell in &walked { self.watch_value(cell, Kind::LoadList); }
-        cursor.cells.extend(walked);
-        (cursor.head, cursor.ends_in_file, cursor.stamp) = (list, ends_in_file, self.list_stamp(Kind::LoadList));
+        // A different binding replaces the old watches. Extending this
+        // binding only watches the prefix added since the last lookup.
+        let start = if tail == stop && stop != Value::NIL {
+            ends_in_file = cursor.ends_in_file;
+            old
+        } else {
+            self.change_watches(Kind::LoadList, cursor.cells.drain(..old), Watch::unwatch);
+            0
+        };
+        self.change_watches(Kind::LoadList, cursor.cells[start..].iter().copied(), Watch::watch);
+        (cursor.head, cursor.ends_in_file, cursor.stamp) = (list, ends_in_file, stamp);
         self.list_indexes.load_list = Some(cursor);
         ends_in_file
     }

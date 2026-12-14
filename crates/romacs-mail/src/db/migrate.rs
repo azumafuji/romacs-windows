@@ -34,16 +34,12 @@ pub fn upgrade(conn: &mut Connection) -> Result<(), MailError> {
                 // No file left to read: what can be kept, kept.
                 return Some((s.id, plausible_only(&s.in_reply_to), plausible_only(&s.references)));
             }
-            match std::fs::read(&s.path) {
-                Ok(raw) => {
-                    let (irt, refs) = parse_thread_ids(&raw);
-                    Some((s.id, irt, refs))
-                }
-                Err(_) => {
-                    failed += 1;
-                    None
-                }
-            }
+            let Ok(raw) = std::fs::read(&s.path) else {
+                failed += 1;
+                return None;
+            };
+            let (irt, refs) = parse_thread_ids(&raw);
+            Some((s.id, irt, refs))
         })
         .collect();
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;

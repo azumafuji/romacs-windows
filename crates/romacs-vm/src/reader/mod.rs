@@ -34,13 +34,15 @@ pub(crate) fn read_next<'b, B: Plain, R: Plain>(m: &mut Mx<'_, 'b, Vm>, gc: Gc<'
 /// permission, calling no Lisp. THEN consumes it at once.
 pub(crate) fn read_string<'b, B: Plain, R: Plain>(m: &mut Mx<'_, 'b, Vm>, gc: Option<Gc<'_, 'b>>, (root, start, end): (usize, usize, usize), b: B,
     then: impl FnOnce(&mut Vm, B, Read) -> R + Copy + 'static) -> R {
-    let byte = m.leaf((root, start), |vm, (root, start)| {
-        // START's byte through the string's own cursor (`Vm::str_view_from`).
+    let (byte, unibyte) = m.leaf((root, start), |vm, (root, start)| {
         let stream = vm.mutator.external_roots[root];
-        let all = vm.str_view(stream).expect("a string stream").bytes.len();
-        all - vm.str_view_from(stream, start).expect("a string stream").bytes.len()
+        let view = vm.str_view(stream).expect("a string stream");
+        let byte = if start == 0 { 0 } else {
+            view.bytes.len() - vm.str_view_from(stream, start).expect("a string stream").bytes.len()
+        };
+        (byte, !view.multibyte)
     });
-    parse::read_input(m, gc, (Input::String { root, byte, character: start, end }, None), b, move |vm, b, read, _| then(vm, b, read))
+    parse::read_input(m, gc, (Input::string(root, byte, start..end, unibyte), None), b, move |vm, b, read, _| then(vm, b, read))
 }
 
 /// The stream rooted at ROOT read under the permission: a string, a buffer
@@ -50,17 +52,15 @@ pub(crate) fn read_string<'b, B: Plain, R: Plain>(m: &mut Mx<'_, 'b, Vm>, gc: Op
 /// a buffer's point (lread.c `readchar_offset`).
 pub(crate) fn read_stream<'b, B: Plain, R: Plain>(m: &mut Mx<'_, 'b, Vm>, gc: Gc<'_, 'b>, (root, locate): (usize, bool), b: B,
     then: impl FnOnce(&mut Vm, B, Read) -> R + Copy + 'static) -> R {
-    let (length, buffer, start) = m.leaf(root, |vm, root| {
-        let stream = vm.mutator.external_roots[root];
-        let buffer = matches!(vm.object_if(stream), Some(Object::Buffer(_) | Object::ByteBuffer(_) | Object::Marker(_)));
-        let point = matches!(vm.object_if(stream), Some(Object::Buffer(_) | Object::ByteBuffer(_)))
-            .then(|| vm.text(stream).and_then(crate::text_access::TextRef::pt).ok().and_then(|pt| usize::try_from(pt).ok())).flatten();
-        (vm.str_view(stream).map(|view| view.len()), buffer, point.unwrap_or(0))
+    let string = m.leaf(root, |vm, root| {
+        vm.str_view(vm.mutator.external_roots[root]).map(|view| (view.len(), !view.multibyte))
     });
-    let input = match (length, buffer) {
-        (Some(end), _) => Input::String { root, byte: 0, character: 0, end },
-        (None, true) => Input::Buffer { root },
-        (None, false) => Input::Function { root },
+    let (input, start) = if let Some((end, unibyte)) = string {
+        (Input::string(root, 0, 0..end, unibyte), 0)
+    } else if let Some((point, unibyte)) = m.leaf((root, locate), build::buffer_stream) {
+        (Input::Buffer { root, unibyte, chunk: None }, point)
+    } else {
+        (Input::Function { root }, 0)
     };
     parse::read_input(m, Some(gc), (input, locate.then_some(start)), b, move |vm, b, read, _| then(vm, b, read))
 }
@@ -115,18 +115,18 @@ impl Vm {
     }
     /// Like `source_form`, but an object with no source spelling becomes
     /// `Form::Object` instead of an error: GNU evaluates the object itself
-    /// (src/eval.c eval_sub). Object constants own traced roots until every
+    /// (src/eval.c `eval_sub`). Object constants own traced roots until every
     /// clone of the form is dropped. These VM-local handles are not persistent.
     pub(super) fn expansion_form(&self, value: Value, depth: usize) -> Result<Form> {
         self.datum_form(value, depth, Datum::Expansion)
     }
-    /// Like `expansion_form`, for the datum `eval' evaluates: every
-    /// `(quote X)' in it carries X itself, so the form reads and writes the
-    /// identical structure (src/eval.c eval_sub returns the quoted object).
+    /// Like `expansion_form`, for the datum `eval` evaluates: every
+    /// `(quote X)` in it carries X itself, so the form reads and writes the
+    /// identical structure (src/eval.c `eval_sub` returns the quoted object).
     pub(super) fn eval_datum_form(&self, value: Value) -> Result<Form> {
         self.datum_form(value, 0, Datum::Eval(0))
     }
-    /// VALUE quoted as `eval' quotes it: the identical object.
+    /// VALUE quoted as `eval` quotes it: the identical object.
     pub(super) fn eval_quoted_form(&self, value: Value) -> Form {
         Form::List(vec![Form::Sym("quote".into()), Form::Object(crate::handle::FormObject::new(self, value))])
     }
@@ -152,7 +152,7 @@ impl Vm {
         if value.tag() != 3 {
             return self.datum_atom(value, mode);
         }
-        let head = self.cons_pair(value).map(|(head, _)| self.sympos_bare(head)).unwrap_or(Value::NIL);
+        let head = self.cons_pair(value).map_or(Value::NIL, |(head, _)| self.sympos_bare(head));
         if let Some(quoted) = self.eval_object_quote(value, head, mode) {
             return Ok(self.eval_quoted_form(quoted));
         }
@@ -254,7 +254,7 @@ impl Vm {
         }
     }
 
-    /// Outside a backquote template, `eval' preserves a quoted object's identity.
+    /// Outside a backquote template, `eval` preserves a quoted object's identity.
     fn eval_object_quote(&self, value: Value, head: Value, mode: Datum) -> Option<Value> {
         if mode == Datum::Eval(0)
             && self.datum_symbol_is("quote", head)
@@ -268,7 +268,7 @@ impl Vm {
         }
     }
 
-    /// A quote with no tree spelling, as for a cycle (`#1=(a . #1#)').
+    /// A quote with no tree spelling, as for a cycle (`#1=(a . #1#)`).
     fn unspellable_quote(&self, value: Value, head: Value, depth: usize) -> Option<Value> {
         if let Ok((_, rest)) = self.cons_pair(value)
             && let Some(slot) = head.index_if(7).and_then(|s| s.checked_sub(1))
@@ -284,7 +284,7 @@ impl Vm {
         }
     }
 
-    /// Whether VALUE has a tree spelling for `datum_form': no cons or vector
+    /// Whether VALUE has a tree spelling for `datum_form`: no cons or vector
     /// within it contains itself, nesting stays in its limit and, with
     /// POSITIONS, it holds no symbol with position. OPEN holds those enclosing VALUE.
     fn spellable(&self, value: Value, depth: usize, open: &mut std::collections::HashSet<u64>, positions: bool) -> bool {
@@ -292,32 +292,38 @@ impl Vm {
             return false;
         }
         let mut entered = vec![];
-        let mut children = vec![];
-        let mut tail = value;
-        while tail.tag() == 3 {
-            if !open.insert(tail.0) {
-                entered.iter().for_each(|v| { open.remove(v); });
-                return false;
+        let spelled = 'check: {
+            let mut children = vec![];
+            let mut tail = value;
+            while tail.tag() == 3 {
+                if !open.insert(tail.0) {
+                    break 'check false;
+                }
+                entered.push(tail.0);
+                let Ok((car, cdr)) = self.cons_pair(tail) else { break };
+                children.push(car);
+                tail = cdr;
             }
-            entered.push(tail.0);
-            let Ok((car, cdr)) = self.cons_pair(tail) else { break };
-            children.push(car);
-            tail = cdr;
+            if let Some(Object::Vector(items)) = self.object_if(tail) {
+                if !open.insert(tail.0) {
+                    break 'check false;
+                }
+                entered.push(tail.0);
+                children.extend_from_slice(items);
+            } else if tail != value { children.push(tail); }
+            children.iter().all(|&child| self.spellable(child, depth + 1, open, positions))
+        };
+        for key in entered {
+            open.remove(&key);
         }
-        if let Some(Object::Vector(items)) = self.object_if(tail) {
-            if !open.insert(tail.0) {
-                entered.iter().for_each(|v| { open.remove(v); });
-                return false;
-            }
-            entered.push(tail.0);
-            children.extend_from_slice(items);
-        } else if tail != value { children.push(tail); }
-        let spelled = children.iter().all(|&child| self.spellable(child, depth + 1, open, positions));
-        entered.iter().for_each(|v| { open.remove(v); });
         spelled
     }
     /// Compile source as one progn for readable IR inspection, without executing.
     /// Source-file eval still executes top-level forms sequentially.
+    ///
+    /// # Errors
+    ///
+    /// Returns the reader or compiler error if a form cannot be read or compiled.
     pub fn compile_source(&mut self, source: &str) -> Result<usize> {
         let form = self.source_progn(source)?;
         // REENTRY(compile, held): an open compiler builder holds collection
@@ -384,7 +390,7 @@ impl Vm {
 }
 
 /// What a datum becomes source for: compiler source, a macro expansion
-/// (objects with no spelling carried as themselves) or `eval''s datum
+/// (objects with no spelling carried as themselves) or `eval`'s datum
 /// (quoted structure carried as itself too, outside backquote templates;
 /// the level is the backquote nesting).
 #[derive(Clone, Copy, PartialEq, Eq)]

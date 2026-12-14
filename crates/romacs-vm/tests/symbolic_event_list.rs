@@ -1,8 +1,9 @@
 use romacs_vm::Vm;
+include!("support/eval.rs");
 
 fn check(source: &str, expected: &str) {
     let mut vm = Vm::new();
-    let result = vm.eval_source(source).and_then(|value| value.display());
+    let result = eval_display(&mut vm, source);
     assert_eq!(result.as_deref(), Ok(expected), "{source}");
 }
 
@@ -78,13 +79,13 @@ fn symbolic_event_list_character_bases_and_modifier_order() {
         ("a", 97),
         ("control a", 1),
         ("shift a", 65),
-        ("shift control a", 33554433),
-        ("control shift a", 33554433),
-        ("control A", 33554433),
-        ("control 63", 67108927),
-        ("control 32", 67108896),
+        ("shift control a", 33_554_433),
+        ("control shift a", 33_554_433),
+        ("control A", 33_554_433),
+        ("control 63", 67_108_927),
+        ("control 32", 67_108_896),
         ("control 1", 1),
-        ("control 945", 67109809),
+        ("control 945", 67_109_809),
     ] {
         check(
             &format!(

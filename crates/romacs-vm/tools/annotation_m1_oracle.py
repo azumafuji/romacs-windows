@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
+from bench import gnu_identity
 
 
 def lisp(form):
@@ -20,8 +21,10 @@ def lisp(form):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--oracle", default=os.environ.get("ROMACS_FORCE_ORACLE_PATH", "emacs"))
+    parser.add_argument("--oracle", default=os.environ.get("ROMACS_FORCE_ORACLE_PATH"),
+                        help="absolute path to the pinned GNU binary")
     args = parser.parse_args()
+    oracle = gnu_identity(args.oracle)["path"]
     fixture_dir = Path(__file__).resolve().parents[1] / "tests/fixtures"
     rows = [json.loads(line) for name in ("annotation_m1.jsonl", "annotation_presence.jsonl")
             for line in (fixture_dir / name).read_text().splitlines()]
@@ -36,7 +39,7 @@ def main():
         # and symbol plists from one case must not contaminate the next.
         for index, row in enumerate(rows):
             script.write_text(";; -*- lexical-binding: t; -*-\n(prin1 " + lisp(row["form"]) + ") (terpri)\n")
-            result = subprocess.run([args.oracle, "-Q", "--batch", "-l", str(script)],
+            result = subprocess.run([oracle, "-Q", "--batch", "-l", str(script)],
                                     env=env, text=True, capture_output=True, check=False, timeout=120)
             if result.returncode:
                 raise RuntimeError(f"GNU case {index} exited {result.returncode}\n{result.stdout}\n{result.stderr}")

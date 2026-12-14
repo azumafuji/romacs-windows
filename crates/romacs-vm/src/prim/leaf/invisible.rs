@@ -1,5 +1,5 @@
 //! Native access to the same annotation substrate as get-char-property.
-use super::*;
+use super::{Fault, Leaf, Primitive, Value};
 
 mod column_scan;
 use column_scan::ScanEnd;
@@ -8,11 +8,11 @@ use column_scan::ScanEnd;
 type LineText = (String, usize, usize, fn(char) -> usize);
 
 impl Leaf<'_> {
-    /// SANE_TAB_WIDTH of the current buffer.
+    /// `SANE_TAB_WIDTH` of the current buffer.
     pub(crate) fn tab_width(&mut self) -> std::result::Result<usize, Fault> {
         let variable = self.intern("tab-width");
-        Ok(self.variable_value(variable)?.and_then(|v| v.integer_value())
-            .filter(|n| (1..=1000).contains(n)).unwrap_or(8) as usize)
+        Ok(self.variable_value(variable)?.and_then(Value::index_value)
+            .filter(|n| (1..=1000).contains(n)).unwrap_or(8))
     }
     /// Point's line within the accessible text, point's byte offset in it,
     /// the line's absolute byte start, and how a character of it advances
@@ -56,15 +56,12 @@ impl Leaf<'_> {
     }
     /// Point to character position POSITION (1-based), already in range.
     pub fn goto_char_position(&mut self, position: i64) -> std::result::Result<(), Fault> {
-        let at = self
-            .vm
-            .current_text()
-            .and_then(|text| text.byte_of_char(crate::coordinates::CharOffset(position as usize - 1)))
-            .map_err(Fault::Error)?;
+        let text = self.vm.current_text().map_err(Fault::Error)?;
+        let at = text.byte_of_char(super::point_position::buffer_offset(position)?).map_err(Fault::Error)?;
         self.set_point_byte(at.0)
     }
-    /// indent.c position_indentation from the start of point's line:
-    /// spaces and tabs, and characters of category `\s'.
+    /// indent.c `position_indentation` from the start of point's line:
+    /// spaces and tabs, and characters of category `\s`.
     pub fn current_indentation(&mut self) -> super::super::Out {
         let tab = self.tab_width()?;
         let (line, ..) = self.line_text()?;
@@ -78,7 +75,7 @@ impl Leaf<'_> {
                 _ => break,
             }
         }
-        Value::integer(column as i64).map_err(Fault::Error)
+        Value::integer(column).map_err(Fault::Error)
     }
     /// indent.c `current_column`: a line with hidden or `display` text is
     /// scanned as `scan_for_column` does; any other is folded in place.
@@ -99,7 +96,7 @@ impl Leaf<'_> {
             self.line_column(start, &rule, &crate::quit::NativeStop::never())?
                 .ok_or_else(|| Fault::Error("Column scan stopped without a quit probe".into()))?
         };
-        Value::integer(column as i64).map_err(Fault::Error)
+        Value::integer(column).map_err(Fault::Error)
     }
     /// Point's column in its line from byte START, its widths folded where
     /// the text lies, chunk by chunk, STOP asked between chunks: None once
@@ -142,8 +139,8 @@ impl Leaf<'_> {
             .map_err(Fault::Error)
     }
 
-    /// TEXT_PROP_MEANS_INVISIBLE (xdisp.c invisible_prop) over the current
-    /// buffer's `buffer-invisibility-spec': 0 visible, 1 invisible, 2
+    /// `TEXT_PROP_MEANS_INVISIBLE` (xdisp.c `invisible_prop`) over the current
+    /// buffer's `buffer-invisibility-spec`: 0 visible, 1 invisible, 2
     /// invisible with an ellipsis. The whole PROPERTY is matched first,
     /// then each element of a list, both with eq; the first match wins.
     pub(crate) fn invisible_kind(&mut self, property: Value) -> std::result::Result<u8, Fault> {
@@ -207,15 +204,8 @@ impl Leaf<'_> {
     pub fn invisible_property(&mut self, pos: Value) -> super::super::Out {
         // GNU deliberately treats negative fixnums, floats and bignums as
         // property values, not positions (FIXNATP, rather than INTEGERP).
-        let marker = self.marker_position(pos);
-        if pos.integer_value().is_none_or(|n| n < 0) && marker.is_none() {
-            return Ok(pos);
-        }
-        let n = match marker {
-            Some(Some(n)) => n,
-            Some(None) => return Err(Fault::Error("Marker does not point anywhere".into())),
-            None => pos.integer_value().unwrap(),
-        };
+        let n = self.coerce_marker(pos)?.or_else(|| pos.integer_value().filter(|&n| n >= 0));
+        let Some(n) = n else { return Ok(pos) };
         let shape = self.buffer_shape()?;
         if n < shape.begv || n > shape.zv {
             return Err(Fault::Range1(Value::integer(n).map_err(Fault::Error)?));

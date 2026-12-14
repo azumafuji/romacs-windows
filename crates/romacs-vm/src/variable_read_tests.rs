@@ -6,8 +6,8 @@ use crate::*;
 
 const N: u32 = 100_000;
 
-/// Instructions per run of READ, warmed.
-fn per_call(vm: &mut Vm, mut read: impl FnMut(&mut Vm)) -> f64 {
+/// Instructions for N warmed runs of READ, wide enough to subtract the baseline.
+fn instructions(vm: &mut Vm, mut read: impl FnMut(&mut Vm)) -> i128 {
     for _ in 0..10 {
         read(vm);
     }
@@ -16,7 +16,7 @@ fn per_call(vm: &mut Vm, mut read: impl FnMut(&mut Vm)) -> f64 {
         read(vm);
     }
     let total = crate::host::thread_instructions().expect("an instruction counter") - before;
-    total as f64 / f64::from(N)
+    i128::from(total)
 }
 
 /// Over the loop's own cost, a bare slot load's. A test build counts each
@@ -28,11 +28,11 @@ fn a_plain_global_reads_in_a_few_dozen_instructions() {
     vm.eval_source_raw("(defvar rd-plain 7)").unwrap();
     let slot = vm.slot("rd-plain");
     assert_eq!(vm.variable_value(slot).unwrap(), Value::integer(7).unwrap());
-    let read = per_call(&mut vm, |vm| { std::hint::black_box(vm.variable_value(std::hint::black_box(slot)).unwrap()); });
-    let load = per_call(&mut vm, |vm| { std::hint::black_box(vm.var(std::hint::black_box(slot))); });
-    let cost = read - load;
-    eprintln!("a plain global read: {cost:.0} instructions over a slot load");
-    assert!(cost <= 60.0, "a plain global read costs {cost:.0} instructions over a slot load");
+    let read = instructions(&mut vm, |vm| { std::hint::black_box(vm.variable_value(std::hint::black_box(slot)).unwrap()); });
+    let load = instructions(&mut vm, |vm| { std::hint::black_box(vm.var(std::hint::black_box(slot))); });
+    let extra = read - load;
+    eprintln!("a plain global read: {extra}/{N} instructions over a slot load");
+    assert!(extra <= 60 * i128::from(N), "a plain global read costs {extra}/{N} instructions over a slot load");
 }
 
 /// Each kind a buffer's read finds by its redirect alone, its value as
@@ -55,10 +55,10 @@ fn buffer_reads_find_their_place_by_redirect() {
             None => Value::NIL,
         };
         assert_eq!(value, wanted, "{name}");
-        let read = per_call(&mut vm, |vm| { std::hint::black_box(vm.variable_value(std::hint::black_box(slot)).unwrap()); });
-        let load = per_call(&mut vm, |vm| { std::hint::black_box(vm.var(std::hint::black_box(slot))); });
-        let cost = read - load;
-        eprintln!("{name}: {cost:.0} instructions over a slot load");
-        assert!(cost <= 250.0, "{name} costs {cost:.0} instructions over a slot load");
+        let read = instructions(&mut vm, |vm| { std::hint::black_box(vm.variable_value(std::hint::black_box(slot)).unwrap()); });
+        let load = instructions(&mut vm, |vm| { std::hint::black_box(vm.var(std::hint::black_box(slot))); });
+        let extra = read - load;
+        eprintln!("{name}: {extra}/{N} instructions over a slot load");
+        assert!(extra <= 250 * i128::from(N), "{name} costs {extra}/{N} instructions over a slot load");
     }
 }

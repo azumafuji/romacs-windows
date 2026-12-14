@@ -1,35 +1,32 @@
 //! A row's glyph ink reaches past its text area into the room beside it
 //! the window has to itself, its fringes and a glass layer's padding, all
 //! but the outermost pixel; never past a row's cut, a divider, or the layer.
+pub mod support;
+
 use romacs_display_protocol::{FrameGlyph, FrameGlyphBuffer, Rect, frame_glyphs::GlyphRowRole};
-use romacs_layout_input::{BandStretches, BoxLine, FaceRun, Stretch, StretchWidth, ChildFrameSnapshot, CursorKinds, Decor, Face, FaceHandle, FontAlternativeState, FontSelectionState, FrameChrome, FrameSnapshot, Hscroll,
-    LineWrap, NoFont, PlacedWindowSnapshot, TextSlice, UnderlineRules, WindowChrome, WindowSnapshot};
+use romacs_layout_input::{BoxLine, ChildFrameSnapshot, Decor, Face, FaceHandle, FaceRun, FrameSnapshot, Hscroll,
+    LineWrap, PlacedWindowSnapshot, Stretch, StretchWidth, WindowChrome, WindowSnapshot};
 
 fn face() -> Face {
-    Face { decor: Decor::default(), foreground: [255; 3], background: [0; 3], family: "DejaVu Sans Mono".into(), pixel_size: 16.0, weight: 400, italic: false, width: 5 }
+    support::face("DejaVu Sans Mono", 16.0)
 }
 
 /// Window ID showing TEXT 100 pixels wide, with FRINGES on both sides.
 fn window(id: u64, text: &str, fringes: u32) -> WindowSnapshot {
-    WindowSnapshot { underline_rules: UnderlineRules::default(), band_stretches: BandStretches::default(), header_line_rule: None,
-        id, width: 100, height: 60, start_byte: 0, point_byte: 0, buffer_version: 1,
-        text: TextSlice { extends: vec![], utf8: text.into(), face_runs: vec![], raw: vec![] },
-        mode_line: None, mode_line_face: FaceHandle(0), header_line: None, header_line_face: FaceHandle(0),
-        vscroll_px: 0, hscroll: Hscroll::default(), tab_width: 8, wrap: LineWrap::Truncate, cursor_off: false, cursor: CursorKinds::default(),
-        stretches: vec![], images: vec![], wrap_flips: vec![], line_numbers: None, faces: vec![face()],
+    WindowSnapshot {
+        id,
+        wrap: LineWrap::Truncate,
         chrome: WindowChrome { left_fringe: fringes, right_fringe: fringes, ..WindowChrome::default() },
+        ..support::window(100, 60, support::slice(text), vec![face()])
     }
 }
 
 fn root(width: u32, windows: Vec<PlacedWindowSnapshot>, children: Vec<ChildFrameSnapshot>) -> FrameSnapshot {
-    FrameSnapshot { id: 1,
-        font_selection: FontSelectionState::default(), font_alternatives: FontAlternativeState::default(), fontsets: std::sync::Arc::default(), no_font: NoFont::default(),
-        width, height: 60, windows, background_alpha: 1.0, children, tab_bar: None, chrome: FrameChrome::default(), pane_headers: None,
-    }
+    FrameSnapshot { children, ..support::frame(width, 60, windows) }
 }
 
 fn placed(x: u32, snapshot: WindowSnapshot) -> PlacedWindowSnapshot {
-    PlacedWindowSnapshot { buffer_id: None, x, y: 0, snapshot }
+    support::placed(x, 0, snapshot)
 }
 
 /// The clip each text character of window ID in FRAME inks under.
@@ -49,7 +46,7 @@ fn clip_of(frame: &FrameGlyphBuffer, id: i64, ch: char) -> Rect {
 fn layer(window: WindowSnapshot, border: u32, radius: u32) -> ChildFrameSnapshot {
     let (left, right) = window.chrome.insets();
     ChildFrameSnapshot { id: 2, x: 30, y: 5, width: window.width + left + right + 2 * border, height: window.height + 2 * border, border, border_color: [0; 3],
-        background: [20; 3], background_alpha: 1.0, windows: vec![PlacedWindowSnapshot { buffer_id: None, x: border + left, y: border, snapshot: window }],
+        background: [20; 3], background_alpha: 1.0, windows: vec![support::placed(border + left, border, window)],
         selection: None, radius, glow: None, shadow: false, outline: None, cursor_color: None }
 }
 
@@ -140,9 +137,9 @@ fn face_paint_keeps_the_text_area() {
 fn child_frame_cursor_color_overrides_root_and_falls_back() {
     use romacs_display_protocol::Color;
     let mut engine = romacs_layout::LayoutEngine::new().unwrap();
-    let root_color = Color::from_pixel(0xdc8a78);
+    let root_color = Color::from_pixel(0xdc_8a_78);
     let child_rgb = [0x88, 0x39, 0xef];
-    let child_color = Color::from_pixel(0x8839ef);
+    let child_color = Color::from_pixel(0x88_39_ef);
     let mut child = layer(window(3, "hello", 0), 10, 8);
     child.cursor_color = Some(child_rgb);
     let snap = root(240, vec![placed(0, window(1, "root", 0))], vec![child]);

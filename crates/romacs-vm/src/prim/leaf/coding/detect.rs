@@ -1,6 +1,6 @@
 //! Detection policy. Read the enabled systems and their priorities, run the
 //! byte scans, then select coding systems and their line-ending variants.
-use super::{CHUNK, Fault, Kind, Leaf, Out, Pass, R, Value, coding_emit, num};
+use super::{CHUNK, Fault, Kind, Leaf, Out, Pass, R, Value, coding_emit};
 use super::category::{
     CATEGORIES, CATEGORY_BIG5, CATEGORY_CHARSET, CATEGORY_EMACS_MULE, CATEGORY_ISO_7, CATEGORY_ISO_7_ELSE,
     CATEGORY_ISO_7_TIGHT, CATEGORY_ISO_8_1, CATEGORY_ISO_8_2, CATEGORY_ISO_8_ELSE, CATEGORY_RAW_TEXT,
@@ -65,7 +65,7 @@ impl Leaf<'_> {
     /// `check_ascii`'s EOL bits pick the subsidiary (an index into its EOL
     /// vector), which the string decoder does not do.
     pub(crate) fn coding_ascii_eol(&mut self, bytes: &[u8], attrs: Value) -> R<Option<usize>> {
-        if !bytes.is_ascii() || self.vector_get(attrs, num(5))? == Value::NIL
+        if !bytes.is_ascii() || self.vector_get(attrs, Value::expect_fixnum(5))? == Value::NIL
             || self.flag_variable("disable-ascii-optimization")? || self.flag_variable("inhibit-eol-conversion")? {
             return Ok(None);
         }
@@ -81,16 +81,16 @@ impl Leaf<'_> {
     pub(in crate::prim) fn coding_detection_inhibitors(&mut self, attrs: Value) -> R<(bool, bool)> {
         // inhibit_flag (encode_inhibit_flag (ATTR), VARIABLE).
         let mut inhibit = |index: i64, variable: &str| -> R<bool> {
-            let flag = self.vector_get(attrs, num(index))?;
-            let encoded = if flag == Value::NIL { -1 } else if flag == Value::TRUE { 1 } else { 0 };
+            let flag = self.vector_get(attrs, Value::expect_fixnum(index))?;
+            let encoded = if flag == Value::NIL { -1 } else { i32::from(flag == Value::TRUE) };
             Ok(0 < encoded + i32::from(self.flag_variable(variable)?))
         };
         Ok((inhibit(27, "inhibit-null-byte-detection")?, inhibit(28, "inhibit-iso-escape-detection")?))
     }
 
     pub(super) fn coding_detect_pass(&mut self, bytes: &[u8], attrs: Value, pass: &mut Pass) -> R<(Option<Value>, Option<usize>)> {
-        let kind = self.vector_get(attrs, num(3))?;
-        let category = self.vector_get(attrs, num(14))?.integer_value().unwrap_or(0) as usize;
+        let kind = self.vector_get(attrs, Value::expect_fixnum(3))?;
+        let category = self.category_index(attrs, 14)?;
         if kind != self.intern("undecided") {
             return self.detect_auto_bom(category, bytes, attrs, pass);
         }
@@ -103,8 +103,8 @@ impl Leaf<'_> {
         let found = if let Some((category, system)) = chosen {
             if category == CATEGORY_UTF_8_AUTO || category == CATEGORY_UTF_16_AUTO {
                 let attrs = self.coding_required(system)?;
-                let attrs = self.vector_get(attrs, num(0))?;
-                let systems = self.vector_get(attrs, num(24))?;
+                let attrs = self.vector_get(attrs, Value::expect_fixnum(0))?;
+                let systems = self.vector_get(attrs, Value::expect_fixnum(24))?;
                 match self.pair(systems) {
                     Some((sig, nosig)) if category == CATEGORY_UTF_8_AUTO => if info.found & 1 << CATEGORY_UTF_8_SIG != 0 { sig } else { nosig },
                     // coding.c: little-endian is the car, big-endian the cdr.
@@ -133,7 +133,7 @@ impl Leaf<'_> {
 
     fn detect_auto_bom(&mut self, category: usize, bytes: &[u8], attrs: Value, pass: &mut Pass) -> R<(Option<Value>, Option<usize>)> {
         if category == CATEGORY_UTF_8_AUTO {
-            let systems = self.vector_get(attrs, num(24))?;
+            let systems = self.vector_get(attrs, Value::expect_fixnum(24))?;
             let Some((sig, nosig)) = self.pair(systems) else { return Ok((None, None)) };
             let head_ascii = detect_head_ascii(bytes, pass);
             if pass.stopped { return Ok((None, None)) }
@@ -143,7 +143,7 @@ impl Leaf<'_> {
             return Ok((Some(if info.found & 1 << CATEGORY_UTF_8_SIG != 0 { sig } else { nosig }), None));
         }
         if category == CATEGORY_UTF_16_AUTO {
-            let systems = self.vector_get(attrs, num(24))?;
+            let systems = self.vector_get(attrs, Value::expect_fixnum(24))?;
             let Some((le, be)) = self.pair(systems) else { return Ok((None, None)) };
             let mut info = DetectInfo::default();
             if !detect_utf_16(bytes, &mut info, pass) || pass.stopped { return Ok((None, None)) }
@@ -160,14 +160,14 @@ impl Leaf<'_> {
     /// is returned.
     fn detect_scan(&mut self, bytes: &[u8], attrs: Value, highest: bool, pass: &mut Pass) -> R<(DetectScan, Option<(usize, Value)>)> {
         let (inhibit_nbd, inhibit_ied) = self.coding_detection_inhibitors(attrs)?;
-        let prefer_utf_8 = self.vector_get(attrs, num(29))? != Value::NIL;
+        let prefer_utf_8 = self.vector_get(attrs, Value::expect_fixnum(29))? != Value::NIL;
         let scan_eol = !self.flag_variable("disable-ascii-optimization")? && !self.flag_variable("inhibit-eol-conversion")?;
-        let systems = self.coding_category_state(CATEGORY_SYSTEMS)?;
-        let priorities = self.coding_category_state(PRIORITIES)?;
+        let systems = self.coding_category_state(CATEGORY_SYSTEMS);
+        let priorities = self.coding_category_state(PRIORITIES);
         let mut order = Vec::with_capacity(CATEGORY_RAW_TEXT);
         for i in 0..CATEGORY_RAW_TEXT {
-            let category = self.priority_category(priorities, i)?;
-            order.push((category, self.vector_get(systems, num(category as i64))?));
+            let category = self.category_index(priorities, i)?;
+            order.push((category, self.vector_get(systems, Value::expect_fixnum(category))?));
         }
         // detect_coding_iso_2022 reads the global variable itself; the
         // system's attribute only gates the initial escape scan.
@@ -218,8 +218,8 @@ impl Leaf<'_> {
                 CATEGORY_CHARSET => self.detect_charset(system, bytes, head_ascii, info)?,
                 CATEGORY_SJIS => {
                     let spec = self.coding_required(system)?;
-                    let attrs = self.vector_get(spec, num(0))?;
-                    let charsets = self.coding_items(self.vector_get(attrs, num(4))?)?.len();
+                    let attrs = self.vector_get(spec, Value::expect_fixnum(0))?;
+                    let charsets = self.coding_items(self.vector_get(attrs, Value::expect_fixnum(4))?)?.len();
                     detect_sjis(bytes, head_ascii, if charsets <= 3 { 0xEF } else { 0xFC }, info)
                 }
                 CATEGORY_BIG5 => detect_big5(bytes, head_ascii, info),
@@ -237,8 +237,10 @@ impl Leaf<'_> {
         let bytes = if source.is_multibyte() {
             let mut bytes = Vec::with_capacity(source.bytes().len());
             for code in source.chars() {
-                if code >= crate::lstring::BYTE8_OFFSET + 128 { bytes.push((code - crate::lstring::BYTE8_OFFSET) as u8); }
-                else { coding_emit(code, &mut bytes); }
+                match super::CodingToken::source(code, true) {
+                    super::CodingToken::Byte(byte) => bytes.push(byte),
+                    super::CodingToken::Character(c) => coding_emit(c, &mut bytes),
+                }
             }
             bytes
         } else { source.bytes().to_vec() };
@@ -251,17 +253,17 @@ impl Leaf<'_> {
     pub(crate) fn coding_detect_system(&mut self, bytes: &[u8], highest: bool) -> Out {
         let undecided = self.intern("undecided");
         let spec = self.coding_required(undecided)?;
-        let attrs = self.vector_get(spec, num(0))?;
+        let attrs = self.vector_get(spec, Value::expect_fixnum(0))?;
         let (scan, chosen) = self.detect_scan(bytes, attrs, highest, &mut Pass::new(crate::quit::NativeStop::never()))?;
         let DetectScan { mut info, null_byte, order, .. } = scan;
-        let systems = self.coding_category_state(CATEGORY_SYSTEMS)?;
+        let systems = self.coding_category_state(CATEGORY_SYSTEMS);
         let mut val: Vec<Value> = Vec::new();
         if info.rejected & MASK_ANY == MASK_ANY || null_byte {
             info.found = 1 << CATEGORY_RAW_TEXT;
             val.push(self.intern("no-conversion"));
         } else if info.rejected == 0 && info.found == 0 {
             info.found = MASK_ANY;
-            val.push(self.vector_get(systems, num(CATEGORY_UNDECIDED as i64))?);
+            val.push(self.vector_get(systems, Value::expect_fixnum(CATEGORY_UNDECIDED))?);
         } else if highest {
             if info.found != 0 {
                 // GNU keeps the loop's category, utf-16-auto's mask the
@@ -300,17 +302,17 @@ impl Leaf<'_> {
         let utf16 = (be || le).then(|| detect_eol(bytes, true));
         for name in val.iter_mut() {
             let spec = self.coding_required(*name)?;
-            let attrs = self.vector_get(spec, num(0))?;
-            let eol = self.vector_get(spec, num(2))?;
+            let attrs = self.vector_get(spec, Value::expect_fixnum(0))?;
+            let eol = self.vector_get(spec, Value::expect_fixnum(2))?;
             if self.kind(eol) != Kind::Vector { continue }
-            let category = self.vector_get(attrs, num(14))?.integer_value().unwrap_or(0) as usize;
+            let category = self.category_index(attrs, 14)?;
             let seen = match category {
                 CATEGORY_UTF_16_BE | CATEGORY_UTF_16_BE_NOSIG => utf16.filter(|_| be),
                 CATEGORY_UTF_16_LE | CATEGORY_UTF_16_LE_NOSIG => utf16.filter(|_| le),
                 _ => normal,
             };
             if let Some(index) = seen.and_then(eol_index) {
-                *name = self.vector_get(eol, num(index as i64))?;
+                *name = self.vector_get(eol, Value::expect_fixnum(index))?;
             }
         }
         Ok(())
@@ -327,23 +329,23 @@ impl Leaf<'_> {
     pub(super) fn coding_detected_system_pass(&mut self, spec: Value, attrs: Value, bytes: &[u8], pass: &mut Pass) -> R<Option<Value>> {
         let (found, eol_seen) = self.coding_detect_pass(bytes, attrs, pass)?;
         if pass.stopped { return Ok(None); }
-        let eols = self.vector_get(spec, num(2))?;
+        let eols = self.vector_get(spec, Value::expect_fixnum(2))?;
         let Some(mut found) = found else {
             // Nothing detected (ASCII): an undecided system still takes
             // the EOL the scan saw (adjust_coding_eol_type), so ASCII text
             // decodes as undecided-unix, as GNU reports it.
-            if self.vector_get(attrs, num(3))? == self.intern("undecided") && self.kind(eols) == Kind::Vector
+            if self.vector_get(attrs, Value::expect_fixnum(3))? == self.intern("undecided") && self.kind(eols) == Kind::Vector
                 && let Some(index) = eol_seen {
-                return Ok(Some(self.vector_get(eols, num(index as i64))?));
+                return Ok(Some(self.vector_get(eols, Value::expect_fixnum(index))?));
             }
             return Ok(None);
         };
         if self.kind(eols) != Kind::Vector {
             let found_spec = self.coding_required(found)?;
-            let found_eols = self.vector_get(found_spec, num(2))?;
+            let found_eols = self.vector_get(found_spec, Value::expect_fixnum(2))?;
             if self.kind(found_eols) == Kind::Vector {
                 let index = ["unix", "dos", "mac"].iter().position(|e| eols == self.intern(e)).unwrap_or(0);
-                found = self.vector_get(found_eols, num(index as i64))?;
+                found = self.vector_get(found_eols, Value::expect_fixnum(index))?;
             }
         }
         Ok(Some(found))
@@ -355,17 +357,17 @@ impl Leaf<'_> {
     fn iso_context(&mut self, systems: Value, inhibit_ied: bool) -> R<IsoContext> {
         let mut found: [Option<(Vec<u8>, i64)>; 6] = Default::default();
         for (category, slot) in found.iter_mut().enumerate() {
-            let system = self.vector_get(systems, num(category as i64))?;
+            let system = self.vector_get(systems, Value::expect_fixnum(category))?;
             if system == Value::NIL { continue }
             let spec = self.coding_required(system)?;
-            let attrs = self.vector_get(spec, num(0))?;
-            let flags = self.vector_get(attrs, num(23))?.integer_value().unwrap_or(0);
+            let attrs = self.vector_get(spec, Value::expect_fixnum(0))?;
+            let flags = self.vector_get(attrs, Value::expect_fixnum(23))?.integer_value().unwrap_or(0);
             let safe = self.iso_safe_charsets(attrs, flags)?;
             *slot = Some((safe, flags));
         }
         let latin = self.intern("latin-extra-code-table");
         let latin_extra = match self.variable_value(latin)?.filter(|&table| self.kind(table) == Kind::Vector) {
-            Some(table) => Some((0..256).map(|i| self.vector_get(table, num(i)).map(|v| v != Value::NIL)).collect::<std::result::Result<Vec<_>, _>>()?),
+            Some(table) => Some((0..256).map(|i| self.vector_get(table, Value::expect_fixnum(i)).map(|v| v != Value::NIL)).collect::<std::result::Result<Vec<_>, _>>()?),
             None => None,
         };
         Ok(IsoContext { systems: found, iso: self.vm.charsets.iso.clone(), latin_extra, inhibit_ied })
@@ -379,22 +381,22 @@ impl Leaf<'_> {
     fn detect_charset(&mut self, system: Value, bytes: &[u8], head_ascii: usize, info: &mut DetectInfo) -> R<bool> {
         info.checked |= 1 << CATEGORY_CHARSET;
         let spec = self.coding_required(system)?;
-        let attrs = self.vector_get(spec, num(0))?;
-        let valids = self.vector_get(attrs, num(16))?;
+        let attrs = self.vector_get(spec, Value::expect_fixnum(0))?;
+        let valids = self.vector_get(attrs, Value::expect_fixnum(16))?;
         let name = self.symbol_name(system)?;
         let check_latin_extra = name.starts_with("iso-8859-") || name.starts_with("iso-latin-");
         let symbol = self.intern("latin-extra-code-table");
         let table = self.variable_value(symbol)?.filter(|&table| self.kind(table) == Kind::Vector);
-        let mut at = if self.vector_get(attrs, num(5))? != Value::NIL { head_ascii } else { 0 };
+        let mut at = if self.vector_get(attrs, Value::expect_fixnum(5))? == Value::NIL { 0 } else { head_ascii };
         let mut found = false;
         let accepted = 'codes: loop {
             let Some(&c) = bytes.get(at) else { break true };
             at += 1;
-            let entry = self.vector_get(valids, num(i64::from(c)))?;
+            let entry = self.vector_get(valids, Value::expect_fixnum(c))?;
             if entry == Value::NIL { break false }
             if c >= 0x80 {
                 if c < 0xA0 && check_latin_extra {
-                    let extra = match table { Some(table) => self.vector_get(table, num(i64::from(c)))?, None => Value::NIL };
+                    let extra = match table { Some(table) => self.vector_get(table, Value::expect_fixnum(c))?, None => Value::NIL };
                     if extra == Value::NIL { break false }
                 }
                 found = true;
@@ -402,17 +404,16 @@ impl Leaf<'_> {
             // A charset id, or a list of them, smallest dimension first.
             // IDX carries across the list: a later charset continues after
             // the bytes an earlier one consumed, as GNU's loop does.
-            let ids = if entry.integer_value().is_some() { vec![entry] } else { self.coding_items(entry)? };
             let mut idx = 1;
-            for id in ids {
-                let record = self.charset_record_of(id.integer_value().unwrap() as usize);
-                let (dim, space) = (record.dimension as usize, record.space);
+            for id in self.coding_valid_charsets(entry)? {
+                let codes = self.charset_record_of(id).codes;
+                let dim = usize::from(codes.dimension);
                 while idx < dim {
                     // too_short
                     let Some(&c) = bytes.get(at) else { break 'codes false };
                     at += 1;
                     let byte = (dim - 1 - idx) * 2;
-                    if !(space[byte]..=space[byte + 1]).contains(&u32::from(c)) { break }
+                    if !(codes.bytes[byte]..=codes.bytes[byte + 1]).contains(&c) { break }
                     idx += 1;
                 }
                 if idx == dim { continue 'codes }
@@ -420,7 +421,7 @@ impl Leaf<'_> {
             break false
         };
         let bit = 1 << CATEGORY_CHARSET;
-        if !accepted { info.rejected |= bit; } else { info.found |= if found { bit } else { 0 }; }
+        if accepted { info.found |= if found { bit } else { 0 }; } else { info.rejected |= bit; }
         Ok(accepted)
     }
 }

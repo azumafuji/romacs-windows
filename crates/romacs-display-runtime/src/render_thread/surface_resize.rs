@@ -1,5 +1,6 @@
 //! Native resize completion, whether returned synchronously or delivered later.
 
+use romacs_display_protocol::px;
 use super::RenderApp;
 use super::state::emacs_pixels_from_window_size;
 use crate::thread_comm::InputEvent;
@@ -50,7 +51,7 @@ impl RenderApp {
             ws.handle_resize(&gpu.device, &gpu.instance, size.width, size.height);
             if is_primary {
                 if let Some(renderer) = &mut self.renderer {
-                    renderer.set_scale_factor(ws.scale_factor() as f32);
+                    renderer.set_scale_factor(px::narrow(ws.scale_factor()));
                     renderer.resize(size.width, size.height);
                 }
                 ws.render.mark_dirty();

@@ -1,7 +1,8 @@
 use romacs_vm::Vm;
+include!("support/eval.rs");
 fn check(source: &str, expected: &str) {
     let mut vm = Vm::new();
-    let result = vm.eval_source(source).and_then(|v| v.display());
+    let result = eval_display(&mut vm, source);
     assert_eq!(result.as_deref(), Ok(expected), "OFFSET definition behavioral contract");
 }
 #[test]

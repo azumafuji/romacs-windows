@@ -33,9 +33,12 @@ impl WaitWake {
 
     /// What woke the wait, its pipe emptied, so it does not wake the next.
     pub(crate) fn drained(&self) -> Wake {
-        match &self.quit {
-            Some(quit) => { quit.drain(); Wake::Quit }
-            None => { host::drain_isolate_wake(); Wake::Worker }
+        if let Some(quit) = &self.quit {
+            quit.drain();
+            Wake::Quit
+        } else {
+            host::drain_isolate_wake();
+            Wake::Worker
         }
     }
 }

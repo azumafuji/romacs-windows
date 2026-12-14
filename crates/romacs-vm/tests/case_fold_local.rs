@@ -4,6 +4,7 @@
 #[path = "support/gnu_batch.rs"]
 mod gnu_batch;
 use romacs_vm::Vm;
+include!("support/eval_printed.rs");
 
 /// romacs#323's probe, with buffer B's searches run before the `setq` in A
 /// so a value a search kept from B would show after it; then a `let` in B,
@@ -38,7 +39,6 @@ const PROBE: &str = r#"(let* ((a (get-buffer-create "cfs-a")) (b (get-buffer-cre
 fn case_fold_search_is_local_once_set_as_pinned_gnu() {
     let expected = gnu_batch::outputs(&[format!("(prin1 {PROBE})")]).remove(0);
     let mut vm = Vm::new();
-    let actual = vm.eval_source(&format!("(prin1-to-string {PROBE})")).and_then(romacs_vm::Local::display)
-        .map(|s| serde_json::from_str::<String>(&s).unwrap_or(s));
+    let actual = eval_printed(&mut vm, &format!("(prin1-to-string {PROBE})"));
     assert_eq!(actual, Ok(expected));
 }

@@ -1,7 +1,7 @@
 //! A unibyte buffer keeps its local keymap as a text buffer does: through
-//! `use-local-map', `current-local-map', `key-binding', the keymaps of the
-//! text at point and `set-buffer-multibyte' either way, and
-//! `kill-all-local-variables' drops it (keymap.c, buffer.c BVAR keymap).
+//! `use-local-map`, `current-local-map`, `key-binding`, the keymaps of the
+//! text at point and `set-buffer-multibyte` either way, and
+//! `kill-all-local-variables` drops it (keymap.c, buffer.c BVAR keymap).
 use romacs_vm::Vm;
 
 #[test]

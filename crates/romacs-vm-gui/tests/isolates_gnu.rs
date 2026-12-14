@@ -343,8 +343,8 @@ fn a_snapshot_carries_the_text_and_its_worker_buffer_refuses_text_edits() {
     assert_eq!(out.trim(), "(same t raw t frozen t begin 6 point 3 worker (emacs-lisp-mode 3 42 nil t refused refused bold) edited \"Snapshot text changed in *snapshot snap*\" current (t nil nil nil nil))", "{err}");
 }
 
-/// BUFFER's text properties other than `fontified' and cc-mode's
-/// whitespace-scan caches (`c-in-sws', `c-is-sws', which record what the
+/// BUFFER's text properties other than `fontified` and cc-mode's
+/// whitespace-scan caches (`c-in-sws`, `c-is-sws`, which record what the
 /// walk happened to scan), as merged (BEG END ALIST) runs with sorted
 /// keys: a Lisp form that prints to compare two buffers.
 #[cfg(target_os = "linux")]

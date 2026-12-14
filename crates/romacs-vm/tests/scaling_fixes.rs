@@ -1,12 +1,9 @@
 //! Per-item costs the scaling probes found over growing collections
 //! (harness/scaling/probes.el), each measured by the evaluating thread's
-//! instruction count (`romacs-instructions') at two sizes. A machine
+//! instruction count (`romacs-instructions`) at two sizes. A machine
 //! without the counter fails these tests: they never pass unmeasured.
 use romacs_vm::Vm;
-
-fn eval(vm: &mut Vm, source: &str) -> String {
-    vm.eval_source(source).and_then(|v| v.display()).unwrap_or_else(|e| panic!("{source}: {e}"))
-}
+include!("support/eval_ok.rs");
 
 /// Instructions FORM costs in VM, after SETUP.
 #[cfg(target_os = "linux")]
@@ -35,7 +32,7 @@ fn featurep_walks_features_without_copying_them() {
         "circular");
 }
 
-/// `equal' of conses compares them structurally without first asking
+/// `equal` of conses compares them structurally without first asking
 /// whether either is a string; a cons is never equal to a string.
 #[test]
 fn equal_of_conses_and_strings_keeps_its_answers() {
@@ -67,7 +64,7 @@ fn kill_buffer_does_not_walk_every_buffer() {
         "((\"sk-one\" \"sk-two\") t (nil nil nil) (one two))");
 }
 
-/// `test-completion' rejects a name of another length before comparing it,
+/// `test-completion` rejects a name of another length before comparing it,
 /// as GNU does: 2,000 names one character longer than a long input cost
 /// the same whether the input has 64 characters or 4,096, where comparing
 /// first would cost 64 times more.

@@ -1,10 +1,11 @@
 //! upcase-word, downcase-word and capitalize-word (casefiddle.c
-//! casify_word) and window-text-width and window-text-height (window.c)
+//! `casify_word`) and window-text-width and window-text-height (window.c)
 //! against pinned GNU in batch.
 use romacs_vm::Vm;
+include!("support/eval.rs");
 
 /// One expression per line.
-const CASES: &str = r###"
+const CASES: &str = r#"
 (with-temp-buffer (insert "hello world foo") (goto-char 1) (list (upcase-word 1) (point) (buffer-string)))
 (with-temp-buffer (insert "hello world foo") (goto-char 3) (list (upcase-word 2) (point) (buffer-string)))
 (with-temp-buffer (insert "Hello World Foo") (goto-char (point-max)) (list (downcase-word -2) (point) (buffer-string)))
@@ -23,7 +24,7 @@ const CASES: &str = r###"
 (list (= (window-text-width) (window-body-width)) (= (window-text-width nil t) (window-body-width nil t)) (= (window-text-height) (window-body-height)) (= (window-text-height nil t) (window-body-height nil t)) (natnump (window-text-width)))
 (condition-case e (window-text-width 'nope) (error e))
 (list (commandp 'upcase-word) (interactive-form 'upcase-word) (interactive-form 'downcase-word) (interactive-form 'capitalize-word))
-"###;
+"#;
 
 #[test]
 fn case_words_and_window_text_sizes_match_pinned_gnu() {
@@ -37,7 +38,7 @@ fn case_words_and_window_text_sizes_match_pinned_gnu() {
         let expected = String::from_utf8(output.stdout).unwrap();
         let mut vm = Vm::new();
         vm.install_lisp_prelude().unwrap();
-        let actual = vm.eval_source(&source).and_then(|v| v.display());
+        let actual = eval_display(&mut vm, &source);
         if actual.as_deref() != Ok(expected.as_str()) {
             let text = |codes: &str| codes.trim_matches(|c| c == '(' || c == ')').split_whitespace()
                 .filter_map(|n| n.parse::<u32>().ok().and_then(char::from_u32)).collect::<String>();

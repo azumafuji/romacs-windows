@@ -1,5 +1,6 @@
 use crate::properties::Key;
 use super::*;
+use crate::{Form, data};
 fn form(v: serde_json::Value) -> Form {
     Form::from_json(v).unwrap()
 }
@@ -51,7 +52,7 @@ fn casetab_four_disconnected_roots_survive_conversion_and_gc() {
     let mut roots = [Value::NIL; 4];
     for (i, root) in roots.iter_mut().enumerate() {
         let mut table = crate::char_table::CharTable::new(Value::NIL);
-        table.set(65, Value::integer((i + 100) as i64).unwrap()).unwrap();
+        table.set(65, Value::integer(i + 100).unwrap()).unwrap();
         *root = vm.allocate_object(Object::CharTable(Box::new(table)));
     }
     let Object::Buffer(buffer) = vm.objects.entry_mut(index) else { panic!() };
@@ -61,7 +62,7 @@ fn casetab_four_disconnected_roots_survive_conversion_and_gc() {
     let Object::Buffer(buffer) = &vm.objects[index] else { panic!() };
     for (i, (&root, &table)) in roots.iter().zip(&buffer.case_tables).enumerate() {
         assert_ne!(root, table);
-        assert_eq!(vm.char_table_get(table, 65).unwrap().integer_value(), Some((i + 100) as i64));
+        assert_eq!(vm.char_table_get(table, 65).unwrap(), Value::expect_fixnum(i + 100));
     }
     for multibyte in [false, true, false] {
         vm.eval_source_raw(if multibyte { "(set-buffer-multibyte t)" } else { "(set-buffer-multibyte nil)" }).unwrap();
@@ -72,9 +73,32 @@ fn casetab_four_disconnected_roots_survive_conversion_and_gc() {
             Object::ByteBuffer(b) => b.case_tables,
             _ => panic!(),
         };
-        for (i, &root) in roots.iter().enumerate() { assert_eq!(vm.char_table_get(root, 65).unwrap().integer_value(), Some((i + 100) as i64)); }
+        for (i, &root) in roots.iter().enumerate() { assert_eq!(vm.char_table_get(root, 65).unwrap(), Value::expect_fixnum(i + 100)); }
     }
 }
+/// The raw bytes shrink and lambda keeps both its bytes. Each anchor
+/// counts exactly the raw bytes preceding it, including across a round trip.
+#[test]
+fn unibyte_conversion_moves_markers_and_overlays_with_point() {
+    let mut vm = Vm::new();
+    vm.install_lisp_prelude().unwrap();
+    let value = vm.eval_source(r"
+        (with-temp-buffer
+          (set-buffer-multibyte nil)
+          (insert (unibyte-string 65 206 187 233 66 255 67))
+          (set-buffer-multibyte t)
+          (let ((m (copy-marker 4)) (ov (make-overlay 3 6)))
+            (goto-char 5)
+            (set-buffer-multibyte nil)
+            (let ((raw (list (buffer-size) (point) (marker-position m)
+                             (overlay-start ov) (overlay-end ov)
+                             (char-after 4) (char-after 6))))
+              (set-buffer-multibyte t)
+              (list raw (buffer-size) (point) (marker-position m)
+                    (overlay-start ov) (overlay-end ov) (char-after 2)))))").unwrap();
+    assert_eq!(value.display().unwrap(), "((7 6 5 4 7 233 255) 6 5 4 3 6 955)");
+}
+
 #[test]
 fn failed_byte_decoding_is_atomic_and_byte_properties_are_gc_edges() {
     let mut vm = Vm::new();
@@ -82,7 +106,7 @@ fn failed_byte_decoding_is_atomic_and_byte_properties_are_gc_edges() {
     let leaf = vm.allocate_object(Object::String(Box::new(data::LispString::new(
         "retained",
     ))));
-    let mut b = bytes::ByteBuffer::from_bytes(Default::default(), Default::default(), &[0xce, 0xbb]);
+    let mut b = bytes::ByteBuffer::from_bytes(bytes::BufferState::default(), crate::forwarded::PerBuffer::default(), &[0xce, 0xbb]);
     b.point = ByteOffset(1);
     let x_key = crate::store_val::store_key(vm.intern_property_key("x"));
     let leaf_sv = vm.intern_store_val(leaf);
@@ -146,7 +170,7 @@ fn byte_string_shims_keep_encoding_distinct_from_checked_octets() {
     assert!(view.is_multibyte());
     assert_eq!(view.len(), 1);
     assert_eq!(view.bytes().len(), 2);
-    assert_eq!(view.chars().next(), Some(4194303));
+    assert_eq!(view.chars().next(), Some(4_194_303));
 }
 #[test]
 fn explicit_buffer_boundaries_preserve_utf8_and_reject_invalid_octets() {
@@ -203,7 +227,7 @@ fn byte_boundary_shim_preserves_non_utf8_through_gc() {
 #[test]
 fn unicode_string_replacement_is_not_a_gnu_mode_operation() {
     let mut vm = Vm::new();
-    let f = vm.compile(&form(serde_json::json!(["let", [["s", {"string":"aλz"}]], ["aset", "s", 0, 128578], ["aset", "s", 1, 98], ["vector", ["length", "s"], ["aref", "s", 0], ["aref", "s", 1]]]))).unwrap();
+    let f = vm.compile(&form(serde_json::json!(["let", [["s", {"string":"aλz"}]], ["aset", "s", 0, 128_578], ["aset", "s", 1, 98], ["vector", ["length", "s"], ["aref", "s", 0], ["aref", "s", 1]]]))).unwrap();
     let result = vm.execute_raw(f);
     assert!(result.is_ok(), "Unicode scalar replacement: {result:?}");
     assert_eq!(vm.display(result.unwrap()).unwrap(), "[3 128578 98]");
@@ -240,7 +264,7 @@ fn string_property_identity_edges_move_with_compaction_and_width_changes() {
     let mut vm = Vm::new();
     vm.set_gc_moving(true);
     vm.allocate_object(Object::Bytes(vec![0]));
-    let f = vm.compile(&form(serde_json::json!(["let", [["s", {"string":"aλz"}]], ["put-text-property",1,2,["quote","x"],["vector",7],"s"], ["aset","s",1,128578], "s"]))).unwrap();
+    let f = vm.compile(&form(serde_json::json!(["let", [["s", {"string":"aλz"}]], ["put-text-property",1,2,["quote","x"],["vector",7],"s"], ["aset","s",1,128_578], "s"]))).unwrap();
     let string = vm.execute_raw(f).unwrap();
     let Object::String(s) = vm.object(string).unwrap() else {
         panic!()
@@ -266,7 +290,7 @@ fn string_property_identity_edges_move_with_compaction_and_width_changes() {
     // This form's literal string is also rooted by compiled code. Retire
     // those legitimate roots before asserting unreachable graph reclamation.
     vm.functions.clear();
-    vm.mutator_rest.execution = Default::default();
+    vm.mutator_rest.execution = crate::threaded::Program::default();
     vm.collect(&mut []);
     assert_eq!(vm.heap_objects(), 0);
 }
@@ -328,7 +352,7 @@ fn buffers_and_property_graphs_survive_execute_rooted_and_nested_unwind() {
     // Keep the GC assertion about external roots, not the name registry.
     let registry = vm.slot("#:vm2-buffer:rooted-live");
     vm.set_var(registry, Value::UNBOUND);
-    let churn = vm.compile(&form(serde_json::json!(["let",[["i",0]],["while",["<","i",100000],["with-temp-buffer",["insert",{"string":"🙂"}]],["setq","i",["1+","i"]]],7]))).unwrap();
+    let churn = vm.compile(&form(serde_json::json!(["let",[["i",0]],["while",["<","i",100_000],["with-temp-buffer",["insert",{"string":"🙂"}]],["setq","i",["1+","i"]]],7]))).unwrap();
     assert_eq!(
         vm.execute_rooted(churn, &mut roots)
             .unwrap()

@@ -3,21 +3,27 @@
 //! which is the same code. Threads trace the kinds that hold plain Values:
 //! conses, cells, closures, vectors, records, leaf objects and compiled code.
 //! Every other kind is claimed and handed to the coordinator, the collecting
-//! thread, whose visitors take it `&mut'.
+//! thread, whose visitors take it `&mut`.
 //!
-//! What a thread reaches is what the compiler lets it reach: a `MarkView' of
-//! `Sync' fields, and the tables through `RawTable', the one `unsafe' boundary
-//! here. Threads live inside a scope (`Marking::crew', `share_out') that ends
-//! before anything can take `&mut Vm', so no phase of a collection overlaps a
-//! thread it did not start. What a sweep frees that owns memory is a `Grave',
-//! `Send' by construction, dropped after the pause.
-use super::*;
-use crate::gc::traced;
+//! What a thread reaches is what the compiler lets it reach: a `MarkView` of
+//! `Sync` fields, and the tables through `RawTable`, the one `unsafe` boundary
+//! here. Threads live inside a scope (`Marking::crew`, `share_out`) that ends
+//! before anything can take `&mut Vm`, so no phase of a collection overlaps a
+//! thread it did not start. What a sweep frees that owns memory is a `Grave`,
+//! `Send` by construction, dropped after the pause.
+mod pools;
+mod trace;
+
+pub use pools::{forbid_threads, set_workers};
+pub(crate) use pools::{ArenaSettle, threads, trim_after_graves};
+use pools::{on_dropper, pool};
+use super::{Arc, Closure, Function, Value, VariableRedirect, Vm, data, threaded};
+use crate::gc::{Dead, traced};
 use crate::table::{RangeSwept, RawTable};
 use crossbeam_deque::{Injector, Steal};
 use std::ops::Range;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Condvar, Mutex, OnceLock};
+use std::sync::{Condvar, Mutex};
 use std::time::Duration;
 
 /// Values in a chunk; a thread holding twice this offers one.
@@ -29,50 +35,6 @@ const RANGE: usize = 1 << 14;
 const SPINS: u32 = 1024;
 const YIELDS: u32 = 16;
 
-/// Threads a mark may use, set by the process's own entry point.
-static WORKERS: AtomicUsize = AtomicUsize::new(1);
-
-/// No collection in this process uses threads, whatever anything asks.
-static FORBIDDEN: AtomicBool = AtomicBool::new(false);
-
-/// Mark on N threads from now on: what a session's entry point asks. Nothing
-/// about threads is in a `Vm' or a world.
-pub fn set_workers(n: usize) {
-    WORKERS.store(n.max(1), Ordering::Relaxed);
-}
-
-/// This process may fork, and a zygote must hold no thread
-/// (`isolate_fork_refusal'): the rule that overrides every setting,
-/// `ROMACS_GC_WORKERS' included, which an isolate inherits.
-pub fn forbid_threads() {
-    FORBIDDEN.store(true, Ordering::Release);
-}
-
-/// The threads a collection uses, ASKED being a test mode's (0: none): one in
-/// a build, in a process that may fork, and in a builder, whose pool would
-/// land in the heap that becomes its image. An idle collection's look for a
-/// key stays on the calling thread, which holds the host; the others stop
-/// when it finds one.
-pub(super) fn threads(asked: usize) -> usize {
-    if crate::host::mode() != crate::host::Mode::Off || FORBIDDEN.load(Ordering::Acquire) || crate::world::arena::heap_is_image() {
-        return 1;
-    }
-    match asked {
-        0 => WORKERS.load(Ordering::Relaxed),
-        n => n,
-    }
-}
-
-/// A pool of its own, as the global one runs the user's fuzzy matching. Made
-/// by the first collection that wants threads, at its N: the number is the
-/// process's (`set_workers'), and a test asking for more gets these. Every VM
-/// in the process shares it, so one collection's scope can wait behind
-/// another's tasks: a longer pause, never a deadlock.
-fn pool(n: usize) -> &'static rayon::ThreadPool {
-    static POOL: OnceLock<rayon::ThreadPool> = OnceLock::new();
-    POOL.get_or_init(|| threads_named("romacs-gc", n))
-}
-
 /// Whether a collection's graves are with the dropper now, any VM's. One
 /// batch waits at a time: while it does, later collections drop theirs where
 /// they swept them, so a slow dropper holds at most one collection's dead
@@ -83,44 +45,6 @@ static DROPPING: AtomicBool = AtomicBool::new(false);
 #[cfg(test)]
 pub(crate) fn dropping() -> bool {
     DROPPING.load(Ordering::Acquire)
-}
-
-/// The thread that drops graves, apart from the pool, so that no collection
-/// after it waits for a drop.
-fn undertaker() -> &'static rayon::ThreadPool {
-    static POOL: OnceLock<rayon::ThreadPool> = OnceLock::new();
-    POOL.get_or_init(|| threads_named("romacs-gc-graves", 1))
-}
-
-/// Give back what an idle collection freed: behind its graves on the thread
-/// that drops them, so that their storage is free by then and nobody waits.
-/// Where a collection has no threads, here.
-pub(super) fn trim_after_graves(asked: usize) {
-    if threads(asked) == 1 { return crate::world::arena::trim(); }
-    // HOST(pure): schedules work on the graves' Rayon pool of this process, no outside resource (rule 5)
-    undertaker().spawn(|| {
-        crate::world::arena::trim();
-        #[cfg(test)]
-        test::TRIMS.fetch_add(1, Ordering::AcqRel);
-    });
-}
-
-/// A VM's last field: once the VM's other fields are dropped, the arena's
-/// free memory goes back to the system (`world::arena::settle`), on the
-/// graves' thread, behind any graves the VM left.
-#[derive(Default, romacs_snapshot::Snapshot)]
-pub(crate) struct ArenaSettle;
-
-impl Drop for ArenaSettle {
-    fn drop(&mut self) {
-        // HOST(pure): schedules work on the graves' Rayon pool of this process, no outside resource (rule 5)
-        undertaker().spawn(crate::world::arena::settle);
-    }
-}
-
-fn threads_named(name: &'static str, n: usize) -> rayon::ThreadPool {
-    let pool = crate::host::with_signals_blocked(|| rayon::ThreadPoolBuilder::new().num_threads(n).thread_name(move |i| format!("{name}-{i}")).build());
-    pool.expect("collector threads")
 }
 
 /// What a mark's threads may read of an object, and all of it: nothing a
@@ -137,7 +61,7 @@ enum Seen<'a> {
     Text { bytes: usize, properties: bool },
     /// A bignum, bytes, a bool vector: memory, and no Values, its payload.
     Memory(usize),
-    /// A syntax table, an SQLite handle, the thread, a frozen backing: no
+    /// A syntax table, an `SQLite` handle, the thread, a frozen backing: no
     /// Values, and side effects when dropped.
     Inert,
     Finalizer(Value),
@@ -181,20 +105,20 @@ fn marked<T: UnwrittenInMark + Sync>(table: &RawTable<T>, i: usize) -> &T {
 impl<'a> Seen<'a> {
     /// What the mark and the sweep may read of OBJECT.
     fn of(object: &'a data::Object) -> Self {
-        use data::Object::*;
+        use data::Object;
         match object {
-            Free => Seen::Free,
-            Float(_) => Seen::Float,
-            Vector(values) | Record(values) => Seen::Values(values, values.capacity() - values.len()),
-            String(s) | RawString(s) => Seen::Text { bytes: s.bytes().len(), properties: !s.properties.is_empty() },
-            Bignum(_) | Bytes(..) | BoolVector(_) => Seen::Memory(data::payload_bytes(object)),
-            HashTable(t) => t.strong_slots().map_or(Seen::Other, |(keys, values)| Seen::Table(keys, values)),
-            SyntaxTable(_) | Sqlite(_) | Backing(_) | FileChunks(_) => Seen::Inert,
-            Finalizer(function) | SymbolWithPos(function, _) => Seen::Finalizer(*function),
-            Buffer(_) | ByteBuffer(_) => Seen::Buffer,
+            Object::Free => Seen::Free,
+            Object::Float(_) => Seen::Float,
+            Object::Vector(values) | Object::Record(values) => Seen::Values(values, values.capacity() - values.len()),
+            Object::String(s) | Object::RawString(s) => Seen::Text { bytes: s.bytes().len(), properties: !s.properties.is_empty() },
+            Object::Bignum(_) | Object::Bytes(..) | Object::BoolVector(_) => Seen::Memory(data::payload_bytes(object)),
+            Object::HashTable(t) => t.strong_slots().map_or(Seen::Other, |(keys, values)| Seen::Table(keys, values)),
+            Object::SyntaxTable(_) | Object::Sqlite(_) | Object::Backing(_) | Object::FileChunks(_) => Seen::Inert,
+            Object::Finalizer(function) | Object::SymbolWithPos(function, _) => Seen::Finalizer(*function),
+            Object::Buffer(_) | Object::ByteBuffer(_) => Seen::Buffer,
             // Each kind is named, so a new one is classified before it compiles.
-            Window(_) | Frame(_) | Terminal(_) | WindowConfiguration(_) | Treesit(_) | Process(_) | CharTable(_)
-            | SubCharTable(_) | Marker(_) | Overlay(_) | Obarray(_) => Seen::Other,
+            Object::Window(_) | Object::Frame(_) | Object::Terminal(_) | Object::WindowConfiguration(_) | Object::Treesit(_) | Object::Process(_) | Object::CharTable(_)
+            | Object::SubCharTable(_) | Object::Marker(_) | Object::Overlay(_) | Object::Obarray(_) => Seen::Other,
         }
     }
 }
@@ -248,12 +172,12 @@ impl Grave {
     /// no more. Every other kind has its side effects at a known time, on
     /// the collecting thread (`Swept::dead`).
     fn takes(object: &data::Object) -> bool {
-        use data::Object::*;
+        use data::Object::{Bignum, BoolVector, Bytes, Float, Free, RawString, Record, String, Vector};
         matches!(object, Free | Float(_) | Bignum(_) | String(_) | RawString(_) | Vector(_) | Record(_) | Bytes(..) | BoolVector(_))
     }
     /// What OBJECT, which `takes`, leaves to drop.
     fn of(object: data::Object) -> Option<Self> {
-        use data::Object::*;
+        use data::Object::{Bignum, BoolVector, Bytes, Float, Free, RawString, Record, String, Vector};
         match object {
             Free | Float(_) => None,
             Bignum(n) => Some(Self::Bignum(n)),
@@ -307,7 +231,7 @@ impl Vm {
 enum Work {
     Trace { values: Vec<Value>, code: Vec<usize> },
     Slots(Range<usize>),
-    /// Part of a register stack, by its place in `MarkView::stacks'.
+    /// Part of a register stack, by its place in `MarkView::stacks`.
     Registers(usize, Range<usize>),
     /// Part of a claimed vector or record too long to trace in one go.
     VectorPart(usize, Range<usize>),
@@ -344,6 +268,10 @@ pub(super) struct Worker {
 }
 
 impl Worker {
+    /// Add VALUES to this worker for the next round.
+    pub(super) fn add(&mut self, values: &mut Vec<Value>) {
+        self.stack.append(values);
+    }
     /// Keep up to ROOM dead strings' boxes for the VM's pool.
     pub(super) fn keep_strings(&mut self, room: usize) {
         self.string_room = room;
@@ -360,12 +288,12 @@ impl Worker {
 #[derive(Default)]
 pub(super) struct Swept {
     pub(super) tables: [RangeSwept; 4],
-    pub(super) dead: Vec<u32>,
+    pub(super) dead: Dead,
 }
 
 #[cfg(test)]
 type AfterTake = Box<dyn FnOnce(&Marking) + Send>;
-/// What a collection's threads share, but for the `MarkView' of a mark.
+/// What a collection's threads share, but for the `MarkView` of a mark.
 pub(super) struct Marking {
     pub(super) conses: RawTable<(Value, Value)>,
     pub(super) closures: RawTable<Closure>,
@@ -383,13 +311,13 @@ pub(super) struct Marking {
     batch: Mutex<Vec<Vec<Grave>>>,
     // CELL(Collector)
     queue: Injector<Work>,
-    /// The VM's planted faults (`gc::Faults'), for its own threads only, the
+    /// The VM's planted faults (`gc::Faults`), for its own threads only, the
     /// worker panic taken by the first worker to come to it.
     #[cfg(test)]
     faults: crate::gc::Faults,
     #[cfg(test)]
     worker_panics: AtomicBool,
-    /// Graves this collection buried (`Stress::buried').
+    /// Graves this collection buried (`Stress::buried`).
     #[cfg(test)]
     pub(crate) buried: AtomicUsize,
     /// Chunks published and not finished: none when no thread holds one.
@@ -435,16 +363,16 @@ impl Drop for Leaving<'_> {
 impl Marking {
     /// A collection's shared state over VM's tables.
     ///
-    /// SAFETY: until its last read of them (`Marking::sweep', or on a
-    /// compacting collection `Marking::dead_objects'; burying graves reads
+    /// SAFETY: until its last read of them (`Marking::sweep`, or on a
+    /// compacting collection `Marking::dead_objects`; burying graves reads
     /// none), VM's four tables are not dropped,
     /// and change only in place: no entry allocated, no growth,
     /// sweep, compaction or cut, and no mark begun or cleared but through
     /// this. The collector writes entries in place meanwhile (a dead object
-    /// made `Free', a cell given its value, a weak table pruned, an undo list
+    /// made `Free`, a cell given its value, a weak table pruned, an undo list
     /// cut), which is
-    /// why the borrow is not in the type; `dead_objects' and `sweep' check
-    /// shape and marks (`holds') before they read, where a violation would
+    /// why the borrow is not in the type; `dead_objects` and `sweep` check
+    /// shape and marks (`holds`) before they read, where a violation would
     /// otherwise become a sweep through freed memory or of the live heap.
     ///
     /// MINOR: the mark is a minor collection's, to which every old entry
@@ -513,7 +441,7 @@ impl Marking {
     }
     /// The collection is over: its graves, each thread's list as it is, go to
     /// the dropper as one batch, off the pause, unless another VM's got there
-    /// first since `sweep' looked: then this batch is dropped here, on this
+    /// first since `sweep` looked: then this batch is dropped here, on this
     /// thread alone, in the pause, which is rare and costs more than not having
     /// deferred.
     pub(super) fn finish(&self, own: Worker) {
@@ -528,8 +456,7 @@ impl Marking {
         if DROPPING.swap(true, Ordering::AcqRel) { return drop(batch); }
         #[cfg(test)]
         self.buried.fetch_add(batch.iter().map(Vec::len).sum(), Ordering::AcqRel);
-        // HOST(pure): schedules work on the graves' Rayon pool of this process, no outside resource (rule 5)
-        undertaker().spawn(move || {
+        on_dropper(move || {
             #[cfg(test)]
             test::slow_drop();
             drop(batch);
@@ -582,7 +509,7 @@ impl Marking {
             self.parked.fetch_sub(1, Ordering::AcqRel);
         }
     }
-    /// Wake what `wait' parked. Through the lock, so that a thread between
+    /// Wake what `wait` parked. Through the lock, so that a thread between
     /// its look and its sleep cannot miss it.
     fn wake_parked(&self) {
         std::sync::atomic::fence(Ordering::SeqCst);
@@ -594,24 +521,21 @@ impl Marking {
     /// Publish the roots: VALUES, CODE and the ranges of symbol slots and
     /// register stacks.
     pub(super) fn publish_roots(&self, view: &MarkView<'_>, values: Vec<Value>, code: Vec<usize>) {
-        for chunk in values.chunks(CHUNK) {
-            self.publish(Work::Trace { values: chunk.to_vec(), code: Vec::new() });
+        fn chunks<T: Copy>(roots: Vec<T>, size: usize, publish: impl Fn(Vec<T>)) {
+            if roots.len() <= size {
+                if !roots.is_empty() { publish(roots); }
+            } else {
+                for part in roots.chunks(size) { publish(part.to_vec()); }
+            }
         }
-        for chunk in code.chunks(CHUNK / 8) {
-            self.publish(Work::Trace { values: Vec::new(), code: chunk.to_vec() });
-        }
+        chunks(values, CHUNK, |values| self.publish(Work::Trace { values, code: Vec::new() }));
+        chunks(code, CHUNK / 8, |code| self.publish(Work::Trace { values: Vec::new(), code }));
         match &view.written_slots {
-            None => for from in (0..view.slots.len()).step_by(RANGE) {
-                self.publish(Work::Slots(from..(from + RANGE).min(view.slots.len())));
-            },
-            Some(written) => for range in written {
-                self.publish(Work::Slots(range.clone()));
-            },
+            None => for range in parts(view.slots.len()) { self.publish(Work::Slots(range)); },
+            Some(written) => for range in written { self.publish(Work::Slots(range.clone())); },
         }
         for (stack, registers) in view.stacks.iter().enumerate() {
-            for from in (0..registers.len()).step_by(RANGE) {
-                self.publish(Work::Registers(stack, from..(from + RANGE).min(registers.len())));
-            }
+            for range in parts(registers.len()) { self.publish(Work::Registers(stack, range)); }
         }
     }
     /// Do WORK, or, for tracing, move it into W: the entries it looked at.
@@ -642,13 +566,13 @@ impl Marking {
             }
             Work::Registers(stack, range) => {
                 let units = range.len();
-                w.stack.extend(view.stacks[stack][range].iter().copied().filter(keep));
+                w.push_traced(&view.stacks[stack][range], view.in_obarray);
                 units
             }
             Work::VectorPart(i, range) => {
                 let units = range.len();
                 if let Seen::Values(values, _) = self.objects.seen(i) {
-                    w.stack.extend(values[range].iter().copied().filter(keep));
+                    w.push_traced(&values[range], view.in_obarray);
                 }
                 units
             }
@@ -737,23 +661,19 @@ impl Marking {
             }
         }
     }
-    /// VALUES for the next round, in W.
-    pub(super) fn add(&self, w: &mut Worker, values: &mut Vec<Value>) {
-        w.stack.append(values);
-    }
-    /// Whether VM's tables are as this found them (`RawTable::holds'): the
+    /// Whether VM's tables are as this found them (`RawTable::holds`): the
     /// VM is written between a mark and its sweep, and nothing there may
     /// allocate, grow or cut a table, or begin or clear a mark.
     fn holds(&self, vm: &Vm) -> bool {
         self.conses.holds(&vm.conses) && self.closures.holds(&vm.closures)
             && self.cells.holds(&vm.cells) && self.objects.holds(&vm.objects)
     }
-    /// The dead objects `Grave::takes' refuses in VM: those whose end has side
+    /// The dead objects `Grave::takes` refuses in VM: those whose end has side
     /// effects, which the collecting thread sees to before a compaction. A
     /// sweep in place finds them itself (`Swept::dead`).
-    pub(super) fn dead_objects(&self, vm: &Vm) -> Vec<u32> {
+    pub(super) fn dead_objects(&self, vm: &Vm) -> Dead {
         assert!(self.holds(vm), "a table changed between its mark and its sweep");
-        vm.objects.unreached(|object| !Grave::takes(object))
+        vm.objects.unreached(|object| !Grave::takes(object)).collect()
     }
     /// Sweep RANGES of VM's tables, a full's each whole, a minor's set
     /// cards (`Table::touched`): their freed counts and ends, and the dead
@@ -785,9 +705,9 @@ impl Marking {
     /// and cells own nothing; a closure's vectors are small and few; what an
     /// object owns goes to W's graves when DEFER, or is dropped here (one
     /// thread, or the dropper busy).
-    fn sweep_range(&self, w: &mut Worker, table: usize, range: Range<usize>, defer: bool) -> (RangeSwept, Vec<u32>) {
+    fn sweep_range(&self, w: &mut Worker, table: usize, range: Range<usize>, defer: bool) -> (RangeSwept, Dead) {
         let dead = if self.verify { crate::gc::POISON } else { Value::NIL };
-        let mut kept = Vec::new();
+        let mut kept = Dead::default();
         // SAFETY: each range is one chunk's, and starts on a multiple of 8.
         let figures = unsafe {
             match table {
@@ -797,7 +717,7 @@ impl Marking {
                 _ => self.objects.sweep_range(range, self.verify, |i, object| {
                     let keep = match &*object {
                         data::Object::String(s) | data::Object::RawString(s) => w.strings.len() < w.string_room && s.reusable(),
-                        other if !Grave::takes(other) => return kept.push(i as u32),
+                        other if !Grave::takes(other) => return kept.push(i),
                         _ => false,
                     };
                     if keep && let data::Object::String(s) | data::Object::RawString(s) = std::mem::replace(object, data::Object::Free) {
@@ -810,205 +730,6 @@ impl Marking {
             }
         };
         (figures, kept)
-    }
-    fn claim_code(view: &MarkView<'_>, id: usize) -> bool {
-        // Some low-level arena tests construct capture-only closures.
-        view.code_marks.get(id).is_some_and(|mark| !mark.load(Ordering::Relaxed) && !mark.swap(true, Ordering::Relaxed))
-    }
-    fn share(&self, w: &mut Worker) {
-        if self.n == 1 || self.queue.len() >= self.n { return; }
-        let values = if w.stack.len() > 2 * CHUNK { w.stack.split_off(w.stack.len() - CHUNK) } else { Vec::new() };
-        let code = if w.code.len() > CHUNK / 32 { w.code.split_off(w.code.len() / 2) } else { Vec::new() };
-        if !values.is_empty() || !code.is_empty() { self.publish(Work::Trace { values, code }); }
-    }
-    #[cold]
-    fn refuse_stale(&self, table: &str, i: usize) -> ! {
-        panic!("a live reference to free {table} entry {i}");
-    }
-    /// Trace from W until it is empty or LIMIT units of work are done: a cons,
-    /// a value, an op. One function is walked whole, and a vector over RANGE
-    /// in chunks. The units left.
-    fn drain(&self, view: &MarkView<'_>, w: &mut Worker, mut limit: usize) -> usize {
-        let in_obarray = view.in_obarray;
-        let keep = |v: &Value| traced(*v, in_obarray);
-        loop {
-            while let Some(id) = w.code.pop() {
-                if Self::claim_code(view, id) { limit = limit.saturating_sub(self.trace_code(view, id, w)); }
-                if w.code.len() > CHUNK / 32 { self.share(w); }
-                if limit == 0 { return 0; }
-            }
-            if limit == 0 { return 0; }
-            limit -= 1;
-            let Some(mut v) = w.stack.pop() else { return limit };
-            if w.stack.len() > 2 * CHUNK { self.share(w); }
-            // Walk the cdr spine directly: a list is the common editor graph,
-            // not two worklist pushes and a generic type dispatch per cons.
-            while v.tag() == 3 && !Vm::image_value(v) {
-                if limit == 0 {
-                    w.stack.push(v);
-                    return 0;
-                }
-                limit -= 1;
-                let i = v.payload() as usize;
-                if !self.conses.claim(i) {
-                    if self.verify && self.conses.is_free(i) { self.refuse_stale("cons", i); }
-                    break;
-                }
-                let (a, b) = *marked(&self.conses, i);
-                if keep(&a) {
-                    w.stack.push(a);
-                    if w.stack.len() > 2 * CHUNK { self.share(w); }
-                }
-                v = b;
-            }
-            let tag = v.tag();
-            if tag == 7 {
-                if v != Value::UNBOUND && in_obarray.get(v.payload() as usize - 1).copied().unwrap_or(false) { w.serial.push(v); }
-                continue;
-            }
-            // Mapped objects are untraced by contract: the collector must
-            // never read an image page (PROT_NONE proofs assert it).
-            if Vm::image_value(v) {
-                if crate::frozen::region_of(v.payload() as usize) != 0 { w.serial.push(v); }
-                continue;
-            }
-            match tag {
-                0 if v != Value::NIL => {
-                    let i = v.payload() as usize - 1;
-                    if !self.objects.claim(i) {
-                        if self.verify && self.objects.is_free(i) { self.refuse_stale("object", i); }
-                        continue;
-                    }
-                    match self.objects.seen(i) {
-                        Seen::Values(values, _) => {
-                            w.payload += std::mem::size_of_val(values);
-                            if values.len() <= RANGE {
-                                limit = limit.saturating_sub(values.len());
-                                w.stack.extend(values.iter().copied().filter(keep));
-                            } else {
-                                // In parts, which threads share and a key poll
-                                // comes between.
-                                for part in parts(values.len()) { self.publish(Work::VectorPart(i, part)); }
-                            }
-                        }
-                        Seen::Table(keys, values) => {
-                            if keys.len() <= RANGE {
-                                limit = limit.saturating_sub(keys.len());
-                                w.stack.extend(table_entries(keys, values).filter(keep));
-                            } else {
-                                for part in parts(keys.len()) { self.publish(Work::TablePart(i, part)); }
-                            }
-                        }
-                        Seen::Text { bytes, properties } => {
-                            w.payload += bytes;
-                            #[cfg(test)]
-                            let properties = properties && !self.faults.skip_properties;
-                            if properties { w.serial.push(v); }
-                        }
-                        Seen::Memory(bytes) => w.payload += bytes,
-                        Seen::Float | Seen::Inert | Seen::Free => {}
-                        Seen::Finalizer(function) => w.stack.push(function),
-                        Seen::Buffer | Seen::Other => w.serial.push(v),
-                    }
-                    // A hand-over waits for no chunk's end: the coordinator
-                    // runs beside this thread.
-                    if w.serial.len() >= 32 { self.hand_over(w); }
-                }
-                4 => {
-                    let i = v.payload() as usize;
-                    if !self.closures.claim(i) {
-                        if self.verify && self.closures.is_free(i) { self.refuse_stale("closure", i); }
-                        continue;
-                    }
-                    let closure = marked(&self.closures, i);
-                    w.stack.extend(closure.captures.iter().copied().filter(keep));
-                    w.stack.extend_from_slice(&closure.metadata);
-                    w.stack.push(closure.document);
-                    w.code.push(closure.function);
-                }
-                5 => {
-                    let i = v.payload() as usize;
-                    if !self.cells.claim(i) {
-                        if self.verify && self.cells.is_free(i) { self.refuse_stale("cell", i); }
-                        continue;
-                    }
-                    // A cell of a lexical pair reads the pair, and takes its
-                    // value after the mark.
-                    w.stack.push(view.cell_pairs.get(i).unwrap_or(*marked(&self.cells, i)));
-                }
-                _ => {}
-            }
-        }
-    }
-    /// What function ID holds: its literals, the symbols and functions it
-    /// names (`function_edges`), and its lowered code in every program. The
-    /// work it took.
-    fn trace_code(&self, view: &MarkView<'_>, id: usize, w: &mut Worker) -> usize {
-        let function = &view.functions[id];
-        function_edges(function, view.in_obarray, view.slots, &mut w.stack, &mut w.code);
-        for program in &view.programs {
-            program.trace_function(id, &mut w.stack, &mut w.code);
-        }
-        // A lazily held body has no ops yet, but a queue of them is still work.
-        function.code.len() + 1
-    }
-}
-
-/// What FUNCTION's own body holds, to mark: its literals and lazy body, the
-/// symbols it names that can die (generated ones, and those of an obarray of
-/// their own: IN_OBARRAY), onto STACK, and the functions its closure sites
-/// and pending body name onto CODE: a table function's (`trace_code`, which
-/// adds its lowered code).
-pub(crate) fn function_edges(function: &crate::Function, in_obarray: &[bool], slots: &crate::slots::Slots, stack: &mut Vec<Value>, code: &mut Vec<usize>) {
-    let keep = |v: &Value| traced(*v, in_obarray);
-    let source = function.lazy.iter().chain(&function.source);
-    stack.extend(source.clone().map(|lazy| lazy.body));
-    code.extend(function.current);
-    let capture_names = function.environment.iter()
-        .flat_map(|layout| &layout.slots).filter_map(|slot| slot.name.as_ref());
-    for name in capture_names.chain(source.clone().flat_map(|lazy| &lazy.names)) {
-        if let Name::Generated(id) = name && let Some(slot) = slots.generated_slot(*id) {
-            stack.push(Value::reference(slot + 1, 7));
-        }
-    }
-    // A pending compiled-Lisp body: what its code will name.
-    if let Some(body) = &function.pending {
-        stack.extend(body.values.iter().copied());
-        code.extend(body.children.iter().copied());
-    }
-    // The lambda list, which slot 0 answers, outlives the lazy body.
-    let mut nested = Vec::new();
-    for form in source.flat_map(|lazy| &lazy.args).chain(function.params.iter().flatten()) {
-        let mut next = Some(form);
-        while let Some(form) = next.take().or_else(|| nested.pop()) {
-            match form {
-                Form::Generated(id) => if let Some(slot) = slots.generated_slot(*id) { stack.push(Value::reference(slot + 1, 7)); },
-                Form::List(items) | Form::Vector(items) => nested.extend(items),
-                Form::Dotted(items, tail) => { nested.extend(items); nested.push(tail); }
-                _ => {}
-            }
-        }
-    }
-    for op in &function.code {
-        let mut op = *op;
-        op.visit_values(&mut |v| if keep(v) { stack.push(*v) });
-        // Only a symbol interned in an obarray of its own can die.
-        let symbol = |slot: usize| in_obarray[slot].then(|| Value::reference(slot + 1, 7));
-        // A direct call's cache is not followed: its target is read only
-        // under its slot's version, and then the slot's cell holds it. A
-        // site's lowered entry still names the function it last entered
-        // (`Program::trace_function'), so that function's code, though
-        // not what a closure of it captured, lives until the site runs
-        // again.
-        match op {
-            Op::Global(_, slot) | Op::SetGlobal(slot, _) | Op::Bind(slot, _)
-            | Op::BindLate(slot, _) | Op::ReadLate(_, _, slot) | Op::WriteLate(_, _, slot)
-            | Op::Define(slot, _) | Op::DefineMacro(slot, _)
-            | Op::Sealed(_, slot, _, _)
-            | Op::Direct(_, slot, _, _) => stack.extend(symbol(slot)),
-            Op::Closure(_, child, _) => code.push(child),
-            _ => {}
-        }
     }
 }
 
@@ -1032,7 +753,7 @@ pub(crate) mod test {
     /// One test at a time of those that set the statics above.
     static ALONE: Mutex<()> = Mutex::new(());
     pub(crate) fn alone() -> std::sync::MutexGuard<'static, ()> {
-        let guard = ALONE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let guard = ALONE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         // What an earlier test left for the dropper is gone first.
         let start = std::time::Instant::now();
         while super::dropping() && start.elapsed() < Duration::from_secs(20) { std::thread::yield_now(); }
@@ -1191,7 +912,7 @@ mod tests {
       t)";
 
     /// Under verify, each collection marks on the threads and then alone, and
-    /// compares what each reached (`Vm::verify_mark'): nothing is missed or
+    /// compares what each reached (`Vm::verify_mark`): nothing is missed or
     /// invented, whichever thread reached it. Across many, racing differently.
     #[test]
     fn threads_reach_what_one_thread_reaches() {
@@ -1293,8 +1014,8 @@ mod tests {
     /// harm when the grave is dropped.
     #[test]
     fn a_freed_entry_is_reused_before_its_grave_is_dropped() {
-        let _alone = test::alone();
         const N: i64 = 20_000;
+        let _alone = test::alone();
         let list = |what: char| format!("(let ((i 0) (all nil)) (while (< i {N}) (setq all (cons (make-string 64 ?{what}) all)) (setq i (1+ i))) all)");
         let mut vm = Vm::new();
         vm.install_lisp_prelude().unwrap();
@@ -1308,7 +1029,7 @@ mod tests {
         let mut doomed = Vec::new();
         while at != Value::NIL {
             let (string, next) = vm.cons_pair(at).unwrap();
-            doomed.push(string.payload() as usize - 1);
+            doomed.push(string.payload() - 1);
             at = next;
         }
         vm.eval_source_raw("(setq pk-doomed nil) (garbage-collect)").unwrap();
@@ -1401,7 +1122,7 @@ mod tests {
         assert_eq!(held, alone);
     }
 
-    /// `story' with reuse in place, a drop job started and held from the first
+    /// `story` with reuse in place, a drop job started and held from the first
     /// sweep on, and the reuse under it checked.
     fn held_story() -> Vec<String> {
         let mut vm = Vm::new();
@@ -1435,7 +1156,7 @@ mod tests {
     fn said(unwound: std::thread::Result<()>) -> String {
         match unwound {
             Ok(()) => String::new(),
-            Err(payload) => payload.downcast_ref::<String>().cloned().or_else(|| payload.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_default(),
+            Err(payload) => payload.downcast_ref::<String>().cloned().or_else(|| payload.downcast_ref::<&str>().map(ToString::to_string)).unwrap_or_default(),
         }
     }
 
@@ -1467,7 +1188,7 @@ mod tests {
             // The sweep's, which moving stress would replace.
             vm.set_gc_stress(0);
             vm.eval_source_raw("(defvar kept (make-list 1000 nil))").unwrap();
-            if scan { vm.gc.stress.faults.allocate_before_scan = true } else { vm.gc.stress.faults.allocate_before_sweep = true }
+            if scan { vm.gc.stress.faults.allocate.before_scan = true } else { vm.gc.stress.faults.allocate.before_sweep = true }
             let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| vm.collect_garbage()));
             let said = said(unwound);
             assert!(said.contains("a table changed between its mark and its sweep"), "before the {}: {said:?}", if scan { "scan" } else { "sweep" });
@@ -1493,7 +1214,7 @@ mod tests {
         test::SLOW_DROPS.store(true, Ordering::Release);
         let watchdog = std::thread::spawn(|| {
             let start = std::time::Instant::now();
-            while test::SLOW_DROPS.load(Ordering::Acquire) && start.elapsed() < Duration::from_secs(60) { std::thread::sleep(Duration::from_millis(10)); }
+            while test::SLOW_DROPS.load(Ordering::Acquire) && start.elapsed() < Duration::from_mins(1) { std::thread::sleep(Duration::from_millis(10)); }
             test::SLOW_DROPS.swap(false, Ordering::AcqRel)
         });
         let garbage = "(let ((i 0)) (while (< i 20000) (make-string 64 ?g) (ash 1 4000) (make-vector 8 nil) (setq i (1+ i))))";

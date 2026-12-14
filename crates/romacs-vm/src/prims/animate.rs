@@ -1,6 +1,6 @@
 //! What the display tells Lisp's animations (lisp/ui/romacs-animate.el).
-//! The animations themselves travel with each frame (`Vm::text_animations').
-use super::*;
+//! The animations themselves travel with each frame (`Vm::text_animations`).
+use super::{Kind, Step, Value};
 
 // Whether this display shows animation drawn frame by frame (Lisp's,
 // lisp/ui/romacs-animate.el): t on a GPU, nil on a software rasterizer (every
@@ -8,7 +8,7 @@ use super::*;
 // window, `unknown' until the window has chosen its adapter and while no
 // host is attached.
 defsubr! { name = "romacs--display-animates", gnu = "romacs:display", effect = Reads,
-fn display_animates(cx) { cx.display_animates() }}
+fn display_animates(cx) -> Value { cx.display_animates() }}
 
 // What startup is doing: STAGE a symbol or string naming the step (`init',
 // `agents', `restore'), LABEL what it is at, or nil, for the screen a
@@ -23,7 +23,7 @@ fn display_animates(cx) { cx.display_animates() }}
 // past the screen; a failure there is said, and startup goes on), unless
 // the launch screen showed it and its :status is other than `running'.
 defsubr! { name = "romacs-startup-progress", gnu = "romacs:display", effect = Global,
-fn startup_progress(cx, stage: Value; optional label: Value, state: Value) -> Step {
+fn startup_progress(cx, stage: Value; optional label: Value, state: Value) -> Next {
     let shown = cx.startup_progress(stage, label, state)?;
     // The view runs past the screen, and for a step the screen shows that
     // goes on (it moves to the card once the first frame is up); never for
@@ -31,13 +31,12 @@ fn startup_progress(cx, stage: Value; optional label: Value, state: Value) -> St
     let running = { let key = cx.intern(":status"); let status = cx.plist_value(state, key); cx.kind(status) == Kind::Symbol && cx.symbol_name(status).is_ok_and(|s| s == "running") };
     let view = cx.intern("romacs-gui-loadup--progress-view");
     if (shown != Value::NIL && !running) || state == Value::NIL || !cx.fboundp(view) { return Ok(Step::Done(shown)); }
-    Ok(Step::Call { f: view, args: vec![shown], then: shown_by_view, saved: vec![shown] })
+    Ok(Step::Call { f: view, args: vec![shown], then: super::RETURN_SAVED, saved: vec![shown] })
 }}
-fn shown_by_view(_: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next { Ok(Step::Done(saved[0])) }
 // Where the pointer is over the host frame, in pixels: (X . Y), as GNU's
 // `mouse_position_hook' finds it; nil with no pointer over the frame, or no display.
 defsubr! { name = "romacs--pointer", gnu = "romacs:display", effect = Reads,
-fn pointer(cx) { cx.pointer() }}
+fn pointer(cx) -> Value { cx.pointer() }}
 // The latest native outputs as (NAME GEOMETRY ROOT-IDS) records. A
 // query requests a fresh observation without waiting for the compositor.
 defsubr! { name = "romacs--native-monitors", gnu = "romacs:display", effect = Reads,

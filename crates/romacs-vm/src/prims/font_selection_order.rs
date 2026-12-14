@@ -1,5 +1,5 @@
 //! GNU xfaces.c font-sort state; scoring limitations live in ledger/divergences.
-use super::*;
+use super::{Fault, Leaf, Value};
 use romacs_layout_input::FontSelectionAttribute as A;
 
 defsubr! { name = "internal-set-font-selection-order", gnu = "xfaces.c:5850", effect = Global,

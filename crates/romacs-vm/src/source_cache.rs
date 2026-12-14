@@ -1,18 +1,17 @@
 //! Source-addressed IR. Function IDs are stable; their constants remain GC roots.
-use super::*;
+use super::{Form, Known, NameMap, NameSet, Op, Primitive, Result, SpecialKind, Value, Vm, data, expand, threaded};
 use sha2::{Digest, Sha256};
 mod prepared;
 #[cfg(test)]
 mod cache_tests;
 pub use prepared::PreparedHandle;
-const COMPILER: &str = concat!("vm2-source-ir-3:", env!("VM2_COMPILER_ID"));
 #[derive(Clone, Copy, Default, Debug, romacs_snapshot::Snapshot)]
 pub struct SourceCacheStats {
     pub hits: u64,
     pub compilations: u64,
     pub invalidations: u64,
     pub disk_hits: u64,
-    /// `(lambda ...)' lists called as functions compiled (`lambda_list_closure').
+    /// `(lambda ...)` lists called as functions compiled (`lambda_list_closure`).
     pub lambda_compiles: u64,
 }
 #[derive(Clone, romacs_snapshot::Snapshot)]
@@ -22,8 +21,8 @@ struct Entry {
     specials: Vec<(String, SpecialKind)>,
     calls: Vec<(usize, bool)>,
 }
-/// A `(lambda ...)' list's compiled closure (`Vm::lambda_list_closure'):
-/// the list as it was compiled (`lambda_snapshot'), and the world epoch it
+/// A `(lambda ...)` list's compiled closure (`Vm::lambda_list_closure`):
+/// the list as it was compiled (`lambda_snapshot`), and the world epoch it
 /// was compiled in.
 #[derive(romacs_snapshot::Snapshot)]
 pub(super) struct LambdaList {
@@ -70,16 +69,11 @@ pub(super) struct SourceCache {
 }
 fn key(source: &str) -> String {
     let mut hash = Sha256::new();
-    hash.update(COMPILER.as_bytes());
+    hash.update(b"vm2-source-ir-3:");
+    hash.update(crate::COMPILER_ID.as_bytes());
     hash.update([0]);
     hash.update(source.as_bytes());
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut out = String::with_capacity(64);
-    for b in hash.finalize() {
-        out.push(HEX[(b >> 4) as usize] as char);
-        out.push(HEX[(b & 15) as usize] as char);
-    }
-    out
+    crate::digest::hex(&hash.finalize())
 }
 impl Vm {
     pub(super) fn cache_primitive(&mut self, p: Primitive, n: usize) -> Result<Value> {
@@ -102,7 +96,7 @@ impl Vm {
                 ];
                 let values = values
                     .into_iter()
-                    .map(|v| Value::integer(v as i64))
+                    .map(|v| Value::integer(v.cast_signed()))
                     .collect::<Result<Vec<_>>>()?;
                 Ok(self.allocate_object(data::Object::Vector(values)))
             }
@@ -230,12 +224,12 @@ impl Vm {
         };
         Ok((function, compiled, e))
     }
-    /// eval.c funcall_lambda's reading of a `(lambda ARGS . BODY)' list
+    /// eval.c `funcall_lambda`'s reading of a `(lambda ARGS . BODY)` list
     /// called as a function: the closure evaluating LIST makes in GNU's
-    /// dynamic dialect (`eval_primitive'). It is reused while LIST is still
-    /// the text it was compiled from (`lambda_unchanged') and no function cell
-    /// has changed since (`world_version', which every `defun', `defmacro',
-    /// `defalias' and `fset' advances): its macros, its inner lambdas' too,
+    /// dynamic dialect (`eval_primitive`). It is reused while LIST is still
+    /// the text it was compiled from (`lambda_unchanged`) and no function cell
+    /// has changed since (`world_version`, which every `defun`, `defmacro`,
+    /// `defalias` and `fset` advances): its macros, its inner lambdas' too,
     /// expand once per definition, as GNU expands a closure's, not on every
     /// call as GNU's interpreter does with a list (ledger/divergences
     /// VM2-LAMBDA-LIST-EXPAND). In that dialect every binding is dynamic,
@@ -265,7 +259,7 @@ impl Vm {
         }
         Ok(closure)
     }
-    /// Whether LIST is still as SNAPSHOT (`lambda_snapshot') recorded it:
+    /// Whether LIST is still as SNAPSHOT (`lambda_snapshot`) recorded it:
     /// the same walk, compared object by object as it goes.
     fn lambda_unchanged(&self, list: Value, snapshot: &[LambdaNode]) -> bool {
         let mut recorded = snapshot.iter();
@@ -276,10 +270,11 @@ impl Vm {
             }
             let same = match value.tag() {
                 3 => match (self.cons_pair(value), recorded.next()) {
-                    (Ok((car, cdr)), Some(LambdaNode::Cons(node, was_car, was_cdr))) => {
+                    (Ok((car, cdr)), Some(LambdaNode::Cons(node, head, tail)))
+                        if (*node, *head, *tail) == (value, car, cdr) => {
                         pending.push(cdr);
                         pending.push(car);
-                        (*node, *was_car, *was_cdr) == (value, car, cdr)
+                        true
                     }
                     _ => false,
                 },
@@ -306,7 +301,7 @@ impl Vm {
     }
     /// LIST's mutable objects as they are now, depth first: what a later
     /// call compares to decide the list is unchanged. None past
-    /// `LAMBDA_WALK_LIMIT' objects, which a circular list reaches.
+    /// `LAMBDA_WALK_LIMIT` objects, which a circular list reaches.
     fn lambda_snapshot(&self, list: Value) -> Option<Vec<LambdaNode>> {
         let mut nodes = Vec::new();
         let mut pending = vec![list];
@@ -340,7 +335,7 @@ impl Vm {
         Some(nodes)
     }
     /// Code for FORM, a datum evaluated again and again (a mode-line
-    /// `:eval' form): compiled once and cached by its structure while its
+    /// `:eval` form): compiled once and cached by its structure while its
     /// guard holds. GNU evaluates the same object each time, so its
     /// constants are shared across evaluations as GNU's are. A datum
     /// holding an uninterned symbol or an object with no spelling has no
@@ -499,7 +494,7 @@ impl Vm {
     /// none. Nothing holds collection at a form's top level, so the form is
     /// read from its root again after anything that may run Lisp, and its
     /// arguments go to the expander as the reader made them, as GNU's
-    /// `macroexpand' passes them. SOURCE when the form is the reader's datum
+    /// `macroexpand` passes them. SOURCE when the form is the reader's datum
     /// as read: only the backquote's template needs its spelling.
     pub(super) fn expand_rooted(&mut self, frame: &crate::gc::RootFrame, i: usize, source: bool) -> Result<bool> {
         let Ok((head, _)) = self.cons_pair(self.rooted(frame, i)) else {
@@ -584,10 +579,10 @@ impl Vm {
             // The load's forms hand back what leaves them, as a nested
             // load's do (`nested_then`): a quit taken inside one included.
             self.mutator.propagated_escape = None;
-            self.loader.propagate += 1;
+            self.loader.active.propagate += 1;
             // REENTRY(autoload_do_load, clean): the caller's form is a form or rooted; the macro is looked up again after the load
             let loaded = self.autoload_do_load(fundef, symbol, macro_only);
-            self.loader.propagate -= 1;
+            self.loader.active.propagate -= 1;
             if let Err(error) = loaded {
                 // A quit from C-g still unwinds: its escape stays, as an
                 // expander's does (`run_expander`), for the expansion's
@@ -646,7 +641,7 @@ impl Vm {
             _ => error,
         })
     }
-    /// A signal's condition and data as compilation reports it: `(NAME DATA...)'.
+    /// A signal's condition and data as compilation reports it: `(NAME DATA...)`.
     fn condition_text(&self, condition: Value, data: Value) -> String {
         let name = self.display(condition).unwrap_or_default();
         let data = self.display(data).unwrap_or_default();
@@ -695,7 +690,7 @@ impl Vm {
         if self.is_macro(slot) { return None; }
         if f == Value::TRUE { return self.names.get("t").copied(); }
         let ends = f.tag() != 7 || f == Value::NIL || f == Value::UNBOUND;
-        (!ends).then(|| f.payload() as usize - 1)
+        (!ends).then(|| f.payload() - 1)
     }
     /// Record an expansion through HEAD's cell, just resolved to END: every
     /// link of its alias chain and the macro at its end, as they are now.

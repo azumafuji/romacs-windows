@@ -34,12 +34,6 @@ use ttf_parser::colr::{
 };
 use ttf_parser::{Face, GlyphId, NormalizedCoordinate, OutlineBuilder, RgbaColor, Transform};
 
-/// Caps that keep a malformed paint graph from allocating an unbounded
-/// surface.  Real color glyphs stay far below them: a 128 px emoji rasterizes
-/// about 160 px across.
-pub(super) const MAX_SIDE: u32 = 1024;
-pub(super) const MAX_PIXELS: u64 = MAX_SIDE as u64 * MAX_SIDE as u64;
-
 /// Caps on one recorded graph.  ttf-parser bounds recursion depth and detects
 /// cycles, but a legal graph can still fan out exponentially through the one
 /// `LayerList`; a real glyph stays orders of magnitude below these.
@@ -51,7 +45,7 @@ const F2DOT14_STEP: f32 = 1.0 / 16384.0;
 
 /// Index into the recorded path arena.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct PathId(u32);
+struct PathId(usize);
 
 /// A shape in font units plus the graph transform that was current when the
 /// paint graph visited it.
@@ -166,7 +160,7 @@ fn paths_match(paths: &[Path], left: PathId, right: PathId) -> bool {
     if left == right {
         return true;
     }
-    let (Some(left), Some(right)) = (paths.get(left.0 as usize), paths.get(right.0 as usize))
+    let (Some(left), Some(right)) = (paths.get(left.0), paths.get(right.0))
     else {
         return false;
     };
@@ -248,10 +242,10 @@ impl<'a> GraphRecorder<'a> {
         if self.paths.len() >= MAX_PATHS {
             self.malformed = true;
             // A dangling id: nothing resolves it, and the graph is dropped.
-            return PathId(u32::MAX);
+            return PathId(usize::MAX);
         }
         self.paths.push(path);
-        PathId(self.paths.len() as u32 - 1)
+        PathId(self.paths.len() - 1)
     }
 
     /// Record one step, or give up on the whole graph once the cap is hit.
@@ -298,7 +292,7 @@ impl<'a> GraphRecorder<'a> {
             // calls this ill-formed and requires painting nothing.
             return None;
         }
-        let color_line = self.build_color_line(
+        let color_line = ColorLine::from_stops(
             gradient.stops(self.palette, self.variation_coords),
             gradient.extend,
         )?;
@@ -317,8 +311,9 @@ impl<'a> GraphRecorder<'a> {
     }
 
     fn record_radial_gradient(&self, gradient: &RadialGradient<'_>) -> Option<PaintRecord> {
-        let concentric = gradient.x0 == gradient.x1 && gradient.y0 == gradient.y1;
-        if concentric && gradient.r0 == gradient.r1 {
+        let start = (Point::from_xy(gradient.x0, gradient.y0), gradient.r0);
+        let end = (Point::from_xy(gradient.x1, gradient.y1), gradient.r1);
+        if start == end {
             // Spec: identical circles paint nothing.
             return None;
         }
@@ -333,7 +328,7 @@ impl<'a> GraphRecorder<'a> {
             );
             return None;
         }
-        let color_line = self.build_color_line(
+        let color_line = ColorLine::from_stops(
             gradient.stops(self.palette, self.variation_coords),
             gradient.extend,
         )?;
@@ -356,14 +351,14 @@ impl<'a> GraphRecorder<'a> {
     }
 
     fn record_sweep_gradient(&self, gradient: &SweepGradient<'_>) -> Option<PaintRecord> {
-        if gradient.start_angle == gradient.end_angle
+        if gradient.start_angle.eq(&gradient.end_angle)
             && !matches!(gradient.extend, GradientExtend::Pad)
         {
             // Spec: a repeating color line around one angle paints
             // nothing.
             return None;
         }
-        let color_line = self.build_color_line(
+        let color_line = ColorLine::from_stops(
             gradient.stops(self.palette, self.variation_coords),
             // The arc itself is the domain: the color line is sampled
             // along it and never tiles, so the unit-domain form is
@@ -412,18 +407,20 @@ impl<'a> GraphRecorder<'a> {
         }
         Some(PaintRecord::Sweep {
             center: Point::from_xy(gradient.center_x, gradient.center_y),
-            stops: sanitize_unit_stops(folded),
+            stops: sanitize_unit_stops(&folded),
         })
     }
 
+}
+
+impl ColorLine {
     /// Sanitize a color line into the shader's unit domain.
     ///
     /// Stop offsets are `F2DOT14` and may lie outside `[0, 1)`.  Under pad the
     /// color function extrapolates constantly, so re-sampling at the domain
     /// boundary is exact; under repeat/reflect the color line's defined
     /// interval is one period, which the caller's geometry must be scaled to.
-    fn build_color_line(
-        &self,
+    fn from_stops(
         stops: impl Iterator<Item = ColorStop>,
         extend: GradientExtend,
     ) -> Option<ColorLine> {
@@ -437,7 +434,7 @@ impl<'a> GraphRecorder<'a> {
         stops.sort_by(|left, right| left.0.total_cmp(&right.0));
         let first = stops[0].0;
         let last = stops[stops.len() - 1].0;
-        if stops.len() == 1 || first == last {
+        if stops.len() == 1 || first.eq(&last) {
             if !matches!(extend, GradientExtend::Pad) {
                 // Spec: repeat/reflect around a single offset is ill-formed.
                 return None;
@@ -507,7 +504,7 @@ fn resample_to_unit_domain(stops: &[(f32, RgbaColor)]) -> Vec<(f32, RgbaColor)> 
     } else if last > 1.0 {
         domain.push((1.0, sample_color_line(stops, 1.0)));
     }
-    sanitize_unit_stops(domain)
+    sanitize_unit_stops(&domain)
 }
 
 /// Evaluate a sorted, piecewise-linear color line, constant outside its stops.
@@ -531,7 +528,7 @@ fn sample_color_line(stops: &[(f32, RgbaColor)], position: f32) -> RgbaColor {
 }
 
 fn mix_color(from: RgbaColor, to: RgbaColor, t: f32) -> RgbaColor {
-    let blend = |a: u8, b: u8| ((f32::from(a) + (f32::from(b) - f32::from(a)) * t).round()) as u8;
+    let blend = |a: u8, b: u8| romacs_display_protocol::Color::round_byte(f32::from(a) + (f32::from(b) - f32::from(a)) * t);
     RgbaColor {
         red: blend(from.red, to.red),
         green: blend(from.green, to.green),
@@ -546,7 +543,7 @@ fn mix_color(from: RgbaColor, to: RgbaColor, t: f32) -> RgbaColor {
 /// below the offset, the last at and above it.  tiny-skia cannot draw two
 /// stops at one position, so the later color moves by one `F2DOT14` step,
 /// which is invisible at any raster size while still ordering the pair.
-fn sanitize_unit_stops(stops: Vec<(f32, RgbaColor)>) -> Vec<(f32, RgbaColor)> {
+fn sanitize_unit_stops(stops: &[(f32, RgbaColor)]) -> Vec<(f32, RgbaColor)> {
     const STEP: f32 = F2DOT14_STEP;
     let mut out: Vec<(f32, RgbaColor)> = Vec::with_capacity(stops.len());
     let mut index = 0;

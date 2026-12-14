@@ -48,12 +48,12 @@ fn region_extract_function_is_special() {
     ]);
 }
 
-/// casefiddle.c casify_pnc_region walks the bounds with FOR_EACH_TAIL: each
+/// casefiddle.c `casify_pnc_region` walks the bounds with `FOR_EACH_TAIL`: each
 /// bound is cased in turn, a bound that is not a cons or a dotted end
 /// signals once the bounds before it are cased, and a circular list signals
 /// `circular-list` rather than casing forever (casefiddle-tests.el's
 /// casefiddle-invalid-region-extract-function). A cycle behind a prefix
-/// (A B C B ...) is found where FOR_EACH_TAIL finds it: with the tail C,
+/// (A B C B ...) is found where `FOR_EACH_TAIL` finds it: with the tail C,
 /// after as many casings.
 #[test]
 fn noncontiguous_casing_walks_the_bounds() {

@@ -1,6 +1,8 @@
 //! `--world-reset`: the store's failure records forgotten, or with `=all`
 //! the store itself, before any display is needed.
 
+use std::os::unix::fs::PermissionsExt;
+
 /// A store in a private cache, with a world's files, a failure record and
 /// a manifest of what another world's build could not capture, and a file
 /// no world owns.
@@ -11,7 +13,6 @@ fn store(name: &str) -> (std::path::PathBuf, std::path::PathBuf) {
     let store = home.join("cache/romacs/worlds");
     std::fs::create_dir_all(store.join("ids")).unwrap();
     // As Romacs makes a store: private, and marked.
-    use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(&store, std::fs::Permissions::from_mode(0o700)).unwrap();
     std::fs::write(store.join(".romacs-world-store"), "romacs-world-store 1\n").unwrap();
     let (kept, uncaptured) = ("a".repeat(64), "b".repeat(64));

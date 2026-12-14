@@ -12,7 +12,7 @@
 //!   cross a `c`, so each character is the first one after the previous.
 //! - `orderless-initialism`, `(group \<c1) .* (group \<c2) ...`, and
 //!   `orderless-prefixes`, `(group \bP1) .* (group \bP2) ...`: the first
-//!   group at the leftmost start that can complete, and, `.*' being greedy,
+//!   group at the leftmost start that can complete, and, `.*` being greedy,
 //!   every later group at the last place the rest still fits, all on the
 //!   first group's line.
 
@@ -37,7 +37,7 @@ pub(crate) struct Component {
 
 impl Component {
     /// STYLE over PIECES, or None where the regexp answers differently
-    /// from these rules: a newline in a piece, which a `.*' gap cannot
+    /// from these rules: a newline in a piece, which a `.*` gap cannot
     /// reach past, or no piece at all.
     pub(crate) fn new(style: Style, pieces: Vec<Vec<u32>>) -> Option<Self> {
         let gapped = matches!(style, Style::Initialism | Style::Prefixes);

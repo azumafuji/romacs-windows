@@ -6,6 +6,7 @@
 //! `romacs-renderer-wgpu` (+ protocol, fixtures): no evaluator.
 //! A missing GPU adapter FAILS the test rather than skipping it.
 
+use romacs_display_protocol::{Px, px};
 use romacs_display_protocol::frame_glyphs::{FrameGlyphBuffer, GlyphRowRole};
 use romacs_display_protocol::types::{Color, DisplayWindowId, FaceId};
 use romacs_display_protocol::{
@@ -33,7 +34,7 @@ fn fixtures() {
     ] {
         assert!(
             romacs_font::register_font_file(path),
-            "Fontconfig refused fixture {path:?}"
+            "Fontconfig refused fixture {}", path.display()
         );
     }
 }
@@ -142,12 +143,12 @@ fn owner_rules() -> Fontset {
 }
 
 /// RULES as the default fontset of a frame whose own fontset is GNU's
-/// fontset_from_font: any font of the face's registry as its fallback.
+/// `fontset_from_font`: any font of the face's registry as its fallback.
 fn publish_rules(resolver: &mut FontResolver, rules: Fontset, revision: u64) {
     let mut frame = Fontset::new("startup");
     let def = FontDef { registry: Some("iso10646-1".into()), ..FontDef::default() };
     frame.add(FontsetTarget::Fallback, Some(std::sync::Arc::new(def)), FontsetMode::Overwrite);
-    resolver.set_fontsets(std::sync::Arc::new(FontsetState::new(rules.into(), frame.into(), Default::default(), 0, revision)));
+    resolver.set_fontsets(std::sync::Arc::new(FontsetState::new(rules.into(), frame.into(), std::sync::Arc::default(), 0, revision)));
 }
 
 struct Scene {
@@ -159,7 +160,7 @@ struct Scene {
 /// Lay LINES out on fixed rows, each `(face, clusters)`; all ink is the
 /// face's foreground. Advances come from the published font answers.
 fn scene(resolver: &mut FontResolver, lines: &[Vec<&str>]) -> Scene {
-    let mut frame = FrameGlyphBuffer::with_size(W as f32, H as f32);
+    let mut frame = FrameGlyphBuffer::with_size(px::of(W), px::of(H));
     frame.background = Color::BLACK;
     let face = FaceId::new(1);
     let mut frame_b = romacs_display_protocol::FrameGlyphBuilder::new(&mut frame);
@@ -197,7 +198,7 @@ fn scene(resolver: &mut FontResolver, lines: &[Vec<&str>]) -> Scene {
         .expect("the fixture is a monospace font");
     let mut bands = Vec::new();
     for (row, clusters) in lines.iter().enumerate() {
-        let y = row as f32 * line_height;
+        let y = px::count(row) * line_height;
         let mut x = 0.0;
         for cluster in clusters {
             let mut chars = cluster.chars();
@@ -220,7 +221,7 @@ fn scene(resolver: &mut FontResolver, lines: &[Vec<&str>]) -> Scene {
             }
             x += advance;
         }
-        bands.push((y as u32, (y + line_height) as u32));
+        bands.push((px::extent(y), px::extent(y + line_height)));
     }
     Scene { frame, bands }
 }
@@ -289,7 +290,7 @@ fn read_back(renderer: &WgpuRenderer, target: &wgpu::Texture) -> Vec<u8> {
     });
     let mut encoder = renderer
         .device()
-        .create_command_encoder(&Default::default());
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
     encoder.copy_texture_to_buffer(
         wgpu::TexelCopyTextureInfo {
             texture: target,
@@ -470,29 +471,29 @@ fn a_family_that_is_not_installed_falls_back_as_gnu_does() {
     // pinned-fonts.el.
     fixtures();
     assert_gnu_family_and_width(
-        FontRequest::new("No Such Family F0a", PX),
+        &FontRequest::new("No Such Family F0a", PX),
         "Liberation Sans",
         71.0,
     );
 }
 
-fn assert_gnu_family_and_width(request: FontRequest, family: &str, greek_width: f32) {
+fn assert_gnu_family_and_width(request: &FontRequest, family: &str, greek_width: f32) {
     let mut resolver = FontResolver::new().expect("Fontconfig");
     let font = resolver
-        .resolve_primary(&request)
+        .resolve_primary(request)
         .expect("GNU resolves the requested family or its substitute");
     assert_eq!(font.family, family, "{request:?}");
     let mut width = 0.0;
     for ch in "Καλημέρα Жж A".chars() {
         let found = resolver
-            .resolve_char(&request, ch)
+            .resolve_char(request, ch)
             .expect("resolved");
         assert_eq!(found.font.family, family, "{request:?} {ch}");
         if "Καλημέρα".contains(ch) {
             width += found.glyph.advance_px;
         }
     }
-    assert_eq!(width, greek_width, "{request:?}: Greek pixel width");
+    assert_eq!(Px(width), Px(greek_width), "{request:?}: Greek pixel width");
 }
 
 #[test]

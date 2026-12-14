@@ -9,7 +9,7 @@ pub(super) fn snapshot() -> Vec<Vec<u8>> {
     }).collect()
 }
 
-/// callproc.c init_callproc_1: decode_env_path ("PATH", default_PATH, false).
+/// callproc.c `init_callproc_1`: `decode_env_path ("PATH", default_PATH, false)`.
 /// An unset or empty PATH uses the Linux default; an empty component is ".".
 /// GNU appends its own libexec helper directory; Romacs installs none.
 fn exec_path(path: Option<&[u8]>) -> Vec<Vec<u8>> {
@@ -32,7 +32,7 @@ impl Vm {
     pub(super) fn initialize_environment_slot(&mut self, name: &str) {
         if !matches!(name, "process-environment" | "initial-environment" | "exec-path") { return; }
         let Some(entries) = self.environment_snapshot.take() else { return; };
-        let path = entries.iter().rev().find_map(|entry| entry.strip_prefix(b"PATH=")).map(<[u8]>::to_vec);
+        let directories = exec_path(entries.iter().rev().find_map(|entry| entry.strip_prefix(b"PATH=")));
         let values = entries.into_iter().rev().map(|bytes| {
             let multibyte = multibyte(&bytes);
             self.make_lisp_string(bytes, multibyte)
@@ -41,7 +41,7 @@ impl Vm {
         let initial = self.list_value(&values);
         self.declare_special_raw("process-environment", process);
         self.declare_special_raw("initial-environment", initial);
-        let directories = exec_path(path.as_deref()).into_iter().map(|bytes| {
+        let directories = directories.into_iter().map(|bytes| {
             let multibyte = multibyte(&bytes);
             self.make_lisp_string(bytes, multibyte)
         }).collect::<Vec<_>>();
@@ -50,12 +50,12 @@ impl Vm {
     }
 }
 
-/// GNU's emacs_wd, as glibc's get_current_dir_name gives it at startup:
+/// GNU's `emacs_wd`, as glibc's `get_current_dir_name` gives it at startup:
 /// PWD when it names the same file as ".", so a directory reached through a
 /// symlink keeps its spelling, else getcwd. Captured once, by the first
 /// `Vm::new` as the host starts; Romacs never changes the process working
 /// directory. None when it cannot be determined, or names an unreachable
-/// directory (a leading `(', emacs_get_current_dir_name).
+/// directory (a leading `(`, `emacs_get_current_dir_name`).
 pub(crate) fn startup_directory() -> Option<&'static [u8]> {
     use std::os::unix::ffi::OsStrExt;
     static DIRECTORY: std::sync::OnceLock<Option<Vec<u8>>> = std::sync::OnceLock::new();

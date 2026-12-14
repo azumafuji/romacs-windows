@@ -1,6 +1,6 @@
 //! The loads under way, for a caller that reports where an error came
 //! from (lisp/session/romacs-init-load.el, the user's init).
-use super::*;
+use super::Value;
 
 // Each load under way, in entry order across turns: (FILE LINE ORDINAL BYTE), the
 // top-level form of FILE being evaluated now, its line, its ordinal among

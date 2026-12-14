@@ -23,12 +23,13 @@ mod storage;
 use super::{Let, Result, Value, VariableRedirect, Vm, data};
 use builtins::Predicate;
 pub(crate) use builtins::{C_VARIABLES, Init, Kind, StreamClass};
-use per_buffer::{ALWAYS_LOCAL, RESET_PLACES};
+use per_buffer::RESET_PLACES;
 pub(crate) use per_buffer::{LIFECYCLE_PLACES, UNDO_LIST_PLACE, always_local_indices, always_local_names};
 pub(crate) use specials::{C_SPECIALS, NOT_SPECIAL};
 use storage::NEXT_CALL;
 pub(crate) use storage::stream_class;
 use crate::local_vars::LocalVars;
+use crate::numbers::bignum_ops::NumRef;
 use crate::prim::Fault;
 use crate::world::Access;
 
@@ -61,8 +62,8 @@ pub(crate) struct Forwarded {
     bools: Vec<bool>,
     ints: Vec<i64>,
     pub(super) eval_limit_index: usize,
-    /// `gc-cons-threshold' and `gc-cons-percentage', read by the collector's
-    /// pacing (`Vm::collection_due').
+    /// `gc-cons-threshold` and `gc-cons-percentage`, read by the collector's
+    /// pacing (`Vm::collection_due`).
     gc_cons: (usize, usize),
     /// `gcs-done' and `gc-elapsed', which each collection updates.
     gc_done: (usize, usize),
@@ -71,10 +72,10 @@ pub(crate) struct Forwarded {
     /// Table index behind each Obj / Buffer payload, for lazy initial values.
     object_vars: Vec<usize>,
     buffer_vars: Vec<usize>,
-    /// `max-lisp-eval-depth''s symbol slot once a buffer may bind it
+    /// `max-lisp-eval-depth`'s symbol slot once a buffer may bind it
     /// locally, else `usize::MAX` (`Vm::eval_limit_local`).
     pub(super) eval_limit_symbol: usize,
-    /// Effective global `max-lisp-eval-depth' while it is `>= 100` and not
+    /// Effective global `max-lisp-eval-depth` while it is `>= 100` and not
     /// buffer-local, else `0`, so the call fast path tests depth in one compare.
     pub(super) eval_limit_fast: u64,
     /// Advanced by every collection, which may move buffers: what a cache
@@ -128,16 +129,16 @@ pub(crate) fn fault_text(fault: Fault) -> String {
     }
 }
 const WRONG_TYPE: &str = "forwarded variable wrong-type-argument ";
-/// data.c wrong_choice and wrong_range: `(error MESSAGE VALUE)'.
+/// data.c `wrong_choice` and `wrong_range`: `(error MESSAGE VALUE)`.
 const WRONG_VALUE: &str = "forwarded variable error ";
 const UNBINDABLE: &str = "Built-in variable may not be unbound : ";
 /// `error` with the rest as its message and no datum.
 const PLAIN_ERROR: &str = "forwarded variable plain error ";
 
 impl Vm {
-    /// GNU `garbage_collect`'s end (alloc.c:6004): one more `gcs-done';
-    /// while `gc-elapsed' holds a float (or its initial one, not yet
-    /// read), ELAPSED_NS more in the total it reads next time.
+    /// GNU `garbage_collect`'s end (alloc.c:6004): one more `gcs-done`;
+    /// while `gc-elapsed` holds a float (or its initial one, not yet
+    /// read), `ELAPSED_NS` more in the total it reads next time.
     pub(super) fn count_collection(&mut self, elapsed_ns: u64) {
         let (done, elapsed) = self.forwarded.gc_done;
         self.forwarded.ints[done] = self.forwarded.ints[done].saturating_add(1);
@@ -148,16 +149,15 @@ impl Vm {
             self.forwarded.objects[elapsed] = Value::UNBOUND;
         }
     }
-    /// GNU `init_alloc', at each process's start: no collection done yet.
+    /// GNU `init_alloc`, at each process's start: no collection done yet.
     pub(crate) fn reset_collection_counters(&mut self) {
-        self.gc.stats.elapsed_ns = 0;
-        self.gc.collection_log = Default::default();
+        self.gc.reset_counters();
         let (done, elapsed) = self.forwarded.gc_done;
         self.forwarded.ints[done] = 0;
         self.forwarded.objects[elapsed] = Value::UNBOUND;
     }
-    /// The interned slot of the per-buffer built-in (DEFVAR_PER_BUFFER) at
-    /// forwarded index I, the place a `Fwd::Buffer' names, once its symbol
+    /// The interned slot of the per-buffer built-in (`DEFVAR_PER_BUFFER`) at
+    /// forwarded index I, the place a `Fwd::Buffer` names, once its symbol
     /// exists.
     pub(crate) fn per_buffer_slot(&self, i: usize) -> Option<usize> {
         self.names.get(C_VARIABLES[self.forwarded.buffer_vars[i]].name).copied()
@@ -169,32 +169,30 @@ impl Vm {
     pub(super) fn forwarding(&mut self, slot: usize) -> Option<Fwd> {
         let fwd = self.access_forwarding(slot)?;
         if !matches!(fwd, Fwd::Tracked(_)) { return Some(fwd); }
-        match self.tracked_forwarding(slot) {
-            Some(kept) => Some(kept),
+        match self.kept_redirect(slot) {
+            Some(VariableRedirect::Forwarded(kept)) => Some(kept),
             // A tracked buffer-local variable is no built-in.
-            None if matches!(self.kept_redirect(slot), Some(VariableRedirect::Localized | VariableRedirect::LocalizedForwarded(_))) => None,
-            None => Some(fwd),
+            Some(VariableRedirect::Localized | VariableRedirect::LocalizedForwarded(_)) => None,
+            _ => Some(fwd),
         }
     }
     /// [`Vm::forwarding`] as the access paths dispatch on it: every tracked
     /// variable is `Fwd::Tracked`.
     pub(super) fn access_forwarding(&mut self, slot: usize) -> Option<Fwd> {
-        self.resolve_redirect(slot);
-        match self.variable_redirects.get(slot).copied().flatten() {
+        let redirect = self.variable_redirects.get(slot).copied().flatten()
+            .or_else(|| self.initial_redirect(slot));
+        match redirect {
             Some(VariableRedirect::Forwarded(fwd)) => Some(fwd),
             _ => None,
         }
     }
-    /// Initialise interned SLOT's lazy redirect.
-    #[inline(always)]
-    fn resolve_redirect(&mut self, slot: usize) {
-        if self.variable_redirects.get(slot).copied().flatten().is_none()
-            && self.in_initial_obarray(slot)
-            && let Some(name) = self.symbol_names.get(slot)
-        {
-            let name = name.clone();
-            self.initialize_variable_redirect(&name, slot);
-        }
+    /// Only an interned symbol can acquire its name's built-in redirect.
+    #[cold]
+    fn initial_redirect(&mut self, slot: usize) -> Option<VariableRedirect> {
+        if !self.in_initial_obarray(slot) { return None; }
+        let name = self.symbol_names.get(slot)?.clone();
+        self.initialize_variable_redirect(&name, slot);
+        self.variable_redirects[slot]
     }
     /// [`Vm::forwarding`] without caching, for `&self` readers.
     pub(super) fn forwarding_ref(&self, slot: usize) -> Option<Fwd> {
@@ -218,7 +216,7 @@ impl Vm {
         }
     }
     /// VALUE as a buffer-local binding of FWD's variable holds it, as
-    /// store_symval_forwarding stores it: a Boolean's t or nil, an
+    /// `store_symval_forwarding` stores it: a Boolean's t or nil, an
     /// integer only, any other object as it is.
     pub(super) fn localized_value(fwd: Fwd, value: Value) -> std::result::Result<Value, Fault> {
         match fwd {
@@ -250,12 +248,8 @@ impl Vm {
             _ => None,
         }
     }
-    /// GNU `PER_BUFFER_VALUE_P (buf, idx)`.
-    pub(super) fn per_buffer_always_local(&self, i: u16) -> bool {
-        ALWAYS_LOCAL[i as usize]
-    }
     pub(super) fn clear_forwarded_local(&mut self, buffer: usize, i: u16) {
-        if !self.per_buffer_always_local(i) {
+        if !PerBuffer::always_local(i) {
             self.per_buffer_mut(buffer).expect("buffer").clear_local(i);
         }
     }
@@ -280,12 +274,12 @@ impl Vm {
     fn forwarded_buffer_value_placed(&mut self, buffer: usize, i: u16) -> Value {
         // Not local in BUFFER, which is the one to read, and never filled in
         // place: the default, without finding the buffer again.
-        if i != UNDO_LIST_PLACE && !self.per_buffer_always_local(i) && self.per_buffer(buffer).is_some() {
+        if i != UNDO_LIST_PLACE && !PerBuffer::always_local(i) && self.per_buffer(buffer).is_some() {
             return self.per_buffer_default(i);
         }
         let buffer = self.per_buffer_owner(buffer, i);
         if let Some(value) = self.per_buffer(buffer).and_then(|p| p.get(i)) { return value; }
-        if self.per_buffer_always_local(i) {
+        if PerBuffer::always_local(i) {
             let value = self.per_buffer_initial(i);
             self.per_buffer_mut(buffer).expect("buffer").set(i, value);
             value
@@ -303,7 +297,7 @@ impl Vm {
         }
         self.per_buffer_mut(buffer).expect("buffer").reset_visit();
     }
-    /// BVAR (BUFFER, undo_list), and bset_undo_list.
+    /// BVAR (BUFFER, `undo_list`), and `bset_undo_list`.
     pub(crate) fn undo_list_of(&mut self, buffer: usize) -> Value {
         self.forwarded_buffer_value(buffer, UNDO_LIST_PLACE)
     }
@@ -331,7 +325,7 @@ impl Vm {
     }
     /// The buffer whose slot I buffer BUFFER reads and writes: its own,
     /// but an indirect buffer's undo list is its base's, as GNU's
-    /// set_buffer_internal_2 hands the one list between them (Bug#18180).
+    /// `set_buffer_internal_2` hands the one list between them (Bug#18180).
     fn per_buffer_owner(&self, buffer: usize, i: u16) -> usize {
         if i != UNDO_LIST_PLACE {
             return buffer;
@@ -342,8 +336,8 @@ impl Vm {
         }
     }
     /// The directory a new buffer starts with: the current buffer's
-    /// (reset_buffer), or before any buffer exists (nil current, the
-    /// `*scratch*' not yet made) the startup directory.
+    /// (`reset_buffer`), or before any buffer exists (nil current, the
+    /// `*scratch*` not yet made) the startup directory.
     pub(crate) fn inherited_directory(&mut self) -> Value {
         let Some(Fwd::Buffer(i)) = Forwarded::lookup("default-directory") else { unreachable!("declared") };
         let current = self.buffer_cell();
@@ -354,20 +348,20 @@ impl Vm {
         }
         self.startup_directory_value()
     }
-    /// bset_directory (BUFFER, DIRECTORY).
+    /// `bset_directory` (BUFFER, DIRECTORY).
     pub(crate) fn set_directory_of(&mut self, buffer: usize, directory: Value) {
         let i = LIFECYCLE_PLACES[0];
         if let Some(locals) = self.per_buffer_mut(buffer) { locals.set(i, directory); }
     }
     pub(super) fn per_buffer_local_p(&self, buffer: usize, i: u16) -> bool {
-        self.per_buffer_always_local(i) || self.per_buffer(buffer).and_then(|p| p.get(i)).is_some()
+        PerBuffer::always_local(i) || self.per_buffer(buffer).and_then(|p| p.get(i)).is_some()
     }
     fn current_buffer_object(&mut self) -> std::result::Result<usize, Fault> {
         self.buffer_index().map_err(Fault::Error)
     }
     /// Snapshot live visits without changing current-buffer or dynamic bindings.
     /// Callers are leaf primitives: no collection occurs while Values are held.
-    /// Each visit's `buffer-file-name' as host bytes (ENCODE_FILE), its
+    /// Each visit's `buffer-file-name` as host bytes (`ENCODE_FILE`), its
     /// identity and its saved truename.
     pub(crate) fn file_visits(&self) -> Vec<FileVisit> {
         // In the buffer list's order, as get-file-buffer walks Vbuffer_alist.
@@ -395,7 +389,7 @@ impl Vm {
         locals.truename.clone()
     }
     /// The visit whose saved truename is TRUENAME, compared in place:
-    /// filelock.c get_truename_buffer. The current buffer is tried first,
+    /// filelock.c `get_truename_buffer`. The current buffer is tried first,
     /// as a lock is nearly always its own visit's, so locking N buffers
     /// does not walk the buffer list N times; only when two buffers visit
     /// one truename can the answer differ from GNU's first in list order.
@@ -458,7 +452,7 @@ impl Vm {
             Fwd::Tracked(slot) => return self.tracked(slot as usize, Access::Read, |vm| vm.variable_value(slot as usize)),
         })
     }
-    /// GNU `default_value`, SYMBOL_FORWARDED arm: a per-buffer variable's
+    /// GNU `default_value`, `SYMBOL_FORWARDED` arm: a per-buffer variable's
     /// default, otherwise the current value.
     pub(super) fn forwarded_default(&mut self, fwd: Fwd) -> Result<Value> {
         match fwd {
@@ -467,18 +461,18 @@ impl Vm {
             _ => self.forwarded_value(fwd),
         }
     }
-    /// data.c check_fwd_predicate's FWDPRED_Qfraction: VALUE is a number
-    /// in 0.0..=1.0, else wrong_range's error.
-    fn check_fraction(&mut self, value: Value) -> std::result::Result<(), Fault> {
-        let number = match (value.integer_value(), self.object_if(value)) {
-            (Some(n), _) => n as f64,
-            (None, Some(data::Object::Float(f))) => *f,
+    /// data.c `check_fwd_predicate`'s `FWDPRED_Qfraction`: VALUE is a number
+    /// in 0.0..=1.0, else `wrong_range`'s error.
+    fn check_fraction(&self, value: Value) -> std::result::Result<(), Fault> {
+        let valid = match self.numeric_ref(value) {
+            Some(NumRef::Fix(n)) => (0..=1).contains(&n),
+            Some(NumRef::Float(f)) => (0.0..=1.0).contains(&f),
             _ => return Err(Fault::Wrong("numberp", value)),
         };
-        if (0.0..=1.0).contains(&number) { return Ok(()); }
+        if valid { return Ok(()); }
         Err(Fault::Error(format!("{WRONG_VALUE}Value should be from 0.0 to 1.0")))
     }
-    /// data.c check_choice: VALUE is one of CHOICE, else wrong_choice's
+    /// data.c `check_choice`: VALUE is one of CHOICE, else `wrong_choice`'s
     /// "One of A, B or C should be specified".
     fn check_choice(&mut self, choice: &[&str], value: Value) -> std::result::Result<(), Fault> {
         if choice.iter().any(|&name| self.intern(name) == value) { return Ok(()); }
@@ -538,18 +532,19 @@ impl Vm {
         Ok(())
     }
     /// GNU `let_shadows_buffer_binding_p`: a `let` of SLOT's default made
-    /// while BUFFER was current is in effect.
-    fn let_shadows_buffer_binding(&self, slot: usize, buffer: Value) -> bool {
+    /// in the current buffer is in effect.
+    fn let_shadows_buffer_binding(&self, slot: usize) -> bool {
+        let buffer = self.buffer_cell();
         // HOST(dynamic:saved): reads the bound variable, owner or flag, not the saved value
         self.mutator.dynamic.iter().any(|&(bound, _, owner, kind)| bound == slot && kind == Let::Default && owner == buffer)
     }
     /// GNU `set_internal` (data.c:1806): setting per-buffer variable I with
-    /// no local value in BUFFER, within a `let' of its default made there,
-    /// sets the default through set_default_internal.
+    /// no local value in BUFFER, within a `let` of its default made there,
+    /// sets the default through `set_default_internal`.
     pub(super) fn sets_shadowed_default(&self, slot: usize, i: u16, buffer: usize) -> bool {
-        !self.per_buffer_local_p(buffer, i) && self.let_shadows_buffer_binding(slot, self.buffer_cell())
+        !self.per_buffer_local_p(buffer, i) && self.let_shadows_buffer_binding(slot)
     }
-    /// GNU `set_internal`, SYMBOL_FORWARDED arm (data.c:1791-1818).
+    /// GNU `set_internal`, `SYMBOL_FORWARDED` arm (data.c:1791-1818).
     pub(super) fn set_forwarded(&mut self, slot: usize, fwd: Fwd, value: Value, flag: SetFlag) -> std::result::Result<(), Fault> {
         if let Fwd::Tracked(cell) = fwd {
             return self.tracked(cell as usize, Access::Write, |vm| vm.assign_variable(slot, value)).map_err(Fault::Error);
@@ -561,7 +556,7 @@ impl Vm {
         if let Fwd::Buffer(i) = fwd {
             buffer = self.current_buffer_object()?;
             if flag == SetFlag::Set && !self.per_buffer_local_p(buffer, i) {
-                if self.sets_shadowed_default(slot, i, buffer) {
+                if self.let_shadows_buffer_binding(slot) {
                     self.set_forwarded_default(slot, fwd, value, flag)?;
                 } else {
                     // SET_PER_BUFFER_VALUE_P before the predicate check, as
@@ -573,7 +568,7 @@ impl Vm {
         }
         self.store_forwarded(fwd, value, buffer)
     }
-    /// GNU `set_default_internal`, SYMBOL_FORWARDED arm (data.c:2085-2124):
+    /// GNU `set_default_internal`, `SYMBOL_FORWARDED` arm (data.c:2085-2124):
     /// a per-buffer default is stored WITHOUT the predicate.
     pub(super) fn set_forwarded_default(&mut self, slot: usize, fwd: Fwd, value: Value, flag: SetFlag) -> std::result::Result<(), Fault> {
         self.check_boolean_default(slot, value).map_err(Fault::Error)?;
@@ -601,7 +596,7 @@ impl Vm {
     /// GNU `specbind` for a forwarded SLOT (the end of any alias chain): the
     /// binding it records, (SLOT OLD OWNER LET-DEFAULT). A per-buffer
     /// variable with no local value here, or a localized Boolean, binds its
-    /// default (SPECPDL_LET_DEFAULT).
+    /// default (`SPECPDL_LET_DEFAULT`).
     pub(super) fn forwarded_binding(&mut self, slot: usize, fwd: Fwd) -> std::result::Result<(usize, Value, Value, Let), Fault> {
         let old = self.forwarded_value(fwd).map_err(Fault::Error)?;
         // GNU's `let.where.kbd`: a stream cell's binding records its stream,
@@ -640,10 +635,10 @@ impl Vm {
         }
     }
     /// GNU `do_one_unbind` for a forwarded binding of SLOT. A default
-    /// binding, and a global variable's SPECPDL_LET, restore through
-    /// set_default_internal, which reports `set'; for a variable still
-    /// global it then calls set_internal, which reports `unlet'.
-    /// SPECPDL_LET_LOCAL reports `unlet' in OWNER and restores, only if
+    /// binding, and a global variable's `SPECPDL_LET`, restore through
+    /// `set_default_internal`, which reports `set`; for a variable still
+    /// global it then calls `set_internal`, which reports `unlet`.
+    /// `SPECPDL_LET_LOCAL` reports `unlet` in OWNER and restores, only if
     /// OWNER still has its local value. A watcher's signal leaves the value
     /// unrestored, as does a saved integer that set-default-toplevel-value
     /// replaced with a non-integer, which signals once the watchers ran.
@@ -685,12 +680,12 @@ impl Vm {
             Fwd::Buffer(i) if let_default => self.forwarded.defaults[i as usize] = old,
             Fwd::Buffer(i) => {
                 let owner = self.per_buffer_owner(local.expect("live owner"), i);
-                self.per_buffer_mut(owner).expect("live buffer").set(i, old)
+                self.per_buffer_mut(owner).expect("live buffer").set(i, old);
             }
         }
         Ok(())
     }
-    /// `unbind_forwarded's notifications, reading OLD and OWNER from FRAME
+    /// `unbind_forwarded`'s notifications, reading OLD and OWNER from FRAME
     /// before each.
     fn notify_unbind_forwarded(&mut self, slot: usize, fwd: Fwd, frame: &crate::gc::RootFrame, let_default: bool) -> Result<()> {
         // A stream cell reports what GNU reports for its class: KBOARD one
@@ -760,7 +755,7 @@ impl Vm {
 
 /// The stream a stream cell's binding recorded (`Vm::forwarded_binding`).
 fn owner_stream(vm: &Vm, owner: Value) -> Option<crate::command_loop::StreamId> {
-    owner.integer_value().and_then(|n| usize::try_from(n).ok()).and_then(|n| vm.streams().id(n))
+    owner.index_value().and_then(|n| vm.streams().id(n))
 }
 
 const LOST_STREAM: &str = "a stream cell's binding records a live stream";

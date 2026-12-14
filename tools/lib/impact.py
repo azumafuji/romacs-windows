@@ -142,7 +142,7 @@ PATH_GATED = {
         r'|crates/romacs-vm/src/(?:request_code|expand|variable_definitions|capture|sealed|closure_key)\.rs$'
         r'|lisp/emacs-lisp/(?:romacs-compile|macroexp|byte-run|bytecomp|cconv)\.el$)'),
     'romacs-vm-gui::compiled_lisp_install': re.compile(
-        r'^(?:crates/romacs-vm/src/compiled_lisp/|crates/romacs-vm/src/world/store\.rs$'
+        r'^(?:crates/romacs-vm/src/(?:compiled_lisp/|world/store(?:\.rs$|/))'
         r'|crates/romacs-vm-gui/src/(?:batch|main)\.rs$)'),
 }
 

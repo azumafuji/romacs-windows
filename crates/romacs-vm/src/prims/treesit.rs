@@ -1,11 +1,11 @@
 //! GNU treesit.c: tree-sitter parsers, nodes and queries
 //! (`prim/leaf/treesit.rs`). Parsing is lazy, at GNU's two forcing calls
-//! (`treesit-parser-root-node', `treesit-parser-changed-regions') and what
-//! reaches them; a parse's notifiers, `#pred?' and function predicates
+//! (`treesit-parser-root-node`, `treesit-parser-changed-regions`) and what
+//! reaches them; a parse's notifiers, `#pred?` and function predicates
 //! cross the traced T2 boundary. The Lisp half (lisp/vm/treesit.el) is
 //! installed with the VM's prelude, or else the first time a primitive
 //! needs it.
-use super::*;
+use super::{Fault, Kind, Leaf, Next, Step, Then, Value};
 use crate::prim::leaf::treesit::Next as TsNext;
 
 
@@ -19,8 +19,8 @@ fn with_half(cx: &mut Leaf<'_>, helper: &str, then: Then, saved: Vec<Value>) -> 
     Ok(Step::Call { f: cx.intern("eval"), args: vec![form, Value::TRUE], then, saved })
 }
 
-fn ts_step(next: TsNext, then: Then) -> Next {
-    Ok(match next {
+fn ts_step(next: Result<TsNext, Fault>, then: Then) -> Next {
+    Ok(match next? {
         TsNext::Done(value) => Step::Done(value),
         TsNext::Call { f, args, task } => Step::Call { f, args, then, saved: vec![task] },
     })
@@ -32,19 +32,22 @@ const AFTER_ROOT: i64 = 0;
 const AFTER_CHANGED: i64 = 1;
 const AFTER_CAPTURE: i64 = 2;
 
-fn after(saved: &[Value]) -> Then {
+fn after(cx: &mut Leaf<'_>, saved: &[Value]) -> Next {
     match saved[2].integer_value() {
-        Some(AFTER_ROOT) => root_after,
-        Some(AFTER_CHANGED) => changed_after,
-        _ => capture_after,
+        Some(AFTER_ROOT) => Ok(Step::Done(cx.ts_root(saved[0])?)),
+        Some(AFTER_CHANGED) => Ok(Step::Done(saved[1])),
+        _ => {
+            let root = cx.ts_root(saved[0])?;
+            ts_step(cx.ts_capture(root, saved[3], saved[4], saved[5], saved[6], saved[7]), capture_resume)
+        }
     }
 }
 
-/// treesit_ensure_parsed for PARSER, then AFTER with ARGS.
+/// `treesit_ensure_parsed` for PARSER, then AFTER with ARGS.
 fn forced(cx: &mut Leaf<'_>, parser: Value, kind: i64, args: &[Value]) -> Next {
     // A parse stops consistently: nothing is written before it ends.
     let ranges = cx.quittable(|cx| cx.ts_reparse(parser))?;
-    let mut saved = vec![parser, ranges.unwrap_or(Value::NIL), Value::integer(kind).unwrap()];
+    let mut saved = vec![parser, ranges.unwrap_or(Value::NIL), Value::expect_fixnum(kind)];
     saved.extend_from_slice(args);
     if ranges.is_some() && cx.ts_parser(parser)?.notifiers != Value::NIL {
         return with_half(cx, "romacs--treesit-notify", notify, saved);
@@ -52,7 +55,7 @@ fn forced(cx: &mut Leaf<'_>, parser: Value, kind: i64, args: &[Value]) -> Next {
     if ranges.is_some() {
         cx.ts_reparse_done(parser);
     }
-    after(&saved)(cx, Value::NIL, &saved)
+    after(cx, &saved)
 }
 fn notify(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
     let functions = cx.ts_parser(saved[0])?.notifiers;
@@ -65,35 +68,22 @@ fn notify(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
 }
 fn notified(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
     cx.ts_reparse_done(saved[0]);
-    after(saved)(cx, Value::NIL, saved)
-}
-fn root_after(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
-    Ok(Step::Done(cx.ts_root(saved[0])?))
-}
-fn changed_after(_: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
-    Ok(Step::Done(saved[1]))
-}
-fn capture_after(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
-    let root = cx.ts_root(saved[0])?;
-    let next = cx.ts_capture(root, saved[3], saved[4], saved[5], saved[6], saved[7])?;
-    ts_step(next, capture_resume)
+    after(cx, saved)
 }
 fn capture_resume(cx: &mut Leaf<'_>, value: Value, saved: &[Value]) -> Next {
-    let next = cx.ts_capture_resume(saved[0], value)?;
-    ts_step(next, capture_resume)
+    ts_step(cx.ts_capture_resume(saved[0], value), capture_resume)
 }
 fn walk_resume(cx: &mut Leaf<'_>, value: Value, saved: &[Value]) -> Next {
     let (guarded, timestamp) = cx.ts_walk_pending_of(saved[0]);
-    let next = cx.ts_walk_resume(saved[0], value, guarded, timestamp)?;
-    ts_step(next, walk_resume)
+    ts_step(cx.ts_walk_resume(saved[0], value, guarded, timestamp), walk_resume)
 }
 
 // Languages.
 
 defsubr! { name = "treesit-available-p", gnu = "treesit.c:5295", effect = Pure,
-fn treesit_available_p(cx) {
+fn treesit_available_p(cx) -> Value {
     let _ = cx;
-    Ok(Value::TRUE)
+    Value::TRUE
 }}
 
 defsubr! { name = "treesit-language-available-p", gnu = "treesit.c:948", effect = Global,
@@ -102,10 +92,10 @@ fn treesit_language_available_p(cx, language: Value; optional detail: Value) {
 }}
 
 defsubr! { name = "treesit-library-abi-version", gnu = "treesit.c:980", effect = Pure,
-fn treesit_library_abi_version(cx; optional min_compatible: Value) {
+fn treesit_library_abi_version(cx; optional min_compatible: Value) -> Value {
     let _ = cx;
     let version = if min_compatible == Value::NIL { crate::treesit::native::ABI_VERSION } else { crate::treesit::native::MIN_ABI_VERSION };
-    Ok(Value::integer(i64::from(version)).unwrap())
+    Value::expect_fixnum(version)
 }}
 
 defsubr! { name = "treesit-language-abi-version", gnu = "treesit.c:997", effect = Global,
@@ -121,7 +111,7 @@ fn treesit_grammar_location(cx, language: Value) {
 // The tree-sitter grammars linked into the executable, each a plist (:name LANGUAGE
 // :url URL :commit COMMIT :abi VERSION), LANGUAGE a symbol.
 defsubr! { name = "romacs-treesit-bundled-grammars", gnu = "romacs:treesit", effect = Reads,
-fn romacs_treesit_bundled_grammars(cx) {
+fn romacs_treesit_bundled_grammars(cx) -> Value {
     cx.ts_bundled_grammars()
 }}
 
@@ -155,23 +145,23 @@ fn treesit_linecol_cache(cx) {
 // Types.
 
 defsubr! { name = "treesit-parser-p", gnu = "treesit.c:2299", effect = Pure,
-fn treesit_parser_p(cx, object: Value) {
-    Ok(Value::from_bool(matches!(cx.ts(object), Some(crate::treesit::Object::Parser(_)))))
+fn treesit_parser_p(cx, object: Value) -> Value {
+    Value::from_bool(matches!(cx.ts(object), Some(crate::treesit::Object::Parser(_))))
 }}
 
 defsubr! { name = "treesit-node-p", gnu = "treesit.c:2310", effect = Pure,
-fn treesit_node_p(cx, object: Value) {
-    Ok(Value::from_bool(matches!(cx.ts(object), Some(crate::treesit::Object::Node(_)))))
+fn treesit_node_p(cx, object: Value) -> Value {
+    Value::from_bool(matches!(cx.ts(object), Some(crate::treesit::Object::Node(_))))
 }}
 
 defsubr! { name = "treesit-compiled-query-p", gnu = "treesit.c:2321", effect = Pure,
-fn treesit_compiled_query_p(cx, object: Value) {
-    Ok(Value::from_bool(matches!(cx.ts(object), Some(crate::treesit::Object::Query(_)))))
+fn treesit_compiled_query_p(cx, object: Value) -> Value {
+    Value::from_bool(matches!(cx.ts(object), Some(crate::treesit::Object::Query(_))))
 }}
 
 defsubr! { name = "treesit-query-p", gnu = "treesit.c:2332", effect = Pure,
-fn treesit_query_p(cx, object: Value) {
-    Ok(Value::from_bool(cx.ts_query_p(object)))
+fn treesit_query_p(cx, object: Value) -> Value {
+    Value::from_bool(cx.ts_query_p(object))
 }}
 
 defsubr! { name = "treesit-query-eagerly-compiled-p", gnu = "treesit.c:2344", effect = Reads,
@@ -256,13 +246,13 @@ fn treesit_parser_set_embed_level(cx, parser: Value, level: Value) {
 }}
 
 defsubr! { name = "treesit-parser-root-node", gnu = "treesit.c:2643", effect = Global,
-fn treesit_parser_root_node(cx, parser: Value) -> Step {
+fn treesit_parser_root_node(cx, parser: Value) -> Next {
     cx.ts_check_parser(parser)?;
     forced(cx, parser, AFTER_ROOT, &[])
 }}
 
 defsubr! { name = "treesit-parser-changed-regions", gnu = "treesit.c:2935", effect = Global,
-fn treesit_parser_changed_regions(cx, parser: Value) -> Step {
+fn treesit_parser_changed_regions(cx, parser: Value) -> Next {
     cx.ts_check_parser(parser)?;
     forced(cx, parser, AFTER_CHANGED, &[])
 }}
@@ -293,14 +283,13 @@ fn treesit_parser_remove_notifier(cx, parser: Value, function: Value) {
 }}
 
 defsubr! { name = "treesit-parse-string", gnu = "treesit.c:2900", effect = Global,
-fn treesit_parse_string(cx, string: Value, language: Value) -> Step {
+fn treesit_parse_string(cx, string: Value, language: Value) -> Next {
     if cx.kind(language) != Kind::Symbol { return Err(Fault::Wrong("symbolp", language)); }
     if !cx.is_string(string) { return Err(Fault::Wrong("stringp", string)); }
-    with_half(cx, "romacs--treesit-parse-string", parse_string, vec![string, language])
+    with_half(cx, "romacs--treesit-parse-string", |cx, _, saved| {
+        Ok(Step::Call { f: cx.intern("romacs--treesit-parse-string"), args: saved.to_vec(), then: super::RETURNED, saved: vec![] })
+    }, vec![string, language])
 }}
-fn parse_string(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
-    Ok(Step::Call { f: cx.intern("romacs--treesit-parse-string"), args: saved.to_vec(), then: |_, value, _| Ok(Step::Done(value)), saved: vec![] })
-}
 
 defsubr! { name = "romacs--treesit-detach", gnu = "treesit.c:2925", effect = Global,
 fn romacs_treesit_detach(cx, parser: Value) {
@@ -414,7 +403,7 @@ fn treesit_query_compile(cx, language: Value, query: Value; optional eager: Valu
 }}
 
 defsubr! { name = "treesit-query-capture", gnu = "treesit.c:4052", effect = Global,
-fn treesit_query_capture(cx, node: Value, query: Value; optional beg: Value, end: Value, node_only: Value, grouped: Value) -> Step {
+fn treesit_query_capture(cx, node: Value, query: Value; optional beg: Value, end: Value, node_only: Value, grouped: Value) -> Next {
     if !cx.ts_query_p(query) {
         let predicate = cx.intern("treesit-query-p");
         return Err(cx.ts_signal("wrong-type-argument", &[predicate, query]));
@@ -422,8 +411,7 @@ fn treesit_query_capture(cx, node: Value, query: Value; optional beg: Value, end
     let args = [query, beg, end, node_only, grouped];
     let parser = match cx.ts(node) {
         Some(crate::treesit::Object::Node(_)) => {
-            let next = cx.ts_capture(node, query, beg, end, node_only, grouped)?;
-            return ts_step(next, capture_resume);
+            return ts_step(cx.ts_capture(node, query, beg, end, node_only, grouped), capture_resume);
         }
         Some(crate::treesit::Object::Parser(_)) => {
             cx.ts_check_parser(node)?;
@@ -457,7 +445,7 @@ fn treesit_query_capture(cx, node: Value, query: Value; optional beg: Value, end
 // node, OVERRIDE, START and END.  The query's predicates run as `treesit-query-capture'
 // runs them.  Returns nil.
 defsubr! { name = "romacs--treesit-fontify", gnu = "romacs:treesit", effect = Global,
-fn romacs_treesit_fontify(cx, node: Value, combined: Value, beg: Value, end: Value, region: Value) -> Step {
+fn romacs_treesit_fontify(cx, node: Value, combined: Value, beg: Value, end: Value, region: Value) -> Next {
     let (query, spans) = cx.pair(combined).ok_or_else(|| Fault::Wrong("consp", combined))?;
     if !cx.ts_query_p(query) {
         let predicate = cx.intern("treesit-query-p");
@@ -478,7 +466,7 @@ fn romacs_treesit_fontify(cx, node: Value, combined: Value, beg: Value, end: Val
 // query compiled takes effect only once that query is compiled again.
 defsubr! { name = "romacs--treesit-query-combine", gnu = "romacs:treesit", effect = Global,
 fn romacs_treesit_query_combine(cx, language: Value, queries: Value, overrides: Value) {
-    let (queries, overrides) = (cx.ts_proper_list(queries)?, cx.ts_proper_list(overrides)?);
+    let (queries, overrides) = (cx.list_elements(queries)?, cx.list_elements(overrides)?);
     if queries.is_empty() || queries.len() != overrides.len() || !queries.iter().all(|&q| matches!(cx.ts(q), Some(crate::treesit::Object::Query(_)))) {
         let predicate = cx.intern("treesit-compiled-query-p");
         return Err(cx.ts_signal("wrong-type-argument", &[predicate, queries.first().copied().unwrap_or(Value::NIL)]));
@@ -514,7 +502,7 @@ fn fontify_apply(cx: &mut Leaf<'_>, task: Value) -> Next {
             if start >= node_end || node_start >= end {
                 continue;
             }
-            let (from, to) = (Value::integer(node_start.max(start)).unwrap(), Value::integer(node_end.min(end)).unwrap());
+            let (from, to) = (Value::expect_fixnum(node_start.max(start)), Value::expect_fixnum(node_end.min(end)));
             let property = cx.intern("face");
             if overriding == Value::NIL && cx.text_property_not_all(from, to, property, Value::NIL, Value::NIL)? != Value::NIL {
                 continue;
@@ -526,7 +514,7 @@ fn fontify_apply(cx: &mut Leaf<'_>, task: Value) -> Next {
             };
         }
         if super::vars::function_p(cx, face)? {
-            let (start, end) = (Value::integer(start).unwrap(), Value::integer(end).unwrap());
+            let (start, end) = (Value::expect_fixnum(start), Value::expect_fixnum(end));
             return call(face, vec![node, overriding, start, end]);
         }
     }
@@ -537,25 +525,21 @@ fn fontify_apply(cx: &mut Leaf<'_>, task: Value) -> Next {
 // Search and things.
 
 defsubr! { name = "treesit-search-subtree", gnu = "treesit.c:4831", effect = Global,
-fn treesit_search_subtree(cx, node: Value, predicate: Value; optional backward: Value, all: Value, depth: Value) -> Step {
-    let next = cx.ts_search_subtree(node, predicate, backward, all, depth)?;
-    ts_step(next, walk_resume)
+fn treesit_search_subtree(cx, node: Value, predicate: Value; optional backward: Value, all: Value, depth: Value) -> Next {
+    ts_step(cx.ts_search_subtree(node, predicate, backward, all, depth), walk_resume)
 }}
 
 defsubr! { name = "treesit-search-forward", gnu = "treesit.c:4901", effect = Global,
-fn treesit_search_forward(cx, start: Value, predicate: Value; optional backward: Value, all: Value) -> Step {
-    let next = cx.ts_search_forward(start, predicate, backward, all)?;
-    ts_step(next, walk_resume)
+fn treesit_search_forward(cx, start: Value, predicate: Value; optional backward: Value, all: Value) -> Next {
+    ts_step(cx.ts_search_forward(start, predicate, backward, all), walk_resume)
 }}
 
 defsubr! { name = "treesit-induce-sparse-tree", gnu = "treesit.c:5025", effect = Global,
-fn treesit_induce_sparse_tree(cx, root: Value, predicate: Value; optional process_fn: Value, depth: Value) -> Step {
-    let next = cx.ts_induce_sparse_tree(root, predicate, process_fn, depth)?;
-    ts_step(next, walk_resume)
+fn treesit_induce_sparse_tree(cx, root: Value, predicate: Value; optional process_fn: Value, depth: Value) -> Next {
+    ts_step(cx.ts_induce_sparse_tree(root, predicate, process_fn, depth), walk_resume)
 }}
 
 defsubr! { name = "treesit-node-match-p", gnu = "treesit.c:5119", effect = Global,
-fn treesit_node_match_p(cx, node: Value, predicate: Value; optional ignore_missing: Value) -> Step {
-    let next = cx.ts_node_match_p(node, predicate, ignore_missing)?;
-    ts_step(next, walk_resume)
+fn treesit_node_match_p(cx, node: Value, predicate: Value; optional ignore_missing: Value) -> Next {
+    ts_step(cx.ts_node_match_p(node, predicate, ignore_missing), walk_resume)
 }}

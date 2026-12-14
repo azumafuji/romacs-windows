@@ -1,8 +1,9 @@
 use romacs_vm::Vm;
+include!("support/eval.rs");
 
 fn check(source: &str, expected: &str, key: &str) {
     let mut vm = Vm::new();
-    let actual = vm.eval_source(source).and_then(|v| v.display());
+    let actual = eval_display(&mut vm, source);
     assert_eq!(actual.as_deref(), Ok(expected), "{key}: {actual:?}");
 }
 
@@ -47,7 +48,7 @@ fn gc_keeps_saved_state() {
     let mut vm = Vm::new();
     vm.set_collection_floor(1);
     let before = vm.heap_stats().collections;
-    let actual = vm.eval_source("(with-temp-buffer (insert \"aλbc\") (goto-char 3) (save-excursion (let ((n 0)) (while (< n 3000) (cons n n) (setq n (1+ n)))) (goto-char 1) (insert \"Ж\")) (point))").and_then(|v| v.display());
+    let actual = eval_display(&mut vm, "(with-temp-buffer (insert \"aλbc\") (goto-char 3) (save-excursion (let ((n 0)) (while (< n 3000) (cons n n) (setq n (1+ n)))) (goto-char 1) (insert \"Ж\")) (point))");
     assert_eq!(actual.as_deref(), Ok("4"), "SAVE_EXCURSION_GC_ROOTS: {actual:?}");
     assert!(vm.heap_stats().collections > before, "SAVE_EXCURSION_GC_RAN");
 }
@@ -66,7 +67,7 @@ fn gnu_test_remove_overlays_after_subr() {
     let start = file.find("(ert-deftest test-remove-overlays ()").unwrap();
     let end = start + file[start..].find("\n(defun test-kill-buffer-auto-save").unwrap();
     vm.eval_source(&file[start..end]).unwrap();
-    let actual = vm.eval_source("(progn (romacs-gnu-tests--run 0) romacs-gnu-tests--last)").and_then(|v| v.display());
+    let actual = eval_display(&mut vm, "(progn (romacs-gnu-tests--run 0) romacs-gnu-tests--last)");
     assert_eq!(actual.as_deref(), Ok("(passed)"), "SAVE_EXCURSION_GNU_REMOVE_OVERLAYS: {actual:?}");
 }
 

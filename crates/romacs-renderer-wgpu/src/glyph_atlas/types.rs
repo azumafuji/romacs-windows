@@ -4,6 +4,7 @@
 //! These types enforce invariants at construction time so the renderer
 //! cannot accidentally use zero-size rectangles or stale atlas coordinates.
 
+use romacs_display_protocol::px;
 use std::fmt;
 use std::num::NonZeroU32;
 
@@ -22,6 +23,7 @@ pub enum GlyphMaterialKind {
 impl GlyphMaterialKind {
     pub const ALL: [Self; 3] = [Self::AlphaMask, Self::SubpixelMask, Self::ColorRgba];
 
+    #[must_use]
     pub fn texture_format(self) -> wgpu::TextureFormat {
         match self {
             Self::AlphaMask => wgpu::TextureFormat::R8Unorm,
@@ -30,6 +32,7 @@ impl GlyphMaterialKind {
         }
     }
 
+    #[must_use]
     pub fn bytes_per_pixel(self) -> u32 {
         match self {
             Self::AlphaMask => 1,
@@ -59,10 +62,12 @@ impl GlyphMaterialKind {
 pub struct PageId(NonZeroU32);
 
 impl PageId {
+    #[must_use]
     pub fn new(raw: NonZeroU32) -> Self {
         Self(raw)
     }
 
+    #[must_use]
     pub fn get(self) -> u32 {
         self.0.get()
     }
@@ -79,6 +84,7 @@ pub(crate) struct PixelSize {
 }
 
 impl PixelSize {
+    #[must_use]
     pub fn new(width: u32, height: u32) -> Option<Self> {
         Some(Self {
             width: NonZeroU32::new(width)?,
@@ -86,10 +92,12 @@ impl PixelSize {
         })
     }
 
+    #[must_use]
     pub fn width(self) -> u32 {
         self.width.get()
     }
 
+    #[must_use]
     pub fn height(self) -> u32 {
         self.height.get()
     }
@@ -104,6 +112,7 @@ pub struct AtlasAllocationRect {
 }
 
 impl AtlasAllocationRect {
+    #[must_use]
     pub fn new(x: u32, y: u32, width: NonZeroU32, height: NonZeroU32) -> Self {
         Self {
             x,
@@ -113,15 +122,19 @@ impl AtlasAllocationRect {
         }
     }
 
+    #[must_use]
     pub fn x(self) -> u32 {
         self.x
     }
+    #[must_use]
     pub fn y(self) -> u32 {
         self.y
     }
+    #[must_use]
     pub fn width(self) -> u32 {
         self.width.get()
     }
+    #[must_use]
     pub fn height(self) -> u32 {
         self.height.get()
     }
@@ -136,6 +149,7 @@ pub struct AtlasContentRect {
 }
 
 impl AtlasContentRect {
+    #[must_use]
     pub fn new(x: u32, y: u32, width: NonZeroU32, height: NonZeroU32) -> Self {
         Self {
             x,
@@ -145,15 +159,19 @@ impl AtlasContentRect {
         }
     }
 
+    #[must_use]
     pub fn x(self) -> u32 {
         self.x
     }
+    #[must_use]
     pub fn y(self) -> u32 {
         self.y
     }
+    #[must_use]
     pub fn width(self) -> u32 {
         self.width.get()
     }
+    #[must_use]
     pub fn height(self) -> u32 {
         self.height.get()
     }
@@ -166,24 +184,27 @@ pub struct UvRect {
 }
 
 impl UvRect {
+    #[must_use]
     pub fn new(min: [f32; 2], max: [f32; 2]) -> Self {
         Self { min, max }
     }
 
+    #[must_use]
     pub fn min(self) -> [f32; 2] {
         self.min
     }
+    #[must_use]
     pub fn max(self) -> [f32; 2] {
         self.max
     }
 
     pub(crate) fn from_content_rect(content: AtlasContentRect, page_size: u32) -> Self {
-        let ps = page_size as f32;
+        let ps = px::of(page_size);
         Self {
-            min: [content.x as f32 / ps, content.y as f32 / ps],
+            min: [px::of(content.x) / ps, px::of(content.y) / ps],
             max: [
-                (content.x + content.width()) as f32 / ps,
-                (content.y + content.height()) as f32 / ps,
+                px::of(content.x + content.width()) / ps,
+                px::of(content.y + content.height()) / ps,
             ],
         }
     }
@@ -214,6 +235,7 @@ pub struct AtlasEntry {
 }
 
 impl AtlasEntry {
+    #[must_use]
     pub fn new(
         page: PageId,
         generation: u32,
@@ -230,21 +252,26 @@ impl AtlasEntry {
         }
     }
 
+    #[must_use]
     pub fn page(self) -> PageId {
         self.page
     }
+    #[must_use]
     pub fn generation(self) -> u32 {
         self.generation
     }
     pub(crate) fn matches_generation(self, generation: u32) -> bool {
         self.generation == generation
     }
+    #[must_use]
     pub fn rect(self) -> AtlasContentRect {
         self.rect
     }
+    #[must_use]
     pub fn uv(self) -> UvRect {
         self.uv
     }
+    #[must_use]
     pub fn metrics(self) -> GlyphMetrics {
         self.metrics
     }
@@ -275,12 +302,14 @@ impl AnyAtlasEntry {
         }
     }
 
+    #[must_use]
     pub fn entry(self) -> AtlasEntry {
         match self {
             Self::Alpha(entry) | Self::Subpixel(entry) | Self::Color(entry) => entry,
         }
     }
 
+    #[must_use]
     pub fn advance_width(self) -> f32 {
         self.metrics().advance_width
     }
@@ -290,14 +319,17 @@ impl AnyAtlasEntry {
         (self.material_kind(), self.entry().page().get())
     }
 
+    #[must_use]
     pub fn rect(self) -> AtlasContentRect {
         self.entry().rect()
     }
 
+    #[must_use]
     pub fn uv(self) -> UvRect {
         self.entry().uv()
     }
 
+    #[must_use]
     pub fn metrics(self) -> GlyphMetrics {
         self.entry().metrics()
     }
@@ -359,8 +391,7 @@ impl fmt::Display for GlyphAtlasError {
                 actual,
             } => write!(
                 f,
-                "pixel buffer length mismatch for {:?}: expected {}, got {}",
-                material, expected, actual
+                "pixel buffer length mismatch for {material:?}: expected {expected}, got {actual}"
             ),
             Self::StaleAtlasEntry { material, page } => {
                 write!(f, "stale atlas entry for {material:?} page {page}")
