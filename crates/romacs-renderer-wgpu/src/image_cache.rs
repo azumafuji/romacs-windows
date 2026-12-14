@@ -97,30 +97,6 @@ fn lru_unpresented_victim(
         .map(|(id, _)| id)
 }
 
-fn image_bind_group_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
-    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-        label: Some("Image Bind Group Layout"),
-        entries: &[
-            wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Texture {
-                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                    view_dimension: wgpu::TextureViewDimension::D2,
-                    multisampled: false,
-                },
-                count: None,
-            },
-            wgpu::BindGroupLayoutEntry {
-                binding: 1,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                count: None,
-            },
-        ],
-    })
-}
-
 /// The sampler images and surfaces are drawn through, FILTER scaling.
 fn image_sampler(device: &wgpu::Device, filter: wgpu::FilterMode) -> wgpu::Sampler {
     device.create_sampler(&wgpu::SamplerDescriptor {
@@ -166,7 +142,7 @@ impl ImageCache {
             textures: HashMap::new(),
             residency: ImageResidencyLifecycle::default(),
             retained_images: RetainedImageSet::default(),
-            bind_group_layout: image_bind_group_layout(device),
+            bind_group_layout: crate::sampled_texture::layout(device, "Image Bind Group Layout"),
             sampler: image_sampler(device, wgpu::FilterMode::Linear),
             nearest_sampler: image_sampler(device, wgpu::FilterMode::Nearest),
             total_memory: 0,
