@@ -1,4 +1,4 @@
-//! One `equal` walk's state (`hash.rs`'s `equal_at`): the pairs it has met
+//! One `equal` walk's state (`equal_at` in `hash/equal.rs`): the pairs it has met
 //! past GNU's depth limit, and its quit poll. Only `equal` called as itself
 //! polls (`Walk::polled`); a hash lookup, `member` and every other caller walk
 //! unpolled, so none of them stops halfway whatever scope it runs in.
