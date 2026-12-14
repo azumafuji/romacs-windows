@@ -120,7 +120,7 @@ fn the_workspace_has_the_stock_theme_s_own_faces() {
 fn a_chrome_value_alone_repaints() {
     let mut vm = workspace();
     let painted = frame(&mut vm);
-    assert!(super::frames_alike(&painted.snapshot, &painted.snapshot.clone()));
+    assert!(super::render::frames_alike(&painted.snapshot, &painted.snapshot.clone()));
     let changes: [fn(&mut romacs_layout_input::FrameChrome); 5] = [
         |c| c.cursor = Some([1, 2, 3]), |c| c.radius += 1, |c| c.dim += 0.01,
         |c| c.style.band_radius += 1.0, |c| c.style.layer_radius += 1.0,
@@ -128,13 +128,13 @@ fn a_chrome_value_alone_repaints() {
     for change in changes {
         let mut other = (*painted.snapshot).clone();
         change(&mut other.chrome);
-        assert!(!super::frames_alike(&painted.snapshot, &other));
+        assert!(!super::render::frames_alike(&painted.snapshot, &other));
     }
     vm.eval_source("(let ((r (selected-frame))) (setq c (romacs--create-frame `((parent-frame . ,r) (cursor-color . \"#dc8a78\") (width . 30) (height . 2) (left . 10) (top . 10)))) (select-frame c))").unwrap();
     let before = frame(&mut vm);
     vm.eval_source("(modify-frame-parameters c '((cursor-color . \"#8839ef\")))").unwrap();
     let after = frame(&mut vm);
-    assert!(!super::frames_alike(&before.snapshot, &after.snapshot));
+    assert!(!super::render::frames_alike(&before.snapshot, &after.snapshot));
 }
 
 /// A frame differing only in a pane header or its tab bar paints
@@ -156,11 +156,11 @@ fn a_frame_band_alone_repaints() {
         |f| f.tab_bar.as_mut().unwrap().text.utf8 = "*Messages*".into(),
         |f| f.tab_bar = None,
     ];
-    assert!(super::frames_alike(&base, &base.clone()));
+    assert!(super::render::frames_alike(&base, &base.clone()));
     for change in changes {
         let mut other = base.clone();
         change(&mut other);
-        assert!(!super::frames_alike(&base, &other));
+        assert!(!super::render::frames_alike(&base, &other));
     }
 }
 
@@ -171,7 +171,7 @@ fn a_kept_paint_keeps_its_window_ends() {
     let mut vm = workspace();
     vm.eval_source("(erase-buffer) (let ((i 0)) (while (< i 300) (insert \"a long line of text\\n\") (setq i (1+ i)))) (goto-char 1)").unwrap();
     let painted = frame(&mut vm);
-    let cursor = painted.selected.map(|id| (id, super::cursor_colour(&painted.snapshot)));
+    let cursor = painted.selected.map(|id| (id, romacs_vm::cursor_colour(&painted.snapshot)));
     let (_, ends) = romacs_layout::LayoutEngine::new().unwrap().layout_frame(&painted.snapshot, 1, cursor).unwrap();
     vm.display_apply_layout(&ends).unwrap();
     let end = vm.eval_source("(window-end)").unwrap().display().unwrap();

@@ -157,7 +157,7 @@ fn the_loops_unchanged_frame_is_not_repainted() {
     let painted = crate::frame(&mut vm, false, 1200, 800).unwrap();
     let selected = painted.selected.unwrap();
     let mut shared = Shared { presentation: 7, in_flight: Some((7, std::time::Instant::now())), ..Shared::default() };
-    crate::record_painted(&mut shared, crate::Shown { frame: painted, ends: vec![], presentation: 7, tab_bar: vec![] });
+    crate::render::record_painted(&mut shared, crate::Shown { frame: painted, ends: vec![], presentation: 7, tab_bar: vec![] });
     let again = crate::frame(&mut vm, false, 1200, 800).unwrap();
     assert_eq!(shared.unchanged(&again.snapshot, selected, &again.animations), Some(vec![]));
     assert_eq!(shared.unchanged(&again.snapshot, selected + 1, &again.animations), None, "another selected window");
@@ -180,8 +180,8 @@ fn a_paint_with_none_selected_stays_on_screen() {
     let selected = painted.selected.take().unwrap();
     let again = crate::frame(&mut vm, false, 1200, 800).unwrap();
     let mut shared = Shared { presentation: 7, in_flight: Some((7, std::time::Instant::now())), ..Shared::default() };
-    crate::record_painted(&mut shared, crate::Shown { frame: painted, ends: vec![], presentation: 7, tab_bar: vec![] });
-    assert!(shared.on_screen().is_some_and(|frame| crate::frames_alike(frame, &again.snapshot)));
+    crate::render::record_painted(&mut shared, crate::Shown { frame: painted, ends: vec![], presentation: 7, tab_bar: vec![] });
+    assert!(shared.on_screen().is_some_and(|frame| crate::render::frames_alike(frame, &again.snapshot)));
     assert_eq!(shared.unchanged(&again.snapshot, selected, &again.animations), None);
 }
 
@@ -304,7 +304,7 @@ fn pointer_events_route_by_frame_and_exclude_child_overlays() {
     let mut painted = crate::frame(&mut vm, false, 800, 600).unwrap();
     Rc::make_mut(&mut painted.snapshot).id = 2;
     let shared = RefCell::new(Shared::default());
-    crate::record_painted(&mut shared.borrow_mut(), crate::Shown { frame: painted, ends: vec![], presentation: 1, tab_bar: vec![] });
+    crate::render::record_painted(&mut shared.borrow_mut(), crate::Shown { frame: painted, ends: vec![], presentation: 1, tab_bar: vec![] });
     let click = |fid, pressed| InputEvent::Tracked {
         delivery: InputDelivery::new(),
         event: Box::new(InputEvent::PositionedPointer(PositionedPointerInput {
@@ -342,7 +342,7 @@ fn pointer_follows_the_painted_root_including_on_a_server() {
     assert_eq!(pointer_at(&shared, Some((2, (10, 20)))), None);
     let mut painted = crate::frame(&mut vm, false, 800, 600).unwrap();
     Rc::make_mut(&mut painted.snapshot).id = 2;
-    crate::record_painted(&mut shared, crate::Shown { frame: painted, ends: vec![], presentation: 1, tab_bar: vec![] });
+    crate::render::record_painted(&mut shared, crate::Shown { frame: painted, ends: vec![], presentation: 1, tab_bar: vec![] });
     assert_eq!(pointer_at(&shared, Some((2, (30, 40)))), Some((30, 40)));
     assert_eq!(pointer_at(&shared, Some((1, (30, 40)))), None);
     assert_eq!(pointer_at(&shared, Some((0, (30, 40)))), None);
