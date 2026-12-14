@@ -601,3 +601,30 @@ fn a_miss_names_the_recipe_lines_that_differ_from_the_nearest_world() {
 fn retry_intervals_cover_the_first_failure_through_the_largest_counter() {
     assert_eq!([0, 1, 2, 3, 4, u64::MAX].map(retry_delay), [60, 60, 600, 3600, 86400, 86400]);
 }
+
+#[test]
+fn malformed_failure_records_cannot_hold_off_a_retry() {
+    let now = 100_000;
+    let read = |attempts: u64, at: u64| retry_state(&json!({"attempts": attempts, "at": at}), now);
+    assert_eq!(read(1, u64::MAX), None);
+    assert_eq!(read(4, u64::MAX - 86_400), None);
+    assert_eq!(read(1, now + 1), None);
+    assert_eq!(read(u64::MAX, now), None);
+    assert_eq!(read(1, now - 59), Some((1, 1)));
+    assert_eq!(read(1, now - 60), Some((1, 0)));
+    assert_eq!(read(4, now), Some((4, 86_400)));
+}
+
+#[test]
+fn the_next_failure_starts_fresh_after_an_invalid_record() {
+    let store = marked_store("broken-failure");
+    let world = World { store: store.clone(), key: [0x77; 32], recipe: vec![] };
+    for (attempts, at) in [(1, u64::MAX), (u64::MAX, now_seconds())] {
+        let record = json!({"attempts": attempts, "at": at});
+        world.publish(".failed", record.to_string().as_bytes()).unwrap();
+        assert_eq!(world.retry_in(), None);
+        world.record_failure("transient", "new failure").unwrap();
+        assert_eq!(world.failures().map(|f| f.0), Some(1));
+    }
+    let _ = std::fs::remove_dir_all(store);
+}

@@ -83,6 +83,17 @@ fn retry_delay(attempts: u64) -> u64 {
     }
 }
 
+/// The failure count and remaining wait. A future timestamp or a counter
+/// we cannot advance is treated like any other invalid failure record.
+fn retry_state(record: &Json, now: u64) -> Option<(u64, u64)> {
+    let attempts = record["attempts"].as_u64()?;
+    if attempts == u64::MAX {
+        return None;
+    }
+    let elapsed = now.checked_sub(record["at"].as_u64()?)?;
+    Some((attempts, retry_delay(attempts).saturating_sub(elapsed)))
+}
+
 /// Whether worlds are off for this process: `ROMACS_WORLD=off`.
 #[must_use]
 pub fn disabled() -> bool {
@@ -688,19 +699,18 @@ impl World {
         Some(FileIdentity { device: meta.dev(), inode: meta.ino(), modified: (meta.mtime(), meta.mtime_nsec()) })
     }
 
-    /// The transient failures recorded since the last success: how many,
-    /// and when the last one was (seconds since the epoch).
+    /// Transient failures since the last success and seconds until a retry.
     fn failures(&self) -> Option<(u64, u64)> {
         let text = host::read_store_file(self.file(".failed")).ok()?;
         let record: Json = serde_json::from_str(&text).ok()?;
-        Some((record["attempts"].as_u64()?, record["at"].as_u64()?))
+        retry_state(&record, now_seconds())
     }
 
     /// How many seconds until a transient failure is due a retry, if one is
     /// recorded and not yet due.
     fn retry_in(&self) -> Option<u64> {
-        let (attempts, at) = self.failures()?;
-        (at + retry_delay(attempts)).checked_sub(now_seconds()).filter(|&left| left > 0)
+        let (_, remaining) = self.failures()?;
+        (remaining > 0).then_some(remaining)
     }
 
     /// Count a failure of KIND, ERROR, after those recorded.
