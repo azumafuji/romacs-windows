@@ -1,6 +1,11 @@
 //! One exact face opened at one pixel size, as the resolver measures it.
 
 use romacs_display_protocol::font::ResolvedGlyphId;
+use romacs_display_protocol::px;
+
+fn subpixels(value: impl Into<i64>) -> f32 {
+    px::signed(value.into()) / 64.0
+}
 
 /// One opened exact face at one pixel size: glyph lookup and advance from
 /// the same file face the metrics came from.
@@ -49,13 +54,13 @@ impl OpenedFace {
             Self::FreeType(face) => {
                 let (glyph, advance) = freetype_glyph(face, ch)?;
                 let metrics = face.glyph().metrics();
-                let left = metrics.horiBearingX as f32 / 64.0;
-                let (top, height) = (metrics.horiBearingY as f32 / 64.0, metrics.height as f32 / 64.0);
+                let left = subpixels(metrics.horiBearingX);
+                let (top, height) = (subpixels(metrics.horiBearingY), subpixels(metrics.height));
                 Some(GlyphExtents {
                     glyph,
                     advance,
                     left: left.floor(),
-                    right: (left + metrics.width as f32 / 64.0).ceil(),
+                    right: (left + subpixels(metrics.width)).ceil(),
                     ascent: top.ceil(),
                     descent: (height - top).ceil(),
                 })
@@ -81,8 +86,8 @@ fn freetype_glyph(face: &freetype::Face, ch: char) -> Option<(ResolvedGlyphId, f
     face.load_glyph(glyph, freetype::face::LoadFlag::TARGET_LIGHT).ok()?;
     // GNU's Cairo/FreeType backend rounds the hinted 26.6 advance
     // to whole pixels (`ftcrfont_glyph_extents`, lround).
-    let advance = (face.glyph().metrics().horiAdvance + 32) >> 6;
-    Some((ResolvedGlyphId::new(glyph), advance as f32))
+    let advance = crate::probe::hinted_pixels(face.glyph().metrics().horiAdvance);
+    Some((ResolvedGlyphId::new(glyph), px::signed(advance)))
 }
 
 /// CH's glyph in the parsed FACE and its design-unit advance scaled to
@@ -98,7 +103,7 @@ fn sfnt_glyph(face: &ttf_parser::Face<'_>, ch: char, pixel_size: f32) -> Option<
 pub(super) fn sfnt_metrics(data: &[u8], index: u32, pixel_size: f32) -> Option<crate::probe::FontPxMetrics> {
     let face = ttf_parser::Face::parse(data, index).ok()?;
     let scale = pixel_size / f32::from(face.units_per_em());
-    let px = |units: f32| (units * scale).round() as i32;
+    let px = |units: f32| px::whole(units * scale);
     let ascent = px(f32::from(face.ascender())).max(0);
     let descent = px(-f32::from(face.descender())).max(0);
     let space = face
@@ -106,8 +111,8 @@ pub(super) fn sfnt_metrics(data: &[u8], index: u32, pixel_size: f32) -> Option<c
         .and_then(|glyph| face.glyph_hor_advance(glyph))
         .map_or(0, |units| px(f32::from(units)));
     Some(crate::probe::FontPxMetrics {
-        pixel_size: pixel_size.round().max(1.0) as u32,
-        height: (ascent + descent).max(1),
+        pixel_size: px::extent(pixel_size.round().max(1.0)),
+        height: ascent.checked_add(descent)?.max(1),
         ascent,
         descent,
         max_width: space,

@@ -13,7 +13,7 @@ use serde::Serialize;
 
 use crate::capture::Capture;
 use crate::check::{TOL_BG, TOL_FG};
-use crate::extract::{Grid, chars_alike, mode_of, read_grid_sized, styles_alike};
+use crate::extract::{Grid, chars_alike, mode_of, read_area, styles_alike};
 use crate::glyphs::{FontModel, alphabet};
 use crate::spec::Spec;
 
@@ -34,9 +34,11 @@ pub struct Pair {
 /// Read both captures with the scenario's font and grid and compare them.
 /// The spec's `expect.rows` are not used: only its frame, font, origin,
 /// column count and fringe width.
+///
+/// # Errors
+/// Reports font errors or a size mismatch between the captures.
 pub fn pair(spec: &Spec, a: &Capture, b: &Capture) -> Result<Pair, String> {
     let model = FontModel::load(&spec.font, &alphabet([]))?;
-    let (cw, lh) = (model.cell_w, model.line_h());
     let fringe = spec.frame.fringe.cast_signed();
     let exp = spec.expect.as_ref();
     let [ox, oy] = exp.map_or([fringe, 0], |e| e.origin);
@@ -46,16 +48,11 @@ pub fn pair(spec: &Spec, a: &Capture, b: &Capture) -> Result<Pair, String> {
             spec.name, a.width, a.height, b.width, b.height
         ));
     }
-    let mut diffs = Vec::new();
-    let (w, h) = (a.width.cast_signed(), a.height.cast_signed());
-    let cols = exp
-        .and_then(|e| e.cols)
-        .unwrap_or_else(|| ((w - fringe - ox) / cw).max(0) as usize);
-    let rows = ((h - oy) / lh).max(0) as usize;
-    let ga = read_grid_sized(a, &model, [ox, oy], rows, cols);
-    let gb = read_grid_sized(b, &model, [ox, oy], rows, cols);
-    diffs.extend(compare(&model, &ga, &gb));
-    diffs.extend(compare_outside(a, b, [ox, oy], rows, cols, cw, lh, fringe));
+    let cols = exp.and_then(|e| e.cols);
+    let ga = read_area(a, &model, [ox, oy], fringe, cols);
+    let gb = read_area(b, &model, [ox, oy], fringe, cols);
+    let mut diffs = compare(&model, &ga, &gb);
+    diffs.extend(compare_outside(a, b, &ga, fringe));
     Ok(Pair {
         a: ga,
         b: gb,
@@ -64,6 +61,7 @@ pub fn pair(spec: &Spec, a: &Capture, b: &Capture) -> Result<Pair, String> {
 }
 
 /// Cell-by-cell comparison of two grids read with the same model.
+#[must_use]
 pub fn compare(model: &FontModel, a: &Grid, b: &Grid) -> Vec<PairDiff> {
     let mut out = Vec::new();
     let mut diff = |r: usize, c: usize, what: String| {
@@ -121,20 +119,9 @@ pub fn compare(model: &FontModel, a: &Grid, b: &Grid) -> Vec<PairDiff> {
 
 /// Fringes and the remainder of the frame: compare the background drawn
 /// there, and where bitmaps or other ink appear, per row band.
-#[allow(clippy::too_many_arguments)]
-fn compare_outside(
-    a: &Capture,
-    b: &Capture,
-    origin: [i32; 2],
-    rows: usize,
-    cols: usize,
-    cw: i32,
-    lh: i32,
-    fringe: i32,
-) -> Vec<PairDiff> {
+fn compare_outside(a: &Capture, b: &Capture, grid: &Grid, fringe: i32) -> Vec<PairDiff> {
     let (w, h) = (a.width.cast_signed(), a.height.cast_signed());
-    let [ox, oy] = origin;
-    let gx1 = ox + cols as i32 * cw;
+    let gx1 = grid.right();
     let mut regions: Vec<(&str, std::ops::Range<i32>)> = Vec::new();
     if fringe > 0 {
         regions.push(("left fringe", 0..fringe));
@@ -159,12 +146,8 @@ fn compare_outside(
                 what: format!("{name} background {ba} vs {bb}"),
             });
         }
-        for r in 0..=rows {
-            let (y0, y1) = if r < rows {
-                (oy + r as i32 * lh, oy + (r as i32 + 1) * lh)
-            } else {
-                (oy + rows as i32 * lh, h)
-            };
+        for r in 0..=grid.rows {
+            let (y0, y1) = grid.band(r, h);
             let ia = band(a, y0, y1).iter().any(|p| p.dist(ba) > TOL_BG);
             let ib = band(b, y0, y1).iter().any(|p| p.dist(bb) > TOL_BG);
             if ia != ib {

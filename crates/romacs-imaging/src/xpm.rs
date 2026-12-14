@@ -22,12 +22,14 @@ use std::collections::HashMap;
 /// pass `ImageColorContext::frame_foreground`, which is that value; the face
 /// the image is displayed under and the specification's `:foreground` are not
 /// consulted, as in GNU. GNU's fallback is opaque, so no alpha travels.
+#[must_use]
 pub fn decode_xpm_data(data: &[u8], fallback: [u8; 3]) -> Option<(u32, u32, Vec<u8>)> {
     let strings = extract_strings(data)?;
     decode_from_strings(&strings, fallback)
 }
 
 /// Query XPM dimensions without full decode (header only).
+#[must_use]
 pub fn query_xpm_dimensions(data: &[u8]) -> Option<(u32, u32)> {
     let strings = extract_strings(data)?;
     if strings.is_empty() {

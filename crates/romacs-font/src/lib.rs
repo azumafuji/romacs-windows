@@ -43,6 +43,7 @@ pub use style::{FontRequest, StyleScore, style_score};
 ///
 /// Registration is additive. Resolvers created afterwards observe it; an
 /// existing resolver keeps the answers it already cached.
+#[must_use]
 pub fn register_font_file(path: &std::path::Path) -> bool {
     fontconfig_catalog::register_font_file(path)
 }

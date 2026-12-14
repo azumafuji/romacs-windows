@@ -326,7 +326,7 @@ mod tests {
             assert!(!entry.glyphs.is_empty());
             for g in &entry.glyphs {
                 let cov = decode_cov(&g.cov_hex, g.w, g.h).expect("valid glyph hex");
-                assert_eq!(cov.len(), (g.w * g.h) as usize);
+                assert_eq!(usize::try_from(g.w * g.h), Ok(cov.len()));
             }
         }
     }

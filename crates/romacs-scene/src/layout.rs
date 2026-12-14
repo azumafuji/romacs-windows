@@ -13,6 +13,7 @@
 use std::collections::BTreeMap;
 
 use kurbo::{Rect, Shape, Size};
+use romacs_display_protocol::px;
 use taffy::prelude::{
     Dimension, Display, FlexDirection, LengthPercentage, LengthPercentageAuto, Position,
     TaffyMaxContent, TaffyTree,
@@ -81,8 +82,8 @@ pub fn solve(
         root,
         Style {
             size: taffy::Size {
-                width: Dimension::length(size.width as f32),
-                height: Dimension::length(size.height as f32),
+                width: Dimension::length(px::narrow(size.width)),
+                height: Dimension::length(px::narrow(size.height)),
             },
             ..tree.style(root).cloned().unwrap_or_default()
         },
@@ -97,8 +98,8 @@ pub fn solve(
             };
             let s = intrinsic(node, measure);
             taffy::Size {
-                width: known.width.unwrap_or(s.width as f32),
-                height: known.height.unwrap_or(s.height as f32),
+                width: known.width.unwrap_or(px::narrow(s.width)),
+                height: known.height.unwrap_or(px::narrow(s.height)),
             }
         });
     let mut solved = Solved {
@@ -200,9 +201,19 @@ fn style(node: &Node, parent_flex: Option<bool>, anchors: &BTreeMap<AnchorId, Re
             Align::End => AlignItems::FLEX_END,
         });
     }
+    place(style, node, parent_flex, anchors)
+}
+
+fn place(
+    mut style: Style,
+    node: &Node,
+    parent_flex: Option<bool>,
+    anchors: &BTreeMap<AnchorId, Rect>,
+) -> Style {
+    let c = &node.common;
     let at = |x: f64, y: f64| taffy::Rect {
-        left: LengthPercentageAuto::length(x as f32),
-        top: LengthPercentageAuto::length(y as f32),
+        left: LengthPercentageAuto::length(px::narrow(x)),
+        top: LengthPercentageAuto::length(px::narrow(y)),
         right: LengthPercentageAuto::auto(),
         bottom: LengthPercentageAuto::auto(),
     };
@@ -212,10 +223,10 @@ fn style(node: &Node, parent_flex: Option<bool>, anchors: &BTreeMap<AnchorId, Re
                 style.position = Position::Absolute;
                 style.inset = at(r.x0, r.y0);
                 if c.width == Dim::Auto {
-                    style.size.width = Dimension::length(r.width() as f32);
+                    style.size.width = Dimension::length(px::narrow(r.width()));
                 }
                 if c.height == Dim::Auto {
-                    style.size.height = Dimension::length(r.height() as f32);
+                    style.size.height = Dimension::length(px::narrow(r.height()));
                 }
             }
             None => style.display = Display::None,
