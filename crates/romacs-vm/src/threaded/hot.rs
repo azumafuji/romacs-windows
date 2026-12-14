@@ -189,22 +189,17 @@ pub(super) fn t_eq<'f>(mut e: Hot<'f, '_, '_>, mut r: Regs<'f>, pc: Pc<'f, Kerne
     go(e, r, pc.next())
 }
 
-/// A capture cell's index, if V names one.
-#[inline]
-fn cell(v: Value) -> Option<usize> {
-    v.tag_is(5).then(|| v.payload())
-}
 /// A late binding's value, V its register's: its cell's, or V itself where
 /// the binding was unboxed (no closure shares it).
 #[inline]
 fn late_get(e: &Hot<'_, '_, '_>, v: Value) -> Value {
-    cell(v).map_or(v, |i| e.capture_cell(i))
+    v.index_if(5).map_or(v, |i| e.capture_cell(i))
 }
 /// `late_get` without a call: V itself or an unpaired cell's value; None
 /// for a paired cell, whose read is the general path's.
 #[inline]
 fn late_read(e: &Hot<'_, '_, '_>, v: Value) -> Option<Value> {
-    match cell(v) {
+    match v.index_if(5) {
         Some(i) => e.unpaired_cell(i),
         None => Some(v),
     }
@@ -251,7 +246,7 @@ pub(super) fn t_write_late<'f>(mut e: Hot<'f, '_, '_>, mut r: Regs<'f>, pc: Pc<'
         return slow(e, r, pc);
     }
     let value = *r.slot(&mut e, pc.wide_b());
-    match cell(binding) {
+    match binding.index_if(5) {
         Some(i) => e.set_capture_cell(i, value),
         None => *r.slot(&mut e, pc.wide_a()) = value,
     }
@@ -259,7 +254,7 @@ pub(super) fn t_write_late<'f>(mut e: Hot<'f, '_, '_>, mut r: Regs<'f>, pc: Pc<'
 }
 #[inline]
 pub(super) fn t_read_cell<'f>(mut e: Hot<'f, '_, '_>, mut r: Regs<'f>, pc: Pc<'f, Vars>) -> Value {
-    let Some(i) = cell(*r.slot(&mut e, pc.wide_b())) else {
+    let Some(i) = r.slot(&mut e, pc.wide_b()).index_if(5) else {
         return e.fail("cell required");
     };
     let value = e.capture_cell(i);
@@ -268,7 +263,7 @@ pub(super) fn t_read_cell<'f>(mut e: Hot<'f, '_, '_>, mut r: Regs<'f>, pc: Pc<'f
 }
 #[inline]
 pub(super) fn t_write_cell<'f>(mut e: Hot<'f, '_, '_>, mut r: Regs<'f>, pc: Pc<'f, Vars>) -> Value {
-    let Some(i) = cell(*r.slot(&mut e, pc.wide_a())) else {
+    let Some(i) = r.slot(&mut e, pc.wide_a()).index_if(5) else {
         return e.fail("cell required");
     };
     let value = *r.slot(&mut e, pc.wide_b());
