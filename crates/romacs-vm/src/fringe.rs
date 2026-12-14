@@ -61,7 +61,7 @@ impl Vm {
         let [left_fringe, right_fringe] = self.window_fringe_widths(window)?;
         let column = self.window_state.column;
         let w = self.window(window)?;
-        let (left_margin, right_margin, outside_margins) = (w.left_margin * column, w.right_margin * column, w.fringes_outside_margins);
+        let (left_margin, right_margin, outside_margins) = (w.left_margin * column, w.right_margin * column, w.fringes.outside_margins);
         let (x, frame, buffer, mini) = (w.x, w.frame, w.buffer, w.mini);
         let root_x = self.frame(frame).ok().and_then(|f| self.window(f.root).ok()).map_or(0, |r| r.x);
         let fringe_face = self.named(self.face_table(table), "fringe").unwrap_or_default();

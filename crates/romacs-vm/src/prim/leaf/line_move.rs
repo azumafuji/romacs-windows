@@ -37,7 +37,7 @@ impl Leaf<'_> {
         let window = self.vm.selected_window_value().map_err(Fault::Error)?;
         if o.interactive && o.vscroll && try_vscroll && matches!(arg, 1 | -1) && self.vscroll_step(window, arg)? { return Ok(true); }
         self.vm.set_window_vscroll_px(window, 0).map_err(Fault::Error)?;
-        let hscrolled = self.vm.window(window).map_err(Fault::Error)?.hscroll > 0;
+        let hscrolled = self.vm.window(window).map_err(Fault::Error)?.viewport.hscroll > 0;
         if o.visual && o.goal_column.is_none() && !hscrolled && o.interactive { self.visual_lines(window, &o, arg) }
         else { self.logical_lines(window, &o, arg) }
     }

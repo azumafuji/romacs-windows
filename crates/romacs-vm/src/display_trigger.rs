@@ -222,7 +222,7 @@ impl Vm {
     fn stale_window(&mut self, leaf: Leaf) -> Result<Option<&'static str>> {
         let Leaf { id, window, width, height } = leaf;
         let w = self.window(window)?;
-        let (forced, cursor_off, buffer, mini) = (w.force_start, w.cursor_off, w.buffer, w.mini);
+        let (forced, cursor_off, buffer, mini) = (w.viewport.force_start, w.cursor_off, w.buffer, w.mini);
         if !self.display_state.shown.contains_key(&id) || !self.display_state.previous.contains_key(&id) {
             return Ok(Some("unpublished window"));
         }

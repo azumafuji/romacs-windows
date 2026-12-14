@@ -341,7 +341,7 @@ fn set_terminal_coding_system_internal(cx, coding: Value; optional terminal: Val
     if cx.kind(coding) != leaf::Kind::Symbol { return Err(Fault::Wrong("symbolp", coding)); }
     // setup_coding_system treats nil as undecided.
     let coding = if cx.coding_check(coding)? == Value::NIL { cx.intern("undecided") } else { coding };
-    cx.windows().set_terminal_coding(terminal, false, coding)?;
+    cx.windows().set_terminal_coding(terminal, false, coding);
     Ok(Value::NIL)
 }}
 
@@ -357,7 +357,7 @@ fn set_keyboard_coding_system_internal(cx, coding: Value; optional terminal: Val
     let (terminal, _, _) = cx.windows().terminal_codings(terminal)?;
     if cx.kind(coding) != leaf::Kind::Symbol { return Err(Fault::Wrong("symbolp", coding)); }
     let coding = if coding == Value::NIL { cx.intern("no-conversion") } else { cx.coding_check(coding)?; coding };
-    cx.windows().set_terminal_coding(terminal, true, coding)?;
+    cx.windows().set_terminal_coding(terminal, true, coding);
     Ok(Value::NIL)
 }}
 

@@ -318,10 +318,10 @@ impl Windows<'_> {
     }
 
     /// frame.c:2161: the live frames, newest first.
-    pub(crate) fn frame_list(&mut self) -> Out {
+    pub(crate) fn frame_list(&mut self) -> Value {
         self.frame();
         let frames = self.vm.frames();
-        Ok(self.vm.list_value(&frames))
+        self.vm.list_value(&frames)
     }
 
     pub(crate) fn last_nonminibuffer_frame(&mut self) -> Out {
@@ -368,28 +368,26 @@ impl Windows<'_> {
         }
     }
 
-    pub(crate) fn set_terminal_params(&mut self, terminal: Value, params: Value) -> std::result::Result<(), Fault> {
+    pub(crate) fn set_terminal_params(&mut self, terminal: Value, params: Value) {
         if let Some(Object::Terminal(t)) = terminal.object_index_if().and_then(|index| self.vm.objects.get_entry_mut(index)) { t.params = params; }
-        Ok(())
     }
 
-    pub(crate) fn set_terminal_coding(&mut self, terminal: Value, keyboard: bool, coding: Value) -> std::result::Result<(), Fault> {
+    pub(crate) fn set_terminal_coding(&mut self, terminal: Value, keyboard: bool, coding: Value) {
         if let Some(Object::Terminal(t)) = terminal.object_index_if().and_then(|index| self.vm.objects.get_entry_mut(index)) {
             if keyboard { t.keyboard_coding = coding; } else { t.terminal_coding = coding; }
         }
-        Ok(())
     }
 
     /// terminal.c `Fframe_initial_p`.
-    pub(crate) fn frame_initial_p(&mut self, frame: Value) -> Out {
+    pub(crate) fn frame_initial_p(&mut self, frame: Value) -> Value {
         let frame = if frame == Value::NIL { self.frame() } else { frame };
         let host = self.vm.slot(crate::prim::ECHO_AREA_HOST);
         let initial = self.vm.frame_type() == Value::TRUE
             && matches!(self.vm.var(host), Value::NIL | Value::UNBOUND);
         if let Some(Object::Frame(f)) = self.vm.object_if(frame) {
-            return Ok(if f.live && initial { Value::TRUE } else { Value::NIL });
+            return Value::from_bool(f.live && initial);
         }
-        Ok(if self.terminal(frame).is_some() && initial { Value::TRUE } else { Value::NIL })
+        Value::from_bool(self.terminal(frame).is_some() && initial)
     }
 
     /// `decode_live_terminal`, then the terminal's name and whether it is still

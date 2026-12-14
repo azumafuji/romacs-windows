@@ -659,7 +659,7 @@ impl Vm {
         } else {
             for &window in windows {
                 let w = self.window_mut(window)?;
-                (w.hscroll, w.min_hscroll, w.suspend_auto_hscroll) = (0, 0, false);
+                w.viewport.reset_hscroll();
             }
         }
         Ok(())

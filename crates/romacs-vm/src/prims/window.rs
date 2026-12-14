@@ -66,8 +66,9 @@ fn force_window_update(cx; optional object: Value) {
 }}
 
 defsubr! { name = "redraw-display", gnu = "dispnew.c:3252", effect = Global,
-fn redraw_display(cx) {
-    cx.windows().redraw_display()
+fn redraw_display(cx) -> Value {
+    cx.windows().redraw_display();
+    Value::NIL
 }}
 
 defsubr! { name = "window-mode-line-height", gnu = "window.c:1215", effect = Reads,
@@ -467,16 +468,21 @@ fn redisplay_hooks_ran(cx: &mut Leaf<'_>, value: Value, saved: &[Value]) -> Next
 }
 fn redisplay_settled(cx: &mut Leaf<'_>, _: Value, _: &[Value]) -> Next {
     let scrolled = cx.redisplay_point_visibility_now()?;
-    redisplay_scroll_next(cx, Value::NIL, &scrolled)
+    Ok(redisplay_scroll_next(cx, &scrolled))
 }
-fn redisplay_scroll_next(cx: &mut Leaf<'_>, _: Value, mut remaining: &[Value]) -> Next {
+fn redisplay_scroll_next(cx: &mut Leaf<'_>, mut remaining: &[Value]) -> Step {
     while let Some((&window, rest)) = remaining.split_first() {
         remaining = rest;
         if !cx.window_is_live(window) { continue; }
         let f = cx.intern("romacs--redisplay-scroll-functions");
-        return Ok(Step::Call { f, args: vec![window], then: redisplay_scroll_next, saved: rest.to_vec() });
+        return Step::Call {
+            f,
+            args: vec![window],
+            then: |cx, _, saved| Ok(redisplay_scroll_next(cx, saved)),
+            saved: rest.to_vec(),
+        };
     }
-    Ok(Step::Done(Value::TRUE))
+    Step::Done(Value::TRUE)
 }
 
 defsubr! { name = "pos-visible-in-window-p", gnu = "window.c:1998", effect = Reads,
@@ -598,7 +604,8 @@ defsubr! { name = "redraw-frame", gnu = "dispnew.c:3243", effect = Global,
 fn redraw_frame(cx; optional frame: Value) {
     // Validate the frame before scheduling the redraw.
     cx.windows().check_live_frame(frame)?;
-    cx.windows().redraw_display()
+    cx.windows().redraw_display();
+    Ok(Value::NIL)
 }}
 
 defsubr! { name = "set-window-fringes", gnu = "window.c:8605", effect = Global,

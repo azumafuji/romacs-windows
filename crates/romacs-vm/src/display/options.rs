@@ -248,7 +248,7 @@ impl Vm {
     /// WINDOW's line wrap for BUFFER: a horizontally scrolled window
     /// truncates its lines (`init_iterator`).
     pub(crate) fn window_line_wrap(&mut self, window: Value, buffer: Value) -> Result<romacs_layout_input::LineWrap> {
-        if self.window(window)?.hscroll != 0 { return Ok(romacs_layout_input::LineWrap::Truncate); }
+        if self.window(window)?.viewport.hscroll != 0 { return Ok(romacs_layout_input::LineWrap::Truncate); }
         self.window_options_wrap(window, buffer)
     }
     /// How BUFFER's options wrap lines in WINDOW, before a horizontal
@@ -310,7 +310,7 @@ impl Vm {
     /// `current-line` rows but point's keep `min_hscroll` (`init_iterator`).
     pub(crate) fn window_hscroll_px(&mut self, window: Value, buffer: Value) -> Result<Hscroll> {
         let w = self.window(window)?;
-        let (hscroll, min) = (w.hscroll, w.min_hscroll);
+        let (hscroll, min) = (w.viewport.hscroll, w.viewport.min_hscroll);
         if hscroll == 0 && min == 0 { return Ok(Hscroll::default()); }
         let column = i64::from(self.window_state.column.max(1));
         let px = |n: i64| u32::try_from(n.saturating_mul(column).clamp(0, i64::from(i32::MAX) / 2)).unwrap_or(0);
@@ -320,7 +320,7 @@ impl Vm {
     /// GNU's `hscrolling_current_line_p`: WINDOW's BUFFER has
     /// `auto-hscroll-mode` `current-line` and no explicit scroll holds it.
     pub(crate) fn hscrolls_current_line(&mut self, window: Value, buffer: Value) -> Result<bool> {
-        if self.window(window)?.suspend_auto_hscroll { return Ok(false); }
+        if self.window(window)?.viewport.suspended { return Ok(false); }
         let mode = self.buffer_known(buffer, crate::known::Known::AutoHscrollMode)?;
         Ok(mode == self.known_symbol(crate::known::Known::CurrentLine))
     }
@@ -399,7 +399,7 @@ impl Vm {
         let (width, height) = self.window_body_size(window)?;
         let key = self.shown_key(window, width, height)?;
         let w = self.window(window)?;
-        Ok(w.end_valid && self.display_state.previous.contains_key(&w.id)
+        Ok(w.viewport.current && self.display_state.previous.contains_key(&w.id)
             && self.display_state.shown.get(&w.id).is_some_and(|shown| shown.ended.as_ref().unwrap_or(&shown.key).same_display(&key)))
     }
     /// Redisplay recorded WINDOW's end from `window_layout` before any
@@ -409,7 +409,7 @@ impl Vm {
         let key = self.shown_key(window, width, height)?;
         let id = self.window(window)?.id;
         if let Some(shown) = self.display_state.shown.get_mut(&id) { shown.ended = Some(key); }
-        self.window_mut(window)?.end_valid = true;
+        self.window_mut(window)?.viewport.current = true;
         Ok(())
     }
     /// Lay out WINDOW as it paints itself (with its bands and vertical scroll),

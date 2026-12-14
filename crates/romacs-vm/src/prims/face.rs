@@ -618,7 +618,7 @@ pub(super) fn set_lisp_face_attribute(cx: &mut Leaf<'_>, face: Value, attr: Valu
     let face = resolve(cx, face, true)?;
     if frame.integer_value() == Some(0) {
         set_lisp_face_attribute(cx, face, attr, value, Value::TRUE)?;
-        let frames = cx.windows().frame_list()?;
+        let frames = cx.windows().frame_list();
         let mut tail = frames;
         while let Some((each, rest)) = cx.pair(tail) {
             // A frame showing another's faces has this change through it.

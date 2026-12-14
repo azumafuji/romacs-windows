@@ -3,8 +3,8 @@
 //! `frame-title-format`, `format-mode-line`), a pane header's segments
 //! spliced in where a format names `romacs--pane-header-text`.
 //! Unsupported `%`-constructs render as `""` and log once via `display_diagnostic`.
-use crate::{data::Object, width_rule::WidthRule, Form, Result, Value, Vm, prim};
-use std::{ops::Range, sync::Arc};
+use crate::{coordinates::text_count, data::Object, width_rule::WidthRule, Form, Result, Value, Vm, prim};
+use std::{borrow::Cow, ops::Range, sync::Arc};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Target { Display, Bar, String, NoProp }
@@ -36,26 +36,46 @@ pub(super) struct SpecState {
     pub frame_cols: usize, pub command_loop_level: usize, pub clip: Option<usize>,
 }
 
-fn char_prefix(s: &str, max: i64) -> &str { if max > 0 { s.char_indices().nth(max as usize).map_or(s, |(at, _)| &s[..at]) } else { s } }
+fn char_prefix(s: &str, max: i64) -> &str {
+    // A nonpositive precision means the whole string. A precision past
+    // the string's byte length cannot cut off a character.
+    let Ok(max) = usize::try_from(max) else { return s };
+    if max == 0 || max >= s.len() { return s; }
+    s.char_indices().nth(max).map_or(s, |(at, _)| &s[..at])
+}
 fn is_nil(f: &Form) -> bool { matches!(f, Form::Sym(s) if s == "nil") }
 
 /// GNU `pint2hrstr` (`xdisp.c:29234`): human-readable size (`1.7k`), right-justified.
-pub(super) fn pint2hrstr(width: i64, d: i64) -> String {
+pub(super) fn pint2hrstr(width: usize, size: i64) -> String {
     const POWER: [&str; 11] = ["", "k", "M", "G", "T", "P", "E", "Z", "Y", "R", "Q"];
-    let (mut q, mut rem, mut tenths, mut exp) = (d.max(0), 0i64, -1i64, 0usize);
-    while q >= 1000 { rem = q % 1000; q /= 1000; exp += 1; }
-    if exp > 0 && q <= 9 {
-        tenths = rem / 100;
-        if rem % 100 >= 50 { if tenths < 9 { tenths += 1; } else { q += 1; tenths = if q == 10 { -1 } else { 0 }; } }
-    } else if exp > 0 && rem >= 500 {
-        if q < 999 { q += 1; } else { q = 1; exp += 1; tenths = 0; }
+    let mut whole = size.max(0);
+    let mut remainder = 0;
+    let mut exponent = 0;
+    while whole >= 1000 {
+        remainder = whole % 1000;
+        whole /= 1000;
+        exponent += 1;
     }
-    let num = if tenths >= 0 { format!("{q}.{tenths}") } else { q.to_string() };
-    format!("{num:>0$}{1}", width.max(0) as usize, POWER[exp.min(10)])
+    let number = if exponent == 0 {
+        whole.to_string()
+    } else if whole < 10 {
+        let tenths = whole * 10 + (remainder + 50) / 100;
+        if tenths == 100 { "10".into() } else { format!("{}.{}", tenths / 10, tenths % 10) }
+    } else if whole == 999 && remainder >= 500 {
+        exponent += 1;
+        "1.0".into()
+    } else {
+        (whole + i64::from(remainder >= 500)).to_string()
+    };
+    format!("{number:>width$}{}", POWER[exponent])
 }
 
-pub(super) fn percent99(n: usize, d: usize) -> usize {
-    (((d as f64 - 1.0 + 100.0 * n as f64) / d as f64) as usize).min(99)
+/// GNU `percent99`: round up and reserve 100 for the end of the buffer.
+/// Even the largest buffer's character count times 100 fits in u128.
+pub(super) fn percent99(n: usize, d: usize) -> u128 {
+    if n == 0 { return 0; }
+    if n >= d { return 99; }
+    (100 * n as u128).div_ceil(d as u128).min(99)
 }
 
 fn mode_spec_percent(c: char, s: &SpecState) -> String {
@@ -82,7 +102,7 @@ fn split(form: Form) -> Option<(Form, Form)> {
     }
 }
 
-fn propertize_of(plist: &Form, names: &'static [&'static str]) -> Option<Arc<Propertize>> {
+fn propertize_of(plist: &Form, names: &'static [&'static str]) -> Option<Propertize> {
     let Form::List(items) = plist else { return None };
     let (mut face, mut projected) = (None, Vec::new());
     for p in items.chunks(2) {
@@ -97,7 +117,7 @@ fn propertize_of(plist: &Form, names: &'static [&'static str]) -> Option<Arc<Pro
             projected.push((n, Arc::new(v.clone())));
         }
     }
-    (face.is_some() || !projected.is_empty()).then(|| Arc::new(Propertize { face, projected: Arc::new(projected) }))
+    (face.is_some() || !projected.is_empty()).then(|| Propertize { face, projected: Arc::new(projected) })
 }
 
 fn merge_projected(outer: Option<&Projected>, own: Option<&Projected>) -> Option<Projected> {
@@ -155,7 +175,29 @@ impl Band {
     }
 }
 
-enum Step { Done(i64), Tail(Form, i64, i64) }
+enum Step { Done(i64), Tail(Form) }
+
+/// A mode line element inherits the enclosing field and properties. A
+/// child's width, precision and trust changes stay local to that child.
+#[derive(Clone, Copy, Default)]
+struct Element<'a> {
+    depth: usize,
+    field_width: i64,
+    precision: i64,
+    props: Option<&'a Propertize>,
+    risky: bool,
+}
+
+impl Element<'_> {
+    fn limit(&mut self, n: i64) {
+        let n = n.clamp(-MAX_FIELD, MAX_FIELD);
+        if n < 0 {
+            self.precision = if self.precision > 0 { self.precision.min(-n) } else { -n };
+        } else if n > 0 {
+            self.field_width = self.field_width.max(if self.precision > 0 { self.precision.min(n) } else { n });
+        }
+    }
+}
 
 impl Vm {
     pub(super) fn mode_line_form(&self, value: Value) -> Form { self.expansion_form(value, 0).unwrap_or(Form::Vector(vec![])) }
@@ -185,14 +227,16 @@ impl Vm {
             && call(&xs[1]) && self.ml_string(&xs[2])?.is_some_and(|s| s.is_empty())))
     }
 
-    fn ml_string(&self, elt: &Form) -> Result<Option<String>> {
+    fn ml_string<'a>(&self, elt: &'a Form) -> Result<Option<Cow<'a, str>>> {
         Ok(match elt {
-            Form::String(s) => Some(s.clone()),
-            Form::Bytes(b) => Some(String::from_utf8_lossy(b).into_owned()),
-            Form::Object(obj) => {
-                let v = obj.value(self)?;
-                matches!(self.object_if(v), Some(Object::String(_))).then(|| self.string_bytes(v).map(|b| String::from_utf8_lossy(&b).into_owned())).transpose()?
-            }
+            Form::String(s) => Some(Cow::Borrowed(s)),
+            Form::Bytes(b) => Some(String::from_utf8_lossy(b)),
+            // Expansion can run Lisp. Never keep a borrowed heap string
+            // across a subsequent :eval or property lookup.
+            Form::Object(obj) => match self.object_if(obj.value(self)?) {
+                Some(Object::String(s)) => Some(Cow::Owned(s.as_str().to_owned())),
+                _ => None,
+            },
             _ => None,
         })
     }
@@ -245,13 +289,13 @@ impl Vm {
             Target::String => (&PROJECTED, usize::MAX), Target::NoProp => (&[], usize::MAX),
         };
         let mut band = Band::new(target, projected, max_cols, self.width_rule()?);
-        self.mode_line_element(&mut band, state, 0, 0, 0, format.clone(), None, false)?;
+        self.mode_line_element(&mut band, state, format.clone(), Element::default())?;
         Ok(band)
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn ml_expand_string(&mut self, band: &mut Band, state: &SpecState, s: &str, elt: &Form, literal: bool,
-                        field_width: i64, precision: i64, outer: Option<&Propertize>, risky: bool) -> Result<i64> {
+    fn ml_expand_string(&mut self, band: &mut Band, state: &SpecState, s: &str, elt: &Form,
+                        literal: bool, element: &Element<'_>) -> Result<i64> {
+        let Element { field_width, precision, props: outer, risky, .. } = *element;
         let start = band.text.len();
         let seated = band.element_starts.last() != Some(&start);
         if seated { band.element_starts.push(start); }
@@ -259,7 +303,7 @@ impl Vm {
         let (mut n, mut pos) = (0i64, 0usize);
         if literal {
             let shown = char_prefix(s, precision);
-            n = shown.chars().count() as i64;
+            n = text_count(shown.chars().count());
             band.push_slice(shown, 0, &runs, outer);
         } else {
             while (precision <= 0 || n < precision) && pos < s.len() {
@@ -267,7 +311,7 @@ impl Vm {
                 if !rest.starts_with('%') {
                     let end = rest.find('%').unwrap_or(rest.len());
                     let shown = char_prefix(&rest[..end], if precision > 0 { precision - n } else { 0 });
-                    n += shown.chars().count() as i64;
+                    n += text_count(shown.chars().count());
                     band.push_slice(shown, pos, &runs, outer);
                     pos += end;
                     continue;
@@ -283,7 +327,7 @@ impl Vm {
                 pos += c.len_utf8();
                 let spec = self.decode_mode_spec(state, c, field, band.target)?;
                 let shown = char_prefix(&spec, precision - n);
-                let mut written = shown.chars().count() as i64;
+                let mut written = text_count(shown.chars().count());
                 band.push_spliced(shown, outer, own_f, own_p);
                 if field > written { band.pad(field - written, face); written = field; }
                 n += written;
@@ -293,48 +337,52 @@ impl Vm {
         Ok(n)
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn mode_line_list(&mut self, band: &mut Band, state: &SpecState, depth: usize, mut field_width: i64,
-                      mut precision: i64, car: Form, cdr: Form, props: Option<Arc<Propertize>>, risky: bool) -> Result<Step> {
+    fn mode_line_list(&mut self, band: &mut Band, state: &SpecState, car: Form, cdr: Form,
+                      element: &mut Element<'_>) -> Result<Step> {
         Ok(match car {
             Form::Sym(s) if s == ":eval" => {
-                if risky { return Ok(Step::Done(0)); }
+                if element.risky { return Ok(Step::Done(0)); }
                 let Some((expr, _)) = split(cdr) else { return Ok(Step::Done(0)) };
-                if self.is_pane_header_marker_eval(&expr)? { return Ok(Step::Done(self.splice_native_bar(band, state, precision, props.as_deref())?)); }
+                if self.is_pane_header_marker_eval(&expr)? {
+                    return Ok(Step::Done(self.splice_native_bar(band, state, element.precision, element.props)?));
+                }
                 self.display_state.mode_line_evals += 1;
                 // REENTRY(eval_datum_raw, rooted): forms hold rooted objects; window and buffer are #: slots (display.rs)
                 let spec = match self.eval_datum_raw(&expr) {
                     Ok(v) => self.mode_line_form(v),
                     Err(e) => { self.display_diagnostic(format!(":eval: {e}")); Form::Sym("nil".into()) }
                 };
-                Step::Done(self.mode_line_element(band, state, depth, field_width, precision, spec, props, risky)?)
+                Step::Done(self.mode_line_element(band, state, spec, *element)?)
             }
-            Form::Sym(s) if s == ":propertize" => match (!risky).then(|| split(cdr)).flatten() {
-                Some((inner, plist)) => Step::Done(self.mode_line_element(band, state, depth, field_width, precision, inner, propertize_of(&plist, band.projected), risky)?),
-                None => Step::Done(0),
-            },
+            Form::Sym(s) if s == ":propertize" => {
+                if element.risky { return Ok(Step::Done(0)); }
+                let Some((inner, plist)) = split(cdr) else { return Ok(Step::Done(0)) };
+                let props = propertize_of(&plist, band.projected);
+                let child = Element { props: props.as_ref(), ..*element };
+                Step::Done(self.mode_line_element(band, state, inner, child)?)
+            }
             sym @ (Form::Sym(_) | Form::Generated(_)) => {
                 let truthy = self.ml_symbol_value(&sym)?.is_some_and(|v| !is_nil(&v));
                 match split(cdr) {
-                    Some((then, _)) if truthy => Step::Tail(then, field_width, precision),
+                    Some((then, _)) if truthy => Step::Tail(then),
                     Some((_, rest)) if is_nil(&rest) => Step::Done(0),
-                    Some((_, rest)) => Step::Tail(split(rest).map_or_else(|| Form::String("*invalid*".into()), |(o, _)| o), field_width, precision),
-                    None => Step::Tail(Form::String("*invalid*".into()), field_width, precision),
+                    Some((_, rest)) => Step::Tail(split(rest).map_or_else(|| Form::String("*invalid*".into()), |(o, _)| o)),
+                    None => Step::Tail(Form::String("*invalid*".into())),
                 }
             }
-            Form::Int(lim) => {
-                let lim = lim.clamp(-MAX_FIELD, MAX_FIELD);
-                if lim < 0 { precision = if precision <= 0 { -lim } else { precision.min(-lim) }; }
-                else if lim > 0 { field_width = field_width.max(if precision > 0 { precision.min(lim) } else { lim }); }
-                Step::Tail(cdr, field_width, precision)
+            Form::Int(n) => {
+                element.limit(n);
+                Step::Tail(cdr)
             }
             car if matches!(&car, Form::String(_) | Form::Bytes(_) | Form::List(_) | Form::Dotted(..)) || self.ml_string(&car)?.is_some() => {
-                let mut items = vec![car];
-                if let Form::List(rest) | Form::Dotted(rest, _) = cdr { items.extend(rest); }
-                let (count, mut n) = (items.len(), 0i64);
-                for (i, item) in items.into_iter().enumerate() {
-                    if 0 < precision && precision <= n { break; }
-                    n += self.mode_line_element(band, state, depth, if i + 1 == count { field_width - n } else { 0 }, precision - n, item, props.clone(), risky)?;
+                let rest = match cdr { Form::List(items) | Form::Dotted(items, _) => items, _ => Vec::new() };
+                let last = rest.len();
+                let mut n = 0;
+                for (i, item) in std::iter::once(car).chain(rest).enumerate() {
+                    if element.precision > 0 && element.precision <= n { break; }
+                    let field_width = if i == last { element.field_width - n } else { 0 };
+                    let child = Element { field_width, precision: element.precision - n, ..*element };
+                    n += self.mode_line_element(band, state, item, child)?;
                 }
                 Step::Done(n)
             }
@@ -342,42 +390,40 @@ impl Vm {
         })
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn mode_line_element(&mut self, band: &mut Band, state: &SpecState, mut depth: usize, mut field_width: i64,
-                         mut precision: i64, mut elt: Form, props: Option<Arc<Propertize>>, mut risky: bool) -> Result<i64> {
+    fn mode_line_element(&mut self, band: &mut Band, state: &SpecState, mut elt: Form, mut element: Element<'_>) -> Result<i64> {
         if band.text.len() > 1 << 16 { return Err("mode-line expansion limit".into()); }
-        let (mut n, mut literal) = (0i64, false);
-        loop {
-            if depth > 100 { elt = Form::String("*too-deep*".into()); }
-            depth += 1;
+        let mut literal = false;
+        let written = loop {
+            if element.depth > 100 { elt = Form::String("*too-deep*".into()); }
+            element.depth += 1;
             if let Some(s) = self.ml_string(&elt)? {
-                n += self.ml_expand_string(band, state, &s, &elt, literal, field_width, precision, props.as_deref(), risky)?;
-                break;
+                break self.ml_expand_string(band, state, &s, &elt, literal, &element)?;
             }
-            match std::mem::replace(&mut elt, Form::Sym(String::new())) {
+            // Only a string directly produced by a symbol is literal.
+            literal = matches!(&elt, Form::Sym(_) | Form::Generated(_));
+            elt = match elt {
                 sym @ (Form::Sym(_) | Form::Generated(_)) => {
-                    if !risky && !self.ml_risky_marked(&sym) { risky = true; }
-                    let Some(val) = self.ml_symbol_value(&sym)? else { break };
-                    if self.ml_string(&val)?.is_some() { literal = true; }
-                    if val.name().ok().is_some_and(|name| sym.name().ok() == Some(name)) { break; }
-                    elt = val;
+                    if !element.risky && !self.ml_risky_marked(&sym) { element.risky = true; }
+                    let Some(val) = self.ml_symbol_value(&sym)? else { break 0 };
+                    if val.name().ok().is_some_and(|name| sym.name().ok() == Some(name)) { break 0; }
+                    val
                 }
                 form @ (Form::List(_) | Form::Dotted(..)) if matches!(&form, Form::List(xs) | Form::Dotted(xs, _) if !xs.is_empty()) => {
-                    let Some((car, cdr)) = split(form) else { break };
-                    match self.mode_line_list(band, state, depth, field_width, precision, car, cdr, props.clone(), risky)? {
-                        Step::Done(added) => { n += added; break; }
-                        Step::Tail(next, fw, prec) => { elt = next; field_width = fw; precision = prec; }
+                    let Some((car, cdr)) = split(form) else { break 0 };
+                    match self.mode_line_list(band, state, car, cdr, &mut element)? {
+                        Step::Done(added) => break added,
+                        Step::Tail(next) => next,
                     }
                 }
-                _ => elt = Form::String("*invalid*".into()),
-            }
-        }
-        if field_width > 0 && n < field_width { band.pad(field_width - n, None); n = field_width; }
-        Ok(n)
+                _ => Form::String("*invalid*".into()),
+            };
+        };
+        if written < element.field_width { band.pad(element.field_width - written, None); }
+        Ok(written.max(element.field_width))
     }
 
     fn decode_mode_spec(&mut self, state: &SpecState, c: char, field: i64, target: Target) -> Result<String> {
-        let w = (field.max(0) as usize).min(4 * state.frame_cols);
+        let w = usize::try_from(field).unwrap_or(0).min(state.frame_cols.saturating_mul(4));
         let (begv, zv) = (state.begv, state.zv);
         Ok(match c {
             '%' => "%".into(), 'b' => state.buffer_name.clone(), 'e' => String::new(),
@@ -396,7 +442,7 @@ impl Vm {
             }
             'l' => format!("{:>w$}", state.line), 'c' => format!("{:>w$}", state.column), 'C' => format!("{:>w$}", state.column + 1),
             'o' | 'p' | 'P' | 'q' => mode_spec_percent(c, state),
-            'I' => pint2hrstr(w as i64, (zv - begv) as i64), 'i' => format!("{:>w$}", zv - begv),
+            'I' => pint2hrstr(w, text_count(zv - begv)), 'i' => format!("{:>w$}", zv - begv),
             'n' => if begv > 1 || zv < state.z { " Narrow" } else { "" }.into(),
             's' => {
                 let buf = self.buffer_cell();
@@ -426,5 +472,34 @@ impl Vm {
                 String::new()
             }
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{char_prefix, percent99, pint2hrstr};
+
+    #[test]
+    fn percentage_rounds_up_but_reserves_the_end_marker() {
+        assert_eq!(percent99(0, 0), 0);
+        assert_eq!(percent99(3, 10), 30);
+        assert_eq!(percent99(1, 3), 34);
+        assert_eq!(percent99(usize::MAX - 1, usize::MAX), 99);
+    }
+
+    #[test]
+    fn sizes_carry_rounded_tenths_and_change_suffix_at_one_thousand() {
+        for (size, written) in [(999, "999"), (1_049, "1.0k"), (1_050, "1.1k"),
+                                (9_950, "10k"), (999_499, "999k"), (999_500, "1.0M")] {
+            assert_eq!(pint2hrstr(0, size), written);
+        }
+        assert_eq!(pint2hrstr(6, 1_700), "   1.7k");
+    }
+
+    #[test]
+    fn a_field_limits_characters_while_keeping_utf8_boundaries() {
+        assert_eq!(char_prefix("λx😀", 2), "λx");
+        assert_eq!(char_prefix("λx😀", i64::MAX), "λx😀");
+        assert_eq!(char_prefix("λx😀", 0), "λx😀");
     }
 }
