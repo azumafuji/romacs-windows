@@ -14,6 +14,25 @@ fn agree(source: &str) {
 }
 
 #[test]
+fn insertion_properties_resolve_both_sides_then_advancing_overlays() {
+    agree(r#"
+        (with-temp-buffer
+          (insert "aξ")
+          (put-text-property 1 2 'foo 'left)
+          (put-text-property 2 3 'foo 'right)
+          (put-text-property 2 3 'front-sticky '(foo))
+          (let ((both (get-pos-property 2 'foo)))
+            (put-text-property 1 2 'rear-nonsticky '(foo))
+            (let ((front (get-pos-property 2 'foo)))
+              (put-text-property 2 3 'front-sticky nil)
+              (let ((neither (get-pos-property 2 'foo))
+                    (overlay (make-overlay 1 2 nil nil t)))
+                (overlay-put overlay 'foo 'cover)
+                (list both front neither (get-pos-property 2 'foo))))))
+    "#);
+}
+
+#[test]
 fn get_char_property_and_overlay_names_the_supplying_overlay() {
     agree("(with-temp-buffer (insert \"abcdef\") (put-text-property 1 3 'face 'bold) \
            (let ((low (make-overlay 2 5)) (high (make-overlay 3 4))) \

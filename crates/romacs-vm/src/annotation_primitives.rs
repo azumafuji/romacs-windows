@@ -809,90 +809,64 @@ impl Vm {
             Some(Object::Window(w)) => w.buffer,
             _ => object,
         };
-        // Fget_text_property: (args-out-of-range AT AT) outside the text.
-        let raw_at = |vm: &mut Self, at: i64| -> std::result::Result<Vec<(crate::properties::Key, Value)>, Fault> {
-            match usize::try_from(at).ok().map(|at| vm.annotation_raw(object, at)) {
-                Some(Ok(raw)) => Ok(raw),
-                Some(Err(e)) if e != "index out of range" => Err(Fault::Error(e)),
-                _ => {
-                    let at = Value::integer(at).map_err(Fault::Error)?;
-                    let condition = vm.intern("args-out-of-range");
-                    let data = vm.list_value(&[at, at]);
-                    Err(Fault::Signal(condition, data))
-                }
-            }
-        };
-        let text_property = |vm: &mut Self, at: i64, key: Value| -> std::result::Result<Value, Fault> {
-            let raw = raw_at(vm, at)?;
-            vm.annotation_resolve(&raw, key).map_err(Fault::Error)
-        };
         // A unibyte buffer's overlays and its narrowing are its mirror's.
         if matches!(self.object_if(object), Some(Object::ByteBuffer(_))) {
             self.mirror_shown(object).map_err(Fault::Error)?;
         }
-        if self.overlay_store(object).is_none() {
-            return text_property(self, pos, property);
+        let Some(text) = self.overlay_store(object) else {
+            return self.text_property_at(object, pos, property);
+        };
+        let begv = text.char_of_byte(text.accessible().start).map_err(Fault::Error)?.position();
+        if let Some(value) = self.insertion_overlay(object, pos, property).map_err(Fault::Error)? {
+            return Ok(value);
         }
-        let b = self.annotated(object).map_err(Fault::Error)?;
-        let begv = b.char_of_byte(b.accessible().start).map_err(Fault::Error)?.position();
-        let byte = |n| b.byte_of_char(CharOffset::clipped(n, b.len_chars()));
-        let (at, low, high) = (byte(pos), byte(pos - 1), byte(pos + 1));
-        let (at, low, high) = (at.map_err(Fault::Error)?.0, low.map_err(Fault::Error)?, high.map_err(Fault::Error)?);
+        self.inherited_property(object, pos, begv, property)
+    }
+
+    /// The highest-precedence overlay that would cover an insertion at POS.
+    /// Its endpoint biases decide whether the new text is inside the overlay.
+    fn insertion_overlay(&self, object: Value, pos: i64, property: Value) -> Result<Option<Value>> {
+        let text = self.annotated(object)?;
+        let byte = |n| text.byte_of_char(CharOffset::clipped(n, text.len_chars()));
+        let at = byte(pos)?;
         let mut candidates = Vec::new();
         // ITREE_FOREACH (posn - 1, posn + 1): every overlay meeting that span.
-        self.visit_overlay_bytes(object, low..high, false, |overlay, _| candidates.push(overlay))
-            .map_err(Fault::Error)?;
-        let mut having: Vec<(SortItem, Value)> = vec![];
-        for overlay in candidates {
-            let value = self.overlay_property(overlay, property).map_err(Fault::Error)?;
-            let Some((start, end)) = self.overlay_range(overlay).map_err(Fault::Error)? else { continue };
-            let o = self.overlay(overlay).map_err(Fault::Error)?;
-            let covers = start <= at && at <= end
-                && !(start == at && o.front == Bias::Right)
-                && !(end == at && o.rear != Bias::Right);
-            if value == Value::NIL || !covers { continue; }
-            having.push((self.overlay_sort_item(overlay).map_err(Fault::Error)?, value));
+        self.visit_overlay_bytes(object, byte(pos - 1)?..byte(pos + 1)?, false, |overlay, span| {
+            candidates.push((overlay, span));
+        })?;
+        let mut having = Vec::new();
+        for (overlay, span) in candidates {
+            let value = self.overlay_property(overlay, property)?;
+            if value == Value::NIL { continue; }
+            let o = self.overlay(overlay)?;
+            let covers = span.start <= at && at <= span.end
+                && !(span.start == at && o.front == Bias::Right)
+                && !(span.end == at && o.rear != Bias::Right);
+            if covers { having.push((self.overlay_sort_item(overlay)?, value)); }
         }
-        if let Some((_, value)) = crate::overlay_order::highest_overlay(having, |h| h.0) { return Ok(value); }
-        // text_property_stickiness: rear-sticky by default, unless
-        // text-property-default-nonsticky or rear-nonsticky says otherwise;
-        // front-sticky inherits from after; a conflict prefers the side
-        // whose value is non-nil, rear first.
-        let nonsticky = self.slot("text-property-default-nonsticky");
-        let defaults = self.variable_value(nonsticky).map_err(Fault::Error)?;
-        let mut default = Value::NIL;
-        let mut tail = defaults;
-        while let Ok((entry, rest)) = self.cons_pair(tail) {
-            if self.cons_pair(entry).is_ok_and(|(key, _)| key == property) { default = entry; break; }
-            tail = rest;
-        }
-        let ignore_previous = pos <= begv;
-        let member = |vm: &Self, mut list: Value| -> bool {
-            while let Ok((item, rest)) = vm.cons_pair(list) {
-                if item == property { return true; }
-                list = rest;
-            }
-            false
-        };
-        let rear_sticky = !(ignore_previous || self.cons_pair(default).is_ok_and(|(_, tail)| tail != Value::NIL)) && {
+        Ok(crate::overlay_order::highest_overlay(having, |h| h.0).map(|(_, value)| value))
+    }
+
+    /// textprop.c `text_property_stickiness`: rear-sticky by default.
+    /// When both sides pass on the property, prefer a non-nil rear value.
+    fn inherited_property(&mut self, object: Value, pos: i64, begv: i64, property: Value) -> crate::prim::Out {
+        use crate::prim::Fault;
+        let slot = self.slot("text-property-default-nonsticky");
+        let defaults = self.variable_value(slot).map_err(Fault::Error)?;
+        let skip = self.assq_cdr(property, defaults).is_some_and(|v| v != Value::NIL);
+        let rear_sticky = pos > begv && !skip && {
             let key = self.intern("rear-nonsticky");
-            let rear = text_property(self, pos - 1, key)?;
-            !(if self.cons_pair(rear).is_ok() { member(self, rear) } else { rear != Value::NIL })
+            let rear = self.text_property_at(object, pos - 1, key)?;
+            rear == Value::NIL || (rear.tag_is(3) && !self.list_prefix(rear).any(|v| v == property))
         };
         let key = self.intern("front-sticky");
-        let front = text_property(self, pos, key)?;
-        let front_sticky = front == Value::TRUE || (self.cons_pair(front).is_ok() && member(self, front));
-        let stickiness = match (rear_sticky, front_sticky) {
-            (true, false) => -1,
-            (false, true) => 1,
-            (false, false) => 0,
-            (true, true) => if ignore_previous || text_property(self, pos - 1, property)? == Value::NIL { 1 } else { -1 },
-        };
-        match stickiness {
-            1 => text_property(self, pos, property),
-            -1 if pos > begv => text_property(self, pos - 1, property),
-            _ => Ok(Value::NIL),
+        let front = self.text_property_at(object, pos, key)?;
+        let front_sticky = front == Value::TRUE || self.list_prefix(front).any(|v| v == property);
+        if rear_sticky {
+            let previous = self.text_property_at(object, pos - 1, property)?;
+            if previous != Value::NIL || !front_sticky { return Ok(previous); }
         }
+        if front_sticky { self.text_property_at(object, pos, property) } else { Ok(Value::NIL) }
     }
 
     pub(super) fn annotation_primitive(&mut self, p: Primitive, start: usize, n: usize) -> Result<Value> {

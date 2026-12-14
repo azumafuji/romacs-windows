@@ -9,12 +9,7 @@ use crate::{
 
 /// Position N's offset from the buffer start.
 fn offset(n: i64) -> Result<CharOffset> {
-    usize::try_from(n - 1).map(CharOffset).map_err(|_| "position out of range".into())
-}
-
-/// The position of offset AT from the buffer start.
-fn position(at: CharOffset) -> Result<i64> {
-    Ok(i64::try_from(at.0).map_err(|_| "position out of range".to_owned())? + 1)
+    CharOffset::from_position(n).ok_or_else(|| "position out of range".into())
 }
 
 impl Vm {
@@ -32,7 +27,7 @@ impl Vm {
                 .min(self.next_overlay_change_byte(buffer, at)?),
             _ => self.next_property_boundary(buffer, at, limit)?,
         };
-        Ok(position(text.char_of_byte(next.min(limit))?)?.max(pos + 1).min(end))
+        Ok(text.char_of_byte(next.min(limit))?.position().max(pos + 1).min(end))
     }
 
     /// `next_keys_change` backward: the last position before POS, at
@@ -47,18 +42,18 @@ impl Vm {
                 let text = keys.iter().fold(low, |p, key| {
                     p.max(ByteOffset(props.single_prop_change(romacs_store::Dir::Backward, at.0, p.0, crate::store_val::store_key(*key)).0))
                 });
-                position(b.char_of_byte(text)?)?
+                b.char_of_byte(text)?.position()
             }
             Some(Object::ByteBuffer(b)) => {
                 let (at, low) = (offset(pos)?.0, offset(floor)?.0);
-                position(CharOffset(b.store().props().previous_change(at, low)))?
+                CharOffset(b.store().props().previous_change(at, low)).position()
             }
             _ => return Err("buffer required".into()),
         };
         let overlay = match self.overlay_store(buffer) {
             Some(o) => {
                 let (at, low) = (o.byte_of_char(offset(pos)?)?, o.byte_of_char(offset(floor)?)?);
-                position(o.char_of_byte(ByteOffset(o.store().overlays().previous_change(o.overlay_owner, at.0, low.0)))?)?
+                o.char_of_byte(ByteOffset(o.store().overlays().previous_change(o.overlay_owner, at.0, low.0)))?.position()
             }
             None => floor,
         };
