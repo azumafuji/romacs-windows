@@ -103,6 +103,31 @@
         (should (equal (get-text-property 13 'eglot--semtok-faces)
                        '(font-lock-keyword-face)))))))
 
+(ert-deftest perf-1d-eglot-semtok-field-property-chunks ()
+  "Chunked `eglot--semtok-font-lock-1' ignores `field' text properties at BOL."
+  (cl-letf (((symbol-function 'eglot--semtok-decode-token)
+             #'perf-1d--semtok-decode-stub))
+    (with-temp-buffer
+      (insert "line0\n"
+              (propertize "fld " 'field 'prompt) "alpha\n"
+              "beta\n"
+              "gamma\n")
+      (let ((data [1 4 5 1 0   ; line 1 col 4..9 ("alpha")
+                   1 0 4 0 0   ; line 2 col 0..4 ("beta")
+                   1 0 5 1 0]) ; line 3 col 0..5 ("gamma")
+            ;; Chunk boundary starts inside line 1 right after the field property
+            (mid-line1 11)
+            (bol-line2 17))
+        (setq eglot--semtok-state nil)
+        (eglot--semtok-font-lock-1 (point-min) mid-line1 data)
+        (eglot--semtok-font-lock-1 mid-line1 bol-line2 data)
+        (eglot--semtok-font-lock-1 bol-line2 (point-max) data)
+        ;; Subsequent chunk at line 2 must NOT be poisoned off-by-1 by field at line 1!
+        (should (equal (get-text-property bol-line2 'eglot--semtok-faces)
+                       '(font-lock-keyword-face)))
+        (should (equal (get-text-property (+ bol-line2 5) 'eglot--semtok-faces)
+                       '(font-lock-variable-name-face)))))))
+
 (ert-deftest perf-1d-eglot-linepos-utf16-and-utf8-parity ()
   "UTF-16 and UTF-8 linepos helpers match spec on ASCII, BMP, and emoji."
   (with-temp-buffer
@@ -250,11 +275,11 @@
   (evil-save-repeat-info
     (setq evil-repeat-ring (make-ring 5))
     (evil-repeat-start)
-    (evil-repeat-record [?i])
+    (should (eq (evil-repeat-record [?i]) evil-repeat-info))
     ;; Simulate `evil-insert-repeat-hook' capturing tail cell before insert keys
     (let ((captured-tail (last evil-repeat-info)))
-      (evil-repeat-record [?a])
-      (evil-repeat-record [?b])
+      (should (eq (evil-repeat-record [?a]) evil-repeat-info))
+      (should (eq (evil-repeat-record [?b]) evil-repeat-info))
       (should (equal (cdr captured-tail) '([?a] [?b]))))
     ;; Nested dynamic let-binding of `evil-repeat-info' without tail binding
     (let ((evil-repeat-info nil))

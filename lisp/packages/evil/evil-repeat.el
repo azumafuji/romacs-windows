@@ -281,7 +281,8 @@ Return non-nil if so."
         (let ((tail (last evil-repeat-info)))
           (setcdr tail cell)
           (setq evil-repeat-info--head evil-repeat-info
-                evil-repeat-info--tail cell)))))))
+                evil-repeat-info--tail cell)))))
+    evil-repeat-info))
 
 ;; called from `pre-command-hook'
 (defun evil-repeat-pre-hook ()

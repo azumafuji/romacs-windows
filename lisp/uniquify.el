@@ -676,17 +676,18 @@ For use on `kill-buffer-hook'."
 
 (defun uniquify-unload-function ()
   "Unload the uniquify library."
-  (clrhash uniquify--by-base)
   (save-current-buffer
-    (let ((buffers nil))
+    (let ((buffers nil)
+          (uniquify-buffer-name-style nil))
       (dolist (buf (buffer-list))
 	(set-buffer buf)
-	(setq uniquify--indexed-base nil)
 	(when uniquify-managed
 	  (push (cons buf (uniquify-item-base (car uniquify-managed))) buffers)))
       (dolist (buf buffers)
 	(set-buffer (car buf))
-	(rename-buffer (cdr buf) t))))
+	(rename-buffer (cdr buf) t)
+	(setq uniquify--indexed-base nil))))
+  (clrhash uniquify--by-base)
   ;; continue standard unloading
   nil)
 

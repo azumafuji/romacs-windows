@@ -5674,7 +5674,7 @@ lock machinery calls us again."
 (defun eglot--semtok-bol-line (beg)
   "Return (BOL . LINE) for position BEG, where LINE is 0-based."
   (goto-char beg)
-  (let* ((bol (line-beginning-position))
+  (let* ((bol (eglot--bol))
          (tick (buffer-chars-modified-tick))
          (cursor (plist-get eglot--semtok-state :line-cursor))
          (line
