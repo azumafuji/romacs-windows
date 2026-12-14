@@ -215,7 +215,7 @@ const PAST_THE_BARRIER: &[(&str, MayCall)] = &[
     ("startup_slot_mut", |file| ["slots.rs", "conditions.rs"].contains(&file)),
     ("collector_change", |file| ["functions.rs", "request_code.rs"].contains(&file)),
     // A secret's wipe (`clear-string`).
-    ("unlogged_entry_mut", |file| ["table.rs", "prim.rs"].contains(&file)),
+    ("unlogged_entry_mut", |file| ["table.rs", "prim/leaf/strings.rs"].contains(&file)),
     // Past the value-cell funnel (`slots.rs`: `Vm::var`, `Vm::set_var`): the
     // collector's reads and rewrites.
     ("raw_value", |file| collector(file) || file == "slots.rs"),

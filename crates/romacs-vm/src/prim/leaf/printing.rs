@@ -3,6 +3,24 @@ mod message_log;
 use super::*;
 use crate::eval_data::PrintTarget;
 impl Leaf<'_> {
+    pub(crate) fn current_message(&mut self) -> crate::prim::Out {
+        self.vm.current_message().map_err(Fault::Error)
+    }
+    pub(crate) fn echo_current(&mut self) -> bool {
+        self.vm.echo_current()
+    }
+
+    /// Fprint_preprocess.
+    pub fn print_preprocess_only(&mut self, object: Value) -> std::result::Result<(), Fault> {
+        self.vm.print_preprocess_only(object).map_err(Fault::Error)
+    }
+
+    /// GNU calls `display-warning`, which writes to stderr in batch.
+    pub fn batch_warning(&self, kind: &str, text: &str) {
+        // HOST(escape): stdout and stderr are sends another process reads
+        eprintln!("Warning ({kind}): {text}");
+    }
+
     pub(crate) fn format_message(&mut self, template: Value, arguments: &[Value]) -> std::result::Result<Value, Fault> {
         self.string_view(template)?;
         let style = self.text_quoting_style()?;

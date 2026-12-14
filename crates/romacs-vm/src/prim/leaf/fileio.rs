@@ -50,7 +50,7 @@ pub(crate) fn visited_modtime_matches(state: crate::forwarded::VisitedModtime, p
 /// What GNU's insert/write code reads about `current_buffer` before it acts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct BufferShape {
-    /// Unibyte (`enable-multibyte-characters` nil): a VM2 `ByteBuffer`.
+    /// Unibyte (`enable-multibyte-characters` nil): a `ByteBuffer`.
     pub unibyte: bool,
     /// `BEG == Z`: the whole buffer, ignoring narrowing, is empty.
     pub empty: bool,
@@ -98,6 +98,11 @@ fn taken_markers(object: &data::Object) -> crate::Result<Vec<TakenMarker>> {
 }
 
 impl Leaf<'_> {
+    /// ENCODE_FILE: the host bytes of the file name VALUE.
+    pub fn file_name_bytes(&self, value: Value) -> std::result::Result<Vec<u8>, Fault> {
+        self.vm.file_name_bytes(value).ok_or_else(|| Fault::Wrong("stringp", value))
+    }
+
     /// Whether the regexp cache already establishes a file name pattern's validity.
     #[inline]
     pub fn file_name_pattern_cached(&self, pattern: Value) -> bool {
@@ -168,7 +173,7 @@ impl Leaf<'_> {
         crate::host::close_file(file)
     }
 
-    /// GNU `Fcurrent_buffer`, creating VM2's lazy `*scratch*` like every
+    /// GNU `Fcurrent_buffer`, creating the lazy `*scratch*` like every
     /// buffer primitive does.
     pub fn current_buffer(&mut self) -> std::result::Result<Value, Fault> {
         self.vm.buffer_index().map_err(Fault::Error)?;
@@ -520,7 +525,7 @@ impl Leaf<'_> {
     }
 
     /// The unibyte toggle's refusal of a multibyte current buffer that
-    /// shares its text, before anything changes (DIVERGENCES.md VM2-INDIRECT1).
+    /// shares its text, before anything changes (ledger/divergences/VM2-INDIRECT1.md).
     pub fn fileio_refuse_shared(&mut self) -> std::result::Result<(), Fault> {
         let index = self.vm.buffer_index().map_err(Fault::Error)?;
         match &self.vm.objects[index] {
@@ -579,11 +584,6 @@ impl Leaf<'_> {
     /// Convert a primitive [`Fault`] into its Lisp `(condition, data)` signal pair.
     pub fn fault_to_signal(&mut self, fault: Fault) -> (Value, Value) {
         self.vm.fault(fault)
-    }
-
-    /// GNU `Ffboundp`: the function cell is not void.
-    pub fn fboundp(&self, symbol: Value) -> bool {
-        self.symbol_function(symbol).is_ok_and(|f| f != Value::NIL)
     }
 
     /// GNU `bset_<field> (current_buffer, VALUE)` for a per-buffer C variable.

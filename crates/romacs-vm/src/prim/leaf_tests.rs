@@ -42,11 +42,14 @@ fn entry_barrier_initializing_case_mapping_dirties_the_buffer() {
 
 #[test]
 fn leaf_capability_surface_is_present() {
-    let source = include_str!("prim.rs");
-    let leaf = source.split("mod leaf {").nth(1).unwrap().split("pub(crate) use leaf::Leaf;").next().unwrap();
-    for method in ["string", "byte_string", "string_text", "string_bytes", "vector", "vector_values", "vector_len", "vector_get", "vector_set", "setcar", "setcdr", "float", "float_value", "eq", "eql", "equal", "symbol_name", "default_cell", "default_cell_set", "symbol_function", "set_symbol_function", "intern", "obarray_lookup", "obarray_symbols", "kind"] {
-        assert!(leaf.contains(&format!("pub fn {method}(")), "missing Leaf::{method}");
-    }
+    // Resolve the actual methods from outside the private leaf module.
+    let _ = (
+        Leaf::string, Leaf::byte_string, Leaf::string_text, Leaf::string_bytes,
+        Leaf::vector, Leaf::vector_values, Leaf::vector_len, Leaf::vector_get, Leaf::vector_set,
+        Leaf::setcar, Leaf::setcdr, Leaf::float, Leaf::float_value, Leaf::eq, Leaf::eql, Leaf::equal,
+        Leaf::symbol_name, Leaf::default_cell, Leaf::default_cell_set, Leaf::symbol_function,
+        Leaf::set_symbol_function, Leaf::intern, Leaf::obarray_lookup, Leaf::obarray_symbols, Leaf::kind,
+    );
 }
 
 #[test]

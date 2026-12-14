@@ -126,6 +126,14 @@ impl SeenKeys {
 type Parsed<T> = std::result::Result<T, Fault>;
 
 impl Leaf<'_> {
+    /// Like GNU's JSON reader, every empty JSON array uses one vector.
+    pub(crate) fn json_empty_vector(&mut self) -> Value {
+        if self.vm.json_empty_vector == Value::NIL {
+            self.vm.json_empty_vector = self.vector_from(Vec::new());
+        }
+        self.vm.json_empty_vector
+    }
+
     /// json_parse_args: keyword/value pairs, the first occurrence winning.
     fn json_config(&mut self, args: &[Value], object_types: bool) -> std::result::Result<Config, Fault> {
         let (null, false_) = (self.vm.known_symbol(Known::KeyNull), self.vm.known_symbol(Known::KeyFalse));

@@ -22,7 +22,7 @@ CASES = {
         '            46 if Self::dot_follows(self.peek()) => {\n                self.unread_lookahead()?;',
         '            46 if Self::dot_follows(self.peek()) => {\n                // mutant: signal while the delimiter remains consumed',
         'reader_error_callback_collection_preserves_condition'),
-    'lost-subtable-kind': ('src/prim.rs',
+    'lost-subtable-kind': ('src/prim/leaf/kind.rs',
         'Some(data::Object::SubCharTable(_)) => Kind::SubCharTable,',
         'Some(data::Object::SubCharTable(_)) => Kind::Invalid,',
         'review_subtable_type_and_copy_sequence_contract'),

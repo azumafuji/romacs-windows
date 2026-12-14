@@ -13,6 +13,97 @@ impl Vm {
 }
 
 impl Leaf<'_> {
+    pub(crate) fn decode_buffer(&mut self, value: Value) -> std::result::Result<Value, Fault> {
+        if value == Value::NIL {
+            let index = self.vm.buffer_index().map_err(|e| Fault::Error(e.to_string()))?;
+            return Ok(Value::reference(index + 1, 0));
+        }
+        if !matches!(self.kind(value), Kind::Buffer | Kind::ByteBuffer) {
+            return Err(Fault::Wrong("bufferp", value));
+        }
+        Ok(value)
+    }
+
+    pub(crate) fn lifecycle_buffer(&mut self, arg: Value, create: bool, inhibit: bool) -> std::result::Result<(Value, bool), Fault> {
+        if matches!(self.kind(arg), Kind::Buffer | Kind::ByteBuffer) { return Ok((arg, false)); }
+        let name = self.vm.buffer_name_text(arg).ok_or_else(|| Fault::Wrong("stringp", arg))?;
+        if !create {
+            return self.vm.named_buffer(&name).map(|buffer| (buffer, false))
+                .ok_or_else(|| Fault::Error(format!("No buffer named {name}")));
+        }
+        let (buffer, created) = self.vm.get_or_make_buffer(name).map_err(|error| {
+            match self.vm.mutator.propagated_escape.take() {
+                Some(crate::threaded::Escape::Signal(condition, data)) => Fault::Signal(condition, data),
+                Some(crate::threaded::Escape::Error { condition, object, .. }) => {
+                    let (_, data) = self.vm.cons_pair(object).expect("normalized signal object");
+                    Fault::Signal(condition, data)
+                }
+                escape => {
+                    self.vm.mutator.propagated_escape = escape;
+                    Fault::Error(error)
+                }
+            }
+        })?;
+        if !created { return Ok((buffer, false)); }
+        self.vm.buffer_state_mut(buffer).map_err(Fault::Error)?.inhibit_buffer_hooks = inhibit;
+        Ok((buffer, true))
+    }
+    pub(crate) fn kill_buffer(&mut self, buffer: Value) -> std::result::Result<(), Fault> {
+        self.vm.kill_buffer_model(buffer).map_err(Fault::Error)
+    }
+
+    /// BUFFER's state, None for any other object: no error is made.
+    pub(crate) fn buffer_state(&self, buffer: Value) -> Option<&crate::bytes::BufferState> {
+        match self.vm.object_if(buffer)? {
+            data::Object::Buffer(b) => Some(&b.state),
+            data::Object::ByteBuffer(b) => Some(&b.state),
+            _ => None,
+        }
+    }
+
+    /// The model's name for the buffer name string VALUE.
+    pub fn buffer_name_text(&self, value: Value) -> std::result::Result<String, Fault> {
+        self.vm.buffer_name_text(value).ok_or_else(|| Fault::Wrong("stringp", value))
+    }
+    pub fn buffer_name_exists(&self, name: &str) -> bool {
+        (name == "*scratch*" && self.vm.scratch_unmade()) || self.vm.buffer_name_slot(name)
+            .is_some_and(|slot| {
+                self.vm.buffer_state(self.vm.var(slot)).ok()
+                    .is_some_and(|state| state.live && state.name.as_deref() == Some(name))
+            })
+    }
+    /// GNU concat2 retains NAME's text properties, not those of IGNORE.
+    pub fn buffer_name_string(&mut self, name: Value, bytes: Vec<u8>, multibyte: bool) -> Value {
+        let properties = match self.vm.object_if(name) {
+            Some(data::Object::String(s) | data::Object::RawString(s)) => Some(s.properties.clone()),
+            _ => None,
+        };
+        if let Some(properties) = properties.filter(|p| !p.is_empty()) {
+            let mut string = data::LispString::from_bytes(bytes, multibyte);
+            let len = string.bytes().len();
+            string.properties = properties.into_for_len(len);
+            let string = Box::new(string);
+            let object = if string.is_utf8() { data::Object::String(string) }
+                else { data::Object::RawString(string) };
+            self.vm.allocate_object(object)
+        } else {
+            self.vm.make_lisp_string(bytes, multibyte)
+        }
+    }
+
+    /// Whether the current buffer's text is multibyte (a unibyte buffer
+    /// is a byte buffer), as `enable-multibyte-characters' says.
+    pub(crate) fn buffer_multibyte(&mut self) -> std::result::Result<bool, Fault> {
+        let i = self.vm.buffer_index().map_err(Fault::Error)?;
+        Ok(matches!(self.vm.objects[i], data::Object::Buffer(_)))
+    }
+
+    /// Stream the current buffer's text from character position START to
+    /// END as store chunks, without materializing a contiguous copy.
+    pub fn scan_region<R>(&mut self, start: i64, end: i64, scan: impl FnOnce(&romacs_store::Text, std::ops::Range<usize>, bool) -> R) -> std::result::Result<Option<R>, Fault> {
+        self.vm.with_region_chunks(start, end, scan).map_err(Fault::Error)
+    }
+
     /// Fset_buffer: BUFFER-OR-NAME, a live buffer or the name of one, made
     /// current. `*scratch*' is made when it is named and missing, as every
     /// buffer primitive makes it.

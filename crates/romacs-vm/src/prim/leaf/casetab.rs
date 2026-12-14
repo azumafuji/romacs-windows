@@ -14,6 +14,88 @@ impl Vm {
 use crate::char_table::{CharTable, CharTableNode, CharTableNodeHandle, CharTableSlot};
 
 impl Leaf<'_> {
+    pub fn standard_case_table(&mut self) -> crate::prim::Out {
+        if self.vm.standard_case_tables[0] != Value::NIL {
+            return Ok(self.vm.standard_case_tables[0]);
+        }
+        // GNU casetab.c:init_casetab_once, before Lisp Unicode enrichment.
+        // This entire construction is a non-collecting leaf window.
+        let purpose = self.intern("case-table");
+        let mut tables = Vec::new();
+        for kind in 0..4 {
+            let mut table = char_table::CharTable::new(purpose);
+            table.initialize(3, Value::NIL).map_err(Fault::Error)?;
+            for i in 0..128usize {
+                let mapped = match kind {
+                    0 | 2 if (65..=90).contains(&i) => i + 32,
+                    1 | 3 if (97..=122).contains(&i) => i - 32,
+                    3 if (65..=90).contains(&i) => i + 32,
+                    _ => i,
+                };
+                table.set(i, Value::integer(mapped as i64).unwrap()).map_err(Fault::Error)?;
+            }
+            tables.push(table);
+        }
+        let mut values = [Value::NIL; 4];
+        for (i, table) in tables.into_iter().enumerate() {
+            self.vm.native_case_serials[i] = table.serial();
+            values[i] = self.vm.allocate_object(data::Object::CharTable(Box::new(table)));
+        }
+        self.vm.char_table_at_mut(values[0].index(0).unwrap() - 1).expect("made").set_extras(&values[1..]);
+        self.vm.char_table_at_mut(values[2].index(0).unwrap() - 1).expect("made").set_extra(2, values[3]);
+        self.vm.standard_case_tables = values;
+        Ok(values[0])
+    }
+
+    /// Owned word flags from the current syntax table, ignoring text
+    /// syntax properties as GNU's string case conversion does.
+    pub(crate) fn casing_word_flags(&mut self, codes: &[u32], defaults: &[u8]) -> std::result::Result<Vec<bool>, Fault> {
+        use romacs_regex::SyntaxClass;
+        let slot = self.vm.known_captured(crate::known::Known::CaseSymbolsAsWords);
+        let value = self.vm.variable_value(slot).map_err(Fault::Error)?;
+        let symbols = value != Value::NIL && value != Value::UNBOUND;
+        let i = self.vm.buffer_index().map_err(Fault::Error)?;
+        let table = match &self.vm.objects[i] {
+            data::Object::Buffer(b) => b.syntax_table,
+            data::Object::ByteBuffer(b) => b.syntax_table,
+            _ => unreachable!("buffer_index validates"),
+        };
+        let [table, standard] = self.syntax_tables(table).map(|table| self.vm.char_table_reader(table));
+        let lookup = |table: &crate::char_table::TableReader<'_>, code| table.get(code).ok().map(|entry| self.vm.syntax_entry_class(entry));
+        Ok(codes.iter().zip(defaults).map(|(&code, &default)| {
+            let class = lookup(&table, code)
+                .or_else(|| lookup(&standard, code))
+                .unwrap_or(match default { 1 => SyntaxClass::Word, 2 => SyntaxClass::Symbol, _ => SyntaxClass::Punctuation });
+            class == SyntaxClass::Word || (symbols && class == SyntaxClass::Symbol)
+        }).collect())
+    }
+    /// syntax_prefix_flag_p of each of CODES in the current buffer's
+    /// syntax table, as casing a buffer region reads it.
+    pub(crate) fn casing_prefix_flags(&mut self, codes: &[u32]) -> std::result::Result<Vec<bool>, Fault> {
+        let i = self.vm.buffer_index().map_err(Fault::Error)?;
+        let table = match &self.vm.objects[i] {
+            data::Object::Buffer(b) => b.syntax_table,
+            data::Object::ByteBuffer(b) => b.syntax_table,
+            _ => unreachable!("buffer_index validates"),
+        };
+        let [table, standard] = self.syntax_tables(table).map(|table| self.vm.char_table_reader(table));
+        let code_of = |table: &crate::char_table::TableReader<'_>, code: u32| table.get(code).ok()
+            .and_then(|entry| self.vm.cons_pair(entry).ok()).and_then(|(n, _)| n.integer_value());
+        Ok(codes.iter().map(|&code| {
+            let entry = code_of(&table, code).or_else(|| code_of(&standard, code));
+            entry.is_some_and(|n| (n >> 20) & 1 != 0)
+        }).collect())
+    }
+    /// TABLE, a buffer's syntax table or nil, and the standard syntax
+    /// table once it is made, each ready to read flat: a reader of
+    /// what is no table gives no entry.
+    fn syntax_tables(&mut self, table: Value) -> [Value; 2] {
+        let standard = self.vm.names.get("#:vm2-standard-syntax").map_or(Value::NIL, |&slot| self.vm.var(slot));
+        self.vm.flatten_table(table);
+        self.vm.flatten_table(standard);
+        [table, standard]
+    }
+
     pub fn case_table_p(&self, value: Value) -> bool {
         let Some(Object::CharTable(t)) = self.vm.object_if(value) else {
             return false;
