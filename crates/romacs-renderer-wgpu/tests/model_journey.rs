@@ -12,14 +12,12 @@ use std::time::{Duration, Instant};
 use romacs_display_protocol::frame_glyphs::{FrameGlyphBuffer, GlyphRowRole};
 use romacs_display_protocol::model::{ModelMeshSpec, ModelView};
 use romacs_display_protocol::types::{Color, DisplayWindowId, SurfaceId};
-use romacs_display_protocol::{
-    DeviceScale, GeometrySize, LogicalPixels, PresentMapping, PresentationExtent, SurfaceState,
-};
-use romacs_renderer_wgpu::model::{ModelGpuHost, ModelStatus, ModelStore};
+#[path = "support/offscreen.rs"]
+mod offscreen;
+use offscreen::{H, W, blank_frame, mapping_for, px, read_bgra, render_target};
+use romacs_renderer_wgpu::model::{ModelStatus, ModelStore};
 use romacs_renderer_wgpu::{WgpuGlyphAtlas, WgpuRenderer};
 
-const W: u32 = 96;
-const H: u32 = 64;
 const MODEL: u32 = 5;
 
 fn try_renderer() -> Option<WgpuRenderer> {
@@ -33,23 +31,8 @@ fn try_renderer() -> Option<WgpuRenderer> {
     renderer
 }
 
-fn mapping(frame: &FrameGlyphBuffer) -> PresentMapping {
-    let SurfaceState::Drawable(surface) =
-        SurfaceState::from_device_size(W, H, DeviceScale::new(1.0).unwrap()).unwrap()
-    else {
-        unreachable!("offscreen targets are drawable")
-    };
-    PresentMapping::top_left_clip(
-        surface,
-        PresentationExtent::new(
-            frame.presentation_id,
-            GeometrySize::<LogicalPixels>::from_px(frame.width, frame.height).unwrap(),
-        ),
-    )
-}
-
 fn frame(with_model: bool) -> FrameGlyphBuffer {
-    let mut frame = FrameGlyphBuffer::with_size(W as f32, H as f32);
+    let mut frame = blank_frame();
     frame.background = Color::BLACK;
     let mut frame_b = romacs_display_protocol::FrameGlyphBuilder::new(&mut frame);
     frame_b.set_draw_context(DisplayWindowId::new(1), GlyphRowRole::Text, None);
@@ -60,69 +43,13 @@ fn frame(with_model: bool) -> FrameGlyphBuffer {
 }
 
 fn target(r: &WgpuRenderer) -> (wgpu::Texture, wgpu::TextureView) {
-    let texture = r.device().create_texture(&wgpu::TextureDescriptor {
-        label: Some("model-journey-target"),
-        size: wgpu::Extent3d {
-            width: W,
-            height: H,
-            depth_or_array_layers: 1,
-        },
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format: wgpu::TextureFormat::Bgra8UnormSrgb,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
-        view_formats: &[],
-    });
-    let view = texture.create_view(&Default::default());
-    (texture, view)
+    render_target(
+        r, "model-journey-target", wgpu::TextureFormat::Bgra8UnormSrgb, wgpu::TextureUsages::empty(),
+    )
 }
 
-/// RGBA of pixel (x, y) of a BGRA target.
 fn pixel(r: &WgpuRenderer, texture: &wgpu::Texture, x: u32, y: u32) -> [u8; 4] {
-    let row =
-        (W * 4).div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT) * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
-    let buffer = r.device().create_buffer(&wgpu::BufferDescriptor {
-        label: Some("model-journey-readback"),
-        size: u64::from(row * H),
-        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-        mapped_at_creation: false,
-    });
-    let mut encoder = r.device().create_command_encoder(&Default::default());
-    encoder.copy_texture_to_buffer(
-        wgpu::TexelCopyTextureInfo {
-            texture,
-            mip_level: 0,
-            origin: wgpu::Origin3d::ZERO,
-            aspect: wgpu::TextureAspect::All,
-        },
-        wgpu::TexelCopyBufferInfo {
-            buffer: &buffer,
-            layout: wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(row),
-                rows_per_image: Some(H),
-            },
-        },
-        wgpu::Extent3d {
-            width: W,
-            height: H,
-            depth_or_array_layers: 1,
-        },
-    );
-    r.queue().submit(Some(encoder.finish()));
-    buffer
-        .slice(..)
-        .map_async(wgpu::MapMode::Read, |result| result.unwrap());
-    r.device()
-        .poll(wgpu::PollType::Wait {
-            submission_index: None,
-            timeout: Some(Duration::from_secs(10)),
-        })
-        .unwrap();
-    let mapped = buffer.slice(..).get_mapped_range().unwrap();
-    let i = (y * row + x * 4) as usize;
-    [mapped[i + 2], mapped[i + 1], mapped[i], mapped[i + 3]]
+    px(&read_bgra(r, texture, Duration::from_secs(10)), x, y)
 }
 
 fn is_red(p: [u8; 4]) -> bool {
@@ -148,7 +75,7 @@ fn render_root(
         &view,
         &frame,
         atlas,
-        mapping(&frame),
+        mapping_for(&frame, W, H),
         false,
     );
     (texture, r.take_drawn_surfaces())
@@ -167,7 +94,7 @@ fn render_child(
         &view,
         &root,
         atlas,
-        mapping(&root),
+        mapping_for(&root, W, H),
         false,
     );
     r.take_drawn_surfaces();
@@ -177,10 +104,6 @@ fn render_child(
         &view, &child, atlas, W, H, 16.0, 16.0, false, 0.0, None, 1.0,
     );
     (texture, r.take_drawn_surfaces())
-}
-
-fn host(r: &mut WgpuRenderer) -> Option<&mut dyn ModelGpuHost> {
-    Some(r)
 }
 
 #[test]
@@ -236,7 +159,7 @@ fn a_model_composites_through_both_resolvers_and_free_restores_the_budget() {
     while store.status(MODEL) == Some(ModelStatus::Loading) {
         assert!(Instant::now() < deadline, "the load never finished");
         std::thread::sleep(Duration::from_millis(5));
-        store.poll_loads(host(&mut r));
+        store.poll_loads(Some(&mut r));
     }
     assert_eq!(store.status(MODEL), Some(ModelStatus::Ready));
     assert!(r.model_budget_used() > baseline, "the upload is accounted");
@@ -272,7 +195,7 @@ fn a_model_composites_through_both_resolvers_and_free_restores_the_budget() {
     );
 
     // Free: every reservation returns and nothing composites it any more.
-    store.free(MODEL, host(&mut r));
+    store.free(MODEL, Some(&mut r));
     assert_eq!(
         r.model_budget_used(),
         baseline,

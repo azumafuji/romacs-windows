@@ -44,54 +44,9 @@ fn draw(background: [f32; 4]) -> ModelDraw {
 /// Tightly packed RGBA8 of `texture`.
 pub(in crate::renderer) fn read_texture(r: &WgpuRenderer, texture: &wgpu::Texture) -> Vec<u8> {
     assert_eq!(texture.format(), MODEL_TEXTURE_FORMAT);
-    let (w, h) = (texture.width(), texture.height());
-    let row =
-        (w * 4).div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT) * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
-    let buffer = r.device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("model test readback"),
-        size: u64::from(row * h),
-        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-        mapped_at_creation: false,
-    });
-    let mut encoder = r.device.create_command_encoder(&Default::default());
-    encoder.copy_texture_to_buffer(
-        wgpu::TexelCopyTextureInfo {
-            texture,
-            mip_level: 0,
-            origin: wgpu::Origin3d::ZERO,
-            aspect: wgpu::TextureAspect::All,
-        },
-        wgpu::TexelCopyBufferInfo {
-            buffer: &buffer,
-            layout: wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(row),
-                rows_per_image: Some(h),
-            },
-        },
-        wgpu::Extent3d {
-            width: w,
-            height: h,
-            depth_or_array_layers: 1,
-        },
-    );
-    r.queue.submit(Some(encoder.finish()));
-    buffer
-        .slice(..)
-        .map_async(wgpu::MapMode::Read, |result| result.unwrap());
-    r.device
-        .poll(wgpu::PollType::Wait {
-            submission_index: None,
-            timeout: Some(std::time::Duration::from_secs(10)),
-        })
-        .unwrap();
-    let mapped = buffer.slice(..).get_mapped_range().unwrap();
-    let mut out = Vec::with_capacity((w * h * 4) as usize);
-    for y in 0..h {
-        let start = (y * row) as usize;
-        out.extend_from_slice(&mapped[start..start + (w * 4) as usize]);
-    }
-    out
+    crate::gpu_policy::test_gpu::read_texture(
+        r.device(), r.queue(), texture, std::time::Duration::from_secs(10),
+    )
 }
 
 /// What the model draws into and what the composite samples.

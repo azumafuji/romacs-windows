@@ -44,7 +44,7 @@ fn offscreen_clear_readback() {
         view_formats: &[],
     });
     let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
-    let mut enc = device.create_command_encoder(&Default::default());
+    let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
     {
         let _rp = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("probe-pass"),
