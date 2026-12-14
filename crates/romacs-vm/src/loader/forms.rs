@@ -1,6 +1,6 @@
 //! One file's read-eval loop. Both source and compiled files advance
 //! one top-level form at a time and finish the same load report entry.
-use super::{Primitive, OpenFile, toplevel::Cursor, Value, Gc, Mx, Out, Path, Result, RootFrame, Vm, decode_source, eval_toplevel, finished_form};
+use super::{Primitive, OpenFile, toplevel::Cursor, Value, Gc, Mx, Out, Path, Result, RootFrame, Vm, source::decode_source, eval_toplevel, finished_form};
 use crate::compiled_lisp::Compiled;
 use std::sync::Arc;
 
@@ -111,7 +111,7 @@ impl File {
         let Some((form, begin, used)) = read.map_err(|(e, begin)| read_failed(m, self.report, path, source, at + begin, ordinal, e))?
         else { return Ok(None) };
         let byte = at + begin;
-        self.line += source[self.byte..byte].iter().filter(|b| **b == b'\n').count();
+        self.line += memchr::memchr_iter(b'\n', &source[self.byte..byte]).count();
         self.byte = byte;
         self.end = at + used;
         self.index += 1;
@@ -143,7 +143,7 @@ impl File {
 /// not read (ERROR): a step that failed, where a report finds its file,
 /// line and form as it finds an evaluated form's; and the load's error.
 fn read_failed(m: &mut Mx<'_, '_, Vm>, file: usize, path: &Path, source: &[u8], at: usize, ordinal: usize, error: impl std::fmt::Display) -> String {
-    let line = source[..at].iter().filter(|b| **b == b'\n').count() + 1;
+    let line = memchr::memchr_iter(b'\n', &source[..at]).count() + 1;
     m.leaf(((file, ordinal), at, line, format!("reader: {error}")), |vm, ((file, ordinal), byte, line, error)| {
         let step = vm.loader.enter_step(file, ordinal, byte, line);
         vm.loader.step_failed(step, error, String::new());

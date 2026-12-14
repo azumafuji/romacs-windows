@@ -564,11 +564,12 @@ mod tests {
     /// retire, and its function slots grow by the definitions only.
     #[test]
     fn a_load_counts_no_code_toward_a_collection() {
+        use std::fmt::Write;
         let path = std::env::temp_dir().join(format!("romacs-load-count-{}.el", std::process::id()));
         let mut text = String::new();
         for i in 0..400 {
-            text.push_str(&format!("(defvar load-count-v{i} (list {i}))\n(put 'load-count-v{i} 'probe (list {i} {i}))\n"));
-            text.push_str(&format!("(defun load-count-f{i} (x) (funcall (lambda (y) (+ x y {i})) x))\n"));
+            writeln!(text, "(defvar load-count-v{i} (list {i}))\n(put 'load-count-v{i} 'probe (list {i} {i}))").unwrap();
+            writeln!(text, "(defun load-count-f{i} (x) (funcall (lambda (y) (+ x y {i})) x))").unwrap();
         }
         std::fs::write(&path, text).unwrap();
         let mut vm = Vm::new();
