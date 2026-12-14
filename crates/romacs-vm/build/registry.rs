@@ -101,7 +101,7 @@ fn primitive_docs(rows: &[PrimitiveRow]) -> String {
     for (name, doc, gate) in docs {
         let _ = writeln!(entries, "    {}({name:?}, {doc:?}),", gate_attribute(gate));
     }
-    format!("/// Each Romacs primitive's docstring by name, sorted (build.rs `doc_above`).\n\
+    format!("/// Each Romacs primitive's docstring by name, sorted (build/registry.rs `doc_above`).\n\
              pub(crate) const PRIMITIVE_DOCS: &[(&str, &str)] = &[\n{entries}];\n")
 }
 

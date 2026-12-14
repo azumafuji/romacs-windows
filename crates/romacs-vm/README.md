@@ -46,6 +46,7 @@ printf '%s\n' '(+ 20 22)' | "$vm" --source --dump-ir
 | Keyboard input and waiting | [Command loop](src/command_loop/), [parked turns](src/park.rs), [write claims](../romacs-core/src/claims.rs) |
 | Buffers and their contents | [Buffer identity](src/buffer.rs), [text operations](src/text.rs), [versioned store](../romacs-store/) |
 | New native behavior | [Declarations](src/prims/), [leaf interface](src/prim/leaf.rs), [primitive contract](src/prim.rs) |
+| How help finds Rust definitions | [Primitive registry](build/registry.rs), [declaration headers](build/header.rs), [variable sources](build/variables.rs) |
 | A primitive that predates `defsubr!` | [Legacy registry](src/legacy_prim/registry.rs) |
 | HTML or XML | [Plain Rust parsers](../romacs-core/src/markup/), [Lisp conversion](src/prims/xml.rs) |
 | A behavior that differs from GNU | [Divergences by ID](../../ledger/divergences/), [the pinned oracle](../../ledger/parity-reference.toml) |

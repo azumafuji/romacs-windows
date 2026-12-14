@@ -569,7 +569,7 @@ fn tags(rel: &str, src: &str, views: &Views) -> Vec<Tag> {
 
 /// Every crate root under CRATE, as cargo discovers them, plus the
 /// romacs-vm primitive modules that build.rs declares: each `src/prims` file
-/// but `mod.rs` and the test-only ones (build.rs's `source_gate` under
+/// but `mod.rs` and the test-only ones (`source_gate` in build/registry.rs under
 /// `test`; `*_test_hooks.rs` are scanned like shipped code).
 fn roots(krate: &Path) -> Vec<PathBuf> {
     let src = krate.join("src");
