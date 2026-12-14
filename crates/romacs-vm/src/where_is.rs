@@ -45,12 +45,6 @@ impl From<Fault> for Stop {
 type Faulty<T> = std::result::Result<T, Fault>;
 type Walk<T> = std::result::Result<T, Stop>;
 
-fn symbolp(cx: &Leaf<'_>, object: Value) -> bool {
-    object == Value::NIL || object == Value::TRUE || cx.kind(object) == Kind::Symbol
-}
-fn stringp(cx: &Leaf<'_>, object: Value) -> bool {
-    matches!(cx.kind(object), Kind::String | Kind::Bytes)
-}
 fn integer(n: i64) -> Faulty<Value> {
     Value::integer(n).map_err(Fault::Error)
 }
@@ -133,7 +127,7 @@ pub(crate) fn keyelt_from(cx: &Leaf<'_>, wrappers: Wrappers, mut object: Value, 
                     properties = next;
                 }
             }
-        } else if stringp(cx, head) {
+        } else if cx.is_string(head) {
             object = tail;
         } else {
             break;
@@ -254,7 +248,7 @@ pub(crate) fn accessible(cx: &mut Leaf<'_>, start: Option<Reached>, prefix_lengt
 /// PREFIX's events as `accessible-keymaps` lists them: a string's 8-bit
 /// characters are meta characters.
 pub(crate) fn prefix_events(cx: &Leaf<'_>, prefix: Value) -> Faulty<Vec<Value>> {
-    if !stringp(cx, prefix) { return cx.vector_values(prefix); }
+    if !cx.is_string(prefix) { return cx.vector_values(prefix); }
     let (mut events, mut at) = (Vec::new(), 0);
     while let Some((c, width)) = cx.string_char_at(prefix, at) {
         let c = i64::from(c);
@@ -269,7 +263,7 @@ pub(crate) fn prefix_events(cx: &Leaf<'_>, prefix: Value) -> Faulty<Vec<Value>> 
 fn mouse_prefix(cx: &Leaf<'_>, events: &[Value]) -> Faulty<bool> {
     const MODIFIERS: [&str; 12] = ["A", "C", "H", "M", "S", "s", "up", "down", "drag", "click", "double", "triple"];
     const EVENTS: [&str; 11] = ["menu-bar", "tab-bar", "tool-bar", "tab-line", "header-line", "mode-line", "mouse-1", "mouse-2", "mouse-3", "mouse-4", "mouse-5"];
-    let Some(&first) = events.first().filter(|&&event| symbolp(cx, event)) else { return Ok(false) };
+    let Some(&first) = events.first().filter(|&&event| cx.kind(event) == Kind::Symbol) else { return Ok(false) };
     let name = cx.symbol_name(first)?;
     let mut base = name.as_str();
     while let Some((modifier, rest)) = base.split_once('-') {

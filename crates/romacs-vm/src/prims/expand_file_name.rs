@@ -7,11 +7,6 @@
 //! file primitive expands natively exactly when GNU would call no Lisp.
 use super::*;
 use super::fileio::find_file_name_handler;
-use crate::prim::leaf::Kind;
-
-fn stringp(cx: &Leaf<'_>, v: Value) -> bool {
-    matches!(cx.kind(v), Kind::String | Kind::Bytes)
-}
 
 /// CHECK_STRING and CHECK_STRING_NULL_BYTES.
 fn check_name(cx: &Leaf<'_>, name: Value) -> std::result::Result<Vec<u8>, Fault> {
@@ -34,7 +29,7 @@ fn handled(cx: &mut Leaf<'_>, matched: Value, name: Value, default: Value) -> st
 }
 
 fn handler_value(cx: &mut Leaf<'_>, value: Value, _: &[Value]) -> Next {
-    if stringp(cx, value) { Ok(Step::Done(value)) }
+    if cx.is_string(value) { Ok(Step::Done(value)) }
     else { Err(Fault::Error("Invalid handler in ‘file-name-handler-alist’".into())) }
 }
 
@@ -53,7 +48,7 @@ fn expand_file_name(cx, name: Value; optional default_directory: Value) -> Step 
     if default == Value::NIL {
         if let Some(dir) = unread_directory(cx, name)? { return finish(cx, name, dir, true); }
         let dir = cx.variable_or_nil("default-directory")?;
-        if stringp(cx, dir) {
+        if cx.is_string(dir) {
             if cx.string_bytes(dir)?.first() == Some(&b'/') {
                 check_name(cx, dir)?;
                 default = dir;
@@ -61,7 +56,7 @@ fn expand_file_name(cx, name: Value; optional default_directory: Value) -> Step 
                 // A relative or `~' buffer directory expands against an
                 // absolute invocation-directory, else the root.
                 let invocation = cx.variable_or_nil("invocation-directory")?;
-                let absdir = if stringp(cx, invocation) && cx.string_bytes(invocation)?.first() == Some(&b'/') {
+                let absdir = if cx.is_string(invocation) && cx.string_bytes(invocation)?.first() == Some(&b'/') {
                     invocation
                 } else { root(cx) };
                 return recurse(cx, dir, absdir, with_default, vec![name]);
@@ -81,7 +76,7 @@ fn unread_directory(cx: &mut Leaf<'_>, name: Value) -> std::result::Result<Optio
     let bytes = cx.string_bytes(name)?;
     if !super::filename::absolute(cx, &bytes) { return Ok(None); }
     let dir = cx.untracked_variable("default-directory")?;
-    if !stringp(cx, dir) { return Ok(None); }
+    if !cx.is_string(dir) { return Ok(None); }
     let bytes = cx.string_bytes(dir)?;
     if bytes.first() != Some(&b'/') || !bytes.is_ascii() || bytes.contains(&0) { return Ok(None); }
     let operation = cx.intern("expand-file-name");
@@ -90,7 +85,7 @@ fn unread_directory(cx: &mut Leaf<'_>, name: Value) -> std::result::Result<Optio
 
 fn with_default(cx: &mut Leaf<'_>, default: Value, saved: &[Value]) -> Next {
     let name = saved[0];
-    let default = if stringp(cx, default) { default } else { root(cx) };
+    let default = if cx.is_string(default) { default } else { root(cx) };
     if let Some(call) = handled(cx, default, name, default)? { return call; }
     // A relative DEFAULT-DIRECTORY is itself expanded first; the EQ test
     // avoids infinite recursion.
@@ -328,7 +323,7 @@ fn drive(cx: &mut Leaf<'_>, mut step: Next) -> std::result::Result<Option<Value>
         match step? {
             Step::Done(value) => return Ok(Some(value)),
             // A recursive expansion passes a string, a handler its operation.
-            Step::Call { f, args, then, saved } if f == recursion && stringp(cx, args[0]) => {
+            Step::Call { f, args, then, saved } if f == recursion && cx.is_string(args[0]) => {
                 let Some(value) = expand(cx, args[0], args[1])? else { return Ok(None) };
                 step = then(cx, value, &saved);
             }

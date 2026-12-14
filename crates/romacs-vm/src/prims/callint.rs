@@ -10,9 +10,6 @@ use crate::known::Known;
 use crate::prim::leaf::Kind;
 use super::intspec::subr_intspec;
 
-fn symbolp(cx: &Leaf<'_>, v: Value) -> bool {
-    v == Value::NIL || v == Value::TRUE || cx.kind(v) == Kind::Symbol
-}
 fn fixnum(n: i64) -> Value {
     Value::integer(n).expect("fixnum")
 }
@@ -26,7 +23,7 @@ fn index(v: Value) -> usize {
 fn indirect(cx: &Leaf<'_>, f: Value) -> std::result::Result<Value, Fault> {
     let mut f = cx.sympos_bare(f);
     for _ in 0..=cx.symbol_limit() {
-        if f == Value::NIL || !symbolp(cx, f) { return Ok(f); }
+        if f == Value::NIL || cx.kind(f) != Kind::Symbol { return Ok(f); }
         f = cx.sympos_bare(cx.symbol_function(f)?);
     }
     Err(Fault::CyclicFunctionIndirection(f))
@@ -129,7 +126,7 @@ fn form_of(cx: &mut Leaf<'_>, cmd: Value) -> Next {
     let property = cx.intern("interactive-form");
     let mut fun = cmd;
     for _ in 0..=cx.symbol_limit() {
-        if !symbolp(cx, fun) {
+        if cx.kind(fun) != Kind::Symbol {
             break;
         }
         let spec = get(cx, fun, property)?;
@@ -278,7 +275,7 @@ fn spec_target(cx: &mut Leaf<'_>, function: Value) -> std::result::Result<Option
     let mut fun = function;
     for _ in 0..=cx.symbol_limit() {
         if fun == Value::NIL { return Ok(None); }
-        if !symbolp(cx, fun) { return Ok(Some(fun)); }
+        if cx.kind(fun) != Kind::Symbol { return Ok(Some(fun)); }
         if get(cx, fun, property)? != Value::NIL { return Ok(None); }
         fun = cx.symbol_function(fun)?;
     }
@@ -363,7 +360,7 @@ fn got_values(cx: &mut Leaf<'_>, values: Value, saved: &[Value]) -> Next {
 /// GNU `fix_command` (callint.c:175-197): an `interactive-args' alist on the
 /// command's symbol replaces recorded values by index.
 fn fix_command(cx: &mut Leaf<'_>, function: Value, values: &mut [Value]) -> std::result::Result<(), Fault> {
-    if values.is_empty() || !symbolp(cx, function) {
+    if values.is_empty() || cx.kind(function) != Kind::Symbol {
         return Ok(());
     }
     let key = cx.intern("interactive-args");
@@ -382,7 +379,7 @@ fn fix_command(cx: &mut Leaf<'_>, function: Value, values: &mut [Value]) -> std:
 
 /// GNU `quotify_arg` (callint.c:127-135).
 fn quotify(cx: &mut Leaf<'_>, v: Value) -> Value {
-    if cx.pair(v).is_some() || (symbolp(cx, v) && v != Value::NIL && v != Value::TRUE) {
+    if cx.pair(v).is_some() || (cx.kind(v) == Kind::Symbol && v != Value::NIL && v != Value::TRUE) {
         let quote = cx.intern("quote");
         cx.list(&[quote, v])
     } else {
@@ -637,7 +634,7 @@ fn arg_codes(cx: &mut Leaf<'_>, mut saved: Vec<Value>, spec: std::borrow::Cow<'s
                 let next = index(saved[NEXT_EVENT]);
                 let Some(&event) = keys.get(next) else {
                     let function = saved[FUNCTION];
-                    let name = if symbolp(cx, function) { cx.symbol_name(function)? } else { "command".into() };
+                    let name = if cx.kind(function) == Kind::Symbol { cx.symbol_name(function)? } else { "command".into() };
                     return Err(Fault::Error(format!("{name} must be bound to an event with parameters")));
                 };
                 let after = if inhibit_mouse_event_check(cx)? {
@@ -870,7 +867,7 @@ pub(crate) fn command_verdict(
     if accepted { return Ok(Verdict::Known(true)); }
     let property = cx.intern("interactive-form");
     let mut symbol = function;
-    while symbolp(cx, symbol) {
+    while cx.kind(symbol) == Kind::Symbol {
         if get(cx, symbol, property)? != Value::NIL {
             return Err(Fault::Error("Found an 'interactive-form' property!".into()));
         }
@@ -905,7 +902,7 @@ fn command_modes(cx, command: Value) {
     let property = cx.intern("command-modes");
     let mut fun = command;
     for _ in 0..=cx.list_limit() {
-        if !symbolp(cx, fun) {
+        if cx.kind(fun) != Kind::Symbol {
             break;
         }
         let modes = get(cx, fun, property)?;

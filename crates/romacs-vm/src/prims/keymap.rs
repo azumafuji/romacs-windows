@@ -118,9 +118,6 @@ pub(super) fn filter_call(cx: &mut Leaf<'_>, filter: Value, object: Value, then:
     let f = cx.intern("romacs--menu-filter");
     Step::Call { f, args: vec![filter, object], then, saved }
 }
-fn symbolp(cx: &Leaf<'_>, object: Value) -> bool {
-    object == Value::NIL || object == Value::TRUE || cx.kind(object) == Kind::Symbol
-}
 fn unbound(binding: Value) -> bool {
     binding == Value::NIL || binding.integer_value().is_some()
 }
@@ -129,7 +126,7 @@ fn unbound(binding: Value) -> bool {
 // at POSITION, or in KEYMAPS.
 defsubr! { name = "command-remapping", gnu = "keymap.c:1216", effect = Reads,
 fn command_remapping(cx, command: Value; optional position: Value, keymaps: Value) -> Step {
-    if !symbolp(cx, command) { return Ok(Step::Done(Value::NIL)); }
+    if cx.kind(command) != Kind::Symbol { return Ok(Step::Done(Value::NIL)); }
     let maps = if keymaps == Value::NIL { cx.current_active_maps(true, position)? } else { keymaps };
     remapping(cx, maps, command, Value::NIL)
 }}
@@ -179,7 +176,7 @@ fn key_binding(cx, key: Value; optional accept_default: Value, no_remap: Value, 
         let events = cx.vector_values(key)?;
         let event = match events.as_slice() {
             [] => return Ok(Step::Done(Value::NIL)),
-            [prefix, event, ..] if symbolp(cx, *prefix) => *event,
+            [prefix, event, ..] if cx.kind(*prefix) == Kind::Symbol => *event,
             [event, ..] => *event,
         };
         click_start(cx, event)?
@@ -206,7 +203,7 @@ fn key_bound(cx: &mut Leaf<'_>, walked: Found, no_remap: Value, position: Value,
         Err(call) => return Ok(call),
     };
     if unbound(binding) { return Ok(Step::Done(Value::NIL)); }
-    if no_remap != Value::NIL || !symbolp(cx, binding) { return Ok(Step::Done(binding)); }
+    if no_remap != Value::NIL || cx.kind(binding) != Kind::Symbol { return Ok(Step::Done(binding)); }
     let maps = match maps { Some(maps) => maps, None => cx.current_active_maps(true, position)? };
     remapping(cx, maps, binding, binding)
 }

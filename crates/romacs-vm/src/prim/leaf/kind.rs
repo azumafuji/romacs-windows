@@ -89,8 +89,8 @@ impl Leaf<'_> {
         kind.type_name().map_or(if kind == Kind::Record { "record" } else { "object" }, crate::known::Known::name)
     }
 
-    /// `symbolp`: exactly where `kind` answers Symbol, without the
-    /// object classification `kind` runs first.
+    /// `symbolp` also looks through a positioned symbol when
+    /// `symbols-with-pos-enabled` is set. `kind` keeps its storage type.
     pub fn is_symbol(&self, v: Value) -> bool {
         v == Value::NIL || v == Value::TRUE || self.symbol_index(v).is_some()
     }
@@ -116,8 +116,7 @@ impl Leaf<'_> {
             5 if (v.payload() as usize) < self.vm.cells.len() => Kind::Cell,
             6 if crate::prim::descriptor(v.payload() as usize).is_some() => Kind::Subr,
             7 if self.symbol_index(v).is_some() => Kind::Symbol,
-            // A private object first: an executable-image string is past
-            // the private table, so `object_if' answers None for it.
+            // `object_if` checks the private table before the frozen image.
             0 => self.object_kind(v),
             _ => Kind::Invalid,
         }
