@@ -126,7 +126,7 @@ pub(crate) struct Channel {
     pub child_stdout: Option<OwnedFd>,
     /// A Linux pidfd: readable when the child exits (GNU's SIGCHLD wakeup).
     pub pidfd: Option<OwnedFd>,
-    /// The child's pid, also its process group (`POSIX_SPAWN_SETSID`).
+    /// The local child's PID and process group, zero for bridges and other non-children.
     pub pid: i32,
     /// GNU `decoding_buf`: undecoded bytes held over to the next read.
     pub carryover: Vec<u8>,

@@ -103,7 +103,6 @@ impl Leaf<'_> {
         let channel = Channel {
             infd: Some(bridge.stdout_read),
             outfd: Some(bridge.stdin_write),
-            pid: bridge.remote_pid.cast_signed(),
             remote_proc: Some((bridge.conn_key, bridge.proc_id)),
             reading: filter != Value::TRUE && command != Value::TRUE,
             ..Channel::default()
@@ -251,5 +250,78 @@ impl Leaf<'_> {
             }
         }
         Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Leaf, Value, sp};
+    use std::time::{Duration, Instant};
+
+    fn process(cx: &mut Leaf<'_>, name: &str) -> Value {
+        let name = cx.string(name);
+        let Ok(proc) = cx.make_process(name) else { panic!("make-process") };
+        proc
+    }
+
+    fn waitable_child(cx: &mut Leaf<'_>) -> std::io::Result<(Value, i32)> {
+        let proc = process(cx, "local");
+        let argv = [b"/bin/sh".to_vec(), b"-c".to_vec(), b"exit 37".to_vec()];
+        assert!(cx.process_spawn(proc, &argv, &[], b"/", Value::NIL).is_ok());
+        let Some(channel) = cx.channel_mut(proc) else { panic!("missing local channel") };
+        channel.pidfd = None; // Local ownership must survive a failed pidfd_open.
+        let pid = channel.pid;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !sp::child_exited(pid)? {
+            assert!(Instant::now() < deadline, "timed out waiting for child exit");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        Ok((proc, pid))
+    }
+
+    fn attach_bridge(cx: &mut Leaf<'_>, pid: i32) -> std::io::Result<Value> {
+        let remote = process(cx, "bridge");
+        let (stdout_read, stdin_write) = crate::host::pipe()?;
+        let bridge = romacs_remote::client::RemoteProcBridge {
+            conn_key: "fixture".into(), proc_id: 1, remote_pid: pid.cast_unsigned(),
+            tty_name: None, stdout_read, stdin_write, stderr_read: None,
+        };
+        assert!(cx.attach_remote_bridge(remote, bridge, false, Value::NIL).is_ok());
+        Ok(remote)
+    }
+
+    #[test]
+    fn process_bridge_does_not_reap_a_local_child_with_the_same_pid() -> std::io::Result<()> {
+        let mut vm = crate::Vm::new();
+        let mut cx = Leaf::new(&mut vm);
+        let (local, pid) = waitable_child(&mut cx)?;
+        // Newest first in process-alist, so the bridge gets the first look.
+        let remote = attach_bridge(&mut cx, pid)?;
+        cx.reap_children();
+        assert_eq!(cx.process_exit_status(local).ok(), Some(Value::expect_fixnum(37)));
+        assert_eq!(cx.process_numeric(remote, "pid").ok(), Some(Value::expect_fixnum(pid)));
+        assert_eq!(cx.process_numeric(remote, "alive").ok(), Some(Value::TRUE));
+        assert_eq!(cx.process_numeric(remote, "raw-status-new").ok(), Some(Value::NIL));
+        assert!(cx.process_read_done(remote, 0, 0).is_ok());
+        assert_eq!(cx.process_numeric(remote, "alive").ok(), Some(Value::NIL));
+        assert_eq!(cx.process_exit_status(remote).ok(), Some(Value::expect_fixnum(0)));
+        assert!(cx.channel(remote).is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn process_read_errors_preserve_only_the_local_child_for_reaping() -> std::io::Result<()> {
+        let mut vm = crate::Vm::new();
+        let mut cx = Leaf::new(&mut vm);
+        let (local, pid) = waitable_child(&mut cx)?;
+        let remote = attach_bridge(&mut cx, pid)?;
+        for proc in [local, remote] {
+            assert!(cx.process_read_done(proc, -1, i64::from(libc::EBADF)).is_ok());
+            assert!(cx.channel(proc).is_none());
+        }
+        cx.reap_children();
+        assert_eq!(cx.process_exit_status(local).ok(), Some(Value::expect_fixnum(37)));
+        assert_eq!(cx.process_exit_status(remote).ok(), Some(Value::expect_fixnum(256)));
+        Ok(())
     }
 }

@@ -165,9 +165,11 @@ impl Leaf<'_> {
     }
     /// `deactivate_process`: close every descriptor.
     pub(crate) fn deactivate_process(&mut self, proc: Value) {
-        let serial = self.process_mut(proc).serial;
-        self.vm.subprocesses.remove(serial);
-        self.process_mut(proc).serial = 0;
+        let serial = std::mem::take(&mut self.process_mut(proc).serial);
+        // After a read error only a local child can still report an exit.
+        if self.vm.subprocesses.remove(serial).is_some_and(|c| c.remote_proc.is_some()) {
+            self.process_mut(proc).alive = false;
+        }
     }
     pub(super) fn attach_channel(&mut self, proc: Value, channel: Channel) {
         let serial = self.vm.subprocesses.insert(channel);
@@ -362,6 +364,9 @@ impl Leaf<'_> {
             let Some(p) = self.process_if(proc) else { continue };
             if !p.alive || p.pid <= 0 { continue; }
             let Ok(pid) = i32::try_from(p.pid) else { continue };
+            // Bridges expose a remote PID to Lisp. Only the local channel
+            // owns a waitable child, even if its descriptors later close.
+            if p.serial != 0 && self.vm.subprocesses.get(p.serial).is_none_or(|c| c.pid != pid) { continue; }
             let Some(status) = sp::wait_status(pid, rustix::process::WaitOptions::UNTRACED | rustix::process::WaitOptions::CONTINUED) else { continue };
             self.process_tick(proc);
             let p = self.process_mut(proc);
@@ -785,21 +790,15 @@ impl Leaf<'_> {
         } else if nread == 0 && !network && !pipe {
             self.set_process_reading(proc, false);
             self.remote_finish_if_eof(proc)?;
-        } else if nread == 0 && pipe {
-            self.process_tick(proc);
-            self.deactivate_process(proc);
-            if self.process(proc)?.get(Slot::Status) == run {
-                let exit = self.sym("exit");
-                let status = self.list(&[exit, Value::expect_fixnum(0)]);
-                self.process_mut(proc).set(Slot::Status, status);
-            }
         } else {
             self.process_tick(proc);
             self.deactivate_process(proc);
-            self.update_status(proc);
+            let pipe_eof = nread == 0 && pipe;
+            if !pipe_eof { self.update_status(proc); }
             if self.process(proc)?.get(Slot::Status) == run {
                 let exit = self.sym("exit");
-                let status = self.list(&[exit, Value::expect_fixnum(256)]);
+                let code = if pipe_eof { 0 } else { 256 };
+                let status = self.list(&[exit, Value::expect_fixnum(code)]);
                 self.process_mut(proc).set(Slot::Status, status);
             }
         }
@@ -1087,15 +1086,13 @@ impl Leaf<'_> {
     }
     /// delete-process's kill of a real process.
     pub(crate) fn process_kill_for_delete(&mut self, proc: Value) -> Result<bool> {
-        self.process_mut(proc).raw_status = None;
-        let (alive, pid) = { let p = self.process(proc)?; (p.alive, p.pid) };
-        if alive {
-            self.process_mut(proc).alive = false;
-            if !self.remote_try_signal(proc, libc::SIGKILL)? {
-                let pid = i32::try_from(pid).map_err(|_| Fault::Error("Invalid process ID".into()))?;
-                let _ = crate::host::kill(-pid, libc::SIGKILL);
-                self.vm.subprocesses.deleted.push((pid, None));
-            }
+        let p = self.process_mut(proc);
+        p.raw_status = None;
+        let pid = p.pid;
+        if std::mem::take(&mut p.alive) && !self.remote_try_signal(proc, libc::SIGKILL)? {
+            let pid = i32::try_from(pid).map_err(|_| Fault::Error("Invalid process ID".into()))?;
+            let _ = crate::host::kill(-pid, libc::SIGKILL);
+            self.vm.subprocesses.deleted.push((pid, None));
         }
         if !self.process_infd(proc) { return Ok(false); }
         let status = self.process(proc)?.get(Slot::Status);
