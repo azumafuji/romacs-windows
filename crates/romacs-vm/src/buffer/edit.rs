@@ -203,7 +203,7 @@ impl Vm {
         let edited = self.checked_text_region(index, start, end)
             .and_then(|range| self.text_at_mut(index)?.replace_emptied(range, b""));
         self.family_fetch(marks);
-        self.evaporate_overlays(self.buffer_cell(), edited?)?;
+        self.evaporate_overlays(self.buffer_cell(), &edited?)?;
         Ok(Value::NIL)
     }
 

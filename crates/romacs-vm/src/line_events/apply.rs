@@ -163,7 +163,7 @@ impl crate::Vm {
         self.text_at_mut(index).map_err(Fault::Error)?.set_point(ByteOffset(point));
         emptied.sort_unstable();
         emptied.dedup();
-        self.evaporate_overlays(Value::reference(index + 1, 0), emptied).map_err(Fault::Error)
+        self.evaporate_overlays(Value::reference(index + 1, 0), &emptied).map_err(Fault::Error)
     }
 }
 

@@ -195,7 +195,7 @@ impl Leaf<'_> {
         self.vm.family_fetch(marks);
         let emptied = edited.map_err(Fault::Error)?;
         self.vm
-            .evaporate_overlays(self.vm.buffer_cell(), emptied)
+            .evaporate_overlays(self.vm.buffer_cell(), &emptied)
             .map_err(Fault::Error)?;
         self.vm.display_state.version += 1;
         Ok(())

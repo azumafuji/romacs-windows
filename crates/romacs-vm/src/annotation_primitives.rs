@@ -6,7 +6,7 @@ mod tests;
 mod keys;
 use crate::{
     annotations::{Marker, Overlay},
-    coordinates::{ByteOffset, CharOffset},
+    coordinates::{ByteOffset, CharOffset, text_count},
     data::Object,
     overlay_order::SortItem,
     Primitive, Result, Value, Vm, annotations,
@@ -574,16 +574,17 @@ impl Vm {
     pub(crate) fn evaporate_overlays(
         &mut self,
         buffer: Value,
-        ids: Vec<romacs_store::overlays::OverlayId>,
+        ids: &[romacs_store::overlays::OverlayId],
     ) -> Result<()> {
         if ids.is_empty() { return Ok(()); }
-        let (one, shared) = ([buffer.object_index()?], self.text_family(buffer.object_index()?));
+        let one = [buffer.object_index()?];
+        let shared = self.text_family(one[0]);
         let family: &[usize] = if shared.is_empty() { &one } else { &shared };
         let mut candidates = Vec::with_capacity(ids.len());
         for &member in family {
             let member_val = Value::reference(member + 1, 0);
             let Some(b) = self.overlay_store(member_val) else { continue };
-            for &id in &ids {
+            for &id in ids {
                 if let Some(&v) = b.overlay_values.get(&id) {
                     candidates.push(v);
                 }
@@ -1282,7 +1283,7 @@ impl Vm {
         if from == to { return Ok(Value::NIL); }
         if from > to { std::mem::swap(&mut from, &mut to); }
         // validate_interval_range: BEGV..ZV of a buffer, 0..length of a string.
-        let (low, high) = if let Some(string) = self.str_view(object) { (0, string.len() as i64) } else {
+        let (low, high) = if let Some(string) = self.str_view(object) { (0, text_count(string.len())) } else {
             let text = self.object_if(object).and_then(|o| crate::text_access::TextRef::of(o).ok());
             let text = text.ok_or_else(|| Fault::Wrong("buffer-or-string-p", object))?;
             text.bounds().map_err(Fault::Error)?
@@ -1293,49 +1294,46 @@ impl Vm {
         let intervals = self.object_prop_runs(object).is_some_and(|r| !r.props_is_empty());
         // Every position's PROPERTY is then nil.
         if low == high || !intervals {
-            return Ok(if (value == Value::NIL) != equal { Value::NIL } else { Value::integer(from).map_err(Fault::Error)? });
+            return Ok(if (value == Value::NIL) == equal { Value::integer(from).map_err(Fault::Error)? } else { Value::NIL });
         }
         if let Some(bytes) = self.property_run_bytes(object, from, to)
-            && let Some(runs) = self.object_prop_runs(object)
+            && let RunWalk::Walked(hit) = self.find_property_run(object, property, bytes, value, equal)?
         {
-            if let Some(sk) = self.direct_prop_key(runs, property)? {
-                let pool = &self.store_pool;
-                let hit = runs.prop_unlike_by(romacs_store::Dir::Forward, bytes.start.0..bytes.end.0, sk, |p| {
-                    (p.map_or(Value::NIL, |x| pool.resolve(&x.value)) == value) != equal
-                });
-                return match hit {
-                    Some(byte) => Value::integer(self.property_query_scalar(object, ByteOffset(byte))?).map_err(Fault::Error),
-                    None => Ok(Value::NIL),
-                };
-            }
-            let found = self.property_value_runs(
-                romacs_store::Dir::Forward,
-                runs,
-                property,
-                bytes,
-                |run, here| ((here == value) == equal).then_some(run.start),
-            )?;
-            if let RunWalk::Walked(found) = found {
-                let Some(byte) = found else { return Ok(Value::NIL) };
-                return Value::integer(self.property_query_scalar(object, byte)?).map_err(Fault::Error);
-            }
+            let Some(byte) = hit else { return Ok(Value::NIL) };
+            return Value::integer(self.property_query_scalar(object, byte)?).map_err(Fault::Error);
         }
         for at in from..to {
-            let raw = self.annotation_raw(object, at as usize).map_err(Fault::Error)?;
-            if (self.annotation_resolve(&raw, property).map_err(Fault::Error)? == value) == equal {
+            if (self.property_textget(object, at, property)? == value) == equal {
                 return Value::integer(at).map_err(Fault::Error);
             }
         }
         Ok(Value::NIL)
     }
 
-    /// The bytes of OBJECT's characters FROM to TO, validated positions of
-    /// a string or buffer; None for another object.
+    /// The first matching run, using the store's key index when no
+    /// aliases, category or default can affect the answer.
+    fn find_property_run(
+        &self, object: Value, property: Value, bytes: std::ops::Range<ByteOffset>, value: Value, equal: bool,
+    ) -> std::result::Result<RunWalk<ByteOffset>, crate::prim::Fault> {
+        use romacs_store::Dir::Forward;
+        let Some(runs) = self.object_prop_runs(object) else { return Ok(RunWalk::ByPosition) };
+        if let Some(key) = self.direct_prop_key(runs, property)? {
+            let hit = runs.prop_unlike_by(Forward, bytes.start.0..bytes.end.0, key, |p| {
+                (p.map_or(Value::NIL, |x| self.store_pool.resolve(&x.value)) == value) != equal
+            });
+            return Ok(RunWalk::Walked(hit.map(ByteOffset)));
+        }
+        self.property_value_runs(Forward, runs, property, bytes, |run, here| {
+            ((here == value) == equal).then_some(run.start)
+        })
+    }
+
+    /// Byte range of a validated property query on a string or buffer.
     fn property_run_bytes(&self, object: Value, from: i64, to: i64) -> Option<std::ops::Range<ByteOffset>> {
         let byte = |at: i64| match self.object_if(object)? {
             Object::String(s) | Object::RawString(s) => s.byte_offset(CharOffset(usize::try_from(at).ok()?)).map(ByteOffset),
-            Object::Buffer(b) => b.byte_of_char(CharOffset(usize::try_from(at - 1).ok()?)).ok(),
-            Object::ByteBuffer(_) => Some(ByteOffset(usize::try_from(at - 1).ok()?)),
+            Object::Buffer(b) => b.byte_of_char(CharOffset::from_position(at)?).ok(),
+            Object::ByteBuffer(_) => Some(ByteOffset(CharOffset::from_position(at)?.0)),
             _ => None,
         };
         Some(byte(from)?..byte(to)?)
@@ -1695,26 +1693,18 @@ impl Vm {
         string: bool,
     ) -> crate::prim::Out {
         use crate::prim::Fault;
-        let mut bound = if string && limit != Value::NIL {
-            Some(self.text_property_position(limit)?)
-        } else {
-            None
-        };
+        // Strings validate the limit first. Buffers validate the position first.
+        let string_limit = if string { self.property_limit(limit)? } else { None };
         let (position, bytes, end) = self.property_query_cursor(object, position, true)?;
-        let initial = self
-            .get_char_property_values(
-                Value::integer(position).map_err(Fault::Error)?,
-                property,
-                object,
-            )
-            .map_err(Fault::Error)?;
-        if !string && limit != Value::NIL {
-            bound = Some(self.text_property_position(limit)?);
-        }
+        let value_at = |vm: &mut Self, at| {
+            let pos = Value::integer(at).map_err(Fault::Error)?;
+            vm.get_char_property_values(pos, property, object).map_err(Fault::Error)
+        };
+        let initial = value_at(self, position)?;
         let bound = if string {
-            bound.unwrap_or(end)
+            string_limit.unwrap_or(end)
         } else {
-            bound.unwrap_or(end).min(end)
+            self.property_limit(limit)?.unwrap_or(end).min(end)
         };
         if bound <= position {
             return Value::integer(bound).map_err(Fault::Error);
@@ -1735,14 +1725,7 @@ impl Vm {
             if next >= bytes.end || scalar >= bound {
                 break;
             }
-            let value = self
-                .get_char_property_values(
-                    Value::integer(scalar).map_err(Fault::Error)?,
-                    property,
-                    object,
-                )
-                .map_err(Fault::Error)?;
-            if value != initial {
+            if value_at(self, scalar)? != initial {
                 return Value::integer(scalar).map_err(Fault::Error);
             }
             at = next;
@@ -1755,15 +1738,13 @@ impl Vm {
     /// intervals, merged where their plists are equal).
     pub(crate) fn property_run_starts(&self, object: Value) -> std::result::Result<Vec<i64>, crate::prim::Fault> {
         use crate::prim::Fault;
-        let (bytes, start) = match self.object_if(object) {
-            Some(Object::Buffer(b)) => {
-                let r = b.accessible();
-                (r.clone(), b.char_of_byte(r.start).map_err(Fault::Error)?.position())
-            }
-            _ => {
-                let len = self.str_view(object).map_or(0, |s| s.bytes().len());
-                (ByteOffset(0)..ByteOffset(len), 0)
-            }
+        let (bytes, start) = if let Some(Object::Buffer(b)) = self.object_if(object) {
+            let bytes = b.accessible();
+            let start = b.char_of_byte(bytes.start).map_err(Fault::Error)?.position();
+            (bytes, start)
+        } else {
+            let len = self.str_view(object).map_or(0, |s| s.bytes().len());
+            (ByteOffset(0)..ByteOffset(len), 0)
         };
         let mut starts = vec![start];
         let mut at = bytes.start;
@@ -1779,8 +1760,10 @@ impl Vm {
     /// textget: OBJECT's text property PROP at character POSITION (no
     /// overlays), with category, aliases and default text properties.
     pub(crate) fn property_textget(&self, object: Value, position: i64, prop: Value) -> std::result::Result<Value, crate::prim::Fault> {
-        let raw = self.annotation_raw(object, position as usize).map_err(crate::prim::Fault::Error)?;
-        self.annotation_resolve(&raw, prop).map_err(crate::prim::Fault::Error)
+        use crate::prim::Fault;
+        let at = usize::try_from(position).map_err(|_| Fault::Error("index out of range".into()))?;
+        let place = self.annotation_place(object, at).map_err(Fault::Error)?;
+        self.annotation_resolve(&place, prop).map_err(Fault::Error)
     }
 
     /// `fix_position` of a non-nil LIMIT.
@@ -1896,38 +1879,24 @@ impl Vm {
         let number = self.text_property_position(position)?;
         let error = || {
             if single && string.is_none() {
-                Fault::Range1(Value::integer(number).expect("fix_position yields a fixnum"))
+                Fault::Range1(Value::expect_fixnum(number))
             } else {
                 Fault::Range(position, position)
             }
         };
         if let Some(string) = string {
-            if number < 0 || number.cast_unsigned() > string.len() as u64 {
-                return Err(error());
-            }
+            let at = usize::try_from(number).ok().filter(|&n| n <= string.len()).ok_or_else(error)?;
             let byte = match self.object_if(object) {
-                Some(Object::String(s) | Object::RawString(s)) => {
-                    s.byte_offset(CharOffset(number as usize)).unwrap()
-                }
-                Some(Object::Bytes(_)) => number as usize,
-                _ => string
-                    .chars()
-                    .take(number as usize)
-                    .map(|code| crate::lstring::char_string(code, &mut [0; 5]))
-                    .sum(),
+                Some(Object::String(s) | Object::RawString(s)) => s.byte_offset(CharOffset(at)).ok_or_else(error)?,
+                Some(Object::Bytes(_)) => at,
+                _ => string.chars().take(at).map(|code| crate::lstring::char_string(code, &mut [0; 5])).sum(),
             };
-            return Ok((
-                number,
-                ByteOffset(byte)..ByteOffset(string.bytes().len()),
-                string.len() as i64,
-            ));
+            return Ok((number, ByteOffset(byte)..ByteOffset(string.bytes().len()), text_count(string.len())));
         }
         let text = self.text(object).map_err(Fault::Error)?;
         let (min, max) = text.bounds().map_err(Fault::Error)?;
-        if number < min || number > max {
-            return Err(error());
-        }
-        let byte = text.byte_of_char(CharOffset(number as usize - 1)).map_err(Fault::Error)?;
+        let at = CharOffset::from_position(number).filter(|_| (min..=max).contains(&number)).ok_or_else(error)?;
+        let byte = text.byte_of_char(at).map_err(Fault::Error)?;
         Ok((number, byte..text.accessible().end, max))
     }
 
@@ -1979,9 +1948,9 @@ impl Vm {
             // near BYTE: not by decoding the string from its start.
             Object::String(s) | Object::RawString(s) => s.char_of_byte(byte.0).and_then(|c| i64::try_from(c).ok())
                 .ok_or_else(|| Fault::Error("property boundary is not a character boundary".into())),
-            Object::Bytes(_) => Ok(byte.0 as i64),
+            Object::Bytes(_) => Ok(text_count(byte.0)),
             Object::Buffer(buffer) => Ok(buffer.char_of_byte(byte).map_err(Fault::Error)?.position()),
-            Object::ByteBuffer(_) => Ok(byte.0 as i64 + 1),
+            Object::ByteBuffer(_) => Ok(CharOffset(byte.0).position()),
             _ => unreachable!(),
         }
     }

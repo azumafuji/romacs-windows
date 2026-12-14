@@ -178,7 +178,7 @@ impl Leaf<'_> {
         });
         self.vm.family_fetch(marks);
         let emptied = edited.map_err(Fault::Error)?;
-        self.vm.evaporate_overlays(buffer, emptied).map_err(Fault::Error)?;
+        self.vm.evaporate_overlays(buffer, &emptied).map_err(Fault::Error)?;
         let new_end = start + replacement.len();
         let new_pt = if pt >= old_end { pt + replacement.len() - len } else if pt > start { new_end } else { pt };
         let mut target = self.vm.text_at_mut(index).map_err(Fault::Error)?;

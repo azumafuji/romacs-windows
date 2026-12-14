@@ -714,7 +714,7 @@ impl Vm {
         });
         self.family_fetch(marks);
         applied?;
-        self.evaporate_overlays(buffer, emptied)?;
+        self.evaporate_overlays(buffer, &emptied)?;
         Ok(())
     }
 }

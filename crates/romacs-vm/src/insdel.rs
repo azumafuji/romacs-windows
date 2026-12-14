@@ -812,7 +812,7 @@ impl Vm {
                 .map_err(Fault::Error)?
                 .replace_emptied(a..z, &bytes)
                 .map_err(Fault::Error)?;
-            self.evaporate_overlays(buffer, emptied).map_err(Fault::Error)?;
+            self.evaporate_overlays(buffer, &emptied).map_err(Fault::Error)?;
             self.display_state.version += 1;
         } else {
             self.replace_text(buffer, from, to, text, inserted)?;
