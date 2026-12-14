@@ -1,6 +1,6 @@
 //! Property motion against pinned GNU (textprop.c): next-single-,
 //! previous-single- and previous-property-change over strings and buffers,
-//! with limits, markers, narrowing and `category', and the char-property
+//! with limits, markers, narrowing and `category`, and the char-property
 //! versions that compose them with overlay changes; and marker positions in
 //! get-text-property and text-properties-at, as button.el's button-get passes them.
 use romacs_vm::Vm;

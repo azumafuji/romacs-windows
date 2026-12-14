@@ -139,7 +139,7 @@ impl Vm {
         self.call_prepared_source_raw("(lambda (event) (romacs--run-special-event event))", &[event]).map(drop)
     }
 
-    /// As in gui_consider_frame_title, count other native windows, even
+    /// As in `gui_consider_frame_title`, count other native windows, even
     /// minimized ones. A child layer never changes its parent's title.
     pub(crate) fn prepare_title(&mut self, id: u64) {
         let other = self.frame_list().any(|frame| self.frame(frame).is_ok_and(|f| {

@@ -1,5 +1,5 @@
 //! Compiler lowering for variable-defining macros. All Values use existing
-//! traced slots/plists; compiling these forms allocates nothing in Vm::new.
+//! traced slots/plists; compiling these forms allocates nothing in `Vm::new`.
 use super::*;
 use crate::repr::{call, quote, sym};
 

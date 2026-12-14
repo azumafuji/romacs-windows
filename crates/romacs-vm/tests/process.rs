@@ -19,7 +19,7 @@ use std::path::Path;
 mod gnu_lisp;
 use gnu_lisp::gnu_lisp;
 
-/// One expression per line, each with `default-directory' set to a private
+/// One expression per line, each with `default-directory` set to a private
 /// directory. Romacs runs them in order in one VM, so each leaves no process.
 /// A pty's name is compared by its shape, /dev/pts/N: its number is whichever
 /// pty the host had free when each side ran.
@@ -101,7 +101,7 @@ const PROLOGUE: &str = r#"(progn
       (reverse chunks))))"#;
 
 /// Run each of EXPRESSIONS in Romacs's VM and in pinned GNU, each in a
-/// private `default-directory' under BASE; the mismatches.
+/// private `default-directory` under BASE; the mismatches.
 fn mismatches(vm: &mut Vm, expressions: &[&str], base: &Path) -> Vec<String> {
     let directory = |index: usize, side: &str| {
         let directory = base.join(format!("{index}-{side}"));
@@ -183,11 +183,11 @@ fn nowait_connect_does_not_block_like_gnu() {
 }
 
 /// Local (Unix domain) sockets against pinned GNU: a server's contact and
-/// its socket file (which `delete-process' leaves, as GNU does), an echo
+/// its socket file (which `delete-process` leaves, as GNU does), an echo
 /// round trip with the accepted connection's name, contact and sentinels,
 /// :nowait connections that open or fail, GNU's errors, and the :local and
 /// :remote string address forms. @DIR@ is a short directory for the socket
-/// files (sun_path holds 108 bytes).
+/// files (`sun_path` holds 108 bytes).
 const LOCAL_CASES: &str = r#"
 (let* ((f "@DIR@/a") (p (make-network-process :name "srv" :server t :family 'local :service f :noquery t))) (unwind-protect (list (process-contact p) (process-contact p :local) (process-contact p :service) (process-contact p :host) (process-contact p t) (file-exists-p f) (process-status p) (process-type p) (progn (delete-process p) (list (process-status p) (file-exists-p f) (process-list)))) (delete-file f)))
 (let* ((f "@DIR@/b") (log nil) (srv (make-network-process :name "srv" :server t :family 'local :service f :noquery t :log (lambda (s c m) (setq log (cons (list (process-name s) (string-match "\\`srv <[0-9]+>\\'" (process-name c)) m) log))) :filter (lambda (p s) (setq log (cons (list 'got s) log)) (process-send-string p (upcase s))) :sentinel (lambda (p m) (setq log (cons (list 'sentinel (process-status p) m) log))))) (got "") (c (make-network-process :name "cli" :family 'local :service f :noquery t :filter (lambda (_p s) (setq got (concat got s)))))) (unwind-protect (progn (process-send-string c "hello") (while (string= got "") (accept-process-output c 1)) (let ((peer (car (process-list)))) (delete-process c) (accept-process-output nil 0.05) (list got (reverse log) (process-status c) (process-status srv) (length (process-list)) (process-contact c) (process-contact c :remote) (process-contact c :local) (process-contact peer :host) (process-contact peer :service) (process-contact peer :remote) (process-contact peer :local) (process-contact peer :server) (process-buffer srv) (process-status peer)))) (mapc #'delete-process (process-list)) (delete-file f)))
@@ -468,16 +468,16 @@ fn dropped_vm_children_share_one_reaper() {
     std::fs::remove_dir_all(&base).unwrap();
 }
 
-/// A C-g pressed while a timer or a filter runs under `inhibit-quit' is
-/// held in `quit-flag'; the wait it returns to quits at the top of its next
+/// A C-g pressed while a timer or a filter runs under `inhibit-quit` is
+/// held in `quit-flag`; the wait it returns to quits at the top of its next
 /// round, as GNU's does (process.c:5420), instead of waiting out its limit.
 /// Each trial presses once, 200-400 ms into a 20 s wait, while a 25 ms
 /// timer (or a stream's filter) spends most of the time in file primitives,
 /// and the wait must end in a quit within 250 ms of the press. The main
-/// VM's `isolate-await' must, with no timer, wake for the press itself.
+/// VM's `isolate-await` must, with no timer, wake for the press itself.
 /// Not in GNU: output the default filter puts in with no Lisp run spends one
-/// of `romacs--process-dispatches', the bound an owner's loop sets, as the
-/// Lisp filter call does (`fast-read-process-output' nil).
+/// of `romacs--process-dispatches`, the bound an owner's loop sets, as the
+/// Lisp filter call does (`fast-read-process-output` nil).
 #[test]
 fn default_filter_output_spends_a_dispatch() {
     let mut vm = gnu_lisp(&[]);

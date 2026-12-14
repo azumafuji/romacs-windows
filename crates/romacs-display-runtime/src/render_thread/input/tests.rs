@@ -639,7 +639,7 @@ fn translate_control_text_ignores_printable_and_multi_char_text() {
 // ===================================================================
 
 /// F13-F35: winit's `NamedKey` carries them and the X11 keysym block is
-/// contiguous from XK_F13 (0xffca) to XK_F35 (0xffe0).
+/// contiguous from `XK_F13` (0xffca) to `XK_F35` (0xffe0).
 #[test]
 fn translate_key_f13_through_f35() {
     let expected: Vec<(NamedKey, u32)> = vec![
@@ -730,7 +730,7 @@ fn translate_key_keeps_unmapped_native_keys() {
 /// Modifiers are not key events — they arrive through `ModifiersChanged` — and
 /// the mapping says so with an arm of its own instead of relying on an
 /// unlisted key falling through to zero.  `Hyper` is in the list because
-/// winit's xkb keymap still delivers it for Hyper_L/R even though the spec
+/// winit's xkb keymap still delivers it for `Hyper_L/R` even though the spec
 /// calls it legacy (see the arm's own note).
 #[allow(deprecated)]
 #[test]

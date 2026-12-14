@@ -104,7 +104,7 @@ pub fn with_anchor_alt<R>(on: bool, f: impl FnOnce() -> R) -> R {
 }
 
 /// `ROMACS_REGEX_ANCHOR_ALT` (default on; `off` disables): a pattern whose every
-/// alternative begins with `^` (or `\``) searches line starts only, as a
+/// alternative begins with `^` (or `` \` ``) searches line starts only, as a
 /// pattern whose FIRST opcode is `^` already does (P3.3 Stage 0).  Read once
 /// per process, when the first pattern compiles.  On by default since the
 /// board A/B (org-editing -1.4% instructions, org-editing-heavy -0.45%, the
@@ -129,13 +129,13 @@ pub fn anchor_alt_enabled() -> bool {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum StartAnchor {
     /// Some path from the start consumes a character (or succeeds) without
-    /// passing `^` or `\``, or the pattern was not analyzed.
+    /// passing `^` or `` \` ``, or the pattern was not analyzed.
     #[default]
     None,
-    /// Every path from the start meets `^` or `\`` before anything else, and
+    /// Every path from the start meets `^` or `` \` `` before anything else, and
     /// one meets `^`: a match can start only at a line start.
     Line,
-    /// Every path from the start meets `\`` first: only position 0.
+    /// Every path from the start meets `` \` `` first: only position 0.
     Buffer,
 }
 

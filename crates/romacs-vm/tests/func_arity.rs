@@ -1,5 +1,5 @@
 //! func-arity (eval.c) over subrs, special forms, macros, closures and
-//! lambda lists, including malformed ones, and `apply' given only the
+//! lambda lists, including malformed ones, and `apply` given only the
 //! spread list (GNU calls its first element on the rest).
 use romacs_vm::Vm;
 

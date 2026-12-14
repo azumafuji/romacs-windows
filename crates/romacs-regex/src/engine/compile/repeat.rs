@@ -74,7 +74,7 @@ pub(crate) fn split_trailing_exactn_atom_if_needed(
 /// Compile a repetition operator (*, +, ?).
 ///
 /// Inserts jump opcodes around the preceding expression to implement
-/// the repetition. Mirrors GNU's handling in regex_compile cases '*', '+', '?'.
+/// the repetition. Mirrors GNU's handling in `regex_compile` cases '*', '+', '?'.
 pub(crate) fn compile_repetition(
     op: u8,
     greedy: bool,

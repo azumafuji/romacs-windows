@@ -1,10 +1,10 @@
 //! Non-collecting word motion through the ordinary current syntax table.
 //!
 //! Scope: syntax word runs, including Unicode and syntax text properties,
-//! constrained to point's field as syntax.c Fforward_word constrains them.
+//! constrained to point's field as syntax.c `Fforward_word` constrains them.
 //! GNU words-include-escapes and script/category transitions are not
 //! implemented here. A find-word-boundary-function-table with entries takes
-//! `forward-word' and the case commands to lisp/vm/prelude.el's scan.
+//! `forward-word` and the case commands to lisp/vm/prelude.el's scan.
 //! The regex default boundary lookup is also a no-op, not a script provider.
 use super::*;
 use crate::coordinates::{ByteOffset, CharOffset};
@@ -32,14 +32,14 @@ impl Leaf<'_> {
         Ok(if complete && kept == reached { Value::TRUE } else { Value::NIL })
     }
 
-    /// Whether `find-word-boundary-function-table' has any entry.
+    /// Whether `find-word-boundary-function-table` has any entry.
     pub(crate) fn word_boundary_functions(&mut self) -> std::result::Result<bool, Fault> {
         let name = self.intern("find-word-boundary-function-table");
         let table = self.variable_value(name)?.unwrap_or(Value::NIL);
         Ok(matches!(self.vm.object(table), Ok(data::Object::CharTable(table)) if !table.is_empty()))
     }
 
-    /// syntax.c scan_words from point: the position COUNT words away
+    /// syntax.c `scan_words` from point: the position COUNT words away
     /// (back for a negative COUNT), and whether all COUNT were crossed;
     /// where an edge of the accessible text comes first, that edge's
     /// position with false. Point does not move.
@@ -99,7 +99,7 @@ impl Leaf<'_> {
         Ok((position, remaining == 0))
     }
 
-    /// syntax.c skip_syntaxes: move point across characters whose syntax
+    /// syntax.c `skip_syntaxes`: move point across characters whose syntax
     /// class is (or with a leading ^ is not) named in SYNTAX, up to LIMIT.
     pub fn skip_syntax(&mut self, syntax: Value, limit: Value, forward: bool) -> super::super::Out {
         // A multibyte spec is made unibyte first (string_make_unibyte): the

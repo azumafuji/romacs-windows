@@ -544,7 +544,7 @@ fn terminal_commands_declare_their_mode_and_its_hints_show_real_keys() {
 fn a_terminal_shows_in_its_own_pane_s_header() {
     std::thread::Builder::new().stack_size(64 << 20).spawn(terminal_header_is_its_pane_s).unwrap().join().unwrap();
 }
-/// The `--loadup' GUI session, its chrome and pane headers, with the fake terminal.
+/// The `--loadup` GUI session, its chrome and pane headers, with the fake terminal.
 fn terminal_header_is_its_pane_s() {
     let state=Rc::new(RefCell::new(State { created:0, text:"$ ".into(), cursor:2, screen:0, revision:1, alternate:false, screen_gen:0, mouse_mode:0, bracketed:false, pending:false, exited:false, child:false, title:None, bell:0, clipboard:None, sent:vec![], sent_by_session:vec![] }));
     let mut vm=Vm::new();

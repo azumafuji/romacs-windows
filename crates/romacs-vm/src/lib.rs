@@ -274,7 +274,7 @@ pub struct Vm {
     standard_case_tables: [Value; 4],
     // GC_CLASS(Root)
     json_empty_vector: Value,
-    /// print.c's print_number_index: the last print-circle label assigned.
+    /// print.c's `print_number_index`: the last print-circle label assigned.
     // GC_CLASS(Free)
     print_number_index: usize,
     // `Shown`'s Values are compared only while `collections` still matches, and
@@ -334,7 +334,7 @@ pub struct Vm {
     #[snapshot(at_rest)]
     // GC_CLASS(Free)
     images: graphics::ImageCache,
-    /// The closures `(lambda ...)' lists called as functions compiled to,
+    /// The closures `(lambda ...)` lists called as functions compiled to,
     /// by the list object (`Vm::lambda_list_closure`): an ephemeron, each
     /// entry traced while its list lives and moved with it (`Vm::weak_round`).
     #[snapshot(at_rest)]
@@ -365,8 +365,8 @@ pub struct Vm {
     #[snapshot(at_rest)]
     // GC_CLASS(Root)
     profiler: profiler::Profiler,
-    /// A host event a `switch-frame' event went before, and the id of the
-    /// top-level frame it came from: the next read's (host_input.rs).
+    /// A host event a `switch-frame` event went before, and the id of the
+    /// top-level frame it came from: the next read's (`host_input.rs`).
     #[snapshot(at_rest)]
     // GC_CLASS(Free)
     deferred_event: Option<(host_input::HostEvent, Option<u64>)>,
@@ -382,24 +382,24 @@ pub struct Vm {
     #[snapshot(at_rest)]
     // GC_CLASS(Free)
     ui_key: Option<ui::UiKey>,
-    /// The visual configuration Lisp asked for (`romacs--effect-set'),
+    /// The visual configuration Lisp asked for (`romacs--effect-set`),
     /// which the open display shows.
     #[snapshot(at_rest)]
     // GC_CLASS(Free)
     visual: Box<romacs_display_protocol::VisualConfig>,
-    /// keyboard.c timer_idleness_start_time: when the command loop began
+    /// keyboard.c `timer_idleness_start_time`: when the command loop began
     /// waiting idle for a key, while it does.
     #[snapshot(at_rest)]
     // GC_CLASS(Free)
     idle_since: Option<std::time::Instant>,
-    /// `romacs--redisplay-since-mark': None unmarked; marked, the first
+    /// `romacs--redisplay-since-mark`: None unmarked; marked, the first
     /// redisplay's microseconds after the mark, None until it runs.
     // GC_CLASS(Free)
     redisplay_since_mark: Option<Option<u64>>,
     /// Tree-sitter deferred and plain redisplay window tracking (`display.rs`).
     // GC_CLASS(Free)
     treesit_redisplay: TreesitRedisplay,
-    /// The escapes deferred to a reach so far (`defer_escape`): each one`s
+    /// The escapes deferred to a reach so far (`defer_escape`): each one's
     /// id, never used again, so code compiled for a spent one takes no other.
     // GC_CLASS(Free)
     deferred_escapes: i64,
@@ -408,19 +408,19 @@ pub struct Vm {
     // GC_CLASS(Free)
     pub(crate) face_keys: crate::prim::FaceKeys,
     /// Counts keymap stores and parent changes, GNU's two flushes of the
-    /// reverse-map cache `where-is-internal' keeps (keymap.c where_is_cache).
+    /// reverse-map cache `where-is-internal` keeps (keymap.c `where_is_cache`).
     // GC_CLASS(Free)
     keymap_generation: u64,
     #[snapshot(at_rest)]
     // GC_CLASS(Free)
     process_jobs: process_jobs::Jobs,
-    /// GNU process.c chan_process and friends: subprocess descriptors.
+    /// GNU process.c `chan_process` and friends: subprocess descriptors.
     #[snapshot(at_rest)]
     // GC_CLASS(Free)
     subprocesses: subprocess::Table,
     // GC_CLASS(Free)
     environment_snapshot: Option<Vec<Vec<u8>>>,
-    /// SYMBOL_TRAPPED_WRITE base slots: variables with watchers (watchers.rs).
+    /// `SYMBOL_TRAPPED_WRITE` base slots: variables with watchers (watchers.rs).
     // GC_CLASS(Free)
     trapped: HashSet<usize>,
     /// etc/DOC as last read, keyed by path and modification time
@@ -433,7 +433,7 @@ pub struct Vm {
     #[snapshot(fresh)]
     // GC_CLASS(Root)
     terminal_bindings: terminal::binding::TerminalRegistry,
-    /// The buffer list's order (buffer_order.rs): roots for collection.
+    /// The buffer list's order (`buffer_order.rs`): roots for collection.
     // The buffer list's order: read at every mark and rewritten when objects
     // move. Its buffers' name slots are symbols Lisp can set, so the order
     // roots them itself (buffer_order.rs).
@@ -542,7 +542,7 @@ pub struct Vm {
     // A paired cell's trace pushes the pair's Value, and its writes will shade.
     // GC_CLASS(Owed)
     cell_pairs: cell_pairs::CellPairs,
-    /// fns.c `random's generator, seeded from entropy as at GNU startup.
+    /// fns.c `random`'s generator, seeded from entropy as at GNU startup.
     // GC_CLASS(Free)
     random: random::Random,
     /// A world build's P tracking (`world`); None outside build mode.
@@ -577,7 +577,7 @@ pub struct Vm {
     // GC_CLASS(Free)
     char_table_writes: u64,
     /// The objects that name a buffer: each buffer's markers and overlays
-    /// (GNU's BUF_MARKERS and overlay trees) and the windows, so a buffer's
+    /// (GNU's `BUF_MARKERS` and overlay trees) and the windows, so a buffer's
     /// or a window are found without walking the heap. None until
     /// `referrers` first lists them; a collection keeps it, without what
     /// died and with what moved where it went (`Referrers::forget`,

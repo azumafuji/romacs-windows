@@ -1,7 +1,7 @@
 //! Dense keymaps, as keymap.c reads and writes them: a vector element of
 //! a keymap, (keymap [DEF0 DEF1 ...] ...), binds the characters below its
-//! length (access_keymap_1, store_in_keymap, map_keymap_internal,
-//! copy_keymap_1), beside char-table keymaps (make-keymap's).  Each
+//! length (`access_keymap_1`, `store_in_keymap`, `map_keymap_internal`,
+//! `copy_keymap_1`), beside char-table keymaps (make-keymap's).  Each
 //! primitive is compared with pinned GNU 32.0.50 on the loadup chain:
 //! lookup-key (an index past the vector, nil and t slots, a parent behind
 //! them, a dense prefix map), define-key (into the vector, past it, a

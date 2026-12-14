@@ -1,5 +1,5 @@
 //! Lisp conditions for filesystem errors. Directory and lock operations
-//! always name their operation. GNU report_file_errno omits it for EEXIST.
+//! always name their operation. GNU `report_file_errno` omits it for EEXIST.
 use super::{Fault, Leaf, Value};
 use crate::prim::leaf::io_text;
 use std::io;

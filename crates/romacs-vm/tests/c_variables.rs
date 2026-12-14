@@ -1,7 +1,7 @@
 //! GNU's built-in (C) variables: symbols forwarded to runtime storage
-//! (ruling R216). GNU defines 948 variables in C with DEFVAR_LISP, DEFVAR_BOOL,
-//! DEFVAR_INT and DEFVAR_PER_BUFFER (lisp.h `Lisp_Fwd`); every read, write,
-//! `let` binding, `makunbound`, `default-value' and `set-default' of such a
+//! (ruling R216). GNU defines 948 variables in C with `DEFVAR_LISP`, `DEFVAR_BOOL`,
+//! `DEFVAR_INT` and `DEFVAR_PER_BUFFER` (lisp.h `Lisp_Fwd`); every read, write,
+//! `let` binding, `makunbound`, `default-value` and `set-default` of such a
 //! symbol goes through its forwarding (data.c `find_symbol_value`,
 //! `set_internal`, `default_value`, `set_default_internal`; eval.c `specbind`,
 //! `do_one_unbind`).
@@ -60,7 +60,7 @@ fn forwarded_object_value_survives_moving_collection_and_is_reclaimed() {
     assert_eq!((held_after, held_after_bytes), (twin_after, twin_after_bytes), "a dropped forwarded value must be reclaimed");
 }
 
-/// The same contract for the load-machinery DEFVAR_LISPs (lread.c:5637,
+/// The same contract for the load-machinery `DEFVAR_LISPs` (lread.c:5637,
 /// lread.c:5693): a held value must be marked (live objects AND bytes
 /// counted) and rewritten (it reads back intact after the payload moved,
 /// twice), and dropping it must reclaim exactly what it held. A `let` of
@@ -125,8 +125,8 @@ fn forwarded_value_saved_by_let_survives_collection_inside_the_binding() {
 }
 
 /// A per-buffer variable's default lives outside every buffer and every
-/// value cell; `set-default' does not apply the predicate (GNU
-/// set_default_internal), so it can hold a heap object that must be traced.
+/// value cell; `set-default` does not apply the predicate (GNU
+/// `set_default_internal`), so it can hold a heap object that must be traced.
 #[test]
 fn per_buffer_default_survives_moving_collection() {
     let mut vm = Vm::new();
@@ -146,8 +146,8 @@ fn per_buffer_default_survives_moving_collection() {
     );
 }
 
-/// lread.c:5559 DEFVARs `values' and then clears its `declared_special', so
-/// a closure captures a `let' of it. GNU 32.0.50 -Q --batch, same form:
+/// lread.c:5559 DEFVARs `values` and then clears its `declared_special`, so
+/// a closure captures a `let` of it. GNU 32.0.50 -Q --batch, same form:
 /// (nil t nil 2).
 #[test]
 fn values_is_bound_but_not_special() {

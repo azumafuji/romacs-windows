@@ -1,5 +1,5 @@
 //! A test of state the process holds once (`stall_sample`'s `ACTIVE_NATIVE`,
-//! the process's CPU clock, SQLite's memory high-water mark) runs again
+//! the process's CPU clock, `SQLite`'s memory high-water mark) runs again
 //! alone in a child process: under `cargo test`, another test's VM on
 //! another thread would change it.
 

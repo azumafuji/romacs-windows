@@ -1,5 +1,5 @@
 //! A form whose head is a symbol no name reaches, uninterned or of another
-//! obarray, evaluates as GNU's eval_sub does: through the symbol's function
+//! obarray, evaluates as GNU's `eval_sub` does: through the symbol's function
 //! cell. The expected answers are pinned GNU's.
 use romacs_vm::Vm;
 

@@ -41,7 +41,7 @@ fn leave_derived(e: &mut Engine<'_>, mark: usize) {
         e.vm.debug_hooks_changed();
     }
 }
-/// A normal return's leave: `ret' has run the hooks.
+/// A normal return's leave: `ret` has run the hooks.
 #[inline(never)]
 fn leave_return(e: &mut Engine<'_>, mark: usize) {
     if mark < DERIVED as usize {
@@ -103,7 +103,7 @@ fn trace_call_slow<const LISP: bool>(e: &mut Engine<'_>, function: Value, offset
 }
 /// A call's backtrace entry while a hook is armed: the profilers sample the
 /// stack it is entered from, and a Lisp call may stop for
-/// `debug-on-next-call'.
+/// `debug-on-next-call`.
 #[cold]
 #[inline(never)]
 fn hooked_call<const LISP: bool>(e: &mut Engine<'_>, function: Value, args: backtrace::Arguments) -> usize {
@@ -112,9 +112,9 @@ fn hooked_call<const LISP: bool>(e: &mut Engine<'_>, function: Value, args: back
     if LISP { arm_debug_on_call(e, mark); }
     mark
 }
-/// GNU do_debug_on_call for the Lisp call MARK enters, when
-/// `debug-on-next-call' is set: clear it, flag the call debug-on-exit, and
-/// stop at the call's first poll, its frame in place (`debug_on_call').
+/// GNU `do_debug_on_call` for the Lisp call MARK enters, when
+/// `debug-on-next-call` is set: clear it, flag the call debug-on-exit, and
+/// stop at the call's first poll, its frame in place (`debug_on_call`).
 /// Primitives are no stops (DIVERGENCES DBG-NEXT-CALL); the variable stays
 /// set through them.
 #[cold]
@@ -128,7 +128,7 @@ pub(super) fn arm_debug_on_call(e: &mut Engine<'_>, mark: usize) {
     e.vm.profiler.debug_call = true;
     e.budget = 0;
 }
-/// GNU call_debugger's form: `debugger' on ARGS under its bindings. Run as
+/// GNU `call_debugger`'s form: `debugger` on ARGS under its bindings. Run as
 /// the engine's own code, it adds no frame under the debugger's.
 fn debugger_form(vm: &Vm, args: &[Value]) -> Form {
     let sym = |name: &str| Form::Sym(name.into());
@@ -141,8 +141,8 @@ fn debugger_form(vm: &Vm, args: &[Value]) -> Form {
                                sym("internal-when-entered-debugger"), sym("num-nonmacro-input-events")]);
     Form::List(vec![sym("progn"), note, Form::List(vec![sym("let"), bindings, Form::List(call)])])
 }
-/// `nested_then', with two hundred levels borrowed. The reserve is taken at
-/// the engine's depth, which `eval_depth' learns only at a nested boundary.
+/// `nested_then`, with two hundred levels borrowed. The reserve is taken at
+/// the engine's depth, which `eval_depth` learns only at a nested boundary.
 pub(super) fn nested_with_room<'a, 'b, B: Plain>(m: &mut Orch<'_, 'b, 'a>, gc: Gc<'_, 'b>, call: Nested<'_>, b: B,
     then: impl FnOnce(&mut Engine<'a>, B, Value) + Copy + 'static) -> bool {
     let token = m.leaf((), |e, ()| {

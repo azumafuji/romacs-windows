@@ -1,4 +1,4 @@
-//! `vertical-motion' (indent.c Fvertical_motion) against pinned GNU in
+//! `vertical-motion` (indent.c `Fvertical_motion`) against pinned GNU in
 //! batch, on its initial 80-column frame: continued lines, short, empty
 //! and non-ASCII lines, truncation (in a narrowing, and where invisible
 //! text hides a newline), counts that run past either end or over more

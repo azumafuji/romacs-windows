@@ -4,7 +4,7 @@ use crate::{HashSet, Value, Vm, data::Object, table::Table};
 
 #[derive(Default, romacs_snapshot::Snapshot)]
 pub(crate) struct Aftermath {
-    /// alloc.c's `finalizers': every finalizer not yet found unreachable.
+    /// alloc.c's `finalizers`: every finalizer not yet found unreachable.
     /// Not roots; the collector dooms those it does not reach.
     // GC_CLASS(Cache)
     finalizers: Vec<Value>,
@@ -12,7 +12,7 @@ pub(crate) struct Aftermath {
     /// until `romacs--run-finalizers' calls their functions.
     // GC_CLASS(Root)
     doomed_finalizers: std::collections::VecDeque<Value>,
-    /// A collection ended since `post-gc-hook' last ran or was found nil (`Vm::post_gc_hook_due').
+    /// A collection ended since `post-gc-hook` last ran or was found nil (`Vm::post_gc_hook_due`).
     // GC_CLASS(Free)
     pub(crate) post_gc_due: bool,
     /// A collection found a list for `undo-outer-limit-function`, and the
@@ -52,11 +52,11 @@ impl Aftermath {
         }
     }
 
-    /// alloc.c queue_doomed_finalizers and mark_finalizer_list: the
+    /// alloc.c `queue_doomed_finalizers` and `mark_finalizer_list`: the
     /// finalizers marking has not reached are marked, with their functions,
     /// to survive until they run, and go to DOOMED, which the collection
     /// moves to the doomed queue once it can no longer give way to a key
-    /// (`collect_marked'). True when any was doomed.
+    /// (`collect_marked`). True when any was doomed.
     pub(super) fn find_unreachable(&self, objects: &Table<Object>, pending: &mut Vec<Value>, doomed: &mut Vec<Value>) -> bool {
         let start = doomed.len();
         doomed.extend(self.finalizers.iter().copied().filter(|&f| {

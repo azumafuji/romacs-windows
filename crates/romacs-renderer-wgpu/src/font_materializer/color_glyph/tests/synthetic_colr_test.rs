@@ -878,7 +878,7 @@ fn a_bare_layer_fill_has_no_inherited_outline() {
     assert_close_to(mean_color(&raster), GREEN, 8.0);
 }
 
-/// Spec format 32: COMPOSITE_SRC_IN is bounded when *either* operand is, so
+/// Spec format 32: `COMPOSITE_SRC_IN` is bounded when *either* operand is, so
 /// an unbounded backdrop must still paint: it fills the surface under the
 /// source, and source-in keeps the artwork.  Skipping the unbounded fill
 /// would leave the destination transparent and erase the composite's result.
@@ -903,7 +903,7 @@ fn composite_src_in_paints_its_unbounded_backdrop() {
     assert_close_to(mean_color(&raster), GREEN, 8.0);
 }
 
-/// Spec format 32: COMPOSITE_CLEAR is always bounded, but clearing over
+/// Spec format 32: `COMPOSITE_CLEAR` is always bounded, but clearing over
 /// nothing observable leaves nothing to show, and the glyph measures empty.
 #[test]
 fn composite_clear_over_unbounded_fills_measures_empty() {

@@ -1,8 +1,8 @@
-//! `select-window' records its buffer at the front of `buffer-list' unless
-//! NORECORD (window.c select_window, buffer.c record_buffer, which runs
-//! `buffer-list-update-hook'), and `window-discard-buffer-from-window'
+//! `select-window` records its buffer at the front of `buffer-list` unless
+//! NORECORD (window.c `select_window`, buffer.c `record_buffer`, which runs
+//! `buffer-list-update-hook`), and `window-discard-buffer-from-window`
 //! drops a buffer from a window's previous and next buffers (window.c:3445);
-//! `set-window-configuration' records its restored selected window's
+//! `set-window-configuration` records its restored selected window's
 //! buffer (window.c:8068). All as pinned GNU answers.
 use romacs_vm::Vm;
 

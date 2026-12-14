@@ -1,8 +1,8 @@
 //! Complete user-facing visual configuration snapshot.
 
 /// How the cursor is drawn (`CursorLookStyle`), with its light: a glow
-/// GLOW_REACH pixels around the selected cursor at GLOW_OPACITY, and an
-/// unselected or unfocused cursor at GHOST_OPACITY.
+/// `GLOW_REACH` pixels around the selected cursor at `GLOW_OPACITY`, and an
+/// unselected or unfocused cursor at `GHOST_OPACITY`.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct CursorLookConfig {
     pub style: crate::CursorLookStyle,

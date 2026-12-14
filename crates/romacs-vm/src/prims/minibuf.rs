@@ -1,32 +1,32 @@
-//! GNU src/minibuf.c `read-from-minibuffer' (minibuf.c:1309), `read-string'
-//! (minibuf.c:1420), `read-buffer' and its table, the queries over the active
-//! minibuffers that GNU's minibuffer.el makes, and fns.c `yes-or-no-p'.
+//! GNU src/minibuf.c `read-from-minibuffer` (minibuf.c:1309), `read-string`
+//! (minibuf.c:1420), `read-buffer` and its table, the queries over the active
+//! minibuffers that GNU's minibuffer.el makes, and fns.c `yes-or-no-p`.
 //!
-//! Tier: T2 (PRIMITIVE-DOCTRINE section 3). GNU's `read_minibuf' runs a
+//! Tier: T2 (PRIMITIVE-DOCTRINE section 3). GNU's `read_minibuf` runs a
 //! recursive command loop, i.e. it calls Lisp once per key, so the loop is Lisp
-//! (`minibuf.el', the "Lisp half"), entered with one `Step::Call'. The Rust
+//! (`minibuf.el`, the "Lisp half"), entered with one `Step::Call`. The Rust
 //! half does exactly what GNU's C does outside that loop and in the same order:
 //! the argument checks (minibuf.c:1373-1394, 612-632), then, after the loop,
-//! `string_to_object' (minibuf.c:269) for READ and read-string's DEFAULT-VALUE
+//! `string_to_object` (minibuf.c:269) for READ and read-string's DEFAULT-VALUE
 //! substitution (minibuf.c:1457). Values that must survive the loop wait in the
-//! continuation's traced registers (`saved'), never in Rust locals, so a
+//! continuation's traced registers (`saved`), never in Rust locals, so a
 //! collection inside a command typed at the prompt forwards them.
 //!
-//! The Lisp half is installed with the VM's prelude, or, in a bare `Vm::new()'
+//! The Lisp half is installed with the VM's prelude, or, in a bare `Vm::new()`
 //! that skipped it, on first use with keyboard.c's (prims/keyboard.rs
-//! `install'), by one `Step::Call' of `eval'.
+//! `install`), by one `Step::Call` of `eval`.
 //!
 //! Supported subset (ledger/divergences VM2-MINIBUF1 lists what is not):
 //! PROMPT, INITIAL-CONTENTS (string or (STRING . POSITION)), KEYMAP, READ,
 //! HIST (variable set to nil when unbound; history recorded only through
-//! GNU's own `add-to-history' when that is fbound), DEFAULT-VALUE (string,
+//! GNU's own `add-to-history` when that is fbound), DEFAULT-VALUE (string,
 //! list, or other, exactly as GNU uses it) and INHERIT-INPUT-METHOD,
-//! handled by minibuf.el. While `executing-kbd-macro' is non-nil the
-//! command loop (prims/keyboard.rs) reads `unread-command-events' and then the
-//! macro, GNU's batch prompt regime (`execute-kbd-macro', ert-x.el
-//! `ert-simulate-keys'); with a host keyboard it reads that; otherwise Romacs
+//! handled by minibuf.el. While `executing-kbd-macro` is non-nil the
+//! command loop (prims/keyboard.rs) reads `unread-command-events` and then the
+//! macro, GNU's batch prompt regime (`execute-kbd-macro`, ert-x.el
+//! `ert-simulate-keys`); with a host keyboard it reads that; otherwise Romacs
 //! behaves as batch GNU with an empty stdin (minibuf.c:659):
-//! `(end-of-file "Error reading from stdin")'.
+//! `(end-of-file "Error reading from stdin")`.
 use super::*;
 
 defsubr! { name = "read-from-minibuffer", gnu = "minibuf.c:1309", effect = Global,
@@ -45,9 +45,9 @@ fn read_string(cx, prompt: Value; optional initial_input: Value, history: Value,
     prepare(cx, [prompt, initial_input, Value::NIL, Value::NIL, history, default_value, inherit_input_method], false)
 }}
 
-/// Fread_from_minibuffer's checks, then read_minibuf's, in GNU's order; then
+/// `Fread_from_minibuffer`'s checks, then `read_minibuf`'s, in GNU's order; then
 /// the call into the Lisp half. `minibuffer` selects the caller's tail:
-/// `read-from-minibuffer' (READ) or `read-string' (DEFAULT-VALUE).
+/// `read-from-minibuffer` (READ) or `read-string` (DEFAULT-VALUE).
 fn prepare(cx: &mut Leaf<'_>, args: [Value; 7], minibuffer: bool) -> Next {
     let [prompt, initial, keymap, read, hist, default, inherit] = args;
     cx.vm_mut().check_input_owner().map_err(Fault::Error)?;
@@ -116,7 +116,7 @@ fn tail(minibuffer: bool) -> Then {
     if minibuffer { read_done } else { string_done }
 }
 
-/// Fread_from_minibuffer's tail: read_minibuf's `if (expflag)` (minibuf.c:1104).
+/// `Fread_from_minibuffer`'s tail: `read_minibuf`'s `if (expflag)` (minibuf.c:1104).
 fn read_done(cx: &mut Leaf<'_>, val: Value, saved: &[Value]) -> Next {
     let (read, default) = (saved[0], saved[1]);
     if read == Value::NIL {
@@ -125,7 +125,7 @@ fn read_done(cx: &mut Leaf<'_>, val: Value, saved: &[Value]) -> Next {
     string_to_object(cx, val, default)
 }
 
-/// Fread_string's tail (minibuf.c:1457): an empty answer becomes DEFAULT-VALUE,
+/// `Fread_string`'s tail (minibuf.c:1457): an empty answer becomes DEFAULT-VALUE,
 /// or its car when it is a cons; whatever type that is, GNU returns it as is.
 fn string_done(cx: &mut Leaf<'_>, val: Value, saved: &[Value]) -> Next {
     let default = saved[1];
@@ -152,7 +152,7 @@ fn string_to_object(cx: &mut Leaf<'_>, mut val: Value, default: Value) -> Next {
     Ok(Step::Call { f, args: vec![val], then: object_read, saved: vec![val] })
 }
 
-/// `string_to_object''s tail: the object READ from the text saved, whose
+/// `string_to_object`'s tail: the object READ from the text saved, whose
 /// rest may only be whitespace.
 fn object_read(cx: &mut Leaf<'_>, read: Value, saved: &[Value]) -> Next {
     let val = saved[0];

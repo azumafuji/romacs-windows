@@ -84,7 +84,7 @@ impl Leaf<'_> {
     }
 
     /// Whether the current buffer's text is multibyte (a unibyte buffer
-    /// is a byte buffer), as `enable-multibyte-characters' says.
+    /// is a byte buffer), as `enable-multibyte-characters` says.
     pub(crate) fn buffer_multibyte(&mut self) -> std::result::Result<bool, Fault> {
         let i = self.vm.buffer_index().map_err(Fault::Error)?;
         Ok(matches!(self.vm.objects[i], data::Object::Buffer(_)))
@@ -96,8 +96,8 @@ impl Leaf<'_> {
         self.vm.with_region_chunks(start, end, scan).map_err(Fault::Error)
     }
 
-    /// Fset_buffer: BUFFER-OR-NAME, a live buffer or the name of one, made
-    /// current. `*scratch*' is made when it is named and missing, as every
+    /// `Fset_buffer`: BUFFER-OR-NAME, a live buffer or the name of one, made
+    /// current. `*scratch*` is made when it is named and missing, as every
     /// buffer primitive makes it.
     pub fn select_buffer(&mut self, buffer_or_name: Value) -> Out {
         let buffer = match self.vm.buffer_name_text(buffer_or_name) {
@@ -145,7 +145,7 @@ impl Leaf<'_> {
         self.vm.live_buffer_value(value)
     }
     /// F of BUFFER's whole text in GNU's internal form and whether it is
-    /// multibyte (a session image's blob, prims/session_image.rs).
+    /// multibyte (a session image's blob, `prims/session_image.rs`).
     pub fn with_buffer_text<T>(&self, buffer: Value, f: impl FnOnce(&[u8], bool) -> T) -> std::result::Result<T, Fault> {
         let text = self
             .vm
@@ -199,14 +199,14 @@ impl Leaf<'_> {
         let slot = self.vm.known_slot(crate::known::Known::WindowReplacer);
         self.vm.set_var(slot, definition);
     }
-    /// buffer.c candidate_buffer: B can be `other-buffer''s choice against
+    /// buffer.c `candidate_buffer`: B can be `other-buffer`'s choice against
     /// BUFFER, being a live buffer other than BUFFER whose name does not
     /// start with a space.
     pub fn other_buffer_candidate(&self, b: Value, buffer: Value) -> bool {
         b != buffer && self.buffer_state(b).is_some_and(|s| s.live && !s.name.as_deref().is_some_and(|n| n.starts_with(' ')))
     }
     /// `other-buffer`'s choice against BUFFER with no FRAME predicate
-    /// (buffer.c Fother_buffer): of FRAME's list, then the buffer list, the
+    /// (buffer.c `Fother_buffer`): of FRAME's list, then the buffer list, the
     /// first candidate no visible window shows, unless VISIBLE-OK, else the
     /// first candidate. None when there is no candidate, where `other-buffer`
     /// falls back to `*scratch*`. No Lisp runs, so one walk of the windows
@@ -221,22 +221,22 @@ impl Leaf<'_> {
         }
         Ok(notsogood)
     }
-    /// `kill-buffer' without its Lisp half (`kill_is_plain'): the buffer to be
+    /// `kill-buffer` without its Lisp half (`kill_is_plain`): the buffer to be
     /// current after BUFFER's kill when that half would do nothing for
     /// BUFFER but make it current, else None. These conditions make it plain:
     /// 1. the windows exist, and BUFFER, live, is not the minibuffer window's
     ///    buffer, nor is the current buffer, where the half asks
-    ///    `other-buffer' again. Before the windows exist the half's
-    ///    `(minibuffer-window)' makes them, giving the mini-window its buffer,
+    ///    `other-buffer` again. Before the windows exist the half's
+    ///    `(minibuffer-window)` makes them, giving the mini-window its buffer,
     ///    which may be BUFFER;
     /// 2. its hooks are inhibited, so no query, kill or buffer-list hook runs;
     /// 3. it names no file, so there is nothing to save or unlock;
     /// 4. no indirect buffer was made on it;
     /// 5. no process has it;
-    /// 6. `replace-buffer-in-windows' needn't run (`windows_may_name');
-    /// 7. when it is current, the selected frame has no `buffer-predicate' and
-    ///    `other-buffer''s scan finds a candidate; with none, the half's
-    ///    `*scratch*' fallback decides.
+    /// 6. `replace-buffer-in-windows` needn't run (`windows_may_name`);
+    /// 7. when it is current, the selected frame has no `buffer-predicate` and
+    ///    `other-buffer`'s scan finds a candidate; with none, the half's
+    ///    `*scratch*` fallback decides.
     pub fn plain_kill(&mut self, buffer: Value) -> std::result::Result<Option<Value>, Fault> {
         let current = self.current_buffer()?;
         let Some(mini) = self.vm.minibuffer_window_buffer() else { return Ok(None) };
@@ -254,8 +254,8 @@ impl Leaf<'_> {
         if self.windows().stored_frame_parameter(frame, key)? != Value::NIL { return Ok(None); }
         self.other_buffer_unpredicated(buffer, false, frame)
     }
-    /// Whether a kill of BUFFER asks `kill-buffer--possibly-save' (buffer.c
-    /// Fkill_buffer): an interactive session, no keyboard macro running,
+    /// Whether a kill of BUFFER asks `kill-buffer--possibly-save` (buffer.c
+    /// `Fkill_buffer`): an interactive session, no keyboard macro running,
     /// BUFFER visiting a file and modified since its last save.
     pub(crate) fn kill_asks_to_save(&mut self, buffer: Value) -> std::result::Result<bool, Fault> {
         if !self.vm.buffer_names_a_file(buffer) || !self.buffer_state(buffer).is_some_and(|s| s.modified()) {
@@ -268,12 +268,12 @@ impl Leaf<'_> {
         Ok(quiet(self, "executing-kbd-macro")? && quiet(self, "noninteractive")?)
     }
     /// The minibuffer window's buffer, the windows made first if need be,
-    /// as `(window-buffer (minibuffer-window))'.
+    /// as `(window-buffer (minibuffer-window))`.
     pub(crate) fn minibuffer_buffer(&mut self) -> std::result::Result<Option<Value>, Fault> {
         self.vm.ensure_windows().map_err(Fault::Error)?;
         Ok(self.vm.minibuffer_window_buffer())
     }
-    /// BUFFER's file truename when a kill unlocks it (unlock_buffer): it is
+    /// BUFFER's file truename when a kill unlocks it (`unlock_buffer`): it is
     /// modified and has one.
     pub(crate) fn kill_unlocks(&mut self, buffer: Value) -> std::result::Result<Option<Value>, Fault> {
         if !self.buffer_state(buffer).is_some_and(|s| s.modified()) { return Ok(None); }
@@ -281,7 +281,7 @@ impl Leaf<'_> {
         let truename = self.buffer_local_read(symbol, buffer)?;
         Ok(self.is_readable_string(truename).then_some(truename))
     }
-    /// BUFFER, live, is current: `set-buffer' with no name to look up.
+    /// BUFFER, live, is current: `set-buffer` with no name to look up.
     pub fn make_current(&mut self, buffer: Value) {
         self.vm.set_buffer_cell(buffer);
     }
@@ -330,12 +330,12 @@ impl Leaf<'_> {
     pub(crate) fn random_tracked(&self) -> bool {
         self.vm.random_tracked()
     }
-    /// get_random: 62 random bits from the VM's generator.
+    /// `get_random`: 62 random bits from the VM's generator.
     pub(crate) fn random_bits(&mut self) -> u64 {
         self.vm.track_random();
         self.vm.random.bits()
     }
-    /// Fmake_indirect_buffer (buffer.c:807) up to its Lisp: NAME's
+    /// `Fmake_indirect_buffer` (buffer.c:807) up to its Lisp: NAME's
     /// checks, BASE-BUFFER's, the buffer and, with CLONE, BASE's state.
     /// Returns the buffer and the base whose text it shares.
     pub(crate) fn indirect_buffer(&mut self, base: Value, name: Value, clone: bool, inhibit: bool) -> std::result::Result<(Value, Value), Fault> {
@@ -360,15 +360,15 @@ impl Leaf<'_> {
         }
         Ok((buffer, base))
     }
-    /// Fbuffer_base_buffer: BUFFER's base buffer, or nil.
+    /// `Fbuffer_base_buffer`: BUFFER's base buffer, or nil.
     pub(crate) fn buffer_base(&self, buffer: Value) -> Value {
         match self.vm.object_if(buffer) {
             Some(Object::Buffer(b)) => b.base,
             _ => Value::NIL,
         }
     }
-    /// BUFFER's live indirect buffers in `buffer-list' order: Fkill_buffer's
-    /// FOR_EACH_LIVE_BUFFER walk for those whose base is BUFFER, from the
+    /// BUFFER's live indirect buffers in `buffer-list` order: `Fkill_buffer`'s
+    /// `FOR_EACH_LIVE_BUFFER` walk for those whose base is BUFFER, from the
     /// base's own record, so a buffer with none (most) costs no list walk.
     pub(crate) fn indirect_buffers(&mut self, buffer: Value) -> Value {
         if !matches!(self.vm.object_if(buffer), Some(Object::Buffer(b)) if !b.indirect.is_empty()) {

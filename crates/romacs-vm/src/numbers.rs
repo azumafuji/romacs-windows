@@ -76,7 +76,7 @@ enum Quick {
     Float(f64),
 }
 
-/// The operations of `Vm::float_kernel', which is how a kernel names itself.
+/// The operations of `Vm::float_kernel`, which is how a kernel names itself.
 pub(super) mod op {
     pub const ADD: u8 = 0;
     pub const SUB: u8 = 1;
@@ -100,7 +100,7 @@ impl Number {
 
 /// A float byte op. GNU's C compiler puts the later operand first in a sum
 /// and a product, so of two NaNs it answers with that one, sign included.
-/// Writing `b + a' does not reach the machine: LLVM may commute it.
+/// Writing `b + a` does not reach the machine: LLVM may commute it.
 #[expect(
     clippy::inline_always,
     reason = "inlined directly into float_kernel's hot private-float path"
@@ -258,7 +258,7 @@ impl Vm {
         }
     }
 
-    /// X against Y when both are `Quick': data.c arithcompare with no bignum
+    /// X against Y when both are `Quick`: data.c arithcompare with no bignum
     /// built. The inner None is a NaN.
     pub(super) fn quick_cmp(&self, x: Value, y: Value) -> Option<Option<Ordering>> {
         Some(match (self.quick_number(x)?, self.quick_number(y)?) {
@@ -270,7 +270,7 @@ impl Vm {
     }
 
     /// The byte op OP on X and Y, one of them not a fixnum. UNBOUND when
-    /// either is not `Quick', or for two fixnums (an overflow or a zero
+    /// either is not `Quick`, or for two fixnums (an overflow or a zero
     /// divisor), which the primitive answers.
     #[inline(never)]
     pub(super) fn float_kernel(&mut self, kernel: u8, x: Value, y: Value) -> Value {
@@ -310,7 +310,7 @@ impl Vm {
         if holds { Value::TRUE } else { Value::NIL }
     }
 
-    /// V, a marker read as its position (GNU coerce_marker).
+    /// V, a marker read as its position (GNU `coerce_marker`).
     fn coerce_marker(&self, v: Value) -> Result<Value> {
         if matches!(self.object_if(v), Some(data::Object::Marker(_))) {
             self.coerce_number(v, true)

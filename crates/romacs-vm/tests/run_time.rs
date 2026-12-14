@@ -1,5 +1,5 @@
-//! sysdep.c `get-internal-run-time' against pinned GNU: the processor time
-//! used, in `current-time''s form for both values of `current-time-list',
+//! sysdep.c `get-internal-run-time` against pinned GNU: the processor time
+//! used, in `current-time`'s form for both values of `current-time-list`,
 //! to the microsecond, growing while the process computes. The readings
 //! themselves are each process's own, so their shape and order are compared.
 use romacs_vm::Vm;

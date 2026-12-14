@@ -1,8 +1,8 @@
 //! The top-level frame's tab bar as the frame's snapshot publishes it (xdisp.c
-//! display_tab_bar): the row `romacs--tab-bar-string' (lisp/vm/prelude.el)
-//! makes of the tab bar keymap's captions, each character in its `face'
-//! property's named face over the `tab-bar' face, `tab-bar-lines' lines
-//! tall. The faces it publishes are the `tab-bar' face first, then those
+//! `display_tab_bar`): the row `romacs--tab-bar-string` (lisp/vm/prelude.el)
+//! makes of the tab bar keymap's captions, each character in its `face`
+//! property's named face over the `tab-bar` face, `tab-bar-lines` lines
+//! tall. The faces it publishes are the `tab-bar` face first, then those
 //! its characters use, all the frame's own. Its row is the frame's own
 //! too: the Lisp that makes it runs with the frame selected, as xdisp.c
 //! `update_tab_bar` selects it (`with_frame_selected`).

@@ -7,15 +7,15 @@
 //! meter accumulated since the last boundary was spent under the stack
 //! the boundary sees. The CPU meter is a tick count a host thread adds to
 //! each sampling interval at which the Lisp thread is running
-//! (`host::cpu_sampler`), GNU's SIGPROF on CLOCK_THREAD_CPUTIME_ID as a
-//! sample of running time; the memory meter is the heap's growth. A collection is GNU's `Automatic GC' frame: the
+//! (`host::cpu_sampler`), GNU's SIGPROF on `CLOCK_THREAD_CPUTIME_ID` as a
+//! sample of running time; the memory meter is the heap's growth. A collection is GNU's `Automatic GC` frame: the
 //! ticks it takes are the log's GC count.
 use super::*;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-/// What a log compares backtraces by: GNU's `function-equal'. A closure is
-/// its code (CLOSURE_CODE: Romacs's compiled function, or an explicit
+/// What a log compares backtraces by: GNU's `function-equal`. A closure is
+/// its code (`CLOSURE_CODE`: Romacs's compiled function, or an explicit
 /// closure's body), anything else itself.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Identity {
@@ -77,7 +77,7 @@ impl Log {
             .collect();
         self.stale = false;
     }
-    /// profiler.c evict_lower_half: drop every entry counted no more than
+    /// profiler.c `evict_lower_half`: drop every entry counted no more than
     /// the median, which always frees room.
     fn evict_lower_half(&mut self, identity: &impl Fn(Value) -> Identity) {
         let mut counts: Vec<i64> = self.entries.iter().map(|&(_, count)| count).collect();
@@ -91,7 +91,7 @@ impl Log {
 }
 
 /// The allocation funnels' byte count where the memory meter last read it
-/// (gc.rs `Allocation::allocated').
+/// (gc.rs `Allocation::allocated`).
 #[derive(Clone, Copy)]
 struct HeapMark(u64);
 
@@ -109,16 +109,16 @@ pub(crate) struct Profiler {
     /// sample, `Vm::profile_boundary'), `debug-on-next-call' is set, or an
     /// activation is flagged debug-on-exit. One test on the call path.
     pub active: bool,
-    /// `debug-on-next-call' is non-nil.
+    /// `debug-on-next-call` is non-nil.
     pub next_call: bool,
     /// Some activation is flagged debug-on-exit.
     pub exit_flags: bool,
-    /// The Lisp call just entered stops for `debug-on-next-call': its
-    /// first poll calls the debugger (`threaded::debug_on_call').
+    /// The Lisp call just entered stops for `debug-on-next-call`: its
+    /// first poll calls the debugger (`threaded::debug_on_call`).
     pub debug_call: bool,
     /// Romacs's own Lisp is running where GNU runs C (the debugger's
     /// eligibility test, compiling a quoted lambda): its calls are no
-    /// `debug-on-next-call' stops, and the variable stays as it is.
+    /// `debug-on-next-call` stops, and the variable stays as it is.
     pub held: u32,
     cpu: Option<Cpu>,
     cpu_log: Option<Log>,
@@ -182,7 +182,7 @@ impl Vm {
         self.profiler.update_active();
         self.set_call_flag(CALL_PROFILER, self.profiler.active);
     }
-    /// Rearm the call hooks after `debug-on-next-call' or a debug-on-exit
+    /// Rearm the call hooks after `debug-on-next-call` or a debug-on-exit
     /// flag changed. Arming the next call bumps the world version: no
     /// speculative inline body, which has no frame, hides that call.
     pub(super) fn debug_hooks_changed(&mut self) {
@@ -217,7 +217,7 @@ impl Vm {
             self.profile_boundary();
         }
     }
-    /// After it: its ticks are GNU's `Automatic GC' samples, and the heap
+    /// After it: its ticks are GNU's `Automatic GC` samples, and the heap
     /// it compacted is the memory meter's new base.
     pub(super) fn profile_collection_end(&mut self) {
         if let Some(cpu) = &self.profiler.cpu {
@@ -246,7 +246,7 @@ impl Vm {
     fn heap_mark(&self) -> HeapMark {
         HeapMark(self.allocation.allocated)
     }
-    /// Bytes allocated since MARK: GNU's malloc_probe sizes, an entry and
+    /// Bytes allocated since MARK: GNU's `malloc_probe` sizes, an entry and
     /// its payload as the allocation funnels count them (data.rs).
     fn allocated_since(&self, mark: HeapMark) -> i64 {
         self.allocation.allocated.saturating_sub(mark.0).min(i64::MAX as u64) as i64
@@ -257,7 +257,7 @@ impl Vm {
         Log::new(depth, size)
     }
 
-    /// Fprofiler_cpu_start: sample every INTERVAL nanoseconds of the
+    /// `Fprofiler_cpu_start`: sample every INTERVAL nanoseconds of the
     /// calling thread's CPU time.
     pub(super) fn profiler_cpu_start(&mut self, interval: i64) -> std::result::Result<(), String> {
         if self.profiler.cpu.is_some() {
@@ -276,7 +276,7 @@ impl Vm {
         self.update_profiler_active();
         Ok(())
     }
-    /// Fprofiler_cpu_stop: whether it was running. The log stays.
+    /// `Fprofiler_cpu_stop`: whether it was running. The log stays.
     pub(super) fn profiler_cpu_stop(&mut self) -> bool {
         let was = self.profiler.cpu.take().is_some();
         self.update_profiler_active();
@@ -285,7 +285,7 @@ impl Vm {
     pub(super) fn profiler_cpu_running(&self) -> bool {
         self.profiler.cpu.is_some()
     }
-    /// Fprofiler_cpu_log: the log as a hash table, or nil when none was
+    /// `Fprofiler_cpu_log`: the log as a hash table, or nil when none was
     /// kept since the last call; a running profiler starts a new one.
     pub(super) fn profiler_cpu_log(&mut self) -> std::result::Result<Value, String> {
         let restart = self.profiler.cpu.as_ref().map(|cpu| cpu.interval);
@@ -297,7 +297,7 @@ impl Vm {
         }
         Ok(table)
     }
-    /// Fprofiler_memory_start.
+    /// `Fprofiler_memory_start`.
     pub(super) fn profiler_memory_start(&mut self) -> std::result::Result<(), String> {
         if self.profiler.memory.is_some() {
             return Err("Memory profiler is already running".into());
@@ -309,7 +309,7 @@ impl Vm {
         self.update_profiler_active();
         Ok(())
     }
-    /// Fprofiler_memory_stop: whether it was running. The log stays.
+    /// `Fprofiler_memory_stop`: whether it was running. The log stays.
     pub(super) fn profiler_memory_stop(&mut self) -> bool {
         let was = self.profiler.memory.take().is_some();
         self.update_profiler_active();
@@ -318,7 +318,7 @@ impl Vm {
     pub(super) fn profiler_memory_running(&self) -> bool {
         self.profiler.memory.is_some()
     }
-    /// Fprofiler_memory_log.
+    /// `Fprofiler_memory_log`.
     pub(super) fn profiler_memory_log(&mut self) -> std::result::Result<Value, String> {
         let restart = self.profiler_memory_stop();
         let log = self.profiler.memory_log.take();
@@ -328,9 +328,9 @@ impl Vm {
         }
         Ok(table)
     }
-    /// profiler.c export_log: an `equal' table from fresh backtrace
-    /// vectors to counts, with GNU's `Automatic GC' and `Discarded
-    /// Samples' entries.
+    /// profiler.c `export_log`: an `equal` table from fresh backtrace
+    /// vectors to counts, with GNU's `Automatic GC` and `Discarded
+    /// Samples` entries.
     fn export_log(&mut self, log: Option<Log>) -> Value {
         let Some(log) = log else { return Value::NIL };
         let table = hash::HashTable::new(hash::Test::Equal, hash::Weakness::None, log.entries.len() + 2);
@@ -350,7 +350,7 @@ impl Vm {
     }
 }
 
-/// A closure's code, which `function-equal' compares.
+/// A closure's code, which `function-equal` compares.
 pub(super) fn code_identity(closures: &crate::table::Table<Closure>, f: Value) -> Option<Identity> {
     if f.tag() != 4 {
         return None;
@@ -363,7 +363,7 @@ pub(super) fn code_identity(closures: &crate::table::Table<Closure>, f: Value) -
 }
 
 impl Vm {
-    /// Ffunction_equal: F1 and F2 are one function, or closures of one code.
+    /// `Ffunction_equal`: F1 and F2 are one function, or closures of one code.
     pub(super) fn function_equal(&self, a: Value, b: Value) -> bool {
         a == b || code_identity(&self.closures, a).is_some_and(|x| code_identity(&self.closures, b) == Some(x))
     }

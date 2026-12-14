@@ -1,4 +1,4 @@
-//! `mode-line-format' is buffer.c's DEFVAR_PER_BUFFER, local in every
+//! `mode-line-format` is buffer.c's `DEFVAR_PER_BUFFER`, local in every
 //! buffer once set, unibyte ones included, against pinned GNU in batch:
 //! url-http.el sets its connection buffers' own, which must not reach the
 //! default every other buffer shows.

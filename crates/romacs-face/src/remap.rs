@@ -238,8 +238,8 @@ impl Remap {
         names
     }
 
-    /// This remapping as a window shows it (xfaces.c filter_face_ref and
-    /// evaluate_face_filter): each `(:filtered (:window PARAMETER VALUE) REF)`
+    /// This remapping as a window shows it (xfaces.c `filter_face_ref` and
+    /// `evaluate_face_filter`): each `(:filtered (:window PARAMETER VALUE) REF)`
     /// is REF where MATCHES says the window's PARAMETER is VALUE, else nothing.
     pub fn for_window(&self, matches: &dyn Fn(&str, &Datum) -> bool) -> Arc<Remap> {
         Arc::new(Remap {
@@ -458,8 +458,8 @@ impl LiveView {
         self.def(name).is_some() || self.resolved.entries.contains_key(name)
     }
 
-    /// Make `default' and REMAP what the merge works from. `default' and
-    /// every face REMAP names (`Remap::names') must be defined first.
+    /// Make `default` and REMAP what the merge works from. `default` and
+    /// every face REMAP names (`Remap::names`) must be defined first.
     pub fn bind(&mut self, remap: &Arc<Remap>) -> Result<(), FaceError> {
         let mut entries = FxHashMap::default();
         for name in &remap.order {
@@ -490,7 +490,7 @@ impl LiveView {
     }
 
     /// The face as text in it shows over the face BASE: what it leaves
-    /// unset is BASE's (xdisp.c face_at_string_position's base face).
+    /// unset is BASE's (xdisp.c `face_at_string_position`'s base face).
     pub fn realize_over(&self, face: &str, base: &str) -> Attrs {
         let name = self.canonical(face);
         // Whole unless a remapping replaces it, perhaps with less.
@@ -587,7 +587,7 @@ pub(crate) fn render_named<S: FaceSource>(theme: &S, remap: &Remap, face: &str, 
     render(theme, remap, Task::Named(face), under)
 }
 
-/// Explicit-stack merge_named_face/get_lface_attributes/merge_face_vectors.
+/// Explicit-stack `merge_named_face`/`get_lface_attributes`/`merge_face_vectors`.
 /// A REMAP point hides earlier NORMAL points of the same face. A repeated
 /// REMAP falls back to the original definition, including transitively.
 fn render<'a, S: FaceSource>(theme: &'a S, remap: &'a Remap, first: Task<'a>, under: &Attrs) -> Attrs {

@@ -1,6 +1,6 @@
 //! The GUI host's terminal encoder, as it was before keys reached the
 //! command loop: kept unchanged as the reference the VM encoder
-//! (`romacs--term-encode-event') is checked against. Not built into the GUI.
+//! (`romacs--term-encode-event`) is checked against. Not built into the GUI.
 use romacs_display_runtime::thread_comm::InputEvent;
 
 pub fn encode(event: &InputEvent, application_cursor: bool) -> Result<Vec<u8>, String> {

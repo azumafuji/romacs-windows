@@ -96,7 +96,7 @@ impl Vm {
         Ok(dest)
     }
 
-    /// editfns.c save_excursion_save: a left-biased marker at point.
+    /// editfns.c `save_excursion_save`: a left-biased marker at point.
     pub(crate) fn save_excursion_data(&mut self) -> Result<Value> {
         let index = self.buffer_index()?;
         let buffer = self.buffer_cell();
@@ -107,7 +107,7 @@ impl Vm {
         Ok(self.allocate_object(Object::Marker(Box::new(Marker { buffer, anchor: Some(anchor), bias: Bias::Left , last_position: 0 }))))
     }
 
-    /// editfns.c save_excursion_restore's buffer and point half: unless the
+    /// editfns.c `save_excursion_restore`'s buffer and point half: unless the
     /// buffer was killed, make it current and move point to the saved
     /// position (clipped to the accessible portion, as goto-char does), then
     /// detach the marker. Returns the buffer, or nil when it was killed.
@@ -156,7 +156,7 @@ impl Vm {
         Ok(logical_buf)
     }
 
-    /// GNU editfns.c Fsave_restriction: save the restriction, run BODY, and
+    /// GNU editfns.c `Fsave_restriction`: save the restriction, run BODY, and
     /// restore it on every exit. Cleanup does not change the current buffer.
     pub(super) fn save_restriction(&mut self, b: &mut Builder, body: &[crate::node::Node<'_>]) -> Result<usize> {
         let subr = |name| crate::prim::subr_named(name).expect("save-restriction subr");

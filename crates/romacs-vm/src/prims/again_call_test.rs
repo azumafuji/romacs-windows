@@ -1,4 +1,4 @@
-//! `Step::Again` misused, test-only (cfg(test), as call_test.rs): a
+//! `Step::Again` misused, test-only (cfg(test), as `call_test.rs`): a
 //! namespaced primitive whose body asks for `Again`, which only a
 //! continuation may. It adds a romacs-namespaced function and changes no GNU
 //! function.

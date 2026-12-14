@@ -60,7 +60,7 @@ impl Measure for NoText {
     }
 }
 
-/// The mark draws into surface MARK_SURFACE.
+/// The mark draws into surface `MARK_SURFACE`.
 struct Marks;
 
 const MARK_SURFACE: u32 = 70;

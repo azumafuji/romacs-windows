@@ -1,7 +1,7 @@
-//! Redisplay runs `fontification-functions' over the text a window shows,
-//! as GNU's display iterator does in `handle_fontified_prop' (xdisp.c).
+//! Redisplay runs `fontification-functions` over the text a window shows,
+//! as GNU's display iterator does in `handle_fontified_prop` (xdisp.c).
 //!
-//! GNU batch never redisplays its initial frame, but `window-text-pixel-size'
+//! GNU batch never redisplays its initial frame, but `window-text-pixel-size`
 //! walks the same iterator over FROM..TO, so the oracle runs it over exactly
 //! the rows a Romacs window of ten rows displays (window start through the
 //! end of its tenth line). To find FROM's line start it first moves back to

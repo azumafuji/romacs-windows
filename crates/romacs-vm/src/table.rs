@@ -135,14 +135,14 @@ impl RangeSwept {
     }
 }
 
-/// A table as a mark's threads see it (gc_mark.rs): entries one at a time, and
+/// A table as a mark's threads see it (`gc_mark.rs`): entries one at a time, and
 /// atomic colours. Good only while the table neither grows nor is otherwise
 /// touched, which a stopped mutator ensures.
 pub(crate) struct RawTable<T> {
     entries: *mut T,
     colors: *const AtomicU8,
     len: usize,
-    /// What the table was when this was made: what `holds' asks again.
+    /// What the table was when this was made: what `holds` asks again.
     free: usize,
     quarantined: usize,
     generation: u64,
@@ -190,7 +190,7 @@ impl<T> RawTable<T> {
     /// mark begun or cleared since would make it free what this one reached.
     /// It is the table's shape and marks, not its entries' contents, which
     /// the VM writes between a mark and its sweep (a cell's value, a weak
-    /// table pruned, the dead before a compaction made `Object::Free').
+    /// table pruned, the dead before a compaction made `Object::Free`).
     pub(crate) fn holds(&self, table: &Table<T>) -> bool {
         std::ptr::eq(self.entries, table.entries.as_ptr()) && std::ptr::eq(self.colors.cast::<u8>(), table.colors.as_ptr())
             && self.len == table.entries.len() && self.len == table.colors.len()
@@ -389,7 +389,7 @@ pub(crate) struct Table<T> {
     pub(crate) watch: watch::Watch,
     /// A full's mark stands: the image's untouched entries count as reached.
     image_reached: bool,
-    /// Free entries `alloc' has handed out again, for tests.
+    /// Free entries `alloc` has handed out again, for tests.
     #[cfg(test)]
     pub(crate) reused: usize,
 }
@@ -707,8 +707,8 @@ impl<T> Table<T> {
         }
         self.next_open_free()
     }
-    /// Room for at least one more: past RESERVE_FROM, where a copy would be
-    /// a stall a person can feel, once and for all (`may_reserve').
+    /// Room for at least one more: past `RESERVE_FROM`, where a copy would be
+    /// a stall a person can feel, once and for all (`may_reserve`).
     #[cold]
     fn grow(&mut self) {
         let size = size_of::<T>().max(1);
@@ -751,7 +751,7 @@ impl<T> Table<T> {
     /// The table for a mark's threads, what the last mark left if a key press
     /// or a panic ended it gone: it would stop this one at entries it marked.
     /// SAFETY: until the last use of what this returns, the table is not
-    /// dropped, and changes only through it; `RawTable::holds' checks that.
+    /// dropped, and changes only through it; `RawTable::holds` checks that.
     pub(crate) unsafe fn raw(&mut self, minor: bool) -> RawTable<T> {
         if self.marking {
             self.clear_marks();
@@ -766,7 +766,7 @@ impl<T> Table<T> {
             image: if minor { ImageSet::default() } else { self.image.clone() },
         }
     }
-    /// Mark entry I, as `RawTable::claim'.
+    /// Mark entry I, as `RawTable::claim`.
     #[cfg(test)]
     pub(crate) fn mark(&mut self, i: usize) -> bool {
         if !unreached(self.colors[i], self.sticky) || self.reached_as_image(i) {
@@ -818,7 +818,7 @@ impl<T> Table<T> {
         self.swept(swept, quarantine, &self.whole());
         swept.freed
     }
-    /// The books of a sweep in ranges (`RawTable::sweep_range'), SWEPT in
+    /// The books of a sweep in ranges (`RawTable::sweep_range`), SWEPT in
     /// all, of RUNS: a full's every entry (`whole`), a minor's set cards
     /// (`touched`).
     pub(crate) fn swept(&mut self, swept: RangeSwept, quarantine: bool, runs: &[std::ops::Range<usize>]) {

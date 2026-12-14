@@ -639,7 +639,7 @@ fn compaction_leaves_every_entry_old() {
 }
 
 /// Growth past the threshold keeps its storage: nothing copies, however
-/// long the table gets, and `capacity' says what was touched.
+/// long the table gets, and `capacity` says what was touched.
 #[test]
 fn a_large_table_does_not_move_to_grow() {
     let mut t: Table<u64> = Table::default();

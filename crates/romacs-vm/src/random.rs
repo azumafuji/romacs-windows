@@ -1,11 +1,11 @@
-//! GNU's pseudo-random integers (fns.c `random', sysdep.c, bignum.c) over
-//! glibc's `srandom'/`random' TYPE_3 generator, reproduced exactly so a
+//! GNU's pseudo-random integers (fns.c `random`, sysdep.c, bignum.c) over
+//! glibc's `srandom`/`random` `TYPE_3` generator, reproduced exactly so a
 //! seeded sequence equals GNU's on glibc hosts.
 
-/// glibc random_r.c TYPE_3: degree 31, separation 3.
+/// glibc `random_r.c` `TYPE_3`: degree 31, separation 3.
 const DEGREE: usize = 31;
 const SEPARATION: usize = 3;
-/// random () yields 31 bits (sysdep.c RAND_BITS).
+/// random () yields 31 bits (sysdep.c `RAND_BITS`).
 const RAND_BITS: u32 = 31;
 /// lisp.h on a 64-bit build: 62 fixnum bits, INTMASK = 2^62 - 1.
 const FIXNUM_BITS: u32 = 62;
@@ -37,7 +37,7 @@ impl Random {
         for _ in 0..DEGREE * 10 { random.next(); }
         random
     }
-    /// init_random: a seed from the system's entropy, else the time and pid.
+    /// `init_random`: a seed from the system's entropy, else the time and pid.
     pub(crate) fn from_entropy() -> Self {
         let seed = match crate::host::random_seed() {
             Ok(bytes) => u32::from_ne_bytes(bytes),
@@ -48,7 +48,7 @@ impl Random {
         };
         Random::seeded(seed)
     }
-    /// seed_random: SEED's bytes folded into an `unsigned int' by xor.
+    /// `seed_random`: SEED's bytes folded into an `unsigned int` by xor.
     pub(crate) fn seed_bytes(&mut self, seed: &[u8]) {
         let mut arg = [0u8; 4];
         for (i, &byte) in seed.iter().enumerate() { arg[i % 4] ^= byte; }
@@ -68,7 +68,7 @@ impl Random {
         }
         u64::from(value >> 1)
     }
-    /// get_random: FIXNUM_BITS random bits.
+    /// `get_random`: `FIXNUM_BITS` random bits.
     pub(crate) fn bits(&mut self) -> u64 {
         let mut value = 0u64;
         for _ in 0..FIXNUM_BITS.div_ceil(RAND_BITS) {
@@ -77,7 +77,7 @@ impl Random {
         value ^= value >> (64 - FIXNUM_BITS);
         value & INTMASK
     }
-    /// get_random_ulong.
+    /// `get_random_ulong`.
     fn ulong(&mut self) -> u64 {
         let mut value = 0u64;
         for _ in 0..64_u32.div_ceil(RAND_BITS) {
@@ -85,12 +85,12 @@ impl Random {
         }
         value
     }
-    /// (random): every fixnum equally likely (make_ufixnum wraps the bits).
+    /// (random): every fixnum equally likely (`make_ufixnum` wraps the bits).
     pub(crate) fn fixnum(&mut self) -> i64 {
         let bits = self.bits();
         if bits >> (FIXNUM_BITS - 1) == 1 { bits as i64 - (1 << FIXNUM_BITS) } else { bits as i64 }
     }
-    /// get_random_fixnum: [0, LIMIT) for a positive fixnum LIMIT.
+    /// `get_random_fixnum`: [0, LIMIT) for a positive fixnum LIMIT.
     pub(crate) fn below(&mut self, limit: i64) -> i64 {
         let difflim = INTMASK as i64 - limit + 1;
         loop {
@@ -99,7 +99,7 @@ impl Random {
             if r - remainder <= difflim { return remainder; }
         }
     }
-    /// get_random_limb_lim: [0, LIMIT), or any limb when LIMIT is 0.
+    /// `get_random_limb_lim`: [0, LIMIT), or any limb when LIMIT is 0.
     fn limb_below(&mut self, limit: u64) -> u64 {
         let difflim = limit.wrapping_neg();
         loop {
@@ -109,7 +109,7 @@ impl Random {
             if r - remainder <= difflim { return remainder; }
         }
     }
-    /// get_random_bignum: [0, LIMIT) for a positive bignum LIMIT, chosen one
+    /// `get_random_bignum`: [0, LIMIT) for a positive bignum LIMIT, chosen one
     /// 64-bit limb at a time from the most significant.
     pub(crate) fn below_bignum(&mut self, limit: &num_bigint::BigUint) -> num_bigint::BigUint {
         let limbs = limit.to_u64_digits();

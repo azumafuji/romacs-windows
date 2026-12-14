@@ -106,7 +106,7 @@ pub struct TextBody {
     // CELL(Plain)
     syntax_unset_cache: std::cell::Cell<(u64, usize, usize)>,
     /// The tree-sitter parsers of this text (GNU's base buffer
-    /// `ts_parser_list'), whose trees every change edits.
+    /// `ts_parser_list`), whose trees every change edits.
     pub(crate) treesit: crate::treesit::Registry,
     /// What redisplay owes this text (`Vm::defer_parse`).
     pub(crate) unshown: Unshown,
@@ -370,7 +370,7 @@ pub(crate) fn apply_store_replace(
 /// Coordinate-only rewrite (GNU `replace_range_2` for casing / byte-width
 /// changes): insert PIECE at `r.end` before all markers, then delete `r` so
 /// markers at `r.start` stay and markers at `r.end` follow PIECE. With
-/// STRETCH_PROPS, stretches `r.start`'s properties over PIECE. Never reports
+/// `STRETCH_PROPS`, stretches `r.start`'s properties over PIECE. Never reports
 /// overlay evaporation candidates.
 pub(crate) fn apply_store_rewrite(
     store: &mut StoreBuf,
@@ -471,7 +471,7 @@ fn placeholder_lead(lead: u8) -> u8 {
 /// classes count what placeholders stand for, never punctuation or space.
 pub(crate) const LETTER_STAND_INS: [&str; 3] = ["\u{aa}", "\u{3042}", "\u{10000}"];
 /// Stand-ins of a placeholder's width whose columns are the character's:
-/// a raw byte's `\NNN', four like a C1 control; one for the others.
+/// a raw byte's `\NNN`, four like a C1 control; one for the others.
 pub(crate) const COLUMN_STAND_INS: [&str; 3] = ["\u{80}", "\u{20ac}", "\u{10000}"];
 
 /// Format a `romacs_store::internal::Unheld` error at 1-based Lisp position AT.
@@ -520,7 +520,7 @@ fn internal_to_placeholders(bytes: &[u8]) -> (String, Vec<u32>) {
 }
 
 /// Convert GNU-internal bytes into valid UTF-8, substituting non-Unicode
-/// characters with same-width stand-ins from STAND_INS.
+/// characters with same-width stand-ins from `STAND_INS`.
 fn internal_with_stand_ins(bytes: &[u8], stand_ins: &[&str; 3]) -> String {
     if let Ok(s) = std::str::from_utf8(bytes) {
         return s.to_owned();
@@ -826,7 +826,7 @@ impl crate::treesit::Chunks for TextBody {
     }
 }
 
-/// copy_text from unibyte to multibyte (insert_from_string, raw-text
+/// `copy_text` from unibyte to multibyte (`insert_from_string`, raw-text
 /// decoding): every byte above 127 becomes a raw-byte character.
 pub(crate) fn octets_to_multibyte(octets: &[u8]) -> Vec<u8> {
     if octets.is_ascii() { return octets.to_vec(); }
@@ -862,7 +862,7 @@ pub(crate) fn octets_as_multibyte(octets: &[u8]) -> (Vec<u8>, Vec<usize>) {
     as_multibyte(octets, |code| char::from_u32(code).is_some())
 }
 
-/// GNU str_as_multibyte over unibyte OCTETS (string-as-multibyte,
+/// GNU `str_as_multibyte` over unibyte OCTETS (string-as-multibyte,
 /// set-buffer-multibyte): the internal form of a character a buffer holds
 /// stays, a lone surrogate's and a code's below #x200000 too; any other
 /// byte above 127 becomes a raw-byte character.
@@ -952,7 +952,7 @@ pub struct Text {
     pub(crate) syntax_table: Value,
     /// The buffer's category table; nil means the standard one (category.c).
     pub(crate) category_table: Value,
-    /// GNU's `ts_linecol_begv/point/zv' caches; tracking once BEGV's is
+    /// GNU's `ts_linecol_begv/point/zv` caches; tracking once BEGV's is
     /// set (treesit.c).
     pub(crate) ts_linecols: [crate::treesit::Linecol; 3],
 }
@@ -1297,14 +1297,14 @@ impl Text {
         self.ts_record(start..old, ins_len, linecols, old - start + ins_len);
         Ok(())
     }
-    /// `TextBody::overwrite' of R by REPLACEMENT, character for character
+    /// `TextBody::overwrite` of R by REPLACEMENT, character for character
     /// (casing, subst-char-in-region, translate-region), recorded for
     /// tree-sitter.
     pub(crate) fn overwrite(&mut self, r: Range<ByteOffset>, replacement: &[u8]) -> Result<()> {
         let charge = if self.body.treesit.is_empty() { 0 } else { self.body.changed_characters_width(r.clone(), replacement)? };
         self.overwrite_charged(r, replacement, charge)
     }
-    /// `overwrite' of R where characters move (transpose-regions): the
+    /// `overwrite` of R where characters move (transpose-regions): the
     /// budget is charged the whole span, old and new.
     pub(crate) fn overwrite_moving(&mut self, r: Range<ByteOffset>, replacement: &[u8]) -> Result<()> {
         let charge = 2 * (r.end.0 - r.start.0);
@@ -1392,7 +1392,7 @@ impl TextBody {
         self.edit_derived(start, end, inserted);
         Ok(())
     }
-    /// Give the parse-state summaries the `syntax-table' property changes
+    /// Give the parse-state summaries the `syntax-table` property changes
     /// made since they last read them, while the byte ranges still mean
     /// what they did.
     pub(crate) fn sync_syntax_properties(&mut self) {
@@ -1529,7 +1529,7 @@ impl TextBody {
         Ok((Cow::Owned(text), raw))
     }
     /// R of the text with each non-Unicode character replaced by the stand-in
-    /// of its width from STAND_INS.
+    /// of its width from `STAND_INS`.
     pub(crate) fn slice_standing_in(&self, r: Range<ByteOffset>, stand_ins: &[&str; 3]) -> Result<Cow<'_, str>> {
         self.validate_range(&r)?;
         if let Some(s) = self.store.text().contiguous(r.start.0..r.end.0).map_err(|_| "index out of range")? {

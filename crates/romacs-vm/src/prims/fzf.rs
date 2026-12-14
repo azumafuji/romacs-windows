@@ -1,11 +1,11 @@
 //! The fzf completion style's matching (lisp/completion/romacs-fzf.el), each over a
 //! whole candidate list in one call.  Candidates are copied into plain
-//! buffers first (crate::fzf::Corpus), so scoring may use other threads.
-//! QUERY is fzf's extended search syntax; CASE as `fzf_query' takes it;
+//! buffers first (`crate::fzf::Corpus`), so scoring may use other threads.
+//! QUERY is fzf's extended search syntax; CASE as `fzf_query` takes it;
 //! PARALLEL, an integer or nil, the candidate count from which scoring is
 //! split across threads.  A pass whose completion generation advances
-//! (romacs_vm::advance_completion_generation) stops and signals
-//! `romacs-completion-stale'.
+//! (`romacs_vm::advance_completion_generation`) stops and signals
+//! `romacs-completion-stale`.
 use super::*;
 use super::orderless::{elements, number};
 use crate::fzf::{Corpus, Generation, Scratch};

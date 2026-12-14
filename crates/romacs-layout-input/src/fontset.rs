@@ -21,7 +21,7 @@ pub struct OtfSpec {
 }
 
 /// GNU's font-def: a font-spec reduced to what selection and the readers
-/// use, with the charset `font-encoding-alist' gives it.
+/// use, with the charset `font-encoding-alist` gives it.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash, romacs_snapshot::Snapshot)]
 pub struct FontDef {
     pub family: Option<String>,
@@ -34,13 +34,13 @@ pub struct FontDef {
     pub weight: Option<u16>,
     pub width: Option<u16>,
     pub slant: Option<u8>,
-    /// `:size' in pixels; a face's own size when none.
+    /// `:size` in pixels; a face's own size when none.
     pub pixel_size: Option<u32>,
     pub lang: Vec<String>,
     /// The characters `:script' requires (`script-representative-chars').
     pub script_chars: Vec<u32>,
     pub otf: Option<OtfSpec>,
-    /// FONT_DEF_ENCODING, its charset's id.
+    /// `FONT_DEF_ENCODING`, its charset's id.
     pub encoding: u32,
 }
 
@@ -141,7 +141,7 @@ impl Alternatives {
     }
 }
 
-/// `set-fontset-font''s target.
+/// `set-fontset-font`'s target.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FontsetTarget {
     /// Inclusive character range.
@@ -150,7 +150,7 @@ pub enum FontsetTarget {
     Fallback,
 }
 
-/// `set-fontset-font''s ADD.
+/// `set-fontset-font`'s ADD.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FontsetMode {
     Overwrite,
@@ -159,7 +159,7 @@ pub enum FontsetMode {
 }
 
 const FANOUT: usize = 64;
-/// The characters the root slot covers: 2^24, past MAX_CHAR.
+/// The characters the root slot covers: 2^24, past `MAX_CHAR`.
 const ROOT_SPAN: u32 = 1 << 24;
 
 #[derive(Clone, romacs_snapshot::Snapshot)]
@@ -180,7 +180,7 @@ fn added(old: Option<&Alternatives>, entry: &Alternative, mode: FontsetMode) -> 
     }
 }
 
-/// One FONTSET_ADD: it writes one list per list it replaces, as fontset_add
+/// One `FONTSET_ADD`: it writes one list per list it replaces, as `fontset_add`
 /// makes one vector per run, so a run stays one list however many slots hold it.
 struct Edit<'a> {
     entry: &'a Alternative,
@@ -260,7 +260,7 @@ impl Slot {
 /// A base fontset.
 #[derive(Clone, Default, romacs_snapshot::Snapshot)]
 pub struct Fontset {
-    /// Its full name, and FONTSET_ASCII, the ASCII font's name.
+    /// Its full name, and `FONTSET_ASCII`, the ASCII font's name.
     pub name: String,
     pub ascii: Option<String>,
     rules: Slot,
@@ -272,7 +272,7 @@ impl Fontset {
         Self { name: name.into(), ..Self::default() }
     }
 
-    /// FONTSET_ADD: ENTRY for TARGET by MODE.
+    /// `FONTSET_ADD`: ENTRY for TARGET by MODE.
     pub fn add(&mut self, target: FontsetTarget, entry: Alternative, mode: FontsetMode) {
         match target {
             FontsetTarget::Fallback => self.fallback = Some(added(self.fallback.as_ref(), &entry, mode)),
@@ -283,7 +283,7 @@ impl Fontset {
         }
     }
 
-    /// Fset_char_table_range (FONTSET, Qt, Qnil): no character has a rule.
+    /// `Fset_char_table_range` (FONTSET, Qt, Qnil): no character has a rule.
     pub fn clear_rules(&mut self) {
         self.rules = Slot::default();
     }
@@ -298,7 +298,7 @@ impl Fontset {
     }
 
     /// Each maximal run of characters with one list, in order, as
-    /// char_table_ref_and_range walks the table.
+    /// `char_table_ref_and_range` walks the table.
     pub fn runs(&self, mut visit: impl FnMut(u32, u32, &Alternatives)) {
         let mut open: Option<(u32, u32, Alternatives)> = None;
         self.rules.runs(0, ROOT_SPAN, &mut |from, to, alternatives| {
@@ -322,7 +322,7 @@ impl Fontset {
     }
 }
 
-/// The font a def was realized to: what `fontset-info' names.
+/// The font a def was realized to: what `fontset-info` names.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, romacs_snapshot::Snapshot)]
 pub struct OpenedDefFont {
     pub family: String,
@@ -338,13 +338,13 @@ pub fn def_key(def: &Arc<FontDef>) -> usize {
 
 /// What painting reads: the default fontset and the frame's, GNU's two
 /// fontsets a face searches, and the charset order groups sort by. Publishing
-/// it clones Arcs only; `revision' names it, so an equal revision is an
+/// it clones Arcs only; `revision` names it, so an equal revision is an
 /// equal state.
 #[derive(Clone, Default, romacs_snapshot::Snapshot)]
 pub struct FontsetState {
     pub default: Arc<Fontset>,
     pub frame: Arc<Fontset>,
-    /// Vcharset_ordered_list up to Vcharset_non_preferred_head: each
+    /// `Vcharset_ordered_list` up to `Vcharset_non_preferred_head`: each
     /// charset's position, and how many there are.
     pub charset_order: Arc<HashMap<u32, u32>>,
     pub preferred_charsets: u32,

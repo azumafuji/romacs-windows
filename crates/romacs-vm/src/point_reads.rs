@@ -112,7 +112,7 @@ pub(crate) fn buffer_size(vm: &mut Vm, buffer: Value) -> Option<Value> {
     Some(number(current(vm)?.len_chars()))
 }
 
-/// GNU Fgoto_char of a fixnum: point there, within the accessible region.
+/// GNU `Fgoto_char` of a fixnum: point there, within the accessible region.
 #[inline(never)]
 pub(crate) fn goto_char(vm: &mut Vm, x: Value) -> Option<Value> {
     let c = fixnum(x)?;
@@ -127,7 +127,7 @@ pub(crate) fn goto_char(vm: &mut Vm, x: Value) -> Option<Value> {
     Some(x)
 }
 
-/// GNU Fchar_after of nil or a fixnum.
+/// GNU `Fchar_after` of nil or a fixnum.
 #[inline(never)]
 pub(crate) fn char_after(vm: &mut Vm, x: Value) -> Option<Value> {
     let t = current(vm)?;
@@ -148,7 +148,7 @@ pub(crate) fn char_after(vm: &mut Vm, x: Value) -> Option<Value> {
     Some(character(t.character_at(at).ok()?))
 }
 
-/// GNU Fchar_before of nil or a fixnum.
+/// GNU `Fchar_before` of nil or a fixnum.
 #[inline(never)]
 pub(crate) fn char_before(vm: &mut Vm, x: Value) -> Option<Value> {
     let t = current(vm)?;
@@ -170,14 +170,14 @@ pub(crate) fn char_before(vm: &mut Vm, x: Value) -> Option<Value> {
     Some(character(t.character_at(ByteOffset(t.char_start_before(at.0))).ok()?))
 }
 
-/// GNU Ffollowing_char: the character after point, 0 at the end.
+/// GNU `Ffollowing_char`: the character after point, 0 at the end.
 #[inline(never)]
 pub(crate) fn following_char(vm: &mut Vm, _: Value) -> Option<Value> {
     let c = char_after(vm, Value::NIL)?;
     Some(if c == Value::NIL { number(0) } else { c })
 }
 
-/// GNU Fpreceding_char: the character before point, 0 at the beginning.
+/// GNU `Fpreceding_char`: the character before point, 0 at the beginning.
 #[inline(never)]
 pub(crate) fn preceding_char(vm: &mut Vm, _: Value) -> Option<Value> {
     let c = char_before(vm, Value::NIL)?;

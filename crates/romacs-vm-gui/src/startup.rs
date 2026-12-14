@@ -181,7 +181,7 @@ impl StartupOption {
     }
 }
 
-/// Point to a `+LINE[:COLUMN]' POSITION in the visited buffer, and the
+/// Point to a `+LINE[:COLUMN]` POSITION in the visited buffer, and the
 /// selected window's point with it when SELECT.
 fn visit_position(vm: &mut Vm, position: Option<(u64, u64)>, select: bool) -> Result<(), String> {
     let Some((line, column)) = position else { return Ok(()) };
@@ -198,8 +198,8 @@ fn parse_position_number(value: &str) -> Option<u64> {
     value.parse().ok()
 }
 
-/// startup.el's `(move-to-column (1- column))' for `+LINE:COLUMN', whose
-/// columns count as current-column's do (width_rule.rs).
+/// startup.el's `(move-to-column (1- column))` for `+LINE:COLUMN`, whose
+/// columns count as current-column's do (`width_rule.rs`).
 fn visit_column(vm: &mut Vm, target: u64) -> Result<(), String> {
     vm.eval_source(&format!("(move-to-column {target})"))?;
     Ok(())
@@ -226,7 +226,7 @@ pub struct Started {
     /// --gnu-lisp, GNU's bare "%-").
     pub gnu_mode_line: bool,
     /// --loadup's file arguments, which [`finish_loadup`] visits once the
-    /// user's init has run, where startup.el `command-line-1' visits them.
+    /// user's init has run, where startup.el `command-line-1` visits them.
     pub files: Vec<std::path::PathBuf>,
 }
 
@@ -311,7 +311,7 @@ fn is_gnu_lisp(dir: &std::path::Path) -> bool {
     dir.join("loadup.el").is_file()
 }
 
-/// `ROMACS_LISP_DIR` when IS_GNU_LISP says it holds GNU's Lisp, else the
+/// `ROMACS_LISP_DIR` when `IS_GNU_LISP` says it holds GNU's Lisp, else the
 /// runtime tree's `lisp/` (`romacs_vm::host::runtime_root`), with the
 /// override it ignored: one left from another build's layout (a tree
 /// that layout had, gone) must not end the start.
@@ -545,7 +545,7 @@ pub fn initialize(vm: &mut Vm) -> Result<Started, String> {
 }
 
 /// The command line [`initialize`] kept, run once the user's init has, as
-/// startup.el `command-line-1' runs it.
+/// startup.el `command-line-1` runs it.
 pub fn finish_workspace(vm: &mut Vm, started: &Started) -> Result<(), String> {
     visit_files(vm, &started.files)
 }
@@ -739,7 +739,7 @@ const SESSION_DEFINITIONS: [(Option<&str>, &[&str]); 7] = [
 /// Romacs's editing commands and the libraries they visit and fontify
 /// with, among the session's definitions, so a world holds them as its
 /// own: the command loop's native dispatch asks that of
-/// `romacs-delete-selection-before-command` (command_loop/dispatch.rs).
+/// `romacs-delete-selection-before-command` (`command_loop/dispatch.rs`).
 const EDITING_LISP: [&str; 5] = ["romacs-find-file.el", "romacs-editing.el", "progmodes/romacs-project.el",
                                  "romacs-fontify.el", "romacs-treesit.el"];
 
@@ -975,7 +975,7 @@ pub fn open_workspace(vm: &mut Vm, started: Started, files: &[std::path::PathBuf
     Ok(Started { files: files.to_vec(), ..started })
 }
 
-/// startup.el `command-line's -Q (startup.el:1416): no init file, no site
+/// startup.el `command-line`'s -Q (startup.el:1416): no init file, no site
 /// file, no X resources, so no startup screen.  Evaluated before the
 /// user's init would load, by the GUI's --loadup and the batch session.
 pub const QUICK_START: &str = "(progn (setq init-file-user nil site-run-file nil inhibit-x-resources t)
@@ -991,7 +991,7 @@ pub const SITE_LISP_START: &str = "(progn (require 'romacs-site-lisp) (romacs-si
 /// session's start of lisp/session/romacs-defaults.el:
 /// its libraries' per-user files, and Romacs's interactive defaults unless
 /// -Q, which keeps GNU's values; the init may override them or turn them
-/// off with `romacs-defaults-mode'.
+/// off with `romacs-defaults-mode`.
 pub fn before_init(vm: &mut Vm, launch: Launch, quick: bool) -> Result<(), String> {
     if launch == Launch::Loadup {
         vm.eval_source(if quick { QUICK_START } else { SITE_LISP_START })?;
@@ -1003,15 +1003,15 @@ pub fn before_init(vm: &mut Vm, launch: Launch, quick: bool) -> Result<(), Strin
 }
 
 /// The buffer --loadup shows where GNU shows its "*GNU Emacs*" startup
-/// screen.  *scratch* stays GNU's: `initial-scratch-message' and whatever
+/// screen.  *scratch* stays GNU's: `initial-scratch-message` and whatever
 /// the user's init wrote.
 pub const STARTUP_SCREEN: &str = "*Romacs*";
 
 /// --loadup's startup once the user's init has loaded, in startup.el's
-/// order (lisp/session/romacs-gui-loadup.el): `command-line's end with
-/// `after-init-hook', `command-line-1' visiting the file arguments,
-/// resolving `initial-buffer-choice', showing the buffers and then the
-/// startup screen, here [`STARTUP_SCREEN`], and `normal-top-level's
+/// order (lisp/session/romacs-gui-loadup.el): `command-line`'s end with
+/// `after-init-hook`, `command-line-1` visiting the file arguments,
+/// resolving `initial-buffer-choice`, showing the buffers and then the
+/// startup screen, here [`STARTUP_SCREEN`], and `normal-top-level`'s
 /// frame settings and startup hooks.
 pub fn finish_loadup(vm: &mut Vm, started: &Started) -> Result<(), String> {
     vm.eval_source("(romacs-gui-loadup-after-init)")?;
@@ -1024,10 +1024,10 @@ pub fn finish_loadup(vm: &mut Vm, started: &Started) -> Result<(), String> {
     Ok(())
 }
 
-/// GNU startup.el's `display-startup-screen' (startup.el:2708): once, a
+/// GNU startup.el's `display-startup-screen` (startup.el:2708): once, a
 /// read-only [`STARTUP_SCREEN`] with the launch's status, shown as GNU
 /// shows its screen, beside the visited buffers when CONCISE.  The screen
-/// is `romacs-gui-loadup-startup-buffer's, which `romacs-landing-show'
+/// is `romacs-gui-loadup-startup-buffer`'s, which `romacs-landing-show`
 /// brings back later.  The launch's status line goes to *Messages*.
 fn startup_screen(vm: &mut Vm, started: &Started, concise: bool) -> Result<(), String> {
     let name = lisp_string(STARTUP_SCREEN);
@@ -1118,12 +1118,12 @@ fn gnu_source(dir: &std::path::Path, file: &str) -> Result<(std::rc::Rc<String>,
 
 /// The workspace's file coding: without loadup only coding.c's built-in
 /// systems exist, so a visit of UTF-8 text would find nothing. Evaluate,
-/// verbatim from the pinned mirror, mule.el's `define-coding-system' and
+/// verbatim from the pinned mirror, mule.el's `define-coding-system` and
 /// visit bookkeeping and mule-conf.el's fundamental, Latin-1 and UTF-8
 /// definitions. Visiting and saving then choose codings as GNU does:
-/// mule.el's `set-auto-coding' (BOM signatures, `coding:' cookies and
-/// `auto-coding-functions') is `set-auto-coding-function', and mule-cmds.el's
-/// `select-safe-coding-system' is `select-safe-coding-system-function', with
+/// mule.el's `set-auto-coding` (BOM signatures, `coding:` cookies and
+/// `auto-coding-functions`) is `set-auto-coding-function`, and mule-cmds.el's
+/// `select-safe-coding-system` is `select-safe-coding-system-function`, with
 /// the byte-run.el, subr.el, files.el and mule-util.el helpers they call. Finally
 /// romacs-coding.el sets the state GNU's locale startup reaches. Each head
 /// names exactly one top-level form.
@@ -1233,7 +1233,7 @@ fn mode_line_note(gnu: bool) -> String {
 /// after loadup: the default launch loads no GNU Lisp, and under `--loadup`
 /// bindings.el can stop before its default (see ledger/divergences GUI-ML1). Built from GNU's own
 /// %-constructs in GNU's order (coding, modified, remote, buffer name,
-/// position, line) and expanded by GNU's display_mode_element/decode_mode_spec;
+/// position, line) and expanded by GNU's `display_mode_element`/`decode_mode_spec`;
 /// the label says on screen that bindings.el did not load. [`workspace`] gives
 /// each of its buffers its own copy with that buffer's tag appended.
 pub const STAND_IN_MODE_LINE: &str =
@@ -1545,7 +1545,7 @@ mod tests {
     }
 
     /// A workspace launch runs its command line after the user's init, so
-    /// `-f' reaches a function the init defined.
+    /// `-f` reaches a function the init defined.
     #[test]
     fn a_workspace_runs_its_command_line_after_the_init() {
         let mut vm = Vm::new();
@@ -2370,7 +2370,7 @@ mod tests {
     /// `--loadup` installs the bundled packages as GNU installs a package:
     /// after loadup their commands are interactive autoloads whose library
     /// is the bundled file, and nothing has loaded it. `--gnu-lisp`, like
-    /// `emacs -Q`, activates none. (tests/bundled_autoloads.rs in romacs-vm
+    /// `emacs -Q`, activates none. (`tests/bundled_autoloads.rs` in romacs-vm
     /// shows a call loading each package.)
     #[test]
     fn loadup_autoloads_bundled_package_commands_without_loading_them() {
@@ -2884,9 +2884,9 @@ mod tests {
     /// The GNU Lisp boot ends before `normal-top-level` (loadup.rs,
     /// deviation 3), so a world holds nothing of its builder's session: with
     /// the whole tree under the builder's HOME, which this test arranges, no
-    /// `~' is cached from that HOME and `default-directory' stays absolute.
+    /// `~` is cached from that HOME and `default-directory` stays absolute.
     /// The session then takes GNU's steps under its own HOME and locale
-    /// (`GNU_SESSION_STEPS'): its directory is still there, its per-user
+    /// (`GNU_SESSION_STEPS`): its directory is still there, its per-user
     /// directory is under its HOME, and its coding systems are its locale's.
     #[test]
     fn a_boot_under_home_keeps_nothing_of_the_builders_session() {

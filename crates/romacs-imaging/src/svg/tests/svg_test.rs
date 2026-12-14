@@ -106,7 +106,7 @@ fn face_background_rect_keeps_default_black_paths_masked_against_face_bg() {
     );
 }
 
-/// The root-tag probe (image_probe.rs `probe_svg_reported') answers the
+/// The root-tag probe (`image_probe.rs` `probe_svg_reported`) answers the
 /// extent the decode takes, for every SVG in the tree whose root gives
 /// one, and nothing for a document whose extent is its drawing's.
 #[test]

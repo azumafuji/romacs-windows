@@ -36,7 +36,7 @@ fn reads(text: &str, scan: &str, inhibited: bool) -> (usize, String, i64) {
     (reads, value, scans)
 }
 
-/// fontify-el chunk 137's shape: a COUNT 1 `scan-sexps' from an opener
+/// fontify-el chunk 137's shape: a COUNT 1 `scan-sexps` from an opener
 /// whose match lies past the first leaf boundary after the scan's handover
 /// to the index, 827 characters into its leaf, and a variant with the
 /// match on the leaf's last byte. The indexed scan reads what the plain one
@@ -61,10 +61,10 @@ fn a_match_inside_a_leaf_is_read_once() {
     }
 }
 
-/// A floor assignment of `last_good' that stores the value it had: one
-/// opener, then 6,000 word characters. `(scan-lists 1 10000 0)' reads the
-/// opener at the floor, setting `last_good' to 1, which it was already;
-/// `(scan-lists 0 10000 0)' starts with `last_good' 0 at the same key. Both
+/// A floor assignment of `last_good` that stores the value it had: one
+/// opener, then 6,000 word characters. `(scan-lists 1 10000 0)` reads the
+/// opener at the floor, setting `last_good` to 1, which it was already;
+/// `(scan-lists 0 10000 0)` starts with `last_good` 0 at the same key. Both
 /// signal the same error as the plain scanner, the second folding the
 /// first leaf on what the first recorded (Sol's S1c B1).
 #[test]
@@ -119,7 +119,7 @@ fn sub_leaf(step: usize, callback: &str) -> String {
         (list cold warm (plist-get stats :leaf-scans) (plist-get (romacs-syntax-summaries-stats) :skipped) (plist-get stats :joins))))"#)
 }
 
-/// What SHOWN, a `sub_leaf' value, says.
+/// What SHOWN, a `sub_leaf` value, says.
 struct SubLeaf {
     /// The cold and warm scans' values.
     values: String,
@@ -158,7 +158,7 @@ fn a_leaf_read_across_stops_for_lisp_is_recorded() {
 
 /// Callbacks that change what a pending leaf read means: a touch over the
 /// text the second leaf's read has read (the first is read before the scan
-/// hands over to the index), a `modify-syntax-entry' on the same table,
+/// hands over to the index), a `modify-syntax-entry` on the same table,
 /// and a quit. The scans, cold and warm, give what the plain scanner gives; the
 /// touch and the write refuse joins that a callback changing nothing
 /// makes.
@@ -325,8 +325,8 @@ fn a_diagnostic_stop_uses_up_its_reads_id() {
 /// frontier to the end. A stop at 2200 leaves the touch after the text read
 /// in its leaf, which is then recorded across the stop; a stop at 2400
 /// leaves it inside the text read, and the leaf is recorded by no one. The
-/// scan and a warm `(scan-lists 1 1 1)' after it give the plain scanner's
-/// values (pinned GNU's: tests/syntax_lists.rs covers those shapes).
+/// scan and a warm `(scan-lists 1 1 1)` after it give the plain scanner's
+/// values (pinned GNU's: `tests/syntax_lists.rs` covers those shapes).
 #[test]
 fn a_touch_is_inside_a_pending_read_only_below_where_it_read_to() {
     if !own_process("record_tests::a_touch_is_inside_a_pending_read_only_below_where_it_read_to") {

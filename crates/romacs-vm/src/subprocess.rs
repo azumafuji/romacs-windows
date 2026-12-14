@@ -27,8 +27,8 @@ pub(crate) enum Slot {
     Status,
     Decode,
     Encode,
-    /// GNU proc_decode_coding_system: what output is decoded with, set where
-    /// setup_process_coding_systems runs and by each read; nil until then.
+    /// GNU `proc_decode_coding_system`: what output is decoded with, set where
+    /// `setup_process_coding_systems` runs and by each read; nil until then.
     Decoder,
     Stderrproc,
     TtyName,
@@ -54,7 +54,7 @@ pub(crate) struct Process {
     pub alive: bool,
     pub tick: u64,
     pub update_tick: u64,
-    /// GNU raw_status and raw_status_new: a wait status not yet converted.
+    /// GNU `raw_status` and `raw_status_new`: a wait status not yet converted.
     pub raw_status: Option<i32>,
     pub kill_without_query: bool,
     pub inherit_coding: bool,
@@ -114,38 +114,38 @@ pub(crate) enum Writer {
 #[derive(Default, Clone, Copy)]
 pub(crate) struct StreamDecodeState { pub utf16_surrogate: u32, pub utf16_bom_checked: bool }
 
-/// GNU's open_fd[] and infd/outfd for one process.
+/// GNU's `open_fd[]` and infd/outfd for one process.
 #[derive(Default)]
 pub(crate) struct Channel {
     pub infd: Option<OwnedFd>,
     pub outfd: Option<OwnedFd>,
-    /// open_fd[SUBPROCESS_STDIN]: a pipe process's unread input end.
+    /// `open_fd[SUBPROCESS_STDIN]`: a pipe process's unread input end.
     pub child_stdin: Option<OwnedFd>,
-    /// open_fd[SUBPROCESS_STDOUT]: write end lent to a child as stderr.
+    /// `open_fd[SUBPROCESS_STDOUT]`: write end lent to a child as stderr.
     pub child_stdout: Option<OwnedFd>,
     /// A Linux pidfd: readable when the child exits (GNU's SIGCHLD wakeup).
     pub pidfd: Option<OwnedFd>,
-    /// The child's pid, also its process group (POSIX_SPAWN_SETSID).
+    /// The child's pid, also its process group (`POSIX_SPAWN_SETSID`).
     pub pid: i32,
-    /// GNU decoding_buf: undecoded bytes held over to the next read.
+    /// GNU `decoding_buf`: undecoded bytes held over to the next read.
     pub carryover: Vec<u8>,
     /// Per-channel UTF-16 streaming decoder state across reads.
     pub decode: StreamDecodeState,
-    /// GNU write_queue: bytes not yet written, taken as the peer reads.
+    /// GNU `write_queue`: bytes not yet written, taken as the peer reads.
     pub pending: std::collections::VecDeque<u8>,
     /// Who writes `pending` and the records behind it (`Channel::settle`).
     pub writer: Writer,
-    /// `set-process-framing': output split into frames before Lisp sees it.
+    /// `set-process-framing`: output split into frames before Lisp sees it.
     pub framer: Option<crate::framing::Framer>,
-    /// add_process_read_fd: the wait polls `infd'.
+    /// `add_process_read_fd`: the wait polls `infd`.
     pub reading: bool,
-    /// :nowait connection addresses still to try (NON_BLOCKING_CONNECT_FD).
+    /// :nowait connection addresses still to try (`NON_BLOCKING_CONNECT_FD`).
     pub connecting: Option<Vec<std::net::SocketAddr>>,
-    /// CODING_MODE_LAST_BLOCK: EOF was seen and the carryover flushed.
+    /// `CODING_MODE_LAST_BLOCK`: EOF was seen and the carryover flushed.
     pub last_block: bool,
-    /// TLS session `gnutls-boot' started; reads/writes use it when READY.
+    /// TLS session `gnutls-boot` started; reads/writes use it when READY.
     pub tls: Option<Box<crate::tls::Session>>,
-    /// `gnutls-deinit' stage while no session is attached.
+    /// `gnutls-deinit` stage while no session is attached.
     pub tls_stage: u8,
     pub remote_proc: Option<(String, u64)>,
 }
@@ -170,29 +170,29 @@ impl Channel {
 pub(crate) struct Table {
     channels: BTreeMap<u64, Channel>,
     next: u64,
-    /// GNU process_tick.
+    /// GNU `process_tick`.
     pub tick: u64,
-    /// GNU update_tick.
+    /// GNU `update_tick`.
     pub update_tick: u64,
-    /// GNU deleted_pid_list: killed children not yet reaped, with an unlink path.
+    /// GNU `deleted_pid_list`: killed children not yet reaped, with an unlink path.
     pub deleted: Vec<(i32, Option<std::path::PathBuf>)>,
-    /// GNU last_read_channel, as a serial.
+    /// GNU `last_read_channel`, as a serial.
     pub last_read: u64,
     /// How many selects found something ready: the command loop's idle
     /// wait asks whether its pass handled anything.
     pub activity: u64,
-    /// GNU connect_counter: how many connections servers have accepted,
+    /// GNU `connect_counter`: how many connections servers have accepted,
     /// naming those whose peer has no host.
     pub connect_counter: u64,
-    /// What `process_read' reads into, kept from read to read: only its
+    /// What `process_read` reads into, kept from read to read: only its
     /// first is zeroed.  Empty while a read holds it.
     pub read_buffer: Vec<u8>,
-    /// `call-process' children waited for across parks, by wait id.
+    /// `call-process` children waited for across parks, by wait id.
     waits: BTreeMap<u64, ChildWait>,
     next_wait: u64,
 }
 
-/// A `call-process' child between its wait's parks: its descriptors and
+/// A `call-process` child between its wait's parks: its descriptors and
 /// the output read so far (`prim/leaf/call_process_wait.rs`).
 pub(crate) struct ChildWait {
     pub pid: i32,
@@ -231,7 +231,7 @@ impl Table {
     pub(crate) fn get_mut(&mut self, serial: u64) -> Option<&mut Channel> {
         self.channels.get_mut(&serial)
     }
-    /// deactivate_process: close every descriptor.
+    /// `deactivate_process`: close every descriptor.
     pub(crate) fn remove(&mut self, serial: u64) -> Option<Channel> {
         self.channels.remove(&serial)
     }
@@ -259,7 +259,7 @@ impl Table {
 }
 
 impl Drop for Table {
-    /// shut_down_emacs's kill_buffer_processes (Qnil): SIGHUP to the group of
+    /// `shut_down_emacs`'s `kill_buffer_processes` (Qnil): SIGHUP to the group of
     /// each child not yet reaped (unreaped, so its pid is not reused). The
     /// host outlives the VM, so these and the deleted children then pass to
     /// the host's reaper where GNU leaves them to init.
@@ -281,7 +281,7 @@ impl Drop for Table {
 
 impl Table {
     /// SIGHUP to the group of each `call-process` child a parked turn waits
-    /// for, as shut_down_emacs's kill_buffer_processes: the session ends
+    /// for, as `shut_down_emacs`'s `kill_buffer_processes`: the session ends
     /// with them (`Vm::end_session`), or the VM does.
     fn hang_up_waits(&mut self) -> Vec<Orphan> {
         std::mem::take(&mut self.waits).into_values().map(|c| {
@@ -324,7 +324,7 @@ pub(crate) fn terminal_modes(fd: BorrowedFd<'_>) -> Option<Termios> {
     rustix::termios::tcgetattr(fd).ok()
 }
 
-/// sysdep.c child_setup_tty: the terminal modes a pty child starts with.
+/// sysdep.c `child_setup_tty`: the terminal modes a pty child starts with.
 pub(crate) fn child_setup_tty(fd: BorrowedFd<'_>) {
     use rustix::termios::{ControlModes, InputModes, LocalModes, OptionalActions, OutputModes, SpecialCodeIndex};
     let Some(mut s) = terminal_modes(fd) else { return };
@@ -347,7 +347,7 @@ pub(crate) fn child_setup_tty(fd: BorrowedFd<'_>) {
     let _ = rustix::termios::tcsetattr(fd, OptionalActions::Now, &s);
 }
 
-/// The pty's end-of-file character (process_send_eof sends it).
+/// The pty's end-of-file character (`process_send_eof` sends it).
 pub(crate) fn tty_eof_char(fd: BorrowedFd<'_>) -> u8 {
     terminal_modes(fd).map_or(4, |s| s.special_codes[rustix::termios::SpecialCodeIndex::VEOF])
 }
@@ -359,7 +359,7 @@ fn duplicate_above_stdio(fd: BorrowedFd<'_>) -> io::Result<OwnedFd> {
     Ok(rustix::io::fcntl_dupfd_cloexec(fd, 3)?)
 }
 
-/// What a spawned child gets: GNU emacs_spawn's arguments.
+/// What a spawned child gets: GNU `emacs_spawn`'s arguments.
 pub(crate) struct Spawn<'a> {
     pub argv: &'a [Vec<u8>],
     pub env: &'a [Vec<u8>],
@@ -367,11 +367,11 @@ pub(crate) struct Spawn<'a> {
     pub stdin: BorrowedFd<'a>,
     pub stdout: BorrowedFd<'a>,
     pub stderr: BorrowedFd<'a>,
-    /// pty_in: make STDIN the controlling terminal.
+    /// `pty_in`: make STDIN the controlling terminal.
     pub controlling_tty: bool,
 }
 
-/// emacs_spawn: POSIX_SPAWN_SETSID, default SIGINT/SIGQUIT/SIGPROF, an
+/// `emacs_spawn`: `POSIX_SPAWN_SETSID`, default SIGINT/SIGQUIT/SIGPROF, an
 /// empty signal mask, the given descriptors and environment.
 pub(crate) fn spawn(spec: &Spawn<'_>) -> io::Result<i32> {
     use std::os::unix::ffi::OsStrExt;
@@ -434,7 +434,7 @@ pub(crate) fn spawn(spec: &Spawn<'_>) -> io::Result<i32> {
     Ok(pid)
 }
 
-/// file_accessible_directory_p: DIR is a directory that can be searched.
+/// `file_accessible_directory_p`: DIR is a directory that can be searched.
 pub(crate) fn accessible_directory(dir: &[u8]) -> io::Result<()> {
     let path = std::ffi::CString::new(dir).map_err(|_| io::Error::from_raw_os_error(libc::ENOENT))?;
     use std::os::unix::ffi::OsStrExt;
@@ -444,7 +444,7 @@ pub(crate) fn accessible_directory(dir: &[u8]) -> io::Result<()> {
     crate::host::access(&path, libc::X_OK, crate::host::Ids::Real)
 }
 
-/// child_status_changed: a nonblocking waitpid, or None if unchanged.
+/// `child_status_changed`: a nonblocking waitpid, or None if unchanged.
 pub(crate) fn wait_status(pid: i32, options: rustix::process::WaitOptions) -> Option<i32> {
     let child = child(pid)?;
     loop {
@@ -467,7 +467,7 @@ pub(crate) fn exited(pid: i32) -> bool {
     child_exited(pid).unwrap_or(true)
 }
 
-/// wait_for_termination: block until PID ends; its wait status.
+/// `wait_for_termination`: block until PID ends; its wait status.
 pub(crate) fn wait_blocking(pid: i32) -> io::Result<i32> {
     let child = child(pid).ok_or(rustix::io::Errno::CHILD)?;
     loop {
@@ -500,7 +500,7 @@ pub(crate) fn child_exited(pid: i32) -> io::Result<bool> {
     }
 }
 
-/// emacs_read: Ok(0) at end of file.
+/// `emacs_read`: Ok(0) at end of file.
 pub(crate) fn read(fd: BorrowedFd<'_>, buf: &mut [u8]) -> io::Result<usize> {
     loop {
         // HOST(take): a process's output; every caller's descriptor is nonblocking or polled ready
@@ -533,7 +533,7 @@ fn send_or_write(fd: BorrowedFd<'_>, buf: &[u8]) -> rustix::io::Result<usize> {
 }
 
 /// A thread waiting, for a host's blocking wait, until one of a set of
-/// process descriptors (`Vm::process_wait_fds') is ready, which it reports
+/// process descriptors (`Vm::process_wait_fds`) is ready, which it reports
 /// once through READY; dropping it ends the wait.  The descriptors must
 /// stay open meanwhile, as they do while the VM runs no Lisp.
 pub struct ProcessWatch {
@@ -668,7 +668,7 @@ fn raw_poll(set: &mut [libc::pollfd], millis: i32) -> i32 {
     }
 }
 
-/// FDS's events, polled by RAW (`raw_poll') for at most MILLIS (-1: no
+/// FDS's events, polled by RAW (`raw_poll`) for at most MILLIS (-1: no
 /// bound, 0: none, a query that never waits).  A wait is metered, its
 /// error taken inside the meter: the meter's end can change errno.
 fn poll_millis(fds: &[(RawFd, i16)], millis: i32, raw: fn(&mut [libc::pollfd], i32) -> i32) -> io::Result<Vec<i16>> {
@@ -685,7 +685,7 @@ fn poll_millis(fds: &[(RawFd, i16)], millis: i32, raw: fn(&mut [libc::pollfd], i
     Ok(set.iter().map(|p| p.revents).collect())
 }
 
-/// A socket address as conv_sockaddr_to_lisp reads it: IPv4 and IPv6 with
+/// A socket address as `conv_sockaddr_to_lisp` reads it: IPv4 and IPv6 with
 /// their port, or a local socket's path (empty for an unnamed socket).
 pub(crate) enum Address {
     V4([u8; 4], u16),
@@ -737,7 +737,7 @@ pub(crate) fn socket_address(fd: BorrowedFd<'_>, local: bool) -> io::Result<Opti
     Ok(address.and_then(decode_sockaddr))
 }
 
-/// server_accept_connection's accept: the connection, close-on-exec, with
+/// `server_accept_connection`'s accept: the connection, close-on-exec, with
 /// the peer's address.
 pub(crate) fn accept(listener: BorrowedFd<'_>) -> io::Result<(OwnedFd, Option<Address>)> {
     // HOST(via process_accept): the connection
@@ -745,7 +745,7 @@ pub(crate) fn accept(listener: BorrowedFd<'_>) -> io::Result<(OwnedFd, Option<Ad
     Ok((fd, address.and_then(decode_sockaddr)))
 }
 
-/// SO_ERROR of the socket FD: how its nonblocking connect ended.
+/// `SO_ERROR` of the socket FD: how its nonblocking connect ended.
 pub(crate) fn socket_error(fd: BorrowedFd<'_>) -> i32 {
     // HOST(take): reads and clears SO_ERROR: a nonblocking connect's outcome, consumed
     match rustix::net::sockopt::socket_error(fd) {
@@ -754,7 +754,7 @@ pub(crate) fn socket_error(fd: BorrowedFd<'_>) -> i32 {
     }
 }
 
-/// emacs_get_tty_pgrp: the foreground group of the pty on FD.
+/// `emacs_get_tty_pgrp`: the foreground group of the pty on FD.
 pub(crate) fn tty_pgrp(fd: BorrowedFd<'_>) -> Option<i32> {
     // HOST(pure): a terminal's foreground process group: a query
     rustix::termios::tcgetpgrp(fd).ok().map(rustix::process::Pid::as_raw_nonzero).map(std::num::NonZeroI32::get)
@@ -779,10 +779,10 @@ pub(crate) fn signal_name(signum: i32) -> Option<String> {
     } else if signum == max { "RTMAX".into() } else { format!("RTMAX-{}", max - signum) })
 }
 
-/// SIGNUM_BOUND: the largest signal number.
+/// `SIGNUM_BOUND`: the largest signal number.
 pub(crate) fn signal_bound() -> i32 { libc::SIGRTMAX() }
 
-/// Signal names GNU's `signal-process' accepts (sysdep.c sys_siglist order).
+/// Signal names GNU's `signal-process` accepts (sysdep.c `sys_siglist` order).
 pub(crate) fn signal_number(name: &str) -> Option<i32> {
     let name = name.strip_prefix("SIG").or_else(|| name.strip_prefix("sig")).unwrap_or(name);
     Some(match name.to_ascii_uppercase().as_str() {

@@ -28,7 +28,7 @@ fn reset_locals(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
     cx.reset_buffer_locals(saved[0]).map(Step::Done)
 }
 
-/// GNU's DEFVAR_KBOARD variables, whose binding belongs to the selected
+/// GNU's `DEFVAR_KBOARD` variables, whose binding belongs to the selected
 /// frame's terminal. Five are input-stream cells (`Fwd::Stream`); the rest
 /// Romacs models as ordinary variables.
 pub(crate) const KBOARD_VARIABLES: [&str; 14] = ["default-minibuffer-frame", "defining-kbd-macro", "input-decode-map",

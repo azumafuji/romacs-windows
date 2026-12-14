@@ -1,11 +1,11 @@
-//! `libxml-parse-xml-region' against pinned GNU (libxml2 2.14 under xml.c's
+//! `libxml-parse-xml-region` against pinned GNU (libxml2 2.14 under xml.c's
 //! options): well-formedness, blank nodes (NOBLANKS), namespaces, entities
 //! and the internal subset, comments and processing instructions at top
 //! level, and what real consumers read (a DOCTYPE'd SVG, D-Bus
 //! introspection, Atom with and without a prefix). Both engines read one
 //! case file and print each case's tree.
 //!
-//! Known difference: make_dom interns a non-ASCII name undecoded, so GNU's
+//! Known difference: `make_dom` interns a non-ASCII name undecoded, so GNU's
 //! symbol has a unibyte name, and Romacs's is the name; those cases only
 //! compare whether the document parses.
 #[path = "support/gnu_lisp.rs"]

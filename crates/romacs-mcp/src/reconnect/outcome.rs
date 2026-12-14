@@ -243,7 +243,7 @@ mod tests {
         assert!(reply(false)["result"].get("resultType").is_none());
     }
 
-    /// A relay with no server whose calls get REPLY_TIMEOUT seconds.
+    /// A relay with no server whose calls get `REPLY_TIMEOUT` seconds.
     fn relay(reply_timeout: u64) -> Relay {
         let config = super::super::Config { socket: "/nonexistent".into(), session: "s".to_owned(),
                                             reply_timeout: Duration::from_secs(reply_timeout), restart_pending: None };

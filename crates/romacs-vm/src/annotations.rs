@@ -699,7 +699,7 @@ impl Vm {
         Err("circular list".into())
     }
     /// The slot holding SYMBOL's own data (a positioned one's under the flag); nil and t's
-    /// live in the slots named "nil" and "t", as their function cells do (prim/leaf/symbol_cells.rs).
+    /// live in the slots named "nil" and "t", as their function cells do (`prim/leaf/symbol_cells.rs`).
     /// `None` means nil/t before anything was stored there, i.e. an empty plist.
     pub(super) fn plist_owner(&self, symbol: Value) -> Result<Option<usize>> {
         let symbol = self.sympos_bare(symbol);
@@ -722,12 +722,12 @@ impl Vm {
         }
         Ok(self.plist_owner(symbol)?.expect("non-nil symbols own a slot"))
     }
-    /// GNU `Fsymbol_plist` (data.c:818) after CHECK_SYMBOL: the plist owned by
+    /// GNU `Fsymbol_plist` (data.c:818) after `CHECK_SYMBOL`: the plist owned by
     /// the symbol OBJECT. Two symbols sharing a name never share it.
     pub(super) fn symbol_plist(&self, symbol: Value) -> Result<Value> {
         Ok(self.plist_owner(symbol)?.map_or(Value::NIL, |slot| self.slots[slot].plist))
     }
-    /// GNU `Fsetplist` (data.c:1029) after CHECK_SYMBOL: install NEWPLIST
+    /// GNU `Fsetplist` (data.c:1029) after `CHECK_SYMBOL`: install NEWPLIST
     /// unchecked, exactly as given.
     pub(super) fn set_symbol_plist(&mut self, symbol: Value, plist: Value) -> Result<Value> {
         if self.tracking.is_some() {
@@ -742,7 +742,7 @@ impl Vm {
     fn annotation_symbol_plist(&self, symbol: Value) -> Result<Value> {
         self.symbol_plist(symbol)
     }
-    /// GNU `plist_get` (fns.c:2632): `eq` keys, FOR_EACH_TAIL_SAFE, so a
+    /// GNU `plist_get` (fns.c:2632): `eq` keys, `FOR_EACH_TAIL_SAFE`, so a
     /// malformed or circular plist answers nil instead of signalling.
     pub(super) fn plist_lookup(&self, plist: Value, key: Value) -> Value {
         let mut walk = TailWalk::new(plist);
@@ -777,7 +777,7 @@ impl Vm {
     /// GNU `Fput` (fns.c:2734) over `plist_put` (fns.c:2703): replace an
     /// existing value in place, else append (KEY VALUE) at the END. A tail
     /// that is not a proper plist signals `plistp` with the whole plist; a
-    /// cycle signals `circular-list` with the tail FOR_EACH_TAIL stopped at.
+    /// cycle signals `circular-list` with the tail `FOR_EACH_TAIL` stopped at.
     pub(super) fn put_symbol_property_checked(
         &mut self,
         symbol: Value,
@@ -856,7 +856,7 @@ impl Vm {
         }
         out
     }
-    /// Fobject_intervals' layout: the text of OBJECT, a string or buffer,
+    /// `Fobject_intervals`' layout: the text of OBJECT, a string or buffer,
     /// as 0-based character runs of eq property values over all of it, as
     /// the printer shows them, each with its properties, most recently set
     /// first; None without an interval tree (text that never had
@@ -1238,7 +1238,7 @@ pub(crate) struct AnnotatedBuffer {
     /// A base buffer's live indirect buffers (GNU counts them in
     /// `indirections` and finds them in the buffer list).
     pub(crate) indirect: Vec<Value>,
-    /// Overlays inserted into this buffer's tree so far (Overlay::inserted).
+    /// Overlays inserted into this buffer's tree so far (`Overlay::inserted`).
     pub overlay_insertions: u64,
     /// What names the state of this buffer's overlays to the windows
     /// showing it: the display's overlay count at their last change
@@ -1283,8 +1283,8 @@ impl DerefMut for AnnotatedBuffer {
     }
 }
 impl AnnotatedBuffer {
-    /// Fkill_buffer's remains: the text and all that is on it dropped
-    /// (`Text::clear`), the state killed, PER_BUFFER the locals it keeps.
+    /// `Fkill_buffer`'s remains: the text and all that is on it dropped
+    /// (`Text::clear`), the state killed, `PER_BUFFER` the locals it keeps.
     /// A killed indirect buffer still names its base, as GNU's keeps
     /// `base_buffer`, and leaves the text and markers it shared to it.
     pub(crate) fn kill(&mut self, per_buffer: crate::forwarded::PerBuffer) {
@@ -1301,7 +1301,7 @@ impl AnnotatedBuffer {
         self.overlay_revision = 0;
     }
     /// A new buffer sharing this one's text, markers and modification
-    /// counts (Fmake_indirect_buffer), at its point and narrowing; all else
+    /// counts (`Fmake_indirect_buffer`), at its point and narrowing; all else
     /// is a new buffer's.
     pub(crate) fn share_text(&self) -> Self {
         Self::from(self.text.share())
@@ -1317,7 +1317,7 @@ impl AnnotatedBuffer {
     ) -> Result<Vec<romacs_store::overlays::OverlayId>> {
         self.replace_with_bias_emptied(range, bytes, false)
     }
-    /// `Text::rewrite_unanchored' with the store's markers and overlays:
+    /// `Text::rewrite_unanchored` with the store's markers and overlays:
     /// those at its start stay and those after it follow the new text.
     pub(crate) fn rewrite_character(&mut self, range: Range<ByteOffset>, replacement: &[u8]) -> Result<()> {
         self.text.rewrite_unanchored(range, replacement)
@@ -1363,7 +1363,7 @@ impl AnnotatedBuffer {
     /// `quiet_insert_utf8`'s storage, for the general call's plain text
     /// (`Vm::insert_plain`), which the quiet path's count leaves out.
     /// BEFORE moves every marker at point past the text, as
-    /// `insert-before-markers' does.
+    /// `insert-before-markers` does.
     pub fn insert_utf8_at_point(&mut self, s: &str, before: bool) -> bool {
         if !self.state.live { return false; }
         // An append too long for the tail's fast path takes the kernel's.
@@ -1426,7 +1426,7 @@ pub(crate) struct Marker {
     pub anchor: Option<romacs_store::AnchorId>,
     pub bias: romacs_store::Bias,
     /// GNU's charpos where a marker left its buffer: what
-    /// `marker-last-position' answers; 0 for one never placed.
+    /// `marker-last-position` answers; 0 for one never placed.
     pub last_position: i64,
 }
 #[derive(Clone, romacs_snapshot::Snapshot)]
@@ -1464,13 +1464,13 @@ pub(super) enum PlistFault {
     Symbol(Value),
     /// `(wrong-type-argument plistp PLIST)`, fns.c:2726.
     Plistp(Value),
-    /// `(circular-list TAIL)`, FOR_EACH_TAIL.
+    /// `(circular-list TAIL)`, `FOR_EACH_TAIL`.
     Circular(Value),
 }
 
-/// GNU's FOR_EACH_TAIL cycle detector (lisp.h:5871-5904), step for step: the
+/// GNU's `FOR_EACH_TAIL` cycle detector (lisp.h:5871-5904), step for step: the
 /// tortoise starts at the head and only jumps to TAIL at iteration counts that
-/// are powers of two and multiples of FOR_EACH_TAIL_THRESHOLD. Values are
+/// are powers of two and multiples of `FOR_EACH_TAIL_THRESHOLD`. Values are
 /// compared, never retained across an allocation.
 pub(super) struct TailWalk {
     tortoise: Value,

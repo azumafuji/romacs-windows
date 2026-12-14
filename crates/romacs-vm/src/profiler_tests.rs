@@ -1,5 +1,5 @@
 //! profiler.c's contract: start/stop/running-p/log for both profilers,
-//! the log's backtrace vectors and special entries, `function-equal' and
+//! the log's backtrace vectors and special entries, `function-equal` and
 //! the hash test profiler.el defines over it.
 use crate::Vm;
 use std::sync::atomic::Ordering;
@@ -129,8 +129,8 @@ fn a_collections_ticks_are_its_entry() {
     eval(&mut vm, "(profiler-cpu-stop)");
 }
 
-/// Ffunction_equal: one function, or closures of one code; profiler.el's
-/// `define-hash-table-test' over it makes a working table.
+/// `Ffunction_equal`: one function, or closures of one code; profiler.el's
+/// `define-hash-table-test` over it makes a working table.
 #[test]
 fn function_equal_and_its_hash_test() {
     let mut vm = Vm::new();
@@ -187,7 +187,7 @@ fn a_memory_log_does_not_count_its_own_export() {
 
 /// Allocation into the entries a collection freed is allocation: after a
 /// sweep leaves a dead list's conses free below a live one, a function
-/// that conses into them is charged (gc.rs `Allocation::allocated').
+/// that conses into them is charged (gc.rs `Allocation::allocated`).
 #[test]
 fn allocation_into_freed_entries_is_charged() {
     let mut vm = Vm::new();
@@ -239,7 +239,7 @@ fn a_function_equal_key_survives_its_body_moving() {
     assert_eq!(eval(&mut vm, source), "(nil 99)");
 }
 
-/// `romacs-instructions' counts the evaluating thread's work: a longer
+/// `romacs-instructions` counts the evaluating thread's work: a longer
 /// loop retires more instructions than a shorter one, and a repeat of the
 /// same loop costs about the same. Where the kernel refuses counters it is
 /// nil, never a made-up number.

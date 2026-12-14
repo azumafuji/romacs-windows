@@ -1,9 +1,9 @@
 use romacs_vm::Vm;
 
-/// `keymapp' is get_keymap without AUTOLOAD (keymap.c): a symbol whose
+/// `keymapp` is `get_keymap` without AUTOLOAD (keymap.c): a symbol whose
 /// function, through aliases, is a keymap's autoload `(autoload FILE DOC
-/// INTERACTIVE keymap)' is a keymap before its file loads, as kmacro.el's
-/// `kmacro-keymap' is on C-x C-k; another autoload, or the autoload form
+/// INTERACTIVE keymap)` is a keymap before its file loads, as kmacro.el's
+/// `kmacro-keymap` is on C-x C-k; another autoload, or the autoload form
 /// itself, is not. describe-map hides such prefix keys from C-h b by it.
 #[test]
 fn an_autoloaded_keymap_symbol_is_a_keymap_as_in_pinned_gnu() {

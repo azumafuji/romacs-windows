@@ -25,7 +25,7 @@ const WORD: u32 = 0xd8_d8_d8;
 const MARK: &str = include_str!("../../romacs-display-runtime/assets/window-icon.svg");
 const WORDMARK: &str = include_str!("../../../assets/wordmark.svg");
 
-/// What a frame shows: COLS by ROWS cells, each CELL_ASPECT as wide as it
+/// What a frame shows: COLS by ROWS cells, each `CELL_ASPECT` as wide as it
 /// is high.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct View {
@@ -212,7 +212,7 @@ pub fn placement(view: View) -> Placement {
 }
 
 /// VIEW's placement rasterised to dots: dot (i, j) lies at x (i + .5) / 2 and y (j + .5) / 4
-/// cells, a cell being CELL_ASPECT wide and 1 high.
+/// cells, a cell being `CELL_ASPECT` wide and 1 high.
 fn lay_out(view: View) -> Layout {
     let (mark, word) = shapes();
     let (mark_bounds, word_bounds) = shape_bounds();

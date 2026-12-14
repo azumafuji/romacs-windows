@@ -120,10 +120,10 @@ fn a_gui_world_serves_a_session_however_it_was_started() {
     let _ = std::fs::remove_dir_all(&home);
 }
 
-/// A `--batch' session's world holds the stock theme the chain enables
-/// (lisp/ui/romacs-theme.el `romacs-theme-start'): the session that prepares
-/// it and one restored from it both start in `default'. The first says why
-/// it booted from source under ROMACS_DIAGNOSTICS=1; the second says nothing.
+/// A `--batch` session's world holds the stock theme the chain enables
+/// (lisp/ui/romacs-theme.el `romacs-theme-start`): the session that prepares
+/// it and one restored from it both start in `default`. The first says why
+/// it booted from source under `ROMACS_DIAGNOSTICS=1`; the second says nothing.
 #[test]
 fn a_batch_world_starts_in_the_stock_theme() {
     use std::os::unix::fs::PermissionsExt;

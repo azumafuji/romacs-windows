@@ -1,19 +1,19 @@
 //! Keyboard input read in the middle of an evaluation: the wait in GNU's
-//! keyboard.c `read_char' (redisplay, then `wait_reading_process_output').
+//! keyboard.c `read_char` (redisplay, then `wait_reading_process_output`).
 //!
 //! While a prompt waits, the collector traces the suspended engines'
-//! registers and code. Redisplay Lisp such as a mode-line `:eval' can
+//! registers and code. Redisplay Lisp such as a mode-line `:eval` can
 //! run and collect. The host exchanges plain frame data and events.
 //!
 //! A VM with no host attached keeps batch GNU's behaviour: the primitive
-//! returns nil (end of input) and `read-from-minibuffer' still signals
-//! `(end-of-file "Error reading from stdin")' outside a keyboard macro.
+//! returns nil (end of input) and `read-from-minibuffer` still signals
+//! `(end-of-file "Error reading from stdin")` outside a keyboard macro.
 use crate::brand::{Gc, Mx};
 use crate::gc::RootFrame;
 use crate::loader::Out;
 use crate::{CommandEvent, Result, Value, Vm, quit, threaded};
 
-/// keyboard.c quit_char: C-g. `set-quit-char' changes it only for a text
+/// keyboard.c `quit_char`: C-g. `set-quit-char` changes it only for a text
 /// terminal, which Romacs has none of.
 pub const QUIT_CHAR: i64 = 7;
 
@@ -30,19 +30,19 @@ pub enum HostEvent {
     NativeKey(CommandEvent, romacs_display_protocol::frame_time::EventTime),
     /// The frame was resized, or its device scale changed; the read redisplays and keeps waiting.
     Resize { width: u32, height: u32, scale: f32 },
-    /// The frame is gone: the read signals `quit' so every level unwinds.
+    /// The frame is gone: the read signals `quit` so every level unwinds.
     Closed,
     /// The host could not open this frame's native window.
     WindowFailed,
     /// Native background state changed.
     Background,
-    /// A descriptor `HostInput::watch_processes' named is ready: the read
+    /// A descriptor `HostInput::watch_processes` named is ready: the read
     /// ends as a timeout does, for Lisp to read it.
     Process,
     /// The read's time limit passed first.
     Timeout,
-    /// The frame gained (true) or lost focus: keyboard.c's FOCUS_IN_EVENT
-    /// and FOCUS_OUT_EVENT, read as GNU's special events.
+    /// The frame gained (true) or lost focus: keyboard.c's `FOCUS_IN_EVENT`
+    /// and `FOCUS_OUT_EVENT`, read as GNU's special events.
     Focus(bool),
     /// The renderer's event about native model ID, read as `(romacs-model ID TYPE PLIST)` (`display_host/models.rs`).
     Model { id: u32, event: romacs_display_protocol::model::ModelEvent },
@@ -58,17 +58,17 @@ pub enum HostEvent {
 
 /// The embedder's keyboard, screen, and optional native clipboard.
 pub trait HostInput {
-    /// True when an event is already queued. GNU's `read_char' does not
-    /// redisplay while input is pending (keyboard.c, `detect_input_pending').
+    /// True when an event is already queued. GNU's `read_char` does not
+    /// redisplay while input is pending (keyboard.c, `detect_input_pending`).
     fn input_pending(&mut self) -> bool;
     /// True when a key press is queued: what ends an idle collection while
-    /// it is still marking (`Vm::collect_garbage_until_key'). A host that
+    /// it is still marking (`Vm::collect_garbage_until_key`). A host that
     /// cannot tell keys from other events answers whether any is queued.
     fn key_pending(&mut self) -> bool {
         self.input_pending()
     }
     /// Paint `frame`; return the layout's window ends to commit
-    /// (`Vm::display_apply_layout').
+    /// (`Vm::display_apply_layout`).
     fn redisplay(&mut self, frame: HostFrame<'_>) -> std::result::Result<Vec<crate::WindowEnd>, String>;
     /// A peer may change while this host is reading a key.
     fn peer_scene(&mut self, _id: u64) -> PeerScene { PeerScene::Hidden }
@@ -78,7 +78,7 @@ pub trait HostInput {
     fn redisplay_peer(&mut self, _frame: romacs_layout_input::FrameSnapshot, _title: Option<String>, _accepted: crate::DisplayAcceptance) -> Result<Vec<crate::WindowEnd>> {
         Ok(Vec::new())
     }
-    /// Block until the next event, or until TIMEOUT passes (`Timeout').
+    /// Block until the next event, or until TIMEOUT passes (`Timeout`).
     fn next_event(&mut self, timeout: Option<std::time::Duration>) -> std::result::Result<HostEvent, String>;
     /// The native keys the evaluator settled (typing.rs), handed over as a
     /// read settles them, so a host records a prompt's keys while it runs.
@@ -109,14 +109,14 @@ pub trait HostInput {
     }
 
     /// Whether the display shows frame-by-frame animation
-    /// (`romacs--display-animates'): None until it knows its adapter.  A
+    /// (`romacs--display-animates`): None until it knows its adapter.  A
     /// host with no window, every test's, shows none.
     fn display_animates(&mut self) -> Option<bool> {
         Some(false)
     }
 
     /// Ask about or change the host frame's native window
-    /// (`romacs--native-window'): whether one shows after the request is
+    /// (`romacs--native-window`): whether one shows after the request is
     /// taken, None when the host has no native windows. A server session
     /// hides and shows it; a session that is its window only reports it.
     fn native_window(&mut self, _root: u64, _action: NativeWindow) -> Option<bool> {
@@ -127,22 +127,22 @@ pub trait HostInput {
     fn monitors(&mut self) -> Vec<romacs_display_protocol::Monitor> { Vec::new() }
 
     /// Where the pointer is over the host frame, in pixels: GNU's
-    /// `mouse_position_hook'.  None with no pointer there, or no display.
+    /// `mouse_position_hook`.  None with no pointer there, or no display.
     fn pointer(&mut self) -> Option<(i32, i32)> {
         None
     }
 
     /// Whether the host shows top-level frames beyond the first, each in
     /// a window of its own that it shows, hides and iconifies as the frame
-    /// is: what lets `make-frame' make one, and a top-level frame hide. A
+    /// is: what lets `make-frame` make one, and a top-level frame hide. A
     /// host without, every batch run's, keeps one frame, always visible.
     fn top_level_frames(&mut self) -> bool { false }
-    /// The id of the top-level frame whose window the event `next_event'
-    /// last returned came from (keyboard.c's event `frame_or_window'),
+    /// The id of the top-level frame whose window the event `next_event`
+    /// last returned came from (keyboard.c's event `frame_or_window`),
     /// None for one from no frame, or a host without frames.
     fn event_frame(&mut self) -> Option<u64> { None }
     /// Ask the host to give the window of the top-level frame whose id is
-    /// FRAME the input focus (`x-focus-frame'); the compositor may refuse.
+    /// FRAME the input focus (`x-focus-frame`); the compositor may refuse.
     fn focus_frame(&mut self, _frame: u64) {}
     /// The last close was a frame event. Further reads still have a window.
     fn keep_reading(&mut self) {}
@@ -156,7 +156,7 @@ pub trait HostInput {
     fn discard_input(&mut self) {}
 }
 
-/// What `romacs--native-window' asks of the host.
+/// What `romacs--native-window` asks of the host.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NativeWindow {
     /// Whether the window shows.
@@ -181,7 +181,7 @@ impl Vm {
     }
 
     /// Attach (Some) or detach (None) the host keyboard. While attached,
-    /// `read-from-minibuffer' outside a keyboard macro reads its keys here.
+    /// `read-from-minibuffer` outside a keyboard macro reads its keys here.
     pub fn set_host_input(&mut self, host: Option<Box<dyn HostInput>>) {
         let attached = if host.is_some() { Value::TRUE } else { Value::NIL };
         self.ui_set(host.map(|host| Box::new(crate::host_calls::Counted(host)) as Box<dyn HostInput>), |ui| &mut ui.host_input);
@@ -199,17 +199,17 @@ impl Vm {
         }
     }
 
-    /// prepare_menu_bars's call of `pre-redisplay-function', with the windows
+    /// `prepare_menu_bars`'s call of `pre-redisplay-function`, with the windows
     /// to redisplay. Lisp runs only when it would do something: never for
-    /// nil or `ignore', nor for `simple.el''s default while no window's
-    /// buffer has work on `pre-redisplay-functions'. Whether Lisp ran.
+    /// nil or `ignore`, nor for `simple.el`'s default while no window's
+    /// buffer has work on `pre-redisplay-functions`. Whether Lisp ran.
     pub(crate) fn run_pre_redisplay(&mut self) -> Result<bool> {
         let Some(windows) = self.pre_redisplay_call()? else { return Ok(false) };
         // REENTRY(call_prepared_source_propagating, clean): WINDOWS is only the call's argument; its value is discarded, and frame_snapshot holds no Value across it
         self.call_prepared_source_propagating("(lambda (windows) (and (fboundp 'romacs--pre-redisplay) (romacs--pre-redisplay windows)))", &[windows])?;
         Ok(true)
     }
-    /// The windows argument `romacs--pre-redisplay' takes now, when it has
+    /// The windows argument `romacs--pre-redisplay` takes now, when it has
     /// anything to do.
     pub(crate) fn pre_redisplay_call(&mut self) -> Result<Option<Value>> {
         let slot = self.known_slot(crate::known::Known::PreRedisplayFunction);
@@ -266,9 +266,9 @@ impl Vm {
         }
         out
     }
-    /// A redisplay took TOOK: the first after `romacs--redisplay-since-mark's
+    /// A redisplay took TOOK: the first after `romacs--redisplay-since-mark`'s
     /// mark is what the command that marked it cost the display. Ends the
-    /// cycle `redisplay_begin' began (`romacs--display-stats').
+    /// cycle `redisplay_begin` began (`romacs--display-stats`).
     pub fn redisplay_done(&mut self, took: std::time::Duration) {
         let conses = self.allocation.consed.conses;
         self.display_state.stats.end(conses);
@@ -277,7 +277,7 @@ impl Vm {
     /// The redisplay trigger found the frame on screen current
     /// (`Vm::display_stale`) in TOOK: a redisplay that had nothing to do,
     /// as GNU's leaves early when nothing changed. It settles a
-    /// `romacs--redisplay-since-mark' mark as a cycle does.
+    /// `romacs--redisplay-since-mark` mark as a cycle does.
     pub fn redisplay_found_current(&mut self, took: std::time::Duration) {
         self.redisplay_settled(took);
     }
@@ -287,7 +287,7 @@ impl Vm {
         }
     }
 
-    /// keyboard.c timer_stop_idle: the host read a key for a command.
+    /// keyboard.c `timer_stop_idle`: the host read a key for a command.
     pub fn timer_stop_idle(&mut self) {
         self.idle_since = None;
         crate::compiled_lisp::note_idle(None);
@@ -371,7 +371,7 @@ impl Vm {
     }
 
     /// The event a keyboard read returns at once for a quit already
-    /// pending (`Vm::take_read_quit'), if any.
+    /// pending (`Vm::take_read_quit`), if any.
     fn read_quit_event(&mut self) -> Option<HostEvent> {
         match self.take_read_quit() {
             quit::ReadQuit::Key => Some(HostEvent::Key(CommandEvent::Character(QUIT_CHAR))),

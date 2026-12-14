@@ -40,7 +40,7 @@ impl FontFileAsset {
     /// Build the parser-facing asset for a file-backed platform identity.
     ///
     /// This deliberately applies [`ResolvedFontIdentity::file_face_index`]:
-    /// Fontconfig's selector may also contain FreeType named-instance bits,
+    /// Fontconfig's selector may also contain `FreeType` named-instance bits,
     /// which are not part of a font-file collection index.
     pub fn from_identity(identity: &ResolvedFontIdentity) -> Option<Self> {
         Self::new(identity.file_path.clone()?, identity.file_face_index())

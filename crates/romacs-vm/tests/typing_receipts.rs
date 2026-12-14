@@ -1,5 +1,5 @@
 //! Typing receipts (src/typing.rs) through real commands: every native key
-//! the command loop reads (`romacs--command-loop-step', command_loop/step.rs) is
+//! the command loop reads (`romacs--command-loop-step`, `command_loop/step.rs`) is
 //! settled exactly once, and charged a frame only when the frame shows the
 //! very state its step left, the bytes the step edited among those painted.
 use romacs_display_protocol::frame_time::{EventTime, observe_platform_now};
@@ -396,7 +396,7 @@ fn nested_command_loops_settle_their_keys() {
     s.expect(&[(3, "opened"), (4, "rendered"), (5, "rendered")]);
 }
 
-/// A key from another frame is read after its `switch-frame', which is no
+/// A key from another frame is read after its `switch-frame`, which is no
 /// key: the step that reads it claims it, once, and the frame that shows
 /// that frame's window charges it.
 #[test]
@@ -521,7 +521,7 @@ fn the_command_step_is_the_engines() {
 
 /// Keys thrown out of a step belong to the step around it, as the escape
 /// passes it, and each settles once: an error a recursive edit's loop
-/// catches, a user `catch' around a recursive edit, a signal out of a
+/// catches, a user `catch` around a recursive edit, a signal out of a
 /// keyboard macro's step. Each step ends once: the key after each case is
 /// charged its own frame.
 #[test]
@@ -595,7 +595,7 @@ fn top_level_escapes_settle_at_the_first_redisplay() {
     assert_eq!(s.eval("typed-errors"), "(error)");
 }
 
-/// A command's `unwind-protect' cleanup runs before its step ends, so the
+/// A command's `unwind-protect` cleanup runs before its step ends, so the
 /// step is charged the cleanup's edit (here past the painted head).
 #[test]
 fn a_cleanup_runs_inside_its_step() {

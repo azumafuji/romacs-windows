@@ -442,7 +442,7 @@ fn next_layout_identity() -> u64 {
     NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
-/// Stateless convenience for fixtures; interactive hosts retain a LayoutEngine.
+/// Stateless convenience for fixtures; interactive hosts retain a `LayoutEngine`.
 /// One publication for every VM-produced leaf. Commit ends only after paint.
 pub fn layout_frame(snapshot: &FrameSnapshot, presentation: u64) -> Result<(FrameGlyphBuffer, Vec<WindowEnd>), String> {
     LayoutEngine::new()?.layout_frame(&Rc::new(snapshot.clone()), presentation, None)
@@ -671,10 +671,10 @@ pub fn layout(snapshot: &WindowSnapshot, presentation: u64) -> Result<FrameGlyph
 
 /// Paint BAND, a header or mode line, in BOUNDS: its FACE's background,
 /// then its characters in copies of the window's faces on that background,
-/// published from FACE_BASE plus COPY face tables on. A character STRETCHES
-/// names is that stretch, blank (produce_stretch_glyph), its `:align-to`
-/// counted from the text area's left edge, TEXT_LEFT into the band, as
-/// GNU's full-width band row measures it (calc_pixel_width_or_height).
+/// published from `FACE_BASE` plus COPY face tables on. A character STRETCHES
+/// names is that stretch, blank (`produce_stretch_glyph`), its `:align-to`
+/// counted from the text area's left edge, `TEXT_LEFT` into the band, as
+/// GNU's full-width band row measures it (`calc_pixel_width_or_height`).
 #[allow(clippy::too_many_arguments)]
 fn paint_band(frame: &mut FrameGlyphBuilder<'_>, snapshot: &WindowSnapshot, band: &TextSlice, face: FaceHandle, bounds: Rect,
               (stretches, text_left): (&[romacs_layout_input::Stretch], f32),
@@ -778,10 +778,10 @@ fn paint_band(frame: &mut FrameGlyphBuilder<'_>, snapshot: &WindowSnapshot, band
     Ok(())
 }
 
-/// A box run at one character (xdisp.c start_of_box_run_p,
-/// end_of_box_run_p), a TAB's or a stretch's too: whether its face (DEFAULT
+/// A box run at one character (xdisp.c `start_of_box_run_p`,
+/// `end_of_box_run_p`), a TAB's or a stretch's too: whether its face (DEFAULT
 /// where TEXT names none; INDEX, the character's) has a box; for a character PADS (text, not a TAB
-/// or a stretch, whose widths GNU keeps: IT_APPLY_FACE_BOX), the side spacers before it (a run
+/// or a stretch, whose widths GNU keeps: `IT_APPLY_FACE_BOX`), the side spacers before it (a run
 /// starts where the glyph before, OPEN or not, was not in one) and after
 /// it (the run ends where the next character's face has none, at a
 /// newline, or at the text's end unless TAIL continues it); the side and
@@ -904,10 +904,10 @@ fn settle_row(frame: &mut FrameGlyphBuffer, from: usize, top: f32, height: f32, 
     tree::extend_stretches(frame, from, top, bottom, row_y + bottom > 0.0); bottom
 }
 
-/// pgtk_draw_image_relief's strips around IMAGE's slice, its slot at X,
+/// `pgtk_draw_image_relief`'s strips around IMAGE's slice, its slot at X,
 /// Y: |relief| thick just inside its margin, the top and left lighter
 /// and the bottom and right darker than BASE when raised, the other way
-/// when sunken (pgtk_setup_relief_colors), each side only where the slice
+/// when sunken (`pgtk_setup_relief_colors`), each side only where the slice
 /// has the image's edge.  As rectangles: GNU's mitred corners aside.
 fn relief_strips(image: &romacs_layout_input::InlineImage, x: f32, y: f32, base: u32) -> Vec<(f32, f32, f32, f32, u32)> {
     let thick = image.relief.abs() as f32;
@@ -931,7 +931,7 @@ fn relief_strips(image: &romacs_layout_input::InlineImage, x: f32, y: f32, base:
     strips
 }
 
-/// pgtk_compute_lighter_color: PIXEL (0xRRGGBB) scaled by FACTOR, a dark
+/// `pgtk_compute_lighter_color`: PIXEL (0xRRGGBB) scaled by FACTOR, a dark
 /// one moved DELTA (of 0xffff) further, or DELTA added where that changes
 /// nothing.
 fn lighter_color(pixel: u32, factor: f64, delta: i64) -> u32 {
@@ -1056,7 +1056,7 @@ fn face_at(slice: &TextSlice, byte: usize, default: usize) -> usize {
 }
 
 /// Where FACE's underline goes in FONT, and how thick it is, as xterm.c
-/// x_draw_glyph_string decides: the font's thickness, else 1; at the
+/// `x_draw_glyph_string` decides: the font's thickness, else 1; at the
 /// descent line (less `:position` pixels) under RULES' at-descent-line or a
 /// `:position`, else the font's own position under `use_position` when it
 /// has one, else half its descent, never above RULES' minimum offset.

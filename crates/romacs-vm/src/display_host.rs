@@ -18,13 +18,13 @@ pub(crate) use models::Surfaces;
 pub struct FontEntity {
     pub foundry: Option<String>,
     pub family: String,
-    /// font.c weight_table: 80 regular, 200 bold.
+    /// font.c `weight_table`: 80 regular, 200 bold.
     pub weight: i64,
-    /// font.c slant_table: 100 normal, 200 italic, 210 oblique.
+    /// font.c `slant_table`: 100 normal, 200 italic, 210 oblique.
     pub slant: i64,
-    /// font.c width_table: 100 normal.
+    /// font.c `width_table`: 100 normal.
     pub width: i64,
-    /// FONT_SPACING_*: 0 proportional, 90 dual, 100 mono, 110 charcell.
+    /// `FONT_SPACING_*`: 0 proportional, 90 dual, 100 mono, 110 charcell.
     pub spacing: Option<i64>,
     pub registry: String,
     pub file: String,
@@ -46,7 +46,7 @@ pub struct OpenedFont {
     pub otf: std::sync::Arc<(OtfTable, OtfTable)>,
 }
 
-/// A glyph as text_extents measures it, in whole pixels.
+/// A glyph as `text_extents` measures it, in whole pixels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GlyphMetrics {
     pub code: u32,
@@ -61,7 +61,7 @@ pub struct GlyphMetrics {
 /// (None the default), each with its feature tags.
 pub type OtfTable = Vec<(String, Vec<(Option<String>, Vec<String>)>)>;
 
-/// What `list-fonts' asks for: each given property must match.
+/// What `list-fonts` asks for: each given property must match.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct FontQuery {
     pub family: Option<String>,
@@ -91,26 +91,26 @@ impl FaceFont {
     }
 }
 
-/// `DisplayHost::finish_decode''s error when the wait was quit.
+/// `DisplayHost::finish_decode`'s error when the wait was quit.
 pub const DECODE_QUIT: &str = "quit";
 
 /// The embedder's window system, asked synchronously.
 pub trait DisplayHost {
-    /// The `window-system' symbol's name for frames on this display.
+    /// The `window-system` symbol's name for frames on this display.
     fn window_system(&self) -> &str;
-    /// The display's name, as GNU's frame `display' parameter.
+    /// The display's name, as GNU's frame `display` parameter.
     fn display_name(&self) -> String;
     /// Installed faces matching QUERY, in the platform's order.
     fn list_fonts(&mut self, query: &FontQuery) -> Vec<FontEntity>;
     /// FAMILY's fonts (any family's for None) for repeated matching: a host
     /// may keep them, since asking its font database is the slow part of
-    /// `display-supports-face-attributes-p'. `list_fonts' stays live.
+    /// `display-supports-face-attributes-p`. `list_fonts` stays live.
     fn family_fonts(&mut self, family: Option<&str>) -> std::rc::Rc<Vec<FontEntity>> {
         std::rc::Rc::new(self.list_fonts(&FontQuery { family: family.map(str::to_owned), ..Default::default() }))
     }
     /// Installed family names.
     fn font_families(&mut self) -> Vec<String>;
-    /// ENTITY opened at PIXEL_SIZE, if it opens.
+    /// ENTITY opened at `PIXEL_SIZE`, if it opens.
     fn open_font(&mut self, entity: &FontEntity, pixel_size: i64) -> Option<OpenedFont>;
     /// The font and glyph code the frame draws CH with in a face asking for
     /// FACE's font, as painting resolves it, its weight, slant and width
@@ -118,9 +118,9 @@ pub trait DisplayHost {
     fn char_font(&mut self, face: &FaceFont, ch: char) -> Option<(OpenedFont, u32)>;
     /// CH in FONT: its glyph code and metrics; None when FONT lacks it.
     fn glyph_metrics(&mut self, _font: &OpenedFont, _ch: char) -> Option<GlyphMetrics> { None }
-    /// Forget every font opened (Fclear_font_cache).
+    /// Forget every font opened (`Fclear_font_cache`).
     fn clear_font_cache(&mut self) {}
-    /// Adopt STATE: `char_font' answers by its rules from here on.
+    /// Adopt STATE: `char_font` answers by its rules from here on.
     fn set_fontsets(&mut self, _state: std::sync::Arc<romacs_layout_input::FontsetState>) {}
     /// The font a fontset's def was realized to, opened.
     fn opened_def_font(&mut self, _font: &romacs_layout_input::OpenedDefFont) -> Option<OpenedFont> { None }
@@ -133,10 +133,10 @@ pub trait DisplayHost {
     /// be STATE: a `fullscreen` setter (pgtkfns.c `pgtk_set_fullscreen`).
     fn set_frame_fullscreen(&mut self, _frame: u64, _state: romacs_display_protocol::FrameFullscreen) {}
     /// Show CONFIG, the visual configuration Lisp asked for
-    /// (`romacs--effect-set'): cursor motion, transitions, effects.
+    /// (`romacs--effect-set`): cursor motion, transitions, effects.
     fn set_visual_config(&mut self, _config: &romacs_display_protocol::VisualConfig) {}
     /// Debug: make the display lose its GPU device as a driver reset would,
-    /// so its device-loss recovery runs (`romacs--debug-lose-device'). Whether
+    /// so its device-loss recovery runs (`romacs--debug-lose-device`). Whether
     /// the request reached a display that has a device to lose.
     fn lose_device(&mut self) -> bool { false }
     /// What a launch is doing, for the screen it shows until its first
@@ -145,8 +145,8 @@ pub trait DisplayHost {
     /// when it counts, FAILED when it failed.  Whether a screen took it:
     /// past the first frame, or with none, a host ignores it.
     fn startup_progress(&mut self, _stage: &str, _label: &str, _count: Option<(u64, u64)>, _failed: bool) -> bool { false }
-    /// Decode QUERY's image as GNU's loaders do (`load_img'), keeping its
-    /// pixels under the facts' id until `release_image'.  An error is the
+    /// Decode QUERY's image as GNU's loaders do (`load_img`), keeping its
+    /// pixels under the facts' id until `release_image`.  An error is the
     /// loader's message; the image then shows as a placeholder.
     fn decode_image(&mut self, _query: crate::ImageQuery) -> Result<crate::ImageFacts, String> {
         Err("images are not supported on this display".into())
@@ -155,12 +155,12 @@ pub trait DisplayHost {
     fn release_image(&mut self, _id: u64) {}
     /// Start decoding QUERY for display: the image's facts at once, PENDING
     /// when the host sized it without decoding (its pixels and final facts
-    /// follow through `finished_decodes'), else after a decode here.
+    /// follow through `finished_decodes`), else after a decode here.
     fn begin_decode(&mut self, query: crate::ImageQuery) -> Result<crate::ImageFacts, String> {
         self.decode_image(query)
     }
     /// Wait for image ID's pending decode: its final facts, or the loader's
-    /// error.  QUIT says when to give up (`C-g'); then the error is
+    /// error.  QUIT says when to give up (`C-g`); then the error is
     /// [`DECODE_QUIT`].
     fn finish_decode(&mut self, _id: u64, _quit: &dyn Fn() -> bool) -> Result<crate::ImageFacts, String> {
         Err("no pending decode".into())
@@ -338,7 +338,7 @@ impl Vm {
     pub(crate) fn fringes_shown(&self) -> bool {
         self.window_system_open() || self.window_state.laid_for_display
     }
-    /// Whether the frame is on an open display: GNU's FRAME_WINDOW_P.
+    /// Whether the frame is on an open display: GNU's `FRAME_WINDOW_P`.
     pub(crate) fn window_system_open(&self) -> bool {
         self.ui_ref(|ui| ui.display.as_ref().is_some_and(|display| display.open)).unwrap_or(false)
     }

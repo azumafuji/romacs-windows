@@ -1,4 +1,4 @@
-//! Bare `eval' arguments keep the variable semantics of pinned GNU Emacs.
+//! Bare `eval` arguments keep the variable semantics of pinned GNU Emacs.
 #[path = "support/gnu_lisp.rs"]
 mod gnu_lisp;
 use romacs_vm::Vm;

@@ -480,7 +480,7 @@ pub(crate) fn realize_over(inherited: &Attrs, default_realized: &Attrs) -> Attrs
     resolve_reset(&inherited.merge(default_realized), default_realized)
 }
 
-/// `reset` means "the default face's value" (xfaces.c merge_named_face).
+/// `reset` means "the default face's value" (xfaces.c `merge_named_face`).
 pub(crate) fn resolve_reset(attrs: &Attrs, default_realized: &Attrs) -> Attrs {
     let mut out = attrs.clone();
     for a in Attribute::ALL {

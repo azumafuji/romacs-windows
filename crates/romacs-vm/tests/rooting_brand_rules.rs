@@ -125,7 +125,7 @@ fn enclosing_brace(toks: &[Token], close: &[Option<usize>], at: usize) -> Option
 
 /// Whether the expression ending at the token before AFTER is in tail
 /// position: only closes of tail blocks, `else` branches and match arms
-/// follow it to the end of its function's body (BODY_END).
+/// follow it to the end of its function's body (`BODY_END`).
 fn tail_after(toks: &[Token], close: &[Option<usize>], mut after: usize, body_end: usize) -> bool {
     use Token::{Ident, Punct};
     let arm = |o: usize| o >= 2 && toks[o - 1] == Punct('>') && toks[o - 2] == Punct('=');

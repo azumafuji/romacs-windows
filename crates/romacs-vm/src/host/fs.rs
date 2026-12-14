@@ -75,7 +75,7 @@ pub fn metadata(path: impl AsRef<Path>) -> io::Result<Metadata> {
 }
 
 /// Whether DIR names the directory this process runs in (`.`), by device
-/// and inode, as GNU's emacs_wd asks it of PWD. The working directory is a
+/// and inode, as GNU's `emacs_wd` asks it of PWD. The working directory is a
 /// per-process fact, pinned in a world build ([`super::current_dir`]), and so is
 /// this answer: every process asks it again (`startup_directory`), and
 /// nothing of either stat is recorded, as a copy or restore of the store
@@ -166,7 +166,7 @@ pub fn open_input(path: impl AsRef<Path>, flags: i32) -> io::Result<Input> {
 
 /// Whether PATH names a credential store, read only for its secrets: an
 /// authinfo or netrc file (auth-source's defaults and their variants, a
-/// `.gpg' one too), a file in a password-store tree, or in a GnuPG home.
+/// `.gpg` one too), a file in a password-store tree, or in a `GnuPG` home.
 fn credential_path(path: &Path) -> bool {
     let name = path.file_name().map_or(&b""[..], OsStr::as_bytes);
     let bare = name.strip_prefix(b".").or_else(|| name.strip_prefix(b"_")).unwrap_or(name);
@@ -286,7 +286,7 @@ impl Input {
         Ok(())
     }
 
-    /// Whether the file carries an extended (POSIX or NFSv4) ACL.
+    /// Whether the file carries an extended (POSIX or `NFSv4`) ACL.
     // HOST(pure): a stat, a listing or a path query
     pub fn has_acl(&self) -> bool {
         crate::host_calls::counted("has-acl", || [c"system.posix_acl_access", c"system.nfs4_acl"].iter().any(|attribute| {
@@ -321,7 +321,7 @@ pub fn read_link(path: impl AsRef<Path>) -> io::Result<PathBuf> {
 }
 
 /// The entries of PATH, as the host yields them. In build mode the listing
-/// records the names in enumeration order and how it ended (§6.3 DirList).
+/// records the names in enumeration order and how it ended (§6.3 `DirList`).
 // HOST(pure): a stat, a listing or a path query
 pub fn read_dir(path: impl AsRef<Path>) -> io::Result<ReadDir> {
     let result = crate::host_calls::counted("opendir", || std::fs::read_dir(&path));
@@ -504,7 +504,7 @@ pub fn filesystem_type(path: &Path) -> io::Result<u32> {
 }
 
 /// The inode flags of DIRECTORY, opened without following a symlink
-/// (FS_IOC_GETFLAGS, linux/fs.h). A keyed probe.
+/// (`FS_IOC_GETFLAGS`, linux/fs.h). A keyed probe.
 // HOST(pure): a stat, a listing or a path query
 pub fn directory_flags(directory: &Path) -> io::Result<u32> {
     let result = crate::host_calls::counted("dir-flags", || read_directory_flags(directory));
@@ -515,7 +515,7 @@ pub fn directory_flags(directory: &Path) -> io::Result<u32> {
 }
 
 /// The POSIX access ACL of the file PATH names, following a symlink: its
-/// `system.posix_acl_access' attribute, or None when it has none (its
+/// `system.posix_acl_access` attribute, or None when it has none (its
 /// mode bits are then its ACL). A keyed probe.
 // HOST(pure): a stat, a listing or a path query
 pub fn posix_acl(path: &Path) -> io::Result<Option<Vec<u8>>> {
@@ -556,7 +556,7 @@ fn path_c_string(path: &Path) -> io::Result<std::ffi::CString> {
 }
 
 /// Set the POSIX access ACL of the file PATH names to VALUE, in its
-/// `system.posix_acl_access' form.
+/// `system.posix_acl_access` form.
 // HOST(escape): changes a file's metadata others see
 pub fn set_posix_acl(path: &Path, value: &[u8]) -> io::Result<()> {
     gate(|| format!("set ACL of {}", bytes(path)))?;
@@ -583,7 +583,7 @@ pub fn open_output(path: impl AsRef<Path>, options: &OpenOptions) -> io::Result<
 }
 
 /// GNU copy-file's fast paths: share SOURCE's extents with DEST, else
-/// copy_file_range until it stops. False leaves the rest to read+write.
+/// `copy_file_range` until it stops. False leaves the rest to read+write.
 // HOST(escape): changes an output file's content
 pub fn clone_file(dest: &File, source: &Input) -> bool {
     if rustix::fs::ioctl_ficlone(dest, &source.0).is_ok() {
@@ -680,7 +680,7 @@ pub fn chmod(path: &CStr, mode: u32, nofollow: bool) -> io::Result<()> {
     crate::host_calls::counted("chmod", || sys::chmod(path, mode, nofollow))
 }
 
-/// renameat2 with RENAME_NOREPLACE: EEXIST rather than replace TO.
+/// renameat2 with `RENAME_NOREPLACE`: EEXIST rather than replace TO.
 // HOST(escape): a rename or delete others see
 pub fn rename_noreplace(from: &CStr, to: &CStr) -> io::Result<()> {
     wrote(Path::new(OsStr::from_bytes(to.to_bytes())));
@@ -731,7 +731,7 @@ pub fn close_file(file: File) -> io::Result<()> {
 // File notification (`prim/leaf/inotify.rs`): GNU inotify.c's one
 // instance per Emacs, whose descriptor the keyboard waits poll.
 
-/// inotify_init1(2), close-on-exec and nonblocking.
+/// `inotify_init1(2)`, close-on-exec and nonblocking.
 // HOST(acquisition): a file-notify descriptor or watch
 pub fn inotify_init() -> io::Result<OwnedFd> {
     use rustix::fs::inotify::CreateFlags;
@@ -739,20 +739,20 @@ pub fn inotify_init() -> io::Result<OwnedFd> {
     rustix::fs::inotify::init(CreateFlags::NONBLOCK | CreateFlags::CLOEXEC).map_err(os)
 }
 
-/// inotify_add_watch(2): PATH's watch descriptor on FD with MASK.
+/// `inotify_add_watch(2)`: PATH's watch descriptor on FD with MASK.
 // HOST(acquisition): a file-notify descriptor or watch
 pub fn inotify_add_watch(fd: std::os::fd::BorrowedFd<'_>, path: &CStr, mask: u32) -> io::Result<i32> {
     gate(|| format!("inotify watch {}", path.to_string_lossy()))?;
     rustix::fs::inotify::add_watch(fd, path, rustix::fs::inotify::WatchFlags::from_bits_retain(mask)).map_err(os)
 }
 
-/// inotify_rm_watch(2).
+/// `inotify_rm_watch(2)`.
 // HOST(escape): drops a watch: no inverse
 pub fn inotify_rm_watch(fd: std::os::fd::BorrowedFd<'_>, wd: i32) -> io::Result<()> {
     rustix::fs::inotify::remove_watch(fd, wd).map_err(os)
 }
 
-/// The `struct inotify_event' records queued on FD, as their bytes; none
+/// The `struct inotify_event` records queued on FD, as their bytes; none
 /// when nothing is queued (FD is nonblocking).
 // HOST(take): the queued file-notify events, nonblocking, consumed
 pub fn inotify_read(fd: std::os::fd::BorrowedFd<'_>) -> io::Result<Vec<u8>> {

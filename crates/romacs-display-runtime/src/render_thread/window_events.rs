@@ -105,7 +105,7 @@ impl RenderApp {
         }
     }
 
-    /// PLAN, a tick of window EMACS_FID that nothing we scheduled explains,
+    /// PLAN, a tick of window `EMACS_FID` that nothing we scheduled explains,
     /// replaced by what it draws; whether it draws. This is the one place
     /// that knows why the tick came: from the window system (expose, resize,
     /// first map) or from a recovery path that requests a redraw on the
@@ -125,9 +125,9 @@ impl RenderApp {
         plan.should_present
     }
 
-    /// Draw WINDOW_ID's next frame: what the platform's redraw asks for, and
+    /// Draw `WINDOW_ID`'s next frame: what the platform's redraw asks for, and
     /// what a scene that just arrived does without waiting for it
-    /// (`draw_fresh_scene').
+    /// (`draw_fresh_scene`).
     pub(super) fn draw_window(&mut self, window_id: WindowId) {
         self.complete_pending_scale_change(window_id);
         super::frame_stats::count(&super::frame_stats::REDRAW_EVENTS);

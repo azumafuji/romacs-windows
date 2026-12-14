@@ -1,10 +1,10 @@
 //! Every code point's width against pinned GNU 32.0.50 on the loadup
-//! chain, as runs (FROM TO WIDTH): `char-width' over 0..#x3FFFFF, which
-//! reads `char-width-table' (international/characters.el builds it), and
-//! `current-column' after the character alone on a line of a multibyte
+//! chain, as runs (FROM TO WIDTH): `char-width` over 0..#x3FFFFF, which
+//! reads `char-width-table` (international/characters.el builds it), and
+//! `current-column` after the character alone on a line of a multibyte
 //! buffer, over the Unicode scalars and the raw bytes.  GNU's
-//! scan_for_column counts a character by that same table
-//! (CHARACTER_WIDTH), so an unassigned code point in a wide block, U+321F,
+//! `scan_for_column` counts a character by that same table
+//! (`CHARACTER_WIDTH`), so an unassigned code point in a wide block, U+321F,
 //! is two columns in both.  Surrogates, which a Romacs buffer cannot hold
 //! (ledger/divergences VM2-RAWTEXT1), are left out of the column sweep.
 use romacs_vm::Vm;

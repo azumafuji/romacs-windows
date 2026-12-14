@@ -78,9 +78,9 @@ fn poll_quit(e: &mut Engine<'_>, word: u32) -> bool {
     }
     (e.vm.process_safepoint_pending() || e.vm.quit_poll_with(word)) && interrupt_quit(e).is_some()
 }
-/// GNU maybe_quit at a safepoint: an isolate's pending interrupt as a
-/// `quit` signal, else the host's C-g or `quit-flag' (`Vm::maybe_quit').
-/// Either is held while `inhibit-quit' is non-nil, for a later safepoint.
+/// GNU `maybe_quit` at a safepoint: an isolate's pending interrupt as a
+/// `quit` signal, else the host's C-g or `quit-flag` (`Vm::maybe_quit`).
+/// Either is held while `inhibit-quit` is non-nil, for a later safepoint.
 #[cold]
 #[inline(never)]
 pub(super) fn interrupt_quit(e: &mut Engine<'_>) -> Option<Value> {
@@ -179,9 +179,9 @@ pub(super) fn drain_after(e: Eng<'_, '_>, pc: Pc<'_>) -> Value {
     continue_lent(e, Continue::DrainAfter(pc))
 }
 
-/// GNU garbage_collect's end in this engine: RUNNER
-/// (`romacs--run-finalizers') runs the doomed finalizers and
-/// `post-gc-hook' (`Vm::run_aftermath'), borrowing room near the depth
+/// GNU `garbage_collect`'s end in this engine: RUNNER
+/// (`romacs--run-finalizers`) runs the doomed finalizers and
+/// `post-gc-hook` (`Vm::run_aftermath`), borrowing room near the depth
 /// limit, as GNU's handlers have. False with an escape pending.
 fn aftermath<'a, 'b>(m: &mut Orch<'_, 'b, 'a>, gc: Gc<'_, 'b>, runner: Imm) -> bool {
     nested_with_room(m, gc, Nested::Aftermath(runner), (), |_, (), _| {})
@@ -190,9 +190,9 @@ fn aftermath<'a, 'b>(m: &mut Orch<'_, 'b, 'a>, gc: Gc<'_, 'b>, runner: Imm) -> b
 fn plain_runner(vm: &Vm, runner: Option<Value>) -> Option<Imm> {
     runner.map(|runner| Imm::new(vm, runner).expect("the aftermath runner is an interned symbol"))
 }
-/// `garbage-collect' (`Step::Collect'): collect now; its statistics, or nil
-/// when collection is held (GNU's garbage_collection_inhibited), in the
-/// call's register; then the aftermath, at once (`Vm::finalizer_runner').
+/// `garbage-collect` (`Step::Collect`): collect now; its statistics, or nil
+/// when collection is held (GNU's `garbage_collection_inhibited`), in the
+/// call's register; then the aftermath, at once (`Vm::finalizer_runner`).
 #[inline(never)]
 pub(super) fn collect_explicit<'x, 'a, 'b>(mut m: Orch<'_, 'b, 'a>, mut gc: Gc<'_, 'b>, pc: Pc<'x>) -> Continue<'x> {
     if !drain_writes(&mut m, gc.by_ref()) {
@@ -213,7 +213,7 @@ pub(super) fn collect_explicit<'x, 'a, 'b>(mut m: Orch<'_, 'b, 'a>, mut gc: Gc<'
     });
     collected_then(&mut m, gc, pc, runner)
 }
-/// `romacs--collect-idle' (`Step::CollectIdle'): collect unless a key press
+/// `romacs--collect-idle` (`Step::CollectIdle`): collect unless a key press
 /// comes first; whether it did, in the call's register; then the aftermath
 /// through the gate (a wait for input).
 #[inline(never)]

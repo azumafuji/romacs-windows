@@ -63,8 +63,8 @@ fn subr_records(bytes: &[u8]) -> std::collections::HashMap<Vec<u8>, usize> {
     records
 }
 
-/// get_doc_string for a fixnum position: the text up to the next ^_, with
-/// ^A^A, ^A0 and ^A_ unquoted; the data decide multibyteness.
+/// `get_doc_string` for a fixnum position: the text up to the next `^_`, with
+/// `^A^A`, `^A0` and `^A_` unquoted; the data decide multibyteness.
 fn doc_string(cx: &mut Leaf<'_>, position: i64) -> Out {
     let Some(path) = doc_file(cx)? else { return Ok(Value::NIL); };
     let Some(file) = cx.doc_file_read(&path) else {

@@ -109,7 +109,7 @@ fn get_tested(cx: &mut Leaf<'_>, matched: Value, saved: &[Value]) -> Next {
     get_scan(cx, &state)
 }
 
-/// FOR_EACH_TAIL_SAFE's step past REST, or None where it found a cycle.
+/// `FOR_EACH_TAIL_SAFE`'s step past REST, or None where it found a cycle.
 fn get_step(cx: &Leaf<'_>, rest: Value, tortoise: Value, steps: i64) -> Option<(Value, Value, i64)> {
     for_each_tail_step(cx, rest, tortoise, steps).ok()
 }

@@ -1,5 +1,5 @@
 //! Live GNU 32.0.50 find-file-name-handler regressions.
-//! Wire from lib.rs using #[cfg(test)] mod file_name_handler_tests;
+//! Wire from lib.rs using `#[cfg(test)] mod file_name_handler_tests;`
 use super::*;
 
 fn show(vm: &mut Vm, source: &str) -> String {

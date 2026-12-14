@@ -2,10 +2,10 @@
 //! the binding stack so that every exit from their activation releases them:
 //! a traversal's cursor (`Vm::map_cursors`), and for an edit
 //! a position, as GNU's preserve and start/end markers (insdel.c
-//! PRESERVE_VALUE, PRESERVE_START_END), a hook variable to reset should
-//! a hook escape (reset_var_on_error), and the current buffer, with its
-//! point or alone (record_unwind_protect_excursion,
-//! record_unwind_current_buffer). Each is a binding of HOLD, an internal
+//! `PRESERVE_VALUE`, `PRESERVE_START_END`), a hook variable to reset should
+//! a hook escape (`reset_var_on_error`), and the current buffer, with its
+//! point or alone (`record_unwind_protect_excursion`,
+//! `record_unwind_current_buffer`). Each is a binding of HOLD, an internal
 //! variable no Lisp reads: its saved value is the payload (a position's
 //! anchor or a cursor's index in a fixnum, the hook's symbol, nil once
 //! disarmed, an excursion's marker or the buffer) and its owner the
@@ -69,7 +69,7 @@ impl Vm {
     }
 
     /// Hold the current buffer and its point for the next `Step::Call`'s
-    /// activation, as record_unwind_protect_excursion: unbinding makes them
+    /// activation, as `record_unwind_protect_excursion`: unbinding makes them
     /// current again, unless the buffer was killed meanwhile.
     pub(crate) fn hold_excursion(&mut self) -> Result<()> {
         let data = self.save_excursion_data()?;
@@ -78,7 +78,7 @@ impl Vm {
     }
 
     /// Hold the current buffer for the next `Step::Call`'s activation, as
-    /// record_unwind_current_buffer: unbinding makes it current again,
+    /// `record_unwind_current_buffer`: unbinding makes it current again,
     /// unless it was killed meanwhile.
     pub(crate) fn hold_current_buffer(&mut self) {
         let buffer = self.buffer_cell();
@@ -101,7 +101,7 @@ impl Vm {
             .collect()
     }
 
-    /// The position the hold at AT has moved to (marker_position).
+    /// The position the hold at AT has moved to (`marker_position`).
     pub(crate) fn held_position(&self, at: usize) -> Result<i64> {
         // HOST(dynamic:saved): a hold's payload is its anchor, not a saved value
         let (_, payload, buffer, _) = self.mutator.dynamic[at];

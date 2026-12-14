@@ -13,7 +13,7 @@ use super::*;
 /// here loads heap memory as Rust values: the heap holds padding and
 /// unused capacity no Rust value initialized, and reading those bytes,
 /// even to test them for zero, would be undefined behaviour. The file's
-/// extents (SEEK_DATA) say which pages hold data, and copy_file_range,
+/// extents (`SEEK_DATA`) say which pages hold data, and `copy_file_range`,
 /// or pread into a buffer this function owns, moves it. The allocator's
 /// own loads here are of words it stored: the free-list links and run
 /// heads `scrub` follows.

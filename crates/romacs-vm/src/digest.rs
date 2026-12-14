@@ -1,4 +1,4 @@
-//! The digests of fns.c `secure-hash': MD5, SHA-1 and SHA-2 from their
+//! The digests of fns.c `secure-hash`: MD5, SHA-1 and SHA-2 from their
 //! crates, and SHA-3 (FIPS 202) over Keccak-f[1600] here, as gnulib's
 //! sha3.c computes it.
 
@@ -126,7 +126,7 @@ pub(crate) fn hmac(algorithm: &str, key: &[u8], message: &[u8]) -> Option<Vec<u8
     })
 }
 
-/// The digest of BYTES under ALGORITHM, a `secure-hash-algorithms' name.
+/// The digest of BYTES under ALGORITHM, a `secure-hash-algorithms` name.
 pub(crate) fn digest(algorithm: &str, bytes: &[u8]) -> Option<Vec<u8>> {
     digest_until(algorithm, bytes, &|| false).map(|digest| digest.expect("never stopped"))
 }

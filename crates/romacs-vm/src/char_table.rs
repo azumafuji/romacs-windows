@@ -272,7 +272,7 @@ mod tests {
     }
 
     /// A copy shares its nodes until either is written: a write to one is
-    /// not seen through the other (GNU's copy_char_table copies them).
+    /// not seen through the other (GNU's `copy_char_table` copies them).
     #[test]
     fn copies_share_nodes_until_written() {
         let mut original = CharTable::new(Value::NIL);
@@ -514,7 +514,7 @@ impl Vm {
         self.slots[slot].plist = plist;
     }
 
-    /// GNU UNIPROP_TABLE_P: purpose `char-code-property-table', 5 extras.
+    /// GNU `UNIPROP_TABLE_P`: purpose `char-code-property-table`, 5 extras.
     pub(crate) fn is_uniprop_table(&self, t: &CharTable) -> bool {
         // The extras first: a name lookup on every read cost more than the read.
         t.extras.len() == 5 && self.names.get("char-code-property-table")
@@ -522,14 +522,14 @@ impl Vm {
     }
 
     /// The codes of VALUE when it is a compressed uniprop block
-    /// (GNU UNIPROP_COMPRESSED_FORM_P: a string starting with 1 or 2).
+    /// (GNU `UNIPROP_COMPRESSED_FORM_P`: a string starting with 1 or 2).
     pub(crate) fn uniprop_compressed(&self, value: Value) -> Option<Vec<u32>> {
         let codes: Vec<u32> = self.str_view(value)?.chars().collect();
         matches!(codes.first(), Some(1 | 2)).then_some(codes)
     }
 
     /// TABLE's own value for INDEX, its default for nil, never its parent's
-    /// (char_table_ref_simple).
+    /// (`char_table_ref_simple`).
     pub(crate) fn char_table_own(&self, table: Value, index: usize) -> Result<Value> {
         let data::Object::CharTable(t) = self.object(table)? else { return Err("char-table required".into()); };
         let mut value = t.get(index)?;
@@ -553,7 +553,7 @@ impl Vm {
     }
 
     /// TABLE's own runs of one value, in character order, each slot of the
-    /// table once: char_table_ref_and_range walked over the characters.
+    /// table once: `char_table_ref_and_range` walked over the characters.
     /// TABLE's version with its parents': a key any write to one of them
     /// renews, and a new parent too.
     pub(crate) fn char_table_versions(&self, mut table: Value) -> u64 {
@@ -598,7 +598,7 @@ impl Vm {
     }
 }
 
-/// GNU uniprop_table_uncompress: the 128 values of a compressed block, whose
+/// GNU `uniprop_table_uncompress`: the 128 values of a compressed block, whose
 /// CODES start with 1 (simple: start index, then values, 0 meaning nil) or
 /// 2 (run-length: each value optionally followed by 128 + count).
 pub(crate) fn uniprop_block(codes: &[u32]) -> Result<Vec<Value>> {
@@ -799,7 +799,7 @@ impl CharTableNode {
     /// whole take VALUE, a slot it covers in part a new child, made from the
     /// old one or, for a Value, from a node of it. Nodes it does not reach
     /// are shared. A single character's write makes every level down to
-    /// depth three, even when its value is the old one (GNU char_table_set).
+    /// depth three, even when its value is the old one (GNU `char_table_set`).
     fn set_range(&self, from: usize, to: usize, value: &CharTableSlot) -> CharTableNodeHandle {
         let (depth, width) = (self.depth, Self::WIDTHS[self.depth]);
         let mut slots = self.slots.clone();
@@ -831,7 +831,7 @@ impl CharTableNode {
         }
     }
     /// `write_range` of the one character C: the path's geometry checked
-    /// node by node as it goes down (GNU char_table_set), a shared node's
+    /// node by node as it goes down (GNU `char_table_set`), a shared node's
     /// before it is copied.
     fn write_char(handle: &mut CharTableNodeHandle, depth: usize, min_char: usize, c: usize, value: &CharTableSlot) -> Result<()> {
         let Some(node) = Arc::get_mut(handle) else {
@@ -923,7 +923,7 @@ pub(super) fn char_table_node_id(node: &CharTableNodeHandle) -> usize {
     Arc::as_ptr(node) as usize
 }
 
-/// chartab.c Foptimize_char_table of ROOT: a new root, every sub-table whose
+/// chartab.c `Foptimize_char_table` of ROOT: a new root, every sub-table whose
 /// slots are all values SAME as the first collapsed to that value, children
 /// first.
 pub(super) fn optimize<E>(root: &CharTableNode, same: &mut impl FnMut(Value, Value) -> std::result::Result<bool, E>) -> std::result::Result<CharTableNodeHandle, E> {
@@ -1120,7 +1120,7 @@ impl CharTable {
 }
 
 /// A copy shares the nodes: a write to either makes its own path. Its
-/// ASCII slot is read from the root, as copy_char_table's.
+/// ASCII slot is read from the root, as `copy_char_table`'s.
 impl Clone for CharTable {
     fn clone(&self) -> Self {
         Self {
@@ -1248,7 +1248,7 @@ impl CharTable {
         }
         self.default == Value::NIL && nil(&self.ascii) && self.root.slots.iter().all(nil)
     }
-    /// char_table_ref_and_range at slot granularity: INDEX's value (the
+    /// `char_table_ref_and_range` at slot granularity: INDEX's value (the
     /// default for nil) and the inclusive character range of its slot. ASCII
     /// reads the table's own ASCII slot, which a literal may detach from the
     /// root; the root's range for a higher character starts above it.
@@ -1340,7 +1340,7 @@ impl CharTable {
         self.parent = value;
     }
     /// The ASCII slot read again from the root, after a write below it
-    /// (set_char_table_ascii).
+    /// (`set_char_table_ascii`).
     pub(super) fn reset_ascii(&mut self) {
         let ascii = Self::ascii_from_root(&self.root);
         if !ascii.same(&self.ascii) {
@@ -1349,7 +1349,7 @@ impl CharTable {
         }
     }
     /// The 128-character block at FROM as the depth-three node of VALUES
-    /// that a compressed block decodes to (uniprop_table_uncompress). The
+    /// that a compressed block decodes to (`uniprop_table_uncompress`). The
     /// new slot.
     pub(super) fn expand(&mut self, from: usize, values: Vec<Value>) -> Result<CharTableSlot> {
         let expanded = CharTableSlot::Node(CharTableNode::made(3, from, values.into_iter().map(CharTableSlot::value).collect()));
@@ -1368,7 +1368,7 @@ impl CharTable {
         out
     }
     /// Rewrite every character entry (not purpose, default, parent or
-    /// extras), as map_char_table + set-char-table-range would.
+    /// extras), as `map_char_table` + set-char-table-range would.
     pub(crate) fn map_entries(&mut self, map: &mut impl FnMut(&mut Value)) {
         let root = map_node(&self.root, &mut HashMap::default(), map);
         self.touched();

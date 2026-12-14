@@ -1,6 +1,6 @@
-//! xfaces.c Fmerge_face_attribute and merge_face_heights, as faces.el's
-//! `face-attribute' uses them to follow `:inherit' (a face inheriting
-//! `fixed-pitch' takes its family): against pinned GNU.
+//! xfaces.c `Fmerge_face_attribute` and `merge_face_heights`, as faces.el's
+//! `face-attribute` uses them to follow `:inherit` (a face inheriting
+//! `fixed-pitch` takes its family): against pinned GNU.
 use romacs_vm::Vm;
 
 const EXPRESSIONS: &[&str] = &[

@@ -1,4 +1,4 @@
-//! GNU standard value ordering, following src/fns.c value_cmp.
+//! GNU standard value ordering, following src/fns.c `value_cmp`.
 use super::*;
 use crate::prim::Kind;
 use std::cmp::Ordering;
@@ -46,8 +46,8 @@ fn mismatch(cx: &mut Leaf<'_>, a: Value, b: Value) -> Fault {
     Fault::Signal(condition, cx.cons(a, tail))
 }
 
-/// fns.c value_cmp: two symbols with position compare as their symbols,
-/// and one with a symbol does while `symbols-with-pos-enabled' is set;
+/// fns.c `value_cmp`: two symbols with position compare as their symbols,
+/// and one with a symbol does while `symbols-with-pos-enabled` is set;
 /// None when neither is unwrapped.
 fn positioned_bare(cx: &Leaf<'_>, a: Value, b: Value) -> Option<(Value, Value)> {
     let (x, y) = (cx.symbol_with_pos(a), cx.symbol_with_pos(b));

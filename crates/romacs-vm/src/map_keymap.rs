@@ -337,7 +337,7 @@ enum MapFrame {
         table: Chartab,
     },
 }
-/// The traversals `map-keymap', `map-keymap-internal' and `map-char-table'
+/// The traversals `map-keymap`, `map-keymap-internal` and `map-char-table`
 /// have under way, by index: each is held by the activation its first
 /// callback opens (`Vm::hold_cursor`), whose every exit, a throw's too,
 /// closes it. Their values are roots (`collector_visit_values`).

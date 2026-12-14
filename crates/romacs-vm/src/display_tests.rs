@@ -82,7 +82,7 @@ fn snapshot_survives_source_string_and_property_compaction() {
 }
 /// D3 / VM2-FACEFN1: the lface keeps a function :height as GNU does; the
 /// theme, which holds data only, gets the function's value over the default
-/// face's height. Validation calls the function with 10 (merge_face_heights)
+/// face's height. Validation calls the function with 10 (`merge_face_heights`)
 /// and refuses one that yields no positive integer, signalling or not.
 #[test]
 fn a_function_height_stays_in_the_lface_and_realizes_over_the_default_height() {
@@ -120,8 +120,8 @@ fn a_band_shows_control_characters_as_gnu_display_does() {
 }
 
 /// A lone surrogate and a code above U+10FFFF are not printable, so a
-/// window row shows each as GNU's octal escape in `escape-glyph'
-/// (get_next_display_element), not the Unicode character its placeholder
+/// window row shows each as GNU's octal escape in `escape-glyph`
+/// (`get_next_display_element`), not the Unicode character its placeholder
 /// borrows; those characters themselves show as themselves.
 #[test]
 fn a_row_shows_codes_unicode_lacks_as_octal_escapes_and_their_twins_as_themselves() {

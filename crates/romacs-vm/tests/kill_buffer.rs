@@ -254,7 +254,7 @@ fn kill_buffer_current_and_unibyte_survive_collection() {
     );
 }
 
-/// Fkill_buffer (buffer.c:2059) makes `other-buffer''s choice current in
+/// `Fkill_buffer` (buffer.c:2059) makes `other-buffer`'s choice current in
 /// place of the killed current buffer: one no window shows comes first,
 /// so with kb-a shown, killing current kb-x leaves kb-b current. Pinned
 /// GNU (-Q --batch) answers ("kb-a" "kb-b") for the same form.

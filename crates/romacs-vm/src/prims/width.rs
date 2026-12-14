@@ -1,4 +1,4 @@
-//! GNU character.c `char-width' and `string-width' (`prim/leaf/width.rs').
+//! GNU character.c `char-width` and `string-width` (`prim/leaf/width.rs`).
 //! Automatic compositions (composition-function-table) are not applied:
 //! ledger/divergences VM2-WIDTH1.
 use super::*;

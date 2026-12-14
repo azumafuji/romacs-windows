@@ -340,7 +340,7 @@ fn precision_and_width_on_multibyte_and_specs() {
 /// forms: `%e` first, then construct variables, here still void. Romacs's old
 /// mode-line expander refused `%e` ("unsupported VM2 mode-line percent
 /// escape") and with it the whole frame. GNU (`decode_mode_spec`, `case 'e'`
-/// at 45b0f7699df): always "" on a SYSTEM_MALLOC build such as glibc's, else
+/// at 45b0f7699df): always "" on a `SYSTEM_MALLOC` build such as glibc's, else
 /// "!MEM FULL! " while `memory-full` is non-nil; Romacs is always "" (ledger/divergences VM2-G1B).
 /// Oracle: `evidence/tierb/gnu/standard-head.txt` (GNU 32.0.50, tty, -Q).
 #[test]
@@ -430,7 +430,7 @@ fn all_bands(vm: &mut Vm) -> Vec<String> {
         .filter_map(|w| w.snapshot.mode_line.as_ref().map(|b| b.utf8.clone())).collect()
 }
 
-/// GNU display_mode_lines temporarily selects W without select-window's point
+/// GNU `display_mode_lines` temporarily selects W without select-window's point
 /// side effects (xdisp.c:28114-28156); gtb-fix/gnu.txt records these answers.
 #[test]
 fn eval_window_context_is_local_and_restored() {
@@ -506,7 +506,7 @@ fn reviewed_generated_symbols_keep_identity_and_risk() {
     assert_eq!(band(&mut vm, "reviewed-format"), "<SAFE>", "risk property belongs to generated symbol");
 }
 
-/// Two `(:eval SYMBOL)' forms whose uninterned symbols share a name are two
+/// Two `(:eval SYMBOL)` forms whose uninterned symbols share a name are two
 /// forms: each evaluates its own symbol. GNU shows "<one|two>"; a cache
 /// keyed by spelling alone ran the first symbol's lookup for both.
 #[test]

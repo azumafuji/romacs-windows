@@ -125,9 +125,9 @@ fn world_load_path(path: &[PathBuf], preload: &[PathBuf]) -> Vec<PathBuf> {
     own.to_vec()
 }
 
-/// A restored world's `load-path' made the run's: its own entries, those
+/// A restored world's `load-path` made the run's: its own entries, those
 /// the world was not built on, appended, as a fresh VM has them after the
-/// world's (whose preloads leave `load-path' as given, `load_path_kept').
+/// world's (whose preloads leave `load-path` as given, `load_path_kept`).
 fn run_load_path(vm: &mut Vm, args: &crate::Args) -> Result<(), String> {
     let own = world_load_path(&args.load_path, &args.preload);
     let extra = &args.load_path[own.len()..];
@@ -143,7 +143,7 @@ fn lisp_string(path: &Path) -> String {
     serde_json::to_string(&path.to_string_lossy()).unwrap_or_default()
 }
 
-/// Whether the world's preloads left `load-path' as OWN, as given: a world
+/// Whether the world's preloads left `load-path` as OWN, as given: a world
 /// whose preloads changed it is not published, since where a run's own
 /// entries would go among the changes is unclear, and runs boot from source.
 fn load_path_kept(vm: &mut Vm, own: &[PathBuf]) -> bool {

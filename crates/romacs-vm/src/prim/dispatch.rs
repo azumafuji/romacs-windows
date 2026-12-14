@@ -97,7 +97,7 @@ impl Vm {
         Ok(Some(joined))
     }
 
-    /// The legacy `expand-file-name' row (kept for its ordinal) runs the
+    /// The legacy `expand-file-name` row (kept for its ordinal) runs the
     /// defsubr's expansion, refusing where a file name handler would be called.
     pub(crate) fn expand_file_name_legacy(&mut self, name: Value, default: Value) -> crate::Result<Value> {
         let expanded = no_collection(self, |vm| prims::expand_file_name::expand(&mut Leaf::new(vm), name, default));
@@ -164,8 +164,8 @@ impl Vm {
         }
     }
     /// Enter one generated primitive. Arity and every fault become GNU
-    /// condition+data, except `Fault::Escape' (None), whose escape waits in
-    /// `propagated_escape'. A leaf's value comes back as `Step::Done`.
+    /// condition+data, except `Fault::Escape` (None), whose escape waits in
+    /// `propagated_escape`. A leaf's value comes back as `Step::Done`.
     pub(crate) fn call_generated(
         &mut self,
         target: Value,
@@ -220,7 +220,7 @@ impl Vm {
         self.arity_check(d, target, argc)?;
         Ok(target.index_if(6).expect("a subr"))
     }
-    /// F on ARGS, with no activation or `Step': the value, or UNBOUND with
+    /// F on ARGS, with no activation or `Step`: the value, or UNBOUND with
     /// FAULT set. ARGS are the caller's registers, read in place: no
     /// collection runs while F does, and Lisp F runs uses a stack set aside
     /// above them, so nothing writes them meanwhile.
@@ -238,7 +238,7 @@ impl Vm {
             }
         }
     }
-    /// A leaf TARGET's fault with ARGS, as `call_generated' reports one.
+    /// A leaf TARGET's fault with ARGS, as `call_generated` reports one.
     pub(crate) fn leaf_step(&mut self, fault: Fault, target: Value, args: &[Value]) -> std::result::Result<Step, Option<(Value, Value)>> {
         self.entry_step(Err(fault), target, args)
     }
@@ -266,7 +266,7 @@ impl Vm {
             }
         }
     }
-    /// FAULT as condition+data. A pending `Fault::Escape' is taken and
+    /// FAULT as condition+data. A pending `Fault::Escape` is taken and
     /// signalled afresh, by callers that cannot resume it.
     pub(crate) fn fault(&mut self, fault: Fault) -> (Value, Value) {
         match fault {

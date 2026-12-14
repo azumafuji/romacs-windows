@@ -44,7 +44,7 @@ pub mod kind {
     pub const OPEN: u16 = 1;
     /// Session: raw bytes for the PTY.
     pub const INPUT: u16 = 2;
-    /// Session: u64 screen_gen + raw bytes; dropped by helper if screen switched.
+    /// Session: u64 `screen_gen` + raw bytes; dropped by helper if screen switched.
     pub const INPUT_GEN: u16 = 8;
     /// Session: u64 revision applied by the VM.
     pub const ACK: u16 = 3;

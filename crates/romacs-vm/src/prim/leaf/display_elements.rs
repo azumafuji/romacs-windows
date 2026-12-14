@@ -1,10 +1,10 @@
 //! The display elements of a window's buffer on a terminal frame, in the
-//! order xdisp.c's get_next_display_element delivers them: at each stop
-//! position the display property (handle_display_prop), then invisibility
-//! (handle_invisible_prop), then overlay strings (load_overlay_strings),
-//! then the characters, each classified as get_next_display_element and
-//! term.c produce_glyphs do. The window's buffer is current throughout.
-//! A `composition' property is not realized: composed text shows as its
+//! order xdisp.c's `get_next_display_element` delivers them: at each stop
+//! position the display property (`handle_display_prop`), then invisibility
+//! (`handle_invisible_prop`), then overlay strings (`load_overlay_strings`),
+//! then the characters, each classified as `get_next_display_element` and
+//! term.c `produce_glyphs` do. The window's buffer is current throughout.
+//! A `composition` property is not realized: composed text shows as its
 //! characters (ledger/divergences/VM2-COMPOSITE1.md).
 use super::*;
 use crate::coordinates::{ByteOffset, CharOffset};
@@ -21,7 +21,7 @@ pub(super) type R<T> = std::result::Result<T, Fault>;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Method { Buffer, Vector { last: bool, buffer: bool }, String, Stretch }
 
-/// How a glyphless character shows (`glyphless-char-display'): a thin
+/// How a glyphless character shows (`glyphless-char-display`): a thin
 /// space, an empty box, or a box holding its code or an ACRONYM string.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(super) enum Glyphless { ThinSpace, EmptyBox, HexCode, Acronym(crate::Value) }
@@ -35,16 +35,16 @@ pub(super) enum Shape {
     /// `:align-to', TARGET columns from the text area's left edge; RULE, either's `:rule'.
     Align { target: i64, rule: Option<romacs_layout_input::RuleStyle> },
     /// A glyphless character shown as WIDTH columns (term.c
-    /// produce_glyphless_glyph).
+    /// `produce_glyphless_glyph`).
     Glyphless { width: i64, c: u32, how: Glyphless },
-    /// `:relative-width' FACTOR of the glyph C would make, in pixels once
+    /// `:relative-width` FACTOR of the glyph C would make, in pixels once
     /// a host measures it (a host's elements only).
     RelativeStretch { factor: f64, c: u32 },
-    /// An image's glyph (produce_image_glyph): its slot's width, ascent
+    /// An image's glyph (`produce_image_glyph`): its slot's width, ascent
     /// and descent; what the host paints in it and its spec are the
-    /// source's image AT (Source::image), so elements stay small.
+    /// source's image AT (`Source::image`), so elements stay small.
     Image { width: i64, ascent: i64, descent: i64, at: u32 },
-    /// A `(tree ...)' connector's stretch WIDTH pixels wide, drawing the source's tree AT.
+    /// A `(tree ...)` connector's stretch WIDTH pixels wide, drawing the source's tree AT.
     Tree { width: i64, at: u32 },
 }
 
@@ -52,12 +52,12 @@ pub(super) enum Shape {
 pub(super) struct Elem {
     pub shape: Shape,
     pub method: Method,
-    /// IT_CHARPOS while the element is loaded.
+    /// `IT_CHARPOS` while the element is loaded.
     pub charpos: i64,
-    /// IT_DISPLAYING_WHITESPACE.
+    /// `IT_DISPLAYING_WHITESPACE`.
     pub whitespace: bool,
     pub text_area: bool,
-    /// IT_STRING_CHARPOS, inside a string.
+    /// `IT_STRING_CHARPOS`, inside a string.
     pub strpos: Option<usize>,
     pub from_display: bool,
     /// The string delivering the element, else nil.
@@ -66,8 +66,8 @@ pub(super) struct Elem {
     /// character at CHARPOS (or STRPOS), with its glyph code's face, else nil.
     pub ellipsis: Option<crate::Value>,
     /// A display vector glyph's own face, merged over the text's: the
-    /// `escape-glyph' of an escape or control sequence, `nobreak-space' or
-    /// `nobreak-hyphen', or a display table glyph code's face; else nil.
+    /// `escape-glyph` of an escape or control sequence, `nobreak-space` or
+    /// `nobreak-hyphen`, or a display table glyph code's face; else nil.
     pub face: Option<crate::Value>,
 }
 
@@ -83,17 +83,17 @@ pub(super) struct View {
     pub buffer: Value,
     pub begv: i64,
     pub zv: i64,
-    /// The column width in pixels, for `(N)' pixel display specs.
+    /// The column width in pixels, for `(N)` pixel display specs.
     pub column: i64,
-    /// window_box_width (TEXT_AREA) and the margins, in pixels.
+    /// `window_box_width` (`TEXT_AREA`) and the margins, in pixels.
     pub box_width: i64,
     pub left_margin: i64,
     pub right_margin: i64,
-    /// The x a row's line number takes (lnum_pixel_width), in pixels.
+    /// The x a row's line number takes (`lnum_pixel_width`), in pixels.
     pub lnum: i64,
 }
 
-/// Buffer variables the iterator reads (init_iterator).
+/// Buffer variables the iterator reads (`init_iterator`).
 struct Look {
     ctl_arrow: bool,
     display_table: Option<Value>,
@@ -124,16 +124,16 @@ pub(super) struct Source<'l, 'a> {
     /// The buffer position the iterator read from before the next element.
     pre: Option<i64>,
     ended: bool,
-    /// An `:align-to' being computed has counted the line number
-    /// (calc_pixel_width_or_height's LNUM_ONCE).
+    /// An `:align-to` being computed has counted the line number
+    /// (`calc_pixel_width_or_height`'s `LNUM_ONCE`).
     lnum_added: bool,
-    /// How many columns a character takes (width_rule.rs), read once.
+    /// How many columns a character takes (`width_rule.rs`), read once.
     rule: crate::width_rule::WidthRule,
-    /// The images the elements show (Shape::Image's AT), with their specs.
+    /// The images the elements show (`Shape::Image`'s AT), with their specs.
     images: Vec<(romacs_layout_input::InlineImage, Value)>, trees: Vec<romacs_layout_input::TreeConnector>,
-    /// Steps taken, for `poll'.
+    /// Steps taken, for `poll`.
     polls: u32,
-    /// Which ASCII characters show as themselves (`plain_run'), once asked.
+    /// Which ASCII characters show as themselves (`plain_run`), once asked.
     plain: Option<[bool; 128]>,
 }
 
@@ -151,11 +151,11 @@ struct Syms {
 fn fault(message: &str) -> Fault { Fault::Error(message.into()) }
 pub(super) fn unsupported(what: &str) -> Fault { Fault::unsupported(format_args!("window-text-pixel-size {what}")) }
 
-/// A replacing display specification (handle_single_display_spec).
+/// A replacing display specification (`handle_single_display_spec`).
 /// A margin's string or space shows outside the text area.
 #[derive(Clone, Copy)]
 enum Replacement { String(Value, bool), Space(Value, bool), Nothing, Tree(Value, bool),
-    /// An image spec on a window-system frame, with the `(slice ...)' plist
+    /// An image spec on a window-system frame, with the `(slice ...)` plist
     /// tail beside it (else nil).
     Image(Value, bool, Value) }
 
@@ -212,7 +212,7 @@ impl<'l, 'a> Source<'l, 'a> {
         Ok(Some((start, byte, len)))
     }
     /// Which ASCII characters show as themselves: printable ones, TAB and
-    /// newline, but those `glyphless-char-display' gives a method.
+    /// newline, but those `glyphless-char-display` gives a method.
     fn plain_ascii(&mut self) -> R<[bool; 128]> {
         if let Some(plain) = self.plain { return Ok(plain); }
         let mut plain = [false; 128];
@@ -224,10 +224,10 @@ impl<'l, 'a> Source<'l, 'a> {
     pub(super) fn window(&self) -> Value { self.view.window }
     /// The leaf the elements come from, for a host layout to measure them.
     pub(super) fn leaf(&mut self) -> &mut Leaf<'a> { self.leaf }
-    /// C's columns (CHARACTER_WIDTH).
+    /// C's columns (`CHARACTER_WIDTH`).
     pub(super) fn width(&self, c: u32) -> i64 { self.rule.width(c) as i64 }
 
-    /// The image a `Shape::Image' shows, and its spec.
+    /// The image a `Shape::Image` shows, and its spec.
     pub(super) fn image(&self, at: u32) -> (romacs_layout_input::InlineImage, Value) {
         self.images[at as usize]
     }
@@ -287,7 +287,7 @@ impl<'l, 'a> Source<'l, 'a> {
         Ok(())
     }
 
-    /// handle_stop at the next buffer position.
+    /// `handle_stop` at the next buffer position.
     fn handle_stop(&mut self) -> R<()> {
         let p = self.next;
         self.stop_due = false;
@@ -339,7 +339,7 @@ impl<'l, 'a> Source<'l, 'a> {
         self.leaf.vm.overlay_positions(overlay).map_err(Fault::Error)
     }
 
-    /// display_prop_end over the buffer.
+    /// `display_prop_end` over the buffer.
     fn display_end(&mut self, p: i64) -> R<i64> {
         let (at, display, buffer) = (Value::integer(p).map_err(Fault::Error)?, self.syms.display, self.view.buffer);
         let end = self.leaf.vm.next_single_char_property_change_values(at, display, buffer, Value::NIL)?;
@@ -374,7 +374,7 @@ impl<'l, 'a> Source<'l, 'a> {
         Ok(out)
     }
 
-    /// load_overlay_strings at P. An overlay over invisible text shows
+    /// `load_overlay_strings` at P. An overlay over invisible text shows
     /// both strings at either end.
     fn overlay_string_list(&mut self, p: i64) -> R<Vec<Value>> {
         let mut entries = vec![];
@@ -502,7 +502,7 @@ impl<'l, 'a> Source<'l, 'a> {
         Ok((at, ellipsis))
     }
 
-    /// setup_for_ellipsis: the display table's ellipsis vector, else `...'.
+    /// `setup_for_ellipsis`: the display table's ellipsis vector, else `...`.
     fn ellipsis(&mut self, origin: Origin, buffer: bool) -> R<()> {
         let codes = match self.look.display_table.map(|t| self.extra(t, 4)).filter(|v| self.leaf.is_vector(*v)) {
             Some(vector) => { self.leaf.vm.note_read(vector); self.leaf.vector_values(vector).unwrap_or_default() }
@@ -525,7 +525,7 @@ impl<'l, 'a> Source<'l, 'a> {
             _ => Value::NIL,
         }
     }
-    /// GLYPH_CODE_CHAR, or a space for an invalid glyph code.
+    /// `GLYPH_CODE_CHAR`, or a space for an invalid glyph code.
     fn glyph_char(&self, glyph: Value) -> u32 {
         match self.leaf.pair(glyph) {
             Some((c, face)) if c.integer_value().is_some_and(|c| (0..=0x3f_ff_ff).contains(&c)) && face.integer_value().is_some_and(|f| f >= 0) =>
@@ -558,12 +558,12 @@ impl<'l, 'a> Source<'l, 'a> {
         }
         Ok(())
     }
-    /// GLYPH_CODE_FACE: the face a glyph code names by `face-id', if any.
+    /// `GLYPH_CODE_FACE`: the face a glyph code names by `face-id`, if any.
     fn glyph_face(&mut self, glyph: Value) -> Option<Value> {
         let id = match self.leaf.pair(glyph) { Some((_, face)) => face.integer_value(), None => glyph.integer_value().map(|g| g >> 22) };
         id.filter(|&id| id > 0).map(|id| self.leaf.face_named_by_id(id))
     }
-    /// produce_glyphs for a glyph character.
+    /// `produce_glyphs` for a glyph character.
     fn glyph_shape(&mut self, c: u32) -> R<Shape> {
         Ok(match c {
             0x09 => Shape::Tab,
@@ -574,8 +574,8 @@ impl<'l, 'a> Source<'l, 'a> {
         })
     }
 
-    /// get_next_display_element for character C: a display table entry,
-    /// a glyphless method, a `nobreak-char-display' glyph, an escape or
+    /// `get_next_display_element` for character C: a display table entry,
+    /// a glyphless method, a `nobreak-char-display` glyph, an escape or
     /// control sequence, or the character itself.
     fn character(&mut self, c: u32, origin: Origin) -> R<()> {
         let buffer = origin.string == Value::NIL;
@@ -665,9 +665,9 @@ impl<'l, 'a> Source<'l, 'a> {
         (elem.object == object && elem.ellipsis.is_none()).then(|| char::from_u32(c)).flatten()
     }
 
-    /// lookup_glyphless_char_display and term.c produce_glyphless_glyph:
+    /// `lookup_glyphless_char_display` and term.c `produce_glyphless_glyph`:
     /// the columns a glyphless character takes and how it shows, 0 (and
-    /// no look) for `zero-width', or None when C displays normally.
+    /// no look) for `zero-width`, or None when C displays normally.
     fn glyphless(&mut self, c: u32) -> R<Option<(i64, Option<Glyphless>)>> {
         let table = self.look.glyphless;
         let has_extra = matches!(self.leaf.vm.object_if(table), Some(Object::CharTable(t)) if !t.extras().is_empty());
@@ -687,8 +687,8 @@ impl<'l, 'a> Source<'l, 'a> {
             } else { None })
     }
 
-    /// handle_display_spec: the replacing specification in SPEC, if any.
-    /// IN_STRING stops at the first one, as for a string's own property.
+    /// `handle_display_spec`: the replacing specification in SPEC, if any.
+    /// `IN_STRING` stops at the first one, as for a string's own property.
     /// In a string from a display property (NESTED) nothing replaces.
     fn display_spec(&mut self, spec: Value, in_string: bool, nested: bool) -> R<Option<Replacement>> {
         let s = self.syms;
@@ -751,8 +751,8 @@ impl<'l, 'a> Source<'l, 'a> {
         Value::NIL
     }
 
-    /// calc_pixel_width_or_height for a width on a window-system frame, in
-    /// pixels. ANCHOR receives an `:align-to' window element's offset.
+    /// `calc_pixel_width_or_height` for a width on a window-system frame, in
+    /// pixels. ANCHOR receives an `:align-to` window element's offset.
     fn pixels(&mut self, prop: Value, mut anchor: Option<&mut i64>) -> R<Option<f64>> {
         let s = self.syms;
         let v = &self.view;
@@ -818,8 +818,8 @@ impl<'l, 'a> Source<'l, 'a> {
     }
 }
 
-/// A unibyte string's byte as get_next_display_element shows it: a
-/// non-ASCII byte is a raw-byte character (BYTE8_TO_CHAR).
+/// A unibyte string's byte as `get_next_display_element` shows it: a
+/// non-ASCII byte is a raw-byte character (`BYTE8_TO_CHAR`).
 /// The index in CHARS, (byte, char) in byte order, of the first character
 /// at or after BYTE; CHARS' length past its end.
 fn char_at_byte(chars: &[(usize, u32)], byte: usize) -> usize {
@@ -848,7 +848,7 @@ impl Source<'_, '_> {
 
 impl Source<'_, '_> {
     /// The index of the buffer line element INDEX shows, among the
-    /// accessible text's (display_count_lines_logically).
+    /// accessible text's (`display_count_lines_logically`).
     pub(super) fn line_at(&mut self, index: usize) -> R<i64> {
         let slot = self.slot(index)?;
         // Where the element shows, past text the row start skips.
@@ -864,7 +864,7 @@ impl Source<'_, '_> {
 
 impl Leaf<'_> {
     /// Whether the current buffer's bytes FROM..TO hold a character GNU's
-    /// iterator shows as other glyphs than itself (get_next_display_element):
+    /// iterator shows as other glyphs than itself (`get_next_display_element`):
     /// a control or escape sequence, a raw byte, a no-break character, a
     /// glyphless character; or whether a display table maps characters or
     /// sets the escape or control glyph.

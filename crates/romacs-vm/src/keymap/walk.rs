@@ -458,9 +458,9 @@ impl KeyWalk {
         self.begin_event(vm, prefix)?;
         Ok(None)
     }
-    /// access_keymap_1's meta character, its ESC bound to ESC_BINDING: the
+    /// `access_keymap_1`'s meta character, its ESC bound to `ESC_BINDING`: the
     /// base is looked up in the keymap ESC binds; else, with defaults, the
-    /// meta character's map is searched for its `t' binding; else it is
+    /// meta character's map is searched for its `t` binding; else it is
     /// unbound.  None while frames look further.
     fn meta_map(&mut self, vm: &mut Vm, meta: Meta, esc_binding: Value) -> Result<Option<Value>> {
         let (event, map) = match vm.resolve_keymap(esc_binding) {

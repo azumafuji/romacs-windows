@@ -188,9 +188,9 @@ pub(crate) struct RoundedRectVertex {
     pub rect_min: [f32; 2],
     /// Bottom-right corner of the logical box (screen pixels)
     pub rect_max: [f32; 2],
-    /// [border_width, corner_radius] in pixels
+    /// `[border_width, corner_radius]` in pixels
     pub params: [f32; 2],
-    /// [style_id, speed, _reserved1, _reserved2]
+    /// `[style_id, speed, _reserved1, _reserved2]`
     pub style_params: [f32; 4],
     /// Secondary color (RGBA, linear) for gradient/neon effects
     pub color2: [f32; 4],

@@ -1,4 +1,4 @@
-//! A quoted `(lambda ...)' list is a function: eval.c funcall_lambda calls
+//! A quoted `(lambda ...)` list is a function: eval.c `funcall_lambda` calls
 //! it as a dynamically scoped interpreted function, through funcall, apply
 //! and hooks, as pinned GNU answers.
 use romacs_vm::Vm;

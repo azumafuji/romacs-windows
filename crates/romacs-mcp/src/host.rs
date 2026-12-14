@@ -332,7 +332,7 @@ impl Shared {
     }
 
     /// Keep RECORDS with their metadata, then send them to the attached server
-    /// in one write: kept first, as `append' keeps one.
+    /// in one write: kept first, as `append` keeps one.
     fn append_all(&mut self, records: &[Record], sync: bool) {
         if records.is_empty() || self.closed { return; }
         {

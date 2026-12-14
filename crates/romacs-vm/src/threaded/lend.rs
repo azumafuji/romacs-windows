@@ -112,15 +112,15 @@ impl<'x> Pc<'x> {
     #[inline]
     pub(super) fn call_window(self) -> Option<(usize, usize)> { self.inst().call_window() }
     // A `Vars` op's operands, as `code::install_vars` wrote them.
-    /// A late binding's slot and cell (Op::BindLate).
+    /// A late binding's slot and cell (`Op::BindLate`).
     pub(super) fn late_bind(self) -> (usize, usize) { (self.c(), self.a()) }
-    /// A late write's slot and value register (Op::WriteLate).
+    /// A late write's slot and value register (`Op::WriteLate`).
     pub(super) fn late_write(self) -> (usize, usize) { (self.c(), self.b()) }
-    /// A global write's slot and value register (Op::SetGlobal).
+    /// A global write's slot and value register (`Op::SetGlobal`).
     pub(super) fn set_global(self) -> (usize, usize) { (self.c(), self.a()) }
-    /// A dynamic binding's slot and value register (Op::Bind).
+    /// A dynamic binding's slot and value register (`Op::Bind`).
     pub(super) fn bind(self) -> (usize, usize) { (self.c(), self.a()) }
-    /// A dynamic unbinding's count (Op::Unbind).
+    /// A dynamic unbinding's count (`Op::Unbind`).
     pub(super) fn unbind_count(self) -> usize { self.c() }
 }
 
@@ -396,12 +396,12 @@ pub(super) enum Nested<'f> {
     /// Compile FORM as request code and run it as an `eval` (the signal
     /// hook, the debugger).
     Form(&'f Form),
-    /// `autoload-do-load' of FUNDEF and FUNCTION, rooted in the frame
+    /// `autoload-do-load` of FUNDEF and FUNCTION, rooted in the frame
     /// (FUNCTION first: the call is retried from it).
     Autoload(&'f RootFrame),
-    /// The closure of a `(lambda ...)' list, rooted in the frame.
+    /// The closure of a `(lambda ...)` list, rooted in the frame.
     LambdaList(&'f RootFrame),
-    /// A collection's aftermath: its runner (`romacs--run-finalizers').
+    /// A collection's aftermath: its runner (`romacs--run-finalizers`).
     Aftermath(Imm),
     /// The loader primitive P on the arguments rooted in the frame.
     Loader(Primitive, &'f RootFrame),
@@ -605,7 +605,7 @@ pub(super) fn deferred_write<'a, 'b, B: Plain, R: Plain>(m: &mut Orch<'_, 'b, 'a
 }
 /// Unbind N bindings, their unlet watchers free to collect; the first
 /// restore that signals is consumed and its escape handed to THEN, like
-/// unbind_to's pop.
+/// `unbind_to`'s pop.
 pub(super) fn unbind<'a, 'b, B: Plain, R: Plain>(m: &mut Orch<'_, 'b, 'a>, _gc: Gc<'_, 'b>, n: usize, b: B,
     then: impl FnOnce(&mut Engine<'a>, B, Option<Escape>) -> R + Copy + 'static) -> R {
     let e = m.raw(&EngineKey);
@@ -663,7 +663,7 @@ pub(super) fn read<'a, 'b, B: Plain, R: Plain>(m: &mut Orch<'_, 'b, 'a>, gc: Gc<
     then(e, b, step)
 }
 
-/// A `handler-bind' handler: FUNCTION on OBJECT (both rooted in the frame)
+/// A `handler-bind` handler: FUNCTION on OBJECT (both rooted in the frame)
 /// through the reader trampoline, which sets the registers aside itself.
 pub(super) fn callback<'a, 'b, B: Plain, R: Plain>(m: &mut Orch<'_, 'b, 'a>, _gc: Gc<'_, 'b>, frame: &RootFrame, b: B,
     then: impl FnOnce(&mut Engine<'a>, B, Result<Value>) -> R + Copy + 'static) -> R {

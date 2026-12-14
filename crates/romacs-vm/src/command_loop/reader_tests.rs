@@ -152,7 +152,7 @@ fn a_prefix_help_checkpoint_survives_moving_collections() {
     assert_eq!(got, "([24 97] done [24 97])");
 }
 
-/// A `switch-frame' read after a prefix waits, traced, for the read after
+/// A `switch-frame` read after a prefix waits, traced, for the read after
 /// the sequence.
 #[test]
 fn a_delayed_switch_frame_survives_moving_collections() {

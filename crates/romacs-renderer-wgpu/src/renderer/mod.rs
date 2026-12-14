@@ -76,7 +76,7 @@ pub struct WgpuRenderer {
     pub(super) models: models::ModelCache,
     /// Document surfaces and their page pictures (document/mod.rs).
     pub(super) documents: documents::DocumentCache,
-    /// Scene placements drawn into surfaces (scene_placements.rs).
+    /// Scene placements drawn into surfaces (`scene_placements.rs`).
     pub(super) scene_placements: scene_placements::ScenePlacements,
     /// Bounded asynchronous timestamp queries for frame-content passes.
     pub(super) root_gpu_timer: crate::root_gpu_timing::RootGpuTimer,
@@ -93,10 +93,10 @@ pub struct WgpuRenderer {
     pub(super) media_limit: usize,
     /// The single owner of every pooled full-frame texture, and the one
     /// ceiling every full-frame texture the render thread owns is measured
-    /// against (snapshot_pool.rs, gpu_budget.rs).
+    /// against (`snapshot_pool.rs`, `gpu_budget.rs`).
     pub(super) snapshots: SnapshotPool,
 
-    /// How cursors are drawn (`romacs-cursor-look-*').
+    /// How cursors are drawn (`romacs-cursor-look-*`).
     pub cursor_look: romacs_display_protocol::CursorLookConfig,
     /// Whether the frame has the focus, which lights its cursor; the
     /// compositor sets it before each frame.
@@ -127,7 +127,7 @@ impl WgpuRenderer {
         )
     }
 
-    /// Create a new WgpuRenderer using an existing device and queue.
+    /// Create a new `WgpuRenderer` using an existing device and queue.
     ///
     /// This is useful when you need to share the wgpu device with other components,
     /// such as when surfaces are created with a specific device.
@@ -158,7 +158,7 @@ impl WgpuRenderer {
     /// and `with_device`.
     ///
     /// The `surface_format` parameter specifies the texture format for render pipelines.
-    /// If None, defaults to Bgra8UnormSrgb.
+    /// If None, defaults to `Bgra8UnormSrgb`.
     fn create_renderer_internal(
         device: Arc<wgpu::Device>,
         queue: Arc<wgpu::Queue>,
@@ -405,7 +405,7 @@ impl WgpuRenderer {
         self.push_rounded_rect(vertices, (x, y, width, height), border_width, corner_radius, color, (0, 1.0));
     }
 
-    /// Emit a rounded box drawn in style STYLE_ID at SPEED (the shader's
+    /// Emit a rounded box drawn in style `STYLE_ID` at SPEED (the shader's
     /// shadow sigma or glow reach; `rounded_rect.wgsl`).
     pub(super) fn add_rounded_rect_styled(
         &self,
@@ -546,7 +546,7 @@ impl WgpuRenderer {
             .forget_frame_window(frame_window);
     }
 
-    /// Create a bind group for a texture view (usable with image_pipeline)
+    /// Create a bind group for a texture view (usable with `image_pipeline`)
     pub fn create_texture_bind_group(&self, view: &wgpu::TextureView) -> wgpu::BindGroup {
         self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("Offscreen Bind Group"),

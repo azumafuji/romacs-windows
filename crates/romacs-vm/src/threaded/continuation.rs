@@ -47,8 +47,8 @@ pub(super) const K_PRIM: usize = 5;
 pub(super) const K_SAVED: usize = 6;
 // Never an entry-cache index: K_CODE calls do not use the site caches.
 pub(super) static K_CODE: [Inst; 6] = [Inst::k(t2_call, 0), Inst::k(t2_resume, 1), Inst::k(audited::t_return, 2), Inst::k(t2_resume, 3), Inst::k(t2_resume, 4), Inst::k(t2_resume, 5)];
-/// GNU counts one level for `eval' and one for its form's `eval_sub',
-/// whose function call adds none; here `eval''s continuation activation and
+/// GNU counts one level for `eval` and one for its form's `eval_sub`,
+/// whose function call adds none; here `eval`'s continuation activation and
 /// its request closure each hold a frame, and the callee a third. So while a
 /// non-counting activation is live its engine counts one level
 /// fewer: COUNTS false as it is pushed, true as its last continuation is done.
@@ -343,7 +343,7 @@ fn landed(e: &mut Engine<'_>, landing: Landing, packed: usize) -> (prim::Then, V
     (then, result)
 }
 
-/// Run the continuation of the current activation on K_RES and its saved
+/// Run the continuation of the current activation on `K_RES` and its saved
 /// registers, copied for the duration of a leaf call that cannot collect.
 #[inline(never)]
 fn resume_step(e: &mut Engine<'_>, landing: Landing) -> Continue<'static> {
@@ -429,7 +429,7 @@ fn unwound_outcome(e: &mut Engine<'_>) -> Value {
     };
     exit.outcome(&mut prim::Leaf::new(e.vm))
 }
-/// `K_CODE[0]`: call K_F on the argument registers.
+/// `K_CODE[0]`: call `K_F` on the argument registers.
 #[cfg_attr(not(test), expect(unused_mut, reason = "test counter writes e.vm.test_stats.k_entry_hits"))]
 fn t2_call(mut e: Eng<'_, '_>, _r: *mut Value, raw_pc: *const Inst) -> Value {
     let pc = Pc::k_call();

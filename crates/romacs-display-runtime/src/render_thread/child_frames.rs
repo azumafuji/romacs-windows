@@ -28,7 +28,7 @@ pub(crate) struct ChildFrameEntry {
     pub frame: FrameGlyphBuffer,
     /// Last applied native opacity; GNU nil retains this across payloads.
     pub applied_frame_alpha: f32,
-    /// Computed absolute position on screen (from parent_x/parent_y)
+    /// Computed absolute position on screen (from `parent_x`/`parent_y`)
     pub abs_x: f32,
     pub abs_y: f32,
     pub clip_in_root: PresentedClip,
@@ -88,7 +88,7 @@ impl ChildFrameEntry {
 /// Manages all child frames for the render thread.
 pub(crate) struct ChildFrameManager {
     pub frames: HashMap<u64, ChildFrameEntry>,
-    /// Frame IDs sorted by z_order for rendering (lowest first = back-most)
+    /// Frame IDs sorted by `z_order` for rendering (lowest first = back-most)
     render_order: Vec<u64>,
     /// Monotonic counter incremented once per render-loop wake
     frame_counter: u64,
@@ -270,7 +270,7 @@ impl ChildFrameManager {
     }
 
     /// Hit test: find the topmost child frame at the given point.
-    /// Returns (frame_id: frame_id.get(), local_x, local_y) if hit, None otherwise.
+    /// Returns `(frame_id: frame_id.get(), local_x, local_y)` if hit, None otherwise.
     /// Iterates in reverse render order (topmost first).
     pub fn hit_test(&self, x: f32, y: f32) -> Option<(u64, f32, f32)> {
         for &frame_id in self.render_order.iter().rev() {
@@ -304,7 +304,7 @@ impl ChildFrameManager {
         self.frames.is_empty()
     }
 
-    /// Rebuild the render order from z_order values.
+    /// Rebuild the render order from `z_order` values.
     fn rebuild_render_order(&mut self) {
         self.render_order.clear();
         self.render_order.extend(self.frames.keys());

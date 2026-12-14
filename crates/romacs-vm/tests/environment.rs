@@ -47,7 +47,7 @@ fn getenv_internal_matches_pinned_gnu_bytes_and_precedence() {
     }
 }
 
-/// env.el's `setenv-internal' against pinned GNU's: the value it
+/// env.el's `setenv-internal` against pinned GNU's: the value it
 /// returns and the list it leaves, for a replacement, a deletion at the
 /// head and further on, KEEP-EMPTY, an addition, a near name, a scan
 /// that stops at a non-string, a dotted tail and raw bytes.

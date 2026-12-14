@@ -265,7 +265,7 @@ fn in_gpu_budget_child(exact: &str) -> bool {
     false
 }
 
-/// Run in the bounded GPU lane with ROMACS_GPU_BUDGET_MB=1. Real held
+/// Run in the bounded GPU lane with `ROMACS_GPU_BUDGET_MB=1`. Real held
 /// leases deny the required picture; no opaque substitute is rendered.
 #[test]
 fn mandatory_child_picture_refusal_is_typed_and_recovers_after_lease_release() {

@@ -1,12 +1,12 @@
-//! menu.c's popup menus on the GUI's `pgtk' frame, through GNU's text
+//! menu.c's popup menus on the GUI's `pgtk` frame, through GNU's text
 //! menus (lisp/ui/romacs-menu.el, ledger/divergences VM2-MENU1), on the real
-//! `--loadup' chain with the GUI's display and its keyboard
+//! `--loadup` chain with the GUI's display and its keyboard
 //! (`romacs_vm::HostInput`). tmm gives each item a shortcut key, the same
 //! in pinned GNU and Romacs. Expected values: pinned GNU's text menus
 //! (`emacs -nw`) for (alpha) and a pane's VALUE 2; menu.c's
-//! find_and_return_menu_selection for a submenu's (sub beta); its contract
+//! `find_and_return_menu_selection` for a submenu's (sub beta); its contract
 //! for cancelling (a quit, or nil after a mouse event); and pinned GNU's
-//! `File > New Window Below', `split-window-below'. `popup-menu' runs the
+//! `File > New Window Below`, `split-window-below`. `popup-menu` runs the
 //! chosen command and returns its value.
 use romacs_vm_gui::{command, fonts, measure, presentation, startup};
 use romacs_vm::{CommandEvent, HostEvent, HostFrame, HostInput, Vm};

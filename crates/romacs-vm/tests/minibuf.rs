@@ -85,7 +85,7 @@ fn collection_during_prompt_keeps_arguments_and_bytes() {
 
 /// While the prompt is active the minibuffer window is selected and shows a
 /// buffer holding PROMPT then INITIAL; afterwards the caller's buffer and
-/// window are back and the minibuffer is empty again (read_minibuf_unwind).
+/// window are back and the minibuffer is empty again (`read_minibuf_unwind`).
 #[test]
 fn prompt_is_displayed_in_the_minibuffer_window() {
     let mut vm = Vm::new();
@@ -104,9 +104,9 @@ fn prompt_is_displayed_in_the_minibuffer_window() {
 /// Review finding (Sol, 1bcb3487): a command at the prompt that deletes the
 /// calling window made the unwind signal before the active level was reset,
 /// so every later prompt was refused as recursive. GNU 32.0.50, same keys
-/// with `split-window'/`delete-window': the prompt returns "", the default is
+/// with `split-window`/`delete-window`: the prompt returns "", the default is
 /// unbound again and the next prompt works: ("" nil ""). Romacs's
-/// `delete-window-internal' is used because GNU's window.el is not loaded.
+/// `delete-window-internal` is used because GNU's window.el is not loaded.
 #[test]
 fn deleting_the_calling_window_does_not_poison_later_prompts() {
     let mut vm = Vm::new();

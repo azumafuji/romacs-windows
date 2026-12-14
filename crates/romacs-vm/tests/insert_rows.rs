@@ -107,7 +107,7 @@ const LISP: &str = r#"
         (mapcar (lambda (p) (list p (next-single-property-change (point-min) p) (previous-single-property-change (point-max) p))) '(face rt-id rt-own rt-kind help-echo)))))
 "#;
 
-/// Each setup of a buffer, with point where the rows go; `(rt-go)' inserts
+/// Each setup of a buffer, with point where the rows go; `(rt-go)` inserts
 /// them and gives what the rest observes.
 const SETUPS: &[&str] = &[
     "(rt-go)",

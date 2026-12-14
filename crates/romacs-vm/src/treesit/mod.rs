@@ -120,7 +120,7 @@ impl romacs_snapshot::Schema for Registry {
 /// The most first parses running at once, whatever a session visits.
 const EARLY_LIMIT: usize = 4;
 static EARLY_RUNNING: AtomicUsize = AtomicUsize::new(0);
-/// Whether a first parse ended since `take_early_landed'.
+/// Whether a first parse ended since `take_early_landed`.
 static EARLY_LANDED: AtomicBool = AtomicBool::new(false);
 /// Whether a first parse ended since the last call.
 pub(crate) fn take_early_landed() -> bool {
@@ -154,18 +154,18 @@ impl Drop for EarlySlot {
 const EARLY_CHANGES_LIMIT: usize = 1024;
 
 /// A first parse on a thread of its own, overlapping what a visit does
-/// before a parser asks for the tree (`set-auto-mode', the mode's body),
+/// before a parser asks for the tree (`set-auto-mode`, the mode's body),
 /// and whatever a person types while it runs: it reads a frozen copy of the
 /// text, and the changes made since are kept to edit its tree with. Dropped,
 /// the thread ends alone.
 pub(crate) struct Early {
     pub language: native::Language,
     pub visible: (i64, i64),
-    /// The text's changes since the copy; None past EARLY_CHANGES_LIMIT.
+    /// The text's changes since the copy; None past `EARLY_CHANGES_LIMIT`.
     // CELL(Plain)
     changes: RefCell<Option<Vec<Change>>>,
     result: mpsc::Receiver<Option<native::Loose>>,
-    /// What the thread sent, once `ready' saw it.
+    /// What the thread sent, once `ready` saw it.
     landed: Option<Option<native::Loose>>,
 }
 impl Early {
@@ -209,7 +209,7 @@ impl Early {
         self.landed.is_some()
     }
     /// Whether a parser of LANGUAGE that sees LENGTH bytes whole can use
-    /// this parse's tree (`ts_early_tree'), and the thread is still on it.
+    /// this parse's tree (`ts_early_tree`), and the thread is still on it.
     pub(crate) fn pending_for(&mut self, language: Option<&native::Language>, sees_all: bool) -> bool {
         sees_all && language == Some(&self.language) && self.pending()
     }
@@ -226,7 +226,7 @@ impl Early {
             }
         }
     }
-    /// The tree, waiting for the thread, as `Core::record' left it after the
+    /// The tree, waiting for the thread, as `Core::record` left it after the
     /// text's changes since the copy, with the region those left and whether
     /// there were any.
     pub(crate) fn finish(mut self, text: &TextBody) -> Option<(Tree, (i64, i64), bool)> {
@@ -251,14 +251,14 @@ impl Registry {
         }
     }
     /// Whether a parse is due: a parser still to reparse, its reparse not
-    /// landed (`Vm::defer_parse').
+    /// landed (`Vm::defer_parse`).
     pub(crate) fn reparse_due(&self, shared: bool) -> bool {
         self.parsers.iter().any(|(_, core)| {
             let mut core = core.borrow_mut();
             core.need_reparse && core.can_parse_ahead(shared) && !core.ahead.as_mut().is_some_and(ahead::Ahead::current)
         })
     }
-    /// treesit_record_change_1 for every parser of TEXT, edited already.
+    /// `treesit_record_change_1` for every parser of TEXT, edited already.
     pub(crate) fn record(&self, change: Change, text: &TextBody) {
         for (_, core) in &self.parsers {
             core.borrow_mut().record(change, text);
@@ -288,7 +288,7 @@ impl Core {
     pub(crate) fn new(visible: (i64, i64), linecols: Option<(Linecol, Linecol)>) -> Self {
         Self { tree: None, need_reparse: true, visible, linecols, ahead: None, waiting_slot: false }
     }
-    /// treesit_record_change_1 for this parser: the change clipped to the
+    /// `treesit_record_change_1` for this parser: the change clipped to the
     /// visible region, the region moved, and the tree edited.
     fn record(&mut self, c: Change, text: &TextBody) {
         if self.ahead.as_mut().is_some_and(|ahead| !ahead.record(c)) {
@@ -318,7 +318,7 @@ impl Core {
         tree.edit(&edit(start_offset, old_end_offset, new_end_offset, points));
         self.need_reparse = true;
     }
-    /// treesit_sync_visible_region: the tree's view moved to the buffer's
+    /// `treesit_sync_visible_region`: the tree's view moved to the buffer's
     /// accessible region BEGV..ZV (1-based bytes), the parse forced when it
     /// moved. LINECOLS are the buffer's for BEGV and ZV, when tracking.
     pub(crate) fn sync_visible(&mut self, begv: i64, zv: i64, linecols: Option<(Linecol, Linecol)>) {
@@ -364,7 +364,7 @@ impl Core {
     }
 }
 
-/// treesit_make_ts_point: POS relative to VISIBLE_BEG.
+/// `treesit_make_ts_point`: POS relative to `VISIBLE_BEG`.
 fn ts_point(visible_beg: Linecol, pos: Linecol) -> TSPoint {
     if visible_beg.line == pos.line {
         TSPoint { row: 0, column: (pos.col - visible_beg.col) as u32 }
@@ -373,8 +373,8 @@ fn ts_point(visible_beg: Linecol, pos: Linecol) -> TSPoint {
     }
 }
 
-/// compute_new_linecol_by_change: the linecol of TARGET in TEXT after a
-/// change (START, OLD_END, NEW_END), from POS's before it.
+/// `compute_new_linecol_by_change`: the linecol of TARGET in TEXT after a
+/// change (START, `OLD_END`, `NEW_END`), from POS's before it.
 pub(crate) fn linecol_by_change(text: &TextBody, pos: Linecol, (start, old_end, new_end): (Linecol, Linecol, Linecol), target: i64) -> Linecol {
     let moved = if start.bytepos >= pos.bytepos {
         pos
@@ -389,7 +389,7 @@ pub(crate) fn linecol_by_change(text: &TextBody, pos: Linecol, (start, old_end, 
     if moved.bytepos != target { linecol_of_pos(text, target, moved) } else { moved }
 }
 
-/// treesit_count_lines: from START toward LIMIT (1-based bytes, whole
+/// `treesit_count_lines`: from START toward LIMIT (1-based bytes, whole
 /// text), at most one newline in COUNT's direction; the newlines counted
 /// and where it stopped: after the newline going forward, on it going
 /// backward, else at LIMIT.
@@ -399,7 +399,7 @@ fn count_lines(text: &TextBody, start: i64, limit: i64, forward: bool) -> (i64, 
     found.map_or((0, limit), |at| (1, at))
 }
 
-/// treesit_linecol_of_pos: the linecol of TARGET (1-based byte), scanned
+/// `treesit_linecol_of_pos`: the linecol of TARGET (1-based byte), scanned
 /// from CACHE, which must be valid.
 pub(crate) fn linecol_of_pos(text: &TextBody, target: i64, cache: Linecol) -> Linecol {
     if target == cache.bytepos {

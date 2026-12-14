@@ -9,7 +9,7 @@ pub(super) fn snapshot() -> Vec<Vec<u8>> {
     }).collect()
 }
 
-/// callproc.c init_callproc_1: decode_env_path ("PATH", default_PATH, false).
+/// callproc.c `init_callproc_1`: `decode_env_path ("PATH", default_PATH, false)`.
 /// An unset or empty PATH uses the Linux default; an empty component is ".".
 /// GNU appends its own libexec helper directory; Romacs installs none.
 fn exec_path(path: Option<&[u8]>) -> Vec<Vec<u8>> {
@@ -50,12 +50,12 @@ impl Vm {
     }
 }
 
-/// GNU's emacs_wd, as glibc's get_current_dir_name gives it at startup:
+/// GNU's `emacs_wd`, as glibc's `get_current_dir_name` gives it at startup:
 /// PWD when it names the same file as ".", so a directory reached through a
 /// symlink keeps its spelling, else getcwd. Captured once, by the first
 /// `Vm::new` as the host starts; Romacs never changes the process working
 /// directory. None when it cannot be determined, or names an unreachable
-/// directory (a leading `(', emacs_get_current_dir_name).
+/// directory (a leading `(`, `emacs_get_current_dir_name`).
 pub(crate) fn startup_directory() -> Option<&'static [u8]> {
     use std::os::unix::ffi::OsStrExt;
     static DIRECTORY: std::sync::OnceLock<Option<Vec<u8>>> = std::sync::OnceLock::new();

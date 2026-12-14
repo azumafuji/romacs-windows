@@ -1,4 +1,4 @@
-//! `rename-file` across filesystems (fileio.c Frename_file on EXDEV): the
+//! `rename-file` across filesystems (fileio.c `Frename_file` on EXDEV): the
 //! file is copied as what it is and then deleted, as pinned GNU does, and
 //! `backup-buffer`'s rename backup crosses filesystems with it. Each case
 //! runs in pinned GNU and here on the same fixtures, between a tmpfs

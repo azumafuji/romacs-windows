@@ -6,7 +6,7 @@ use crate::coordinates::ByteOffset;
 enum Verdict {
     Pass,
     Fail,
-    /// `#pred?': call F with ARGS.
+    /// `#pred?`: call F with ARGS.
     Call(Value, Vec<Value>),
 }
 
@@ -25,7 +25,7 @@ impl Leaf<'_> {
         })
     }
     /// treesit-query-capture on the up-to-date NODE, until its first
-    /// `#pred?' call.
+    /// `#pred?` call.
     pub(crate) fn ts_capture(&mut self, node: Value, query: Value, beg: Value, end: Value, node_only: Value, grouped: Value) -> R<Next> {
         let flags = i64::from(node_only != Value::NIL) | i64::from(grouped != Value::NIL) << 1;
         self.ts_capture_with(node, query, beg, end, flags, None)
@@ -164,7 +164,7 @@ impl Leaf<'_> {
         self.ts_capture_run(task)
     }
 
-    /// Resume TASK with VALUE, the result of its `#pred?' call.
+    /// Resume TASK with VALUE, the result of its `#pred?` call.
     pub(crate) fn ts_capture_resume(&mut self, task: Value, value: Value) -> R<Next> {
         let parser = self.ts_task(task).values[CAPTURE_PARSER];
         let timestamp = self.ts_capture_state(task).timestamp;

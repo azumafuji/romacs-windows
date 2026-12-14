@@ -1,12 +1,12 @@
 //! Headless editor host for source-loaded Lisp tests and development probes,
-//! and GNU's `emacs --batch'.
+//! and GNU's `emacs --batch`.
 //!
 //! A GNU batch session boots from its own world (`romacs_vm::world`): the
 //! VM at GNU's dump point, the batch chain's loadup without its startup
 //! steps ([`chain`], `romacs--dumping`), keyed by this executable and
 //! [`recipe`], in `--world-store`, else `ROMACS_WORLD_STORE` ([`STORE_ENV`]),
 //! else the user's cache (`world::default_store`) when that exists, unless
-//! ROMACS_WORLD=off. It
+//! `ROMACS_WORLD=off`. It
 //! holds nothing of its builder's HOME, per-user directory or locale: each
 //! restored session takes the startup steps in its own process
 //! (`romacs-world-restart`), so one world serves every HOME and locale of
@@ -29,10 +29,10 @@ use std::ffi::OsString;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
-/// `--batch ROMACS_LISP_DIRECTORY [--init-file FILE]' runs the forms on stdin
-/// over Romacs's own Lisp; any other `--batch' command line is GNU's
-/// ([`run_emacs`]). QUICK is a `-Q' before `--batch', STORE a
-/// `--world-store' before it.
+/// `--batch ROMACS_LISP_DIRECTORY [--init-file FILE]` runs the forms on stdin
+/// over Romacs's own Lisp; any other `--batch` command line is GNU's
+/// ([`run_emacs`]). QUICK is a `-Q` before `--batch`, STORE a
+/// `--world-store` before it.
 pub fn run(args: Vec<String>, quick: bool, store: Option<PathBuf>) -> Result<(), String> {
     let own = matches!(args.as_slice(), [dir] | [dir, _, _] if std::path::Path::new(dir).is_dir())
         && (args.len() == 1 || args[1] == "--init-file");
@@ -71,18 +71,18 @@ pub(super) fn attach_cells(vm: &mut Vm) {
     vm.set_layout_host(Some(Box::new(super::measure::Host { engine: std::rc::Rc::new(std::cell::RefCell::new(engine)) })));
 }
 
-/// GNU's `emacs --batch ARGS': the GNU-loadup chain `--loadup' shares with
-/// the batch package runner, then startup.el's `command-line' as a batch
+/// GNU's `emacs --batch ARGS`: the GNU-loadup chain `--loadup` shares with
+/// the batch package runner, then startup.el's `command-line` as a batch
 /// session takes it: the leading options it consumes, no init file and no
 /// packages (startup.el:1367), the end of initialization
-/// (`romacs--after-init'), then `command-line-1' over the rest (`-L',
-/// `-l', `-f', `--eval' and the others), then `(kill-emacs t)'
-/// (startup.el:1748-1751), all of it under `top-level''s catch, as GNU's
-/// `top_level_1` evaluates `normal-top-level'. An error that reaches top
-/// level goes to `command-error-function' as keyboard.c cmd_error sends it,
+/// (`romacs--after-init`), then `command-line-1` over the rest (`-L`,
+/// `-l`, `-f`, `--eval` and the others), then `(kill-emacs t)`
+/// (startup.el:1748-1751), all of it under `top-level`'s catch, as GNU's
+/// `top_level_1` evaluates `normal-top-level`. An error that reaches top
+/// level goes to `command-error-function` as keyboard.c `cmd_error` sends it,
 /// whose batch default prints it and ends the session with status 255;
-/// top_level_1's handler is GNU's C `error', so the debugger may run first.
-/// A throw to `top-level' abandons the rest and enters the command loop at
+/// `top_level_1`'s handler is GNU's C `error`, so the debugger may run first.
+/// A throw to `top-level` abandons the rest and enters the command loop at
 /// depth 0 (keyboard.c `command_loop`) under its own catch, as GNU's batch
 /// does: a throw out of that loop ends the session normally. The VM up to
 /// the chain's end is the batch world's ([`boot`]).
@@ -212,10 +212,10 @@ pub fn configure_worker_compiled_lisp(store: PathBuf) {
 
 /// The installation's Lisp trees, every directory of it a session loads
 /// Lisp from by name: DIR, its lisp/ (canonical), with its bundled
-/// `load-path' (each walked whole), and the installation's themes,
-/// `custom-theme-load-path''s `t': the themes/ of `data-directory', the
-/// etc/ of RUNTIME_ROOT (forwarded.rs), which every session loads its stock
-/// theme from, wherever ROMACS_LISP_DIR puts lisp/. Canonical, as DIR is and
+/// `load-path` (each walked whole), and the installation's themes,
+/// `custom-theme-load-path`'s `t`: the themes/ of `data-directory`, the
+/// etc/ of `RUNTIME_ROOT` (forwarded.rs), which every session loads its stock
+/// theme from, wherever `ROMACS_LISP_DIR` puts lisp/. Canonical, as DIR is and
 /// as a load names its file, through a symlinked runtime root too.
 fn installation_lisp(dir: &Path, runtime_root: &Path) -> Vec<PathBuf> {
     let mut trees = vec![dir.to_owned()];
@@ -226,7 +226,7 @@ fn installation_lisp(dir: &Path, runtime_root: &Path) -> Vec<PathBuf> {
 }
 
 /// Load compiled Lisp from STORE; COMPILES when this process may compile
-/// into it; DEFER_MISSES when no load may wait for a compile; COMPILING,
+/// into it; `DEFER_MISSES` when no load may wait for a compile; COMPILING,
 /// the file a compile process compiles.
 fn configure_store(store: PathBuf, compiles: bool, defer_misses: bool, compiling: Option<&Path>) {
     let Ok(dir) = super::startup::lisp_root(&super::startup::lisp_dir()) else { return };
@@ -539,7 +539,7 @@ pub(crate) fn recipe(dir: &Path) -> Vec<String> {
          format!("lisp {}", dir.display()), crate::startup::lisp_subdirs_recipe(dir)]
 }
 
-/// A builder's arguments for WORLD: its store, absolute, then `--batch'.
+/// A builder's arguments for WORLD: its store, absolute, then `--batch`.
 fn builder_args(world: &World) -> Vec<std::ffi::OsString> {
     vec!["--world-store".into(), world.store.clone().into(), "--batch".into()]
 }

@@ -1,4 +1,4 @@
-//! fontset_font's order, stop markers, group order and retirement, over the
+//! `fontset_font`'s order, stop markers, group order and retirement, over the
 //! repository's fonts.
 use super::*;
 use romacs_layout_input::{Alternative, Fontset, FontsetMode, FontsetTarget};

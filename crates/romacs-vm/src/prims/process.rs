@@ -1,7 +1,7 @@
 //! GNU process.c and callproc.c primitives that need no Lisp callback
 //! (state in `prim/leaf/process.rs`, descriptors in `subprocess.rs`). What
 //! runs filters, sentinels, timers or hooks is Lisp in lisp/vm/subprocess.el,
-//! composed from the `romacs--proc-*' leaves below.
+//! composed from the `romacs--proc-*` leaves below.
 use super::*;
 use crate::quit::WaitRecord;
 use crate::prim::{CallOutput, CallSpec};
@@ -11,7 +11,7 @@ fn check_process(cx: &Leaf<'_>, v: Value) -> std::result::Result<(), Fault> {
     cx.process(v).map(|_| ())
 }
 
-/// get_process: a process, a process or buffer name, a buffer, or nil for
+/// `get_process`: a process, a process or buffer name, a buffer, or nil for
 /// the current buffer.
 pub(crate) fn get_process(cx: &mut Leaf<'_>, name: Value) -> Out {
     let obj = if matches!(cx.kind(name), Kind::String) {
@@ -129,7 +129,7 @@ fn process_filter(cx, process: Value) { cx.process_slot(process, Slot::Filter) }
 defsubr! { name = "process-sentinel", gnu = "process.c:1485", effect = Reads,
 fn process_sentinel(cx, process: Value) { cx.process_slot(process, Slot::Sentinel) }}
 
-/// pset_childp (p, plist_put (p->childp, KEY, VALUE)) for connections.
+/// `pset_childp` (p, `plist_put` (p->childp, KEY, VALUE)) for connections.
 fn put_childp(cx: &mut Leaf<'_>, process: Value, key: &str, value: Value) -> std::result::Result<(), Fault> {
     if !cx.connection_p(process) { return Ok(()); }
     let childp = cx.process_slot(process, Slot::Childp)?;
@@ -139,7 +139,7 @@ fn put_childp(cx: &mut Leaf<'_>, process: Value, key: &str, value: Value) -> std
     Ok(())
 }
 
-/// Fplist_put on a fresh tail: replace KEY's value, or append KEY VALUE.
+/// `Fplist_put` on a fresh tail: replace KEY's value, or append KEY VALUE.
 fn plist_put(cx: &mut Leaf<'_>, plist: Value, key: Value, value: Value) -> Out {
     let mut tail = plist;
     while let Some((k, rest)) = cx.pair(tail) {
@@ -630,7 +630,7 @@ fn call_process_run(cx, argv: Value, env: Value, dir: Value, infile: Value, outp
     crate::prim::leaf::call_process(cx, &[argv, env, dir, infile, output, error, wait, token], call_process_spawn)
 }}
 
-/// `romacs--call-process-run''s child, spawned from its ARGS: its pid and
+/// `romacs--call-process-run`'s child, spawned from its ARGS: its pid and
 /// output pipe, or None when the call does not wait for it.
 fn call_process_spawn(cx: &mut Leaf<'_>, args: &[Value]) -> std::result::Result<Option<(i32, Option<std::os::fd::OwnedFd>)>, Fault> {
     let &[argv, env, dir, infile, output, error, wait, token] = args else { unreachable!("eight arguments") };
@@ -684,8 +684,8 @@ fn signal_names(cx) {
         .fold(Value::NIL, |list, name| { let name = cx.string(&name); cx.cons(name, list) }))
 }}
 
-/// An IP ADDRESS as `make-network-process' takes one: [A B C D PORT] for
-/// IPv4, [X1 ... X8 PORT] for IPv6 (conv_sockaddr_to_lisp), PORT 0.
+/// An IP ADDRESS as `make-network-process` takes one: [A B C D PORT] for
+/// IPv4, [X1 ... X8 PORT] for IPv6 (`conv_sockaddr_to_lisp`), PORT 0.
 fn address_vector(cx: &mut Leaf<'_>, address: std::net::IpAddr) -> Value {
     let int = |n: u16| Value::fixnum(i64::from(n)).expect("a 16-bit value is a fixnum");
     let mut items: Vec<Value> = match address {

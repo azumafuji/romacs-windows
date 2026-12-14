@@ -1049,7 +1049,7 @@ fn subdirs_el_text(list: &str) -> String {
 }
 
     /// A fixture on which GNU's own `build-aux/update-subdirs` (pin
-    /// 45b0f7699df, LC_ALL=C) wrote `lisp/subdirs.el` and `lisp/b/subdirs.el`
+    /// 45b0f7699df, `LC_ALL=C`) wrote `lisp/subdirs.el` and `lisp/b/subdirs.el`
     /// and nothing else; the expected texts are its output, byte for byte.
     fn subdirs_fixture(name: &str) -> PathBuf {
         let root = std::env::temp_dir().join(format!("romacs-subdirs-{name}-{}", std::process::id()));

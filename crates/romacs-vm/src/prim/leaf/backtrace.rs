@@ -1,6 +1,6 @@
 use super::*;
 impl Leaf<'_> {
-    /// The call stack as bounded JSON (`inspect.rs').
+    /// The call stack as bounded JSON (`inspect.rs`).
     pub(crate) fn inspect_frames(&mut self) -> Value {
         let text = self.vm.inspect_snapshot();
         self.make_string(text.into_bytes(), true)
@@ -33,7 +33,7 @@ impl Leaf<'_> {
     pub(crate) fn backtrace_frames_and_locals(&mut self, base: Value) -> super::super::Out {
         self.vm.backtrace_frames_and_locals(base)
     }
-    /// GNU Fbacktrace_debug: FLAG, after setting the frame's flag to it.
+    /// GNU `Fbacktrace_debug`: FLAG, after setting the frame's flag to it.
     pub(crate) fn backtrace_debug(&mut self, level: Value, flag: Value, base: Value) -> super::super::Out {
         if let Some(entry) = self.vm.backtrace_frame_index(level, base)? {
             self.vm.backtrace_set_debug(entry, flag != Value::NIL);

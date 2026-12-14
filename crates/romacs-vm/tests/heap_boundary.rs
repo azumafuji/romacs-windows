@@ -1,4 +1,4 @@
-//! The heap boundary is a compile-time property (tests/compile_boundaries.rs).
+//! The heap boundary is a compile-time property (`tests/compile_boundaries.rs`).
 //!
 //! The runtime tests below are the net under the type: a `Rooted` handle is
 //! the only way to hold a value across a collection, so it must resolve after

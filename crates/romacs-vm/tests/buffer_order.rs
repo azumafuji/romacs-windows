@@ -1,4 +1,4 @@
-//! The buffer list's order (buffer_order.rs), linked through an arena the VM
+//! The buffer list's order (`buffer_order.rs`), linked through an arena the VM
 //! owns: against pinned GNU after each step that changes it; the lead step
 //! `romacs--lead-buffer-list`, as its comment states; across a moving
 //! collection; and through a world image, which keeps the name slots the

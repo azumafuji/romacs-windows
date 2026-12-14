@@ -96,7 +96,7 @@ fn string_collate_equalp(cx, first: Value, second: Value; optional locale: Value
     Ok(if collate(cx, first, second, locale, ignore_case)?.is_eq() { Value::TRUE } else { Value::NIL })
 }}
 
-/// sysdep.c str_collate over two strings or symbols' names, in LOCALE (a
+/// sysdep.c `str_collate` over two strings or symbols' names, in LOCALE (a
 /// string) or the environment's; a unibyte string's characters are its bytes.
 fn collate(cx: &mut Leaf<'_>, first: Value, second: Value, locale: Value, ignore_case: Value) -> std::result::Result<Ordering, Fault> {
     let codes = |cx: &mut Leaf<'_>, value: Value| cx.with_text(value, |text| text.chars().collect::<Vec<u32>>());

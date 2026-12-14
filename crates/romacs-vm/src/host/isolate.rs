@@ -100,7 +100,7 @@ pub fn pidfd_send_signal(pidfd: BorrowedFd<'_>, signal: i32, group: bool) -> io:
     sys::pidfd_send_signal(pidfd, signal, if group { PIDFD_SIGNAL_PROCESS_GROUP } else { 0 })
 }
 
-/// prctl(PR_SET_PDEATHSIG): SIGNAL once the thread that made this process
+/// `prctl(PR_SET_PDEATHSIG)`: SIGNAL once the thread that made this process
 /// exits. The caller checks `parent_pid` after, for a parent gone before.
 // HOST(escape): sets the kernel's death signal: a process attribute the host keeps
 pub fn set_parent_death_signal(signal: i32) -> io::Result<()> {
@@ -152,7 +152,7 @@ extern "C" fn note_terminate(_: libc::c_int) {
     wake_isolate_wait();
 }
 
-/// The read end of the wake pipe, once `catch_isolate_signals' made it.
+/// The read end of the wake pipe, once `catch_isolate_signals` made it.
 // HOST(pure): the wake pipe's descriptor number
 pub fn isolate_wake_fd() -> Option<RawFd> {
     let fd = WAKE_READ.load(Ordering::SeqCst);
@@ -167,7 +167,7 @@ pub fn drain_isolate_wake() {
     }
 }
 
-/// For `romacs--test-block' alone (prims/block_test_hooks.rs): write the
+/// For `romacs--test-block` alone (`prims/block_test_hooks.rs`): write the
 /// file READY, then sleep SECONDS polling nothing, std's sleep retrying a
 /// signal's EINTR, so no signal ends the wait. Test builds only.
 // HOST(acquisition): the test hook that blocks, but first makes the file READY (acquisition comes first)
@@ -215,7 +215,7 @@ pub fn interrupt_pending() -> bool {
 
 /// What the engine's safepoints poll: an interrupt or termination, or a
 /// user signal that arrived since one last looked, which may be a debug
-/// event (`Vm::take_debug_event'). Three relaxed loads.
+/// event (`Vm::take_debug_event`). Three relaxed loads.
 // HOST(pure): looks at a signal flag, takes nothing
 #[expect(clippy::inline_always, reason = "polled on every evaluator safepoint")]
 #[inline(always)]
@@ -223,17 +223,17 @@ pub fn safepoint_pending() -> bool {
     interrupt_pending() || USER_SIGNAL_ARRIVED.load(Ordering::Relaxed)
 }
 
-/// keyboard.c handle_user_signal: SIGUSR1 and SIGUSR2 are input, counted
-/// here until read as `sigusr1' and `sigusr2' events, never the end of the
+/// keyboard.c `handle_user_signal`: SIGUSR1 and SIGUSR2 are input, counted
+/// here until read as `sigusr1` and `sigusr2` events, never the end of the
 /// process. An isolate worker gives SIGUSR1 its own meaning afterwards
-/// (`catch_isolate_signals').
+/// (`catch_isolate_signals`).
 static USER_SIGNALS: [AtomicU32; 2] = [AtomicU32::new(0), AtomicU32::new(0)];
-/// In the order store_user_signal_events reads them: GNU's list holds
+/// In the order `store_user_signal_events` reads them: GNU's list holds
 /// SIGUSR2 first, the one registered last.
 const USER_SIGNAL_EVENTS: [(libc::c_int, &str); 2] = [(libc::SIGUSR2, "sigusr2"), (libc::SIGUSR1, "sigusr1")];
 /// A user signal arrived since a safepoint last looked: it may name
-/// `debug-on-event', which GNU's handler acts on at once
-/// (`Vm::take_debug_event').
+/// `debug-on-event`, which GNU's handler acts on at once
+/// (`Vm::take_debug_event`).
 static USER_SIGNAL_ARRIVED: AtomicBool = AtomicBool::new(false);
 
 extern "C" fn note_user_signal(signal: libc::c_int) {
@@ -255,7 +255,7 @@ pub fn clear_user_signal_arrival() {
     USER_SIGNAL_ARRIVED.store(false, Ordering::SeqCst);
 }
 
-/// The user signal events, in USER_SIGNAL_EVENTS's order: bit I of a mask
+/// The user signal events, in `USER_SIGNAL_EVENTS`'s order: bit I of a mask
 /// is the Ith.
 pub const USER_SIGNAL_NAMES: [&str; 2] = [USER_SIGNAL_EVENTS[0].1, USER_SIGNAL_EVENTS[1].1];
 
@@ -314,13 +314,13 @@ pub fn take_terminate_quit() -> bool {
 
 /// A worker process: PROGRAM with ARGS after `--isolate 0`, SOCKET as its
 /// standard input, this process's stderr. Its standard output is null: a
-/// worker's Lisp is batch, but the output it would write (`ding''s BEL,
-/// `princ' to t) is no one's, and this process's may be a session's log.
+/// worker's Lisp is batch, but the output it would write (`ding`'s BEL,
+/// `princ` to t) is no one's, and this process's may be a session's log.
 /// It runs this process's runtime tree, named to it as `ROMACS_RUNTIME_ROOT`,
 /// wherever PROGRAM lies: workers are accepted by build, not by place.
 /// Its pid; the caller reaps.
 /// Spawned, never forked, as a world builder is (`World::start_builder`):
-/// no pre_exec, so no driver's atfork handler runs.
+/// no `pre_exec`, so no driver's atfork handler runs.
 // HOST(acquisition): starts a child process (a spawn)
 pub fn spawn_isolate(program: &Path, args: &[OsString], socket: OwnedFd) -> io::Result<i32> {
     let mut command = command(program)?;
@@ -474,7 +474,7 @@ pub fn thread_affinity(tid: i32) -> Option<(u32, u64)> {
     Some((count, digest.finish()))
 }
 
-/// PID's proportional set size, in kilobytes (/proc/PID/smaps_rollup);
+/// PID's proportional set size, in kilobytes (`/proc/PID/smaps_rollup`);
 /// None once it is gone.
 // HOST(pure): a process, user or system query
 pub fn process_pss(pid: i32) -> Option<u64> {

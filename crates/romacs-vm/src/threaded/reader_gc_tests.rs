@@ -137,7 +137,7 @@ fn collecting_read_callback_propagates_throw_and_signal() {
     }
 }
 
-/// A native call into Lisp calls as `funcall' does: optional and rest
+/// A native call into Lisp calls as `funcall` does: optional and rest
 /// parameters, a captured closure, primitives, more arguments than the
 /// trampolines pass in registers, an arity error and an autoload, with a
 /// moving collection at every Lisp entry.
@@ -282,7 +282,7 @@ fn a_world_refuses_a_site_leaf_in_flight() {
     vm.mutator_rest.site_leaf = (0, 0);
 }
 
-/// A panic out of a host wait, with engines suspended by `eval' and the
+/// A panic out of a host wait, with engines suspended by `eval` and the
 /// prompt, leaves no suspension state behind once caught: a collection
 /// then traces only live engines, and Lisp runs and collects again.
 #[test]
@@ -337,10 +337,10 @@ fn a_panic_inside_a_cleanup_or_a_run_leaves_aftermath_idle() {
 }
 
 /// After a caught panic the gate is open and what it relies on is back: no
-/// binding made since the mark outlives the panic (`romacs--post-gc-owned',
-/// which a run binds to own the hook, and `inhibit-quit'), a finalizer a
+/// binding made since the mark outlives the panic (`romacs--post-gc-owned`,
+/// which a run binds to own the hook, and `inhibit-quit`), a finalizer a
 /// collection with no engine dooms runs at the next request's end, and that
-/// collection's `post-gc-hook' runs exactly once.
+/// collection's `post-gc-hook` runs exactly once.
 fn assert_finalizers_run(vm: &mut Vm, name: &str) {
     let shown = |vm: &mut Vm, source: &str| { let value = vm.eval_source_raw(source).unwrap(); vm.display(value).unwrap() };
     assert_eq!(shown(vm, "(list inhibit-quit romacs--post-gc-owned)"), "(nil nil)", "{name}: no binding outlives the panic");
@@ -353,7 +353,7 @@ fn assert_finalizers_run(vm: &mut Vm, name: &str) {
 }
 
 /// A panic in a run with no engine below it, a request's end or public
-/// `Vm::execute''s, gives back that run's hold and the result's root frame,
+/// `Vm::execute`'s, gives back that run's hold and the result's root frame,
 /// which no engine's mark covers there: a later finalizer runs.
 #[test]
 fn a_panic_in_a_run_at_a_request_end_leaves_aftermath_idle() {

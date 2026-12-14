@@ -1,4 +1,4 @@
-//! GNU editfns.c transpose-regions: modify_text's bracket over the span
+//! GNU editfns.c transpose-regions: `modify_text`'s bracket over the span
 //! from the first region's start to the second's end, the swap after its
 //! hooks, and one after-change over the span, whose length stays.
 use super::*;

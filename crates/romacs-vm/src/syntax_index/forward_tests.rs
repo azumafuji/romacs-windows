@@ -15,7 +15,7 @@ use std::collections::BTreeMap;
 /// What a scan asks at each stop: (FROM, TO, the properties it may change).
 type Callback<'a> = dyn FnMut(i64, i64, &mut Vec<Option<i32>>) -> Answer + 'a;
 
-/// ASCII text whose `syntax-table' properties a callback may change
+/// ASCII text whose `syntax-table` properties a callback may change
 /// between runs, whose scans are asked to poll every POLLS steps.
 struct Live<'a> {
     text: &'a [u8],
@@ -34,7 +34,7 @@ thread_local! {
     static SEEN: Cell<usize> = const { Cell::new(0) };
 }
 
-/// Whether DUE_FROM makes the probe due now, counted.
+/// Whether `DUE_FROM` makes the probe due now, counted.
 fn due_now() -> bool {
     let due = DUE_FROM.with(Cell::get).is_some_and(|from| SEEN.with(Cell::get) >= from);
     if due {
@@ -70,7 +70,7 @@ impl Text for Live<'_> {
 }
 
 /// What a callback did: the frontier it left, and the ranges whose
-/// `syntax-table' property it wrote.
+/// `syntax-table` property it wrote.
 struct Answer {
     done: i64,
     touched: Vec<(usize, usize)>,
@@ -338,7 +338,7 @@ fn going_on(scan: &Scan) -> (crate::syntax_scan::ScanAt, i64, i64, i64, i64, boo
 
 /// A warm scan whose frontier is its first cut, with a quit poll that does
 /// not quit coming due at the fold that reaches it: the stop for
-/// `internal--syntax-propertize' comes first, with the scanner's arguments
+/// `internal--syntax-propertize` comes first, with the scanner's arguments
 /// and continuation, and the poll after the callback.
 #[test]
 fn a_frontier_on_a_cut_comes_before_a_poll_due_there() {
@@ -374,7 +374,7 @@ fn a_frontier_on_a_cut_comes_before_a_poll_due_there() {
 }
 
 /// A warm fold that reaches the frontier ends the folding there without
-/// asking the quit probe: the stop for `internal--syntax-propertize'
+/// asking the quit probe: the stop for `internal--syntax-propertize`
 /// comes first (the scanner's own update order), and the probe is asked
 /// once, on entry.
 #[test]
@@ -589,7 +589,7 @@ fn randomized_forward(seed: u64, cases: u64) {
             "folds {folds:?} and {skipped} characters skipped over {calls} calls");
 }
 
-/// TEXT's scan of CALL through INDEX with the probe due from DUE_FROM and
+/// TEXT's scan of CALL through INDEX with the probe due from `DUE_FROM` and
 /// the frontier DONE: what it gave, and how many probes answered due.
 fn due_run(index: &mut SyntaxIndex, text: &[u8], table: &[i32; 128], (due_from, done): (Option<usize>, Option<i64>),
            resume: Option<Scan>, call: Call) -> (Result<Option<i64>, Stopped<Box<Scan>>>, u64) {

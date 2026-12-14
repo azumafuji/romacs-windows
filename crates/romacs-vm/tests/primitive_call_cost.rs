@@ -350,7 +350,7 @@ fn bare_symbol_eval_stays_close_to_quoted_eval() {
 }
 
 /// A read of a process's output costs what it reads, not its limit
-/// (`read-process-output-max'), and makes one string: the text. The buffer
+/// (`read-process-output-max`), and makes one string: the text. The buffer
 /// it read into was zeroed to the limit, and the text decoded from a string
 /// made only for that.
 #[test]

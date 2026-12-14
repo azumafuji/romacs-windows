@@ -1,6 +1,6 @@
 //! print-circle labels, print-continuous-numbering and print-number-table
 //! against pinned GNU: labels follow GNU's preprocessing order, and with
-//! continuous numbering the table survives between print calls, `princ'
+//! continuous numbering the table survives between print calls, `princ`
 //! included; an override binds numbering for one call.
 use romacs_vm::Vm;
 

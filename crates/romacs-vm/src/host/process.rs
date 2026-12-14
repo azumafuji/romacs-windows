@@ -171,7 +171,7 @@ fn user_db(key: Json, result: &Result<Passwd, i32>) {
     }
 }
 
-/// getgrgid_r into a BUFFER-byte buffer: the group's name, or the status, 0
+/// `getgrgid_r` into a BUFFER-byte buffer: the group's name, or the status, 0
 /// when there is none.
 // HOST(block): an NSS lookup, which can wait on sssd or LDAP
 pub fn group_by_gid(gid: u32, buffer: usize) -> Result<Vec<u8>, i32> {
@@ -195,8 +195,8 @@ pub fn group_by_name(name: &CStr, buffer: usize) -> Result<u32, i32> {
 }
 
 /// The names getpwent (users) or getgrent (groups) walks the whole database
-/// for, in its order, then endpwent or endgrent, as dired.c Fsystem_users and
-/// Fsystem_groups do (so NSS sources count). The walk's cursor is the C
+/// for, in its order, then endpwent or endgrent, as dired.c `Fsystem_users` and
+/// `Fsystem_groups` do (so NSS sources count). The walk's cursor is the C
 /// library's, shared by the process, so one walk runs at a time.
 // HOST(block): walks the account database through NSS, which can wait on sssd or LDAP
 pub fn account_names(groups: bool) -> Vec<Vec<u8>> {
@@ -229,11 +229,11 @@ pub fn system_name() -> io::Result<String> {
 /// gnulib nproc's processor sets.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Processors {
-    /// NPROC_CURRENT: those this process may run on.
+    /// `NPROC_CURRENT`: those this process may run on.
     Current,
     /// The online processors.
     Online,
-    /// NPROC_ALL: the configured processors.
+    /// `NPROC_ALL`: the configured processors.
     All,
 }
 
@@ -300,11 +300,11 @@ pub fn child(program: impl AsRef<OsStr>) -> Command {
     command
 }
 
-/// A child process, as GNU's emacs_spawn starts one (callproc.c): ARGV[0],
-/// a file name with a slash, run with ARGV and ENV (each `NAME=VALUE') in
+/// A child process, as GNU's `emacs_spawn` starts one (callproc.c): ARGV[0],
+/// a file name with a slash, run with ARGV and ENV (each `NAME=VALUE`) in
 /// DIR, FDS as its standard input, output and error, in a session of its
 /// own, with SIGINT, SIGQUIT, SIGPROF and SIGPIPE at their defaults and no
-/// signal blocked. posix_spawn: the child shares this process's memory
+/// signal blocked. `posix_spawn`: the child shares this process's memory
 /// until it execs, where a fork would copy page tables whose size grows
 /// with the heap. Each of FDS must be above 2, so no descriptor is
 /// replaced before it is copied.
@@ -367,7 +367,7 @@ pub fn pipe() -> io::Result<(OwnedFd, OwnedFd)> {
 /// The SIGTERM or SIGHUP noted and not yet taken, else 0.
 static TERMINATION: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
 /// The write end of the pipe the termination and user-signal handlers wake
-/// `catch_termination_signals''s thread with.
+/// `catch_termination_signals`'s thread with.
 static TERMINATION_PIPE: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
 
 /// Async-signal-safe wake of the termination/user-signal reader thread.
@@ -388,10 +388,10 @@ extern "C" fn note_termination(signal: libc::c_int) {
     wake_termination_pipe();
 }
 
-/// sysdep.c init_signals's SIGTERM and SIGHUP, for an embedder that ends
-/// its session as emacs.c terminate_due_to_signal does, with `kill-emacs':
+/// sysdep.c `init_signals`'s SIGTERM and SIGHUP, for an embedder that ends
+/// its session as emacs.c `terminate_due_to_signal` does, with `kill-emacs`:
 /// the handler notes the signal and a thread of its own calls WAKE, which
-/// a handler may not. `termination_signal' takes it.
+/// a handler may not. `termination_signal` takes it.
 // HOST(acquisition): a wake pipe, its reader thread and the SIGTERM and SIGHUP handlers
 pub fn catch_termination_signals(wake: std::sync::Arc<dyn Fn() + Send + Sync>) -> io::Result<()> {
     use std::os::fd::IntoRawFd;
@@ -424,8 +424,8 @@ pub fn termination_signal(pending: bool) -> Option<i32> {
 
 static MESSAGES_TO_STDERR: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 
-/// Whether `message' also writes to stderr while `noninteractive' is nil.
-/// GNU's xdisp.c message_to_stderr writes only in batch; a bare VM's tools
+/// Whether `message` also writes to stderr while `noninteractive` is nil.
+/// GNU's xdisp.c `message_to_stderr` writes only in batch; a bare VM's tools
 /// and test runners report through stderr, so that is the default, and an
 /// interactive embedder (the GUI) turns it off: its echo area is no log.
 // HOST(pure): a process-wide flag of this process: no host access
@@ -438,20 +438,20 @@ pub fn messages_to_stderr() -> bool {
     MESSAGES_TO_STDERR.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-/// uname's release (editfns.c init_editfns).
+/// uname's release (editfns.c `init_editfns`).
 // HOST(pure): a process, user or system query
 pub fn os_release() -> String {
     rustix::system::uname().release().to_string_lossy().into_owned()
 }
 
-/// sysconf (_SC_ARG_MAX) / 4, GNU's crude bytes to characters (callproc.c:2249).
+/// sysconf (`_SC_ARG_MAX`) / 4, GNU's crude bytes to characters (callproc.c:2249).
 // HOST(pure): a process, user or system query
 pub fn command_line_max() -> i64 {
     match sys::sysconf(libc::_SC_ARG_MAX) { n if n > 0 => n / 4, _ => 4096 }
 }
 
-/// The server this process is, as GNU's `--fg-daemon=NAME' is a daemon
-/// (emacs.c daemon_type, `IS_DAEMON'): set once, at the command line,
+/// The server this process is, as GNU's `--fg-daemon=NAME` is a daemon
+/// (emacs.c `daemon_type`, `IS_DAEMON`): set once, at the command line,
 /// for the whole process.
 static DAEMON: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 
@@ -460,7 +460,7 @@ pub fn set_daemon(name: &str) {
     let _ = DAEMON.set(name.to_owned());
 }
 
-/// The name `daemonp' answers, while this process is a server.
+/// The name `daemonp` answers, while this process is a server.
 // HOST(pure): a process, user or system query
 pub fn daemon() -> Option<&'static str> {
     DAEMON.get().map(String::as_str)
@@ -474,7 +474,7 @@ pub fn eventfd() -> io::Result<OwnedFd> {
     rustix::event::eventfd(0, EventfdFlags::CLOEXEC | EventfdFlags::NONBLOCK).map_err(os)
 }
 
-/// allocate_pty with posix_openpt: the master and the slave's name.
+/// `allocate_pty` with `posix_openpt`: the master and the slave's name.
 // HOST(acquisition): a pipe, socket pair, eventfd or pty: a descriptor made
 pub fn allocate_pty() -> io::Result<(OwnedFd, Vec<u8>)> {
     use rustix::pty::OpenptFlags;
@@ -519,10 +519,10 @@ pub fn resolve(host: &str, port: u16) -> io::Result<Vec<SocketAddr>> {
 }
 
 /// NAME's IP addresses as the C library's resolver gives them, one for each
-/// datagram socket address (GNU's `network-lookup-address-info'): FAMILY
-/// is `AF_UNSPEC', `AF_INET' or `AF_INET6'; NUMERIC treats NAME as a
-/// numeric address (`AI_NUMERICHOST'), with no DNS.  Err is the
-/// resolver's reason (`gai_strerror'), or, in build mode, that no build performs it.
+/// datagram socket address (GNU's `network-lookup-address-info`): FAMILY
+/// is `AF_UNSPEC`, `AF_INET` or `AF_INET6`; NUMERIC treats NAME as a
+/// numeric address (`AI_NUMERICHOST`), with no DNS.  Err is the
+/// resolver's reason (`gai_strerror`), or, in build mode, that no build performs it.
 // HOST(block): asks the resolver, which can wait on a DNS server
 pub fn lookup_addresses(name: &str, family: i32, numeric: bool) -> Result<Vec<std::net::IpAddr>, String> {
     gate(|| format!("resolve {name}")).map_err(|e| e.to_string())?;
@@ -543,7 +543,7 @@ pub fn connect(addr: SocketAddr) -> io::Result<TcpStream> {
 }
 
 /// `sqlite-open` of NAME is about to open it: the connection is a live
-/// resource of this process, which no image holds, and SQLite reads and
+/// resource of this process, which no image holds, and `SQLite` reads and
 /// writes the file itself, past this boundary. In a build the open is an
 /// effect, so it is not made: a definition form that opens one is deferred
 /// to restore, and any other form leaves its entry to load in the session.
@@ -580,7 +580,7 @@ pub fn connect_local(path: &Path) -> io::Result<std::os::unix::net::UnixStream> 
     std::os::unix::net::UnixStream::connect(path)
 }
 
-/// connect_network_socket's nonblocking connect to the local socket PATH:
+/// `connect_network_socket`'s nonblocking connect to the local socket PATH:
 /// a close-on-exec stream socket, connected or (EINPROGRESS) connecting.
 // HOST(acquisition): a socket: a listener or a connection
 pub fn connect_local_nonblocking(path: &Path) -> io::Result<OwnedFd> {
@@ -615,7 +615,7 @@ pub fn accept(listener: std::os::fd::BorrowedFd<'_>) -> io::Result<(OwnedFd, Opt
     Ok(rustix::net::acceptfrom_with(listener, rustix::net::SocketFlags::CLOEXEC)?)
 }
 
-/// connect_network_socket's nonblocking connect: a close-on-exec stream
+/// `connect_network_socket`'s nonblocking connect: a close-on-exec stream
 /// socket to ADDR, connected or (EINPROGRESS) connecting.
 // HOST(acquisition): a socket: a listener or a connection
 pub fn connect_nonblocking(addr: SocketAddr) -> io::Result<OwnedFd> {

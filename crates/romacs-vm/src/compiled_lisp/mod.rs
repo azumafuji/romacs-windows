@@ -24,7 +24,7 @@
 //! files are shared. That world's identity keys every artifact.
 //!
 //! Which loads are compiled is decided once per process: only when
-//! ROMACS_COMPILED_LISP=on, the embedder configured a store (`configure`),
+//! `ROMACS_COMPILED_LISP=on`, the embedder configured a store (`configure`),
 //! and this is no world build. Without a store every load reads source,
 //! as a GNU installation without `.elc` files.
 mod background;
@@ -53,7 +53,7 @@ pub struct Config {
     /// compiled already, and source otherwise.
     pub compiler: Vec<OsString>,
     /// A compile process's whole environment, compiled Lisp on in it
-    /// (ROMACS_COMPILED_LISP=on), but for what each compile adds
+    /// (`ROMACS_COMPILED_LISP=on`), but for what each compile adds
     /// (`compile_command`).
     pub environment: Vec<(OsString, OsString)>,
     /// The variables of ENVIRONMENT that come from the session starting
@@ -120,7 +120,7 @@ impl Configured {
 static CONFIG: std::sync::OnceLock<Configured> = std::sync::OnceLock::new();
 
 /// Whether this process was asked to load compiled Lisp.
-/// Whether this process loads compiled Lisp: ROMACS_COMPILED_LISP=on or
+/// Whether this process loads compiled Lisp: `ROMACS_COMPILED_LISP=on` or
 /// off says; unset, an INTERACTIVE session does and a batch one does not.
 pub fn requested(interactive: bool) -> bool {
     host::getenv("ROMACS_COMPILED_LISP").map_or(interactive, |v| v == "on")
@@ -265,7 +265,7 @@ pub const COMPILE_FAILED_EXIT: i32 = 2;
 
 /// A compile process's record (`write_record`): the artifact it published,
 /// whether one holding already was there (so it compiled nothing), and the
-/// `load-path' it searched.
+/// `load-path` it searched.
 #[derive(Debug, PartialEq)]
 pub(crate) struct Record {
     pub(crate) artifact: PathBuf,
@@ -293,7 +293,7 @@ impl Record {
 }
 
 /// In a compile process, write its record for the process that started it:
-/// ARTIFACT, HELD when it was there already, and the LOAD_PATH searched.
+/// ARTIFACT, HELD when it was there already, and the `LOAD_PATH` searched.
 /// Nothing when no process asked for one (a compile run by hand).
 ///
 /// # Errors
@@ -333,7 +333,7 @@ fn record_file(configured: &Configured) -> Option<RecordFile> {
     host::temp_file(&configured.scratch.join("romacs-compile-record-XXXXXX")).ok().map(|(path, _)| RecordFile(path))
 }
 
-/// The compile process for the source file PATH on LOAD_PATH, as
+/// The compile process for the source file PATH on `LOAD_PATH`, as
 /// (PROGRAM ARGS ENVIRONMENT): None when this process compiles nothing, or
 /// PATH is being compiled already up the chain (its compile-time loads
 /// read source, as GNU's would with no `.elc`).
@@ -521,14 +521,14 @@ impl Compiled {
 static HOLDING: std::sync::Mutex<Option<rustc_hash::FxHashSet<u128>>> = std::sync::Mutex::new(None);
 
 /// The memo of an input's record TEXT: its digest, seeded for a library
-/// resolution by PATH_SEED, the `load-path' it is checked on.
+/// resolution by `PATH_SEED`, the `load-path` it is checked on.
 fn input_memo(text: &str, path_seed: u64) -> u128 {
     let seed = if text.starts_with("{\"kind\":\"resolved\"") { path_seed } else { 0 };
     twox_hash::XxHash3_128::oneshot_with_seed(seed, text.as_bytes())
 }
 
 /// Whether every observed input of ARTIFACT holds now. A library
-/// resolution holds on the `load-path' in force, LOAD_PATH, which keys
+/// resolution holds on the `load-path` in force, `LOAD_PATH`, which keys
 /// its memo, and RESOLVE finds a library there: None when it cannot tell,
 /// which holds nothing. Records held already are not parsed again.
 fn inputs_hold(store: &Path, artifact: &store::Artifact, load_path: &str,
@@ -582,7 +582,7 @@ fn inputs_hold(store: &Path, artifact: &store::Artifact, load_path: &str,
 
 impl Vm {
 /// Whether every observed input of ARTIFACT holds now in this session,
-/// a library resolved on its `load-path', LOAD_PATH.
+/// a library resolved on its `load-path`, `LOAD_PATH`.
 fn inputs_hold(&mut self, store: &Path, artifact: &store::Artifact, load_path: &str) -> bool {
     inputs_hold(store, artifact, load_path, |name, nosuffix| {
         self.source_path(name, nosuffix).ok().map(|found| found.map(|(path, _)| path))
@@ -599,8 +599,8 @@ fn inputs_hold(&mut self, store: &Path, artifact: &store::Artifact, load_path: &
 
     /// Whether a load of PATH, a source file, is interpreted as GNU's
     /// readevalloop would: one GNU would not load compiled, or one a Lisp
-    /// `load' named with its `.el' (EXPLICIT) outside the installation's
-    /// Lisp trees, which GNU reads as source even beside an `.elc'.
+    /// `load` named with its `.el` (EXPLICIT) outside the installation's
+    /// Lisp trees, which GNU reads as source even beside an `.elc`.
     pub(crate) fn gnu_interprets(&self, path: &Path, explicit: bool) -> bool {
         !self.gnu_loads_compiled(path) || (explicit && !installed_lisp(path))
     }
@@ -662,7 +662,7 @@ fn inputs_hold(&mut self, store: &Path, artifact: &store::Artifact, load_path: &
         Ok((route, Some(Compiled { artifact, artifact_data: data })))
     }
 
-    /// PATH's stored artifact whose inputs hold on LOAD_PATH, if any; Err
+    /// PATH's stored artifact whose inputs hold on `LOAD_PATH`, if any; Err
     /// when PATH cannot be read.
     fn stored(&mut self, configured: &Configured, path: &Path, load_path: &[String])
         -> std::io::Result<Option<(PathBuf, store::Artifact)>> {
@@ -723,7 +723,7 @@ fn inputs_hold(&mut self, store: &Path, artifact: &store::Artifact, load_path: &
         Arc::new(artifact.names.iter().map(|name| self.slot(artifact.text(name))).collect())
     }
 
-    /// The `load-path' a compile process searches, as its compiles record
+    /// The `load-path` a compile process searches, as its compiles record
     /// library resolutions on it: what a tree's compile (`tree`) checks the
     /// artifacts it finds against.
     ///

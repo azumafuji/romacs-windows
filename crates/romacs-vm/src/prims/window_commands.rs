@@ -1,11 +1,11 @@
 //! window.el's window commands, natively: what the command loop calls in
 //! place of their Lisp while that Lisp is the world's own
-//! (command_loop/dispatch.rs `native'). Each does what its Lisp does,
+//! (`command_loop/dispatch.rs` `native`). Each does what its Lisp does,
 //! through the window primitives the Lisp calls.
 use super::*;
 use crate::known::Known;
 
-/// Whether `ignore-window-parameters' is nil.
+/// Whether `ignore-window-parameters` is nil.
 fn parameters_heard(cx: &mut Leaf<'_>) -> std::result::Result<bool, Fault> {
     Ok(cx.known_value(Known::IgnoreWindowParameters)?.is_none_or(|v| v == Value::NIL))
 }

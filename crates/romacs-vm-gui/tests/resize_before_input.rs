@@ -1,5 +1,5 @@
 //! A resize before any key reaches the command loop still runs
-//! `window-size-change-functions', once, from the repaint's redisplay: the
+//! `window-size-change-functions`, once, from the repaint's redisplay: the
 //! session installs window.c's change functions (lisp/vm/window-change.el)
 //! itself rather than waiting for the command loop's first key.
 use romacs_vm_gui::startup;

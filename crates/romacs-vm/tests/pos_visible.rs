@@ -1,6 +1,6 @@
 //! pos-visible-in-window-p (window.c:1998). In batch the window is on the
-//! initial frame, where pos_visible_p (xdisp.c:1703) sees nothing, so after
-//! GNU's argument checks the answer is nil, whatever `noninteractive' holds:
+//! initial frame, where `pos_visible_p` (xdisp.c:1703) sees nothing, so after
+//! GNU's argument checks the answer is nil, whatever `noninteractive` holds:
 //! compared against pinned GNU. Once a host has laid the frame out, a
 //! displayed window refuses unless a host layout is attached to answer
 //! (VM2-POSVIS1); romacs-vm-gui's measure.rs tests the hosted answers.

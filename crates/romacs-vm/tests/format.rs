@@ -71,11 +71,11 @@ fn quoted_and_nested_unibyte_format_uses_gnu_octal_escapes() {
     }
 }
 
-/// styled_format prints a %S argument with prin1 and a non-string %s one
+/// `styled_format` prints a %S argument with prin1 and a non-string %s one
 /// with princ (editfns.c:3693), so the printer and its variables decide:
 /// a newline, TAB or other control character prints raw unless
-/// `print-escape-newlines', and `print-length' holds. The expected list
-/// is what pinned GNU's `equal' accepted for the same forms.
+/// `print-escape-newlines`, and `print-length` holds. The expected list
+/// is what pinned GNU's `equal` accepted for the same forms.
 #[test]
 fn percent_s_prints_as_prin1_and_princ_do() {
     let mut vm = Vm::new();
@@ -95,7 +95,7 @@ fn percent_s_prints_as_prin1_and_princ_do() {
 }
 
 /// print.c prints windows, frames, the terminal, overlays, markers and
-/// buffers as `#<...>' forms, princ giving a buffer its bare name; format,
+/// buffers as `#<...>` forms, princ giving a buffer its bare name; format,
 /// prin1-to-string and message print each as pinned GNU does. A frame's
 /// pointer is its own, so only its presence is compared.
 #[test]

@@ -2,7 +2,7 @@
 //! timer, process output, a background callback), whether the frame on
 //! screen went stale, asked before a redisplay cycle is entered at all.
 //! GNU's redisplay after a timer finds most windows up to date and leaves
-//! early (xdisp.c redisplay_internal's no-change exit); here the question is
+//! early (xdisp.c `redisplay_internal`'s no-change exit); here the question is
 //! asked of what the published frame read, so a callback that changed
 //! nothing shown costs no cycle. The display version (`version`) is no
 //! stamp: every buffer's edit moves it, a hidden one's too, and so does
@@ -120,12 +120,12 @@ impl Vm {
         self.display_diagnostic(format!("display-trigger: a frame found current changed: {why}"));
     }
     /// Whether the host should build the frame a check found current, to
-    /// verify it (`romacs-display-check`, display_check.rs).
+    /// verify it (`romacs-display-check`, `display_check.rs`).
     pub fn trigger_verified(&mut self) -> bool {
         self.display_check()
     }
     /// What the walk finds stale; when it finds nothing, the
-    /// `pre-redisplay-function' a redisplay would run first, if it has
+    /// `pre-redisplay-function` a redisplay would run first, if it has
     /// work, then the walk again over what it left. A stale frame's cycle
     /// runs that Lisp and the window change functions itself; a current
     /// one leaves the window change functions to the next redisplay,
@@ -135,7 +135,7 @@ impl Vm {
         if !self.pre_redisplay_lisp_ran()? { return Ok(None); }
         self.stale_shown(shown, accepted)
     }
-    /// Run `pre-redisplay-function' as a redisplay would, when it has work
+    /// Run `pre-redisplay-function` as a redisplay would, when it has work
     /// (`Vm::pre_redisplay_call`); whether its Lisp ran.
     fn pre_redisplay_lisp_ran(&mut self) -> Result<bool> {
         if self.redisplay_inhibited()? || self.treesit_redisplay.deferred.is_some() { return Ok(false); }
@@ -353,7 +353,7 @@ mod tests {
     }
 
     /// frame.el's watcher on the variables rows are drawn by
-    /// (`set-buffer-redisplay'): a buffer's own value set where no window
+    /// (`set-buffer-redisplay`): a buffer's own value set where no window
     /// shows it (eldoc's documentation buffer) leaves the frame current;
     /// set in the shown buffer, or as the default, it is stale.
     #[test]

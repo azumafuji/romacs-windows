@@ -34,7 +34,7 @@ pub(crate) struct TurnClaims {
     handed: Vec<(TurnId, ClaimKey)>,
     /// Turns woken from a claim wait that closed a cycle, each the
     /// youngest of its cycle: its retried write signals
-    /// `buffer-lock-cycle' (`claim_write`).
+    /// `buffer-lock-cycle` (`claim_write`).
     cycled: std::collections::BTreeSet<TurnId>,
     /// Writes into a buffer another turn holds that went through, by site.
     through: BTreeMap<&'static str, u64>,
@@ -42,7 +42,7 @@ pub(crate) struct TurnClaims {
     /// one count a call, however many gates its write passes.
     counted: bool,
     /// A process's output goes into its buffer with no Lisp run
-    /// (`romacs--read-process-output''s quiet insertion): a filter's write.
+    /// (`romacs--read-process-output`'s quiet insertion): a filter's write.
     quiet_filter: bool,
 }
 

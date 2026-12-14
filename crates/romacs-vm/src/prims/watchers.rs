@@ -1,7 +1,7 @@
 //! GNU data.c add-variable-watcher, remove-variable-watcher and
 //! get-variable-watchers. Watchers are a list on the base variable's
-//! `watchers' property; the VM traps writes while it is non-empty and calls
-//! them through notify_variable_watchers (watchers.rs).
+//! `watchers` property; the VM traps writes while it is non-empty and calls
+//! them through `notify_variable_watchers` (watchers.rs).
 use super::*;
 
 fn base_variable(cx: &mut Leaf<'_>, symbol: Value) -> Out {
@@ -29,7 +29,7 @@ fn member(cx: &mut Leaf<'_>, watch_function: Value, mut tail: Value) -> std::res
     Ok(false)
 }
 
-/// data.c set_symbol_trapped_write refuses a constant.
+/// data.c `set_symbol_trapped_write` refuses a constant.
 fn trappable(cx: &mut Leaf<'_>, symbol: Value) -> std::result::Result<Value, Fault> {
     let symbol = base_variable(cx, symbol)?;
     if cx.variable_constant(symbol)? {

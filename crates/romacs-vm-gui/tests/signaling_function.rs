@@ -1,4 +1,4 @@
-//! The function a command error names (`command-error-function's SIGNAL,
+//! The function a command error names (`command-error-function`'s SIGNAL,
 //! the "scroll-up-command: " of "scroll-up-command: End of buffer")
 //! against pinned GNU, in batch command loops: a C primitive's error names
 //! the primitive's caller, not an internal helper.

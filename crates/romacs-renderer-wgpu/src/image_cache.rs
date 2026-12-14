@@ -68,7 +68,7 @@ impl ImageResidencyLifecycle {
 
 /// GPU texture cache for decoded images.
 pub struct ImageCache {
-    /// Cached textures: id -> CachedImage
+    /// Cached textures: id -> `CachedImage`
     textures: HashMap<ImageId, CachedImage>,
     residency: ImageResidencyLifecycle,
     /// Assets pinned by accepted or queued render presentations.

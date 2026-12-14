@@ -1,6 +1,6 @@
-//! The per-key harnesses' pure parts (harness/test_perkey_live.py,
-//! harness/test_perkey_ab.py): a phase's validation and counts, and the
-//! A/B verdict a check reads from perkey_ab.py's exit status.
+//! The per-key harnesses' pure parts (`harness/test_perkey_live.py`,
+//! `harness/test_perkey_ab.py`): a phase's validation and counts, and the
+//! A/B verdict a check reads from `perkey_ab.py`'s exit status.
 use std::path::Path;
 use std::process::Command;
 

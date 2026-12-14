@@ -32,7 +32,7 @@ const INLINE: u32 = 16;
 
 /// SOURCE, a pipe table, as a grid at most WIDTH columns wide (at least
 /// 6), each character as many columns as COLUMNS says. When
-/// DESCRIPTIVE_LINKS is true, labelled links show their label alone; KNOWN
+/// `DESCRIPTIVE_LINKS` is true, labelled links show their label alone; KNOWN
 /// tells whether a reference label is defined outside SOURCE.
 /// None when SOURCE holds no table.
 pub(crate) fn grid(source: &str, width: usize, descriptive_links: bool, known: &dyn Fn(&str) -> bool, columns: &dyn Fn(char) -> usize) -> Option<Grid> {
@@ -110,7 +110,7 @@ fn draw(out: &mut Out, rows: &[Vec<Cell>], first: usize, widths: &[usize], colum
 
 /// CELL as it reads rendered, its width what it shows: the marks around
 /// its inline elements (emphasis, strike, code) left out, as
-/// `romacs-markdown-hide-markup' hides them, and when DESCRIPTIVE_LINKS
+/// `romacs-markdown-hide-markup` hides them, and when `DESCRIPTIVE_LINKS`
 /// is true, each labelled link's parser-owned syntax ranges left out.
 fn shown(cell: Cell, descriptive_links: bool) -> Cell {
     let hidden = |r: &Run| {

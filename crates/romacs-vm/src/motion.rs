@@ -156,7 +156,7 @@ impl Vm {
         Ok((b.accessible().start.0, b.byte_of_char(CharOffset(start_pos - 1))?.0))
     }
 
-    /// RUN with WINDOW showing BUFFER (wset_buffer) for a question.
+    /// RUN with WINDOW showing BUFFER (`wset_buffer`) for a question.
     pub(crate) fn showing<T>(&mut self, window: Value, buffer: Value, run: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
         let own = self.window(window)?.buffer;
         if own == buffer { return run(self); }

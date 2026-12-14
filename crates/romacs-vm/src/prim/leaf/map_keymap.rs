@@ -9,8 +9,8 @@ impl Leaf<'_> {
     pub(crate) fn is_uniprop(&self, table: Value) -> bool {
         self.unicode_property_table(table).is_some()
     }
-    /// chartab.c Foptimize_char_table: collapse every sub-table whose slots
-    /// are all values equal (or `eq' when EQ) to the first, children first,
+    /// chartab.c `Foptimize_char_table`: collapse every sub-table whose slots
+    /// are all values equal (or `eq` when EQ) to the first, children first,
     /// in a new root, its ASCII slot read again.
     pub(crate) fn optimize_char_table(&mut self, table: Value, eq: bool) -> std::result::Result<(), Fault> {
         let root = self.map_table_root(table);
@@ -29,7 +29,7 @@ impl Leaf<'_> {
         }
         Ok(())
     }
-    /// set_char_table_ascii (table, char_table_ascii (table)).
+    /// `set_char_table_ascii` (table, `char_table_ascii` (table)).
     pub(crate) fn uniprop_reset_ascii(&mut self, table: Value) {
         let index = table.index_if(0).unwrap() - 1;
         if let Some(t) = self.vm.char_table_at_mut(index) {
@@ -84,7 +84,7 @@ impl Leaf<'_> {
         let table = self.vm.char_table_at_mut(table).expect("a char-table");
         table.expand(node.min_char() + index * 128, values).map_err(Fault::Error)
     }
-    /// GNU sub_char_table_set's uniprop_table_uncompress: expand C's
+    /// GNU `sub_char_table_set`'s `uniprop_table_uncompress`: expand C's
     /// compressed block in place before a write.
     pub(crate) fn uniprop_expand(&mut self, table: Value, c: usize) -> std::result::Result<(), Fault> {
         let mut node = self.map_table_root(table);
@@ -103,7 +103,7 @@ impl Leaf<'_> {
             }
         }
     }
-    /// GNU get_keymap: non-loading predicates recognize keymap autoloads;
+    /// GNU `get_keymap`: non-loading predicates recognize keymap autoloads;
     /// loading callers return the descriptor for a traced T2 call.
     pub(crate) fn map_resolve(
         &self,

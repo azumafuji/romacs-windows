@@ -55,10 +55,10 @@ fn print_answered(cx: &mut Leaf<'_>, answers: Value, saved: &[Value]) -> Next {
     output(cx, saved[0], text, saved[3])
 }
 
-/// print.c print_vectorlike_unreadable: while `print-unreadable-function'
+/// print.c `print_vectorlike_unreadable`: while `print-unreadable-function`
 /// (or the OVERRIDES of SAVED binding it) is a function, its value for each
 /// unreadable object the print of SAVED meets, from
-/// `romacs--print-unreadable' (lisp/vm/prelude.el); THEN prints with that
+/// `romacs--print-unreadable` (lisp/vm/prelude.el); THEN prints with that
 /// list, or with nil when no call is due.
 fn answered(cx: &mut Leaf<'_>, saved: Vec<Value>, then: Then) -> Next {
     let function = match overridden_function(cx, saved[2])? {
@@ -172,14 +172,14 @@ fn emitted(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
     next_char(cx, saved.to_vec())
 }
 
-/// print.c print_create_variable_mapping's override keys.
+/// print.c `print_create_variable_mapping`'s override keys.
 const OVERRIDE_KEYS: [&str; 17] = ["length", "level", "circle", "quoted", "escape-newlines", "escape-control-characters",
     "escape-nonascii", "escape-multibyte", "charset-text-property", "unreadable-function", "unreadeable-function",
     "gensym", "continuous-numbering", "number-table", "float-format", "integers-as-characters", "symbols-bare"];
 
-/// print.c print_bind_overrides's checks of OVERRIDES, and the
-/// `print-unreadable-function' they bind: the last one given, nil after
-/// a `t', which binds every default; None when none is.
+/// print.c `print_bind_overrides`'s checks of OVERRIDES, and the
+/// `print-unreadable-function` they bind: the last one given, nil after
+/// a `t`, which binds every default; None when none is.
 fn overridden_function(cx: &mut Leaf<'_>, overrides: Value) -> std::result::Result<Option<Value>, Fault> {
     if overrides == Value::NIL { return Ok(None); }
     if overrides == Value::TRUE { return Ok(Some(Value::NIL)); }

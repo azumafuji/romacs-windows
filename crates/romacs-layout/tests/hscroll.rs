@@ -1,7 +1,7 @@
-//! A horizontally scrolled window (GNU's first_visible_x): its rows show
-//! from the scrolled x, truncated on both sides with the `$' glyph or the
+//! A horizontally scrolled window (GNU's `first_visible_x`): its rows show
+//! from the scrolled x, truncated on both sides with the `$` glyph or the
 //! fringes' arrows, and point's cursor stays inside the text area, on the
-//! truncation glyph past a row's last position (set_cursor_from_row).
+//! truncation glyph past a row's last position (`set_cursor_from_row`).
 use romacs_display_protocol::{FrameGlyph, frame_glyphs::{FringeSide, GlyphRowRole}};
 use romacs_layout_input::{BitmapAlign, Face, FaceHandle, FrameSnapshot, FringeBitmap, Hscroll, Indicators, LineWrap,
     PlacedWindowSnapshot, TextSlice, WindowChrome, WindowEnd, WindowSnapshot};
@@ -13,7 +13,7 @@ fn face() -> Face {
 fn cell() -> f32 { romacs_layout::frame_metrics(&face()).unwrap().1 as f32 }
 
 /// A window ten cells wide showing TEXT with point at byte POINT, scrolled
-/// HSCROLL cells (on point's row POINT_ROW cells), with 8-pixel fringes
+/// HSCROLL cells (on point's row `POINT_ROW` cells), with 8-pixel fringes
 /// showing the truncation arrows (bitmaps 3 and 4) or none.
 fn window(text: &str, point: usize, (hscroll, point_row): (u32, u32), fringes: bool) -> WindowSnapshot {
     let bitmap = |number| FringeBitmap { number, bits: vec![0x1800; 8], width: 8, align: BitmapAlign::Center, period: 0, face: FaceHandle(0) };

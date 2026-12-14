@@ -1,6 +1,6 @@
 //! run-hook-wrapped against pinned GNU (eval.c): WRAP-FUNCTION gets each
 //! hook function and ARGS, the first non-nil value stops the walk, local
-//! `t' runs the global functions, a whole-function value is wrapped once,
+//! `t` runs the global functions, a whole-function value is wrapped once,
 //! and a void or nil hook runs nothing.
 use romacs_vm::Vm;
 

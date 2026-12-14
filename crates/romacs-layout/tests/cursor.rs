@@ -38,7 +38,7 @@ fn point_uses_text_geometry_and_selection_switches_cursor_kind() {
     }
 }
 
-/// The kind `cursor-type' names reaches the published cursor: a bar or
+/// The kind `cursor-type` names reaches the published cursor: a bar or
 /// hbar as thick as it says in the selected window, the unselected kind in
 /// the other, and none where the kind is none.
 #[test]
@@ -119,7 +119,7 @@ fn selected_minibuffer_shows_the_active_cursor_at_point() {
     assert_eq!(main_cursor.style, CursorStyle::Hollow);
 }
 
-/// `internal-show-cursor' (dispnew.c, GNU's blink-cursor-mode) turns one
+/// `internal-show-cursor` (dispnew.c, GNU's blink-cursor-mode) turns one
 /// window's cursor off: the frame publishes none for it, the other window
 /// keeps its own, and turning it on publishes it again.
 #[test]
@@ -146,7 +146,7 @@ fn a_cursor_shown_off_is_not_published() {
     assert_eq!(cursors(&mut vm).0, [selected, other]);
 }
 
-/// A buffer with no cursor (`cursor-type' nil) is not a blink: the cursor's
+/// A buffer with no cursor (`cursor-type` nil) is not a blink: the cursor's
 /// paint goes either way, but only a blink keeps what stands on the cursor,
 /// an IME's anchor, which would stay where another buffer left it.
 #[test]

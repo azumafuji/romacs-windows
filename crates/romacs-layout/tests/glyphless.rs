@@ -1,5 +1,5 @@
 //! A character no installed font has a glyph for shows as GNU's glyphless
-//! glyph for the frame's `no-font' method, measured as it is painted,
+//! glyph for the frame's `no-font` method, measured as it is painted,
 //! and never stops layout.
 use romacs_display_protocol::{FrameGlyph, FrameGlyphBuffer};
 use romacs_layout::LayoutEngine;

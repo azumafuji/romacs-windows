@@ -1,7 +1,7 @@
 //! GNU's fringes beside a window's text area (fringe.c): their background
-//! in the `fringe' face, the vertical border at the left edge of a window
-//! with another left of it (gui_draw_vertical_border), and the bitmap
-//! update_window_fringes chooses for each row.
+//! in the `fringe` face, the vertical border at the left edge of a window
+//! with another left of it (`gui_draw_vertical_border`), and the bitmap
+//! `update_window_fringes` chooses for each row.
 use crate::color;
 use romacs_display_protocol::frame_glyphs::{FrameGlyphBuilder, FringeBitmapData, FringeSide, GlyphRowRole};
 use romacs_display_protocol::{DisplayWindowId, FaceId, Rect};
@@ -9,7 +9,7 @@ use romacs_layout_input::{BitmapAlign, FringeBitmap, Indicators, Row, WindowChro
 
 /// How a laid-out row breaks: it CONTINUED onto the next row, it is a
 /// CONTINUATION of the row above, or the text area TRUNCATED it on the
-/// right or, scrolled horizontally, on the left (TRUNCATED_LEFT).
+/// right or, scrolled horizontally, on the left (`TRUNCATED_LEFT`).
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct RowMarks {
     pub continued: bool,
@@ -93,7 +93,7 @@ pub(crate) fn paint(frame: &mut FrameGlyphBuilder<'_>, snapshot: &WindowSnapshot
     Ok(())
 }
 
-/// update_window_fringes's choice for each visible row of ROWS and each
+/// `update_window_fringes`'s choice for each visible row of ROWS and each
 /// empty row below the text, [left, right], in its order: truncation, the
 /// buffer's first and last rows, continuation, empty lines, then the
 /// arrows saying the text goes on above or below the window.

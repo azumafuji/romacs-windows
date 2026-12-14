@@ -253,12 +253,12 @@ impl Vm {
         }
     }
 
-    /// The result's text properties, as styled_format sets them up
+    /// The result's text properties, as `styled_format` sets them up
     /// (editfns.c:4315-4410): the format string's, each moved to where its
     /// characters landed (a run that reaches into a field covers the whole
-    /// field), then each `%s' argument's at its field's start, with runs
+    /// field), then each `%s` argument's at its field's start, with runs
     /// that end at the argument's end extended to the field's end
-    /// (textprop.c extend_property_ranges).  OUT is the result's bytes.
+    /// (textprop.c `extend_property_ranges`).  OUT is the result's bytes.
     fn format_properties(&self, format: Value, landing: &[usize], fields: &[(std::ops::Range<usize>, Value)],
                          out: &[u8], multibyte: bool) -> crate::data::StringProperties {
         let mut properties = crate::data::StringProperties::default();
@@ -314,8 +314,8 @@ impl Vm {
 }
 
 /// Character C of a message template in text-quoting STYLE (GNU
-/// `substitute-quotes', help.el): curve turns ` and ' into ‘ and ’,
-/// straight turns ` into ', and grave keeps both.
+/// `substitute-quotes`, help.el): curve turns `` ` `` and `'` into `‘` and `’`,
+/// straight turns `` ` `` into `'`, and grave keeps both.
 pub(crate) fn requoted(style: &str, c: u32) -> u32 {
     match (style, c) {
         ("curve", 96) => 0x2018,

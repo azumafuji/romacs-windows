@@ -174,7 +174,7 @@ impl Vm {
 
     /// Once BUFFER's text has a whole tree, or no first parse running, the
     /// text a view tree fontified is to be fontified again: its
-    /// `fontified' marks go, as a cache's, with no edit hooks or undo.
+    /// `fontified` marks go, as a cache's, with no edit hooks or undo.
     pub(crate) fn treesit_view_landed(&mut self, buffer: Value) -> crate::Result<()> {
         let key = self.property_key("fontified");
         let Some(text) = self.treesit_text_of(buffer)? else { return Ok(()) };

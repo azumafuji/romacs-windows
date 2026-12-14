@@ -30,9 +30,9 @@ enum Ahead {
 }
 
 impl Vm {
-    /// prepare_menu_bars's WINDOWS: nil while only the selected window
+    /// `prepare_menu_bars`'s WINDOWS: nil while only the selected window
     /// needs redisplay; else, once a buffer or the selection changed, those
-    /// that do (needs_no_redisplay): every window showing that buffer, the
+    /// that do (`needs_no_redisplay`): every window showing that buffer, the
     /// windows selection left and reached, one whose point moved, or all, the
     /// mini-window too, when a window's size did; t for a window not shown
     /// yet, as GNU for a change to the frame.
@@ -195,8 +195,8 @@ impl Vm {
         outcome
     }
     /// The mode-line FORMS (header line, mode line) of the window in ROOT
-    /// showing the buffer in BUFFER_SLOT, the current one, expanded over
-    /// STATE as GNU's display_mode_lines expands them: with the window's
+    /// showing the buffer in `BUFFER_SLOT`, the current one, expanded over
+    /// STATE as GNU's `display_mode_lines` expands them: with the window's
     /// point in its buffer and the window selected.
     fn expand_bands(&mut self, root: usize, buffer_slot: usize, state: &mode_line::SpecState,
                     forms: [Option<&Form>; 2]) -> Result<[Option<mode_line::Band>; 2]> {
@@ -314,7 +314,7 @@ impl Vm {
         self.redisplay_window_fontify_range(root, buffer_slot, text_height, ahead)
     }
     /// Fontify the rows the window in ROOT shows, the walk
-    /// `redisplay_window_fontify' describes.
+    /// `redisplay_window_fontify` describes.
     fn redisplay_window_fontify_range(&mut self, root: usize, buffer_slot: usize, text_height: u32, ahead: Ahead) -> Result<bool> {
         let mut range = self.displayed_range(self.var(root), text_height)?;
         if let (Ahead::Done { start, end, state }, Some((from, to))) = (ahead, range)
@@ -434,7 +434,7 @@ impl Vm {
     }
     /// Whether the window in ROOT fontifies now, keeps the faces it has
     /// for the frame a landing parse wakes (`land_treesit`), or waits for
-    /// the first parse of the buffer in BUFFER_SLOT: fontifying would wait
+    /// the first parse of the buffer in `BUFFER_SLOT`: fontifying would wait
     /// for the parse.
     fn treesit_parse_pending(&mut self, root: usize, buffer_slot: usize) -> Result<Plain> {
         let id = self.window(self.var(root))?.id;
@@ -500,7 +500,7 @@ impl Vm {
             _ => Ok(None),
         }
     }
-    /// `romacs-treesit-show-before-parse': the largest edit a frame shows
+    /// `romacs-treesit-show-before-parse`: the largest edit a frame shows
     /// before parsing it, in bytes; nothing is shown so when it is not a
     /// positive number.
     pub(crate) fn treesit_show_limit(&mut self) -> i64 {
@@ -510,7 +510,7 @@ impl Vm {
     /// Whether BUFFER's small edit is still due its parse this frame
     /// (`Unshown::small`, `Registry::reparse_due`) once the parse before
     /// the frame (`treesit_parse_now`) had its try. LIMIT holds
-    /// `romacs-treesit-show-before-parse' for the frame, read only for a
+    /// `romacs-treesit-show-before-parse` for the frame, read only for a
     /// text edited since a frame last fontified it.
     fn treesit_small_edit_left(&mut self, buffer: Value, limit: &mut Option<i64>) -> Result<bool> {
         if self.treesit_text_of(buffer)?.is_none_or(|text| text.unshown.edited() == 0) {
@@ -525,11 +525,11 @@ impl Vm {
         Ok(!(budget > 0 && self.treesit_parse_now(buffer, budget)?))
     }
     /// Whether BUFFER, whose text has no parser, shows its small edit before
-    /// fontifying it: a buffer that asks so (`romacs-fontify-after-frame',
+    /// fontifying it: a buffer that asks so (`romacs-fontify-after-frame`,
     /// classic C's) and has fontification functions, its text edited since
     /// a frame last fontified it by LIMIT bytes at most (`Unshown::small`),
-    /// by typing: the last command `self-insert-command' or Org's
-    /// `org-self-insert-command', whose character inherits the face it is
+    /// by typing: the last command `self-insert-command` or Org's
+    /// `org-self-insert-command`, whose character inherits the face it is
     /// drawn with. A yank's text has none.
     fn fontify_after_frame(&mut self, buffer: Value, limit: &mut Option<i64>) -> Result<bool> {
         if self.treesit_text_of(buffer)?.is_none_or(|text| text.unshown.edited() == 0) {
@@ -548,7 +548,7 @@ impl Vm {
         let limit = *limit.get_or_insert_with(|| self.treesit_show_limit());
         Ok(self.treesit_text_of(buffer)?.is_some_and(|text| text.unshown.small(limit)))
     }
-    /// `romacs-treesit-parse-budget': the parser's progress checks (a
+    /// `romacs-treesit-parse-budget`: the parser's progress checks (a
     /// hundred parser operations each) a frame may spend parsing a small
     /// edit before it shows it; none when it is not a positive number, the
     /// most a parse can count when it is larger.
@@ -558,12 +558,12 @@ impl Vm {
         u32::try_from(budget.max(0)).unwrap_or(u32::MAX)
     }
     /// Parse a small edit due in a shown buffer before the next frame, if
-    /// its parse fits `romacs-treesit-parse-budget' (`treesit_parse_now'):
+    /// its parse fits `romacs-treesit-parse-budget` (`treesit_parse_now`):
     /// the frame shows it with its final faces. Past the budget, build the
     /// frame without that parse: a typed character reaches the screen while
     /// the parser is still to run, as a first parse's text does
-    /// (`land_treesit'). It carries the faces it inherited;
-    /// `pre-redisplay-functions', which ask for the parse, and
+    /// (`land_treesit`). It carries the faces it inherited;
+    /// `pre-redisplay-functions`, which ask for the parse, and
     /// fontification wait for a later frame: the next, unless keys come
     /// first, whose frames are built so too until their edits pass the
     /// limit. A frame with no edit since parses, so the faces cannot
@@ -619,11 +619,11 @@ impl Vm {
         self.display_state.hooked.get_or_insert(shown);
         Ok(())
     }
-    /// `redisplay' ran the hooks: they have been told what changed so far.
+    /// `redisplay` ran the hooks: they have been told what changed so far.
     pub(crate) fn pre_redisplay_ran(&mut self) {
         self.display_state.hooked = None;
     }
-    /// The frame `defer_parse' started is out: whether it left a window
+    /// The frame `defer_parse` started is out: whether it left a window
     /// unparsed that no running parse's landing wakes, which the next frame
     /// parses unless a key comes first.
     pub fn deferred_parse_done(&mut self) -> bool {
@@ -650,7 +650,7 @@ impl Vm {
     }
     /// What decides the rows a live window shows: its buffer's edits
     /// (MODIFF, which property changes advance), its character edits
-    /// (CHARS_MODIFF) and its start.
+    /// (`CHARS_MODIFF`) and its start.
     fn window_text_state(&self, root: usize) -> Result<(u64, u64, Value)> {
         let w = self.window(self.var(root))?;
         let start = self.marker_position_value(w.start)?;

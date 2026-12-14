@@ -27,7 +27,7 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 // THE SOFTWARE.
 
-//! fzf's matching for the `fzf' completion style (lisp/completion/romacs-fzf.el).
+//! fzf's matching for the `fzf` completion style (lisp/completion/romacs-fzf.el).
 //!
 //! Texts are character codes.  A term that ignores case is matched
 //! against the candidate's case-folded codes, the caller having folded
@@ -51,7 +51,7 @@ const BONUS_CONSECUTIVE: i16 = -(SCORE_GAP_START + SCORE_GAP_EXTENSION);
 const BONUS_FIRST_CHAR_MULTIPLIER: i16 = 2;
 const BONUS_BOUNDARY_WHITE: i16 = BONUS_BOUNDARY + 2;
 const BONUS_BOUNDARY_DELIMITER: i16 = BONUS_BOUNDARY + 1;
-/// fzf's slab of 16-bit cells: a longer score matrix takes FuzzyMatchV1.
+/// fzf's slab of 16-bit cells: a longer score matrix takes `FuzzyMatchV1`.
 const SLAB_16: usize = 100 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -189,7 +189,7 @@ fn fuzzy_index(text: &[u32], pattern: &[u32]) -> Option<(usize, usize)> {
     Some((first, end))
 }
 
-/// FuzzyMatchV2: the alignment of PATTERN in TEXT with the best score,
+/// `FuzzyMatchV2`: the alignment of PATTERN in TEXT with the best score,
 /// fzf's Smith-Waterman variant that allows no omission.
 pub(crate) fn fuzzy_v2(s: &mut Scratch, text: &[u32], classes: &[Class], pattern: &[u32], with_pos: bool) -> Option<Found> {
     let m = pattern.len();
@@ -365,7 +365,7 @@ fn calculate_score(text: &[u32], classes: &[Class], pattern: &[u32], start: usiz
     (score, pos)
 }
 
-/// FuzzyMatchV1: the first occurrence, shortened from its end.
+/// `FuzzyMatchV1`: the first occurrence, shortened from its end.
 pub(crate) fn fuzzy_v1(text: &[u32], classes: &[Class], pattern: &[u32], with_pos: bool) -> Option<Found> {
     if pattern.is_empty() {
         return found(0, 0, 0);
@@ -397,7 +397,7 @@ pub(crate) fn fuzzy_v1(text: &[u32], classes: &[Class], pattern: &[u32], with_po
     Some(Found { start, end, score, positions })
 }
 
-/// ExactMatchNaive, and ExactMatchBoundary when BOUNDARY: the occurrence
+/// `ExactMatchNaive`, and `ExactMatchBoundary` when BOUNDARY: the occurrence
 /// whose first character has the highest bonus.
 pub(crate) fn exact(text: &[u32], classes: &[Class], pattern: &[u32], boundary: bool) -> Option<Found> {
     let (n, m) = (text.len(), pattern.len());
@@ -475,7 +475,7 @@ fn trailing_spaces(text: &[u32]) -> usize {
     text.iter().rev().take_while(|&&c| is_space(c)).count()
 }
 
-/// PrefixMatch, after the text's leading white space unless PATTERN
+/// `PrefixMatch`, after the text's leading white space unless PATTERN
 /// starts with some.
 pub(crate) fn prefix(text: &[u32], classes: &[Class], pattern: &[u32]) -> Option<Found> {
     let Some(&first) = pattern.first() else { return found(0, 0, 0) };
@@ -487,7 +487,7 @@ pub(crate) fn prefix(text: &[u32], classes: &[Class], pattern: &[u32]) -> Option
     found(start, end, calculate_score(text, classes, pattern, start, end, false).0)
 }
 
-/// SuffixMatch, before the text's trailing white space unless PATTERN
+/// `SuffixMatch`, before the text's trailing white space unless PATTERN
 /// ends with some.
 pub(crate) fn suffix(text: &[u32], classes: &[Class], pattern: &[u32]) -> Option<Found> {
     let trim = pattern.last().is_none_or(|&c| !is_space(c));
@@ -502,7 +502,7 @@ pub(crate) fn suffix(text: &[u32], classes: &[Class], pattern: &[u32]) -> Option
     found(start, end, calculate_score(text, classes, pattern, start, end, false).0)
 }
 
-/// EqualMatch: the whole text but its surrounding white space.
+/// `EqualMatch`: the whole text but its surrounding white space.
 pub(crate) fn equal(text: &[u32], pattern: &[u32]) -> Option<Found> {
     let (&first, &last) = (pattern.first()?, pattern.last()?);
     let lead = if is_space(first) { 0 } else { leading_spaces(text) };
@@ -639,7 +639,7 @@ fn run(s: &mut Scratch, term: &Term, item: Item<'_>, classes: &[Class], with_pos
     }
 }
 
-/// extendedMatch: ITEM's total score under QUERY, and when WITH_POS the
+/// extendedMatch: ITEM's total score under QUERY, and when `WITH_POS` the
 /// positions to highlight; None when a set does not match.
 pub(crate) fn match_item(s: &mut Scratch, query: &Query, item: Item<'_>, with_pos: bool) -> Option<(i32, Vec<usize>)> {
     let mut classes = std::mem::take(&mut s.classes);
@@ -792,7 +792,7 @@ mod tests {
         equal(t, p)
     }
 
-    /// algo_test.go's assertMatch, forward: the range is the positions'
+    /// `algo_test.go`'s assertMatch, forward: the range is the positions'
     /// when the algorithm gives some, and (-1, -1, 0) is no match.
     #[track_caller]
     fn assert_match(algo: Algo, case_sensitive: bool, input: &str, pattern: &str, sidx: i64, eidx: i64, score: i32) {
@@ -1013,7 +1013,7 @@ mod tests {
         assert_eq!(hit.1, vec![4, 0, 8, 9, 10]);
     }
 
-    /// The synthetic corpus of fzf's TestFuzzyMatchV2TwoEquivalence.
+    /// The synthetic corpus of fzf's `TestFuzzyMatchV2TwoEquivalence`.
     fn synthetic(count: usize) -> Vec<String> {
         let words = ["src", "main", "core", "config", "parser", "render", "server", "client", "index", "handler",
                      "util", "list", "cache", "reader"];

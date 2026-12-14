@@ -1,4 +1,4 @@
-//! The rows a filter keeps, for `romacs-match-rows' (prims/insert_rows.rs):
+//! The rows a filter keeps, for `romacs-match-rows` (`prims/insert_rows.rs`):
 //! fzf's extended search in its exact mode, over a row's cells as a line.
 use super::completion::CaseFold;
 use super::insert_rows::ROWS_A_POLL;

@@ -227,7 +227,7 @@ mod tests {
 
     /// The C grammar as the loader finds it (`tests/treesit.rs` needs it
     /// too): GNU's names for a bare `libtree-sitter-c`, searched as dlopen
-    /// searches (LD_LIBRARY_PATH, the loader's cache, its default
+    /// searches (`LD_LIBRARY_PATH`, the loader's cache, its default
     /// directories); with COPY, a copy of the file it found, loaded from
     /// there.
     fn c_grammar(copy: Option<&std::path::Path>) -> native::Language {

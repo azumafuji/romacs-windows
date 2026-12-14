@@ -164,7 +164,7 @@ impl Vm {
         }
     }
 
-    /// Fmake_indirect_buffer's storage: a live buffer NAME sharing the text
+    /// `Fmake_indirect_buffer`'s storage: a live buffer NAME sharing the text
     /// of BASE (or of BASE's own base), at BASE's point and narrowing, with
     /// a new buffer's variables. CLONE and the hooks are its caller's.
     pub(crate) fn make_indirect_buffer(&mut self, base: Value, name: &str, inhibit_hooks: bool) -> Result<Value> {
@@ -197,7 +197,7 @@ impl Vm {
         Ok(value)
     }
 
-    /// clone_per_buffer_values (buffer.c:727) from BASE to its new indirect
+    /// `clone_per_buffer_values` (buffer.c:727) from BASE to its new indirect
     /// buffer BUFFER: the per-buffer variables, with a positioned mark
     /// remade in BUFFER and the visited file forgotten, the Lisp locals
     /// (`buffer_lisp_local_variables`, which the per-buffer store carries),
@@ -255,7 +255,7 @@ impl Vm {
         Ok(())
     }
 
-    /// copy_overlays (buffer.c): OVERLAY, at START..END of the shared text,
+    /// `copy_overlays` (buffer.c): OVERLAY, at START..END of the shared text,
     /// copied into BUFFER with its insertion types and a copy of its
     /// property list.
     fn copy_overlay(&mut self, overlay: Value, start: u32, end: u32, buffer: Value) -> Result<()> {
@@ -274,7 +274,7 @@ impl Vm {
         self.overlay_changed(copy)
     }
 
-    /// Fkill_buffer (buffer.c:2019): killing a base buffer kills its
+    /// `Fkill_buffer` (buffer.c:2019): killing a base buffer kills its
     /// indirect buffers first.
     pub(crate) fn kill_indirect_buffers(&mut self, value: Value) -> Result<()> {
         if let Some(Object::Buffer(b)) = self.objects.get(arena(value)?)
@@ -287,7 +287,7 @@ impl Vm {
         Ok(())
     }
 
-    /// Fkill_buffer (buffer.c:2111) for an indirect buffer VALUE: it leaves
+    /// `Fkill_buffer` (buffer.c:2111) for an indirect buffer VALUE: it leaves
     /// its base's list and takes its markers and overlays out of the text
     /// it shared.
     pub(crate) fn leave_base(&mut self, value: Value) -> Result<()> {

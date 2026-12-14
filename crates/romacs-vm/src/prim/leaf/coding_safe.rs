@@ -1,5 +1,5 @@
 //! coding.c's safe-coding search: which coding systems can encode a text,
-//! as `select-safe-coding-system' asks before writing or hashing.
+//! as `select-safe-coding-system` asks before writing or hashing.
 use super::*;
 use crate::coordinates::CharOffset;
 
@@ -16,10 +16,10 @@ impl TextSpan {
 }
 
 impl Leaf<'_> {
-    /// get_translation_table (ATTRS, true) as translate_char applies it: its
+    /// `get_translation_table` (ATTRS, true) as `translate_char` applies it: its
     /// char-tables in order, none when translation is off. A nil own table
     /// leaves the standard value as it is; otherwise the own table (a symbol
-    /// read through its `translation-table' property, or a list whose symbol
+    /// read through its `translation-table` property, or a list whose symbol
     /// elements are) comes first, then the standard one if a char-table.
     pub(crate) fn coding_encode_translation(&mut self, attrs: Value) -> std::result::Result<Vec<Value>, Fault> {
         let enabled = self.intern("enable-character-translation");
@@ -47,7 +47,7 @@ impl Leaf<'_> {
         for table in tables { self.translation_char_tables(table, &mut seen, &mut out)?; }
         Ok(out)
     }
-    /// translate_char's walk: a char-table, or the tables of each element
+    /// `translate_char`'s walk: a char-table, or the tables of each element
     /// of a list; anything else translates nothing.
     pub(crate) fn translation_char_tables(&self, table: Value, seen: &mut HashSet<u64>, out: &mut Vec<Value>) -> std::result::Result<(), Fault> {
         if self.kind(table) == Kind::CharTable { out.push(table); return Ok(()); }
@@ -59,8 +59,8 @@ impl Leaf<'_> {
         }
         Ok(())
     }
-    /// char_encodable_p: some charset of the coding system encodes C after
-    /// translation (CHAR_CHARSET_P is encodability).
+    /// `char_encodable_p`: some charset of the coding system encodes C after
+    /// translation (`CHAR_CHARSET_P` is encodability).
     fn coding_encodable(&mut self, charsets: &[usize], tables: &[Value], c: u32) -> std::result::Result<bool, Fault> {
         let mut c = c;
         for &table in tables {
@@ -75,7 +75,7 @@ impl Leaf<'_> {
     }
     /// A string START's text, or the current buffer's from START to END, as
     /// internal bytes; END before START is out of range unless SWAP
-    /// (validate_region's order).
+    /// (`validate_region`'s order).
     pub(crate) fn text_span(&mut self, start: Value, end: Value, swap: bool) -> std::result::Result<TextSpan, Fault> {
         if let Some(view) = self.vm.str_view(start) {
             return Ok(TextSpan { bytes: view.bytes().to_vec(), chars: view.chars, multibyte: view.multibyte });
@@ -100,7 +100,7 @@ impl Leaf<'_> {
     /// One side of compare-buffer-substrings (editfns.c:1752): BUFFER (nil,
     /// a buffer or its name) from START to END, each nil for that end of its
     /// accessible text and in either order, as character codes; a unibyte
-    /// buffer's bytes above 127 are raw-byte characters (make_char_multibyte).
+    /// buffer's bytes above 127 are raw-byte characters (`make_char_multibyte`).
     pub(crate) fn buffer_substring_codes(&mut self, buffer: Value, start: Value, end: Value) -> std::result::Result<Vec<u32>, Fault> {
         let buffer = if buffer == Value::NIL { self.current_buffer()? } else {
             let found = self.lifecycle_get(buffer)?;
@@ -246,10 +246,10 @@ impl Leaf<'_> {
         Ok(out)
     }
 
-    /// Funencodable_char_position (coding.c:9209) once CODING is defined:
+    /// `Funencodable_char_position` (coding.c:9209) once CODING is defined:
     /// the positions of the first COUNT characters (one when COUNT is nil,
     /// then the position alone) of the current buffer's START..END, or of
-    /// STRING's START..END as `substring' takes them, that CODING cannot
+    /// STRING's START..END as `substring` takes them, that CODING cannot
     /// encode; nil for raw-text, unibyte text, or ASCII text in an
     /// ASCII-compatible coding.
     pub(crate) fn unencodable_char_position(&mut self, start: Value, end: Value, coding: Value, count: Value, string: Value) -> super::super::Out {
@@ -273,10 +273,10 @@ impl Leaf<'_> {
         };
         Ok(if count == Value::NIL { positions.first().copied().unwrap_or(Value::NIL) } else { self.list(&positions) })
     }
-    /// Ffind_coding_systems_region_internal: t when the text needs no
+    /// `Ffind_coding_systems_region_internal`: t when the text needs no
     /// encoding (unibyte or ASCII), else the base coding systems of
-    /// `coding-system-list', less EXCLUDE, that encode every character,
-    /// then `raw-text' and `no-conversion'.
+    /// `coding-system-list`, less EXCLUDE, that encode every character,
+    /// then `raw-text` and `no-conversion`.
     pub(crate) fn find_coding_systems_region(&mut self, start: Value, end: Value, exclude: Value) -> super::super::Out {
         let distinct = if let Some(view) = self.vm.str_view(start) {
             if !view.multibyte || view.chars == view.bytes.len() { return Ok(Value::TRUE); }
@@ -320,7 +320,7 @@ impl Leaf<'_> {
         result.push(self.intern("no-conversion"));
         Ok(self.list(&result))
     }
-    /// Ffind_operation_coding_system up to calling a function entry: the
+    /// `Ffind_operation_coding_system` up to calling a function entry: the
     /// answer, or Err with the function to call with the argument list.
     pub(crate) fn find_operation_coding(&mut self, args: &[Value]) -> std::result::Result<std::result::Result<Value, Value>, Fault> {
         self.coding_init()?;

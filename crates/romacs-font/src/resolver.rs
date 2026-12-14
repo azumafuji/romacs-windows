@@ -82,7 +82,7 @@ fn is_generic_family(family: &str) -> bool {
     .any(|generic| generic.eq_ignore_ascii_case(family.trim()))
 }
 
-/// GNU's `text_extents' for a run of characters in one font: the sum of
+/// GNU's `text_extents` for a run of characters in one font: the sum of
 /// their advances and the most any one's ink rises above and falls below
 /// the baseline, in whole pixels.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -92,7 +92,7 @@ pub struct InkExtents {
     pub descent: f32,
 }
 
-/// Resolves faces and characters to exact fonts. Holds FreeType faces, so it
+/// Resolves faces and characters to exact fonts. Holds `FreeType` faces, so it
 /// is single-threaded: one resolver per layout thread.
 /// An icon lookup's character, weight, slant, width and pixel size (bits).
 type SoleKey = (char, u16, romacs_display_protocol::font::FontSlantKind, u16, u32);
@@ -109,13 +109,13 @@ pub struct FontResolver {
     primary: HashMap<RequestKey, Result<ResolvedFont, FontResolveError>>,
     chars: HashMap<(RequestKey, char), Result<CharResolution, FontResolveError>>,
     /// Romacs's icons: by the request's family, so a lookup allocates no
-    /// key, then character, style and size (`resolve_sole').
+    /// key, then character, style and size (`resolve_sole`).
     sole: HashMap<String, HashMap<SoleKey, Result<CharResolution, FontResolveError>>>,
     /// Fontconfig's listings for each spec, kept across rule changes: they
     /// depend on the installed fonts alone.
     lists: HashMap<ListSpec, Option<Arc<FaceList>>>,
     /// The fonts opened for each request and def so far, tried first
-    /// (fontset_find_font's "font already opened").
+    /// (`fontset_find_font`'s "font already opened").
     realized: HashMap<(RequestKey, usize), Vec<ResolvedFont>>,
     /// Each group in search order, by group and request: reordered once a
     /// revision, as GNU's realized font-group is.
@@ -223,7 +223,7 @@ impl FontResolver {
         self.set_selection_state(state);
     }
 
-    /// FAMILY, then its `face-font-family-alternatives' row.
+    /// FAMILY, then its `face-font-family-alternatives` row.
     fn families_for(&self, family: &str) -> Vec<String> {
         let mut out = vec![family.to_owned()];
         if let Some(row) = self.alternatives.family_alist().iter().find(|row| row.first().is_some_and(|name| name.eq_ignore_ascii_case(family))) {
@@ -273,7 +273,7 @@ impl FontResolver {
     }
 
     /// The font for one non-ASCII character drawn in REQUEST's face, in
-    /// fontset_font's order: the frame fontset's group for CH, the default
+    /// `fontset_font`'s order: the frame fontset's group for CH, the default
     /// fontset's, then their fallback groups, each skipped when the group
     /// before it in the same fontset stopped. Without any rule at all (no
     /// Lisp runtime), the face's font, then any installed font with the glyph.
@@ -378,7 +378,7 @@ impl FontResolver {
         Err(FontResolveError::NoCoveringFont { code: u32::from(ch) })
     }
 
-    /// fontset_find_font: the alternatives of a group in reorder_font_vector's
+    /// `fontset_find_font`: the alternatives of a group in `reorder_font_vector`'s
     /// order, until a font has CH or a nil stops the search.
     fn search_group(&mut self, group: Option<&Alternatives>, request: &FontRequest, ch: char, ascii: Option<&ResolvedFont>, state: &Arc<FontsetState>) -> Result<Group, FontResolveError> {
         let Some(group) = group else { return Ok(Group::Missed) };
@@ -404,9 +404,9 @@ impl FontResolver {
         chars.iter().all(|&code| char::from_u32(code).is_some_and(|ch| self.glyph_in(font, ch).is_some()))
     }
 
-    /// A font for DEF having CH, as font_find_for_lface looks: the def's
+    /// A font for DEF having CH, as `font_find_for_lface` looks: the def's
     /// family, else the face's, its alternatives and any family, under the
-    /// pattern ftfont_spec_pattern builds. A font already opened for this
+    /// pattern `ftfont_spec_pattern` builds. A font already opened for this
     /// face and def is tried first.
     fn search_def(&mut self, def: &Arc<FontDef>, request: &FontRequest, ch: char, state: &FontsetState) -> Result<Option<CharResolution>, FontResolveError> {
         let key = (request.cache_key(), romacs_layout_input::fontset::def_key(def));
@@ -522,8 +522,8 @@ impl FontResolver {
         self.glyph_in(font, ch)
     }
 
-    /// CH in the face FILE and SELECTOR name at PIXEL_SIZE: its glyph and,
-    /// as text_extents gives them, advance, left and right bearings, ascent
+    /// CH in the face FILE and SELECTOR name at `PIXEL_SIZE`: its glyph and,
+    /// as `text_extents` gives them, advance, left and right bearings, ascent
     /// and descent; None when the face lacks it.
     pub fn glyph_extents(&mut self, file: &str, selector: u32, pixel_size: f32, ch: char) -> Option<(ResolvedGlyphId, [f32; 5])> {
         let glyph = self.opened_face(file, selector, pixel_size)?.extents(ch)?;
@@ -579,7 +579,7 @@ impl FontResolver {
         })
     }
 
-    /// Publish one listed face at PIXEL_SIZE as a canonical record.
+    /// Publish one listed face at `PIXEL_SIZE` as a canonical record.
     fn instance(
         &mut self,
         face: &ListedFace,
@@ -663,7 +663,7 @@ fn slant_kind(slant: u8) -> romacs_display_protocol::font::FontSlantKind {
     }
 }
 
-/// ftfont.c's fc_charset_table: a registry's uniquifying characters and
+/// ftfont.c's `fc_charset_table`: a registry's uniquifying characters and
 /// language.
 const REGISTRY_CHARSETS: &[(&str, &[u32], Option<&str>)] = &[
     ("iso8859-1", &[0x00A0, 0x00A1, 0x00B4, 0x00BC, 0x00D0], None),
@@ -705,8 +705,8 @@ const REGISTRY_CHARSETS: &[(&str, &[u32], Option<&str>)] = &[
     ("unicode-sip", &[0x20000], None),
 ];
 
-/// Whether PATTERN, with `*' any run and `?' any one character, occurs in
-/// TEXT, ignoring case: ftfont_get_charset's regexp.
+/// Whether PATTERN, with `*` any run and `?` any one character, occurs in
+/// TEXT, ignoring case: `ftfont_get_charset`'s regexp.
 fn registry_matches(pattern: &[u8], text: &[u8]) -> bool {
     fn at(pattern: &[u8], text: &[u8]) -> bool {
         match pattern.split_first() {
@@ -719,7 +719,7 @@ fn registry_matches(pattern: &[u8], text: &[u8]) -> bool {
 }
 
 /// The characters and language DEF requires of a font, as
-/// ftfont_spec_pattern finds them; None for a registry no font can have.
+/// `ftfont_spec_pattern` finds them; None for a registry no font can have.
 fn registry_constraints(def: &FontDef) -> Option<(Vec<u32>, Option<&'static str>)> {
     match def.registry.as_deref() {
         None | Some("ascii-0" | "iso10646-1" | "unicode-bmp") => Some((def.script_chars.clone(), None)),
@@ -728,7 +728,7 @@ fn registry_constraints(def: &FontDef) -> Option<(Vec<u32>, Option<&'static str>
     }
 }
 
-/// ftfont_check_otf: FACE's tables have OTF's script and language system,
+/// `ftfont_check_otf`: FACE's tables have OTF's script and language system,
 /// with each wanted feature and no unwanted one.
 fn otf_matches(otf: &romacs_layout_input::OtfSpec, face: &ListedFace) -> bool {
     let Some(capability) = crate::probe::otf_capability(&face.file, face.selector & 0xffff) else { return false };
@@ -741,10 +741,10 @@ fn otf_matches(otf: &romacs_layout_input::OtfSpec, face: &ListedFace) -> bool {
     scripted && table_has(&capability.gsub, &otf.gsub) && table_has(&capability.gpos, &otf.gpos)
 }
 
-/// reorder_font_vector: ALTERNATIVES in listing order, those matching the
-/// face's ASCII font or naming `:otf' first and the rest by where their
+/// `reorder_font_vector`: ALTERNATIVES in listing order, those matching the
+/// face's ASCII font or naming `:otf` first and the rest by where their
 /// encoding stands in the charset order. A nil at the end stays there; nil
-/// elsewhere sorts first once anything moved, as fontset_compare_rfontdef.
+/// elsewhere sorts first once anything moved, as `fontset_compare_rfontdef`.
 fn reordered(alternatives: Vec<romacs_layout_input::Alternative>, ascii: Option<&ResolvedFont>, state: &FontsetState, mut has_all: impl FnMut(&ResolvedFont, &[u32]) -> bool) -> Vec<romacs_layout_input::Alternative> {
     if alternatives.len() < 2 {
         return alternatives;
@@ -767,7 +767,7 @@ fn reordered(alternatives: Vec<romacs_layout_input::Alternative>, ascii: Option<
     keyed.into_iter().map(|(_, alternative)| alternative).collect()
 }
 
-/// font_match_p of DEF against the face's ASCII font: every property the
+/// `font_match_p` of DEF against the face's ASCII font: every property the
 /// def names is the font's. Listed fonts are all Unicode-encoded.
 fn def_matches(def: &FontDef, font: &ResolvedFont, has_all: &mut impl FnMut(&ResolvedFont, &[u32]) -> bool) -> bool {
     def.family.as_ref().is_none_or(|family| family.eq_ignore_ascii_case(&font.family))

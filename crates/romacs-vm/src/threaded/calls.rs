@@ -373,27 +373,27 @@ fn resolve_closure(mut e: Eng<'_, '_>, pc: Pc<'_>, target: Value, start: usize, 
     enter_resolved(e, pc, target, start, argc)
 }
 
-/// `EntryCache::simple_arity' of a leaf site, plus its argument count; the
-/// leaf's body is in `function' (`prim::site_leaf').
+/// `EntryCache::simple_arity` of a leaf site, plus its argument count; the
+/// leaf's body is in `function` (`prim::site_leaf`).
 pub(super) const LEAF_ENTRY: usize = usize::MAX / 2;
-/// `EntryCache::simple_arity' of a generic site that remembered its symbol's
-/// leaf (`remember_leaf'), plus its argument count.
+/// `EntryCache::simple_arity` of a generic site that remembered its symbol's
+/// leaf (`remember_leaf`), plus its argument count.
 pub(super) const SYMBOL_LEAF_ENTRY: usize = usize::MAX / 4;
-/// `EntryCache::simple_arity' of a legacy primitive's site.
+/// `EntryCache::simple_arity` of a legacy primitive's site.
 const PRIMITIVE_ENTRY: usize = usize::MAX - 1;
-/// `EntryCache::simple_arity' of a generated primitive's site with no site
-/// leaf (a T2 one, as `run-hook-with-args'): entered by `enter_generated'.
+/// `EntryCache::simple_arity` of a generated primitive's site with no site
+/// leaf (a T2 one, as `run-hook-with-args`): entered by `enter_generated`.
 const GENERATED_ENTRY: usize = usize::MAX - 2;
-/// `EntryCache::simple_arity' of a closure with captures, optionals or
-/// `&rest': at a direct site whose entry is current, `direct' enters the
-/// closure its symbol's cell holds by `enter_closure''s general path.
+/// `EntryCache::simple_arity` of a closure with captures, optionals or
+/// `&rest`: at a direct site whose entry is current, `direct` enters the
+/// closure its symbol's cell holds by `enter_closure`'s general path.
 pub(super) const GENERAL_ENTRY: usize = usize::MAX;
 /// The world version a primitive site's entry is good for: the current one
-/// where `direct' may trust it (a direct call of a symbol whose own cell holds
-/// TARGET, no macro, no `debug-on-next-call'), else 0, when every call
+/// where `direct` may trust it (a direct call of a symbol whose own cell holds
+/// TARGET, no macro, no `debug-on-next-call`), else 0, when every call
 /// resolves the symbol again. Any later function-cell write advances the
-/// version (`Vm::define_function'), aliases' and advice's included.
-/// DIRECT is whether the site is an `Op::Direct' of SLOT's symbol.
+/// version (`Vm::define_function`), aliases' and advice's included.
+/// DIRECT is whether the site is an `Op::Direct` of SLOT's symbol.
 // Kept out of line on `resolve_entry`'s cold fill path.
 #[inline(never)]
 fn direct_site_version(vm: &Vm, direct: bool, slot: usize, target: Value) -> u64 {

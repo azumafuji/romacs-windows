@@ -133,7 +133,7 @@ fn world_ready(mut vm: Vm) -> Result<Vm, String> {
 /// VM, adopted from a live image, made a worker: the session's own state,
 /// buffers' directories and the environment lists, is kept, and startup is
 /// not run again (the session ran it); what the session's process held is
-/// dropped (`romacs--live-image-adopted').
+/// dropped (`romacs--live-image-adopted`).
 fn live_ready(mut vm: Vm) -> Result<Vm, String> {
     vm.live_reinit();
     vm.eval_source("(romacs--live-image-adopted)")?;
@@ -150,7 +150,7 @@ mod tests {
     }
 
     /// A bare worker has `*scratch*` current before its prelude or any job
-    /// runs Lisp, as GNU's init_buffer_once leaves a session (romacs#314).
+    /// runs Lisp, as GNU's `init_buffer_once` leaves a session (romacs#314).
     #[test]
     fn a_bare_boot_makes_scratch_current_before_lisp() {
         let (socket, _peer) = std::os::unix::net::UnixStream::pair().unwrap();

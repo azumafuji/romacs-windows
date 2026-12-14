@@ -1,5 +1,5 @@
-//! An advised command stays a command: `interactive-form' and `commandp' ask
-//! `oclosure-interactive-form' for an OClosure such as nadvice's advice
+//! An advised command stays a command: `interactive-form` and `commandp` ask
+//! `oclosure-interactive-form` for an `OClosure` such as nadvice's advice
 //! (data.c:1186, eval.c:2301), as pinned GNU 32.0.50 answers on its loadup
 //! chain.  org-fold advises org-self-insert-command, every Org buffer's
 //! self-insertion.

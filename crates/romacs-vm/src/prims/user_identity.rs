@@ -1,5 +1,5 @@
 //! GNU editfns.c user identity: uids and accounts from the C library
-//! (user_db), names from the launch environment as getenv sees it.
+//! (`user_db`), names from the launch environment as getenv sees it.
 use super::*;
 
 use crate::user_db::{self, Account};
@@ -18,8 +18,8 @@ fn launch_env(vm: &mut Vm, name: &str) -> Option<Vec<u8>> {
     None
 }
 
-/// USER_FULL_NAME's gecos field up to the first comma, with `&` replaced by
-/// the capitalized login name (AMPERSAND_FULL_NAME).
+/// `USER_FULL_NAME`'s gecos field up to the first comma, with `&` replaced by
+/// the capitalized login name (`AMPERSAND_FULL_NAME`).
 fn full_name(account: &Account) -> String {
     let gecos = account.gecos.split(',').next().unwrap_or("");
     let mut login = account.name.clone();
@@ -32,7 +32,7 @@ fn string(vm: &mut Vm, bytes: Vec<u8>) -> Value {
     vm.make_lisp_string(bytes, multibyte)
 }
 
-/// init_editfns for user-login-name, user-real-login-name and user-full-name.
+/// `init_editfns` for user-login-name, user-real-login-name and user-full-name.
 pub(crate) fn initial_value(vm: &mut Vm, variable: &str) -> Value {
     let (real, effective) = (user_db::real_uid(), user_db::effective_uid());
     let real_name = user_db::by_uid(real).map_or_else(|| "unknown".into(), |a| a.name);
@@ -53,7 +53,7 @@ pub(crate) fn initial_value(vm: &mut Vm, variable: &str) -> Value {
     }
 }
 
-/// data.c cons_to_unsigned into uid_t: an integer, an integral float, or
+/// data.c `cons_to_unsigned` into `uid_t`: an integer, an integral float, or
 /// GNU's (HI . LO) / (HI MID . LO) cons forms.
 fn uid_argument(cx: &Leaf<'_>, uid: Value) -> std::result::Result<u32, Fault> {
     let nat = |v: Value, limit: i64| v.integer_value().filter(|&n| (0..limit).contains(&n));
@@ -137,7 +137,7 @@ fn user_full_name(cx; optional uid: Value) {
     Ok(account.map_or(Value::NIL, |a| { let full = full_name(&a); cx.string(&full) }))
 }}
 
-/// dired.c Fsystem_users and Fsystem_groups: the database's names, consed
+/// dired.c `Fsystem_users` and `Fsystem_groups`: the database's names, consed
 /// as they are read, so last first.
 fn account_names(cx: &mut Leaf<'_>, groups: bool) -> Value {
     cx.account_names_of(groups).into_iter().fold(Value::NIL, |list, name| {

@@ -134,7 +134,7 @@ impl Leaf<'_> {
         Ok(value)
     }
 
-    /// GNU `substring': type-check ARRAY, normalize its bounds and
+    /// GNU `substring`: type-check ARRAY, normalize its bounds and
     /// copy the requested elements or characters once.
     pub(crate) fn substring(&mut self, array: Value, from: Value, to: Value) -> Out {
         let source = self.vm.array_source(array).ok_or_else(|| Fault::Wrong("arrayp", array))?;
@@ -182,7 +182,7 @@ impl Leaf<'_> {
     pub fn eql(&self, a: Value, b: Value) -> bool {
         self.vm.eql(a, b)
     }
-    /// `Vm::quick_cmp'.
+    /// `Vm::quick_cmp`.
     pub fn quick_compare(&self, a: Value, b: Value) -> Option<Option<std::cmp::Ordering>> {
         self.vm.quick_cmp(a, b)
     }

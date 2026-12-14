@@ -1,7 +1,7 @@
 //! Text taken out of a unibyte buffer is a unibyte string, its positions
-//! bytes, carrying the text's properties (editfns.c make_buffer_string_both,
-//! copy_intervals_to_string), and such a string inserts back with them
-//! (insdel.c insert_from_string_1, graft_intervals_into_buffer), a byte
+//! bytes, carrying the text's properties (editfns.c `make_buffer_string_both`,
+//! `copy_intervals_to_string`), and such a string inserts back with them
+//! (insdel.c `insert_from_string_1`, `graft_intervals_into_buffer`), a byte
 //! above 127 becoming its raw-byte character in a multibyte buffer.
 //! Against pinned GNU in batch.
 use romacs_vm::Vm;

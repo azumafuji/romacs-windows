@@ -1,7 +1,7 @@
-//! emacs.c Fkill_emacs: `kill-emacs-hook' runs as safe_run_hooks runs it,
+//! emacs.c `Fkill_emacs`: `kill-emacs-hook` runs as `safe_run_hooks` runs it,
 //! then the session host ends the session with ARG's exit code (an integer
 //! ARG's, else success). With no session host the VM refuses, so a library
-//! embedder's process is never ended. romacs-vm-gui's batch_command_line.rs
+//! embedder's process is never ended. romacs-vm-gui's `batch_command_line.rs`
 //! compares the batch session's exit statuses with pinned GNU.
 use romacs_vm::Vm;
 
@@ -32,11 +32,11 @@ fn kill_emacs_runs_its_hook_then_ends_the_session_with_args_code() {
     assert_eq!(restart, "\"VM2 kill-emacs RESTART is unsupported\"");
 }
 
-/// shut_down_emacs's order: `kill-emacs-hook', then Fdo_auto_save, then
-/// unlock_all_files, so the hook and `auto-save-hook' both see the lock a
+/// `shut_down_emacs`'s order: `kill-emacs-hook`, then `Fdo_auto_save`, then
+/// `unlock_all_files`, so the hook and `auto-save-hook` both see the lock a
 /// modified file buffer holds and the session ends with it gone. (The bare
-/// VM has no `utf-8-emacs', so the buffer has no auto-save file to write;
-/// command_errors_live.py compares the written auto-save with pinned GNU.)
+/// VM has no `utf-8-emacs`, so the buffer has no auto-save file to write;
+/// `command_errors_live.py` compares the written auto-save with pinned GNU.)
 #[test]
 fn kill_emacs_auto_saves_then_unlocks_modified_files() {
     let root = std::env::temp_dir().join(format!("romacs-kill-emacs-{}", std::process::id()));

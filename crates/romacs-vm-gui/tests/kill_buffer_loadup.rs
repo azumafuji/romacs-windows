@@ -1,7 +1,7 @@
-//! kill-buffer over GNU's window.el, as Fkill_buffer: a shown buffer with
+//! kill-buffer over GNU's window.el, as `Fkill_buffer`: a shown buffer with
 //! no previous buffers in its window gives way through
-//! `replace-buffer-in-windows' (whose `switch-to-prev-buffer' asks for the
-//! frame's `buffer-list'), and a sole *scratch*, its own `other-buffer',
+//! `replace-buffer-in-windows` (whose `switch-to-prev-buffer` asks for the
+//! frame's `buffer-list`), and a sole *scratch*, its own `other-buffer`,
 //! is kept. Compared with pinned GNU -Q --batch on the same form.
 use romacs_vm_gui::startup;
 use romacs_vm::Vm;

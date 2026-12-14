@@ -51,7 +51,7 @@ fn attach(vm: &mut Vm, text: &str) -> Frames {
     attach_typing_ahead(vm, text, usize::MAX)
 }
 
-/// `attach', the keys after the first AFTER pending while each is read,
+/// `attach`, the keys after the first AFTER pending while each is read,
 /// as when typing outruns the commands.
 fn attach_typing_ahead(vm: &mut Vm, text: &str, after: usize) -> Frames {
     let frames = Frames::default();
@@ -194,7 +194,7 @@ fn gnu_completion_reads_commands_files_and_buffers_through_icomplete() {
 /// On a window system the defaults show the minibuffer in romacs-complete's
 /// layer (ledger/divergences VM2-COMPLETE-DEFAULT), and Return takes the
 /// candidate of the input typed, even when typing outran the candidate
-/// updates after its first key: Return, `romacs-complete-directory-enter',
+/// updates after its first key: Return, `romacs-complete-directory-enter`,
 /// once exited with a candidate computed for that first key.
 #[test]
 fn romacs_complete_is_the_default_on_a_window_system_and_return_takes_the_typed_input() {
@@ -523,12 +523,12 @@ const THIRD_PARTY_THEMES: &str = r##"(progn
     '(cursor ((t :background "#fce94f")))))"##;
 
 /// A theme switch recomputes the frame's background mode as GNU's does
-/// (xfaces.c update_face_from_frame_parameter -> frame-set-background-mode),
+/// (xfaces.c `update_face_from_frame_parameter` -> frame-set-background-mode),
 /// so a dark theme after a light one gets the dark defface specs; and a
 /// shown layer keeps showing the root frame's faces throughout
-/// (VM2-CHILD-FRAME). `shadow', which neither third-party theme sets, shows
-/// its defface branch: `light' "grey50", `dark' "grey70", and with no theme
-/// `light' "grey50", as pinned GNU's specs give.
+/// (VM2-CHILD-FRAME). `shadow`, which neither third-party theme sets, shows
+/// its defface branch: `light` "grey50", `dark` "grey70", and with no theme
+/// `light` "grey50", as pinned GNU's specs give.
 #[test]
 fn a_theme_switch_recomputes_the_background_mode() {
     let report = std::thread::Builder::new().stack_size(64 << 20).spawn(move || {
@@ -573,7 +573,7 @@ fn a_theme_switch_recomputes_the_background_mode() {
 }
 
 /// lisp/ui/romacs-theme.el's themes under Custom (tests/romacs-theme-custom-test.el):
-/// the session starts in the stock theme `default';
+/// the session starts in the stock theme `default`;
 /// defining a theme changes no face; a colour scheme replaces the stock
 /// theme once; disabling it gives GNU's faces.
 #[test]
@@ -588,7 +588,7 @@ fn romacs_saved_settings_lisp_tests_pass() {
     theme_lisp_tests_pass("crates/romacs-vm-gui/tests/romacs-saved-settings-test.el");
 }
 
-/// User options as data (tests/romacs-option-test.el): `:match' verdicts
+/// User options as data (tests/romacs-option-test.el): `:match` verdicts
 /// pinned GNU gave, set and save through GNU's own functions, and a search
 /// that follows what is declared.
 #[test]
@@ -596,7 +596,7 @@ fn romacs_option_lisp_tests_pass() {
     theme_lisp_tests_pass("crates/romacs-vm-gui/tests/romacs-option-test.el");
 }
 
-/// `rum' is the configured Rum look, face for face
+/// `rum` is the configured Rum look, face for face
 /// (tests/romacs-theme-rum-test.el), in a session of its own: the
 /// comparison defines faces and realises them for a graphic display.
 #[test]
@@ -604,21 +604,21 @@ fn romacs_theme_rum_tests_pass() {
     theme_lisp_tests_pass("crates/romacs-vm-gui/tests/romacs-theme-rum-test.el");
 }
 
-/// The native `backquote-process' and the compiler's use of it, against
+/// The native `backquote-process` and the compiler's use of it, against
 /// GNU's backquote.el (tests/romacs-backquote-test.el).
 #[test]
 fn romacs_backquote_lisp_tests_pass() {
     theme_lisp_tests_pass("crates/romacs-vm-gui/tests/romacs-backquote-test.el");
 }
 
-/// `load-theme''s preview (tests/romacs-theme-preview-test.el): what it
+/// `load-theme`'s preview (tests/romacs-theme-preview-test.el): what it
 /// shows, what it refuses to read, and that it leaves the session as it was.
 #[test]
 fn romacs_theme_preview_tests_pass() {
     theme_lisp_tests_pass("crates/romacs-vm-gui/tests/romacs-theme-preview-test.el");
 }
 
-/// `def-romacs-theme' and the role table (tests/romacs-theme-author-test.el),
+/// `def-romacs-theme` and the role table (tests/romacs-theme-author-test.el),
 /// and the blocks of doc/themes.org.
 #[test]
 fn romacs_theme_author_tests_pass() {
@@ -632,7 +632,7 @@ fn romacs_idioms_tests_pass() {
     theme_lisp_tests_pass("crates/romacs-vm-gui/tests/romacs-idioms-test.el");
 }
 
-/// `omarchy-mode' over a fake Omarchy state directory
+/// `omarchy-mode` over a fake Omarchy state directory
 /// (tests/romacs-omarchy-test.el).
 #[test]
 fn romacs_omarchy_tests_pass() {

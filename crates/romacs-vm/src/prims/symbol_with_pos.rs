@@ -36,7 +36,7 @@ fn position_symbol(cx, sym: Value, pos: Value) {
     Ok(cx.make_symbol_with_pos(symbol, position))
 }}
 
-/// Fbare_symbol: SYM itself when a bare symbol, its symbol when one with
+/// `Fbare_symbol`: SYM itself when a bare symbol, its symbol when one with
 /// position, else `(wrong-type-argument (symbolp symbol-with-pos-p) SYM)`.
 fn bare(cx: &mut Leaf<'_>, sym: Value) -> Out {
     if let Some((symbol, _)) = cx.symbol_with_pos(sym) {

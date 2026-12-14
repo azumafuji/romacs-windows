@@ -55,9 +55,9 @@ struct Args {
     /// result then carries `caught`: the should-errors absent machinery
     /// satisfied (run.py refuses to count a pass without it).
     audit: Option<PathBuf>,
-    /// The Romacs executable the session names as `invocation-name' and
-    /// `invocation-directory' (GNU's argv[0]): tests spawn it as their
-    /// Emacs, and this runner is not one (romacs-vm-gui's `--batch' is).
+    /// The Romacs executable the session names as `invocation-name` and
+    /// `invocation-directory` (GNU's argv[0]): tests spawn it as their
+    /// Emacs, and this runner is not one (romacs-vm-gui's `--batch` is).
     invocation: Option<PathBuf>,
     /// `--world-trace OUT`: write the recipe's world-build trace to OUT.
     world_trace: Option<PathBuf>,

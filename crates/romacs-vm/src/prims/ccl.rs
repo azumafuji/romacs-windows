@@ -1,18 +1,18 @@
-//! GNU ccl.c's program registry: `register-ccl-program' (ccl.c:2245) with
-//! resolve_symbol_ccl_program (ccl.c:1885). Programs register as GNU
-//! records them; running them (`ccl-execute', `ccl-execute-on-string') is
+//! GNU ccl.c's program registry: `register-ccl-program` (ccl.c:2245) with
+//! `resolve_symbol_ccl_program` (ccl.c:1885). Programs register as GNU
+//! records them; running them (`ccl-execute`, `ccl-execute-on-string`) is
 //! not implemented (ledger/divergences VM2-CCL1).
 use super::*;
 use crate::prim::leaf::Kind;
 
-/// Vccl_program_table: entries [NAME CCL-PROG RESOLVEDP UPDATEDP].
+/// `Vccl_program_table`: entries [NAME CCL-PROG RESOLVEDP UPDATEDP].
 const TABLE: &str = "#:vm2-ccl-program-table";
 const HEADER_EOF: i64 = 1;
 const HEADER_MAIN: usize = 2;
 
 enum Resolved { Invalid, Unresolved, Program(Value) }
 
-/// resolve_symbol_ccl_program: a copy of CCL with each embedded symbol
+/// `resolve_symbol_ccl_program`: a copy of CCL with each embedded symbol
 /// replaced by its index, Unresolved when an index is missing, Invalid for
 /// anything that is not a CCL program.
 fn resolve(cx: &mut Leaf<'_>, ccl: Value) -> std::result::Result<Resolved, Fault> {

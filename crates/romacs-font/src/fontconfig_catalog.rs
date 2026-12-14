@@ -16,7 +16,7 @@ use std::sync::{Arc, OnceLock};
 pub(crate) struct ListedFace {
     pub family: String,
     pub file: String,
-    /// Fontconfig `FC_INDEX`: collection face in bits 0-15, FreeType named
+    /// Fontconfig `FC_INDEX`: collection face in bits 0-15, `FreeType` named
     /// instance in bits 16-30.
     pub selector: u32,
     pub postscript_name: Option<String>,
@@ -24,8 +24,8 @@ pub(crate) struct ListedFace {
     pub slant: FontSlantKind,
     pub width: u16,
     pub spacing: Option<i32>,
-    /// Fontconfig's `FC_FOUNDRY', and its raw `FC_WEIGHT', `FC_SLANT' and
-    /// `FC_WIDTH', as GNU's ftfont.c reads them for a font-entity.
+    /// Fontconfig's `FC_FOUNDRY`, and its raw `FC_WEIGHT`, `FC_SLANT` and
+    /// `FC_WIDTH`, as GNU's ftfont.c reads them for a font-entity.
     pub foundry: Option<String>,
     pub fc_style: (i32, i32, i32),
 }
@@ -243,7 +243,7 @@ fn list_faces_inner(config: &fc::Config, family: Option<&str>, required: Option<
 
 /// LISTED with the faces of fonts Romacs registered first, each group in
 /// Fontconfig's order, so a font Romacs ships wins a tie with a system
-/// face of the same family and style (`best_face' keeps the first best):
+/// face of the same family and style (`best_face` keeps the first best):
 /// the bundled Iosevka, not a system copy of another version.
 fn registered_first<T>(config: &fc::Config, listed: &mut [T], file: impl Fn(&T) -> &str) {
     let registered: std::collections::HashSet<String> = fc::application_files(config).into_iter().collect();
@@ -252,7 +252,7 @@ fn registered_first<T>(config: &fc::Config, listed: &mut [T], file: impl Fn(&T) 
     }
 }
 
-/// What ftfont_spec_pattern asks of a listing for a font-spec.
+/// What `ftfont_spec_pattern` asks of a listing for a font-spec.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub(crate) struct ListSpec {
     pub family: Option<String>,
@@ -262,9 +262,9 @@ pub(crate) struct ListSpec {
     pub langs: Vec<String>,
 }
 
-/// `FcFontList' for a [`ListSpec`], with each face's charset, so one listing
-/// answers for any character, as GNU caches font_list_entities and tests
-/// has_char.
+/// `FcFontList` for a [`ListSpec`], with each face's charset, so one listing
+/// answers for any character, as GNU caches `font_list_entities` and tests
+/// `has_char`.
 pub(crate) struct FaceList {
     set: FontSet,
     faces: Vec<(usize, ListedFace)>,
@@ -314,8 +314,8 @@ pub(crate) fn list_constrained(spec: &ListSpec) -> Option<FaceList> {
     Some(FaceList { set, faces })
 }
 
-/// Every family Fontconfig lists, as GNU's ftfont_list_family asks: one
-/// `FcFontList' pattern per distinct family set, its first name each,
+/// Every family Fontconfig lists, as GNU's `ftfont_list_family` asks: one
+/// `FcFontList` pattern per distinct family set, its first name each,
 /// scalable or not.
 pub(crate) fn list_families() -> Vec<String> {
     if handle().is_none() {

@@ -13,8 +13,8 @@
 //!
 //! A file whose artifact holds already starts no compile process: the
 //! tree's process checks the artifact's inputs as a session's load does,
-//! on the `load-path' the first compile process said it searches. What it
-//! cannot tell (no such `load-path', a library name under `~') goes to a
+//! on the `load-path` the first compile process said it searches. What it
+//! cannot tell (no such `load-path`, a library name under `~`) goes to a
 //! compile process, which tells.
 use super::*;
 use std::collections::{HashSet, VecDeque};
@@ -126,10 +126,10 @@ pub(super) fn pool<T: Send, R: Send>(items: VecDeque<T>, jobs: usize, work: impl
     done.into_inner().unwrap()
 }
 
-/// PATH's artifact, when one whose inputs hold on LOAD_PATH (a compile
+/// PATH's artifact, when one whose inputs hold on `LOAD_PATH` (a compile
 /// process's) is in the store: what its compile process would answer,
 /// decided without one. None when there is none, or a record needs the
-/// compile process to tell (a library name under `~', its HOME's).
+/// compile process to tell (a library name under `~`, its HOME's).
 pub(super) fn held(configured: &Configured, path: &Path, load_path: &[String]) -> Option<Outcome> {
     let config = &configured.config;
     let digest = store::source_digest(&config.store, path).ok()?;
@@ -148,7 +148,7 @@ pub(super) fn held(configured: &Configured, path: &Path, load_path: &[String]) -
 }
 
 /// Compile PATH in a compile process of the tree's: what came of it, and
-/// the `load-path' the process searched, when it said.
+/// the `load-path` the process searched, when it said.
 fn compile_child(configured: &Configured, path: &Path) -> (Outcome, Option<Vec<String>>) {
     let Some((program, args, mut environment)) = compile_command(configured, path, &[]) else {
         return (Outcome::Failed("not compiled by this process".into()), None);

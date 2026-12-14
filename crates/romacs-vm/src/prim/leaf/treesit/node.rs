@@ -40,7 +40,7 @@ impl Leaf<'_> {
         if !self.lifecycle_live_p(buffer) { return Err(self.ts_signal("treesit-node-buffer-killed", &[node])); }
         Ok((ts_node, buffer, visible_beg))
     }
-    /// treesit_check_node: an up-to-date node of a live buffer.
+    /// `treesit_check_node`: an up-to-date node of a live buffer.
     pub(crate) fn ts_check_node(&mut self, node: Value) -> R<ts::Node> {
         self.ts_validate_node(node)?;
         Ok(self.ts_node(node)?.clone())

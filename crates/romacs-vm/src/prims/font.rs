@@ -1,7 +1,7 @@
 //! GNU font.c's font objects over the open display's fonts
-//! (display_host.rs, ledger/divergences VM2-FONT1). A font-spec, font-entity
+//! (`display_host.rs`, ledger/divergences VM2-FONT1). A font-spec, font-entity
 //! or font-object is a record whose type is that symbol, its slots GNU's
-//! property vector (font.h FONT_TYPE_INDEX ... FONT_EXTRA_INDEX), a
+//! property vector (font.h `FONT_TYPE_INDEX` ... `FONT_EXTRA_INDEX`), a
 //! font-object followed by its name, full name, file and metrics. On the
 //! initial terminal no font opens, as on GNU's.
 use super::*;
@@ -36,13 +36,13 @@ const AVERAGE_WIDTH: usize = 22;
 const CAPABILITY: usize = 23;
 const OBJECT_SLOTS: usize = 24;
 
-/// font.c font_property_table's keys in index order: the first twelve are
+/// font.c `font_property_table`'s keys in index order: the first twelve are
 /// slots, the rest live in the extra alist.
 const PROPERTIES: [&str; 15] = [":type", ":foundry", ":family", ":adstyle", ":registry", ":weight", ":slant",
     ":width", ":size", ":dpi", ":spacing", ":avgwidth", ":lang", ":script", ":otf"];
 const EXTRA_INDEX: usize = 12;
 
-/// font.c weight_table, slant_table and width_table: numeric value and
+/// font.c `weight_table`, `slant_table` and `width_table`: numeric value and
 /// names, the first the canonical one.
 type StyleTable = &'static [(i64, &'static [&'static str])];
 const WEIGHTS: StyleTable = &[(0, &["thin"]), (40, &["ultra-light", "ultralight", "extra-light", "extralight"]),
@@ -63,7 +63,7 @@ fn table(slot: usize) -> StyleTable {
 }
 fn encode(table: StyleTable, row: usize, name: usize) -> i64 { (table[row].0 << 8) | ((row as i64) << 4) | name as i64 }
 
-/// font_style_to_value for a number: exact, else with NOERROR the closest.
+/// `font_style_to_value` for a number: exact, else with NOERROR the closest.
 fn style_by_number(table: StyleTable, numeric: i64, noerror: bool) -> Option<i64> {
     let mut last: Option<usize> = None;
     for (row, (n, _)) in table.iter().enumerate() {
@@ -79,7 +79,7 @@ fn style_by_number(table: StyleTable, numeric: i64, noerror: bool) -> Option<i64
     }
     if noerror { last.map(|row| encode(table, row, 0)) } else { None }
 }
-/// The style names font_style_to_value registered past TABLE's own rows,
+/// The style names `font_style_to_value` registered past TABLE's own rows,
 /// one per row, numeric value 100, as GNU appends them to its table.
 const EXTRAS: &str = "#:vm2-font-style-extras";
 fn extras(cx: &mut Leaf<'_>, slot: usize) -> Vec<String> {
@@ -88,7 +88,7 @@ fn extras(cx: &mut Leaf<'_>, slot: usize) -> Vec<String> {
     while let Some((name, rest)) = cx.pair(list) { names.push(cx.symbol_name(name).unwrap_or_default()); list = rest; }
     names
 }
-/// font_style_to_value for a symbol: the table's rows, then the names
+/// `font_style_to_value` for a symbol: the table's rows, then the names
 /// registered past them, exactly and then case-insensitively; with
 /// NOERROR an unknown name is registered.
 pub(crate) fn style_value(cx: &mut Leaf<'_>, slot: usize, name: &str, noerror: bool) -> Option<i64> {
@@ -133,7 +133,7 @@ fn style_name(cx: &mut Leaf<'_>, slot: usize, value: Value) -> Option<String> {
         None => extras(cx, slot).into_iter().nth(row - table.len()).filter(|_| name == 0),
     }
 }
-/// font_style_symbolic for a face: the style's row's first name.
+/// `font_style_symbolic` for a face: the style's row's first name.
 fn style_face_name(cx: &mut Leaf<'_>, slot: usize, value: Value) -> Option<String> {
     let table = table(slot);
     let row = (value.integer_value()? >> 4 & 0xF) as usize;
@@ -147,7 +147,7 @@ fn style_symbol(cx: &mut Leaf<'_>, slot: usize, value: Value) -> Value {
 }
 fn style_numeric(value: Value) -> Option<i64> { value.integer_value().map(|n| n >> 8) }
 
-/// signal_error: `error' with MESSAGE and ARG, ARG a one-element list
+/// `signal_error`: `error` with MESSAGE and ARG, ARG a one-element list
 /// unless it is a proper list.
 fn signal_error(cx: &mut Leaf<'_>, message: &str, arg: Value) -> Fault {
     let mut tail = arg;
@@ -189,13 +189,13 @@ fn name_of(cx: &Leaf<'_>, value: Value) -> Option<String> {
     cx.string_view(value).ok().map(|s| String::from_utf8_lossy(s.bytes()).into_owned())
 }
 
-/// font.c get_font_prop_index.
+/// font.c `get_font_prop_index`.
 fn property_index(cx: &mut Leaf<'_>, key: Value) -> Option<usize> {
     PROPERTIES.iter().position(|name| key == cx.intern(name))
 }
 
-/// font_prop_validate: VALUE regularized for property IDX, else
-/// `invalid font property'.
+/// `font_prop_validate`: VALUE regularized for property IDX, else
+/// `invalid font property`.
 fn validate(cx: &mut Leaf<'_>, idx: usize, value: Value) -> Out {
     if value == Value::NIL { return Ok(value); }
     let prop = cx.intern(PROPERTIES[idx]);
@@ -238,7 +238,7 @@ fn validate(cx: &mut Leaf<'_>, idx: usize, value: Value) -> Out {
     };
     regular.ok_or_else(|| { let pair = cx.cons(prop, value); signal_error(cx, "invalid font property", pair) })
 }
-/// font_prop_validate_spacing.
+/// `font_prop_validate_spacing`.
 fn spacing(cx: &mut Leaf<'_>, value: Value) -> Option<Value> {
     if value == Value::NIL || value.integer_value().is_some_and(|n| (0..=110).contains(&n)) { return Some(value); }
     if cx.kind(value) != Kind::Symbol { return None; }
@@ -266,7 +266,7 @@ fn otf_valid(cx: &Leaf<'_>, value: Value) -> bool {
     true
 }
 
-/// font_put_extra: replace PROP's entry, else insert it keeping the alist
+/// `font_put_extra`: replace PROP's entry, else insert it keeping the alist
 /// sorted by property name.
 fn put_extra(cx: &mut Leaf<'_>, font: Value, prop: Value, value: Value) -> std::result::Result<(), Fault> {
     let extra = slot(cx, font, EXTRA);
@@ -292,7 +292,7 @@ fn put_extra(cx: &mut Leaf<'_>, font: Value, prop: Value, value: Value) -> std::
 
 // --- font names (font.c font_parse_name and font_unparse_xlfd) ---------------
 
-/// font_intern_prop: "*" is nil; all digits an integer unless FORCE_SYMBOL.
+/// `font_intern_prop`: "*" is nil; all digits an integer unless `FORCE_SYMBOL`.
 fn intern_prop(cx: &mut Leaf<'_>, text: &[u8], force_symbol: bool) -> Value {
     if text == b"*" { return Value::NIL; }
     if !force_symbol && !text.is_empty() && text.iter().all(u8::is_ascii_digit)
@@ -302,7 +302,7 @@ fn intern_prop(cx: &mut Leaf<'_>, text: &[u8], force_symbol: bool) -> Value {
     }
     cx.intern(&String::from_utf8_lossy(text))
 }
-/// FONT_SET_STYLE: NAME's value, registering a name the table lacks.
+/// `FONT_SET_STYLE`: NAME's value, registering a name the table lacks.
 fn set_style(cx: &mut Leaf<'_>, font: Value, slot_index: usize, name: &str) -> std::result::Result<(), Fault> {
     let encoded = style_value(cx, slot_index, name, true).unwrap();
     cx.record_set(font, slot_index, Value::integer(encoded).unwrap())
@@ -327,7 +327,7 @@ const MASK_NULL: u32 = 1 | 1 << 5;
 const MASK_LARGENUM: u32 = 1 << 7 | 1 << 8 | 1 << 9 | 1 << 11;
 const MASK_REGENC: u32 = 1 << 12 | 1 << 13;
 
-/// font_expand_wildcards: place the N fields of a wildcarded XLFD among
+/// `font_expand_wildcards`: place the N fields of a wildcarded XLFD among
 /// its 14, each where its value can stand. FIELDS returns all 14.
 fn expand_wildcards(cx: &mut Leaf<'_>, fields: &mut Vec<Value>) -> bool {
     let n = fields.len();
@@ -407,7 +407,7 @@ fn expand_wildcards(cx: &mut Leaf<'_>, fields: &mut Vec<Value>) -> bool {
     true
 }
 
-/// font_parse_xlfd_1: a fully specified XLFD (14 fields), else one with
+/// `font_parse_xlfd_1`: a fully specified XLFD (14 fields), else one with
 /// wildcards standing for the fields it omits.
 fn parse_xlfd_1(cx: &mut Leaf<'_>, name: &[u8], font: Value, mut segments: isize) -> std::result::Result<bool, Fault> {
     if name.is_empty() { return Ok(false); }
@@ -469,8 +469,8 @@ fn parse_xlfd_1(cx: &mut Leaf<'_>, name: &[u8], font: Value, mut segments: isize
     cx.record_set(font, AVGWIDTH, avg)?;
     Ok(true)
 }
-/// font_parse_xlfd_1's wildcarded branch: the fields F marks, placed by
-/// expand_wildcards.
+/// `font_parse_xlfd_1`'s wildcarded branch: the fields F marks, placed by
+/// `expand_wildcards`.
 fn parse_partial_xlfd(cx: &mut Leaf<'_>, name: &[u8], f: &[usize], font: Value) -> std::result::Result<bool, Fault> {
     if font_kind(cx, font) == Some(Kind3::Entity) { return Ok(false); }
     let count = f.len() - 1;
@@ -526,7 +526,7 @@ fn parse_partial_xlfd(cx: &mut Leaf<'_>, name: &[u8], f: &[usize], font: Value) 
     Ok(true)
 }
 
-/// font_parse_xlfd: again with the family taking surplus dashes.
+/// `font_parse_xlfd`: again with the family taking surplus dashes.
 fn parse_xlfd(cx: &mut Leaf<'_>, name: &[u8], font: Value) -> std::result::Result<bool, Fault> {
     if parse_xlfd_1(cx, name, font, -1)? { return Ok(true); }
     let segments = name.iter().filter(|&&b| b == b'-').count() as isize;
@@ -536,8 +536,8 @@ fn parse_xlfd(cx: &mut Leaf<'_>, name: &[u8], font: Value) -> std::result::Resul
 const FC_WEIGHTS: [&str; 14] = ["thin", "ultra-light", "light", "semi-light", "book", "medium", "normal", "semibold",
     "demibold", "bold", "ultra-bold", "black", "heavy", "ultra-heavy"];
 
-/// font_parse_fcname: Fontconfig `FAMILY[-SIZE][:PROP[=VAL]]...' or GTK
-/// `FAMILY [STYLE...] [SIZE]'.
+/// `font_parse_fcname`: Fontconfig `FAMILY[-SIZE][:PROP[=VAL]]...` or GTK
+/// `FAMILY [STYLE...] [SIZE]`.
 fn parse_fcname(cx: &mut Leaf<'_>, name: &[u8], font: Value) -> std::result::Result<bool, Fault> {
     if name.is_empty() { return Ok(false); }
     let len = name.len();
@@ -648,13 +648,13 @@ fn parse_fcname(cx: &mut Leaf<'_>, name: &[u8], font: Value) -> std::result::Res
     }
     Ok(true)
 }
-/// font_parse_name.
+/// `font_parse_name`.
 fn parse_name(cx: &mut Leaf<'_>, name: &[u8], font: Value) -> std::result::Result<bool, Fault> {
     if name.first() == Some(&b'-') || name.contains(&b'*') || name.contains(&b'?') { parse_xlfd(cx, name, font) }
     else { parse_fcname(cx, name, font) }
 }
 
-/// font_unparse_xlfd, PIXEL_SIZE standing for a size of 0.
+/// `font_unparse_xlfd`, `PIXEL_SIZE` standing for a size of 0.
 fn unparse_xlfd(cx: &mut Leaf<'_>, font: Value, pixel_size: i64) -> String {
     let [weight, slant, width] = [WEIGHT, SLANT, WIDTH].map(|index| {
         let value = slot(cx, font, index);
@@ -676,7 +676,7 @@ fn unparse_xlfd(cx: &mut Leaf<'_>, font: Value, pixel_size: i64) -> String {
     format!("-{}-{}-{}-{}-{}-{}-{}-{}-{}-{}-{}", field(FOUNDRY, false), field(FAMILY, false), weight, slant,
         width, field(ADSTYLE, false), pixel, dpi, spacing, avg, field(REGISTRY, true))
 }
-/// font_unparse_fcname.
+/// `font_unparse_fcname`.
 fn unparse_fcname(cx: &mut Leaf<'_>, font: Value, pixel_size: i64) -> String {
     let mut name = name_of(cx, slot(cx, font, FAMILY)).unwrap_or_default();
     let size = slot(cx, font, SIZE);
@@ -704,7 +704,7 @@ fn unparse_fcname(cx: &mut Leaf<'_>, font: Value, pixel_size: i64) -> String {
 
 // --- the display's fonts as entities and objects ------------------------------
 
-/// The backend GNU's pgtk build reports for its fonts (`font-backend').
+/// The backend GNU's pgtk build reports for its fonts (`font-backend`).
 pub(crate) const BACKEND: &str = "ftcrhb";
 
 fn entity_slots(cx: &mut Leaf<'_>, entity: &FontEntity, slots: &mut [Value]) {
@@ -765,7 +765,7 @@ fn font_object(cx: &mut Leaf<'_>, opened: &OpenedFont) -> Out {
     Ok(object)
 }
 
-/// font_build_object: the opened font's record, named as GNU names it.
+/// `font_build_object`: the opened font's record, named as GNU names it.
 fn make_object(cx: &mut Leaf<'_>, opened: &OpenedFont) -> Out {
     let mut slots = vec![Value::NIL; OBJECT_SLOTS];
     slots[0] = cx.intern("font-object");
@@ -809,7 +809,7 @@ fn otf_list(cx: &mut Leaf<'_>, table: &crate::OtfTable) -> Value {
     cx.list(&scripts)
 }
 
-/// The query FONT's properties make (font_list_entities).
+/// The query FONT's properties make (`font_list_entities`).
 fn query_of(cx: &Leaf<'_>, font: Value) -> FontQuery {
     FontQuery {
         family: name_of(cx, slot(cx, font, FAMILY)),
@@ -821,7 +821,7 @@ fn query_of(cx: &Leaf<'_>, font: Value) -> FontQuery {
         registry: name_of(cx, slot(cx, font, REGISTRY)),
     }
 }
-/// font_parse_family_registry over a fresh spec, as Fset_fontset_font takes
+/// `font_parse_family_registry` over a fresh spec, as `Fset_fontset_font` takes
 /// a (FAMILY . REGISTRY) cons: FAMILY may hold a foundry, REGISTRY an
 /// encoding.
 pub(super) fn spec_from_family_registry(cx: &mut Leaf<'_>, family: Value, registry: Value) -> Out {
@@ -845,7 +845,7 @@ pub(super) fn spec_from_family_registry(cx: &mut Leaf<'_>, family: Value, regist
     Ok(spec)
 }
 
-/// `(font-spec :name NAME)'.
+/// `(font-spec :name NAME)`.
 pub(super) fn spec_from_name(cx: &mut Leaf<'_>, name: Value) -> Out {
     let spec = make_font(cx, "font-spec", SPEC_SLOTS)?;
     let text = cx.string_text(name)?;
@@ -872,7 +872,7 @@ fn symbol_names(cx: &Leaf<'_>, value: Value) -> Vec<String> {
     out
 }
 
-/// An `:otf' feature list: tags a font must have, then, after a nil, tags
+/// An `:otf` feature list: tags a font must have, then, after a nil, tags
 /// it must lack.
 fn otf_features(cx: &Leaf<'_>, mut list: Value) -> Vec<(String, bool)> {
     let (mut features, mut wanted) = (Vec::new(), true);
@@ -935,7 +935,7 @@ pub(super) fn font_def_of(cx: &mut Leaf<'_>, spec: Value) -> std::result::Result
     Ok(def)
 }
 
-/// A new fontset's NAME, in XLFD format: its registry, `fontset-*', the
+/// A new fontset's NAME, in XLFD format: its registry, `fontset-*`, the
 /// short alias, and the name with registry iso8859-1, its ASCII font.
 pub(super) fn fontset_name_parts(cx: &mut Leaf<'_>, name: &str) -> std::result::Result<(String, String), Fault> {
     let spec = make_font(cx, "font-spec", SPEC_SLOTS)?;
@@ -957,7 +957,7 @@ pub(super) fn opened_name(cx: &mut Leaf<'_>, font: &romacs_layout_input::OpenedD
     Ok(name_of(cx, slot(cx, object, NAME)))
 }
 
-/// font_pixel_size: an integer size, else points at the frame's 96 dpi.
+/// `font_pixel_size`: an integer size, else points at the frame's 96 dpi.
 fn pixel_size(cx: &Leaf<'_>, font: Value, default: i64) -> i64 {
     let size = slot(cx, font, SIZE);
     if let Some(n) = size.integer_value() { return if n > 0 { n } else { default }; }
@@ -973,8 +973,8 @@ fn pixel_size(cx: &Leaf<'_>, font: Value, default: i64) -> i64 {
 fn frame_pixel_size(cx: &Leaf<'_>) -> std::result::Result<i64, Fault> {
     Ok(cx.default_font_request()?.pixel_size.round() as i64)
 }
-/// font_open_entity and friends: FONT (spec, entity or object) opened on
-/// the display, a spec filled from the default face as font_load_for_lface
+/// `font_open_entity` and friends: FONT (spec, entity or object) opened on
+/// the display, a spec filled from the default face as `font_load_for_lface`
 /// does. None when nothing matches or opens.
 fn open(cx: &mut Leaf<'_>, font: Value) -> std::result::Result<Option<Value>, Fault> {
     let kind = check_font(cx, font)?;
@@ -999,7 +999,7 @@ pub(crate) fn frame_font(cx: &mut Leaf<'_>) -> std::result::Result<Option<String
     face_font(cx, "default", ' ')
 }
 
-/// xfaces.c Fface_font on a display: the name of the font the face FACE
+/// xfaces.c `Fface_font` on a display: the name of the font the face FACE
 /// draws CH with, as painting resolves it from the face's family and
 /// pixel size. None without a display, or for a face painting cannot
 /// realize.
@@ -1149,12 +1149,12 @@ fn font_xlfd_name(cx, font: Value; optional fold_wildcards: Value, _long_xlfds: 
     Ok(cx.string(&name))
 }}
 
-/// CHECK_FONT_GET_OBJECT.
+/// `CHECK_FONT_GET_OBJECT`.
 fn check_object(cx: &mut Leaf<'_>, font: Value) -> std::result::Result<(), Fault> {
     if font_kind(cx, font) == Some(Kind3::Object) { Ok(()) } else { Err(Fault::Wrong("font-object", font)) }
 }
 
-/// The OpenedFont a font-object is.
+/// The `OpenedFont` a font-object is.
 fn opened_of(cx: &mut Leaf<'_>, font: Value) -> Option<OpenedFont> {
     let entity = entity_of(cx, font)?;
     let size = slot(cx, font, SIZE).integer_value()?;
@@ -1207,8 +1207,8 @@ fn open_font(cx, font_entity: Value; optional size: Value, frame: Value) {
     }
 }}
 
-/// font_match_p's style and size test: FONT differs from SPEC in nothing
-/// SPEC names (font_score, zero).
+/// `font_match_p`'s style and size test: FONT differs from SPEC in nothing
+/// SPEC names (`font_score`, zero).
 fn matches_spec(cx: &Leaf<'_>, spec: Value, font: Value) -> bool {
     for index in [FOUNDRY, FAMILY, ADSTYLE, REGISTRY] {
         let (want, have) = (slot(cx, spec, index), slot(cx, font, index));
@@ -1227,7 +1227,7 @@ fn matches_spec(cx: &Leaf<'_>, spec: Value, font: Value) -> bool {
     pixel_size(cx, spec, 0) == have && same(DPI) && same(AVGWIDTH)
 }
 
-/// font_check_otf_features: TABLE has SCRIPT, its LANGSYS or default one,
+/// `font_check_otf_features`: TABLE has SCRIPT, its LANGSYS or default one,
 /// and it has each feature wanted and none unwanted.
 fn otf_features_match(table: &crate::OtfTable, spec: &romacs_layout_input::OtfSpec, features: &[(String, bool)]) -> bool {
     let Some((_, langs)) = table.iter().find(|(tag, _)| *tag == spec.script) else { return false };
@@ -1282,7 +1282,7 @@ fn font_match_p(cx, spec: Value, font: Value) {
     Ok(Value::TRUE)
 }}
 
-/// SCRIPT's row of `script-representative-chars', its cdr.
+/// SCRIPT's row of `script-representative-chars`, its cdr.
 fn script_chars(cx: &Leaf<'_>, mut table: Value, script: Value) -> Option<Value> {
     while let Some((row, next)) = cx.pair(table) {
         table = next;

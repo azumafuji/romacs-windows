@@ -114,7 +114,7 @@ fn eval_in_a_loop_runs_in_constant_native_stack() {
 
 /// A generated file of 20,000 top-level defuns, each with a body worth
 /// expanding, loads and evaluates as a buffer on the evaluator's stack. (A
-/// buffer-local `lexical-binding' names the dialect, as eval-buffer allows,
+/// buffer-local `lexical-binding` names the dialect, as eval-buffer allows,
 /// since the prelude alone does not parse the cookie.)
 #[test]
 fn a_file_of_20000_forms_loads_and_evaluates_as_a_buffer() {
@@ -382,7 +382,7 @@ fn long_loop_polls_never_abort_on_a_small_stack() {
     print!("{stdout}");
 }
 
-/// An `eval' request's level discount ends with its call on every exit: a
+/// An `eval` request's level discount ends with its call on every exit: a
 /// signal and a throw out of evaluated code leave the call levels as they
 /// were (a due quit's: `quit_async`).
 #[test]

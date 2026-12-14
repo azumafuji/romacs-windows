@@ -11,10 +11,10 @@ use crate::{Result, Value, Vm, data::Object};
 pub(super) type Built = std::result::Result<usize, (String, Option<usize>)>;
 
 impl Vm {
-    /// lread.c oblookup_considering_shorthand: the name TOKEN reads as under
-    /// `read-symbol-shorthands', the first (SHORTHAND . LONGHAND) pair of
+    /// lread.c `oblookup_considering_shorthand`: the name TOKEN reads as under
+    /// `read-symbol-shorthands`, the first (SHORTHAND . LONGHAND) pair of
     /// strings whose SHORTHAND prefixes it, or None. A name made only of
-    /// `^*+-/<=>_|' (symbol_char_span) is exempt, as is `#_' syntax.
+    /// `^*+-/<=>_|` (`symbol_char_span`) is exempt, as is `#_` syntax.
     fn shorthand_longhand(&mut self, token: &str) -> Result<Option<String>> {
         let slot = self.known_slot(crate::Known::ReadSymbolShorthands);
         let shorthands = self.variable_value(slot)?;
@@ -46,7 +46,7 @@ impl Vm {
         }
         None
     }
-    /// A fresh symbol outside the obarray, as `make-symbol' makes.
+    /// A fresh symbol outside the obarray, as `make-symbol` makes.
     pub(crate) fn uninterned_symbol(&mut self, name: &str) -> Value {
         let string = self.symbol_name_string(name);
         self.uninterned_named(name.to_owned(), string)

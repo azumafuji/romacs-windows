@@ -26,7 +26,7 @@ use std::fmt::{self, Display, Formatter};
 ///
 /// A fixed table rather than an uppercasing of the Lisp symbol: GNU writes
 /// these names as string literals inside each loader's error call
-/// (`"Not a PNG file: `%s'"`, `"PNG error: %s"`), and the two do not always
+/// (``"Not a PNG file: `%s'"``, `"PNG error: %s"`), and the two do not always
 /// agree. The declared type is what matters, not the bytes — an image declared
 /// `png` whose bytes are a JPEG is a PNG the loader refused, and GNU says so.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, strum::EnumString)]
@@ -98,8 +98,8 @@ impl Display for ImageFormatName {
 /// What a `:data` image is called when GNU has to name it.
 ///
 /// GNU's `:file` arms pass the file name to `image_not_found_error` and the
-/// `:data` arms pass the *whole spec* as a Lisp object (`image_error ("Not a
-/// PNG image: `%s'", img->spec)`, `src/image.c:8323`), because a data image has
+/// `:data` arms pass the *whole spec* as a Lisp object (``image_error ("Not a
+/// PNG image: `%s'", img->spec)``, `src/image.c:8323`), because a data image has
 /// no name to report. The two print differently and the difference is the
 /// user's only clue which image the message is about, so the choice is a
 /// value rather than a formatting decision at each call site.
@@ -131,7 +131,7 @@ impl Display for ImageDiagnosticSubject {
 /// GNU words its image diagnostics with the *declared* type and with the
 /// subject the source actually has. The type is a fact about the request, not
 /// about the bytes: an image declared `png` whose bytes are a JPEG is a PNG its
-/// loader refused, and GNU says so (`Not a PNG file: `%s'`, `src/image.c:8302`).
+/// loader refused, and GNU says so (``Not a PNG file: `%s'``, `src/image.c:8302`).
 /// The subject differs the same way — a `:data` image has no file to name, so
 /// GNU prints the whole specification instead (`src/image.c:8323`). Both have
 /// to reach the loader that words the failure.
@@ -194,7 +194,7 @@ pub enum ImageDiagnostic {
     /// The bytes are not the declared format.
     ///
     /// GNU words this two ways and the subject decides which: the `:file` arms
-    /// pass the file to `image_error ("Not a PNG file: `%s'", file)`
+    /// pass the file to ``image_error ("Not a PNG file: `%s'", file)``
     /// (`src/image.c:8302`) and the `:data` arms pass the whole spec
     /// (`src/image.c:8323`), because a data image has no file to name. Only
     /// PNG and PBM have this arm at all; every other loader reports a

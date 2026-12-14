@@ -1,14 +1,14 @@
-//! GNU fileio.c Fexpand_file_name (fileio.c:994) for Unix names.
+//! GNU fileio.c `Fexpand_file_name` (fileio.c:994) for Unix names.
 //!
 //! The defsubr is a T2 state machine: each point where GNU calls a file name
-//! handler, or expands DEFAULT-DIRECTORY recursively, is a `Step::Call'.
+//! handler, or expands DEFAULT-DIRECTORY recursively, is a `Step::Call`.
 //! Native callers run the same machine through [`expand`], which resolves
 //! the recursive expansions in Rust and stops at the first handler call, so a
 //! file primitive expands natively exactly when GNU would call no Lisp.
 use super::*;
 use super::fileio::find_file_name_handler;
 
-/// CHECK_STRING and CHECK_STRING_NULL_BYTES.
+/// `CHECK_STRING` and `CHECK_STRING_NULL_BYTES`.
 fn check_name(cx: &Leaf<'_>, name: Value) -> std::result::Result<Vec<u8>, Fault> {
     let bytes = cx.string_bytes(name)?;
     if bytes.contains(&0) { return Err(Fault::Wrong("filenamep", name)); }
@@ -102,7 +102,7 @@ fn reexpanded(cx: &mut Leaf<'_>, default: Value, saved: &[Value]) -> Next {
 }
 
 /// NAME against DEFAULT; UNREAD when DEFAULT is the buffer's directory
-/// read past the tracking (`unread_directory').
+/// read past the tracking (`unread_directory`).
 fn finish(cx: &mut Leaf<'_>, name: Value, default: Value, unread: bool) -> Next {
     let (result, unchanged) = canonical_value(cx, name, default)?;
     if unchanged { return Ok(Step::Done(result)); }
@@ -155,12 +155,12 @@ fn canonical_value(cx: &mut Leaf<'_>, name: Value, default: Value) -> std::resul
     })
 }
 
-/// GNU get_homedir: HOME, else the passwd entry of LOGNAME, USER or the
-/// real user, else "". The variables come from `process-environment' and
+/// GNU `get_homedir`: HOME, else the passwd entry of LOGNAME, USER or the
+/// real user, else "". The variables come from `process-environment` and
 /// are read as C strings, ending at a NUL. A home that is not absolute,
 /// an empty HOME included, is taken relative to the working directory
-/// Emacs started in (emacs_wd, environment::startup_directory), as
-/// splice_dir_file joins them.
+/// Emacs started in (`emacs_wd`, `environment::startup_directory`), as
+/// `splice_dir_file` joins them.
 pub(crate) fn home_directory(cx: &mut Leaf<'_>) -> std::result::Result<Vec<u8>, Fault> {
     let c_string = |mut bytes: Vec<u8>| { if let Some(nul) = bytes.iter().position(|&b| b == 0) { bytes.truncate(nul) } bytes };
     let home = match super::environment::egetenv(cx, "HOME")? {
@@ -188,8 +188,8 @@ pub(crate) fn home_directory(cx: &mut Leaf<'_>) -> std::result::Result<Vec<u8>, 
     Ok(spliced)
 }
 
-/// fileio.c:1395: HOME's bytes as build_string makes them, decoded with
-/// DECODE_FILE for a multibyte result; a multibyte HOME makes the result
+/// fileio.c:1395: HOME's bytes as `build_string` makes them, decoded with
+/// `DECODE_FILE` for a multibyte result; a multibyte HOME makes the result
 /// multibyte.
 fn home_bytes(cx: &mut Leaf<'_>, home: Vec<u8>, multibyte: &mut bool) -> std::result::Result<Vec<u8>, Fault> {
     let home_multibyte = crate::environment::multibyte(&home);
@@ -202,8 +202,8 @@ fn home_bytes(cx: &mut Leaf<'_>, home: Vec<u8>, multibyte: &mut bool) -> std::re
     Ok(home)
 }
 
-/// GNU decode_file_name: NAME decoded with `file-name-coding-system', else
-/// `default-file-name-coding-system'. Undecoded bytes cannot join a
+/// GNU `decode_file_name`: NAME decoded with `file-name-coding-system`, else
+/// `default-file-name-coding-system`. Undecoded bytes cannot join a
 /// multibyte result, so no coding system is refused.
 fn decode_file(cx: &mut Leaf<'_>, name: Value) -> std::result::Result<Value, Fault> {
     let mut coding = cx.variable_or_nil("file-name-coding-system")?;
@@ -229,16 +229,16 @@ fn well_formed(mut bytes: &[u8]) -> bool {
     true
 }
 
-/// GNU user_homedir: the absolute home of login NAME.
+/// GNU `user_homedir`: the absolute home of login NAME.
 fn user_home(cx: &mut Leaf<'_>, name: &[u8]) -> Option<Vec<u8>> {
     if name.is_empty() { return None; }
     let home = cx.account_by_name(std::str::from_utf8(name).ok()?)?.home?;
     home.starts_with('/').then(|| home.into_bytes())
 }
 
-/// Fexpand_file_name's Unix text rules (fileio.c:1316-1745) for NM against
-/// the absolute or already expanded DIR, HOME being get_homedir's value when
-/// NM starts with `~'. None means NM is returned unchanged.
+/// `Fexpand_file_name`'s Unix text rules (fileio.c:1316-1745) for NM against
+/// the absolute or already expanded DIR, HOME being `get_homedir`'s value when
+/// NM starts with `~`. None means NM is returned unchanged.
 pub(crate) fn canonical(nm: &[u8], dir: &[u8], home: Option<&[u8]>, user_home: &mut dyn FnMut(&[u8]) -> Option<Vec<u8>>) -> Option<Vec<u8>> {
     let at = |s: &[u8], i: usize| s.get(i).copied();
     let end_or_slash = |c: Option<u8>| matches!(c, None | Some(b'/'));
@@ -310,7 +310,7 @@ pub(crate) fn canonical(nm: &[u8], dir: &[u8], home: Option<&[u8]>, user_home: &
     Some(out)
 }
 
-/// Fexpand_file_name (NAME, DEFAULT) without calling Lisp: the expansion,
+/// `Fexpand_file_name` (NAME, DEFAULT) without calling Lisp: the expansion,
 /// or None where GNU would call a file name handler.
 pub(crate) fn expand(cx: &mut Leaf<'_>, name: Value, default: Value) -> std::result::Result<Option<Value>, Fault> {
     let step = expand_file_name(cx, name, default);
@@ -332,7 +332,7 @@ fn drive(cx: &mut Leaf<'_>, mut step: Next) -> std::result::Result<Option<Value>
     }
 }
 
-/// Fexpand_file_name (NAME, DEFAULT) for a primitive continuing in THEN with
+/// `Fexpand_file_name` (NAME, DEFAULT) for a primitive continuing in THEN with
 /// the expansion: native when no handler applies, else through Lisp.
 pub(super) fn expanding(cx: &mut Leaf<'_>, name: Value, default: Value, then: crate::prim::Then, saved: Vec<Value>) -> Next {
     match expand(cx, name, default)? {

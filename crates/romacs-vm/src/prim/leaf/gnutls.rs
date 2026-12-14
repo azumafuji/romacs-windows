@@ -36,7 +36,7 @@ impl Leaf<'_> {
         let nowait = self.keyword(":nowait");
         Ok(self.plist_value(contact, nowait) != Value::NIL)
     }
-    /// boot_error: a non-blocking client's status becomes (failed
+    /// `boot_error`: a non-blocking client's status becomes (failed
     /// MESSAGE); any other caller gets the error.
     fn boot_error(&mut self, proc: Value, message: String) -> Out {
         if self.non_blocking_client(proc)? {
@@ -49,7 +49,7 @@ impl Leaf<'_> {
             Err(Fault::Error(message))
         }
     }
-    /// gnutls_make_error: t for success, the retryable codes' symbols,
+    /// `gnutls_make_error`: t for success, the retryable codes' symbols,
     /// else the code.
     pub(crate) fn gnutls_make_error(&mut self, code: i32) -> Value {
         match code {
@@ -60,7 +60,7 @@ impl Leaf<'_> {
             _ => Value::integer(i64::from(code)).expect("gnutls code"),
         }
     }
-    /// An error value's GnuTLS code: t is success; a symbol's is its
+    /// An error value's `GnuTLS` code: t is success; a symbol's is its
     /// gnutls-code (the two retryable ones and invalid-session).
     pub(crate) fn gnutls_code(&mut self, err: Value) -> Result<Option<i32>> {
         if err == Value::TRUE { return Ok(Some(0)); }
@@ -77,9 +77,9 @@ impl Leaf<'_> {
         Err(Fault::Wrong("symbolp", err))
     }
 
-    /// Fgnutls_boot: credentials, the handshake (all of it unless PROC is a
+    /// `Fgnutls_boot`: credentials, the handshake (all of it unless PROC is a
     /// non-blocking client not asked to :complete-negotiation, or still
-    /// connecting), then gnutls_verify_boot.
+    /// connecting), then `gnutls_verify_boot`.
     pub(crate) fn gnutls_boot(&mut self, proc: Value, kind: Value, proplist: Value) -> Out {
         self.process(proc)?;
         if self.kind(kind) != Kind::Symbol { return Err(Fault::Wrong("symbolp", kind)); }
@@ -127,7 +127,7 @@ impl Leaf<'_> {
             Err(code) => Ok(self.gnutls_make_error(code)),
         }
     }
-    /// PROPLIST's files and priority, or None after boot_error refused one.
+    /// PROPLIST's files and priority, or None after `boot_error` refused one.
     fn boot_params(&mut self, proc: Value, hostname: String, proplist: Value) -> Result<Option<tls::Params>> {
         let path = |leaf: &Self, v: Value| leaf.string_view(v).ok().map(|s| std::path::PathBuf::from(<std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(s.bytes())));
         let key = self.keyword(":trustfiles");
@@ -168,7 +168,7 @@ impl Leaf<'_> {
         Ok(Some(tls::Params { hostname, trustfiles, keylist, priority }))
     }
 
-    /// gnutls_verify_boot: refuse the peer as :verify-error asks (t, or a
+    /// `gnutls_verify_boot`: refuse the peer as :verify-error asks (t, or a
     /// list naming :trustfiles and :hostname), else t. PROPLIST nil means
     /// the process's :tls-parameters.
     pub(crate) fn gnutls_verify_boot(&mut self, proc: Value, proplist: Value) -> Out {
@@ -216,7 +216,7 @@ impl Leaf<'_> {
         Ok(Value::TRUE)
     }
 
-    /// emacs_gnutls_deinit: an active session ends and the process speaks
+    /// `emacs_gnutls_deinit`: an active session ends and the process speaks
     /// plain bytes again; nil when none was active.
     pub(crate) fn gnutls_deinit(&mut self, proc: Value) -> Out {
         self.process(proc)?;
@@ -236,7 +236,7 @@ impl Leaf<'_> {
         Ok(Value::integer(i64::from(stage)).expect("stage"))
     }
 
-    /// Fgnutls_bye: the close_notify; CONT is the same to rustls.
+    /// `Fgnutls_bye`: the `close_notify`; CONT is the same to rustls.
     pub(crate) fn gnutls_bye(&mut self, proc: Value) -> Out {
         self.process(proc)?;
         let Some(channel) = self.channel_mut(proc) else { return Ok(self.gnutls_make_error(-10)) };
@@ -246,7 +246,7 @@ impl Leaf<'_> {
         Ok(self.gnutls_make_error(code))
     }
 
-    /// The wait's gnutls_try_handshake for a non-blocking client's
+    /// The wait's `gnutls_try_handshake` for a non-blocking client's
     /// session once its connection is made.
     pub(crate) fn gnutls_handshake_poll(&mut self, proc: Value) -> Handshake {
         let Some(channel) = self.channel_mut(proc) else { return Handshake::Failed(-10) };
@@ -271,7 +271,7 @@ impl Leaf<'_> {
         self.list(&items)
     }
 
-    /// Fgnutls_peer_status: nil until the session is READY.
+    /// `Fgnutls_peer_status`: nil until the session is READY.
     pub(crate) fn gnutls_peer_status(&mut self, proc: Value) -> Out {
         self.process(proc)?;
         let Some(session) = self.session(proc).filter(|s| s.stage == stage::READY) else { return Ok(Value::NIL) };

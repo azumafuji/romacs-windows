@@ -106,12 +106,12 @@ fn recent_auto_save_p(cx) {
     Ok(if state.save_modiff < state.autosave_modiff { Value::TRUE } else { Value::NIL })
 }}
 /// The parameters only the frame's font gives, which realizing the default
-/// face computes: what `frame-parameter' computes the font for.
+/// face computes: what `frame-parameter` computes the font for.
 const FONT_PARAMETERS: [&str; 3] = ["font", "font-backend", "window-system"];
 
-/// Fframe_parameters for a frame without a window system: the stored alist
-/// plus the entries GNU computes, each added as store_in_alist would; the
-/// font's entries (FONT_PARAMETERS) only when FONT, since realizing the
+/// `Fframe_parameters` for a frame without a window system: the stored alist
+/// plus the entries GNU computes, each added as `store_in_alist` would; the
+/// font's entries (`FONT_PARAMETERS`) only when FONT, since realizing the
 /// default face applies every pending face edit.
 fn frame_alist(cx: &mut Leaf<'_>, frame: Value, font: bool) -> std::result::Result<Vec<(Value, Value)>, Fault> {
     let stored = cx.windows().frame_parameter_entries(frame)?;
@@ -215,7 +215,7 @@ fn frame_alist(cx: &mut Leaf<'_>, frame: Value, font: bool) -> std::result::Resu
     Ok(alist)
 }
 
-/// One opacity as gui_set_alpha_background reads it (frame.c:6098): nil is
+/// One opacity as `gui_set_alpha_background` reads it (frame.c:6098): nil is
 /// None, else a float in [0, 1] or a percentage fixnum in [0, 100].
 fn opacity(cx: &mut Leaf<'_>, value: Value) -> std::result::Result<Option<f32>, Fault> {
     if value == Value::NIL { return Ok(None); }
@@ -230,8 +230,8 @@ fn opacity(cx: &mut Leaf<'_>, value: Value) -> std::result::Result<Option<f32>, 
     }
 }
 
-/// The opacity `frame-alpha-lower-limit' lets `alpha' reach, as
-/// pgtk_set_frame_alpha reads it (pgtkterm.c:4677): above 1 none applies.
+/// The opacity `frame-alpha-lower-limit` lets `alpha` reach, as
+/// `pgtk_set_frame_alpha` reads it (pgtkterm.c:4677): above 1 none applies.
 fn alpha_lower_limit(cx: &mut Leaf<'_>) -> std::result::Result<f32, Fault> {
     let symbol = cx.intern("frame-alpha-lower-limit");
     let limit = cx.variable_value(symbol)?.unwrap_or(Value::NIL);
@@ -243,15 +243,15 @@ fn alpha_lower_limit(cx: &mut Leaf<'_>) -> std::result::Result<f32, Fault> {
 }
 
 /// The window system's handler for KEY, run after FRAME stores VALUE
-/// (frame.c gui_set_frame_parameters_1): `alpha' (gui_set_alpha,
+/// (frame.c `gui_set_frame_parameters_1`): `alpha` (`gui_set_alpha`,
 /// frame.c:6047) is an opacity or a cons of the active and inactive ones,
-/// nil leaving the window's alone; `alpha-background' (frame.c:6098) the
-/// opacity of the backgrounds the frame paints; `left-fringe' and
-/// `right-fringe' its fringes; `right-divider-width', `bottom-divider-width'
-/// and `internal-border-width' the gaps between and around its windows;
-/// `tab-bar-lines' its tab bar; `romacs-pane-header' its panes' headers, `pill' or `strip', else
-/// none (VM2-PANE-HEADER), and `romacs-pane-header-header-line' where their header lines go;
-/// `fullscreen' its native window's state. Other parameters, and every parameter of a frame
+/// nil leaving the window's alone; `alpha-background` (frame.c:6098) the
+/// opacity of the backgrounds the frame paints; `left-fringe` and
+/// `right-fringe` its fringes; `right-divider-width`, `bottom-divider-width`
+/// and `internal-border-width` the gaps between and around its windows;
+/// `tab-bar-lines` its tab bar; `romacs-pane-header` its panes' headers, `pill` or `strip`, else
+/// none (VM2-PANE-HEADER), and `romacs-pane-header-header-line` where their header lines go;
+/// `fullscreen` its native window's state. Other parameters, and every parameter of a frame
 /// without a window system, are only stored; but an owner's frames, laid out for its master's display, take their fringes.
 fn handle_frame_parameter(cx: &mut Leaf<'_>, frame: Value, key: Value, value: Value) -> std::result::Result<(), Fault> {
     if cx.kind(key) != leaf::Kind::Symbol { return Ok(()); }
@@ -300,14 +300,14 @@ fn unspecified_colour(cx: &Leaf<'_>, value: Value) -> bool {
     cx.string_view(value).is_ok_and(|s| matches!(s.bytes(), b"unspecified-fg" | b"unspecified-bg"))
 }
 
-/// check_int_nonnegative (bignum.c:506): an integer, 0 when negative.
+/// `check_int_nonnegative` (bignum.c:506): an integer, 0 when negative.
 fn natnum(value: Value) -> std::result::Result<u32, Fault> {
     let n = value.integer_value().ok_or_else(|| Fault::Wrong("integerp", value))?;
     u32::try_from(n.max(0)).ok().filter(|&n| n <= i32::MAX as u32)
         .ok_or_else(|| Fault::Range(Value::integer(0).unwrap(), Value::integer(i64::from(i32::MAX)).unwrap()))
 }
 
-/// `alpha' VALUE as gui_set_alpha reads it: the opacity while active and
+/// `alpha` VALUE as `gui_set_alpha` reads it: the opacity while active and
 /// inactive, from a number or a cons's car and cdr, -1 for nil.
 fn alpha_pair(cx: &mut Leaf<'_>, value: Value) -> std::result::Result<[f32; 2], Fault> {
     let (mut rest, mut alpha) = (value, [-1.0; 2]);
@@ -370,8 +370,8 @@ fn minibuffer_window(cx: &mut Leaf<'_>, frame: Value) -> std::result::Result<Val
     cx.windows().frame_minibuffer_window(frame)
 }
 
-/// A size parameter (frame.c gui_figure_window_size): an integer in
-/// UNITs, `(text-pixels . N)' in pixels, a float a fraction of PARENT.
+/// A size parameter (frame.c `gui_figure_window_size`): an integer in
+/// UNITs, `(text-pixels . N)` in pixels, a float a fraction of PARENT.
 fn size_param(cx: &Leaf<'_>, value: Value, unit: u32, parent: u32) -> Option<u32> {
     let (head, tail) = cx.pair(value).unzip();
     let text_pixels = head.filter(|&h| cx.symbol_name(h).is_ok_and(|name| name == "text-pixels")).and(tail);
@@ -380,9 +380,9 @@ fn size_param(cx: &Leaf<'_>, value: Value, unit: u32, parent: u32) -> Option<u32
     cx.float_value(value).ok().filter(|f| (0.0..=1.0).contains(f)).map(|f| (f * f64::from(parent)) as u32)
 }
 
-/// A position parameter (frame.c gui_figure_window_size): pixels from
-/// the parent's left (top) edge, a negative integer or `(- N)' from its
-/// right (bottom) edge, `(+ N)' from the left even when negative, a float
+/// A position parameter (frame.c `gui_figure_window_size`): pixels from
+/// the parent's left (top) edge, a negative integer or `(- N)` from its
+/// right (bottom) edge, `(+ N)` from the left even when negative, a float
 /// a fraction of the room the parent leaves.
 fn position_param(cx: &Leaf<'_>, value: Value, room: i64) -> Option<i32> {
     let from_far = |n: i64| room + n;
@@ -482,12 +482,12 @@ fn romacs_create_frame(cx, parms: Value) {
     Ok(frame)
 }}
 
-/// x_create_frame without a `parent-frame' (pgtkfns.c:1197): a visible
+/// `x_create_frame` without a `parent-frame` (pgtkfns.c:1197): a visible
 /// top-level frame on the one display, PAIRS its parameters and STORED
-/// what it keeps of them. Its mini-window is its own unless `minibuffer'
+/// what it keeps of them. Its mini-window is its own unless `minibuffer`
 /// is nil (the default minibuffer frame's) or a minibuffer window; its
-/// faces are copies of the selected frame's; its size is `width' columns
-/// by `height' lines of text, GNU's 80 by 36 by default, with its
+/// faces are copies of the selected frame's; its size is `width` columns
+/// by `height` lines of text, GNU's 80 by 36 by default, with its
 /// fringes, internal border and tab bar around them.
 fn create_top_frame(cx: &mut Leaf<'_>, pairs: &[(Value, Value)], stored: Vec<(Value, Value)>) -> Out {
     if !cx.windows().host_top_level_frames() {
@@ -550,7 +550,7 @@ fn delete_frame(cx; optional frame: Value, force: Value) -> Step {
     }
     run_frame_hook(cx, "delete-frame-functions", target, delete_after_hook, vec![target, force])
 }}
-/// frame.c delete_frame: at least one other visible or iconified
+/// frame.c `delete_frame`: at least one other visible or iconified
 /// top-level frame must remain, or with FORCE some other frame.
 fn check_top_deletable(cx: &mut Leaf<'_>, frame: Value, force: Value) -> std::result::Result<(), Fault> {
     if cx.windows().other_frames(frame, force != Value::NIL)? { return Ok(()); }

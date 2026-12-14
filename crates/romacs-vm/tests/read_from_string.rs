@@ -40,7 +40,7 @@ fn documented_reader_boundaries_are_not_claimed_as_gnu_parity() {
 }
 
 /// String literals read from Lisp strings take each run of plain characters
-/// in one pass (`Reader::string_literal_run'); GNU's results across the
+/// in one pass (`Reader::string_literal_run`); GNU's results across the
 /// run's edges: escapes and continuations inside it, multibyte and unibyte
 /// sources with raw bytes, a start after multibyte text, an END cutting the
 /// literal, and the position after it.

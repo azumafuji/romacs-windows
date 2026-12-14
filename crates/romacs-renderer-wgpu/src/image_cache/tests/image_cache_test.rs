@@ -1408,7 +1408,7 @@ fn hidpi_svg_decode_metadata_stays_logical_while_texture_pixels_are_physical() {
     assert_eq!(decoded.geometry.raster().dimensions(), (84, 42));
 }
 
-/// Real `etc/images/splash.svg` is 333×233 — the asset behind HiDPI #243.
+/// Real `etc/images/splash.svg` is 333×233 — the asset behind `HiDPI` #243.
 #[test]
 fn splash_svg_native_extent_is_333_by_233() {
     let path = romacs_infra::workspace_root()
@@ -1436,8 +1436,8 @@ fn splash_svg_native_extent_is_333_by_233() {
     );
 }
 
-/// `:scale default` on 1.25× HiDPI: layout shrinks for redisplay; pixel_*
-/// recovers GNU Fimage_size (333×233) via report_scale.
+/// `:scale default` on 1.25× `HiDPI`: layout shrinks for redisplay; pixel_*
+/// recovers GNU `Fimage_size` (333×233) via `report_scale`.
 #[test]
 fn splash_svg_scale_default_hidpi_preserves_gnu_image_pixel_extent() {
     let path = romacs_infra::workspace_root()

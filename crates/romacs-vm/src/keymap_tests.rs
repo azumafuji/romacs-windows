@@ -160,7 +160,7 @@ fn keymap_inherited_prefixes_and_static_menu_bindings() {
     check(&mut vm, "(define-key (lookup-key m \"a\") \"d\" 'stored) (lookup-key m \"ad\")", "stored");
 }
 
-/// Reading a form interns `global-map' before any keymap primitive runs;
+/// Reading a form interns `global-map` before any keymap primitive runs;
 /// that must not count as installed keymaps (it panicked before).
 #[test]
 fn naming_global_map_before_first_keymap_use_still_installs_keymaps() {
@@ -214,7 +214,7 @@ fn keymap_roots_survive_counted_compaction() {
 }
 
 /// A special event (a model's, a file notification) can come before any
-/// key read: its dispatch finds `special-event-map' though no keymap
+/// key read: its dispatch finds `special-event-map` though no keymap
 /// primitive ran yet.
 #[test]
 fn a_special_event_before_any_key_finds_the_special_event_map() {
@@ -223,9 +223,9 @@ fn a_special_event_before_any_key_finds_the_special_event_map() {
     check(&mut vm, "(romacs--run-special-event '(no-such-event))", "nil");
 }
 
-/// keyboard.c read_char runs a special event's `special-event-map'
+/// keyboard.c `read_char` runs a special event's `special-event-map`
 /// binding at once with the event as its keys; focus-in and focus-out are
-/// bound as keys_of_keyboard binds them, and `internal-handle-focus-in'
+/// bound as `keys_of_keyboard` binds them, and `internal-handle-focus-in`
 /// accepts only a focus-in event naming a frame.
 #[test]
 fn focus_events_run_their_special_event_bindings() {

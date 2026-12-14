@@ -1,6 +1,6 @@
 //! VM adapters (`BufferView`) and `WindowCtx` construction for pure layout
 //! queries (`LayoutHost::query`). Plain buffers borrow `&TextBody` and
-//! `FaceTable::faces_borrow()` directly, reading the text's `face' and the
+//! `FaceTable::faces_borrow()` directly, reading the text's `face` and the
 //! overlays' faces as the query asks for them (`ViewFaces`); buffers with
 //! display specs, invisible text, overlays that show more than a face, line
 //! numbers, or mini-window splicing use `ShownText`.
@@ -46,8 +46,8 @@ impl<'a> BufferView<'a> {
 }
 
 /// What a `BufferView` reads for its faces as a query asks (L3-3): the
-/// handles WINDOW's face table holds for the text's `face' under the faces
-/// of the overlays there, as ShownText merges them (`Vm::element_face`).
+/// handles WINDOW's face table holds for the text's `face` under the faces
+/// of the overlays there, as `ShownText` merges them (`Vm::element_face`).
 /// The query borrows the table's rows, so it cannot make a face: one the
 /// table lacks is noted in MISSING, and `Vm::query_plain` makes it and
 /// asks again.
@@ -58,7 +58,7 @@ struct ViewFaces<'a> {
     text: &'a AnnotatedBuffer,
     table: &'a FaceTable,
     window: Value,
-    /// The symbols `face', `window' and `priority'.
+    /// The symbols `face`, `window` and `priority`.
     keys: [Value; 3],
     /// Whether the buffer has overlays to read, and those read last.
     overlaid: bool,
@@ -277,8 +277,8 @@ impl Vm {
     }
 
     /// Whether BUFFER's overlays at most give its text faces: none has a
-    /// non-nil property that shows something else (`display', `invisible', a
-    /// string, a prefix, a line height) or a `category' that could. Read
+    /// non-nil property that shows something else (`display`, `invisible`, a
+    /// string, a prefix, a line height) or a `category` that could. Read
     /// once per overlay revision.
     fn overlays_only_face(&mut self, buffer: Value) -> bool {
         let Some(store) = self.overlay_store(buffer) else { return true };

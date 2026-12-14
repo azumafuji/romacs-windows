@@ -206,7 +206,7 @@ impl Vm {
         self.mutator.dynamic.iter().position(|&(bound, _, owner, kind)| bound == slot && kind != Let::Local && self.binding_here(slot, owner))
     }
 
-    /// GNU eval.c:766: the oldest SPECPDL_LET_LOCAL of exactly this symbol
+    /// GNU eval.c:766: the oldest `SPECPDL_LET_LOCAL` of exactly this symbol
     /// in BUFFER, by the symbol each binding recorded and its owner buffer.
     pub(super) fn local_toplevel_binding(&mut self, slot: usize, buffer: Value) -> Option<usize> {
         let symbol = Value::reference(slot + 1, 7);
@@ -274,7 +274,7 @@ impl Vm {
         self.initialize_variable_redirect(&name, slot);
         self.set_var(slot, Value::UNBOUND);
     }
-    /// SYMBOL's alias undone (Finternal_delete_indirect_variable): plain and
+    /// SYMBOL's alias undone (`Finternal_delete_indirect_variable`): plain and
     /// void.
     pub(super) fn delete_variable_alias(&mut self, slot: usize) {
         self.variable_redirects[slot] = None;
@@ -365,7 +365,7 @@ impl Vm {
     /// Where the variable at SLOT has its value in the current buffer: the
     /// buffer's local, else the default. With CREATE, for a set: an
     /// automatically local variable gets the buffer's local, made with its
-    /// default's value, unless a `let' of its default made in this buffer
+    /// default's value, unless a `let` of its default made in this buffer
     /// is in effect (GNU `let_shadows_buffer_binding_p`).
     pub(super) fn binding(&mut self, slot: usize, create: bool) -> Result<Binding> {
         // An alias has no binding of its own: GNU follows SYMBOL_VARALIAS in
@@ -450,7 +450,7 @@ impl Vm {
         let value = self.value_in_buffer(slot, buffer)?;
         Ok(if value == Value::UNBOUND { Value::NIL } else { value })
     }
-    /// SLOT's value in BUFFER, as `buffer-local-value' reads it: its
+    /// SLOT's value in BUFFER, as `buffer-local-value` reads it: its
     /// buffer-local value there, else its default.  UNBOUND when void.
     pub(crate) fn value_in_buffer(&mut self, slot: usize, buffer: Value) -> Result<Value> {
         // Always local (PER_BUFFER_IDX -1): BUFFER's representation.
@@ -528,7 +528,7 @@ impl Vm {
     }
     /// Where a resolved, untracked variable's value is follows from its
     /// redirect alone (a tracked one's redirect is not its own): what
-    /// `binding' and `native_forwarding' would find, without asking each in
+    /// `binding` and `native_forwarding` would find, without asking each in
     /// turn. An alias, a tracked or unresolved one, and the built-ins whose
     /// value is computed or made local at their first lookup go the general
     /// way.
@@ -679,7 +679,7 @@ impl Vm {
             }
         }
     }
-    /// `set_variable_value's notifications of the value in FRAME.
+    /// `set_variable_value`'s notifications of the value in FRAME.
     fn notify_set(&mut self, base: usize, frame: &crate::gc::RootFrame) -> Result<()> {
         if self.rooted(frame, 0) == Value::UNBOUND {
             // REENTRY(notify_watchers_at, rooted): VALUE is read from the caller's frame before each call
@@ -715,7 +715,7 @@ impl Vm {
     /// watchers and stores, so unbinding restores the value saved before
     /// any watcher ran, and a watcher's signal leaves the binding to undo.
     /// A per-buffer variable's default binding goes through
-    /// set_default_internal, which reports `set'.
+    /// `set_default_internal`, which reports `set`.
     pub(super) fn bind_variable(&mut self, slot: usize, value: Value) -> Result<()> {
         let base = self.indirect_variable(slot);
         // A `let' moves a tracked value aside and back unread; a watcher

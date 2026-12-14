@@ -1,5 +1,5 @@
-//! editfns.c fields: runs of text with an `eq' `field' char-property.
-//! find_field and constrain-to-field are prim/leaf/field.rs.
+//! editfns.c fields: runs of text with an `eq` `field` char-property.
+//! `find_field` and constrain-to-field are prim/leaf/field.rs.
 use super::*;
 
 defsubr! { name = "current-column", gnu = "indent.c:298", effect = Reads,
@@ -47,7 +47,7 @@ fn delete_field(cx; optional pos: Value) -> Step { over_field(cx, "delete-region
 
 #[cfg(test)]
 mod tests {
-    /// Columns count by `char-width-table', which characters.el makes two
+    /// Columns count by `char-width-table`, which characters.el makes two
     /// for CJK; a bare VM has only character.c's defaults, so the case
     /// sets that range itself.
     #[test]

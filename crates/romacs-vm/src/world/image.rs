@@ -34,7 +34,7 @@ impl Vm {
     /// the process that restores the image all of it is old. A world's
     /// slots start the image's write history clear; a live image's keep it
     /// (WORLD false): a symbol written since its world's restore stays so,
-    /// which the typing path and `romacs--written-p' read.
+    /// which the typing path and `romacs--written-p` read.
     fn at_rest_for_image(mut self, world: bool) -> Result<AtRest, String> {
         // A live image's copy is at rest by its making (`world::save`).
         if world {

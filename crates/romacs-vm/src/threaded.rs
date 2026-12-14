@@ -109,7 +109,7 @@ pub(super) struct Engine<'a> {
     apply_mark: Option<usize>,
     depth_base: usize,
     /// Frames of this engine GNU counts no eval level for: one per live
-    /// `eval' request (`discount_level`).
+    /// `eval` request (`discount_level`).
     free_levels: usize,
     /// `depth_base - free_levels - frames_base + 1` modulo `usize`: adding
     /// `frames.len()` gives the next call's attempted eval depth in one
@@ -123,7 +123,7 @@ pub(super) struct Engine<'a> {
     pub(super) escape: Option<Escape>,
     escape_hooked: bool,
     failed_eval_depth: Option<usize>,
-    /// A site leaf's fault, on its way to `leaf_failed'.
+    /// A site leaf's fault, on its way to `leaf_failed`.
     leaf_fault: Option<prim::Fault>,
     /// Lowest native stack address at which an activation may start (R193).
     native_floor: usize,

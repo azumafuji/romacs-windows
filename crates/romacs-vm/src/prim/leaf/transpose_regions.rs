@@ -1,8 +1,8 @@
-//! editfns.c Ftranspose_regions: the two regions' text swapped in place.
+//! editfns.c `Ftranspose_regions`: the two regions' text swapped in place.
 //! The span from the first region's start to the second's end keeps its
-//! length, so the swap is one overwrite of it (prims/transpose_regions.rs
-//! runs modify_text's bracket around it).  Text properties travel with
-//! their text, point and markers follow transpose_markers (or keep their
+//! length, so the swap is one overwrite of it (`prims/transpose_regions.rs`
+//! runs `modify_text`'s bracket around it).  Text properties travel with
+//! their text, point and markers follow `transpose_markers` (or keep their
 //! characters with LEAVE-MARKERS), and overlays keep their characters, as
 //! GNU's overlay tree is not in the marker chain.
 use super::*;
@@ -14,7 +14,7 @@ type PropRuns = Vec<(i64, i64, Vec<(crate::properties::Key, Value)>)>;
 /// Two regions as given (each ordered) and in buffer order.
 type Spans = ([i64; 4], [i64; 4]);
 
-/// transpose_markers' move of the character position AT for regions
+/// `transpose_markers`' move of the character position AT for regions
 /// S1..E1 and S2..E2 (S1 <= E1 <= S2 <= E2).
 fn transposed(at: i64, [s1, e1, s2, e2]: [i64; 4]) -> i64 {
     if at < s1 || at >= e2 { at }
@@ -30,13 +30,13 @@ enum Place {
     Marker(AnchorId, romacs_store::Bias, i64),
     Overlay(Value, Value, i64, i64),
     /// A sharing buffer's narrowing and point, which GNU keeps in markers
-    /// of the shared text (begv_marker, pt_marker, zv_marker): all three
+    /// of the shared text (`begv_marker`, `pt_marker`, `zv_marker`): all three
     /// move as markers do.
     View(usize, [i64; 3]),
 }
 
 impl Leaf<'_> {
-    /// validate_region on both regions, then their order, the overlap
+    /// `validate_region` on both regions, then their order, the overlap
     /// error and the no-op: the regions as given, each ordered, and in
     /// buffer order [S1, E1, S2, E2]; None when nothing changes.
     pub fn transpose_regions_span(&mut self, startr1: Value, endr1: Value, startr2: Value, endr2: Value) -> std::result::Result<Option<Spans>, Fault> {
@@ -48,8 +48,8 @@ impl Leaf<'_> {
         Ok(Some(([a1, b1, a2, b2], [s1, e1, s2, e2])))
     }
 
-    /// The swap of S1..E1 with S2..E2, after modify_text's hooks: undo
-    /// recorded as record_change does (one change of the span when the
+    /// The swap of S1..E1 with S2..E2, after `modify_text`'s hooks: undo
+    /// recorded as `record_change` does (one change of the span when the
     /// regions' lengths differ, else one per region), the text and its
     /// properties moved, then point, markers and overlays placed.
     /// ARGS are the regions as given: GNU clears their properties in that
@@ -124,9 +124,9 @@ impl Leaf<'_> {
         }
     }
 
-    /// set_text_properties_1 clears the regions ARGS as given (from the
+    /// `set_text_properties_1` clears the regions ARGS as given (from the
     /// first's start to the second's end when SPAN's lengths differ) before
-    /// the graft: set_properties records each removed property of each run.
+    /// the graft: `set_properties` records each removed property of each run.
     fn record_regions_cleared(&mut self, index: usize, [a1, b1, a2, b2]: [i64; 4], [s1, e1, s2, e2]: [i64; 4]) -> std::result::Result<(), Fault> {
         if e1 - s1 == e2 - s2 {
             self.record_properties_cleared(index, a1, b1)?;
@@ -136,7 +136,7 @@ impl Leaf<'_> {
         }
     }
 
-    /// set_properties' undo records for clearing FROM..TO's properties:
+    /// `set_properties`' undo records for clearing FROM..TO's properties:
     /// (nil PROP VALUE BEG . END) for each property of each run, in order.
     fn record_properties_cleared(&mut self, index: usize, from: i64, to: i64) -> std::result::Result<(), Fault> {
         if from == to || self.vm.undo_list_of(index) == Value::TRUE { return Ok(()); }
@@ -249,7 +249,7 @@ impl Leaf<'_> {
     }
 
     /// PINNED at their characters after the swap, moved by MOVED, as
-    /// GNU's transpose_markers moves the markers in the span.
+    /// GNU's `transpose_markers` moves the markers in the span.
     fn transpose_pins(&mut self, index: usize, pinned: Vec<(AnchorId, i64)>, moved: impl Fn(i64) -> i64) -> crate::Result<()> {
         for (id, at) in pinned {
             let to = match &self.vm.objects[index] {

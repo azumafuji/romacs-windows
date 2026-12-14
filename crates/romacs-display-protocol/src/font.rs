@@ -155,7 +155,7 @@ pub struct ResolvedFont {
 
 /// GNU `font->underline_position` (pixels below the baseline; negative when
 /// the font gives none) and `font->underline_thickness` (0 when none), for
-/// the underline xterm.c draws (`x-use-underline-position-properties').
+/// the underline xterm.c draws (`x-use-underline-position-properties`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct FontUnderline {
     pub position: i32,
@@ -173,7 +173,7 @@ impl Default for FontUnderline {
 
 impl FontUnderline {
     /// A scalable font's metrics, POSITION and THICKNESS already in pixels:
-    /// ftcrfont_open raises a line thicker than 2 pixels by half its
+    /// `ftcrfont_open` raises a line thicker than 2 pixels by half its
     /// thickness.
     pub fn scaled(position: i32, thickness: i32) -> Self {
         Self {
@@ -192,7 +192,7 @@ pub type ResolvedFontTable = HashMap<ResolvedFontId, ResolvedFont>;
 
 /// Backend-neutral glyph index in one exact [`ResolvedFont`].
 ///
-/// FreeType exposes the full unsigned 32-bit glyph-index domain. Keeping that
+/// `FreeType` exposes the full unsigned 32-bit glyph-index domain. Keeping that
 /// domain in the display protocol prevents fixed bitmap fonts from being
 /// truncated merely because Swash currently uses 16-bit indices.
 #[repr(transparent)]

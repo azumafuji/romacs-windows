@@ -1,4 +1,4 @@
-//! `Step::Protected` example, test-only (cfg(test), as call_test.rs): a
+//! `Step::Protected` example, test-only (cfg(test), as `call_test.rs`): a
 //! namespaced primitive that walks a list of functions as a safe hook walk
 //! does, each member called under a condition case. It adds a
 //! romacs-namespaced function and changes no GNU function.

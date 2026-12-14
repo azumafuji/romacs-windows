@@ -2,7 +2,7 @@
 //! a sampled colour texture whenever the store asks (design §4.5), and
 //! answer 1x1 picks (§5.4).
 //!
-//! The scene is drawn into a 4x MSAA colour target with a Depth32Float
+//! The scene is drawn into a 4x MSAA colour target with a `Depth32Float`
 //! buffer and resolved into `Rgba8UnormSrgb`, the format every surface
 //! texture uses, so the existing surface composite samples it unchanged.
 //!
@@ -393,7 +393,7 @@ fn target(
     })
 }
 
-/// Run `body` inside OutOfMemory and Validation error scopes; any captured
+/// Run `body` inside `OutOfMemory` and Validation error scopes; any captured
 /// error becomes `Err("{what}: {error}")`. The scopes are pushed and popped
 /// around `body` with no early return between them.
 pub(crate) fn scoped<T>(device: &wgpu::Device, what: &str, body: impl FnOnce() -> T) -> Result<T, String> {

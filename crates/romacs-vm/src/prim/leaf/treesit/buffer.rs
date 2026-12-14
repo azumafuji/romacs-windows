@@ -47,13 +47,13 @@ impl Leaf<'_> {
         let a = self.ts_text(buffer)?.accessible();
         Ok(Region { begv_byte: a.start.0 as i64 + 1, zv_byte: a.end.0 as i64 + 1 })
     }
-    /// BUF_BYTEPOS_TO_CHARPOS for a 1-based byte.
+    /// `BUF_BYTEPOS_TO_CHARPOS` for a 1-based byte.
     pub(super) fn ts_char(&self, buffer: Value, byte: i64) -> R<i64> {
         let text = self.ts_text(buffer)?;
         let byte = (byte - 1).clamp(0, text.len_bytes() as i64) as usize;
         Ok(text.char_of_byte(ByteOffset(byte)).map_or(1, |c| c.0 as i64 + 1))
     }
-    /// BUF_CHARPOS_TO_BYTEPOS for a 1-based character.
+    /// `BUF_CHARPOS_TO_BYTEPOS` for a 1-based character.
     pub(super) fn ts_byte(&self, buffer: Value, pos: i64) -> R<i64> {
         let text = self.ts_text(buffer)?;
         let pos = (pos - 1).clamp(0, text.len_chars() as i64) as usize;
@@ -85,7 +85,7 @@ impl Leaf<'_> {
         let eb = if b == e { bb } else { text.byte_of_char(CharOffset(usize::try_from(e - 1).unwrap_or(0))).map_or(1, |x| to_pos(x.0)) };
         Ok((bb, eb))
     }
-    /// treesit_check_position: POS, an integer or marker, within BUFFER's
+    /// `treesit_check_position`: POS, an integer or marker, within BUFFER's
     /// accessible region.
     pub(super) fn ts_position(&mut self, pos: Value, buffer: Value) -> R<i64> {
         let n = self.ts_position_arg(pos)?;
@@ -94,7 +94,7 @@ impl Leaf<'_> {
         if n < begv || n > zv { return Err(Fault::Range1(pos)); }
         Ok(n)
     }
-    /// treesit_check_buffer_size.
+    /// `treesit_check_buffer_size`.
     pub(super) fn ts_check_size(&mut self, buffer: Value) -> R<()> {
         let bytes = self.ts_buffer_text(buffer).map_or(0, |t| t.len_bytes());
         if bytes > u32::MAX as usize {

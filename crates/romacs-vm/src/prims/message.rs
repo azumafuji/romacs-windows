@@ -58,7 +58,7 @@ fn installed(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
 }
 
 /// print.c strout into the echo area: TEXT is logged as part of a line,
-/// continuing the one printing left when EXTENDED (message_buf_print);
+/// continuing the one printing left when EXTENDED (`message_buf_print`);
 /// then RESULT.
 pub(super) fn log_printed(cx: &mut Leaf<'_>, text: Value, extended: bool, result: Value) -> Next {
     if !logging(cx)? { return Ok(Step::Done(result)); }
@@ -82,7 +82,7 @@ fn message_log_append(cx, text: Value, part: Value, limit: Value) {
 
 fn value(_: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next { Ok(Step::Done(saved[0])) }
 
-/// message_dolog logs nothing while `message-log-max' is nil.
+/// `message_dolog` logs nothing while `message-log-max` is nil.
 fn logging(cx: &mut Leaf<'_>) -> std::result::Result<bool, Fault> {
     let limit = cx.intern("message-log-max");
     Ok(cx.variable_value(limit)?.unwrap_or(Value::NIL) != Value::NIL)

@@ -65,7 +65,7 @@ fn an_ambiguous_time_is_either_of_its_instants() {
 
 /// A TZ that names a DST zone but gives no rule changes as the United
 /// States has since 2007 (POSIX leaves the rule to the implementation;
-/// glibc borrows the `posixrules' file's).
+/// glibc borrows the `posixrules` file's).
 #[test]
 fn a_rule_less_tz_follows_the_us_rule() {
     let source = r#"(let ((ok t))

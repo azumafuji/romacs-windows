@@ -47,7 +47,7 @@ fn order_bits(order: Option<Ordering>) -> u8 {
     }
 }
 
-/// GNU coerce_marker's failure; data.c arithcompare meets it for either
+/// GNU `coerce_marker`'s failure; data.c arithcompare meets it for either
 /// operand before it type-checks the first.
 fn unset_marker(cx: &Leaf<'_>, v: Value) -> std::result::Result<(), Fault> {
     match cx.marker_position(v) {
@@ -189,7 +189,7 @@ fn neq(cx, num1: Value, num2: Value) {
     Ok(if arithcompare(cx, num1, num2)? & EQ != 0 { Value::NIL } else { Value::TRUE })
 }}
 
-/// CHECK_INTEGER_COERCE_MARKER.
+/// `CHECK_INTEGER_COERCE_MARKER`.
 fn integer_or_marker<'a>(cx: &'a Leaf<'_>, v: Value) -> std::result::Result<IntRef<'a>, Fault> {
     match number(cx, v) {
         Ok(NumRef::Fix(n)) => Ok(IntRef::Fix(n)),

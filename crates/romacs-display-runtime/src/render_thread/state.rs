@@ -116,7 +116,7 @@ pub(super) struct RenderApp {
     pub(super) key_repeats: super::key_repeat::KeyRepeats,
     /// The frame counters' diagnostic lines (`frame_stats.rs`).
     pub(super) stats_lines: super::frame_stats::StatsLines,
-    /// The evaluator's busy indicator (busy_toast.rs).
+    /// The evaluator's busy indicator (`busy_toast.rs`).
     pub(super) busy_toast: super::busy_toast::BusyToast,
     pub(super) requested_visual_config: VisualConfig,
 

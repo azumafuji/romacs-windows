@@ -1,8 +1,8 @@
-//! call-interactively's reading codes `s', `D', `f', `F' and `G' against
+//! call-interactively's reading codes `s`, `D`, `f`, `F` and `G` against
 //! pinned GNU (callint.c:509-525, 681): the prompt after format-message,
 //! the arguments read-string and read-file-name receive, and
 //! command-history, and a prompt sliced from the spec's bytes as
-//! make_string makes it, unibyte unless they form multibyte text.
+//! `make_string` makes it, unibyte unless they form multibyte text.
 use romacs_vm::Vm;
 
 /// One expression per line. Each replaces the readers to log their calls.

@@ -1,8 +1,8 @@
-//! VM2-BYTECOMP1: under the loadup bootstrap, `byte-compile' of a function
-//! value (Romacs code, compiled when defined) returns it, and a `(lambda ...)'
+//! VM2-BYTECOMP1: under the loadup bootstrap, `byte-compile` of a function
+//! value (Romacs code, compiled when defined) returns it, and a `(lambda ...)`
 //! list is evaluated as GNU compiles it. The advice is in place before
 //! bytecomp.el loads, so its own load-time calls see it. cc-defs.el's
-//! `(if (byte-code-function-p f) f (byte-compile f))' is the consumer.
+//! `(if (byte-code-function-p f) f (byte-compile f))` is the consumer.
 use romacs_vm::{Local, Vm};
 #[path = "support/gnu_ert_vm.rs"]
 mod gnu_ert_vm;
@@ -31,7 +31,7 @@ fn byte_compile_returns_an_already_compiled_function() {
     }
 }
 
-/// A `(lambda ...)' list whose body bytecomp's front end refuses gives
+/// A `(lambda ...)` list whose body bytecomp's front end refuses gives
 /// GNU's diagnostic string and no function, as an argument (lexical) or as
 /// a symbol's definition (dynamic, left unchanged). Pinned GNU 32.0.50
 /// answers outside any file.
@@ -65,10 +65,10 @@ fn byte_compile_of_a_lambda_list_expands_its_macros_once() {
     }
 }
 
-/// cc-fonts.el's matchers: a lambda list's `eval-when-compile' runs once,
+/// cc-fonts.el's matchers: a lambda list's `eval-when-compile` runs once,
 /// at compilation, and its value is the constant (bytecomp's handler, GNU
 /// byte code there, evaluated here: VM2-BYTECODE1), with no compile log;
-/// bytecomp's own `inline', an alias of `progn', is that special form.
+/// bytecomp's own `inline`, an alias of `progn`, is that special form.
 /// Pinned GNU 32.0.50 answers.
 #[test]
 fn byte_compile_of_a_lambda_list_evaluates_eval_when_compile_once() {

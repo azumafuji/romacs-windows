@@ -1,4 +1,4 @@
-//! The current syntax table, read live for one engine call, as GNU's SYNTAX()
+//! The current syntax table, read live for one engine call, as GNU's `SYNTAX()`
 //! reads it; the borrow of the VM keeps it unchanged for that call.
 use super::*;
 use crate::char_table::CharTable;
@@ -165,7 +165,7 @@ impl SyntaxSource {
     }
 }
 
-/// A string or buffer whose `syntax-table' properties a search reads, and
+/// A string or buffer whose `syntax-table` properties a search reads, and
 /// the offset in it of the engine's first byte.
 #[derive(Clone, Copy)]
 struct PropertySubject {
@@ -182,8 +182,8 @@ pub(crate) struct VmSyntax<'a> {
     // CELL(Plain)
     ascii: [std::cell::Cell<Option<SyntaxClass>>; 128],
     /// The current buffer's category table (else the standard one), which
-    /// `\\cX' tests, as CHAR_HAS_CATEGORY reads `BVAR (current_buffer,
-    /// category_table)'.
+    /// `\\cX` tests, as `CHAR_HAS_CATEGORY` reads `BVAR (current_buffer,
+    /// category_table)`.
     // CELL(Passing): The category table's reader, borrowing the VM for one search, made at
     // its first `\\cX' test.
     categories: std::cell::OnceCell<Option<crate::char_table::TableReader<'a>>>,
@@ -252,7 +252,7 @@ impl<'a> VmSyntax<'a> {
     fn read_class(&self, code: u32) -> SyntaxClass {
         self.table.get(code).map_or(SyntaxClass::Whitespace, |entry| self.vm.syntax_entry_class(entry))
     }
-    /// The class a `syntax-table' property gives CODE at POS, if any.
+    /// The class a `syntax-table` property gives CODE at POS, if any.
     #[inline]
     fn property_class(&self, code: u32, pos: usize) -> Option<SyntaxClass> {
         let (base, reader) = self.reader.as_ref()?;
@@ -462,7 +462,7 @@ impl Vm {
         let entry = self.char_table_get(table, code as usize).ok()?;
         Some(self.syntax_entry_class(entry))
     }
-    /// Whether OBJECT, a search subject, has any `syntax-table' property.
+    /// Whether OBJECT, a search subject, has any `syntax-table` property.
     fn has_syntax_properties(&self, object: Value) -> bool {
         let sk = crate::store_val::store_key(crate::properties::Key::SYNTAX_TABLE);
         match self.object_if(object) {

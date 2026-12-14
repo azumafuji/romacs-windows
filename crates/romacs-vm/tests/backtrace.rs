@@ -140,10 +140,10 @@ fn t2_primitive_origin_and_callback_are_real_frames() {
 }
 
 /// A leaf runs with no activation, and has one the moment it fails: what a
-/// signal hook sees is GNU's frame, through a compiled call, `funcall' and
-/// `apply', whose own frame is recorded then too: the site remembers its
+/// signal hook sees is GNU's frame, through a compiled call, `funcall` and
+/// `apply`, whose own frame is recorded then too: the site remembers its
 /// leaf from a first call, so the next runs with no activation. Its spread has two
-/// elements: GNU writes a one-element spread over `apply''s own arguments.
+/// elements: GNU writes a one-element spread over `apply`'s own arguments.
 #[test]
 fn a_failing_leaf_shows_its_frame() {
     compare(
@@ -173,7 +173,7 @@ fn a_failing_leaf_shows_its_frame() {
 }
 
 /// A primitive that reads the stack sees its own frame, and a reader's
-/// callback sees `read'.
+/// callback sees `read`.
 #[test]
 fn stack_readers_and_reader_callbacks_keep_their_frames() {
     compare(

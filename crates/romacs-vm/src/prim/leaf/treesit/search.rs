@@ -24,8 +24,8 @@ impl Leaf<'_> {
             _ => unreachable!("a walk task"),
         })
     }
-    /// treesit_traverse_get_predicate: THING's definition for LANGUAGE in
-    /// `treesit-thing-settings', or nil.
+    /// `treesit_traverse_get_predicate`: THING's definition for LANGUAGE in
+    /// `treesit-thing-settings`, or nil.
     fn ts_thing_definition(&mut self, thing: Value, language: Value) -> R<Value> {
         let settings = self.variable_or_nil("treesit-thing-settings")?;
         let Some(entry) = self.ts_assq(language, settings)? else { return Ok(Value::NIL) };
@@ -41,7 +41,7 @@ impl Leaf<'_> {
     fn ts_function_pred(&mut self, pred: Value) -> R<bool> {
         Ok(crate::prim::prims::vars::function_p(self, pred)? && !self.ts_thing_symbol(pred)?)
     }
-    /// treesit_traverse_validate_predicate: the condition and data of what
+    /// `treesit_traverse_validate_predicate`: the condition and data of what
     /// is wrong with PRED, if anything.
     fn ts_validate(&mut self, pred: Value, language: Value, level: usize) -> R<Option<(&'static str, Value)>> {
         let invalid = |cx: &mut Self, message: &str, pred: Option<Value>| {
@@ -90,7 +90,7 @@ impl Leaf<'_> {
         }
         Ok(invalid(self, "Invalid predicate, see `treesit-thing-settings' for valid forms of predicate", Some(pred)))
     }
-    /// A node type against the regexp PATTERN (fast_c_string_match).
+    /// A node type against the regexp PATTERN (`fast_c_string_match`).
     fn ts_type_match(&mut self, pattern: Value, node: native::Node) -> R<bool> {
         let Some(kind) = node.kind() else { return Ok(false) };
         if let Ok(view) = self.string_view(pattern)
@@ -100,7 +100,7 @@ impl Leaf<'_> {
         }
         self.vm.bytes_search(pattern, kind, !kind.is_ascii(), None)
     }
-    /// treesit_traverse_match_predicate on NODE, its function predicates
+    /// `treesit_traverse_match_predicate` on NODE, its function predicates
     /// answered by RESULTS in call order from USED on.
     fn ts_thing_match(&mut self, pred: Value, node: native::Node, parser: Value, named: bool, results: &[bool], used: &mut usize) -> R<Thing> {
         if named && !node.is_named() { return Ok(Thing::No); }
@@ -153,7 +153,7 @@ impl Leaf<'_> {
         }
     }
     /// Validate PREDICATE for NODE's language at recursion LEVEL: Ok(false)
-    /// when a missing thing makes the primitive return nil (MISSING_OK).
+    /// when a missing thing makes the primitive return nil (`MISSING_OK`).
     fn ts_walk_validate_at(&mut self, node: Value, predicate: Value, missing_ok: bool, level: usize) -> R<bool> {
         let parser = self.ts_node(node)?.parser;
         let language = self.ts_parser(parser)?.language;
@@ -359,7 +359,7 @@ impl Leaf<'_> {
             _ => unreachable!("a subtree walk"),
         })
     }
-    /// treesit_search_dfs, iterative: each level is entered (its node
+    /// `treesit_search_dfs`, iterative: each level is entered (its node
     /// matched, then its first child) or iterating its children.
     fn ts_subtree_run(&mut self, task: Value, forward: bool, named: bool) -> R<Next> {
         loop {
@@ -397,7 +397,7 @@ impl Leaf<'_> {
         if let Some(phase) = phase { *current = phase; }
         *current
     }
-    /// treesit_search_forward: leaves first, then upwards.
+    /// `treesit_search_forward`: leaves first, then upwards.
     fn ts_forward_run(&mut self, task: Value, forward: bool, named: bool) -> R<Next> {
         loop {
             match self.ts_forward_phase(task, None) {
@@ -431,7 +431,7 @@ impl Leaf<'_> {
         if let ts::WalkKind::Sparse { processing, .. } = &mut self.ts_walk(task).kind { *processing = on; }
     }
     /// Add the matched VALUE as a child of the current level's parent, and
-    /// make it the parent of the levels below (treesit_build_sparse_tree).
+    /// make it the parent of the levels below (`treesit_build_sparse_tree`).
     fn ts_sparse_link(&mut self, task: Value, value: Value) {
         self.ts_set_processing(task, false);
         let depth = self.ts_sparse_stack(task).len();
@@ -479,7 +479,7 @@ impl Leaf<'_> {
         let list = self.list(&reversed);
         let _ = self.setcdr(cell, list);
     }
-    /// treesit_build_sparse_tree, iterative.
+    /// `treesit_build_sparse_tree`, iterative.
     fn ts_sparse_run(&mut self, task: Value) -> R<Next> {
         loop {
             let Some(&top) = self.ts_sparse_stack(task).last() else {

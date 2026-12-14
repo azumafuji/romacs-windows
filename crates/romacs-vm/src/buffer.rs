@@ -25,7 +25,7 @@ pub(crate) struct Referrers {
     /// Every window.
     pub(crate) windows: Vec<usize>,
     /// Each buffer's markers and overlays, by the buffer's index: GNU's
-    /// BUF_MARKERS and overlay tree.
+    /// `BUF_MARKERS` and overlay tree.
     chains: HashMap<usize, Chain>,
 }
 /// One buffer's markers and overlays. A member may since have moved to
@@ -95,7 +95,7 @@ pub(crate) fn detached_marker(bias: romacs_store::Bias) -> Object {
 }
 
 impl Vm {
-    /// ENCODE_FILE under a UTF-8 `file-name-coding-system': the host bytes
+    /// `ENCODE_FILE` under a UTF-8 `file-name-coding-system`: the host bytes
     /// of the file name VALUE (a raw-byte character as its byte), or None
     /// for another object.
     pub(crate) fn file_name_bytes(&self, value: Value) -> Option<Vec<u8>> {
@@ -229,7 +229,7 @@ impl Vm {
         let state = self.buffer_state_if(value)?;
         (state.live && state.name_slot == Some(slot)).then_some(value)
     }
-    /// Fget_buffer_create: the live buffer named NAME, else a new empty
+    /// `Fget_buffer_create`: the live buffer named NAME, else a new empty
     /// one so named, and whether it is new; the name is looked up once.
     pub(crate) fn get_or_make_buffer(&mut self, name: String) -> Result<(Value, bool)> {
         if name.is_empty() { return Err("empty buffer name".into()); }
@@ -282,7 +282,7 @@ impl Vm {
         self.buffer_state_mut(value)?.order_node = Some(node);
         Ok(value)
     }
-    /// GNU's Vbuffer_alist order (buffer_order.rs), copied out for a reader
+    /// GNU's `Vbuffer_alist` order (`buffer_order.rs`), copied out for a reader
     /// that walks it whole.
     pub(crate) fn buffer_order(&self) -> Vec<Value> {
         self.buffer_order.iter().collect()
@@ -292,10 +292,10 @@ impl Vm {
     pub(crate) fn scratch_unmade(&self) -> bool {
         !self.names.contains_key("#:vm2-buffer:*scratch*")
     }
-    /// Frename_buffer's renaming: BUFFER (live) is now NAME, keeping its
+    /// `Frename_buffer`'s renaming: BUFFER (live) is now NAME, keeping its
     /// place in the buffer list.
     /// BUFFER takes NAME; STRING, unless nil, is the string `buffer-name`
-    /// then gives (`buffer_name_of`), as Frename_buffer keeps its own.
+    /// then gives (`buffer_name_of`), as `Frename_buffer` keeps its own.
     pub(crate) fn rename_buffer_model(&mut self, buffer: Value, name: &str, string: Value) -> Result<()> {
         let old = self.buffer_state(buffer)?.name.clone().ok_or("buffer has no name")?;
         let old_slot = self.buffer_name_slot_made(&old);
@@ -321,9 +321,9 @@ impl Vm {
     pub(crate) fn order_node(&self, buffer: Value) -> Option<u32> {
         self.buffer_state_if(buffer)?.order_node
     }
-    /// buffer.c other_buffer_safely, the last defence of Fkill_buffer once
-    /// `replace-buffer-in-windows' and `other-buffer' (`kill-buffer''s
-    /// phases, prims/buffer_lifecycle.rs) have had their say: the first buffer in
+    /// buffer.c `other_buffer_safely`, the last defence of `Fkill_buffer` once
+    /// `replace-buffer-in-windows` and `other-buffer` (`kill-buffer`'s
+    /// phases, `prims/buffer_lifecycle.rs`) have had their say: the first buffer in
     /// list order other than BUFFER that is live, not hidden and not the
     /// minibuffer's, a text buffer when a window will SHOW it, else a new
     /// *scratch*.
@@ -378,7 +378,7 @@ impl Vm {
     }
     /// The slots of the variables the buffer at object INDEX holds a local
     /// value of, in slot order: the always local
-    /// `enable-multibyte-characters', its Lisp locals and the per-buffer
+    /// `enable-multibyte-characters`, its Lisp locals and the per-buffer
     /// built-ins it set. What it holds, not a lookup per built-in: one pass
     /// over its stored per-buffer values into one vector, and a name lookup
     /// and a sort for each of the K it holds.

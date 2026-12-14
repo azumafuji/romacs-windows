@@ -16,11 +16,11 @@ impl Leaf<'_> {
 }
 
 impl Leaf<'_> {
-    /// `romacs-startup-progress': STAGE (a symbol or string), LABEL and, of
+    /// `romacs-startup-progress`: STAGE (a symbol or string), LABEL and, of
     /// STATE, its counts (:done of :of) and whether it failed (:status
-    /// `failed') told to the display, for its launch screen; and STAGE's
+    /// `failed`) told to the display, for its launch screen; and STAGE's
     /// latest state, (STAGE :label LABEL . STATE) with STAGE as a symbol,
-    /// kept in `romacs-progress-state' in place of its earlier one.  t when
+    /// kept in `romacs-progress-state` in place of its earlier one.  t when
     /// the launch screen showed it.
     pub(crate) fn startup_progress(&mut self, stage: Value, label: Value, state: Value) -> Out {
         let text = |leaf: &mut Self, v: Value| if leaf.kind(v) == Kind::Symbol { leaf.symbol_name(v) } else { leaf.string_text(v) };
@@ -59,7 +59,7 @@ impl Leaf<'_> {
 }
 
 impl Leaf<'_> {
-    /// `romacs--debug-lose-device': t when the open display took the request.
+    /// `romacs--debug-lose-device`: t when the open display took the request.
     pub(crate) fn debug_lose_device(&mut self) -> Out {
         let lost = self.vm.with_window_system_host(|host| host.lose_device()).unwrap_or(false);
         Ok(if lost { Value::TRUE } else { Value::NIL })

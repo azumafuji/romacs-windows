@@ -101,7 +101,7 @@ pub(crate) enum DemandReason {
     Expose,
     /// A tick the coordinator did not ask for: the platform invalidated the
     /// surface (expose, resize, first map) or a runtime recovery path called
-    /// request_redraw on the window directly. Distinct from Expose, which
+    /// `request_redraw` on the window directly. Distinct from Expose, which
     /// attributes the coordinator's own re-queue of work a present failed to
     /// deliver.
     PlatformRedraw,
@@ -302,7 +302,7 @@ fn next_max_rate_phase(anchor: EventTime, now: EventTime, period: Duration) -> E
 struct ScheduledDemand {
     at: EventTime,
     invalidation: Invalidation,
-    /// MaxRate period for phase-anchored rescheduling; None for At().
+    /// `MaxRate` period for phase-anchored rescheduling; None for `At()`.
     period: Option<Duration>,
 }
 
@@ -344,11 +344,11 @@ struct WindowSched {
     occluded: bool,
     /// One outstanding platform redraw request (coalescing token).
     request_pending: bool,
-    /// Demand consumed by the next begin_frame.
+    /// Demand consumed by the next `begin_frame`.
     due: DueDemand,
     /// Future deadline demands, at most one per reason.
     scheduled: EnumMap<DemandReason, Option<ScheduledDemand>>,
-    /// Phase anchors for MaxRate reasons: next allowed fire time.
+    /// Phase anchors for `MaxRate` reasons: next allowed fire time.
     anchors: EnumMap<DemandReason, Option<MaxRateAnchor>>,
     /// When the next scene may draw ahead of the platform's pacing.
     next_scene_at: Option<EventTime>,
@@ -513,7 +513,7 @@ impl FrameCoordinator {
     /// May a scene that just arrived draw at once, ahead of the platform's
     /// pacing? A key's scene does, on a surface whose newest image replaces
     /// a queued one: it is what the user waits for, and drawing it builds no
-    /// queue. Any other one a period does (`scene_drawn'): the evaluator
+    /// queue. Any other one a period does (`scene_drawn`): the evaluator
     /// paints when its last paint has drawn, so this is what holds a stream
     /// of scenes (streaming output, a timer's) to the display's rate. On FIFO
     /// a key's scene takes the slot too, since a second present inside the

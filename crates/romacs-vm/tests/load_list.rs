@@ -1,5 +1,5 @@
 //! current-load-list while a file loads, against pinned GNU (lread.c
-//! loadhist_initialize): it starts as (FILE) and the file stays its last
+//! `loadhist_initialize`): it starts as (FILE) and the file stays its last
 //! element, which macroexp-file-name reads.
 use romacs_vm::Vm;
 

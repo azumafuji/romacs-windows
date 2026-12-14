@@ -1,8 +1,8 @@
 //! The C primitives GNU's minibuffer completion calls, against pinned GNU in
 //! batch: the same forms must print the same. `completion--flex-cost-gotoh`
 //! (minibuf.c) scores the `flex` style, case-sensitively and with
-//! `completion-ignore-case'; `read-file-name' asks
-//! `next-read-file-uses-dialog-p' (fileio.c) first.
+//! `completion-ignore-case`; `read-file-name` asks
+//! `next-read-file-uses-dialog-p` (fileio.c) first.
 use romacs_vm::Vm;
 
 const CASES: &[&str] = &[

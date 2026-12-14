@@ -1,7 +1,7 @@
 //! GNU image.c for Lisp over the image cache (graphics.rs): image specs as
-//! `parse_image_spec' and each type's `*_image_p' validate them, their
+//! `parse_image_spec` and each type's `*_image_p` validate them, their
 //! loading through the display host, and the primitives' bodies
-//! (`prims/graphics.rs').
+//! (`prims/graphics.rs`).
 use super::*;
 use crate::graphics::{Dependency, ImageEntry, ImageFacts, ImageKey, ImageQuery, ImageSource, KeyValue};
 use romacs_display_protocol::{
@@ -9,7 +9,7 @@ use romacs_display_protocol::{
     ImageNativeExtent, ImageRealization, ImageRotation, ImageSizeLimit, ImageSizeSpec,
 };
 
-/// GNU `enum image_value_type'.
+/// GNU `enum image_value_type`.
 #[derive(Clone, Copy)]
 enum Check {
     Any,
@@ -23,7 +23,7 @@ enum Check {
     Integer,
 }
 
-/// The keywords common to every raster loader (png_format and its kin).
+/// The keywords common to every raster loader (`png_format` and its kin).
 const COMMON: [(&str, Check, bool); 8] = [
     (":type", Check::Symbol, true), (":file", Check::String, false),
     (":ascent", Check::Ascent, false), (":margin", Check::NonNegativeIntegerOrPair, false),
@@ -31,8 +31,8 @@ const COMMON: [(&str, Check, bool); 8] = [
     (":background", Check::StringOrNil, false),
 ];
 
-/// TYPE's keywords beyond `COMMON' (image.c's `*_format' tables), and
-/// whether its `:data' is checked as a string there.
+/// TYPE's keywords beyond `COMMON` (image.c's `*_format` tables), and
+/// whether its `:data` is checked as a string there.
 fn keywords(kind: &str) -> Option<&'static [(&'static str, Check, bool)]> {
     Some(match kind {
         "png" => &[(":conversion", Check::Any, false)],
@@ -51,7 +51,7 @@ fn keywords(kind: &str) -> Option<&'static [(&'static str, Check, bool)]> {
     })
 }
 
-/// The types the display host decodes: `image-types'.
+/// The types the display host decodes: `image-types`.
 pub(crate) const IMAGE_TYPES: [&str; 9] = ["svg", "webp", "png", "gif", "tiff", "jpeg", "xpm", "xbm", "pbm"];
 
 /// A valid spec's keywords and values, by name.
@@ -67,7 +67,7 @@ impl Spec {
 }
 
 /// What a spec's look depends on besides its plist: the frame's and its
-/// default face's (GNU's `lookup_image' arguments).
+/// default face's (GNU's `lookup_image` arguments).
 #[derive(Clone)]
 pub(crate) struct ImageEnv {
     /// The frame's stable id: a frame object moves in a collection.
@@ -80,8 +80,8 @@ pub(crate) struct ImageEnv {
     pub font_family: String,
     /// The display's device scale: a decode's raster pixels per logical one.
     pub device_scale: f32,
-    /// The default face's font's ascent and descent (FONT_BASE,
-    /// FONT_DESCENT), for `:ascent center'.
+    /// The default face's font's ascent and descent (`FONT_BASE`,
+    /// `FONT_DESCENT`), for `:ascent center`.
     pub font_ascent: i64,
     pub font_descent: i64,
     pub column: u32,
@@ -90,9 +90,9 @@ pub(crate) struct ImageEnv {
 }
 
 impl Leaf<'_> {
-    /// GNU `valid_image_p': SPEC is `(image . PLIST)' whose `:type' names a
+    /// GNU `valid_image_p`: SPEC is `(image . PLIST)` whose `:type` names a
     /// type this display decodes and whose plist that type's
-    /// `parse_image_spec' and `*_image_p' accept.
+    /// `parse_image_spec` and `*_image_p` accept.
     pub(crate) fn image_spec(&mut self, spec: Value) -> std::result::Result<Option<Spec>, Fault> {
         let Some((head, plist)) = self.pair(spec) else { return Ok(None) };
         if head != self.intern("image") { return Ok(None) }
@@ -155,9 +155,9 @@ impl Leaf<'_> {
         self.vm.names.get(name).map_or(Value::UNBOUND, |&slot| Value::reference(slot + 1, 7))
     }
 
-    /// Each type's `*_image_p' beyond its keywords: exactly one of `:file'
-    /// and `:data', XBM's raw `:data' forms of their dimensions, XPM's
-    /// `:color-symbols' an alist of strings.
+    /// Each type's `*_image_p` beyond its keywords: exactly one of `:file`
+    /// and `:data`, XBM's raw `:data` forms of their dimensions, XPM's
+    /// `:color-symbols` an alist of strings.
     fn image_source_ok(&mut self, spec: &Spec) -> std::result::Result<bool, Fault> {
         let (file, data) = (spec.get(":file"), spec.get(":data"));
         if spec.kind != "xbm" {
@@ -201,7 +201,7 @@ impl Leaf<'_> {
         match self.vm.object_if(v) { Some(crate::data::Object::BoolVector(b)) => Some(b.len as i64), _ => None }
     }
 
-    /// The environment GNU's `lookup_image' sees for FRAME (nil, the
+    /// The environment GNU's `lookup_image` sees for FRAME (nil, the
     /// selected frame): a window-system frame, else GNU's error.
     pub(crate) fn image_env(&mut self, frame: Value) -> std::result::Result<ImageEnv, Fault> {
         if !self.vm.window_system_open() { return Err(Fault::Error("Window system frame should be used".into())) }
@@ -264,7 +264,7 @@ impl Leaf<'_> {
         }
     }
 
-    /// GNU `image_compute_scale', and whether `image-scaling-factor' `auto'
+    /// GNU `image_compute_scale`, and whether `image-scaling-factor` `auto`
     /// gave it.
     fn image_scale(&mut self, spec: &Spec, env: &ImageEnv) -> std::result::Result<(f64, bool), Fault> {
         let value = spec.get(":scale").unwrap_or(Value::NIL);
@@ -311,8 +311,8 @@ impl Leaf<'_> {
         KeyValue::Object(v.0)
     }
 
-    /// SPEC's cache key under ENV and SCALE (GNU's `filter_image_spec' and
-    /// `search_image_cache').
+    /// SPEC's cache key under ENV and SCALE (GNU's `filter_image_spec` and
+    /// `search_image_cache`).
     fn image_key(&self, spec: &Spec, env: &ImageEnv, scale: f64) -> ImageKey {
         let plist = spec.values.iter()
             .filter(|(k, _)| ![":animate-buffer", ":animate-tardiness", ":animate-position"].contains(&k.as_str()))
@@ -321,10 +321,10 @@ impl Leaf<'_> {
                    font_size: env.font_size, font_family: env.font_family.clone() }
     }
 
-    /// GNU `lookup_image': SPEC's cached image on ENV's frame, loaded
+    /// GNU `lookup_image`: SPEC's cached image on ENV's frame, loaded
     /// through the display host when not cached.  A load that fails is
-    /// cached as GNU's placeholder, `:width' x `:height' or 30 x 30.
-    /// The loader's message when this lookup failed, for `image_error''s log.
+    /// cached as GNU's placeholder, `:width` x `:height` or 30 x 30.
+    /// The loader's message when this lookup failed, for `image_error`'s log.
     /// A Lisp query's lookup: a pending decode is waited for (C-g quits
     /// the wait), so its facts are final.
     pub(crate) fn image_lookup(&mut self, spec: &Spec, env: &ImageEnv)
@@ -389,8 +389,8 @@ impl Leaf<'_> {
         Ok((key, entry, error))
     }
 
-    /// A GIF's extension blocks before its `:index' frame, last first, as
-    /// GNU's gif_load lists them for `image-metadata''s `extension-data':
+    /// A GIF's extension blocks before its `:index` frame, last first, as
+    /// GNU's `gif_load` lists them for `image-metadata`'s `extension-data`:
     /// each block's first sub-block under its label, the rest under 0.
     fn gif_extension(&mut self, spec: &Spec) -> std::result::Result<Vec<(u8, Vec<u8>)>, Fault> {
         let bytes = if let Some(file) = spec.get(":file") {
@@ -403,14 +403,14 @@ impl Leaf<'_> {
         Ok(gif_frame_extensions(&bytes, index))
     }
 
-    /// GNU produce_image_glyph's glyph for SPEC on the selected frame,
-    /// SLICE (a `(slice X Y WIDTH HEIGHT)' spec's plist tail, else nil)
-    /// showing part of it: its slot, ascent and descent (image_ascent),
+    /// GNU `produce_image_glyph`'s glyph for SPEC on the selected frame,
+    /// SLICE (a `(slice X Y WIDTH HEIGHT)` spec's plist tail, else nil)
+    /// showing part of it: its slot, ascent and descent (`image_ascent`),
     /// and where the slice's pixels sit in it.  None for an empty slice.
     /// A load that fails is its placeholder's size and no image (0).
     /// FACE, when given, is the face the glyph shows in where the buffer's
-    /// `face-remapping-alist' remaps it (lookup_image's face): its font
-    /// sizes `em', `ch' and `cw', and its colours an image's.
+    /// `face-remapping-alist` remaps it (`lookup_image`'s face): its font
+    /// sizes `em`, `ch` and `cw`, and its colours an image's.
     pub(crate) fn image_glyph(&mut self, spec: &Spec, slice: Value, face: Option<&romacs_layout_input::Face>) -> std::result::Result<Option<romacs_layout_input::InlineImage>, Fault> {
         let mut env = self.image_env(Value::NIL)?;
         if let Some(face) = face { self.image_env_face(&mut env, face); }
@@ -480,7 +480,7 @@ impl Leaf<'_> {
         self.vm.images.id(key).unwrap_or(0)
     }
 
-    /// `:margin' plus `:relief''s magnitude on each side (lookup_image).
+    /// `:margin` plus `:relief`'s magnitude on each side (`lookup_image`).
     fn image_margins(&self, spec: &Spec) -> (u32, u32) {
         let (mut h, mut v) = match spec.get(":margin") {
             Some(m) if m.integer_value().is_some() => { let n = m.integer_value().unwrap() as u32; (n, n) }
@@ -538,8 +538,8 @@ impl Leaf<'_> {
         Ok(Ok((query, file)))
     }
 
-    /// `:mask' and `:heuristic-mask' as the loaders read them (image.c
-    /// postprocess_image): absent keeps the image's own transparency.
+    /// `:mask` and `:heuristic-mask` as the loaders read them (image.c
+    /// `postprocess_image`): absent keeps the image's own transparency.
     fn image_mask_policy(&mut self, spec: &Spec) -> ImageMaskPolicy {
         let heuristic = self.intern("heuristic");
         let corners = |cx: &mut Self, color: Option<Value>| match color.and_then(|c| cx.vm.str_view(c))
@@ -562,9 +562,9 @@ impl Leaf<'_> {
         }
     }
 
-    /// GNU `image_find_image_fd': an absolute FILE as it is, a relative one
-    /// in `data-directory''s images/, then `x-bitmap-file-path'.
-    /// `romacs-image-header-size': FILE found as an image spec's `:file'
+    /// GNU `image_find_image_fd`: an absolute FILE as it is, a relative one
+    /// in `data-directory`'s images/, then `x-bitmap-file-path`.
+    /// `romacs-image-header-size`: FILE found as an image spec's `:file`
     /// is, and its size from the display host's header probe.
     pub(crate) fn image_header_size(&mut self, file: Value) -> std::result::Result<Value, Fault> {
         let name = match self.vm.str_view(file) {
@@ -604,7 +604,7 @@ impl Leaf<'_> {
         Ok(dirs.iter().map(|d| expand(d)).find(|p| crate::host::probe(crate::host::Probe::IsFile, p)).map(|p| p.to_string_lossy().into_owned()))
     }
 
-    /// XBM raw `:data' (a packed-bit string, a bool-vector, or a vector of
+    /// XBM raw `:data` (a packed-bit string, a bool-vector, or a vector of
     /// rows) as an in-memory XBM file the host's XBM loader reads.
     fn xbm_bits_file(&mut self, spec: &Spec, data: Value) -> std::result::Result<Vec<u8>, Fault> {
         let dim = |key: &str| spec.get(key).and_then(|v| v.integer_value()).unwrap_or(0) as usize;
@@ -661,7 +661,7 @@ fn placeholder_sized(width: u32, height: u32) -> ImageFacts {
     ImageFacts { id: 0, width, height, mask: false, metadata: ImageEmbeddedMetadata::EMPTY, background: None, pending: false }
 }
 
-/// `placeholder' from KEY's copy of the spec.
+/// `placeholder` from KEY's copy of the spec.
 fn placeholder_of_key(key: &ImageKey) -> ImageFacts {
     let dim = |name: &str| key.plist.iter().find(|(k, _)| k == name)
         .and_then(|(_, v)| match v { KeyValue::Integer(n) if *n >= 0 => Some(*n as u32), _ => None }).unwrap_or(30);
@@ -689,7 +689,7 @@ impl crate::Vm {
 
     /// Apply the decodes the display host finished since the last call:
     /// their entries' final facts, or GNU's placeholder; the windows are
-    /// laid out again when one shows differently (`reshown').  The loaders' messages, for *Messages*, and
+    /// laid out again when one shows differently (`reshown`).  The loaders' messages, for *Messages*, and
     /// whether any finished (the frame on screen shows them).
     pub fn image_completions(&mut self) -> (Vec<String>, bool) {
         let Some(finished) = self.with_window_system_host(|host| host.finished_decodes()) else { return (vec![], false) };
@@ -707,8 +707,8 @@ impl crate::Vm {
         (messages, true)
     }
 
-    /// `image_completions', each loader's error logged to *Messages*
-    /// unshown (GNU's image_error); whether any decode finished, so the
+    /// `image_completions`, each loader's error logged to *Messages*
+    /// unshown (GNU's `image_error`); whether any decode finished, so the
     /// frame on screen goes again.
     pub fn land_images(&mut self) -> crate::Result<bool> {
         let (messages, landed) = self.image_completions();

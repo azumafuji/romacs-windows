@@ -219,8 +219,8 @@ fn recent_keys_record_events_and_their_commands() {
     assert_eq!(text(&mut vm, "(list (length (recent-keys)) (length (recent-keys t)) (aref (recent-keys t) 0))"), "(150 300 98)");
 }
 
-/// keyboard.c Flossage_size against pinned GNU (`emacs -Q --batch`): the
-/// limit, its bounds as `user-error's, and a smaller limit dropping the
+/// keyboard.c `Flossage_size` against pinned GNU (`emacs -Q --batch`): the
+/// limit, its bounds as `user-error`'s, and a smaller limit dropping the
 /// oldest keys. help.el calls it at load, which completing M-x reaches.
 #[test]
 fn lossage_size_reads_and_sets_the_recent_keys_limit_as_gnu() {
@@ -237,9 +237,9 @@ fn lossage_size_reads_and_sets_the_recent_keys_limit_as_gnu() {
     assert_eq!(text(&mut vm, "(list (lossage-size 120) (lossage-size) (length (recent-keys t)))"), "(120 120 120)");
 }
 
-/// keyboard.c command_loop_1 runs whatever the key is bound to: a closure
-/// (keymap-popup binds them) runs and becomes `this-command' and then
-/// `last-command' itself, as in pinned GNU.
+/// keyboard.c `command_loop_1` runs whatever the key is bound to: a closure
+/// (keymap-popup binds them) runs and becomes `this-command` and then
+/// `last-command` itself, as in pinned GNU.
 #[test]
 fn a_closure_binding_runs_as_the_command() {
     let mut vm = Vm::new();

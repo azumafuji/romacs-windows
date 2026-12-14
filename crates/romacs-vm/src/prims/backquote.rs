@@ -1,4 +1,4 @@
-//! `backquote-process', whose walk is the compiler's (expand.rs): every
+//! `backquote-process`, whose walk is the compiler's (expand.rs): every
 //! load expands its templates (ledger/divergences VM2-BACKQUOTE).
 use super::*;
 use crate::expand::{BadTemplate, Kind, Walk};
@@ -22,7 +22,7 @@ fn refusal(cx: &mut Leaf<'_>, bad: BadTemplate) -> std::result::Result<Fault, Fa
     })
 }
 
-/// The walk as `backquote-unquote-symbol' and its siblings stand.
+/// The walk as `backquote-unquote-symbol` and its siblings stand.
 fn walk(cx: &mut Leaf<'_>) -> std::result::Result<Walk, Fault> {
     let mut marker = |name: &str, standard: crate::Form| {
         let variable = cx.intern(name);

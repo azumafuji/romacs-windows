@@ -19,7 +19,7 @@ pub struct PublishedFace {
     pub unresolved: Vec<(char, FontResolveError)>,
 }
 
-/// Resolve FACE_ID's font from REQUEST and bind every character of TEXT that
+/// Resolve `FACE_ID`'s font from REQUEST and bind every character of TEXT that
 /// needs one, so the renderer makes no font decision for this face.
 ///
 /// The face must already be in `frame.faces` (for example through

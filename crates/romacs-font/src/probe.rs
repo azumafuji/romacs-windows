@@ -6,10 +6,10 @@
 //! ordinary scalable fonts. The metrics GNU reports come from
 //! `ftcrfont_open` (src/ftcrfont.c): a cairo scaled font's per-glyph
 //! `x_advance` rounded via `lround` (cairo hint-metrics rounds advances to
-//! integer pixels over FreeType's hinted loads) and `lround`ed cairo font
+//! integer pixels over `FreeType`'s hinted loads) and `lround`ed cairo font
 //! extents for ascent/descent.
 //!
-//! This module reproduces that with FreeType directly:
+//! This module reproduces that with `FreeType` directly:
 //! - per-glyph width = the `FT_LOAD_TARGET_LIGHT` advance (Cairo's load
 //!   under Fontconfig's default hintslight), rounded from 26.6 to integer
 //!   pixels (cairo hint-metrics equivalent);
@@ -37,7 +37,7 @@ pub struct FontPxMetrics {
     pub max_width: i32,
     pub space_width: i32,
     pub average_width: i32,
-    /// ftcrfont_open's `underline_position' and `underline_thickness'.
+    /// `ftcrfont_open`'s `underline_position` and `underline_thickness`.
     pub underline: romacs_display_protocol::font::FontUnderline,
 }
 
@@ -115,7 +115,7 @@ pub fn named_instance_wght_values(file: &str, face_index: u32) -> Vec<u16> {
 }
 
 /// Decode the complete axis tuple selected by a Fontconfig/FreeType
-/// encoded face selector. FreeType numbers named instances from one in
+/// encoded face selector. `FreeType` numbers named instances from one in
 /// bits 16-30; the raw collection face remains in bits 0-15.
 pub fn named_instance_variation_coords(
     file: &str,

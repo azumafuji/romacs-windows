@@ -13,7 +13,7 @@ const PINNED: Pinned = Pinned { clock: UNIX_EPOCH, pid: 4242, seed: [1, 2, 3, 4]
 
 /// A fake loadup whose startup sets two delayed variables from its inputs:
 /// a variable, a property, a plist and a function. A built-in variable is
-/// delayed too, and one is read through `buffer-local-value'.
+/// delayed too, and one is read through `buffer-local-value`.
 const BOOTSTRAP: &str = "\
 (defvar custom-delayed-init-variables '(tracking-a tracking-b transient-mark-mode))
 (defvar tracking-a nil)
@@ -333,7 +333,7 @@ fn the_content_check_sees_char_tables_and_text_properties() {
 
 /// Each in-place write changes what `aref`, `char-table-range`, the parent
 /// or an extra slot reads; one table per field. A literal's ASCII slot is
-/// a node detached from the root, so `aset' below 128 writes only it.
+/// a node detached from the root, so `aset` below 128 writes only it.
 #[test]
 fn the_content_check_sees_every_char_table_field() {
     let ascii = format!("#^[nil nil test #^^[3 0{}]{}]", " a".repeat(128), " b".repeat(64));
@@ -583,7 +583,7 @@ fn a_tracked_buffer_local_reads_alike_in_two_buffers() {
     assert_eq!(on, off);
 }
 
-/// `truncate-lines' is declared automatically local at its first lookup. A
+/// `truncate-lines` is declared automatically local at its first lookup. A
 /// build's startup tracks it when its redirect was resolved before startup;
 /// its first set in a buffer, inside startup, still makes that buffer's
 /// local, and leaves other buffers the default, with the tracking on as

@@ -328,7 +328,7 @@ impl Vm {
         Ok(found)
     }
     /// The directories `load-path` names, as a load searches them (lread.c
-    /// openp expands the name against each entry): an entry under `~'
+    /// openp expands the name against each entry): an entry under `~`
     /// through the user's home, nil and a relative entry against
     /// `default-directory`, expanded; an absolute one as written. A compile
     /// gets these, so it searches what this session would, and an
@@ -537,7 +537,7 @@ impl Vm {
     }
     /// macroexp.el internal-macroexpand-for-load: an error that expanding a
     /// top-level form signals reaches the loader's caller as (error "Eager
-    /// macro-expansion failure: ERR"), ERR printed as `%S' prints it. A quit
+    /// macro-expansion failure: ERR"), ERR printed as `%S` prints it. A quit
     /// or another signal that is no error passes as it is, as does a throw
     /// to a catch outside the load.
     fn eager_expansion_failure(&mut self, error: String) -> String {
@@ -702,7 +702,7 @@ impl Vm {
         Ok(())
     }
     /// The names a readevalloop ENVIRONMENT declares special: every symbol
-    /// in it but its `t'.
+    /// in it but its `t`.
     fn environment_specials(&self, environment: Value) -> NameSet<String> {
         let mut names = NameSet::default();
         let mut tail = environment;
@@ -763,9 +763,9 @@ impl Vm {
                 "sha256": crate::compiled_lisp::store::hex(&digest)}));
         }
     }
-    /// lread.c build_load_history for an entire file: the file's entry,
-    /// `current-load-list' in definition order, replaces any older entry
-    /// for the same name at the front of `load-history'.
+    /// lread.c `build_load_history` for an entire file: the file's entry,
+    /// `current-load-list` in definition order, replaces any older entry
+    /// for the same name at the front of `load-history`.
     fn build_load_history(&mut self, history_slot: usize) -> Result<()> {
         let current = self.variable_value(history_slot)?;
         let mut entry = self.list_values(current)?;
@@ -843,11 +843,11 @@ fn autoload_do_load_primitive<'b>(m: &mut Mx<'_, 'b, Vm>, gc: Gc<'_, 'b>, args: 
 }
 /// `(romacs--eval-toplevel FORM ENVIRONMENT EAGER)`, one form of prelude.el's
 /// `romacs--readevalloop` (`eval-buffer`, `eval-region`): lread.c
-/// readevalloop_eager_expand_eval, run as a source load runs a top-level form
+/// `readevalloop_eager_expand_eval`, run as a source load runs a top-level form
 /// (`eval_toplevel`), so both loops expand and compile alike. The regime is
 /// the loop's: eager when EAGER, interpreted, dynamic binding when
 /// ENVIRONMENT is nil, else lexical with ENVIRONMENT (t) and, consed on
-/// it, each NAME a `(defvar NAME)' among the forms before declared. OUT gets (VALUE . ENVIRONMENT),
+/// it, each NAME a `(defvar NAME)` among the forms before declared. OUT gets (VALUE . ENVIRONMENT),
 /// this form's new names consed on.
 fn eval_toplevel_primitive<'b>(m: &mut Mx<'_, 'b, Vm>, gc: Gc<'_, 'b>, args: &RootFrame, out: Out<'_>) -> Result<()> {
     m.leaf(args, Vm::enter_toplevel_form)?;
@@ -954,7 +954,7 @@ pub(crate) fn leave_bindings<'b, T>(m: &mut Mx<'_, 'b, Vm>, gc: Gc<'_, 'b>, mark
     }
 }
 /// The library PATH (absolute, or relative to each of ROOTS in turn) as a
-/// load finds it (lread.c openp): `PATH.el', then PATH unless NOSUFFIX,
+/// load finds it (lread.c openp): `PATH.el`, then PATH unless NOSUFFIX,
 /// and whether the suffix was added.
 pub(crate) fn find_source(roots: &[PathBuf], path: &Path, nosuffix: bool) -> Option<(PathBuf, bool)> {
     for root in roots {
@@ -1041,8 +1041,8 @@ fn decode_source(bytes: &[u8]) -> Result<Option<Vec<u8>>> {
     Ok(Some(source))
 }
 
-/// coding.c decode_coding_utf_8, which utf-8 and utf-8-emacs share: the
-/// internal encoding (characters up to MAX_CHAR, beyond Unicode included),
+/// coding.c `decode_coding_utf_8`, which utf-8 and utf-8-emacs share: the
+/// internal encoding (characters up to `MAX_CHAR`, beyond Unicode included),
 /// every byte that starts no valid character becoming a raw-byte
 /// character. As in coding.c, the internal 2-byte raw-byte forms (C0/C1
 /// leads) and surrogate codes are not characters in a file. Also says

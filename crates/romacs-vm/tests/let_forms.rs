@@ -1,7 +1,7 @@
-//! GNU checks a special form's shape as the form runs (eval.c Flet, FletX,
-//! Fsetq, Fcond, Fcondition_case, Fdefvar, Fdefconst): a malformed one
+//! GNU checks a special form's shape as the form runs (eval.c Flet, `FletX`,
+//! Fsetq, Fcond, `Fcondition_case`, Fdefvar, Fdefconst): a malformed one
 //! signals GNU's error then, after what GNU evaluates before it, never
-//! when the enclosing closure is made (let_forms.rs). Pinned GNU 32.0.50
+//! when the enclosing closure is made (`let_forms.rs`). Pinned GNU 32.0.50
 //! answers (lexical-binding t).
 use romacs_vm::Vm;
 
@@ -78,7 +78,7 @@ fn malformed_special_forms_signal_gnus_error_when_they_run() {
     }
 }
 
-/// ROWS of (FORM EXPECTED): FORM run as `(eval 'FORM t)' with a watcher
+/// ROWS of (FORM EXPECTED): FORM run as `(eval 'FORM t)` with a watcher
 /// logging (OPERATION NEWVAL) for special variable ww-x; EXPECTED is
 /// pinned GNU's (RESULT-OR-ERROR LOG).
 fn watched(rows: &[(&str, &str)]) {
@@ -102,7 +102,7 @@ fn a_malformed_form_signals_fresh_error_data_each_time() {
 }
 
 /// Flet evaluates every value form, then binds in turn: the bindings before
-/// a bad variable are made, and unwound by its signal; FletX binds as it
+/// a bad variable are made, and unwound by its signal; `FletX` binds as it
 /// goes.
 #[test]
 fn a_malformed_let_makes_and_unwinds_the_bindings_before_it() {
@@ -118,7 +118,7 @@ fn a_malformed_let_makes_and_unwinds_the_bindings_before_it() {
     ]);
 }
 
-/// eval_sub's minimum arity comes before the form's own checks; Fsetq
+/// `eval_sub`'s minimum arity comes before the form's own checks; Fsetq
 /// takes pairs in turn, so an odd count is met only after the earlier
 /// pairs are set and checked.
 #[test]

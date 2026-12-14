@@ -1,14 +1,14 @@
-//! `char-width-table' as GNU's dumped image holds it: character.c's
+//! `char-width-table` as GNU's dumped image holds it: character.c's
 //! defaults (raw bytes and C1 controls 4) with international/
 //! characters.el's widths applied (0 for combining and format
 //! characters, 2 for East Asian wide ones), the language environment
 //! English.  A session that never loads characters.el (the default
-//! workspace, a bare `Vm::new') counts columns as every GNU session does;
+//! workspace, a bare `Vm::new`) counts columns as every GNU session does;
 //! loading it sets the same widths again.
 //!
-//! Every run of `(aref char-width-table C)' other than 1 over 0..#x3FFFFF,
-//! read from pinned GNU 32.0.50 (`emacs -Q --batch', any UTF-8 locale);
-//! tests/char_width_sweep.rs holds a bare VM to it.
+//! Every run of `(aref char-width-table C)` other than 1 over 0..#x3FFFFF,
+//! read from pinned GNU 32.0.50 (`emacs -Q --batch`, any UTF-8 locale);
+//! `tests/char_width_sweep.rs` holds a bare VM to it.
 use crate::forwarded::Init;
 
 pub(crate) const DUMPED: &[(u32, u32, Init)] = &[

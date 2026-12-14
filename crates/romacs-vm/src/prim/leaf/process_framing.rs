@@ -1,5 +1,5 @@
-//! `set-process-framing': a process's output split into whole frames in
-//! the read itself (crate::framing), so its filter is called once a read
+//! `set-process-framing`: a process's output split into whole frames in
+//! the read itself (`crate::framing`), so its filter is called once a read
 //! with the messages it completed, and the size of what it holds unsent.
 use super::*;
 use crate::framing::{Frame, Framer, Kind};
@@ -79,9 +79,9 @@ impl Leaf<'_> {
         fixnum(self.channel(proc).map_or(0, |c| c.pending.len()))
     }
 
-    /// process_read for a framed PROC: BUF, the bytes just read (none at
+    /// `process_read` for a framed PROC: BUF, the bytes just read (none at
     /// end of file), framed.  (NBYTES . FRAMES): each frame a string
-    /// decoded by PROC's coding system, or `over' or `malformed'.  At the
+    /// decoded by PROC's coding system, or `over` or `malformed`.  At the
     /// end NBYTES counts the frames it delivers (a last unended line, a
     /// line a change of kind left held), as an unframed read counts its
     /// carryover, so a wait sees output; the end itself is the next read's.
@@ -131,9 +131,9 @@ impl Leaf<'_> {
     }
 
     /// Whether CODING leaves bytes as they are: nil, or raw text with Unix
-    /// line ends (`no-conversion', `binary').
+    /// line ends (`no-conversion`, `binary`).
     /// The wait's write of what PROC holds unsent, its peer ready.  One
-    /// that fails closes PROC's output, as send_process does on EPIPE: what
+    /// that fails closes PROC's output, as `send_process` does on EPIPE: what
     /// it held is dropped, its next send signals, and its output and child
     /// are left as they are.  Never an error in whatever happened to wait.
     pub(super) fn process_flush_waited(&mut self, proc: Value) {

@@ -26,22 +26,22 @@ impl<'a> Leaf<'a> {
         self.vm.mutator_rest.step_vecs.give(used);
     }
 
-    /// The automatic collection's trigger (`Vm::collection_budget').
+    /// The automatic collection's trigger (`Vm::collection_budget`).
     pub(crate) fn collection_budget(&self) -> (f64, f64) {
         self.vm.collection_budget()
     }
-    /// `memory-use-counts': (CONSES FLOATS VECTOR-CELLS SYMBOLS STRING-CHARS INTERVALS STRINGS).
+    /// `memory-use-counts`: (CONSES FLOATS VECTOR-CELLS SYMBOLS STRING-CHARS INTERVALS STRINGS).
     pub(crate) fn consed(&self) -> [u64; 7] {
         let c = &self.vm.allocation.consed;
         let symbols = self.vm.slots.len() as u64 + c.reused_symbols;
         [c.conses, c.floats, c.vector_cells, symbols, c.string_chars, 0, c.strings]
     }
-    /// `Vm::collection_share'.
+    /// `Vm::collection_share`.
     pub(crate) fn collection_share(&self) -> f64 {
         self.vm.collection_share()
     }
 
-    /// xdisp.c safe_calln (see `Vm::safe_call').
+    /// xdisp.c `safe_calln` (see `Vm::safe_call`).
     pub(crate) fn safe_call(&mut self, function: Value, args: &[Value]) -> Value {
         // REENTRY(safe_call, held): a leaf: its engine is not suspended
         self.vm.safe_call(function, args)

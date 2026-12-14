@@ -6,7 +6,7 @@ use crate::prim::Out;
 use romacs_display_protocol::{EffectOperation, EffectValue, PropertyKind, schema_for};
 
 impl Leaf<'_> {
-    /// `romacs--effect-set': EFFECT's PROPERTIES, keyword and value pairs,
+    /// `romacs--effect-set`: EFFECT's PROPERTIES, keyword and value pairs,
     /// over its current ones. The whole change validates before any of it
     /// applies.
     pub(crate) fn effect_set(&mut self, effect: Value, properties: &[Value]) -> Out {
@@ -28,7 +28,7 @@ impl Leaf<'_> {
         Ok(Value::NIL)
     }
 
-    /// `romacs-effect-get': EFFECT's requested properties as a plist.
+    /// `romacs-effect-get`: EFFECT's requested properties as a plist.
     pub(crate) fn effect_get(&mut self, effect: Value) -> Out {
         let effect = self.symbol_name(effect)?;
         let values = self.vm.visual.effect_values(&effect).map_err(|error| Fault::Error(error.to_string()))?;
@@ -40,7 +40,7 @@ impl Leaf<'_> {
         Ok(self.list(&items))
     }
 
-    /// `romacs-effect-names': every effect.
+    /// `romacs-effect-names`: every effect.
     pub(crate) fn effect_names(&mut self) -> Out {
         let names = self.vm.visual.effect_names();
         let names: Vec<Value> = names.iter().map(|name| self.intern(name)).collect();

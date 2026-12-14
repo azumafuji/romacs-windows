@@ -67,7 +67,7 @@ fn every_open_turn_is_closed_on_every_exit() {
 }
 
 /// A host command thrown to `top-level`: its turn closes with the throw,
-/// and the prologue turn evaluates `top-level' inside it.
+/// and the prologue turn evaluates `top-level` inside it.
 #[test]
 fn a_throw_to_top_level_reenters_by_the_prologue_turn() {
     let mut vm = logged();

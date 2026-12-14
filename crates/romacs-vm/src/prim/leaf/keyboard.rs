@@ -77,7 +77,7 @@ impl Leaf<'_> {
         Ok((value != Value::UNBOUND).then_some(value))
     }
     /// The native twin the command loop calls for COMMAND in place of its
-    /// Lisp now (`command_loop::native_command'), or nil.
+    /// Lisp now (`command_loop::native_command`), or nil.
     pub(crate) fn native_command(&mut self, command: Value) -> Value {
         crate::command_loop::native_command(self.vm, command).unwrap_or(Value::NIL)
     }
@@ -86,16 +86,16 @@ impl Leaf<'_> {
     pub(crate) fn process_signals(&self) -> bool {
         self.vm.mutator.process_signals
     }
-    /// Whether `debug-on-event' names the user signal EVENT (quit.rs).
+    /// Whether `debug-on-event` names the user signal EVENT (quit.rs).
     pub(crate) fn debugs_on_event(&mut self, event: &str) -> bool {
         self.vm.debugs_on(event)
     }
-    /// handle_user_signal's debugger entry for `debug-on-event' (quit.rs).
+    /// `handle_user_signal`'s debugger entry for `debug-on-event` (quit.rs).
     pub(crate) fn debug_event(&mut self) {
         self.vm.debug_event()
     }
-    /// keyboard.c get_input_pending over the host keyboard: a pending quit
-    /// (`quit-flag', or a `C-g' the host counted) is input, since read_char
+    /// keyboard.c `get_input_pending` over the host keyboard: a pending quit
+    /// (`quit-flag`, or a `C-g` the host counted) is input, since `read_char`
     /// returns the quit character for it; then whether an attached host
     /// holds input not yet read. No Lisp runs.
     pub(crate) fn host_input_pending(&mut self) -> bool {
@@ -161,11 +161,11 @@ impl Leaf<'_> {
 }
 
 impl Leaf<'_> {
-    /// keyboard.c parse_modifiers' cache of SYMBOL's elements (keymap.rs).
+    /// keyboard.c `parse_modifiers`' cache of SYMBOL's elements (keymap.rs).
     pub(crate) fn cache_event_symbol_elements(&mut self, symbol: Value) -> std::result::Result<(), Fault> {
         self.vm.cache_event_symbol_elements(symbol).map_err(Fault::Error)
     }
-    /// keyboard.c Fevent_convert_list over keymap.rs's port of it.
+    /// keyboard.c `Fevent_convert_list` over keymap.rs's port of it.
     pub(crate) fn event_convert_list(&mut self, event_desc: Value) -> crate::prim::Out {
         self.vm.key_event_from_list(event_desc).map_err(Fault::Error)
     }

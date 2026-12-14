@@ -1,5 +1,5 @@
-//! sqlite.c: databases and result sets as Lisp `sqlite' objects over
-//! `crate::sqlite', with GNU's value binding, row conversion and signals.
+//! sqlite.c: databases and result sets as Lisp `sqlite` objects over
+//! `crate::sqlite`, with GNU's value binding, row conversion and signals.
 use super::*;
 use crate::sqlite::{Bind, Column, Connection, Handle, State, Statement, Step};
 use std::sync::Arc;
@@ -16,8 +16,8 @@ const EXTENSIONS: &[&str] = &[
     "rot13", "rtree", "sha1", "uuid", "vec0", "vector0", "vfslog", "vss0", "zipfile",
 ];
 
-/// encode_string: a multibyte string's internal bytes as UTF-8 for SQLite
-/// (encode_string_utf_8 with HANDLE-8-BIT and HANDLE-OVER-UNI t): a raw-byte
+/// `encode_string`: a multibyte string's internal bytes as UTF-8 for `SQLite`
+/// (`encode_string_utf_8` with HANDLE-8-BIT and HANDLE-OVER-UNI t): a raw-byte
 /// character becomes its byte, every other character keeps its bytes. A
 /// unibyte string passes unchanged.
 fn encoded(bytes: &[u8], multibyte: bool) -> Vec<u8> {
@@ -44,7 +44,7 @@ fn c_string(bytes: &[u8]) -> &[u8] {
     bytes.split(|&b| b == 0).next().unwrap_or_default()
 }
 
-/// sqlite-load-extension: MODULE's file name, less a `libsqlite3_mod_'
+/// sqlite-load-extension: MODULE's file name, less a `libsqlite3_mod_`
 /// prefix, is an allowed name followed by a shared-library suffix.
 fn extension_allowed(module: &str) -> bool {
     let name = module.rsplit('/').next().unwrap_or(module);
@@ -62,7 +62,7 @@ fn locked(code: i32) -> bool {
 }
 
 impl Leaf<'_> {
-    /// build_string: unibyte when ASCII.
+    /// `build_string`: unibyte when ASCII.
     fn sqlite_string(&mut self, text: &str) -> Value {
         self.make_string(text.as_bytes().to_vec(), !text.is_ascii())
     }
@@ -88,7 +88,7 @@ impl Leaf<'_> {
             _ => unreachable!("checked sqlite object"),
         }
     }
-    /// check_sqlite: OBJECT is a live database, or with SET a live set.
+    /// `check_sqlite`: OBJECT is a live database, or with SET a live set.
     fn sqlite_check(&mut self, object: Value, set: bool) -> Result<()> {
         let Some(handle) = self.sqlite_handle(object) else { return Err(Fault::Wrong("sqlitep", object)) };
         let message = match (&handle.state, set) {
@@ -145,7 +145,7 @@ impl Leaf<'_> {
         Ok(Value::TRUE)
     }
 
-    /// bind_values: reset STATEMENT, then convert and bind each of VALUES (a
+    /// `bind_values`: reset STATEMENT, then convert and bind each of VALUES (a
     /// list or vector, whose length is checked first) in turn; the message
     /// GNU reports for the first value it cannot bind.
     fn sqlite_bind(&mut self, statement: &mut Statement, values: Value) -> Result<Option<String>> {
@@ -173,7 +173,7 @@ impl Leaf<'_> {
         }
         Ok(None)
     }
-    /// One bind_values value, or None when it has no SQLite form.
+    /// One `bind_values` value, or None when it has no `SQLite` form.
     fn sqlite_value(&mut self, value: Value) -> Result<Option<Bind>> {
         let (coding_system, binary, false_) = (self.intern("coding-system"), self.intern("binary"), self.intern("false"));
         Ok(Some(match self.kind(value) {
@@ -208,8 +208,8 @@ impl Leaf<'_> {
     }
 
     /// The checks, prepare and bind shared by execute and select. WHOLE
-    /// prepares all of QUERY rather than QUERY as a C string; CAN_LOCK lets a
-    /// busy or locked prepare signal `sqlite-locked-error'.
+    /// prepares all of QUERY rather than QUERY as a C string; `CAN_LOCK` lets a
+    /// busy or locked prepare signal `sqlite-locked-error`.
     fn sqlite_prepare(&mut self, db: Value, query: Value, values: Value, whole: bool, can_lock: bool) -> Result<Statement> {
         let connection = self.sqlite_connection(db)?;
         if !matches!(self.kind(query), Kind::String | Kind::Bytes) { return Err(Fault::Wrong("stringp", query)); }
@@ -234,8 +234,8 @@ impl Leaf<'_> {
         Ok(statement)
     }
 
-    /// row_to_value: text decoded as `utf-8' without recording the coding
-    /// system (code_convert_string_norecord), always multibyte.
+    /// `row_to_value`: text decoded as `utf-8` without recording the coding
+    /// system (`code_convert_string_norecord`), always multibyte.
     fn sqlite_row(&mut self, statement: &mut Statement) -> Out {
         let columns = statement.row();
         let inhibit = self.intern("inhibit-eol-conversion");
@@ -260,7 +260,7 @@ impl Leaf<'_> {
         self.list(&names)
     }
 
-    /// Deliver a stop the progress handler requested after SQLite rolled back.
+    /// Deliver a stop the progress handler requested after `SQLite` rolled back.
     fn sqlite_outcome(&mut self, step: Step) -> Result<Step> {
         // Only the handler's own stop is the quit: any other error (a
         // constraint, say, whose statement may have committed rows, or an
@@ -326,7 +326,7 @@ impl Leaf<'_> {
         Ok(rows)
     }
 
-    /// sqlite_exec of SQL in DB: t when it succeeded, else nil.
+    /// `sqlite_exec` of SQL in DB: t when it succeeded, else nil.
     pub(crate) fn sqlite_exec(&mut self, db: Value, sql: &[u8]) -> Out {
         let connection = self.sqlite_connection(db)?;
         let stop = self.native_stop();
@@ -341,7 +341,7 @@ impl Leaf<'_> {
         let sql = self.sqlite_query(statements)?;
         self.sqlite_exec(db, &sql)
     }
-    /// sqlite-pragma sends `PRAGMA ' and PRAGMA's internal bytes unencoded.
+    /// sqlite-pragma sends `PRAGMA ` and PRAGMA's internal bytes unencoded.
     pub(crate) fn sqlite_pragma(&mut self, db: Value, pragma: Value) -> Out {
         self.sqlite_check(db, false)?;
         if !matches!(self.kind(pragma), Kind::String | Kind::Bytes) { return Err(Fault::Wrong("stringp", pragma)); }
@@ -349,7 +349,7 @@ impl Leaf<'_> {
         sql.extend_from_slice(self.string_view(pragma)?.bytes());
         self.sqlite_exec(db, &sql)
     }
-    /// check_sqlite for a database, before a caller's own argument checks.
+    /// `check_sqlite` for a database, before a caller's own argument checks.
     pub(crate) fn sqlite_database(&mut self, db: Value) -> Result<()> {
         self.sqlite_check(db, false)
     }

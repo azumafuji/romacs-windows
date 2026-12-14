@@ -18,9 +18,9 @@ fn own(vm: &mut Vm, name: Known) -> bool {
 }
 
 /// The commands with a native twin, a subr under the command's name that
-/// the loop calls in place of its Lisp (prims/command_twins.rs), each
+/// the loop calls in place of its Lisp (`prims/command_twins.rs`), each
 /// with the functions that Lisp calls and the twin does not (it calls the
-/// rest, `message' for one, by name): the twin does what they would.
+/// rest, `message` for one, by name): the twin does what they would.
 const NATIVE: &[(Known, &str, &[Known])] = &[
     (Known::OtherWindow, "other-window",
      &[Known::WindowNoOtherP, Known::NextWindow, Known::PreviousWindow, Known::WindowParameter, Known::SelectWindow]),
@@ -36,7 +36,7 @@ pub(crate) fn native(vm: &mut Vm, command: Value) -> Option<Value> {
 }
 
 /// Whether the loop's write of the variable NAME is the plain store a
-/// Lisp `setq' would make: no watcher hears it, none waits before it.
+/// Lisp `setq` would make: no watcher hears it, none waits before it.
 fn plain(vm: &mut Vm, name: Known) -> bool {
     let slot = vm.known_slot(name);
     vm.mutator.deferred_writes.is_empty() && !vm.variable_trapped(vm.indirect_variable(slot))
@@ -47,7 +47,7 @@ fn ready(vm: &mut Vm, functions: &[Known], variables: &[Known]) -> bool {
     functions.iter().all(|&name| own(vm, name)) && variables.iter().all(|&name| plain(vm, name))
 }
 
-/// SYMBOL's PROPERTY, as `get' reads a plist; nil past a malformed one.
+/// SYMBOL's PROPERTY, as `get` reads a plist; nil past a malformed one.
 fn property(cx: &Leaf<'_>, symbol: Value, property: Value) -> Result<Value, Fault> {
     let mut tail = cx.symbol_plist(symbol)?;
     for _ in 0..=cx.list_limit() {
@@ -59,10 +59,10 @@ fn property(cx: &Leaf<'_>, symbol: Value, property: Value) -> Result<Value, Faul
     Ok(Value::NIL)
 }
 
-/// `undo-auto--add-boundary' when it would add no boundary: no buffer it
-/// visits (`undo-auto--undoably-changed-buffers', and the current one
+/// `undo-auto--add-boundary` when it would add no boundary: no buffer it
+/// visits (`undo-auto--undoably-changed-buffers`, and the current one
 /// after a command that did not amalgamate) has an undo list whose car is
-/// a change (`undo-auto--needs-boundary-p'). Then only its two writes are
+/// a change (`undo-auto--needs-boundary-p`). Then only its two writes are
 /// left, made here; true when it answered.
 pub(super) fn undo_boundary(vm: &mut Vm) -> Done<bool> {
     const FUNCTIONS: [Known; 5] = [Known::UndoAutoAddBoundary, Known::UndoAutoBoundaries, Known::UndoAutoEnsureBoundary,
@@ -110,12 +110,12 @@ fn quiet(cx: &mut Leaf<'_>, changed: Value, command: bool, undo_list: Value) -> 
     Ok(!(command && !listed && needs(cx, current)?))
 }
 
-/// `romacs--command-execute' and `command-execute' when they would only
-/// clear `debug-on-next-call' and move the (nil) prefix argument, then call
-/// `call-interactively' on `this-command': a symbol with no prefix
+/// `romacs--command-execute` and `command-execute` when they would only
+/// clear `debug-on-next-call` and move the (nil) prefix argument, then call
+/// `call-interactively` on `this-command`: a symbol with no prefix
 /// argument, no delete-selection action, not disabled, not obsolete, and
 /// no keyboard macro or autoload behind it. The writes made here; true
-/// when the caller is to call `call-interactively' on `this-command'.
+/// when the caller is to call `call-interactively` on `this-command`.
 pub(super) fn execute(vm: &mut Vm) -> Done<bool> {
     const FUNCTIONS: [Known; 2] = [Known::RomacsCommandExecute, Known::CommandExecute];
     const VARIABLES: [Known; 3] = [Known::DebugOnNextCall, Known::CurrentPrefixArg, Known::PrefixArg];

@@ -153,9 +153,9 @@ fn a_window_start_on_a_continuation_row_keeps_the_rows_above() {
 }
 
 /// A placeholder space the snapshot names a stretch paints as one: a
-/// `:width' as given, an `:align-to' to its target from the line's start,
+/// `:width` as given, an `:align-to` to its target from the line's start,
 /// and on a continued row one that would pass the last visible x ends a
-/// pixel before it (GNU produce_stretch_glyph). A stretch row ends with
+/// pixel before it (GNU `produce_stretch_glyph`). A stretch row ends with
 /// the newline after it, and the window end counts the stretch.
 #[test]
 fn stretches_paint_as_gnus_window_system_stretches() {
@@ -219,7 +219,7 @@ fn a_bold_or_italic_face_is_set_in_that_font() {
 
 /// A row ending in a newline with an end-of-line face paints past its text
 /// to the text area's edge in that face (xdisp.c
-/// extend_face_to_end_of_line); a row without one, or the last row with no
+/// `extend_face_to_end_of_line`); a row without one, or the last row with no
 /// newline, paints nothing there.
 #[test]
 fn a_row_s_extend_face_paints_to_the_text_area_s_edge() {
@@ -241,9 +241,9 @@ fn a_row_s_extend_face_paints_to_the_text_area_s_edge() {
 }
 
 /// A face's underline goes where xterm.c puts it: at the descent line less
-/// `:position' pixels, else the font's own position (at least the window's
+/// `:position` pixels, else the font's own position (at least the window's
 /// minimum offset); and a short mode line's face, lines included, fills the
-/// rest of its band (display_mode_line).
+/// rest of its band (`display_mode_line`).
 #[test]
 fn underlines_go_where_gnu_puts_them_and_a_band_s_face_fills_it() {
     use romacs_display_protocol::face::UnderlinePosition;
@@ -268,7 +268,7 @@ fn underlines_go_where_gnu_puts_them_and_a_band_s_face_fills_it() {
     assert!(frame.faces[&rest.2].attributes.contains(romacs_display_protocol::FaceAttributes::OVERLINE));
 }
 
-/// A box run with edges outside its text (xdisp.c produce_glyphs): spacers
+/// A box run with edges outside its text (xdisp.c `produce_glyphs`): spacers
 /// of the left and right width own the side edges and add to the run's
 /// advance, and the top and bottom widths add to its row's height; with
 /// edges inside, the run's end glyphs own them and nothing moves.
@@ -390,7 +390,7 @@ fn a_boxed_mode_line_is_one_run_to_its_band_s_end() {
 }
 
 /// A band's stretch in a boxed mode line is in the run: blank, its width
-/// kept (IT_APPLY_FACE_BOX), between the first character's left edge and
+/// kept (`IT_APPLY_FACE_BOX`), between the first character's left edge and
 /// the fill's right.
 #[test]
 fn a_band_stretch_in_a_boxed_mode_line_stays_in_its_run() {
@@ -485,7 +485,7 @@ fn tabs_and_bands_keep_their_box_runs_whole() {
     assert!(baselines.iter().all(|&b| b == baselines[0]), "{baselines:?}");
 }
 
-/// An image's slot and slice (produce_image_glyph): its body inside its
+/// An image's slot and slice (`produce_image_glyph`): its body inside its
 /// margins, the slice as a fraction of the image, the row grown to its
 /// ascent and descent with the text on the same baseline, a relief's
 /// strips around the body, and an image that failed to load as an outline.

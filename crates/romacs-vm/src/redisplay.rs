@@ -42,9 +42,9 @@ pub(crate) fn shown_bytes(text: &TextBody, accessible: std::ops::Range<usize>, s
 
 impl Vm {
     /// Redisplay's one point-visibility step for live WINDOW, whose text
-    /// area is TEXT_HEIGHT pixels: its start shows point on a whole row
-    /// (`redisplay_point_visibility'), then its hscroll keeps point's
-    /// cursor inside the text area (`hscroll_window'). A changed hscroll
+    /// area is `TEXT_HEIGHT` pixels: its start shows point on a whole row
+    /// (`redisplay_point_visibility`), then its hscroll keeps point's
+    /// cursor inside the text area (`hscroll_window`). A changed hscroll
     /// can change how lines wrap, so the start is checked again.
     /// Returns true when `window-start` changed.
     pub(crate) fn keep_point_visible(&mut self, window: Value, text_height: u32) -> Result<bool> {
@@ -55,15 +55,15 @@ impl Vm {
         Ok(moved)
     }
 
-    /// GNU's hscroll_window_tree (xdisp.c:16625) for live WINDOW: with
-    /// `auto-hscroll-mode' and no explicit scroll holding it, scroll so
-    /// that point's cursor is in the text area outside `hscroll-margin'
-    /// columns of either edge, by `hscroll-step' or, when that is 0, to put
+    /// GNU's `hscroll_window_tree` (xdisp.c:16625) for live WINDOW: with
+    /// `auto-hscroll-mode` and no explicit scroll holding it, scroll so
+    /// that point's cursor is in the text area outside `hscroll-margin`
+    /// columns of either edge, by `hscroll-step` or, when that is 0, to put
     /// point mid-window (near the right edge at a line's end); never below
-    /// the window's `min_hscroll'. Remembers point as the window's old
+    /// the window's `min_hscroll`. Remembers point as the window's old
     /// point. True when the hscroll changed. PUBLISHED, the window's last
     /// published snapshot with point at that byte of its text, places
-    /// point from its line (`point_line_snapshot') without building the
+    /// point from its line (`point_line_snapshot`) without building the
     /// window's text and faces again.
     pub(crate) fn hscroll_window(&mut self, window: Value, published: Option<(&romacs_layout_input::WindowSnapshot, usize)>) -> Result<bool> {
         let w = self.window(window)?;
@@ -201,8 +201,8 @@ impl Vm {
         Ok((start < end).then_some((start, end)))
     }
 
-    /// O(1) reuse-path check: POINT_BYTE is on a fully visible row of WINDOW
-    /// from START_BYTE when there is no vertical scroll or scroll margin.
+    /// O(1) reuse-path check: `POINT_BYTE` is on a fully visible row of WINDOW
+    /// from `START_BYTE` when there is no vertical scroll or scroll margin.
     pub(crate) fn point_on_visible_rows(&mut self, window: Value, start_byte: usize, point_byte: usize) -> Result<bool> {
         let w = self.window(window)?;
         if w.vscroll_px != 0 { return Ok(false); }
@@ -452,7 +452,7 @@ impl Vm {
     }
 }
 
-/// `hscroll-step' as hscroll_window_tree reads it: a non-negative float is
+/// `hscroll-step` as `hscroll_window_tree` reads it: a non-negative float is
 /// a fraction of the text area, a non-negative fixnum columns, anything
 /// else 0.
 #[derive(Clone, Copy)]

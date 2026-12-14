@@ -10,7 +10,7 @@ use crate::data::Object;
 use crate::{Form, Known, Result, Value, Vm};
 
 /// What a run of a header's bytes was made from, its length last: plain
-/// text, the buffer's or the mode's name, a `:var' segment's string, or a
+/// text, the buffer's or the mode's name, a `:var` segment's string, or a
 /// cached band (`SlowCache::bands`).
 #[derive(Clone, Copy)]
 pub(super) enum ClickPiece { Plain(usize), BufferName(usize), ModeName(usize), Var(usize, usize), Band(u8, usize) }
@@ -120,8 +120,8 @@ impl Vm {
 
     /// TEXT, a header of BUF made of PIECES and SEGMENTS, as the string a
     /// click reads: each piece's click properties, and each character's
-    /// `romacs-pane-header-piece', its segment's name or, in the `tab`
-    /// segment, `buffer-name' or `mode-name'.
+    /// `romacs-pane-header-piece`, its segment's name or, in the `tab`
+    /// segment, `buffer-name` or `mode-name`.
     fn build_native_click(&mut self, buf: Value, text: &str, pieces: &[ClickPiece], segments: &[Segment], slow: &SlowCache) -> Result<Value> {
         let (text, multibyte) = (text.to_owned(), !text.is_ascii());
         let (root, bslot) = (self.slot("#:vm2-click-str"), self.slot("#:vm2-click-buf"));
@@ -233,7 +233,7 @@ impl Vm {
     }
 
     /// BAND's click properties over its first LEN bytes, onto the string
-    /// in DST_ROOT's slot from DST_BYTE; an embedded header line's maps
+    /// in `DST_ROOT`'s slot from `DST_BYTE`; an embedded header line's maps
     /// (`header_line`) as a pane header reads them (`tab_line_view`).
     fn apply_band_props(&mut self, dst_root: usize, dst_byte: usize, len: usize, band: &Band, header_line: bool) -> Result<()> {
         for (r, props) in &band.props {

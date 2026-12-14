@@ -59,7 +59,7 @@ fn remaining_limits_shrink_across_meshes() {
 
 /// Parity with canvas-3d on a real Gnosis asset, when present on this host.
 /// `ROMACS_MODEL_PARITY_OBJ` names an OBJ and `ROMACS_MODEL_PARITY_SUMMARY`
-/// a file of "vertices triangles f0a f0b f0c flast_a flast_b flast_c sha256"
+/// a file of "`vertices triangles f0a f0b f0c flast_a flast_b flast_c sha256`"
 /// written by canvas-3d's `obj_geometry` for it, where sha256 covers every
 /// vertex (little-endian f64) followed by every triangle (little-endian u32),
 /// so all coordinates and the whole topology must match bit for bit.

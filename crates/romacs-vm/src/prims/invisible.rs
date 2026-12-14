@@ -1,4 +1,4 @@
-//! GNU xdisp.c invisible_prop and Finvisible_p.
+//! GNU xdisp.c `invisible_prop` and `Finvisible_p`.
 use super::*;
 
 defsubr! { name = "invisible-p", gnu = "xdisp.c:30344", effect = Reads,

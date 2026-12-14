@@ -87,7 +87,7 @@ impl Leaf<'_> {
 }
 
 impl Leaf<'_> {
-    /// fns.c Fline_number_at_pos: one more than the newlines from the
+    /// fns.c `Fline_number_at_pos`: one more than the newlines from the
     /// accessible start (the buffer start when ABSOLUTE) to POSITION.
     pub fn line_number_at_pos(&mut self, position: Value, absolute: Value) -> std::result::Result<Value, Fault> {
         // display_count_lines: with `selective-display' t, a CR ends a line too.

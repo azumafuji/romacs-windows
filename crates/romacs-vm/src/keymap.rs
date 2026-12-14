@@ -127,7 +127,7 @@ impl Vm {
     pub(super) fn resolve_keymap(&self, value: Value) -> Option<Value> {
         self.resolve_keymap_as(value, Value::reference(self.known_slot_peek(crate::known::Known::Keymap)? + 1, 7))
     }
-    /// `resolve_keymap' with KEYMAP, the symbol, already found: a walk
+    /// `resolve_keymap` with KEYMAP, the symbol, already found: a walk
     /// resolves every entry it meets.
     fn resolve_keymap_as(&self, mut value: Value, keymap: Value) -> Option<Value> {
         for _ in 0..=self.slots.len() {
@@ -141,10 +141,10 @@ impl Vm {
         }
         None
     }
-    /// keymap.c Fdefine_key: a definition vector whose first event is a
+    /// keymap.c `Fdefine_key`: a definition vector whose first event is a
     /// list is an XEmacs-style keyboard macro, stored with each modifier
-    /// list converted (`event-convert-list'), as bindings.el's keypad
-    /// translations `[(48)]' and `[(control 48)]' are `[48]' and `[C-0]'.
+    /// list converted (`event-convert-list`), as bindings.el's keypad
+    /// translations `[(48)]` and `[(control 48)]` are `[48]` and `[C-0]`.
     fn keyboard_macro_definition(&mut self, value: Value) -> Result<Value> {
         let Some(Object::Vector(events)) = self.object_if(value) else { return Ok(value) };
         if events.first().is_none_or(|event| !event.tag_is(3)) { return Ok(value); }
@@ -154,9 +154,9 @@ impl Vm {
         }
         Ok(self.allocate_object(Object::Vector(events)))
     }
-    /// keymap.c get_keymap without AUTOLOAD, for `keymapp': a symbol whose
+    /// keymap.c `get_keymap` without AUTOLOAD, for `keymapp`: a symbol whose
     /// function is a keymap's autoload, `(autoload FILE DOC INTERACTIVE
-    /// keymap)', is a keymap before its file loads.
+    /// keymap)`, is a keymap before its file loads.
     pub(crate) fn autoloaded_keymap(&self, object: Value) -> bool {
         let (Some(&autoload), Some(keymap)) = (self.names.get("autoload"), self.known_slot_peek(crate::known::Known::Keymap)) else { return false };
         if object == Value::NIL || object.index_if(7).is_none() { return false; }
@@ -174,9 +174,9 @@ impl Vm {
         }
         self.cons_pair(rest).is_ok_and(|(kind, _)| kind == Value::reference(keymap + 1, 7))
     }
-    /// keymap.c get_keyelt with AUTOLOAD: VALUE's definition past menu
+    /// keymap.c `get_keyelt` with AUTOLOAD: VALUE's definition past menu
     /// item and menu string wrappers, or Err (FILTER, DEFINITION) for a menu
-    /// item's `:filter' to apply first, whose result is unwrapped in turn.
+    /// item's `:filter` to apply first, whose result is unwrapped in turn.
     fn keymap_definition(&self, mut value: Value) -> Result<std::result::Result<Value, (Value, Value)>> {
         for _ in 0..=64 {
             let Ok((head, tail)) = self.cons_pair(value) else { return Ok(Ok(value)); };
@@ -373,11 +373,11 @@ impl Vm {
         name.push_str(base);
         self.intern(&name)
     }
-    /// keyboard.c parse_modifiers: SYMBOL's (BASE MASK) on its
-    /// `event-symbol-element-mask' and (BASE MODIFIERS...) on its
-    /// `event-symbol-elements', made once; `event-basic-type' and
-    /// `event-modifiers' read them. GNU caches them on every key lookup or
-    /// definition of the symbol (keymap.c reorder_modifiers) and every read.
+    /// keyboard.c `parse_modifiers`: SYMBOL's (BASE MASK) on its
+    /// `event-symbol-element-mask` and (BASE MODIFIERS...) on its
+    /// `event-symbol-elements`, made once; `event-basic-type` and
+    /// `event-modifiers` read them. GNU caches them on every key lookup or
+    /// definition of the symbol (keymap.c `reorder_modifiers`) and every read.
     pub(crate) fn cache_event_symbol_elements(&mut self, symbol: Value) -> Result<()> {
         let (mask_key, elements_key) = (self.keymap_symbol("event-symbol-element-mask"), self.keymap_symbol("event-symbol-elements"));
         let plist = self.symbol_plist(symbol)?;
@@ -453,7 +453,7 @@ impl Vm {
             Err("Invalid base event".into())
         }
     }
-    /// keyboard.c lucid_event_type_list_p: a proper list of symbols and
+    /// keyboard.c `lucid_event_type_list_p`: a proper list of symbols and
     /// fixnums not headed by a mode-line-like area symbol.
     fn lucid_event_type_list_p(&self, object: Value) -> bool {
         let Ok((head, _)) = self.cons_pair(object) else { return false };
@@ -536,7 +536,7 @@ impl Vm {
         }
         Ok(Decoded::One(event))
     }
-    /// SEQUENCE's events as `define-key' stores them.
+    /// SEQUENCE's events as `define-key` stores them.
     fn key_events(&mut self, sequence: Value) -> Result<Vec<Value>> {
         let (mut events, mut at) = (vec![], None);
         for index in 0..self.key_length(sequence)? {
@@ -547,15 +547,15 @@ impl Vm {
         }
         Ok(events)
     }
-    /// keymap.c's flush of where_is_cache: a keymap changed.
+    /// keymap.c's flush of `where_is_cache`: a keymap changed.
     pub(crate) fn note_keymap_change(&mut self) {
         self.keymap_generation = self.keymap_generation.wrapping_add(1);
     }
     pub(crate) fn keymap_generation(&self) -> u64 {
         self.keymap_generation
     }
-    /// A (FROM . TO) key event of characters (store_in_keymap's range idx,
-    /// CHECK_CHARACTER_CDR); None for any other event.
+    /// A (FROM . TO) key event of characters (`store_in_keymap`'s range idx,
+    /// `CHECK_CHARACTER_CDR`); None for any other event.
     fn character_range(&self, event: Value) -> Result<Option<(usize, usize)>> {
         let Some((from, to)) = self.cons_pair_if(event) else { return Ok(None) };
         let character = |v: Value| v.integer_value().filter(|c| (0..char_table::CharTable::LEN as i64).contains(c));
@@ -563,7 +563,7 @@ impl Vm {
         let to = character(to).ok_or("character range end must be a character")?;
         Ok(Some((from as usize, to as usize)))
     }
-    /// EVENT_HEAD of a range: lookups use its first character.
+    /// `EVENT_HEAD` of a range: lookups use its first character.
     fn event_head(&self, event: Value) -> Value {
         if event.tag_is(3) { self.cons_pair(event).map_or(event, |(head, _)| head) } else { event }
     }
@@ -653,12 +653,12 @@ fn char_at(text: &[u8], start: usize) -> Option<(u32, usize)> {
     Some(crate::lstring::string_char(rest))
 }
 
-/// keyboard.c modifier_names: the symbol for each modifier bit.
+/// keyboard.c `modifier_names`: the symbol for each modifier bit.
 pub(crate) const MODIFIER_NAMES: [(u32, &str); 12] = [(0, "up"), (1, "down"), (2, "drag"), (3, "click"), (4, "double"), (5, "triple"),
     (22, "alt"), (23, "super"), (24, "hyper"), (25, "shift"), (26, "control"), (27, "meta")];
 
-/// keyboard.c parse_modifiers_uncached: the modifier bits NAME's prefixes
-/// spell (each an abbreviation followed by `-'), with `click' for a bare
+/// keyboard.c `parse_modifiers_uncached`: the modifier bits NAME's prefixes
+/// spell (each an abbreviation followed by `-`), with `click` for a bare
 /// mouse button or wheel event, and the byte NAME's base starts at.
 pub(crate) fn parse_event_modifiers(name: &[u8]) -> (i64, usize) {
     const PREFIXES: [&str; 11] = ["A", "C", "H", "M", "S", "s", "drag", "down", "double", "triple", "up"];

@@ -9,7 +9,7 @@ use crate::engine::opcode::{RegexOp, extract_number_u16, opcode_len};
 use smallvec::SmallVec;
 
 /// Plain `Vec`: the register arrays live in the reusable `MatchScratch`, so
-/// they never reallocate after warm-up, and a SmallVec's spilled-check on
+/// they never reallocate after warm-up, and a `SmallVec`'s spilled-check on
 /// every register access cost ~6% of the matcher loop on the org op.
 type RegisterScratch = Vec<Option<usize>>;
 
@@ -103,8 +103,8 @@ const EMACS_RE_MAX_FAILURES: usize = 40_000;
 /// `emacs_re_max_failures * TYPICAL_FAILURE_SIZE` slots.
 const TYPICAL_FAILURE_SIZE: usize = 20;
 /// Our frames and undo entries each stand for one 3-slot GNU stack item
-/// (frame = [prev_frame, str, pat]; reg = [start, end, num]; counter =
-/// [val, ptr, -1]), so the GNU slot budget divides by 3.
+/// (`frame = [prev_frame, str, pat]`; `reg = [start, end, num]`; `counter =
+/// [val, ptr, -1]`), so the GNU slot budget divides by 3.
 pub(crate) const FAIL_STACK_ENTRY_LIMIT: usize = EMACS_RE_MAX_FAILURES * TYPICAL_FAILURE_SIZE / 3;
 
 /// Reusable per-thread matcher state.  `re_search` runs `re_match` once

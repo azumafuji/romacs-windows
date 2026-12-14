@@ -1,5 +1,5 @@
 //! Fringes and the tab bar as the GUI host paints them (GNU fringe.c,
-//! xdisp.c display_tab_bar), on a 10-pixel cell.
+//! xdisp.c `display_tab_bar`), on a 10-pixel cell.
 use romacs_display_protocol::{FrameGlyph, frame_glyphs::{FringeSide, GlyphRowRole}};
 use romacs_layout_input::{BitmapAlign, Face, FaceHandle, FaceRun, FrameSnapshot, FringeBitmap, Indicators, LineWrap,
     PlacedWindowSnapshot, BandMarks, PaneHeaderSnapshot, PaneHeaders, Pill, Segment, TabBarSnapshot, TextSlice, WindowChrome, WindowSnapshot};
@@ -43,7 +43,7 @@ fn frame(snapshot: WindowSnapshot, tab_bar: Option<TabBarSnapshot>) -> FrameSnap
 #[derive(Clone)]
 struct Band { x: u32, y: u32, width: u32, height: u32, text: TextSlice, face: FaceHandle, faces: Vec<Face>, marks: BandMarks }
 
-/// BAND as window 1's pane header, its pills inset as a `pill' header's,
+/// BAND as window 1's pane header, its pills inset as a `pill` header's,
 /// with an accent at its left edge as the focused one's strip has.
 fn header(band: Band) -> PaneHeaderSnapshot {
     PaneHeaderSnapshot { window: 1, x: band.x, y: band.y, width: band.width, height: band.height, text: band.text,
@@ -270,7 +270,7 @@ fn marked_band(text: &str, marks: BandMarks) -> Band {
 }
 
 /// A header's marks (VM2-PANE-HEADER): the part after the
-/// `right-align' marker flush with the right edge and whole where both
+/// `right-align` marker flush with the right edge and whole where both
 /// fit, the marker spanning the room; where they do not, the part before
 /// it (the buffer's tab) first, never covered.
 #[test]
@@ -404,7 +404,7 @@ fn every_window_but_the_mini_window_is_a_pane() {
 }
 
 /// Boxed characters side by side in the tab bar are one box run, with no
-/// edge inside it: text over a boxed `tab-bar' takes its box.
+/// edge inside it: text over a boxed `tab-bar` takes its box.
 #[test]
 fn the_tab_bar_s_boxed_text_is_one_box_run() {
     use romacs_display_protocol::BoxVerticalEdges::{self, Left, Neither, Right};

@@ -1,7 +1,7 @@
 use super::*;
 include!("charset_define.rs");
 
-/// One FUNCTION call of `map-charset-chars': its character range and the
+/// One FUNCTION call of `map-charset-chars`: its character range and the
 /// walk whose cons it shares, if any.
 pub(crate) struct Run { pub start: i64, pub end: i64, pub walk: Option<usize> }
 
@@ -29,8 +29,8 @@ impl Leaf<'_> {
         self.vm.charsets.records[i].attrs[2] = plist;
         Ok(plist)
     }
-    /// charset.c Funify_charset. De-unifying a unified charset needs its
-    /// decoder (DECODE_CHAR) and is refused until decoders exist.
+    /// charset.c `Funify_charset`. De-unifying a unified charset needs its
+    /// decoder (`DECODE_CHAR`) and is refused until decoders exist.
     pub fn unify_charset(&mut self, name: Value, unify_map: Value, deunify: Value) -> super::super::Out {
         let i = self.charset_record(name)?;
         let id = self.vm.charsets.records[i].attrs[0].integer_value().unwrap_or(0) as usize;
@@ -65,13 +65,13 @@ impl Leaf<'_> {
         self.vm.charsets.records[i].tables = None;
         Ok(Value::NIL)
     }
-    /// charset.c Fdecode_char.
+    /// charset.c `Fdecode_char`.
     pub fn decode_char(&mut self, name: Value, code: Value) -> super::super::Out {
         let i = self.charset_record(name)?;
         let code = self.charset_unsigned(code)?;
         Ok(self.charset_decode(i, code)?.map_or(Value::NIL, |c| Value::integer(c.into()).unwrap()))
     }
-    /// charset.c Fencode_char.
+    /// charset.c `Fencode_char`.
     pub fn encode_char(&mut self, ch: Value, name: Value) -> super::super::Out {
         let i = self.charset_record(name)?;
         let c = ch.integer_value().filter(|&c| (0..=crate::lstring::MAX_CHAR as i64).contains(&c)).ok_or_else(|| Fault::Wrong("characterp", ch))?;
@@ -82,9 +82,9 @@ impl Leaf<'_> {
         let i = self.charset_record(symbol)?;
         Ok(self.vm.charsets.records[i].attrs[0].integer_value().unwrap() as usize)
     }
-    /// charset.h CHAR_CHARSET with charset.c char_charset: the first charset
+    /// charset.h `CHAR_CHARSET` with charset.c `char_charset`: the first charset
     /// in priority order that encodes C; for a Unicode character past the
-    /// prioritized head, `unicode'; else `emacs' or `eight-bit'.
+    /// prioritized head, `unicode`; else `emacs` or `eight-bit`.
     pub fn char_charset_id(&mut self, c: u32) -> std::result::Result<usize, Fault> {
         if c < 0x80 { return self.named_charset_id("ascii"); }
         self.vm.ensure_charsets();
@@ -97,8 +97,8 @@ impl Leaf<'_> {
         }
         self.named_charset_id(if c <= crate::lstring::MAX_5_BYTE_CHAR { "emacs" } else { "eight-bit" })
     }
-    /// charset.c Fsplit_char: CH's charset by priority (CHAR_CHARSET), then
-    /// ENCODE_CHAR's code as one byte per dimension, most significant first.
+    /// charset.c `Fsplit_char`: CH's charset by priority (`CHAR_CHARSET`), then
+    /// `ENCODE_CHAR`'s code as one byte per dimension, most significant first.
     pub fn split_char(&mut self, ch: Value) -> super::super::Out {
         let c = ch.integer_value().filter(|&c| (0..=crate::lstring::MAX_CHAR as i64).contains(&c))
             .ok_or_else(|| Fault::Wrong("characterp", ch))? as u32;
@@ -116,7 +116,7 @@ impl Leaf<'_> {
     fn charset_id_name(&self, id: usize) -> Value {
         self.vm.charsets.records[self.vm.charsets.ids[id]].attrs[1]
     }
-    /// charset.c Fchar_charset.
+    /// charset.c `Fchar_charset`.
     pub fn char_charset(&mut self, ch: Value, restriction: Value) -> super::super::Out {
         let c = ch.integer_value().filter(|&c| (0..=crate::lstring::MAX_CHAR as i64).contains(&c))
             .ok_or_else(|| Fault::Wrong("characterp", ch))? as u32;
@@ -135,10 +135,10 @@ impl Leaf<'_> {
         }
         Ok(Value::NIL)
     }
-    /// charset.c find_charsets_in_text over a string START or the region
+    /// charset.c `find_charsets_in_text` over a string START or the region
     /// START..END: the names of the charsets of its characters after
     /// TABLE's translation, in charset id order.  Multibyte ASCII text is
-    /// `ascii' alone; unibyte text is `ascii' and `eight-bit'.
+    /// `ascii` alone; unibyte text is `ascii` and `eight-bit`.
     pub fn find_charsets(&mut self, start: Value, end: Value, table: Value) -> super::super::Out {
         let text = self.text_span(start, end, true)?;
         let mut tables = Vec::new();
@@ -161,8 +161,8 @@ impl Leaf<'_> {
         let names: Vec<Value> = found.into_iter().map(|id| self.charset_id_name(id)).collect();
         Ok(self.list(&names))
     }
-    /// charset.c Fmap_charset_chars's argument handling: the clamped code
-    /// range, then map_charset_chars's calls in order.
+    /// charset.c `Fmap_charset_chars`'s argument handling: the clamped code
+    /// range, then `map_charset_chars`'s calls in order.
     pub fn charset_map_calls(&mut self, name: Value, from: Value, to: Value) -> std::result::Result<Vec<Run>, Fault> {
         let i = self.charset_record(name)?;
         let (min, max) = (self.vm.charsets.records[i].min, self.vm.charsets.records[i].max);
@@ -175,7 +175,7 @@ impl Leaf<'_> {
         self.charset_map_into(i, from, to, &mut calls)?;
         Ok(calls)
     }
-    /// load_charset: the record's tables, read from its map (MAP) or
+    /// `load_charset`: the record's tables, read from its map (MAP) or
     /// unify map (OFFSET) once and kept until unify-charset changes it.
     fn charset_tables(&mut self, i: usize) -> std::result::Result<std::sync::Arc<crate::charset::Tables>, Fault> {
         if let Some(tables) = &self.vm.charsets.records[i].tables { return Ok(tables.clone()); }
@@ -202,7 +202,7 @@ impl Leaf<'_> {
         }
         Ok(out)
     }
-    /// charset.h DECODE_CHAR with charset.c decode_char.
+    /// charset.h `DECODE_CHAR` with charset.c `decode_char`.
     pub fn charset_decode(&mut self, i: usize, code: u32) -> std::result::Result<Option<u32>, Fault> {
         let record = &self.vm.charsets.records[i];
         if code < 128 && record.ascii_compatible { return Ok(Some(code)); }
@@ -231,7 +231,7 @@ impl Leaf<'_> {
         }
         Ok(Some(c))
     }
-    /// charset.h ENCODE_CHAR with charset.c encode_char; None is the
+    /// charset.h `ENCODE_CHAR` with charset.c `encode_char`; None is the
     /// invalid code.
     pub fn charset_encode(&mut self, i: usize, c: u32) -> std::result::Result<Option<u32>, Fault> {
         let record = &self.vm.charsets.records[i];
@@ -262,7 +262,7 @@ impl Leaf<'_> {
         };
         Ok(code.filter(|&code| code != invalid))
     }
-    /// charset.c map_charset_chars. Each encoder or deunifier walk passes one
+    /// charset.c `map_charset_chars`. Each encoder or deunifier walk passes one
     /// reused cons (WALK names it); an OFFSET range is a fresh cons.
     fn charset_map_into(&mut self, i: usize, from: u32, to: u32, calls: &mut Vec<Run>) -> std::result::Result<(), Fault> {
         let record = &self.vm.charsets.records[i];
@@ -300,8 +300,8 @@ impl Leaf<'_> {
         let id = id.integer_value().unwrap() as usize;
         self.vm.charsets.ids.get(id).copied().ok_or_else(|| Fault::Error(format!("Invalid charset id: {id}")))
     }
-    /// charset.c Fset_charset_priority: move CHARSETS, in order, to the
-    /// front of Vcharset_ordered_list and refilter the ISO/emacs-mule lists.
+    /// charset.c `Fset_charset_priority`: move CHARSETS, in order, to the
+    /// front of `Vcharset_ordered_list` and refilter the ISO/emacs-mule lists.
     pub fn set_charset_priority(&mut self, charsets: &[Value]) -> super::super::Out {
         // Fset_charset_priority works on a copy: a bad argument changes nothing.
         self.vm.ensure_charsets();
@@ -324,23 +324,23 @@ impl Leaf<'_> {
         registry.mule_list = ordered.iter().copied().filter(|id| registry.mule_list.contains(id)).collect();
         Ok(Value::NIL)
     }
-    /// charset.c CHAR_CHARSET_P for the charset ID.
+    /// charset.c `CHAR_CHARSET_P` for the charset ID.
     pub fn char_in_charset_id(&mut self, id: usize, c: u32) -> std::result::Result<bool, Fault> {
         self.vm.ensure_charsets();
         let i = self.vm.charsets.ids[id];
         Ok(self.charset_encode(i, c)?.is_some())
     }
-    /// CHARSET_ASCII_COMPATIBLE_P.
+    /// `CHARSET_ASCII_COMPATIBLE_P`.
     pub fn charset_ascii_compatible(&mut self, charset: Value) -> std::result::Result<bool, Fault> {
         let i = self.charset_record(charset)?;
         Ok(self.vm.charsets.records[i].ascii_compatible)
     }
-    /// charset.c Fcharset_id_internal.
+    /// charset.c `Fcharset_id_internal`.
     pub fn charset_id_internal(&mut self, charset: Value) -> super::super::Out {
         let i = self.charset_record(charset)?;
         Ok(self.vm.charsets.records[i].attrs[0])
     }
-    /// charset.c Fsort_charsets: CHARSETS reordered in place by priority.
+    /// charset.c `Fsort_charsets`: CHARSETS reordered in place by priority.
     pub fn sort_charsets(&mut self, charsets: Value) -> super::super::Out {
         let mut cells = Vec::new();
         let mut tail = charsets;
@@ -362,7 +362,7 @@ impl Leaf<'_> {
         for (&(cell, _), &(_, name)) in cells.iter().zip(&sorted) { self.setcar(cell, name)?; }
         Ok(charsets)
     }
-    /// charset.c Fcharset_priority_list.
+    /// charset.c `Fcharset_priority_list`.
     pub fn charset_priority_list(&mut self, highestp: Value) -> super::super::Out {
         self.vm.ensure_charsets();
         let names: Vec<Value> = self.vm.charsets.ordered.iter()
@@ -385,7 +385,7 @@ impl Leaf<'_> {
 }
 
 impl Leaf<'_> {
-    /// charset.c Fmake_char: CODE1 is the most significant position code;
+    /// charset.c `Fmake_char`: CODE1 is the most significant position code;
     /// a missing one is its dimension's minimum.
     pub fn make_char(&mut self, name: Value, codes: [Value; 4]) -> super::super::Out {
         let i = self.charset_record(name)?;

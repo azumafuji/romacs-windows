@@ -18,7 +18,7 @@ pub(crate) enum PropertyBegin {
 }
 
 impl Leaf<'_> {
-    /// fns.c Fobject_intervals: OBJECT's intervals as (BEG END PLIST) lists.
+    /// fns.c `Fobject_intervals`: OBJECT's intervals as (BEG END PLIST) lists.
     pub(crate) fn object_intervals(&mut self, object: Value) -> super::super::Out {
         if !matches!(self.kind(object), Kind::String | Kind::Bytes | Kind::Buffer | Kind::ByteBuffer) {
             return Err(Fault::Wrong("buffer-or-string-p", object));
@@ -45,7 +45,7 @@ impl Leaf<'_> {
         self.vm.set_buffer_cell(current);
         result
     }
-    /// modify_text_properties up to its hooks: plan EDIT; finish it here
+    /// `modify_text_properties` up to its hooks: plan EDIT; finish it here
     /// when it changes nothing, touches a string, or no change hook can
     /// run; else say which hooks must run first.
     pub(crate) fn property_begin(&mut self, edit: &PropertyEdit, start: Value, end: Value, object: Value) -> std::result::Result<PropertyBegin, Fault> {

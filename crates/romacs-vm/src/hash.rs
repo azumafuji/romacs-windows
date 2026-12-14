@@ -421,7 +421,7 @@ enum Shape<'a> {
     Closure(usize, &'a [Value], Value, &'a [Value]),
     Marker(Value, Option<u32>),
     Overlay(Value, Option<(u32, u32)>, &'a [(Value, Value)]),
-    /// A tree-sitter node: the tree and node `ts_node_eq' compares.
+    /// A tree-sitter node: the tree and node `ts_node_eq` compares.
     TreesitNode((usize, usize)),
     CharTable(&'a crate::char_table::CharTable),
     /// A symbol with position: its bare symbol and position.
@@ -629,8 +629,8 @@ impl Vm {
     pub(super) fn equal(&self, a: Value, b: Value) -> Hashed<bool> {
         self.equal_at(a, b, 0, &mut Walk::default(), false)
     }
-    /// `equal' for a primitive whose faults travel as text
-    /// (`primitive_condition').
+    /// `equal` for a primitive whose faults travel as text
+    /// (`primitive_condition`).
     pub(super) fn equal_text(&self, a: Value, b: Value) -> Result<bool> {
         self.equal(a, b).map_err(|fault| match fault {
             HashFault::Error(message, _) => message.to_owned(),
@@ -663,7 +663,7 @@ impl Vm {
             Err(_) => self.equal_text(a, b),
         }
     }
-    /// `equal' for a kernel: UNBOUND on a fault, which the primitive raises.
+    /// `equal` for a kernel: UNBOUND on a fault, which the primitive raises.
     #[inline(never)]
     pub(super) fn equal_kernel(&self, a: Value, b: Value) -> Value {
         match self.equal(a, b) {
@@ -672,7 +672,7 @@ impl Vm {
             Err(_) => Value::UNBOUND,
         }
     }
-    /// internal_equal with EQUAL_INCLUDING_PROPERTIES: strings must also
+    /// `internal_equal` with `EQUAL_INCLUDING_PROPERTIES`: strings must also
     /// carry equal text properties at every position.
     pub(crate) fn equal_including_properties(&self, a: Value, b: Value) -> Hashed<bool> {
         self.equal_at(a, b, 0, &mut Walk::default(), true)
@@ -812,8 +812,8 @@ impl Vm {
             }
         }
     }
-    /// fns.c internal_equal over two char-tables, by what they hold: the
-    /// same purpose, default, parent and extra slots, and `equal' values
+    /// fns.c `internal_equal` over two char-tables, by what they hold: the
+    /// same purpose, default, parent and extra slots, and `equal` values
     /// for every character, read a run of equal slots at a time, a
     /// compressed Unicode property block decoded. GNU compares their
     /// sub-char-table layout too (VM2-CHAR-TABLE-EQUAL). A pair met again
@@ -857,7 +857,7 @@ impl Vm {
         }
         Ok(true)
     }
-    /// compare_string_intervals: the same properties, with `equal' values,
+    /// `compare_string_intervals`: the same properties, with `equal` values,
     /// over every run of either string (the texts are already equal).
     fn string_intervals_equal(&self, a: Value, b: Value) -> Hashed<bool> {
         let internal = |_: crate::prim::Fault| HashFault::Internal("text property runs".into());
@@ -1149,7 +1149,7 @@ impl Vm {
         self.hash_call(p, start, n, &mut error, &mut signal)
             .ok_or_else(|| error.unwrap_or_else(|| "hash table error".into()))
     }
-    /// The `eq' table TABLE's value for KEY, read without rehashing: a
+    /// The `eq` table TABLE's value for KEY, read without rehashing: a
     /// table a moving collection left stale is scanned instead.
     pub(super) fn eq_hash_get(&self, table: Value, key: Value) -> Option<Value> {
         let t = self.table(table).ok()?;
@@ -1510,7 +1510,7 @@ impl Vm {
         let bytes = self.print_table(t, None, |vm, v| vm.display_depth(v, depth + 1).map(String::into_bytes))?;
         String::from_utf8(bytes).map_err(|e| e.to_string())
     }
-    /// GNU `print_object`'s PVEC_HASH_TABLE arm (print.c:2631-2675): the
+    /// GNU `print_object`'s `PVEC_HASH_TABLE` arm (print.c:2631-2675): the
     /// prefix `#s(hash-table`, ` test NAME` unless `eql`, ` weakness NAME`
     /// unless nil, then ` data (K V ...)` only when the table has entries,
     /// in entry order. ELEMENT prints each key and value with the CALLER's

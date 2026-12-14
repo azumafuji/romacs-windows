@@ -1,36 +1,36 @@
-//! Quitting: GNU's asynchronous `C-g' (keyboard.c handle_interrupt) and the
-//! evaluator's `maybe_quit' (eval.c) at its safepoints.
+//! Quitting: GNU's asynchronous `C-g` (keyboard.c `handle_interrupt`) and the
+//! evaluator's `maybe_quit` (eval.c) at its safepoints.
 //!
-//! GNU reads a typed `C-g' out of band: kbd_buffer_store_event never queues
-//! the quit character, it sets `quit-flag' (handle_interrupt), and the
-//! evaluator acts on it at its next `maybe_quit': a backward branch, a
+//! GNU reads a typed `C-g` out of band: `kbd_buffer_store_event` never queues
+//! the quit character, it sets `quit-flag` (`handle_interrupt`), and the
+//! evaluator acts on it at its next `maybe_quit`: a backward branch, a
 //! function call, a long primitive's own poll. A host here reads input on
-//! another thread, so the `C-g' arrives as a press counted in one atomic
+//! another thread, so the `C-g` arrives as a press counted in one atomic
 //! word ([`QuitSignal`]) that the host's input thread shares with the
 //! evaluator. The word also says whether the evaluator is busy (running a
 //! command) rather than waiting for input: only a busy evaluator takes a
-//! press out of band, so a `C-g' typed while it waits is an ordinary key,
-//! read as GNU's read_char returns the quit character. The busy bit and the
+//! press out of band, so a `C-g` typed while it waits is an ordinary key,
+//! read as GNU's `read_char` returns the quit character. The busy bit and the
 //! press count change together, so each press goes exactly one way.
 //!
-//! The evaluator turns presses into `quit-flag' at a safepoint (GNU reads
-//! its input there too, from process_pending_signals), then runs
-//! `maybe_quit': nothing while `inhibit-quit' is non-nil, else `quit-flag'
-//! is cleared and `quit' signalled, or, when it is `throw-on-input''s tag,
+//! The evaluator turns presses into `quit-flag` at a safepoint (GNU reads
+//! its input there too, from `process_pending_signals`), then runs
+//! `maybe_quit`: nothing while `inhibit-quit` is non-nil, else `quit-flag`
+//! is cleared and `quit` signalled, or, when it is `throw-on-input`'s tag,
 //! thrown to. A third press while one is still pending clears
-//! `inhibit-quit' first, GNU's forced quit for a graphical frame.
+//! `inhibit-quit` first, GNU's forced quit for a graphical frame.
 use crate::{Known, Value, Vm, threaded::Escape};
 #[path = "quit_wake.rs"] mod wake;
 #[path = "quit_activity.rs"] mod activity;
 
-/// `quit-flag', `inhibit-quit' and `throw-on-input', the variables the
+/// `quit-flag`, `inhibit-quit` and `throw-on-input`, the variables the
 /// evaluator's quit polls read, resolved as the VM starts.
 pub(crate) const QUIT_NAMES: [Known; 3] = [Known::QuitFlag, Known::InhibitQuit, Known::ThrowOnInput];
 use romacs_display_protocol::frame_time::EventTime;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::time::Duration;
 
-/// The evaluator's half of the host's `C-g': whether it is busy and how
+/// The evaluator's half of the host's `C-g`: whether it is busy and how
 /// many presses it has not taken, in one word, and when its busy span
 /// began.
 #[derive(Debug, romacs_snapshot::Snapshot)]
@@ -82,7 +82,7 @@ pub(crate) struct WaitRecord {
     /// None waits for ever; one already passed is a zero poll.
     pub(crate) deadline: Option<std::time::Instant>,
     pub(crate) quit: Quit,
-    /// A `debug-on-event' signal ends the wait too.
+    /// A `debug-on-event` signal ends the wait too.
     pub(crate) debug_events: bool,
     /// A claim's wait: until the resource is handed to the turn
     /// (`turn_claims.rs`), with no descriptors.
@@ -110,12 +110,12 @@ pub(crate) fn past() -> std::time::Instant {
 
 impl WaitRecord {
     /// FDS for at most TIMEOUT, ended by a press or a debug event:
-    /// a process wait's (`romacs--proc-select').
+    /// a process wait's (`romacs--proc-select`).
     pub(crate) fn input(fds: Vec<(std::os::fd::RawFd, i16)>, timeout: Option<Duration>) -> Self {
         Self { fds, deadline: deadline_after(timeout), quit: Quit::Pressed, debug_events: true, claim: None, processes: None, wake: None, site: crate::owner_turn::WaitSite::Block("process") }
     }
     /// A child's wait for FDS, at most TIMEOUT (`call-process`'s): QUIT
-    /// ends it, and a debug event too when DEBUG_EVENTS.
+    /// ends it, and a debug event too when `DEBUG_EVENTS`.
     pub(crate) fn child(fds: Vec<(std::os::fd::RawFd, i16)>, timeout: Option<Duration>, quit: Quit, debug_events: bool) -> Self {
         Self { fds, deadline: deadline_after(timeout), quit, debug_events, claim: None, processes: None, wake: None, site: crate::owner_turn::WaitSite::Block("call-process") }
     }
@@ -134,14 +134,14 @@ impl WaitRecord {
 }
 
 const BUSY: u32 = 1 << 31;
-/// A call's deadline passed (`arm_deadline'): taken, like a press, at the
+/// A call's deadline passed (`arm_deadline`): taken, like a press, at the
 /// evaluator's next safepoint while it is busy, and only for that call.
 const DEADLINE: u32 = 1 << 30;
 pub(super) const TURN_EXIT: u32 = 1 << 28;
 pub(super) const TURN_CLOSED: u32 = 1 << 26;
 /// Non-command work (timers, process filters, background callbacks): the first
-/// `C-g' queues as an ordinary key; clearing this bit arms the second `C-g'
-/// to force-quit even through `inhibit-quit'.
+/// `C-g` queues as an ordinary key; clearing this bit arms the second `C-g`
+/// to force-quit even through `inhibit-quit`.
 const DEFER_FIRST_QUIT: u32 = 1 << 25;
 /// Busy running non-command work rather than an interactive command.
 const NON_COMMAND: u32 = 1 << 24;
@@ -156,7 +156,7 @@ const BUSY_BITS: u32 = BUSY_MODE_BITS | FORCE_QUIT | PEER_QUIT;
 const PRESSES: u32 = 0xffff;
 
 /// Whether the evaluator is waiting for input, running a command (quits on
-/// the first `C-g'), or running non-command work such as timers or hooks
+/// the first `C-g`), or running non-command work such as timers or hooks
 /// (`defer_first: true` queues the first `C-g` as key 7; `false` arms the
 /// next `C-g` to force-quit).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -376,7 +376,7 @@ impl QuitSignal {
         self.word.fetch_and(!DEADLINE, Ordering::AcqRel) & DEADLINE != 0 && crate::host::call_deadline::expired_is_current()
     }
 
-    /// A call's deadline passed (host.rs `call_deadline'), or with false
+    /// A call's deadline passed (host.rs `call_deadline`), or with false
     /// one no longer counts.
     pub(crate) fn set_deadline(&self, passed: bool) {
         if passed { self.word.fetch_or(DEADLINE, Ordering::AcqRel); } else { self.word.fetch_and(!DEADLINE, Ordering::AcqRel); }
@@ -415,7 +415,7 @@ impl Vm {
     }
 
     /// Whether an engine entering Lisp should poll at once: a press is
-    /// waiting, or `quit-flag' is set while evaluation may quit. Two loads
+    /// waiting, or `quit-flag` is set while evaluation may quit. Two loads
     /// and a compare: every engine entry asks.
     #[inline(always)]
     pub(crate) fn quit_due(&self) -> bool {
@@ -424,10 +424,10 @@ impl Vm {
     }
 
     /// Whether a native loop's entry should stop before it starts, as
-    /// GNU's maybe_quit: `quit_due`, or a user signal still queued that
-    /// `debug-on-event' may name, then the full [`Self::native_stop_due`].
+    /// GNU's `maybe_quit`: `quit_due`, or a user signal still queued that
+    /// `debug-on-event` may name, then the full [`Self::native_stop_due`].
     /// The queue, not the arrival flag: a safepoint that looked while
-    /// `debug-on-event' named another event cleared the flag and left the
+    /// `debug-on-event` named another event cleared the flag and left the
     /// signal counted. A few loads where nothing is pending: every short
     /// scan asks.
     #[inline(always)]
@@ -435,9 +435,9 @@ impl Vm {
         (self.quit_due() || crate::host::user_signal_waiting(u8::MAX)) && self.native_stop_due()
     }
 
-    /// The engine's periodic safepoint also polls inside `while-no-input',
+    /// The engine's periodic safepoint also polls inside `while-no-input`,
     /// whose input arrives as ordinary events (keyboard.c
-    /// kbd_buffer_store_event sets `quit-flag' to `throw-on-input').
+    /// `kbd_buffer_store_event` sets `quit-flag` to `throw-on-input`).
     pub(crate) fn quit_poll_due(&self) -> bool {
         self.quit_poll_with(self.mutator.quit.poll_word())
     }
@@ -611,12 +611,12 @@ impl Vm {
     /// Whether a quit raised in a native loop would be acted on: the
     /// evaluator is busy. A form compiling runs Lisp only in its macros'
     /// expansions, whose quit, a safepoint's or a native poll's, the
-    /// compiler already defers to the form's reach (`expansion_failed').
+    /// compiler already defers to the form's reach (`expansion_failed`).
     pub(crate) fn native_quit_reached(&self) -> bool {
         self.mutator.quit.busy()
     }
 
-    /// GNU maybe_quit at a safepoint, with handle_interrupt for each press
+    /// GNU `maybe_quit` at a safepoint, with `handle_interrupt` for each press
     /// the host counted: the escape to raise, or None to go on. A macro
     /// expanding while a form compiles quits too: the expansion runs where
     /// GNU's would, inside the handlers around the form's reach or around
@@ -666,7 +666,7 @@ impl Vm {
         (Some(Escape::Signal(quit, Value::NIL)), expired)
     }
 
-    /// `maybe_quit' for Rust that runs between Lisp evaluations (the
+    /// `maybe_quit` for Rust that runs between Lisp evaluations (the
     /// loader between forms): the escape left for the caller to propagate.
     pub(crate) fn poll_quit(&mut self) -> crate::Result<()> {
         crate::gap_probe::safepoint(Some(self));
@@ -699,9 +699,9 @@ impl Vm {
         self.mutator.process_signals && crate::host::safepoint_pending()
     }
 
-    /// keyboard.c handle_user_signal for a signal that arrived since the
+    /// keyboard.c `handle_user_signal` for a signal that arrived since the
     /// last look, from a busy evaluator's safepoint, a read's wait or a
-    /// host's idle loop: one whose event `debug-on-event' names is taken
+    /// host's idle loop: one whose event `debug-on-event` names is taken
     /// and quits into the debugger ([`Self::debug_event`]); any other stays
     /// an input event for the next read. Whether one was taken.
     pub fn take_debug_event(&mut self) -> bool {
@@ -715,8 +715,8 @@ impl Vm {
         taken
     }
 
-    /// The user signals `debug-on-event' names, as a mask of
-    /// host::USER_SIGNAL_NAMES: what a native probe stops for. None for a
+    /// The user signals `debug-on-event` names, as a mask of
+    /// `host::USER_SIGNAL_NAMES`: what a native probe stops for. None for a
     /// mutator that is not its process's own (`Mutator::process_signals`).
     pub(crate) fn debug_event_mask(&self) -> u8 {
         if !self.mutator.process_signals { return 0; }
@@ -726,15 +726,15 @@ impl Vm {
         events.iter().enumerate().fold(0, |mask, (i, &slot)| if value == Value::reference(slot + 1, 7) { mask | 1 << i } else { mask })
     }
 
-    /// Whether `debug-on-event' names EVENT.
+    /// Whether `debug-on-event` names EVENT.
     pub(crate) fn debugs_on(&self, event: &str) -> bool {
         crate::host::USER_SIGNAL_NAMES.iter().position(|&name| name == event)
             .is_some_and(|i| self.debug_event_mask() & 1 << i != 0)
     }
 
-    /// keyboard.c handle_user_signal's "enter the debugger in many ways":
-    /// `debug-on-next-call' and `debug-on-quit' on, `inhibit-quit' off and
-    /// `quit-flag' set, so the next safepoint quits into the debugger.
+    /// keyboard.c `handle_user_signal`'s "enter the debugger in many ways":
+    /// `debug-on-next-call` and `debug-on-quit` on, `inhibit-quit` off and
+    /// `quit-flag` set, so the next safepoint quits into the debugger.
     pub(crate) fn debug_event(&mut self) {
         self.set_quit_variable("debug-on-next-call", Value::TRUE);
         self.set_quit_variable("debug-on-quit", Value::TRUE);
@@ -742,8 +742,8 @@ impl Vm {
         self.set_quit_variable("quit-flag", Value::TRUE);
     }
 
-    /// keyboard.c handle_interrupt for a graphical frame: `quit-flag' set,
-    /// and the third `C-g' in a row that found it set clears `inhibit-quit'.
+    /// keyboard.c `handle_interrupt` for a graphical frame: `quit-flag` set,
+    /// and the third `C-g` in a row that found it set clears `inhibit-quit`.
     pub(crate) fn handle_interrupt(&mut self) {
         let pending = self.quit_variables()[0] != Value::NIL;
         self.mutator.force_quit_count = if pending { self.mutator.force_quit_count.saturating_add(1) } else { 1 };
@@ -753,12 +753,12 @@ impl Vm {
         self.set_quit_variable("quit-flag", Value::TRUE);
     }
 
-    /// keyboard.c read_char, for a host keyboard read: whether a `C-g'
-    /// already arrived, as a press the host counted or as `quit-flag', so
+    /// keyboard.c `read_char`, for a host keyboard read: whether a `C-g`
+    /// already arrived, as a press the host counted or as `quit-flag`, so
     /// the read returns the quit character at once (GNU's
-    /// quit_throw_to_read_char). `quit-flag' is cleared: the reader acts on
-    /// the key as read_char's caller does on its quit (lisp/vm/keyboard.el).
-    /// When `quit-flag' is `throw-on-input''s tag the read returns nothing
+    /// `quit_throw_to_read_char`). `quit-flag` is cleared: the reader acts on
+    /// the key as `read_char`'s caller does on its quit (lisp/vm/keyboard.el).
+    /// When `quit-flag` is `throw-on-input`'s tag the read returns nothing
     /// and leaves it for the next safepoint, which throws.
     pub(crate) fn take_read_quit(&mut self) -> ReadQuit {
         if self.mutator.quit.forced() {
@@ -789,7 +789,7 @@ impl Vm {
     }
 
     /// Share SIGNAL with the host's input thread, the evaluator waiting for
-    /// input until the host says it runs a command (`enter_busy').
+    /// input until the host says it runs a command (`enter_busy`).
     pub fn share_quit_signal(&mut self, signal: std::sync::Arc<QuitSignal>) {
         signal.set_busy(false);
         self.mutator.quit = signal;
@@ -836,8 +836,8 @@ impl Vm {
         }
     }
 
-    /// The host's command ended: a C-g it did not take sets `quit-flag', as
-    /// GNU's handle_interrupt does, for the next read (`take_quit_key').
+    /// The host's command ended: a C-g it did not take sets `quit-flag`, as
+    /// GNU's `handle_interrupt` does, for the next read (`take_quit_key`).
     pub fn leave_busy(&mut self) {
         for _ in 0..self.mutator.quit.set_busy(false) {
             self.handle_interrupt();
@@ -876,10 +876,10 @@ impl Vm {
         }
     }
 
-    /// keyboard.c read_char between commands: whether a quit is pending, so
+    /// keyboard.c `read_char` between commands: whether a quit is pending, so
     /// that the next key is the quit character, ahead of any queued input.
-    /// `quit-flag' is cleared, as read_key_sequence clears it once read
-    /// (`inhibit-quit' held the C-g to the end of the command, or it came
+    /// `quit-flag` is cleared, as `read_key_sequence` clears it once read
+    /// (`inhibit-quit` held the C-g to the end of the command, or it came
     /// after the command's last safepoint, or a timer set it).
     pub fn take_quit_key(&mut self) -> bool {
         if !self.quit_input_pending() {
@@ -892,8 +892,8 @@ impl Vm {
         true
     }
 
-    /// kbd_buffer_store_event's last step for an input event read while
-    /// `throw-on-input' is non-nil.
+    /// `kbd_buffer_store_event`'s last step for an input event read while
+    /// `throw-on-input` is non-nil.
     pub(crate) fn note_input_for_throw(&mut self) {
         let throw_on_input = self.quit_variables()[2];
         if throw_on_input != Value::NIL {
@@ -909,15 +909,15 @@ impl Vm {
         let _ = self.assign_variable(slot, value);
     }
 
-    /// A C-g a timer, filter or sentinel took into `quit-flag' under its
-    /// `inhibit-quit', now free to quit at GNU's next `maybe_quit'.
+    /// A C-g a timer, filter or sentinel took into `quit-flag` under its
+    /// `inhibit-quit`, now free to quit at GNU's next `maybe_quit`.
     pub(crate) fn quit_held(&self) -> bool {
         let [flag, inhibit, _] = self.quit_variables();
         self.mutator.quit.busy() && flag != Value::NIL && inhibit == Value::NIL
     }
 
-    /// subprocess::poll of FDS for at most TIMEOUT, ended by a press or a
-    /// debug event (`WaitRecord::input').
+    /// `subprocess::poll` of FDS for at most TIMEOUT, ended by a press or a
+    /// debug event (`WaitRecord::input`).
     pub(crate) fn poll_quittable(&mut self, fds: &[(std::os::fd::RawFd, i16)], timeout: Option<std::time::Duration>)
                                  -> std::io::Result<Vec<i16>> {
         self.block(&WaitRecord::input(fds.to_vec(), timeout))
@@ -929,7 +929,7 @@ impl Vm {
     /// signal wakes GNU's select. A host's press wakes it at once; a debug
     /// event, at its next [`QUIT_SLICE`]. A worker's wake returns
     /// at once with the events as they are, for the caller to quit
-    /// (`worker_quit') or dispatch them; a press or debug event returns no
+    /// (`worker_quit`) or dispatch them; a press or debug event returns no
     /// events, for the caller's next look at the quit. It never signals.
     /// Under a host that parks turns a wait that can block is a fallback,
     /// counted by its site (`Vm::turn_blocks`).
@@ -980,7 +980,7 @@ impl Vm {
         }
     }
 
-    /// A quit read_char would return as the quit character.
+    /// A quit `read_char` would return as the quit character.
     pub(crate) fn quit_input_pending(&self) -> bool {
         self.mutator.quit.pressed() || self.quit_variables()[0] != Value::NIL
     }
@@ -1071,7 +1071,7 @@ impl NativeStop {
     }
 }
 
-/// What a host keyboard read does about a `C-g' that already arrived.
+/// What a host keyboard read does about a `C-g` that already arrived.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ReadQuit {
     None,

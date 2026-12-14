@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// FORM's printed value in a fresh VM whose buffer holds TEXT, with
-/// `case-fold-search' as GNU's default.
+/// `case-fold-search` as GNU's default.
 fn run(text: &str, form: &str) -> String {
     let mut vm = Vm::new();
     let source = format!("(progn (setq case-fold-search t) (insert {text:?}) {form})");

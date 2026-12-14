@@ -8,7 +8,7 @@ use super::poll::interrupt_quit;
 use super::program::lower_function;
 
 /// Arguments a native call into Lisp passes in registers; more go to
-/// `apply' as one list (`Vm::reader_trampoline`).
+/// `apply` as one list (`Vm::reader_trampoline`).
 pub(super) const TRAMPOLINE_ARITY: usize = 8;
 
 impl Vm {
@@ -70,7 +70,7 @@ impl Vm {
         self.mutator_rest.site_leaf = site;
         result
     }
-    /// The activation `trace_call' would have made for the leaf at SITE.
+    /// The activation `trace_call` would have made for the leaf at SITE.
     fn record_site_leaf(&mut self, site: (usize, usize)) -> Option<usize> {
         if site.0 == 0 {
             return None;
@@ -102,7 +102,7 @@ impl Vm {
 
     /// The permanent function a native call of N arguments enters:
     /// `(lambda (f a1 .. aN) (funcall f a1 .. aN))`, or for more than
-    /// TRAMPOLINE_ARITY `(lambda (f args) (apply f args))`. Its own `Call`
+    /// `TRAMPOLINE_ARITY` `(lambda (f args) (apply f args))`. Its own `Call`
     /// does what any Lisp call does (captures, arity, `&rest`, autoload,
     /// escapes), so no native call compiles a request form. Lexical and
     /// eager whatever is being compiled or evaluated now, its parameters

@@ -133,7 +133,7 @@ static INSPECT_TARGET: AtomicU64 = AtomicU64::new(0);
 thread_local! {
     static INSPECT_HERE: Cell<u64> = const { Cell::new(0) };
 }
-/// The stall watchdog asks for inspections (`inspect_watch').
+/// The stall watchdog asks for inspections (`inspect_watch`).
 static INSPECT_WATCHED: AtomicBool = AtomicBool::new(false);
 
 /// Whether the calling thread is the watched evaluator thread (`blocking::evaluator_here`).
@@ -180,7 +180,7 @@ pub fn inspect_request() {
 }
 
 /// Make the calling thread the one that answers inspections, for a request
-/// another thread raises (`inspect_raise').
+/// another thread raises (`inspect_raise`).
 #[cfg(test)]
 pub fn inspect_target() {
     inspect_target_here();
@@ -200,7 +200,7 @@ pub fn inspect_answer() -> Option<String> {
 
 /// The stall watchdog watches the calling thread, the evaluator's: it
 /// answers inspections, unless a listener already named one
-/// (`inspect_listen'), and native loops poll for them (`inspect_enabled'),
+/// (`inspect_listen`), and native loops poll for them (`inspect_enabled`),
 /// with a listener or without, for as long as the process runs.
 // HOST(pure): sets flags shared between this process's threads; the watchdog thread is the GUI's
 pub fn inspect_watch() {
@@ -296,7 +296,7 @@ pub fn inspect_answer_since(generation: u64) -> Option<InspectAnswer> {
 }
 
 /// The main VM's stalls the watchdog recorded, as JSON lines, until the
-/// usage log takes them (`romacs--take-stalls'), at most [`STALLS_KEPT`].
+/// usage log takes them (`romacs--take-stalls`), at most [`STALLS_KEPT`].
 static STALLS: Mutex<(Vec<String>, u64)> = Mutex::new((Vec::new(), 0));
 /// The record of a stall still going, while one is.
 static ONGOING_STALL: Mutex<Option<String>> = Mutex::new(None);
@@ -316,12 +316,12 @@ pub fn note_stall(line: String) {
 
 /// What brings the stall records up to date at once (the watchdog's look),
 /// for a take while the session ends, and what the evaluator's meters
-/// counted since the last take (the watchdog's `main' record).
+/// counted since the last take (the watchdog's `main` record).
 struct StallHooks { look: fn(), totals: fn() -> String }
 static STALL_LOOK: OnceLock<StallHooks> = OnceLock::new();
 
 /// Let LOOK bring the stall records up to date before the session's last
-/// take, and TOTALS make each take's `main' record (`take_stalls').
+/// take, and TOTALS make each take's `main` record (`take_stalls`).
 // HOST(pure): keeps the watchdog's functions: no host access
 pub fn on_stall_take(look: fn(), totals: fn() -> String) { let _ = STALL_LOOK.set(StallHooks { look, totals }); }
 
@@ -402,7 +402,7 @@ fn inspect_write(stream: &mut std::os::unix::net::UnixStream, mut bytes: &[u8], 
     }
 }
 
-/// One client: the line `inspect', answered once. STOP ends the wait.
+/// One client: the line `inspect`, answered once. STOP ends the wait.
 fn inspect_serve(mut stream: std::os::unix::net::UnixStream, stop: &AtomicBool) {
     if peer_uid(&stream) != Some(rustix::process::geteuid().as_raw()) { return; }
     let Some((line, length)) = inspect_line(&mut stream, Instant::now() + INSPECT_IO) else { return };
@@ -466,7 +466,7 @@ fn inspect_store_thread(directory: &Path, store: &InspectStore) {
 }
 
 /// Listen for inspect requests at DIRECTORY/inspect.sock, and keep snapshots
-/// in STORE when given. DIRECTORY is private to this user (`romacs-mcp-start'
+/// in STORE when given. DIRECTORY is private to this user (`romacs-mcp-start`
 /// checks it). A socket no one answers on is a dead session's and is replaced.
 // HOST(acquisition): a listening socket and its store
 pub fn inspect_listen(directory: &str, store: Option<&str>) -> io::Result<()> {

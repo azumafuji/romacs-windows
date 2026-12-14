@@ -1,7 +1,7 @@
-//! The mini-window's display (display.rs, mini_window.rs): its buffer with
+//! The mini-window's display (display.rs, `mini_window.rs`): its buffer with
 //! the overlay strings xdisp.c delivers there, and the height
-//! resize_mini_window gives it. An 800x400 frame of 20-pixel lines: the
-//! default `max-mini-window-height' 0.25 allows five lines.
+//! `resize_mini_window` gives it. An 800x400 frame of 20-pixel lines: the
+//! default `max-mini-window-height` 0.25 allows five lines.
 use romacs_vm::Vm;
 
 const LINE: u32 = 20;
@@ -140,7 +140,7 @@ impl FaceAt for romacs_layout_input::WindowSnapshot {
     }
 }
 
-/// xdisp.c resize_mini_window counts display lines: a line wider than a
+/// xdisp.c `resize_mini_window` counts display lines: a line wider than a
 /// row continues on the next one, as a long prompt does. Without fringes a
 /// row of the 80-column window holds 79 columns, its last showing the
 /// continuation glyph. Ad hoc scrolling then starts at the text line from
@@ -162,7 +162,7 @@ fn a_line_wider_than_the_window_takes_its_continuation_lines() {
     assert_eq!((height, &text[start..]), (5 * LINE, &long[2..]), "b, the three-line text line and c fit");
 }
 
-/// Under `word-wrap' the mini-window counts the rows its text breaks
+/// Under `word-wrap` the mini-window counts the rows its text breaks
 /// into at words, as layout paints them: a word that would pass a row's
 /// end starts the next.
 #[test]
@@ -215,7 +215,7 @@ fn ad_hoc_scrolling_starts_at_a_screen_row() {
     assert_eq!((height, start + 1), (3 * LINE, 80));
 }
 
-/// read_minibuf_unwind (minibuf.c:1197): leaving the outermost minibuffer
+/// `read_minibuf_unwind` (minibuf.c:1197): leaving the outermost minibuffer
 /// resizes the mini-window at once, so the command's next prompt grows
 /// from one line rather than keeping the height the last prompt grew to.
 #[test]

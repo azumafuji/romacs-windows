@@ -77,7 +77,7 @@ struct Parser<'l, 'a> {
 }
 
 impl Parser<'_, '_> {
-    /// json_signal_error: (ERROR LINE nil POSITION) at the cursor the
+    /// `json_signal_error`: (ERROR LINE nil POSITION) at the cursor the
     /// scanner reached. A multibyte caller's position counts characters.
     fn fail(&mut self, Error { kind, position }: Error) -> Fault {
         let name = match kind {

@@ -1,5 +1,5 @@
 //! The edit entry's bounds, a step's span across the steps inside it, and
-//! what a receipt is to a candidate. Real command steps: tests/typing_receipts.rs.
+//! what a receipt is to a candidate. Real command steps: `tests/typing_receipts.rs`.
 use super::*;
 use romacs_display_protocol::frame_time::observe_platform_now;
 

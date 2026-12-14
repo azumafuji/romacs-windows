@@ -1,4 +1,4 @@
-//! GNU data.c Finteger_or_marker_p: exact object-kind predicate.
+//! GNU data.c `Finteger_or_marker_p`: exact object-kind predicate.
 use super::*;
 use crate::prim::leaf::Kind;
 

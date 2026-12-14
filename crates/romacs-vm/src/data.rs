@@ -17,7 +17,7 @@ pub(crate) use str_bytes::{INLINE_BYTES, StrBytes};
 /// next collection: a string's text, a vector's or record's slots, a bool
 /// vector's bits; and a bignum's digits, which live outside the tables.
 /// What the memory profiler charges for OBJECT when it is made: the entry
-/// and the storage `heap_stats' counts as live (GNU's malloc_probe sizes).
+/// and the storage `heap_stats` counts as live (GNU's `malloc_probe` sizes).
 pub(super) fn profiled_bytes(object: &Object) -> usize {
     size_of::<Object>()
         + match object {
@@ -86,7 +86,7 @@ pub(super) enum Object {
     // GC_CLASS(Barrier)
     WindowConfiguration(Box<crate::window::WindowConfiguration>),
     /// At rest in an image: `foreign_resource` refuses a live connection or
-    /// statement, whose handles are SQLite's, in its own heap.
+    /// statement, whose handles are `SQLite`'s, in its own heap.
     #[snapshot(at_rest)]
     // GC_CLASS(Free)
     Sqlite(Box<crate::sqlite::Handle>),
@@ -313,7 +313,7 @@ impl StringProperties {
     }
 }
 
-/// String slots contain valid UTF-8; RawString slots contain all other bytes.
+/// String slots contain valid UTF-8; `RawString` slots contain all other bytes.
 #[derive(Clone, romacs_snapshot::Snapshot)]
 // GC_PUBLIC: string accessors
 pub(super) struct LispString {
@@ -893,7 +893,7 @@ impl Vm {
         self.gc.payload_bytes = self.gc.payload_bytes.saturating_add(bytes);
     }
     /// A new object: the lowest free entry of an open card of the table,
-    /// else a new one (`table/open.rs'). Every object enters here.
+    /// else a new one (`table/open.rs`). Every object enters here.
     pub(super) fn allocate_object(&mut self, object: Object) -> Value {
         if let Object::String(s) | Object::RawString(s) = &object {
             let length = s.bytes.len();
@@ -912,7 +912,7 @@ impl Vm {
         if let Some(referrers) = &mut self.referrers { referrers.list(index, &self.objects[index]); }
         Value::reference(index + 1, 0)
     }
-    /// Store VALUE at index AT of private ARRAY when `aset' needs an in-place write.
+    /// Store VALUE at index AT of private ARRAY when `aset` needs an in-place write.
     #[inline(never)]
     pub(super) fn aset_kernel(&mut self, array: Value, at: Value, value: Value) -> bool {
         let Some(at) = at.integer_value().and_then(|n| usize::try_from(n).ok()) else { return false };
@@ -954,7 +954,7 @@ impl Vm {
         if index & crate::frozen::IMAGE != 0 { return None; }
         index.checked_sub(1).filter(|&i| i < self.objects.len())
     }
-    /// A new cons (CAR . CDR), as `allocate_object' makes an object.
+    /// A new cons (CAR . CDR), as `allocate_object` makes an object.
     #[inline]
     pub(super) fn alloc_cons(&mut self, car: Value, cdr: Value) -> Value {
         self.allocation.allocated += size_of::<(Value, Value)>() as u64;

@@ -75,8 +75,8 @@ fn get_char_property_and_overlay_through_a_window_sees_its_overlays() {
                        (car (get-char-property-and-overlay 5 'face (selected-window)))))))");
 }
 
-/// Foverlay_get is lookup_char_property: a `category' symbol supplies a
-/// missing property, and `char-property-alias-alist' an alternative.
+/// `Foverlay_get` is `lookup_char_property`: a `category` symbol supplies a
+/// missing property, and `char-property-alias-alist` an alternative.
 #[test]
 fn overlay_get_follows_category_and_aliases() {
     agree("(with-temp-buffer (insert \"abcdef\") \

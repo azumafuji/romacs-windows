@@ -34,7 +34,7 @@ fn signal(cx: &mut Leaf<'_>, condition: &str) -> Fault {
     Fault::Signal(condition, Value::NIL)
 }
 
-/// make_integer: a fixnum, or a bignum past the fixnum range.
+/// `make_integer`: a fixnum, or a bignum past the fixnum range.
 #[inline]
 fn integer(cx: &mut Leaf<'_>, n: i128) -> Out {
     if let Ok(small) = i64::try_from(n)
@@ -112,7 +112,7 @@ fn exact(cx: &mut Leaf<'_>, mode: Mode, (nm, ne): (BigInt, i32), (dm, de): (BigI
     Ok(cx.bigint(finish_div_rem(mode, negative, q, &r, &d)))
 }
 
-/// GNU `double_integer_scale` > DBL_MANT_DIG - DBL_MIN_EXP, i.e. not finite.
+/// GNU `double_integer_scale` > `DBL_MANT_DIG` - `DBL_MIN_EXP`, i.e. not finite.
 fn finite(cx: &mut Leaf<'_>, x: f64) -> Result<(), Fault> {
     if x.is_finite() { Ok(()) } else { Err(signal(cx, "overflow-error")) }
 }

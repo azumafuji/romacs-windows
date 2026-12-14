@@ -30,7 +30,7 @@ pub(crate) struct Ui {
     pub(crate) terminal_host: Option<Box<dyn TerminalHost>>,
     /// The browser service (`browser_host.rs`).
     pub(crate) browser: Option<crate::browser_host::Browser>,
-    /// The embedder's keyboard while one is attached (host_input.rs).
+    /// The embedder's keyboard while one is attached (`host_input.rs`).
     pub(crate) host_input: Option<Box<dyn HostInput>>,
     /// A host wait in progress, its host moved out of `host_input`.
     pub(crate) host_wait: Option<HostWait>,

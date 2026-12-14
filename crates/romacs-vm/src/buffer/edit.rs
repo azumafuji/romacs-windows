@@ -100,7 +100,7 @@ impl Vm {
     }
 
     /// The arguments of a legacy buffer primitive, a marker in a position
-    /// slot replaced by its position (CHECK_FIXNUM_COERCE_MARKER); other
+    /// slot replaced by its position (`CHECK_FIXNUM_COERCE_MARKER`); other
     /// arguments, such as a property value, are left alone.
     fn buffer_primitive_args(&self, p: Primitive, start: usize, n: usize) -> Result<Vec<Value>> {
         use Primitive::{
@@ -227,9 +227,9 @@ impl Vm {
         edited
     }
 
-    /// insert_from_string's text for VALUES, characters and strings, in a
+    /// `insert_from_string`'s text for VALUES, characters and strings, in a
     /// multibyte buffer: GNU's internal form, a unibyte string's bytes
-    /// above 127 as raw-byte characters (copy_text). PROPERTIES
+    /// above 127 as raw-byte characters (`copy_text`). PROPERTIES
     /// receives each string's properties at its offset.
     fn insertion_text(&self, values: &[Value], properties: &mut data::StringProperties) -> Result<Vec<u8>> {
         let mut bytes = vec![];
@@ -257,7 +257,7 @@ impl Vm {
         Ok(bytes)
     }
     /// A unibyte insertion of ARGS: their bytes, and each string's text
-    /// properties at its offset in them (insert_from_string_1 grafts them
+    /// properties at its offset in them (`insert_from_string_1` grafts them
     /// onto the new text).
     fn unibyte_insertion(&self, args: &[Value]) -> Result<(Vec<u8>, data::StringProperties)> {
         let (mut bytes, mut properties) = (Vec::new(), data::StringProperties::default());
@@ -271,7 +271,7 @@ impl Vm {
     }
     /// The bytes TEXT, a character or a string, puts in a unibyte buffer:
     /// a unibyte string's bytes as they are; each character of multibyte
-    /// text, its low byte (insdel.c's copy_text, CHAR_TO_BYTE8), so a raw
+    /// text, its low byte (insdel.c's `copy_text`, `CHAR_TO_BYTE8`), so a raw
     /// byte's character is that byte and ASCII is itself.
     pub(crate) fn unibyte_text(&self, text: Value) -> Result<Vec<u8>> {
         if let Some(c) = text.integer_value() {

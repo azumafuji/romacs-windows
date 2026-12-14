@@ -31,7 +31,7 @@ pub(super) fn global_now(vm: &Vm, slot: usize) -> Value {
     }
 }
 
-/// The value of SLOT's variable, void signalling as GNU's eval_sub does.
+/// The value of SLOT's variable, void signalling as GNU's `eval_sub` does.
 fn global_value(e: &mut Engine<'_>, slot: usize) -> Result<Value> {
     let v = e.vm.variable_value(slot)?;
     if v == Value::UNBOUND {
@@ -154,7 +154,7 @@ pub(super) fn cold_lent(e: Eng<'_, '_>, pc: Pc<'_>) -> Value {
     };
     orchestrate(e, pc, lent, continue_at)
 }
-/// Allocate a closure capturing from frame address REGS_ADDR at SITE.
+/// Allocate a closure capturing from frame address `REGS_ADDR` at SITE.
 #[inline(never)]
 pub(super) fn make_closure_at(e: &mut Engine<'_>, regs_addr: usize, function: usize, site: usize) -> Value {
     let base = regs_addr.wrapping_sub(e.vm.mutator.stack.as_ptr() as usize) / std::mem::size_of::<Value>();
@@ -286,7 +286,7 @@ fn unbind_late_now(e: &mut Engine<'_>, cell: usize) -> Option<Result<()>> {
     Some(Ok(()))
 }
 
-/// Op::BindLate's watched binding: the slot bound to the late binding's
+/// `Op::BindLate`'s watched binding: the slot bound to the late binding's
 /// cell value, then the cell forwarding to the dynamic value.
 #[inline(never)]
 fn bind_late_lent<'x, 'a, 'b>(mut m: Orch<'_, 'b, 'a>, mut gc: Gc<'_, 'b>, pc: Pc<'x>) -> Continue<'x> {
@@ -301,13 +301,13 @@ fn bind_late_lent<'x, 'a, 'b>(mut m: Orch<'_, 'b, 'a>, mut gc: Gc<'_, 'b>, pc: P
         stepped(e, outcome)
     }), pc)
 }
-/// Op::UnbindLate's watched unbinding.
+/// `Op::UnbindLate`'s watched unbinding.
 #[inline(never)]
 fn unbind_late_lent<'x, 'a, 'b>(mut m: Orch<'_, 'b, 'a>, mut gc: Gc<'_, 'b>, pc: Pc<'x>) -> Continue<'x> {
     unbind_lent(&mut m, gc.by_ref(), 1);
     after_if(m.leaf((), |e, ()| e.escape.is_none()), pc)
 }
-/// Op::WriteLate's watched set of its slot.
+/// `Op::WriteLate`'s watched set of its slot.
 #[inline(never)]
 fn write_late_lent<'x, 'a, 'b>(mut m: Orch<'_, 'b, 'a>, mut gc: Gc<'_, 'b>, pc: Pc<'x>) -> Continue<'x> {
     let (slot, reg) = pc.late_write();

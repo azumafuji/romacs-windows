@@ -1,4 +1,4 @@
-//! The VM's window system (romacs_vm::DisplayHost, ledger/divergences
+//! The VM's window system (`romacs_vm::DisplayHost`, ledger/divergences
 //! VM2-WIN5 and VM2-FONT1): frames on the GUI's display are GNU pgtk's,
 //! and the fonts Lisp lists, opens and asks about are the ones painting
 //! draws with. A character's font is resolved as layout resolves it: the
@@ -116,7 +116,7 @@ pub struct Display {
     name: String,
     resolver: FontResolver,
     /// Opened faces by file, index and pixel size, and characters' fonts by
-    /// family, pixel size and character: `frame-parameters' asks for the
+    /// family, pixel size and character: `frame-parameters` asks for the
     /// frame's font each time.
     opened: HashMap<(String, u32, i64), Option<OpenedFont>>,
     chars: CharFonts,
@@ -125,7 +125,7 @@ pub struct Display {
     /// until Fontconfig reloads its catalog or the font cache is cleared.
     families: HashMap<Option<String>, std::rc::Rc<Vec<FontEntity>>>,
     catalog: Option<entity::Catalog>,
-    /// Where `alpha' setters go, with the frame's display id: the window's
+    /// Where `alpha` setters go, with the frame's display id: the window's
     /// opacity state.
     alpha_hook: Option<AlphaHook>,
     visual_hook: Option<VisualHook>,
@@ -293,7 +293,7 @@ impl Display {
             identity: ImageLoadIdentity::new(ImageFormatName::from_lisp_type(&query.kind), subject),
         }))
     }
-    /// This display, sending each `alpha' setter to HOOK.
+    /// This display, sending each `alpha` setter to HOOK.
     pub fn with_alpha_hook(self, hook: impl FnMut(u64, [f32; 2], f32) + 'static) -> Self {
         Self { alpha_hook: Some(Box::new(hook)), ..self }
     }
@@ -362,7 +362,7 @@ fn otf_table(scripts: Vec<romacs_font::probe::OtfScript>) -> romacs_vm::OtfTable
 }
 
 /// Whether ENTITY has each property QUERY gives (the pattern ftfont.c
-/// hands FcFontList). Every face Romacs lists is a Unicode face, so any
+/// hands `FcFontList`). Every face Romacs lists is a Unicode face, so any
 /// registry matches.
 fn matches(query: &FontQuery, entity: &FontEntity) -> bool {
     query.foundry.as_ref().is_none_or(|foundry| entity.foundry.as_ref().is_some_and(|f| f.eq_ignore_ascii_case(foundry)))
@@ -567,7 +567,7 @@ impl romacs_vm::DisplayHost for Display {
 #[cfg(test)]
 mod tests {
     //! The GUI's frame on its display against pinned GNU pgtk's, `emacs -Q
-    //! --font "PlemolJP Console NF-14"' (19 pixels) with that one font file
+    //! --font "PlemolJP Console NF-14"` (19 pixels) with that one font file
     //! added to the gate's Fontconfig: a face no host lists, which the test
     //! registers, so its answers are the fixture's own.
     use super::*;
@@ -619,12 +619,12 @@ mod tests {
                    format!(r#"(pgtk pgtk pgtk pgtk nil pgtk (ftcrhb) "{FONT}")"#));
     }
 
-    /// `alpha' and `alpha-background' against pinned GNU's X11 frame, whose
-    /// setters are pgtk's (frame.c gui_set_alpha, gui_set_alpha_background):
+    /// `alpha` and `alpha-background` against pinned GNU's X11 frame, whose
+    /// setters are pgtk's (frame.c `gui_set_alpha`, `gui_set_alpha_background`):
     /// each value is stored, then validated; painting gets the background
-    /// opacity the last valid setter applied, and every valid `alpha' setter
-    /// reaches the window, as GNU's set_frame_alpha_hook. Without a window
-    /// `romacs--debug-lose-device' asks the open display to lose its device:
+    /// opacity the last valid setter applied, and every valid `alpha` setter
+    /// reaches the window, as GNU's `set_frame_alpha_hook`. Without a window
+    /// `romacs--debug-lose-device` asks the open display to lose its device:
     /// t when the display took it, nil before the display opens or when it
     /// has no device to lose.
     #[test]
@@ -727,11 +727,11 @@ mod tests {
                    "(t t t nil t)");
     }
 
-    /// xfaces.c Fface_font: on the display every face names the font
+    /// xfaces.c `Fface_font`: on the display every face names the font
     /// painting draws it with, from the face's family and pixel size, and
-    /// that font opens, so `window-font-width' (font.c `font-info' of
-    /// `face-font'), by which a chat sizes its tables in `fixed-pitch',
-    /// measures a face other than `default' instead of signalling. A face
+    /// that font opens, so `window-font-width` (font.c `font-info` of
+    /// `face-font`), by which a chat sizes its tables in `fixed-pitch`,
+    /// measures a face other than `default` instead of signalling. A face
     /// the display theme does not hold paints, and so names, the default
     /// face's font.
     #[test]
@@ -749,8 +749,8 @@ mod tests {
                    r#"("-TWR-PlemolJP Console NF-regular-normal-normal-*-37-*-*-*-d-0-iso10646-1" 37 20 t (bold) t (wrong-type-argument characterp x) (error "Invalid face" rt-nosuch))"#);
     }
 
-    /// The init's `initial-frame-alist' and `default-frame-alist' reach the
-    /// display's frame once, before `window-setup-hook', on both of
+    /// The init's `initial-frame-alist` and `default-frame-alist` reach the
+    /// display's frame once, before `window-setup-hook`, on both of
     /// startup's paths, so the hook's own setting stays: pinned GNU X11
     /// with this init answers (80 90 50) with and without the screen.
     #[test]
@@ -780,18 +780,18 @@ mod tests {
     }
 
     /// `--loadup` on the GUI's display: the session puts the frame on it, a
-    /// `pgtk' frame as pinned GNU pgtk's, and a user's init, which turns
+    /// `pgtk` frame as pinned GNU pgtk's, and a user's init, which turns
     /// prettify-symbols on in Lisp modes, lets startup finish: prettify asks
-    /// `char-displayable-on-frame-p' about λ, which needs `fontp', when
-    /// *scratch* takes `initial-major-mode', and then `emacs-startup-hook'
-    /// runs; and the mode line's `%z' shows a buffer's coding, as on a
+    /// `char-displayable-on-frame-p` about λ, which needs `fontp`, when
+    /// *scratch* takes `initial-major-mode`, and then `emacs-startup-hook`
+    /// runs; and the mode line's `%z` shows a buffer's coding, as on a
     /// window-system frame. Pinned GNU pgtk with this init: (pgtk pgtk pgtk
-    /// t (lisp-interaction-mode t) (t t t) "UU:") for `%z%Z'; Romacs drops
-    /// `%Z' (ledger/divergences VM2-G1B), so `%z' alone is checked. Then pgtk-win.el's
+    /// t (lisp-interaction-mode t) (t t t) "UU:") for `%z%Z`; Romacs drops
+    /// `%Z` (ledger/divergences VM2-G1B), so `%z` alone is checked. Then pgtk-win.el's
     /// selection methods keep this session's CLIPBOARD until another
     /// program copies, and frame.el and browse-url dispatch to the pgtk
     /// primitives: GNU pgtk on Wayland reports an undecorated frame at
-    /// (0 . 0) and "GdkWaylandDisplay".
+    /// (0 . 0) and `"GdkWaylandDisplay"`.
     #[test]
     fn loadup_on_the_display_finishes_startup_with_the_prettify_init() {
         let answer = std::thread::Builder::new().stack_size(64 << 20).spawn(|| {

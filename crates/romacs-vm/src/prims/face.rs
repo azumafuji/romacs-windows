@@ -155,7 +155,7 @@ fn internal_merge_in_global_face(cx, face: Value, frame: Value) {
     merge_in_global(cx, face, frame)
 }}
 
-/// `internal-merge-in-global-face'.
+/// `internal-merge-in-global-face`.
 pub(super) fn merge_in_global(cx: &mut Leaf<'_>, face: Value, frame: Value) -> Out {
     // Every attribute the face's new-frame defaults specify overrides
     // FRAME's, which face-set-after-frame-default has just computed from
@@ -234,7 +234,7 @@ fn face_font(cx, face: Value; optional frame: Value, character: Value) {
     Ok(match super::font::face_font(cx, &name, ch)? { Some(font) => cx.font_name_string(&font)?, None => Value::NIL })
 }}
 
-/// Whether romacs-frame.el's display record, `romacs-display', is graphic.
+/// Whether romacs-frame.el's display record, `romacs-display`, is graphic.
 pub(super) fn graphic_record(cx: &mut Leaf<'_>) -> std::result::Result<bool, Fault> {
     let record = cx.intern("romacs-display");
     let (graphic, mut tail) = (cx.intern(":graphic"), cx.variable_value(record)?.unwrap_or(Value::NIL));
@@ -361,7 +361,7 @@ fn bitmap_spec(cx: &mut Leaf<'_>, value: Value) -> std::result::Result<bool, Fau
     Ok(bits >= h * bytes_per_row * 8)
 }
 
-/// xfaces.c face_inheritance_cycle: FACE's inheritance reaches CHILD (or a
+/// xfaces.c `face_inheritance_cycle`: FACE's inheritance reaches CHILD (or a
 /// face inherits itself). A list stops at its first member with no lface.
 /// GNU never lets a cycle form, so its recursion has no bound; ours does.
 fn inheritance_cycle(cx: &mut Leaf<'_>, frame: Value, face: Value, child: Value, depth: usize) -> std::result::Result<bool, Fault> {
@@ -389,7 +389,7 @@ fn inheritance_cycle(cx: &mut Leaf<'_>, frame: Value, face: Value, child: Value,
     Ok(false)
 }
 
-/// merge_face_heights (VALUE, 10, nil) for validation.
+/// `merge_face_heights` (VALUE, 10, nil) for validation.
 fn test_height(cx: &mut Leaf<'_>, value: Value) -> std::result::Result<Option<i64>, Fault> {
     if let Some(n) = value.integer_value() { return Ok(Some(n)); }
     if cx.kind(value) == Kind::Float {
@@ -399,8 +399,8 @@ fn test_height(cx: &mut Leaf<'_>, value: Value) -> std::result::Result<Option<i6
     function_height(cx, value, 10)
 }
 
-/// merge_face_heights (FUNCTION, UNDER, nil) for an absolute UNDER: the
-/// function's value when it is an integer (safe_calln), else None.
+/// `merge_face_heights` (FUNCTION, UNDER, nil) for an absolute UNDER: the
+/// function's value when it is an integer (`safe_calln`), else None.
 fn function_height(cx: &mut Leaf<'_>, function: Value, under: i64) -> std::result::Result<Option<i64>, Fault> {
     if !super::vars::function_p(cx, function)? { return Ok(None); }
     // REENTRY(safe_call, held): a leaf: its engine is not suspended
@@ -415,7 +415,7 @@ pub(super) fn shows_changes(cx: &mut Leaf<'_>, face: Value, frame: Value) -> std
     Ok(displayed_faces(cx, frame)? && cx.face_property(face, keys.face_no_inherit)? == Value::NIL)
 }
 
-/// Realising a face runs no Lisp, so a function `:height' is noted here as
+/// Realising a face runs no Lisp, so a function `:height` is noted here as
 /// its value over the default face's height on FRAME when it is set
 /// (ledger/divergences VM2-FACEFN1).
 pub(super) fn note_height(cx: &mut Leaf<'_>, face: Value, value: Value, frame: Value) -> std::result::Result<(), Fault> {
@@ -429,7 +429,7 @@ pub(super) fn note_height(cx: &mut Leaf<'_>, face: Value, value: Value, frame: V
     Ok(())
 }
 
-/// The lface slots, as LFACE_ATTRIBUTES orders them.
+/// The lface slots, as `LFACE_ATTRIBUTES` orders them.
 pub(super) mod slot {
     pub const FAMILY: usize = 1;
     pub const FOUNDRY: usize = 2;
@@ -673,7 +673,7 @@ fn display_supports_face_attributes_p(cx, attributes: Value; optional display: V
     display_supports(cx, attributes, display)
 }}
 
-/// `display-supports-face-attributes-p'.
+/// `display-supports-face-attributes-p`.
 pub(super) fn display_supports(cx: &mut Leaf<'_>, attributes: Value, display: Value) -> Out {
     // GNU gives up in batch before examining either argument; without a
     // graphic display record a frame is an initial-terminal frame
@@ -702,7 +702,7 @@ fn lface_index(cx: &Leaf<'_>, keyword: Value) -> Option<usize> {
     LFACE_ATTRIBUTES.iter().position(|name| cx.symbol_name(keyword).is_ok_and(|n| n == *name)).map(|i| i + 1)
 }
 
-/// xfaces.c merge_face_ref into ATTRS: a face name, a property list,
+/// xfaces.c `merge_face_ref` into ATTRS: a face name, a property list,
 /// (foreground-color . COLOR), (background-color . COLOR), or a list of
 /// these whose first takes precedence. Invalid references merge nothing.
 fn merge_face_ref(cx: &mut Leaf<'_>, face: Value, frame: Value, attrs: &mut [Value], depth: usize)
@@ -731,7 +731,7 @@ fn merge_face_ref(cx: &mut Leaf<'_>, face: Value, frame: Value, attrs: &mut [Val
     merge_face_ref(cx, first, frame, attrs, depth + 1)
 }
 
-/// merge_named_face: FACE's attributes on FRAME over those it inherits.
+/// `merge_named_face`: FACE's attributes on FRAME over those it inherits.
 fn merge_named_face(cx: &mut Leaf<'_>, face: Value, frame: Value, attrs: &mut [Value], depth: usize)
     -> std::result::Result<(), Fault> {
     if cx.kind(face) != Kind::Symbol { return Ok(()); }
@@ -749,8 +749,8 @@ fn merge_named_face(cx: &mut Leaf<'_>, face: Value, frame: Value, attrs: &mut [V
     Ok(())
 }
 
-/// gui_supports_face_attributes_p: each specified attribute differs from
-/// the default face's (`reset' meaning the default's own), and one that
+/// `gui_supports_face_attributes_p`: each specified attribute differs from
+/// the default face's (`reset` meaning the default's own), and one that
 /// selects a font selects another font than the default face's.
 fn gui_supports(cx: &mut Leaf<'_>, attrs: &[Value], default: Value) -> std::result::Result<bool, Fault> {
     let (unspecified, reset) = (cx.intern("unspecified"), cx.intern("reset"));
@@ -800,9 +800,9 @@ fn gui_supports(cx: &mut Leaf<'_>, attrs: &[Value], default: Value) -> std::resu
         && !cx.equal(height, defaults[slot]).map_err(|_| Fault::Circular(height))?)
 }
 
-/// font_find_for_lface over Romacs's installed fonts: FAMILY's face (any
+/// `font_find_for_lface` over Romacs's installed fonts: FAMILY's face (any
 /// family's for nil) nearest LFACE's width, weight and slant, compared in
-/// that order, the default `face-font-selection-order'.
+/// that order, the default `face-font-selection-order`.
 fn closest_font(cx: &mut Leaf<'_>, family: Option<&str>, lface: &[Value]) -> Option<crate::display_host::FontEntity> {
     use super::font::{style_value, SLANT, WEIGHT, WIDTH};
     let mut style = |keyword: &str, slot: usize, normal: i64| {
@@ -906,9 +906,9 @@ fn bitmap_list(cx: &mut Leaf<'_>, object: Value) -> std::result::Result<bool, Fa
     Ok(height <= bytes / ((width + 7) / 8))
 }
 
-/// xfaces.c face_attr_equal_p: lface attributes X and Y of one type,
-/// strings by their bytes, numbers and symbols only when `eq', other
-/// objects `equal'.
+/// xfaces.c `face_attr_equal_p`: lface attributes X and Y of one type,
+/// strings by their bytes, numbers and symbols only when `eq`, other
+/// objects `equal`.
 fn face_attr_equal(cx: &mut Leaf<'_>, x: Value, y: Value) -> std::result::Result<bool, Fault> {
     if x == y { return Ok(true); }
     let text = |k: Kind| matches!(k, Kind::String | Kind::Bytes);
@@ -930,7 +930,7 @@ fn empty_lface(cx: &mut Leaf<'_>, lface: Value) -> std::result::Result<bool, Fau
     Ok(true)
 }
 
-/// Whether lface vectors A and B hold `equal' attributes.
+/// Whether lface vectors A and B hold `equal` attributes.
 fn same_lface(cx: &mut Leaf<'_>, a: Value, b: Value) -> std::result::Result<bool, Fault> {
     for index in 1..LFACE_VECTOR_SIZE {
         let index = Value::integer(index as i64).unwrap();

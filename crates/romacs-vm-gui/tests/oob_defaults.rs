@@ -171,7 +171,7 @@ fn an_interactive_session_turns_the_defaults_on_and_the_switch_turns_them_off() 
 }
 
 /// An init that turns the modes off keeps what they keep: the saved recent
-/// files, and the `echo-keystrokes' which-key found.
+/// files, and the `echo-keystrokes` which-key found.
 #[test]
 fn an_init_turning_the_modes_off_keeps_their_state() {
     let report = std::thread::Builder::new().stack_size(64 << 20).spawn(move || {
@@ -267,7 +267,7 @@ fn logs_show_the_whole_history_and_c_g_stops_one_arriving() {
 
 /// Programming buffers number their lines relative to point, the current
 /// line by its own number; text, Org and special buffers do not.  The
-/// switch takes only its own hook away: a user's `prog-mode-hook' entry
+/// switch takes only its own hook away: a user's `prog-mode-hook` entry
 /// stays, the numbers it turned on go, and the option is GNU's again.
 #[test]
 fn programming_buffers_number_their_lines_relatively() {
@@ -372,9 +372,9 @@ fn files_of_bundled_languages_open_in_their_ts_modes() {
 
 /// An interactive session writes no `.#NAME` lock file beside a file it
 /// edits: not at the first change, a save, a kill, or a warm restore's
-/// relock (`create-lockfiles' nil). A buffer that turns `lock-file-mode'
+/// relock (`create-lockfiles` nil). A buffer that turns `lock-file-mode`
 /// on gets GNU's lock; another editor's lock is still read by
-/// `file-locked-p', and is left in place; nil asks nothing, as in GNU.
+/// `file-locked-p`, and is left in place; nil asks nothing, as in GNU.
 #[test]
 fn an_edited_file_gets_no_lock_file_beside_it() {
     let report = std::thread::Builder::new().stack_size(64 << 20).spawn(move || {

@@ -1,9 +1,9 @@
-//! `save-match-data' compiled natively (`match_save.rs'), its macro
+//! `save-match-data` compiled natively (`match_save.rs`), its macro
 //! defined here as subr.el defines it and marked as Romacs's own, as
-//! subr.el marks it; `smd-macro' is the same macro unmarked,
+//! subr.el marks it; `smd-macro` is the same macro unmarked,
 //! compiled as its expansion. Against pinned GNU: the pins moved as GNU
 //! moves markers, by an edit (an insertion before markers too, at the end
-//! as inside), `transpose-regions' and a multibyte
+//! as inside), `transpose-regions` and a multibyte
 //! conversion. Then what no oracle answers: unset match data, which GNU's
 //! batch session never has, restores as the expansion does; and the
 //! marked macro compiles to the native form.
@@ -18,7 +18,7 @@ const PRELUDE: &str = r"(progn
   (list 'let (list (list 'smd-saved '(match-data)))
         (list 'unwind-protect (cons 'progn body) (list 'set-match-data 'smd-saved t)))))";
 
-/// One expression per line, its buffer B: each value with B as `B'.
+/// One expression per line, its buffer B: each value with B as `B`.
 const CASES: &str = r#"
 (with-temp-buffer (insert "hello world") (goto-char 1) (re-search-forward "wor\\(ld\\)") (save-match-data (goto-char 1) (insert "XY")) (smd-state (current-buffer)))
 (with-temp-buffer (insert "hello world") (goto-char 1) (re-search-forward "wor\\(ld\\)") (save-match-data (goto-char 7) (insert-before-markers "<")) (smd-state (current-buffer)))

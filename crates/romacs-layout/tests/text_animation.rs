@@ -1,4 +1,4 @@
-//! A text animation (romacs_display_protocol::text_animation) drawn over a
+//! A text animation (`romacs_display_protocol::text_animation`) drawn over a
 //! frame romacs-layout laid out: every cell of its block shows the animation's
 //! character in its colour, wherever the window sits in the frame.
 use romacs_display_protocol::text_animation::{clear, paint, TextAnimation, TextAnimationKind};

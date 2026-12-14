@@ -79,7 +79,7 @@ pub(crate) enum Fault {
     /// `(setting-constant SYMBOL)`, GNU `data.c:908`.
     SettingConstant(Value),
     /// A variable watcher's signal, already raised and searched, waiting in
-    /// `propagated_escape': the engine resumes it rather than signalling
+    /// `propagated_escape`: the engine resumes it rather than signalling
     /// again, so handlers run once.
     Escape,
     /// Another turn holds this buffer (`turn_claims.rs`): the running turn,
@@ -100,15 +100,15 @@ pub(crate) type Out = std::result::Result<Value, Fault>;
 
 /// The variable slot holding the closure -> interactive-spec table.
 pub(crate) const INTERACTIVE_TABLE: &str = "#:vm2-interactive-specs";
-/// The echo area's current message (xdisp.c echo_area_buffer contents).
+/// The echo area's current message (xdisp.c `echo_area_buffer` contents).
 pub(crate) const ECHO_AREA_MESSAGE: &str = "#:vm2-echo-area-message";
 /// Non-nil once an embedder renders the echo area (`Vm::set_echo_area_host`).
 pub(crate) const ECHO_AREA_HOST: &str = "#:vm2-echo-area-host";
 /// The echo-area message printing last made, which later prints extend.
 pub(crate) const ECHO_AREA_PRINTED: &str = "#:vm2-echo-area-printed";
-/// Lazy native root, traced and forwarded like INTERACTIVE_TABLE.
+/// Lazy native root, traced and forwarded like `INTERACTIVE_TABLE`.
 pub(crate) const FONT_ALTERNATIVE_FAMILIES: &str = "#:vm2-font-alternative-families";
-/// xfaces.c Vface_alternative_font_registry_alist: staticpro'd, not a Lisp variable.
+/// xfaces.c `Vface_alternative_font_registry_alist`: staticpro'd, not a Lisp variable.
 pub(crate) const FONT_ALTERNATIVE_REGISTRIES: &str = "#:vm2-font-alternative-registries";
 /// The open display's font-objects, a vector `Display::font_objects` indexes:
 /// traced as this slot's value, as GNU's font cache is.
@@ -121,7 +121,7 @@ pub(crate) type Then = fn(&mut Leaf<'_>, Value, &[Value]) -> Next;
 pub(crate) enum Step {
     /// Request collection at the engine's traced boundary, never inside a leaf.
     Collect,
-    /// The command loop's idle collection there (`Vm::collect_garbage_until_key'):
+    /// The command loop's idle collection there (`Vm::collect_garbage_until_key`):
     /// t when it collected, nil when held or abandoned for a key press.
     CollectIdle,
     /// Poll for collection, job memory, aftermath and quit (`threaded::poll_resume`).
@@ -213,9 +213,9 @@ impl Guard {
 pub(crate) enum Catches {
     /// None: no condition case.
     Nothing,
-    /// t: every signal, quit included (keyboard.c safe_run_hooks).
+    /// t: every signal, quit included (keyboard.c `safe_run_hooks`).
     Everything,
-    /// `error' and its children.
+    /// `error` and its children.
     Errors,
     /// `(debug t)`: every signal, the debugger considered first
     /// (keyboard.c's C handler `error` of `command_loop`).
@@ -468,18 +468,18 @@ pub(crate) fn generated(v: Value) -> Option<&'static PrimDesc> {
 pub(crate) const LEAF_ARGUMENTS: usize = 8;
 
 /// Leaves that write and still run with no activation, audited: they run no
-/// Lisp, read no frame and do not collect. `intern' may make a symbol;
-/// `romacs--timer-stop-idle' ends idleness, once or twice a key; the point
-/// motions (prims/point_motion.rs) and `goto-char' write only point, and `set-buffer' only
-/// the current buffer's cell (or makes `*scratch*').
+/// Lisp, read no frame and do not collect. `intern` may make a symbol;
+/// `romacs--timer-stop-idle` ends idleness, once or twice a key; the point
+/// motions (`prims/point_motion.rs`) and `goto-char` write only point, and `set-buffer` only
+/// the current buffer's cell (or makes `*scratch*`).
 pub(crate) const SITE_WRITERS: &[&str] = &["intern", "intern-soft", "romacs--timer-stop-idle",
     "forward-char", "backward-char", "forward-line", "beginning-of-line", "end-of-line", "set-buffer", "goto-char"];
 
 /// Whether a call site may run D with ARGC arguments and no activation:
-/// nothing can see the missing frame. Stack readers are `Step' primitives
-/// (`stack_readers_keep_their_frame'), and Lisp the leaf reaches records the
-/// frame first (`Vm::record_site_leaf'). A leaf that writes is kept out
-/// unless it is one of `SITE_WRITERS', which were audited for this.
+/// nothing can see the missing frame. Stack readers are `Step` primitives
+/// (`stack_readers_keep_their_frame`), and Lisp the leaf reaches records the
+/// frame first (`Vm::record_site_leaf`). A leaf that writes is kept out
+/// unless it is one of `SITE_WRITERS`, which were audited for this.
 pub(crate) fn site_leaf(d: &PrimDesc, argc: usize) -> Option<LeafBody> {
     let Body::Leaf(f) = d.body else { return None };
     let audited =

@@ -3,14 +3,14 @@
 //! which is the same code. Threads trace the kinds that hold plain Values:
 //! conses, cells, closures, vectors, records, leaf objects and compiled code.
 //! Every other kind is claimed and handed to the coordinator, the collecting
-//! thread, whose visitors take it `&mut'.
+//! thread, whose visitors take it `&mut`.
 //!
-//! What a thread reaches is what the compiler lets it reach: a `MarkView' of
-//! `Sync' fields, and the tables through `RawTable', the one `unsafe' boundary
-//! here. Threads live inside a scope (`Marking::crew', `share_out') that ends
-//! before anything can take `&mut Vm', so no phase of a collection overlaps a
-//! thread it did not start. What a sweep frees that owns memory is a `Grave',
-//! `Send' by construction, dropped after the pause.
+//! What a thread reaches is what the compiler lets it reach: a `MarkView` of
+//! `Sync` fields, and the tables through `RawTable`, the one `unsafe` boundary
+//! here. Threads live inside a scope (`Marking::crew`, `share_out`) that ends
+//! before anything can take `&mut Vm`, so no phase of a collection overlaps a
+//! thread it did not start. What a sweep frees that owns memory is a `Grave`,
+//! `Send` by construction, dropped after the pause.
 use super::*;
 use crate::gc::traced;
 use crate::table::{RangeSwept, RawTable};
@@ -36,14 +36,14 @@ static WORKERS: AtomicUsize = AtomicUsize::new(1);
 static FORBIDDEN: AtomicBool = AtomicBool::new(false);
 
 /// Mark on N threads from now on: what a session's entry point asks. Nothing
-/// about threads is in a `Vm' or a world.
+/// about threads is in a `Vm` or a world.
 pub fn set_workers(n: usize) {
     WORKERS.store(n.max(1), Ordering::Relaxed);
 }
 
 /// This process may fork, and a zygote must hold no thread
-/// (`isolate_fork_refusal'): the rule that overrides every setting,
-/// `ROMACS_GC_WORKERS' included, which an isolate inherits.
+/// (`isolate_fork_refusal`): the rule that overrides every setting,
+/// `ROMACS_GC_WORKERS` included, which an isolate inherits.
 pub fn forbid_threads() {
     FORBIDDEN.store(true, Ordering::Release);
 }
@@ -65,7 +65,7 @@ pub(super) fn threads(asked: usize) -> usize {
 
 /// A pool of its own, as the global one runs the user's fuzzy matching. Made
 /// by the first collection that wants threads, at its N: the number is the
-/// process's (`set_workers'), and a test asking for more gets these. Every VM
+/// process's (`set_workers`), and a test asking for more gets these. Every VM
 /// in the process shares it, so one collection's scope can wait behind
 /// another's tasks: a longer pause, never a deadlock.
 fn pool(n: usize) -> &'static rayon::ThreadPool {
@@ -137,7 +137,7 @@ enum Seen<'a> {
     Text { bytes: usize, properties: bool },
     /// A bignum, bytes, a bool vector: memory, and no Values, its payload.
     Memory(usize),
-    /// A syntax table, an SQLite handle, the thread, a frozen backing: no
+    /// A syntax table, an `SQLite` handle, the thread, a frozen backing: no
     /// Values, and side effects when dropped.
     Inert,
     Finalizer(Value),
@@ -307,7 +307,7 @@ impl Vm {
 enum Work {
     Trace { values: Vec<Value>, code: Vec<usize> },
     Slots(Range<usize>),
-    /// Part of a register stack, by its place in `MarkView::stacks'.
+    /// Part of a register stack, by its place in `MarkView::stacks`.
     Registers(usize, Range<usize>),
     /// Part of a claimed vector or record too long to trace in one go.
     VectorPart(usize, Range<usize>),
@@ -365,7 +365,7 @@ pub(super) struct Swept {
 
 #[cfg(test)]
 type AfterTake = Box<dyn FnOnce(&Marking) + Send>;
-/// What a collection's threads share, but for the `MarkView' of a mark.
+/// What a collection's threads share, but for the `MarkView` of a mark.
 pub(super) struct Marking {
     pub(super) conses: RawTable<(Value, Value)>,
     pub(super) closures: RawTable<Closure>,
@@ -383,13 +383,13 @@ pub(super) struct Marking {
     batch: Mutex<Vec<Vec<Grave>>>,
     // CELL(Collector)
     queue: Injector<Work>,
-    /// The VM's planted faults (`gc::Faults'), for its own threads only, the
+    /// The VM's planted faults (`gc::Faults`), for its own threads only, the
     /// worker panic taken by the first worker to come to it.
     #[cfg(test)]
     faults: crate::gc::Faults,
     #[cfg(test)]
     worker_panics: AtomicBool,
-    /// Graves this collection buried (`Stress::buried').
+    /// Graves this collection buried (`Stress::buried`).
     #[cfg(test)]
     pub(crate) buried: AtomicUsize,
     /// Chunks published and not finished: none when no thread holds one.
@@ -435,16 +435,16 @@ impl Drop for Leaving<'_> {
 impl Marking {
     /// A collection's shared state over VM's tables.
     ///
-    /// SAFETY: until its last read of them (`Marking::sweep', or on a
-    /// compacting collection `Marking::dead_objects'; burying graves reads
+    /// SAFETY: until its last read of them (`Marking::sweep`, or on a
+    /// compacting collection `Marking::dead_objects`; burying graves reads
     /// none), VM's four tables are not dropped,
     /// and change only in place: no entry allocated, no growth,
     /// sweep, compaction or cut, and no mark begun or cleared but through
     /// this. The collector writes entries in place meanwhile (a dead object
-    /// made `Free', a cell given its value, a weak table pruned, an undo list
+    /// made `Free`, a cell given its value, a weak table pruned, an undo list
     /// cut), which is
-    /// why the borrow is not in the type; `dead_objects' and `sweep' check
-    /// shape and marks (`holds') before they read, where a violation would
+    /// why the borrow is not in the type; `dead_objects` and `sweep` check
+    /// shape and marks (`holds`) before they read, where a violation would
     /// otherwise become a sweep through freed memory or of the live heap.
     ///
     /// MINOR: the mark is a minor collection's, to which every old entry
@@ -513,7 +513,7 @@ impl Marking {
     }
     /// The collection is over: its graves, each thread's list as it is, go to
     /// the dropper as one batch, off the pause, unless another VM's got there
-    /// first since `sweep' looked: then this batch is dropped here, on this
+    /// first since `sweep` looked: then this batch is dropped here, on this
     /// thread alone, in the pause, which is rare and costs more than not having
     /// deferred.
     pub(super) fn finish(&self, own: Worker) {
@@ -582,7 +582,7 @@ impl Marking {
             self.parked.fetch_sub(1, Ordering::AcqRel);
         }
     }
-    /// Wake what `wait' parked. Through the lock, so that a thread between
+    /// Wake what `wait` parked. Through the lock, so that a thread between
     /// its look and its sleep cannot miss it.
     fn wake_parked(&self) {
         std::sync::atomic::fence(Ordering::SeqCst);
@@ -741,14 +741,14 @@ impl Marking {
     pub(super) fn add(&self, w: &mut Worker, values: &mut Vec<Value>) {
         w.stack.append(values);
     }
-    /// Whether VM's tables are as this found them (`RawTable::holds'): the
+    /// Whether VM's tables are as this found them (`RawTable::holds`): the
     /// VM is written between a mark and its sweep, and nothing there may
     /// allocate, grow or cut a table, or begin or clear a mark.
     fn holds(&self, vm: &Vm) -> bool {
         self.conses.holds(&vm.conses) && self.closures.holds(&vm.closures)
             && self.cells.holds(&vm.cells) && self.objects.holds(&vm.objects)
     }
-    /// The dead objects `Grave::takes' refuses in VM: those whose end has side
+    /// The dead objects `Grave::takes` refuses in VM: those whose end has side
     /// effects, which the collecting thread sees to before a compaction. A
     /// sweep in place finds them itself (`Swept::dead`).
     pub(super) fn dead_objects(&self, vm: &Vm) -> Vec<u32> {
@@ -956,7 +956,7 @@ impl Marking {
 
 /// What FUNCTION's own body holds, to mark: its literals and lazy body, the
 /// symbols it names that can die (generated ones, and those of an obarray of
-/// their own: IN_OBARRAY), onto STACK, and the functions its closure sites
+/// their own: `IN_OBARRAY`), onto STACK, and the functions its closure sites
 /// and pending body name onto CODE: a table function's (`trace_code`, which
 /// adds its lowered code).
 pub(crate) fn function_edges(function: &crate::Function, in_obarray: &[bool], slots: &crate::slots::Slots, stack: &mut Vec<Value>, code: &mut Vec<usize>) {
@@ -1191,7 +1191,7 @@ mod tests {
       t)";
 
     /// Under verify, each collection marks on the threads and then alone, and
-    /// compares what each reached (`Vm::verify_mark'): nothing is missed or
+    /// compares what each reached (`Vm::verify_mark`): nothing is missed or
     /// invented, whichever thread reached it. Across many, racing differently.
     #[test]
     fn threads_reach_what_one_thread_reaches() {
@@ -1401,7 +1401,7 @@ mod tests {
         assert_eq!(held, alone);
     }
 
-    /// `story' with reuse in place, a drop job started and held from the first
+    /// `story` with reuse in place, a drop job started and held from the first
     /// sweep on, and the reuse under it checked.
     fn held_story() -> Vec<String> {
         let mut vm = Vm::new();

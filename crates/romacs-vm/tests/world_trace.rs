@@ -148,7 +148,7 @@ fn a_reseed_form_reads_its_fact_and_tracks_its_variable() {
     assert_eq!(uncaptured(&trace).iter().filter(|(what, _)| what == "clock").count(), 1, "the second clock read is noted: {trace}");
 }
 
-/// Each `romacs--world-reseed' form restates its pinned GNU source.
+/// Each `romacs--world-reseed` form restates its pinned GNU source.
 #[test]
 fn reseed_forms_restate_their_gnu_sources() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -346,8 +346,8 @@ fn a_build_reads_any_file_its_user_can_and_keys_it() {
     assert!(reads.contains(&outside.to_string_lossy().into_owned()), "{reads:?}");
 }
 
-/// A SQLite database is a live resource SQLite reads and writes past the
-/// host boundary: a build opens none. `sqlite-open' answers nil there, the
+/// A `SQLite` database is a live resource `SQLite` reads and writes past the
+/// host boundary: a build opens none. `sqlite-open` answers nil there, the
 /// file is not made, and the effect is listed, so the form or its entry
 /// runs in the session instead.
 #[test]

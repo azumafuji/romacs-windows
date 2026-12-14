@@ -1,6 +1,6 @@
 //! Top-level frames in the `--loadup` GUI's Lisp, over a host that shows
-//! more than one: frame.el's `make-frame' makes one, `other-frame' and
-//! `delete-frame' move between them, and Romacs's layers (romacs-layer.el,
+//! more than one: frame.el's `make-frame` makes one, `other-frame` and
+//! `delete-frame` move between them, and Romacs's layers (romacs-layer.el,
 //! romacs-complete.el) are child frames of the selected frame's top-level
 //! frame, never one left over another.
 use romacs_vm::{CommandEvent, HostEvent, HostFrame, HostInput, Vm};
@@ -49,8 +49,8 @@ fn on_loadup(test: impl FnOnce(&mut Vm) + Send + 'static) {
     }).unwrap().join().unwrap();
 }
 
-/// frame.el's commands over two top-level frames: `make-frame' makes one
-/// without selecting it, `other-frame' selects it, `delete-frame' hands
+/// frame.el's commands over two top-level frames: `make-frame` makes one
+/// without selecting it, `other-frame` selects it, `delete-frame` hands
 /// the selection back.
 #[test]
 fn frame_commands_move_between_top_level_frames() {

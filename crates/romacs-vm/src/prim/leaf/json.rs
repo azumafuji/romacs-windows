@@ -11,11 +11,11 @@ enum ObjectType { HashTable, Alist, Plist }
 #[derive(Clone, Copy, PartialEq)]
 enum ArrayType { Array, List }
 
-/// struct json_configuration.
+/// struct `json_configuration`.
 #[derive(Clone, Copy)]
 struct Config { object: ObjectType, array: ArrayType, null: Value, false_: Value }
 
-/// json.c json_plain_char: printable ASCII and DEL, except `"` and `\`.
+/// json.c `json_plain_char`: printable ASCII and DEL, except `"` and `\`.
 fn plain(c: u8) -> bool {
     (0x20..=0x7f).contains(&c) && c != b'"' && c != b'\\'
 }
@@ -24,7 +24,7 @@ fn plain_len(bytes: &[u8]) -> usize {
     bytes.iter().position(|&c| !plain(c)).unwrap_or(bytes.len())
 }
 
-/// json_out_string: STRING's internal BYTES from SKIP, quoted and escaped;
+/// `json_out_string`: STRING's internal BYTES from SKIP, quoted and escaped;
 /// None when they are not Unicode text.
 fn out_string(out: &mut Vec<u8>, bytes: &[u8], multibyte: bool, skip: usize) -> Option<()> {
     const HEX: &[u8; 16] = b"0123456789ABCDEF";
@@ -134,7 +134,7 @@ impl Leaf<'_> {
         self.vm.json_empty_vector
     }
 
-    /// json_parse_args: keyword/value pairs, the first occurrence winning.
+    /// `json_parse_args`: keyword/value pairs, the first occurrence winning.
     fn json_config(&mut self, args: &[Value], object_types: bool) -> std::result::Result<Config, Fault> {
         let (null, false_) = (self.vm.known_symbol(Known::KeyNull), self.vm.known_symbol(Known::KeyFalse));
         let mut conf = Config { object: ObjectType::HashTable, array: ArrayType::Array, null, false_ };
@@ -172,7 +172,7 @@ impl Leaf<'_> {
         Ok(conf)
     }
 
-    /// json_out_nest: at most 50 open containers.
+    /// `json_out_nest`: at most 50 open containers.
     fn json_nest(Nest { depth, .. }: &mut Nest) -> std::result::Result<(), Fault> {
         *depth -= 1;
         if *depth < 0 { return Err(Fault::Error("Maximum JSON serialization depth exceeded".into())); }
@@ -184,7 +184,7 @@ impl Leaf<'_> {
         out_string(out, view.bytes(), view.is_multibyte(), skip).ok_or_else(|| Fault::Wrong("json-value-p", string))
     }
 
-    /// json_out_something.
+    /// `json_out_something`.
     fn json_out(&mut self, out: &mut Vec<u8>, depth: &mut Nest, conf: &Config, v: Value) -> std::result::Result<(), Fault> {
         // A quit drops the bytes written so far: nothing else holds them.
         if depth.steps.tick() { self.native_poll()?; }
@@ -254,7 +254,7 @@ impl Leaf<'_> {
         Ok(())
     }
 
-    /// json_out_object_cons: an alist or plist with symbol keys; for a
+    /// `json_out_object_cons`: an alist or plist with symbol keys; for a
     /// repeated key the first value counts.
     fn json_out_cons(&mut self, out: &mut Vec<u8>, depth: &mut Nest, conf: &Config, object: Value) -> std::result::Result<(), Fault> {
         Self::json_nest(depth)?;
@@ -300,7 +300,7 @@ impl Leaf<'_> {
         Ok(())
     }
 
-    /// json_serialize: OBJECT as UTF-8 bytes.
+    /// `json_serialize`: OBJECT as UTF-8 bytes.
     pub fn json_serialize_bytes(&mut self, object: Value, args: &[Value]) -> std::result::Result<Vec<u8>, Fault> {
         let conf = self.json_config(args, false)?;
         let mut out = Vec::new();
@@ -319,7 +319,7 @@ impl Leaf<'_> {
         Ok(self.json_parse(Input::String(string), view.is_multibyte(), args, true)?.0)
     }
 
-    /// Fjson_parse_buffer: from point to the end of the accessible region;
+    /// `Fjson_parse_buffer`: from point to the end of the accessible region;
     /// point moves past the value only on success.
     pub fn json_parse_buffer(&mut self, args: &[Value]) -> super::super::Out {
         let index = self.vm.buffer_index().map_err(Fault::Error)?;

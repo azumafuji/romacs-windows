@@ -35,7 +35,7 @@ impl Vm {
         Some(Selection { window: window.id, frame: self.frame(window.frame).ok()?.id })
     }
 
-    /// Select WINDOW, live: no hook, no use time, no `buffer-list' change,
+    /// Select WINDOW, live: no hook, no use time, no `buffer-list` change,
     /// and the current buffer kept.
     fn select_quietly(&mut self, window: Value) {
         let current = self.buffer_cell();

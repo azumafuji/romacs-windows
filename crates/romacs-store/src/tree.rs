@@ -193,7 +193,7 @@ fn mix_priority(n: u32) -> u32 {
 }
 
 /// LINK cut at AT, an item AT falls inside cut too: its second half heads the
-/// right tree with SPLIT_PRIO, merged in at the top. Hung where the cut was,
+/// right tree with `SPLIT_PRIO`, merged in at the top. Hung where the cut was,
 /// under a lower priority, it broke the heap order, and edits made a spine.
 fn split_with_prio<T: Item>(link: Link<T>, at: usize, split_prio: u32) -> (Link<T>, Link<T>)
 where

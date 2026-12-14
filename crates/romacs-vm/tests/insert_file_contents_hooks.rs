@@ -1,6 +1,6 @@
 //! insert-file-contents runs GNU's change bracket for a read that is not
-//! a visit (fileio.c:4889 prepare_to_modify_buffer, 5132
-//! signal_after_change): the before-change hooks at point, the
+//! a visit (fileio.c:4889 `prepare_to_modify_buffer`, 5132
+//! `signal_after_change`): the before-change hooks at point, the
 //! after-change hooks over the inserted text with point before it, the
 //! text's insertion hooks and first-change-hook. Compared against pinned GNU.
 use romacs_vm::Vm;

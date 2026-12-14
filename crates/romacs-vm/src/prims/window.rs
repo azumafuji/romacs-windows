@@ -200,7 +200,7 @@ fn run_window_scroll_functions(cx; optional window: Value) -> Step {
     Ok(Step::Call { f: eval, args: vec![form, Value::TRUE], then: scrolled, saved: vec![] })
 }}
 
-/// Frun_window_scroll_functions returns nil whatever the hook returned.
+/// `Frun_window_scroll_functions` returns nil whatever the hook returned.
 fn scrolled(_: &mut Leaf<'_>, _: Value, _: &[Value]) -> Next {
     Ok(Step::Done(Value::NIL))
 }
@@ -579,7 +579,7 @@ defsubr! { name = "select-window", gnu = "window.c:604", effect = Global,
 fn select_window(cx, window: Value; optional norecord: Value) -> Step {
     select(cx, window, norecord != Value::NIL, None)
 }}
-/// Fselect_window of WINDOW, answering VALUE, or else the window selected.
+/// `Fselect_window` of WINDOW, answering VALUE, or else the window selected.
 pub(super) fn select(cx: &mut Leaf<'_>, window: Value, norecord: bool, value: Option<Value>) -> Next {
     let (window, buffer) = cx.windows().select_window(window, norecord)?;
     let value = value.unwrap_or(window);

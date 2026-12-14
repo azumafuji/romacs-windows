@@ -1,5 +1,5 @@
 //! Which characters display as one composed glyph: the emoji and
-//! variation sequences GNU's `composition-function-table' composes on a
+//! variation sequences GNU's `composition-function-table` composes on a
 //! graphical frame (composite.el's VS-16 and variation-selector rules,
 //! emoji-zwj.el's ZWJ sequences, flags and tag sequences).
 //!
@@ -51,7 +51,7 @@ pub fn joins(prev: char, ch: char) -> bool {
 
 /// Where the composed sequence starting at BYTE of TEXT ends, or None
 /// when the character there composes with nothing after it: each next
-/// character that `joins' the one before, or a second regional
+/// character that `joins` the one before, or a second regional
 /// indicator after a first (a flag).
 pub fn cluster_end(text: &str, byte: usize) -> Option<usize> {
     let mut chars = text.get(byte..)?.char_indices();

@@ -1,5 +1,5 @@
 //! GNU search.c:2344 replace-match: the string replacement, and the buffer
-//! replacement up to replace_range (prims/search.rs).
+//! replacement up to `replace_range` (prims/search.rs).
 use super::*;
 
 const INVALID_BACKSLASH: &str = "Invalid use of `\\' in replacement text";
@@ -38,7 +38,7 @@ impl Leaf<'_> {
     }
 
 
-    /// Freplace_match's checks before either replacement: NEWTEXT and
+    /// `Freplace_match`'s checks before either replacement: NEWTEXT and
     /// STRING are strings, a search succeeded and SUBEXP names one of its
     /// registers. Returns SUB and its matched START..END, or signals when
     /// that subexpression did not match.
@@ -67,7 +67,7 @@ impl Leaf<'_> {
         }
     }
 
-    /// The case_action Freplace_match infers from the replaced text
+    /// The `case_action` `Freplace_match` infers from the replaced text
     /// MATCHED (unibyte when not MULTIBYTE): 0 to leave NEWTEXT as it is,
     /// 1 to upcase it, 2 to upcase its initials.
     fn replace_case_action(&mut self, matched: &[u32], multibyte: bool) -> std::result::Result<u8, Fault> {
@@ -116,10 +116,10 @@ impl Leaf<'_> {
         Ok((view.chars().collect(), view.multibyte))
     }
 
-    /// Freplace_match on the current buffer up to replace_range: the
-    /// checks, the case_action, and NEWTEXT with its `\' substitutions
-    /// made as GNU makes them for a buffer (`\?' signals there). Returns
-    /// SUB, its START..END, the case_action and the text to insert.
+    /// `Freplace_match` on the current buffer up to `replace_range`: the
+    /// checks, the `case_action`, and NEWTEXT with its `\` substitutions
+    /// made as GNU makes them for a buffer (`\?` signals there). Returns
+    /// SUB, its START..END, the `case_action` and the text to insert.
     pub fn buffer_replacement(&mut self, newtext: Value, fixedcase: Value, literal: Value, subexp: Value) -> std::result::Result<(usize, usize, usize, u8, Value), Fault> {
         let (sub, start, end) = self.replace_match_group(newtext, Value::NIL, subexp)?;
         let (_, begv, zv) = self.point_extent()?;
@@ -175,7 +175,7 @@ impl Leaf<'_> {
         Ok((sub, start, end, case, self.make_string(bytes, multibyte)))
     }
 
-    /// Freplace_match on STRING: the string of the pieces around the match
+    /// `Freplace_match` on STRING: the string of the pieces around the match
     /// and of NEWTEXT, read in place and copied once.
     pub fn replace_match(&mut self, newtext: Value, fixedcase: Value, literal: Value, string: Value, subexp: Value) -> std::result::Result<Value, Fault> {
         let (_, start, end) = self.replace_match_group(newtext, string, subexp)?;

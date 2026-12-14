@@ -1,4 +1,4 @@
-//! The leaf side of insdel.c's change bracket (crate::insdel) for the
+//! The leaf side of insdel.c's change bracket (`crate::insdel`) for the
 //! insertion and deletion state machines in prims/insdel.rs.
 use super::*;
 pub(crate) use crate::insdel::Prepared;
@@ -67,7 +67,7 @@ impl Leaf<'_> {
     pub(crate) fn after_changes_pending(&mut self) -> std::result::Result<bool, Fault> {
         self.vm.after_changes_pending()
     }
-    /// Whether the current buffer has overlays (buffer_has_overlays).
+    /// Whether the current buffer has overlays (`buffer_has_overlays`).
     pub(crate) fn has_overlays(&mut self) -> std::result::Result<bool, Fault> {
         let index = self.vm.buffer_index().map_err(Fault::Error)?;
         Ok(self.vm.buffer_has_overlays(index))
@@ -107,8 +107,8 @@ impl Leaf<'_> {
         let index = buffer.index(0).ok()? - 1;
         Some(self.vm.undo_list_of(index))
     }
-    /// `setq' of live BUFFER's `buffer-undo-list'; false when a watcher
-    /// would hear it, for the Lisp `setq'.
+    /// `setq` of live BUFFER's `buffer-undo-list`; false when a watcher
+    /// would hear it, for the Lisp `setq`.
     pub(crate) fn set_buffer_undo_list(&mut self, buffer: Value, value: Value) -> bool {
         let Some(&slot) = self.vm.names.get("buffer-undo-list") else { return false };
         if self.vm.variable_trapped(self.vm.indirect_variable(slot)) || !self.vm.live_buffer_value(buffer) { return false; }
@@ -141,11 +141,11 @@ impl Leaf<'_> {
         self.vm.delete_change(from, to, extract)
     }
     /// The overlay hooks a change of START..END of the current buffer
-    /// meets now (report_overlay_modification's scan).
+    /// meets now (`report_overlay_modification`'s scan).
     pub(crate) fn overlay_change_hooks(&mut self, start: i64, end: i64) -> std::result::Result<Vec<(Value, Value)>, Fault> {
         self.vm.overlay_change_hooks_at(start, end)
     }
-    /// Point a marker made by `watch_marker' nowhere.
+    /// Point a marker made by `watch_marker` nowhere.
     pub(crate) fn release_watch(&mut self, marker: Value) -> std::result::Result<(), Fault> {
         self.vm.release_marker(marker).map(|_| ())
     }
@@ -153,8 +153,8 @@ impl Leaf<'_> {
     pub(crate) fn string_chars(&self, v: Value) -> Option<usize> {
         self.vm.str_view(v).map(|view| view.len())
     }
-    /// validate_region: START and END as ordered positions of the
-    /// accessible region (fix_position), else args-out-of-range.
+    /// `validate_region`: START and END as ordered positions of the
+    /// accessible region (`fix_position`), else args-out-of-range.
     pub(crate) fn validate_region(&mut self, start: Value, end: Value) -> std::result::Result<(i64, i64), Fault> {
         let fix = |cx: &Self, v: Value| -> std::result::Result<i64, Fault> {
             if let Some(n) = v.integer_value() { return Ok(n); }

@@ -1,7 +1,7 @@
 //! Lisp input events as bytes for a terminal: xterm and Kitty keyboard
 //! protocol encoding, plus SGR mouse reporting.
 
-/// GNU's modifier bits on a character event (`lisp.h` CHAR_ALT .. CHAR_META).
+/// GNU's modifier bits on a character event (`lisp.h` `CHAR_ALT` .. `CHAR_META`).
 const ALT: i64 = 0x0040_0000;
 const SUPER: i64 = 0x0080_0000;
 const HYPER: i64 = 0x0100_0000;

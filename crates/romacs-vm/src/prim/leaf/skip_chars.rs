@@ -20,10 +20,10 @@ struct CharacterSet {
     ascii: Option<u128>,
 }
 
-/// re_wctype_parse at CHARS: the class bits of a `[:NAME:]` there and the
-/// characters it spans, or None when no `:]' closes a `[:'. UNCLOSED, once
-/// set, says no `:]' is left in the set: a later `[:' searches a suffix of
-/// what this one searched, so a set of many `[:' parses in one pass.
+/// `re_wctype_parse` at CHARS: the class bits of a `[:NAME:]` there and the
+/// characters it spans, or None when no `:]` closes a `[:`. UNCLOSED, once
+/// set, says no `:]` is left in the set: a later `[:` searches a suffix of
+/// what this one searched, so a set of many `[:` parses in one pass.
 fn iso_class(chars: &[u32], unclosed: &mut bool) -> Option<std::result::Result<(u32, usize), Fault>> {
     if *unclosed || chars.len() < 4 || chars[..2] != [b'[' as u32, b':' as u32] { return None; }
     let Some(end) = chars[2..].windows(2).position(|w| w == [b':' as u32, b']' as u32]).map(|at| at + 2) else {

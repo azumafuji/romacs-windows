@@ -1,4 +1,4 @@
-//! `romacs--loads-in-progress': the loader's steps still under way.
+//! `romacs--loads-in-progress`: the loader's steps still under way.
 use super::*;
 use crate::prim::Out;
 

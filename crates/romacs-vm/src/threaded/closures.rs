@@ -25,8 +25,8 @@ fn is_plain_frame(en: &Engine<'_>, r: *mut Value, end: usize) -> bool {
 }
 /// Enter closure TARGET, whose FUNCTION is lowered, with the ARGC arguments
 /// from register START, its frame WIDTH registers above `e.regs`: by copying
-/// them alone when SIMPLE_ARITY is ARGC, else by the general path (arity
-/// check, captures, optionals, `&rest').
+/// them alone when `SIMPLE_ARITY` is ARGC, else by the general path (arity
+/// check, captures, optionals, `&rest`).
 #[inline(always)]
 #[expect(clippy::too_many_arguments, reason = "inlined closure entry: every operand stays in a register")]
 pub(super) fn enter_closure(

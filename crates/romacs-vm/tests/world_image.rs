@@ -36,7 +36,7 @@ const TAKEN: &str = "an_image_whose_range_was_taken_before_the_process_started_i
 const HEAP: &str = "a_restored_process_allocates_from_the_system_and_an_arena_returns_a_freed_peak";
 
 /// Before the runtime's first allocation, so before the arena reserves its
-/// window: a page mapped at the address ROMACS_WORLD_IMAGE_TEST_PREMAP
+/// window: a page mapped at the address `ROMACS_WORLD_IMAGE_TEST_PREMAP`
 /// names (hexadecimal), as a library's or the loader's own mapping would be.
 /// libc only, allocating nothing: no Rust runtime or allocator exists yet.
 #[used]
@@ -64,7 +64,7 @@ extern "C" fn premap() {
 }
 
 /// COMMAND run under a stack limit of STACK bytes and an address-space
-/// limit of ADDRESS_SPACE bytes. An unlimited stack makes the kernel lay
+/// limit of `ADDRESS_SPACE` bytes. An unlimited stack makes the kernel lay
 /// the child's mappings out bottom-up, from inside the window; an
 /// address-space limit leaves the arena nothing to reserve the window with.
 fn with_limits(mut command: Command, stack: u64, address_space: u64) -> Command {

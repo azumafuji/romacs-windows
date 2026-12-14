@@ -1,6 +1,6 @@
-//! `libxml-parse-html-region' against pinned GNU (libxml2 2.14): every
+//! `libxml-parse-html-region` against pinned GNU (libxml2 2.14): every
 //! start tag after every open element (the auto-close table), the head's
-//! closers, whitespace after and inside each element (HTML_PARSE_NOBLANKS),
+//! closers, whitespace after and inside each element (`HTML_PARSE_NOBLANKS`),
 //! and documents for the tokenizer's corners: character references, raw
 //! text, comments and bogus markup, implied and repeated html/head/body,
 //! end-tag priorities and attributes. Both engines read one case file and

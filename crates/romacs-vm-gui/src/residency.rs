@@ -214,7 +214,7 @@ mod tests {
     use std::cell::RefCell;
 
     /// A renderer that records what it is sent and loses what it is told,
-    /// its channel full after `room' commands when that is set.
+    /// its channel full after `room` commands when that is set.
     #[derive(Default)]
     struct Renderer { sent: RefCell<Vec<String>>, lost: RefCell<(Vec<u32>, bool)>, room: std::cell::Cell<Option<usize>> }
 

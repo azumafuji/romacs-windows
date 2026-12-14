@@ -148,7 +148,7 @@ fn the_cursor_is_one_bar_and_a_block_where_text_does_not_go_in_is_opt_in() {
     assert_eq!(report, "((bar . 2) box box (bar . 2) hbar t hollow)");
 }
 
-/// The desktop's reduced motion turns `romacs-motion-reduced' on, unless the
+/// The desktop's reduced motion turns `romacs-motion-reduced` on, unless the
 /// user chose it already.
 #[test]
 fn reduced_motion_follows_the_desktop_unless_the_user_chose() {

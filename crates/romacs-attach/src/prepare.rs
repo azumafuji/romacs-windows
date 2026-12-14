@@ -32,7 +32,7 @@ pub struct Options {
     pub strip: bool,
     /// Say whether a non-image is valid UTF-8.
     pub text: bool,
-    /// GNU's `max-image-size' as pixels: a larger image is refused.
+    /// GNU's `max-image-size` as pixels: a larger image is refused.
     pub max_image_size: Option<(u32, u32)>,
 }
 
@@ -57,15 +57,15 @@ pub struct Prepared {
     /// The image's MIME type; None for a non-image.
     pub mime: Option<&'static str>,
     pub size: Option<(u32, u32)>,
-    /// With `text': whether a non-image is valid UTF-8.
+    /// With `text`: whether a non-image is valid UTF-8.
     pub utf8: Option<bool>,
 }
 
 /// The formats `encode' writes, which are also those `strip' handles.
 const ENCODABLE: [&str; 4] = ["png", "jpeg", "webp", "gif"];
 
-/// The formats `sniff_format' knows by text it may find in a non-image (a
-/// C header's `#define', a document quoting `<svg'): an image only if it
+/// The formats `sniff_format` knows by text it may find in a non-image (a
+/// C header's `#define`, a document quoting `<svg`): an image only if it
 /// decodes.
 const TEXTUAL: [&str; 4] = ["xbm", "xpm", "svg", "pbm"];
 
@@ -122,7 +122,7 @@ fn animated(format: &str, bytes: &[u8]) -> bool {
     }
 }
 
-/// SRC's first frame as the display decodes it, fitted inside MAX_EDGE.
+/// SRC's first frame as the display decodes it, fitted inside `MAX_EDGE`.
 fn pixels(src: &Path, format: &str, max_edge: Option<u32>, limit: ImageSizeLimit) -> Result<image::RgbaImage, String> {
     let fit = || AxisSize::resolve(None, max_edge);
     let request = SemanticImageRequest {

@@ -2,7 +2,7 @@
 use super::*;
 use crate::prim::leaf::Kind;
 
-/// CHECK_CATEGORY: a character from ` ' to `~'.
+/// `CHECK_CATEGORY`: a character from ` ` to `~`.
 fn category(cx: &Leaf<'_>, value: Value) -> std::result::Result<usize, Fault> {
     let _ = cx;
     value.integer_value().filter(|c| (32..=126).contains(c)).map(|c| c as usize).ok_or_else(|| Fault::Wrong("categoryp", value))

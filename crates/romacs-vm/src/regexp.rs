@@ -208,7 +208,7 @@ type SearchResult<T> = std::result::Result<T, Fault>;
 pub(crate) enum Translation { None, Standard, Completion(Value) }
 
 /// search.c's searchbufs: compiled patterns by source, so a pattern
-/// searched again is not compiled again (compile_pattern). A pattern whose
+/// searched again is not compiled again (`compile_pattern`). A pattern whose
 /// compilation read the syntax table is kept for that table. GNU keeps
 /// 20; one major mode's font-lock keywords and cc-mode's scanners use a
 /// few hundred, so this keeps enough for a session's working set and drops
@@ -350,10 +350,10 @@ const _: fn() = || { fn send<T: Send>() {} send::<PatternCache>(); send::<String
 
 struct CachedPattern {
     multibyte: bool,
-    /// Compiled for the longest match (search.c `posix').
+    /// Compiled for the longest match (search.c `posix`).
     posix: bool,
     translation: Translation,
-    /// The syntax table the compiled fastmap read (GNU `used_syntax').
+    /// The syntax table the compiled fastmap read (GNU `used_syntax`).
     syntax: Option<Value>,
     /// Whether the compilation reads a syntax or category table
     /// (`CompiledPattern::reads_lookup`), fixed when it compiled.
@@ -525,7 +525,7 @@ impl Vm {
         self.mutator_rest.regexp_cache.retain(|e| e.syntax.is_none() && !matches!(e.translation, Translation::Completion(_)));
     }
 
-    /// GNU fast_looking_at over the current buffer's accessible text, for
+    /// GNU `fast_looking_at` over the current buffer's accessible text, for
     /// each of PATTERNS: case-sensitive, current syntax, no match data. BODY
     /// gets a `BidiText` view, point's byte in it, and a matcher from a
     /// pattern's index and a byte of the text to the length of its match there.
@@ -560,8 +560,8 @@ impl Vm {
     }
 
     /// Whether PATTERN matches somewhere in BYTES, GNU internal text:
-    /// treesit.c's fast_c_string_match of a node type and its `#match?'
-    /// search_buffer narrowed to a node. Case-sensitive, no match data.
+    /// treesit.c's `fast_c_string_match` of a node type and its `#match?`
+    /// `search_buffer` narrowed to a node. Case-sensitive, no match data.
     /// SPAN, a buffer and the byte BYTES start at, gives the search that
     /// buffer's syntax there; without it the current buffer's table holds.
     pub(crate) fn bytes_search(&mut self, pattern: Value, bytes: &[u8], multibyte: bool, span: Option<(Value, usize)>) -> std::result::Result<bool, prim::Fault> {
@@ -618,8 +618,8 @@ impl Vm {
     }
 
     /// The character where PATTERN, matched at character AT of STRING (byte
-    /// AT_BYTE) and no earlier, ends; case-sensitive, without match data, as
-    /// composite.c's fast_looking_at reads the string where it lies: a match
+    /// `AT_BYTE`) and no earlier, ends; case-sensitive, without match data, as
+    /// composite.c's `fast_looking_at` reads the string where it lies: a match
     /// costs what it reads, not the string.
     pub(crate) fn string_looking_at(&mut self, string: Value, pattern: Value, at: usize, at_byte: usize)
         -> std::result::Result<Option<usize>, prim::Fault> {
@@ -658,7 +658,7 @@ impl Vm {
         }
     }
 
-    /// search.c update_search_regs: OLDSTART..OLDEND became OLDSTART..NEWEND.
+    /// search.c `update_search_regs`: OLDSTART..OLDEND became OLDSTART..NEWEND.
     /// Registers inside the old text go to OLDSTART, those after it shift
     /// with it, whatever the last match searched. A start at OLDSTART stays
     /// and an end at OLDEND moves, so a group the change touches encloses
@@ -1041,7 +1041,7 @@ impl Vm {
         };
         Ok(self.allocate_object(object))
     }
-    /// `Fmatch_data (Qnil, Qnil, Qnil)' for `save_match_data_load' (autoload.rs).
+    /// `Fmatch_data (Qnil, Qnil, Qnil)` for `save_match_data_load` (autoload.rs).
     pub(super) fn regexp_match_data_saved(&mut self) -> Option<Value> {
         self.regexp_match_data(Value::NIL, Value::NIL, Value::NIL).ok()
     }
@@ -1384,7 +1384,7 @@ struct Armed {
     /// The quit signal of the VM whose search runs, while a C-g may stop
     /// its matcher; null otherwise.
     quit: *const crate::QuitSignal,
-    /// The user signals `debug-on-event' named when that search began
+    /// The user signals `debug-on-event` named when that search began
     /// (`Vm::debug_event_mask`): no Lisp runs inside a match to change it.
     debug_events: u8,
     /// For the search's extent, what an inspection reads: the matcher
@@ -1404,7 +1404,7 @@ thread_local! {
     static ARMED: std::cell::Cell<Armed> = const { std::cell::Cell::new(Armed::idle(false)) };
 }
 
-/// The matcher's quit probe (romacs_regex::host): a C-g the host
+/// The matcher's quit probe (`romacs_regex::host`): a C-g the host
 /// counted for the searching VM, or a debug event.
 fn regexp_quit_probe() -> bool {
     let armed = ARMED.with(std::cell::Cell::get);
@@ -1437,10 +1437,10 @@ impl Drop for ArmedQuit {
 
 impl Vm {
     /// Let the matcher poll the host's C-g, or a debug event, during one
-    /// search, as GNU's polls maybe_quit at its backtrack sites: only where
+    /// search, as GNU's polls `maybe_quit` at its backtrack sites: only where
     /// the quit would be acted on, so an aborted search always ends in
-    /// `quit'. A C-g only while `inhibit-quit' is nil; a debug event
-    /// whatever it is, since handle_user_signal clears it.
+    /// `quit`. A C-g only while `inhibit-quit` is nil; a debug event
+    /// whatever it is, since `handle_user_signal` clears it.
     fn arm_regexp_quit(&self) -> ArmedQuit {
         let reached = self.native_quit_reached();
         let inhibit = self.var(self.known_captured(crate::Known::InhibitQuit));
@@ -1462,7 +1462,7 @@ impl Vm {
         ArmedQuit(true)
     }
     /// After an ARMED search: the host's C-g or a debug event, if the
-    /// matcher may have stopped for it, as `quit'.
+    /// matcher may have stopped for it, as `quit`.
     fn regexp_quit(&mut self, armed: ArmedQuit) -> std::result::Result<(), Fault> {
         let polled = armed.0;
         drop(armed);

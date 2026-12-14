@@ -1,10 +1,10 @@
 //! Lisp timers and process output in the GUI's command loop, as GNU
-//! keyboard.c `read_char' runs them: once the loop has no key to dispatch it
+//! keyboard.c `read_char` runs them: once the loop has no key to dispatch it
 //! starts idling, handles the process output that is ready
-//! (`romacs--process-idle') and runs ripe timers (`romacs--timer-check-idle',
-//! the same `romacs--timer-check' the Lisp waits use), then blocks until the
+//! (`romacs--process-idle`) and runs ripe timers (`romacs--timer-check-idle`,
+//! the same `romacs--timer-check` the Lisp waits use), then blocks until the
 //! next timer is due, a key arrives or a process is ready; a key press for a
-//! command ends idleness (`timer_stop_idle').
+//! command ends idleness (`timer_stop_idle`).
 use romacs_display_runtime::thread_comm::InputEvent;
 use romacs_vm::Vm;
 use std::time::Duration;
@@ -17,30 +17,30 @@ pub struct Idle {
     /// (the redisplay trigger, trigger.rs).
     pub ran: bool,
     /// The echo area holds a message the display has not shown: one the
-    /// timers left, here or in a wait elsewhere (`romacs--echo-shown',
+    /// timers left, here or in a wait elsewhere (`romacs--echo-shown`,
     /// echo.rs), the same text sent again too: its toast may be gone.
     pub message: bool,
     /// How long to block before the next timer is due; None when none is.
     pub delay: Option<Duration>,
 }
 
-/// One idle pass (`Vm::idle_round`, romacs-vm's command_loop/idle.rs, run
-/// from Rust): file notification events (read_char's special events),
+/// One idle pass (`Vm::idle_round`, romacs-vm's `command_loop/idle.rs`, run
+/// from Rust): file notification events (`read_char`'s special events),
 /// process output and worker (isolate) messages, each every pass so a busy
 /// connection never starves the workers, ripe timers, the idle auto-save
-/// (with AUTO_SAVE), then, on a pass where none of those ran and no message
+/// (with `AUTO_SAVE`), then, on a pass where none of those ran and no message
 /// waits to be shown, whether to collect. Each enters Lisp only for the
 /// work it finds.
 ///
-/// With AUTO_SAVE, the idle auto-save (`romacs--auto-save`) is checked
+/// With `AUTO_SAVE`, the idle auto-save (`romacs--auto-save`) is checked
 /// too, once the command loop's Lisp half is installed, and its delay joins
-/// the timers'. A save that ran is redisplayed, as read_char's is: its
+/// the timers'. A save that ran is redisplayed, as `read_char`'s is: its
 /// hooks may change buffers. The loop leaves it out while a paint it has
 /// not retired is in flight, which it polls every millisecond: GNU
 /// auto-saves after redisplay. An idle collection the Lisp asks for is
 /// made here, after it returned: no request is running, so the request
 /// code it compiled retires too. A key press arriving while it still
-/// marks abandons it (`Vm::collect_garbage_until_key'): the key is read
+/// marks abandons it (`Vm::collect_garbage_until_key`): the key is read
 /// at once, and the collection waits for the next quiet moment.
 /// The pass is `read_char`'s wait (as `Vm::eval_as_wait`'s): a C-g that ends it,
 /// typed as it began or left by a timer (`with-local-quit`), is the next
@@ -286,10 +286,10 @@ mod tests {
     /// The session's first idle check runs an ordinary timer that outlasts
     /// an idle timer's delay, then reads with a time limit: the idle timer
     /// runs in that read, and its message is shown to the echo area's
-    /// functions while the read waits, as GNU's `message' shows it at once,
+    /// functions while the read waits, as GNU's `message` shows it at once,
     /// though nothing was shown before, input (a focus change) may be
     /// pending, and the message is gone before the command loop looks
-    /// (gnosis-feed's dwell probe, read_char's wipe); a timer those
+    /// (gnosis-feed's dwell probe, `read_char`'s wipe); a timer those
     /// functions add runs within the read; the loop then shows it cleared.
     #[test]
     fn a_message_left_in_the_first_idle_checks_wait_is_shown() {
@@ -353,7 +353,7 @@ mod tests {
     /// until enough was allocated; then one collection once the session has
     /// been idle for the delay, on a pass where nothing else ran, made by
     /// the host outside any request.
-    /// A collection at a command's end, after `romacs--command-loop-top'
+    /// A collection at a command's end, after `romacs--command-loop-top`
     /// cleared the running command, still names it.
     /// A timer that sends the shown message again, the same text in a new
     /// string ("Compilation finished" from a sentinel, eldoc's idle refresh),
@@ -553,9 +553,9 @@ mod tests {
     }
 
     /// Process output reaches its filter while the session waits for a key,
-    /// with no Lisp wait: `read-event' with a time limit runs the filter
+    /// with no Lisp wait: `read-event` with a time limit runs the filter
     /// of a :nowait connection's data as it arrives, as pinned GNU's
-    /// read_char does (batch, stdin open), and the command loop's idle wait
+    /// `read_char` does (batch, stdin open), and the command loop's idle wait
     /// wakes for the process, not its time limit, then runs its filter.
     #[test]
     fn process_output_runs_while_waiting_for_a_key() {
@@ -614,8 +614,8 @@ mod tests {
     }
 
     /// A process whose output never stops arriving starves neither the
-    /// keyboard nor the timers: wait_reading_process_output, called by
-    /// read_char, returns when keyboard input or a timer is due, so each
+    /// keyboard nor the timers: `wait_reading_process_output`, called by
+    /// `read_char`, returns when keyboard input or a timer is due, so each
     /// idle pass reads what is ready once and the wait goes on to the
     /// timers, the keys and redisplay.  A 50 ms timer fires and a key
     /// pending after 300 ms is read while the output streams; the command

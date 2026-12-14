@@ -1,5 +1,5 @@
 //! upcase-word, downcase-word and capitalize-word (casefiddle.c
-//! casify_word) and window-text-width and window-text-height (window.c)
+//! `casify_word`) and window-text-width and window-text-height (window.c)
 //! against pinned GNU in batch.
 use romacs_vm::Vm;
 

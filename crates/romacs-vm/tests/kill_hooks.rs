@@ -1,5 +1,5 @@
 //! `kill-buffer`'s and `make-indirect-buffer`'s hooks, run natively
-//! (prims/buffer_lifecycle.rs), against pinned GNU: escapes restore the
+//! (`prims/buffer_lifecycle.rs`), against pinned GNU: escapes restore the
 //! previous buffer and its point, a hook may kill the previous buffer, a
 //! local hook's `t` runs the global one, an indirect buffer's veto keeps
 //! its base, the current buffer gives way, a clone's hook runs in the clone

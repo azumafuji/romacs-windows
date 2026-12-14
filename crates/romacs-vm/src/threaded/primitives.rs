@@ -280,9 +280,9 @@ pub(super) fn leaf_failed(mut e: Eng<'_, '_>, pc: Pc<'_>, target: Value, start: 
     let to = leaf_failed_step(&mut e, pc, target, start, argc);
     continue_at(e, to)
 }
-/// Whether something watches calls: a pending `apply' or native frame, a
+/// Whether something watches calls: a pending `apply` or native frame, a
 /// profiler, a startup observer or tracking. A call it watches records its
-/// activation: `leaf_call' and a `NO_ACTIVATION' primitive take the full path.
+/// activation: `leaf_call` and a `NO_ACTIVATION` primitive take the full path.
 #[inline(always)]
 pub(super) fn watched(e: &Engine<'_>) -> bool {
     ((e.call_flags & (CF_NATIVE | CF_APPLY_MARK)) | e.vm.call_flags) != 0 || e.vm.tracking.is_some()

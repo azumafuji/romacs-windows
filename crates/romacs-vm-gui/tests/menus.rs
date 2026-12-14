@@ -400,7 +400,7 @@ impl romacs_vm::HostInput for HostKeys {
 
 /// The key-hint card (popup-layers.md §19.2): which-key's automatic hints
 /// for a pending prefix as a content-sized card at the selected pane's
-/// bottom right, its bindings resolved as `key-binding' resolves them,
+/// bottom right, its bindings resolved as `key-binding` resolves them,
 /// labelled through which-key's replacements, paged with the prefix's
 /// help key inside the read.
 #[test]

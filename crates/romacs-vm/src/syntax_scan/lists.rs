@@ -20,7 +20,7 @@ fn top_plain(s: i32, words: bool) -> bool {
 }
 
 impl<T: Text> Scanner<'_, T> {
-    /// Fforward_comment after its argument checks: final point and value.
+    /// `Fforward_comment` after its argument checks: final point and value.
     pub(crate) fn forward_comment(&mut self, from: Pos, count: i64) -> Result<(Pos, bool), Stopped<Box<Scan>>> {
         // A stop here has read nothing: the scan starts again.
         self.setup(from.char, count)?;
@@ -186,7 +186,7 @@ impl<T: Text> Scanner<'_, T> {
         Ok(None)
     }
 
-    /// Fbackward_prefix_chars: the new point. It stops at its start only.
+    /// `Fbackward_prefix_chars`: the new point. It stops at its start only.
     pub(crate) fn backward_prefix_chars(&mut self, point: Pos) -> R<Pos> {
         if point.char <= self.begv.char { return Ok(point); }
         self.setup(point.char, -1)?;
@@ -205,7 +205,7 @@ impl<T: Text> Scanner<'_, T> {
         Ok(opoint)
     }
 
-    /// scan_lists: the position reached, or None between groupings.
+    /// `scan_lists`: the position reached, or None between groupings.
     pub(crate) fn scan_lists(&mut self, from0: i64, count: i64, depth: i64, sexpflag: bool) -> Result<Option<i64>, Stopped<Box<Scan>>> {
         let scan = self.start_lists(from0, count, depth)?;
         self.lists(scan, sexpflag)

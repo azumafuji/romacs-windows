@@ -1,7 +1,7 @@
 //! The mini-window's display (xdisp.c): its buffer's text with the overlay
 //! strings the display iterator delivers at each position
-//! (load_overlay_strings), and the height that display takes
-//! (resize_mini_window). Completion UIs such as icomplete show their
+//! (`load_overlay_strings`), and the height that display takes
+//! (`resize_mini_window`). Completion UIs such as icomplete show their
 //! candidates this way. Other windows do not show overlay strings yet:
 //! their point visibility and scrolling (redisplay.rs) count buffer lines,
 //! not display lines.
@@ -24,11 +24,11 @@ pub(crate) struct Segment {
 #[derive(Default)]
 pub(super) struct Spliced {
     pub text: String,
-    /// The `face' property of each run of string text, in display bytes.
+    /// The `face` property of each run of string text, in display bytes.
     pub string_faces: Vec<(Range<usize>, Value)>,
     pub segments: Vec<Segment>,
     /// (buffer byte, display byte): the first string character shown at
-    /// that buffer byte whose `cursor' property is non-nil.
+    /// that buffer byte whose `cursor` property is non-nil.
     pub cursors: Vec<(usize, usize)>,
 }
 
@@ -41,7 +41,7 @@ impl Spliced {
         display_of(&self.segments, buffer, self.text.len())
     }
     /// Where point at BUFFER shows: on a string character there that asks
-    /// for the cursor, else after the strings (set_cursor_from_row).
+    /// for the cursor, else after the strings (`set_cursor_from_row`).
     pub fn cursor(&self, buffer: usize) -> usize {
         self.cursors.iter().find(|&&(b, _)| b == buffer).map_or_else(|| self.after_strings(buffer), |&(_, d)| d)
     }
@@ -59,7 +59,7 @@ fn display_of(segments: &[Segment], buffer: usize, end: usize) -> usize {
 }
 
 /// The buffer byte shown at display byte DISPLAY: a string's own position
-/// for its characters, BUFFER_END past the text.
+/// for its characters, `BUFFER_END` past the text.
 pub(crate) fn buffer_of(segments: &[Segment], display: usize, buffer_end: usize) -> usize {
     segments.iter().find(|s| s.display <= display && display < s.display + s.len)
         .map_or(buffer_end, |s| if s.string { s.buffer } else { s.buffer + display - s.display })
@@ -67,8 +67,8 @@ pub(crate) fn buffer_of(segments: &[Segment], display: usize, buffer_end: usize)
 
 /// The buffer byte a window showing SEGMENTS ends at, its layout ending at
 /// display byte DISPLAY: the end of its last row showing text (GNU's
-/// window_end_pos, from try_window's last_text_row). A display that runs
-/// past the last element (`Vm::window_text' closes SEGMENTS with the end of
+/// `window_end_pos`, from `try_window`'s `last_text_row`). A display that runs
+/// past the last element (`Vm::window_text` closes SEGMENTS with the end of
 /// the text published) ends there, but for text hidden from just after a
 /// shown newline: the empty row left for it shows no text, so the row
 /// before it ends the window. NEWLINE says whether a buffer byte is one.
@@ -108,12 +108,12 @@ pub(super) fn display_face_runs(runs: &[FaceRun], segments: &[Segment], strings:
 /// Where each display row of TEXT starts, a byte offset: every text line
 /// starts one, and unless WRAP truncates, a glyph that does not fit in
 /// what is left of a row of WIDTH columns starts the next, or under
-/// `word-wrap' the row's last wrap point (the first glyph after spaces or
+/// `word-wrap` the row's last wrap point (the first glyph after spaces or
 /// TABs) does, as GNU's word wrap and romacs-layout break it. A TAB goes
-/// to the next stop of TAB_WIDTH columns from its line's start, counting
-/// the rows before it (continuation_lines_width; a TAB that does not fit
+/// to the next stop of `TAB_WIDTH` columns from its line's start, counting
+/// the rows before it (`continuation_lines_width`; a TAB that does not fit
 /// counts its row as full); any other character its width by RULE
-/// (width_rule.rs).
+/// (`width_rule.rs`).
 fn row_starts(text: &str, width: usize, wrap: LineWrap, rule: &WidthRule) -> Vec<usize> {
     let advance = |c: char, line_x: usize| rule.columns(c as u32, line_x);
     let mut starts = vec![0];
@@ -206,7 +206,7 @@ impl Vm {
     }
 
     /// Each buffer byte where overlay strings show in WINDOW, in order,
-    /// with its strings in load_overlay_strings' order: the after-strings
+    /// with its strings in `load_overlay_strings`' order: the after-strings
     /// of overlays ending there and the before-strings of those starting there.
     fn overlay_strings(&mut self, window: Value, buffer: Value) -> Result<Vec<(usize, Vec<Value>)>> {
         let (before, after, priority) =
@@ -239,13 +239,13 @@ impl Vm {
         Ok(out.into_iter().map(|(at, entries)| (at, overlay_order::display_order(entries))).collect())
     }
 
-    /// xdisp.c resize_mini_window: give the mini-window the lines its
+    /// xdisp.c `resize_mini_window`: give the mini-window the lines its
     /// display needs (each line's rows as its window wraps it), within
-    /// `max-mini-window-height', as
-    /// `resize-mini-windows' allows: nil never resizes; `grow-only' grows
+    /// `max-mini-window-height`, as
+    /// `resize-mini-windows` allows: nil never resizes; `grow-only` grows
     /// the active minibuffer and otherwise fits the echo area exactly; t
     /// always fits exactly. Display starts at the beginning unless
-    /// `redisplay-adhoc-scroll-in-resize-mini-windows' is nil; when the
+    /// `redisplay-adhoc-scroll-in-resize-mini-windows` is nil; when the
     /// text does not fit, that variable shows its end instead. True when
     /// the mini-window's height changed.
     /// MINI is top-level frame ROOT's mini-window; ROOT's native height
@@ -318,7 +318,7 @@ impl Vm {
         Ok(())
     }
 
-    /// Whether a minibuffer is active (minibuf.c minibuf_level).
+    /// Whether a minibuffer is active (minibuf.c `minibuf_level`).
     fn minibuffer_active(&mut self) -> bool {
         let slot = self.slot("romacs--minibuf-level");
         self.variable_value(slot).ok().and_then(|v| v.integer_value()).is_some_and(|level| level > 0)

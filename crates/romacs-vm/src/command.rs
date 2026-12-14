@@ -8,7 +8,7 @@ pub enum CommandEvent {
     Named(String),
     /// A wheel or button event at a pixel of the top frame: the reader
     /// makes it Lisp's event, its position and click count with it
-    /// (`romacs--pointer-event').
+    /// (`romacs--pointer-event`).
     Pointer(PointerEvent),
 }
 impl CommandEvent {
@@ -22,7 +22,7 @@ impl CommandEvent {
     }
 }
 /// What the pointer did at (X, Y) of the top-level frame, in its pixels.
-/// MODIFIERS is the event symbol's modifier prefix (`C-M-').
+/// MODIFIERS is the event symbol's modifier prefix (`C-M-`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PointerEvent {
     pub x: i32,
@@ -38,7 +38,7 @@ pub enum PointerAction {
     Wheel { direction: &'static str, lines: u32 },
 }
 impl PointerAction {
-    /// The symbol's base: `down-mouse-1', `mouse-1', `wheel-down'.
+    /// The symbol's base: `down-mouse-1`, `mouse-1`, `wheel-down`.
     #[must_use]
     pub fn base(self) -> String {
         match self {
@@ -53,7 +53,7 @@ impl PointerAction {
 }
 impl PointerEvent {
     /// The event as the reader's Lisp takes it, which makes it a mouse
-    /// event: `(romacs-pointer PREFIX BASE X Y LINES AGE)', PREFIX and BASE
+    /// event: `(romacs-pointer PREFIX BASE X Y LINES AGE)`, PREFIX and BASE
     /// symbols, PREFIX nil for none, AGE the milliseconds since it arrived.
     pub(super) fn value(&self, vm: &mut Vm, age: std::time::Duration) -> Result<Value> {
         let head = vm.intern("romacs-pointer");
@@ -124,17 +124,17 @@ impl Vm {
             _ => false,
         }
     }
-    /// A lambda expression, compiled as GNU `Ffunction' (eval.c:575-623) builds
+    /// A lambda expression, compiled as GNU `Ffunction` (eval.c:575-623) builds
     /// an interpreted closure: after an optional docstring (a string with more
-    /// body after it, or `(:documentation FORM)'), a leading `(interactive
-    /// SPEC . MODES)' is taken out of the body and becomes the closure's
-    /// interactive spec, `[SPEC MODES]' when MODES is non-nil, as
-    /// make-interpreted-closure makes CLOSURE_INTERACTIVE (`command-modes'
-    /// reads MODES; `interactive-form' gives SPEC alone).
-    /// For a `defun' body, GNU's `defun' macro (byte-run.el) also lets the
-    /// `declare' forms come before it. Romacs closures have no
-    /// CLOSURE_INTERACTIVE slot, so the spec is registered against the closure
-    /// object by `#:vm2-set-interactive-form', with a thunk compiled in the
+    /// body after it, or `(:documentation FORM)`), a leading `(interactive
+    /// SPEC . MODES)` is taken out of the body and becomes the closure's
+    /// interactive spec, `[SPEC MODES]` when MODES is non-nil, as
+    /// make-interpreted-closure makes `CLOSURE_INTERACTIVE` (`command-modes`
+    /// reads MODES; `interactive-form` gives SPEC alone).
+    /// For a `defun` body, GNU's `defun` macro (byte-run.el) also lets the
+    /// `declare` forms come before it. Romacs closures have no
+    /// `CLOSURE_INTERACTIVE` slot, so the spec is registered against the closure
+    /// object by `#:vm2-set-interactive-form`, with a thunk compiled in the
     /// same lexical environment when SPEC must be evaluated (callint.c:309-319
     /// evaluates it in the closure's environment).
     pub(super) fn closure(
@@ -215,7 +215,7 @@ impl Vm {
         let iform = interactive.then(|| &body[i]);
         self.closure_tail(builder, params, doc_register, iform, &crate::node::form_nodes(&executable), exposed)
     }
-    /// The register of the docstring a `(:documentation FORM)' element
+    /// The register of the docstring a `(:documentation FORM)` element
     /// DOCUMENTATION makes: FORM evaluated.
     pub(super) fn closure_documentation(&mut self, builder: &mut Builder, documentation: &Form) -> Result<usize> {
         let doc = match documentation {
@@ -228,7 +228,7 @@ impl Vm {
         self.expr(builder, &doc)
     }
     /// A closure of PARAMS and its EXECUTABLE body, its metadata parsed
-    /// (`closure'): the docstring in DOC_REGISTER, the interactive form
+    /// (`closure`): the docstring in `DOC_REGISTER`, the interactive form
     /// IFORM.
     pub(super) fn closure_tail(
         &mut self,
@@ -350,7 +350,7 @@ impl Vm {
         self.end_command(ran, owns_owner)
     }
     /// A host command's end, RAN what it came to: the owner it set cleared
-    /// when OWNS_OWNER, and its outcome. Only a parkable run parks.
+    /// when `OWNS_OWNER`, and its outcome. Only a parkable run parks.
     pub(super) fn end_command(&mut self, ran: Result<HostRan>, owns_owner: bool) -> Result<CommandOutcome> {
         let ran = ran.map(|ran| ran.expect("only a parkable host command parks"));
         // An embedder's request ends as `eval_source`'s does: a pending escape
@@ -453,9 +453,9 @@ impl RecentKeys {
 }
 
 impl Vm {
-    /// record_char for an event, or with COMMAND the command loop's
+    /// `record_char` for an event, or with COMMAND the command loop's
     /// (nil . COMMAND), as the Lisp half reads them. Only the shapes
-    /// `RecentKey' holds are recorded: characters, symbol events and symbol
+    /// `RecentKey` holds are recorded: characters, symbol events and symbol
     /// commands; a mouse event or an anonymous command is left out.
     pub(crate) fn record_recent_value(&mut self, value: Value, command: bool) {
         let name = |vm: &Self| value.index_if(7).and_then(|i| vm.symbol_names.get(i.checked_sub(1)?)).cloned();
@@ -468,8 +468,8 @@ impl Vm {
         };
         if let Some(key) = key { self.recent_keys.push(key); }
     }
-    /// Frecent_keys: the recorded input events, oldest first, and with
-    /// INCLUDE_CMDS the commands as (nil . COMMAND).
+    /// `Frecent_keys`: the recorded input events, oldest first, and with
+    /// `INCLUDE_CMDS` the commands as (nil . COMMAND).
     pub(crate) fn recent_keys_value(&mut self, include_commands: bool) -> Value {
         let keys = self.recent_keys.entries.clone();
         let mut values = Vec::with_capacity(keys.len());

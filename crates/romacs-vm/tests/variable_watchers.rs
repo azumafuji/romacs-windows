@@ -1,14 +1,14 @@
-//! data.c notify_variable_watchers with Lisp watch functions against pinned
+//! data.c `notify_variable_watchers` with Lisp watch functions against pinned
 //! GNU: OPERATION set, let, unlet, makunbound and defvaralias, the WHERE
 //! buffer, watchers running before the write, a signalling or throwing
 //! watcher, watchers that run arbitrary Lisp, and aliases. Then specbind's
 //! order (the binding is recorded before its watchers run), an unlet
 //! watcher's signal aborting the restore, eval.c's dispatch of plain,
-//! localized and forwarded bindings (`set' for a default binding, two
+//! localized and forwarded bindings (`set` for a default binding, two
 //! notifications for a global forwarded one), one handler-bind call per
 //! watcher signal on every write path, a watcher removed by the one before
 //! it, and defvar, defconst and the toplevel-value setters. Last, the
-//! variables `load' binds, and an unlet watcher's signal after a load.
+//! variables `load` binds, and an unlet watcher's signal after a load.
 use romacs_vm::Vm;
 #[path = "support/gnu_lisp.rs"]
 mod gnu_lisp;
@@ -94,12 +94,12 @@ const LOG: &str = "(lambda (s n o w) (setq log (cons (list s n o (if (bufferp w)
 
 /// Cases that load FILE, whose source is the first element. GNU's load
 /// binds (lread.c Fload, mule.el load-with-code-conversion, readevalloop)
-/// and restores each variable as a `let' does, keeps load-in-progress bound
+/// and restores each variable as a `let` does, keeps load-in-progress bound
 /// over the after-load forms, and propagates an unlet watcher's signal from
 /// a load that otherwise succeeded, leaving that binding installed; through
-/// `require', the failed load's feature is undone. A `(defvar NAME)' records NAME
-/// in `macroexp--dynvars' with a `set' its watchers hear. That variable is forwarded
-/// in GNU, so restoring its binding reports `set' as well as `unlet', which Romacs's
+/// `require`, the failed load's feature is undone. A `(defvar NAME)` records NAME
+/// in `macroexp--dynvars` with a `set` its watchers hear. That variable is forwarded
+/// in GNU, so restoring its binding reports `set` as well as `unlet`, which Romacs's
 /// does not; the case reports only the declaration's write.
 const LOAD_CASES: &[(&str, &str)] = &[
     (";;; -*- lexical-binding: t -*-\n(setq wv-in (list load-file-name load-true-file-name load-in-progress current-load-list))\n",

@@ -3,7 +3,7 @@
 //! "status": N}`, which a launcher keeping stderr records (romacs-sessions
 //! shows it). Once a session starts ([`install`]): a Rust panic on any
 //! thread is said on stderr and written to a crash report in
-//! $XDG_STATE_HOME/romacs/crashes, and an ERROR-level tracing event (winit's
+//! `$XDG_STATE_HOME/romacs/crashes`, and an ERROR-level tracing event (winit's
 //! lost Wayland connection, wgpu's lost device) is said on stderr as
 //! `romacs-error: {"target": T, "message": M}`, the last one kept for the
 //! detail of an end the display caused.
@@ -136,7 +136,7 @@ fn truncate(text: &str, chars: usize) -> String {
     text.chars().take(chars).collect()
 }
 
-/// The crash report romacs-sessions lists: $XDG_STATE_HOME/romacs/crashes/
+/// The crash report romacs-sessions lists: `$XDG_STATE_HOME/romacs/crashes/`
 /// panic-UNIXNS-PID.txt. The payload stays on stderr only.
 fn write_report(thread: &str, site: &str, backtrace: &str) -> std::io::Result<std::path::PathBuf> {
     let state = std::env::var_os("XDG_STATE_HOME").map(std::path::PathBuf::from)
@@ -157,7 +157,7 @@ fn report_text(thread: &str, site: &str, backtrace: &str, now: u128) -> String {
             std::process::id(), env!("CARGO_PKG_VERSION"), std::env::current_exe().ok())
 }
 
-/// ERROR events on stderr, the last kept (`with_last_error').
+/// ERROR events on stderr, the last kept (`with_last_error`).
 struct ErrorLines;
 
 impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for ErrorLines {

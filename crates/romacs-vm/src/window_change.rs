@@ -105,7 +105,7 @@ impl Windows<'_> {
         Ok(self.vm.list_value(&plan))
     }
 
-    /// window.c window_change_record: each live frame's selected window and
+    /// window.c `window_change_record`: each live frame's selected window and
     /// its windows' states, then the selected window and frame.
     pub(crate) fn window_change_record(&mut self) -> Out {
         let selected_frame = self.frame();
@@ -126,7 +126,7 @@ impl Windows<'_> {
         Ok(Value::NIL)
     }
 
-    /// FRAME's live windows' states, in `window-list FRAME t' order from its
+    /// FRAME's live windows' states, in `window-list FRAME t` order from its
     /// first window: its live leaves, then its mini-window when it is its
     /// own and live.
     fn change_states(&mut self, frame: Value) -> std::result::Result<Vec<State>, Fault> {
@@ -148,7 +148,7 @@ impl Windows<'_> {
         match self.vm.var(slot) { Value::UNBOUND => Value::NIL, value => value }
     }
 
-    /// `assq': the element of LIST whose car is KEY.
+    /// `assq`: the element of LIST whose car is KEY.
     fn change_assq(&self, key: Value, mut list: Value) -> Option<Value> {
         while let Some((element, rest)) = self.vm.cons_pair_if(list) {
             if self.vm.cons_pair_if(element).is_some_and(|(car, _)| car == key) {
@@ -159,7 +159,7 @@ impl Windows<'_> {
         None
     }
 
-    /// `nth' N of LIST, nil past its end.
+    /// `nth` N of LIST, nil past its end.
     fn change_nth(&self, mut list: Value, n: usize) -> Value {
         for _ in 0..n {
             list = self.vm.cons_pair_if(list).map_or(Value::NIL, |(_, rest)| rest);
@@ -205,9 +205,9 @@ impl Windows<'_> {
 }
 
 impl Vm {
-    /// redisplay_internal's run_window_change_functions, which every
+    /// `redisplay_internal`'s `run_window_change_functions`, which every
     /// redisplay's frame snapshot runs first (display.rs). The diff is
-    /// native (window_change.rs); Lisp (lisp/vm/window-change.el, once it
+    /// native (`window_change.rs`); Lisp (lisp/vm/window-change.el, once it
     /// is installed) runs only the calls a change made due, then the
     /// record is taken however they end. The signature gate skips even the
     /// diff while nothing it covers changed.
@@ -240,7 +240,7 @@ impl Vm {
         Ok(())
     }
     /// Whether the signature is the one the last run left: its numbers
-    /// equal, and its objects `eq' the ones kept in a slot, which the
+    /// equal, and its objects `eq` the ones kept in a slot, which the
     /// collector updates as it moves them.
     pub(crate) fn window_change_unchanged(&mut self) -> Result<bool> {
         let (numbers, objects) = self.window_change_signature()?;
@@ -249,14 +249,14 @@ impl Vm {
         Ok(matches!(self.object_if(self.var(slot)), Some(crate::data::Object::Vector(seen)) if *seen == objects))
     }
 
-    /// What window_change_record keeps, for the run's gate: the selected
+    /// What `window_change_record` keeps, for the run's gate: the selected
     /// frame, and each frame with its selected window and its windows'
     /// buffers, pixel boxes and what their body sizes also depend on (their
     /// parameters and fringes, whether their buffers show a mode or header
     /// line and where its pane header puts it, the frame's divider widths and
     /// pane header style, whether a window system is open, the faces' revision
     /// the frame's line and column, the device scale). The numbers, then the objects,
-    /// compared by `eq': a collection that moves them leaves it as it was.
+    /// compared by `eq`: a collection that moves them leaves it as it was.
     fn window_change_signature(&mut self) -> Result<(Vec<u64>, Vec<Value>)> {
         let mut numbers = vec![self.display_state.face_revision, u64::from(self.window_state.line), u64::from(self.window_state.column),
                                u64::from(self.window_system_open())];

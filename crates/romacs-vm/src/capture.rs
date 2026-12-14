@@ -11,7 +11,7 @@ struct Bindings {
     mutated: Vec<bool>,
     children: Vec<Vec<(usize, usize)>>,
     unboxed: Vec<bool>,
-    /// A late binding's cell (`Op::BindLate'), which stays a cell: its
+    /// A late binding's cell (`Op::BindLate`), which stays a cell: its
     /// contents say whether it forwards to the dynamic value.
     late: Vec<bool>,
 }

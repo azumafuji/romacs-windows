@@ -13,7 +13,7 @@ pub(super) enum SymbolTarget {
 }
 /// A symbol's resolution, remembered so the next call through it is one
 /// step: SLOT's own cell, no alias, macro or private obarray's symbol
-/// (`remember_symbol`'s terms), held what it resolved to at WORLD_VERSION;
+/// (`remember_symbol`'s terms), held what it resolved to at `WORLD_VERSION`;
 /// every function cell write advances the version, and a hit reads the
 /// cell again. Plain data alone, so it holds no Value across a lend.
 #[derive(Clone, Copy, Default)]
@@ -70,7 +70,7 @@ fn resolve_and_remember(e: &mut Engine<'_>, target: Value) -> Option<Value> {
     remember_symbol_entry(e, target, resolved, SymbolTarget::None, 0);
     Some(resolved)
 }
-/// Remember that SYMBOL's own cell holds RESOLVED with TARGET and SIMPLE_ARITY
+/// Remember that SYMBOL's own cell holds RESOLVED with TARGET and `SIMPLE_ARITY`
 /// (`SymbolEntry`). Out of line, so its caller's dispatch stays a tail call.
 #[inline(never)]
 pub(super) fn remember_symbol_entry(e: &mut Engine<'_>, symbol: Value, resolved: Value, target: SymbolTarget, simple_arity: usize) {

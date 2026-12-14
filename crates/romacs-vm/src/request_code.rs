@@ -11,17 +11,17 @@ pub(super) struct RequestCode {
     compiling: bool,
     compiled: Vec<usize>,
     /// Request functions that may have become garbage since the last
-    /// collection, which only a collection can retire (`counted').
+    /// collection, which only a collection can retire (`counted`).
     pub(super) since_collection: usize,
-    /// By function, whether it counts in `since_collection'. An install
+    /// By function, whether it counts in `since_collection`. An install
     /// counts until its entry is released as its request returns
-    /// (`release_request_entry') or it becomes a definition (with the
+    /// (`release_request_entry`) or it becomes a definition (with the
     /// closures its code makes), which its symbol keeps live; a lazily held
     /// body never counts, being live with its function. A definition
-    /// another one replaces counts again (`charge_definition').
+    /// another one replaces counts again (`charge_definition`).
     counted: Vec<bool>,
     /// Request entries released by a continuation of the engine that ran
-    /// them (Lisp's `eval'), freed by that engine at its next step
+    /// them (Lisp's `eval`), freed by that engine at its next step
     /// (`threaded::release_requests`), which drops its own lowering first.
     pub(super) released: Vec<usize>,
 }
@@ -73,7 +73,7 @@ impl Vm {
         id
     }
     /// Request function ID may be garbage at the next collection: it counts
-    /// toward the one `finish_request' makes for code.
+    /// toward the one `finish_request` makes for code.
     fn count_code(&mut self, id: usize) {
         let code = &mut self.request_code;
         if code.live[id] && !code.permanent[id] && !std::mem::replace(&mut code.counted[id], true) {
@@ -141,7 +141,7 @@ impl Vm {
         }
     }
     /// The request function a function cell's VALUE runs: a private closure's,
-    /// also as a macro's `(macro . CLOSURE)'.
+    /// also as a macro's `(macro . CLOSURE)`.
     fn cell_code(&self, value: Value) -> Option<usize> {
         let value = match self.cons_pair_if(value) {
             Some((head, tail)) if head == Value::reference(self.names.get("macro").copied()? + 1, 7) => tail,
@@ -316,8 +316,8 @@ impl Vm {
     }
 
     /// Evaluate FORM, a datum evaluated again and again (a mode-line
-    /// `:eval'), through its cached code (`cached_datum'). One with no
-    /// structural key is compiled for this use alone, as `eval_form_raw'.
+    /// `:eval`), through its cached code (`cached_datum`). One with no
+    /// structural key is compiled for this use alone, as `eval_form_raw`.
     pub(crate) fn eval_datum_raw(&mut self, form: &Form) -> Result<Value> {
         // REENTRY(cached_datum, held): an open compiler builder holds collection
         match self.cached_datum(form) {
@@ -493,7 +493,7 @@ mod tests {
         let live = vm.compile(&form(r#"["+",20,22]"#)).unwrap();
         assert_eq!(vm.execute_raw(live).unwrap().as_integer().unwrap(), 42);
     }
-    /// A mode-line `:eval' form compiles once, not at every redisplay, and
+    /// A mode-line `:eval` form compiles once, not at every redisplay, and
     /// again only when a macro it expanded is redefined.
     #[test]
     fn repeated_mode_line_eval_forms_compile_once() {

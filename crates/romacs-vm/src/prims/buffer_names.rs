@@ -5,12 +5,12 @@ fn generate_new_buffer_name(cx, name: Value; optional ignore: Value) {
     generate(cx, name, ignore)
 }}
 
-/// Fgenerate_new_buffer_name: NAME if no live buffer has it (or it is
+/// `Fgenerate_new_buffer_name`: NAME if no live buffer has it (or it is
 /// IGNORE), else NAME<2>, NAME<3>...; a name starting with a space first
-/// tries NAME-N with N from get_random () % 1000000. The random name only
+/// tries NAME-N with N from `get_random` () % 1000000. The random name only
 /// spares the search, so a world build, which tracks the random state,
-/// searches: a temporary buffer made inside another (`with-temp-buffer'
-/// in `with-temp-buffer') is named the same in every build.
+/// searches: a temporary buffer made inside another (`with-temp-buffer`
+/// in `with-temp-buffer`) is named the same in every build.
 fn generate(cx: &mut Leaf<'_>, name: Value, ignore: Value) -> Out {
     // The usual case, NAME free, decided on NAME's own text; IGNORE, a
     // symbol or a string, is checked first, as GNU checks it.
@@ -93,7 +93,7 @@ fn rename_buffer(cx, newname: Value; optional unique: Value) -> Step {
     list_update(cx, Value::NIL, &[requested, unique])
 }}
 
-/// run_buffer_list_update_hook, then uniquify's advice (preloaded in GNU).
+/// `run_buffer_list_update_hook`, then uniquify's advice (preloaded in GNU).
 fn list_update(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
     let buffer = cx.current_buffer()?;
     if cx.buffer_state(buffer).is_some_and(|s| !s.inhibit_buffer_hooks) {

@@ -2,7 +2,7 @@
 //! type's definition (romacs-snapshot's `SnapshotSafe` and `Schema`).
 //!
 //! The derive sees every field and every variant, so none can be left out:
-//! each is walked (`Walk::field`, which requires it SnapshotSafe) and
+//! each is walked (`Walk::field`, which requires it `SnapshotSafe`) and
 //! settled, but those declared `#[snapshot(at_rest)]`.
 //!
 //! - `#[snapshot(at_rest)]` on a variant: its payload is the type's to keep
@@ -10,7 +10,7 @@
 //!   one), and is neither walked nor settled.
 //! - `#[snapshot(root)]` on a struct: the image's root, which enters an image
 //!   only through a door that validates it (romacs-vm's
-//!   `world::image::capture`), so it is not made SnapshotSafe. Only a root
+//!   `world::image::capture`), so it is not made `SnapshotSafe`. Only a root
 //!   may have at-rest fields (`#[snapshot(at_rest)]` on a field): the
 //!   restoring process remakes them as their defaults (`Schema::renew`).
 //!
@@ -28,7 +28,7 @@
 //! `Disarm`. A struct is copied in steps field by field
 //! (`Schema::copy_step`), resuming in the field it stopped in.
 //!
-//! A type parameter is required SnapshotSafe and Schema itself.
+//! A type parameter is required `SnapshotSafe` and Schema itself.
 use proc_macro::TokenStream;
 use proc_macro2::{Span, TokenStream as Tokens};
 use quote::{format_ident, quote};

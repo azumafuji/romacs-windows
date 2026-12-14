@@ -37,7 +37,7 @@ pub struct TextAnimation {
     pub fps: u32,
     /// Whether it moves; else it shows the frame it reached.
     pub moving: bool,
-    /// Motion is off (`romacs-animation' reduced or nil): it shows its
+    /// Motion is off (`romacs-animation` reduced or nil): it shows its
     /// still frame, not the frame it reached.
     pub still: bool,
     pub kind: TextAnimationKind,
@@ -46,7 +46,7 @@ pub struct TextAnimation {
 /// What draws the cells.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum TextAnimationKind {
-    /// The Romacs mark and wordmark (romacs-logo) in cells CELL_ASPECT as
+    /// The Romacs mark and wordmark (romacs-logo) in cells `CELL_ASPECT` as
     /// wide as high, a sweep of light crossing them.  A new EPOCH starts
     /// the motion over.
     Logo {
@@ -55,7 +55,7 @@ pub enum TextAnimationKind {
         colours: LogoColours,
     },
     /// A thread in one row whose motion says how a piece of work goes
-    /// (romacs_logo::working), BEATS its progress, in COLOUR.  A new EPOCH
+    /// (`romacs_logo::working`), BEATS its progress, in COLOUR.  A new EPOCH
     /// starts it over; a new WORK or more BEATS go on from where it was.
     Working {
         work: romacs_logo::working::Work,
@@ -125,7 +125,7 @@ impl TextAnimationKind {
 impl TextAnimation {
     /// This animation placed on the window's laid-out rows, ROWS their
     /// starts (bytes of its published text, in order), tops (pixels below
-    /// ORIGIN_Y, the text area's top in the frame) and heights, END the byte after
+    /// `ORIGIN_Y`, the text area's top in the frame) and heights, END the byte after
     /// its last shown character: its TOP and RISE the row ANCHOR is on.  None when the rows do not show it; itself when
     /// it has no anchor.
     pub fn placed(&self, rows: &[(usize, f32, f32)], end: usize, origin_y: f32) -> Option<Self> {

@@ -79,7 +79,7 @@ impl FormatSpec {
         self.integer_digits(raw.strip_prefix('-').unwrap_or(&raw), number.sign() == Sign::Minus)
     }
 
-    /// `integer' for a fixnum, which needs no bignum to print.
+    /// `integer` for a fixnum, which needs no bignum to print.
     pub fn fixnum(&self, number: i64) -> String {
         let radix = u64::from(self.radix());
         // Base 2 of the largest magnitude, the longest of all.
@@ -196,10 +196,10 @@ impl FormatSpec {
     /// only then is a width rule needed.
     pub(crate) fn counts_columns(&self) -> bool { self.width > 0 || self.precision.is_some() }
 
-    /// `text', and how many bytes of padding come before the text: where
+    /// `text`, and how many bytes of padding come before the text: where
     /// GNU's field starts for the text's properties (editfns.c:3787, 3797).
-    /// RULE counts the columns (lisp_string_width), given when
-    /// `counts_columns'.
+    /// RULE counts the columns (`lisp_string_width`), given when
+    /// `counts_columns`.
     pub(crate) fn text_field(&self, mut text: Vec<u8>, multibyte: bool, rule: Option<&crate::width_rule::WidthRule>) -> (Vec<u8>, usize) {
         let Some(rule) = rule.filter(|_| self.counts_columns()) else { return (text, 0) };
         if self.precision == Some(0) { text.clear(); }

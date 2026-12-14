@@ -76,7 +76,7 @@ fn runtime_builtins_match_pinned_gnu() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
-/// `suspend-emacs' stops the process group, between its two hooks, as
+/// `suspend-emacs` stops the process group, between its two hooks, as
 /// keyboard.c does. No oracle: GNU reads its terminal's size here and has
 /// none in batch.
 #[test]

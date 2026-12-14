@@ -45,9 +45,9 @@ fn romacs_indirect_buffers(cx, buffer: Value) {
     Ok(cx.indirect_buffers(buffer))
 }}
 
-/// GNU Fbarf_if_buffer_read_only (buffer.c:2465): signal `buffer-read-only'
-/// in a read-only current buffer, unless `inhibit-read-only' is set or the
-/// text at POSITION (point when nil) has an `inhibit-read-only' property.
+/// GNU `Fbarf_if_buffer_read_only` (buffer.c:2465): signal `buffer-read-only`
+/// in a read-only current buffer, unless `inhibit-read-only` is set or the
+/// text at POSITION (point when nil) has an `inhibit-read-only` property.
 pub(crate) fn barf_if_read_only(cx: &mut crate::prim::leaf::Leaf<'_>, position: Value) -> std::result::Result<(), crate::prim::Fault> {
     use crate::prim::Fault;
     let position = if position == Value::NIL {

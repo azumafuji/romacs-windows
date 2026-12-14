@@ -1,7 +1,7 @@
 //! One-test process: the redisplay trigger's check allocates nothing. A
 //! check runs after every timer and process filter; an allocation in it
 //! costs what the allocator's state makes it cost at that moment, so the
-//! check's cost moves with whatever else the process did (display_stages'
+//! check's cost moves with whatever else the process did (`display_stages`'
 //! `trigger_instructions`).
 use romacs_vm::{Staleness, Vm};
 #[path = "support/counting_alloc.rs"]

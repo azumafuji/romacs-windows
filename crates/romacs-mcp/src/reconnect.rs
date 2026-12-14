@@ -5,16 +5,16 @@
 //! reaches:
 //!
 //! - it says which session it serves, and its own incarnation, first
-//!   (`romacs/hello`), and keeps the harness's `initialize' and
-//!   `notifications/initialized';
+//!   (`romacs/hello`), and keeps the harness's `initialize` and
+//!   `notifications/initialized`;
 //! - when the server goes away, each call it had sent and not seen answered
-//!   is answered `outcome unknown' (it may have run: the harness asks
-//!   `romacs_call_outcome'), but a tool call is first asked of the next
+//!   is answered `outcome unknown` (it may have run: the harness asks
+//!   `romacs_call_outcome`), but a tool call is first asked of the next
 //!   server, within `HOLD` or the reply timeout as a held call waits
 //!   (`outcome`): one that never ran is sent again, one that did is
 //!   answered its recorded outcome; a call made while no server listens,
 //!   or queued to one that went away before taking it, is held and sent
-//!   once a server does listen, and answered `not executed' (safe to
+//!   once a server does listen, and answered `not executed` (safe to
 //!   repeat) if none has within `HOLD` (a harness started a moment ahead
 //!   of its server, a resumed session's route relinked), or, while a
 //!   restart of the server is under way (FILE, its pending record,
@@ -25,8 +25,8 @@
 //! - held calls go in the order they came; one the harness cancels before a
 //!   server takes it is dropped, never sent and never answered;
 //! - a call unanswered past the reply timeout (the editor busy) is
-//!   withdrawn with `romacs/cancel': answered `not executed' when the
-//!   server says it was still queued, else `outcome unknown'; a reply that
+//!   withdrawn with `romacs/cancel`: answered `not executed` when the
+//!   server says it was still queued, else `outcome unknown`; a reply that
 //!   comes after is dropped, as the call's outcome is the server's record;
 //! - it reconnects, says hello and replays the handshake, and copies lines
 //!   again; a reply is forwarded only to a call still waiting for it;
@@ -37,9 +37,9 @@
 //!   an orphaned harness costs the editor nothing while it waits;
 //! - a writer thread owns the server's socket behind a bounded queue, so a
 //!   busy server that stops reading never stops the relay reading the
-//!   harness: past the queue a call is refused `not executed';
-//! - it answers `romacs_debug_inspect' itself, from the session's inspect
-//!   endpoint, and answers `initialize' and `tools/list' itself when the
+//!   harness: past the queue a call is refused `not executed`;
+//! - it answers `romacs_debug_inspect` itself, from the session's inspect
+//!   endpoint, and answers `initialize` and `tools/list` itself when the
 //!   server is silent, so a harness that starts against a frozen session
 //!   can still ask where it is stuck, and says the list changed once the
 //!   server answers. The tool's answer is diagnostics: a timed-out call
@@ -147,9 +147,9 @@ struct State {
     handshake: Handshake,
     /// The harness holds the relay's own tool list, not the server's.
     provisional: bool,
-    /// The relay's `tools/list' probe, which ends that.
+    /// The relay's `tools/list` probe, which ends that.
     probe: Option<Id>,
-    /// The harness's own `tools/list' params, which the probe carries: a
+    /// The harness's own `tools/list` params, which the probe carries: a
     /// stateless client's protocol metadata travels in each request, and
     /// the server refuses a list asked without it. As written.
     list_params: Option<String>,
@@ -244,7 +244,7 @@ fn tool_answer(id: &Id, text: &str, failed: bool) -> String {
     response(id, "result", &json!({"content": [{"type": "text", "text": text}], "isError": failed}))
 }
 
-/// The tool's description, as `tools/list' gives it.
+/// The tool's description, as `tools/list` gives it.
 fn inspect_tool() -> Json {
     json!({"name": INSPECT_TOOL,
            "description": "Read the session's Lisp call stack, even while its evaluator is too busy to answer \
@@ -254,7 +254,7 @@ fn inspect_tool() -> Json {
 }
 
 /// The server's reply LINE to CALL as the harness asked it: under its own
-/// id, and a `tools/list' with the relay's own tool.
+/// id, and a `tools/list` with the relay's own tool.
 fn reply_for(call: &Call, line: &str) -> String {
     if call.wire == call.id && call.method != "tools/list" { return line.to_owned(); }
     let listed = if call.method == "tools/list" { with_inspect(line) } else { None }.unwrap_or_else(|| line.to_owned());
@@ -274,10 +274,10 @@ fn with_inspect(line: &str) -> Option<String> {
 /// The harness's request ID refused here, for WHY.
 fn invalid(id: &Id, why: &str) -> String { response(id, "error", &json!({"code": -32600, "message": why})) }
 
-/// `tools/list' answered with the server silent: the relay's tool alone.
+/// `tools/list` answered with the server silent: the relay's tool alone.
 fn local_list(id: &Id) -> String { response(id, "result", &json!({"tools": [inspect_tool()]})) }
 
-/// `initialize' answered with the server silent.
+/// `initialize` answered with the server silent.
 fn local_initialize(id: &Id, version: Option<&Json>) -> String {
     let version = version.cloned().unwrap_or(json!("2025-06-18"));
     response(id, "result", &json!({"protocolVersion": version, "capabilities": {"tools": {"listChanged": true}},
@@ -431,7 +431,7 @@ impl Relay {
         }
     }
 
-    /// The harness's `notifications/cancelled' LINE. The call it names is
+    /// The harness's `notifications/cancelled` LINE. The call it names is
     /// answered: one not yet sent never is, and one sent is cancelled under
     /// its wire id, its reply, if one comes, dropped.
     fn cancelled(state: &mut State, line: &str) {

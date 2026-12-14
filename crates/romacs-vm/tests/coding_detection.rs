@@ -1,8 +1,8 @@
-//! coding.c detect_coding for `insert-file-contents' without a coding
+//! coding.c `detect_coding` for `insert-file-contents` without a coding
 //! system: the ISO-2022, UTF-8, UTF-16, charset, Shift-JIS, Big5 and
 //! emacs-mule detectors and the priority walk, compared with pinned GNU
 //! live. A full case compares the decision, the decoded characters and the
-//! `charset' property; a decision case, for a coding type Romacs has no
+//! `charset` property; a decision case, for a coding type Romacs has no
 //! decoder for (ISO-2022, emacs-mule), compares only the base coding system
 //! the walk chose, which Romacs's refusal names (GNU settles its EOL variant
 //! while decoding).

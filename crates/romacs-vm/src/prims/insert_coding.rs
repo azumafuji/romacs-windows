@@ -1,20 +1,20 @@
-//! GNU fileio.c `insert-file-contents' (fileio.c:4057) from the coding
-//! decision on: `coding-system-for-read', `set-auto-coding-function' (on a
+//! GNU fileio.c `insert-file-contents` (fileio.c:4057) from the coding
+//! decision on: `coding-system-for-read`, `set-auto-coding-function` (on a
 //! work buffer when the buffer has text, fileio.c:4323; on the file's bytes
 //! made the buffer's unibyte text otherwise, fileio.c:5044, undone by
-//! decide_coding_unwind), `file-coding-system-alist' through
-//! `find-operation-coding-system', CHECK_CODING_SYSTEM and
-//! raw_text_coding_system; then decode_coding_gap (coding.c detect_coding
+//! `decide_coding_unwind`), `file-coding-system-alist` through
+//! `find-operation-coding-system`, `CHECK_CODING_SYSTEM` and
+//! `raw_text_coding_system`; then `decode_coding_gap` (coding.c `detect_coding`
 //! and the native string decoder), the visit bookkeeping, and the Lisp tail:
-//! `after-insert-file-set-coding' (fileio.c:5174), `format-decode' and
-//! `after-insert-file-functions' (5186-5306).
+//! `after-insert-file-set-coding` (fileio.c:5174), `format-decode` and
+//! `after-insert-file-functions` (5186-5306).
 //!
-//! Every Lisp call is a `Step::Call'; the state waits in the registers
-//! below. GNU's unwind and binding extents are static `lambda' forms,
+//! Every Lisp call is a `Step::Call`; the state waits in the registers
+//! below. GNU's unwind and binding extents are static `lambda` forms,
 //! evaluated once per VM into internal function symbols and then called
-//! directly with the live objects (`cached_closure_then'): `unwind-protect'
-//! around the empty-buffer decision, `save-current-buffer' around the work
-//! buffer, and `let' of the two inhibit variables around `format-decode'.
+//! directly with the live objects (`cached_closure_then`): `unwind-protect`
+//! around the empty-buffer decision, `save-current-buffer` around the work
+//! buffer, and `let` of the two inhibit variables around `format-decode`.
 use super::*;
 use super::file_error::file_errno;
 use super::write_coding::{need, raw_text_coding_system};
@@ -40,13 +40,13 @@ const MODTIME: usize = 8;
 const ERRNO: usize = 9;
 const DATA: usize = 10;
 const FLAGS: usize = 11;
-/// Where the 3 KiB tail `set-auto-coding-function' sees starts in BYTES.
+/// Where the 3 KiB tail `set-auto-coding-function` sees starts in BYTES.
 const TAIL: usize = 12;
 const PREPARED: usize = 13;
 const BEHIND: usize = 14;
 const IN_FRONT: usize = 15;
 const OVERLAYS: usize = 16;
-/// REPLACE: (MARKER OLDPOS OLDEND), point as a marker (restore_point_unwind)
+/// REPLACE: (MARKER OLDPOS OLDEND), point as a marker (`restore_point_unwind`)
 /// restored at the end, where point was and where the replaced text ended.
 const POINT: usize = 17;
 /// REPLACE: (FROM . TEXT), the decoded middle that replaces the buffer's
@@ -64,25 +64,25 @@ const RESUME_DECIDED: i64 = 2;
 /// A REPLACE prepares the middle's insertion after deleting the old one.
 const RESUME_REPLACE: i64 = 3;
 
-/// empty_undo_list_p (fileio.c:4126).
+/// `empty_undo_list_p` (fileio.c:4126).
 const EMPTY_UNDO: i64 = 1;
 /// BEG < Z when the call began: the decision precedes the read.
 const HAD_TEXT: i64 = 2;
 /// The insertion is visible to change hooks: !VISIT and a non-empty range.
 const MODIFYING: i64 = 4;
-/// The decision preceded the read, so `deactivate-mark' is set after it.
+/// The decision preceded the read, so `deactivate-mark` is set after it.
 const DECIDED_FIRST: i64 = 8;
 const STAGE: i64 = 16;
 
 #[derive(Clone, Copy)]
 enum Stage {
-    /// CODING holds a candidate (nil: undecided); CHECK_CODING_SYSTEM it.
+    /// CODING holds a candidate (nil: undecided); `CHECK_CODING_SYSTEM` it.
     Check = 1,
-    /// raw_text_coding_system for a unibyte buffer.
+    /// `raw_text_coding_system` for a unibyte buffer.
     Unibyte,
     /// The decision is made: decode and insert.
     Decided,
-    /// A visited missing file: CHECK_CODING_SYSTEM (coding-system-for-read).
+    /// A visited missing file: `CHECK_CODING_SYSTEM` (coding-system-for-read).
     MissingCheck,
 }
 
@@ -94,7 +94,7 @@ fn at(r: &mut [Value], stage: Stage) {
 }
 fn count(r: &[Value]) -> i64 { r[INSERTED].integer_value().expect("inserted register") }
 
-/// What `insert-file-contents' read before the decision.
+/// What `insert-file-contents` read before the decision.
 pub(super) struct Read {
     pub orig: Value,
     pub args: [Value; 4],
@@ -110,7 +110,7 @@ pub(super) struct Read {
     pub tail: Option<usize>,
 }
 
-/// VisitedModtime as register data: 0 unknown, -1 missing, else
+/// `VisitedModtime` as register data: 0 unknown, -1 missing, else
 /// (SECONDS NANOS SIZE).
 pub(super) fn modtime_value(cx: &mut Leaf<'_>, modtime: VisitedModtime) -> std::result::Result<Value, Fault> {
     Ok(match modtime {
@@ -137,7 +137,7 @@ pub(super) fn modtime_of(cx: &Leaf<'_>, value: Value) -> VisitedModtime {
     VisitedModtime::Known { seconds: seconds.integer_value().unwrap(), nanos: nanos.integer_value().unwrap(), size }
 }
 
-/// Start the decision for what `insert-file-contents' read.
+/// Start the decision for what `insert-file-contents` read.
 pub(super) fn start(cx: &mut Leaf<'_>, read: Read) -> Next {
     let mut r = vec![Value::NIL; REGISTERS];
     r[ORIG] = read.orig;
@@ -194,7 +194,7 @@ fn read_undecided(cx: &mut Leaf<'_>, r: Vec<Value>) -> Next {
     decide_empty(cx, r)
 }
 
-/// fileio.c:4889: prepare_to_modify_buffer (PT, PT) for a modifying read,
+/// fileio.c:4889: `prepare_to_modify_buffer` (PT, PT) for a modifying read,
 /// after a decision made first and before one made after the read. The
 /// read-only checks, then the before-change Lisp when any can run.
 fn prepare(cx: &mut Leaf<'_>, mut r: Vec<Value>, resume: i64) -> Next {
@@ -280,7 +280,7 @@ pub(super) fn cached_closure_then(
     Ok(Step::Call { f: cx.intern("eval"), args: vec![form, Value::TRUE], then, saved })
 }
 
-/// fileio.c:4323-4406: with text in the buffer, `set-auto-coding-function'
+/// fileio.c:4323-4406: with text in the buffer, `set-auto-coding-function`
 /// sees the first 1 KiB and the last 3 KiB of the range (as GNU reads them
 /// into a 16 KiB buffer) as the unibyte text of " *code-converting-work*".
 fn auto_coding_work(cx: &mut Leaf<'_>, r: Vec<Value>) -> Next {
@@ -317,8 +317,8 @@ fn auto_answered(cx: &mut Leaf<'_>, value: Value, saved: &[Value]) -> Next {
     alist(cx, saved.to_vec(), value)
 }
 
-/// If VALUE (the auto-coding answer) is nil, `file-coding-system-alist'
-/// through Ffind_operation_coding_system with REPLACE as given.
+/// If VALUE (the auto-coding answer) is nil, `file-coding-system-alist`
+/// through `Ffind_operation_coding_system` with REPLACE as given.
 fn alist(cx: &mut Leaf<'_>, mut r: Vec<Value>, value: Value) -> Next {
     r[CODING] = value;
     at(&mut r, Stage::Check);
@@ -345,10 +345,10 @@ fn alist_answered(cx: &mut Leaf<'_>, pair: Value, saved: &[Value]) -> Next {
     advance(cx, r)
 }
 
-/// fileio.c:5016-5085, an empty buffer: unless `coding-system-for-read'
+/// fileio.c:5016-5085, an empty buffer: unless `coding-system-for-read`
 /// decides, the read bytes become the buffer's unibyte text with undo off
-/// while `set-auto-coding-function' and the alist decide, and
-/// decide_coding_unwind takes them back on every exit (`decide_closure').
+/// while `set-auto-coding-function` and the alist decide, and
+/// `decide_coding_unwind` takes them back on every exit (`decide_closure`).
 fn decide_empty(cx: &mut Leaf<'_>, mut r: Vec<Value>) -> Next {
     let csr = cx.variable_or_nil("coding-system-for-read")?;
     if csr != Value::NIL {
@@ -409,7 +409,7 @@ fn empty_decided(cx: &mut Leaf<'_>, value: Value, saved: &[Value]) -> Next {
     advance(cx, r)
 }
 
-/// decide_coding_unwind (fileio.c:3857) for DATA = (MULTIBYTE UNDO . BUFFER)
+/// `decide_coding_unwind` (fileio.c:3857) for DATA = (MULTIBYTE UNDO . BUFFER)
 /// in the current buffer: take its bytes back, restore its multibyteness
 /// and undo list, and leave the bytes in DATA's car.
 fn undecide_now(cx: &mut Leaf<'_>, data: Value) -> std::result::Result<(), Fault> {
@@ -494,7 +494,7 @@ fn advance(cx: &mut Leaf<'_>, mut r: Vec<Value>) -> Next {
     }
 }
 
-/// CODING_FOR_UNIBYTE: the coding system's :for-unibyte attribute.
+/// `CODING_FOR_UNIBYTE`: the coding system's :for-unibyte attribute.
 fn for_unibyte(cx: &mut Leaf<'_>, coding: Value) -> std::result::Result<bool, Fault> {
     let spec = cx.coding_spec(coding)?;
     let attrs = cx.vector_get(spec, checked_fixnum(0)?)?;
@@ -502,7 +502,7 @@ fn for_unibyte(cx: &mut Leaf<'_>, coding: Value) -> std::result::Result<bool, Fa
 }
 
 /// fileio.c:5086-5101: visiting by a for-unibyte coding makes the buffer
-/// unibyte, through Fset_buffer_multibyte when nothing was read.
+/// unibyte, through `Fset_buffer_multibyte` when nothing was read.
 fn decided(cx: &mut Leaf<'_>, r: Vec<Value>) -> Next {
     if r[REPLACE] != Value::NIL && r[PREPARED] == Value::NIL && { let (_, begv, zv) = cx.point_extent()?; begv < zv } {
         return replace(cx, r);
@@ -547,7 +547,7 @@ fn decided(cx: &mut Leaf<'_>, r: Vec<Value>) -> Next {
 /// head and tail with the buffer (on character boundaries) is replaced,
 /// so markers in the unchanged parts stay. The deletion and the middle's
 /// insertion are ordinary changes with their hooks; point is preserved as
-/// a marker and restored at the end (restore_point_unwind, not on a
+/// a marker and restored at the end (`restore_point_unwind`, not on a
 /// non-local exit).
 fn replace(cx: &mut Leaf<'_>, mut r: Vec<Value>) -> Next {
     let decoded = decode(cx, &r)?;
@@ -616,7 +616,7 @@ fn replace_deleted(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
     prepare(cx, r, RESUME_REPLACE)
 }
 
-/// restore_point_unwind for a REPLACE: point back from its marker.
+/// `restore_point_unwind` for a REPLACE: point back from its marker.
 fn restore_point(cx: &mut Leaf<'_>, r: &[Value]) -> std::result::Result<(), Fault> {
     if let Some((marker, _)) = cx.pair(r[POINT]) {
         if let Some(Some(point)) = cx.marker_position(marker) { cx.goto_char_position(point)?; }
@@ -647,7 +647,7 @@ fn made_unibyte(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
     insert_decoded(cx, r, decoded)
 }
 
-/// decode_coding_gap's result for the read bytes: the decoded string and
+/// `decode_coding_gap`'s result for the read bytes: the decoded string and
 /// the coding system that decoded it, or None when nothing was read.
 fn decode(cx: &mut Leaf<'_>, r: &[Value]) -> std::result::Result<Option<(Value, Value)>, Fault> {
     if r[BYTES] == Value::NIL || count(r) == 0 { return Ok(None); }
@@ -698,7 +698,7 @@ fn decode_with(cx: &mut Leaf<'_>, bytes: Value, coding: Value) -> Out {
 
 /// Insert DECODED at point (fileio.c:5105-5137) and signal the change of
 /// a modifying read, then the visit bookkeeping (5141-5169) and
-/// `last-coding-system-used'.
+/// `last-coding-system-used`.
 fn insert_decoded(cx: &mut Leaf<'_>, mut r: Vec<Value>, decoded: Option<(Value, Value)>) -> Next {
     let mut inserted = 0;
     if let Some((text, name)) = decoded {
@@ -748,7 +748,7 @@ fn signalled(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
     visited(cx, saved.to_vec())
 }
 
-/// restore_window_points (fileio.c:4005) for point, after a REPLACE that
+/// `restore_window_points` (fileio.c:4005) for point, after a REPLACE that
 /// inserted text: a point that was inside the replaced text keeps its
 /// relative distance into the new text (bug#19161).
 fn spread_point(cx: &mut Leaf<'_>, r: &mut [Value]) -> std::result::Result<(), Fault> {
@@ -827,7 +827,7 @@ fn unlocked(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
     format(cx, r)
 }
 
-/// RANGED_FIXNUMP (0, INSVAL, ZV - PT), else (wrong-type-argument
+/// `RANGED_FIXNUMP` (0, INSVAL, ZV - PT), else (wrong-type-argument
 /// inserted-chars INSVAL).
 fn inserted_chars(cx: &mut Leaf<'_>, insval: Value) -> std::result::Result<Value, Fault> {
     let shape = cx.buffer_shape()?;

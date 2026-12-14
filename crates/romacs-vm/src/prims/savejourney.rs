@@ -248,8 +248,8 @@ fn file_name_directory(cx, filename: Value) -> Step {
     Ok(Step::Done(cx.make_string(bytes, multibyte)))
 }}
 
-/// A unibyte non-ASCII NAME is an encoded file name (ENCODE_FILE's output,
-/// which `set-auto-coding-function' receives). Romacs file names are UTF-8, so
+/// A unibyte non-ASCII NAME is an encoded file name (`ENCODE_FILE`'s output,
+/// which `set-auto-coding-function` receives). Romacs file names are UTF-8, so
 /// its bytes name the same file as the multibyte string they spell.
 fn decoded_name(cx: &mut Leaf<'_>, name: Value) -> std::result::Result<Value, Fault> {
     let view = cx.string_view(name)?;
@@ -318,7 +318,7 @@ const TMPFS_MAGIC: u32 = 0x0102_1994; // casefold since Linux 6.13
 /// linux/fs.h: "case-insensitive name lookup" on this directory.
 const FS_CASEFOLD_FL: u32 = 0x4000_0000;
 
-/// Whether a filesystem of type FS_TYPE folds case: by its type, or, where
+/// Whether a filesystem of type `FS_TYPE` folds case: by its type, or, where
 /// folding is a per-directory attribute, by the directory's FLAGS, asked
 /// only there. Any error answers nil, as GNU does when it cannot tell.
 fn classify_case(fs_type: std::io::Result<u32>, flags: impl FnOnce() -> std::io::Result<u32>) -> bool {

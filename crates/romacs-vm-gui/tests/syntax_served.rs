@@ -1,10 +1,10 @@
 //! electric-pair's balance check on an opener typed into a large Elisp
-//! buffer, in the real `emacs-lisp-mode' with `elisp-mode-syntax-propertize'
+//! buffer, in the real `emacs-lisp-mode` with `elisp-mode-syntax-propertize`
 //! (MEASURE.md F1, keys-el-default): the edit leaves the propertize
 //! frontier at the edit, and electric-pair scans forward from each
 //! enclosing opener in turn. The text each key leaves is pinned GNU's; and
 //! once the first key's scans have read and propertized the text, the
-//! second key's scans fold over it, which `romacs-syntax-summaries-stats'
+//! second key's scans fold over it, which `romacs-syntax-summaries-stats`
 //! counts.
 #[path = "support/installed.rs"]
 mod installed;

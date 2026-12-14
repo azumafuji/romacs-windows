@@ -10,7 +10,7 @@ use romacs_display_protocol::font::{ResolvedFont, ResolvedGlyph, ResolvedGlyphId
 use super::variations::variation_settings;
 use crate::font_materializer::ExactFace;
 
-/// Shape TEXT at FONT_SIZE logical pixels in FACE, the exact face of FONT,
+/// Shape TEXT at `FONT_SIZE` logical pixels in FACE, the exact face of FONT,
 /// in DIRECTION, else the direction its script reads in.
 ///
 /// `None` when the face cannot be shaped or lacks a glyph the text needs:

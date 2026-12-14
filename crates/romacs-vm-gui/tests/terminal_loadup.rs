@@ -1,4 +1,4 @@
-//! romacs-term over GNU's Lisp (`--loadup'): the keys a terminal routes
+//! romacs-term over GNU's Lisp (`--loadup`): the keys a terminal routes
 //! through the command loop, with GNU's minibuffer, keymaps and commands.
 use romacs_vm_gui::startup;
 use romacs_vm::{CommandEvent, TerminalBatch, TerminalCursorShape, TerminalDelta, TerminalEdit, TerminalHost, TerminalInputState, TerminalPublication, TerminalSideband, Vm};

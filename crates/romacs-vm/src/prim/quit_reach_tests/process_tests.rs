@@ -28,7 +28,7 @@ fn call_process_s_wait_quits_and_interrupts_the_child() {
 
 /// A ready fd distinguishes an actual kernel poll from an immediate, empty
 /// wake for a quit or debugger event that the wait cannot take: a child's
-/// wait, its debug events asked when DEBUG_EVENTS (not while stopping it).
+/// wait, its debug events asked when `DEBUG_EVENTS` (not while stopping it).
 fn assert_wait_reads_ready_fd(vm: &mut Vm, debug_events: bool) {
     use std::io::Write;
     use std::os::fd::AsRawFd;

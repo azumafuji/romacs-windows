@@ -24,7 +24,7 @@ pub(crate) struct SavedWindow {
     normal_cols: Value,
     left_margin: u32,
     right_margin: u32,
-    /// GNU `p->left_fringe_width' and the rest (window.c:8296).
+    /// GNU `p->left_fringe_width` and the rest (window.c:8296).
     fringes: [Option<u32>; 2],
     fringes_outside_margins: bool,
     fringes_persistent: bool,
@@ -37,7 +37,7 @@ pub(crate) struct SavedWindow {
     combination_limit: Value,
     /// GNU `p->dedicated`.
     dedicated: Value,
-    /// (PARAMETER . VALUE) for each parameter `window-persistent-parameters'
+    /// (PARAMETER . VALUE) for each parameter `window-persistent-parameters`
     /// makes persistent, VALUE nil where the window had none.
     parameters: Vec<(Value, Value)>,
 }
@@ -55,9 +55,9 @@ pub(crate) struct WindowConfiguration {
     windows: Vec<SavedWindow>,
 }
 
-/// What Fset_window_configuration restores after its record_buffer: the
+/// What `Fset_window_configuration` restores after its `record_buffer`: the
 /// buffer recorded, the frame to select again, and the buffer current at
-/// saving with its point (`finish_window_configuration').
+/// saving with its point (`finish_window_configuration`).
 pub(crate) struct RestoredConfiguration {
     pub recorded: Option<Value>,
     pub reselect: Value,
@@ -123,7 +123,7 @@ impl Vm {
     fn config_buffer_live(&self, buffer: Value) -> bool {
         buffer != Value::NIL && self.buffer_state(buffer).is_ok_and(|s| s.live)
     }
-    /// The PARAMETERs of `window-persistent-parameters' entries (PARAMETER
+    /// The PARAMETERs of `window-persistent-parameters` entries (PARAMETER
     /// . PERSISTENCE) whose PERSISTENCE is non-nil.
     fn persistent_window_parameters(&mut self) -> Result<Vec<Value>> {
         let Some(&slot) = self.names.get("window-persistent-parameters") else { return Ok(vec![]) };
@@ -140,7 +140,7 @@ impl Vm {
         }
         Ok(vec![])
     }
-    /// GNU save_window_save: WINDOW and its subtree, preorder.
+    /// GNU `save_window_save`: WINDOW and its subtree, preorder.
     fn save_window(&mut self, window: Value, persistent: &[Value], out: &mut Vec<SavedWindow>) -> Result<()> {
         let w = self.window(window)?.clone();
         let (start, point, old_point) = if w.children.is_empty() && w.buffer != Value::NIL {
@@ -191,7 +191,7 @@ impl Vm {
         }
         Ok(())
     }
-    /// Fcurrent_window_configuration for FRAME (nil, the selected frame).
+    /// `Fcurrent_window_configuration` for FRAME (nil, the selected frame).
     pub(super) fn current_window_configuration(&mut self, frame: Value) -> Result<Value> {
         self.ensure_windows()?;
         let frame = if frame == Value::NIL { self.frame_value_peek() } else { frame };
@@ -214,7 +214,7 @@ impl Vm {
         Ok(self.allocate_object(Object::WindowConfiguration(Box::new(config))))
     }
     /// POSITION's character position, clipped to BUFFER's accessible region
-    /// (set_marker_restricted).
+    /// (`set_marker_restricted`).
     fn config_restricted(&mut self, buffer: Value, position: Value) -> Result<Value> {
         let n = match self.marker_position_value(position) {
             Ok(v) if v != Value::NIL => v.as_integer()?,
@@ -257,10 +257,10 @@ impl Vm {
         w.point = point_marker;
         Ok(())
     }
-    /// Fset_window_configuration up to its record_buffer: None when the
+    /// `Fset_window_configuration` up to its `record_buffer`: None when the
     /// configuration's frame is dead (the value is nil); else the buffer it
-    /// recorded, whose `buffer-list-update-hook' the caller runs there, and
-    /// what `finish_window_configuration' restores after it.
+    /// recorded, whose `buffer-list-update-hook` the caller runs there, and
+    /// what `finish_window_configuration` restores after it.
     pub(super) fn set_window_configuration(&mut self, config: Value, dont_set_frame: Value, dont_set_miniwindow: Value) -> Result<Option<RestoredConfiguration>> {
         self.ensure_windows()?;
         let entry_frame = self.frame_value_peek();
@@ -403,7 +403,7 @@ impl Vm {
         let reselect = if dont_set_frame == Value::NIL { data.selected_frame } else { entry_frame };
         Ok(Some(RestoredConfiguration { recorded, reselect, new_current, old_point }))
     }
-    /// Fset_window_configuration after its record_buffer: select_window made
+    /// `Fset_window_configuration` after its `record_buffer`: `select_window` made
     /// the configuration's frame the selected one; RESELECT, the frame
     /// selected at saving or with DONT-SET-FRAME at entry, is selected again
     /// (window.c:8075), and NEW-CURRENT, the buffer current at saving, is
@@ -423,7 +423,7 @@ impl Vm {
         Ok(Value::TRUE)
     }
     /// The configuration's windows that will show another live buffer than
-    /// now, not a minibuffer: Fset_window_configuration records each one's
+    /// now, not a minibuffer: `Fset_window_configuration` records each one's
     /// current buffer (record-window-buffer) before restoring.
     pub(super) fn window_configuration_records(&mut self, config: Value) -> Result<Vec<Value>> {
         let Some(Object::WindowConfiguration(data)) = self.object_if(config) else {
@@ -482,7 +482,7 @@ impl Windows<'_> {
     pub(crate) fn window_configuration_p(&mut self, object: Value) -> Value {
         if matches!(self.vm.object_if(object), Some(Object::WindowConfiguration(_))) { Value::TRUE } else { Value::NIL }
     }
-    /// window.c compare_window_configurations: the same layout, whatever
+    /// window.c `compare_window_configurations`: the same layout, whatever
     /// the values of point and the scroll positions.
     pub(crate) fn window_configuration_equal_p(&mut self, x: Value, y: Value) -> Out {
         self.configuration(x)?;

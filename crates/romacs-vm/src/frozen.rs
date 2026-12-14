@@ -51,7 +51,7 @@ pub(crate) const IMAGE: usize = 1 << 60;
 pub(crate) const REGION_SHIFT: u32 = 48;
 const REGION_BITS: u32 = 12;
 pub(crate) const INDEX_MASK: usize = (1 << REGION_SHIFT) - 1;
-/// Ids 0..MAX_REGIONS; 0 is the executable image.
+/// Ids `0..MAX_REGIONS`; 0 is the executable image.
 pub(crate) const MAX_REGIONS: usize = 1 << REGION_BITS;
 /// Encoded bytes at or above this travel in a sealed memfd.
 pub(crate) const INLINE_LIMIT: usize = 4096;
@@ -1209,7 +1209,7 @@ pub(crate) enum FreezeError {
 }
 
 impl Vm {
-    /// FREEZE_ERROR as the signal GNU code sees: `(error "Cannot freeze" OBJ
+    /// `FREEZE_ERROR` as the signal GNU code sees: `(error "Cannot freeze" OBJ
     /// PATH)` for a refusal, `(error TEXT)` otherwise.
     pub(crate) fn freeze_fault(&mut self, error: FreezeError) -> prim::Fault {
         match error {

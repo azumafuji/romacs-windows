@@ -78,7 +78,7 @@ fn batch_read_without_a_watch_ends_at_end_of_input() {
 }
 
 /// keyboard.c insert-special-event: GNU's kind check, then the event waits
-/// in the special-event queue for read_char, which runs its binding.
+/// in the special-event queue for `read_char`, which runs its binding.
 #[test]
 fn insert_special_event_matches_gnu() {
     let mut vm = Vm::new();

@@ -1,4 +1,4 @@
-//! Message framing of a process's output (`set-process-framing'): a pure
+//! Message framing of a process's output (`set-process-framing`): a pure
 //! byte splitter that turns the bytes a channel reads into whole frames, so
 //! a protocol's filter is called with messages, not chunks.  Each byte is
 //! scanned once and moved at most once, whatever a frame's length or the
@@ -9,7 +9,7 @@
 pub(crate) enum Kind {
     /// One frame a line, ended by LF; the LF is not part of it.
     Lines,
-    /// LSP's base protocol: `Name: value' header lines ended by CRLF, a
+    /// LSP's base protocol: `Name: value` header lines ended by CRLF, a
     /// blank CRLF line, then Content-Length bytes of body.
     ContentLength,
 }
@@ -20,7 +20,7 @@ pub(crate) enum Frame {
     Bytes(Vec<u8>),
     /// A frame over the limit, skipped: never held whole.
     Over,
-    /// A header block over `HEADER_LIMIT' bytes: the rest of the stream is
+    /// A header block over `HEADER_LIMIT` bytes: the rest of the stream is
     /// dropped, since no frame boundary can be found in it again.
     Malformed,
 }
@@ -37,7 +37,7 @@ enum State {
     /// Lines: within a line. Content-Length: within a header block.
     Frame,
     /// In a body of this many bytes, after a header block of this many,
-    /// both still in the buffer from `start'.
+    /// both still in the buffer from `start`.
     Body(usize, usize),
     /// Skipping an over-limit frame: a line to its LF, or this many bytes.
     Skip(usize),
@@ -214,7 +214,7 @@ impl Framer {
     /// The next header block's Content-Length and the block's own length,
     /// the block left in the buffer, or None while it is incomplete.  A
     /// block with no readable length is dropped (a server's stray output);
-    /// one over `HEADER_LIMIT' bytes, however its bytes came, breaks the
+    /// one over `HEADER_LIMIT` bytes, however its bytes came, breaks the
     /// stream.
     fn header(&mut self, out: &mut Vec<Frame>) -> Option<(usize, usize)> {
         loop {
@@ -247,7 +247,7 @@ fn delimiter_start(bytes: &[u8]) -> usize {
     (1..=3).rev().find(|&n| bytes.ends_with(&b"\r\n\r\n"[..n])).unwrap_or(0)
 }
 
-/// The Content-Length of a header BLOCK (CRLF-separated `Name: value'
+/// The Content-Length of a header BLOCK (CRLF-separated `Name: value`
 /// lines), its name matched case-blind; lines of no header are ignored.
 fn content_length(block: &[u8]) -> Option<usize> {
     block.split(|&b| b == b'\n').find_map(|line| {

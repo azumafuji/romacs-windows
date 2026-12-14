@@ -138,7 +138,7 @@ impl Index {
 
     /// The start of the block after the change, when that block was read
     /// only to find its end again: the first look (K one past AFTER) found
-    /// both its start and its end (CUT_AT) where they were, and no start
+    /// both its start and its end (`CUT_AT`) where they were, and no start
     /// between them, so its text and extent are as before and it needs no
     /// new faces.
     fn next_block_intact(&self, after: usize, k: usize, found: &[usize], cut_at: usize) -> Option<usize> {

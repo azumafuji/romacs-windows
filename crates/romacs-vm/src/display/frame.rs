@@ -7,15 +7,15 @@ use romacs_layout_input::{Face, FaceHandle};
 
 impl Vm {
     /// The text animations the display draws over the frame being frozen
-    /// (romacs_display_protocol::text_animation): `romacs-animate--elements',
+    /// (`romacs_display_protocol::text_animation`): `romacs-animate--elements`,
     /// which lisp/ui/romacs-animate.el keeps, a list of (KEY WINDOW BUFFER
     /// START COLS ROWS FPS MOVING KIND), each while WINDOW is live and shows
     /// BUFFER, keyed by KEY and WINDOW.  START is the buffer position (or
     /// marker) where the block's first row begins.  MOVING is t, nil (held
-    /// where it is) or `still' (motion is off: its still frame).  KIND is
+    /// where it is) or `still` (motion is off: its still frame).  KIND is
     /// (logo CELL-ASPECT EPOCH [RIBBON-FACE]), (working WORK EPOCH FACE BEATS), or one a
     /// GPU draws over the block from START's character on
-    /// (`text_overlay_kind').
+    /// (`text_overlay_kind`).
     /// They travel with the frame, so each frame the display shows says
     /// which animations it has: none once the buffer is no longer shown.
     /// The block's row in WINDOW is counted here, from the window start
@@ -248,7 +248,7 @@ impl Vm {
         Ok(self.variable_value(slot)? != crate::Value::NIL)
     }
     /// The Lisp a redisplay runs before it reads the windows, in
-    /// redisplay_internal's order: prepare_menu_bars, then the window
+    /// `redisplay_internal`'s order: `prepare_menu_bars`, then the window
     /// change functions. Each runs only when it has something to do.
     pub(crate) fn prepare_redisplay(&mut self) -> Result<()> {
         if std::mem::take(&mut self.owner_turns.redisplay_hosted) { return Ok(()); }
@@ -259,13 +259,13 @@ impl Vm {
         }
         self.run_window_change_functions()
     }
-    /// Top-level frame FRAME's pane chrome, from its `romacs-pane-radius',
-    /// `romacs-pane-dim' and `romacs-pane-chrome' parameters
-    /// (lisp/ui/romacs-chrome.el) and the `romacs-pane-focus' and
-    /// `romacs-pane-border' faces' foregrounds: the window with the focus edge
-    /// is the active pane's (`active_pane_window'), whether or not the frame
+    /// Top-level frame FRAME's pane chrome, from its `romacs-pane-radius`,
+    /// `romacs-pane-dim` and `romacs-pane-chrome` parameters
+    /// (lisp/ui/romacs-chrome.el) and the `romacs-pane-focus` and
+    /// `romacs-pane-border` faces' foregrounds: the window with the focus edge
+    /// is the active pane's (`active_pane_window`), whether or not the frame
     /// shows pane headers (VM2-PANE-CHROME), while the frame's panes hold
-    /// the input focus (`panes_focused'); otherwise none has it (0, no
+    /// the input focus (`panes_focused`); otherwise none has it (0, no
     /// window's id), and the focus colour stays for the headers and the logo.
     pub(crate) fn pane_chrome(&mut self, frame: Value) -> Result<romacs_layout_input::FrameChrome> {
         let radius = self.frame_parameter_of(frame, "romacs-pane-radius")?
@@ -310,10 +310,10 @@ impl Vm {
         Ok(self.frame(frame)?.parameters.iter().find(|(k, _)| *k == key).map(|&(_, v)| v))
     }
     /// WINDOW's cursor in BUFFER, selected and not (xdisp.c
-    /// get_window_cursor_type): the buffer's `cursor-type', `t' meaning
-    /// the frame's `cursor-type' parameter (a box without one), and for an
-    /// unselected window `cursor-in-non-selected-windows', `t' meaning the
-    /// selected kind modified.  A nil `cursor-type' shows none either way.
+    /// `get_window_cursor_type`): the buffer's `cursor-type`, `t` meaning
+    /// the frame's `cursor-type` parameter (a box without one), and for an
+    /// unselected window `cursor-in-non-selected-windows`, `t` meaning the
+    /// selected kind modified.  A nil `cursor-type` shows none either way.
     pub(super) fn window_cursor_kinds(&mut self, window: Value, buffer: Value) -> Result<romacs_layout_input::CursorKinds> {
         use romacs_layout_input::{CursorKind, CursorKinds};
         let own = self.buffer_variable(buffer, "cursor-type")?;
@@ -343,7 +343,7 @@ impl Vm {
             CursorKinds { selected, unselected: self.specified_cursor(other) }
         })
     }
-    /// The cursor kind VALUE, a `cursor-type' setting, names.
+    /// The cursor kind VALUE, a `cursor-type` setting, names.
     fn specified_cursor(&mut self, value: Value) -> romacs_layout_input::CursorKind {
         use romacs_layout_input::CursorKind;
         let name = |vm: &mut Self, v: Value| {
@@ -357,8 +357,8 @@ impl Vm {
             Err(_) => CursorKind::specified(name(self, value), None),
         }
     }
-    /// FRAME's material (`romacs-style'), a vector of its numbers
-    /// (`romacs-style--wire'), else the `flat' style.
+    /// FRAME's material (`romacs-style`), a vector of its numbers
+    /// (`romacs-style--wire`), else the `flat` style.
     fn frame_style(&mut self, frame: Value) -> Result<romacs_layout_input::Style> {
         let value = self.frame_parameter_of(frame, "romacs-style")?;
         let Some(Object::Vector(slots)) = value.and_then(|v| self.object_if(v)) else { return Ok(Default::default()) };
@@ -378,7 +378,7 @@ impl Vm {
         let Some(text) = value.and_then(|v| self.source_string_if(v)) else { return Ok(None) };
         Ok(romacs_display_protocol::x11_colors::x11_color_value(text).map(|(r, g, b)| [r, g, b]))
     }
-    /// FRAME's parameter NAME when it is a `#RRGGBB' colour.
+    /// FRAME's parameter NAME when it is a `#RRGGBB` colour.
     fn frame_hex_parameter(&mut self, frame: Value, name: &str) -> Result<Option<[u8; 3]>> {
         let value = self.frame_parameter_of(frame, name)?;
         let Some(text) = value.and_then(|v| self.source_string_if(v)) else { return Ok(None) };
@@ -403,7 +403,7 @@ impl Vm {
     }
     /// Background and glow colours for child frame FRAME with corner RADIUS.
     /// A glass layer (RADIUS > 0) takes its colours from faces; an unrounded
-    /// child frame falls back to its `background-color' parameter or default.
+    /// child frame falls back to its `background-color` parameter or default.
     fn child_frame_layer_colors(&mut self, frame: Value, radius: u32, default_bg: [u8; 3]) -> Result<([u8; 3], Option<[u8; 3]>)> {
         if radius == 0 {
             return Ok((self.frame_hex_parameter(frame, "background-color")?.unwrap_or(default_bg), None));
@@ -569,7 +569,7 @@ impl Vm {
         renamed
     }
     /// Whether ROOT, the alist's value now, walked along the rows
-    /// FONT_ALTERNATIVES names, meets the conses `alternative_cells' kept, in
+    /// `FONT_ALTERNATIVES` names, meets the conses `alternative_cells` kept, in
     /// order, holding what they held, and ends where they ended.
     fn alternative_cells_hold(&self, root: Value) -> bool {
         let Some((seen, cells)) = &self.display_state.alternative_cells else { return false };
@@ -591,7 +591,7 @@ impl Vm {
         rows == Value::NIL && kept.next().is_none()
     }
     /// The conses of ROWS, the alternative families' alist, as
-    /// `alternative_cells' keeps them, along the rows FONT_ALTERNATIVES
+    /// `alternative_cells` keeps them, along the rows `FONT_ALTERNATIVES`
     /// names.
     fn alternative_cells(&self, mut rows: Value) -> Vec<super::CellBits> {
         let mut cells = vec![];
@@ -610,7 +610,7 @@ impl Vm {
     }
     /// Whether the alternative families' alist names other families than
     /// the state last observed, read without allocating. A malformed or
-    /// circular one reads as renamed, for `font_alternative_state' to
+    /// circular one reads as renamed, for `font_alternative_state` to
     /// report.
     fn font_alternatives_renamed(&self) -> bool {
         let mut rows = self.font_alternative_family_value();
@@ -659,7 +659,7 @@ impl Vm {
         }
     }
     /// The face NAME as painting realizes it: one that is no face paints
-    /// in the default face (`painted_face').
+    /// in the default face (`painted_face`).
     pub(crate) fn display_face(&self, name: &str) -> Result<Face> {
         self.with_painted_table(|table| table.face(self.named(table, name).unwrap_or(FaceHandle(0))))
     }
@@ -703,9 +703,9 @@ impl Vm {
         std::mem::take(self.display_state.diagnostics.get_mut())
     }
     /// How a window-system frame shows a character no font has a glyph for:
-    /// `glyphless-char-display''s `no-font' extra slot, as
-    /// lookup_glyphless_char_display reads it for C -1, the graphical half
-    /// of a cons, nil or any other method being `empty-box'.
+    /// `glyphless-char-display`'s `no-font` extra slot, as
+    /// `lookup_glyphless_char_display` reads it for C -1, the graphical half
+    /// of a cons, nil or any other method being `empty-box`.
     pub(crate) fn no_font_display(&mut self) -> romacs_layout_input::NoFont {
         use romacs_layout_input::NoFont;
         let slot = self.known_slot(crate::known::Known::GlyphlessCharDisplay);

@@ -1,17 +1,17 @@
-//! character.c's column widths: CHARACTER_WIDTH (buffer.h) over
-//! `char-width-table', `tab-width' and `ctl-arrow', and char_width's
+//! character.c's column widths: `CHARACTER_WIDTH` (buffer.h) over
+//! `char-width-table`, `tab-width` and `ctl-arrow`, and `char_width`'s
 //! display-table glyph sum.
 use super::*;
 
 /// Characters between two polls.
 const POLL: usize = super::quit_poll::POLL_STEPS as usize;
 
-/// disptab.h DISP_TABLE_EXTRA_SLOTS (BOX_DOUBLE_UP_LEFT + 1).
+/// disptab.h `DISP_TABLE_EXTRA_SLOTS` (`BOX_DOUBLE_UP_LEFT` + 1).
 const DISP_TABLE_EXTRA_SLOTS: usize = 18;
 
 impl Leaf<'_> {
-    /// buffer_display_table (indent.c): the buffer's `buffer-display-table',
-    /// else `standard-display-table', when it is a display table.
+    /// `buffer_display_table` (indent.c): the buffer's `buffer-display-table`,
+    /// else `standard-display-table`, when it is a display table.
     pub(super) fn display_table(&mut self) -> std::result::Result<Option<Value>, Fault> {
         use crate::known::Known;
         for name in [Known::BufferDisplayTable, Known::StandardDisplayTable] {
@@ -25,7 +25,7 @@ impl Leaf<'_> {
         }
         Ok(None)
     }
-    /// char_width: a display-table vector entry is the sum of its glyphs'
+    /// `char_width`: a display-table vector entry is the sum of its glyphs'
     /// widths (a glyph code's character, or a character).
     fn char_width_in(&mut self, c: u32, display: Option<Value>, rule: &crate::width_rule::WidthRule) -> std::result::Result<i64, Fault> {
         if let Some(table) = display {
@@ -51,7 +51,7 @@ impl Leaf<'_> {
         let rule = self.vm.width_rule().map_err(Fault::Error)?;
         Value::integer(self.char_width_in(c, display, &rule)?).map_err(Fault::Error)
     }
-    /// lisp_string_width over characters FROM..TO. A unibyte string's
+    /// `lisp_string_width` over characters FROM..TO. A unibyte string's
     /// characters are its bytes, as GNU reads them.
     pub(crate) fn string_width(&mut self, string: Value, from: usize, to: usize) -> super::super::Out {
         if from < to {
@@ -134,18 +134,18 @@ impl Leaf<'_> {
         }
         Some(out)
     }
-    /// `composition-function-table', when it is a char-table.
+    /// `composition-function-table`, when it is a char-table.
     pub(super) fn composition_table(&mut self) -> std::result::Result<Option<Value>, Fault> {
         let symbol = self.intern("composition-function-table");
         let Some(table) = self.variable_value(symbol)? else { return Ok(None) };
         Ok(matches!(self.vm.object_if(table), Some(crate::data::Object::CharTable(_))).then_some(table))
     }
-    /// find_automatic_composition at character FROM+START of STRING, whose
+    /// `find_automatic_composition` at character FROM+START of STRING, whose
     /// characters from FROM are TEXT (a composition may end past TEXT and the
     /// width's TO): the first rule of TABLE for the character PREV-CHARS after
     /// START, its PREV-CHARS that, whose regexp matches at START (nil: that
     /// character alone) with a positive length. Its end, from FROM, and
-    /// whether its function is `compose-gstring-and-emoji'.
+    /// whether its function is `compose-gstring-and-emoji`.
     fn composition_at(&mut self, table: Value, string: Value, text: &[(u32, usize)], from: usize, start: usize)
         -> std::result::Result<Option<(usize, bool)>, Fault> {
         let emoji = self.intern("compose-gstring-and-emoji");

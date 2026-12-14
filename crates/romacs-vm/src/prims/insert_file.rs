@@ -1,4 +1,4 @@
-//! Read `insert-file-contents' bytes before insert_coding chooses a decoder.
+//! Read `insert-file-contents` bytes before `insert_coding` chooses a decoder.
 use super::{Fault, Leaf, Next, Step, Value, insert_coding};
 use super::file_error::file_errno;
 use super::fileio::{file_offset, find_file_name_handler, metadata_missing, open_for_reading};

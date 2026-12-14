@@ -124,7 +124,7 @@ pub enum Fact<'a> {
     Seed,
     /// The processor counts: affinity, cgroups and hotplug change them
     /// between processes, so each process asks again, as GNU's
-    /// `num-processors' does.
+    /// `num-processors` does.
     Processors,
     /// The machine's live load: memory and load averages change at every
     /// read, so no world is keyed on them.

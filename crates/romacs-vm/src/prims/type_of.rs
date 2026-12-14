@@ -1,4 +1,4 @@
-//! GNU data.c Ftype_of preserves `integer` for both integer representations.
+//! GNU data.c `Ftype_of` preserves `integer` for both integer representations.
 use super::*;
 use crate::known::Known;
 

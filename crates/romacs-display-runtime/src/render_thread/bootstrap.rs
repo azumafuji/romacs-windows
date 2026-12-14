@@ -373,7 +373,7 @@ fn native_window_on(
 
 /// SURFACE configured on DEVICE for USAGE at the window's physical SIZE:
 /// an sRGB format when it offers one, the pacing's present mode and the
-/// composite mode `composite_alpha_mode' picks.
+/// composite mode `composite_alpha_mode` picks.
 fn configure_surface(
     surface: &wgpu::Surface<'static>,
     adapter: &wgpu::Adapter,
@@ -451,7 +451,7 @@ pub(crate) fn build_render_event_loop_wayland_stream(
 /// Run the render loop on the current OS thread, opening its first window
 /// at SIZE. Product GUI startup uses this path so winit ownership stays on
 /// the process main thread; evaluator-to-render traffic must wake it via
-/// EventLoopProxy.
+/// `EventLoopProxy`.
 pub(crate) fn run_render_loop_current_thread(
     event_loop: EventLoop,
     comms: RenderComms,

@@ -22,7 +22,7 @@ impl Leaf<'_> {
     pub fn fontsets_mut(&mut self) -> &mut crate::fontsets::Registry { &mut self.vm.display_state.fontsets }
     /// What painting reads, the host brought up to date.
     pub fn fontset_state(&mut self) -> std::sync::Arc<romacs_layout_input::FontsetState> { self.vm.fontset_state() }
-    /// free_realized_fontsets: rules changed, so what was resolved from
+    /// `free_realized_fontsets`: rules changed, so what was resolved from
     /// them goes, and every window lays out again.
     pub fn note_fontset_change(&mut self) {
         self.vm.fontset_state();

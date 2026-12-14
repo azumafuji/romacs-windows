@@ -8,7 +8,7 @@ type Grammar = (native::Language, Option<String>);
 static LANGUAGES: std::sync::Mutex<Vec<(String, Grammar)>> = std::sync::Mutex::new(Vec::new());
 
 impl Leaf<'_> {
-    /// resolve_language_symbol: LANGUAGE through `treesit-language-remap-alist'.
+    /// `resolve_language_symbol`: LANGUAGE through `treesit-language-remap-alist`.
     pub(super) fn ts_remap(&mut self, language: Value) -> R<Value> {
         let alist = self.variable_or_nil("treesit-language-remap-alist")?;
         Ok(self.ts_assq(language, alist)?.and_then(|e| self.pair(e)).map_or(language, |(_, to)| to))
@@ -109,7 +109,7 @@ impl Leaf<'_> {
         Ok((lang, file))
     }
 
-    /// Fexpand_file_name of NAME (bytes) under DIR, as host bytes.
+    /// `Fexpand_file_name` of NAME (bytes) under DIR, as host bytes.
     fn ts_expand(&mut self, name: &[u8], dir: Value) -> R<Vec<u8>> {
         let name = self.make_string(name.to_vec(), false);
         let expanded = self.vm.expand_file_name_legacy(name, dir).map_err(Fault::Error)?;

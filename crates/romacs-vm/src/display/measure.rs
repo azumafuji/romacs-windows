@@ -5,7 +5,7 @@ use romacs_face::{Attribute, BoundedDatum, Slot as FaceSlot, Value as FaceValue}
 use romacs_layout_input::{Face, FaceHandle, FaceRun, TextSlice};
 
 /// What a window's display elements read for their faces: its buffer,
-/// the overlays there with a `face' that apply to it, in increasing
+/// the overlays there with a `face` that apply to it, in increasing
 /// priority, and the buffer face's layers and realized face from byte
 /// RUN.0 to RUN.1; with the faces realized for them.
 pub(super) struct ElementFaces {
@@ -25,13 +25,13 @@ pub(super) struct ElementFaces {
     cursor: (i64, usize),
     pub(super) merged: std::collections::HashMap<u64, FaceHandle>,
     pub(super) layered: std::collections::HashMap<Vec<u64>, FaceHandle>,
-    /// The end-of-line faces of layer lists (`Vm::extend_face').
+    /// The end-of-line faces of layer lists (`Vm::extend_face`).
     extended: std::collections::HashMap<Vec<u64>, Option<FaceHandle>>,
 }
 
 impl ElementFaces {
     /// The region over RANGE in FACE, as simple.el's region overlay
-    /// (`redisplay--update-region-highlight'): priority (nil . 100), so it
+    /// (`redisplay--update-region-highlight`): priority (nil . 100), so it
     /// is merged among the overlays as GNU sorts them.
     pub(super) fn add_region(&mut self, range: std::ops::Range<usize>, face: Value) {
         let item = SortItem { overlay: Value::NIL, start: range.start as u32, end: range.end as u32, priority: 0, secondary: 100, inserted: u64::MAX };
@@ -124,10 +124,10 @@ impl Vm {
         self.host_layout(&input)
     }
     /// The face a display element shows in: KEY's, or at buffer byte AT
-    /// when given (GNU face_at_buffer_position: the text's `face' under
+    /// when given (GNU `face_at_buffer_position`: the text's `face` under
     /// the faces of the overlays there, the higher priority first; and
-    /// face_at_string_position: a string's `face' over that, or for an
-    /// overlay's string over the text's alone, face_for_overlay_string).
+    /// `face_at_string_position`: a string's `face` over that, or for an
+    /// overlay's string over the text's alone, `face_for_overlay_string`).
     pub(super) fn element_face(&self, table: &FaceTable, sources: &mut ElementFaces,
                                key: crate::prim::FaceKey, at: Option<usize>) -> Result<FaceHandle> {
         let (string, charpos, glyph) = match key {
@@ -210,10 +210,10 @@ impl Vm {
         sources.layered.insert(key, handle);
         handle
     }
-    /// xdisp.c extend_face_to_end_of_line's face for a row that ends at a
+    /// xdisp.c `extend_face_to_end_of_line`'s face for a row that ends at a
     /// newline shown in LAYERS (overlay faces first, the text's last), its
-    /// face not the default: `face_at_pos' with the `:extend' filter, the
-    /// merge of only those faces whose own realised `:extend' is non-nil
+    /// face not the default: `face_at_pos` with the `:extend` filter, the
+    /// merge of only those faces whose own realised `:extend` is non-nil
     /// (a list of faces filtered face by face), or none.
     pub(super) fn extend_face(&self, table: &FaceTable, sources: &mut ElementFaces, layers: &[Value]) -> Option<FaceHandle> {
         let key: Vec<u64> = layers.iter().map(|v| v.0).collect();
@@ -269,8 +269,8 @@ impl Vm {
         Ok((measured.glyphs[0].0, measured.face_heights[0]))
     }
     /// The height the host gives WINDOW's mode line, or with HEADER its
-    /// header line: GNU's CURRENT_MODE_LINE_HEIGHT and
-    /// CURRENT_HEADER_LINE_HEIGHT (dispextern.h), the last displayed band's,
+    /// header line: GNU's `CURRENT_MODE_LINE_HEIGHT` and
+    /// `CURRENT_HEADER_LINE_HEIGHT` (dispextern.h), the last displayed band's,
     /// else an estimate from the band's face.
     pub(crate) fn host_band_height(&mut self, window: Value, header: bool) -> Result<u32> {
         let id = self.window(window)?.id;

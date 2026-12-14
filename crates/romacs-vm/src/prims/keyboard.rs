@@ -1,5 +1,5 @@
 //! GNU src/keyboard.c and src/macros.c: the command loop, its key reader,
-//! the `read-event' family and keyboard macros.
+//! the `read-event` family and keyboard macros.
 //!
 //! Tier: T2 (PRIMITIVE-DOCTRINE section 3), like prims/minibuf.rs. The
 //! command loop's step (`command_loop_1`), its prologue and the key reader
@@ -70,7 +70,7 @@ fn installed(_: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
     Ok(Step::Call { f: saved[0], args: saved[1..].to_vec(), then: super::returned, saved: vec![] })
 }
 
-/// character.c char_resolve_modifier_mask.
+/// character.c `char_resolve_modifier_mask`.
 pub(crate) fn resolve_modifier_mask(mut c: i64) -> i64 {
     const CHAR_SHIFT: i64 = 0x200_0000;
     const CHAR_CTL: i64 = 0x400_0000;
@@ -337,7 +337,7 @@ fn read_char_exclusive(call; optional prompt: Value, inherit_input_method: Value
 
 pub(crate) const CHAR_META: i64 = 0x800_0000;
 
-/// alloc.c make_event_array: a unibyte string when every event is a
+/// alloc.c `make_event_array`: a unibyte string when every event is a
 /// character that fits after discarding the meta bit (which moves to 0x80),
 /// else a vector.
 pub(crate) fn event_array(cx: &mut Leaf<'_>, events: &[Value]) -> Value {

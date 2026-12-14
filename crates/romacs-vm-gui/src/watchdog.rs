@@ -78,11 +78,11 @@
 //! Each take of the records (`romacs--take-stalls`, on the evaluator's
 //! thread) ends with what the evaluator's meters counted since the last
 //! take (since the watchdog started, the first time):
-//!
+//! ```text
 //!   {"kind":"main","t":T,"ms":MS,"busy_ms":BUSY,"cpu_ms":CPU,"gc_ms":GC,
 //!    "run_delay_ms":D,"instructions":N,"blocked_calls":BN,"blocked_ms":BMS,
 //!    "major_faults":F,"blocked_by":[[API,CLASS,CALLS,MS],...]}
-//!
+//! ```
 //! MS is the time since that take, BUSY the part of it the evaluator spent
 //! in spans of work (any length), the rest as in a stall's record.
 use romacs_display_protocol::frame_time::EventTime;
@@ -648,7 +648,7 @@ pub fn flush() {
 
 /// Watch the evaluator, whose thread this is called on: it answers the
 /// watchdog's inspections, and its span of work begins now (startup).
-/// Stalls past THRESHOLD are recorded. INPUT_EPOCH precedes native input.
+/// Stalls past THRESHOLD are recorded. `INPUT_EPOCH` precedes native input.
 pub fn start(threshold: Duration, input_epoch: Instant) {
     let _ = EPOCH.set(input_epoch);
     // Its thread first: with none, nothing is watched or metered.  Its

@@ -1,6 +1,6 @@
 //! `--compile-lisp FILE` says by its exit status whether FILE compiled
 //! (romacs#406): 0 when its artifact is compiled, or source by the file's
-//! own word (`no-byte-compile'); `COMPILE_FAILED_EXIT' (2) when its compile
+//! own word (`no-byte-compile`); `COMPILE_FAILED_EXIT` (2) when its compile
 //! failed (the file loads as source), with the failure on standard error,
 //! for a fresh compile and for the artifact the store holds already alike.
 use std::path::Path;

@@ -1,8 +1,8 @@
-//! The embedder's end of the session: what `kill-emacs' (prims/emacs.rs)
-//! asks for once `kill-emacs-hook' has run. GNU's Fkill_emacs exits the
+//! The embedder's end of the session: what `kill-emacs` (prims/emacs.rs)
+//! asks for once `kill-emacs-hook` has run. GNU's `Fkill_emacs` exits the
 //! process; a host that owns its process does the same. A VM with no
 //! session host attached is embedded in a process it does not own (a
-//! test harness, a library caller), so `kill-emacs' refuses there.
+//! test harness, a library caller), so `kill-emacs` refuses there.
 use crate::Vm;
 
 /// Ends the session with an exit code; never returns.

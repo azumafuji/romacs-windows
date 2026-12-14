@@ -1,7 +1,7 @@
-//! A hook run natively, in GNU run_hook_with_args's order (eval.c:2829):
+//! A hook run natively, in GNU `run_hook_with_args`'s order (eval.c:2829):
 //! each member of the hook's value in turn, the default value's members at
-//! a `t'. A built-in member whose definition, and its Lisp helpers', are
-//! still the world's own (`romacs--written-p' nil) runs here when its
+//! a `t`. A built-in member whose definition, and its Lisp helpers', are
+//! still the world's own (`romacs--written-p` nil) runs here when its
 //! native twin can answer for it; a twin declines whenever the Lisp would
 //! do anything at all, and every other member is called in Lisp in its
 //! place. Lisp chooses (the hook's members), Rust carries out.
@@ -25,7 +25,7 @@ const IN_DEFAULT: Value = Value::TRUE;
 /// STATE of a whole function not yet called.
 fn whole() -> Value { super::insdel::fixnum(1) }
 
-/// The walk of HOOK's value (run_hook_with_args), None when it is void or
+/// The walk of HOOK's value (`run_hook_with_args`), None when it is void or
 /// nil.
 pub(crate) fn start(cx: &mut Leaf<'_>, hook: Value) -> std::result::Result<Option<[Value; WIDTH]>, Fault> {
     let value = cx.variable_value(hook)?.unwrap_or(Value::NIL);
@@ -77,7 +77,7 @@ pub(crate) fn past(cx: &Leaf<'_>, w: &mut [Value]) {
     w[TAIL] = cx.pair(w[TAIL]).map_or(Value::NIL, |(_, rest)| rest);
 }
 
-/// Run HOOK's members with no arguments, as `run-hooks' does.
+/// Run HOOK's members with no arguments, as `run-hooks` does.
 pub(crate) fn run_hook(cx: &mut Leaf<'_>, hook: Value) -> Next {
     match start(cx, hook)? {
         Some(w) => walk(cx, w.to_vec()),
@@ -192,7 +192,7 @@ fn value_of(cx: &mut Leaf<'_>, name: Known) -> std::result::Result<Option<Value>
     cx.variable_value(symbol)
 }
 
-/// `memq' of ITEM in LIST: None for a list too long or not proper.
+/// `memq` of ITEM in LIST: None for a list too long or not proper.
 fn memq(cx: &Leaf<'_>, item: Value, mut list: Value) -> Option<bool> {
     for _ in 0..4096 {
         if list == Value::NIL { return Some(false); }
@@ -203,10 +203,10 @@ fn memq(cx: &Leaf<'_>, item: Value, mut list: Value) -> Option<bool> {
     None
 }
 
-/// electric.el `electric-indent-post-self-insert-function' indents only
+/// electric.el `electric-indent-post-self-insert-function` indents only
 /// with the mode on and an indenting answer: from
-/// `electric-indent-functions' (none here) or the character's membership
-/// of `electric-indent-chars'.
+/// `electric-indent-functions` (none here) or the character's membership
+/// of `electric-indent-chars`.
 fn electric_indent_idle(cx: &mut Leaf<'_>, _: &[Value]) -> std::result::Result<bool, Fault> {
     let Some(mode) = value_of(cx, Known::ElectricIndentMode)? else { return Ok(false) };
     if mode == Value::NIL { return Ok(true); }
@@ -219,7 +219,7 @@ fn electric_indent_idle(cx: &mut Leaf<'_>, _: &[Value]) -> std::result::Result<b
     Ok(memq(cx, event, chars) == Some(false))
 }
 
-/// simple.el `blink-paren-post-self-insert-function' blinks only after a
+/// simple.el `blink-paren-post-self-insert-function` blinks only after a
 /// character of close or paired-delimiter syntax.
 fn blink_paren_idle(cx: &mut Leaf<'_>, _: &[Value]) -> std::result::Result<bool, Fault> {
     let Some(event) = value_of(cx, Known::LastCommandEvent)? else { return Ok(false) };
@@ -258,7 +258,7 @@ fn electric_pair_idle(cx: &mut Leaf<'_>, _: &[Value]) -> std::result::Result<boo
     Ok(true)
 }
 
-/// elec-pair.el `electric-pair-open-newline-between-pairs-psif' acts only
+/// elec-pair.el `electric-pair-open-newline-between-pairs-psif` acts only
 /// on a newline, with the option on (t or nil here; a function is Lisp's).
 fn open_newline_idle(cx: &mut Leaf<'_>, _: &[Value]) -> std::result::Result<bool, Fault> {
     let Some(option) = value_of(cx, Known::ElectricPairOpenNewlineBetweenPairs)? else { return Ok(false) };
