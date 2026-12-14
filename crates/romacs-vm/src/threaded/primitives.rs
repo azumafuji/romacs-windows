@@ -1,6 +1,6 @@
 //! Generated and legacy primitive calls, leaf failures and loader entry.
 use super::{
-    CF_APPLY_MARK, CF_NATIVE, Code, Continue, Eng, Engine, EntryCache, Escape, Gc, Hot, Imm, K_F,
+    CF_APPLY_MARK, CF_NATIVE, Code, Continue, Eng, Engine, Escape, Gc, Hot, Imm, K_F,
     Nested, Orch, Pc, Primitive, Result, Value, Vm, continue_at, dispatch_hot, hash, inst, lend,
     orchestrate, prim, regexp, take_step,
 };
@@ -38,8 +38,9 @@ fn generated_step<'x>(e: &mut Engine<'_>, pc: Pc<'x>, target: Value, start: usiz
 /// A reading generated primitive (`read`, `read-from-string`): its body
 /// runs with this engine's code suspended and its registers in place, as
 /// the reader may call Lisp; its step then continues the call.
+#[expect(clippy::boxed_local, clippy::needless_pass_by_value,
+    reason = "orchestrate passes a word, and the box must drop here before its caller dispatches")]
 #[inline(never)]
-#[expect(clippy::boxed_local, reason = "an orchestration's input fits two words (`orchestrate`), so its caller keeps its sibling calls")]
 pub(super) fn read_body<'x, 'b>(mut m: Orch<'_, 'b, '_>, mut gc: Gc<'_, 'b>, read: Box<(Pc<'x>, Imm, usize, usize)>) -> Continue<'x> {
     let (pc, target, start, argc) = *read;
     let saved_depth = m.leaf((), |e, ()| {
@@ -118,8 +119,8 @@ pub(crate) fn primitive_target(p: Primitive) -> Kernel {
     }
 }
 fn feature_call(vm: &mut Vm, p: Primitive, start: usize, argc: usize) -> Result<Value> {
-    let args = vm.mutator.stack[start..start + argc].to_vec();
-    vm.feature_primitive(p, &args)
+    let values = vm.mutator.stack[start..start + argc].to_vec();
+    vm.feature_primitive(p, &values)
 }
 
 /// Attribute the whole legacy primitive call on both dispatch paths,
@@ -212,28 +213,27 @@ fn display_error(e: &mut Engine<'_>, start: usize, argc: usize) {
 /// else `entries[site].target`, following any symbol cells.
 #[cold]
 #[inline(never)]
-fn leaf_target(vm: &Vm, entries: &[EntryCache], site: usize, k_f: Value) -> Value {
-    let mut v = if site == inst::K_SITE { k_f } else { entries[site].target };
-    while v.tag_is(7) && v != Value::UNBOUND {
-        v = vm.slots[v.payload() - 1].function;
+fn leaf_target(e: &Engine<'_>, pc: Pc<'_>) -> Value {
+    let site = pc.site();
+    let mut target = if site == inst::K_SITE { e.reg(K_F) } else { e.entries[site].target };
+    while target.tag_is(7) && target != Value::UNBOUND {
+        target = e.vm.slots[target.payload() - 1].function;
     }
-    v
+    target
 }
 /// Run a site leaf on up to `LEAF_ARGUMENTS` values copied from the current
 /// frame, keeping stack addresses out of dispatching callers.
 #[inline(never)]
 pub(super) fn invoke_leaf_body(en: &mut Engine<'_>, pc: Pc<'_>, leaf: prim::LeafBody, start: usize, argc: usize) -> Value {
-    let mut args = [Value::NIL; prim::LEAF_ARGUMENTS];
-    args[..argc].copy_from_slice(en.regs_slice(start, argc));
+    let mut values = [Value::NIL; prim::LEAF_ARGUMENTS];
+    values[..argc].copy_from_slice(en.regs_slice(start, argc));
     en.vm.mutator_rest.site_leaf = (pc.get() as usize, en.regs as usize);
     #[cfg(feature = "safepoint-gap-probe")]
     {
-        let site = pc.site();
-        let k_f = if site == inst::K_SITE { en.reg(K_F) } else { Value::NIL };
-        let target = leaf_target(en.vm, &en.entries, site, k_f);
+        let target = leaf_target(en, pc);
         crate::gap_probe::enter(en.vm, move || prim::generated(target).map_or("(site leaf)", |d| d.name));
     }
-    let value = en.vm.leaf_value(leaf, &args[..argc], &mut en.leaf_fault);
+    let value = en.vm.leaf_value(leaf, &values[..argc], &mut en.leaf_fault);
     crate::gap_probe::exit(en.vm);
     crate::stall_sample::clear_leaf();
     en.vm.mutator_rest.site_leaf = (0, 0);
@@ -246,16 +246,12 @@ pub(super) fn leaf_call(mut e: Eng<'_, '_>, pc: Pc<'_>, leaf: prim::LeafBody, st
     let en: &mut Engine<'_> = &mut e;
     if watched(en) {
         crate::stall_sample::clear_leaf();
-        let site = pc.site();
-        let k_f = if site == inst::K_SITE { en.reg(K_F) } else { Value::NIL };
-        let target = leaf_target(en.vm, &en.entries, site, k_f);
+        let target = leaf_target(en, pc);
         return enter_generated(e, pc, target, start, argc);
     }
     let value = invoke_leaf_body(en, pc, leaf, start, argc);
     if value == Value::UNBOUND && en.leaf_fault.is_some() {
-        let site = pc.site();
-        let k_f = if site == inst::K_SITE { en.reg(K_F) } else { Value::NIL };
-        let target = leaf_target(en.vm, &en.entries, site, k_f);
+        let target = leaf_target(en, pc);
         return leaf_failed(e, pc, target, start, argc);
     }
     if en.vm.poll_requested() && en.vm.may_collect(1) {
@@ -272,8 +268,8 @@ fn leaf_failed_step<'x>(e: &mut Engine<'_>, pc: Pc<'x>, target: Value, start: us
     enter_native::<false>(e, pc, target, start, argc);
     let fault = e.leaf_fault.take().expect("a failed leaf's fault");
     // The leaf read its arguments in place, where they still are.
-    let args = e.regs_slice(start, argc).to_vec();
-    let step = e.vm.leaf_step(fault, target, &args);
+    let values = e.regs_slice(start, argc).to_vec();
+    let step = e.vm.leaf_step(fault, target, &values);
     take_step(e, pc, target, step)
 }
 pub(super) fn leaf_failed(mut e: Eng<'_, '_>, pc: Pc<'_>, target: Value, start: usize, argc: usize) -> Value {
@@ -283,7 +279,7 @@ pub(super) fn leaf_failed(mut e: Eng<'_, '_>, pc: Pc<'_>, target: Value, start: 
 /// Whether something watches calls: a pending `apply` or native frame, a
 /// profiler, a startup observer or tracking. A call it watches records its
 /// activation: `leaf_call` and a `NO_ACTIVATION` primitive take the full path.
-#[inline(always)]
+#[inline]
 pub(super) fn watched(e: &Engine<'_>) -> bool {
     ((e.call_flags & (CF_NATIVE | CF_APPLY_MARK)) | e.vm.call_flags) != 0 || e.vm.tracking.is_some()
 }
@@ -370,8 +366,8 @@ fn loader_body<'x, 'b>(mut m: Orch<'_, 'b, '_>, mut gc: Gc<'_, 'b>, (pc, call): 
         return lend::start_load(&mut m, gc, pc, p, start, argc);
     }
     let (frame, saved_depth) = m.leaf((start, argc), |e, (start, argc)| {
-        let args = e.vm.mutator.stack[start..start + argc].to_vec();
-        let frame = e.vm.root_frame(&args);
+        let values = e.vm.mutator.stack[start..start + argc].to_vec();
+        let frame = e.vm.root_frame(&values);
         e.vm.mutator.execution_fatal = false;
         // Only an escape produced by THIS operation may be re-raised below.
         e.vm.mutator.propagated_escape = None;
