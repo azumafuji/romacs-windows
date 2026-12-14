@@ -5,9 +5,15 @@
 //! their text, point and markers follow `transpose_markers` (or keep their
 //! characters with LEAVE-MARKERS), and overlays keep their characters, as
 //! GNU's overlay tree is not in the marker chain.
-use super::{Fault, Leaf, Value, Vm, data};
+use super::casing::char_offset;
+use super::{Fault, Leaf, Value, data};
 use romacs_store::AnchorId;
-use crate::coordinates::{ByteOffset, CharOffset};
+use crate::coordinates::ByteOffset;
+use crate::text_access::TextRef;
+
+fn byte_at(text: TextRef<'_>, position: i64) -> Result<ByteOffset, Fault> {
+    text.byte_of_char(char_offset(position)?).map_err(Fault::Error)
+}
 
 /// A text's property runs: character START and END, and the properties.
 type PropRuns = Vec<(i64, i64, Vec<(crate::properties::Key, Value)>)>;
@@ -64,31 +70,22 @@ impl Leaf<'_> {
             self.vm.record_change_span(index, s1, e2 - s1).map_err(Fault::Error)?;
         }
         self.record_regions_cleared(index, args, span)?;
-        let places = self.transpose_places(index, span)?;
-        let pinned = self.transpose_pinned(index, span).map_err(Fault::Error)?;
-        let moved = |at: i64| if leave_markers { at } else { transposed(at, span) };
-        let (offsets, swapped, point) = {
-            let text = self.vm.text_at(index).map_err(Fault::Error)?;
-            let mut offsets = [ByteOffset(0); 4];
-            for (o, c) in offsets.iter_mut().zip(span) {
-                *o = text.byte_of_char(CharOffset((c - 1) as usize)).map_err(Fault::Error)?;
-            }
-            let [b1, f1, b2, f2] = offsets;
-            let parts = [b2..f2, f1..b2, b1..f1].map(|r| text.internal_bytes(r).map(std::borrow::Cow::into_owned));
-            let swapped = parts.into_iter().collect::<crate::Result<Vec<_>>>().map_err(Fault::Error)?.concat();
-            let point = text.position(text.point()).map_err(Fault::Error)?;
-            (offsets, swapped, point)
-        };
-        let [b1, _, _, f2] = offsets;
+        let text = self.vm.text_at(index).map_err(Fault::Error)?;
+        let [b1, f1, b2, f2] = span.map(|position| byte_at(text, position));
+        let [b1, f1, b2, f2] = [b1?, f1?, b2?, f2?];
+        let point = text.pt().map_err(Fault::Error)?;
+        let mut swapped = Vec::with_capacity(f2.0 - b1.0);
+        for range in [b2..f2, f1..b2, b1..f1] {
+            swapped.extend_from_slice(&text.internal_bytes(range).map_err(Fault::Error)?);
+        }
+        let places = self.transpose_places(index, s1..e2, b1..f2)?;
         self.vm.text_at_mut(index).and_then(|mut t| t.overwrite_moving(b1..f2, &swapped)).map_err(Fault::Error)?;
-        self.transpose_properties(index, offsets)?;
+        self.transpose_properties(index, [b1, f1, b2, f2])?;
         // Point as a marker would move; LEAVE-MARKERS keeps its character.
-        let new_pt = self.vm.text_at(index)
-            .and_then(|t| t.byte_of_char(CharOffset((moved(point) - 1) as usize)))
-            .map_err(Fault::Error)?;
+        let moved = |at: i64| if leave_markers { at } else { transposed(at, span) };
+        let new_pt = byte_at(self.vm.text_at(index).map_err(Fault::Error)?, moved(point))?;
         self.vm.text_at_mut(index).map_err(Fault::Error)?.set_point(new_pt);
         self.transpose_place(index, places, moved)?;
-        self.transpose_pins(index, pinned, moved).map_err(Fault::Error)?;
         self.vm.display_state.version += 1;
         Ok(())
     }
@@ -140,30 +137,22 @@ impl Leaf<'_> {
     /// (nil PROP VALUE BEG . END) for each property of each run, in order.
     fn record_properties_cleared(&mut self, index: usize, from: i64, to: i64) -> std::result::Result<(), Fault> {
         if from == to || self.vm.undo_list_of(index) == Value::TRUE { return Ok(()); }
-        let pool = &self.vm.store_pool;
-        let collect_runs = |store: &crate::text::StoreBuf, range: std::ops::Range<usize>, char_at: &dyn Fn(usize) -> crate::Result<i64>| -> crate::Result<PropRuns> {
-            if store.props_is_empty() {
-                return Ok(Vec::new());
-            }
-            store.prop_runs(range)
-                .filter(|(_, set)| !set.is_empty())
-                .map(|(r, set)| {
-                    let ps = set.props().iter().map(|p| (crate::store_val::key_from_store(p.key), pool.resolve(&p.value))).collect();
-                    Ok((char_at(r.start)?, char_at(r.end)?, ps))
-                })
-                .collect()
+        let text = self.vm.text_at(index).map_err(Fault::Error)?;
+        let store = match text {
+            TextRef::Multibyte(b) => b.store(),
+            TextRef::Unibyte(b) => b.store(),
         };
-        let runs: PropRuns = match &self.vm.objects[index] {
-            data::Object::Buffer(b) => {
-                let range = b.byte_of_char(CharOffset((from - 1) as usize)).map_err(Fault::Error)?.0
-                    ..b.byte_of_char(CharOffset((to - 1) as usize)).map_err(Fault::Error)?.0;
-                collect_runs(b.store(), range, &|p| b.char_of_byte(ByteOffset(p)).map(|c| c.0 as i64 + 1)).map_err(Fault::Error)?
-            }
-            data::Object::ByteBuffer(b) => {
-                collect_runs(b.store(), (from - 1) as usize..(to - 1) as usize, &|p| Ok(p as i64 + 1)).map_err(Fault::Error)?
-            }
-            _ => return Err(Fault::Error("buffer required".into())),
-        };
+        if store.props_is_empty() { return Ok(()); }
+        let range = byte_at(text, from)?.0..byte_at(text, to)?.0;
+        let mut runs = PropRuns::new();
+        for (r, set) in store.prop_runs(range).filter(|(_, set)| !set.is_empty()) {
+            let properties = set.props().iter()
+                .map(|p| (crate::store_val::key_from_store(p.key), self.vm.store_pool.resolve(&p.value)))
+                .collect();
+            let start = text.position(ByteOffset(r.start)).map_err(Fault::Error)?;
+            let end = text.position(ByteOffset(r.end)).map_err(Fault::Error)?;
+            runs.push((start, end, properties));
+        }
         for (beg, end, properties) in runs {
             for (key, value) in properties {
                 self.vm.record_property_change(beg, end, key.symbol(), value).map_err(Fault::Error)?;
@@ -174,132 +163,75 @@ impl Leaf<'_> {
 
     /// The markers, overlay ends and sharing buffers' views inside the
     /// span, at their characters before the swap.
-    fn transpose_places(&mut self, index: usize, [s1, _, _, e2]: [i64; 4]) -> std::result::Result<Vec<Place>, Fault> {
+    fn transpose_places(&mut self, index: usize, span: std::ops::Range<i64>, bytes: std::ops::Range<ByteOffset>) -> Result<Vec<Place>, Fault> {
         let family = match self.vm.text_family(index) { f if f.is_empty() => vec![index], f => f };
         let buffers: Vec<Value> = family.iter().map(|&i| Value::reference(i + 1, 0)).collect();
         let mut members: Vec<usize> = family.iter().flat_map(|&i| self.vm.buffer_referrers(i)).collect();
         members.sort_unstable();
         members.dedup();
-        let char_at = |vm: &Vm, byte: u32| -> crate::Result<i64> {
-            Ok(match &vm.objects[index] {
-                data::Object::Buffer(b) => b.char_of_byte(ByteOffset(byte as usize))?.0 as i64 + 1,
-                _ => i64::from(byte) + 1,
-            })
-        };
-        let resolve = |vm: &Vm, anchor: AnchorId| match &vm.objects[index] {
-            data::Object::Buffer(b) => b.store().markers().resolve(anchor),
-            data::Object::ByteBuffer(b) => b.store().markers().resolve(anchor),
-            _ => None,
-        };
-        let inside = |c: i64| c > s1 && c < e2;
+        let text = self.vm.text_at(index).map_err(Fault::Error)?;
         let mut places = Vec::new();
         for i in members {
             match &self.vm.objects[i] {
                 data::Object::Marker(m) if buffers.contains(&m.buffer) => {
                     let Some(anchor) = m.anchor else { continue };
-                    let Some(byte) = resolve(self.vm, anchor) else { continue };
-                    let at = char_at(self.vm, byte as u32).map_err(Fault::Error)?;
-                    if at >= s1 && at < e2 { places.push(Place::Marker(anchor, m.bias, at)); }
+                    let Some(byte) = text.markers().resolve(anchor) else { continue };
+                    if bytes.contains(&ByteOffset(byte)) {
+                        let at = text.position(ByteOffset(byte)).map_err(Fault::Error)?;
+                        places.push(Place::Marker(anchor, m.bias, at));
+                    }
                 }
                 data::Object::Overlay(o) if buffers.contains(&o.buffer) => {
                     let Some(id) = o.id else { continue };
                     let Some(store) = self.vm.overlay_store(o.buffer) else { continue };
                     let Some(r) = store.store().overlays().range(id) else { continue };
-                    let at = |byte: usize| store.char_of_byte(ByteOffset(byte)).map(|c| c.0 as i64 + 1).map_err(Fault::Error);
+                    let at = |byte| TextRef::Multibyte(store).position(ByteOffset(byte)).map_err(Fault::Error);
                     let (a, z) = (at(r.start)?, at(r.end)?);
+                    let inside = |c| c > span.start && c < span.end;
                     if inside(a) || inside(z) { places.push(Place::Overlay(o.buffer, Value::reference(i + 1, 0), a, z)); }
                 }
                 _ => {}
             }
         }
         for &other in family.iter().filter(|&&i| i != index) {
-            let data::Object::Buffer(b) = &self.vm.objects[other] else { continue };
-            let r = b.accessible();
-            let view = [r.start, b.point, r.end].map(|p| b.char_of_byte(p).map(|c| c.0 as i64 + 1));
-            let [begv, pt, zv] = view.into_iter().collect::<crate::Result<Vec<_>>>().map_err(Fault::Error)?[..] else { unreachable!() };
-            if [begv, pt, zv].iter().any(|&c| c >= s1 && c < e2) { places.push(Place::View(other, [begv, pt, zv])); }
+            let view = self.vm.text_at(other).map_err(Fault::Error)?;
+            let (begv, zv) = view.bounds().map_err(Fault::Error)?;
+            let positions = [begv, view.pt().map_err(Fault::Error)?, zv];
+            if positions.iter().any(|c| span.contains(c)) { places.push(Place::View(other, positions)); }
+        }
+        // Saved match-data pins follow markers, with left bias.
+        for (id, byte, _) in text.markers().between(bytes.start.0, bytes.end.0) {
+            if id.origin == crate::match_save::PIN_ORIGIN && byte < bytes.end.0 {
+                let at = text.position(ByteOffset(byte)).map_err(Fault::Error)?;
+                places.push(Place::Marker(id, romacs_store::Bias::Left, at));
+            }
         }
         Ok(places)
-    }
-
-    /// The pins of buffer INDEX's text (`match_save.rs`) at their
-    /// characters before the swap: those in the span.
-    fn transpose_pinned(&self, index: usize, [s1, _, _, e2]: [i64; 4]) -> crate::Result<Vec<(AnchorId, i64)>> {
-        let char_at = |byte: usize| -> crate::Result<i64> {
-            Ok(match &self.vm.objects[index] {
-                data::Object::Buffer(b) => b.char_of_byte(ByteOffset(byte))?.0 as i64 + 1,
-                _ => byte as i64 + 1,
-            })
-        };
-        let (markers, len) = match &self.vm.objects[index] {
-            data::Object::Buffer(b) => (b.store().markers(), b.len_bytes()),
-            data::Object::ByteBuffer(b) => (b.store().markers(), b.len_bytes()),
-            _ => return Ok(Vec::new()),
-        };
-        let mut out = Vec::new();
-        for (id, byte, _) in markers.between(0, len) {
-            if id.origin == crate::match_save::PIN_ORIGIN {
-                let at = char_at(byte)?;
-                if at >= s1 && at < e2 {
-                    out.push((id, at));
-                }
-            }
-        }
-        Ok(out)
-    }
-
-    /// PINNED at their characters after the swap, moved by MOVED, as
-    /// GNU's `transpose_markers` moves the markers in the span.
-    fn transpose_pins(&mut self, index: usize, pinned: Vec<(AnchorId, i64)>, moved: impl Fn(i64) -> i64) -> crate::Result<()> {
-        for (id, at) in pinned {
-            let to = match &self.vm.objects[index] {
-                data::Object::Buffer(b) => b.byte_of_char(CharOffset((moved(at) - 1) as usize))?.0,
-                _ => (moved(at) - 1) as usize,
-            };
-            match self.vm.objects.entry_mut(index) {
-                data::Object::Buffer(b) => { crate::text::apply_store_marker(b.store_mut(), id, Some((to, romacs_store::Bias::Left)))?; }
-                data::Object::ByteBuffer(b) => { crate::text::apply_store_marker(b.store_mut(), id, Some((to, romacs_store::Bias::Left)))?; }
-                _ => {}
-            }
-        }
-        Ok(())
     }
 
     /// PLACES at their characters after the swap: markers and sharing
     /// buffers' views moved by MOVED, overlays where they were.
     fn transpose_place(&mut self, index: usize, places: Vec<Place>, moved: impl Fn(i64) -> i64) -> std::result::Result<(), Fault> {
-        let byte = |vm: &Vm, c: i64| -> crate::Result<u32> {
-            Ok(match &vm.objects[index] {
-                data::Object::Buffer(b) => b.byte_of_char(CharOffset((c - 1) as usize))?.0 as u32,
-                _ => (c - 1) as u32,
-            })
-        };
         for place in places {
             match place {
                 Place::Marker(anchor, bias, at) => {
-                    let to = byte(self.vm, moved(at)).map_err(Fault::Error)? as usize;
-                    match self.vm.objects.entry_mut(index) {
-                        data::Object::Buffer(b) => { crate::text::apply_store_marker(b.store_mut(), anchor, Some((to, bias))).map_err(Fault::Error)?; }
-                        data::Object::ByteBuffer(b) => { crate::text::apply_store_marker(b.store_mut(), anchor, Some((to, bias))).map_err(Fault::Error)?; }
-                        _ => {}
-                    }
+                    let mut text = self.vm.text_at_mut(index).map_err(Fault::Error)?;
+                    let to = byte_at(text.read(), moved(at))?;
+                    text.set_marker(anchor, to.0, bias).map_err(Fault::Error)?;
                 }
                 Place::Overlay(buffer, overlay, a, z) => {
                     let Some(data::Object::Overlay(o)) = self.vm.object_if(overlay) else { continue };
                     let Some(id) = o.id else { continue };
                     let target = self.vm.overlay_store_mut(buffer).map_err(Fault::Error)?;
-                    let at = |t: &crate::annotations::AnnotatedBuffer, c: i64| t.byte_of_char(CharOffset((c - 1) as usize)).map(|b| b.0).map_err(Fault::Error);
-                    let (a, z) = (at(target, a)?, at(target, z)?);
-                    let _ = crate::text::apply_store_overlay(
-                        target.store_mut(),
-                        id,
-                        romacs_store::OverlayEdit::Move { range: a..z },
-                    )
-                    .map_err(Fault::Error)?;
+                    let text = TextRef::Multibyte(target);
+                    let range = byte_at(text, a)?.0..byte_at(text, z)?.0;
+                    crate::text::apply_store_overlay(target.store_mut(), id, romacs_store::OverlayEdit::Move { range })
+                        .map_err(Fault::Error)?;
                 }
-                Place::View(other, [begv, pt, zv]) => {
-                    let [begv, pt, zv] = [begv, pt, zv].map(|c| byte(self.vm, moved(c)).map(|b| ByteOffset(b as usize)));
-                    let (begv, pt, zv) = (begv.map_err(Fault::Error)?, pt.map_err(Fault::Error)?, zv.map_err(Fault::Error)?);
+                Place::View(other, view) => {
+                    let text = self.vm.text_at(index).map_err(Fault::Error)?;
+                    let [begv, pt, zv] = view.map(|c| byte_at(text, moved(c)));
+                    let (begv, pt, zv) = (begv?, pt?, zv?);
                     // Moved apart, they still make a view: point inside its
                     // narrowing.  GNU fetches the three markers as they are,
                     // which can leave BEGV after ZV; Romacs keeps a view.

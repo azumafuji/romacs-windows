@@ -42,9 +42,9 @@ pub(crate) struct Slot {
     /// `(macro . EXPANDER)` cons, whose cdr is `function`. Nil unless
     /// `is_macro`; written with it by `Vm::define_function` alone.
     pub(crate) macro_cell: Value,
-    /// A built-in condition whose properties are not on `plist` yet
-    /// (`Vm::observe_condition`).
-    pub(crate) condition_pending: bool,
+    /// A built-in symbol whose initial properties aren't on `plist` yet
+    /// (`Vm::observe_builtin_plist`).
+    pub(crate) builtin_plist_pending: bool,
     /// Which obarray holds the symbol, and so whether the collector may
     /// reclaim it.
     pub(crate) home: Home,
@@ -84,7 +84,7 @@ impl Slot {
             written_since_restore: false,
             is_macro: false,
             macro_cell: Value::NIL,
-            condition_pending: false,
+            builtin_plist_pending: false,
             home: Home::Kept,
         }
     }
@@ -268,7 +268,7 @@ impl Slots {
         Some(slot)
     }
     /// Slot I as the VM's own startup state writes it (a built-in
-    /// condition's, `Vm::observe_condition`): its card set, as for any
+    /// symbol's, `Vm::observe_builtin_plist`): its card set, as for any
     /// write, but no write since the restore, which only Lisp makes.
     pub(crate) fn startup_slot_mut(&mut self, i: usize) -> &mut Slot {
         self.cards[i / CARD] = 1;

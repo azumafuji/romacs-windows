@@ -190,7 +190,7 @@ impl Vm {
         if tail == Value::NIL { Value::NIL } else { Value::UNBOUND }
     }
     /// `get', else UNBOUND: the tracking observes the read, a pending
-    /// built-in condition's properties go on its plist first, and a bound
+    /// built-in symbol's properties go on its plist first, and a bound
     /// `overriding-plist-environment' is read (`get_property`).
     #[inline(never)]
     pub(super) fn get_kernel(&self, symbol: Value, property: Value) -> Value {
@@ -198,7 +198,7 @@ impl Vm {
             return Value::UNBOUND;
         }
         match self.plist_owner(symbol) {
-            Ok(Some(slot)) if self.slots[slot].condition_pending => Value::UNBOUND,
+            Ok(Some(slot)) if self.slots[slot].builtin_plist_pending => Value::UNBOUND,
             Ok(owner) => self.plist_lookup(owner.map_or(Value::NIL, |slot| self.slots[slot].plist), property),
             Err(_) => Value::UNBOUND,
         }

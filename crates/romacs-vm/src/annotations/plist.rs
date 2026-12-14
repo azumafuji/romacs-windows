@@ -58,7 +58,7 @@ impl Vm {
         let slot = self.plist_owner_mut(symbol)?;
         self.command_set.plist_written(slot);
         self.slots[slot].plist = plist;
-        self.slots[slot].condition_pending = false;
+        self.slots[slot].builtin_plist_pending = false;
         Ok(plist)
     }
     pub(super) fn annotation_symbol_plist(&self, symbol: Value) -> Result<Value> {

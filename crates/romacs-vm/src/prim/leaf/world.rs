@@ -12,7 +12,7 @@ impl Leaf<'_> {
         if self.vm.tracking.is_some() {
             self.vm.tracked_property(symbol, None, crate::world::Access::Read, None);
         }
-        self.vm.observe_condition(symbol);
+        self.vm.observe_builtin_plist(symbol);
         self.symbol_plist(symbol)
     }
 
