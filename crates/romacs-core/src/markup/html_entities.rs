@@ -3,7 +3,8 @@
 //! each name with its trailing `;' where it has one, and the legacy names
 //! that also match without it. Generated from Python 3.14.8's
 //! `html.entities.html5', a copy of the WHATWG table; sorted by name.
-pub(crate) const ENTITIES: &[(&str, &str)] = &[
+// SMELL(long-file): one imported, sorted WHATWG table for binary search.
+pub(super) const ENTITIES: &[(&str, &str)] = &[
     ("AElig", "\u{c6}"),
     ("AElig;", "\u{c6}"),
     ("AMP", "\u{26}"),

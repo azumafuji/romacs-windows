@@ -1,39 +1,13 @@
-//! GNU xml.c. `libxml-parse-html-region' parses with Romacs's own HTML
-//! parser (crate::html), which builds the tree libxml2 builds for GNU, and
-//! `libxml-parse-xml-region' with crate::xml_read's document reader, which
-//! answers as libxml2 does; so `libxml-available-p' is t (VM2-LIBXML1).
-//! `romacs--xml-read-element' reads an element as xml.el itself does
-//! (crate::xml_read too), for XMPP's stanzas.
+//! Region bounds and Lisp trees for GNU xml.c and xml.el (VM2-LIBXML1).
+//! The readers in romacs_core::markup take plain text.
 use super::*;
-use crate::html::Node;
+use romacs_core::markup::{self, Node, Read};
 
 defsubr! { name = "libxml-available-p", gnu = "xml.c:321", effect = Pure,
 fn libxml_available_p(cx) {
     let _ = cx;
     Ok(Value::TRUE)
 }}
-
-/// make_dom: (NAME ATTRS . CHILDREN), a text node's string, or
-/// (comment nil TEXT).
-fn dom(cx: &mut Leaf<'_>, node: &Node) -> Value {
-    let string = |cx: &mut Leaf<'_>, s: &str| cx.make_string(s.as_bytes().to_vec(), !s.is_ascii());
-    match node {
-        Node::Text(text) => string(cx, text),
-        Node::Comment(text) => {
-            let items = [cx.intern("comment"), Value::NIL, string(cx, text)];
-            cx.coding_list(&items)
-        }
-        Node::Element { name, attrs, children } => {
-            let attrs: Vec<Value> = attrs.iter().map(|(k, v)| {
-                let (k, v) = (cx.intern(k), string(cx, v));
-                cx.cons(k, v)
-            }).collect();
-            let mut items = vec![cx.intern(name), cx.coding_list(&attrs)];
-            items.extend(children.iter().map(|c| dom(cx, c)));
-            cx.coding_list(&items)
-        }
-    }
-}
 
 /// parse_region's text: START..END (default the accessible buffer, in
 /// either order).
@@ -57,13 +31,8 @@ fn region_text(cx: &mut Leaf<'_>, start: Value, end: Value, base_url: Value) -> 
 defsubr! { name = "libxml-parse-html-region", gnu = "xml.c:285", effect = Reads,
 fn libxml_parse_html_region(cx; optional start: Value, end: Value, base_url: Value, discard_comments: Value) {
     let text = region_text(cx, start, end, base_url)?;
-    let nodes = crate::html::parse(&String::from_utf8_lossy(&text));
-    if discard_comments == Value::NIL && nodes.len() > 1 {
-        let mut items = vec![cx.intern("top"), Value::NIL];
-        items.extend(nodes.iter().map(|n| dom(cx, n)));
-        return Ok(cx.coding_list(&items));
-    }
-    Ok(nodes.iter().find(|n| matches!(n, Node::Element { .. })).map_or(Value::NIL, |root| dom(cx, root)))
+    let nodes = markup::parse_html(&String::from_utf8_lossy(&text));
+    Ok(document(cx, &nodes, discard_comments))
 }}
 
 // Fparse_region without HTMLP: nil when the region is not well-formed.
@@ -72,40 +41,42 @@ fn libxml_parse_html_region(cx; optional start: Value, end: Value, base_url: Val
 // dropped, the last one kept, nil or not. Otherwise, the root element.
 defsubr! { name = "libxml-parse-xml-region", gnu = "xml.c:297", effect = Reads,
 fn libxml_parse_xml_region(cx; optional start: Value, end: Value, base_url: Value, discard_comments: Value) {
-    use crate::xml_read::XmlNode;
     let text = region_text(cx, start, end, base_url)?;
-    let Some(nodes) = std::str::from_utf8(&text).ok().and_then(crate::xml_read::parse_document) else { return Ok(Value::NIL) };
-    let root = |cx: &mut Leaf<'_>| nodes.iter().find(|n| matches!(n, XmlNode::Element { .. })).map_or(Value::NIL, |n| xml_el(cx, n));
-    let Some((last, earlier)) = nodes.split_last() else { return Ok(Value::NIL) };
-    if discard_comments != Value::NIL || earlier.iter().all(|n| matches!(n, XmlNode::Other)) {
-        return Ok(root(cx));
-    }
-    let mut items = vec![cx.intern("top"), Value::NIL];
-    items.extend(earlier.iter().filter(|n| !matches!(n, XmlNode::Other)).map(|n| xml_el(cx, n)));
-    items.push(xml_el(cx, last));
-    Ok(cx.coding_list(&items))
+    let Some(nodes) = std::str::from_utf8(&text).ok().and_then(markup::parse_xml) else { return Ok(Value::NIL) };
+    Ok(document(cx, &nodes, discard_comments))
 }}
 
-/// A node of `crate::xml_read': an element as xml.el and make_dom build it,
+fn document(cx: &mut Leaf<'_>, nodes: &[Node], discard_comments: Value) -> Value {
+    let root = |cx: &mut Leaf<'_>| nodes.iter().find(|n| matches!(n, Node::Element { .. })).map_or(Value::NIL, |n| dom(cx, n));
+    let Some((last, earlier)) = nodes.split_last() else { return Value::NIL };
+    if discard_comments != Value::NIL || earlier.iter().all(|n| matches!(n, Node::Other)) {
+        return root(cx);
+    }
+    let mut items = vec![cx.intern("top"), Value::NIL];
+    items.extend(earlier.iter().filter(|n| !matches!(n, Node::Other)).map(|n| dom(cx, n)));
+    items.push(dom(cx, last));
+    cx.coding_list(&items)
+}
+
+/// An element as xml.el and make_dom build it,
 /// (NAME ATTRS . CHILDREN), names interned, text a string; a comment and
 /// what else make_dom knows.
-fn xml_el(cx: &mut Leaf<'_>, node: &crate::xml_read::XmlNode) -> Value {
-    use crate::xml_read::XmlNode;
+fn dom(cx: &mut Leaf<'_>, node: &Node) -> Value {
     let string = |cx: &mut Leaf<'_>, s: &str| cx.make_string(s.as_bytes().to_vec(), !s.is_ascii());
     match node {
-        XmlNode::Text(text) | XmlNode::Cdata(text) => string(cx, text),
-        XmlNode::Comment(text) => {
+        Node::Text(text) | Node::Cdata(text) => string(cx, text),
+        Node::Comment(text) => {
             let items = [cx.intern("comment"), Value::NIL, string(cx, text)];
             cx.coding_list(&items)
         }
-        XmlNode::Other => Value::NIL,
-        XmlNode::Element { name, attrs, children } => {
+        Node::Other => Value::NIL,
+        Node::Element { name, attrs, children } => {
             let attrs: Vec<Value> = attrs.iter().map(|(k, v)| {
                 let (k, v) = (cx.intern(k), string(cx, v));
                 cx.cons(k, v)
             }).collect();
             let mut items = vec![cx.intern(name), cx.coding_list(&attrs)];
-            items.extend(children.iter().map(|c| xml_el(cx, c)));
+            items.extend(children.iter().map(|c| dom(cx, c)));
             cx.coding_list(&items)
         }
     }
@@ -118,7 +89,7 @@ fn xml_el(cx: &mut Leaf<'_>, node: &crate::xml_read::XmlNode) -> Value {
 const XML_READ_WINDOW: i64 = 4 * 1024;
 
 // The first complete element of the current buffer's START..END, as
-// xml.el's `xml-parse-region' reads it (romacs/src/xml_read.rs): (ELEMENT .
+// xml.el's `xml-parse-region' reads it: (ELEMENT .
 // POSITION) with POSITION just after it, `incomplete' while the region
 // ends inside it or holds no `<', or nil for what it leaves to xml.el.
 // jabber-xml.el's `jabber-xml-parse-next-stanza' reads stanzas with it.
@@ -136,19 +107,19 @@ fn romacs_xml_read_element(cx, start: Value, end: Value) {
         if !span.multibyte && !text.is_ascii() {
             return Ok(Value::NIL);
         }
-        match crate::xml_read::read_first_element(text) {
-            crate::xml_read::Read::Element(node, after) => {
+        match markup::read_first_element(text) {
+            Read::Element(node, after) => {
                 let position = from + text[..after].chars().count() as i64;
-                let element = xml_el(cx, &node);
+                let element = dom(cx, &node);
                 let position = Value::integer(position).map_err(Fault::Error)?;
                 return Ok(cx.cons(element, position));
             }
-            crate::xml_read::Read::Declined => return Ok(Value::NIL),
-            crate::xml_read::Read::Incomplete if limit < to => {
+            Read::Declined => return Ok(Value::NIL),
+            Read::Incomplete if limit < to => {
                 window = window.saturating_mul(4);
                 limit = to.min(from.saturating_add(window));
             }
-            crate::xml_read::Read::Incomplete => return Ok(cx.intern("incomplete")),
+            Read::Incomplete => return Ok(cx.intern("incomplete")),
         }
     }
 }}

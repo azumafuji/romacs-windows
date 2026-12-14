@@ -8,6 +8,7 @@
 
 pub mod bidi;
 pub mod claims;
+pub mod markup;
 pub mod turn;
 pub mod window_geometry;
 

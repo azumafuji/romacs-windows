@@ -1,23 +1,15 @@
-//! The HTML parser behind xml.c's `libxml-parse-html-region': the document
-//! tree libxml2 2.14's htmlReadMemory builds with HTML_PARSE_RECOVER and
-//! HTML_PARSE_NOBLANKS, the options GNU parses with. Its tokenizer is
+//! The HTML parser behind xml.c's `libxml-parse-html-region`: the document
+//! tree libxml2 2.14's htmlReadMemory builds with `HTML_PARSE_RECOVER` and
+//! `HTML_PARSE_NOBLANKS`, the options GNU parses with. Its tokenizer is
 //! HTML5's (character references, comments, raw text); its tree is
 //! libxml2's own, not HTML5's: implied html, head and body, the
 //! start-tag auto-close table, end-tag priorities and its blank text
 //! rule. The tables were read off the pinned GNU (crates/romacs-vm/tests
 //! hold its answers). Nothing here calls Lisp.
-use crate::html_entities::ENTITIES;
+use super::{Node, html_entities::ENTITIES};
 
 /// A tag's attributes: (NAME, VALUE) pairs in order.
 type Attributes = Vec<(String, String)>;
-
-/// One node of the document.
-#[derive(Debug, PartialEq)]
-pub(crate) enum Node {
-    Element { name: String, attrs: Vec<(String, String)>, children: Vec<Node> },
-    Text(String),
-    Comment(String),
-}
 
 /// What a start tag's newcomer closes when one of these is the current
 /// element (htmlStartClose): NEW, then the OLD elements it closes.
@@ -119,10 +111,10 @@ fn windows_1252(code: u32) -> u32 {
     if (0x80..0xa0).contains(&code) { TABLE[(code - 0x80) as usize] } else { code }
 }
 
-/// The character reference at the start of S (just after its `&'): the
-/// text it stands for and the bytes it used, or None for a literal `&'.
-/// IN_ATTRIBUTE applies HTML5's rule that a legacy name without `;'
-/// followed by `=' or an alphanumeric is not a reference there.
+/// The character reference at the start of S (just after its `&`): the
+/// text it stands for and the bytes it used, or None for a literal `&`.
+/// `IN_ATTRIBUTE` applies HTML5's rule that a legacy name without `;`
+/// followed by `=` or an alphanumeric is not a reference there.
 fn reference(s: &str, in_attribute: bool) -> Option<(String, usize)> {
     if let Some(rest) = s.strip_prefix('#') {
         let (hex, digits) = match rest.strip_prefix(['x', 'X']) {
@@ -196,7 +188,7 @@ struct Builder {
     depth: usize,
     /// A DOCTYPE naming HTML 4.01 or 4 strict makes whitespace in body blank.
     html4: bool,
-    /// An element would have nested deeper than MAX_DEPTH: libxml2 stops
+    /// An element would have nested deeper than `MAX_DEPTH`: libxml2 stops
     /// there, and the rest of the input is not parsed.
     halted: bool,
 }
@@ -273,7 +265,7 @@ impl Builder {
         self.stack.truncate(at);
     }
     /// Whitespace TEXT in the current element is blank (areBlanks) when
-    /// AT_END or when what precedes it in the element lets libxml2 drop it.
+    /// `AT_END` or when what precedes it in the element lets libxml2 drop it.
     fn blank(&self, at_end: bool) -> bool {
         if at_end { return true; }
         let Some(&id) = self.stack.last() else { return true };
@@ -295,7 +287,7 @@ impl Builder {
             _ => self.children().push(Item::Text(text.to_owned())),
         }
     }
-    /// Character data between markup; AT_END when nothing follows it.
+    /// Character data between markup; `AT_END` when nothing follows it.
     fn text(&mut self, text: &str, at_end: bool) {
         let mut text = text;
         if matches!(self.current(), None | Some("html" | "head")) {
@@ -332,8 +324,8 @@ impl Builder {
     }
 }
 
-/// A start tag's attributes from S (after its name): (ATTRS, SELF_CLOSING,
-/// bytes used through `>'), or None when the input ends inside the tag.
+/// Read attributes after the tag name. Return the attributes, whether
+/// the tag closes itself, and the number of bytes through `>`.
 fn attributes(s: &str) -> Option<(Attributes, bool, usize)> {
     let b = s.as_bytes();
     let mut i = 0;
@@ -359,32 +351,26 @@ fn attributes(s: &str) -> Option<(Attributes, bool, usize)> {
         let value = if b.get(i) == Some(&b'=') {
             i += 1;
             while i < b.len() && is_space(b[i] as char) { i += 1; }
-            match b.get(i)? {
-                q @ (b'"' | b'\'') => {
-                    let end = s[i + 1..].find(*q as char)? + i + 1;
-                    let v = decode(&s[i + 1..end], true);
-                    i = end + 1;
-                    Some(v)
-                }
-                _ => {
-                    let start = i;
-                    while i < b.len() && !is_space(b[i] as char) && b[i] != b'>' { i += 1; }
-                    Some(decode(&s[start..i], true))
-                }
+            if let q @ (b'"' | b'\'') = b.get(i)? {
+                let end = s[i + 1..].find(*q as char)? + i + 1;
+                let value = decode(&s[i + 1..end], true);
+                i = end + 1;
+                Some(value)
+            } else {
+                let start = i;
+                while i < b.len() && !is_space(b[i] as char) && b[i] != b'>' { i += 1; }
+                Some(decode(&s[start..i], true))
             }
         } else { None };
         let value = value.or_else(|| BOOLEAN.contains(&name.as_str()).then(|| name.clone()));
-        if let Some(value) = value && !attrs.iter().any(|(n, _)| *n == name) {
-            attrs.push((name, value));
-        } else if !attrs.iter().any(|(n, _)| *n == name) {
-            // A valueless attribute holds a place: a later one of its
-            // name is still a duplicate.
-            attrs.push((name, String::from("\0")));
+        // A valueless attribute still blocks later duplicates.
+        if !attrs.iter().any(|(n, _)| *n == name) {
+            attrs.push((name, value.unwrap_or_else(|| String::from("\0"))));
         }
     }
 }
 
-/// The comment starting after `<!--' in S: its text and the bytes used.
+/// The comment starting after `<!--` in S: its text and the bytes used.
 fn comment(s: &str) -> (String, usize) {
     if s.starts_with('>') { return (String::new(), 1); }
     if s.starts_with("->") { return (String::new(), 2); }
@@ -416,83 +402,97 @@ fn raw_end(s: &str, name: &str) -> (usize, usize) {
     (s.len(), s.len())
 }
 
-/// The document's top-level nodes: comments and root elements, the DOCTYPE
-/// left out (GNU's make_dom gives it nothing).
-pub(crate) fn parse(input: &str) -> Vec<Node> {
+/// Return the top-level comments and elements. A DOCTYPE affects parsing
+/// but produces no node in GNU's HTML tree.
+#[must_use]
+pub fn parse(input: &str) -> Vec<Node> {
     let input = input.replace("\r\n", "\n").replace('\r', "\n").replace('\0', "");
-    let s = input.as_str();
-    let mut b = Builder::default();
-    let mut i = 0;
-    while i < s.len() && !b.halted {
-        let rest = &s[i..];
+    let mut builder = Builder::default();
+    let mut rest = input.as_str();
+    while !rest.is_empty() && !builder.halted {
         let Some(lt) = rest.find('<') else {
-            b.text(&decode(rest, false), true);
+            builder.text(&decode(rest, false), true);
             break;
         };
         if lt > 0 {
-            let text = &rest[..lt];
-            b.text(&decode(text, false), false);
-            i += lt;
+            builder.text(&decode(&rest[..lt], false), false);
+            rest = &rest[lt..];
             continue;
         }
         let after = &rest[1..];
+        rest = &after[builder.tag(after)..];
+    }
+    builder.finish()
+}
+
+impl Builder {
+    /// Consume the markup after a less-than sign, returning the bytes used.
+    fn tag(&mut self, after: &str) -> usize {
         if let Some(body) = after.strip_prefix("!--") {
             let (text, used) = comment(body);
-            b.comment(text);
-            i += 4 + used;
+            self.comment(text);
+            3 + used
         } else if after.as_bytes().get(..8).is_some_and(|b| b.eq_ignore_ascii_case(b"!doctype")) {
             let end = after.find('>').map_or(after.len(), |p| p + 1);
             let doctype = after[..end].to_ascii_lowercase();
-            b.html4 = doctype.contains("\"-//w3c//dtd html 4.01//en\"") || doctype.contains("\"-//w3c//dtd html 4//en\"");
-            i += 1 + end;
+            self.html4 = doctype.contains("\"-//w3c//dtd html 4.01//en\"") || doctype.contains("\"-//w3c//dtd html 4//en\"");
+            end
         } else if let Some(body) = after.strip_prefix('!') {
-            let end = body.find('>').map_or(body.len(), |p| p);
-            b.comment(body[..end].to_owned());
-            i += 2 + (end + 1).min(body.len());
+            1 + self.bogus_comment(body)
         } else if after.starts_with('?') {
-            let end = after.find('>').map_or(after.len(), |p| p);
-            b.comment(after[..end].to_owned());
-            i += 1 + (end + 1).min(after.len());
+            self.bogus_comment(after)
         } else if let Some(body) = after.strip_prefix('/') {
-            if body.starts_with('>') {
-                i += 3;
-            } else if body.starts_with(|c: char| c.is_ascii_alphabetic()) {
-                let len = body.find(|c: char| is_space(c) || c == '/' || c == '>').unwrap_or(body.len());
-                let end = body.find('>').map_or(body.len(), |p| p + 1);
-                if end == body.len() && !body.ends_with('>') { break; }
-                b.end(&body[..len].to_ascii_lowercase());
-                i += 2 + end;
-            } else {
-                let end = body.find('>').map_or(body.len(), |p| p);
-                b.comment(body[..end].to_owned());
-                i += 2 + (end + 1).min(body.len());
-            }
+            1 + self.end_tag(body)
         } else if after.starts_with(|c: char| c.is_ascii_alphabetic()) {
-            let len = after.find(|c: char| is_space(c) || c == '/' || c == '>').unwrap_or(after.len());
-            let name = after[..len].to_ascii_lowercase();
-            let Some((attrs, self_closing, used)) = attributes(&after[len..]) else { break };
-            let attrs: Vec<_> = attrs.into_iter().filter(|(_, v)| v != "\0").collect();
-            i += 1 + len + used;
-            let open = b.start(&name, attrs);
-            if !open { continue; }
-            if VOID.contains(&name.as_str()) || self_closing {
-                b.stack.pop();
-            } else if name == "plaintext" {
-                b.raw_text(&s[i..]);
-                break;
-            } else if RAW.contains(&name.as_str()) || RCDATA.contains(&name.as_str()) {
-                let (content, end) = raw_end(&s[i..], &name);
-                let text = &s[i..i + content];
-                if RCDATA.contains(&name.as_str()) { b.raw_text(&decode(text, false)); } else { b.raw_text(text); }
-                b.stack.pop();
-                i += end;
-            }
+            self.start_tag(after)
         } else {
-            b.text("<", false);
-            i += 1;
+            self.text("<", false);
+            0
         }
     }
-    b.finish()
+
+    fn bogus_comment(&mut self, body: &str) -> usize {
+        let end = body.find('>').unwrap_or(body.len());
+        self.comment(body[..end].to_owned());
+        (end + 1).min(body.len())
+    }
+
+    fn end_tag(&mut self, body: &str) -> usize {
+        if body.starts_with('>') { return 1; }
+        if !body.starts_with(|c: char| c.is_ascii_alphabetic()) {
+            return self.bogus_comment(body);
+        }
+        let Some(end) = body.find('>') else { return body.len() };
+        self.end(&tag_name(body));
+        end + 1
+    }
+
+    fn start_tag(&mut self, after: &str) -> usize {
+        let name = tag_name(after);
+        let Some((attrs, self_closing, used)) = attributes(&after[name.len()..]) else { return after.len() };
+        let attrs = attrs.into_iter().filter(|(_, v)| v != "\0").collect();
+        let used = name.len() + used;
+        if !self.start(&name, attrs) { return used; }
+        if VOID.contains(&name.as_str()) || self_closing {
+            self.stack.pop();
+        } else if name == "plaintext" {
+            self.raw_text(&after[used..]);
+            return after.len();
+        } else if RAW.contains(&name.as_str()) || RCDATA.contains(&name.as_str()) {
+            let rest = &after[used..];
+            let (content, end) = raw_end(rest, &name);
+            let text = &rest[..content];
+            if RCDATA.contains(&name.as_str()) { self.raw_text(&decode(text, false)); } else { self.raw_text(text); }
+            self.stack.pop();
+            return used + end;
+        }
+        used
+    }
+}
+
+fn tag_name(body: &str) -> String {
+    let len = body.find(|c: char| is_space(c) || c == '/' || c == '>').unwrap_or(body.len());
+    body[..len].to_ascii_lowercase()
 }
 
 #[cfg(test)]
@@ -507,6 +507,14 @@ mod tests {
     fn references_decode_as_html5() {
         assert_eq!(decode("&amp; &copy &copyx &notit; &bogus; &#x263A; &#128; &#0;", false), "& © ©x ¬it; &bogus; ☺ € \u{fffd}");
         assert_eq!(decode("a?b=1&amp;c=2&copy=3&copy;", true), "a?b=1&c=2&copy=3©");
+    }
+
+    #[test]
+    fn every_named_reference_is_reachable_by_binary_search() {
+        assert!(ENTITIES.windows(2).all(|pair| pair[0].0 < pair[1].0));
+        for &(name, value) in ENTITIES {
+            assert_eq!(reference(name, false), Some((value.to_owned(), name.len())), "{name}");
+        }
     }
 
     #[test]
