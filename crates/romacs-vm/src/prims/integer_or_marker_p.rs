@@ -1,9 +1,0 @@
-//! GNU data.c `Finteger_or_marker_p`: exact object-kind predicate.
-use super::Value;
-use crate::prim::leaf::Kind;
-
-defsubr! { name = "integer-or-marker-p", gnu = "data.c:579", effect = Pure,
-fn integer_or_marker_p(cx, object: Value) -> Value {
-    let answer = matches!(cx.kind(object), Kind::Integer | Kind::Bignum | Kind::Marker);
-    if answer { Value::TRUE } else { Value::NIL }
-}}

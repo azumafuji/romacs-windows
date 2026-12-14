@@ -2,11 +2,6 @@
 use super::{Fault, HashSet, Leaf, Out, Value};
 use crate::quit::{KERNEL_CHUNK, POLL_STEPS};
 
-defsubr! { name = "vectorp", gnu = "data.c:398", effect = Pure,
-fn vectorp(cx, object: Value) -> Value {
-    if cx.kind(object) == crate::prim::leaf::Kind::Vector { Value::TRUE } else { Value::NIL }
-}}
-
 defsubr! { name = "symbol-function", gnu = "data.c:815", effect = Reads,
 fn symbol_function(cx, symbol: Value) {
     cx.symbol_definition(symbol)
@@ -20,16 +15,6 @@ fn use_global_map(cx, map: Value) {
 defsubr! { name = "make-symbol", gnu = "alloc.c:3708", effect = Pure,
 fn make_symbol(cx, name: Value) {
     cx.make_named_symbol(name)
-}}
-
-defsubr! { name = "listp", gnu = "data.c:332", effect = Pure,
-fn listp(cx, object: Value) -> Value {
-    if object == Value::NIL || cx.pair(object).is_some() { Value::TRUE } else { Value::NIL }
-}}
-
-defsubr! { name = "numberp", gnu = "data.c:601", effect = Pure,
-fn numberp(cx, object: Value) -> Value {
-    if matches!(cx.kind(object), crate::prim::leaf::Kind::Integer | crate::prim::leaf::Kind::Bignum | crate::prim::leaf::Kind::Float) { Value::TRUE } else { Value::NIL }
 }}
 
 defsubr! { name = "symbol-name", gnu = "data.c:826", effect = Pure,
