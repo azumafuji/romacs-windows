@@ -193,39 +193,19 @@ fn gnu_completion_reads_commands_files_and_buffers_through_icomplete() {
     ]);
 }
 
-/// On a window system the defaults show the minibuffer in romacs-complete's
-/// layer (ledger/divergences VM2-COMPLETE-DEFAULT), and Return takes the
-/// candidate of the input typed, even when typing outran the candidate
-/// updates after its first key: Return, `romacs-complete-directory-enter`,
-/// once exited with a candidate computed for that first key.
-#[test]
-fn romacs_complete_is_the_default_on_a_window_system_and_return_takes_the_typed_input() {
-    let report = on_evaluator(move || {
-        let mut vm = Vm::new();
-        vm.set_frame_geometry(1280, 800, LINE, 10).unwrap();
-        vm.set_display_host(Some(Box::new(fonts::Display::new().unwrap())));
-        home::private_home(&mut vm, "complete-default");
-        startup::initialize_loadup(&mut vm, startup::Launch::Loadup, None).unwrap();
-        let mut report = vec![printed(&mut vm, "(list window-system romacs-complete-mode
-            (eval (car (get 'romacs-complete-mode 'standard-value)) t) fido-vertical-mode icomplete-mode
-            (frame-live-p (romacs--minibuffer-host)))")];
-        vm.eval_source("(defun rc-ahead-target () (interactive) (setq rc-ahead-ran 'ran))").unwrap();
-        attach_typing_ahead(&mut vm, "rc-ahead-target\r", 1);
-        let outcome = keys(&mut vm, &[(1 << 27) | 'x' as i64]);
-        report.push(format!("{:?}", outcome.and_then(|o| o.signal).map(|s| s.condition)));
-        report.push(printed(&mut vm, "(list (bound-and-true-p rc-ahead-ran) (car extended-command-history))"));
-        // The panel floats centred on the frame, glass: rounded, lit, padded,
-        // its own background.
-        report.push(printed(&mut vm, "(let ((f romacs-complete--layer))
+fn panel_positions(vm: &mut Vm, report: &mut Vec<String>) {
+    // The panel floats centred on the frame, glass: rounded, lit, padded,
+    // its own background.
+    report.push(printed(vm, "(let ((f romacs-complete--layer))
             (list romacs-complete-position (frame-parameter f 'romacs-layer-radius) (frame-parameter f 'romacs-layer-shadow)
                   (frame-parameter f 'romacs-layer-face) (frame-parameter f 'child-frame-border-width)
                   (stringp (frame-parameter f 'background-color))
                   (pcase-let ((`(,l ,_ ,w ,_) (romacs-complete--placement f 3)))
                     (= (+ l (frame-parameter f 'child-frame-border-width) (/ w 2)) (/ (frame-native-width) 2)))))"));
-        // Each position moves the same panel, glass, centred and as wide,
-        // and nothing else: `bottom' ends a line above the mode line of the
-        // window the minibuffer was entered from, at the panel's tallest.
-        report.push(printed(&mut vm, "(let ((f romacs-complete--layer))
+    // Each position moves the same panel, glass, centred and as wide,
+    // and nothing else: `bottom' ends a line above the mode line of the
+    // window the minibuffer was entered from, at the panel's tallest.
+    report.push(printed(vm, "(let ((f romacs-complete--layer))
             (cl-letf (((symbol-function 'minibuffer-selected-window) #'selected-window))
               (list (romacs-complete--mode-line-top (frame-parent f))
                     (mapcar (lambda (position)
@@ -234,20 +214,23 @@ fn romacs_complete_is_the_default_on_a_window_system_and_return_takes_the_typed_
                                 (cons position (append (romacs-complete--placement f 3)
                                                        (list (frame-parameter f 'romacs-layer-radius))))))
                             '(top center bottom)))))"));
-        // At `bottom' over a short selected window the panel shows only
-        // the rows that fit above its mode line.
-        report.push(printed(&mut vm, "(let ((f romacs-complete--layer) (romacs-complete-position 'bottom))
+    // At `bottom' over a short selected window the panel shows only
+    // the rows that fit above its mode line.
+    report.push(printed(vm, "(let ((f romacs-complete--layer) (romacs-complete-position 'bottom))
             (cl-letf (((symbol-function 'minibuffer-selected-window) #'selected-window))
               (split-window nil 10)
               (prog1 (list (romacs-complete--mode-line-top (frame-parent f)) (romacs-complete--rows)
                            (cadr (romacs-complete--placement f (romacs-complete--rows))))
                 (delete-other-windows))))"));
-        // A prompt that wraps, at `bottom' over a short selected window:
-        // the rows, the panel and paging all fit the room above its mode
-        // line once the prompt wrapped. The minibuffer wraps at words
-        // (VM2-WRAP-WORDS), so the 70 p's move past the count's spaces to
-        // rows of their own: three rows, five candidates.
-        vm.eval_source("(defun rc-pick () (interactive)
+}
+
+fn wrapping_prompt(vm: &mut Vm, report: &mut Vec<String>) {
+    // A prompt that wraps, at `bottom' over a short selected window:
+    // the rows, the panel and paging all fit the room above its mode
+    // line once the prompt wrapped. The minibuffer wraps at words
+    // (VM2-WRAP-WORDS), so the 70 p's move past the count's spaces to
+    // rows of their own: three rows, five candidates.
+    vm.eval_source("(defun rc-pick () (interactive)
             (minibuffer-with-setup-hook
                 (lambda () (add-hook 'post-command-hook
                              (lambda () (let ((f romacs-complete--layer))
@@ -258,28 +241,34 @@ fn romacs_complete_is_the_default_on_a_window_system_and_return_takes_the_typed_
                              90 t))
               (setq rc-pick-result (completing-read (make-string 70 ?p) (mapcar (lambda (i) (format \"cand-%02d\" i)) (number-sequence 1 30))))))
             (setq romacs-complete-position 'bottom rc-pick-seen nil) (split-window nil 10)").unwrap();
-        attach(&mut vm, "rc-pick\n\u{16}\n");
-        keys(&mut vm, &[(1 << 27) | 'x' as i64]);
-        report.push(printed(&mut vm, "(prog1 (list rc-pick-result (car rc-pick-seen) (length rc-pick-seen)
+    attach(vm, "rc-pick\n\u{16}\n");
+    keys(vm, &[(1 << 27) | 'x' as i64]);
+    report.push(printed(vm, "(prog1 (list rc-pick-result (car rc-pick-seen) (length rc-pick-seen)
                                                   (seq-every-p (lambda (r) (<= (nth 3 r) (- (nth 4 r) 20))) rc-pick-seen))
                                           (delete-other-windows) (setq romacs-complete-position 'top))"));
-        // Messages stack as toasts, newest on top, at most
-        // `romacs-layer-toast-max' (here three); the same message again
-        // extends the newest. In the frame's top-right corner with
-        // `romacs-layer-toast-position' `frame' (the selected window's
-        // corner, the default, is tests/menus.rs's).
-        report.push(printed(&mut vm, "(let ((romacs-layer-toast-position 'frame) (romacs-layer-toast-max 3)) (dolist (m '(\"one\" \"two\" \"three\" \"four\" \"four\")) (romacs-layer-toast m))
+}
+
+fn toast_stack(vm: &mut Vm, report: &mut Vec<String>) {
+    // Messages stack as toasts, newest on top, at most
+    // `romacs-layer-toast-max' (here three); the same message again
+    // extends the newest. In the frame's top-right corner with
+    // `romacs-layer-toast-position' `frame' (the selected window's
+    // corner, the default, is tests/menus.rs's).
+    report.push(printed(vm, "(let ((romacs-layer-toast-position 'frame) (romacs-layer-toast-max 3)) (dolist (m '(\"one\" \"two\" \"three\" \"four\" \"four\")) (romacs-layer-toast m))
             (list (mapcar (lambda (toast) (nth 1 toast)) romacs-layer--toasts)
                   (let ((tops (mapcar (lambda (toast) (cdr (frame-position (romacs-layer--frame (car toast))))) romacs-layer--toasts)))
                     (equal tops (sort (copy-sequence tops) #'<)))
                   (let ((f (romacs-layer--frame (caar romacs-layer--toasts))))
                     (= (+ (car (frame-position f)) (frame-pixel-width f) 12 (frame-internal-border-width)) (frame-native-width)))
                   (current-message)))"));
-        // One toast at a time by default: a new message replaces the shown
-        // one in its own layer. `Quit' never shows; a command's error and an
-        // undefined key's message glow as errors; a long message is at most
-        // 420 px wide and two rows, its file names abbreviated.
-        report.push(printed(&mut vm, "(progn (romacs-layer-toast-clear)
+}
+
+fn toast_replacement(vm: &mut Vm, report: &mut Vec<String>) {
+    // One toast at a time by default: a new message replaces the shown
+    // one in its own layer. `Quit' never shows; a command's error and an
+    // undefined key's message glow as errors; a long message is at most
+    // 420 px wide and two rows, its file names abbreviated.
+    report.push(printed(vm, "(progn (romacs-layer-toast-clear)
           (let (r)
             (romacs-layer-toast \"first\")
             (let ((buffer (caar romacs-layer--toasts)))
@@ -316,11 +305,14 @@ fn romacs_complete_is_the_default_on_a_window_system_and_return_takes_the_typed_
               (make-frame-invisible host))
             (romacs-layer-toast-clear)
             (nreverse r)))"));
-        // A toast's text as the window shows it: rows wrapped at words, a
-        // file name's directories cut (only that name: a URL's path stays),
-        // a long basename kept whole at its end, at most two rows, the last
-        // ending in `...' where more follow (pinned GNU 32 batch: the same).
-        report.push(printed(&mut vm, "(progn
+}
+
+fn toast_text(vm: &mut Vm, report: &mut Vec<String>) {
+    // A toast's text as the window shows it: rows wrapped at words, a
+    // file name's directories cut (only that name: a URL's path stays),
+    // a long basename kept whole at its end, at most two rows, the last
+    // ending in `...' where more follow (pinned GNU 32 batch: the same).
+    report.push(printed(vm, "(progn
             (mapcar (lambda (c) (string-to-multibyte (romacs-layer--toast-text (car c) (cadr c))))
                     (list (list (concat \"Wrote \" (expand-file-name \"Projects/rust/romacs/lisp/session/romacs-defaults.el\" \"~\")) 36)
                           (list \"Open /tmp/long-directory/test.el or https://example.org/tmp/long-directory/test.el\" 60)
@@ -332,35 +324,41 @@ fn romacs_complete_is_the_default_on_a_window_system_and_return_takes_the_typed_
                           (list (concat \"Wrote /tmp/\" (make-string 40 ?界) \".txt\") 37)
                           (list \"aaaaaaa\\tbbbbbbb\\tccccccc\\tddddddd\\nlast row\" 37)
                           (list (concat \"! \" (make-string 35 ?a) \"\\nsecond\") 37))))"));
-        // A toast's tab stops are its own, whatever the caller's `tab-width':
-        // the line is 39 columns at the toast's 8, so it wraps and the third
-        // row is cut with `...'; the toast buffer renders at 8.
-        report.push(printed(&mut vm, "(let ((tab-width 4))
+    // A toast's tab stops are its own, whatever the caller's `tab-width':
+    // the line is 39 columns at the toast's 8, so it wraps and the third
+    // row is cut with `...'; the toast buffer renders at 8.
+    report.push(printed(vm, "(let ((tab-width 4))
             (list (string-to-multibyte (romacs-layer--toast-text (concat \"a\\t\" (make-string 31 ?b) \"\\nlast row\") 37))
                   (with-current-buffer (romacs-layer--toast-buffer) tab-width)))"));
-        // Only the characters fzf matched carry the match face; a file shows
-        // its name, then its directory, muted.
-        report.push(printed(&mut vm, "(let* ((completion-styles '(fzf)) (completion-lazy-hilit nil)
+}
+
+fn completion_faces(vm: &mut Vm, report: &mut Vec<String>) {
+    // Only the characters fzf matched carry the match face; a file shows
+    // its name, then its directory, muted.
+    report.push(printed(vm, "(let* ((completion-styles '(fzf)) (completion-lazy-hilit nil)
                 (s (romacs-complete--dim-directory
                     (romacs-complete--accent (copy-sequence (car (completion-all-completions \"band\" '(\"docs/band.rs\") nil 4))))))
                 (with (lambda (face) (seq-filter (lambda (i) (memq face (ensure-list (get-text-property i 'face s))))
                                                  (number-sequence 0 (1- (length s)))))))
             (list (string-to-multibyte (substring-no-properties s)) (funcall with 'romacs-complete-match) (funcall with 'romacs-complete-directory)))"));
-        // A panel made again is glass again; with glass off a toast is square.
-        report.push(printed(&mut vm, "(progn (romacs-complete-mode -1) (romacs-complete-mode 1)
+    // A panel made again is glass again; with glass off a toast is square.
+    report.push(printed(vm, "(progn (romacs-complete-mode -1) (romacs-complete-mode 1)
             (list (frame-parameter romacs-complete--layer 'romacs-layer-radius)
                   (let ((romacs-layer-glass nil)) (romacs-layer-toast \"square\")
                     (let ((f (romacs-layer--frame (caar romacs-layer--toasts))))
                       (list (frame-parameter f 'romacs-layer-radius) (frame-parameter f 'child-frame-border-width))))))"));
-        // The panel is 42% of the room, at least 60 columns, never wider
-        // than the room: a narrow frame or a large font is not clipped.
-        report.push(printed(&mut vm, "(mapcar (lambda (room-column) (apply #'romacs-complete--panel-width room-column))
+}
+
+fn panel_width(vm: &mut Vm, report: &mut Vec<String>) {
+    // The panel is 42% of the room, at least 60 columns, never wider
+    // than the room: a narrow frame or a large font is not clipped.
+    report.push(printed(vm, "(mapcar (lambda (room-column) (apply #'romacs-complete--panel-width room-column))
             '((1260 10) (2000 10) (480 10) (1260 30)))"));
-        // A prompt with no candidates (read-from-minibuffer's menus) wider
-        // than the panel widens it to its widest line, two columns spare,
-        // centred, up to the room; with candidates, or a narrower prompt,
-        // the panel is as before.
-        report.push(printed(&mut vm, "(let ((f romacs-complete--layer))
+    // A prompt with no candidates (read-from-minibuffer's menus) wider
+    // than the panel widens it to its widest line, two columns spare,
+    // centred, up to the room; with candidates, or a narrower prompt,
+    // the panel is as before.
+    report.push(printed(vm, "(let ((f romacs-complete--layer))
             (let ((romacs-complete--prompt-width 900))
               (pcase-let ((`(,l ,_ ,w ,_) (romacs-complete--placement f 0))
                           (`(,_ ,_ ,w3 ,_) (romacs-complete--placement f 3)))
@@ -369,9 +367,9 @@ fn romacs_complete_is_the_default_on_a_window_system_and_return_takes_the_typed_
                         (= (nth 2 (romacs-complete--placement f 0)) (- (frame-text-width) (* 2 (frame-parameter f 'child-frame-border-width)))))
                       (let ((romacs-complete--prompt-width 100))
                         (nth 2 (romacs-complete--placement f 0)))))))"));
-        // The measure reads no further than the room: a 16k-character
-        // input's line is the room at once, as is a short one past it.
-        report.push(printed(&mut vm, "(with-temp-buffer
+    // The measure reads no further than the room: a 16k-character
+    // input's line is the room at once, as is a short one past it.
+    report.push(printed(vm, "(with-temp-buffer
             (insert (make-string 16000 ?x))
             (list (romacs-complete--measure-prompt (current-buffer) 10 900)
                   (progn (erase-buffer) (insert \"short\") (romacs-complete--measure-prompt (current-buffer) 10 900))
@@ -382,21 +380,55 @@ fn romacs_complete_is_the_default_on_a_window_system_and_return_takes_the_typed_
                   ;; Lines each measured: the widest of three, then the rest.
                   (progn (erase-buffer) (insert \"ab\\nabcdef\\nabc\")
                          (romacs-complete--measure-prompt (current-buffer) 10 900))))"));
-        vm.set_frame_geometry(500, 800, LINE, 10).unwrap();
-        report.push(printed(&mut vm, "(let ((f romacs-complete--layer))
+}
+
+fn narrow_panel(vm: &mut Vm, report: &mut Vec<String>) {
+    vm.set_frame_geometry(500, 800, LINE, 10).unwrap();
+    report.push(printed(vm, "(let ((f romacs-complete--layer))
             (pcase-let ((`(,l ,_ ,w ,_) (romacs-complete--placement f 3)))
               (list l (+ l w (* 2 (frame-parameter f 'child-frame-border-width))) (frame-text-width))))"));
-        // Input that wraps at the panel's width grows it before redisplay:
-        // at `bottom' the panel rises by the input's new lines and still
-        // ends at least a line above the mode line.
-        // (This frame's panel is 48 columns, under `truncate-partial-width-windows'.)
-        report.push(printed(&mut vm, "(let ((f romacs-complete--layer) (romacs-complete-position 'bottom)
+    // Input that wraps at the panel's width grows it before redisplay:
+    // at `bottom' the panel rises by the input's new lines and still
+    // ends at least a line above the mode line.
+    // (This frame's panel is 48 columns, under `truncate-partial-width-windows'.)
+    report.push(printed(vm, "(let ((f romacs-complete--layer) (romacs-complete-position 'bottom)
                   (truncate-partial-width-windows nil))
             (cl-letf (((symbol-function 'minibuffer-selected-window) #'selected-window))
               (with-current-buffer (window-buffer (minibuffer-window)) (insert (make-string 300 ?x)))
               (romacs-complete--show (romacs-complete--candidates-buffer) 3)
               (list (window-pixel-height (minibuffer-window)) (frame-text-height f) (cdr (frame-position f))
                     (<= (+ (cdr (frame-position f)) (frame-pixel-height f)) (- (romacs-complete--mode-line-top (frame-parent f)) 20)))))"));
+}
+
+/// On a window system the defaults show the minibuffer in romacs-complete's
+/// layer (ledger/divergences VM2-COMPLETE-DEFAULT), and Return takes the
+/// candidate of the input typed, even when typing outran the candidate
+/// updates after its first key: Return, `romacs-complete-directory-enter`,
+/// once exited with a candidate computed for that first key.
+#[test]
+fn romacs_complete_is_the_default_on_a_window_system_and_return_takes_the_typed_input() {
+    let report = on_evaluator(move || {
+        let mut vm = Vm::new();
+        vm.set_frame_geometry(1280, 800, LINE, 10).unwrap();
+        vm.set_display_host(Some(Box::new(fonts::Display::new().unwrap())));
+        home::private_home(&mut vm, "complete-default");
+        startup::initialize_loadup(&mut vm, startup::Launch::Loadup, None).unwrap();
+        let mut report = vec![printed(&mut vm, "(list window-system romacs-complete-mode
+            (eval (car (get 'romacs-complete-mode 'standard-value)) t) fido-vertical-mode icomplete-mode
+            (frame-live-p (romacs--minibuffer-host)))")];
+        vm.eval_source("(defun rc-ahead-target () (interactive) (setq rc-ahead-ran 'ran))").unwrap();
+        attach_typing_ahead(&mut vm, "rc-ahead-target\r", 1);
+        let outcome = keys(&mut vm, &[(1 << 27) | 'x' as i64]);
+        report.push(format!("{:?}", outcome.and_then(|o| o.signal).map(|s| s.condition)));
+        report.push(printed(&mut vm, "(list (bound-and-true-p rc-ahead-ran) (car extended-command-history))"));
+        panel_positions(&mut vm, &mut report);
+        wrapping_prompt(&mut vm, &mut report);
+        toast_stack(&mut vm, &mut report);
+        toast_replacement(&mut vm, &mut report);
+        toast_text(&mut vm, &mut report);
+        completion_faces(&mut vm, &mut report);
+        panel_width(&mut vm, &mut report);
+        narrow_panel(&mut vm, &mut report);
         report
     });
     assert_eq!(report, ["(pgtk t t nil nil pgtk)", "None", r#"(ran "rc-ahead-target")"#,
