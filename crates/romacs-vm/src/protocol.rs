@@ -2,7 +2,29 @@
 //! each element returns a value or error and later elements still run.
 use super::{Form, PreparedHandle, Result, Value, Vm, data};
 use serde_json::{Value as Json, json};
+
+fn prepared_handle(handle: &Json) -> Result<PreparedHandle> {
+    handle.as_u64().and_then(|n| usize::try_from(n).ok())
+        .map(PreparedHandle).ok_or_else(|| "invalid prepared handle".into())
+}
+
+/// Quote every character of a supplied function name, including digits
+/// and reader syntax, so the reader always sees one symbol.
+fn named_lambda(source: &str, arity: &Json) -> Result<String> {
+    let arity = arity.as_u64().ok_or("arity must be unsigned")?;
+    if arity > 4096 { return Err("prepared arity limit exceeded".into()); }
+    let name: String = source.chars().flat_map(|ch| ['\\', ch]).collect();
+    let args = (0..arity).map(|i| format!("vm2-handle-arg-{i}")).collect::<Vec<_>>().join(" ");
+    Ok(format!("(lambda ({args}) ({name} {args}))"))
+}
+
 impl Vm {
+    /// Evaluate a request or process a batch in order on this VM.
+    ///
+    /// # Errors
+    ///
+    /// Invalid requests and Lisp errors fail a single request. A batch
+    /// reports each item's error in its result and continues with the next.
     pub fn submit(&mut self, request: &Json) -> Result<Json> {
         if let Some(batch) = request.get("batch") {
             let batch = batch.as_array().ok_or("batch must be an array")?;
@@ -19,29 +41,13 @@ impl Vm {
             let source = source
                 .as_str()
                 .ok_or("prepare must be a lambda source or name")?;
-            let handle = if let Some(arity) = request.get("arity") {
-                let arity = arity.as_u64().ok_or("arity must be unsigned")?;
-                if arity > 4096 {
-                    return Err("prepared arity limit exceeded".into());
-                }
-                let name = source.chars().map(|c| format!("\\{c}")).collect::<String>();
-                let args = (0..arity)
-                    .map(|i| format!("vm2-handle-arg-{i}"))
-                    .collect::<Vec<_>>()
-                    .join(" ");
-                // REENTRY(prepare_source, clean): no caller Values
-                self.prepare_source(&format!("(lambda ({args}) ({name} {args}))"))?
-            } else {
-                // REENTRY(prepare_source, clean): no caller Values
-                self.prepare_source(source)?
-            };
+            let lambda = request.get("arity").map(|arity| named_lambda(source, arity)).transpose()?;
+            // REENTRY(prepare_source, clean): no caller Values
+            let handle = self.prepare_source(lambda.as_deref().unwrap_or(source))?;
             return Ok(json!({"handle":handle.0}));
         }
         if let Some(handle) = request.get("invoke") {
-            let handle = handle
-                .as_u64()
-                .and_then(|v| usize::try_from(v).ok())
-                .ok_or("invalid prepared handle")?;
+            let handle = prepared_handle(handle)?;
             let args = request
                 .get("args")
                 .and_then(Json::as_array)
@@ -51,15 +57,11 @@ impl Vm {
                 .map(|v| self.input_value(v, 0))
                 .collect::<Result<Vec<_>>>()?;
             // REENTRY(invoke_prepared_raw, boundary): ARGS become the engine's registers before it can collect
-            let value = self.invoke_prepared_raw(PreparedHandle(handle), &args)?;
+            let value = self.invoke_prepared_raw(handle, &args)?;
             return Ok(json!({"result":self.typed_value(value)?}));
         }
         if let Some(handle) = request.get("ir_handle") {
-            let h = handle
-                .as_u64()
-                .and_then(|v| usize::try_from(v).ok())
-                .ok_or("invalid prepared handle")?;
-            return Ok(json!({"ir":self.prepared_ir(PreparedHandle(h))?}));
+            return Ok(json!({"ir":self.prepared_ir(prepared_handle(handle)?)?}));
         }
         if let Some(source) = request.get("source") {
             let source = source.as_str().ok_or("source must be a string")?;
@@ -166,5 +168,28 @@ impl Vm {
             4 => Ok(json!({"type":"function"})),
             _ => Err("unsupported structured result".into()),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    #[test]
+    fn prepared_name_keeps_reader_syntax_and_batch_errors_stay_local() -> crate::Result<()> {
+        let mut vm = crate::Vm::new();
+        vm.submit(&json!({"source":r#"(progn (fset (intern "λ gives )") (lambda (x) x)) t)"#}))?;
+        let prepared = vm.submit(&json!({"prepare":"λ gives )", "arity":1}))?;
+        let reply = vm.submit(&json!({"batch":[
+            {"invoke":-1, "args":[]}, {"ir_handle":false},
+            {"prepare":"λ gives )", "arity":4097},
+            {"invoke":prepared["handle"], "args":[42]}
+        ]}))?;
+        assert_eq!(reply, json!({"results":[
+            {"error":"invalid prepared handle"}, {"error":"invalid prepared handle"},
+            {"error":"prepared arity limit exceeded"},
+            {"result":{"type":"integer", "value":42}}
+        ]}));
+        Ok(())
     }
 }

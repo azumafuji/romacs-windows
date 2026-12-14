@@ -140,36 +140,25 @@ impl Framer {
     }
 
     fn lines(&mut self, out: &mut Vec<Frame>) {
-        loop {
-            let found = memchr::memchr(b'\n', &self.buf[self.scan..]).map(|at| self.scan + at);
-            match (self.state, found) {
-                (State::Skip(_), Some(_)) => self.state = State::Frame,
-                (State::Skip(_), None) => {}
-                (_, Some(end)) => {
-                    let len = end - self.start;
-                    out.push(if self.over(len) { Frame::Over } else { Frame::Bytes(self.buf[self.start..end].to_vec()) });
-                }
-                (_, None) if self.over(self.buf.len() - self.start) => {
-                    out.push(Frame::Over);
-                    self.state = State::Skip(0);
-                }
-                (_, None) => {}
+        while let Some(at) = memchr::memchr(b'\n', &self.buf[self.scan..]) {
+            let end = self.scan + at;
+            if matches!(self.state, State::Skip(_)) {
+                self.state = State::Frame;
+            } else if self.over(end - self.start) {
+                out.push(Frame::Over);
+            } else {
+                out.push(Frame::Bytes(self.buf[self.start..end].to_vec()));
             }
-            match found {
-                Some(end) => {
-                    self.start = end + 1;
-                    self.scan = self.start;
-                }
-                None => {
-                    self.scan = self.buf.len();
-                    if matches!(self.state, State::Skip(_)) {
-                        // Nothing of a skipped line is kept.
-                        self.start = self.buf.len();
-                    }
-                    return;
-                }
-            }
+            self.start = end + 1;
+            self.scan = self.start;
         }
+        self.scan = self.buf.len();
+        if self.state == State::Frame && self.over(self.scan - self.start) {
+            out.push(Frame::Over);
+            self.state = State::Skip(0);
+        }
+        // Nothing of a skipped line is kept.
+        if matches!(self.state, State::Skip(_)) { self.start = self.scan; }
     }
 
     fn content_length(&mut self, out: &mut Vec<Frame>) {
