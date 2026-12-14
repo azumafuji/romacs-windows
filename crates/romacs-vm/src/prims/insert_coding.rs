@@ -693,17 +693,14 @@ fn decode_bytes(cx: &mut Leaf<'_>, r: &[Value]) -> std::result::Result<Option<(V
     Ok(Some((decoded, name)))
 }
 
-/// BYTES decoded by CODING; a coding type VM2 has no decoder for refuses
-/// naming the system the decision chose.
+/// Decode BYTES, naming the selected coding system if its type has no decoder.
 fn decode_with(cx: &mut Leaf<'_>, bytes: Value, coding: Value) -> Out {
-    cx.coding_convert_string(bytes, coding, Value::TRUE, Value::NIL, false).map_err(|fault| match fault {
-        Fault::Error(message) if message.starts_with("VM2 string conversion for the ") => {
-            match cx.symbol_name(coding) {
-                Ok(name) => refuse(&format!("insert-file-contents decoding with {name}")),
-                Err(fault) => fault,
-            }
+    cx.coding_convert_string(bytes, coding, Value::TRUE, Value::NIL, false).map_err(|fault| {
+        if !fault.is_unsupported_coding() { return fault; }
+        match cx.symbol_name(coding) {
+            Ok(name) => refuse(&format!("insert-file-contents decoding with {name}")),
+            Err(fault) => fault,
         }
-        fault => fault,
     })
 }
 
