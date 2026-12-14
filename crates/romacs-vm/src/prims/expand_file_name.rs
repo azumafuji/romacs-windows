@@ -226,7 +226,7 @@ fn unix_home(cx: &mut Leaf<'_>) -> std::result::Result<Vec<u8>, Fault> {
 /// error, as no other home would be the one meant, and so is no home.
 #[cfg(windows)]
 fn windows_home(cx: &mut Leaf<'_>) -> std::result::Result<Vec<u8>, Fault> {
-    use crate::host::file_names::{Kind, kind, lisp_form};
+    use crate::host::file_names::lisp_form;
     let home = super::environment::egetenv(cx, "HOME")?.filter(|home| !home.is_empty());
     let (variable, value) = match home {
         Some(home) => ("HOME", Some(home)),
@@ -235,7 +235,7 @@ fn windows_home(cx: &mut Leaf<'_>) -> std::result::Result<Vec<u8>, Fault> {
     let Some(value) = value else {
         return Err(Fault::Error("Neither HOME nor USERPROFILE names a home directory".into()));
     };
-    if value.contains(&0) || !matches!(kind(&value), Kind::Drive | Kind::Unc | Kind::VerbatimDrive | Kind::VerbatimUnc) {
+    if !crate::environment::names_home_directory(&value) {
         return Err(Fault::Error(format!("{variable} is not an absolute Windows directory: {}", String::from_utf8_lossy(&value))));
     }
     Ok(lisp_form(&value))

@@ -1,12 +1,40 @@
 use crate::Vm;
 
 pub(super) fn snapshot() -> Vec<Vec<u8>> {
-    crate::host::env_snapshot().into_iter().map(|(name, value)| {
+    let entries = crate::host::env_snapshot().into_iter().map(|(name, value)| {
         let mut entry = crate::host::os_bytes(&name);
         entry.push(b'=');
         entry.extend(crate::host::os_bytes(&value));
         entry
-    }).collect()
+    }).collect();
+    if cfg!(windows) { with_home(entries) } else { entries }
+}
+
+/// Windows: ENTRIES with `HOME` added when Windows started Romacs without
+/// one, set to USERPROFILE's bytes when they name a home
+/// ([`names_home_directory`]). So `(getenv "HOME")`, `~` and a child's
+/// environment then name the one home `~` already meant, as GNU's w32.c
+/// and Neomacs add a HOME there too. A HOME that is set is the user's and
+/// is kept: one set to nothing stays empty for `getenv` and a child, as
+/// GNU keeps it, while `~` reads it as absent and means USERPROFILE (Task
+/// 007-C); one set to no directory makes `~` signal. Nothing is added when
+/// USERPROFILE names no home. Only Romacs's own environment changes, not
+/// the process's or the system's.
+fn with_home(mut entries: Vec<Vec<u8>>) -> Vec<Vec<u8>> {
+    if variable(&entries, b"HOME").is_some() { return entries; }
+    let Some(profile) = variable(&entries, b"USERPROFILE").filter(|profile| names_home_directory(profile)) else { return entries };
+    let mut home = b"HOME=".to_vec();
+    home.extend_from_slice(profile);
+    entries.push(home);
+    entries
+}
+
+/// Windows: whether VALUE can name a home directory: not empty, no NUL, and
+/// a drive's or a share's absolute name, as `expand-file-name` requires of
+/// HOME and USERPROFILE.
+pub(crate) fn names_home_directory(value: &[u8]) -> bool {
+    use crate::host::file_names::{Kind, kind};
+    !value.is_empty() && !value.contains(&0) && matches!(kind(value), Kind::Drive | Kind::Unc | Kind::VerbatimDrive | Kind::VerbatimUnc)
 }
 
 /// callproc.c init_callproc_1: decode_env_path ("PATH", default_PATH, false).
@@ -101,4 +129,55 @@ pub(crate) fn startup_directory() -> Option<&'static [u8]> {
         }
         crate::host::current_dir().ok().map(|dir| crate::host::lisp_name(dir.as_os_str()))
     }).as_deref().filter(|dir| dir.first() != Some(&b'('))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{names_home_directory, with_home};
+
+    fn entries(list: &[&str]) -> Vec<Vec<u8>> {
+        list.iter().map(|entry| entry.as_bytes().to_vec()).collect()
+    }
+
+    #[test]
+    fn a_missing_home_is_the_profile() {
+        let given = entries(&["USERPROFILE=C:\\Users\\someone", "PATH=x"]);
+        let want = entries(&["USERPROFILE=C:\\Users\\someone", "PATH=x", "HOME=C:\\Users\\someone"]);
+        assert_eq!(with_home(given), want);
+        let share = entries(&["USERPROFILE=//server/share/someone"]);
+        assert_eq!(with_home(share).last().map(Vec::as_slice), Some(&b"HOME=//server/share/someone"[..]));
+    }
+
+    #[test]
+    fn a_home_the_user_set_is_kept() {
+        for home in ["HOME=D:\\home", "HOME=", "HOME=relative"] {
+            let given = entries(&[home, "USERPROFILE=C:\\Users\\someone"]);
+            assert_eq!(with_home(given.clone()), given);
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_home_is_found_whatever_its_case_on_windows() {
+        let given = entries(&["Home=D:\\home", "USERPROFILE=C:\\Users\\someone"]);
+        assert_eq!(with_home(given.clone()), given);
+    }
+
+    #[test]
+    fn nothing_is_added_without_a_profile_that_names_a_home() {
+        for profile in [&[][..], &["USERPROFILE="][..], &["USERPROFILE=relative\\dir"][..], &["USERPROFILE=C:"][..]] {
+            let given = entries(profile);
+            assert_eq!(with_home(given.clone()), given);
+        }
+    }
+
+    #[test]
+    fn a_home_directory_is_a_drives_or_a_shares() {
+        for name in ["C:\\Users\\someone", "c:/Users/someone", "//server/share/someone", "\\\\?\\C:\\Users"] {
+            assert!(names_home_directory(name.as_bytes()), "{name}");
+        }
+        for name in ["", "relative", "C:relative", "C:", "/rooted", "~/home", "C:\\a\0b"] {
+            assert!(!names_home_directory(name.as_bytes()), "{name:?}");
+        }
+    }
 }
