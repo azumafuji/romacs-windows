@@ -99,10 +99,10 @@ impl Leaf<'_> {
 
     /// SOURCE (a string, or a sexp expanded) compiled for LANGUAGE, or the
     /// `treesit-query-error` it signals.
-    pub(super) fn ts_compile(&mut self, language: native::Language, source: Value) -> R<std::sync::Arc<ts::Compiled>> {
+    pub(super) fn ts_compile(&mut self, language: &native::Language, source: Value) -> R<std::sync::Arc<ts::Compiled>> {
         let expanded = if self.pair(source).is_some() { Some(self.ts_query_expand_bytes(source)?) } else { None };
         let text = match &expanded { Some(e) => std::borrow::Cow::Borrowed(&e.bytes[..]), None => self.string_bytes(source)?.into() };
-        match self.vm.treesit_queries.compiled(&language, &text) {
+        match self.vm.treesit_queries.compiled(language, &text) {
             Ok(compiled) => Ok(compiled),
             Err(error) => {
                 // The signal names the text compiled: a sexp's expansion.
@@ -134,7 +134,7 @@ impl Leaf<'_> {
         }
         let (language, source) = (q.language, q.source);
         let lang = self.ts_query_language(language)?;
-        let compiled = self.ts_compile(lang, source)?;
+        let compiled = self.ts_compile(&lang, source)?;
         if let ts::Object::Query(q) = self.ts_mut(query) {
             q.compiled = Some(compiled.clone());
         }

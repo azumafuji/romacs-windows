@@ -144,7 +144,7 @@ impl Leaf<'_> {
     }
     /// The grammars linked into the executable (VM2-TREESIT-BUNDLED), each
     /// (:name LANGUAGE :url URL :commit COMMIT :abi VERSION), LANGUAGE a symbol.
-    pub(crate) fn ts_bundled_grammars(&mut self) -> Out {
+    pub(crate) fn ts_bundled_grammars(&mut self) -> Value {
         let keys = [self.intern(":name"), self.intern(":url"), self.intern(":commit"), self.intern(":abi")];
         let mut out = Vec::new();
         for grammar in ts::bundled_grammars() {
@@ -153,7 +153,7 @@ impl Leaf<'_> {
                          keys[2], self.string(grammar.commit), keys[3], Value::expect_fixnum(abi)];
             out.push(self.list(&plist));
         }
-        Ok(self.list(&out))
+        self.list(&out)
     }
     pub(crate) fn ts_grammar_location(&mut self, language: Value) -> Out {
         self.check_symbol(language)?;

@@ -21,7 +21,7 @@ impl Leaf<'_> {
     fn ts_capture_state(&self, task: Value) -> std::cell::RefMut<'_, ts::Capture> {
         std::cell::RefMut::map(self.ts_task(task).state.borrow_mut(), |s| match s {
             ts::TaskState::Capture(c) => c,
-            _ => unreachable!("a capture task"),
+            ts::TaskState::Walk(_) => unreachable!("a capture task"),
         })
     }
     /// treesit-query-capture on the up-to-date NODE, until its first
@@ -36,9 +36,9 @@ impl Leaf<'_> {
     /// faces between REGION's ends. QUERY's patterns are the settings
     /// SPANS names, a vector of (FIRST-PATTERN . OVERRIDE).
     pub(crate) fn ts_fontify(&mut self, node: Value, query: Value, beg: Value, end: Value, region: (i64, i64), spans: Value) -> R<Next> {
-        let settings = self.vector_values(spans)?.into_iter()
-            .map(|span| self.pair(span).and_then(|(first, _)| first.integer_value()).and_then(|first| u32::try_from(first).ok()))
-            .collect::<Option<Vec<u32>>>().ok_or_else(|| Fault::Wrong("vectorp", spans))?;
+        let settings = self.vector_slots(spans).and_then(|slots| {
+            slots.iter().map(|&span| u32::try_from(self.pair(span)?.0.integer_value()?).ok()).collect()
+        }).ok_or_else(|| Fault::Wrong("vectorp", spans))?;
         let fontify = ts::Fontify { start: region.0, end: region.1, settings, batch: 0, next: (0, 0) };
         self.ts_capture_with(node, query, beg, end, 0, Some((fontify, spans)))
     }
@@ -63,8 +63,8 @@ impl Leaf<'_> {
         };
         let values = &self.ts_task(task).values;
         let (name, node, spans) = (values[pair], values[pair + 1], values[CAPTURE_SPANS]);
-        let overriding = i64::try_from(setting).ok().and_then(|i| self.vector_get(spans, Value::expect_fixnum(i)).ok())
-            .and_then(|span| self.pair(span)).map_or(Value::NIL, |(_, o)| o);
+        let overriding = self.vector_slots(spans).and_then(|slots| slots.get(setting))
+            .and_then(|&span| self.pair(span)).map_or(Value::NIL, |(_, o)| o);
         Some((name, node, overriding, start, end))
     }
     /// Whether a fontify TASK's match AT begins a setting after the one
@@ -99,7 +99,7 @@ impl Leaf<'_> {
             self.ts_ensure_compiled(query)?
         } else {
             let language = self.ts_parser(n.parser)?.native.borrow().language();
-            self.ts_compile(language.ok_or_else(|| Fault::Error("parser has no language".into()))?, query)?
+            self.ts_compile(language.as_ref().ok_or_else(|| Fault::Error("parser has no language".into()))?, query)?
         };
         let range = match (beg, end) {
             (Some(b), Some(e)) => {
@@ -107,7 +107,7 @@ impl Leaf<'_> {
                 if b == visible_beg && e == visible_beg {
                     return Ok(Next::Done(Value::NIL));
                 }
-                ((b - visible_beg) as u32, (e - visible_beg) as u32)
+                (ts::relative(b - visible_beg), ts::relative(e - visible_beg))
             }
             _ => (0, u32::MAX),
         };
@@ -123,10 +123,10 @@ impl Leaf<'_> {
             scan(&crate::quit::NativeStop::never())?
                 .ok_or_else(|| Fault::Error("Uninterruptible tree-sitter query stopped".into()))
         })?;
-        self.ts_capture_matches(n, compiled, found, flags, fontify)
+        self.ts_capture_matches(&n, compiled, found, flags, fontify)
     }
 
-    fn ts_capture_matches(&mut self, n: ts::Node, compiled: std::sync::Arc<ts::Compiled>, found: Vec<native::Match>,
+    fn ts_capture_matches(&mut self, n: &ts::LispNode, compiled: std::sync::Arc<ts::Compiled>, found: Vec<native::Match>,
                           flags: i64, fontify: Option<(ts::Fontify, Value)>) -> R<Next> {
         let mut names: Vec<Option<Value>> = Vec::new();
         let (fontify, overriding) = fontify.map_or((None, Value::NIL), |(f, o)| (Some(f), o));
@@ -138,18 +138,12 @@ impl Leaf<'_> {
             if fontify.is_none() && steps.tick() { self.quittable(Leaf::native_poll)?; }
             let start = values.len();
             for &(node, index) in &m.captures {
-                let index = index as usize;
-                if names.len() <= index { names.resize(index + 1, None); }
-                let name = match names[index] {
-                    Some(name) => name,
-                    None => {
-                        let name = String::from_utf8_lossy(compiled.query.capture_name(index as u32)).into_owned();
-                        let name = self.intern(&name);
-                        names[index] = Some(name);
-                        name
-                    }
-                };
-                let node = self.ts_allocate(ts::Object::Node(ts::Node { node, ..n.clone() }));
+                let slot = index as usize;
+                if names.len() <= slot { names.resize(slot + 1, None); }
+                let name = *names[slot].get_or_insert_with(|| {
+                    self.intern(&String::from_utf8_lossy(compiled.query.capture_name(index)))
+                });
+                let node = self.ts_allocate(ts::Object::Node(ts::LispNode { node, ..n.clone() }));
                 values.push(name);
                 values.push(node);
             }
@@ -190,8 +184,8 @@ impl Leaf<'_> {
         let n = self.ts_node(node).ok().expect("a node");
         let (buffer, beg) = self.ts_parser_buffer(n.parser);
         let text = self.ts_text(buffer)?;
-        let start = (beg - 1 + i64::from(n.node.start())) as usize;
-        let end = (beg - 1 + i64::from(n.node.end())) as usize;
+        let start = ts::zero_based(beg + i64::from(n.node.start()));
+        let end = ts::zero_based(beg + i64::from(n.node.end()));
         let s = start.min(text.len_bytes());
         let e = end.min(text.len_bytes()).max(s);
         let bytes = text.internal(ByteOffset(s)..ByteOffset(e)).map(std::borrow::Cow::into_owned).unwrap_or_default();
@@ -291,7 +285,7 @@ impl Leaf<'_> {
         loop {
             let (at, predicate, matches_len) = { let s = self.ts_capture_state(task); (s.at, s.predicate, s.matches.len()) };
             if at >= matches_len || self.ts_fontify_boundary(task, at) {
-                return self.ts_capture_finish(task);
+                return Ok(self.ts_capture_finish(task));
             }
             let (pattern, start, count) = self.ts_capture_state(task).matches[at];
             let predicates = &compiled.predicates[pattern as usize];
@@ -337,9 +331,9 @@ impl Leaf<'_> {
         Ok(Next::Call { f: eval, args: vec![form, Value::TRUE], task })
     }
 
-    fn ts_capture_finish(&mut self, task: Value) -> R<Next> {
+    fn ts_capture_finish(&mut self, task: Value) -> Next {
         if self.ts_capture_state(task).fontify.is_some() {
-            return Ok(Next::Done(task));
+            return Next::Done(task);
         }
         let flags = self.ts_task(task).values[CAPTURE_FLAGS].integer_value().unwrap_or(0);
         let (node_only, grouped) = (flags & 1 != 0, flags & 2 != 0);
@@ -361,6 +355,6 @@ impl Leaf<'_> {
                 out.extend(items);
             }
         }
-        Ok(Next::Done(self.list(&out)))
+        Next::Done(self.list(&out))
     }
 }

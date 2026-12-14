@@ -156,7 +156,7 @@ impl Leaf<'_> {
         let (begv, zv) = (self.ts_char(buffer, region.begv_byte)?, self.ts_char(buffer, region.zv_byte)?);
         let (mut head, mut previous, mut tail) = (ranges, Value::NIL, ranges);
         while let Some((range, next)) = self.pair(tail) {
-            let (b, e) = self.pair(range).map(|(b, e)| (b.integer_value().unwrap_or(0), e.integer_value().unwrap_or(0))).unwrap_or((0, 0));
+            let (b, e) = self.pair(range).map_or((0, 0), |(b, e)| (b.integer_value().unwrap_or(0), e.integer_value().unwrap_or(0)));
             if e <= begv {
                 head = self.pair(head).map_or(Value::NIL, |(_, rest)| rest);
             } else if b >= zv {
@@ -186,7 +186,7 @@ impl Leaf<'_> {
         self.ts_list_values(ranges).into_iter().filter_map(|r| self.pair(r)).map(|(b, e)| {
             let b = self.ts_byte(buffer, b.integer_value().unwrap_or(1))? - beg;
             let e = self.ts_byte(buffer, e.integer_value().unwrap_or(1))? - beg;
-            Ok((b as u32, e as u32))
+            Ok((ts::relative(b), ts::relative(e)))
         }).collect()
     }
 

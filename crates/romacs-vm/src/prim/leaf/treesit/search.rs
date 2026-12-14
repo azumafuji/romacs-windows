@@ -21,7 +21,7 @@ impl Leaf<'_> {
     fn ts_walk(&self, task: Value) -> std::cell::RefMut<'_, ts::Walk> {
         std::cell::RefMut::map(self.ts_task(task).state.borrow_mut(), |s| match s {
             ts::TaskState::Walk(w) => w,
-            _ => unreachable!("a walk task"),
+            ts::TaskState::Capture(_) => unreachable!("a walk task"),
         })
     }
     /// `treesit_traverse_get_predicate`: THING's definition for LANGUAGE in
@@ -130,7 +130,7 @@ impl Leaf<'_> {
                 Ok(match self.ts_thing_match(inner, node, parser, named, results, used)? {
                     Thing::Yes => Thing::No,
                     Thing::No => Thing::Yes,
-                    call => call,
+                    call @ Thing::Call { .. } => call,
                 })
             }
             "or" | "and" => {
@@ -313,7 +313,7 @@ impl Leaf<'_> {
     fn ts_walk_node(&mut self, task: Value, node: native::Node) -> Value {
         let parser = self.ts_task(task).values[WALK_PARSER];
         let (tree, timestamp) = { let walk = self.ts_walk(task); (walk.tree.clone(), walk.timestamp) };
-        self.ts_allocate(ts::Object::Node(ts::Node { parser, node, tree, timestamp }))
+        self.ts_allocate(ts::Object::Node(ts::LispNode { parser, node, tree, timestamp }))
     }
     fn ts_walk_call(&mut self, task: Value, f: Value, node: Value, guarded: bool) -> Next {
         self.ts_task_mut(task).values[WALK_PENDING] = f;

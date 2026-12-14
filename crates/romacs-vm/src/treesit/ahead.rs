@@ -12,7 +12,7 @@
 //! gives. Anything that asks for the tree sooner waits for the thread, which
 //! is no longer than parsing itself.
 
-use super::{Change, Core, EarlySlot, Reader, native, note_early_landed};
+use super::{Change, Core, EarlySlot, Finished, Reader, native, note_early_landed};
 use crate::text::{FrozenText, TextBody};
 use crate::{Value, Vm, data};
 use std::cell::RefCell;
@@ -36,7 +36,7 @@ pub(crate) struct Ahead {
     /// The region the tree saw when the parse started (1-based bytes).
     visible: (i64, i64),
     changes: Vec<Change>,
-    result: Receipt,
+    result: Receipt<Landed>,
 }
 
 /// `Send`, as a `Vm` moving to another thread needs its parsers' reparses to be.
@@ -51,15 +51,15 @@ type Subscriber = mpsc::Sender<Option<Landed>>;
 
 /// One parser's copy of a worker's result: each parser riding the parse
 /// has its own, and leaves without touching the others'.
-enum Receipt {
+pub(super) enum Receipt<T> {
     Waiting {
-        receiver: mpsc::Receiver<Option<Landed>>,
+        receiver: mpsc::Receiver<Option<T>>,
     },
-    Ready(Option<native::Tree>),
+    Ready(Option<T>),
 }
 
-impl Receipt {
-    fn wait(&mut self, timeout: Duration) -> bool {
+impl<T> Receipt<T> {
+    pub(super) fn wait(&mut self, timeout: Duration) -> bool {
         let Self::Waiting { receiver } = self else { return true };
         let result = match receiver.recv_timeout(timeout) {
             Ok(result) => result,
@@ -95,9 +95,6 @@ struct Started {
     join: mpsc::Sender<Subscriber>,
 }
 
-/// What `Ahead::finish` gives: the tree, the region the text's changes left
-/// it, and whether there were any.
-type Finished = (native::Tree, (i64, i64), bool);
 /// A parser of a buffer's own, its ahead core and whether it is shown.
 // CELL(Plain): Tree-sitter's native state and the ahead core, as `Parser` holds them.
 type OwnParser = (Rc<RefCell<native::Parser>>, Rc<RefCell<Core>>, bool);
@@ -129,8 +126,7 @@ impl Ahead {
             let behind = job.behind.map(native::Loose::tree);
             let mut parser = native::Parser::new();
             let tree = (parser.set_language(&job.language) && parser.set_included_ranges(&job.ranges)).then(|| {
-                let offset = |position: i64| usize::try_from(position - 1).unwrap_or(0);
-                let reader = Reader::new(Some(&text), (offset(visible.0), offset(visible.1)));
+                let reader = Reader::new(Some(&text), visible);
                 parser.parse(behind.as_ref().or(old.as_ref()), &reader).map(|mut new| {
                     // A first parse has no old tree to differ from.
                     if let (Some(old), Some(revision)) = (old.as_ref(), revision) {
@@ -193,14 +189,8 @@ impl Ahead {
     /// any (such a tree is an old one, nearer the text than the parser's
     /// own).
     pub(crate) fn finish(self, text: &TextBody) -> Option<Finished> {
-        let edited = !self.changes.is_empty();
         let Receipt::Ready(Some(tree)) = self.result else { return None };
-        let mut core = Core::new(self.visible, None);
-        core.tree = Some(tree);
-        for change in &self.changes {
-            core.record(Change { linecols: None, ..*change }, text);
-        }
-        core.tree.take().map(|tree| (tree, core.visible, edited))
+        Core::replay(self.visible, tree, &self.changes, text)
     }
 }
 
@@ -380,16 +370,14 @@ impl Vm {
             let Some(old) = self.treesit_parse_base(buffer, &core, within, budget)? else { return Ok(false) };
             let Some(language) = native.borrow().language() else { return Ok(false) };
             let view = View { owner: buffer, language, ranges: native.borrow().included_ranges(), visible: core.borrow().visible };
-            let tree = match parsed.iter().find(|(seen, _)| *seen == view) {
-                Some((_, tree)) => tree.duplicate(),
-                None => {
-                    let Some(text) = self.treesit_text_of(buffer)? else { return Ok(false) };
-                    let offset = |position: i64| usize::try_from(position - 1).unwrap_or(0);
-                    let reader = Reader::new(Some(text.body()), (offset(view.visible.0), offset(view.visible.1)));
-                    let Ok(Some(tree)) = native.borrow_mut().parse_within(Some(&old), &reader, &mut budget) else { return Ok(false) };
-                    parsed.push((view.clone(), tree.duplicate()));
-                    tree
-                }
+            let tree = if let Some((_, tree)) = parsed.iter().find(|(seen, _)| *seen == view) {
+                tree.duplicate()
+            } else {
+                let Some(text) = self.treesit_text_of(buffer)? else { return Ok(false) };
+                let reader = Reader::new(Some(text.body()), view.visible);
+                let Ok(Some(tree)) = native.borrow_mut().parse_within(Some(&old), &reader, &mut budget) else { return Ok(false) };
+                parsed.push((view.clone(), tree.duplicate()));
+                tree
             };
             core.borrow_mut().ahead = Some(Ahead::landed(view.visible, tree));
         }
@@ -419,9 +407,8 @@ impl Vm {
     }
     /// BUFFER's accessible region now, as a parser's view: 1-based bytes.
     fn treesit_view(&mut self, buffer: Value) -> crate::Result<Option<(i64, i64)>> {
-        let byte = |offset: usize| i64::try_from(offset).unwrap_or(i64::MAX).saturating_add(1);
         Ok(match self.object(buffer)? {
-            data::Object::Buffer(b) => { let r = b.accessible(); Some((byte(r.start.0), byte(r.end.0))) }
+            data::Object::Buffer(b) => Some(super::visible_bytes(b)),
             _ => None,
         })
     }

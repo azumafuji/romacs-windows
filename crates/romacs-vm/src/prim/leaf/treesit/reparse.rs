@@ -19,7 +19,7 @@ impl Leaf<'_> {
     fn ts_twin_tree(&self, parser: Value, first: bool) -> Option<native::Tree> {
         let p = self.ts_parser(parser).ok()?;
         let (core, native) = (p.core.borrow(), p.native.borrow());
-        let length = (core.visible.1 - core.visible.0) as u32;
+        let length = u32::try_from(core.visible.1 - core.visible.0).ok()?;
         if !native.sees_all(length) {
             return None;
         }
@@ -94,7 +94,7 @@ impl Leaf<'_> {
         ts::note_early_landed();
         let (core, native) = (core.borrow(), native.borrow());
         let visible = core.visible;
-        if native.language().as_ref() != Some(&early.language) || !native.sees_all((visible.1 - visible.0) as u32) {
+        if native.language().as_ref() != Some(&early.language) || !native.sees_all(u32::try_from(visible.1 - visible.0).ok()?) {
             return None;
         }
         let (tree, region, edited) = early.finish(self.ts_buffer_text(base)?)?;
@@ -260,7 +260,7 @@ impl Leaf<'_> {
         let (buffer, native) = (p.buffer, p.native.clone());
         loop {
             let text = self.ts_buffer_text(buffer).filter(|_| self.lifecycle_live_p(buffer)).map(|t| &**t);
-            let reader = ts::Reader::new(text, ((visible.0 - 1) as usize, (visible.1 - 1) as usize));
+            let reader = ts::Reader::new(text, visible);
             if let Ok(tree) = native.borrow_mut().parse_until(old, &reader, &self.native_stop()) {
                 return Ok(tree);
             }

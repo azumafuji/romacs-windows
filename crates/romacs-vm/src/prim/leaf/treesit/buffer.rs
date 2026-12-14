@@ -44,20 +44,20 @@ impl Leaf<'_> {
         }
     }
     pub(super) fn ts_region(&self, buffer: Value) -> R<Region> {
-        let a = self.ts_text(buffer)?.accessible();
-        Ok(Region { begv_byte: a.start.0 as i64 + 1, zv_byte: a.end.0 as i64 + 1 })
+        let (begv_byte, zv_byte) = ts::visible_bytes(self.ts_text(buffer)?);
+        Ok(Region { begv_byte, zv_byte })
     }
     /// `BUF_BYTEPOS_TO_CHARPOS` for a 1-based byte.
     pub(super) fn ts_char(&self, buffer: Value, byte: i64) -> R<i64> {
         let text = self.ts_text(buffer)?;
-        let byte = (byte - 1).clamp(0, text.len_bytes() as i64) as usize;
-        Ok(text.char_of_byte(ByteOffset(byte)).map_or(1, |c| c.0 as i64 + 1))
+        let byte = ts::zero_based(byte).min(text.len_bytes());
+        Ok(text.char_of_byte(ByteOffset(byte)).map_or(1, CharOffset::position))
     }
     /// `BUF_CHARPOS_TO_BYTEPOS` for a 1-based character.
     pub(super) fn ts_byte(&self, buffer: Value, pos: i64) -> R<i64> {
         let text = self.ts_text(buffer)?;
-        let pos = (pos - 1).clamp(0, text.len_chars() as i64) as usize;
-        Ok(text.byte_of_char(CharOffset(pos)).map_or(1, |b| b.0 as i64 + 1))
+        let pos = ts::zero_based(pos).min(text.len_chars());
+        Ok(text.byte_of_char(CharOffset(pos)).map_or(1, ts::byte_position))
     }
     fn ts_position_arg(&self, pos: Value) -> R<i64> {
         match self.kind(pos) {
@@ -72,18 +72,17 @@ impl Leaf<'_> {
     }
     /// Validate BEG and END and convert both to 1-based bytes in one buffer lookup.
     pub(super) fn ts_position_bytes(&mut self, beg: Value, end: Value, buffer: Value) -> R<(i64, i64)> {
-        let to_pos = |n: usize| i64::try_from(n).unwrap_or(i64::MAX - 1) + 1;
         let b = self.ts_position_arg(beg)?;
         let e = if beg == end { b } else { self.ts_position_arg(end)? };
         let text = self.ts_text(buffer)?;
         let a = text.accessible();
-        let begv = if a.start.0 == 0 { 1 } else { text.char_of_byte(a.start).map_or(1, |c| to_pos(c.0)) };
-        let zv = if a.end.0 == text.len_bytes() { to_pos(text.len_chars()) } else { text.char_of_byte(a.end).map_or(1, |c| to_pos(c.0)) };
+        let begv = if a.start.0 == 0 { 1 } else { text.char_of_byte(a.start).map_or(1, CharOffset::position) };
+        let zv = if a.end.0 == text.len_bytes() { CharOffset(text.len_chars()).position() } else { text.char_of_byte(a.end).map_or(1, CharOffset::position) };
         if b < begv || b > zv { return Err(Fault::Range1(beg)); }
         if e < begv || e > zv { return Err(Fault::Range1(end)); }
-        let bb = text.byte_of_char(CharOffset(usize::try_from(b - 1).unwrap_or(0))).map_or(1, |x| to_pos(x.0));
-        let eb = if b == e { bb } else { text.byte_of_char(CharOffset(usize::try_from(e - 1).unwrap_or(0))).map_or(1, |x| to_pos(x.0)) };
-        Ok((bb, eb))
+        let byte = |position| text.byte_of_char(CharOffset(ts::zero_based(position))).map_or(1, ts::byte_position);
+        let start = byte(b);
+        Ok((start, if b == e { start } else { byte(e) }))
     }
     /// `treesit_check_position`: POS, an integer or marker, within BUFFER's
     /// accessible region.
