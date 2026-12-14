@@ -184,6 +184,17 @@ impl Node {
         self.spans.retain(|entry| entry.context() != context);
     }
 
+    fn reset_context(&mut self, slot: u8) {
+        self.drop_entries(slot);
+        if self.is_leaf() {
+            self.unchecked |= 1 << slot;
+            if !self.raw { self.unsafe_ends &= !(1 << slot); }
+        } else {
+            for child in &mut self.children { child.reset_context(slot); }
+            self.sum();
+        }
+    }
+
     fn is_leaf(&self) -> bool {
         self.children.is_empty()
     }
@@ -382,20 +393,8 @@ impl SyntaxIndex {
     /// is unchecked for it.
     fn reset_context(&mut self, slot: u8) {
         self.joining = None;
-        fn reset(node: &mut Node, slot: u8) {
-            node.drop_entries(slot);
-            if node.is_leaf() {
-                node.unchecked |= 1 << slot;
-                if !node.raw {
-                    node.unsafe_ends &= !(1 << slot);
-                }
-            } else {
-                node.children.iter_mut().for_each(|child| reset(child, slot));
-                node.sum();
-            }
-        }
         if let Some(root) = &mut self.root {
-            reset(root, slot);
+            root.reset_context(slot);
         }
     }
 

@@ -62,18 +62,21 @@ enum Pending {
 pub(crate) struct Mode {
     pending: Pending,
     math: bool,
-    sexpflag: bool,
-    ignore_comments: bool,
-    multibyte_symbol: bool,
+    flags: Flags,
 }
 
 /// A scan's options, as a mode carries them: `sexpflag`,
 /// `parse-sexp-ignore-comments`, `multibyte-syntax-as-symbol`.
-pub(crate) type Flags = (bool, bool, bool);
+#[derive(Clone, Copy, Debug, PartialEq, Eq, romacs_snapshot::Snapshot)]
+pub(crate) struct Flags {
+    pub sexpflag: bool,
+    pub ignore_comments: bool,
+    pub multibyte_symbol: bool,
+}
 
 impl Mode {
     /// The mode of SCAN, under FLAGS; none inside `back_comment`'s decode.
-    pub(crate) fn of(scan: &Scan, (sexpflag, ignore_comments, multibyte_symbol): Flags) -> Option<Self> {
+    pub(crate) fn of(scan: &Scan, flags: Flags) -> Option<Self> {
         let pending = match scan.at {
             ScanAt::Top => Pending::Top,
             ScanAt::Stepped => Pending::Stepped(Head::of(scan)),
@@ -87,7 +90,7 @@ impl Mode {
             ScanAt::String => Pending::String { terminator: scan.c, code: scan.code },
             ScanAt::Decode => return None,
         };
-        Some(Self { pending, math: scan.mathexit, sexpflag, ignore_comments, multibyte_symbol })
+        Some(Self { pending, math: scan.mathexit, flags })
     }
 
     /// A scan in this mode at FROM, its other fields DEPTH, FLOOR,
