@@ -43,7 +43,7 @@ pub(crate) const READABLE: i16 = libc::POLLIN;
 pub(crate) const WRITABLE: i16 = libc::POLLOUT;
 /// The events of a source whose other end failed or went.
 #[cfg(unix)]
-pub(crate) const BROKEN: i16 = libc::POLLERR | libc::POLLHUP;
+pub const BROKEN: i16 = libc::POLLERR | libc::POLLHUP;
 /// The event a wait asks of a source it reads, and the one of a source it
 /// writes: bits of Romacs's own, which no Windows call is given. (1, 2 and 4
 /// are also WSAPoll's `POLLERR`, `POLLHUP` and `POLLNVAL`: a waiter that
@@ -54,7 +54,7 @@ pub(crate) const READABLE: i16 = 1;
 pub(crate) const WRITABLE: i16 = 2;
 /// The events of a source whose other end failed or went.
 #[cfg(windows)]
-pub(crate) const BROKEN: i16 = 4;
+pub const BROKEN: i16 = 4;
 /// The event of a source a wait named that is gone: closed on Unix
 /// (poll(2)'s `POLLNVAL`), a key no registration holds on Windows. A wait
 /// answering it wakes its turn, which asks the sources' owners again.

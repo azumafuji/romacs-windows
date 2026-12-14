@@ -12,17 +12,29 @@ pub mod loading;
 pub mod loadup;
 pub mod measure;
 pub mod native;
+// The browser helper (CEF) and the terminal helper (a PTY) run over Unix
+// sockets and descriptors. Neither is available on Windows yet:
+// a Windows session attaches no browser or terminal host, so their primitives
+// refuse ("No terminal host attached"), and nothing pretends to run them.
+#[cfg(unix)]
 mod browser_link;
+#[cfg(unix)]
 mod browser_log;
+#[cfg(unix)]
 mod browser_mirror;
+#[cfg(unix)]
 mod browser_mouse;
+#[cfg(unix)]
 mod browser_prompts;
+#[cfg(unix)]
 pub mod browser_service;
+#[cfg(unix)]
 mod browser_start;
 pub mod presentation;
 pub mod quit;
 pub mod startup;
 pub mod stderr;
+#[cfg(unix)]
 pub mod terminal;
 pub mod turn_waits;
 pub mod live_image;

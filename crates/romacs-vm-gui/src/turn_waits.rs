@@ -2,10 +2,17 @@
 //! keeps what each waits on, waits on them with its own input, and resumes
 //! whichever is ready, in any order.
 use std::collections::BTreeMap;
-use std::os::fd::RawFd;
 use std::time::Instant;
 
 use romacs_core::{BufferId, TurnId, Wait, Woke};
+
+/// What a wait whose poll failed answers for each of its sources, so the
+/// turn wakes and asks their owners again: poll(2)'s `POLLERR`; on Windows,
+/// the endpoints' broken bit (romacs-vm's, which no Windows call is given).
+#[cfg(unix)]
+const POLL_FAILED: i16 = libc::POLLERR;
+#[cfg(windows)]
+const POLL_FAILED: i16 = romacs_vm::WAIT_BROKEN;
 
 #[derive(Default)]
 pub struct TurnWaits {
@@ -44,7 +51,7 @@ impl TurnWaits {
     }
 
     /// Every waiting turn's descriptors, for the host's own wait.
-    pub fn fds(&self) -> Vec<(RawFd, i16)> {
+    pub fn fds(&self) -> Vec<(romacs_core::turn::WaitSource, i16)> {
         self.waits.values().flat_map(|wait| match wait {
             Wait::Poll { fds, .. } => fds.clone(),
             Wait::Buffer(_) => Vec::new(),
@@ -74,7 +81,7 @@ impl TurnWaits {
             if quits.contains(&id) { return None; }
             let Wait::Poll { fds, deadline } = wait else { return None };
             let events = if fds.is_empty() { Vec::new() } else {
-                romacs_vm::poll_now(fds).unwrap_or_else(|_| vec![libc::POLLERR; fds.len()])
+                romacs_vm::poll_now(fds).unwrap_or_else(|_| vec![POLL_FAILED; fds.len()])
             };
             (events.iter().any(|&event| event != 0) || deadline.is_some_and(|deadline| deadline <= now))
                 .then(|| (id, Woke::Polled(if events.is_empty() { vec![0; fds.len()] } else { events })))

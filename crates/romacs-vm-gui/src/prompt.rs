@@ -101,7 +101,7 @@ pub struct GuiHost {
     pub images: crate::fonts::residency::Shared,
     pub native_ready: crossbeam_channel::Receiver<()>,
     /// The process descriptors the next wait also watches.
-    pub processes: Vec<(std::os::fd::RawFd, i16)>,
+    pub processes: Vec<(romacs_core::turn::WaitSource, i16)>,
 }
 
 /// Drain the input channel and drop queued user input up to CUTOFF, keeping
@@ -183,7 +183,7 @@ fn note(shared: &mut Shared, event: &HostEvent) {
 /// prompt ignores (releases, lone modifiers) go on waiting, on PROCESSES too.
 fn next_event(shared: &std::cell::RefCell<Shared>, input: &crossbeam_channel::Receiver<InputEvent>,
               cutoff: Option<&InputCutoff>, native: &crossbeam_channel::Receiver<()>, timeout: Option<Duration>,
-              processes: &[(std::os::fd::RawFd, i16)]) -> Result<HostEvent, String> {
+              processes: &[(romacs_core::turn::WaitSource, i16)]) -> Result<HostEvent, String> {
     let deadline = timeout.map(|timeout| std::time::Instant::now() + timeout);
     loop {
         let queued = next_queued(&mut shared.borrow_mut());
@@ -428,7 +428,7 @@ impl HostInput for GuiHost {
         Ok(ends)
     }
 
-    fn watch_processes(&mut self, fds: &[(std::os::fd::RawFd, i16)]) {
+    fn watch_processes(&mut self, fds: &[(romacs_core::turn::WaitSource, i16)]) {
         self.processes = fds.to_vec();
     }
 

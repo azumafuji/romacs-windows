@@ -23,7 +23,9 @@
 //! batch world is not the GUI's: their recipes differ, so neither restores
 //! the other's, and `prune` bounds each family alone.
 use romacs_vm::Vm;
+#[cfg(unix)]
 use romacs_vm::world::store::{Launch, World};
+#[cfg(unix)]
 use std::ffi::OsString;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -96,11 +98,17 @@ fn run_emacs(args: Vec<String>, quick: bool, store: Option<PathBuf>) -> Result<(
         // Pages for agents and tests, headless; the helper starts at the
         // first page. The session ends by `exit', which drops nothing, so
         // its hook ends the helper.
-        let browser = romacs_vm_gui::browser_service::Service::new(std::sync::Arc::new(|| {}));
-        let browser_end = browser.shutdown_handle();
-        vm.set_browser_host(Some(Box::new(browser)));
+        // No browser host on Windows yet (lib.rs): its primitives refuse there.
+        #[cfg(unix)]
+        let browser_end = {
+            let browser = romacs_vm_gui::browser_service::Service::new(std::sync::Arc::new(|| {}));
+            let end = browser.shutdown_handle();
+            vm.set_browser_host(Some(Box::new(browser)));
+            end
+        };
         vm.set_session_host(Some(Box::new(move |code| {
             use std::io::Write;
+            #[cfg(unix)]
             browser_end.run();
             let _ = std::io::stdout().flush();
             let _ = std::io::stderr().flush();
@@ -116,9 +124,11 @@ fn run_emacs(args: Vec<String>, quick: bool, store: Option<PathBuf>) -> Result<(
 /// starts it. Every other one has the compile environment's own value
 /// ([`compile_environment`]), the same in every session, so the compile
 /// identity binds it and a compile's reads of it are no inputs.
+#[cfg(unix)]
 const COMPILE_INHERITS: [&str; 4] = ["PATH", "LD_LIBRARY_PATH", "ROMACS_RUNTIME_ROOT", "ROMACS_LISP_DIR"];
 /// The compiled-Lisp store a compile process publishes in, as the session
 /// that started it named it.
+#[cfg(unix)]
 const COMPILE_STORE: &str = "ROMACS_COMPILED_LISP_STORE";
 
 /// A compile process's whole environment, for the store STORE: the
@@ -132,6 +142,7 @@ const COMPILE_STORE: &str = "ROMACS_COMPILED_LISP_STORE";
 /// reaches a compile, as none reaches GNU's installed `.elc`
 /// files, which `make` compiled: what a compile makes of a file is the
 /// same under every HOME, and every HOME shares it.
+#[cfg(unix)]
 fn compile_environment(store: &Path) -> Vec<(OsString, OsString)> {
     COMPILE_INHERITS.iter()
         .filter_map(|name| Some((OsString::from(name), std::env::var_os(name)?)))
@@ -150,6 +161,7 @@ fn compile_environment(store: &Path) -> Vec<(OsString, OsString)> {
 /// store compiles, or an INTERACTIVE session, which makes one as it starts:
 /// a batch session in a fresh HOME reads what is compiled and loads the
 /// rest from source, as GNU does without `.elc` files.
+#[cfg(unix)]
 fn compiled_store(worlds: Option<&Path>, interactive: bool) -> Option<(PathBuf, bool)> {
     if let Some(store) = std::env::var_os(COMPILE_STORE) { return Some((store.into(), true)); }
     let made = |store: &Path| interactive || store.is_dir();
@@ -183,9 +195,16 @@ fn compiled_store(worlds: Option<&Path>, interactive: bool) -> Option<(PathBuf, 
 /// session compiles the file in the background (lisp/session/romacs-precompile.el).
 /// COMPILING is the file a compile process compiles.
 pub fn configure_compiled_lisp(worlds: Option<&Path>, interactive: bool, compiling: Option<&Path>) {
-    if !romacs_vm::compiled_lisp::requested(interactive) || romacs_vm::world::store::disabled() { return; }
-    let Some((store, compiles)) = compiled_store(worlds, interactive) else { return };
-    configure_store(store, compiles, interactive, compiling);
+    if !romacs_vm::compiled_lisp::requested(interactive) || super::world::store_disabled() { return; }
+    // Windows has no world store (`world::World`): it returned above, and
+    // loads Lisp from source.
+    #[cfg(unix)]
+    {
+        let Some((store, compiles)) = compiled_store(worlds, interactive) else { return };
+        configure_store(store, compiles, interactive, compiling);
+    }
+    #[cfg(windows)]
+    let _ = (worlds, compiling);
 }
 
 /// Load compiled Lisp in a worker isolate from STORE, the store its
@@ -193,6 +212,7 @@ pub fn configure_compiled_lisp(worlds: Option<&Path>, interactive: bool, compili
 /// without ever compiling into it. A miss reads source; the spawner's
 /// background compiles reach every file of the installation's trees in
 /// time.
+#[cfg(unix)]
 pub fn configure_worker_compiled_lisp(store: PathBuf) {
     if !romacs_vm::compiled_lisp::requested(true) || romacs_vm::world::store::disabled() { return; }
     configure_store(store, false, true, None);
@@ -205,6 +225,7 @@ pub fn configure_worker_compiled_lisp(store: PathBuf) {
 /// etc/ of RUNTIME_ROOT (forwarded.rs), which every session loads its stock
 /// theme from, wherever ROMACS_LISP_DIR puts lisp/. Canonical, as DIR is and
 /// as a load names its file, through a symlinked runtime root too.
+#[cfg(unix)]
 fn installation_lisp(dir: &Path, runtime_root: &Path) -> Vec<PathBuf> {
     let mut trees = vec![dir.to_owned()];
     trees.extend(super::startup::bundled_load_path(dir).unwrap_or_default());
@@ -216,6 +237,7 @@ fn installation_lisp(dir: &Path, runtime_root: &Path) -> Vec<PathBuf> {
 /// Load compiled Lisp from STORE; COMPILES when this process may compile
 /// into it; DEFER_MISSES when no load may wait for a compile; COMPILING,
 /// the file a compile process compiles.
+#[cfg(unix)]
 fn configure_store(store: PathBuf, compiles: bool, defer_misses: bool, compiling: Option<&Path>) {
     let Ok(dir) = super::startup::lisp_root(&super::startup::lisp_dir()) else { return };
     let Ok(exe) = std::env::current_exe() else { return };
@@ -287,6 +309,7 @@ fn configure_store(store: PathBuf, compiles: bool, defer_misses: bool, compiling
 /// output names. A FILE that failed to compile, now or when the held
 /// artifact was made, exits with `COMPILE_FAILED_EXIT`, its record
 /// written: it loads as source.
+#[cfg(unix)]
 pub fn compile_lisp(file: PathBuf, store: Option<PathBuf>) -> Result<(), String> {
     let file = std::path::absolute(&file).map_err(|e| e.to_string())?;
     if let Some(home) = std::env::var_os("HOME") { std::env::set_current_dir(home).map_err(|e| e.to_string())?; }
@@ -326,6 +349,7 @@ pub fn compile_lisp(file: PathBuf, store: Option<PathBuf>) -> Result<(), String>
 /// or the tree's artifacts exceed the store's budget. A run whose only
 /// faults are files that failed to compile (their artifacts say so, and
 /// they load as source) exits with status 2, for the installer to judge.
+#[cfg(unix)]
 pub fn compile_lisp_tree(jobs: usize) -> Result<(), String> {
     configure_compiled_lisp(None, true, None);
     let summary = romacs_vm::compiled_lisp::compile_tree(jobs)?;
@@ -352,6 +376,7 @@ pub(crate) fn beside_executable(suffix: &str) -> Option<PathBuf> {
 
 /// Say WHAT on stderr when a harness asks why a session booted as it did
 /// (`ROMACS_DIAGNOSTICS=1`): otherwise a batch session is as quiet as GNU's.
+#[cfg(unix)]
 fn diagnose(what: &serde_json::Value) {
     if std::env::var_os("ROMACS_DIAGNOSTICS").is_some_and(|v| v == "1") {
         romacs_vm::host::event_line("romacs-world", what);
@@ -362,6 +387,7 @@ fn diagnose(what: &serde_json::Value) {
 /// (`romacs-world-restart`), and the errors of Romacs's Lisp its world's
 /// build noted said on stderr, as a boot from source says them: unless
 /// that is the compile log, which its build's said them in.
+#[cfg(unix)]
 fn restarted(mut vm: Vm) -> Result<Vm, String> {
     vm.world_reinit();
     if !romacs_vm::compiled_lisp::nested() {
@@ -374,6 +400,7 @@ fn restarted(mut vm: Vm) -> Result<Vm, String> {
 /// The tree the Lisp directory DIR lies in, by its true name (DIR is
 /// canonical): the directory holding it as `lisp/` beside `etc/`, as every
 /// runtime tree does. None for a Lisp tree with no such tree around it.
+#[cfg(unix)]
 fn tree_root(dir: &Path) -> Option<PathBuf> {
     dir.parent()
         .filter(|tree| dir.file_name().is_some_and(|n| n == "lisp") && tree.join("etc").is_dir())
@@ -386,6 +413,7 @@ fn tree_root(dir: &Path) -> Option<PathBuf> {
 /// is WORLD (a compile process), else `published`, WORLD's published
 /// manifest checked against the files now, its environment records against
 /// ENVIRONMENT, a compile process's (`configure_store` says why).
+#[cfg(unix)]
 fn compile_lisp_digest(world: &World, roots: &[PathBuf], environment: &[(OsString, OsString)],
                        restored: Option<&(PathBuf, [u8; 32], serde_json::Value)>) -> (&'static str, Option<String>) {
     match restored {
@@ -401,7 +429,14 @@ fn compile_lisp_digest(world: &World, roots: &[PathBuf], environment: &[(OsStrin
 /// its identity, is made before `boot` runs (`compiled_lisp::configure`
 /// reads the process while it is single threaded) and asked lazily by
 /// loads long after, where `boot`'s result is out of reach.
+#[cfg(unix)]
 static RESTORED: std::sync::OnceLock<(PathBuf, [u8; 32], serde_json::Value)> = std::sync::OnceLock::new();
+
+/// Windows: the batch session boots from source, as no world exists (`world::World`).
+#[cfg(windows)]
+fn boot(_store: Option<PathBuf>, _wait: bool) -> Result<Vm, String> {
+    chain(&super::startup::lisp_root(&super::startup::lisp_dir())?)
+}
 
 /// The batch session's VM up to the chain's end: a world restored, then
 /// this process's startup steps; else the chain from source, as a session
@@ -410,6 +445,7 @@ static RESTORED: std::sync::OnceLock<(PathBuf, [u8; 32], serde_json::Value)> = s
 /// what it compiles), once it has. With no STORE named, the installation's
 /// world serves first ([`installed_world`]). A builder prunes the store,
 /// builds the world and exits here.
+#[cfg(unix)]
 fn boot(store: Option<PathBuf>, wait: bool) -> Result<Vm, String> {
     let dir = super::startup::lisp_root(&super::startup::lisp_dir())?;
     if store.is_none() && let Some(vm) = installed_world(&dir) {
@@ -449,6 +485,7 @@ fn boot(store: Option<PathBuf>, wait: bool) -> Result<Vm, String> {
 /// The installation's batch world over the GNU Lisp in DIR, restored from
 /// `EXECUTABLE.worlds` without writing there, when worlds are on and it is
 /// usable now.
+#[cfg(unix)]
 fn installed_world(dir: &Path) -> Option<Box<Vm>> {
     let store = beside_executable("worlds").filter(|store| store.is_dir() && !romacs_vm::world::store::disabled())?;
     match World::restore_read_only::<()>(&store, recipe(dir)) {
@@ -467,6 +504,7 @@ fn installed_world(dir: &Path) -> Option<Box<Vm>> {
 /// in STORE made usable, unless the installation's serves this executable
 /// already. The GUI's world is what the build is for: a batch world not captured
 /// or failed is a warning, and its sessions boot from source.
+#[cfg(unix)]
 pub fn prepare_beside(store: PathBuf) {
     let installed = super::startup::lisp_root(&super::startup::lisp_dir()).ok()
         .zip(beside_executable("worlds").filter(|store| store.is_dir()))
@@ -481,6 +519,7 @@ pub fn prepare_beside(store: PathBuf) {
 /// `--world-build` for a batch session: its world in STORE made usable,
 /// built by a builder or waited for, as `world::prepare` makes the GUI's.
 /// An installer names the installation's store, `EXECUTABLE.worlds`.
+#[cfg(unix)]
 pub fn prepare(store: PathBuf) -> Result<(), String> {
     let dir = super::startup::lisp_root(&super::startup::lisp_dir())?;
     let world = World::new(store, recipe(&dir)).map_err(|e| e.to_string())?;
@@ -498,6 +537,7 @@ pub fn prepare(store: PathBuf) -> Result<(), String> {
 /// or the default store when that exists already: a session never waits
 /// for a build, and one in a fresh HOME makes no store. None when worlds
 /// are off, or the store cannot be used, which a named store says.
+#[cfg(unix)]
 fn world(store: Option<PathBuf>, dir: &Path) -> Option<World> {
     if romacs_vm::world::store::disabled() { return None; }
     let named = store.is_some();
@@ -519,8 +559,10 @@ fn world(store: Option<PathBuf>, dir: &Path) -> Option<World> {
 /// locale, and what else of the environment it reads its records bind.
 /// The batch world's frame: GNU batch's initial terminal frame, 80 columns
 /// by 25 lines of 1x1 characters (ledger/divergences VM2-WIN5).
+#[cfg(unix)]
 const GEOMETRY: &str = "geometry 80 25 1 1";
 
+#[cfg(unix)]
 pub(crate) fn recipe(dir: &Path) -> Vec<String> {
     let exe = std::env::current_exe().map_or_else(|e| e.to_string(), |p| p.display().to_string());
     vec!["consumer romacs-vm-gui".into(), "launch batch".into(), format!("exe {exe}"), GEOMETRY.into(),
@@ -528,6 +570,7 @@ pub(crate) fn recipe(dir: &Path) -> Vec<String> {
 }
 
 /// A builder's arguments for WORLD: its store, absolute, then `--batch'.
+#[cfg(unix)]
 fn builder_args(world: &World) -> Vec<std::ffi::OsString> {
     vec!["--world-store".into(), world.store.clone().into(), "--batch".into()]
 }
@@ -547,6 +590,7 @@ fn chain(dir: &Path) -> Result<Vm, String> {
 
 /// The builder: the chain in build mode up to GNU's dump point, then the
 /// world published. The image's length.
+#[cfg(unix)]
 fn build(world: &World, dir: &Path) -> Result<usize, String> {
     world.begin_build().map_err(|e| e.to_string())?;
     romacs_vm::host::end_at_dump_point();

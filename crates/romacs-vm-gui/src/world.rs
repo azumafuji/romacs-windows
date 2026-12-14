@@ -26,7 +26,9 @@
 //! init loads after it, its libraries from the compiled-Lisp store.
 use crate::startup;
 use romacs_vm::Vm;
+#[cfg(unix)]
 use romacs_vm::world::store::{Launch, World};
+#[cfg(unix)]
 use serde_json::json;
 use std::path::{Path, PathBuf};
 
@@ -124,17 +126,71 @@ impl LaunchFont {
 /// world holds.
 pub const INTERPROGRAM: &str = "(defvar interprogram-cut-function 'romacs-clipboard-select-text) (defvar interprogram-paste-function 'romacs-clipboard-selection-value)";
 
+/// Windows: world images are not available. `romacs_vm::world::store` is
+/// Unix (an image is a fixed-address mapping of the heap), so no world exists
+/// there: `World` has no value, the store counts as disabled
+/// ([`store_disabled`]), a `--loadup` launch boots from source and says why
+/// ([`SOURCE_REASON`]), the world options are refused
+/// (`services::before_session`), and the default launch never asks.
+#[cfg(windows)]
+pub enum World {}
+
+#[cfg(windows)]
+const UNAVAILABLE: &str = "world images are not available on Windows: Romacs boots from source";
+
+/// Why a live `--loadup` launch whose store is disabled boots from source.
+pub const SOURCE_REASON: &str = std::cfg_select! { unix => "ROMACS_WORLD=off", _ => UNAVAILABLE };
+
+/// Whether this process boots without a world: `ROMACS_WORLD=off`, or a
+/// platform with none (Windows).
+pub fn store_disabled() -> bool {
+    std::cfg_select! {
+        unix => romacs_vm::world::store::disabled(),
+        _ => true,
+    }
+}
+
+/// Whether this process is a world builder (`romacs_vm::world::store`):
+/// never on Windows.
+pub fn store_building() -> bool {
+    std::cfg_select! {
+        unix => romacs_vm::world::store::building(),
+        _ => false,
+    }
+}
+
+/// `--world-reset`: STORE's failed builds forgotten, or with EVERYTHING its
+/// worlds removed; what was removed. Refused on Windows, which has none.
+pub fn reset_store(store: &Path, everything: bool) -> Result<serde_json::Value, String> {
+    std::cfg_select! {
+        unix => romacs_vm::world::store::reset(store, everything).map(|removed| json!(removed)).map_err(|e| e.to_string()),
+        _ => {
+            let _ = (store, everything);
+            Err(UNAVAILABLE.into())
+        }
+    }
+}
+
+/// Windows: refused, no world can be opened ([`World`]).
+#[cfg(windows)]
+pub fn open(_store: PathBuf) -> Result<World, String> {
+    Err(UNAVAILABLE.into())
+}
+
 /// The world of a live `--loadup` launch in STORE, resolved against this
 /// process's directory (`World::new`).
+#[cfg(unix)]
 pub fn open(store: PathBuf) -> Result<World, String> {
     World::new(store, recipe()?).map_err(|e| e.to_string())
 }
 
 /// The recipe of a live `--loadup` launch: the chain over this Lisp tree.
+#[cfg(unix)]
 fn recipe() -> Result<Vec<String>, String> {
     Ok(recipe_for(&startup::lisp_root(&startup::lisp_dir())?))
 }
 
+#[cfg(unix)]
 fn recipe_for(dir: &Path) -> Vec<String> {
     vec!["consumer romacs-vm-gui".to_owned(), "launch loadup live".into(),
          format!("lisp {}", dir.display()), startup::lisp_subdirs_recipe(dir)]
@@ -148,6 +204,12 @@ pub fn default_store(get: impl Fn(&str) -> Option<std::ffi::OsString>) -> Option
     Some(startup::cache_dir(get)?.join("worlds"))
 }
 
+/// Windows: never called, as no world exists ([`World`]).
+#[cfg(windows)]
+pub fn launch(world: &World, _on_wait: impl FnOnce(&serde_json::Value)) -> Option<(Box<Vm>, Carry)> {
+    match *world {}
+}
+
 /// This launch with WORLD: the restored VM and its carry, or None to boot
 /// from source. A missing or stale world is built first, or the build
 /// another launch runs waited for, which costs about what a boot from
@@ -156,6 +218,7 @@ pub fn default_store(get: impl Fn(&str) -> Option<std::ffi::OsString>) -> Option
 /// could not capture these very inputs, or failed lately
 /// (`romacs_vm::world::store`), boots from source. A builder process builds
 /// and exits here.
+#[cfg(unix)]
 pub fn launch(world: &World, on_wait: impl FnOnce(&serde_json::Value)) -> Option<(Box<Vm>, Carry)> {
     match world.launch::<Carry>(|| builder_args(world), true, on_wait) {
         Launch::Restored { vm, carry, manifest } => {
@@ -176,11 +239,18 @@ pub fn installed_store() -> Option<PathBuf> {
     crate::batch::beside_executable("worlds").filter(|store| store.is_dir())
 }
 
+/// Windows: none, as no world exists ([`World`]).
+#[cfg(windows)]
+pub fn installed() -> Option<(World, Box<Vm>, Carry)> {
+    None
+}
+
 /// This launch's world from the installation's store ([`installed_store`]),
 /// restored read only without asking its records again
 /// (`World::restore_read_only`): None, saying why on stderr, when the store
 /// has no world for this executable and Lisp tree, and the launch goes on
 /// to the user's store. Nothing is built or written there.
+#[cfg(unix)]
 pub fn installed() -> Option<(World, Box<Vm>, Carry)> {
     let store = installed_store()?;
     match World::restore_read_only::<Carry>(&store, recipe().ok()?) {
@@ -201,6 +271,7 @@ pub fn installed() -> Option<(World, Box<Vm>, Carry)> {
 /// only, its records not asked again and nothing written there, as a launch
 /// reads it ([`installed`]), when this executable and Lisp tree key it as
 /// KEY; from any other store checked and used as `World::restore_only` does.
+#[cfg(unix)]
 pub fn adopt(store: PathBuf, key: [u8; 32]) -> Result<(Box<Vm>, Carry), String> {
     let installed = installed_store().and_then(|installed| std::fs::canonicalize(installed).ok());
     if installed.is_some() && std::fs::canonicalize(&store).ok() == installed {
@@ -217,6 +288,7 @@ pub fn adopt(store: PathBuf, key: [u8; 32]) -> Result<(Box<Vm>, Carry), String> 
 /// (`romacs_vm::world::save`), whose key is KEY. Refused when FILE cannot be
 /// opened, is no image of this format or has another key, before anything
 /// is mapped: the worker may then adopt its world instead.
+#[cfg(unix)]
 pub fn map_live(file: &Path, key: &[u8; 32]) -> Result<(), String> {
     let image = romacs_vm::host::open_store_file(file, romacs_vm::host::StoreOpen::Read).map_err(|e| format!("{}: {e}", file.display()))?;
     if romacs_vm::world::arena::image_key(&image).as_ref() != Some(key) {
@@ -231,23 +303,60 @@ pub fn map_live(file: &Path, key: &[u8; 32]) -> Result<(), String> {
 /// The VM of the live image `map_live` mapped, made from the world WORLD
 /// at write GENERATION, restored: refused when it is no image of this build
 /// of that world at that generation.
+#[cfg(unix)]
 pub fn restore_live(world: &[u8; 32], generation: u32) -> Result<Box<Vm>, String> {
     let key = romacs_vm::world::save::live_key(world, generation);
     romacs_vm::world::image::restore::<()>(&key).map(|(vm, ())| Box::new(vm))
 }
 
 /// KEY in hexadecimal, as a manifest names it.
+#[cfg(unix)]
 fn hex(key: &[u8; 32]) -> String {
     key.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// The world a launch booted from, as its worker isolates adopt it: the
+/// store it is in and its key in hexadecimal. None on Windows, which has no
+/// world ([`World`]).
+pub fn isolate_world(world: Option<&World>) -> Option<(PathBuf, String)> {
+    std::cfg_select! {
+        unix => world.map(|w| (w.store.clone(), w.key.iter().map(|b| format!("{b:02x}")).collect::<String>())),
+        _ => world.map(|w| match *w {}),
+    }
+}
+
+/// What bounds WORLD's store once the first frame is up, on a thread of its
+/// own.
+#[cfg(unix)]
+pub fn pruner(world: Option<World>) -> Option<impl FnOnce()> {
+    world.map(|current| move || { std::thread::spawn(move || {
+        if let Ok(deleted) = current.prune() && !deleted.is_empty() {
+            romacs_vm::host::event_line("romacs-world", &json!({"event": "pruned", "worlds": deleted}));
+        }
+    }); })
+}
+
+/// Windows: nothing, as no world exists ([`World`]).
+#[cfg(windows)]
+pub fn pruner(world: Option<World>) -> Option<fn()> {
+    world.map(|current| match current {})
+}
+
+/// Windows: never called, as no world exists ([`World`]).
+#[cfg(windows)]
+pub fn build_here(world: &World) -> Result<(), String> {
+    match *world {}
+}
+
 /// This process is a builder: build WORLD and exit.
+#[cfg(unix)]
 pub fn build_here(world: &World) -> Result<(), String> {
     let Launch::Build = world.launch::<Carry>(Vec::new, false, |_| {}) else { return Err("not a world builder".into()) };
     build_and_exit(world)
 }
 
 /// Build WORLD and exit with the outcome.
+#[cfg(unix)]
 fn build_and_exit(world: &World) -> ! {
     let result = build(world);
     if let Err(error) = &result { eprintln!("romacs-world: build failed: {error}"); }
@@ -272,10 +381,17 @@ fn lisp_string(text: &str) -> String {
     format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
+/// Windows: refused, as no world exists ([`World`]).
+#[cfg(windows)]
+pub fn census(_store: &Path) -> Result<serde_json::Value, String> {
+    Err(UNAVAILABLE.into())
+}
+
 /// `--world-census`: the census (`romacs_vm::world::image::census`) of the
 /// base world in STORE of a live `--loadup` launch, restored read only as
 /// it was published, before anything of this process runs in it. Nothing
 /// is written to the store.
+#[cfg(unix)]
 pub fn census(store: &Path) -> Result<serde_json::Value, String> {
     let (_, vm, carry) = World::restore_read_only::<Carry>(store, recipe()?).map_err(|reason| reason.to_string())?;
     let census = romacs_vm::world::image::census(&vm, &carry);
@@ -284,10 +400,17 @@ pub fn census(store: &Path) -> Result<serde_json::Value, String> {
     Ok(census)
 }
 
+/// Windows: never called, as no world exists ([`World`]).
+#[cfg(windows)]
+pub fn prepare(world: &World) -> Result<(), String> {
+    match *world {}
+}
+
 /// WORLD made usable for this launch's recipe, with no window: built here,
 /// or waited for, when it is missing or stale (`World::prepare`). Says on
 /// stderr why it builds, and how it ended with the key and the recipe, as
 /// a launch says how it booted.
+#[cfg(unix)]
 pub fn prepare(world: &World) -> Result<(), String> {
     let building = |reason: &serde_json::Value| romacs_vm::host::event_line("romacs-world", &json!({"event": "world-build", "reason": reason}));
     match world.prepare(|| builder_args(world), building) {
@@ -305,12 +428,14 @@ pub fn prepare(world: &World) -> Result<(), String> {
 /// A builder's arguments for WORLD's launch: the store absolute, since the
 /// builder runs in the store's pinned directory. Nothing of this launch
 /// reaches it.
+#[cfg(unix)]
 fn builder_args(world: &World) -> Vec<std::ffi::OsString> {
     vec!["--loadup".into(), "--world-store".into(), world.store.clone().into()]
 }
 
 /// The builder: the launch's steps up to the world's end, headless, on the
 /// evaluator's stack, then publish.
+#[cfg(unix)]
 fn build(world: &World) -> Result<(), String> {
     let world = world.clone();
     crate::spawn_evaluator(move || -> Result<(), String> {
@@ -329,6 +454,7 @@ fn build(world: &World) -> Result<(), String> {
 /// and on GNU batch's initial frame, as the batch world's chain; each
 /// restored launch sets its own frame's geometry. The world's VM, its carry
 /// and its events, for `World::build` to publish.
+#[cfg(unix)]
 fn build_world(dir: &std::path::Path) -> Result<(Vm, Carry, serde_json::Value), String> {
     let mut vm = Vm::new();
     vm.world_begin();
@@ -347,7 +473,7 @@ fn build_world(dir: &std::path::Path) -> Result<(Vm, Carry, serde_json::Value), 
     Ok((vm, Carry { loadup }, events))
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 

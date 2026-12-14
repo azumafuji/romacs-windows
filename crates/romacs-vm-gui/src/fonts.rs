@@ -15,16 +15,23 @@ fn bundled_fonts_dir() -> std::path::PathBuf {
 }
 
 /// Where Romacs Icons, which this binary holds (romacs-icon-font), may be
-/// written for Fontconfig, which reads fonts from files, in the order
-/// tried: Romacs's cache (`startup::cache_dir`), then a directory of this
-/// user's own in the temporary directory, for a home that cannot be
-/// written.
+/// written for the font catalog (Fontconfig, or fontdb on Windows), which
+/// reads fonts from files, in the order tried: Romacs's cache
+/// (`startup::cache_dir`), then a directory of this user's own in the
+/// temporary directory, for a home that cannot be written.
 #[must_use]
 pub fn icon_font_dirs() -> Vec<std::path::PathBuf> {
-    use std::os::unix::fs::MetadataExt;
-    // The user: the owner of this process's /proc entry.
-    let user = std::fs::metadata("/proc/self").map_or(0, |entry| entry.uid());
-    let temporary = std::env::temp_dir().join(format!("romacs-{user}/fonts"));
+    #[cfg(unix)]
+    let temporary = {
+        use std::os::unix::fs::MetadataExt;
+        // The user: the owner of this process's /proc entry.
+        let user = std::fs::metadata("/proc/self").map_or(0, |entry| entry.uid());
+        std::env::temp_dir().join(format!("romacs-{user}/fonts"))
+    };
+    // Windows: the temporary directory is already this user's own (%TEMP%,
+    // under the profile), so it needs no account in its name.
+    #[cfg(windows)]
+    let temporary = std::env::temp_dir().join("romacs").join("fonts");
     crate::startup::cache_dir(|name| std::env::var_os(name)).map(|cache| cache.join("fonts")).into_iter()
         .chain([temporary]).collect()
 }
@@ -44,7 +51,7 @@ fn register_icon_font_in(
                 if register(&path) {
                     return Ok(());
                 }
-                return Err(format!("Fontconfig refused the bundled font {}", path.display()));
+                return Err(format!("{REFUSED} {}", path.display()));
             }
             Err(error) => failures.push(format!("{}: {error}", dir.display())),
         }
@@ -76,15 +83,19 @@ fn is_headless_args(args: impl IntoIterator<Item = std::ffi::OsString>) -> bool 
     false
 }
 
-/// Make every font Romacs ships a Fontconfig application font, for this
-/// process only: the icon font, so a character only it has resolves to it
-/// as any font's fallback does, and Iosevka, the default face's family,
-/// which wins a tie with a system copy of the same face. Nothing is
-/// installed into a font directory. Run before a resolver is built, so
-/// none has cached a codepoint or family as missing. Headless invocations
-/// that open no display skip Fontconfig entirely. What went wrong, one
-/// line each: a font Fontconfig refused, an icon font that could not be
-/// written.
+/// What refused a bundled font: Fontconfig on Unix; on Windows the catalog,
+/// which also refuses a name `FreeType` could not open there (one not ASCII).
+const REFUSED: &str = std::cfg_select! { unix => "Fontconfig refused the bundled font", _ => "the font catalog refused the bundled font" };
+
+/// Register every font Romacs ships with the font catalog (a Fontconfig
+/// application font on Unix), for this process only: the icon font, so a
+/// character only it has resolves to it as any font's fallback does, and
+/// Iosevka, the default face's family, which wins a tie with a system copy
+/// of the same face. Nothing is installed into a font directory. Run before
+/// a resolver is built, so none has cached a codepoint or family as
+/// missing. Headless invocations that open no display skip the catalog
+/// entirely. What went wrong, one line each: a font the catalog refused,
+/// an icon font that could not be written.
 pub fn register_bundled_fonts() -> Vec<String> {
     if is_headless_args(std::env::args_os()) {
         return Vec::new();
@@ -95,7 +106,7 @@ pub fn register_bundled_fonts() -> Vec<String> {
         .collect();
     fonts.sort();
     let mut problems: Vec<String> = fonts.into_iter().filter(|font| !romacs_font::register_font_file(font))
-        .map(|font| format!("Fontconfig refused the bundled font {}", font.display())).collect();
+        .map(|font| format!("{REFUSED} {}", font.display())).collect();
     if let Err(problem) = register_icon_font_in(&icon_font_dirs(), romacs_font::register_font_file) {
         problems.push(problem);
     }

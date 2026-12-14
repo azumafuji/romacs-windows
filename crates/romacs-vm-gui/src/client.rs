@@ -8,6 +8,7 @@
 //! and exits. With files and without `--no-wait` it returns when every
 //! file is done (`C-x #`), as emacsclient does. Options it does not know
 //! are the server's launch options, used only when it starts one.
+#![cfg(unix)] // A Unix socket's client and server: not on Windows yet (services.rs).
 use romacs_display_runtime::render_thread::DisplaySelection;
 use serde_json::{Value as Json, json};
 use std::io::{BufRead, BufReader, Write};

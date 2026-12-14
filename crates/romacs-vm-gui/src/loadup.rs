@@ -556,15 +556,16 @@ pub fn load_path(vm: &mut Vm) -> Result<Vec<String>, String> {
 /// changing load-path precedence; the pin's names agree under en_US.UTF-8
 /// (measured, LOADUP.md).
 pub fn update_subdirs(dir: &Path, skip: &[String]) -> Result<SubdirsEl, String> {
-    use std::os::unix::ffi::OsStrExt;
+    // `as_encoded_bytes`: a name's bytes on Unix; on Windows an ASCII name's ASCII bytes and any
+    // other outside `portable`'s domain. Only compared, never kept or passed on.
     let mut names: Vec<std::ffi::OsString> = std::fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?
         .map(|e| e.map(|e| e.file_name()).map_err(|e| e.to_string()))
         .collect::<Result<_, _>>()?;
-    names.retain(|n| !n.as_bytes().starts_with(b"."));
-    names.sort_by(|a, b| a.as_bytes().cmp(b.as_bytes()));
+    names.retain(|n| !n.as_encoded_bytes().starts_with(b"."));
+    names.sort_by(|a, b| a.as_encoded_bytes().cmp(b.as_encoded_bytes()));
     let (mut list, mut order, mut odd) = (String::new(), std::collections::VecDeque::new(), vec![]);
     for file in names {
-        let b = file.as_bytes();
+        let b = file.as_encoded_bytes();
         let skipped = [&b".elc"[..], b".el", b"~", b".orig", b".rej"].iter().any(|s| b.ends_with(s))
             || [&b"term"[..], b"RCS", b"CVS", b"Old"].contains(&b) || b.starts_with(b"=");
         if skipped || skip.iter().any(|s| s.as_bytes() == b) || !dir.join(&file).is_dir() { continue; }
@@ -616,10 +617,9 @@ fn portable(name: &[u8]) -> bool {
 /// seen through a symlinked directory is its TARGET's: decide on the
 /// canonical path (`lisp` is canonical).
 fn gnu_subdirs_el(lisp: &Path, dir: &Path) -> SubdirsEl {
-    use std::os::unix::ffi::OsStrExt;
     let Ok(real) = dir.canonicalize() else { return SubdirsEl::None };
     let Ok(rel) = real.strip_prefix(lisp) else { return SubdirsEl::None };
-    if !rel.components().all(|c| portable(c.as_os_str().as_bytes())) {
+    if !rel.components().all(|c| portable(c.as_os_str().as_encoded_bytes())) {
         return SubdirsEl::Unsupported(format!("directory {} is outside the reproduced domain", rel.display()));
     }
     // GNU's build sees GNU's tree: Romacs's own directories of lisp/ (lisp/bundled.json)

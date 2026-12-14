@@ -27,7 +27,7 @@ fn diagnostic_line(value: &serde_json::Value) {
     romacs_vm_gui::stderr::line(&value.to_string());
 }
 
-use romacs_vm_gui::{browser_service, command, echo, fonts, grammars, host_wait, live_image, loading, loadup, measure, native, presentation, quit, startup, terminal};
+use romacs_vm_gui::{command, echo, fonts, grammars, host_wait, live_image, loading, loadup, measure, native, presentation, quit, startup};
 mod latency;
 mod title;
 mod selected_window;
@@ -43,7 +43,9 @@ mod isolate_worker;
 mod documents;
 mod exit;
 mod client;
+#[cfg(unix)]
 mod restart;
+mod services;
 mod snapshot_dump;
 #[cfg(test)]
 #[path = "../tests/support/home.rs"]
@@ -825,16 +827,14 @@ fn main() {
 fn run() -> Result<Option<exit::Exit>, String> {
     // `--server NAME': a client of that server (client.rs), not a session.
     let argv: Vec<String> = std::env::args().skip(1).collect();
-    if client::selected(&argv) { std::process::exit(client::main(&argv)); }
-    if argv.first().map(String::as_str) == Some("--server-exited") { std::process::exit(client::exited(&argv)); }
-    if argv.first().map(String::as_str) == Some("--restart-supervise") { std::process::exit(restart::supervise(&argv)); }
-    romacs_vm::host::catch_user_signals().map_err(|e| format!("user signals: {e}"))?;
+    services::before_session(&argv)?;
     grammars::register();
     // Before any font resolver is built (ledger/divergences VM2-FONT-BUNDLED).
     for problem in fonts::register_bundled_fonts() {
         eprintln!("romacs: {problem}");
     }
     let mut args = argv.into_iter();
+    #[cfg_attr(windows, expect(unused_mut, reason = "--serve is refused on Windows (services::before_session)"))]
     let mut serve = None;
     let mut serve_frame = false;
     let mut serve_landing = false;
@@ -862,6 +862,7 @@ fn run() -> Result<Option<exit::Exit>, String> {
             "--world-census" => world_census = true,
             // The server a client started (client.rs): no window until a client asks.
             // It is GNU's daemon (`--fg-daemon=NAME') from here: `daemonp'.
+            #[cfg(unix)]
             "--serve" => {
                 let name = client::server_name(&args.next().ok_or("--serve needs a NAME")?)?;
                 romacs_vm::host::set_daemon(&name);
@@ -900,8 +901,9 @@ fn run() -> Result<Option<exit::Exit>, String> {
             "--loadup" => launch = startup::Launch::Loadup,
             "--no-gnu-lisp" => launch = startup::Launch::Workspace,
             "--loadup-report" => return loadup_report(args.collect()).map(|()| None),
+            #[cfg(unix)]
             "--batch" if world_build => {
-                if romacs_vm::world::store::disabled() { return Err("--world-build with ROMACS_WORLD=off".into()); }
+                if world::store_disabled() { return Err("--world-build with ROMACS_WORLD=off".into()); }
                 let store = world_store.or_else(|| world::default_store(|name| std::env::var_os(name))).ok_or("no world store")?;
                 return batch::prepare(store).map(|()| None);
             }
@@ -909,6 +911,7 @@ fn run() -> Result<Option<exit::Exit>, String> {
                 use_collector_threads();
                 return batch::run(args.collect(), quick, world_store).map(|()| None);
             }
+            #[cfg(unix)]
             "--compile-lisp-tree" => {
                 let jobs = match (args.next().as_deref(), args.next()) {
                     (None, _) => 4,
@@ -917,23 +920,12 @@ fn run() -> Result<Option<exit::Exit>, String> {
                 };
                 return batch::compile_lisp_tree(jobs).map(|()| None);
             }
+            #[cfg(unix)]
             "--compile-lisp" => {
                 let file = args.next().ok_or("--compile-lisp needs a FILE")?;
                 return batch::compile_lisp(file.into(), world_store).map(|()| None);
             }
-            // A worker's own end is its spawner's to report; its failure says why here.
-            // The versions of terminal helper this build's sessions read: what
-            // a session about to restart into this build asks first.
-            "--terminal-versions" => {
-                let versions = romacs_vm_gui::terminal::proto::VERSIONS;
-                println!("{} {}", versions.start(), versions.end());
-                return Ok(None);
-            }
-            // A terminal's helper process (terminal/helper.rs): no VM, no display.
-            "--terminal-helper" => return Ok(romacs_vm_gui::terminal::helper::run(&args.next().unwrap_or_default()).err()
-                                              .map(|error| exit::Exit::new("terminal-helper-error", error, 1))),
-            "--isolate" => return Ok(isolate_worker::run(std::iter::once(arg).chain(args).collect()).err()
-                                     .map(|error| exit::Exit::new("isolate-error", error, 1))),
+            "--terminal-versions" | "--terminal-helper" | "--isolate" => return Ok(services::helper(arg, args)),
             "--" => {
                 startup::visit_at_startup("--");
                 for file in args.by_ref() { startup::visit_at_startup(&file); }
@@ -954,7 +946,7 @@ fn run() -> Result<Option<exit::Exit>, String> {
     }
     if let Some(everything) = world_reset {
         let store = world_store.or_else(|| world::default_store(|name| std::env::var_os(name))).ok_or("no world store to reset")?;
-        let removed = romacs_vm::world::store::reset(&store, everything).map_err(|e| e.to_string())?;
+        let removed = world::reset_store(&store, everything)?;
         romacs_vm::host::event_line("romacs-world", &serde_json::json!({"event": "reset", "store": store, "everything": everything, "removed": removed}));
         return Ok(None);
     }
@@ -995,9 +987,10 @@ fn run() -> Result<Option<exit::Exit>, String> {
     // first launch and first batch session restore.
     if world_build {
         if !(live && launch == startup::Launch::Loadup) { return Err("--world-build needs a live --loadup launch".into()); }
-        if romacs_vm::world::store::disabled() { return Err("--world-build with ROMACS_WORLD=off".into()); }
+        if world::store_disabled() { return Err("--world-build with ROMACS_WORLD=off".into()); }
         let store = world_store.or_else(|| world::default_store(|name| std::env::var_os(name))).ok_or("no world store")?;
         world::prepare(&world::open(store.clone())?)?;
+        #[cfg(unix)]
         batch::prepare_beside(store);
         return Ok(None);
     }
@@ -1008,18 +1001,18 @@ fn run() -> Result<Option<exit::Exit>, String> {
     // brings up the window and the GPU.
     let named_store = world_store.clone();
     let from_installed = named_store.is_none();
-    let world_store = match (live && launch == startup::Launch::Loadup, romacs_vm::world::store::disabled()) {
+    let world_store = match (live && launch == startup::Launch::Loadup, world::store_disabled()) {
         (true, false) => world_store.or_else(|| world::default_store(|name| std::env::var_os(name))),
         (true, true) => {
-            romacs_vm::host::event_line("romacs-world", &serde_json::json!({"mode": "source", "reason": "ROMACS_WORLD=off"}));
+            romacs_vm::host::event_line("romacs-world", &serde_json::json!({"mode": "source", "reason": world::SOURCE_REASON}));
             None
         }
         (false, _) => None,
     };
-    if let Some(store) = world_store.as_ref().filter(|_| romacs_vm::world::store::building()) {
+    if let Some(store) = world_store.as_ref().filter(|_| world::store_building()) {
         world::build_here(&world::open(store.clone())?)?;
     }
-    if live && launch == startup::Launch::Loadup && !romacs_vm::world::store::building() {
+    if live && launch == startup::Launch::Loadup && !world::store_building() {
         batch::configure_compiled_lisp(named_store.as_deref(), true, None);
     }
     // The session from here: its every end says why.
@@ -1094,14 +1087,9 @@ fn run() -> Result<Option<exit::Exit>, String> {
             loading::step("world-build", loading::FIRST_START);
         })));
         // The world this launch booted from, which its worker isolates adopt.
-        let isolate_world = installed.as_ref().or(world.as_ref())
-            .map(|w| (w.store.clone(), w.key.iter().map(|b| format!("{b:02x}")).collect::<String>()));
+        let isolate_world = world::isolate_world(installed.as_ref().or(world.as_ref()));
         // Bounding the store waits for the first frame, on a thread of its own.
-        let prune = world.map(|current| move || { std::thread::spawn(move || {
-            if let Ok(deleted) = current.prune() && !deleted.is_empty() {
-                romacs_vm::host::event_line("romacs-world", &serde_json::json!({"event": "pruned", "worlds": deleted}));
-            }
-        }); });
+        let prune = world::pruner(world);
         startup::mark_phase(if restored.is_some() { "world-restored" } else { "world-none" });
         // What both loops share (prompt.rs), the launch screen with it: a
         // startup that fails keeps its screen (`hold_failed_startup`).
@@ -1580,7 +1568,7 @@ fn native_admission(event: InputEvent)
     // Each pressed key's ingress on CLOCK_MONOTONIC, for latency to a
     // point outside the editor (terminal_latency_live.py).
     if tracing() && matches!(event, InputEvent::Key { .. }) && let Some(at) = ingress {
-        crate::diagnostic_line(&json!({"diagnostic":"key-ingress","monotonic_ns":latency::monotonic_ns(at.into_instant())}));
+        crate::diagnostic_line(&json!({"diagnostic":"key-ingress","monotonic_ns":latency::monotonic_json(at.into_instant())}));
     }
     (event, delivery, ingress)
 }
@@ -1725,9 +1713,7 @@ fn evaluate(
     install_display_host(&mut vm, display, sender, images.clone(), waker.clone())?;
     if live {
         sender.on_render(waker.clone()); vm.set_background_wake(waker.clone()); vm.set_echo_area_host(true);
-        romacs_vm::host::catch_termination_signals(waker.clone()).map_err(|e| e.to_string())?;
-        vm.set_browser_host(Some(Box::new(browser_service::Service::new(waker.clone()).with_frames(sender.clone()))));
-        vm.set_terminal_host(Some(Box::new(terminal::service::Service::with_wake(waker))))?;
+        services::attach_hosts(&mut vm, sender, waker)?;
     }
     if let Some(floor) = floor {
         vm.set_collection_floor(floor);

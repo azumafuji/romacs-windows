@@ -8,6 +8,7 @@
 //! the Lisp prelude alone; `--compiled-store DIR` loads compiled Lisp from
 //! the store its spawner loads from. It then serves the spawner on
 //! descriptor FD until the spawner's bye, its death, or SIGTERM.
+#![cfg(unix)] // Over a descriptor and exec: not on Windows yet (services.rs).
 use romacs_vm::Vm;
 use std::path::PathBuf;
 

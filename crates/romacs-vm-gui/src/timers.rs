@@ -615,12 +615,12 @@ mod tests {
 
     /// A keyboard whose one key arrives at AT; its waits watch the process
     /// descriptors meanwhile, as the GUI's prompt host does.
-    struct KeyAfter(std::time::Instant, Vec<(std::os::fd::RawFd, i16)>);
+    struct KeyAfter(std::time::Instant, Vec<(romacs_core::turn::WaitSource, i16)>);
 
     impl romacs_vm::HostInput for KeyAfter {
         fn input_pending(&mut self) -> bool { std::time::Instant::now() >= self.0 }
         fn redisplay(&mut self, _: romacs_vm::HostFrame) -> Result<Vec<romacs_vm::WindowEnd>, String> { Ok(vec![]) }
-        fn watch_processes(&mut self, fds: &[(std::os::fd::RawFd, i16)]) { self.1 = fds.to_vec(); }
+        fn watch_processes(&mut self, fds: &[(romacs_core::turn::WaitSource, i16)]) { self.1 = fds.to_vec(); }
         fn next_event(&mut self, timeout: Option<Duration>) -> Result<romacs_vm::HostEvent, String> {
             let left = self.0.saturating_duration_since(std::time::Instant::now());
             if left.is_zero() { return Ok(romacs_vm::HostEvent::Key(romacs_vm::CommandEvent::Character('a' as i64))); }
@@ -636,12 +636,12 @@ mod tests {
 
     /// A keyboard nobody types on whose waits watch the process
     /// descriptors, as the GUI's prompt host does.
-    struct Waiting(Vec<(std::os::fd::RawFd, i16)>);
+    struct Waiting(Vec<(romacs_core::turn::WaitSource, i16)>);
 
     impl romacs_vm::HostInput for Waiting {
         fn input_pending(&mut self) -> bool { false }
         fn redisplay(&mut self, _: romacs_vm::HostFrame) -> Result<Vec<romacs_vm::WindowEnd>, String> { Ok(vec![]) }
-        fn watch_processes(&mut self, fds: &[(std::os::fd::RawFd, i16)]) { self.0 = fds.to_vec(); }
+        fn watch_processes(&mut self, fds: &[(romacs_core::turn::WaitSource, i16)]) { self.0 = fds.to_vec(); }
         fn next_event(&mut self, timeout: Option<Duration>) -> Result<romacs_vm::HostEvent, String> {
             let (_keys, input) = crossbeam_channel::bounded::<InputEvent>(1);
             let (_terminals, terminal) = crossbeam_channel::bounded::<()>(1);

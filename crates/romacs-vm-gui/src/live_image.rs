@@ -11,7 +11,7 @@ use crossbeam_channel::{Receiver, TryRecvError};
 use romacs_display_runtime::thread_comm::InputEvent;
 use romacs_vm::Vm;
 use romacs_vm::world::save::Stepped;
-use std::os::fd::RawFd;
+use romacs_core::turn::WaitSource;
 use std::time::{Duration, Instant};
 
 /// A step's budget: it ends at the first look at the clock past it, which
@@ -26,7 +26,7 @@ const QUIET: Duration = Duration::from_millis(500);
 /// live image's pass begun at a quiet moment and stepped until it is
 /// copied or something wakes the loop.
 pub fn wait(vm: &mut Vm, input: &Receiver<InputEvent>, native: &Receiver<()>,
-            timeout: Option<Duration>, processes: &[(RawFd, i16)]) -> Wake {
+            timeout: Option<Duration>, processes: &[(WaitSource, i16)]) -> Wake {
     let copying = vm.live_image_copying();
     let due = !copying && vm.live_image_due().is_some_and(|left| left.is_zero());
     if !(copying || due) || timeout.is_some_and(|timeout| timeout < QUIET) {
@@ -78,7 +78,7 @@ fn begin(vm: &mut Vm) -> bool {
 
 /// What wakes the loop now, without waiting: input first, then a native
 /// wake, a process, or the wait's time when DUE.
-fn ready(input: &Receiver<InputEvent>, native: &Receiver<()>, processes: &[(RawFd, i16)], due: bool) -> Option<Wake> {
+fn ready(input: &Receiver<InputEvent>, native: &Receiver<()>, processes: &[(WaitSource, i16)], due: bool) -> Option<Wake> {
     match input.try_recv() {
         Ok(event) => return Some(Wake::Input(event)),
         Err(TryRecvError::Disconnected) => return Some(Wake::Closed),

@@ -140,9 +140,22 @@ fn merge(record: &mut Value, fields: Value) {
 /// AT on CLOCK_MONOTONIC, in nanoseconds: the clock a process outside the
 /// editor stamps with, so a key's ingress can be matched with, say, its
 /// byte's arrival at a terminal's pty (`key-ingress' records).
+#[cfg(unix)]
 pub fn monotonic_ns(at: Instant) -> u128 {
     let now = rustix::time::clock_gettime(rustix::time::ClockId::Monotonic);
     (now.tv_sec as u128 * 1_000_000_000 + now.tv_nsec as u128).saturating_sub(at.elapsed().as_nanos())
+}
+
+/// [`monotonic_ns`] of AT as a `key-ingress` record writes it: null on
+/// Windows, which has no clock another process stamps with that it matches.
+pub fn monotonic_json(at: Instant) -> Value {
+    std::cfg_select! {
+        unix => json!(monotonic_ns(at)),
+        _ => {
+            let _ = at;
+            Value::Null
+        }
+    }
 }
 
 #[cfg(test)]

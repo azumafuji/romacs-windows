@@ -65,7 +65,7 @@ pub fn wait(
     input: &Receiver<InputEvent>,
     native: &Receiver<()>,
     timeout: Option<Duration>,
-    processes: &[(std::os::fd::RawFd, i16)],
+    processes: &[(romacs_core::turn::WaitSource, i16)],
 ) -> Wake {
     let deadline = timeout.map_or_else(crossbeam_channel::never, crossbeam_channel::after);
     let (signal, process) = bounded(1);
