@@ -36,6 +36,9 @@
 (defun resp-eval-mode-p ()
   (string-prefix-p "journey-eval" resp-mode))
 
+(defun resp-image-mode-p ()
+  (string-prefix-p "journey-image" resp-mode))
+
 (defun resp-bool (value)
   (if value "t" "nil"))
 
@@ -136,7 +139,10 @@
           (when (and (not (consp (aref job 6))) (not (isolate-future-done-p job)))
             (setq resp-worker-job (isolate-on-done job #'resp-worker-done)))))))
   (if (or resp-worker-job (not (resp-eval-mode-p)) resp-a-finished)
-      (resp-step 'journey-timer (cons "in_file" (resp-bool (eq (window-buffer) resp-journey-buf))))
+      (resp-step 'journey-timer (cons "in_file" (resp-bool (eq (window-buffer) resp-journey-buf)))
+                 ;; A's image query is a parked turn, not a block in place.
+                 (cons "parked" (resp-bool (or (not (resp-image-mode-p))
+                                               (rassq 'poll (romacs-turn-waits))))))
     (run-at-time 0.02 nil #'resp-journey-timer)))
 
 (defun resp-journey-after-save ()
@@ -345,6 +351,15 @@
     (let ((deadline (+ (float-time) 12.0)))
       (while (and (not (eq resp-stage 'journey-returned)) (< (float-time) deadline))
         (sleep-for 0.2)))
+    (eq resp-stage 'journey-returned))
+   ((resp-image-mode-p)
+    ;; The decode of a fresh raster spec is held by ROMACS_TEST_IMAGE_HOLD.
+    (resp-step 'a-ready)
+    (let ((size (image-size `(image :type png
+                                    :file ,(expand-file-name "crates/romacs-vm-gui/harness/fixtures/images/plain.png"
+                                                             (getenv "ROMACS_RUNTIME_ROOT")))
+                            t)))
+      (resp-write-whole "image-size" (resp-kv `(("seq" . ,(resp-next-seq)) ("size" . ,(prin1-to-string size))))))
     (eq resp-stage 'journey-returned))
    ((equal resp-mode "ffap-order")
     (resp-ffap progress))

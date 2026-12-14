@@ -362,7 +362,7 @@ impl PoolMemory {
 #[derive(Default)]
 pub(crate) struct Isolates {
     /// The current waiters own this wake (isolate/wait.rs).
-    awaiting: std::sync::Weak<OwnedFd>,
+    awaiting: crate::owner_turn::Waiters,
     workers: HashMap<u64, Worker>,
     /// In a spawner, from its first use (`isolate_pool_memory').
     pool_memory: Option<std::sync::Arc<PoolMemory>>,

@@ -3,6 +3,7 @@
 //! loading through the display host, and the primitives' bodies
 //! (`prims/graphics.rs').
 use super::*;
+mod wait;
 use crate::graphics::{Dependency, ImageEntry, ImageFacts, ImageKey, ImageQuery, ImageSource, KeyValue};
 use romacs_display_protocol::{
     AxisSize, ImageColorContext, ImageEmbeddedMetadata, ImageFrameIndex, ImageHeuristicMask, ImageMaskPolicy,

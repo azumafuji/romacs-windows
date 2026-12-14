@@ -132,8 +132,9 @@ pub(crate) enum Dependency {
 #[derive(Default)]
 pub(crate) struct ImageCache {
     entries: HashMap<ImageKey, ImageEntry>,
-    /// The key of each pending entry, by its host id.
-    pending: HashMap<u64, ImageKey>,
+    /// The key and waiters of each pending entry. Settling or flushing
+    /// the entry drops its waiters, waking just those queries.
+    pending: HashMap<u64, (ImageKey, crate::owner_turn::Waiters)>,
     /// The last lookup environment, under what it was computed from.
     env: Option<([u64; 8], crate::prim::ImageEnv)>,
     /// The next id for `lookup-image' (GNU's cache slot index).
@@ -162,13 +163,17 @@ impl ImageCache {
             self.next_id += 1;
             self.next_id
         });
-        if entry.facts.pending { self.pending.insert(entry.facts.id, key.clone()); }
+        if entry.facts.pending { self.pending.insert(entry.facts.id, (key.clone(), crate::owner_turn::Waiters::default())); }
         self.entries.insert(key, entry);
         id
     }
     /// The key of the pending entry whose host id is ID; it is no longer pending.
     pub(crate) fn settle(&mut self, id: u64) -> Option<ImageKey> {
-        self.pending.remove(&id)
+        self.pending.remove(&id).map(|(key, _)| key)
+    }
+    pub(crate) fn wait_for(&mut self, id: u64, wait: crate::quit::WaitRecord) -> crate::Result<crate::quit::WaitRecord> {
+        let (_, waiters) = self.pending.get_mut(&id).ok_or("Image no longer pending")?;
+        waiters.listen(wait)
     }
     pub(crate) fn id(&self, key: &ImageKey) -> Option<u64> {
         self.ids.get(key).copied()
@@ -185,7 +190,7 @@ impl ImageCache {
         if self.entries.len() < held { self.removals += 1; }
         let entries = &self.entries;
         self.ids.retain(|key, _| entries.contains_key(key));
-        self.pending.retain(|_, key| entries.contains_key(key));
+        self.pending.retain(|_, (key, _)| entries.contains_key(key));
         released
     }
     /// How often an image left the cache.

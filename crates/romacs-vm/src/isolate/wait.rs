@@ -5,28 +5,15 @@
 //! drops it, and later waits start with a fresh, unsignalled descriptor.
 use crate::{Result, Vm};
 use std::os::fd::{AsRawFd, RawFd};
-use std::sync::Arc;
 
 impl Vm {
     pub(crate) fn isolate_await_wait(&mut self, timeout: Option<std::time::Duration>) -> Result<crate::quit::WaitRecord> {
-        let wake = if let Some(wake) = self.isolates.awaiting.upgrade() {
-            wake
-        } else {
-            let wake = Arc::new(crate::host::eventfd().map_err(|e| e.to_string())?);
-            self.isolates.awaiting = Arc::downgrade(&wake);
-            wake
-        };
-        let mut fds = self.isolate_fds();
-        fds.push((wake.as_raw_fd(), libc::POLLIN));
-        let mut wait = crate::quit::WaitRecord::input(fds, timeout).at("isolate");
-        wait.wake = Some(wake);
-        Ok(wait)
+        let wait = crate::quit::WaitRecord::input(self.isolate_fds(), timeout).at("isolate");
+        self.isolates.awaiting.listen(wait)
     }
 
     pub(crate) fn isolate_wake_waits(&mut self) {
-        let Some(wake) = std::mem::take(&mut self.isolates.awaiting).upgrade() else { return };
-        // HOST(escape, internal): one write to a fresh nonblocking eventfd
-        while rustix::io::write(&*wake, &1u64.to_ne_bytes()) == Err(rustix::io::Errno::INTR) {}
+        self.isolates.awaiting.signal();
     }
 
     /// The descriptors a wait on the isolates needs: every peer's socket

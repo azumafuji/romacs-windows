@@ -3,6 +3,7 @@
 //! facts, and a C-g quits that wait; a decode that fails after its header
 //! lays the windows out again at GNU's placeholder and logs the loader's
 //! message to *Messages*.
+use romacs_core::{Step, TurnId, Woke};
 use romacs_vm::Vm;
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -149,4 +150,121 @@ fn c_g_quits_a_waiting_query() {
     assert_eq!(eval(&mut vm, "(let ((inhibit-quit t)) (list (image-size im-spec t) (prog1 quit-flag (setq quit-flag nil))))"),
                "((40 . 24) t)");
     assert_eq!(log.borrow().waited, 3);
+}
+
+// A host that parks turns (`Vm::set_host_parking`): a query's turn parks
+// while the decode is pending, other turns run, and it answers once the
+// host lands the decode (`Vm::land_images`).
+
+fn parking(wait: Wait) -> (Vm, Rc<RefCell<Log>>) {
+    let (mut vm, log) = session(wait);
+    vm.set_host_parking(true);
+    vm.enter_busy();
+    (vm, log)
+}
+
+fn sized(id: u64, width: u32, height: u32) -> romacs_vm::ImageFacts {
+    romacs_vm::ImageFacts { width, height, ..facts(id, false) }
+}
+
+/// A query waits for the host to settle or drop its pending entry.
+fn parked(step: &Step) -> &[(i32, i16)] {
+    let Step::Waiting(romacs_core::Wait::Poll { fds, deadline: None }) = step else { panic!("no decode wake: {step:?}") };
+    assert_eq!(fds.len(), 1);
+    fds
+}
+
+fn ready(step: &Step) -> bool {
+    romacs_vm::poll_now(parked(step)).unwrap()[0] & libc::POLLIN != 0
+}
+
+fn wake(vm: &mut Vm, id: u64) -> Step {
+    vm.resume_turn(TurnId(id), Woke::Polled(vec![])).unwrap()
+}
+
+/// Two turns ask for one pending image; another edits and collects
+/// meanwhile; neither answers from the header, and both from the decode
+/// the host landed, nothing decoded or waited for in place.
+#[test]
+fn queries_park_until_the_host_lands_the_decode() {
+    let (mut vm, log) = parking(Wait::Hang(0));
+    assert_eq!(shown(&mut vm), (40, 24));
+    let one = vm.run_turn(TurnId(1), "(setq t-a (image-size im-spec t))").unwrap();
+    let two = vm.run_turn(TurnId(2), "(setq t-b (list (image-mask-p im-spec) (image-size im-spec t)))").unwrap();
+    assert_eq!(parked(&one), parked(&two));
+    assert!(!ready(&one));
+    let peer = vm.run_turn(TurnId(3), r#"(progn (garbage-collect) (with-current-buffer (get-buffer-create "peer") (insert "typed")))"#);
+    assert_eq!(peer.unwrap(), Step::Done);
+    let again = wake(&mut vm, 1);
+    assert_eq!(parked(&again), parked(&two));
+    log.borrow_mut().finished.push((1, Ok(sized(1, 50, 30))));
+    assert!(vm.land_images().unwrap());
+    eval(&mut vm, "(garbage-collect)");
+    assert!(ready(&two));
+    assert_eq!(wake(&mut vm, 2), Step::Done);
+    assert!(ready(&again), "one query cannot consume the other’s wake");
+    assert_eq!(wake(&mut vm, 1), Step::Done);
+    assert_eq!(eval(&mut vm, "(list t-a t-b)"), "((50 . 30) (nil (50 . 30)))");
+    let log = log.borrow();
+    assert_eq!((log.begun, log.waited, log.decoded), (1, 0, 0));
+}
+
+/// A decode that fails after its header answers GNU's placeholder, its
+/// message logged once, and the image is not decoded again.
+#[test]
+fn a_parked_query_on_a_failed_decode_keeps_the_placeholder() {
+    let (mut vm, log) = parking(Wait::Hang(0));
+    parked(&vm.run_turn(TurnId(1), "(setq t-a (image-size im-spec t))").unwrap());
+    log.borrow_mut().finished.push((1, Err("corrupt after its header".into())));
+    assert!(vm.land_images().unwrap());
+    assert_eq!(wake(&mut vm, 1), Step::Done);
+    assert_eq!(eval(&mut vm, "t-a"), "(30 . 30)");
+    assert_eq!(eval(&mut vm, r#"(with-current-buffer "*Messages*" (goto-char (point-min)) (let ((n 0)) (while (search-forward "corrupt after its header" nil t) (setq n (1+ n))) n))"#), "1");
+    assert_eq!((log.borrow().waited, log.borrow().decoded), (0, 0));
+}
+
+/// C-g quits the wait alone: the decode lands for display afterwards.
+#[test]
+fn c_g_quits_a_parked_query_and_the_image_still_lands() {
+    let (mut vm, log) = parking(Wait::Hang(0));
+    parked(&vm.run_turn(TurnId(1), "(setq t-a (condition-case nil (image-size im-spec t) (quit 'quitted)))").unwrap());
+    assert_eq!(vm.resume_turn(TurnId(1), Woke::Quit).unwrap(), Step::Done);
+    assert_eq!(eval(&mut vm, "(list t-a quit-flag)"), "(quitted nil)");
+    log.borrow_mut().finished.push((1, Ok(sized(1, 50, 30))));
+    assert!(vm.land_images().unwrap());
+    assert_eq!(shown(&mut vm), (50, 30));
+    assert_eq!(eval(&mut vm, "(image-size im-spec t)"), "(50 . 30)");
+    assert_eq!(log.borrow().waited, 0);
+}
+
+/// A flush during the wait, or Lisp changing the spec, loads the image
+/// the wake asks for anew; the answer is the image's as of the wake.
+#[test]
+fn a_wait_loads_again_after_a_flush_or_a_changed_spec() {
+    let (mut vm, log) = parking(Wait::Hang(0));
+    eval(&mut vm, r#"(setq im-spec (list 'image :type 'png :data "header"))"#);
+    let one = vm.run_turn(TurnId(1), "(setq t-a (image-size im-spec t))").unwrap();
+    assert!(!ready(&one));
+    eval(&mut vm, "(clear-image-cache t)");
+    assert!(ready(&one));
+    let again = wake(&mut vm, 1);
+    assert!(!ready(&again));
+    assert_eq!(log.borrow().begun, 2);
+    eval(&mut vm, r#"(plist-put (cdr im-spec) :data "other")"#);
+    parked(&wake(&mut vm, 1));
+    assert_eq!(log.borrow().begun, 3);
+    log.borrow_mut().finished.extend([(2, Ok(sized(2, 50, 30))), (3, Ok(sized(3, 60, 36)))]);
+    assert!(vm.land_images().unwrap());
+    assert_eq!(wake(&mut vm, 1), Step::Done);
+    assert_eq!(eval(&mut vm, "t-a"), "(60 . 36)");
+}
+
+/// A host that does not park turns waits in place, as before.
+#[test]
+fn without_host_parking_a_turn_waits_in_place() {
+    let (mut vm, log) = session(Wait::Finish);
+    vm.enter_busy();
+    assert_eq!(vm.run_turn(TurnId(1), "(setq t-a (image-size im-spec t))").unwrap(), Step::Done);
+    assert_eq!(eval(&mut vm, "t-a"), "(40 . 24)");
+    assert_eq!(log.borrow().waited, 1);
 }

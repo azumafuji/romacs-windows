@@ -1,8 +1,43 @@
 //! The turns a host parks at their waits (`park.rs`): each one's state taken
 //! out of the VM, kept by its id until the host resumes it.
-use std::os::fd::RawFd;
+use std::os::fd::{AsRawFd, OwnedFd, RawFd};
+use std::sync::{Arc, Weak};
 use crate::{Value, Vm, binding_exchange::ParkedBindings, command_loop::{CommandVariables, Store, stream::CommandKeys}, known::Known, loader::LoadActive,
     macro_record::MacroActive, mutator::{Mutator, MutatorRest}, quit::WaitRecord};
+
+/// A readiness change wakes all turns that were waiting for it. Each
+/// waiter owns the same descriptor until resumed. None drains it, so
+/// a turn cannot consume a peer's wake. Later waiters get a fresh one.
+#[derive(Default)]
+pub(crate) struct Waiters(Weak<OwnedFd>);
+
+impl Waiters {
+    pub(crate) fn listen(&mut self, mut wait: WaitRecord) -> crate::Result<WaitRecord> {
+        let wake = if let Some(fd) = self.0.upgrade() {
+            fd
+        } else {
+            let fd = Arc::new(crate::host::eventfd().map_err(|error| error.to_string())?);
+            self.0 = Arc::downgrade(&fd);
+            fd
+        };
+        wait.fds.push((wake.as_raw_fd(), libc::POLLIN));
+        wait.wake = Some(wake);
+        Ok(wait)
+    }
+
+    pub(crate) fn signal(&mut self) {
+        let Some(wake) = std::mem::take(&mut self.0).upgrade() else { return };
+        // HOST(escape, internal): one write to a fresh nonblocking eventfd
+        while rustix::io::write(&*wake, &1u64.to_ne_bytes()) == Err(rustix::io::Errno::INTR) {}
+    }
+}
+
+impl Drop for Waiters {
+    fn drop(&mut self) {
+        // Removing the resource (including a cache flush) also ends its wait.
+        self.signal();
+    }
+}
 
 #[derive(Default)]
 pub(super) struct Turns {

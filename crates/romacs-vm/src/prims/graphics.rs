@@ -1,8 +1,8 @@
 //! GNU image.c's primitives over the image cache (graphics.rs,
 //! prim/leaf/graphics.rs).
 use super::*;
-use crate::graphics::Dependency;
-use crate::prim::leaf::graphics::IMAGE_TYPES;
+use crate::graphics::{Dependency, ImageEntry};
+use crate::prim::leaf::graphics::{IMAGE_TYPES, ImageEnv, Spec};
 
 fn invalid() -> Fault { Fault::Error("Invalid image specification".into()) }
 
@@ -31,11 +31,44 @@ fn logged(cx: &mut Leaf<'_>, result: Value, error: Option<String>) -> Next {
 
 fn returned(_: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next { Ok(Step::Done(saved[0])) }
 
-defsubr! { name = "image-size", gnu = "image.c:1673", effect = Global,
-fn image_size(cx, spec: Value; optional pixels: Value, frame: Value) -> Step {
-    let parsed = cx.image_spec(spec)?.ok_or_else(invalid)?;
+/// The Lisp queries that answer from an image's final facts, waiting for
+/// its decode (`prim/leaf/graphics/wait.rs`).
+#[derive(Clone, Copy)]
+enum Query { Size, Mask, Metadata, Id }
+
+const QUERIES: [Query; 4] = [Query::Size, Query::Mask, Query::Metadata, Query::Id];
+
+/// QUERY of SPEC on FRAME, EXTRA its own argument: answered once the
+/// image's facts are final, at once or in a round after its turn parked
+/// (WOKEN). A spec no longer valid when it wakes is GNU's answer for one.
+fn query_round(cx: &mut Leaf<'_>, query: Query, [spec, frame, extra]: [Value; 3], woken: bool) -> Next {
+    let Some(parsed) = cx.image_spec(spec)? else {
+        return if matches!(query, Query::Metadata) { Ok(Step::Done(Value::NIL)) } else { Err(invalid()) };
+    };
     let env = cx.image_env(frame)?;
-    let (_, entry, error) = cx.image_lookup(&parsed, &env)?;
+    let (key, entry, error) = cx.image_query_entry(&parsed, &env, woken)?;
+    if entry.facts.pending {
+        let tag = Value::integer(query as i64).map_err(Fault::Error)?;
+        return cx.image_park(entry.facts.id, query_woke, &[tag, spec, frame, extra]);
+    }
+    let value = match query {
+        Query::Size => image_size_of(cx, &entry, &env, extra),
+        Query::Mask => if entry.facts.mask { Value::TRUE } else { Value::NIL },
+        Query::Metadata => image_metadata_of(cx, &parsed, &entry),
+        Query::Id => Value::integer(cx.image_cache_id(&key) as i64).unwrap(),
+    };
+    logged(cx, value, error)
+}
+
+/// A parked query's wake: its quit looked at, then the next round.
+fn query_woke(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
+    cx.image_wait_look()?;
+    let query = saved[0].integer_value().and_then(|n| usize::try_from(n).ok()).and_then(|n| QUERIES.get(n).copied())
+        .ok_or_else(|| Fault::Error("Lost image query".into()))?;
+    query_round(cx, query, [saved[1], saved[2], saved[3]], true)
+}
+
+fn image_size_of(cx: &mut Leaf<'_>, entry: &ImageEntry, env: &ImageEnv, pixels: Value) -> Value {
     let width = entry.facts.width + 2 * entry.margins.0;
     let height = entry.facts.height + 2 * entry.margins.1;
     let (w, h) = if pixels == Value::NIL {
@@ -43,8 +76,12 @@ fn image_size(cx, spec: Value; optional pixels: Value, frame: Value) -> Step {
     } else {
         (Value::integer(i64::from(width)).unwrap(), Value::integer(i64::from(height)).unwrap())
     };
-    let size = cx.cons(w, h);
-    logged(cx, size, error)
+    cx.cons(w, h)
+}
+
+defsubr! { name = "image-size", gnu = "image.c:1673", effect = Global,
+fn image_size(cx, spec: Value; optional pixels: Value, frame: Value) -> Step {
+    query_round(cx, Query::Size, [spec, frame, pixels], false)
 }}
 
 // The size in pixels `image-size' reports at scale 1 for the image in FILE
@@ -67,17 +104,15 @@ fn romacs_device_scale(cx; optional frame: Value) {
 
 defsubr! { name = "image-mask-p", gnu = "image.c:1710", effect = Global,
 fn image_mask_p(cx, spec: Value; optional frame: Value) -> Step {
-    let parsed = cx.image_spec(spec)?.ok_or_else(invalid)?;
-    let env = cx.image_env(frame)?;
-    let (_, entry, error) = cx.image_lookup(&parsed, &env)?;
-    logged(cx, if entry.facts.mask { Value::TRUE } else { Value::NIL }, error)
+    query_round(cx, Query::Mask, [spec, frame, Value::NIL], false)
 }}
 
 defsubr! { name = "image-metadata", gnu = "image.c:1733", effect = Global,
 fn image_metadata(cx, spec: Value; optional frame: Value) -> Step {
-    let Some(parsed) = cx.image_spec(spec)? else { return Ok(Step::Done(Value::NIL)) };
-    let env = cx.image_env(frame)?;
-    let (_, entry, error) = cx.image_lookup(&parsed, &env)?;
+    query_round(cx, Query::Metadata, [spec, frame, Value::NIL], false)
+}}
+
+fn image_metadata_of(cx: &mut Leaf<'_>, parsed: &Spec, entry: &ImageEntry) -> Value {
     let metadata = &entry.facts.metadata;
     // GNU's `img->lisp_data': a GIF's `(count N delay D extension-data E)',
     // a WebP's `(delay D count N)'.
@@ -99,8 +134,8 @@ fn image_metadata(cx, spec: Value; optional frame: Value) -> Step {
             list = cx.cons(key, list);
         }
     }
-    logged(cx, list, error)
-}}
+    list
+}
 
 defsubr! { name = "image-flush", gnu = "image.c:2571", effect = Global,
 fn image_flush(cx, spec: Value; optional frame: Value) {
@@ -151,11 +186,7 @@ fn image_transforms_p(cx; optional frame: Value) {
 defsubr! { name = "lookup-image", gnu = "image.c:13315", effect = Global,
 fn lookup_image(cx, spec: Value) -> Step {
     // GNU defines it only in GLYPH_DEBUG builds: the image's cache id.
-    let parsed = cx.image_spec(spec)?.ok_or_else(invalid)?;
-    let env = cx.image_env(Value::NIL)?;
-    let (key, _, error) = cx.image_lookup(&parsed, &env)?;
-    let id = Value::integer(cx.image_cache_id(&key) as i64).unwrap();
-    logged(cx, id, error)
+    query_round(cx, Query::Id, [spec, Value::NIL, Value::NIL], false)
 }}
 
 defsubr! { name = "lookup-image-map", gnu = "xdisp.c:36552", effect = Reads,

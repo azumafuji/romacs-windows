@@ -184,14 +184,48 @@ struct Worker {
     results: std::sync::mpsc::Receiver<(u64, Decoded)>,
 }
 
+/// What `finish_decode` and `finished_decodes` give an image the decode
+/// worker left pending when it stopped.
+const WORKER_STOPPED: &str = "the decode worker stopped";
+
+/// The worker's end of its results: it sets LANDED and wakes WAKE after
+/// each result it sends, and once more when it ends, a panicking decode
+/// included, after closing the channel, so the GUI then finds it closed.
+struct Outbox {
+    results: Option<std::sync::mpsc::Sender<(u64, Decoded)>>,
+    landed: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    wake: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
+}
+
+impl Outbox {
+    /// Sends image ID's RESULT: false when nobody takes results any more.
+    fn send(&self, id: u64, result: Decoded) -> bool {
+        let sent = self.results.as_ref().is_some_and(|results| results.send((id, result)).is_ok());
+        if sent { self.notify(); }
+        sent
+    }
+    fn notify(&self) {
+        self.landed.store(true, std::sync::atomic::Ordering::SeqCst);
+        if let Some(wake) = &self.wake { wake(); }
+    }
+}
+
+impl Drop for Outbox {
+    fn drop(&mut self) {
+        self.results = None;
+        self.notify();
+    }
+}
+
 impl Worker {
     /// A thread decoding with DECODER, setting LANDED and waking WAKE
-    /// after each result.
+    /// after each result and when it ends (`Outbox`).
     fn spawn(decoder: std::sync::Arc<romacs_imaging::decode::SemanticImageDecoder>,
              wake: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
              landed: std::sync::Arc<std::sync::atomic::AtomicBool>) -> Option<Worker> {
         let (jobs, inbox) = std::sync::mpsc::channel::<Job>();
-        let (outbox, results) = std::sync::mpsc::channel();
+        let (results, receiver) = std::sync::mpsc::channel();
+        let outbox = Outbox { results: Some(results), landed, wake };
         std::thread::Builder::new().name("image-decode".into()).spawn(move || {
             // ROMACS_TEST_IMAGE_HOLD: while that file exists no decode starts
             // (tests observe the pending state).
@@ -200,12 +234,10 @@ impl Worker {
                 while hold.as_ref().is_some_and(|p| p.exists()) { std::thread::sleep(std::time::Duration::from_millis(10)); }
                 let result = decoder.decode_pixels(request).map_err(|diagnostic| diagnostic.message());
                 drop(reservation);
-                if outbox.send((id, result)).is_err() { break; }
-                landed.store(true, std::sync::atomic::Ordering::SeqCst);
-                if let Some(wake) = &wake { wake(); }
+                if !outbox.send(id, result) { break; }
             }
         }).ok()?;
-        Some(Worker { jobs, results })
+        Some(Worker { jobs, results: receiver })
     }
 }
 
@@ -247,6 +279,38 @@ impl Display {
             Ok(decoded) => Ok(self.decoded_facts(id, decoded, true)),
             Err(message) => { romacs_vm::DisplayHost::release_image(self, id); Err(message) }
         }
+    }
+    /// The worker's results sent so far, kept in `finished`; a worker
+    /// found stopped is dropped (`worker_stopped`).
+    fn take_sent(&mut self) {
+        let Some(worker) = &self.worker else { return };
+        loop {
+            match worker.results.try_recv() {
+                Ok((id, result)) => { self.finished.insert(id, result); }
+                Err(std::sync::mpsc::TryRecvError::Empty) => return,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => return self.worker_stopped(),
+            }
+        }
+    }
+    /// The worker has stopped, its channel found closed after the results
+    /// it sent: every image still pending on it fails through `finished`
+    /// (one released there is dropped), and the next decode starts a fresh
+    /// worker.
+    fn worker_stopped(&mut self) {
+        self.worker = None;
+        for &id in &self.pending { self.finished.entry(id).or_insert_with(|| Err(WORKER_STOPPED.into())); }
+    }
+    /// A closed inbox refused JOB. Preserve any results already sent,
+    /// settle requests lost with the thread and try this unsent job once.
+    fn retry_unsent(&mut self, job: Job) -> Result<(), String> {
+        self.take_sent();
+        if self.worker.is_some() { self.worker_stopped(); }
+        let id = job.0;
+        self.worker = Worker::spawn(self.images.clone(), self.wake.clone(), self.landed.clone());
+        if self.worker.as_ref().is_some_and(|worker| worker.jobs.send(job).is_ok()) { return Ok(()); }
+        self.worker = None;
+        romacs_vm::DisplayHost::release_image(self, id);
+        Err(WORKER_STOPPED.into())
     }
     /// The image id, the decode request and its source for QUERY, or the
     /// error GNU's loader gives for bytes plainly of another type.
@@ -488,7 +552,9 @@ impl romacs_vm::DisplayHost for Display {
             return Ok(self.decoded_facts(id, decoded, false));
         };
         let reservation = self.images.reserve_sequence(request.sequence);
-        worker.jobs.send((id, request, reservation)).map_err(|e| e.to_string())?;
+        if let Err(unsent) = worker.jobs.send((id, request, reservation)) {
+            self.retry_unsent(unsent.0)?;
+        }
         self.pending.insert(id);
         Ok(romacs_vm::ImageFacts { id, width, height, mask: false, metadata: romacs_display_protocol::ImageEmbeddedMetadata::EMPTY,
                                    background: None, pending: true })
@@ -500,7 +566,7 @@ impl romacs_vm::DisplayHost for Display {
             match worker.results.recv_timeout(std::time::Duration::from_millis(40)) {
                 Ok((done, result)) => { self.finished.insert(done, result); }
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => if quit() { return Err(romacs_vm::DECODE_QUIT.into()) },
-                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return Err("the decode worker stopped".into()),
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => self.worker_stopped(),
             }
         }
     }
@@ -510,7 +576,7 @@ impl romacs_vm::DisplayHost for Display {
         // another image (`finish_decode') took a result on the way.
         if !self.landed.swap(false, std::sync::atomic::Ordering::SeqCst) && self.finished.is_empty() { return vec![]; }
         romacs_display_protocol::call_count::count("decode.results");
-        if let Some(worker) = &self.worker { while let Ok((id, result)) = worker.results.try_recv() { self.finished.insert(id, result); } }
+        self.take_sent();
         let ids: Vec<u64> = self.finished.keys().copied().collect();
         let mut out = vec![];
         for id in ids {
@@ -858,6 +924,74 @@ mod tests {
         assert_eq!(decoder.cached_size_bytes(), 0);
     }
 
+
+    /// A decode worker that stops (a panicking decode) settles each image
+    /// it left pending once, as an error, whether `finished_decodes` or a
+    /// wait finds it gone; results it sent stay, released images stay
+    /// dropped, and the next decode starts a fresh worker.
+    #[test]
+    fn a_stopped_decode_worker_fails_its_pending_images_once() {
+        use romacs_display_protocol::{AxisSize, ImageColorContext, ImageFrameIndex, ImageMaskPolicy, ImageRealization,
+                                      ImageRotation, ImageSizeLimit, ImageSizeSpec};
+        use romacs_vm::DisplayHost;
+        let png = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("harness/fixtures/images/plain.png");
+        let query = || romacs_vm::ImageQuery {
+            kind: "png".into(), source: romacs_vm::ImageSource::File(png.clone()),
+            size: ImageSizeSpec::new(AxisSize::Native, AxisSize::Native), rotation: ImageRotation::None,
+            realization: ImageRealization::new(1.0, 1.0, 1.0), colors: ImageColorContext::default(),
+            mask: ImageMaskPolicy::Preserve, frame: ImageFrameIndex::new(0), limit: ImageSizeLimit::UNLIMITED,
+        };
+        for by_wait in [false, true] {
+            let woken = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let seen = woken.clone();
+            let mut display = Display::new().unwrap().with_wake(std::sync::Arc::new(move || { seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst); }));
+            // The worker's ends, held here: its jobs come to INBOX.
+            let (jobs, inbox) = std::sync::mpsc::channel();
+            let (results, receiver) = std::sync::mpsc::channel();
+            display.worker = Some(Worker { jobs, results: receiver });
+            let outbox = Outbox { results: Some(results), landed: display.landed.clone(), wake: display.wake.clone() };
+            let [ok, failed, sent_released, released, waited]: [u64; 5] = std::array::from_fn(|_| {
+                let facts = display.begin_decode(query()).unwrap();
+                assert!(facts.pending);
+                facts.id
+            });
+            // Sent before it stopped: a decode, a loader error, and one
+            // released after.
+            let (_, request, _) = inbox.recv().unwrap();
+            assert!(outbox.send(ok, Ok(display.images.decode_pixels(request).unwrap())));
+            assert!(outbox.send(failed, Err("bad".into())));
+            assert!(outbox.send(sent_released, Err("unseen".into())));
+            display.release_image(sent_released);
+            display.release_image(released);
+            drop(inbox);
+            let before = woken.load(std::sync::atomic::Ordering::SeqCst);
+            drop(outbox);
+            assert_eq!(woken.load(std::sync::atomic::Ordering::SeqCst), before + 1, "one wake for the stop");
+            if by_wait {
+                assert_eq!(display.finish_decode(waited, &|| false), Err(WORKER_STOPPED.into()));
+            }
+            let mut out: Vec<_> = display.finished_decodes().into_iter()
+                .map(|(id, result)| (id, result.map(|facts| (facts.width, facts.height, facts.pending)))).collect();
+            out.sort_by_key(|(id, _)| *id);
+            let mut expected = vec![(ok, Ok((40, 24, false))), (failed, Err("bad".to_owned()))];
+            if !by_wait { expected.push((waited, Err(WORKER_STOPPED.into()))); }
+            assert_eq!(out, expected, "by_wait {by_wait}");
+            assert!(display.worker.is_none() && display.pending.is_empty() && display.released.is_empty() && display.finished.is_empty());
+            assert!(display.finished_decodes().is_empty(), "settled once");
+            // The next image may also find the thread already gone
+            // before the GUI gets its final wake.
+            if by_wait {
+                let (jobs, inbox) = std::sync::mpsc::channel();
+                let (_, results) = std::sync::mpsc::channel();
+                display.worker = Some(Worker { jobs, results });
+                drop(inbox);
+            }
+            // A fresh worker decodes the next image.
+            let next = display.begin_decode(query()).unwrap();
+            assert!(next.pending);
+            assert_eq!(display.finish_decode(next.id, &|| false).map(|facts| (facts.width, facts.height)), Ok((40, 24)));
+        }
+    }
 
     /// `romacs-image-header-size' answers what `image-size' does in pixels
     /// for every fixture whose header gives its size, and nil for the rest,
