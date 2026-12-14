@@ -501,9 +501,9 @@ impl Leaf<'_> {
         let table = self.translation_table(table)?;
         let index = self.vm.buffer_index().map_err(Fault::Error)?;
         let buffer = self.vm.buffer_cell();
-        let span = char_offsets(lo, hi)?;
-        let range = self.prepare_translation(buffer, index, &span)?;
-        let chars = self.read_region_chars(index, range.start.0, range.end.0, span.len())?;
+        let offsets = char_offsets(lo, hi)?;
+        let range = self.prepare_translation(buffer, index, &offsets)?;
+        let chars = self.read_region_chars(index, range.start.0, range.end.0, offsets.len())?;
         let mut scan = Scan { at: 0, byte: range.start.0 };
         let mut buf_bytes = self.vm.text_at(index).map_err(Fault::Error)?.len_bytes();
         let mut total_changed = 0usize;
