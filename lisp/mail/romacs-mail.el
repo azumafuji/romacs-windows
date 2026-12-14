@@ -854,27 +854,18 @@ Connects and queues the request if the handshake has not finished yet."
       (romacs-mail--notify (format "%d new in %s" count folder)
                            nil 'mail-inbox 'romacs-working-running))))
 
-(defun romacs-mail--notify-error (params)
-  "Show the daemon's background failure in `error' event PARAMS as an error toast."
-  (romacs-mail--notify (format "Mail %s failed: %s"
-                               (or (gethash "op" params) "task")
-                               (or (gethash "message" params) "unknown error"))
-                       'error))
-
 (defun romacs-mail--handle-event (method params)
   "Dispatch daemon notification METHOD with PARAMS."
   (pcase method
     ("status"
      (setq romacs-mail--status params)
      (run-hook-with-args 'romacs-mail-status-functions params))
-    ("changed"
-     (run-hook-with-args 'romacs-mail-changed-functions params))
-    ("snippets"
-     (run-hook-with-args 'romacs-mail-snippets-functions params))
-    ("arrived"
-     (romacs-mail--notify-arrived params))
-    ("error"
-     (romacs-mail--notify-error params))))
+    ("changed" (run-hook-with-args 'romacs-mail-changed-functions params))
+    ("snippets" (run-hook-with-args 'romacs-mail-snippets-functions params))
+    ("arrived" (romacs-mail--notify-arrived params))
+    ("error" (romacs-mail--notify (format "Mail %s failed: %s" (gethash "op" params)
+                                          (gethash "message" params))
+                                  'error))))
 
 (defun romacs-mail--receive (conn msg)
   "Route parsed JSON hash table MSG received on CONN."
