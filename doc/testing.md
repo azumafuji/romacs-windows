@@ -43,11 +43,17 @@ Run `python3 tools/lib/test_modules.py targets PACKAGE` for the Cargo flags.
 
 `python3 tools/check-derived` runs `python3 tools/lib/smells.py check`.
 It counts each distinct compiler warning once across all workspace targets.
-Rustc and default Clippy warnings must be zero, even on the merge-base.
-Only lints in the pinned driver's `clippy::pedantic` group may have warnings,
-each up to its own merge-base count. The check reads `clippy-driver -W help`
-and requires the driver version to match `cargo clippy -V`. Use
+Rustc and default Clippy warnings must be zero. A pedantic lint can have at
+most its count at the merge-base. Once a lint reaches zero it stays there.
+The check reads `clippy-driver -W help` and requires the driver version to
+match `cargo clippy -V`. Use
 `python3 tools/lib/smells.py report` to see counts by lint and crate.
+
+To treat every warning as an error across all targets, run
+
+```sh
+cargo clippy --locked --offline --workspace --all-targets -- -W clippy::pedantic -D warnings
+```
 
 ## Lisp
 

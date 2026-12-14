@@ -51,8 +51,8 @@ of process over `AF_UNIX` sockets (`CONTRACT.md`).
 | One Lisp machine (`romacs_vm::Vm`) | `crates/romacs-vm/src/lib.rs` |
 | The reader | `crates/romacs-vm/src/reader/` |
 | The interpreter and its dispatch | [Driver](crates/romacs-vm/src/threaded.rs), [instructions, calls, continuations and unwinding](crates/romacs-vm/src/threaded/) |
-| Garbage collection | `crates/romacs-vm/src/gc.rs`, `gc_mark.rs`; rooting types in `crates/romacs-brand` |
-| Primitives (`defsubr!`) | `crates/romacs-vm/src/prims/`, one file per subject |
+| Garbage collection | [Collection phases](crates/romacs-vm/src/gc.rs), [native roots](crates/romacs-vm/src/gc/roots.rs), [tracing workers](crates/romacs-vm/src/gc_mark.rs), [heap tables](crates/romacs-vm/src/table/) |
+| Primitives | [Declarations by subject](crates/romacs-vm/src/prims/), [legacy names and arities](crates/romacs-vm/src/legacy_prim/registry.rs) |
 | Buffers, text and insertion | `crates/romacs-vm/src/buffer.rs`, `text.rs`, `insdel.rs` |
 | The buffer store: versioned text, markers, properties, overlays, undo, transactions; owns each VM buffer's text, properties and marker positions | `crates/romacs-store` (no evaluator) |
 | The editor core: turn, wait and buffer-claim types and pure editor modules | `crates/romacs-core` (no evaluator) |
@@ -139,9 +139,10 @@ not.
   `make check` (Lisp). [Test commands](doc/testing.md) and [contributor rules](AGENTS.md).
 - **Unsafe:** a `// SAFETY:` comment on every site; a new site declares
   itself with `UNSAFE(reason)`.
-- **Smells:** each total held to the merge-base's by `tools/lib/smells.py`;
-  a new instance is declared where it occurs. The top level holds only what
-  the Top level section names.
+- [Source checks](tools/lib/smells.py) reject compiler and default Clippy
+  warnings. [Pedantic lints](doc/testing.md#rust) can only decrease or stay
+  level, each measured against the merge-base. Declare deliberate exceptions
+  where they occur.
 - **GNU:** a source of behaviour, not of architecture.
 - **Other languages:** the machine stays Rust and Emacs Lisp, one build with
   no foreign runtime. Another ecosystem (Pandoc, Python, the BEAM) comes in
