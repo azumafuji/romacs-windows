@@ -275,21 +275,18 @@ impl Reader<'_, '_, '_, '_, '_> {
     #[inline]
     pub(super) fn peek(&mut self) -> Option<u32> {
         if matches!(self.lookahead, Lookahead::Empty) && self.error.is_none() {
-            self.lookahead = match self.input.take_held() {
-                Some(c) => Lookahead::Character(c),
-                None => self.peek_slow(),
-            };
+            self.lookahead = self.read_ahead();
         }
         match self.lookahead {
             Lookahead::Character(c) => Some(c),
             _ => None,
         }
     }
-    /// `peek` when nothing is held: the lookahead from `get_slow`, or the end
-    /// or error it meets.
+
+    /// Keep a stream error until the reader consumes it or finishes the form.
     #[inline(never)]
-    fn peek_slow(&mut self) -> Lookahead {
-        match self.get_slow() {
+    fn read_ahead(&mut self) -> Lookahead {
+        match self.get() {
             Ok(Some(c)) => Lookahead::Character(c),
             Ok(None) => Lookahead::End,
             Err(e) => {
@@ -302,8 +299,7 @@ impl Reader<'_, '_, '_, '_, '_> {
     #[inline]
     pub(super) fn next(&mut self) -> Result<u32> {
         let Some(c) = self.peek() else {
-            self.lookahead.clear_end();
-            return Err(self.error.clone().unwrap_or_else(|| "end-of-file reading Lisp".into()));
+            return Err(self.missing_character());
         };
         self.lookahead = Lookahead::Empty;
         self.at += match self.input {
@@ -312,6 +308,13 @@ impl Reader<'_, '_, '_, '_, '_> {
         };
         Ok(c)
     }
+
+    #[cold]
+    fn missing_character(&mut self) -> String {
+        self.lookahead.clear_end();
+        self.error.clone().unwrap_or_else(|| "end-of-file reading Lisp".into())
+    }
+
     pub(super) fn unread_lookahead(&mut self) -> Result<()> {
         if let Lookahead::Character(c) = self.lookahead {
             self.lookahead = Lookahead::Empty;
