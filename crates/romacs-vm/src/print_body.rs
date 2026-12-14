@@ -24,8 +24,7 @@ impl Vm {
             });
         }
         if let Some(data::Object::HashTable(t)) = self.object_if(value) {
-            let bytes = self.print_table(t, options.length, |vm, v| vm.print_object(v, quoted, options, depth + 1).map(String::into_bytes))?;
-            return String::from_utf8(bytes).map_err(|e| e.to_string());
+            return t.printed(options.length, |v| self.print_object(v, quoted, options, depth + 1));
         }
         self.print_atom(value, quoted, options, depth)
     }

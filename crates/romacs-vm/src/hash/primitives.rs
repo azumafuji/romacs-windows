@@ -5,6 +5,31 @@ use crate::{Primitive, Result, Value, Vm, data};
 /// GNU's index cannot exceed 2^31 - 1 buckets: `:size` 2^30 and above fail.
 const MAXIMUM_SIZE: i64 = 1 << 30;
 
+/// GNU `Fmake_hash_table`: pairs are consumed from the end, so the first
+/// occurrence of a keyword wins and the last invalid keyword is reported.
+fn hash_table_options(symbol_names: &[String], args: &[Value]) -> Hashed<(Value, Value, Value)> {
+    if args.len() % 2 == 1 {
+        return Err(HashFault::Error("Odd number of arguments", None));
+    }
+    let (mut test, mut weakness, mut size) = (Value::NIL, Value::NIL, Value::NIL);
+    for pair in args.chunks_exact(2).rev() {
+        let keyword = pair[0].index_if(7)
+            .and_then(|index| index.checked_sub(1))
+            .and_then(|slot| symbol_names.get(slot))
+            .map(String::as_str);
+        match keyword {
+            Some(":test") => test = pair[1],
+            Some(":weakness") => weakness = pair[1],
+            Some(":size") => size = pair[1],
+            Some(":rehash-threshold" | ":rehash-size" | ":purecopy") => {}
+            _ => {
+                return Err(HashFault::Error("Invalid keyword argument", Some(pair[0])));
+            }
+        }
+    }
+    Ok((test, weakness, size))
+}
+
 impl Vm {
     #[inline]
     pub(super) fn hash_primitive(&mut self, p: Primitive, start: usize, n: usize) -> Hashed<Value> {
@@ -18,25 +43,19 @@ impl Vm {
             HashTableCount if n == 1 => {
                 Ok(Value::expect_fixnum(self.table(stack[start])?.count()))
             }
-            Gethash | Puthash | Remhash | HashTableCount => Err(HashFault::Arity(p, n)),
             _ => self.hash_other_primitive(p, start, n),
         }
     }
     fn hash_other_primitive(&mut self, p: Primitive, start: usize, n: usize) -> Hashed<Value> {
         use Primitive::{Clrhash, DefineHashTableTest, HashKeyAt, HashNext, HashTableContainsP, HashTableP, HashValueAt, MakeHashTable};
-        let arity = match p {
-            MakeHashTable => true,
-            DefineHashTableTest => n == 3,
-            HashTableContainsP | HashNext | HashKeyAt | HashValueAt => n == 2,
-            _ => n == 1,
-        };
-        if !arity {
+        let (min, max) = p.arity();
+        if n < min || max.is_some_and(|max| n > max) {
             return Err(HashFault::Arity(p, n));
         }
         let args = &self.mutator.stack[start..start + n];
         match p {
             MakeHashTable => {
-                let options = self.hash_table_options(args)?;
+                let options = hash_table_options(&self.symbol_names, args)?;
                 self.make_hash_table(options)
             }
             HashTableP => Ok(Value::from_bool(self.table(args[0]).is_ok())),
@@ -56,7 +75,11 @@ impl Vm {
                     .map_err(HashFault::Internal)?;
                 Ok(value)
             }
-            HashNext | HashKeyAt | HashValueAt => self.hash_iterate(p, args[0], args[1]),
+            HashNext | HashKeyAt | HashValueAt => {
+                let index = args[1].integer_value().ok_or(HashFault::Wrong("integerp", args[1]))?;
+                let at = usize::try_from(index.max(0)).unwrap_or(usize::MAX);
+                self.table(args[0])?.iterate(p, at)
+            }
             _ => self.hash_table_property(p, args[0]),
         }
     }
@@ -74,51 +97,22 @@ impl Vm {
                 };
                 Ok(self.intern(name))
             }
-            Op::HashTableWeakness => {
-                let name = table.weakness.name();
-                Ok(if name == "nil" {
-                    Value::NIL
-                } else {
-                    self.intern(name)
-                })
-            }
-            Op::HashTableRehashSize | Op::HashTableRehashThreshold => {
-                let nominal = if p == Op::HashTableRehashSize {
-                    1.5
-                } else {
-                    0.8125
-                };
-                Ok(self.allocate_object(data::Object::Float(nominal)))
-            }
+            Op::HashTableWeakness => Ok(self.intern(table.weakness.name())),
+            Op::HashTableRehashSize => Ok(self.allocate_object(data::Object::Float(1.5))),
+            Op::HashTableRehashThreshold => Ok(self.allocate_object(data::Object::Float(0.8125))),
             Op::CopyHashTable => {
                 let copy = table.clone();
                 Ok(self.allocate_object(data::Object::HashTable(Box::new(copy))))
             }
             Op::HashTableKeys | Op::HashTableValues => {
                 // subr-x pushes in maphash order, so the result is reversed.
-                let mut items: Vec<_> = table
-                    .entries()
+                let items: Vec<_> = table.entries().rev()
                     .map(|(_, k, v)| if p == Op::HashTableKeys { k } else { v })
                     .collect();
-                items.reverse();
                 Ok(self.list_value(&items))
             }
             _ => unreachable!("hash primitive dispatch"),
         }
-    }
-    fn hash_iterate(&self, p: Primitive, table: Value, at: Value) -> Hashed<Value> {
-        let index = at.integer_value().ok_or(HashFault::Wrong("integerp", at))?;
-        let at = usize::try_from(index.max(0)).unwrap_or(usize::MAX);
-        let table = self.table(table)?;
-        if p == Primitive::HashNext {
-            let next = table.next_used(at);
-            return Ok(next.map_or(Value::NIL, Value::expect_fixnum));
-        }
-        // Primitive calls never collect, so the slot found by HashNext
-        // is still the one the lowered loop reads.
-        let (key, value) = table.entry(at)
-            .ok_or_else(|| HashFault::Internal("maphash slot vanished".into()))?;
-        Ok(if p == Primitive::HashKeyAt { key } else { value })
     }
     /// GNU `hash_table_from_plist` (lread.c:3153), for the reader's
     /// `#s(hash-table ...)`. PLIST is everything after `hash-table`. Only
@@ -168,7 +162,7 @@ impl Vm {
         }
         params.push(self.intern(":size"));
         params.push(Value::integer(items.len() / 2).map_err(HashFault::Internal)?);
-        let options = self.hash_table_options(&params)?;
+        let options = hash_table_options(&self.symbol_names, &params)?;
         let table = self.make_hash_table(options)?;
         for pair in items.chunks_exact(2) {
             self.hash_put(table, pair[0], pair[1])?;
@@ -209,70 +203,27 @@ impl Vm {
         let data = self.list_value(&data);
         Ok((condition, symbol, data))
     }
-    /// Match NAME's `define-hash-table-test' pair (TEST HASH) to a native
-    /// implementation. Any compatible hash works for `function-equal'.
-    /// `equal-including-properties' needs `sxhash-equal-including-properties'.
-    fn native_test(&mut self, name: Value, user: Value) -> Option<Native> {
-        let (predicate, tail) = self.cons_pair(user).ok()?;
-        let hash = self.cons_pair(tail).ok()?.0;
-        if name.tag() != 7 {
-            return None;
-        }
-        if predicate == self.intern("function-equal") {
-            return Some(Native::FunctionEqual);
-        }
-        let including = (self.intern("equal-including-properties"), self.intern("sxhash-equal-including-properties"));
-        ((predicate, hash) == including).then_some(Native::EqualIncludingProperties)
-    }
-    /// GNU `Fmake_hash_table`: pairs are consumed from the end, so the first
-    /// occurrence of a keyword wins and the last invalid keyword is reported.
-    fn hash_table_options(&self, args: &[Value]) -> Hashed<(Value, Value, Value)> {
-        if args.len() % 2 == 1 {
-            return Err(HashFault::Error("Odd number of arguments", None));
-        }
-        let (mut test, mut weakness, mut size) = (Value::NIL, Value::NIL, Value::NIL);
-        for pair in args.chunks_exact(2).rev() {
-            let keyword = pair[0].index_if(7)
-                .and_then(|index| index.checked_sub(1))
-                .and_then(|slot| self.symbol_names.get(slot))
-                .map(String::as_str);
-            match keyword {
-                Some(":test") => test = pair[1],
-                Some(":weakness") => weakness = pair[1],
-                Some(":size") => size = pair[1],
-                Some(":rehash-threshold" | ":rehash-size" | ":purecopy") => {}
-                _ => {
-                    return Err(HashFault::Error("Invalid keyword argument", Some(pair[0])));
-                }
-            }
-        }
-        Ok((test, weakness, size))
-    }
+    /// Match a `define-hash-table-test` pair (TEST HASH) to a native
+    /// implementation. Any compatible hash works for `function-equal`.
     fn resolve_hash_test(&mut self, test: Value) -> Hashed<Test> {
-        Ok(if test == Value::NIL || test == self.intern("eql") {
-            Test::Eql
-        } else if test == self.intern("eq") {
-            Test::Eq
-        } else if test == self.intern("equal") {
-            Test::Equal
-        } else {
-            let property = self.intern("hash-table-test");
-            let user = self.symbol_property(test, property).unwrap_or(Value::NIL);
-            let defined = self.cons_pair(user).is_ok_and(|(_, tail)| tail.tag() == 3);
-            match self.native_test(test, user) {
-                Some(native) => Test::User(test, native),
-                None => {
-                    return Err(HashFault::Error(
-                        if defined {
-                            "VM2 does not support user-defined hash table tests"
-                        } else {
-                            "Invalid hash table test"
-                        },
-                        Some(test),
-                    ));
-                }
+        if test == Value::NIL || test == self.intern("eql") { return Ok(Test::Eql); }
+        if test == self.intern("eq") { return Ok(Test::Eq); }
+        if test == self.intern("equal") { return Ok(Test::Equal); }
+        let property = self.intern("hash-table-test");
+        let user = self.symbol_property(test, property).unwrap_or(Value::NIL);
+        let Some((predicate, tail)) = self.cons_pair_if(user).filter(|(_, tail)| tail.tag_is(3)) else {
+            return Err(HashFault::Error("Invalid hash table test", Some(test)));
+        };
+        if test.tag_is(7) && let Some((hash, _)) = self.cons_pair_if(tail) {
+            if predicate == self.intern("function-equal") {
+                return Ok(Test::User(test, Native::FunctionEqual));
             }
-        })
+            let including = (self.intern("equal-including-properties"), self.intern("sxhash-equal-including-properties"));
+            if (predicate, hash) == including {
+                return Ok(Test::User(test, Native::EqualIncludingProperties));
+            }
+        }
+        Err(HashFault::Error("VM2 does not support user-defined hash table tests", Some(test)))
     }
     fn make_hash_table(&mut self, (test, weakness, size): (Value, Value, Value)) -> Hashed<Value> {
         let test = self.resolve_hash_test(test)?;
@@ -307,53 +258,60 @@ impl Vm {
         let table = HashTable::new(test, weak, size);
         Ok(self.allocate_object(data::Object::HashTable(Box::new(table))))
     }
-    /// GNU 30+ printed representation: `eql`, nil weakness and size are implicit.
-    pub(crate) fn display_table(&self, t: &HashTable, depth: usize) -> Result<String> {
-        let bytes = self.print_table(t, None, |vm, v| vm.display_depth(v, depth + 1).map(String::into_bytes))?;
-        String::from_utf8(bytes).map_err(|e| e.to_string())
+}
+
+impl HashTable {
+    fn iterate(&self, p: Primitive, at: usize) -> Hashed<Value> {
+        if p == Primitive::HashNext {
+            return Ok(self.next_used(at).map_or(Value::NIL, Value::expect_fixnum));
+        }
+        // Primitive calls never collect, so the slot found by HashNext
+        // is still the one the lowered loop reads.
+        let (key, value) = self.entry(at)
+            .ok_or_else(|| HashFault::Internal("maphash slot vanished".into()))?;
+        Ok(if p == Primitive::HashKeyAt { key } else { value })
     }
-    /// GNU `print_object`'s `PVEC_HASH_TABLE` arm (print.c:2631-2675): the
-    /// prefix `#s(hash-table`, ` test NAME` unless `eql`, ` weakness NAME`
-    /// unless nil, then ` data (K V ...)` only when the table has entries,
-    /// in entry order. ELEMENT prints each key and value with the CALLER's
-    /// printer, so `prin1`/`princ` and their escapes apply inside the table
-    /// exactly as they do outside it.
-    /// `#s(hash-table ...)`, with at most LIMIT entries (print-length) then
-    /// "...".
-    pub(crate) fn print_table(
+
+    /// GNU `print_object`'s `PVEC_HASH_TABLE` arm. The caller prints the
+    /// elements with the same quoting, graph labels and escapes as outside
+    /// the table. The limit counts entries, not individual keys and values.
+    pub(crate) fn printed(
         &self,
-        t: &HashTable,
         limit: Option<usize>,
-        mut element: impl FnMut(&Self, Value) -> Result<Vec<u8>>,
-    ) -> Result<Vec<u8>> {
+        mut element: impl FnMut(Value) -> Result<String>,
+    ) -> Result<String> {
         let mut out = "#s(hash-table".to_owned();
-        match t.test {
+        match self.test {
             Test::Eq => out.push_str(" test eq"),
             Test::Equal => out.push_str(" test equal"),
             Test::User(name, _) => {
                 out.push_str(" test ");
-                out.push_str(&String::from_utf8_lossy(&element(self, name)?));
+                out.push_str(&element(name)?);
             }
             Test::Eql => {}
         }
-        if t.weakness != Weakness::None {
+        if self.weakness != Weakness::None {
             out.push_str(" weakness ");
-            out.push_str(t.weakness.name());
+            out.push_str(self.weakness.name());
         }
-        let mut out = out.into_bytes();
-        if t.count() > 0 {
-            let mut items = vec![];
-            let shown = limit.unwrap_or(usize::MAX).min(t.count());
-            for (_, k, v) in t.entries().take(shown) {
-                items.push(element(self, k)?);
-                items.push(element(self, v)?);
+        if self.count() > 0 {
+            out.push_str(" data (");
+            let shown = limit.unwrap_or(usize::MAX).min(self.count());
+            let mut separator = "";
+            for (_, key, value) in self.entries().take(shown) {
+                out.push_str(separator);
+                out.push_str(&element(key)?);
+                out.push(' ');
+                out.push_str(&element(value)?);
+                separator = " ";
             }
-            if shown < t.count() { items.push(b"...".to_vec()); }
-            out.extend_from_slice(b" data (");
-            out.extend(items.join(&b' '));
-            out.push(b')');
+            if shown < self.count() {
+                out.push_str(separator);
+                out.push_str("...");
+            }
+            out.push(')');
         }
-        out.push(b')');
+        out.push(')');
         Ok(out)
     }
 }

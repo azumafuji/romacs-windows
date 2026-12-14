@@ -247,15 +247,16 @@ pub(super) struct LispString {
 const MULTIBYTE: u8 = 1;
 const ASCII: u8 = 2;
 const UTF8: u8 = 4;
-/// The heap object of STRING: a `String` when it is UTF-8, else a
-/// `RawString` (a multibyte string with raw bytes).
 /// Unibyte text as an object: ASCII keeps the string slot, which every
 /// reader of text takes; only bytes above 127 are a byte string.
 pub(crate) fn unibyte_object(bytes: impl Into<StrBytes>) -> Object {
-    let bytes = bytes.into();
-    if bytes.is_ascii() { string_object(LispString::from_ascii(bytes, false)) } else { Object::Bytes(bytes.into_vec()) }
+    match arrays::Copied::unibyte(bytes.into()) {
+        arrays::Copied::String(string) => string_object(string),
+        arrays::Copied::Object(object) => object,
+    }
 }
 
+/// A `String` when its text is UTF-8, else a `RawString`.
 #[inline]
 pub(crate) fn string_object(string: LispString) -> Object {
     boxed_string(Box::new(string))
@@ -294,12 +295,11 @@ impl Vm {
     }
     /// `unibyte_object` in a box the sweep kept, when the pool has one.
     pub(crate) fn unibyte_object(&mut self, bytes: impl Into<StrBytes>) -> Object {
-        let bytes = bytes.into();
-        if bytes.is_ascii() { self.string_object(LispString::from_ascii(bytes, false)) } else { Object::Bytes(bytes.into_vec()) }
+        self.copied(arrays::Copied::unibyte(bytes.into()))
     }
     /// What the sweep left in the pool may take: STRINGS, up to its cap.
     pub(crate) fn keep_strings(&mut self, strings: KeptStrings) {
-        let room = STRING_POOL.saturating_sub(self.string_pool.len());
+        let room = self.string_pool_room();
         self.string_pool.extend(strings.into_iter().take(room));
     }
     /// The room the pool has for a sweep's dead strings.
@@ -369,23 +369,8 @@ impl Vm {
     }
     #[inline]
     pub(crate) fn str_view(&self, value: Value) -> Option<crate::lstring::StrView<'_>> {
-        let index = value.index_if(0)?;
-        match self.objects.get(index.wrapping_sub(1)) {
-            Some(object) => object_text(object),
-            None => self.str_view_past_table(value),
-        }
-    }
-    /// `str_view` of a value past the private table: a frozen string.
-    #[cold]
-    #[inline(never)]
-    fn str_view_past_table(&self, value: Value) -> Option<crate::lstring::StrView<'_>> {
         object_text(self.object_if(value)?)
     }
-    /// VALUE's text from character FROM on: a string's through its own
-    /// character/byte cursor (`LispString::byte_offset`, GNU's
-    /// `string_char_to_byte`), so reads at increasing FROM cost the
-    /// characters stepped, not FROM; a unibyte or ASCII text's directly.
-    /// Empty past the end; None for no string.
     /// The string VALUE's character CHARACTER begins at byte BYTE: kept for
     /// its next offset lookup (`LispString::note_offset`).
     pub(crate) fn note_string_offset(&self, value: Value, character: usize, byte: usize) {
@@ -393,15 +378,17 @@ impl Vm {
             s.note_offset(coordinates::CharOffset(character), byte);
         }
     }
+    /// Read from character FROM through the string's cursor, directly for a
+    /// byte string. Increasing offsets cost only the characters traversed.
     pub(crate) fn str_view_from(&self, value: Value, from: usize) -> Option<crate::lstring::StrView<'_>> {
-        let view = self.str_view(value)?;
+        let object = self.object_if(value)?;
+        let view = object_text(object)?;
         if from >= view.chars {
             return Some(crate::lstring::StrView { bytes: &[], chars: 0, multibyte: view.multibyte });
         }
-        let byte = match self.object_if(value) {
-            Some(Object::String(s) | Object::RawString(s)) => s.byte_offset(coordinates::CharOffset(from))?,
-            _ if !view.multibyte || view.chars == view.bytes.len() => from,
-            _ => view.bytes.iter().enumerate().filter(|&(_, &b)| b & 0xC0 != 0x80).nth(from).map_or(view.bytes.len(), |(at, _)| at),
+        let byte = match object {
+            Object::String(s) | Object::RawString(s) => s.byte_offset(coordinates::CharOffset(from))?,
+            _ => from,
         };
         Some(crate::lstring::StrView { bytes: &view.bytes[byte..], chars: view.chars - from, multibyte: view.multibyte })
     }
@@ -492,9 +479,8 @@ impl Vm {
         }
     }
     // Non-diagnostic type discrimination, total over private and frozen
-    // objects; executable-image strings are not objects. The private table's
-    // bounds check is the only test on the way to a private object: `nil'
-    // (index 0) and a frozen or image index (bit 60) both fall past it.
+    // objects. The private table's bounds check excludes both `nil' (index
+    // zero) and frozen references (bit 60).
     #[inline]
     pub(super) fn object_if(&self, value: Value) -> Option<&Object> {
         let index = value.index_if(0)?;
@@ -572,10 +558,7 @@ impl Vm {
         if index & crate::frozen::IMAGE != 0 {
             self.frozen_cons(index)
         } else {
-            self.conses
-                .get(index)
-                .copied()
-                .ok_or_else(|| "invalid private cons".into())
+            Err("invalid private cons".into())
         }
     }
     /// V is not a private heap object: a reference into a frozen region
@@ -601,17 +584,17 @@ impl Vm {
                 let slot = self.slot(s);
                 Ok(Value::reference(slot + 1, 7))
             }
-            // Unibyte text; ASCII keeps its string slot, as the reader's.
-            Form::Bytes(bytes) if bytes.is_ascii() => {
-                Ok(self.allocate_object(Object::String(Box::new(LispString::from_bytes(bytes.clone(), false)))))
-            }
             Form::Bytes(bytes) => Ok(self.byte_string(bytes)),
             Form::String(s) => {
                 Ok(self.allocate_object(Object::String(Box::new(LispString::new(s)))))
             }
-            Form::Vector(a) => {
-                let values = a.iter().map(|f| self.literal(f)).collect::<Result<_>>()?;
-                Ok(self.allocate_object(Object::Vector(values)))
+            Form::Vector(items) | Form::List(items) => {
+                let values = items.iter().map(|item| self.literal(item)).collect::<Result<Vec<_>>>()?;
+                Ok(if matches!(f, Form::Vector(_)) {
+                    self.allocate_object(Object::Vector(values))
+                } else {
+                    self.list_value(&values)
+                })
             }
             Form::Dotted(a, tail) => {
                 let mut tail = self.literal(tail)?;
@@ -620,13 +603,6 @@ impl Vm {
                     tail = self.alloc_cons(value, tail);
                 }
                 Ok(tail)
-            }
-            Form::List(a) => {
-                let values = a
-                    .iter()
-                    .map(|f| self.literal(f))
-                    .collect::<Result<Vec<_>>>()?;
-                Ok(self.list_value(&values))
             }
         }
     }
@@ -664,59 +640,30 @@ impl Vm {
         if fixed <= room {
             self.mutator.stack.copy_within(start + 1..start + 1 + fixed, at);
         }
-        // A spread that fails (a quit in its poll, a list ending in a
-        // non-list) or does not fit leaves NIL where it wrote: the slots lie
-        // above the run's extent, which only a spread that succeeds raises
-        // (`stack_used`), and a run may end at any failure.
-        let count = match self.spread_list(list, at + fixed, room.saturating_sub(fixed)) {
-            Ok(spread) => fixed + spread,
-            Err(error) => {
-                self.mutator.stack[at..at + fixed.min(room)].fill(Value::NIL);
-                return Err(error);
+        let mut count = fixed;
+        let spread = self.walk_list::<true>(list, |stack, car| {
+            if count < room {
+                stack[at + count] = car;
             }
-        };
+            count += 1;
+        });
+        // Only a successful spread raises stack_used. Clear the untraced
+        // slots on failure or before the caller grows the file and retries.
+        if spread.is_err() || count > room {
+            self.mutator.stack[at..at + count.min(room)].fill(Value::NIL);
+        }
+        spread?;
         if count > room {
-            // Written again once the file has grown; until then, NIL.
-            self.mutator.stack[at..at + room].fill(Value::NIL);
             return Ok(Err(at + count + crate::threaded::WINDOW));
         }
         Ok(Ok((target, at, count)))
-    }
-    /// LIST's elements written from register AT while ROOM lasts, and
-    /// counted past it: their count. Polled as `list_values_polled`. On a
-    /// failure, NIL again where it wrote.
-    fn spread_list(&mut self, list: Value, at: usize, room: usize) -> Result<usize> {
-        let mut count = 0;
-        let spread = self.spread_values(list, at, room, &mut count);
-        if spread.is_err() {
-            self.mutator.stack[at..at + count.min(room)].fill(Value::NIL);
-        }
-        spread.map(|()| count)
-    }
-    /// `spread_list`'s walk, COUNT the elements reached.
-    fn spread_values(&mut self, mut list: Value, at: usize, room: usize, count: &mut usize) -> Result<()> {
-        let limit = self.list_limit();
-        let mut check = crate::quit::KERNEL_CHUNK.min(limit + 1);
-        while list != Value::NIL {
-            let (car, cdr) = self.cons_pair(list)?;
-            if *count < room {
-                self.mutator.stack[at + *count] = car;
-            }
-            *count += 1;
-            list = cdr;
-            if *count >= check {
-                if *count > limit { return Err("circular list".into()); }
-                self.kernel_poll::<true>()?;
-                check = (check + crate::quit::KERNEL_CHUNK).min(limit + 1);
-            }
-        }
-        Ok(())
     }
     /// `copy-sequence` of the list X: a new list, the caller's only once it
     /// returns. Past a chunk, polled per chunk of the walk and of the build
     /// (`Vm::kernel_poll`, SCOPED from its engine target).
     pub(super) fn copy_list<const SCOPED: bool>(&mut self, x: Value) -> Result<Value> {
-        let values = self.list_values_polled::<SCOPED>(x)?;
+        let mut values = Vec::new();
+        self.push_list_values::<SCOPED>(x, &mut values)?;
         if values.len() <= crate::quit::KERNEL_CHUNK {
             return Ok(self.list_value(&values));
         }
