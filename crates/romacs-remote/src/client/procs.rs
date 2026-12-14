@@ -87,9 +87,9 @@ impl Drop for Spawn<'_> {
     }
 }
 
-pub(super) fn deliver(table: &ProcTable, key: ProcKey, ev: Event) {
+pub(super) fn deliver(table: &ProcTable, key: &ProcKey, ev: Event) {
     let mut guard = lock(table);
-    if let Some(sink) = guard.pipes.get(&key).cloned() {
+    if let Some(sink) = guard.pipes.get(key).cloned() {
         drop(guard);
         sink.write(Some(ev));
     } else if let Some(pending) = guard.pending.get_mut(&key.0) {
@@ -173,9 +173,9 @@ mod tests {
     fn output_and_exit_before_the_claim_reach_its_pipe_and_close_it() {
         let table = ProcTable::default();
         let spawn = spawning(&table, "mock");
-        deliver(&table, key(), output(b"40 120\n"));
-        deliver(&table, key(), output(b"PTY_OK\n"));
-        deliver(&table, key(), exit(7));
+        deliver(&table, &key(), output(b"40 120\n"));
+        deliver(&table, &key(), output(b"PTY_OK\n"));
+        deliver(&table, &key(), exit(7));
         let (mut read, write) = pipe();
         spawn.claim(1, write, None).unwrap();
         let mut text = String::new();
@@ -192,15 +192,15 @@ mod tests {
         let spawn = spawning(&table, "mock");
         let chunk = vec![b'x'; 16 * 1024];
         for _ in 0..64 {
-            deliver(&table, key(), output(&chunk));
+            deliver(&table, &key(), output(&chunk));
         }
         let (mut read, write) = pipe();
         spawn.claim(1, write, None).unwrap();
         let sender = Arc::clone(&table);
         let producer = thread::spawn(move || {
-            for _ in 0..64 { deliver(&sender, key(), output(&[b'y'; 16 * 1024])); }
-            deliver(&sender, key(), output(b"tail"));
-            deliver(&sender, key(), exit(3));
+            for _ in 0..64 { deliver(&sender, &key(), output(&[b'y'; 16 * 1024])); }
+            deliver(&sender, &key(), output(b"tail"));
+            deliver(&sender, &key(), exit(3));
         });
         assert_eq!(take_exit(&table, &key()), None);
         assert!(!producer.is_finished());
@@ -220,10 +220,10 @@ mod tests {
     fn failed_spawns_leave_no_buffer_for_late_events() {
         let table = ProcTable::default();
         let spawn = spawning(&table, "mock");
-        deliver(&table, key(), output(&vec![0; MAX_FRAME_LEN]));
+        deliver(&table, &key(), output(&vec![0; MAX_FRAME_LEN]));
         let (_read, write) = pipe();
         assert!(spawn.claim(1, write, None).is_err());
-        deliver(&table, key(), output(b"late"));
+        deliver(&table, &key(), output(b"late"));
         assert!(lock(&table).pending.is_empty());
         assert!(lock(&table).pipes.is_empty());
     }
@@ -234,9 +234,9 @@ mod tests {
         let spawn = spawning(&table, "mock");
         let (mut read, write) = pipe();
         spawn.claim(1, write, None).unwrap();
-        deliver(&table, key(), output(b"live"));
+        deliver(&table, &key(), output(b"live"));
         assert_eq!(take_exit(&table, &key()), None, "no exit yet");
-        deliver(&table, key(), exit(0));
+        deliver(&table, &key(), exit(0));
         let mut text = String::new();
         read.read_to_string(&mut text).unwrap();
         assert_eq!(text, "live");

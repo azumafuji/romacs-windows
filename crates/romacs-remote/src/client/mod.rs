@@ -542,7 +542,7 @@ fn spawn_stdin_forwarder(conn: Arc<RemoteConn>, proc_id: u64, in_r: OwnedFd) {
 fn handle_remote_event(conn_key: &str, ev: Event, procs: &ProcTable, watches: &WatchQueue) {
     match ev {
         Event::ProcOutput { proc_id, .. } | Event::ProcExit { proc_id, .. } => {
-            procs::deliver(procs, (conn_key.to_owned(), proc_id), ev);
+            procs::deliver(procs, &(conn_key.to_owned(), proc_id), ev);
         }
         Event::WatchEvent { watch_id, path, kind, renamed_to } => {
             watches
