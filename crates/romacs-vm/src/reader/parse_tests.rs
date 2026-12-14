@@ -120,22 +120,27 @@ fn char_from_name_may_collect_signal_or_throw() {
     assert_eq!(evaluated(&mut vm, r#"(catch 'name (read "?\\N{BULLET}"))"#), "thrown");
 }
 
-/// A read under the permission stops between a list's elements: with a
-/// press counted it ends in `quit`; under `inhibit-quit` it reads to its
-/// end and the press stays pending. The read is called directly, as the
-/// engine calls it past its entry poll, so only the reader's poll can
-/// have quit it.
 #[test]
 fn a_long_list_read_quits_between_elements() {
+    check_interrupt(&format!("({})", (0..5000).map(|i| i.to_string()).collect::<Vec<_>>().join(" ")));
+}
+
+#[test]
+fn a_long_record_read_quits_between_fields() {
+    check_interrupt(&format!("#s(tag{})", " nil".repeat(2048)));
+}
+
+/// Call the reader past the engine's entry poll. Only a poll between
+/// elements can quit this read. Under inhibit-quit the press stays pending.
+fn check_interrupt(text: &str) {
     let mut vm = Vm::new();
     vm.install_lisp_prelude_raw().unwrap();
     let signal = std::sync::Arc::new(crate::quit::QuitSignal::new());
     vm.share_quit_signal(signal.clone());
     vm.enter_busy();
-    let text = format!("({})", (0..5000).map(|i| i.to_string()).collect::<Vec<_>>().join(" "));
     // 0: read whole; 1: quit; 2: another failure.
     let read = |vm: &mut Vm| -> u8 {
-        let string = vm.make_lisp_string(text.clone().into_bytes(), false);
+        let string = vm.make_lisp_string(text.as_bytes().to_vec(), false);
         let end = vm.str_view(string).unwrap().len();
         vm.mutator.external_roots.push(string);
         let root = vm.mutator.external_roots.len() - 1;
@@ -205,4 +210,83 @@ fn the_leaves_lisp_halves_read_without_lisp() {
         }
         assert!(forms > 0, "{}", file.display());
     }
+}
+
+/// GNU lread.c suspends symbol positioning in both of the inner forms,
+/// including a vector inside a record. The enclosing list resumes it.
+#[test]
+fn nested_sequences_restore_symbol_positions() {
+    let source = r#"(let* ((v (read-positioning-symbols "(α #s(tag b [c]) #(\"x\" 0 1 (prop value)) end)"))
+                            (r (nth 1 v)) (s (nth 2 v)))
+        (list (symbol-with-pos-pos (car v))
+              (symbol-with-pos-p (aref r 0))
+              (symbol-with-pos-p (aref r 1))
+              (symbol-with-pos-p (aref (aref r 2) 0))
+              (symbol-with-pos-p (get-text-property 0 'prop s))
+              (symbol-with-pos-pos (nth 3 v))))"#;
+    let mut vm = Vm::new();
+    assert_eq!(evaluated(&mut vm, source), "(1 nil nil nil nil 41)");
+}
+
+#[test]
+fn record_fields_keep_raw_bytes_and_respect_string_bounds() {
+    let mut vm = Vm::new();
+    vm.install_lisp_prelude_raw().unwrap();
+    let raw = r##"(let* ((s (concat (unibyte-string 255 32) "#s(tag \"" (unibyte-string 128 255) "\") remainder"))
+                         (read (read-from-string s 2)) (v (aref (car read) 1)))
+                   (list (multibyte-string-p v) (aref v 0) (aref v 1) (cdr read)))"##;
+    assert_eq!(evaluated(&mut vm, raw), "(nil 128 255 14)");
+    let cut = r#"(let ((s "αβλ #s(tag 1) tail"))
+                   (list (cdr (read-from-string s 3 13))
+                         (condition-case e (read-from-string s 3 12) (error e))))"#;
+    assert_eq!(evaluated(&mut vm, cut), "(13 (end-of-file))");
+}
+
+#[test]
+fn bad_sequence_openers_report_the_unread_character() {
+    let mut vm = Vm::new();
+    for prefix in ["#s", "#^", "#^^"] {
+        for suffix in ["", "β"] {
+            let text = format!("{prefix}{suffix}");
+            let source = format!(r#"(condition-case e (read "{text}") (error e))"#);
+            assert_eq!(evaluated(&mut vm, &source), format!(r#"(invalid-read-syntax "{text}")"#));
+        }
+    }
+}
+
+#[test]
+fn skipped_hashbang_lines_do_not_nest_the_next_form() {
+    let mut vm = Vm::new();
+    let lines = "#!λ\n".repeat(16_384);
+    let source = format!("{lines}42 tail");
+    let (value, used) = vm.read_source_raw(&source).unwrap().unwrap();
+    assert_eq!(value.integer_value(), Some(42));
+    assert_eq!(used, lines.len() + 2);
+}
+
+/// A callback sees the consumed position, then moves the source past a
+/// word the reader could already have decoded. A marker leaves point alone.
+#[test]
+fn named_escape_resumes_at_the_position_lisp_left() {
+    let mut vm = Vm::new();
+    vm.install_lisp_prelude_raw().unwrap();
+    let source = r#"(progn
+        (defvar seen-before nil)
+        (defvar current-marker nil)
+        (defun char-from-name (&rest _)
+          (if current-marker
+              (progn (setq seen-before (marker-position current-marker))
+                     (set-marker current-marker (+ seen-before 5)))
+            (setq seen-before (point))
+            (goto-char (+ seen-before 5)))
+          65)
+        (with-temp-buffer
+          (insert "(α ?\\N{X} skip ok) tail")
+          (goto-char 1)
+          (let ((buffer-read (list (read (current-buffer)) seen-before (point)))
+                (current-marker (copy-marker 1)))
+            (goto-char (point-max))
+            (list buffer-read (read current-marker) seen-before
+                  (marker-position current-marker) (point)))))"#;
+    assert_eq!(evaluated(&mut vm, source), "(((α 65 ok) 10 19) (α 65 ok) 10 19 24)");
 }

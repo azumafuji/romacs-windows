@@ -2,6 +2,7 @@
 //! takes plain data (a token, a radix, root indices) and makes or reads the
 //! Values, leaving what it made in `external_roots` and returning the index.
 //! Nothing here calls Lisp but a pending variable's force, which is held.
+use super::chunk;
 use crate::coordinates::{ByteOffset, CharOffset};
 use crate::gc::RootFrame;
 use crate::{Result, Value, Vm, data::Object};
@@ -73,94 +74,16 @@ impl Vm {
             }
         }
     }
-    fn reader_buffer_location(&self, source: Value) -> Result<(Value, usize, bool)> {
+    fn reader_buffer_location(&self, source: Value) -> Result<(Value, usize)> {
         if let Some(Object::Marker(m)) = self.object_if(source) {
             let anchor = m.anchor.ok_or("Reader refuses a detached marker")?;
             self.require_live_buffer(m.buffer)?;
             let at = self.marker_anchors(m.buffer)?.resolve(anchor).ok_or("invalid marker anchor")?;
-            Ok((m.buffer, at, true))
+            Ok((m.buffer, at))
         } else {
             self.require_live_buffer(source)?;
-            let at = self.text(source)?.point().0;
-            Ok((source, at, false))
+            Ok((source, self.text(source)?.point().0))
         }
-    }
-    fn reader_buffer_position(
-        &mut self,
-        source: Value,
-        buffer: Value,
-        at: usize,
-        marker: bool,
-    ) -> Result<()> {
-        if marker {
-            let Object::Marker(m) = self.object(source)? else {
-                unreachable!()
-            };
-            let (anchor, bias) = (m.anchor.unwrap(), m.bias);
-            self.set_buffer_marker(buffer, anchor, at, bias)
-                .map_err(|_| "invalid marker anchor".to_owned())?;
-        } else {
-            self.text_mut(buffer)?.set_point(ByteOffset(at));
-        }
-        Ok(())
-    }
-    /// Where the buffer or marker stream SOURCE reads from: its point, or
-    /// the marker's position.
-    fn reader_buffer_start(&self, source: Value) -> Result<usize> {
-        Ok(self.reader_buffer_location(source)?.1)
-    }
-    /// Up to N characters of SOURCE's buffer from byte AT, no further than
-    /// its accessible end: each character's code and width, as
-    /// a read took them one at a time.
-    fn reader_buffer_chars(&self, source: Value, mut at: usize, n: usize) -> Result<Vec<(u32, u8)>> {
-        let (buffer, _, _) = self.reader_buffer_location(source)?;
-        let mut out = Vec::with_capacity(n);
-        let text = self.text(buffer)?;
-        let end = text.accessible().end.0;
-        let multibyte = text.multibyte();
-        while out.len() < n && at < end {
-            // An ASCII run is taken from the text where it lies; ASCII
-            // is never a raw byte's placeholder, so it is its own code.
-            let remaining = (end - at).min(n - out.len());
-            let ascii = push_ascii(&mut out, text.chunk_from(at), remaining);
-            if ascii > 0 {
-                at += ascii;
-                continue;
-            }
-            let c = text
-                .char_at(ByteOffset(at))?
-                .and_then(|code| u32::try_from(code).ok())
-                .ok_or("invalid buffer reader point")?;
-            if multibyte {
-                let width = crate::lstring::char_string(c, &mut [0; 5]);
-                out.push((c, width_u8(width)));
-                at += width;
-            } else {
-                out.push((if c >= 128 { c + 0x3f_ff_00 } else { c }, 1));
-                at += 1;
-            }
-        }
-        Ok(out)
-    }
-    /// Leave the buffer or marker stream SOURCE at byte AT.
-    fn reader_buffer_commit(&mut self, source: Value, at: usize) -> Result<()> {
-        let (buffer, _, marker) = self.reader_buffer_location(source)?;
-        self.reader_buffer_position(source, buffer, at, marker)
-    }
-    fn reader_buffer_unget(&mut self, source: Value, code: u32) -> Result<()> {
-        let (buffer, at, marker) = self.reader_buffer_location(source)?;
-        let width = if self.text(buffer)?.multibyte() {
-            crate::lstring::char_string(code, &mut [0; 5])
-        } else {
-            1
-        };
-        self.reader_buffer_position(
-            source,
-            buffer,
-            at.checked_sub(width)
-                .ok_or("reader unread before buffer start")?,
-            marker,
-        )
     }
 }
 
@@ -200,78 +123,42 @@ pub(super) fn pending_signal(vm: &mut Vm, (): ()) -> Option<usize> {
 #[inline]
 pub(super) fn string_char(vm: &mut Vm, (root, byte): (usize, usize)) -> Result<(u32, usize)> {
     let view = vm.str_view(vm.mutator.external_roots[root]).ok_or("string stream no longer exists")?;
-    let bytes = view.bytes().get(byte..).filter(|b| !b.is_empty()).ok_or("string stream changed length")?;
-    super::parse::string_input_char(bytes, view.is_multibyte())
+    chunk::string_char(view, byte)
 }
-/// A character's width in bytes, as the reader's chunks keep it: at most
-/// 5, so it always fits.
-pub(super) fn width_u8(width: usize) -> u8 {
-    u8::try_from(width).unwrap_or(u8::MAX)
-}
-/// The ASCII run at the start of BYTES, at most N of it, pushed onto OUT as
-/// a chunk holds characters (each its own code, one byte wide), in one
-/// pass: how many.
-fn push_ascii(out: &mut Vec<(u32, u8)>, bytes: &[u8], n: usize) -> usize {
-    let start = out.len();
-    for &c in &bytes[..bytes.len().min(n)] {
-        if !c.is_ascii() {
-            break;
-        }
-        out.push((u32::from(c), 1));
-    }
-    out.len() - start
-}
-/// Up to N characters of the string stream rooted at ROOT from BYTE: each
-/// one's code and width, as `string_char` reads them one at a time.
-pub(super) fn string_chars(vm: &mut Vm, (root, mut byte, n): (usize, usize, usize)) -> Result<Vec<(u32, u8)>> {
+
+/// The next N characters, limited by the caller's string range.
+pub(super) fn string_chars(vm: &mut Vm, (root, byte, n): (usize, usize, usize)) -> Result<chunk::Chars> {
     let view = vm.str_view(vm.mutator.external_roots[root]).ok_or("string stream no longer exists")?;
-    let (source, multibyte) = (view.bytes(), view.is_multibyte());
-    // The characters up to the first the string no longer holds (Lisp may
-    // have shortened it): the reader errs only if it reaches that one.
-    let mut out = Vec::with_capacity(n);
-    while out.len() < n {
-        // An ASCII run is its own codes, one byte each, in either representation.
-        let remaining = n - out.len();
-        let ascii = push_ascii(&mut out, source.get(byte..).unwrap_or_default(), remaining);
-        if ascii > 0 {
-            byte += ascii;
-            continue;
-        }
-        let decoded = source.get(byte..).filter(|b| !b.is_empty()).ok_or_else(|| "string stream changed length".into())
-            .and_then(|rest| super::parse::string_input_char(rest, multibyte));
-        match decoded {
-            Ok((c, width)) => {
-                out.push((c, width_u8(width)));
-                byte += width;
-            }
-            Err(e) if out.is_empty() => return Err(e),
-            Err(_) => break,
-        }
-    }
-    Ok(out)
+    chunk::string_chars(view, byte, n)
 }
-/// Where the buffer or marker stream rooted at ROOT reads from.
-pub(super) fn buffer_start(vm: &mut Vm, root: usize) -> Result<usize> {
-    vm.reader_buffer_start(vm.mutator.external_roots[root])
-}
-/// Up to N characters of the buffer or marker stream rooted at ROOT, from byte AT.
-pub(super) fn buffer_chars(vm: &mut Vm, (root, at, n): (usize, usize, usize)) -> Result<Vec<(u32, u8)>> {
-    vm.reader_buffer_chars(vm.mutator.external_roots[root], at, n)
-}
-/// The buffer or marker stream rooted at ROOT left at byte AT.
-pub(super) fn buffer_commit(vm: &mut Vm, (root, at): (usize, usize)) -> Result<()> {
-    vm.reader_buffer_commit(vm.mutator.external_roots[root], at)
-}
+
 /// The width CODE takes in the string stream rooted at ROOT.
 #[inline]
 pub(super) fn string_width(vm: &mut Vm, (root, code): (usize, u32)) -> Result<usize> {
     let view = vm.str_view(vm.mutator.external_roots[root]).ok_or("string stream no longer exists")?;
     Ok(if view.is_multibyte() { crate::lstring::char_string(code, &mut [0; 5]) } else { 1 })
 }
-/// CODE unread to the buffer or marker stream rooted at ROOT.
-pub(super) fn buffer_unget(vm: &mut Vm, (root, code): (usize, u32)) -> Result<()> {
-    vm.reader_buffer_unget(vm.mutator.external_roots[root], code)
+
+/// Start at point or the marker on the first refill, then use the cursor.
+pub(super) fn buffer_chars(vm: &mut Vm, (root, byte, n): (usize, Option<usize>, usize)) -> Result<(usize, chunk::Chars)> {
+    let (buffer, start) = vm.reader_buffer_location(vm.mutator.external_roots[root])?;
+    let at = byte.unwrap_or(start);
+    Ok((at, chunk::buffer_chars(vm.text(buffer)?, at, n)?))
 }
+
+pub(super) fn buffer_commit(vm: &mut Vm, (root, at): (usize, usize)) -> Result<()> {
+    let source = vm.mutator.external_roots[root];
+    let (buffer, _) = vm.reader_buffer_location(source)?;
+    if let Some(Object::Marker(m)) = vm.object_if(source) {
+        let anchor = m.anchor.ok_or("Reader refuses a detached marker")?;
+        vm.set_buffer_marker(buffer, anchor, at, m.bias)
+            .map_err(|_| "invalid marker anchor".to_owned())?;
+    } else {
+        vm.text_mut(buffer)?.set_point(ByteOffset(at));
+    }
+    Ok(())
+}
+
 /// A stream's call (`Input::Function`): the function rooted at ROOT, given
 /// CODE to unread or nothing to read, in a frame of its own.
 pub(super) fn stream_call(vm: &mut Vm, (root, code): (usize, Option<u32>)) -> Result<RootFrame> {
@@ -295,7 +182,7 @@ pub(super) fn unibyte_source(vm: &Vm, root: usize) -> bool {
     if let Some(view) = vm.str_view(source) {
         return !view.multibyte;
     }
-    vm.reader_buffer_location(source).is_ok_and(|(buffer, _, _)| {
+    vm.reader_buffer_location(source).is_ok_and(|(buffer, _)| {
         matches!(vm.object_if(buffer), Some(Object::ByteBuffer(_)))
     })
 }
@@ -410,7 +297,7 @@ pub(super) fn string_literal(vm: &mut Vm, (s, unicode): (&[u32], bool)) -> usize
         bytes
     } else {
         // ASCII and byte8 codes both carry the original byte in the low octet.
-        s.iter().map(|code| code.to_le_bytes()[0]).collect()
+        s.iter().copied().map(crate::lstring::low_byte).collect()
     };
     let value = vm.make_lisp_string(bytes, unicode);
     keep(vm, value)
@@ -454,7 +341,7 @@ pub(super) fn bool_vector(vm: &mut Vm, (length, string): (usize, usize)) -> Buil
     Ok(keep(vm, value))
 }
 /// `#^[...]', or `#^^[...]' when SUB: the char-table of the values rooted at ROOTS.
-pub(super) fn char_table(vm: &mut Vm, (sub, roots): (bool, Vec<usize>)) -> Built {
+pub(super) fn char_table(vm: &mut Vm, (sub, roots): (bool, &[usize])) -> Built {
     let values = roots.iter().map(|&i| vm.mutator.external_roots[i]).collect::<Vec<_>>();
     let table = if sub { vm.sub_char_table_from_literal(&values) } else { vm.char_table_from_literal(&values) };
     match table {

@@ -1,5 +1,6 @@
 //! GNU character and string escapes share a modifier grammar.
-use super::{BYTE8_OFFSET, CharacterCode, MAX_5_BYTE_CHAR, MAX_CHAR, Reader, Result};
+use super::{Reader, Result, build};
+use crate::lstring::{BYTE8_OFFSET, MAX_5_BYTE_CHAR, MAX_CHAR};
 
 const MODIFIERS: u32 = 0x0fc0_0000;
 
@@ -71,7 +72,7 @@ impl Reader<'_, '_, '_, '_, '_> {
             48..=55 => {
                 let mut n = c - 48;
                 for _ in 0..2 {
-                    let Some(d) = self.peek().and_then(|code| code.to_digit(8)) else { break };
+                    let Some(d) = self.peek().and_then(char::from_u32).and_then(|c| c.to_digit(8)) else { break };
                     self.next()?;
                     n = n * 8 + d;
                 }
@@ -85,6 +86,39 @@ impl Reader<'_, '_, '_, '_, '_> {
         })
     }
 
+    /// lread.c `read_char_escape`'s `\N{NAME}`, NAME read as GNU does
+    /// (whitespace runs fold to one space, no non-ASCII). `U+XXXX` is
+    /// decoded here; any other NAME is GNU's Lisp `char-from-name` with
+    /// IGNORE-CASE, called as a function stream is.
+    fn character_name(&mut self) -> Result<u32> {
+        if self.next()? != 123 {
+            return Err("Expected opening brace after \\N".into());
+        }
+        let mut name = String::new();
+        loop {
+            let c = self.next()?;
+            if c == 125 { break; }
+            let Some(c) = char::from_u32(c).filter(char::is_ascii) else {
+                return Err(format!("Invalid character U+{c:04X} in character name"));
+            };
+            if c.is_ascii_whitespace() {
+                if name.ends_with(' ') { continue; }
+                name.push(' ');
+            } else {
+                name.push(c);
+            }
+            if name.len() >= 200 { return Err("Character name too long".into()); }
+        }
+        if name.is_empty() { return Err("Empty character name".into()); }
+        let code = if let Some(hex) = name.strip_prefix("U+") {
+            u32::from_str_radix(hex, 16).ok().filter(|_| !hex.starts_with('+'))
+        } else {
+            let frame = self.m.leaf(name.as_str(), build::name_call);
+            self.call(frame)?
+        };
+        code.filter(|&code| char::from_u32(code).is_some()).ok_or_else(|| format!("\\N{{{name}}}"))
+    }
+
     fn hex_escape(&mut self, kind: u32) -> Result<u32> {
         let count = match kind {
             117 => 4,
@@ -94,7 +128,7 @@ impl Reader<'_, '_, '_, '_, '_> {
         let mut code = 0u32;
         let mut digits = 0;
         for _ in 0..count {
-            let Some(digit) = self.peek().and_then(|c| c.to_digit(16)) else { break };
+            let Some(digit) = self.peek().and_then(char::from_u32).and_then(|c| c.to_digit(16)) else { break };
             self.next()?;
             code = code.checked_mul(16).and_then(|n| n.checked_add(digit)).ok_or("character escape overflow")?;
             digits += 1;

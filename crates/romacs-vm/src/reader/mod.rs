@@ -40,7 +40,7 @@ pub(crate) fn read_string<'b, B: Plain, R: Plain>(m: &mut Mx<'_, 'b, Vm>, gc: Op
         let all = vm.str_view(stream).expect("a string stream").bytes.len();
         all - vm.str_view_from(stream, start).expect("a string stream").bytes.len()
     });
-    parse::read_input(m, gc, (Input::String { root, byte, character: start, end, cacheable: true }, None), b, move |vm, b, read, _| then(vm, b, read))
+    parse::read_input(m, gc, (Input::string(root, byte, start, end), None), b, move |vm, b, read, _| then(vm, b, read))
 }
 
 /// The stream rooted at ROOT read under the permission: a string, a buffer
@@ -58,8 +58,8 @@ pub(crate) fn read_stream<'b, B: Plain, R: Plain>(m: &mut Mx<'_, 'b, Vm>, gc: Gc
         (vm.str_view(stream).map(|view| view.len()), buffer, point.unwrap_or(0))
     });
     let input = match (length, buffer) {
-        (Some(end), _) => Input::String { root, byte: 0, character: 0, end, cacheable: true },
-        (None, true) => Input::Buffer { root },
+        (Some(end), _) => Input::string(root, 0, 0, end),
+        (None, true) => Input::Buffer { root, chunk: None },
         (None, false) => Input::Function { root },
     };
     parse::read_input(m, Some(gc), (input, locate.then_some(start)), b, move |vm, b, read, _| then(vm, b, read))
