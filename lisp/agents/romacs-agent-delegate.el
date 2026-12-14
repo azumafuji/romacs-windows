@@ -442,6 +442,7 @@ waiting, `discarded' if dropped, and nil for empty text."
          (zerop (hash-table-count (romacs-agent-approvals child)))
          (not (plist-get state :compaction))
          (not (plist-get state :compact-turn))
+         (not (eql (plist-get state :stopping-turn) (romacs-agent-turns child)))
          (not (romacs-agent--cwd-gone-p child))
          (not (and (consp messages)
                    (romacs-agent-tools--same-sender-waiting-p

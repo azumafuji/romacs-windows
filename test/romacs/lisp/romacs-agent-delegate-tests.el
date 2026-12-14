@@ -1660,6 +1660,88 @@ message's record for TEXT, `interrupted' each interrupted."
         (should (equal (gethash "delivery" (wire-send (format "{\"taskId\":%S,\"message\":\"wire-true\",\"steer\":true}" id)))
                        "steered"))))))
 
+(ert-deftest romacs-agent-delegate-auto-delivery-queues-while-stopping-and-resumes-next-turn ()
+  (let ((real-interrupt (symbol-function 'romacs-agent-interrupt)))
+    (romacs-agent-delegate-tests--sending parent
+      (let ((interrupt-lines nil))
+        (cl-letf (((symbol-function 'romacs-agent-interrupt) real-interrupt)
+                  ((symbol-function 'romacs-agent--line)
+                   (lambda (_session object &optional _journal) (push object interrupt-lines) 'line-sent)))
+          ;; Failed interrupt (write error): does not mark stopping; auto still steers.
+          (cl-letf (((symbol-function 'romacs-agent--line) (lambda (&rest _) (error "pipe closed"))))
+            (should-error (romacs-agent-interrupt a)))
+          (should (equal (gethash "delivery"
+                                  (romacs-agent-tools--send
+                                   (romacs-mcp--object "taskId" (romacs-agent-id a) "message" "after-write-fail")))
+                         "steered"))
+          ;; Failed interrupt (no turn yet on Codex): user-error; does not mark stopping.
+          (setf (romacs-agent-harness b) 'codex (romacs-agent-state b) 'running
+                (romacs-agent-driver-state b) '(:ready t :thread "t"))
+          (should-error (romacs-agent-interrupt b) :type 'user-error)
+          (setf (romacs-agent-driver-state b) '(:ready t :thread "t" :turn "turn-1"))
+          (should (equal (gethash "delivery"
+                                  (romacs-agent-tools--send
+                                   (romacs-mcp--object "taskId" (romacs-agent-id b) "message" "codex-after-fail")))
+                         "steered"))
+          ;; Successful interrupt preserves return value; auto queues, explicit steer unaffected.
+          (should (eq (romacs-agent-interrupt a) 'line-sent))
+          (should (= (length interrupt-lines) 1))
+          (should (equal (gethash "delivery"
+                                  (romacs-agent-tools--send
+                                   (romacs-mcp--object "taskId" (romacs-agent-id a) "message" "while-stopping")))
+                         "queued"))
+          (should (= (romacs-agent-queue-length a) 1))
+          (should (eq (romacs-agent-item-kind (car (romacs-agent-queue a))) 'next))
+          (should (equal (gethash "delivery"
+                                  (romacs-agent-tools--send
+                                   (romacs-mcp--object "taskId" (romacs-agent-id a) "message" "explicit-steer"
+                                                       "steer" t)))
+                         "steered"))
+          (should (equal (car written) '("a" . "explicit-steer")))
+          ;; Turn completes (`done' increments turns): queued item drains and next turn steers even before echo.
+          (romacs-agent--raise a (list :type 'done :seq 10 :reply "stopped"))
+          (romacs-agent--dispatch a)
+          (should (equal (car written) '("a" . "while-stopping")))
+          (should-not (romacs-agent-queue a))
+          (should (eq (romacs-agent-state a) 'running))
+          (should (equal (gethash "delivery"
+                                  (romacs-agent-tools--send
+                                   (romacs-mcp--object "taskId" (romacs-agent-id a) "message" "next-turn-auto")))
+                         "steered"))
+          (should (equal (car written) '("a" . "next-turn-auto")))
+          ;; Interrupt that yields while turn finishes does not mark the next turn stopping.
+          (cl-letf (((symbol-function 'romacs-agent--line)
+                     (lambda (session object &optional _journal)
+                       (push object interrupt-lines)
+                       (romacs-agent--raise session (list :type 'done :seq 11 :reply "finished-mid-send"))
+                       (setf (romacs-agent-state session) 'running)
+                       'line-sent)))
+            (should (eq (romacs-agent-interrupt a) 'line-sent)))
+          (should (equal (gethash "delivery"
+                                  (romacs-agent-tools--send
+                                   (romacs-mcp--object "taskId" (romacs-agent-id a) "message" "after-yield-done")))
+                         "steered"))
+          ;; Interrupt while idle does not poison the next turn.
+          (romacs-agent--raise a (list :type 'done :seq 12 :reply "done"))
+          (should (eq (romacs-agent-interrupt a) 'line-sent))
+          (should (equal (gethash "delivery"
+                                  (romacs-agent-tools--send
+                                   (romacs-mcp--object "taskId" (romacs-agent-id a) "message" "fresh-turn")))
+                         "sent"))
+          (should (equal (gethash "delivery"
+                                  (romacs-agent-tools--send
+                                   (romacs-mcp--object "taskId" (romacs-agent-id a) "message" "fresh-steer")))
+                         "steered"))
+          ;; R3: a waiting by-user message from the same session does not block an agent auto steer.
+          (let ((by-user (romacs-agent-tools--message "parent" parent nil t)))
+            (romacs-agent-send-later a "user-authored-reply" nil nil nil (list by-user)))
+          (should (equal (gethash "delivery"
+                                  (romacs-agent-tools--send
+                                   (romacs-mcp--object "taskId" (romacs-agent-id a) "message" "agent-past-by-user")))
+                         "steered"))
+          (should (equal (car written) '("a" . "agent-past-by-user")))
+          (ignore #'drain))))))
+
 (ert-deftest romacs-agent-delegate-auto-delivery-replies-and-completed-workers ()
   (romacs-agent-delegate-tests--sending a
     (setf (romacs-agent-state parent) 'running (romacs-agent-driver-state parent) '(:ready t))

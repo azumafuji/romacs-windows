@@ -45,10 +45,12 @@ of: not one being written already."
                     (copy-sequence (romacs-agent-queue target))))
 
 (defun romacs-agent-tools--same-sender-waiting-p (target caller)
-  "Whether TARGET has a non-held, non-explicit-queue waiting message from CALLER."
+  "Whether TARGET has a non-held, non-explicit-queue agent message from CALLER."
   (cl-some (lambda (item)
              (and (not (romacs-agent-item-held item))
-                  (cl-some (lambda (message) (not (plist-get message :explicit-queue)))
+                  (cl-some (lambda (message)
+                             (and (not (plist-get message :explicit-queue))
+                                  (not (plist-get (plist-get message :from) :by-user))))
                            (romacs-agent-item-messages item))))
            (romacs-agent-tools--waiting-from target caller)))
 

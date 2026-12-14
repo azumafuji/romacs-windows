@@ -450,14 +450,19 @@ while it waits.  `user-error' when its harness ended: resume it."
   "Interrupt SESSION's turn; queued messages stay.  A per-turn harness's
 run ends (its supervisor journals the exit): the next message continues
 its thread."
-  (let ((how (funcall (romacs-agent--harness-get session :interrupt) session)))
+  (let ((how (funcall (romacs-agent--harness-get session :interrupt) session))
+        (turn (and (memq (romacs-agent-state session) '(running waiting-approval))
+                   (romacs-agent-turns session))))
     (pcase how
       ;; The harness alone: the supervisor goes on to journal its exit.
       ('signal (when-let* (((process-live-p (romacs-agent-connection session)))
                            (pid (romacs-agent-harness-pid session)))
                  (signal-process pid 'TERM)))
       ('nil (user-error "Session %s has no turn to interrupt yet" (romacs-agent-title session)))
-      (_ (romacs-agent--line session how)))))
+      (_ (prog1 (romacs-agent--line session how)
+           (when (and turn (memq (romacs-agent-state session) '(running waiting-approval))
+                      (eql (romacs-agent-turns session) turn))
+             (romacs-agent--apply-driver-state session (list :stopping-turn turn))))))))
 
 (defun romacs-agent-respond (session request-id allow &optional message by)
   "Answer SESSION's approval REQUEST-ID: ALLOW, as a driver's :respond
