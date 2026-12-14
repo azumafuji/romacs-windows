@@ -3392,6 +3392,7 @@ dependencies = [
 name = "romacs-core"
 version = "0.2.0"
 dependencies = [
+ "memchr",
  "unicode-bidi",
 ]
 

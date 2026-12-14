@@ -8,6 +8,7 @@
 
 pub mod bidi;
 pub mod claims;
+pub mod file_encoding;
 pub mod markup;
 pub mod timsort;
 pub mod turn;
