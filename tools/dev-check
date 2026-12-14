@@ -45,9 +45,8 @@ One line a stage and one a finding, each with its fix. Exit 1 when a stage
 fails, 2 when one could not run.
 
 cargo and cargo-nextest are looked for on PATH, then in the host's pins
-ROMACS_TOOLCHAIN_BIN and ROMACS_NEXTEST_BIN, which an agent's shell has even
-where its PATH lacks the toolchain. Found there, they are put on PATH for what
-this check runs.
+ROMACS_TOOLCHAIN_BIN and ROMACS_NEXTEST_BIN. If an agent shell lacks the pins,
+tools/gate reads the host defaults in environment.d/40-romacs-pins.conf.
 """
 import argparse
 from collections import Counter
@@ -600,6 +599,7 @@ def main():
     parser.add_argument('--binary', help='the Romacs the lint runs; default as tools/romacs-lint: $ROMACS_TEST_BINARY, else the gate build')
     args = parser.parse_args()
     gate = load_gate()
+    gate.prepare_shell()
     trunk = gate.trunk(ROOT, args.trunk)
     names = gate.changed_names(ROOT, trunk)
     if args.quick:

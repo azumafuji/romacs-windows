@@ -6,8 +6,10 @@ import importlib.machinery
 import importlib.util
 import io
 import json
+import os
 import pathlib
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest import mock
@@ -17,6 +19,57 @@ spec = importlib.util.spec_from_loader('gate', loader)
 assert spec is not None
 gate = importlib.util.module_from_spec(spec)
 loader.exec_module(gate)
+
+
+class PinDiscovery(unittest.TestCase):
+    def setUp(self):
+        self.home = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.config = self.home / '.config/environment.d/40-romacs-pins.conf'
+        self.config.parent.mkdir(parents=True)
+        for tool in ('rust/cargo', 'rust/rustc', 'nextest/cargo-nextest', 'bin/wtype', 'bin/labwc',
+                     'gui/emacs', 'display/weston', 'display/Xvfb', 'display/xauth', 'display/xdpyinfo',
+                     '.nix-profile/bin/sccache'):
+            path = self.home / tool
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.symlink_to('/bin/true')
+        pins = {'ROMACS_TOOLCHAIN_BIN': 'rust', 'ROMACS_NEXTEST_BIN': 'nextest',
+                'ROMACS_TEST_LABWC': 'bin/labwc', 'ROMACS_DISPLAY_TOOLS': 'display',
+                'ROMACS_GNU_SOURCE': 'source', 'ROMACS_GNU_GUI_BINARY': 'gui/emacs',
+                'ROMACS_GATE_FONTCONFIG': 'fonts.conf'}
+        (self.home / 'fonts.conf').touch()
+        self.config.write_text(''.join(f'{key}={self.home / name}\n' for key, name in pins.items())
+                               + 'ROMACS_GATE_CACHE=/unrelated\nROMACS_TEST_WTYPE=$UNEXPANDED\n'
+                               + '/usr/bin/touch was-executed\n')
+
+    def probe(self, **overrides):
+        script = """
+import os, pathlib, runpy, shutil, sys
+before = dict(os.environ)
+gate = runpy.run_path(sys.argv[1])
+assert dict(os.environ) == before
+gate['env'].__globals__['ORACLE'] = '/bin/true'
+home = pathlib.Path.home()
+assert gate['CACHE'] == home / '.cache/romacs-gate'
+assert gate['env']()['ROMACS_GNU_SOURCE'] == str(home / 'source')
+assert gate['WTYPE'] == str(home / 'bin/wtype')
+gate['environment_identity'](home)
+gate['prepare_shell']()
+assert shutil.which('cargo') == str(home / 'rust/cargo')
+assert shutil.which('cargo-nextest') == str(home / 'nextest/cargo-nextest')
+"""
+        return subprocess.run([sys.executable, '-IB', '-c', script, gate.__file__],
+                              env=dict(HOME=str(self.home), PATH=str(self.home / 'bin'), **overrides),
+                              cwd=self.home, text=True, capture_output=True)
+
+    def test_stripped_shell_finds_known_paths_without_sourcing_shell_code(self):
+        result = self.probe()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse((self.home / 'was-executed').exists())
+
+    def test_explicit_missing_pin_still_refuses_admission(self):
+        result = self.probe(ROMACS_TOOLCHAIN_BIN=str(self.home / 'absent'))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('MissingTool: cargo', result.stderr)
 
 
 class WorkspaceInventory(unittest.TestCase):
@@ -116,7 +169,7 @@ class Projection(unittest.TestCase):
 
 class Receipts(unittest.TestCase):
     def setUp(self):
-        self.enterContext(mock.patch.dict('os.environ', {}))  # inner sets the captured Git root.
+        self.enterContext(mock.patch.dict(os.environ, {}))  # inner sets the captured Git root.
         self.enterContext(mock.patch.object(gate, '_pinned_oracle', return_value='/fixture/oracle'))
 
     def test_full_writes_green_receipt_with_exact_passed_test(self):

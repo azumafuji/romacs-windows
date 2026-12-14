@@ -17,7 +17,8 @@ cost and codegen tests run directly in the default suites without a second build
 VM and support tests run beside a disjoint display suite. Full runs with at
 least four VM workers lend two to batch work in the display suite, keeping
 the graphics limit and total worker count unchanged.
-Each group has a locked source mirror and build directory in ~/.cache/romacs-gate
+The gate reads missing tool paths from environment.d/40-romacs-pins.conf.
+Each group has a locked mirror and build directory in ~/.cache/romacs-gate
 (override with ROMACS_GATE_CACHE). The gate freezes tracked and untracked inputs
 without modifying the checkout or index. A systemd scope caps memory at --mem.
 Tests use private HOME/XDG/TMPDIR and no inherited display or session bus.
@@ -27,6 +28,8 @@ clean tree and identical environment.
 Build-only receipts and stress runs cannot substitute for full acceptance.
 """
 import argparse, fcntl, hashlib, json, os, pathlib, re, shlex, shutil, signal, subprocess, sys, tempfile, time, tomllib
+from collections import ChainMap
+
 
 def _pinned_oracle(repo):
     """Resolve the submitted reference; copied gates must pass their extracted root."""
@@ -55,22 +58,57 @@ def _override_oracle(value):
     return str(path)
 
 
+def host_pins():
+    """Only literal paths from the host's environment.d file, never shell code."""
+    config = pathlib.Path(os.environ.get('XDG_CONFIG_HOME') or pathlib.Path.home() / '.config')
+    try:
+        lines = (config / 'environment.d/40-romacs-pins.conf').read_text().splitlines()
+    except FileNotFoundError:
+        return {}
+    except (OSError, UnicodeError) as error:
+        raise SystemExit(f'gate: cannot read environment.d/40-romacs-pins.conf: {error}') from error
+    allowed = {'ROMACS_TOOLCHAIN_BIN', 'ROMACS_NEXTEST_BIN', 'ROMACS_SCCACHE',
+               'ROMACS_TEST_LABWC', 'ROMACS_TEST_WTYPE', 'ROMACS_DISPLAY_TOOLS',
+               'ROMACS_GNU_SOURCE', 'ROMACS_GNU_ORACLE', 'ROMACS_GNU_GUI_BINARY',
+               'ROMACS_GATE_FONTCONFIG'}
+    pins = {}
+    for line in lines:
+        name, _, path = line.partition('=')
+        if name in allowed and re.fullmatch(r'/[^$`\x00]+', path):
+            pins[name] = path
+    return pins
+
+
+def prepare_shell():
+    """Give child commands the same pins as the gate, keeping caller overrides."""
+    for name, value in HOST_PINS.items():
+        os.environ.setdefault(name, value)
+    path = os.environ.get('PATH', os.defpath).split(os.pathsep)
+    for directory in (os.environ.get('ROMACS_TOOLCHAIN_BIN'), os.environ.get('ROMACS_NEXTEST_BIN')):
+        if directory and directory not in path:
+            path.append(directory)
+    os.environ['PATH'] = os.pathsep.join(path)
+
+
+HOME = pathlib.Path.home()
+HOST_PINS = host_pins()
+SETTINGS = ChainMap(os.environ, HOST_PINS)
 ORACLE = None
-LABWC = os.environ.get('ROMACS_TEST_LABWC', shutil.which('labwc') or 'labwc')
-WTYPE = os.environ.get('ROMACS_TEST_WTYPE', shutil.which('wtype') or 'wtype')
-GNU_GUI = os.environ.get('ROMACS_GNU_GUI_BINARY', shutil.which('emacs') or 'emacs')
-DISPLAY_TOOLS = os.environ.get('ROMACS_DISPLAY_TOOLS', str(pathlib.Path(shutil.which('weston') or '/usr/bin/weston').parent))
-GUI_FONTCONFIG = os.environ.get('ROMACS_GATE_FONTCONFIG', '/etc/fonts/fonts.conf')
-TOOLCHAIN = os.environ.get('ROMACS_TOOLCHAIN_BIN', str(pathlib.Path(shutil.which('cargo') or '/usr/bin/cargo').parent))
-NEXTEST = os.environ.get('ROMACS_NEXTEST_BIN', str(pathlib.Path(shutil.which('cargo-nextest') or '/usr/bin/cargo-nextest').parent))
-SCCACHE = os.environ.get('ROMACS_SCCACHE', shutil.which('sccache') or 'sccache')
+LABWC = SETTINGS.get('ROMACS_TEST_LABWC', shutil.which('labwc') or 'labwc')
+WTYPE = SETTINGS.get('ROMACS_TEST_WTYPE', shutil.which('wtype') or 'wtype')
+GNU_GUI = SETTINGS.get('ROMACS_GNU_GUI_BINARY', shutil.which('emacs') or 'emacs')
+DISPLAY_TOOLS = SETTINGS.get('ROMACS_DISPLAY_TOOLS', str(pathlib.Path(shutil.which('weston') or '/usr/bin/weston').parent))
+GUI_FONTCONFIG = SETTINGS.get('ROMACS_GATE_FONTCONFIG', '/etc/fonts/fonts.conf')
+TOOLCHAIN = SETTINGS.get('ROMACS_TOOLCHAIN_BIN', str(pathlib.Path(shutil.which('cargo') or '/usr/bin/cargo').parent))
+NEXTEST = SETTINGS.get('ROMACS_NEXTEST_BIN', str(pathlib.Path(shutil.which('cargo-nextest') or '/usr/bin/cargo-nextest').parent))
+SCCACHE = SETTINGS.get('ROMACS_SCCACHE', shutil.which('sccache') or
+                       shutil.which('sccache', path=str(HOME / '.nix-profile/bin')) or 'sccache')
 # A desktop session's variables and a running editor's own launch ones
 # (the launcher's): no test sees them, so a gate or a check started from
 # inside Romacs runs its tests as a plain shell's would.
 EDITOR_LAUNCH = ('DISPLAY', 'WAYLAND_DISPLAY', 'DBUS_SESSION_BUS_ADDRESS',
                  'ROMACS_RUNTIME_ROOT', 'ROMACS_LISP_DIR', 'ROMACS_SOURCE_DIRECTORY', 'ROMACS_USAGE_LOG',
                  'ROMACS_GUI_FONT', 'ROMACS_GUI_FONT_SIZE')
-HOME = pathlib.Path.home()
 # A lane group names one directory of CACHE/lanes: its mirror, target and locks.
 GROUP = re.compile(r'[A-Za-z0-9_][A-Za-z0-9_.-]*')
 # What a gate's job may take (the deleted slot runner's bound).
@@ -170,7 +208,7 @@ def env(src=None, names=None):
     # Clear ambient shell-profile state for commands too, not just identity.
     if names is None:
         names = source_env_names(src) if src is not None else set()
-    e = {k: v for k, v in os.environ.items()
+    e = {k: v for k, v in SETTINGS.items()
          if k in BUILD_NAMES or k in names or k.startswith(BUILD_PREFIXES)}
     e.pop('MAIL', None)  # Test runs supply their own mailbox.
     e['ROMACS_TEST_FONTS_DIR'] = os.environ.get(
@@ -1312,4 +1350,5 @@ def main():
 
 
 if __name__ == '__main__':
+    prepare_shell()
     sys.exit(main())
