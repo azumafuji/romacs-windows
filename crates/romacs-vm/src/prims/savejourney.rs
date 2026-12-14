@@ -227,9 +227,9 @@ fn directory_file_name(cx, directory: Value) -> Next {
     Ok(Step::Done(cx.make_string(bytes, multibyte)))
 }}
 
-fn directory_returned(cx: &mut Leaf<'_>, value: Value, _: &[Value]) -> Next {
+const DIRECTORY_RETURNED: super::Then = |cx, value, _| {
     Ok(Step::Done(if cx.is_readable_string(value) { value } else { Value::NIL }))
-}
+};
 
 defsubr! { name = "file-name-directory", gnu = "fileio.c:509", effect = Global,
 fn file_name_directory(cx, filename: Value) -> Next {
@@ -237,7 +237,7 @@ fn file_name_directory(cx, filename: Value) -> Next {
     let operation = cx.intern("file-name-directory");
     let handler = super::fileio::find_file_name_handler(cx, filename, operation)?;
     if handler != Value::NIL {
-        return Ok(Step::Call { f: handler, args: vec![operation, filename], then: directory_returned, saved: vec![] });
+        return Ok(Step::Call { f: handler, args: vec![operation, filename], then: DIRECTORY_RETURNED, saved: vec![] });
     }
     let view = cx.string_view(filename)?;
     let multibyte = view.is_multibyte();
@@ -275,7 +275,7 @@ fn case_expanded(cx: &mut Leaf<'_>, expanded: Value, _: &[Value]) -> Next {
         return Ok(Step::Call { f: handler, args: vec![operation, expanded], then: super::returned, saved: vec![] });
     }
     let path = cx.file_name_path(expanded)?;
-    Ok(Step::Done(if folds_case(&path) { Value::TRUE } else { Value::NIL }))
+    Ok(Step::Done(Value::from_bool(folds_case(&path))))
 }
 
 // Deliberately differs from pinned GNU, whose GNU/Linux answer is nil by
@@ -286,7 +286,7 @@ fn case_expanded(cx: &mut Leaf<'_>, expanded: Value, _: &[Value]) -> Next {
 #[cfg(target_os = "linux")]
 fn folds_case(path: &std::path::Path) -> bool {
     let Some(directory) = containing_directory(path) else { return false };
-    classify_case(crate::host::filesystem_type(&directory), || crate::host::directory_flags(&directory))
+    classify_case(crate::host::filesystem_type(&directory).ok(), || crate::host::directory_flags(&directory))
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -322,10 +322,10 @@ const FS_CASEFOLD_FL: u32 = 0x4000_0000;
 /// Whether a filesystem of type `FS_TYPE` folds case: by its type, or, where
 /// folding is a per-directory attribute, by the directory's FLAGS, asked
 /// only there. Any error answers nil, as GNU does when it cannot tell.
-fn classify_case(fs_type: std::io::Result<u32>, flags: impl FnOnce() -> std::io::Result<u32>) -> bool {
+fn classify_case(fs_type: Option<u32>, flags: impl FnOnce() -> std::io::Result<u32>) -> bool {
     match fs_type {
-        Ok(MSDOS_SUPER_MAGIC | EXFAT_SUPER_MAGIC | NTFS_SB_MAGIC | HFS_SUPER_MAGIC | HFSPLUS_SUPER_MAGIC) => true,
-        Ok(EXT4_SUPER_MAGIC | F2FS_SUPER_MAGIC | TMPFS_MAGIC) => flags().is_ok_and(|f| f & FS_CASEFOLD_FL != 0),
+        Some(MSDOS_SUPER_MAGIC | EXFAT_SUPER_MAGIC | NTFS_SB_MAGIC | HFS_SUPER_MAGIC | HFSPLUS_SUPER_MAGIC) => true,
+        Some(EXT4_SUPER_MAGIC | F2FS_SUPER_MAGIC | TMPFS_MAGIC) => flags().is_ok_and(|f| f & FS_CASEFOLD_FL != 0),
         _ => false,
     }
 }
@@ -339,7 +339,7 @@ mod case_tests {
     #[test]
     fn a_folding_filesystem_type_answers_t_without_flags() {
         for magic in [MSDOS_SUPER_MAGIC, EXFAT_SUPER_MAGIC, NTFS_SB_MAGIC, HFS_SUPER_MAGIC, HFSPLUS_SUPER_MAGIC] {
-            assert!(classify_case(Ok(magic), unasked), "{magic:#x}");
+            assert!(classify_case(Some(magic), unasked), "{magic:#x}");
         }
     }
 
@@ -348,17 +348,17 @@ mod case_tests {
         // btrfs, xfs, ntfs3 (case-sensitive unless mounted nocase), CIFS,
         // SMB2 (the server and mount options decide), FUSE.
         for magic in [0x9123_683e, 0x5846_5342, 0x7366_746e, 0xff53_4d42, 0xfe53_4d42, 0x6573_5546] {
-            assert!(!classify_case(Ok(magic), unasked), "{magic:#x}");
+            assert!(!classify_case(Some(magic), unasked), "{magic:#x}");
         }
     }
 
     #[test]
     fn a_casefold_capable_filesystem_answers_from_the_directory_flag() {
         for magic in [EXT4_SUPER_MAGIC, F2FS_SUPER_MAGIC, TMPFS_MAGIC] {
-            assert!(classify_case(Ok(magic), || Ok(FS_CASEFOLD_FL | 0x80000)), "{magic:#x}");
-            assert!(!classify_case(Ok(magic), || Ok(0x80000)), "{magic:#x}");
+            assert!(classify_case(Some(magic), || Ok(FS_CASEFOLD_FL | 0x80000)), "{magic:#x}");
+            assert!(!classify_case(Some(magic), || Ok(0x80000)), "{magic:#x}");
             for errno in [libc::ENOTTY, libc::EPERM, libc::EACCES, libc::ELOOP] {
-                assert!(!classify_case(Ok(magic), || error(errno)), "{magic:#x} {errno}");
+                assert!(!classify_case(Some(magic), || error(errno)), "{magic:#x} {errno}");
             }
         }
     }
@@ -366,7 +366,7 @@ mod case_tests {
     #[test]
     fn a_statfs_error_answers_nil() {
         for errno in [libc::EACCES, libc::ENOENT, libc::ENOSYS] {
-            assert!(!classify_case(error(errno), unasked), "{errno}");
+            assert!(!classify_case(error(errno).ok(), unasked), "{errno}");
         }
     }
 }

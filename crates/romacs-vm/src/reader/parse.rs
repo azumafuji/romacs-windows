@@ -417,15 +417,9 @@ impl Reader<'_, '_, '_, '_, '_> {
     }
     #[inline(always)]
     fn next(&mut self) -> Result<u32> {
-        let c = match self.peek() {
-            Some(c) => c,
-            None => {
-                self.eof = false;
-                return Err(self
-                    .error
-                    .clone()
-                    .unwrap_or_else(|| "end-of-file reading Lisp".into()));
-            }
+        let Some(c) = self.peek() else {
+            self.eof = false;
+            return Err(self.error.clone().unwrap_or_else(|| "end-of-file reading Lisp".into()));
         };
         self.lookahead = None;
         self.at += match self.input {
