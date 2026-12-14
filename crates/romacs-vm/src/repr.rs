@@ -317,6 +317,7 @@ impl Value {
     }
     /// As `object_index`, None for nil and every other non-object, where
     /// the caller means "no object" by them.
+    #[inline]
     pub(crate) fn object_index_if(self) -> Option<usize> {
         self.index_if(0)?.checked_sub(1)
     }
