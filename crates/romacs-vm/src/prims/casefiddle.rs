@@ -59,14 +59,31 @@ fn casify_edit(cx: &mut Leaf<'_>, before: Value, saved: &[Value]) -> Next {
     let overlays = super::insdel::found_overlays(cx, before);
     let (start, end) = (saved[0].integer_value().expect("start"), saved[1].integer_value().expect("end"));
     let word = saved[4];
-    let Some((first, last, added)) = cx.casify_region_edit(start, end, region_case(saved[2]), saved[3] != Value::NIL)? else {
-        return word_done(cx, word, end);
+    let (change, deferred) = cx.casify_region_edit(start, end, region_case(saved[2]), saved[3] != Value::NIL)?;
+    let Some((first, last, added)) = change else {
+        return match deferred {
+            Some(fault) => Err(fault),
+            None => word_done(cx, word, end),
+        };
     };
     let new_end = end + added;
-    if !cx.after_change_runs(overlays != Value::NIL, false)? { return word_done(cx, word, new_end); }
+    if !cx.after_change_runs(overlays != Value::NIL, false)? {
+        return match deferred {
+            Some(fault) => Err(fault),
+            None => word_done(cx, word, new_end),
+        };
+    }
     let buffer = cx.current_buffer()?;
     let args = vec![buffer, fixnum(first), fixnum(last), fixnum(last - first - added), Value::NIL, Value::NIL, overlays];
+    if let Some(fault) = deferred {
+        let saved = cx.save_deferred_fault(fault);
+        return Ok(Step::Call { f: cx.intern("romacs--after-change"), args, then: casified_interrupted, saved });
+    }
     Ok(Step::Call { f: cx.intern("romacs--after-change"), args, then: casified, saved: vec![word, fixnum(new_end)] })
+}
+
+fn casified_interrupted(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
+    Err(cx.restore_deferred_fault(saved))
 }
 
 fn casified(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {

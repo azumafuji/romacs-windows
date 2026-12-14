@@ -12,6 +12,8 @@
 
 use crate::persist::{PMap, PVec};
 use crate::tree::slot_priority;
+mod cursor;
+pub use cursor::BetweenCursor;
 
 /// Whether text inserted at an anchor goes before it (`Right`, GNU's
 /// insertion type t) or after it (`Left`, nil).

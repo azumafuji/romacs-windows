@@ -5,6 +5,75 @@ include!("charset_define.rs");
 /// walk whose cons it shares, if any.
 pub(crate) struct Run { pub start: i64, pub end: i64, pub walk: Option<usize> }
 
+#[derive(Clone, Copy)]
+struct BuiltinCharsetIds {
+    ascii: usize,
+    unicode: usize,
+    emacs: usize,
+    eight_bit: usize,
+}
+
+#[derive(Clone, Copy)]
+enum CharsetSource {
+    String(Value),
+    Buffer { from: usize, to: usize },
+}
+
+struct MultibyteSeen {
+    has_ascii: bool,
+    ascii_mask: u128,
+    recent: [u32; 64],
+    non_ascii: crate::HashSet<u32>,
+    track_ascii: bool,
+}
+
+impl MultibyteSeen {
+    fn new(track_ascii: bool) -> Self {
+        Self {
+            has_ascii: false,
+            ascii_mask: 0,
+            recent: [0; 64],
+            non_ascii: crate::HashSet::default(),
+            track_ascii,
+        }
+    }
+    #[inline]
+    fn record_non_ascii(&mut self, c: u32) {
+        let slot = &mut self.recent[(c as usize) & 63];
+        if *slot != c {
+            *slot = c;
+            self.non_ascii.insert(c);
+        }
+    }
+    fn record_internal(&mut self, bytes: &[u8]) {
+        if !self.track_ascii && bytes.is_ascii() {
+            if !bytes.is_empty() { self.has_ascii = true; }
+            return;
+        }
+        let mut i = 0;
+        while i < bytes.len() {
+            let b = bytes[i];
+            if b < 0x80 {
+                if self.track_ascii { self.ascii_mask |= 1u128 << b; } else { self.has_ascii = true; }
+                i += 1;
+            } else {
+                let (c, w) = crate::lstring::string_char(&bytes[i..]);
+                self.record_non_ascii(c);
+                i += w.max(1);
+            }
+        }
+    }
+    fn record_raw(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            if b < 0x80 {
+                if self.track_ascii { self.ascii_mask |= 1u128 << b; } else { self.has_ascii = true; }
+            } else {
+                self.record_non_ascii(crate::lstring::BYTE8_OFFSET + u32::from(b));
+            }
+        }
+    }
+}
+
 impl Leaf<'_> {
     /// NAME's charset record, when NAME names one; builds no error.
     fn charset_index(&mut self, name: Value) -> Option<usize> {
@@ -86,16 +155,29 @@ impl Leaf<'_> {
     /// in priority order that encodes C; for a Unicode character past the
     /// prioritized head, `unicode'; else `emacs' or `eight-bit'.
     pub fn char_charset_id(&mut self, c: u32) -> std::result::Result<usize, Fault> {
-        if c < 0x80 { return self.named_charset_id("ascii"); }
+        let builtins = self.builtin_charset_ids();
+        self.char_charset_id_with(c, builtins)
+    }
+    /// Fixed IDs of the pre-Lisp built-in charsets (`ensure_charsets`),
+    /// independent of obarray mutations such as `(unintern "emacs" nil)`.
+    fn builtin_charset_ids(&mut self) -> BuiltinCharsetIds {
         self.vm.ensure_charsets();
-        let ordered = self.vm.charsets.ordered.clone();
+        BuiltinCharsetIds { ascii: 0, unicode: 2, emacs: 3, eight_bit: 4 }
+    }
+    fn char_charset_id_with(&mut self, c: u32, builtins: BuiltinCharsetIds) -> std::result::Result<usize, Fault> {
+        if c < 0x80 { return Ok(builtins.ascii); }
+        self.vm.ensure_charsets();
+        let len = self.vm.charsets.ordered.len();
         let head = self.vm.charsets.non_preferred_head;
-        for (at, &id) in ordered.iter().enumerate() {
+        for at in 0..len {
+            let id = self.vm.charsets.ordered[at];
             let i = self.vm.charsets.ids[id];
             if self.charset_encode(i, c)?.is_some() { return Ok(id); }
-            if c <= 0x10ffff && ordered.get(at + 1).copied() == head { return self.named_charset_id("unicode"); }
+            if c <= 0x0010_ffff && self.vm.charsets.ordered.get(at + 1).copied() == head {
+                return Ok(builtins.unicode);
+            }
         }
-        self.named_charset_id(if c <= crate::lstring::MAX_5_BYTE_CHAR { "emacs" } else { "eight-bit" })
+        Ok(if c <= crate::lstring::MAX_5_BYTE_CHAR { builtins.emacs } else { builtins.eight_bit })
     }
     /// charset.c Fsplit_char: CH's charset by priority (CHAR_CHARSET), then
     /// ENCODE_CHAR's code as one byte per dimension, most significant first.
@@ -140,26 +222,195 @@ impl Leaf<'_> {
     /// TABLE's translation, in charset id order.  Multibyte ASCII text is
     /// `ascii' alone; unibyte text is `ascii' and `eight-bit'.
     pub fn find_charsets(&mut self, start: Value, end: Value, table: Value) -> super::super::Out {
-        let text = self.text_span(start, end, true)?;
-        let mut tables = Vec::new();
-        self.translation_char_tables(table, &mut HashSet::default(), &mut tables)?;
-        let mut found = std::collections::BTreeSet::new();
-        if text.multibyte && text.ascii() {
-            found.insert(self.named_charset_id("ascii")?);
-        } else {
-            let chars: Vec<u32> = text.view().chars().collect();
-            for c in chars {
-                let mut c = c;
-                for &table in &tables {
-                    let to = self.vm.char_table_get(table, c as usize).map_err(Fault::Error)?;
-                    if let Some(to) = to.integer_value().filter(|to| (0..=i64::from(crate::lstring::MAX_CHAR)).contains(to)) { c = to as u32; }
-                }
-                let id = if text.multibyte { self.char_charset_id(c)? } else { self.named_charset_id(if c < 0x80 { "ascii" } else { "eight-bit" })? };
-                found.insert(id);
-            }
+        let (source, multibyte, is_ascii) = self.charset_source(start, end)?;
+        if multibyte && is_ascii {
+            let ascii = self.builtin_charset_ids().ascii;
+            return Ok(self.list(&[self.charset_id_name(ascii)]));
         }
+        let dag = self.quittable(|cx| cx.translation_dag(table))?;
+        let found = self.quittable(|cx| cx.scan_charsets(source, multibyte, &dag))?;
         let names: Vec<Value> = found.into_iter().map(|id| self.charset_id_name(id)).collect();
         Ok(self.list(&names))
+    }
+    fn charset_source(&mut self, start: Value, end: Value) -> std::result::Result<(CharsetSource, bool, bool), Fault> {
+        if let Some(view) = self.vm.str_view(start) {
+            let is_ascii = view.multibyte && view.chars == view.bytes.len();
+            return Ok((CharsetSource::String(start), view.multibyte, is_ascii));
+        }
+        let (s, e) = self.validate_region(start, end)?;
+        let (Ok(s_off), Ok(e_off)) = (usize::try_from(s - 1), usize::try_from(e - 1)) else {
+            return Err(Fault::Error("Args out of range".into()));
+        };
+        let text = self.vm.current_text().map_err(Fault::Error)?;
+        let from = text.byte_of_char(crate::coordinates::CharOffset(s_off)).map_err(Fault::Error)?.0;
+        let to = text.byte_of_char(crate::coordinates::CharOffset(e_off)).map_err(Fault::Error)?.0;
+        let multibyte = text.multibyte();
+        let is_ascii = multibyte && (to - from) == (e_off - s_off);
+        Ok((CharsetSource::Buffer { from, to }, multibyte, is_ascii))
+    }
+    fn scan_charsets(
+        &mut self,
+        source: CharsetSource,
+        multibyte: bool,
+        dag: &super::coding_safe::TranslationDag,
+    ) -> std::result::Result<std::collections::BTreeSet<usize>, Fault> {
+        let builtins = self.builtin_charset_ids();
+        if multibyte {
+            self.scan_multibyte_charsets(source, dag, builtins)
+        } else {
+            self.scan_unibyte_charsets(source, dag, builtins)
+        }
+    }
+    fn scan_unibyte_charsets(
+        &mut self,
+        source: CharsetSource,
+        dag: &super::coding_safe::TranslationDag,
+        builtins: BuiltinCharsetIds,
+    ) -> std::result::Result<std::collections::BTreeSet<usize>, Fault> {
+        let mut found = std::collections::BTreeSet::new();
+        if dag.is_empty() {
+            let (mut has_ascii, mut has_eight_bit) = (false, false);
+            self.visit_charset_bytes(source, false, |slice| {
+                if !has_ascii && slice.iter().any(|&b| b < 0x80) { has_ascii = true; }
+                if !has_eight_bit && !slice.is_ascii() { has_eight_bit = true; }
+                !(has_ascii && has_eight_bit)
+            })?;
+            if has_ascii { found.insert(builtins.ascii); }
+            if has_eight_bit { found.insert(builtins.eight_bit); }
+            return Ok(found);
+        }
+        let mut mask = [0u64; 4];
+        self.visit_charset_bytes(source, false, |slice| {
+            for &b in slice {
+                mask[usize::from(b >> 6)] |= 1u64 << (b & 63);
+            }
+            true
+        })?;
+        let mut memo = crate::HashMap::default();
+        for (word_idx, mut bits) in (0u32..4).zip(mask) {
+            while bits != 0 {
+                let bit = bits.trailing_zeros();
+                bits &= bits - 1;
+                let c = self.apply_translation_dag(dag, &mut memo, word_idx * 64 + bit)?;
+                found.insert(if c < 0x80 { builtins.ascii } else { builtins.eight_bit });
+                if found.len() == 2 { return Ok(found); }
+            }
+        }
+        Ok(found)
+    }
+    fn scan_multibyte_charsets(
+        &mut self,
+        source: CharsetSource,
+        dag: &super::coding_safe::TranslationDag,
+        builtins: BuiltinCharsetIds,
+    ) -> std::result::Result<std::collections::BTreeSet<usize>, Fault> {
+        let mut seen = MultibyteSeen::new(!dag.is_empty());
+        match source {
+            CharsetSource::String(val) => self.collect_string_multibyte(val, &mut seen)?,
+            CharsetSource::Buffer { from, to } => self.collect_buffer_multibyte(from, to, &mut seen)?,
+        }
+        let mut found = std::collections::BTreeSet::new();
+        if dag.is_empty() {
+            if seen.has_ascii { found.insert(builtins.ascii); }
+            for (idx, c) in seen.non_ascii.into_iter().enumerate() {
+                if idx > 0 && idx % 256 == 0 { self.native_poll()?; }
+                found.insert(self.char_charset_id_with(c, builtins)?);
+            }
+            return Ok(found);
+        }
+        let mut memo = crate::HashMap::default();
+        let mut ascii_bits = seen.ascii_mask;
+        while ascii_bits != 0 {
+            let b = ascii_bits.trailing_zeros();
+            ascii_bits &= ascii_bits - 1;
+            let c = self.apply_translation_dag(dag, &mut memo, b)?;
+            found.insert(self.char_charset_id_with(c, builtins)?);
+        }
+        for (idx, c) in seen.non_ascii.into_iter().enumerate() {
+            if idx > 0 && idx % 256 == 0 { self.native_poll()?; }
+            let c = self.apply_translation_dag(dag, &mut memo, c)?;
+            found.insert(self.char_charset_id_with(c, builtins)?);
+        }
+        Ok(found)
+    }
+    fn visit_charset_bytes(
+        &mut self,
+        source: CharsetSource,
+        multibyte: bool,
+        mut visit: impl FnMut(&[u8]) -> bool,
+    ) -> std::result::Result<(), Fault> {
+        const POLL_BYTES: usize = 64 * 1024;
+        match source {
+            CharsetSource::String(val) => {
+                let mut at = 0usize;
+                loop {
+                    let (done, next) = {
+                        let view = self.vm.str_view(val).ok_or_else(|| Fault::Wrong("stringp", val))?;
+                        if at >= view.bytes.len() { break; }
+                        let mut end = (at + POLL_BYTES).min(view.bytes.len());
+                        while multibyte && end < view.bytes.len() && (view.bytes[end] & 0xc0 == 0x80) { end += 1; }
+                        (!visit(&view.bytes[at..end]), end)
+                    };
+                    if done { break; }
+                    at = next;
+                    self.native_poll()?;
+                }
+            }
+            CharsetSource::Buffer { from, to } => {
+                let mut at = from;
+                while at < to {
+                    let mut scanned = 0usize;
+                    let mut keep = true;
+                    let text = self.vm.current_text().map_err(Fault::Error)?;
+                    text.for_each_chunk(at..to, |slice, _| -> std::result::Result<bool, Fault> {
+                        keep = visit(slice);
+                        at += slice.len();
+                        scanned += slice.len();
+                        Ok(keep && scanned < POLL_BYTES)
+                    })?;
+                    if !keep || at >= to { break; }
+                    self.native_poll()?;
+                }
+            }
+        }
+        Ok(())
+    }
+    fn collect_string_multibyte(&mut self, val: Value, seen: &mut MultibyteSeen) -> std::result::Result<(), Fault> {
+        self.visit_charset_bytes(CharsetSource::String(val), true, |slice| {
+            seen.record_internal(slice);
+            true
+        })
+    }
+    fn collect_buffer_multibyte(
+        &mut self,
+        from: usize,
+        to: usize,
+        seen: &mut MultibyteSeen,
+    ) -> std::result::Result<(), Fault> {
+        const POLL_BYTES: usize = 64 * 1024;
+        let mut at = from;
+        while at < to {
+            let mut next_at = at;
+            let mut scanned = 0usize;
+            {
+                let text = self.vm.current_text().map_err(Fault::Error)?;
+                let chunks = text.store_text().chunks(at..to).map_err(|e| Fault::Error(format!("{e:?}")))?;
+                for (slice, pos) in chunks {
+                    let gnu_len = match slice {
+                        romacs_store::Slice::Utf8(s) => { seen.record_internal(s.as_bytes()); s.len() }
+                        romacs_store::Slice::Verbatim(b) => { seen.record_internal(b); b.len() }
+                        romacs_store::Slice::Raw(b) => { seen.record_raw(b); b.len() + b.iter().filter(|&&x| x >= 0x80).count() }
+                    };
+                    next_at = pos + gnu_len;
+                    scanned += gnu_len;
+                    if scanned >= POLL_BYTES { break; }
+                }
+            }
+            if next_at <= at { break; }
+            at = next_at;
+            if at < to { self.native_poll()?; }
+        }
+        Ok(())
     }
     /// charset.c Fmap_charset_chars's argument handling: the clamped code
     /// range, then map_charset_chars's calls in order.
@@ -414,5 +665,89 @@ impl Leaf<'_> {
         if iso { code &= 0x7F7F_7F7F; }
         let c = self.charset_decode(i, code)?.ok_or_else(|| Fault::Error("Invalid code(s)".into()))?;
         Ok(Value::integer(c.into()).unwrap())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::Vm;
+
+    #[test]
+    fn find_charsets_multibyte_unibyte_translation_and_priority() {
+        let mut vm = Vm::new();
+        let got = vm.eval_source_raw(
+            "(let ((tbl (make-char-table 'translation-table)))
+               (aset tbl ?a ?λ)
+               (set-charset-priority 'iso-8859-1)
+               (list
+                 (find-charset-string \"\")
+                 (find-charset-string (string-to-multibyte \"\"))
+                 (find-charset-string \"abc\")
+                 (find-charset-string \"abc\" tbl)
+                 (find-charset-string (unibyte-string 200))
+                 (find-charset-string (unibyte-string ?a 200))
+                 (find-charset-string (string-to-multibyte \"abc\") tbl)
+                 (find-charset-string (string-to-multibyte \"abcé\") tbl)
+                 (find-charset-string (string-to-multibyte \"abcé\"))
+                 (with-temp-buffer
+                   (insert \"abcé\")
+                   (list (find-charset-region 1 5 tbl)
+                         (find-charset-region 5 1)
+                         (find-charset-region 1 1)))
+                 (with-temp-buffer
+                   (set-buffer-multibyte nil)
+                   (insert (unibyte-string ?a 200))
+                   (list (find-charset-region 1 1)
+                         (find-charset-region 1 3)
+                         (find-charset-region 1 2 tbl)))))",
+        ).unwrap();
+        assert_eq!(
+            vm.display(got).unwrap(),
+            "(nil (ascii) (ascii) (ascii eight-bit) (eight-bit) (ascii eight-bit) (ascii) (ascii iso-8859-1 unicode) (ascii iso-8859-1) ((ascii iso-8859-1 unicode) (ascii iso-8859-1) (ascii)) (nil (ascii eight-bit) (eight-bit)))"
+        );
+    }
+
+    #[test]
+    fn find_charsets_narrowed_uninterned_builtin_and_dag_tables() {
+        let mut vm = Vm::new();
+        let got = vm.eval_source_raw(
+            "(list
+               ;; Narrowed buffer rejects inaccessible positions
+               (with-temp-buffer
+                 (insert \"abc\")
+                 (narrow-to-region 2 3)
+                 (condition-case e (find-charset-region 1 2) (args-out-of-range (car e))))
+               ;; Shared DAG translation table applies sublist twice, while true cycle errors
+               (let* ((t1 (make-char-table 'translation-table))
+                      (_ (aset t1 ?a ?b))
+                      (_ (aset t1 ?b ?é))
+                      (xs (list t1))
+                      (cyc (list t1)))
+                 (setcdr cyc cyc)
+                 (set-charset-priority 'iso-8859-1)
+                 (list (find-charset-string (string-to-multibyte \"aλ\") (list xs xs))
+                       (condition-case e (find-charset-string \"a\" cyc) (circular-list (car e)))))
+               ;; 26-deep shared DAG (67M logical entries) stays O(26) memory & time
+               (let* ((t1 (make-char-table 'translation-table))
+                      (_ (aset t1 ?a ?b))
+                      (_ (aset t1 ?b ?é))
+                      (xs (list t1))
+                      (i 0))
+                 (while (< i 26)
+                   (setq xs (list xs xs) i (1+ i)))
+                 (set-charset-priority 'iso-8859-1)
+                 (list (find-charset-string (string-to-multibyte \"a\") xs)
+                       (find-charset-string (string-to-multibyte \"aλ\") xs)))
+               ;; Uninterning builtin charset names does not break find-charset / char-charset
+               (progn
+                 (unintern \"emacs\" nil)
+                 (unintern \"unicode\" nil)
+                 (list (symbolp (char-charset ?λ))
+                       (length (find-charset-string (string-to-multibyte \"aλ\"))))))",
+        ).unwrap();
+        assert_eq!(
+            vm.display(got).unwrap(),
+            "(args-out-of-range ((iso-8859-1 unicode) circular-list) ((ascii) (iso-8859-1 unicode)) (t 2))"
+        );
     }
 }
