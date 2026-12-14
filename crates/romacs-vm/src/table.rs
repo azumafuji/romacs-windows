@@ -62,6 +62,8 @@ const STORED: u8 = 0x01;
 const FRESH: u8 = 0x02;
 
 mod alloc_object;
+mod compact;
+pub(crate) use compact::Relocation;
 mod open;
 pub(crate) mod watch;
 /// Bytes of entries past which a table stops copying to grow.
@@ -859,75 +861,6 @@ impl<T> Table<T> {
             self.colors.release_spare(keep, self.high);
             self.high = keep;
         }
-    }
-    /// Whether any entry is of the restored image: one a compaction keeps
-    /// where it is.
-    fn holds_image(&self) -> bool {
-        self.image.len > 0
-    }
-    /// Where a compaction after the mark standing puts each entry, and how
-    /// many of PADS fillers go in front: the live ones in order, each down
-    /// past the dead; `usize::MAX` for the dead. The image's entries, dense
-    /// and never freed, have no dead below them and stay where they are; no
-    /// filler goes in front of them, which would move them, and with nothing
-    /// live, none either.
-    pub(crate) fn compaction_map(&self, pads: usize) -> (Vec<usize>, usize) {
-        let pinned = self.holds_image();
-        let (mut map, mut next, mut any) = (Vec::with_capacity(self.entries.len()), if pinned { 0 } else { pads }, false);
-        for i in 0..self.entries.len() {
-            let live = self.marked(i);
-            any |= live;
-            map.push(if live { next += 1; next - 1 } else { usize::MAX });
-        }
-        (map, if any && !pinned { pads } else { 0 })
-    }
-    /// Compaction, the entries MAP (`compaction_map`) keeps, in order, each
-    /// through KEEP but a permanent one, which names only image entries, none
-    /// of which moved. The table is left dense.
-    pub(crate) fn collector_compact(&mut self, map: &[usize], mut keep: impl FnMut(&mut T)) {
-        self.high = self.high.max(self.entries.len());
-        assert_eq!(map.len(), self.entries.len(), "a compaction map for every entry");
-        let (entries, image) = (&mut self.entries, &self.image);
-        let mut i = 0;
-        entries.retain_mut(|entry| {
-            let live = map[i] != usize::MAX;
-            if live && !image.permanent(i) {
-                keep(entry);
-            }
-            i += 1;
-            live
-        });
-        self.dense();
-    }
-    /// N fillers in front of every entry, which move up past them.
-    pub(crate) fn collector_prepend(&mut self, n: usize, filler: impl FnMut() -> T) {
-        if n == 0 {
-            return;
-        }
-        // Cards and colours for them first, whatever FILLER does (`store_at`).
-        self.cards.resize((self.entries.len() + n).div_ceil(CARD), 0);
-        self.colors.resize(self.entries.len() + n, FREE);
-        self.entries.splice(0..0, std::iter::repeat_with(filler).take(n));
-        self.dense();
-    }
-    /// Every entry in use, and old: what a compaction leaves are survivors.
-    fn dense(&mut self) {
-        // Never shorter than the entries on the way (`store_parts`), the
-        // cards before the colours.
-        self.cards.resize(self.entries.len().div_ceil(CARD), 0);
-        self.colors.resize(self.entries.len(), OLD | IN_USE);
-        // The image's colours are written only where a mark is to clear:
-        // its pages stay the image's.
-        let image = self.image.len.min(self.colors.len());
-        for color in &mut self.colors[..image] {
-            if *color != OLD | IN_USE { *color = OLD | IN_USE; }
-        }
-        self.colors[image..].fill(OLD | IN_USE);
-        (self.cursor, self.free, self.quarantined, self.marking, self.sticky, self.image_reached) = (self.entries.len(), 0, 0, false, 0, false);
-        self.open.clear();
-        self.cards.fill(0);
-        self.generation += 1;
-        self.barrier = Barrier::default();
     }
     /// A minor's start. To its mark every old entry counts as reached
     /// (`raw`), but those it must read again, here the ones stored into

@@ -26,7 +26,7 @@ fn sweep_in<T>(raw: &RawTable<T>, range: std::ops::Range<usize>, quarantine: boo
 }
 /// A compaction after the mark standing, of a table with no image entry.
 fn compact<T>(t: &mut Table<T>, keep: impl FnMut(&mut T)) {
-    let (map, _) = t.compaction_map(0);
+    let map = t.compaction_map(0);
     t.collector_compact(&map, keep);
 }
 fn table(n: u64) -> Table<u64> {
@@ -159,12 +159,17 @@ fn compaction_keeps_the_marked_in_order_and_leaves_the_table_dense() {
     for i in [2, 5, 7] {
         t.mark(i);
     }
-    compact(&mut t, |entry| *entry += 100);
+    let moves = t.compaction_map(2);
+    assert_eq!(moves.padding, 2);
+    assert_eq!(moves.destination(1), None);
+    assert_eq!([2, 5, 7].map(|i| moves.destination(i)), [Some(2), Some(3), Some(4)]);
+    t.collector_compact(&moves, |entry| *entry += 100);
     assert_eq!(t.entries, [102, 105, 107]);
     assert_eq!((t.unused(), t.live()), (0, 3));
-    t.collector_prepend(2, || 0);
+    t.collector_prepend(moves.padding, || 0);
     assert_eq!(t.entries, [0, 0, 102, 105, 107]);
     assert_eq!(t.alloc(1), 5, "dense: the end");
+    assert_eq!(t.compaction_map(2).padding, 0, "no padding without survivors");
 }
 
 fn conses(n: usize) -> Table<(Value, Value)> {

@@ -1,10 +1,11 @@
 //! A strand's collector stops at wait points and compacts on request.
 //! `accounting` decides when to collect, `stress` forces collections for tests,
 //! `metrics` measures the heap and `aftermath` queues work for Lisp.
-use super::{Arc, Closure, Function, HashSet, Value, VariableRedirect, Vm, char_table, data, gc_mark, hash, source_cache, threaded, undo};
+use super::{Arc, Function, HashSet, Value, VariableRedirect, Vm, char_table, data, gc_mark, hash, source_cache, threaded, undo};
 
 mod accounting;
 mod aftermath;
+mod compact;
 mod dead;
 mod metrics;
 mod stress;
@@ -603,20 +604,6 @@ impl Vm {
         });
         Some(!pending.is_empty())
     }
-    /// Where a compaction moves each table's entries, and the fillers
-    /// in front of each (`Table::compaction_map`), in the order conses,
-    /// closures, cells, objects.
-    fn compaction_maps(&self, pads: usize) -> (Vec<usize>, Vec<Vec<usize>>) {
-        let tables = [
-            self.conses.compaction_map(pads),
-            self.closures.compaction_map(pads),
-            self.cells.compaction_map(pads),
-            self.objects.compaction_map(pads),
-        ];
-        let fill: Vec<usize> = tables.iter().map(|table| table.1).collect();
-        let maps: Vec<Vec<usize>> = tables.into_iter().map(|table| table.0).collect();
-        (fill, maps)
-    }
     /// A mark twin names entries by where they are. Ask whether they
     /// will move without consuming the request (`twin.rs`).
     pub(crate) fn will_compact(&self) -> bool {
@@ -709,15 +696,6 @@ impl Vm {
     pub(super) fn host_key_pending(&mut self) -> bool {
         self.ui.with_input(super::host_input::HostInput::key_pending).unwrap_or(false)
     }
-    /// The running mutator's bindings, to rewrite: the saved values and
-    /// their buffers.
-    fn rewrite_bindings(&mut self, rewrite: &mut impl FnMut(&mut Value)) {
-        // HOST(dynamic:saved): collector: forwards the saved values and buffers
-        for (_, v, buffer, _) in &mut self.mutator.dynamic {
-            rewrite(v);
-            rewrite(buffer);
-        }
-    }
     /// The running mutator's bindings as roots onto PENDING: each binding's
     /// saved and active values, buffer and symbol.
     fn binding_roots(&self, pending: &mut Vec<Value>) {
@@ -728,32 +706,6 @@ impl Vm {
             pending.extend([old, self.var(slot), buffer, Value::reference(slot + 1, 7)]);
         }
     }
-    /// Forward the caller's roots and the evaluator and buffer roots at
-    /// the collection boundary. A terminal binding retains its saved maps.
-    fn rewrite_root_slots(&mut self, roots: &mut [Value], rewrite: &mut impl FnMut(&mut Value)) {
-        // The traced register slots (`register_roots`); above the tops is NIL.
-        let tops = self.register_tops();
-        let registers = self.mutator.stack.files_mut().zip(tops);
-        for v in roots
-            .iter_mut()
-            .chain(registers.flat_map(|(file, top)| file[..top].iter_mut()))
-            .chain(self.mutator.external_roots.iter_mut())
-            .chain(self.mutator.parked_bases.iter_mut().flatten())
-            .chain(self.terminal_bindings.visit_values())
-        {
-            rewrite(v);
-        }
-        for turn in self.owner_turns.all_mut() {
-            let tops = threaded::register_tops(&turn.mutator, &turn.rest, &self.functions);
-            for (file, top) in turn.mutator.stack.files_mut().zip(tops) {
-                file[..top].iter_mut().for_each(&mut *rewrite);
-            }
-            turn.mutator.thrown_no_catch.iter_mut().for_each(&mut *rewrite);
-        }
-        self.visit_turn_roots(rewrite);
-        self.buffer_order.visit_values(rewrite);
-    }
-
     /// Collect at a strand wait point. All externally retained Values must be in
     /// `roots`; compaction rewrites them. Never share private Values across VMs.
     /// Runtime register, global, binding and inline-cache roots are added here.
@@ -822,8 +774,7 @@ impl Vm {
         // references half rewritten, which nothing can undo.
         // Stress fillers go only where live objects would move past them,
         // and the image's entries never move (`Table::compaction_map`).
-        let (fill, maps) = self.compaction_maps(pads);
-        self.compact_heap(roots, &own_symbols, &mut marked.state, &fill, &maps);
+        self.compact_heap(roots, &own_symbols, &mut marked.state, pads);
         lap.lap(&mut self.gc.times, Phase::Rewrite);
         self.finish_full_collection(before, &mut lap);
         true
@@ -881,164 +832,6 @@ impl Vm {
         self.settle_collection(before);
         lap.lap(&mut self.gc.times, Phase::Settle);
         if self.gc.stress.verify { self.check_settled(); }
-    }
-
-    fn compact_heap(&mut self, roots: &mut [Value], own_symbols: &[usize], state: &mut MarkState,
-                    fill: &[usize], maps: &[Vec<usize>]) {
-        let mut rewrite = |v: &mut Value| {
-            let tag = v.tag();
-            // Mapped entries never move, including tag 0 strings.
-            let arena = match usize::try_from(tag) {
-                Ok(0) if *v != Value::NIL && !Self::image_value(*v) => 3,
-                Ok(kind @ 3..=5) if !Self::image_value(*v) => kind - 3,
-                _ => return,
-            };
-            let offset = usize::from(tag == 0);
-            let i = maps[arena][v.payload() - offset];
-            assert_ne!(i, usize::MAX, "rewriting an unmarked root");
-            *v = Value::reference(i + offset, tag);
-        };
-        self.compact_values(maps, &rewrite);
-        self.rewrite_root_slots(roots, &mut rewrite);
-        self.rewrite_globals(own_symbols, &state.obarray_symbols_live.reached, &mut rewrite);
-        self.compact_objects(&maps[3], &mut state.native_nodes, &mut rewrite);
-        self.rewrite_code(&mut rewrite);
-        // Stress fillers: unreachable, so the next collection drops them.
-        self.conses.collector_prepend(fill[0], || (Value::NIL, Value::NIL));
-        self.closures.collector_prepend(fill[1], || Closure { function: 0, captures: vec![], metadata: vec![], document: Value::NIL });
-        self.cells.collector_prepend(fill[2], || Value::NIL);
-        self.objects.collector_prepend(fill[3], || data::Object::String(Box::new(data::LispString::from_bytes(vec![], true))));
-    }
-
-    /// Move conses, closures and cells, using the old cell marks to
-    /// forward the lexical pair index before the cells move.
-    fn compact_values(&mut self, maps: &[Vec<usize>], rewrite: &impl Fn(&mut Value)) {
-        self.conses.collector_compact(&maps[0], |p| {
-            rewrite(&mut p.0);
-            rewrite(&mut p.1);
-        });
-        self.closures.collector_compact(&maps[1], |c| {
-            for v in c.captures.iter_mut().chain(c.metadata.iter_mut()) {
-                rewrite(v);
-            }
-            rewrite(&mut c.document);
-        });
-        let cells = &self.cells;
-        self.cell_pairs.rewrite(|i, mut pair| {
-            if !cells.marked(i) { return None; }
-            let mut cell = Value::reference(i, 5);
-            rewrite(&mut cell);
-            rewrite(&mut pair);
-            Some((cell.payload(), pair))
-        });
-        self.cells.collector_compact(&maps[2], rewrite);
-    }
-
-    fn rewrite_globals(&mut self, own_symbols: &[usize], live: &HashSet<usize>, rewrite: &mut impl Fn(&mut Value)) {
-        if let Some(escape) = &mut self.mutator.propagated_escape {
-            escape.visit_values(rewrite);
-        }
-        for v in &mut self.mutator.thrown_no_catch {
-            rewrite(v);
-        }
-        for handler in &mut self.mutator.signal_handlers {
-            handler.visit_values(rewrite);
-        }
-        self.mutator.backtrace.visit_values(rewrite);
-        self.profiler.visit_values(rewrite);
-        self.reclaim_obarray_symbols(own_symbols, live);
-        for name in self.slots.collector_names_mut() { rewrite(name); }
-        for s in self.slots.collector_iter_mut() {
-            rewrite(s.raw_value_mut());
-            for v in [&mut s.function, &mut s.plist, &mut s.macro_cell] { rewrite(v); }
-        }
-        self.visit_runtime_tables(rewrite);
-        for v in &mut self.standard_case_tables { rewrite(v); }
-        rewrite(&mut self.mutator.command_point.1);
-        self.aftermath.rewrite(rewrite);
-        self.charsets.rewrite(rewrite);
-        self.rewrite_bindings(rewrite);
-        // Keyed by the list's bits, which move with it.
-        self.lambda_lists = std::mem::take(&mut self.lambda_lists).into_iter().map(|(list, mut entry)| {
-            let mut list = Value(list);
-            rewrite(&mut list);
-            entry.visit_values(rewrite);
-            (list.0, entry)
-        }).collect();
-    }
-
-    fn compact_objects(&mut self, map: &[usize], native_nodes: &mut HashSet<usize>, rewrite: &mut impl Fn(&mut Value)) {
-        // Forward each physical native slot once, even when several live
-        // cursors retain the same subtree (possibly detached from its table).
-        native_nodes.clear();
-        // Keyed by object index, as `cell_pairs' by cell: what died leaves
-        // it, the rest follow their objects.
-        if let Some(referrers) = &mut self.referrers {
-            let objects = &self.objects;
-            referrers.forward(|i| {
-                if !objects.marked(i) { return None; }
-                let mut object = Value::reference(i + 1, 0);
-                rewrite(&mut object);
-                object.index_if(0)?.checked_sub(1)
-            });
-        }
-        self.objects.collector_compact(map, |object| Self::rewrite_object(object, native_nodes, rewrite));
-        // With the tables' nodes forwarded above, so a subtree a cursor shares
-        // with its table moves once.
-        self.map_cursors.collector_visit_values(native_nodes, 0, rewrite);
-        // Reclaim dead store handles after dead buffers/strings are dropped above,
-        // then forward only live pool values.
-        self.store_pool.reclaim_dead();
-        self.store_pool.rewrite(rewrite);
-    }
-
-    fn rewrite_object(object: &mut data::Object, native_nodes: &mut HashSet<usize>, rewrite: &mut impl FnMut(&mut Value)) {
-        match object {
-            data::Object::Vector(values) | data::Object::Record(values) => {
-                for v in values {
-                    rewrite(v);
-                }
-            }
-            data::Object::Window(w) => w.visit_values(rewrite),
-            data::Object::Frame(f) => f.visit_values(rewrite),
-            data::Object::Terminal(t) => t.visit_values(rewrite),
-            data::Object::WindowConfiguration(c) => c.visit_values(rewrite),
-            data::Object::Treesit(t) => t.visit_values(rewrite),
-            data::Object::Finalizer(function) | data::Object::SymbolWithPos(function, _) => rewrite(function),
-            data::Object::Process(p) => p.visit_values(rewrite),
-            data::Object::Buffer(t) => t.visit_values(rewrite),
-            data::Object::ByteBuffer(t) => t.visit_values(rewrite),
-            data::Object::Marker(m) => m.visit_values(rewrite),
-            data::Object::Overlay(o) => o.visit_values(rewrite),
-            data::Object::HashTable(t) => t.forward(rewrite),
-            data::Object::Obarray(t) => t.visit_values(rewrite),
-            data::Object::CharTable(t) => t.collector_visit_values(native_nodes, 0, rewrite),
-            data::Object::SubCharTable(node) => char_table::collector_visit_node(node, native_nodes, 0, rewrite),
-            data::Object::String(_)
-            | data::Object::RawString(_)
-            | data::Object::Float(_)
-            | data::Object::Bignum(_)
-            | data::Object::BoolVector(_)
-            | data::Object::Bytes(..)
-            | data::Object::Sqlite(_) | data::Object::Backing(_) | data::Object::FileChunks(_)
-            | data::Object::Free | data::Object::SyntaxTable(_) => {}
-        }
-    }
-
-    fn rewrite_code(&mut self, rewrite: &mut impl FnMut(&mut Value)) {
-        for f in self.functions.collector_iter_mut() {
-            // Function Arcs are private to this VM; no executable shares IR.
-            let f = Arc::get_mut(f).expect("source IR must be exclusively owned at a wait point");
-            // Retired functions dropped their bodies before forwarding, so
-            // every body still present was marked through its function.
-            visit_function_values(f, rewrite);
-        }
-        for program in self.programs_mut() {
-            program.visit_values(rewrite);
-        }
-        for engine in self.mutator_rest.suspended.iter_mut().chain(self.owner_turns.all_mut().flat_map(|turn| &mut turn.rest.suspended)) {
-            engine.visit_values(rewrite);
-        }
     }
 
     /// A lexical pair's cell takes its value, which marking only read.
@@ -1653,6 +1446,7 @@ impl MarkState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Closure;
     use std::collections::HashMap;
 
     /// A cache left stale by a collection that frees in place names nothing

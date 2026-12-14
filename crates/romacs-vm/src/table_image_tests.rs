@@ -106,10 +106,10 @@ fn a_compaction_moves_no_image_entry() {
     t.extend((6..12).map(|i| Value::integer(i).unwrap()));
     let raw = raw_of(&mut t);
     for i in [2, 5, 8, 11] { raw.claim(i); }
-    let (map, pads) = t.compaction_map(3);
-    assert_eq!(pads, 0, "no filler goes in front of the image");
-    assert_eq!(map[..6], [0, 1, 2, 3, 4, 5], "image entries stay");
-    assert_eq!((map[6], map[7], map[8], map[9], map[10], map[11]), (usize::MAX, usize::MAX, 6, usize::MAX, usize::MAX, 7));
+    let map = t.compaction_map(3);
+    assert_eq!(map.padding, 0, "no filler goes in front of the image");
+    assert_eq!(map.indices[..6], [0, 1, 2, 3, 4, 5], "image entries stay");
+    assert_eq!(map.indices[6..], [usize::MAX, usize::MAX, 6, usize::MAX, usize::MAX, 7]);
     t.collector_compact(&map, |_| {});
     assert_eq!(t.len(), 8);
     assert_eq!(t[3].as_integer().ok(), Some(3));
