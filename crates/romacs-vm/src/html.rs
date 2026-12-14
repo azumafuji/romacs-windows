@@ -110,6 +110,10 @@ fn is_space(c: char) -> bool {
     matches!(c, ' ' | '\t' | '\n' | '\r' | '\x0c')
 }
 
+fn is_ascii_space(b: u8) -> bool {
+    matches!(b, b' ' | b'\t' | b'\n' | b'\r' | b'\x0c')
+}
+
 /// HTML5's replacements for numeric references to C1 controls.
 fn windows_1252(code: u32) -> u32 {
     const TABLE: [u32; 32] = [
@@ -332,17 +336,59 @@ impl Builder {
     }
 }
 
+/// Deduplicated start-tag attributes in source order: linear scan for small
+/// tags, upgrading to a seeded hash set past 8 entries so large tags stay O(A).
+struct AttrSet {
+    items: Attributes,
+    seen: Option<std::collections::HashSet<String, foldhash::fast::RandomState>>,
+}
+
+impl AttrSet {
+    fn new() -> Self {
+        Self { items: Vec::new(), seen: None }
+    }
+
+    fn contains(&self, name: &str) -> bool {
+        match &self.seen {
+            Some(seen) => seen.contains(name),
+            None => self.items.iter().any(|(n, _)| n == name),
+        }
+    }
+
+    fn insert(&mut self, name: String, value: Option<String>) {
+        if self.contains(&name) {
+            return;
+        }
+        if let Some(seen) = &mut self.seen {
+            seen.insert(name.clone());
+        } else if self.items.len() >= 8 {
+            let mut seen = std::collections::HashSet::with_capacity_and_hasher(
+                16,
+                foldhash::fast::RandomState::default(),
+            );
+            for (existing, _) in &self.items {
+                seen.insert(existing.clone());
+            }
+            seen.insert(name.clone());
+            self.seen = Some(seen);
+        }
+        // A valueless attribute holds a place: a later one of its
+        // name is still a duplicate.
+        self.items.push((name, value.unwrap_or_else(|| String::from("\0"))));
+    }
+}
+
 /// A start tag's attributes from S (after its name): (ATTRS, SELF_CLOSING,
 /// bytes used through `>'), or None when the input ends inside the tag.
 fn attributes(s: &str) -> Option<(Attributes, bool, usize)> {
     let b = s.as_bytes();
     let mut i = 0;
-    let mut attrs: Vec<(String, String)> = Vec::new();
+    let mut attrs = AttrSet::new();
     let mut self_closing = false;
     loop {
-        while i < b.len() && is_space(b[i] as char) { i += 1; }
+        while i < b.len() && is_ascii_space(b[i]) { i += 1; }
         match b.get(i)? {
-            b'>' => return Some((attrs, self_closing, i + 1)),
+            b'>' => return Some((attrs.items, self_closing, i + 1)),
             b'/' => {
                 i += 1;
                 self_closing = b.get(i) == Some(&b'>');
@@ -353,34 +399,28 @@ fn attributes(s: &str) -> Option<(Attributes, bool, usize)> {
         self_closing = false;
         let start = i;
         i += 1;
-        while i < b.len() && !is_space(b[i] as char) && !matches!(b[i], b'/' | b'>' | b'=') { i += 1; }
+        while i < b.len() && !is_ascii_space(b[i]) && !matches!(b[i], b'/' | b'>' | b'=') { i += 1; }
         let name = s[start..i].to_ascii_lowercase();
-        while i < b.len() && is_space(b[i] as char) { i += 1; }
+        while i < b.len() && is_ascii_space(b[i]) { i += 1; }
         let value = if b.get(i) == Some(&b'=') {
             i += 1;
-            while i < b.len() && is_space(b[i] as char) { i += 1; }
+            while i < b.len() && is_ascii_space(b[i]) { i += 1; }
             match b.get(i)? {
                 q @ (b'"' | b'\'') => {
-                    let end = s[i + 1..].find(*q as char)? + i + 1;
+                    let end = memchr::memchr(*q, &b[i + 1..])? + i + 1;
                     let v = decode(&s[i + 1..end], true);
                     i = end + 1;
                     Some(v)
                 }
                 _ => {
                     let start = i;
-                    while i < b.len() && !is_space(b[i] as char) && b[i] != b'>' { i += 1; }
+                    while i < b.len() && !is_ascii_space(b[i]) && b[i] != b'>' { i += 1; }
                     Some(decode(&s[start..i], true))
                 }
             }
         } else { None };
         let value = value.or_else(|| BOOLEAN.contains(&name.as_str()).then(|| name.clone()));
-        if let Some(value) = value && !attrs.iter().any(|(n, _)| *n == name) {
-            attrs.push((name, value));
-        } else if !attrs.iter().any(|(n, _)| *n == name) {
-            // A valueless attribute holds a place: a later one of its
-            // name is still a duplicate.
-            attrs.push((name, String::from("\0")));
-        }
+        attrs.insert(name, value);
     }
 }
 
@@ -399,21 +439,31 @@ fn comment(s: &str) -> (String, usize) {
 
 /// Where the raw text of NAME that S starts ends: (content end, after the end tag).
 fn raw_end(s: &str, name: &str) -> (usize, usize) {
-    let lower = s.to_ascii_lowercase();
-    let close = format!("</{name}");
+    let bytes = s.as_bytes();
+    let needle = name.as_bytes();
     let mut from = 0;
-    while let Some(at) = lower[from..].find(&close).map(|p| p + from) {
-        let after = at + close.len();
-        match lower.as_bytes().get(after) {
-            Some(c) if is_space(*c as char) || *c == b'/' || *c == b'>' => {
-                let end = s[after..].find('>').map_or(s.len(), |p| after + p + 1);
-                return (at, end);
+    while let Some(rel) = memchr::memchr(b'<', &bytes[from..]) {
+        let at = from + rel;
+        let name_start = at + 2;
+        let after = name_start + needle.len();
+        if bytes.get(at + 1) == Some(&b'/')
+            && bytes.get(name_start..after).is_some_and(|b| b.eq_ignore_ascii_case(needle))
+        {
+            match bytes.get(after) {
+                Some(&c) if is_ascii_space(c) || c == b'/' || c == b'>' => {
+                    let end = memchr::memchr(b'>', &bytes[after..]).map_or(bytes.len(), |p| after + p + 1);
+                    return (at, end);
+                }
+                None => return (at, bytes.len()),
+                _ => {
+                    from = after;
+                    continue;
+                }
             }
-            None => return (at, s.len()),
-            _ => from = after,
         }
+        from = at + 1;
     }
-    (s.len(), s.len())
+    (bytes.len(), bytes.len())
 }
 
 /// The document's top-level nodes: comments and root elements, the DOCTYPE
@@ -514,5 +564,42 @@ mod tests {
         assert_eq!(parse("<p>a<p>b"), vec![element("html", vec![element("body", vec![
             element("p", vec![Node::Text("a".into())]), element("p", vec![Node::Text("b".into())])])])]);
         assert_eq!(parse("<title>t</title>"), vec![element("html", vec![element("head", vec![element("title", vec![Node::Text("t".into())])])])]);
+    }
+
+    #[test]
+    fn raw_end_edge_cases_and_utf8() {
+        // Mixed-case end tag with space, slash, and false prefixes.
+        assert_eq!(raw_end("a</scriptx>b</ScRiPt >c", "script"), (12, 22));
+        assert_eq!(raw_end("a</script/>c", "script"), (1, 11));
+        assert_eq!(raw_end("a</script</script>c", "script"), (9, 18));
+        assert_eq!(raw_end("a</script\u{00a0}></script>", "script"), (12, 21));
+        // Unclosed end tag at EOF vs unclosed raw tag.
+        assert_eq!(raw_end("abc</SCRIPT", "script"), (3, 11));
+        assert_eq!(raw_end("abc</script no-gt", "script"), (3, 17));
+        assert_eq!(raw_end("abc<def", "script"), (7, 7));
+        assert_eq!(raw_end("<", "script"), (1, 1));
+        // Multibyte UTF-8 text inside raw and RCDATA elements.
+        let parsed = parse("<script>const π = '</scriptx>';</ScRiPt ><body><textarea>é &amp; <b></TEXTAREA/></body>");
+        assert_eq!(parsed, vec![element("html", vec![
+            element("head", vec![element("script", vec![Node::Text("const π = '</scriptx>';".into())])]),
+            element("body", vec![element("textarea", vec![Node::Text("é & <b>".into())])]),
+        ])]);
+    }
+
+    #[test]
+    fn attributes_dedup_across_hash_upgrade_threshold() {
+        let mut tag = String::from("<div");
+        for i in 0..20 {
+            tag.push_str(&format!(" a{i}=\"{i}\""));
+        }
+        // Duplicate before threshold, after threshold, valueless placeholder + later value, boolean dup.
+        tag.push_str(" a0=\"dup\" a15=\"dup\" bare bare=\"ignored\" disabled disabled=\"no\">x</div>");
+        let parsed = parse(&tag);
+        let Node::Element { children, .. } = &parsed[0] else { panic!("html") };
+        let Node::Element { children, .. } = &children[0] else { panic!("body") };
+        let Node::Element { attrs, .. } = &children[0] else { panic!("div") };
+        let mut expected: Vec<(String, String)> = (0..20).map(|i| (format!("a{i}"), i.to_string())).collect();
+        expected.push(("disabled".into(), "disabled".into()));
+        assert_eq!(attrs, &expected);
     }
 }

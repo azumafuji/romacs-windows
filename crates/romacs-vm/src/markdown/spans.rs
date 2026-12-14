@@ -141,8 +141,8 @@ fn record_event(text: &str, event: Event<'_>, range: Range<usize>, open: &mut Ve
             open.push(Open { frame, range, children: None, cells: Vec::new(), head_end: None, first_row: None });
         }
         Event::End(_) => {
-            if let Some(element) = open.pop() {
-                close(text, &element, out);
+            if let Some(mut element) = open.pop() {
+                close(text, &mut element, out);
             }
         }
         Event::Code(_) => {
@@ -270,7 +270,7 @@ fn open_table(open: &mut [Open]) -> Option<&mut Open> {
 }
 
 /// The markup an element adds as it closes, and a code block's record.
-fn close(text: &str, element: &Open, out: &mut Parsed) {
+fn close(text: &str, element: &mut Open, out: &mut Parsed) {
     let Range { start, end } = element.range.clone();
     let spans = &mut out.spans;
     match element.frame {
@@ -295,12 +295,7 @@ fn close(text: &str, element: &Open, out: &mut Parsed) {
             out.codes.push(Code { language, body: body_start..body_end.max(body_start), fenced: true });
         }
         Frame::Table => {
-            let inside = |at: usize| element.cells.iter().any(|cell| cell.contains(&at));
-            for (at, _) in text[start..end].match_indices('|') {
-                if !inside(start + at) {
-                    markup(spans, start + at, start + at + 1);
-                }
-            }
+            table_pipe_markup(text, start..end, &mut element.cells, spans);
             if let Some(head_end) = element.head_end {
                 let rows = element.first_row.unwrap_or(end);
                 markup(spans, head_end, rows);
@@ -308,6 +303,23 @@ fn close(text: &str, element: &Open, out: &mut Parsed) {
         }
         Frame::Indented => out.codes.push(Code { language: None, body: start..end, fenced: false }),
         Frame::Quote | Frame::Plain => {}
+    }
+}
+
+/// Mark every pipe byte in RANGE of TEXT that lies outside all CELLS as markup.
+fn table_pipe_markup(text: &str, range: Range<usize>, cells: &mut [Range<usize>], spans: &mut Vec<Span>) {
+    if !cells.is_sorted_by_key(|c| c.start) {
+        cells.sort_unstable_by_key(|c| c.start);
+    }
+    let mut cell = 0;
+    for rel in memchr::memchr_iter(b'|', text[range.clone()].as_bytes()) {
+        let at = range.start + rel;
+        while cell < cells.len() && cells[cell].end <= at {
+            cell += 1;
+        }
+        if cells.get(cell).is_none_or(|c| c.start > at) {
+            markup(spans, at, at + 1);
+        }
     }
 }
 
