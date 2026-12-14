@@ -1,6 +1,6 @@
 //! Frozen regions from a leaf (`crate::frozen`): a freeze or thaw never
 //! collects, so the Values it holds are valid throughout.
-use super::{Fault, Leaf, Value, Vm};
+use super::{Fault, Leaf, Value};
 
 impl Leaf<'_> {
     /// Ask for a region collection, as regions under id pressure do
@@ -16,26 +16,22 @@ impl Leaf<'_> {
         self.vm.thaw(object).map_err(|e| self.vm.freeze_fault(e))
     }
     pub(crate) fn seed_build(&mut self, roots: Value, table: Value, limit: Value) -> std::result::Result<Value, Fault> {
-        let limit = limit.as_integer().ok().and_then(|n| usize::try_from(n).ok()).ok_or_else(|| Fault::Wrong("natnump", limit))?;
+        let limit = limit.index_value().ok_or_else(|| Fault::Wrong("natnump", limit))?;
         self.vm.seed_build(roots, table, limit).map_err(Fault::Error)
     }
     pub(crate) fn request_code_counts(&mut self) -> Value {
-        let functions = self.vm.request_code_counts();
-        let count = Value::integer(i64::try_from(functions).unwrap_or(i64::MAX)).unwrap_or(Value::NIL);
-        self.vm.list_value(&[count])
-    }
-    pub(crate) fn frozen_p(&self, object: Value) -> bool {
-        Vm::frozen(object)
+        let count = Value::fixnum(self.vm.request_code_counts()).unwrap_or(Value::NIL);
+        self.cons(count, Value::NIL)
     }
     pub(crate) fn frozen_regions(&mut self) -> Value {
-        let rows: Vec<[i64; 4]> = self.vm.regions.iter().enumerate()
-            .filter_map(|(id, r)| r.as_ref().map(|r| [id as i64, r.conses.len() as i64, r.objects.len() as i64, r.bytes as i64]))
-            .collect();
-        let mut items = Vec::with_capacity(rows.len());
-        for row in rows {
-            let values: Vec<Value> = row.iter().map(|&n| Value::integer(n).expect("count fits")).collect();
-            items.push(self.vm.list_value(&values));
+        // Prepend live slots from the back so the list is in ascending id order.
+        let mut rows = Value::NIL;
+        for id in (1..self.vm.regions.len()).rev() {
+            let Some(region) = &self.vm.regions[id] else { continue };
+            let counts = [id, region.conses.len(), region.objects.len(), region.bytes];
+            let row = self.list(&counts.map(Value::expect_fixnum));
+            rows = self.cons(row, rows);
         }
-        self.vm.list_value(&items)
+        rows
     }
 }
