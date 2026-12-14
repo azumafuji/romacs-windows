@@ -262,7 +262,7 @@ impl Vm {
             self.set_var(slot, cell);
         }
         let (window, specs) = (self.var(root), self.var(slot));
-        let widths = crate::prim::band_stretches(self, window, specs).unwrap_or_default();
+        let widths = crate::prim::Leaf::new(self).band_stretches(window, specs).unwrap_or_default();
         self.set_var(slot, Value::UNBOUND);
         Ok(runs.into_iter().zip(widths).filter_map(|((range, _, _), width)| Some((range, width?))).collect())
     }

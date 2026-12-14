@@ -132,7 +132,7 @@ impl Vm {
     /// make-interpreted-closure makes CLOSURE_INTERACTIVE (`command-modes'
     /// reads MODES; `interactive-form' gives SPEC alone).
     /// For a `defun' body, GNU's `defun' macro (byte-run.el) also lets the
-    /// `declare' forms come before it. VM2 closures have no
+    /// `declare' forms come before it. Romacs closures have no
     /// CLOSURE_INTERACTIVE slot, so the spec is registered against the closure
     /// object by `#:vm2-set-interactive-form', with a thunk compiled in the
     /// same lexical environment when SPEC must be evaluated (callint.c:309-319
@@ -188,7 +188,7 @@ impl Vm {
             body
         };
         // `(:documentation FORM)': GNU evaluates FORM when the closure is
-        // made (eval_sub, eval.c:594-600) and takes it out of the body. VM2
+        // made (eval_sub, eval.c:594-600) and takes it out of the body. Romacs
         // retains the resulting object in CLOSURE_DOC_STRING, as it does a
         // string docstring taken from the body below.
         let (mut doc_register, body) = if head_is(body.first(), ":documentation") {
@@ -409,6 +409,49 @@ impl Vm {
     }
 }
 
+/// Events and the commands they ran, stored by name so a collection may
+/// move the underlying symbols between recording and `recent-keys`.
+#[derive(Clone, romacs_snapshot::Snapshot)]
+enum RecentKey {
+    Char(i64),
+    Event(String),
+    Command(String),
+}
+
+#[derive(romacs_snapshot::Snapshot)]
+pub(crate) struct RecentKeys {
+    entries: std::collections::VecDeque<RecentKey>,
+    limit: usize,
+}
+
+impl Default for RecentKeys {
+    fn default() -> Self {
+        Self { entries: std::collections::VecDeque::new(), limit: 300 }
+    }
+}
+
+impl RecentKeys {
+    fn push(&mut self, key: RecentKey) {
+        self.entries.push_back(key);
+        self.trim();
+    }
+    pub(crate) fn limit(&self) -> usize {
+        self.limit
+    }
+    pub(crate) fn set_limit(&mut self, limit: usize) {
+        self.limit = limit;
+        self.trim();
+    }
+    fn trim(&mut self) {
+        while self.entries.len() > self.limit {
+            self.entries.pop_front();
+        }
+    }
+    pub(crate) fn clear(&mut self) {
+        self.entries.clear();
+    }
+}
+
 impl Vm {
     /// record_char for an event, or with COMMAND the command loop's
     /// (nil . COMMAND), as the Lisp half reads them. Only the shapes
@@ -423,23 +466,12 @@ impl Vm {
         } else {
             name(self).map(RecentKey::Event)
         };
-        if let Some(key) = key { self.record_recent_key(key); }
+        if let Some(key) = key { self.recent_keys.push(key); }
     }
-    /// record_char: keep the last `lossage_limit' entries.
-    fn record_recent_key(&mut self, key: RecentKey) {
-        self.recent_keys.push_back(key);
-        self.set_lossage_limit(self.lossage_limit);
-    }
-    /// update_recent_keys: keep at most LIMIT entries, the newest.
-    pub(crate) fn set_lossage_limit(&mut self, limit: usize) {
-        self.lossage_limit = limit;
-        while self.recent_keys.len() > limit { self.recent_keys.pop_front(); }
-    }
-    pub(crate) fn lossage_limit(&self) -> usize { self.lossage_limit }
     /// Frecent_keys: the recorded input events, oldest first, and with
     /// INCLUDE_CMDS the commands as (nil . COMMAND).
     pub(crate) fn recent_keys_value(&mut self, include_commands: bool) -> Value {
-        let keys: Vec<RecentKey> = self.recent_keys.iter().cloned().collect();
+        let keys = self.recent_keys.entries.clone();
         let mut values = Vec::with_capacity(keys.len());
         for key in keys {
             match key {

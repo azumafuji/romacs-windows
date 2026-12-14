@@ -307,7 +307,7 @@ impl Vm {
             let Ok(b) = self.shown_text(buffer) else { return Err("Unicode display buffer required".into()) };
             let pos = |byte: usize| b.char_of_byte(ByteOffset(byte)).map(|c| c.0 as i64 + 1);
             let (from, to) = (pos(shown.start)?, pos(shown.end)?);
-            match crate::prim::window_shown_elements(self, window, from, to) {
+            match crate::prim::Leaf::new(self).window_shown_elements(window, from, to) {
                 Ok(elements) => Some(elements),
                 Err(fault) => return self.iterator_refused(&fault).map(|()| None),
             }

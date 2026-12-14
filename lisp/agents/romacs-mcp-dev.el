@@ -142,7 +142,7 @@ Return the invocation ID printed by systemd-run, or nil if absent."
 (defun romacs-mcp-dev--check (arguments)
   "Start the check of the worktree ARGUMENTS name as a unit; answer at once
 with the unit, its report file, and whether the caller will be told."
-  (romacs-mcp--instance arguments)
+  (romacs-mcp-check-instance arguments)
   (let* ((worktree (romacs-mcp-dev--worktree arguments))
          (target (gethash "targetDir" arguments))
          (command (romacs-mcp-dev--command worktree arguments))
@@ -181,7 +181,7 @@ With a worktree instead, the module AGENTS.md files over what its
 branch changes.  A search of every docstring is taken a step at each poll
 of the request, the command loop running between them; a function by
 name and the empty query are answered at once."
-  (romacs-mcp--instance arguments)
+  (romacs-mcp-check-instance arguments)
   (let ((query (or (gethash "query" arguments) ""))
         (limit (gethash "limit" arguments)))
     (cond
@@ -198,7 +198,7 @@ name and the empty query are answered at once."
 (defun romacs-mcp-dev--usage (arguments)
   "This session's errors and slow commands since the time ARGUMENTS give
 \(`romacs-usage-query')."
-  (romacs-mcp--instance arguments)
+  (romacs-mcp-check-instance arguments)
   (romacs-usage-query (gethash "since" arguments) (gethash "limit" arguments)))
 
 ;;;###autoload

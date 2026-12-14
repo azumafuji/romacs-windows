@@ -63,9 +63,6 @@ fn returned_nil(_: &mut Leaf<'_>, _: Value, _: &[Value]) -> Next {
 
 /// A change position from a register or an argument.
 pub(super) fn position(v: Value) -> Answer<i64> { v.integer_value().ok_or_else(|| Fault::Wrong("fixnump", v)) }
-fn list(cx: &mut Leaf<'_>, values: &[Value]) -> Value {
-    values.iter().rev().fold(Value::NIL, |tail, &v| cx.cons(v, tail))
-}
 
 // ---------------------------------------------------------------------------
 // Before: prepare_to_modify_buffer_1 from its undo notice on.
@@ -108,7 +105,7 @@ pub(crate) fn before(cx: &mut Leaf<'_>, beg: i64, end: i64, preserve: Option<i64
         if !prepared.inhibited { cx.change_deactivates_mark(false)?; }
         return Ok(Entered::Done(preserve, Value::NIL));
     }
-    let hooks = list(cx, &prepared.modification_hooks);
+    let hooks = cx.list(&prepared.modification_hooks);
     let mut saved = vec![fixnum(if prepared.undoable { UNDO } else { MODIFY }), resume.code(), fixnum(beg), fixnum(end),
                          preserve, hooks, Value::NIL, Value::NIL, Value::NIL];
     saved.extend_from_slice(&[Value::NIL; hook_walk::WIDTH]);
@@ -443,7 +440,7 @@ fn before_change(cx: &mut Leaf<'_>, saved: &mut [Value]) -> Answer<Option<(Value
         let (beg, end) = (fetch(cx, saved, 0)?, fetch(cx, saved, 1)?);
         let pairs: Vec<Value> = cx.overlay_change_hooks(position(beg)?, position(end)?)?.into_iter()
             .map(|(prop, ov)| cx.cons(prop, ov)).collect();
-        saved[S_OVERLAYS] = list(cx, &pairs);
+        saved[S_OVERLAYS] = cx.list(&pairs);
         (saved[PAIRS], saved[ARGS], saved[ARGS + 1]) = (saved[S_OVERLAYS], beg, end);
     }
     Ok(None)

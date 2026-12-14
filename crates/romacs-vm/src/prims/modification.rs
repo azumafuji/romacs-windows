@@ -29,7 +29,7 @@ fn restore_buffer_modified_p(cx, flag: Value) -> Step {
 /// are inhibited; then FLAG is the state. RETURNS is the value.
 fn restore(cx: &mut Leaf<'_>, flag: Value, redisplay: bool, returns: Value) -> Next {
     let saved = vec![flag, if redisplay { Value::TRUE } else { Value::NIL }, returns];
-    if super::fileio::var(cx, "inhibit-modification-hooks")? == Value::NIL {
+    if cx.variable_or_nil("inhibit-modification-hooks")? == Value::NIL {
         let buffer = cx.current_buffer()?;
         let base = match cx.buffer_base(buffer) { Value::NIL => buffer, base => base };
         let (truename, name) = (cx.intern("buffer-file-truename"), cx.intern("buffer-file-name"));

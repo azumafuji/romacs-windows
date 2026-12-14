@@ -83,7 +83,7 @@ do next, and one whose plan offer waits on its user says so (planOffered)."
   "romacs_task_status's answer to ARGUMENTS: the whole record of task
 taskId (`romacs-agent-tools--task'), with sentMessages, what became of
 the caller's messages to it (`romacs-agent-sent-messages')."
-  (romacs-mcp--instance arguments)
+  (romacs-mcp-check-instance arguments)
   (let* ((caller (romacs-agent-tools--caller))
          (mine (and-let* ((caller) (own (romacs-agent-summary caller))) (romacs-agent-summary-messages own))))
     (romacs-agent-tools--told (romacs-agent-tools--resolve (gethash "taskId" arguments))
@@ -201,7 +201,7 @@ named, then `romacs-agent-tools--child-note'; an empty TASK stays empty."
 (defun romacs-agent-tools--answer-request (arguments)
   "Answer the request of a task the caller delegated, as its user would:
 allow (with answers to its questions) or deny with a message."
-  (romacs-mcp--instance arguments)
+  (romacs-mcp-check-instance arguments)
   (let* ((caller (romacs-agent-tools--caller))
          (child (romacs-agent-tools--own (romacs-agent-tools--known (gethash "taskId" arguments)) caller "answer it"))
          (answers (gethash "answers" arguments))
@@ -277,7 +277,7 @@ default instance.  With isolation \"worktree\" it runs in a new
 worktree of its directory's repository (`romacs-agent-worktree-create');
 with resume it goes on with that conversation of the instance's
 \(`romacs-agent-tools--adopt')."
-  (romacs-mcp--instance arguments)
+  (romacs-mcp-check-instance arguments)
   (let* ((parent (romacs-agent-tools--caller))
          (delegating (and parent (romacs-agent-summary parent)))
          (request (gethash "clientRequestId" arguments))
@@ -499,7 +499,7 @@ and the message's id and number."
 (defun romacs-agent-tools--send (arguments)
   "Send ARGUMENTS' message to task taskId: the caller's own task, or
 another task of the caller's parent, its parent then copied."
-  (romacs-mcp--instance arguments)
+  (romacs-mcp-check-instance arguments)
   (let* ((caller (romacs-agent-tools--caller))
          (task (romacs-agent-tools--known (gethash "taskId" arguments)))
          (sender (and caller (romacs-agent-get caller)))
@@ -552,7 +552,7 @@ Romacs (its own channel's reply line says how), or a sender gone."
 
 (defun romacs-agent-tools--reply (arguments)
   "Answer the message messageId the caller received (`romacs-agent-answer')."
-  (romacs-mcp--instance arguments)
+  (romacs-mcp-check-instance arguments)
   (romacs-agent-answer (or (when-let* ((id (romacs-agent-tools--caller))) (romacs-agent-get id))
                            (user-error "romacs_task_reply answers a message an agent session received: you are none"))
                        (or (gethash "messageId" arguments) (user-error "messageId is required"))
@@ -660,7 +660,7 @@ task's own, filtered as ARGUMENTS ask (`romacs-agent-tools--list-tasks'),
 most recently active first, as rows (`romacs-agent-tools--row'), from
 their summaries (`romacs-agent-summary'): a restarted server lists them
 all, those left unloaded as their rows have them."
-  (romacs-mcp--instance arguments)
+  (romacs-mcp-check-instance arguments)
   (let* ((limit (max 1 (min 200 (or (gethash "limit" arguments) romacs-agent-tools--list-page))))
          (offset (max 0 (or (gethash "offset" arguments) 0)))
          (tasks (romacs-agent-tools--list-tasks arguments))
@@ -728,7 +728,7 @@ instance provider (default its own: a model or effort changes in place):
 of its harness, the same session and conversation, once its running turn
 ends; of another, the same session in a new conversation there, briefed
 on this one (`romacs-agent-switch-harness-soon')."
-  (romacs-mcp--instance arguments)
+  (romacs-mcp-check-instance arguments)
   (let* ((caller (romacs-agent-tools--caller))
          (task (romacs-agent-tools--known
                 (or (gethash "taskId" arguments) caller (user-error "taskId is required: you are no session"))))
@@ -813,7 +813,7 @@ CELL's error as the call's."
 (defun romacs-agent-tools--renew (arguments)
   "Renew the task taskId (the caller's own session by default): now, or
 once its running turn ends (`romacs-agent-renew-soon')."
-  (romacs-mcp--instance arguments)
+  (romacs-mcp-check-instance arguments)
   (let* ((caller (romacs-agent-tools--caller))
          (task (romacs-agent-tools--known
                 (or (gethash "taskId" arguments) caller (user-error "taskId is required: you are no session"))))
@@ -852,7 +852,7 @@ nothing."
 (defun romacs-agent-tools--cancel (arguments)
   "Cancel the task ARGUMENTS name and every task under it: all marked
 first, so none's end wakes a parent being cancelled, then each stopped."
-  (romacs-mcp--instance arguments)
+  (romacs-mcp-check-instance arguments)
   (let* ((child (romacs-agent-tools--known (gethash "taskId" arguments)))
          (tree (progn (romacs-agent-tools--own child (romacs-agent-tools--caller) "cancel it")
                       (romacs-agent-tools--subtree child))))
@@ -872,7 +872,7 @@ first, so none's end wakes a parent being cancelled, then each stopped."
 ARGUMENTS' wake and steal, once its records are folded
 \(`romacs-agent-tools--told'): answer its short record, its parent before
 too."
-  (romacs-mcp--instance arguments)
+  (romacs-mcp-check-instance arguments)
   (let ((caller (or (romacs-agent-tools--caller)
                     (user-error "romacs_task_adopt makes the calling agent session a parent: you are none"))))
     (romacs-agent-tools--told
@@ -928,7 +928,7 @@ it with STEAL.  Interactively, read both, asked before taking it over."
 \(taskId, exact or a prefix; default the caller's own session), as
 `romacs-agent-task-read' pages it, under its task record without its
 result (resultChars says its length)."
-  (romacs-mcp--instance arguments)
+  (romacs-mcp-check-instance arguments)
   (let* ((named (gethash "taskId" arguments))
          (id (if (stringp named) (romacs-agent-tools--resolve named)
                (or (romacs-agent-tools--caller) (user-error "Name a taskId: this caller is no session"))))

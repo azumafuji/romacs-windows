@@ -1,0 +1,164 @@
+//! Which built-ins are local in each buffer, what a buffer owns and
+//! which of its values the collector visits.
+
+use super::{C_VARIABLES, Kind, LocalVars, PerBuffer, VisitedModtime};
+use crate::Value;
+
+/// The per-buffer built-ins GNU gives no `local_flags` bit (`PER_BUFFER_IDX`
+/// -1): local in every buffer, so `PER_BUFFER_VALUE_P` holds for them always.
+const ALWAYS_LOCAL_NAMES: &[&str] = &["buffer-invisibility-spec", "default-directory", "buffer-file-name",
+    "buffer-file-truename", "buffer-read-only", "buffer-file-format", "local-minor-modes", "major-mode", "mode-name",
+    "mark-active", "buffer-undo-list", "buffer-auto-save-file-name", "buffer-backed-up", "buffer-saved-size",
+    "point-before-scroll", "buffer-auto-save-file-format", "buffer-display-count", "buffer-display-time"];
+
+/// Whether the per-buffer built-in at each forwarded index is always local:
+/// a function of `C_VARIABLES` alone, in `Forwarded::buffer_vars`' order.
+pub(super) static ALWAYS_LOCAL: std::sync::LazyLock<Vec<bool>> = std::sync::LazyLock::new(|| {
+    C_VARIABLES.iter().filter(|var| matches!(var.kind, Kind::PerBuffer { .. }))
+        .map(|var| ALWAYS_LOCAL_NAMES.contains(&var.name)).collect()
+});
+
+/// The forwarded indices of the per-buffer built-ins local in every buffer.
+pub(crate) fn always_local_indices() -> impl Iterator<Item = usize> {
+    ALWAYS_LOCAL.iter().enumerate().filter_map(|(i, &always)| always.then_some(i))
+}
+
+/// The always-local places every `kill-all-local-variables' resets to their
+/// defaults (reset_buffer_local_variables, buffer.c:1148-1163).
+pub(super) const RESET_PLACES: [u16; 3] = [
+    buffer_place("major-mode"),
+    buffer_place("mode-name"),
+    buffer_place("buffer-invisibility-spec"),
+];
+
+pub(super) const FILE_NAME: u16 = buffer_place("buffer-file-name");
+const FILE_TRUENAME: u16 = buffer_place("buffer-file-truename");
+
+/// The directory a buffer inherits and the file names retained on kill.
+pub(crate) const LIFECYCLE_PLACES: [u16; 3] = [
+    buffer_place("default-directory"), FILE_NAME, FILE_TRUENAME,
+];
+
+/// Local bindings cleared when a buffer stops visiting its file.
+pub(super) const VISIT_PLACES: [u16; 4] = [
+    FILE_NAME, FILE_TRUENAME, buffer_place("buffer-read-only"), buffer_place("buffer-file-format"),
+];
+
+/// The forwarded place of `buffer-undo-list', which every edit reads.
+pub(crate) const UNDO_LIST_PLACE: u16 = buffer_place("buffer-undo-list");
+
+/// The forwarded place of the per-buffer built-in NAME: its rank among
+/// `C_VARIABLES`' per-buffer entries, as `Forwarded::lookup` gives it.
+const fn buffer_place(name: &str) -> u16 {
+    let (mut i, mut place) = (0, 0);
+    while i < C_VARIABLES.len() {
+        if let Kind::PerBuffer { .. } = C_VARIABLES[i].kind {
+            if bytes_eq(C_VARIABLES[i].name.as_bytes(), name.as_bytes()) { return place; }
+            place += 1;
+        }
+        i += 1;
+    }
+    panic!("not a per-buffer built-in")
+}
+
+const fn bytes_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() { return false; }
+    let mut i = 0;
+    while i < a.len() {
+        if a[i] != b[i] { return false; }
+        i += 1;
+    }
+    true
+}
+
+/// The names of the per-buffer built-ins local in every buffer.
+pub(crate) fn always_local_names() -> &'static [&'static str] {
+    ALWAYS_LOCAL_NAMES
+}
+
+impl PerBuffer {
+    /// How many per-buffer variables it has a slot for, each at its
+    /// forwarded place (`Fwd::Buffer`).
+    pub(crate) fn slots(&self) -> usize {
+        self.bindings.len()
+    }
+    pub(crate) fn editor_mark(&self) -> Option<Value> { self.editor_mark }
+    /// Its Lisp locals.
+    pub(crate) fn locals(&self) -> &LocalVars { &self.locals }
+    /// The bytes its Lisp locals take (`LocalVars::storage_bytes`).
+    pub(crate) fn locals_storage_bytes(&self, capacity: bool) -> usize { self.locals.storage_bytes(capacity) }
+    /// Its Lisp locals to change: only `Vm::store_local` does.
+    pub(crate) fn locals_mut(&mut self) -> &mut LocalVars { &mut self.locals }
+    /// A named file can require saving and unlocking when killing the buffer.
+    pub(super) fn names_a_file(&self) -> bool {
+        [FILE_NAME, FILE_TRUENAME].into_iter().any(|i| self.get(i).is_some_and(|v| v != Value::NIL))
+    }
+
+    /// Forget the visited file's identity and modification time, as a
+    /// buffer that visits nothing has them.
+    pub(crate) fn reset_visit(&mut self) {
+        self.modtime = VisitedModtime::default();
+        self.file_identity = None;
+        self.truename = None;
+    }
+    pub(crate) fn set_editor_mark(&mut self, marker: Value) { self.editor_mark = Some(marker); }
+    /// Its labeled restrictions, nil when it has none.
+    pub(crate) fn labeled_restrictions(&self) -> Value { self.labeled_restrictions.unwrap_or(Value::NIL) }
+    pub(crate) fn set_labeled_restrictions(&mut self, list: Value) { self.labeled_restrictions = (list != Value::NIL).then_some(list); }
+    pub(crate) fn name_string(&self) -> Option<Value> { self.name_string }
+    pub(crate) fn set_name_string(&mut self, name: Value) { self.name_string = Some(name); }
+    /// buffer-swap-text: exchange the bindings at SLOTS and the mark
+    /// marker with OTHER's, as GNU swaps them with the text.
+    pub(crate) fn swap_text_slots(&mut self, other: &mut Self, slots: &[u16]) {
+        for &i in slots {
+            let i = i as usize;
+            let len = (i + 1).max(self.bindings.len()).max(other.bindings.len());
+            self.bindings.resize(len, None);
+            other.bindings.resize(len, None);
+            std::mem::swap(&mut self.bindings[i], &mut other.bindings[i]);
+        }
+        std::mem::swap(&mut self.editor_mark, &mut other.editor_mark);
+    }
+    pub(crate) fn get(&self, i: u16) -> Option<Value> {
+        self.bindings.get(i as usize).copied().flatten()
+    }
+    /// The forwarded indices with local values, in slot order.
+    pub(crate) fn set_indices(&self) -> impl Iterator<Item = usize> + '_ {
+        self.bindings.iter().enumerate().filter_map(|(i, value)| value.is_some().then_some(i))
+    }
+    pub(super) fn set(&mut self, i: u16, value: Value) {
+        let i = i as usize;
+        if self.bindings.len() <= i {
+            // Allocate a slot for each built-in on the first write.
+            self.bindings.resize((i + 1).max(ALWAYS_LOCAL.len()), None);
+        }
+        self.bindings[i] = Some(value);
+    }
+    /// Forget every binding but those at KEPT, every Lisp local and the
+    /// name's string, keeping the visit metadata.
+    pub(crate) fn retain_locals(&mut self, kept: &[u16]) {
+        for (i, value) in self.bindings.iter_mut().enumerate() {
+            if !kept.contains(&(i as u16)) { *value = None; }
+        }
+        self.locals.clear();
+        self.name_string = None;
+    }
+    /// Forget one binding without disturbing the other values or visit metadata.
+    /// Absence is the local flag: removing the value also removes that flag.
+    pub(crate) fn clear_local(&mut self, i: u16) {
+        if let Some(value) = self.bindings.get_mut(i as usize) {
+            *value = None;
+        }
+    }
+    /// Every Value it holds, passing over slot SKIP.
+    pub(crate) fn visit_values_but(&mut self, skip: Option<u16>, visit: &mut impl FnMut(&mut Value)) {
+        if let Some(marker) = &mut self.editor_mark { visit(marker); }
+        if let Some(list) = &mut self.labeled_restrictions { visit(list); }
+        if let Some(name) = &mut self.name_string { visit(name); }
+        self.locals.visit_values(visit);
+        let skip = skip.map(usize::from);
+        for (_, v) in self.bindings.iter_mut().enumerate().filter(|&(i, _)| Some(i) != skip) {
+            if let Some(v) = v { visit(v); }
+        }
+    }
+}

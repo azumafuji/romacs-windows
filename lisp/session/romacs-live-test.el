@@ -21,8 +21,8 @@
 
 (defvar romacs-live-ledger)
 (defvar romacs-live-last-source)
-(declare-function romacs-mcp-defer "romacs-mcp" (poll &optional deadline))
-(declare-function romacs-mcp--instance "romacs-mcp" (arguments))
+(declare-function romacs-mcp-defer "romacs-mcp-peer" (poll &optional deadline cleanup))
+(declare-function romacs-mcp-check-instance "romacs-mcp-peer" (arguments))
 
 (defcustom romacs-live-test-jobs 4
   "How many suite files `romacs-live-test' runs at once."
@@ -232,7 +232,7 @@ session.  The lines fill *romacs-live-tests* as they come."
 ;;;###autoload
 (defun romacs-live-test-mcp (arguments)
   "The `romacs_live_test' tool: ARGUMENTS name the tree and libraries."
-  (romacs-mcp--instance arguments)
+  (romacs-mcp-check-instance arguments)
   (let* ((tree (or (gethash "worktree" arguments) (romacs-live-test--default-tree)
                    (user-error "Give worktree: the source tree the suites come from")))
          (modules (or (append (gethash "modules" arguments) nil) (romacs-live-test-modules)))

@@ -131,12 +131,12 @@ fn after() { let _ = Vm::new(); }
         self.assertEqual(smells.vm_replacements(src), [11])
 
     def test_the_engines_modules_are_its_own_files_less_tests(self):
-        engine = [n for n in ('crates/romacs-vm/src/threaded.rs', 'crates/romacs-vm/src/threaded_hot.rs',
-                              'crates/romacs-vm/src/traversal.rs', 'crates/romacs-vm/src/threaded_reader_gc_tests.rs',
+        engine = [n for n in ('crates/romacs-vm/src/threaded.rs', 'crates/romacs-vm/src/threaded/hot.rs',
+                              'crates/romacs-vm/src/threaded/lend/load.rs', 'crates/romacs-vm/src/threaded/reader_gc_tests.rs',
                               'crates/romacs-vm/src/gc.rs', 'crates/romacs-vm/src/prims/threaded.rs')
                   if smells.ENGINE.fullmatch(n) and not smells.TEST_FILE.search(n)]
-        self.assertEqual(engine, ['crates/romacs-vm/src/threaded.rs', 'crates/romacs-vm/src/threaded_hot.rs',
-                                  'crates/romacs-vm/src/traversal.rs'])
+        self.assertEqual(engine, ['crates/romacs-vm/src/threaded.rs', 'crates/romacs-vm/src/threaded/hot.rs',
+                                  'crates/romacs-vm/src/threaded/lend/load.rs'])
 
 
 class LintCensusTest(unittest.TestCase):
@@ -637,6 +637,23 @@ class TwoLanesTest(unittest.TestCase):
         self.write(path, text)
         self.commit(name)
         self.assertEqual(self.check(), (0, []))
+
+    def test_legacy_table_move_still_counts_all_ordinals_against_the_old_layout(self):
+        src = 'crates/romacs-vm/src'
+        self.write(f'{src}/lib.rs', 'const PRIMITIVES: &[(&str, Primitive)] = &[\n'
+                   '    (\n        "car",\n        Primitive::Car,\n    ),\n];\n')
+        self.commit('multiline legacy entry')
+        self.git('checkout', '-q', '-b', 'move')
+        self.write(f'{src}/lib.rs', 'mod legacy_prim;\n')
+        registry = f'{src}/legacy_prim/registry.rs'
+        self.write(registry, 'legacy! {\n    Car = "car",\n}\n')
+        self.commit('one list')
+        self.assertEqual(self.check(), (0, []))
+        self.write(registry, 'legacy! {\n    Car = "car",\n    Cons = "cons",\n}\n')
+        self.commit('one new legacy primitive')
+        status, problems = self.check()
+        self.assertEqual(status, 1)
+        self.assertTrue(any('legacy_primitives: 2, above the 1' in p for p in problems), problems)
 
     def test_two_declared_smells_merge_without_a_conflict(self):
         self.lane('one', 'crates/romacs-vm/src/one.rs',

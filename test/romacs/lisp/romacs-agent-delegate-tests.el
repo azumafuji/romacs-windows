@@ -223,7 +223,7 @@ recorded in a private directory; `delivered' collects what wakes it."
       (puthash "q1" t (romacs-agent-approvals a))
       (cl-letf (((symbol-function 'romacs-agent--live-p) (lambda (_) t))
                 ((symbol-function 'romacs-agent-tools--caller) (lambda () (romacs-agent-id parent)))
-                ((symbol-function 'romacs-mcp--instance) #'ignore)
+                ((symbol-function 'romacs-mcp-check-instance) #'ignore)
                 ((symbol-function 'romacs-agent-respond)
                  (lambda (session id allow &rest _) (push (list session id allow) answered)))
                 (romacs-agent-approval-policy 'ask))

@@ -1,6 +1,6 @@
 //! GNU eval.c variable declarations without initializing the value cell.
 //! The execution regime is compiled, matching GNU bytecode. GNU's lexbound_p
-//! (eval.c:784-808) inspects saved interpreter environments only; VM2's `eval`
+//! (eval.c:784-808) inspects saved interpreter environments only; Romacs's `eval`
 //! also compiles its input, so its interpreter-only lexical-conflict signal
 //! is not modeled here.
 use super::*;

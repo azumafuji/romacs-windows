@@ -97,9 +97,7 @@ fn property_entry(cx: &mut Leaf<'_>, prop: Value) -> Out {
 // replaces it. Either way the result is the entry's current cdr, the
 // table or, when the file did not provide one, the file name. A table
 // whose decoder C knows gets its ASCII cache re-derived (the printed
-// table carries a separate copy of that block), as GNU does. VM2's
-// `load' ignores coding-system-for-read, so GNU's utf-8-emacs-unix binding
-// around it has nothing to protect.
+// table carries a separate copy of that block), as GNU does.
 defsubr! { name = "unicode-property-table-internal", gnu = "chartab.c:1303", effect = Global,
 fn unicode_property_table_internal(cx, prop: Value) -> Step {
     let entry = property_entry(cx, prop)?;

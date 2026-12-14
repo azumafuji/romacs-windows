@@ -45,7 +45,7 @@ impl OpenFile {
     /// `lread--unescaped-character-literals`, then `load-with-code-conversion`'s
     /// `load-in-progress` (held over the after-load forms) and file names, then
     /// readevalloop's. GNU's bindings of the reading buffer (`standard-input`,
-    /// `eval-buffer-list`) have no counterpart: VM2 reads the file's bytes.
+    /// `eval-buffer-list`) have no counterpart: Romacs reads the file's bytes.
     fn source<'b>(&mut self, m: &mut Mx<'_, 'b, Vm>, mut gc: Gc<'_, 'b>, values: &RootFrame, source: Vec<u8>, explicit: bool) -> Result<forms::Input> {
         file_shorthands(m, gc.by_ref(), &source, (values, LOAD_SHORTHANDS))?;
         let lexical = cookie::lexical(&source).unwrap_or(false);

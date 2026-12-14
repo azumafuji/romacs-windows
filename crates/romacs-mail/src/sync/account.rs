@@ -6,6 +6,7 @@ use super::layout::{local_name, selectable};
 use super::{Statuses, StopSignal, SyncHost, Wake};
 use crate::db::schema::open_reader;
 use crate::model::AccountStatus;
+use crate::now_unix;
 use crate::net::imap::ImapClient;
 use crate::net::imap_parse::IdleEvent;
 use crate::net::{AccountConfig, ImapConfig, NetError, NetTimeouts};
@@ -14,7 +15,7 @@ use rusqlite::Connection;
 use serde::Serialize;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 /// Folders other than the IDLE one are polled this often.
 const POLL: Duration = Duration::from_secs(5 * 60);
@@ -329,14 +330,6 @@ fn status(name: &str, state: &str, error: Option<String>, last: Option<i64>) -> 
         error,
         last,
     }
-}
-
-fn now_unix() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .ok()
-        .and_then(|d| i64::try_from(d.as_secs()).ok())
-        .unwrap_or(0)
 }
 
 #[cfg(test)]

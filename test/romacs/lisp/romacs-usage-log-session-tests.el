@@ -66,11 +66,14 @@
 
 (ert-deftest romacs-usage-log-server-keeps-its-own-session-record ()
   (romacs-usage-log-test--isolated
-   (let* ((root (expand-file-name "romacs/sessions/" state)))
+   (let ((root (expand-file-name "romacs/sessions/" state))
+         (dead-pid 10000000)) ; Above Linux's maximum PID.
      (make-directory root t)
      ;; Fifty older records: the oldest goes, but a live process's (pid 1,
      ;; another server running) stays however old.
-     (dotimes (i 50) (make-directory (expand-file-name (format "20200101T0000%02d-%d" i (+ 1000000 i)) root)))
+     (should-not (process-attributes dead-pid))
+     (dotimes (i 50)
+       (make-directory (expand-file-name (format "20200101T0000%02d-%d" i (+ dead-pid i)) root)))
      (make-directory (expand-file-name "20190101T000000-1" root))
      (let* ((noninteractive nil)
             (directory (romacs-usage-log-server-session "work")))
@@ -84,7 +87,7 @@
                       directory))
        (should (= (length (directory-files root nil "\\`[0-9]")) 51))
        (should (file-exists-p (expand-file-name "20190101T000000-1" root)))
-       (should-not (file-exists-p (expand-file-name "20200101T000000-1000000" root)))
+       (should-not (file-exists-p (expand-file-name (format "20200101T000000-%d" dead-pid) root)))
        (let ((record (json-parse-string (with-temp-buffer (insert-file-contents (expand-file-name "session.json" directory))
                                                           (buffer-string))
                                         :object-type 'plist)))

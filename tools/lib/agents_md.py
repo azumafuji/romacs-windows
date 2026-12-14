@@ -33,6 +33,9 @@ import subprocess
 import sys
 from typing import NamedTuple
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from git_changes import changed  # noqa: E402
+
 NAME = 'AGENTS.md'
 LIMIT = 60
 SPAN = re.compile(r'`([^`\n]+)`')
@@ -217,14 +220,6 @@ def over(paths, modules):
             if parent.as_posix() != '.' and file in modules and file not in found:
                 found.append(file)
     return sorted(found, key=lambda file: (-file.count('/'), file))
-
-
-def changed(root, trunk):
-    """The paths the tree at ROOT changes since its merge-base with TRUNK, uncommitted ones too."""
-    def git(*args):
-        return subprocess.run(['git', '-C', str(root), *args], check=True, stdout=subprocess.PIPE).stdout.decode()
-    base = git('merge-base', 'HEAD', trunk).strip()
-    return sorted(set(git('diff', '--name-only', '-z', base).split('\0')) | set(git('ls-files', '-z', '-mo', '--exclude-standard').split('\0')) - {''})
 
 
 def notes(root, paths):

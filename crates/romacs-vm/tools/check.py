@@ -8,7 +8,7 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from bench import GNU, ROOT, Unscheduled, guarded, load, read_form, validate, COUNTER
+from bench import BINARY, COUNTER, Unscheduled, gnu, gnu_command, guarded, load, read_form, validate
 
 CASES = [
     "(+)", "(*)", "(- 9)", "(- 9 3 2)", "(+ 1 2 3 4)", "(* 2 3 4)",
@@ -29,7 +29,7 @@ CASES = [
     "(progn (defun ident (x) x) (funcall 'ident 19))",
     "(progn (defun ident (x) x) (funcall #'ident 19))",
     "(progn (defun target () 1) (defun caller () (target)) (caller) (defun target () 2) (caller))",
-    "(progn (defun + (a b) (- a b)) (+ 9 4))",
+    "(1+ 1152921504606846975)", "(+ 1152921504606846975 1)",
     "(let ((f (lambda (x) (lambda () (setq x (1+ x)))))) (let ((g (funcall f 9))) (funcall g) (funcall g)))",
     "(let ((l (cons 1 (cons 2 (cons 3 nil))))) (+ (car l) (car (cdr l)) (length l)))",
     "(let ((l (cons 1 (cons 2 (cons 3 nil))))) (setq l (nreverse l)) (+ (* 100 (car l)) (* 10 (car (cdr l))) (car (cdr (cdr l)))))",
@@ -39,7 +39,6 @@ CASES = [
 ]
 ERRORS = ["(+ nil 2)", "(car 1)", "(length (cons 1 2))", "(funcall 1)",
           "(funcall (lambda (x) x))", "(setq t 2)", "(let ((nil 1)) nil)",
-          "(1+ 1152921504606846975)", "(+ 1152921504606846975 1)",
           "(funcall (lambda (x &rest args) args))", "unbound-name", "(unknown-function 1)"]
 SPECIALS = [
     "(progn (defun get-s () s) (+ (let ((s 9)) (get-s)) s))",
@@ -51,6 +50,13 @@ SPECIALS = [
 
 
 class Semantics(unittest.TestCase):
+    def test_sealed_call_matches_gnu_bytecode(self):
+        # VM2-SEALED1. GNU compiles the addition to a byte-op before redefining +.
+        source = "(progn (defun + (a b) (- a b)) (+ 9 4))"
+        expected = subprocess.check_output(gnu_command(source))
+        self.assertEqual(expected.strip(), b"13")
+        self.assertEqual(subprocess.check_output([BINARY], input=read_form(source)).strip(), expected.strip())
+
     def test_forms(self):
         for source in CASES + SPECIALS:
             with self.subTest(source=source):
@@ -59,7 +65,7 @@ class Semantics(unittest.TestCase):
                 command = [BINARY] + (["--special", "s=3"] if special else [])
                 got = subprocess.check_output(command, input=data).decode().strip()
                 prelude = "(defvar s 3)" if special else "nil"
-                expected = subprocess.check_output([GNU, "-Q", "--batch", "--eval", prelude, "--eval",
+                expected = subprocess.check_output([gnu(), "-Q", "--batch", "--eval", prelude, "--eval",
                     f"(princ (eval (read {json.dumps(source)}) t))"], text=True).strip()
                 self.assertEqual(got, expected)
 
@@ -92,7 +98,7 @@ class Semantics(unittest.TestCase):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("--binary", default=str(ROOT / "target/release/romacs-vm"))
+    parser.add_argument("--binary", default=BINARY)
     args, rest = parser.parse_known_args()
     BINARY = args.binary
     unittest.main(argv=[sys.argv[0]] + rest)

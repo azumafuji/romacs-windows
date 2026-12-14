@@ -1,7 +1,7 @@
 //! GNU fns.c sequence callbacks. All state crossing Lisp calls is traced.
 use super::*;
 use std::cmp::Ordering;
-use super::timsort::{Need, Register, REGISTERS, Slices, TimSort};
+use romacs_core::timsort::{Need, Register, REGISTERS, Slices, TimSort};
 
 #[inline]
 fn number(n: usize) -> Value {

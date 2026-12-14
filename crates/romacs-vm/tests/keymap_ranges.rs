@@ -6,7 +6,7 @@ use romacs_vm::Vm;
 /// a keymap without a char-table gains one, and lookups and prefix keys use
 /// the range's EVENT_HEAD. A range that is not the last event is refused
 /// (GNU's refusal reaches message_with_string with the cons, which signals
-/// an accidental wrong-type-argument stringp; VM2 signals the message).
+/// an accidental wrong-type-argument stringp; Romacs signals the message).
 #[test]
 fn character_ranges_store_as_gnus_store_in_keymap() {
     let oracle = std::env::var("ROMACS_GNU_ORACLE").expect("pinned GNU oracle");

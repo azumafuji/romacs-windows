@@ -1,37 +1,15 @@
 //! GNU dired.c:379 and fileio.c:2046, C-owned filename operations.
 //! Lisp file-name handlers and substitute-env-in-file-name stay Lisp-owned.
 use super::*;
+use super::file_error::io_fault;
 use crate::prim::leaf::Span;
-
-fn refusal(message: &str) -> Fault {
-    Fault::Error(format!("VM2 {message} is unsupported"))
-}
-
-fn directory_error(cx: &mut Leaf<'_>, operation: &str, path: Value, error: std::io::Error) -> Fault {
-    let condition = match error.raw_os_error() {
-        Some(libc::ENOENT) => "file-missing",
-        Some(libc::EACCES) => "permission-denied",
-        _ => "file-error",
-    };
-    let message = error.to_string();
-    let message = message
-        .rsplit_once(" (os error ")
-        .map_or(message.as_str(), |(s, _)| s);
-    let data = cx.cons(path, Value::NIL);
-    let message = cx.string(message);
-    let data = cx.cons(message, data);
-    let operation = cx.string(operation);
-    let data = cx.cons(operation, data);
-    Fault::Signal(cx.intern(condition), data)
-}
 
 /// File names decode as UTF-8 only; other file-name codings are refused.
 pub(super) fn utf8_file_names(cx: &mut Leaf<'_>, operation: &str) -> std::result::Result<(), Fault> {
     for variable in ["file-name-coding-system", "default-file-name-coding-system"] {
-        let symbol = cx.intern(variable);
-        let coding = cx.variable_value(symbol)?.unwrap_or(Value::NIL);
+        let coding = cx.variable_or_nil(variable)?;
         if coding != Value::NIL && !cx.symbol_name(coding).is_ok_and(|name| matches!(name.as_str(), "utf-8" | "utf-8-unix" | "undecided" | "undecided-unix")) {
-            return Err(refusal(&format!("{operation} non-UTF-8 filename coding")));
+            return Err(Fault::unsupported(format_args!("{operation} non-UTF-8 filename coding")));
         }
     }
     Ok(())
@@ -82,7 +60,7 @@ fn list_directory(cx: &mut Leaf<'_>, directory: Value, file: Value, saved: &[Val
     // expansion decoded, DECODE_FILE); FILE as the host path.
     let path = cx.string_view(directory)?;
     let path = if path.is_multibyte() { path.bytes().to_vec() } else { crate::text::octets_as_multibyte(path.bytes()).0 };
-    let directory_file = super::fileio::file_name_path(cx, file)?;
+    let directory_file = cx.file_name_path(file)?;
     let count = if count == Value::NIL { usize::MAX } else {
         let n = count.integer_value().filter(|n| *n >= 0).ok_or_else(|| Fault::Wrong("wholenump", count))?;
         usize::try_from(n).unwrap_or(usize::MAX)
@@ -90,7 +68,7 @@ fn list_directory(cx: &mut Leaf<'_>, directory: Value, file: Value, saved: &[Val
     if pattern != Value::NIL { cx.string_bytes(pattern)?; }
     utf8_file_names(cx, if attrs == Value::NIL { "directory-files" } else { "directory-files-and-attributes" })?;
     // Open even when COUNT is zero: GNU validates the directory first.
-    let entries = crate::host::read_dir(&directory_file).map_err(|e| directory_error(cx, "Opening directory", file, e))?;
+    let entries = crate::host::read_dir(&directory_file).map_err(|e| io_fault(cx, "Opening directory", file, &e))?;
     // Rust omits dot entries. Their enumeration order is not specified by GNU;
     // count is applied before sorting, and NOSORT returns reverse enumeration.
     let names = [std::ffi::OsString::from("."), std::ffi::OsString::from("..")]
@@ -100,7 +78,7 @@ fn list_directory(cx: &mut Leaf<'_>, directory: Value, file: Value, saved: &[Val
     let mut matched: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
     for name in names {
         use std::os::unix::ffi::OsStrExt;
-        let os_name = name.map_err(|e| directory_error(cx, "Reading directory", directory, e))?;
+        let os_name = name.map_err(|e| io_fault(cx, "Reading directory", directory, &e))?;
         // DECODE_FILE: a name that is not UTF-8 keeps its bytes as raw-byte
         // characters.
         let name = crate::text::octets_as_multibyte(os_name.as_bytes()).0;
@@ -180,9 +158,9 @@ fn completion_expanded(cx: &mut Leaf<'_>, directory: Value, saved: &[Value]) -> 
         Ok(found) => found,
         Err(handled) => return Ok(handled),
     };
-    let fold = super::fileio::var(cx, "completion-ignore-case")? != Value::NIL;
+    let fold = cx.variable_or_nil("completion-ignore-case")? != Value::NIL;
     let mut ignored = vec![];
-    let mut tail = super::fileio::var(cx, "completion-ignored-extensions")?;
+    let mut tail = cx.variable_or_nil("completion-ignored-extensions")?;
     while let Some((element, rest)) = cx.pair(tail) {
         if cx.is_readable_string(element) { ignored.push(element); }
         tail = rest;
@@ -192,8 +170,7 @@ fn completion_expanded(cx: &mut Leaf<'_>, directory: Value, saved: &[Value]) -> 
     for candidate in completion_candidates(cx, file, &path, directory)? {
         let excludable = excludable(cx, &candidate, file_bytes, &ignored, fold)?;
         let name = candidate.value;
-        let flag = |b: bool| if b { Value::TRUE } else { Value::NIL };
-        entries.push(cx.vector(&[name, flag(excludable), flag(candidate.regexps), flag(candidate.directoryp)]));
+        entries.push(cx.vector(&[name, Value::from_bool(excludable), Value::from_bool(candidate.regexps), Value::from_bool(candidate.directoryp)]));
     }
     let mut list = Value::NIL;
     for entry in entries.into_iter().rev() { list = cx.cons(entry, list); }
@@ -222,7 +199,7 @@ fn completion_expanding(cx: &mut Leaf<'_>, directory: Value, then: crate::prim::
 /// checks; or, as Err, the call to a file-name handler for OPERATION.
 fn completion_directory(cx: &mut Leaf<'_>, operation: &str, file: Value, directory: Value, predicate: Option<Value>)
     -> std::result::Result<std::result::Result<(std::path::PathBuf, Value), Step>, Fault> {
-    let path = super::fileio::file_name_path(cx, directory)?;
+    let path = cx.file_name_path(directory)?;
     let symbol = cx.intern(operation);
     for name in [directory, file] {
         cx.string_view(name)?;
@@ -250,7 +227,7 @@ struct Candidate {
 /// with FILE (ignoring case under `completion-ignore-case'), in
 /// enumeration order, "." and ".." first.
 fn completion_candidates(cx: &mut Leaf<'_>, file: Value, path: &std::path::Path, directory: Value) -> std::result::Result<Vec<Candidate>, Fault> {
-    let fold = super::fileio::var(cx, "completion-ignore-case")? != Value::NIL;
+    let fold = cx.variable_or_nil("completion-ignore-case")? != Value::NIL;
     // FILE as host bytes (ENCODE_FILE), compared with each entry's bytes
     // before decoding, as file_name_completion compares them.
     let prefix = cx.file_name_bytes(file)?;
@@ -258,16 +235,16 @@ fn completion_candidates(cx: &mut Leaf<'_>, file: Value, path: &std::path::Path,
     use std::os::unix::ffi::OsStrExt;
     let host_bytes = path.as_os_str().as_bytes();
     let directory_file = if host_bytes == b"/" { host_bytes } else { host_bytes.strip_suffix(b"/").unwrap_or(host_bytes) };
-    let entries = crate::host::read_dir(std::path::Path::new(std::ffi::OsStr::from_bytes(directory_file))).map_err(|e| directory_error(cx, "Opening directory", directory, e))?;
+    let entries = crate::host::read_dir(std::path::Path::new(std::ffi::OsStr::from_bytes(directory_file))).map_err(|e| io_fault(cx, "Opening directory", directory, &e))?;
     // Rust omits the dot entries, which GNU sees first on Linux file systems.
     let dots = [".", ".."].map(|name| Ok((std::ffi::OsString::from(name), Some(true))));
     let entries = entries.map(|entry| entry.map(|e| (e.file_name(), e.file_type().ok().filter(|t| !std::fs::FileType::is_symlink(t)).as_ref().map(std::fs::FileType::is_dir))));
-    let regexps = super::fileio::var(cx, "completion-regexp-list")? != Value::NIL;
+    let regexps = cx.variable_or_nil("completion-regexp-list")? != Value::NIL;
     // Compiled at the first entry that reaches them, as GNU checks them.
     let mut matcher = None;
     let mut out = vec![];
     for entry in dots.into_iter().chain(entries) {
-        let (name, directoryp) = entry.map_err(|e| directory_error(cx, "Reading directory", directory, e))?;
+        let (name, directoryp) = entry.map_err(|e| io_fault(cx, "Reading directory", directory, &e))?;
         let os_name = std::os::unix::ffi::OsStringExt::into_vec(name);
         if os_name.len() < prefix.len() || (!fold && !os_name.starts_with(&prefix)) { continue; }
         // DECODE_FILE: a name that is not UTF-8 keeps its bytes as raw-byte
@@ -288,7 +265,7 @@ fn completion_candidates(cx: &mut Leaf<'_>, file: Value, path: &std::path::Path,
         });
         let matched = !regexps || {
             if matcher.is_none() {
-                let (mut tail, mut patterns) = (super::fileio::var(cx, "completion-regexp-list")?, vec![]);
+                let (mut tail, mut patterns) = (cx.variable_or_nil("completion-regexp-list")?, vec![]);
                 while let Some((pattern, rest)) = cx.pair(tail) { patterns.push(pattern); tail = rest; }
                 matcher = Some(cx.completion_matcher(&patterns, fold, true, None)?);
             }
@@ -306,7 +283,7 @@ fn completion_candidates(cx: &mut Leaf<'_>, file: Value, path: &std::path::Path,
 /// Whether VALUE matches every `completion-regexp-list' regexp, each
 /// compiled for it alone.
 fn regexps_match(cx: &mut Leaf<'_>, value: Value, fold: bool) -> std::result::Result<bool, Fault> {
-    let mut regexps = super::fileio::var(cx, "completion-regexp-list")?;
+    let mut regexps = cx.variable_or_nil("completion-regexp-list")?;
     while let Some((regexp, rest)) = cx.pair(regexps) {
         if !cx.file_completion_regexp_match(regexp, value, fold)? { return Ok(false); }
         regexps = rest;
@@ -399,7 +376,7 @@ fn strip_embedded_absolute(
         {
             start = i;
         } else if bytes[i] == b'~' {
-            return Err(refusal("named-user embedded filename lookup"));
+            return Err(Fault::unsupported("named-user embedded filename lookup"));
         }
     }
     if start == 0 {

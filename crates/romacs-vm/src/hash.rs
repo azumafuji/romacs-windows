@@ -1231,14 +1231,13 @@ impl Vm {
             return Err(HashFault::Arity(p, n));
         }
         let args = &self.mutator.stack[start..start + n];
-        let truth = |b: bool| if b { Value::TRUE } else { Value::NIL };
         match p {
             MakeHashTable => {
                 let options = self.hash_table_options(args)?;
                 self.make_hash_table(options)
             }
-            HashTableP => Ok(truth(self.table(args[0]).is_ok())),
-            HashTableContainsP => Ok(truth(self.table_lookup(args[1], args[0], |_, _| ())?.found.is_some())),
+            HashTableP => Ok(Value::from_bool(self.table(args[0]).is_ok())),
+            HashTableContainsP => Ok(Value::from_bool(self.table_lookup(args[1], args[0], |_, _| ())?.found.is_some())),
             Clrhash => {
                 let v = args[0];
                 self.table(v)?;
@@ -1386,7 +1385,7 @@ impl Vm {
             HashFault::Arity(p, n) => (
                 "wrong-number-of-arguments",
                 vec![
-                    Value::reference(p as usize, 6),
+                    p.value(),
                     Value::integer(n as i64).unwrap(),
                 ],
             ),
@@ -1406,11 +1405,9 @@ impl Vm {
         let data = self.list_value(&data);
         Ok((condition, symbol, data))
     }
-    /// The predicate VM2 has natively that the `define-hash-table-test'
-    /// definition USER, the (TEST HASH) of the symbol NAME, names:
-    /// `function-equal' with any hash (no hash that agrees with it can be
-    /// told from the native one), `equal-including-properties' with
-    /// `sxhash-equal-including-properties'.
+    /// Match NAME's `define-hash-table-test' pair (TEST HASH) to a native
+    /// implementation. Any compatible hash works for `function-equal'.
+    /// `equal-including-properties' needs `sxhash-equal-including-properties'.
     fn native_test(&mut self, name: Value, user: Value) -> Option<Native> {
         let (predicate, tail) = self.cons_pair(user).ok()?;
         let hash = self.cons_pair(tail).ok()?.0;

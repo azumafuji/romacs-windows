@@ -3,7 +3,7 @@
 //! requested snapshot; the open display receives each change.
 use super::*;
 use crate::prim::Out;
-use romacs_display_protocol::{EffectOperation, EffectValue, PropertyKind, VisualConfig, schema_for};
+use romacs_display_protocol::{EffectOperation, EffectValue, PropertyKind, schema_for};
 
 impl Leaf<'_> {
     /// `romacs--effect-set': EFFECT's PROPERTIES, keyword and value pairs,
@@ -21,7 +21,10 @@ impl Leaf<'_> {
         let next = self.vm.visual
             .apply_effects(&[EffectOperation::set(effect.as_str(), properties)])
             .map_err(|error| Fault::Error(error.to_string()))?;
-        self.vm.set_visual_config(next);
+        if *self.vm.visual != next {
+            *self.vm.visual = next.clone();
+            self.vm.with_window_system_host(|host| host.set_visual_config(&next));
+        }
         Ok(Value::NIL)
     }
 
@@ -82,16 +85,5 @@ impl Leaf<'_> {
             EffectValue::Number(n) => self.float(*n),
             EffectValue::Symbol(name) => self.intern(name),
         })
-    }
-}
-
-impl Vm {
-    /// Adopt CONFIG as the requested visual configuration, and show it on
-    /// the open display.
-    pub(crate) fn set_visual_config(&mut self, config: VisualConfig) {
-        if *self.visual == config { return; }
-        *self.visual = config;
-        let visual = (*self.visual).clone();
-        self.with_window_system_host(|host| host.set_visual_config(&visual));
     }
 }

@@ -1117,11 +1117,7 @@ and `tag:T', their ancestors dim for context.  Empty TEXT shows all."
   "Open the floating glass command menu for `romacs-mail-tree-mode'."
   (interactive nil romacs-mail-tree-mode)
   (keymap-popup romacs-mail-tree-mode-map))
-(defun romacs-mail-tree--one-band ()
-  "Leave the row band to `romacs-mail-find-mark-row': the list's
-own `hl-line' moves only after a command in the tree, so a filter typed
-in the minibuffer would leave it on a row point left."
-  (hl-line-mode -1))
+
 (define-derived-mode romacs-mail-tree-mode romacs-list-rows-mode "Mail-Tree"
   "Major mode for viewing a mail thread as a tree.
 \\{romacs-mail-tree-mode-map}"
@@ -1134,10 +1130,8 @@ in the minibuffer would leave it on a row point left."
               romacs-list-empty-function (lambda () (propertize "Loading thread..." 'face 'romacs-mail-muted))
               revert-buffer-function (lambda (&rest _) (romacs-mail-tree-refresh)))
   (add-hook 'window-size-change-functions #'romacs-mail-tree--resized nil t)
-  (add-hook 'post-command-hook #'romacs-mail-find-mark-row nil t)
+  (romacs-mail-find-track-row)
   (add-hook 'post-command-hook #'romacs-mail-tree--mark-ancestors nil t)
-  (add-hook 'window-selection-change-functions #'romacs-mail-find-mark-row nil t)
-  (add-hook 'romacs-list-highlight-hook #'romacs-mail-find-mark-row nil t)
   (add-hook 'romacs-list-highlight-hook #'romacs-mail-tree--mark-ancestors nil t))
 
 (defun romacs-mail-tree--find-buffer (thread-id)
@@ -1176,7 +1170,7 @@ QUERY, the search it was found by, marks the messages it matches."
     buf))
 
 ;; A mode hook: `romacs-list-mode' turns `hl-line-mode' on after the mode's body.
-(add-hook 'romacs-mail-tree-mode-hook #'romacs-mail-tree--one-band)
+(add-hook 'romacs-mail-tree-mode-hook #'romacs-mail-find-disable-hl-line)
 
 (provide 'romacs-mail-tree)
 ;;; romacs-mail-tree.el ends here

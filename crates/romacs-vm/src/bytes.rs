@@ -41,7 +41,7 @@ pub(crate) struct BufferState {
     /// SAVE_MODIFF are in their shared text.
     // CELL(Plain)
     pub(crate) modification: crate::indirect::Shared<crate::modification::Modification>,
-    /// syntax.c's find_start_* cache, tagged with `Vm::defun_start_epoch`
+    /// syntax.c's find_start_* cache, tagged with `syntax_index::ScanIds`
     /// when this buffer wrote it: GNU keeps one cache for the last buffer.
     pub(crate) defun_start: Option<(u64, crate::syntax_scan::DefunStart)>,
     /// The terminal session this buffer shows, where it shows one.

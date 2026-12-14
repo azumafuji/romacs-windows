@@ -3,7 +3,7 @@ use super::{Out, Windows, internal};
 use crate::{Value, data::Object, prim::Fault};
 
 impl Windows<'_> {
-    /// frame.c:4358/4376: VM2 reports backend `LINE_HEIGHT` / `COLUMN_WIDTH`,
+    /// frame.c:4358/4376: Romacs reports backend `LINE_HEIGHT` / `COLUMN_WIDTH`,
     /// even though `frame-live-p` returns t (ledger/divergences VM2-WIN5).
     pub(crate) fn frame_char_size(&mut self, frame: Value, horizontal: bool) -> Out {
         self.any_frame(frame)?;

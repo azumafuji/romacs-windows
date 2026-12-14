@@ -19,7 +19,7 @@
 (require 'romacs-agent-log-source)
 
 (declare-function romacs-agent-state "romacs-agent-core" (session))
-(declare-function romacs-agent--uuid "romacs-agent-core" ())
+(declare-function romacs-agent--uuid "romacs-agent-rpc" ())
 (declare-function romacs-agent--per-turn-p "romacs-agent-drivers" (session))
 (declare-function romacs-agent--steer-deferred-p "romacs-agent-drivers" (session))
 

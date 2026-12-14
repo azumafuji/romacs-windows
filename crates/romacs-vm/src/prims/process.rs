@@ -301,7 +301,7 @@ fn process_running_child_p(cx; optional process: Value) {
     cx.process_running_child(process)
 }}
 
-// waiting_for_user_input_p is READ_KBD of the innermost wait; VM2's waits
+// waiting_for_user_input_p is READ_KBD of the innermost wait; Romacs's waits
 // never read the keyboard (subprocess.el), so it is always 0.
 defsubr! { name = "waiting-for-user-input-p", gnu = "process.c:8484", effect = Reads,
 fn waiting_for_user_input_p(_cx) { Ok(Value::NIL) }}
@@ -719,7 +719,7 @@ fn network_lookup_address_info(cx, name: Value; optional family: Value, hint: Va
     match crate::host::lookup_addresses(&text, family, numeric) {
         Ok(addresses) => {
             let items: Vec<Value> = addresses.into_iter().map(|a| address_vector(cx, a)).collect();
-            Ok(Step::Done(cx.coding_list(&items)))
+            Ok(Step::Done(cx.list(&items)))
         }
         Err(reason) => {
             let format = cx.string("%s");

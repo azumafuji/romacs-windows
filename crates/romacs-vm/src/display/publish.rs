@@ -372,12 +372,12 @@ impl Vm {
         snapshot
     }
     /// The slots of `DISPLAY_VARIABLES`, resolved by name once while no
-    /// slot names another symbol (`Vm::special_changes`): every
+    /// slot names another symbol (`Declarations::revision`): every
     /// `shown_key` reads them all.
     fn display_variable_slots(&mut self) -> [usize; DISPLAY_VARIABLES.len()] {
-        if let Some((key, slots)) = self.display_state.variable_slots && key == self.special_changes { return slots; }
+        if let Some((key, slots)) = self.display_state.variable_slots && key == self.specials.revision() { return slots; }
         let slots = DISPLAY_VARIABLES.map(|name| self.slot(name));
-        self.display_state.variable_slots = Some((self.special_changes, slots));
+        self.display_state.variable_slots = Some((self.specials.revision(), slots));
         slots
     }
     /// WINDOW's `KeyHead`.

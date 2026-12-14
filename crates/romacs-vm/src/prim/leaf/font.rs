@@ -1,23 +1,57 @@
-//! What prims/font.rs reads and writes: font records' slots and the open
-//! display's font host (display_host.rs), with the frame's default face.
+//! The open display's font host, fontsets and the frame's default face.
 use super::*;
 
 impl Leaf<'_> {
-    /// A record's slots, its type first; None for anything else.
-    pub(crate) fn record_slots(&self, value: Value) -> Option<Vec<Value>> {
-        match self.vm.object_if(value) {
-            Some(data::Object::Record(slots)) => Some(slots.clone()),
-            _ => None,
+    pub(crate) fn set_font_alternative_families(&mut self, raw: Value, names: Vec<Vec<String>>) {
+        let slot = self.vm.slot(crate::prim::FONT_ALTERNATIVE_FAMILIES);
+        self.vm.set_var(slot, raw);
+        self.vm.display_state.set_font_alternative_families(names);
+    }
+    pub(crate) fn set_font_alternative_registries(&mut self, raw: Value) {
+        let slot = self.vm.slot(crate::prim::FONT_ALTERNATIVE_REGISTRIES);
+        self.vm.set_var(slot, raw);
+        self.vm.display_state.free_realized_faces();
+    }
+
+    pub(crate) fn set_font_selection_order(&mut self, order: [romacs_layout_input::FontSelectionAttribute; 4]) {
+        self.vm.display_state.set_font_selection_order(order);
+    }
+
+    /// The fontset registry.
+    pub fn fontsets(&self) -> &crate::fontsets::Registry { &self.vm.display_state.fontsets }
+    pub fn fontsets_mut(&mut self) -> &mut crate::fontsets::Registry { &mut self.vm.display_state.fontsets }
+    /// What painting reads, the host brought up to date.
+    pub fn fontset_state(&mut self) -> std::sync::Arc<romacs_layout_input::FontsetState> { self.vm.fontset_state() }
+    /// free_realized_fontsets: rules changed, so what was resolved from
+    /// them goes, and every window lays out again.
+    pub fn note_fontset_change(&mut self) {
+        self.vm.fontset_state();
+        self.clear_face_cache();
+    }
+
+    /// The one string naming font NAME: GNU's font-object holds its name,
+    /// and face-font and query-font answer that very string, which
+    /// display-fill-column-indicator.el compares with eq.
+    pub fn font_name_string(&mut self, name: &str) -> crate::prim::Out {
+        const NAMES: &str = "#:vm2-font-names";
+        let table = match self.hidden_value(NAMES) {
+            Value::NIL => {
+                let table = self.vm.allocate_object(data::Object::HashTable(Box::new(crate::hash::HashTable::new(crate::hash::Test::Equal, crate::hash::Weakness::None, 0))));
+                self.set_hidden_value(NAMES, table);
+                table
+            }
+            table => table,
+        };
+        let text = self.string(name);
+        match self.vm.declaration_hash_get(table, text).map_err(Fault::Error)? {
+            Some(shared) => Ok(shared),
+            None => {
+                self.vm.declaration_hash_put(table, text, text).map_err(Fault::Error)?;
+                Ok(text)
+            }
         }
     }
-    /// Store VALUE in slot INDEX of the record RECORD.
-    pub(crate) fn record_set(&mut self, record: Value, index: usize, value: Value) -> std::result::Result<(), Fault> {
-        if !matches!(self.vm.object_if(record), Some(data::Object::Record(_))) {
-            return Err(Fault::Wrong("recordp", record));
-        }
-        let object = self.writable_object(record)?;
-        self.vm.update_element(object, index, value).map_err(|_| Fault::Range(record, Value::integer(index as i64).unwrap()))
-    }
+
     /// F on the open display's host, its fontsets brought up to date first;
     /// None while the frame is on the initial terminal.
     pub(crate) fn with_font_host<R>(&mut self, f: impl FnOnce(&mut (dyn crate::DisplayHost + 'static)) -> R) -> Option<R> {
@@ -87,20 +121,5 @@ impl Leaf<'_> {
     pub(crate) fn face_font_request(&self, face: &str) -> std::result::Result<crate::FaceFont, Fault> {
         let face = self.vm.display_face(face).map_err(Fault::Error)?;
         Ok(crate::FaceFont { family: face.family, pixel_size: face.pixel_size, weight: face.weight, italic: face.italic, width: face.width })
-    }
-}
-
-impl Vm {
-    /// xdisp.c decode_mode_spec_coding: CODING's mnemonic (`-' while it is
-    /// undecided, a space in a unibyte buffer) for a window-system frame's `%z'.
-    pub(crate) fn mode_spec_coding(&mut self, coding: Value, multibyte: bool) -> crate::Result<String> {
-        let mut leaf = Leaf { vm: self };
-        let spec = if coding == Value::NIL { Value::NIL } else { leaf.coding_spec(coding).unwrap_or(Value::NIL) };
-        let index = |n: i64| Value::integer(n).unwrap();
-        let mnemonic = if spec == Value::NIL { None } else {
-            let attrs = leaf.vector_get(spec, index(0)).map_err(|_| "coding spec")?;
-            leaf.vector_get(attrs, index(2)).ok().and_then(|c| c.integer_value()).and_then(|c| char::from_u32(c as u32))
-        };
-        Ok(match (multibyte, spec != Value::NIL) { (false, _) => ' ', (true, false) => '-', (true, true) => mnemonic.unwrap_or('-') }.to_string())
     }
 }

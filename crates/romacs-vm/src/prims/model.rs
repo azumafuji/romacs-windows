@@ -20,7 +20,7 @@ use sha2::{Digest, Sha256};
 
 use super::Value;
 use super::leaf_scalars::number;
-use super::orderless::{elements, list};
+use super::orderless::elements;
 use crate::prim::{Fault, Leaf};
 
 // Whether the open display has a live GPU renderer that can draw models.
@@ -138,7 +138,7 @@ fn romacs_model_obj_triangle(cx, file: Value; optional face: Value) {
         vec3_to_lisp(cx, mesh.vertices[tri[1] as usize]),
         vec3_to_lisp(cx, mesh.vertices[tri[2] as usize]),
     ];
-    Ok(list(cx, &corners))
+    Ok(cx.list(&corners))
 }}
 
 // Return clamped compensated barycentric weights (W0 W1 W2) of POINT
@@ -415,7 +415,7 @@ fn json_to_lisp(cx: &mut Leaf<'_>, value: &OrderedJson) -> Value {
         OrderedJson::String(s) => cx.string(s),
         OrderedJson::Array(arr) => {
             let items: Vec<Value> = arr.iter().map(|v| json_to_lisp(cx, v)).collect();
-            list(cx, &items)
+            cx.list(&items)
         }
         OrderedJson::Object(entries) => {
             let mut acc = Value::NIL;
@@ -432,14 +432,14 @@ fn json_to_lisp(cx: &mut Leaf<'_>, value: &OrderedJson) -> Value {
 
 fn vec3_to_lisp(cx: &mut Leaf<'_>, v: [f64; 3]) -> Value {
     let vals = [cx.float(v[0]), cx.float(v[1]), cx.float(v[2])];
-    list(cx, &vals)
+    cx.list(&vals)
 }
 
 fn validated_to_lisp(cx: &mut Leaf<'_>, validated: &ValidatedScene, revision: &str) -> Value {
     let manifest = json_to_lisp(cx, &OrderedJson::Object(validated.manifest.clone()));
     let rev = cx.string(revision);
     let name_vals: Vec<Value> = validated.names.iter().map(|n| cx.string(n)).collect();
-    let names = list(cx, &name_vals);
+    let names = cx.list(&name_vals);
     let centre = vec3_to_lisp(cx, validated.centre);
     let radius = cx.float(validated.radius);
     let count_vals: Vec<Value> = validated
@@ -451,7 +451,7 @@ fn validated_to_lisp(cx: &mut Leaf<'_>, validated: &ValidatedScene, revision: &s
             cx.cons(key, num)
         })
         .collect();
-    let counts = list(cx, &count_vals);
+    let counts = cx.list(&count_vals);
     let point_vals: Vec<Value> = validated
         .points
         .iter()
@@ -461,13 +461,13 @@ fn validated_to_lisp(cx: &mut Leaf<'_>, validated: &ValidatedScene, revision: &s
             cx.cons(key, xyz)
         })
         .collect();
-    let points = list(cx, &point_vals);
+    let points = cx.list(&point_vals);
     let view_vals: Vec<Value> = validated
         .views
         .iter()
         .map(|&v| vec3_to_lisp(cx, v))
         .collect();
-    let views = list(cx, &view_vals);
+    let views = cx.list(&view_vals);
     let plist = [
         cx.intern(":manifest"), manifest,
         cx.intern(":revision"), rev,
@@ -478,7 +478,7 @@ fn validated_to_lisp(cx: &mut Leaf<'_>, validated: &ValidatedScene, revision: &s
         cx.intern(":points"), points,
         cx.intern(":views"), views,
     ];
-    list(cx, &plist)
+    cx.list(&plist)
 }
 
 #[cfg(test)]

@@ -1,5 +1,5 @@
 (progn
-;;; keyboard.el --- VM2: the Lisp half of the command loop  -*- lexical-binding: t -*-
+;;; keyboard.el --- The command loop  -*- lexical-binding: t -*-
 
 ;; SPDX-License-Identifier: GPL-3.0-or-later
 ;; Maintainer: Thanos Apollo <public@thanosapollo.org>
@@ -153,7 +153,7 @@ as GNU's read_char does before it blocks."
 
 (defun romacs--batch-end-of-input ()
   "Signal end of input as a batch read does with nothing left to read.
-Batch GNU blocks for the terminal here.  With no input left, VM2 leaves
+Batch GNU blocks for the terminal here.  With no input left, Romacs leaves
 the innermost recursive edit or minibuffer instead, so a command loop
 that reports errors cannot spin on this one."
   (if (> (recursion-depth) 0)

@@ -1,4 +1,4 @@
-;;; surface-events.el --- VM2: key edges, surface pointers and stream ends  -*- lexical-binding: t -*-
+;;; surface-events.el --- Key edges, surface pointers and stream ends  -*- lexical-binding: t -*-
 (progn
 
 ;; SPDX-License-Identifier: GPL-3.0-or-later

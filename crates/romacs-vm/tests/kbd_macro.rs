@@ -392,7 +392,7 @@ fn keyboard_macros_match_gnu() {
 
 /// VM2-KBD1: where batch GNU would block for terminal input forever (no
 /// unread event, no macro input left, no host keyboard, and nothing that
-/// may queue input within `romacs-batch-read-horizon`), VM2 signals
+/// may queue input within `romacs-batch-read-horizon`), Romacs signals
 /// `end-of-file`, from the innermost recursive edit when there is one.
 #[test]
 fn reading_past_the_input_signals_end_of_file() {

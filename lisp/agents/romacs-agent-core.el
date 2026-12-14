@@ -566,12 +566,6 @@ without them starts nothing rather than a session that never comes up."
 session is taken never to have started: a loaded host starts a unit
 slowly.")
 
-(defun romacs-agent--uuid ()
-  "A random version 4 UUID, as Claude Code's --session-id takes it."
-  (format "%04x%04x-%04x-4%03x-%04x-%04x%04x%04x"
-          (random 65536) (random 65536) (random 65536) (random 4096)
-          (logior #x8000 (random 16384)) (random 65536) (random 65536) (random 65536)))
-
 (defun romacs-agent--json (object)
   "OBJECT as JSON text: `json-serialize' gives UTF-8 bytes, this the
 characters they encode, to put in a buffer, a string or more JSON.

@@ -24,7 +24,7 @@
 //!    per-form fallback in eager mode either: `internal-macroexpand-for-load`
 //!    (macroexp.el:947) signals "Eager macro-expansion failure" and the load
 //!    aborts (measured on GNU 32.0.50 with evidence/loadup/gnu-probe/q.el). So a file is COMPLETE
-//!    only if `load` returned normally, which in VM2's loader means every form
+//!    only if `load` returned normally, which means every form
 //!    was read and evaluated without error.
 //!
 //! 3. **The drive ends at `(eval top-level t)`; its `subdirs.el` step is
@@ -83,7 +83,7 @@ pub enum Outcome {
     NotReached { why: String },
 }
 
-/// How many top-level forms the file has, by VM2's own reader.
+/// How many top-level forms the file has, by Romacs's own reader.
 #[derive(Clone, Debug, PartialEq, romacs_snapshot::Snapshot)]
 pub enum Total {
     Forms(usize),
@@ -426,7 +426,7 @@ fn run(vm: &mut Vm, file: &Path, search: &[PathBuf], adapt: bool) -> Result<Load
     let source = romacs_vm::host::read_to_string(&loadup).map_err(|e| format!("{}: {e}", loadup.display()))?;
     let (spans, sites) = load_sites(&source)?;
     let file_name = loadup.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    // VM2's own runtime (its Lisp-written primitives), as every GUI path installs.
+    // Romacs's own runtime (its Lisp-written primitives), as every GUI path installs.
     vm.install_lisp_prelude()?;
     vm.eval_source(WRAPPER)?;
     vm.eval_source(&format!("(setq romacs-loadup--adapt {})", if adapt { "t" } else { "nil" }))?;

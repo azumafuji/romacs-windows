@@ -28,6 +28,7 @@
 (require 'cl-lib)
 (require 'server)
 (require 'romacs-mcp)
+(require 'warm-restart-paths)
 
 (defgroup romacs-server nil
   "Server-first Romacs sessions."
@@ -393,15 +394,7 @@ beside its build.json), or nil."
 
 ;;; Lifecycle
 
-(defvar warm-restart-directory)
 (defvar romacs-checkpoint--inhibit-recovery)
-
-(defun romacs-server--pending-restart (name)
-  "Where a restart of server NAME names its image (warm-restart.el's
-`warm-restart-pending-file'), without loading warm-restart."
-  (expand-file-name (format "pending-%s" name)
-                    (or (bound-and-true-p warm-restart-directory)
-                        (expand-file-name "romacs/warm-restart/" (or (getenv "XDG_STATE_HOME") "~/.local/state")))))
 
 (defun romacs-server-window-closed ()
   "The server's window was closed: non-nil when the session should end."
@@ -445,7 +438,7 @@ beside its build.json), or nil."
     (romacs-usage-log-server-session name)
     ;; Started (by a launcher) while a restart of this server was under
     ;; way: the session it carries is restored here, once.
-    (when (file-exists-p (romacs-server--pending-restart name))
+    (when (file-exists-p (warm-restart--pending-path name))
       ;; Not a crash's session: no crash checkpoint is recovered over it.
       (setq romacs-checkpoint--inhibit-recovery t)
       (run-at-time 0 nil (lambda () (require 'warm-restart) (warm-restart-adopt-pending name))))

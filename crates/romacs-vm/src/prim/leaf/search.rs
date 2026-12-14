@@ -5,6 +5,17 @@ use super::*;
 const INVALID_BACKSLASH: &str = "Invalid use of `\\' in replacement text";
 
 impl Leaf<'_> {
+    /// The registers of match group N, if it matched.
+    pub(crate) fn match_group(&self, n: usize) -> Option<(usize, usize)> {
+        self.vm.mutator.regexp.groups.get(n).copied().flatten()
+    }
+    pub fn translate_match_data(&mut self, delta: i64) {
+        self.vm.regexp_translate_match_data(delta);
+    }
+    pub fn set_match_data(&mut self, list: Value, reseat: Value) -> std::result::Result<Value, Fault> {
+        self.vm.regexp_set_match_data(list, reseat)
+    }
+
     /// `save-match-data` begins (`match_save.rs`): its save's id.
     pub(crate) fn match_data_save(&mut self, buffer: Value) -> std::result::Result<Value, Fault> {
         self.vm.match_data_save(buffer).map_err(Fault::Error)

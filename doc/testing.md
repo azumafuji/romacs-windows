@@ -1,0 +1,94 @@
+# Testing Romacs
+
+Run from the repository root in the prepared environment. Keep the configured
+GNU source mirror and oracle. The [root instructions](../AGENTS.md) cover
+working on a branch and landing it.
+
+## Choose a check
+
+| Change | While editing | Final combined tree |
+| --- | --- | --- |
+| Rust | A named test, then `make gate-small` | `make gate-full` |
+| Lisp | `make check-MODULE` or a named test | `make check` |
+| Source rules and Python | The affected test module | `python3 tools/check-derived` |
+| Documentation only | Check references and examples | `python3 tools/lib/agents_md.py check` for instructions |
+
+`make quick` selects changed-crate unit targets, affected test files, Python
+suites and runtime Lisp lint. For a stacked branch pass `BASE=REV` to quick
+or gate-small. [The impact map](../tools/lib/impact.py) decides what a path
+can reach. An unmapped path can require the full gate. No matches give no
+evidence.
+
+## Rust
+
+For example, to check the heap boundary alone or list a smaller selection
+before compiling it, run
+
+```sh
+cargo test --profile gate --locked --offline -p romacs-vm --test heap_boundary
+python3 tools/dev-loop romacs-vm --test all -E 'test(heap_boundary)' --list
+```
+
+Append `-- TEST_NAME --exact` to Cargo for a single test. Omit `--test` on
+dev-loop to select library tests. It uses `dev-fast` by default, keeps
+`CARGO_TARGET_DIR` and accepts `--jobs` and `--threads`. Use `--profile gate`
+for compute-heavy loading and oracle tests.
+
+In romacs-vm and romacs-vm-gui the gate builds groups of integration files
+together. A test from `tests/FILE.rs` becomes `FILE::TEST_NAME` in `all`,
+or in the VM's `gnu` target if it boots GNU Lisp. Each package's
+`tests/all/standalone.txt` lists exceptions and reasons. A self-invoking VM
+test uses [own_test.rs](../crates/romacs-vm/tests/support/own_test.rs).
+Run `python3 tools/lib/test_modules.py targets PACKAGE` for the Cargo flags.
+
+## Lisp
+
+Point `ROMACS_TEST_BINARY` at a prebuilt host or use the gate build in
+`CARGO_TARGET_DIR`. Reuse it for Lisp edits. Check new lint findings with
+`python3 tools/romacs-lint FILE ...`. Use `--all` for existing findings or
+`--binary` to choose a host.
+
+- For `romacs-deftest` files in [the Romacs suite](../test/romacs/romacs-test/)
+  use `python3 tools/test-elisp` with file arguments, `--test` or `--match`.
+  Use `--core` for the bare VM.
+- For ERT run `make check-list` to find modules. Run one with
+  `make check-MODULE`. The selectors are `SELECTOR=` and `TEST_FILES=`.
+  Set `JOBS=` and `EMACS_TEST_TIMEOUT=` (seconds per file) to bound work.
+  Each file starts a fresh process with a private HOME. Pass `--logs DIR`
+  to `tools/test-ert` to keep individual logs. The broader targets are
+  `make check`, `make check-expensive` and `make check-all`.
+- Check the runner with `make check-runner` and the GNU report parser with
+  `python3 -m unittest discover -s test/gnu/tests -p test_ert_report.py`.
+- To exercise GNU's own ERT files through Romacs use
+  `python3 test/gnu/run.py run --harness real --bootstrap ert --ert-adapter romacs-batch --bin BINARY --out OUTPUT FILE ...`.
+  The mini harness, real ERT and Romacs tests have different coverage.
+
+## Resources and evidence
+
+Use `python3 tools/gate --help` to select resource bounds. Use
+`python3 tools/gate focused 'EXPR'` for a Nextest filter and
+`python3 tools/gate full` for acceptance. The gate freezes the submitted tree
+and binds receipts to it. Use `--staged` to check just the index. Supply the
+pinned executable with `--oracle` if needed.
+
+Keep graphics serial with `--display-threads 1`. A full run with at least four
+VM workers lends two to batch work in the display suite. Count compiler
+jobs and each test's internal workers as well as outer concurrency. Check
+selection and cost before a broad run. Separate build time, bootstrap and
+body execution before raising limits or adding workers or caches.
+
+For scaling run
+`python3 crates/romacs-vm-gui/harness/scaling_live.py --binary BINARY --output OUTPUT`.
+Choose `--mode batch` or `--mode gui` and `--only NAME ...`. With a frame-pointer
+build, `--record` captures call graphs for overruns. The gate's `scaling`
+test runs the batch probes.
+
+Report selected, started and terminal results separately, including setup
+refusals, assertion failures, timeouts and abnormal exits. SIGKILL alone
+does not establish OOM. Reuse evidence only with identical relevant source,
+binary, environment and check inputs. Record their identities and the
+boundary exercised. A deliberate behavior change or better test can replace
+an old test or reference answer. Record the reason and any remaining
+compatibility limit. Fix missing dependencies and runtime failures first.
+Never pin a source line number in a test. Identify declarations and forms
+by their file and text.

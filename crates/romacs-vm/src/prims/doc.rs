@@ -148,7 +148,7 @@ fn finish(cx: &mut Leaf<'_>, doc: Value, raw: Value, strings_only: bool) -> Next
     let doc = if let Some(position) = doc.integer_value() {
         doc_string(cx, position)?
     } else if cx.pair(doc).is_some_and(|(_, pos)| pos.integer_value().is_some()) {
-        return Err(super::fileio::refuse("documentation from a (FILE . POSITION) docstring"));
+        return Err(Fault::unsupported("documentation from a (FILE . POSITION) docstring"));
     } else { doc };
     let string = matches!(cx.kind(doc), Kind::String | Kind::Bytes);
     if raw != Value::NIL || (strings_only && !string) { return Ok(Step::Done(doc)); }

@@ -154,10 +154,6 @@ brighter already."
 
 (defvar romacs-pane-header-style)
 
-(defun romacs-pane-header--light-p (bg)
-  "Whether BG, #rrggbb, is a light background."
-  (> (car (romacs-color-oklab bg)) 0.5))
-
 (defun romacs-pane-header--grounds (colours)
   "The backgrounds header text shows on for COLOURS' :style, a plist:
 :active, the focused pane's (a `pill' header's frame and tab, a `strip'
@@ -205,7 +201,7 @@ inactive bands, low in chroma whatever the mode line's tint, unless
 COLOURS gives either; and
 :rule, a whisper of a hairline (1.6:1, as `romacs-ui-rule')."
   (let* ((bg (plist-get colours :bg)) (fg (plist-get colours :fg))
-         (light (romacs-pane-header--light-p bg))
+         (light (romacs-ui-faces-light-p bg))
          (band (lambda (contrast fallback &optional toward)
                  (or (romacs-color-band bg (or toward fg) contrast) (romacs-color-mix bg fg fallback))))
          (given (plist-get colours :strips)))
@@ -239,20 +235,13 @@ at 2.2:1 on the pill."
       (romacs-pane-header-float-border :foreground ,border))))
 
 (defun romacs-pane-header-faces-derive (colours)
-  "The header faces' attributes from COLOURS, a plist as
-`romacs-pane-header-colours' gives: (FACE ATTRIBUTE VALUE...) each.  Every
-foreground reads at 4.5:1 on each ground it shows on
-\(`romacs-pane-header--grounds').  The focused pane is never dimmed, its
-name read at 7:1, ahead of every other; another pane's name still reads
-at 4.5:1 once pane dim blends it, and its details, the counts and the
-states at 3:1 (an inactive pane's text, WCAG's incidental), so a light
-theme's red and amber stay colours; on a dark theme, where pane dim
-costs less, its details at 4.8:1 (4.3:1 dimmed).  Another pane's name
-is a step brighter than its details, so it leads.  The states are kept
-apart in hue (`romacs-ui-faces-states'): the modified dot a warning
-amber on every theme, at 3:1 on its tab, a graphic's bar; another
-pane's, on a dark theme, a muted amber near 3.8:1, never brighter than
-the focused pane's."
+  "Derive (FACE ATTRIBUTE VALUE...) entries from COLOURS.
+Use the plist returned by `romacs-pane-header-colours'.  Keep the focused
+name at 7:1 contrast and other names at 4.5:1 after dimming.  On inactive
+panes, aim for 3:1 for details and state marks after dimming.  Dark themes
+raise detail contrast to 4.8:1 before dimming and 4.3:1 after it.
+Keep state hues distinct and the modified dot amber at 3:1 or better.
+On dark themes mute an inactive dot toward 3.8:1 so the focused one leads."
   (when (and (plist-get colours :bg) (plist-get colours :fg))
     (let* ((colours (romacs-pane-header--surfaces (romacs-ui-faces-states colours)))
            (bg (plist-get colours :bg)) (fg (plist-get colours :fg))
@@ -262,7 +251,7 @@ the focused pane's."
            (warning (let ((theirs (plist-get colours :warning)))
                       (if (and theirs (> (romacs-pane-header--chroma theirs) romacs-pane-header--grey)) theirs
                         (romacs-ui-hue-colour 75 bg fg 4.5))))
-           (light (romacs-pane-header--light-p bg))
+           (light (romacs-ui-faces-light-p bg))
            (grounds (romacs-pane-header--grounds colours))
            (active (plist-get grounds :active)) (inactive (plist-get grounds :inactive)) (shared (plist-get grounds :shared))
            ;; The focused pane's text, never dimmed.

@@ -39,7 +39,7 @@ and one no list has heard of.")
 (ert-deftest romacs-agent-eval-runs-without-launch-variables ()
   (require 'romacs-agent-tools)
   (let ((process-environment (append (list "ROMACS_USAGE_LOG=/stale" "KEEP_ME=editor") process-environment)))
-    (cl-letf (((symbol-function 'romacs-mcp--instance) #'ignore)
+    (cl-letf (((symbol-function 'romacs-mcp-check-instance) #'ignore)
               ((symbol-function 'romacs--call-deadline) #'ignore))
       (let ((arguments (romacs-mcp--object "code" "(list (getenv \"ROMACS_USAGE_LOG\") (getenv \"KEEP_ME\") (setenv \"KEEP_ME\" \"eval\"))"
                                            "budgetMs" 0)))

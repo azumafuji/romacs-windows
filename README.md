@@ -170,6 +170,8 @@ for Hybrid, project shortcuts and custom bindings.
 
 [How Romacs works](ARCHITECTURE.md) covers the Rust runtime, live images,
 worker VMs, and GPU rendering.
+You can also [trace a Lisp form through the VM](crates/romacs-vm/README.md)
+or [run the tests](doc/testing.md).
 
 `master` is the public development branch. For a stable build, use a
 [tagged release](https://github.com/romacs-org/romacs/releases/latest).

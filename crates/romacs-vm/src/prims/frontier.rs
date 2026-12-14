@@ -6,7 +6,7 @@
 use super::*;
 use std::result::Result;
 
-// `memory-signal-data' (alloc.c:7508): `MEMORY_FULL' in gc.rs; VM2 has no such
+// `memory-signal-data' (alloc.c:7508): `MEMORY_FULL' in gc.rs; Romacs has no such
 // variable, so GNU's startup.el:1738 rewrite is not observable (VM2-FR5-2).
 use crate::gc::MEMORY_FULL;
 
@@ -73,7 +73,7 @@ fn vconcat_values(cx: &mut Leaf<'_>, sequences: &[Value]) -> Result<Vec<Value>, 
         } else if cx.is_readable_string(arg) {
             values.extend(string_codes(cx, arg)?);
         } else {
-            // GNU also accepts closures; VM2 closures have no GNU slots.
+            // GNU also accepts closures; Romacs closures have no GNU slots.
             return Err(Fault::Wrong("sequencep", arg));
         }
     }

@@ -10,7 +10,7 @@ import time
 import live_oracle as live
 import private_runtime
 
-BG = (48, 48, 48)  # g1.el's VM2 defface mode-line, never observer-derived
+BG = (48, 48, 48)  # g1.el's mode-line face, never observer-derived
 ERROR = '(setq mode-line-format \'("" "a" (:eval (error "boom")) "b"))'
 
 

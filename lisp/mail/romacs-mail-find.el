@@ -434,6 +434,18 @@ the way before it with `…' where cut, its faces kept."
 (defvar-local romacs-mail-find--lifted nil
   "Overlays keeping the selected row's matches above its band.")
 
+(defun romacs-mail-find-track-row ()
+  "Follow the selected row when point, window focus or the list changes."
+  (add-hook 'post-command-hook #'romacs-mail-find-mark-row nil t)
+  (add-hook 'window-selection-change-functions #'romacs-mail-find-mark-row nil t)
+  (add-hook 'romacs-list-highlight-hook #'romacs-mail-find-mark-row nil t))
+
+(defun romacs-mail-find-disable-hl-line ()
+  "Leave the row highlight to `romacs-mail-find-mark-row'.
+A minibuffer filter can move point without running a list command,
+leaving the default highlight on the previous row."
+  (hl-line-mode -1))
+
 (defun romacs-mail-find-mark-row (&rest _)
   "Mark the row at point of a mail list: a stronger line and the
 `selected' glyph in its gutter, dimmer while the focus is in another

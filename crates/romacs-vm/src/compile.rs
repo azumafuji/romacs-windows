@@ -699,7 +699,7 @@ impl Vm {
     pub(crate) fn head_slot(&self, head: &Form) -> Option<usize> {
         match head {
             Form::Sym(name) => self.names.get(name).copied(),
-            Form::Generated(id) => self.generated_symbols.get(id).copied(),
+            Form::Generated(id) => self.slots.generated_slot(*id),
             _ => None,
         }
     }
@@ -905,7 +905,7 @@ impl Vm {
     /// stays a local and never takes a symbol slot.
     pub(crate) fn binds_dynamically(&self, b: &Builder, name: &Name, local: bool) -> bool {
         match name {
-            Name::Generated(id) => self.mutator.dynamic_scope && self.generated_symbols.contains_key(id),
+            Name::Generated(id) => self.mutator.dynamic_scope && self.slots.generated_slot(*id).is_some(),
             Name::Source(n) => self.mutator.dynamic_scope || self.special_name(n) || self.mutator.pending_specials.contains(n.as_str())
                 || (local && b.local_specials.contains(n.as_str())),
         }

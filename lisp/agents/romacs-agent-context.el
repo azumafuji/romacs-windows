@@ -89,7 +89,7 @@ order.  When DOMAIN is a nonempty string, query only that domain."
 
 (defun romacs-agent-context--tool (arguments)
   "Handle the `romacs_context' MCP tool call with JSON ARGUMENTS."
-  (romacs-mcp--instance arguments)
+  (romacs-mcp-check-instance arguments)
   (let* ((domain (let ((d (gethash "domain" arguments)))
                    (unless (eq d :null) d)))
          (collected (romacs-agent-context-collect domain))

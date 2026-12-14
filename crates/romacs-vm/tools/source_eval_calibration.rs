@@ -1,5 +1,5 @@
 //! Evaluator-only calibration: no JSON adapter and no inherited runtime.
-//! This is not a source cache. Prepared mode retains one VM2 compiled form.
+//! This is not a source cache. Prepared mode retains one Romacs compiled form.
 use romacs_vm::Vm;
 fn main() {
     let args: Vec<_> = std::env::args().skip(1).collect();

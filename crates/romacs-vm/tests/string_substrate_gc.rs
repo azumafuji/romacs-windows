@@ -48,7 +48,7 @@ fn p1a_gc_raw_properties_and_retention() {
 #[test]
 fn p1a_aset_reclassifies_slot_between_allocations() {
     let mut vm=Vm::new();vm.set_collection_floor(1);
-    // GNU refuses width changes (D001); VM2 permits all GNU character codes.
+    // GNU refuses width changes (D001); Romacs permits all GNU character codes.
     assert_eq!(printed(&mut vm,"(let* ((s (string-to-multibyte \"ab\")) (alias s) (p (cons 'p1a-aset-left 'p1a-aset-right)) (i 0)) (put-text-property 0 1 'p1a-aset-prop p s) (aset s 0 4194303) (while (< i 10000) (cons i i) (setq i (1+ i))) (list (eq s alias) (eq p (get-text-property 0 'p1a-aset-prop s)) (aref s 0) (string-bytes s)))"), "(t t 4194303 3)");
 }
 

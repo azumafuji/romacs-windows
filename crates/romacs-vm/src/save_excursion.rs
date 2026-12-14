@@ -7,7 +7,7 @@ impl Vm {
     // Use immutable native callable constants: rebinding Lisp function cells
     // inside BODY must not intercept a special form's save/restore machinery.
     fn excursion_call(b: &mut Builder, primitive: Primitive, args: &[usize]) -> usize {
-        Self::native_call(b, Value::reference(primitive as usize, 6), args)
+        Self::native_call(b, primitive.value(), args)
     }
     pub(super) fn native_call(b: &mut Builder, callable: Value, args: &[usize]) -> usize {
         let target = b.reg();
@@ -100,11 +100,9 @@ impl Vm {
     pub(crate) fn save_excursion_data(&mut self) -> Result<Value> {
         let index = self.buffer_index()?;
         let buffer = self.buffer_cell();
-        let serial = self.next_anchor_serial;
-        self.next_anchor_serial = serial.wrapping_add(1).max(1);
+        let anchor = self.anchor_ids.allocate(0);
         let mut text = self.text_at_mut(index)?;
         let point = text.read().point();
-        let anchor = romacs_store::AnchorId { origin: 0, serial };
         text.set_marker(anchor, point.0, Bias::Left)?;
         Ok(self.allocate_object(Object::Marker(Box::new(Marker { buffer, anchor: Some(anchor), bias: Bias::Left , last_position: 0 }))))
     }

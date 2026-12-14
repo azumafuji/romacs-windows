@@ -704,14 +704,9 @@ It persists in the image, as `romacs-option-save' does."
               romacs-list-empty-function (lambda () (propertize "No matching threads." 'face 'romacs-mail-muted))
               revert-buffer-function (lambda (&rest _) (romacs-mail-search-refresh)))
   (add-hook 'window-size-change-functions #'romacs-mail-search--resized nil t)
-  (add-hook 'post-command-hook #'romacs-mail-find-mark-row nil t)
-  (add-hook 'window-selection-change-functions #'romacs-mail-find-mark-row nil t)
-  (add-hook 'romacs-list-highlight-hook #'romacs-mail-find-mark-row nil t))
+  (romacs-mail-find-track-row))
 
-(defun romacs-mail-search--one-band ()
-  "Leave the row's mark to `romacs-mail-find-mark-row'."
-  (hl-line-mode -1))
-(add-hook 'romacs-mail-search-mode-hook #'romacs-mail-search--one-band)
+(add-hook 'romacs-mail-search-mode-hook #'romacs-mail-find-disable-hl-line)
 (defvar-local romacs-mail-search--narrow nil "Whether the list was last laid out narrow.")
 (defun romacs-mail-search--fit-columns ()
   "Note whether the list is narrow for its width; non-nil when that changed."

@@ -342,14 +342,24 @@ fn index_threading_show_spill_and_parts() {
 }
 
 #[test]
-fn tag_renames_notmuch_import_and_incremental_rescan() {
-    let tmp = TempDir::new().expect("tempdir");
-    let mail_root = tmp.path().join("Mail");
-    let db_path = tmp.path().join("index.sqlite");
-    let scratch_tmp = tmp.path().join("tmp");
+fn notmuch_dump_filters_tags_and_decodes_percent_escapes() {
+    assert_eq!(
+        parse_notmuch_dump_line("+inbox +jev-x +new -- id:a%20b"),
+        Some(("a b".into(), vec!["inbox".into()]))
+    );
+    assert_eq!(
+        parse_notmuch_dump_line("+a+b%2Cc +%C3%A9%zz -- id:bad%FF%4"),
+        Some(("bad�%4".into(), vec!["a+b,c".into(), "é%zz".into()]))
+    );
+    assert_eq!(
+        parse_notmuch_dump_line(" -- id:untagged@example.test"),
+        Some(("untagged@example.test".into(), Vec::<String>::new()))
+    );
+}
 
-    let f1 = write_msg(
-        &mail_root,
+fn seed_tag_maildir(mail_root: &Path) -> PathBuf {
+    let original = write_msg(
+        mail_root,
         "Inbox/cur",
         "1000.1,U=1:2,",
         "Message-ID: <root@example.test>\r\n\
@@ -358,8 +368,8 @@ fn tag_renames_notmuch_import_and_incremental_rescan() {
          Subject: Thread Subject\r\n\
          Date: Mon, 01 Dec 2026 10:00:00 +0000\r\n\r\nHello.\r\n",
     );
-    let _f2 = write_msg(
-        &mail_root,
+    write_msg(
+        mail_root,
         "Inbox/cur",
         "1002.3,U=3:2,S",
         "Message-ID: <other@example.test>\r\n\
@@ -368,67 +378,51 @@ fn tag_renames_notmuch_import_and_incremental_rescan() {
          Subject: Other\r\n\
          Date: Tue, 02 Dec 2026 09:00:00 +0000\r\n\r\nOther.\r\n",
     );
+    original
+}
 
-    let cfg = MailConfig {
-        root: mail_root.to_string_lossy().into_owned(),
-        ignore: Vec::new(),
-        readonly: false,
-        accounts: Vec::new(),
-        extra: serde_json::Map::new(),
+fn assert_tag_renames(conn: &mut rusqlite::Connection, original: &Path) {
+    let mut tag_root = |add: &[String], remove: &[String], readonly| {
+        apply_tags(conn, "id:root@example.test", add, remove, 1_800_000_000, 0, readonly)
     };
-    let mut conn = open_writer(&db_path).expect("open db");
-    index_maildir(&mut conn, &cfg, |_, _| {}).expect("index");
+    let readonly = tag_root(&["flagged".into()], &["unread".into()], true).unwrap();
+    assert_eq!(readonly.messages_changed, 1);
+    assert!(original.exists(), "readonly must not rename file on disk");
 
-    // Tagging with readonly=true does NOT rename file on disk.
-    let readonly_res = apply_tags(
-        &mut conn,
-        "id:root@example.test",
-        &["flagged".into()],
-        &["unread".into()],
-        1_800_000_000,
-        0,
-        true,
-    )
-    .unwrap();
-    assert_eq!(readonly_res.messages_changed, 1);
-    assert!(f1.exists(), "readonly must not rename file on disk");
+    let writable = tag_root(&["replied".into()], &[], false).unwrap();
+    assert_eq!(writable.messages_changed, 1);
+    assert!(!original.exists(), "original filename should be renamed");
+    assert!(original.with_file_name("1000.1,U=1:2,FRS").exists());
+}
 
-    // Tagging with readonly=false renames file on disk to :2,FRS.
-    let writable_res = apply_tags(
-        &mut conn,
-        "id:root@example.test",
-        &["replied".into()],
-        &[],
-        1_800_000_000,
-        0,
-        false,
-    )
-    .unwrap();
-    assert_eq!(writable_res.messages_changed, 1);
-    assert!(!f1.exists(), "original filename should be renamed");
-    assert!(mail_root.join("Inbox/cur/1000.1,U=1:2,FRS").exists());
-
-    // Import notmuch dump: drops jev-* and new, applies spam exclusion.
+fn assert_notmuch_import_excludes_spam(conn: &mut rusqlite::Connection) {
     let dump = "#notmuch-dump batch-tag:3 config,properties,tags\n\
                 +inbox +jev-filtered +new +custom -- id:root@example.test\n\
                 +spam -- id:other@example.test\n";
-    assert_eq!(
-        parse_notmuch_dump_line("+inbox +jev-x +new -- id:a%20b").unwrap(),
-        ("a b".into(), vec!["inbox".into()])
-    );
-    assert_eq!(
-        parse_notmuch_dump_line(" -- id:untagged@example.test").unwrap(),
-        ("untagged@example.test".into(), Vec::<String>::new())
-    );
-    let imp = import_notmuch_dump(&mut conn, Cursor::new(dump)).unwrap();
-    assert_eq!(imp.messages_matched, 2);
-    let fast2 = FastIndex::load(&conn).unwrap();
-    assert_eq!(execute_count(&conn, Some(&fast2), "*", Clock { now: 1_800_000_000, utc_offset: 0 }).unwrap(), 1);
-    assert_eq!(execute_count(&conn, Some(&fast2), "tag:spam", Clock { now: 1_800_000_000, utc_offset: 0 }).unwrap(), 1);
+    let imported = import_notmuch_dump(conn, Cursor::new(dump)).unwrap();
+    assert_eq!(imported.messages_matched, 2);
+    let fast = FastIndex::load(conn).unwrap();
+    let clock = Clock { now: 1_800_000_000, utc_offset: 0 };
+    assert_eq!(execute_count(conn, Some(&fast), "*", clock).unwrap(), 1);
+    assert_eq!(execute_count(conn, Some(&fast), "tag:spam", clock).unwrap(), 1);
+}
 
-    // Incremental rescan picks up a newly added reply and merges it into the existing thread.
+#[test]
+fn tag_renames_notmuch_import_and_incremental_rescan() {
+    let tmp = TempDir::new().expect("tempdir");
+    let mail_root = tmp.path().join("Mail");
+    let original = seed_tag_maildir(&mail_root);
+    let cfg = MailConfig {
+        root: mail_root.to_string_lossy().into_owned(),
+        ..MailConfig::default()
+    };
+    let mut conn = open_writer(&tmp.path().join("index.sqlite")).expect("open db");
+    index_maildir(&mut conn, &cfg, |_, _| {}).expect("index");
+    assert_tag_renames(&mut conn, &original);
+    assert_notmuch_import_excludes_spam(&mut conn);
+
     std::thread::sleep(std::time::Duration::from_millis(20));
-    let _f3 = write_msg(
+    write_msg(
         &mail_root,
         "Inbox/new",
         "1003.4,U=4",
@@ -442,7 +436,7 @@ fn tag_renames_notmuch_import_and_incremental_rescan() {
     let inc = index_maildir(&mut conn, &cfg, |_, _| {}).unwrap();
     assert_eq!(inc.messages_added, 1);
     assert_eq!(inc.changed_threads.len(), 1);
-    let msgs_in_thread = show_thread(&conn, inc.changed_threads[0], &scratch_tmp).unwrap();
+    let msgs_in_thread = show_thread(&conn, inc.changed_threads[0], &tmp.path().join("tmp")).unwrap();
     assert_eq!(msgs_in_thread.len(), 2);
 }
 

@@ -101,7 +101,7 @@ fn printing_to_the_echo_area_logs_part_lines() {
 
 /// `message' of a raw byte succeeds as pinned GNU's does, returning the
 /// unibyte string it formatted, and leaves it as the echo area's message.
-/// The log is off here: logging inserts the text into *Messages*, and a VM2
+/// The log is off here: logging inserts the text into *Messages*, and a Romacs
 /// multibyte buffer cannot hold raw bytes yet (D005), which the next test
 /// pins.
 #[test]

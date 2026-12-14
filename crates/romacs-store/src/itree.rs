@@ -11,9 +11,10 @@
 //! Nodes live in a chunked arena and ids in a hash trie (`persist`), so a
 //! snapshot shares them. Positions are below 4 GiB, as the anchors'.
 
-use crate::anchors::AnchorId;
+use crate::anchors::{AnchorId, narrow};
 use crate::overlays::Overlay;
 use crate::persist::{PMap, PVec};
+use crate::tree::slot_priority;
 use crate::props::{DisplayKey, FaceKey, InvisibleKey};
 use std::ops::RangeInclusive;
 
@@ -36,17 +37,6 @@ struct Node {
     /// None for a free slot, whose `l` is the next free one.
     id: Option<AnchorId>,
     ov: Overlay,
-}
-
-fn prio(i: u32) -> u32 {
-    let mut x = i.wrapping_mul(0x9E37_79B9) ^ 0x85EB_CA6B;
-    x ^= x >> 16;
-    x = x.wrapping_mul(0x7FEB_352D);
-    x ^ (x >> 15)
-}
-
-pub(crate) fn narrow(pos: usize) -> u32 {
-    u32::try_from(pos).unwrap_or(u32::MAX - 1)
 }
 
 fn wide(pos: u32) -> usize {
@@ -178,7 +168,7 @@ impl Itree {
         if b == NIL {
             return a;
         }
-        let top = if prio(a) > prio(b) {
+        let top = if slot_priority(a) > slot_priority(b) {
             self.push(a);
             let m = self.merge(self.n(a).r, b);
             self.n_mut(a).r = m;

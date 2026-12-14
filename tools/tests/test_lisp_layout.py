@@ -8,6 +8,7 @@ import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'tools/lib'))
+import lisp_functions as lisp  # noqa: E402
 import lisp_layout  # noqa: E402
 GUI_MODULES = (
     'startup', 'find-file', 'buffer-switch', 'workspace-completion',
@@ -62,6 +63,30 @@ class LispLayoutTests(unittest.TestCase):
     def romacs_files(self):
         """Romacs's own Lisp: the runtime files the bundled-autoloads scan holds, and the VM's halves."""
         return sorted([*lisp_layout.scanned_files(ROOT), *(ROOT / 'lisp/vm').glob('*.el')])
+
+    def test_private_helpers_have_one_owner_in_a_subsystem(self):
+        """Catch copied logic. Commands and simple forwarding hooks can have distinct identities."""
+        def shape(node):
+            return node.prefix, node.text, tuple(map(shape, node.kids))
+
+        layout = lisp_layout.layout(ROOT)
+        owners = {}
+        for path in self.romacs_files():
+            if not lisp.own(layout, path.relative_to(ROOT)):
+                continue
+            for form in lisp.definitions(lisp.read(lisp.read_file(path))):
+                if lisp.head(form) not in ('defun', 'cl-defun', 'defsubst') or '--' not in lisp.name_of(form):
+                    continue
+                doc = lisp.docstring(form)
+                body = [node for node in form.kids[3:] if node is not doc]
+                if not body or any(lisp.head(node) == 'interactive' for node in body):
+                    continue
+                if len(body) == 1 and not any(lisp.head(k) and not lisp.literal(k) for k in body[0].kids):
+                    continue
+                key = path.parent, lisp.head(form), shape(form.kids[2]), tuple(map(shape, body))
+                here = f'{path.relative_to(ROOT)} {lisp.name_of(form)}'
+                first = owners.setdefault(key, here)
+                self.assertEqual(first, here, f'{here} copies {first}. Share one helper.')
 
     def test_runtime_roots_are_explicit(self):
         layout = lisp_layout.layout(ROOT)

@@ -196,7 +196,7 @@ class FeatureGate(GateFixture):
         rc, receipt = self.run_gate('')
         self.assertEqual(rc, 0, receipt)
         self.assertEqual(receipt['passed'], ['romacs-vm::substrate$feature_only'])
-        self.assertEqual(receipt['selected'], {'vm2': 0, 'feature-romacs-vm+l1': 1})
+        self.assertEqual(receipt['selected'], {'vm': 0, 'feature-romacs-vm+l1': 1})
         self.assertEqual(subprocess.check_output([self.target / 'gate/romacs-vm'], text=True).strip(),
                          'false')
         feature_executable = self.target.with_name('target-features') / 'gate/romacs-vm'
@@ -214,7 +214,7 @@ class FeatureGate(GateFixture):
     def test_a_filter_without_feature_matches_keeps_the_default_result(self):
         rc, receipt = self.run_gate('panic!("unselected feature test");', 'test(=default_test)')
         self.assertEqual(rc, 0, receipt)
-        self.assertEqual(receipt['selected'], {'vm2': 1})
+        self.assertEqual(receipt['selected'], {'vm': 1})
         self.assertFalse((self.run_dir / 'feature-romacs-vm+l1-check.log').exists())
 
 
@@ -222,7 +222,8 @@ class NonincrementalGate(GateFixture):
     def setUp(self):
         super().setUp()
         tools = Path(__file__).resolve().parents[1]
-        self.write('tools/lib/impact.py', (tools / 'lib/impact.py').read_text())
+        for name in ('impact.py', 'git_changes.py'):
+            self.write(f'tools/lib/{name}', (tools / 'lib' / name).read_text())
         self.write('tools/lib/test_modules.py', 'if __name__ == "__main__": print("romacs-vm folded")\n')
         self.write('tools/lib/nonincremental_tests.txt',
                    'romacs-vm::default cost # instruction budget\n')
@@ -239,7 +240,7 @@ class NonincrementalGate(GateFixture):
     def test_exact_case_runs_nonincrementally_in_default_target_once(self):
         rc, receipt = self.run_gate('', 'test(=default_test) | test(=cost)')
         self.assertEqual(rc, 0, receipt)
-        self.assertEqual(receipt['selected'], {'vm2': 3})
+        self.assertEqual(receipt['selected'], {'vm': 3})
         self.assertEqual(receipt['passed'], ['helper::helper$cost', 'romacs-vm::default$cost',
                                              'romacs-vm::default$default_test'])
         self.assertFalse(self.target.with_name('target-nonincremental').exists())
@@ -265,7 +266,7 @@ class NonincrementalGate(GateFixture):
         self.assertIn('tools/lib/nonincremental_tests.txt', receipt['reason'])
         for entry in entries:
             self.assertIn(entry, receipt['reason'])
-        self.assertFalse((self.run_dir / 'vm2.jsonl').exists())
+        self.assertFalse((self.run_dir / 'vm.jsonl').exists())
         self.assertFalse(self.target.with_name('target-features').exists())
 
     def test_stale_entries_are_rejected_even_when_excluded(self):
@@ -286,7 +287,7 @@ class NonincrementalGate(GateFixture):
     def test_filtered_full_can_select_only_cost_tests(self):
         rc, receipt = self.run_gate('', 'binary_id(=romacs-vm::default) & test(=cost)', 'full')
         self.assertEqual(rc, 0, receipt)
-        self.assertEqual(receipt['selected'], {'vm2': 1})
+        self.assertEqual(receipt['selected'], {'vm': 1})
         self.assertEqual(receipt['tier'], 1)
         self.assertFalse(self.target.with_name('target-nonincremental').exists())
 
@@ -303,7 +304,7 @@ class NonincrementalGate(GateFixture):
         self.write('vm/tests/default.rs', source.replace('#[test] fn default_test() {}\n', ''))
         rc, receipt = self.run_gate('', 'all()', 'full')
         self.assertEqual(rc, 0, receipt)
-        self.assertEqual(receipt['selected'], {'vm2': 1})
+        self.assertEqual(receipt['selected'], {'vm': 1})
         self.assertEqual(receipt['tier'], 2)
 
     def test_an_ignored_folded_test_resolves_without_being_selected(self):
@@ -318,7 +319,7 @@ class NonincrementalGate(GateFixture):
         rc, receipt = self.run_gate('', 'binary_id(=romacs-vm::default)')
         self.assertEqual(rc, 1)
         self.assertTrue(receipt['complete'], receipt)
-        self.assertEqual(receipt['outcomes']['vm2']['failed'], 1)
+        self.assertEqual(receipt['outcomes']['vm']['failed'], 1)
         self.assertEqual((self.run_dir / 'failures.txt').read_text(), 'romacs-vm::default$cost\n')
 
 

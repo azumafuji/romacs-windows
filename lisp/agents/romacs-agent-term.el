@@ -364,7 +364,7 @@ Signals `user-error' if BUFFER is not running."
   `(romacs-mcp-register-tool
     ,name ,description
     (romacs-agent-term--schema ,properties ,required)
-    (lambda (arguments) (romacs-mcp--instance arguments) (,fn arguments))
+    (lambda (arguments) (romacs-mcp-check-instance arguments) (,fn arguments))
     ,@annotations))
 
 (romacs-agent-term--tool "term_list"

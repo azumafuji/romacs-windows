@@ -27,7 +27,7 @@ fn plist_put_malformed_and_circular() {
 
 #[test]
 fn plist_put_callback_cannot_panic_on_destroyed_pair() {
-    // GNU uses unchecked XCDR here; VM2 must safely refuse the destroyed pair.
+    // GNU uses unchecked XCDR here; Romacs must safely refuse the destroyed pair.
     check("(let ((p (list 'a 1))) (plist-put p 'b 2 (lambda (old new) (setcdr p nil) nil)))", "(SIGNAL (wrong-type-argument plistp (a)))");
     check("(let ((p (list 'a 1))) (plist-put p 'b 2 (lambda (old new) (setcdr p 7) nil)))", "(SIGNAL (wrong-type-argument plistp (a . 7)))");
 }

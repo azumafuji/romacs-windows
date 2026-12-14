@@ -35,15 +35,6 @@ impl Leaf<'_> {
     }
 }
 
-/// A plist of ROWS, each key the keyword of its name.
-fn plist(cx: &mut Leaf<'_>, rows: &[(&str, Value)]) -> Value {
-    rows.iter().rev().fold(Value::NIL, |tail, &(key, value)| {
-        let key = cx.intern(&format!(":{key}"));
-        let tail = cx.cons(value, tail);
-        cx.cons(key, tail)
-    })
-}
-
 /// N as a fixnum, saturated.
 fn count(n: u64) -> Value {
     Value::integer(i64::try_from(n).unwrap_or(i64::MAX).min(1 << 60)).unwrap_or(Value::NIL)
@@ -71,18 +62,17 @@ impl Leaf<'_> {
             None => Value::NIL,
             Some(written) => self.written_plist(&written),
         };
-        let flag = |on: bool| if on { Value::TRUE } else { Value::NIL };
-        Ok(plist(self, &[("asked", flag(asked)), ("running", flag(running)), ("abandoned", count(abandoned)), ("why", why), ("last", last)]))
+        Ok(self.plist(&[(":asked", Value::from_bool(asked)), (":running", Value::from_bool(running)), (":abandoned", count(abandoned)), (":why", why), (":last", last)]))
     }
 
     /// WRITTEN as a plist: its file, time, generation and pass.
     fn written_plist(&mut self, written: &crate::world::save::Written) -> Value {
         let pass = &written.pass;
         let [p50, p99, max] = pass.cpu.map(|us| count(u64::from(us)));
-        let pass = plist(self, &[("steps", count(pass.steps as u64)), ("cpu-p50-us", p50), ("cpu-p99-us", p99), ("cpu-max-us", max)]);
+        let pass = self.plist(&[(":steps", count(pass.steps as u64)), (":cpu-p50-us", p50), (":cpu-p99-us", p99), (":cpu-max-us", max)]);
         let file = self.string(&written.path.to_string_lossy());
         let at = written.at.duration_since(std::time::UNIX_EPOCH).map_or(0.0, |since| since.as_secs_f64());
         let at = self.float(at);
-        plist(self, &[("file", file), ("at", at), ("generation", count(u64::from(written.generation))), ("pass", pass)])
+        self.plist(&[(":file", file), (":at", at), (":generation", count(u64::from(written.generation))), (":pass", pass)])
     }
 }
