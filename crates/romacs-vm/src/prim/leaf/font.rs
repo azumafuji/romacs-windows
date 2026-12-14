@@ -43,13 +43,11 @@ impl Leaf<'_> {
             table => table,
         };
         let text = self.string(name);
-        match self.vm.declaration_hash_get(table, text).map_err(Fault::Error)? {
-            Some(shared) => Ok(shared),
-            None => {
-                self.vm.declaration_hash_put(table, text, text).map_err(Fault::Error)?;
-                Ok(text)
-            }
+        if let Some(shared) = self.vm.declaration_hash_get(table, text).map_err(Fault::Error)? {
+            return Ok(shared);
         }
+        self.vm.declaration_hash_put(table, text, text).map_err(Fault::Error)?;
+        Ok(text)
     }
 
     /// F on the open display's host, its fontsets brought up to date first;
@@ -98,7 +96,7 @@ impl Leaf<'_> {
             let cell_value = self.vm.allocate_object(data::Object::Vector(grown));
             self.vm.set_var(slot, cell_value);
         }
-        let (objects, Some(index)) = (self.vm.var(slot), i64::try_from(len).ok().and_then(|n| Value::integer(n).ok())) else { return };
+        let (objects, Some(index)) = (self.vm.var(slot), Value::fixnum(len)) else { return };
         // A vector a world holds may refuse the write: the font goes uncached.
         if self.vector_set(objects, index, object).is_err() { return; }
         self.vm.with_display(|display| {
