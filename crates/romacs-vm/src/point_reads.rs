@@ -40,18 +40,9 @@ fn current_mut(vm: &mut Vm) -> Option<&mut AnnotatedBuffer> {
     }
 }
 
-fn number(n: usize) -> Value {
-    Value::fixnum(n as i64).expect("a buffer position is a fixnum")
-}
-
 /// A character, or nil for none.
 fn character(c: Option<i64>) -> Value {
-    c.map_or(Value::NIL, |c| Value::fixnum(c).expect("a character is a fixnum"))
-}
-
-/// A fixnum argument's value.
-fn fixnum(x: Value) -> Option<i64> {
-    x.tag_is(1).then_some(x.0.cast_signed() >> 2)
+    c.map_or(Value::NIL, Value::expect_fixnum)
 }
 
 /// Whether every character of T is one byte, so a byte offset is its
@@ -65,7 +56,7 @@ fn ascii(t: &AnnotatedBuffer) -> bool {
 #[inline(always)]
 fn position(t: &AnnotatedBuffer, at: ByteOffset) -> Option<Value> {
     let c = if ascii(t) { at.0 } else { t.char_of_byte(at).ok()?.0 };
-    Some(number(c + 1))
+    Some(Value::expect_fixnum(c + 1))
 }
 
 /// The byte of character position C, None past the text.
@@ -109,13 +100,13 @@ pub(crate) fn buffer_size(vm: &mut Vm, buffer: Value) -> Option<Value> {
     if buffer != Value::NIL {
         return None;
     }
-    Some(number(current(vm)?.len_chars()))
+    Some(Value::expect_fixnum(current(vm)?.len_chars()))
 }
 
 /// GNU `Fgoto_char` of a fixnum: point there, within the accessible region.
 #[inline(never)]
 pub(crate) fn goto_char(vm: &mut Vm, x: Value) -> Option<Value> {
-    let c = fixnum(x)?;
+    let c = x.integer_value()?;
     let t = current(vm)?;
     let accessible = t.accessible();
     let c = (c.saturating_sub(1).max(0) as usize).min(t.len_chars());
@@ -134,7 +125,7 @@ pub(crate) fn char_after(vm: &mut Vm, x: Value) -> Option<Value> {
     let at = if x == Value::NIL {
         t.point
     } else {
-        match byte_of_position(t, fixnum(x)?) {
+        match byte_of_position(t, x.integer_value()?) {
             Some(at) => at,
             None => return Some(Value::NIL),
         }
@@ -156,7 +147,7 @@ pub(crate) fn char_before(vm: &mut Vm, x: Value) -> Option<Value> {
     let at = if x == Value::NIL {
         t.point
     } else {
-        match byte_of_position(t, fixnum(x)?) {
+        match byte_of_position(t, x.integer_value()?) {
             Some(at) => at,
             None => return Some(Value::NIL),
         }
@@ -174,14 +165,14 @@ pub(crate) fn char_before(vm: &mut Vm, x: Value) -> Option<Value> {
 #[inline(never)]
 pub(crate) fn following_char(vm: &mut Vm, _: Value) -> Option<Value> {
     let c = char_after(vm, Value::NIL)?;
-    Some(if c == Value::NIL { number(0) } else { c })
+    Some(if c == Value::NIL { Value::expect_fixnum(0) } else { c })
 }
 
 /// GNU `Fpreceding_char`: the character before point, 0 at the beginning.
 #[inline(never)]
 pub(crate) fn preceding_char(vm: &mut Vm, _: Value) -> Option<Value> {
     let c = char_before(vm, Value::NIL)?;
-    Some(if c == Value::NIL { number(0) } else { c })
+    Some(if c == Value::NIL { Value::expect_fixnum(0) } else { c })
 }
 
 /// Whether point is at an edge of the accessible region or its line: a
@@ -265,10 +256,10 @@ fn move_multibyte(t: &mut AnnotatedBuffer, n: i64) -> Option<Value> {
 
 #[inline(never)]
 pub(crate) fn forward_char(vm: &mut Vm, n: Value) -> Option<Value> {
-    move_chars(vm, if n == Value::NIL { 1 } else { fixnum(n)? })
+    move_chars(vm, if n == Value::NIL { 1 } else { n.integer_value()? })
 }
 
 #[inline(never)]
 pub(crate) fn backward_char(vm: &mut Vm, n: Value) -> Option<Value> {
-    move_chars(vm, if n == Value::NIL { -1 } else { fixnum(n)?.checked_neg()? })
+    move_chars(vm, if n == Value::NIL { -1 } else { n.integer_value()?.checked_neg()? })
 }

@@ -42,7 +42,7 @@ fn romacs_orderless_highlight(cx, components: Value, strings: Value, ignore_case
             let Some(&face) = faces.get(i % faces.len().max(1)) else { break };
             for (start, end) in spans.into_iter().flatten() {
                 let edit = crate::buffer::PropertyEdit::Face { face, append: false };
-                cx.property_begin(&edit, number(start), number(end), string)?;
+                cx.property_begin(&edit, Value::expect_fixnum(start), Value::expect_fixnum(end), string)?;
             }
         }
         out.push(string);
@@ -82,10 +82,6 @@ fn romacs_sort_by_history(cx, hist: Value, elems: Value) {
     let sorted: Vec<Value> = keyed.into_iter().map(|(_, elem)| elem).collect();
     Ok(cx.list(&sorted))
 }}
-
-pub(super) fn number(n: usize) -> Value {
-    Value::integer(n).unwrap()
-}
 
 /// LIST's elements, through `FOR_EACH_TAIL`.
 pub(super) fn elements(cx: &mut Leaf<'_>, list: Value) -> std::result::Result<Vec<Value>, Fault> {

@@ -99,12 +99,6 @@ fn romacs_command_epoch(cx) {
     Value::integer(epoch).map_err(Fault::Error)
 }}
 
-fn number(n: usize) -> Value {
-    Value::integer(n).unwrap()
-}
-fn index(n: Value) -> usize {
-    n.integer_value().unwrap() as usize
-}
 fn fold_case(cx: &mut Leaf<'_>) -> std::result::Result<bool, Fault> {
     Ok(cx.variable_or_nil("completion-ignore-case")? != Value::NIL)
 }
@@ -132,17 +126,17 @@ struct State {
 impl State {
     fn save(self) -> Vec<Value> {
         vec![
-            number(self.mode as usize),
+            Value::expect_fixnum(self.mode as usize),
             self.input,
             self.collection,
             self.predicate,
             self.tail,
             self.pending,
-            number(self.bucket),
-            number(self.index),
+            Value::expect_fixnum(self.bucket),
+            Value::expect_fixnum(self.index),
             self.best,
-            number(self.best_len),
-            number(self.count),
+            Value::expect_fixnum(self.best_len),
+            Value::expect_fixnum(self.count),
             self.matches,
             self.name,
             self.tortoise,
@@ -174,7 +168,7 @@ impl State {
             unreachable!("completion saves sixteen registers")
         };
         Self {
-            mode: match index(mode) {
+            mode: match mode.saved_index() {
                 0 => Mode::Try,
                 1 => Mode::All,
                 2 => Mode::Test,
@@ -185,11 +179,11 @@ impl State {
             predicate,
             tail,
             pending,
-            bucket: index(bucket),
-            index: index(at),
+            bucket: bucket.saved_index(),
+            index: at.saved_index(),
             best,
-            best_len: index(best_len),
-            count: index(count),
+            best_len: best_len.saved_index(),
+            count: count.saved_index(),
             matches,
             name,
             tortoise,

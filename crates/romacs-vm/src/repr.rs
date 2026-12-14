@@ -226,19 +226,31 @@ impl Value {
     }
     /// Encode a signed number or native count without wrapping into a negative fixnum.
     pub fn integer(n: impl TryInto<i64>) -> Result<Self> {
-        n.try_into().ok().and_then(Self::fixnum)
-            .ok_or_else(|| "fixnum overflow (bignums not implemented)".into())
+        Self::fixnum(n).ok_or_else(|| "fixnum overflow (bignums not implemented)".into())
     }
     /// The fixnum N, allocation-free for threaded handlers: a Result's error
     /// String, or an out-of-line call returning through a stack slot, stops
     /// LLVM from tail-dispatching to the next handler, so loops would grow
     /// the native stack.
-    #[inline(always)]
-    pub fn fixnum(n: i64) -> Option<Self> {
+    #[inline]
+    pub fn fixnum(n: impl TryInto<i64>) -> Option<Self> {
+        let n = n.try_into().ok()?;
         (Self::MIN_FIXNUM..=Self::MAX_FIXNUM).contains(&n).then_some(Self((n.cast_unsigned() << 2) | 1))
     }
+    /// Encode a VM-owned count, code or register already known to fit.
+    /// Use `integer` or `fixnum` when the caller can supply a larger number.
+    pub(crate) fn expect_fixnum(n: impl TryInto<i64>) -> Self {
+        Self::fixnum(n).expect("internal value fits a fixnum")
+    }
     pub(crate) fn integer_value(self) -> Option<i64> {
-        (self.tag() == 1).then_some(self.0.cast_signed() >> 2)
+        self.tag_is(1).then_some(self.0.cast_signed() >> 2)
+    }
+    pub(crate) fn index_value(self) -> Option<usize> {
+        self.integer_value()?.try_into().ok()
+    }
+    /// Recover a nonnegative index saved in a continuation register.
+    pub(crate) fn saved_index(self) -> usize {
+        self.index_value().expect("saved index is a nonnegative fixnum")
     }
     pub fn as_integer(self) -> Result<i64> {
         self.integer_value()
@@ -451,5 +463,17 @@ mod tests {
         assert!(Value::integer(u64::MAX).is_err());
         #[cfg(target_pointer_width = "64")]
         assert!(Value::integer(usize::MAX).is_err());
+    }
+
+    #[test]
+    fn only_nonnegative_fixnums_are_indices() {
+        for value in [Value::NIL, Value::TRUE, Value::expect_fixnum(-1)] {
+            assert_eq!(value.index_value(), None);
+        }
+        for index in [0_usize, 1, 123, 65_535] {
+            let value = Value::expect_fixnum(index);
+            assert_eq!(value.index_value(), Some(index));
+            assert_eq!(value.saved_index(), index);
+        }
     }
 }

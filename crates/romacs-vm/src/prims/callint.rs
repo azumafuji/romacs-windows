@@ -10,13 +10,6 @@ use crate::known::Known;
 use crate::prim::leaf::Kind;
 use super::intspec::subr_intspec;
 
-fn fixnum(n: i64) -> Value {
-    Value::integer(n).expect("fixnum")
-}
-fn index(v: Value) -> usize {
-    v.integer_value().expect("index register") as usize
-}
-
 /// GNU `indirect_function` (data.c) follows symbol function cells to
 /// their definition, returning nil for a void cell.
 /// Bound the walk even though `fset` and `defalias` refuse cycles.
@@ -75,10 +68,10 @@ fn prefix_numeric_value(cx, raw: Value) -> Value {
 /// GNU `Fprefix_numeric_value` (callint.c:810-823).
 pub(super) fn prefix_numeric(cx: &mut Leaf<'_>, raw: Value) -> Value {
     if raw == Value::NIL {
-        return fixnum(1);
+        return Value::expect_fixnum(1);
     }
     if raw == cx.intern("-") {
-        return fixnum(-1);
+        return Value::expect_fixnum(-1);
     }
     if let Some((head, _)) = cx.pair(raw) {
         if head.integer_value().is_some() {
@@ -87,7 +80,7 @@ pub(super) fn prefix_numeric(cx: &mut Leaf<'_>, raw: Value) -> Value {
     } else if raw.integer_value().is_some() {
         return raw;
     }
-    fixnum(1)
+    Value::expect_fixnum(1)
 }
 
 // ---------------------------------------------------------------------------
@@ -210,8 +203,8 @@ const FLAGS: usize = 13; // RECORD_THEN_FAIL | ARG_FROM_TTY
 const POSITION_ARGS: usize = 14;
 const STREAM: usize = 15; // the input stream the command variables were saved from
 const WIDTH: usize = 16;
-const RECORD_THEN_FAIL: i64 = 1;
-const ARG_FROM_TTY: i64 = 2;
+const RECORD_THEN_FAIL: usize = 1;
+const ARG_FROM_TTY: usize = 2;
 
 defsubr! { name = "call-interactively", gnu = "callint.c:256", effect = Global,
 fn call_interactively(cx, function: Value; optional record_flag: Value, keys: Value) -> Next {
@@ -231,9 +224,9 @@ fn call_interactively(cx, function: Value; optional record_flag: Value, keys: Va
     saved[RECORD] = record_flag;
     saved[KEYS] = keys;
     saved[PREFIX] = context[4];
-    saved[POS] = fixnum(0);
-    saved[NEXT_EVENT] = fixnum(0);
-    saved[FLAGS] = fixnum(0);
+    saved[POS] = Value::expect_fixnum(0);
+    saved[NEXT_EVENT] = Value::expect_fixnum(0);
+    saved[FLAGS] = Value::expect_fixnum(0);
     let f = cx.known_symbol(Known::InteractiveForm);
     if crate::prim::name(cx.symbol_function(f)?) == Some("interactive-form") {
         // `interactive-form' is the primitive: its answer in this leaf, a
@@ -361,7 +354,7 @@ fn fix_command(cx: &mut Leaf<'_>, function: Value, values: &mut [Value]) -> std:
         return Ok(());
     }
     for (i, value) in values.iter_mut().enumerate() {
-        let rep = assq(cx, fixnum(i as i64), reps)?;
+        let rep = assq(cx, Value::expect_fixnum(i), reps)?;
         if let Some((_, form)) = cx.pair(rep) {
             *value = form;
         }
@@ -426,7 +419,7 @@ fn keep_all_history(cx: &mut Leaf<'_>, var: Value, item: Value) -> std::result::
 }
 
 fn recorded(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
-    if index(saved[FLAGS]) as i64 & RECORD_THEN_FAIL != 0 {
+    if saved[FLAGS].saved_index() & RECORD_THEN_FAIL != 0 {
         super::buffer_state::barf_if_read_only(cx, Value::NIL)?;
     }
     run_command(cx, saved)
@@ -446,7 +439,7 @@ fn run_command(cx: &mut Leaf<'_>, saved: &[Value]) -> Next {
         let (position, next) = cx.pair(positions).unwrap_or((Value::NIL, Value::NIL));
         let value = if position == Value::NIL { head } else {
             match cx.marker_position(head) {
-                Some(Some(position)) => fixnum(position),
+                Some(Some(position)) => Value::expect_fixnum(position),
                 _ => head,
             }
         };
@@ -488,16 +481,16 @@ fn prefix_codes(cx: &mut Leaf<'_>, saved: Vec<Value>) -> Next {
 
 /// `prefix_codes` of SPEC, the spec's codes already read.
 fn prefix_codes_in(cx: &mut Leaf<'_>, mut saved: Vec<Value>, spec: std::borrow::Cow<'static, [u8]>) -> Next {
-    if index(saved[POS]) == 0 && !inhibit_mouse_event_check(cx)? {
+    if saved[POS].saved_index() == 0 && !inhibit_mouse_event_check(cx)? {
         // The first event with parameters (EVENT_HAS_PARAMETERS is CONSP).
         let first = if saved[KEYS] == Value::NIL {
             next_event(cx, cx.command_keys(), 0)
         } else {
             next_event(cx, &keys(cx, &saved)?, 0)
         };
-        saved[NEXT_EVENT] = fixnum(first as i64);
+        saved[NEXT_EVENT] = Value::expect_fixnum(first);
     }
-    let mut pos = index(saved[POS]);
+    let mut pos = saved[POS].saved_index();
     while let Some(&c) = spec.get(pos) {
         match c {
             b'+' => return Err(Fault::Error("‘+’ is not used in ‘interactive’ for ordinary commands".into())),
@@ -508,7 +501,7 @@ fn prefix_codes_in(cx: &mut Leaf<'_>, mut saved: Vec<Value>, spec: std::borrow::
                         if spec[pos + 1..].iter().any(|b| !b"rRpP\n".contains(b)) {
                             super::buffer_state::barf_if_read_only(cx, Value::NIL)?;
                         }
-                        saved[FLAGS] = fixnum(index(saved[FLAGS]) as i64 | RECORD_THEN_FAIL);
+                        saved[FLAGS] = Value::expect_fixnum(saved[FLAGS].saved_index() | RECORD_THEN_FAIL);
                     } else {
                         super::buffer_state::barf_if_read_only(cx, Value::NIL)?;
                     }
@@ -517,7 +510,7 @@ fn prefix_codes_in(cx: &mut Leaf<'_>, mut saved: Vec<Value>, spec: std::borrow::
             b'-' => {}
             b'@' => {
                 let keys = keys(cx, &saved)?;
-                let event = keys.get(index(saved[NEXT_EVENT])).copied().unwrap_or(Value::NIL);
+                let event = keys.get(saved[NEXT_EVENT].saved_index()).copied().unwrap_or(Value::NIL);
                 let window = cx.pair(event).and_then(|(_, w)| cx.pair(w)).and_then(|(w, _)| cx.pair(w)).map(|(w, _)| w);
                 if window.is_some_and(|w| cx.kind(w) == Kind::Window) {
                     return Err(unsupported("@ with a window event"));
@@ -529,7 +522,7 @@ fn prefix_codes_in(cx: &mut Leaf<'_>, mut saved: Vec<Value>, spec: std::borrow::
                 // the shift-selection step is skipped (VM2-CALLINT1).
                 let f = cx.known_symbol(Known::HandleShiftSelection);
                 if cx.symbol_function(f)? != Value::NIL && !shift_selection_idle(cx)? {
-                    saved[POS] = fixnum(pos as i64 + 1);
+                    saved[POS] = Value::expect_fixnum(pos + 1);
                     return Ok(Step::Call { f, args: vec![], then: resume_prefix, saved });
                 }
             }
@@ -537,7 +530,7 @@ fn prefix_codes_in(cx: &mut Leaf<'_>, mut saved: Vec<Value>, spec: std::borrow::
         }
         pos += 1;
     }
-    saved[POS] = fixnum(pos as i64);
+    saved[POS] = Value::expect_fixnum(pos);
     arg_codes(cx, saved, spec)
 }
 
@@ -591,14 +584,14 @@ fn call_form(cx: &mut Leaf<'_>, name: &str) -> Value {
 /// An event with parameters, unless mouse event checks are inhibited.
 fn push_event(cx: &mut Leaf<'_>, saved: &mut [Value]) -> std::result::Result<(), Fault> {
     let keys = keys(cx, saved)?;
-    let next = index(saved[NEXT_EVENT]);
+    let next = saved[NEXT_EVENT].saved_index();
     let Some(&event) = keys.get(next) else {
         let function = saved[FUNCTION];
         let name = if cx.kind(function) == Kind::Symbol { cx.symbol_name(function)? } else { "command".into() };
         return Err(Fault::Error(format!("{name} must be bound to an event with parameters")));
     };
     let after = if inhibit_mouse_event_check(cx)? { next + 1 } else { next_event(cx, &keys, next + 1) };
-    saved[NEXT_EVENT] = fixnum(after as i64);
+    saved[NEXT_EVENT] = Value::expect_fixnum(after);
     let history = quotify(cx, event);
     push(cx, saved, event, history);
     Ok(())
@@ -617,12 +610,12 @@ fn prompt_message(cx: &mut Leaf<'_>, prompt: &[u8]) -> Out {
 /// returns to the end of its prompt instead.
 fn request_argument(cx: &mut Leaf<'_>, mut saved: Vec<Value>, code: u8, pos: usize, prompt: &[u8]) -> Next {
     if code == b'R' {
-        saved[POS] = fixnum(pos as i64);
+        saved[POS] = Value::expect_fixnum(pos);
         let f = cx.intern("use-region-p");
         return Ok(Step::Call { f, args: vec![], then: region_p, saved });
     }
     if matches!(code, b'b' | b'B') {
-        saved[POS] = fixnum(pos as i64);
+        saved[POS] = Value::expect_fixnum(pos);
         let current = cx.current_buffer()?;
         if code == b'b' && cx.windows().window_minibuffer_p(Value::NIL)? == Value::NIL {
             return buffer_default(cx, current, &saved);
@@ -654,7 +647,7 @@ fn request_argument(cx: &mut Leaf<'_>, mut saved: Vec<Value>, code: u8, pos: usi
             (cx.intern("read-file-name"), vec![message, Value::NIL, default, mustmatch, initial, predicate])
         }
     };
-    saved[POS] = fixnum((pos + 1 + prompt.len()) as i64);
+    saved[POS] = Value::expect_fixnum(pos + 1 + prompt.len());
     Ok(Step::Call { f, args, then: read_argument, saved })
 }
 
@@ -669,7 +662,7 @@ fn invalid_code(rest: &[u8]) -> Fault {
 
 /// One code letter per line (callint.c:449-762), from byte POS onward.
 fn arg_codes(cx: &mut Leaf<'_>, mut saved: Vec<Value>, spec: std::borrow::Cow<'static, [u8]>) -> Next {
-    let mut pos = index(saved[POS]);
+    let mut pos = saved[POS].saved_index();
     while pos < spec.len() {
         let line_end = prompt_end(&spec, pos);
         let prompt = &spec[pos + 1..line_end];
@@ -688,7 +681,7 @@ fn arg_codes(cx: &mut Leaf<'_>, mut saved: Vec<Value>, spec: std::borrow::Cow<'s
                 push(cx, &mut saved, n, n);
             }
             (b'd', _) => {
-                let point = fixnum(cx.point()?);
+                let point = Value::expect_fixnum(cx.point()?);
                 let h = call_form(cx, "point");
                 push(cx, &mut saved, point, h);
             }
@@ -702,7 +695,7 @@ fn arg_codes(cx: &mut Leaf<'_>, mut saved: Vec<Value>, spec: std::borrow::Cow<'s
             (b'e', _) => push_event(cx, &mut saved)?,
             (b'U', _) => {
                 push(cx, &mut saved, Value::NIL, Value::NIL);
-                saved[FLAGS] = fixnum(index(saved[FLAGS]) as i64 | ARG_FROM_TTY);
+                saved[FLAGS] = Value::expect_fixnum(saved[FLAGS].saved_index() | ARG_FROM_TTY);
             }
             (b'R' | b'b' | b'B' | b'D' | b'f' | b'F' | b'G' | b's' | b'C' | b'v', _) => {
                 return request_argument(cx, saved, spec[pos], pos, prompt);
@@ -711,19 +704,19 @@ fn arg_codes(cx: &mut Leaf<'_>, mut saved: Vec<Value>, spec: std::borrow::Cow<'s
         }
         pos = (line_end + 1).min(spec.len());
     }
-    saved[POS] = fixnum(pos as i64);
+    saved[POS] = Value::expect_fixnum(pos);
     finish(cx, saved)
 }
 
 /// Read a buffer name after choosing the default.
 fn buffer_default(cx: &mut Leaf<'_>, default: Value, saved: &[Value]) -> Next {
     let spec = spec_bytes(cx, saved)?;
-    let pos = index(saved[POS]);
+    let pos = saved[POS].saved_index();
     let line_end = prompt_end(&spec, pos);
     let message = prompt_message(cx, &spec[pos + 1..line_end])?;
     let mustmatch = Value::from_bool(spec[pos] == b'b');
     let mut saved = saved.to_vec();
-    saved[POS] = fixnum(line_end as i64);
+    saved[POS] = Value::expect_fixnum(line_end);
     let f = cx.intern("read-buffer");
     Ok(Step::Call { f, args: vec![message, default, mustmatch, Value::NIL], then: read_argument, saved })
 }
@@ -734,10 +727,10 @@ fn read_argument(cx: &mut Leaf<'_>, value: Value, saved: &[Value]) -> Next {
     let mut saved = saved.to_vec();
     let history = quotify(cx, value);
     push(cx, &mut saved, value, history);
-    saved[FLAGS] = fixnum(index(saved[FLAGS]) as i64 | ARG_FROM_TTY);
+    saved[FLAGS] = Value::expect_fixnum(saved[FLAGS].saved_index() | ARG_FROM_TTY);
     let spec = spec_bytes(cx, &saved)?;
-    let pos = index(saved[POS]);
-    saved[POS] = fixnum((pos + 1).min(spec.len()) as i64);
+    let pos = saved[POS].saved_index();
+    saved[POS] = Value::expect_fixnum((pos + 1).min(spec.len()));
     arg_codes(cx, saved, spec)
 }
 
@@ -765,14 +758,14 @@ fn region_p(cx: &mut Leaf<'_>, active: Value, saved: &[Value]) -> Next {
         push(cx, &mut saved, Value::NIL, end);
     }
     let spec = spec_bytes(cx, &saved)?;
-    let pos = index(saved[POS]);
-    saved[POS] = fixnum((prompt_end(&spec, pos) + 1).min(spec.len()) as i64);
+    let pos = saved[POS].saved_index();
+    saved[POS] = Value::expect_fixnum((prompt_end(&spec, pos) + 1).min(spec.len()));
     arg_codes(cx, saved, spec)
 }
 
 /// callint.c:763-801: record, fail if `*` deferred it, restore, call.
 fn finish(cx: &mut Leaf<'_>, saved: Vec<Value>) -> Next {
-    let from_tty = index(saved[FLAGS]) as i64 & ARG_FROM_TTY != 0;
+    let from_tty = saved[FLAGS].saved_index() & ARG_FROM_TTY != 0;
     if from_tty || saved[RECORD] != Value::NIL {
         let mut items = vec![saved[FUNCTION]];
         let mut tail = saved[HISTORY];
