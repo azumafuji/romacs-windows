@@ -467,14 +467,19 @@ impl Vm {
         let (a, z) = (a.min(z), a.max(z));
         let range_error = || Fault::Range(start, end);
         let region = if let Some(string) = string {
-            if a < 0 || z.cast_unsigned() > string.len() as u64 { return Err(range_error()); }
+            let a = usize::try_from(a).map_err(|_| range_error())?;
+            let z = usize::try_from(z).map_err(|_| range_error())?;
+            if z > string.len() { return Err(range_error()); }
             let has = matches!(self.object_if(object),
                 Some(Object::String(s) | Object::RawString(s)) if s.properties.has_intervals());
-            Region::string(string, a as usize, z as usize, has)
+            Region::string(string, a, z, has)
         } else {
             if a < 1 { return Err(range_error()); }
             let text = self.text(object).map_err(Fault::Error)?;
-            let offset = |pos: i64| text.byte_of_char(CharOffset(pos as usize - 1)).map_err(|_| range_error());
+            let offset = |pos| {
+                let at = CharOffset::from_position(pos).ok_or_else(range_error)?;
+                text.byte_of_char(at).map_err(|_| range_error())
+            };
             let range = offset(a)?..offset(z)?;
             let accessible = text.accessible();
             if range.start < accessible.start || range.end > accessible.end { return Err(range_error()); }

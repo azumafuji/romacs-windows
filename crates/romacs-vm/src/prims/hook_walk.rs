@@ -123,7 +123,7 @@ fn twin_of(cx: &mut Leaf<'_>, member: Value) -> Option<(Twin, Twin)> {
          super::ppss_flush::flush, super::ppss_flush::ready),
     ];
     let (name, helpers, run, ready) = twins.into_iter().find(|&(name, ..)| member == cx.known_symbol(name))?;
-    std::iter::once(&name).chain(helpers.iter()).all(|&symbol| cx.typing_function_own(symbol)).then_some((run, ready))
+    std::iter::once(&name).chain(helpers.iter()).all(|&symbol| cx.original_function(symbol)).then_some((run, ready))
 }
 
 /// Whether MEMBER's native twin answered for it: true when the member, as

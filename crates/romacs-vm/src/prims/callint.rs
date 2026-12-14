@@ -539,7 +539,7 @@ fn prefix_codes_in(cx: &mut Leaf<'_>, mut saved: Vec<Value>, spec: std::borrow::
 /// `shift-select-mode', and no region is active only for shift selection
 /// (`transient-mark-mode' `(only . OLD)').
 fn shift_selection_idle(cx: &mut Leaf<'_>) -> std::result::Result<bool, Fault> {
-    if !cx.typing_function_own(Known::HandleShiftSelection) { return Ok(false); }
+    if !cx.original_function(Known::HandleShiftSelection) { return Ok(false); }
     let value = |cx: &mut Leaf<'_>, name: Known| -> std::result::Result<Value, Fault> {
         let symbol = cx.known_symbol(name);
         Ok(cx.variable_value(symbol)?.unwrap_or(Value::NIL))

@@ -22,7 +22,7 @@ fn planned(cx: &mut Leaf<'_>, args: &[Value]) -> Answer<Option<Planned>> {
     let (Some(wide), Some(narrow)) = (value_of(cx, Known::SyntaxPpssWide)?, value_of(cx, Known::SyntaxPpssNarrow)?) else {
         return Ok(None);
     };
-    if !cx.typing_variable_plain(Known::SyntaxPropertizeDone) { return Ok(None); }
+    if !cx.plain_variable(Known::SyntaxPropertizeDone) { return Ok(None); }
     let (Some(wide_plan), Some(narrow_plan)) = (plan(cx, wide, beg), plan(cx, narrow, beg)) else { return Ok(None) };
     Ok(Some(Planned { beg, done, cells: [(wide, wide_plan), (narrow, narrow_plan)] }))
 }

@@ -6,22 +6,18 @@ use crate::{
 };
 
 fn position(v: Value) -> Result<CharOffset> {
-    usize::try_from(v.as_integer()?)
-        .ok()
-        .and_then(|n| n.checked_sub(1))
-        .map(CharOffset)
-        .ok_or_else(|| "index out of range".into())
+    CharOffset::from_position(v.as_integer()?).ok_or_else(|| "index out of range".into())
 }
 
 /// Character and byte positions are one-based in Lisp. A byte inside a
 /// multibyte character names that character.
 fn convert_position(text: TextRef<'_>, p: Primitive, value: Value) -> Result<Value> {
-    let position = value.as_integer()?;
-    if position < 1 { return Ok(Value::NIL); }
+    let Some(mut at) = usize::try_from(value.as_integer()?).ok().and_then(|pos| pos.checked_sub(1)) else {
+        return Ok(Value::NIL);
+    };
     if !text.multibyte() {
-        return Ok(if position.cast_unsigned() <= text.len_bytes() as u64 + 1 { value } else { Value::NIL });
+        return Ok(if at <= text.len_bytes() { value } else { Value::NIL });
     }
-    let mut at = (position - 1) as usize;
     let result = if p == Primitive::CharToByte {
         text.byte_of_char(CharOffset(at)).map(|b| b.0)
     } else {
@@ -30,7 +26,7 @@ fn convert_position(text: TextRef<'_>, p: Primitive, value: Value) -> Result<Val
         }
         text.char_of_byte(ByteOffset(at)).map(|c| c.0)
     };
-    result.map(|p| Value::integer(p + 1)).unwrap_or(Ok(Value::NIL))
+    result.map_or(Ok(Value::NIL), |p| Value::integer(p + 1))
 }
 
 impl Vm {
@@ -275,13 +271,13 @@ impl Vm {
     /// byte's character is that byte and ASCII is itself.
     pub(crate) fn unibyte_text(&self, text: Value) -> Result<Vec<u8>> {
         if let Some(c) = text.integer_value() {
-            if !(0..=0x3F_FFFF).contains(&c) { return Err("invalid octet".into()); }
-            return Ok(vec![c as u8]);
+            if !(0..=i64::from(lstring::MAX_CHAR)).contains(&c) { return Err("invalid octet".into()); }
+            return Ok(vec![c.to_le_bytes()[0]]);
         }
         match self.object(text)? {
             Object::Bytes(b) => Ok(b.clone()),
             Object::String(s) | Object::RawString(s) if !s.is_multibyte() || s.bytes().is_ascii() => Ok(s.bytes().to_vec()),
-            Object::String(s) | Object::RawString(s) => Ok(s.view().chars().map(|c| c as u8).collect()),
+            Object::String(s) | Object::RawString(s) => Ok(s.view().chars().map(|c| c.to_le_bytes()[0]).collect()),
             _ => Err("string required".into()),
         }
     }
@@ -333,13 +329,12 @@ impl Vm {
         let view = self.str_view(value).ok_or("string required")?;
         if !view.is_multibyte() { return Ok(value); }
         let ascii = view.len() == view.bytes().len();
-        let bytes = match lstring::unibyte_octets(view, || self.kernel_stop_due::<SCOPED>()) {
-            Ok(bytes) => bytes,
-            Err(crate::quit::Stopped) => {
-                self.kernel_poll::<SCOPED>()?;
-                let view = self.str_view(value).ok_or("string required")?;
-                lstring::unibyte_octets(view, || false).unwrap_or_else(|_| unreachable!())
-            }
+        let bytes = if let Ok(bytes) = lstring::unibyte_octets(view, || self.kernel_stop_due::<SCOPED>()) {
+            bytes
+        } else {
+            self.kernel_poll::<SCOPED>()?;
+            let view = self.str_view(value).ok_or("string required")?;
+            lstring::unibyte_octets(view, || false).unwrap_or_else(|_| unreachable!())
         };
         let object = if ascii {
             data::string_object(data::LispString::from_ascii(bytes, false))
@@ -402,9 +397,9 @@ impl Vm {
         if !view.is_multibyte() { return Ok(v); }
         let mut bytes = Vec::with_capacity(view.len());
         for (index, code) in view.chars().enumerate() {
-            let byte = if code > lstring::MAX_5_BYTE_CHAR { code - lstring::BYTE8_OFFSET } else { code };
             if (128..=lstring::MAX_5_BYTE_CHAR).contains(&code) { return Err(format!("Cannot convert character at index {index} to unibyte")); }
-            bytes.push(byte as u8);
+            // ASCII and byte8 both carry the original octet in the low byte.
+            bytes.push(code.to_le_bytes()[0]);
         }
         Ok(self.allocate_object(data::unibyte_object(bytes)))
     }

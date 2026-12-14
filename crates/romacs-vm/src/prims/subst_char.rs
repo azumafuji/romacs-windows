@@ -13,15 +13,15 @@ fn subst_char_in_region(cx, start: Value, end: Value, fromchar: Value, tochar: V
     let (hits, stop) = cx.quittable(|cx| cx.subst_char_hits(start, end, fromchar, tochar))?;
     let Some(&pos) = hits.first() else { return Ok(Step::Done(Value::NIL)) };
     let prepared = cx.prepare_change(pos, stop)?;
-    if (prepared.before || cx.after_change_runs(false, false)?) && super::insdel::half_missing(cx)? {
+    if (prepared.runs_before() || cx.after_change_runs(false, false)?) && super::insdel::half_missing(cx)? {
         return super::insdel::install_half(cx, restart, vec![start, end, fromchar, tochar, noundo]);
     }
     let saved = vec![start, end, fromchar, tochar, noundo, Value::expect_fixnum(pos), Value::expect_fixnum(stop), Value::from_bool(prepared.inhibited)];
-    if !prepared.before { return substitute(cx, Value::NIL, &saved); }
+    if !prepared.runs_before() { return substitute(cx, Value::NIL, &saved); }
     let buffer = cx.current_buffer()?;
     let hooks = prepared.modification_hooks.iter().rev().fold(Value::NIL, |tail, &h| cx.cons(h, tail));
     // NOUNDO turns undo off around the change: no undo-auto call.
-    let undoable = Value::from_bool(prepared.undoable && noundo == Value::NIL);
+    let undoable = Value::from_bool(prepared.undo_notice_due() && noundo == Value::NIL);
     let args = vec![buffer, Value::expect_fixnum(pos), Value::expect_fixnum(stop), hooks, undoable];
     Ok(Step::Call { f: cx.intern("romacs--before-change"), args, then: substitute, saved })
 }}

@@ -73,14 +73,12 @@ pub(super) fn unibyte_storage(
     if t.base != Value::NIL || !t.indirect.is_empty() {
         return Err("VM2 cannot make a buffer sharing its text unibyte".into());
     }
-    let mut b = t.binary();
-    b.state = t.state.clone();
+    let (mut b, raw_bytes) = t.binary();
     b.per_buffer = t.per_buffer.clone();
     b.case_tables = t.case_tables;
     b.local_keymap = t.local_keymap;
     let markers = t.store().markers();
     if !markers.is_empty() || !overlays.is_empty() {
-        let raw_bytes = t.raw_byte_offsets();
         let compact = |at: usize| at - raw_bytes.partition_point(|&p| p < at);
         for (_, start, end) in overlays {
             (*start, *end) = (compact(*start), compact(*end));

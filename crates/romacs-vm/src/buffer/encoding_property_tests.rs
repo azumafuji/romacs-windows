@@ -62,7 +62,7 @@ fn casetab_four_disconnected_roots_survive_conversion_and_gc() {
     let Object::Buffer(buffer) = &vm.objects[index] else { panic!() };
     for (i, (&root, &table)) in roots.iter().zip(&buffer.case_tables).enumerate() {
         assert_ne!(root, table);
-        assert_eq!(vm.char_table_get(table, 65).unwrap().integer_value(), Some((i + 100) as i64));
+        assert_eq!(vm.char_table_get(table, 65).unwrap(), Value::expect_fixnum(i + 100));
     }
     for multibyte in [false, true, false] {
         vm.eval_source_raw(if multibyte { "(set-buffer-multibyte t)" } else { "(set-buffer-multibyte nil)" }).unwrap();
@@ -73,9 +73,32 @@ fn casetab_four_disconnected_roots_survive_conversion_and_gc() {
             Object::ByteBuffer(b) => b.case_tables,
             _ => panic!(),
         };
-        for (i, &root) in roots.iter().enumerate() { assert_eq!(vm.char_table_get(root, 65).unwrap().integer_value(), Some((i + 100) as i64)); }
+        for (i, &root) in roots.iter().enumerate() { assert_eq!(vm.char_table_get(root, 65).unwrap(), Value::expect_fixnum(i + 100)); }
     }
 }
+/// The raw bytes shrink and lambda keeps both its bytes. Each anchor
+/// counts exactly the raw bytes preceding it, including across a round trip.
+#[test]
+fn unibyte_conversion_moves_markers_and_overlays_with_point() {
+    let mut vm = Vm::new();
+    vm.install_lisp_prelude().unwrap();
+    let value = vm.eval_source(r"
+        (with-temp-buffer
+          (set-buffer-multibyte nil)
+          (insert (unibyte-string 65 206 187 233 66 255 67))
+          (set-buffer-multibyte t)
+          (let ((m (copy-marker 4)) (ov (make-overlay 3 6)))
+            (goto-char 5)
+            (set-buffer-multibyte nil)
+            (let ((raw (list (buffer-size) (point) (marker-position m)
+                             (overlay-start ov) (overlay-end ov)
+                             (char-after 4) (char-after 6))))
+              (set-buffer-multibyte t)
+              (list raw (buffer-size) (point) (marker-position m)
+                    (overlay-start ov) (overlay-end ov) (char-after 2)))))").unwrap();
+    assert_eq!(value.display().unwrap(), "((7 6 5 4 7 233 255) 6 5 4 3 6 955)");
+}
+
 #[test]
 fn failed_byte_decoding_is_atomic_and_byte_properties_are_gc_edges() {
     let mut vm = Vm::new();
@@ -83,7 +106,7 @@ fn failed_byte_decoding_is_atomic_and_byte_properties_are_gc_edges() {
     let leaf = vm.allocate_object(Object::String(Box::new(data::LispString::new(
         "retained",
     ))));
-    let mut b = bytes::ByteBuffer::from_bytes(Default::default(), Default::default(), &[0xce, 0xbb]);
+    let mut b = bytes::ByteBuffer::from_bytes(bytes::BufferState::default(), crate::forwarded::PerBuffer::default(), &[0xce, 0xbb]);
     b.point = ByteOffset(1);
     let x_key = crate::store_val::store_key(vm.intern_property_key("x"));
     let leaf_sv = vm.intern_store_val(leaf);
@@ -267,7 +290,7 @@ fn string_property_identity_edges_move_with_compaction_and_width_changes() {
     // This form's literal string is also rooted by compiled code. Retire
     // those legitimate roots before asserting unreachable graph reclamation.
     vm.functions.clear();
-    vm.mutator_rest.execution = Default::default();
+    vm.mutator_rest.execution = crate::threaded::Program::default();
     vm.collect(&mut []);
     assert_eq!(vm.heap_objects(), 0);
 }

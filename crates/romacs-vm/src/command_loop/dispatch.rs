@@ -9,12 +9,22 @@ use super::{Done, Known, fboundp_at, get, put};
 use crate::prim::{Fault, Kind, Leaf};
 use crate::{Value, Vm};
 
-/// Whether the function NAME is still its world's own: defined, and not
-/// written since the world was restored (redefined or advised).
-fn own(vm: &mut Vm, name: Known) -> bool {
-    let slot = vm.known_slot(name);
-    let cell = &vm.slots[slot];
-    !cell.written_since_restore && cell.function != Value::UNBOUND && cell.function != Value::NIL
+impl Vm {
+    /// A native store to NAME calls no watcher and skips no pending write.
+    #[inline]
+    pub(crate) fn plain_variable(&mut self, name: Known) -> bool {
+        let slot = self.known_slot(name);
+        self.mutator.deferred_writes.is_empty() && !self.variable_trapped(self.indirect_variable(slot))
+    }
+
+    /// NAME has a function and its cell has not been written since the
+    /// world was restored (`romacs--written-p` nil).
+    #[inline]
+    pub(crate) fn original_function(&mut self, name: Known) -> bool {
+        let slot = self.known_slot(name);
+        let cell = &self.slots[slot];
+        !cell.written_since_restore && cell.function != Value::UNBOUND && cell.function != Value::NIL
+    }
 }
 
 /// The commands with a native twin, a subr under the command's name that
@@ -32,19 +42,16 @@ const NATIVE: &[(Known, &str, &[Known])] = &[
 /// or advised one runs its Lisp; else None.
 pub(crate) fn native(vm: &mut Vm, command: Value) -> Option<Value> {
     let &(name, subr, calls) = NATIVE.iter().find(|&&(name, _, _)| vm.known_symbol(name) == command)?;
-    (own(vm, name) && calls.iter().all(|&call| own(vm, call))).then(|| crate::prim::subr_named(subr)).flatten()
-}
-
-/// Whether the loop's write of the variable NAME is the plain store a
-/// Lisp `setq` would make: no watcher hears it, none waits before it.
-fn plain(vm: &mut Vm, name: Known) -> bool {
-    let slot = vm.known_slot(name);
-    vm.mutator.deferred_writes.is_empty() && !vm.variable_trapped(vm.indirect_variable(slot))
+    if vm.original_function(name) && calls.iter().all(|&call| vm.original_function(call)) {
+        crate::prim::subr_named(subr)
+    } else {
+        None
+    }
 }
 
 /// Whether FUNCTIONS are all the world's own and VARIABLES all plain.
 fn ready(vm: &mut Vm, functions: &[Known], variables: &[Known]) -> bool {
-    functions.iter().all(|&name| own(vm, name)) && variables.iter().all(|&name| plain(vm, name))
+    functions.iter().all(|&name| vm.original_function(name)) && variables.iter().all(|&name| vm.plain_variable(name))
 }
 
 /// SYMBOL's PROPERTY, as `get` reads a plist; nil past a malformed one.
@@ -123,10 +130,10 @@ pub(super) fn execute(vm: &mut Vm) -> Done<bool> {
     // keyboard.el's delete-selection request answers nil, and does nothing,
     // for a command with no such action.
     let selection = fboundp_at(vm, Known::RomacsDeleteSelectionBeforeCommand);
-    if selection && !own(vm, Known::RomacsDeleteSelectionBeforeCommand) { return Ok(false); }
+    if selection && !vm.original_function(Known::RomacsDeleteSelectionBeforeCommand) { return Ok(false); }
     // Its policy acts only on a region `use-region-p' finds active, which
     // none is while `mark-active' is nil (romacs-editing.el).
-    let selection = selection && !(own(vm, Known::UseRegionP) && own(vm, Known::RegionActiveP)
+    let selection = selection && !(vm.original_function(Known::UseRegionP) && vm.original_function(Known::RegionActiveP)
         && get(vm, Known::MarkActive) == Value::NIL);
     let command = get(vm, Known::ThisCommand);
     let properties = [Known::DeleteSelection, Known::Disabled, Known::ByteObsoleteInfo].map(|name| vm.known_symbol(name));

@@ -100,7 +100,7 @@ pub(super) fn quiet_insert(vm: &mut Vm, s: Value) -> Option<bool> {
     }
     let quiet = vm.quiet_insertion()?;
     let length = quiet_append(vm, a, b)?;
-    if vm.quiet_inserted(quiet, length).is_err() {
+    if vm.quiet_inserted(&quiet, length).is_err() {
         return Some(false);
     }
     vm.display_state.version += 1;

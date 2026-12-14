@@ -33,14 +33,14 @@ fn casify_region(cx: &mut Leaf<'_>, case: Value, beg: Value, end: Value, noncont
     let (start, end) = cx.validate_region(beg, end)?;
     if start == end { return word_done(cx, word, end); }
     let prepared = cx.prepare_change(start, end)?;
-    if (prepared.before || cx.after_change_runs(false, false)?) && super::insdel::half_missing(cx)? {
+    if (prepared.runs_before() || cx.after_change_runs(false, false)?) && super::insdel::half_missing(cx)? {
         return super::insdel::install_half(cx, casify_restart, vec![case, Value::expect_fixnum(start), Value::expect_fixnum(end), Value::NIL, word]);
     }
     let saved = vec![Value::expect_fixnum(start), Value::expect_fixnum(end), case, Value::from_bool(prepared.inhibited), word];
-    if !prepared.before { return casify_edit(cx, Value::NIL, &saved); }
+    if !prepared.runs_before() { return casify_edit(cx, Value::NIL, &saved); }
     let buffer = cx.current_buffer()?;
     let hooks = prepared.modification_hooks.iter().rev().fold(Value::NIL, |tail, &h| cx.cons(h, tail));
-    let args = vec![buffer, Value::expect_fixnum(start), Value::expect_fixnum(end), hooks, Value::from_bool(prepared.undoable)];
+    let args = vec![buffer, Value::expect_fixnum(start), Value::expect_fixnum(end), hooks, Value::from_bool(prepared.undo_notice_due())];
     Ok(Step::Call { f: cx.intern("romacs--before-change"), args, then: casify_edit, saved })
 }
 

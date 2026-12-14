@@ -56,7 +56,7 @@ fn property_edit(cx: &mut Leaf<'_>, kind: i64, edit: &PropertyEdit, start: Value
         PropertyBegin::Hooks { buffer, start: beg, end: stop, prepared, retry } => {
             let arg = arg(cx);
             let hooks = cx.list(&prepared.modification_hooks);
-            let undoable = if prepared.undoable { Value::TRUE } else { Value::NIL };
+            let undoable = if prepared.undo_notice_due() { Value::TRUE } else { Value::NIL };
             let (b, e) = (Value::integer(beg).unwrap(), Value::integer(stop).unwrap());
             let chars = cx.bigint(retry.chars.into());
             Ok(Step::Call { f: cx.intern("romacs--before-change"), args: vec![buffer, b, e, hooks, undoable], then: changed,

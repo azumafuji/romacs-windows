@@ -443,8 +443,7 @@ impl Leaf<'_> {
                 if t.len_bytes() != 0 {
                     return Err(Fault::unsupported("insert-file-contents unibyte toggle of a buffer with text"));
                 }
-                let mut b = t.binary();
-                b.state = t.state.clone();
+                let (mut b, _) = t.binary();
                 b.case_tables = t.case_tables;
                 b.local_keymap = t.local_keymap;
                 // Its markers, all at its start, live in the unibyte buffer
