@@ -21,6 +21,16 @@
 
 include!(concat!(env!("OUT_DIR"), "/x11_colors.rs"));
 
+/// Look up one X11 color name, case-insensitively.
+#[must_use]
+pub fn x11_color_lookup(name: &str) -> Option<(u8, u8, u8)> {
+    if name.bytes().all(|b| b.is_ascii() && !b.is_ascii_uppercase()) {
+        named_rgb(name)
+    } else {
+        named_rgb(&name.to_lowercase())
+    }
+}
+
 /// Resolve one color *value* the way GNU hands it to its color hook: a numeric
 /// spec (`#`-hex, `rgb:`, `rgbi:`) or a name in the X11 database.
 ///
