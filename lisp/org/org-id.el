@@ -270,6 +270,41 @@ systems."
 (defvar org-id-files nil
   "List of files that contain IDs.")
 
+(defvar org-id--files-table nil
+  "Hash set mirroring `org-id-files' for O(1) membership checks.")
+
+(defvar org-id--files-head nil
+  "Head cons of `org-id-files' when `org-id--files-table' was last synced.")
+
+(defvar org-id--files-first nil
+  "First element of `org-id-files' when `org-id--files-table' was last synced.")
+
+(defvar org-id--updating-files nil
+  "Non-nil while `org-id-add-location' updates `org-id-files'.")
+
+(defun org-id--invalidate-files-table (&rest _)
+  "Invalidate cached `org-id-files' membership table on external writes."
+  (unless org-id--updating-files
+    (setq org-id--files-table nil
+          org-id--files-head nil
+          org-id--files-first nil)))
+
+(add-variable-watcher 'org-id-files #'org-id--invalidate-files-table)
+
+(defun org-id--ensure-files-table ()
+  "Return an `equal' hash set synchronized with `org-id-files'."
+  (unless (and (hash-table-p org-id--files-table)
+               (eq org-id-files org-id--files-head)
+               (eq (car-safe org-id-files) org-id--files-first))
+    (let ((tbl (make-hash-table :test #'equal
+                                :size (max 16 (length org-id-files)))))
+      (dolist (f org-id-files)
+        (puthash f t tbl))
+      (setq org-id--files-table tbl
+            org-id--files-head org-id-files
+            org-id--files-first (car-safe org-id-files))))
+  org-id--files-table)
+
 (defcustom org-id-extra-files 'org-agenda-text-search-extra-files
   "Files to be searched for IDs, besides the agenda files.
 When Org reparses files to remake the list of files and IDs it is tracking,
@@ -659,8 +694,20 @@ If SILENT is non-nil, messages are suppressed."
     (when (and org-id-track-globally id)
       (unless org-id-locations (org-id-locations-load))
       (puthash id afile org-id-locations)
-      (unless (member afile org-id-files)
-	(add-to-list 'org-id-files afile)))))
+      (if (and (not (hash-table-p org-id--files-table))
+               (not (nthcdr 8 org-id-files)))
+          (unless (member afile org-id-files)
+            (let ((org-id--updating-files t))
+              (push afile org-id-files))
+            org-id-files)
+        (let ((tbl (org-id--ensure-files-table)))
+          (unless (gethash afile tbl)
+            (puthash afile t tbl)
+            (let ((org-id--updating-files t))
+              (push afile org-id-files))
+            (setq org-id--files-head org-id-files
+                  org-id--files-first afile)
+            org-id-files))))))
 
 (unless noninteractive
   (add-hook 'kill-emacs-hook 'org-id-locations-save))
@@ -668,13 +715,26 @@ If SILENT is non-nil, messages are suppressed."
 (defun org-id-hash-to-alist (hash)
   "Turn an org-id HASH into an alist.
 This is to be able to write it to a file."
-  (let (res x)
-    (maphash
-     (lambda (k v)
-       (if (setq x (assoc v res))
-	   (setcdr x (cons k (cdr x)))
-	 (push (list v k) res)))
-     hash)
+  (let ((count (hash-table-count hash))
+        res)
+    (if (<= count 8)
+        (let (x)
+          (maphash
+           (lambda (k v)
+             (if (setq x (assoc v res))
+                 (setcdr x (cons k (cdr x)))
+               (push (list v k) res)))
+           hash))
+      (let ((by-file (make-hash-table :test #'equal :size count)))
+        (maphash
+         (lambda (k v)
+           (let ((cell (gethash v by-file)))
+             (if cell
+                 (setcdr cell (cons k (cdr cell)))
+               (setq cell (list v k))
+               (puthash v cell by-file)
+               (push cell res))))
+         hash)))
     res))
 
 (defun org-id-alist-to-hash (list)

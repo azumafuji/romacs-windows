@@ -824,21 +824,30 @@ in the `project-current' call, the timeout is determined by
                                              (concat i "**")
                                            i)))))
                                   extra-ignores)))))
-      (setq files
-            (delq nil
-                  (mapcar
-                   (lambda (file)
-                     (unless (or (member file submodules)
-                                 ;; Should occur for sparse directories
-                                 ;; only, when sparse index is enabled.
-                                 (directory-name-p file))
-                       (if project-files-relative-names
-                           file
-                         (concat default-directory file))))
-                   (split-string
-                    (with-output-to-string
-                      (apply #'vc-git-command standard-output 0 nil "ls-files" args))
-                    "\0" t))))
+      (let ((submodules-set
+             (when (cdr submodules)
+               (let ((ht (make-hash-table :test #'equal
+                                          :size (length submodules))))
+                 (dolist (s submodules ht)
+                   (puthash s t ht))))))
+        (setq files
+              (delq nil
+                    (mapcar
+                     (lambda (file)
+                       (unless (or (if submodules-set
+                                       (gethash file submodules-set)
+                                     (and submodules
+                                          (equal file (car submodules))))
+                                   ;; Should occur for sparse directories
+                                   ;; only, when sparse index is enabled.
+                                   (directory-name-p file))
+                         (if project-files-relative-names
+                             file
+                           (concat default-directory file))))
+                     (split-string
+                      (with-output-to-string
+                        (apply #'vc-git-command standard-output 0 nil "ls-files" args))
+                      "\0" t)))))
       (when (project--vc-merge-submodules-p default-directory nil)
         ;; Unfortunately, 'ls-files --recurse-submodules' conflicts with '-o'.
         (let ((sub-files
@@ -932,11 +941,44 @@ whose is already in the list."
         (setq ref (cdr ref))))
     (cl-delete-if-not #'file-exists-p dirs)))
 
+(defun project--file-in-dir-set-p (true-file dir-set)
+  "Return non-nil if normalized TRUE-FILE (with trailing slash) is in DIR-SET."
+  (let ((cur true-file)
+        (found nil))
+    (while (and cur (not found))
+      (if (gethash cur dir-set)
+          (setq found t)
+        (let ((parent (file-name-directory (directory-file-name cur))))
+          (setq cur (unless (equal parent cur) parent)))))
+    found))
+
 (defun project-subtract-directories (files dirs)
   "Return a list of elements from FILES that are outside of DIRS.
 DIRS must contain directory names."
   ;; Sidestep the issue of expanded/abbreviated file names here.
-  (cl-set-difference files dirs :test #'file-in-directory-p))
+  (cond
+   ((or (null files) (null dirs))
+    files)
+   ((cl-some (lambda (d) (find-file-name-handler d 'file-in-directory-p)) dirs)
+    (cl-set-difference files dirs :test #'file-in-directory-p))
+   (t
+    (let ((dir-set (make-hash-table :test #'equal :size (length dirs)))
+          existing-dirs)
+      (dolist (d dirs)
+        (when (file-directory-p d)
+          (push d existing-dirs)
+          (puthash (file-name-as-directory (file-truename d)) t dir-set)))
+      (if (null existing-dirs)
+          (copy-sequence files)
+        (let (res)
+          (dolist (f files (nreverse res))
+            (unless (if (find-file-name-handler f 'file-in-directory-p)
+                        (cl-some (lambda (d) (file-in-directory-p f d))
+                                 existing-dirs)
+                      (project--file-in-dir-set-p
+                       (file-name-as-directory (file-truename f))
+                       dir-set))
+              (push f res)))))))))
 
 (defun project--value-in-dir (var dir timeout)
   "Look up variable VAR's value in DIR, with cache duration TIMEOUT.

@@ -1268,6 +1268,42 @@ RULE.  Their meaning is documented in `align-rules-list' (which see)."
     (not (or (and .modes (not (derived-mode-p (eval .modes))))
              (and .run-if (not (funcall .run-if)))))))
 
+(defun align--merge-exclude-areas (sorted-areas)
+  "Merge strictly overlapping marker intervals in ascending SORTED-AREAS.
+Returns a list of `(BEG . END)' conses preserving touching endpoints."
+  (if (not (cdr sorted-areas))
+      sorted-areas
+    (let* ((first (car sorted-areas))
+           (cur (cons (car first) (cdr first)))
+           (merged (list cur)))
+      (dolist (next (cdr sorted-areas))
+        (if (< (car next) (cdr cur))
+            (when (> (cdr next) (cdr cur))
+              (setcdr cur (cdr next)))
+          (setq cur (cons (car next) (cdr next)))
+          (push cur merged)))
+      (nreverse merged))))
+
+(defun align--grow-bucket-vector (vec min-len)
+  "Return VEC grown to at least MIN-LEN slots, preserving elements."
+  (let* ((old-len (if vec (length vec) 0))
+         (new-len (max 8 min-len (* 2 old-len)))
+         (new-vec (make-vector new-len nil)))
+    (dotimes (i old-len)
+      (aset new-vec i (aref vec i)))
+    new-vec))
+
+(defun align--flush-buckets (region-vec props-vec count rule func)
+  "Materialize COUNT column buckets from REGION-VEC/PROPS-VEC and align them."
+  (let (reg-list prop-list (i (1- count)))
+    (while (>= i 0)
+      (push (aref region-vec i) reg-list)
+      (push (aref props-vec i) prop-list)
+      (aset region-vec i nil)
+      (aset props-vec i nil)
+      (setq i (1- i)))
+    (align-regions reg-list prop-list rule func)))
+
 (defun align-region (beg end separate rules exclude-rules
 			 &optional func)
   "Align a region based on a given set of alignment rules.
@@ -1339,11 +1375,12 @@ aligner would have dealt with are."
                  (repeat (cdr (assq 'repeat rule)))
                  (valid (assq 'valid rule))
                  (first (car groups))
-		 regions index
-		 last-point
-		 save-match-data
-		 exclude-p
-		 align-props)
+                 (last-group (car (last groups)))
+                 region-vec props-vec (region-count 0)
+                 index
+                 last-point
+                 save-match-data
+                 exclude-p)
 	    (save-excursion
 	      ;; if beg and end were not given, figure out what the
 	      ;; current alignment region should be.  Depending on the
@@ -1403,7 +1440,7 @@ aligner would have dealt with are."
 	      ;; reports back that the region is ok, then align it.
 	      (when (or (not func)
 			(funcall func beg end rule))
-                (let (rule-beg exclude-areas)
+                (let (rule-beg exclude-areas merged-excludes excl-cursor prev-mb)
                   ;; determine first of all where the exclusions
                   ;; lie in this region
                   (when exclude-rules
@@ -1419,12 +1456,14 @@ aligner would have dealt with are."
                                  (em (copy-marker e t)))
                              (push bm markers)
                              (push em markers)
-                           (setq exclude-areas
+                             (setq exclude-areas
                                    (cons (cons bm em)
                                          exclude-areas))))))
                     (setq exclude-areas
-                          (nreverse
-                           (sort exclude-areas #'car-less-than-car))))
+                          (sort exclude-areas #'car-less-than-car)
+                          merged-excludes
+                          (align--merge-exclude-areas exclude-areas)
+                          excl-cursor merged-excludes))
 
                   ;; set `case-fold-search' according to the
                   ;; (optional) `case-fold' property
@@ -1505,9 +1544,10 @@ aligner would have dealt with are."
                                               m)
                                           pos))
                                       save-match-data))
-                        (align-regions regions align-props rule func)
-                        (setq regions nil)
-                        (setq align-props nil))
+                        (when (> region-count 0)
+                          (align--flush-buckets
+                           region-vec props-vec region-count rule func)
+                          (setq region-count 0)))
                       (align--set-marker last-point rule-beg t)
 
                       ;; restore the match data
@@ -1515,16 +1555,30 @@ aligner would have dealt with are."
 
                       ;; check whether the region to be aligned
                       ;; straddles an exclusion area
-                      (let ((excls exclude-areas))
-                        (setq exclude-p nil)
-                        (while excls
-                          (if (and (< (match-beginning (car groups))
-                                      (cdar excls))
-                                   (> (match-end (car (last groups)))
-                                      (caar excls)))
-                              (setq exclude-p t
-                                    excls nil)
-                            (setq excls (cdr excls)))))
+                      (setq exclude-p nil)
+                      (when merged-excludes
+                        (let ((mb (match-beginning first))
+                              (me (match-end last-group)))
+                          (if (> mb me)
+                              (let ((excls exclude-areas))
+                                (while (and excls (< (caar excls) me))
+                                  (if (< mb (cdar excls))
+                                      (setq exclude-p t
+                                            excls nil)
+                                    (setq excls (cdr excls)))))
+                            (when regfunc
+                              (when (and prev-mb (< mb prev-mb))
+                                (setq excl-cursor merged-excludes))
+                              (if (markerp prev-mb)
+                                  (move-marker prev-mb mb)
+                                (setq prev-mb (copy-marker mb))
+                                (push prev-mb markers)))
+                            (while (and excl-cursor
+                                        (<= (cdar excl-cursor) mb))
+                              (setq excl-cursor (cdr excl-cursor)))
+                            (when (and excl-cursor
+                                       (> me (caar excl-cursor)))
+                              (setq exclude-p t)))))
 
                       ;; go through the parenthesis groups
                       ;; matching whitespace to be contracted or
@@ -1549,19 +1603,20 @@ aligner would have dealt with are."
                             (push group-beg markers)
                             (push group-end markers)
                             (setq index (if same (1+ index) 0))
-                            (cond
-                             ((nth index regions)
-                              (setcar (nthcdr index regions)
-                                      (cons region
-                                            (nth index regions))))
-                             (regions
-                              (nconc regions
-                                     (list (list region)))
-                              (nconc align-props (list props)))
-                             (t
-                              (setq regions
-                                    (list (list region)))
-                              (setq align-props (list props)))))
+                            (if (< index region-count)
+                                (aset region-vec index
+                                      (cons region (aref region-vec index)))
+                              (when (or (null region-vec)
+                                        (>= index (length region-vec)))
+                                (setq region-vec
+                                      (align--grow-bucket-vector
+                                       region-vec (1+ index))
+                                      props-vec
+                                      (align--grow-bucket-vector
+                                       props-vec (1+ index))))
+                              (aset region-vec index (list region))
+                              (aset props-vec index props)
+                              (setq region-count (1+ index))))
                           ;; If any further rule matches are found
                           ;; before `eol', they are on the same
                           ;; line as this one; this can only
@@ -1586,8 +1641,9 @@ aligner would have dealt with are."
 
                   ;; when there are no more matches for this rule,
                   ;; align whatever was left over
-                  (if regions
-                      (align-regions regions align-props rule func))))))))
+                  (when (> region-count 0)
+                    (align--flush-buckets
+                     region-vec props-vec region-count rule func))))))))
       (setq rules (cdr rules)
 	    rule-index (1+ rule-index)))
     ;; This function can use a lot of temporary markers, so instead of
