@@ -6,13 +6,13 @@ use crate::prim::leaf::Kind;
 use std::result::Result;
 
 /// VALUE's code when it is a character; builds no error.
-fn char_code(value: Value) -> Option<u32> {
+pub(super) fn char_code(value: Value) -> Option<u32> {
     value.integer_value()
         .and_then(|n| u32::try_from(n).ok())
         .filter(|&n| n <= MAX_CHAR)
 }
 
-fn character(value: Value) -> Result<u32, Fault> {
+pub(super) fn character(value: Value) -> Result<u32, Fault> {
     char_code(value).ok_or_else(|| Fault::Wrong("characterp", value))
 }
 

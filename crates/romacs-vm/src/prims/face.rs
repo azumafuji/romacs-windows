@@ -456,86 +456,26 @@ fn is_special(keys: &FaceKeys, value: Value) -> bool {
     value == keys.unspecified || value == keys.ignore_defface || value == keys.reset
 }
 
-/// `internal-set-lisp-face-attribute''s checks of VALUE for ATTR on FACE,
-/// reading the faces of TABLE (nil for the new-frame defaults): the slot
-/// to write and the value to write there, or None for a value the slot
-/// ignores. Each arm is one attribute of GNU's chain.
+/// Validate and normalize a face attribute, returning None when this
+/// frame ignores it. TABLE holds the faces used for inheritance checks.
 pub(super) fn validate(cx: &mut Leaf<'_>, keys: &FaceKeys, face: Value, attr: Value, mut value: Value, table: Value, global: bool)
     -> std::result::Result<Option<(usize, Value)>, Fault> {
-    use slot::*;
-    let special = is_special(keys, value);
-    let nil_is_unspecified = |v: Value| if v == Value::NIL { keys.unspecified } else { v };
+    use slot::{BACKGROUND, BOX, DISTANT, FONT, FONTSET, FOREGROUND, INHERIT, SLANT, WEIGHT};
     if attr == keys.bold_key || attr == keys.italic_key {
-        let on = if attr == keys.bold_key { keys.bold } else { keys.italic };
+        let (index, on) = if attr == keys.bold_key { (WEIGHT, keys.bold) } else { (SLANT, keys.italic) };
         if value != keys.reset { value = if value == Value::NIL { keys.normal } else { on }; }
-        return Ok(Some((if attr == keys.bold_key { WEIGHT } else { SLANT }, value)));
+        return Ok(Some((index, value)));
     }
     let Some(index) = keys.slot_of(attr) else { return Err(signal(cx, "Invalid face attribute name", attr)); };
     match index {
-        FAMILY | FOUNDRY => if !special {
-            if !matches!(cx.kind(value), Kind::String | Kind::Bytes) { return Err(Fault::Wrong("stringp", value)); }
-            if !string_nonempty(cx, value) {
-                return Err(signal(cx, if index == FAMILY { "Invalid face family" } else { "Invalid face foundry" }, value));
-            }
-        },
-        HEIGHT => if !special {
-            if face == keys.default {
-                if value.integer_value().is_none_or(|n| n <= 0) {
-                    return Err(signal(cx, "Default face height not absolute and positive", value));
-                }
-            } else if test_height(cx, value)?.is_none_or(|n| n <= 0) {
-                return Err(signal(cx, "Face height does not produce a positive integer", value));
-            }
-        },
-        WEIGHT => if !special { style_name(cx, value, super::font::WEIGHT, "Invalid face weight")?; },
-        SLANT => if !special { style_name(cx, value, super::font::SLANT, "Invalid face slant")?; },
-        WIDTH => if !special { style_name(cx, value, super::font::WIDTH, "Invalid face width")?; },
-        UNDERLINE => if !special && !valid_underline(cx, value) { return Err(signal(cx, "Invalid face underline", value)); },
-        OVERLINE | STRIKE => {
-            let bad = (cx.kind(value) == Kind::Symbol && value != Value::TRUE && value != Value::NIL)
-                || (matches!(cx.kind(value), Kind::String | Kind::Bytes) && !string_nonempty(cx, value));
-            if !special && bad {
-                return Err(signal(cx, if index == OVERLINE { "Invalid face overline" } else { "Invalid face strike-through" }, value));
-            }
+        // Frames without a window system ignore fonts. New-frame defaults
+        // accept only special fonts and the reset fontset (xfaces.c:3627).
+        FONT | FONTSET if !global => return Ok(None),
+        FONT if !is_special(keys, value) => {
+            return Err(Fault::unsupported("internal-set-lisp-face-attribute :font for new frames"));
         }
-        BOX => {
-            if value == Value::TRUE { value = Value::integer(1).unwrap(); }
-            if !special && !valid_box(cx, value) { return Err(signal(cx, "Invalid face box", value)); }
-        }
-        INVERSE | EXTEND => if !special {
-            if cx.kind(value) != Kind::Symbol { return Err(Fault::Wrong("symbolp", value)); }
-            if value != Value::TRUE && value != Value::NIL {
-                return Err(signal(cx, if index == EXTEND { "Invalid extend face attribute value" }
-                    else { "Invalid inverse-video face attribute value" }, value));
-            }
-        },
-        FOREGROUND | DISTANT | BACKGROUND => {
-            value = nil_is_unspecified(value);
-            if !is_special(keys, value) {
-                if !matches!(cx.kind(value), Kind::String | Kind::Bytes) { return Err(Fault::Wrong("stringp", value)); }
-                if !string_nonempty(cx, value) {
-                    let message = match index {
-                        FOREGROUND => "Empty foreground color value",
-                        BACKGROUND => "Empty background color value",
-                        _ => "Empty distant-foreground color value",
-                    };
-                    return Err(signal(cx, message, value));
-                }
-            }
-        }
-        STIPPLE => if !special && value != Value::NIL && !bitmap_spec(cx, value)? {
-            return Err(signal(cx, "Invalid stipple attribute", value));
-        },
-        // A frame without a window system ignores fonts; the default for new
-        // frames keeps only the special values (xfaces.c:3627-3680).
-        FONT => {
-            if !global { return Ok(None); }
-            if !special { return Err(Fault::unsupported("internal-set-lisp-face-attribute :font for new frames")); }
-        }
-        // query-fontset validates every value but `reset'.
-        FONTSET => {
-            if !global { return Ok(None); }
-            if value != keys.reset { return Err(Fault::unsupported("internal-set-lisp-face-attribute :fontset for new frames")); }
+        FONTSET if value != keys.reset => {
+            return Err(Fault::unsupported("internal-set-lisp-face-attribute :fontset for new frames"));
         }
         INHERIT => {
             let mut tail = if cx.kind(value) == Kind::Symbol { Value::NIL } else { value };
@@ -549,9 +489,66 @@ pub(super) fn validate(cx: &mut Leaf<'_>, keys: &FaceKeys, face: Value, attr: Va
             }
             if tail != Value::NIL { return Err(signal(cx, "Invalid face inheritance", value)); }
         }
-        _ => unreachable!("every lface slot has an arm"),
+        FOREGROUND | DISTANT | BACKGROUND if value == Value::NIL => value = keys.unspecified,
+        _ if is_special(keys, value) => {}
+        _ => {
+            if index == BOX && value == Value::TRUE { value = Value::integer(1).unwrap(); }
+            check_attribute(cx, index, value, face == keys.default)?;
+        }
     }
     Ok(Some((index, value)))
+}
+
+/// Check an ordinary slot value after shorthand and special values are resolved.
+fn check_attribute(cx: &mut Leaf<'_>, index: usize, value: Value, default_face: bool) -> std::result::Result<(), Fault> {
+    use slot::{BACKGROUND, BOX, DISTANT, EXTEND, FAMILY, FOREGROUND, FOUNDRY, HEIGHT, INVERSE, OVERLINE, SLANT, STIPPLE, STRIKE, UNDERLINE, WEIGHT, WIDTH};
+    match index {
+        FAMILY | FOUNDRY | FOREGROUND | DISTANT | BACKGROUND => {
+            if !matches!(cx.kind(value), Kind::String | Kind::Bytes) { return Err(Fault::Wrong("stringp", value)); }
+            if !string_nonempty(cx, value) {
+                let message = match index {
+                    FAMILY => "Invalid face family",
+                    FOUNDRY => "Invalid face foundry",
+                    FOREGROUND => "Empty foreground color value",
+                    BACKGROUND => "Empty background color value",
+                    _ => "Empty distant-foreground color value",
+                };
+                return Err(signal(cx, message, value));
+            }
+        }
+        HEIGHT if default_face => {
+            if value.integer_value().is_none_or(|n| n <= 0) {
+                return Err(signal(cx, "Default face height not absolute and positive", value));
+            }
+        }
+        HEIGHT => if test_height(cx, value)?.is_none_or(|n| n <= 0) {
+            return Err(signal(cx, "Face height does not produce a positive integer", value));
+        },
+        WEIGHT => style_name(cx, value, super::font::WEIGHT, "Invalid face weight")?,
+        SLANT => style_name(cx, value, super::font::SLANT, "Invalid face slant")?,
+        WIDTH => style_name(cx, value, super::font::WIDTH, "Invalid face width")?,
+        UNDERLINE => if !valid_underline(cx, value) { return Err(signal(cx, "Invalid face underline", value)); },
+        OVERLINE | STRIKE => {
+            let bad = (cx.kind(value) == Kind::Symbol && value != Value::TRUE && value != Value::NIL)
+                || (matches!(cx.kind(value), Kind::String | Kind::Bytes) && !string_nonempty(cx, value));
+            if bad {
+                return Err(signal(cx, if index == OVERLINE { "Invalid face overline" } else { "Invalid face strike-through" }, value));
+            }
+        }
+        BOX => if !valid_box(cx, value) { return Err(signal(cx, "Invalid face box", value)); },
+        INVERSE | EXTEND => {
+            if cx.kind(value) != Kind::Symbol { return Err(Fault::Wrong("symbolp", value)); }
+            if value != Value::TRUE && value != Value::NIL {
+                return Err(signal(cx, if index == EXTEND { "Invalid extend face attribute value" }
+                    else { "Invalid inverse-video face attribute value" }, value));
+            }
+        }
+        STIPPLE => if value != Value::NIL && !bitmap_spec(cx, value)? {
+            return Err(signal(cx, "Invalid stipple attribute", value));
+        },
+        _ => unreachable!("every ordinary lface slot has an arm"),
+    }
+    Ok(())
 }
 
 /// The frame parameter a named face's attribute mirrors into, if any:
