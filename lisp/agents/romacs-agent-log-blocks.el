@@ -576,7 +576,10 @@ its call, in place of those shown before."
     ('started (romacs-agent-log--tool-started event))
     ((or 'completed 'failed)
      (let ((block (romacs-agent-log--block (plist-get event :id))))
-       (when (equal (plist-get event :id) romacs-agent-log--current) (setq romacs-agent-log--current nil))
+       (when romacs-agent-log--current
+         (remhash (plist-get event :id) romacs-agent-log--current)
+         (when (zerop (hash-table-count romacs-agent-log--current))
+           (setq romacs-agent-log--current nil)))
        (if (and block (not (romacs-agent-log-call-ended block)))
            (romacs-agent-log--tool-ended block event)
          (romacs-agent-log--tool-unseen event))))))
@@ -598,7 +601,9 @@ its call, in place of those shown before."
       ;; Its row in place: what an earlier call puts after it, at the
       ;; same place, goes before it.
       (set-marker-insertion-type start t)
-      (when (zerop depth) (setq romacs-agent-log--current id))
+      (when (and id (zerop depth))
+        (unless romacs-agent-log--current (setq romacs-agent-log--current (make-hash-table :test #'equal)))
+        (puthash id t romacs-agent-log--current))
       (unless romacs-agent-log--blocks (setq romacs-agent-log--blocks (make-hash-table :test #'equal)))
       (puthash id (romacs-agent-log-call--make :id id :name name :input input :depth depth
                                                :parent (and parent (romacs-agent-log-call-id parent))
