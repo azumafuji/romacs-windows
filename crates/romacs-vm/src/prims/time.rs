@@ -723,7 +723,7 @@ mod tests {
             i128::from(Value::MAX_FIXNUM) + 1,
             i128::from(i64::MAX) + 1,
         ] {
-            let time = cx.lisp_time(ticks).unwrap();
+            let time = cx.lisp_time(ticks).map_err(crate::forwarded::fault_text).unwrap();
             let (n, hz) = cx.pair(time).unwrap();
             assert_eq!(hz.integer_value(), Some(1_000_000_000));
             assert_eq!(n.integer_value().is_some(), Value::fixnum(ticks).is_some());
