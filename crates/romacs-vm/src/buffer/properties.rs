@@ -218,7 +218,7 @@ impl Vm {
         range: Range<ByteOffset>,
         faces: Vec<(Range<ByteOffset>, Value)>,
     ) {
-        use crate::store_val::{StoreVal, store_key};
+        use crate::store_val::store_key;
         use romacs_store::{PropSet, Typed};
         let bytes = range.start.0..range.end.0;
         match change {
@@ -228,18 +228,22 @@ impl Vm {
                 Object::String(s) | Object::RawString(s) => s.properties.reset(),
                 _ => unreachable!(),
             },
-            Change::Add(pairs) => {
+            Change::Add(ref pairs) | Change::Set(ref pairs) => {
                 let uninterned = pairs.iter().any(|&(k, _)| self.is_uninterned_key(k));
-                let mut one = [(romacs_store::Key(0), StoreVal::Nil, Typed::None)];
-                let mut many = Vec::new();
-                let slice: &[_] = if let [(k, v)] = &*pairs {
-                    one[0] = (store_key(*k), self.intern_store_val(*v), Typed::None);
-                    &one
-                } else {
-                    many.extend(pairs.iter().map(|&(k, v)| (store_key(k), self.intern_store_val(v), Typed::None)));
-                    &many
+                let mut encode = |&(k, v): &(Key, Value)| (store_key(k), self.intern_store_val(v), Typed::None);
+                let many;
+                let stored: &[_] = match &**pairs {
+                    [pair] => &[encode(pair)],
+                    pairs => {
+                        many = pairs.iter().map(encode).collect::<Vec<_>>();
+                        &many
+                    }
                 };
-                self.apply_prop_put(index, bytes, slice, uninterned);
+                if matches!(change, Change::Add(_)) {
+                    self.apply_prop_put(index, bytes, stored, uninterned);
+                } else {
+                    self.apply_prop_set(index, bytes, PropSet::from_pairs(stored), uninterned);
+                }
             }
             Change::Remove(keys) => self.apply_prop_remove(index, bytes, &keys),
             Change::Face { .. } => {
@@ -249,33 +253,36 @@ impl Vm {
                     self.apply_prop_put(index, r, &[(fk, f, Typed::None)], false);
                 }
             }
-            Change::Set(pairs) => {
-                let uninterned = pairs.iter().any(|&(k, _)| self.is_uninterned_key(k));
-                let store_pairs: Vec<_> = pairs.iter().map(|&(k, v)| (store_key(k), self.intern_store_val(v), Typed::None)).collect();
-                let set = PropSet::from_pairs(&store_pairs);
-                match self.objects.entry_mut(index) {
-                    Object::Buffer(b) => { b.prop_set(bytes, set, uninterned); }
-                    Object::ByteBuffer(b) => b.prop_set(bytes, set, uninterned),
-                    Object::String(s) | Object::RawString(s) => {
-                        let len = s.bytes().len();
-                        s.properties.set_props(len, bytes, set, uninterned);
-                    }
-                    _ => unreachable!(),
-                }
+        }
+    }
+
+    fn apply_prop_set(
+        &mut self,
+        index: usize,
+        bytes: Range<usize>,
+        set: romacs_store::PropSet<crate::store_val::StoreVal>,
+        uninterned: bool,
+    ) {
+        match self.objects.entry_mut(index) {
+            Object::Buffer(b) => { b.prop_set(bytes, set, uninterned); }
+            Object::ByteBuffer(b) => b.prop_set(bytes, set, uninterned),
+            Object::String(s) | Object::RawString(s) => {
+                let len = s.bytes().len();
+                s.properties.set_props(len, bytes, set, uninterned);
             }
+            _ => unreachable!(),
         }
     }
 
     fn apply_prop_remove(&mut self, index: usize, bytes: Range<usize>, keys: &[Key]) {
         use crate::store_val::store_key;
-        let mut one = [romacs_store::Key(0)];
-        let mut many = Vec::new();
-        let slice: &[_] = if let [k] = keys {
-            one[0] = store_key(*k);
-            &one
-        } else {
-            many.extend(keys.iter().map(|&k| store_key(k)));
-            &many
+        let many;
+        let slice: &[_] = match keys {
+            [key] => &[store_key(*key)],
+            keys => {
+                many = keys.iter().copied().map(store_key).collect::<Vec<_>>();
+                &many
+            }
         };
         match self.objects.entry_mut(index) {
             Object::Buffer(b) => { b.prop_remove(bytes, slice); }
