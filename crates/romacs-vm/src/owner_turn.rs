@@ -147,6 +147,16 @@ pub(super) struct ParkedTurn {
 }
 
 impl Vm {
+    /// Turn-local debug stops leave and return with the stack. The call
+    /// counter belongs to the VM and continues in the incoming stack.
+    fn install_turn_stack(&mut self, mut next: Mutator, rest: MutatorRest) -> (Mutator, MutatorRest) {
+        self.mutator.backtrace.hand_off_tokens(&mut next.backtrace);
+        let old = std::mem::replace(&mut self.mutator, next);
+        let old_rest = std::mem::replace(&mut self.mutator_rest, rest);
+        self.sync_call_flags();
+        (old, old_rest)
+    }
+
     /// The running turn's state taken out of the VM, a fresh pair in its
     /// place: mutator and rest, bindings, loader, macro, typing, keys and
     /// command context.
@@ -154,16 +164,14 @@ impl Vm {
         let mut next = Mutator::new();
         next.process_signals = false;
         next.current_stream = self.mutator.current_stream;
-        self.mutator.backtrace.hand_off_tokens(&mut next.backtrace);
         let nested = self.owner_turns.spare.pop().unwrap_or_default();
         let mut input = CommandKeys::default();
         self.store_stream(Store::Park(&mut input, self.owner_turns.owner.and(self.running_turn())));
+        let callbacks = self.parked_callbacks();
+        let queues = self.parked_queues();
+        let (mutator, rest) = self.install_turn_stack(next, nested);
         ParkedTurn {
-            callbacks: self.parked_callbacks(),
-            queues: self.parked_queues(),
-            mutator: std::mem::replace(&mut self.mutator, next),
-            rest: std::mem::replace(&mut self.mutator_rest, nested),
-            bindings, input,
+            callbacks, queues, mutator, rest, bindings, input,
             loader: self.loader.take_active(),
             macros: self.macro_record.take_active(),
             typing: self.typing.park_active(),
@@ -201,9 +209,7 @@ impl Vm {
     /// (`take_turn`).
     pub(super) fn put_turn(&mut self, id: romacs_core::TurnId, mut parked: ParkedTurn) {
         if parked.deferred_status { self.subprocesses.tick += 1; }
-        self.mutator.backtrace.hand_off_tokens(&mut parked.mutator.backtrace);
-        self.mutator = parked.mutator;
-        let rest = std::mem::replace(&mut self.mutator_rest, parked.rest);
+        let (_, rest) = self.install_turn_stack(parked.mutator, parked.rest);
         self.owner_turns.spare.push(rest);
         self.loader.restore_active(parked.loader);
         self.macro_record.restore_active(parked.macros);

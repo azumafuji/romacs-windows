@@ -47,8 +47,7 @@ fn leave_return(e: &mut Engine<'_>, mark: usize) {
     if mark < DERIVED as usize {
         e.vm.mutator.backtrace.leave(mark);
     } else if mark & EXIT_FLAG as usize != 0 {
-        // A flagged derived call returning with the hooks off (another
-        // owner's turn reset them): its flag leaves with it.
+        // Drop a flag still attached to the frame at unwind.
         leave_derived(e, mark);
     }
 }
@@ -303,7 +302,7 @@ pub(super) fn ret_slow(mut e: Eng<'_, '_>, pc: Pc<'_>) -> Value {
             }
             en.vm.profile_boundary();
         } else {
-            if en.vm.profiler.exit_flags && en.vm.mutator.backtrace.exit_flagged_from(mark) {
+            if en.vm.mutator.backtrace.exit_flagged_from(mark) {
                 return debug_on_exit(e, pc, mark);
             }
             en.vm.hooked_leave(mark);

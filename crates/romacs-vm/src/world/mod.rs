@@ -231,7 +231,7 @@ impl Vm {
                 }
             }
             self.mutator.backtrace.observe();
-            self.set_call_flag(crate::CALL_OBSERVING, true);
+            self.sync_call_flags();
         } else {
             self.end_startup();
         }
@@ -258,7 +258,7 @@ impl Vm {
 
     fn end_startup(&mut self) {
         let calls = self.mutator.backtrace.observed();
-        self.set_call_flag(crate::CALL_OBSERVING, false);
+        self.sync_call_flags();
         let tracking = self.tracking_mut();
         tracking.observing = false;
         let observed: Vec<usize> = tracking.cells.iter().filter(|(_, cell)| cell.root == Root::Observed).map(|(&slot, _)| slot).collect();

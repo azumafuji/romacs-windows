@@ -154,9 +154,12 @@ pub(super) struct Backtrace {
     observed: Option<(usize, Vec<usize>)>,
 }
 impl Backtrace {
-    /// Continue the VM's activation sequence in the next active turn.
-    pub(super) fn hand_off_tokens(&self, next: &mut Self) {
+    /// The VM's activation sequence and startup log follow the running turn.
+    /// Leave the parked stack at its actual count, even while observing.
+    pub(super) fn hand_off_tokens(&mut self, next: &mut Self) {
         next.next_token = self.next_token;
+        self.next_token = self.calls_entered();
+        next.observed = self.observed.take();
     }
 
     /// Whether `enter` can take a call without observing it or growing
@@ -287,7 +290,7 @@ impl Backtrace {
     /// Whether an activation from MARK up is flagged debug-on-exit. Tokens
     /// grow with the stack, so those are the tokens from MARK's.
     pub fn exit_flagged_from(&self, mark: usize) -> bool {
-        self.frames.get(mark).is_some_and(|frame| self.exit_flags.range(frame.token..).next().is_some())
+        self.has_exit_flags() && self.frames.get(mark).is_some_and(|frame| self.exit_flags.range(frame.token..).next().is_some())
     }
     /// Drop the flags of the activations from MARK up, which are leaving.
     pub fn drop_exit_flags_from(&mut self, mark: usize) {

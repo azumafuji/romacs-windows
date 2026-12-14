@@ -311,20 +311,14 @@ impl Vm {
         self.conses.live() + self.cells.live() + self.closures.live() + self.objects.live()
     }
 
-    /// Update one bit of `Vm::call_flags`, keeping the call fast-path summary in sync.
-    #[inline]
-    pub(crate) fn set_call_flag(&mut self, bit: u8, on: bool) {
-        if on { self.call_flags |= bit; } else { self.call_flags &= !bit; }
-    }
-
-    /// Recompute `Vm::call_flags` from `profiler` and `backtrace` after restoring
-    /// a snapshot whose `#[snapshot(at_rest)]` profiler was renewed idle.
+    /// Recompute the call fast path when a hook or the running stack changes,
+    /// including when a restored world starts with an idle profiler.
     pub(crate) fn sync_call_flags(&mut self) {
         self.call_flags = self.computed_call_flags();
     }
 
     pub(crate) fn computed_call_flags(&self) -> u8 {
-        (u8::from(self.profiler.active()) * CALL_PROFILER)
+        (u8::from(self.needs_call_hooks()) * CALL_PROFILER)
             | (u8::from(self.mutator.backtrace.observing()) * CALL_OBSERVING)
     }
 

@@ -107,8 +107,6 @@ struct Cpu {
 pub(crate) struct Profiler {
     /// `debug-on-next-call` is non-nil.
     pub next_call: bool,
-    /// Some activation is flagged debug-on-exit.
-    pub exit_flags: bool,
     /// The Lisp call just entered stops for `debug-on-next-call`: its
     /// first poll calls the debugger (`threaded::debug_on_call`).
     pub debug_call: bool,
@@ -137,10 +135,6 @@ impl Profiler {
             }
         }
     }
-    /// Any profiler or debugger hook requires sampling at call boundaries.
-    pub(super) fn active(&self) -> bool {
-        self.cpu.is_some() || self.memory.is_some() || self.next_call || self.exit_flags
-    }
 }
 
 fn saturated_add(a: i64, b: i64) -> i64 {
@@ -154,6 +148,13 @@ enum Which {
 }
 
 impl Vm {
+    /// Profiling and next-call stops apply across turns. Exit stops belong
+    /// to the current stack, in either a native activation or a Lisp frame.
+    pub(super) fn needs_call_hooks(&self) -> bool {
+        self.profiler.cpu.is_some() || self.profiler.memory.is_some() || self.profiler.next_call
+            || self.mutator_rest.flagged_frames != 0 || self.mutator.backtrace.has_exit_flags()
+    }
+
     /// Profiling and debugger hooks share a bit independent of startup observation.
     #[inline]
     pub(super) fn call_hooks_active(&self) -> bool {
@@ -175,13 +176,10 @@ impl Vm {
     #[inline(never)]
     pub(super) fn hooked_leave(&mut self, mark: usize) {
         self.profile_boundary();
-        if self.profiler.exit_flags {
+        if self.mutator.backtrace.has_exit_flags() {
             self.mutator.backtrace.drop_exit_flags_from(mark);
-            self.debug_hooks_changed();
+            self.sync_call_flags();
         }
-    }
-    fn update_profiler_active(&mut self) {
-        self.set_call_flag(CALL_PROFILER, self.profiler.active());
     }
     /// Rearm the call hooks after `debug-on-next-call` or a debug-on-exit
     /// flag changed. Arming the next call bumps the world version: no
@@ -192,8 +190,7 @@ impl Vm {
             self.world_version = self.world_version.saturating_add(1);
         }
         self.profiler.next_call = next_call;
-        self.profiler.exit_flags = self.mutator.backtrace.has_exit_flags() || self.mutator_rest.flagged_frames != 0;
-        self.update_profiler_active();
+        self.sync_call_flags();
     }
     /// Charge what the meters took since the last boundary to the stack.
     #[cold]
@@ -276,13 +273,13 @@ impl Vm {
             self.profiler.cpu_log = Some(self.profiler_log());
         }
         self.profiler.cpu = Some(Cpu { interval, ticks, _sampler: sampler });
-        self.update_profiler_active();
+        self.sync_call_flags();
         Ok(())
     }
     /// `Fprofiler_cpu_stop`: whether it was running. The log stays.
     pub(super) fn profiler_cpu_stop(&mut self) -> bool {
         let was = self.profiler.cpu.take().is_some();
-        self.update_profiler_active();
+        self.sync_call_flags();
         was
     }
     pub(super) fn profiler_cpu_running(&self) -> bool {
@@ -309,13 +306,13 @@ impl Vm {
             self.profiler.memory_log = Some(self.profiler_log());
         }
         self.profiler.memory = Some(self.heap_mark());
-        self.update_profiler_active();
+        self.sync_call_flags();
         Ok(())
     }
     /// `Fprofiler_memory_stop`: whether it was running. The log stays.
     pub(super) fn profiler_memory_stop(&mut self) -> bool {
         let was = self.profiler.memory.take().is_some();
-        self.update_profiler_active();
+        self.sync_call_flags();
         was
     }
     pub(super) fn profiler_memory_running(&self) -> bool {
