@@ -610,13 +610,28 @@ fn from_pixel_lut_matches_direct_srgb_conversion_bit_exactly() {
 }
 
 #[test]
+fn normalized_channels_quantize_to_the_nearest_byte() {
+    for v in u8::MIN..=u8::MAX {
+        assert_eq!(Color::channel(f32::from(v) / 255.0), v);
+    }
+    for low in u8::MIN..u8::MAX {
+        let middle = (f32::from(low) + 0.5) / 255.0;
+        assert_eq!(Color::channel(middle.next_down()), low);
+        assert_eq!(Color::channel(middle), low + 1);
+    }
+    assert_eq!(Color::channel(-0.2), 0);
+    assert_eq!(Color::channel(f32::NAN), 0);
+    assert_eq!(Color::channel(f32::NEG_INFINITY), 0);
+    assert_eq!(Color::channel(f32::INFINITY), 255);
+}
+
+#[test]
 fn linear_component_to_srgb_u8_matches_the_arithmetic_form() {
     // The boundary search must agree with round(255 * linear_to_srgb(c))
     // across the domain, including out-of-range and non-finite inputs.
     let arithmetic = |c: f32| -> u8 {
         let srgb = Color::rgb(c, c, c).linear_to_srgb();
-        let rounded = (srgb.r.clamp(0.0, 1.0) * 255.0).round();
-        u8::try_from(crate::px::extent(rounded)).unwrap()
+        Color::channel(srgb.r)
     };
     // At a quantization midpoint (255 * linear_to_srgb(c) within float noise
     // of x.5) the two forms may legitimately disagree by 1: powf's forward

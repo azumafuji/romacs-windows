@@ -345,6 +345,18 @@ impl Color {
         }
     }
 
+    /// Quantize a normalized component or mask to the nearest byte, without a
+    /// color-space conversion. Half steps round up. NaN gives zero.
+    #[must_use]
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "clamping and rounding give a byte or NaN, which casts to zero"
+    )]
+    pub fn channel(c: f32) -> u8 {
+        (c.clamp(0.0, 1.0) * 255.0).round() as u8
+    }
+
     /// Quantize a linear component directly to its 8-bit sRGB value:
     /// equivalent to `(linear_component_to_srgb(c).clamp(0.0, 1.0) * 255.0)
     /// .round() as u8` but via a binary search over precomputed linear-space
