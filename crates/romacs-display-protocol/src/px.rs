@@ -88,6 +88,17 @@ pub fn truncate(value: f32) -> i64 {
     value as i64
 }
 
+/// Truncate a signed pixel position toward zero, retaining the precision of
+/// the input until conversion. Saturate at the bounds of `i32`. NaN gives zero.
+#[must_use]
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "pixel positions truncate and saturate at the signed coordinate limits"
+)]
+pub fn position(v: impl Into<f64>) -> i32 {
+    v.into() as i32
+}
+
 /// Round to the nearest pixel, breaking ties away from zero.
 /// Saturate at the bounds of `i32` and map NaN to zero.
 #[must_use]
@@ -113,7 +124,18 @@ pub fn cells(v: f32) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use super::{cells, extent, extent64, truncate, whole};
+    use super::{cells, extent, extent64, position, truncate, whole};
+
+    #[test]
+    fn pixel_positions_truncate_without_losing_double_precision() {
+        assert_eq!(position(3.75_f32), 3);
+        assert_eq!(position(-3.75_f32), -3);
+        assert_eq!(position(16_777_217.75_f64), 16_777_217);
+        assert_eq!(position(-16_777_217.75_f64), -16_777_217);
+        assert_eq!(position(f64::INFINITY), i32::MAX);
+        assert_eq!(position(f64::NEG_INFINITY), i32::MIN);
+        assert_eq!(position(f64::NAN), 0);
+    }
 
     #[test]
     fn signed_measurements_truncate_toward_zero_and_saturate() {
