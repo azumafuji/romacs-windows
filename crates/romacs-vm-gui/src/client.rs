@@ -10,6 +10,7 @@
 //! are the server's launch options, used only when it starts one.
 use romacs_display_runtime::render_thread::DisplaySelection;
 use serde_json::{Value as Json, json};
+use std::fmt::Write as _;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
@@ -61,11 +62,11 @@ fn position(arg: &str) -> Option<(u64, u64)> {
 
 fn parse(argv: &[String], cwd: &Path) -> Result<Request, String> {
     let mut request = Request { name: "romacs".into(), wait: true, start: true, ..Default::default() };
-    let mut args = argv.iter();
+    let mut remaining = argv.iter();
     let mut at = None;
     let mut files_only = false;
-    while let Some(arg) = args.next() {
-        let mut value = || args.next().cloned().ok_or_else(|| format!("{arg} needs a value\n{USAGE}"));
+    while let Some(arg) = remaining.next() {
+        let mut value = || remaining.next().cloned().ok_or_else(|| format!("{arg} needs a value\n{USAGE}"));
         match arg.as_str() {
             _ if files_only => request.files.push((cwd.join(arg), at.take())),
             "--" => files_only = true,
@@ -95,10 +96,14 @@ fn parse(argv: &[String], cwd: &Path) -> Result<Request, String> {
 
 /// `$XDG_RUNTIME_DIR`, else a private directory GNU's server.el would use.
 fn runtime_dir() -> PathBuf {
-    std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_else(|| {
+    std::env::var_os("XDG_RUNTIME_DIR").map_or_else(|| {
         let uid = std::os::unix::fs::MetadataExt::uid(&std::fs::metadata("/proc/self").expect("/proc/self"));
         PathBuf::from(format!("/tmp/romacs{uid}"))
-    })
+    }, PathBuf::from)
+}
+
+fn state_home(home: &Path) -> PathBuf {
+    std::env::var_os("XDG_STATE_HOME").map_or_else(|| home.join(".local/state"), PathBuf::from)
 }
 
 pub fn socket_path(name: &str) -> PathBuf {
@@ -171,8 +176,7 @@ fn start(request: &Request) -> Result<(), String> {
         Ok(output) => eprintln!("romacs: systemd-run: {}", String::from_utf8_lossy(&output.stderr).trim()),
         Err(error) => eprintln!("romacs: systemd-run: {error}"),
     }
-    let state = std::env::var_os("XDG_STATE_HOME").map(PathBuf::from)
-        .unwrap_or_else(|| Path::new(&home).join(".local/state")).join("romacs");
+    let state = state_home(Path::new(&home)).join("romacs");
     std::fs::create_dir_all(&state).map_err(|e| format!("{}: {e}", state.display()))?;
     let log = std::fs::File::create(state.join(format!("server-{}.log", request.name))).map_err(|e| e.to_string())?;
     let mut detached = romacs_vm::host::child("setsid");
@@ -197,11 +201,11 @@ pub fn exited(argv: &[String]) -> i32 {
     };
     let var = |key: &str| std::env::var(key).unwrap_or_default();
     let (result, code, status) = (var("SERVICE_RESULT"), var("EXIT_CODE"), var("EXIT_STATUS"));
-    let state = std::env::var_os("XDG_STATE_HOME").map(PathBuf::from)
-        .unwrap_or_else(|| Path::new(&std::env::var_os("HOME").unwrap_or_else(|| "/".into())).join(".local/state"));
+    let home = std::env::var_os("HOME").unwrap_or_else(|| "/".into());
+    let state = state_home(Path::new(&home));
     let session = record_end(&state, name, &var("INVOCATION_ID"), &result, &code, &status, now());
     if let Some((title, mut body)) = crash_notice(name, &result, &code, &status) {
-        if let Some(directory) = &session { body.push_str(&format!("\nSession: {}", directory.display())); }
+        if let Some(directory) = &session { let _ = write!(body, "\nSession: {}", directory.display()); }
         eprintln!("romacs: {title}; {body}");
         let _ = romacs_vm::host::child("notify-send").env_remove("LD_LIBRARY_PATH")
             .args(["-u", "critical", "-a", "Romacs", &title, &body]).status();
@@ -294,8 +298,11 @@ fn connect(request: &Request) -> Result<(UnixStream, bool), String> {
 
 /// Send one JSON-RPC request and read its reply's result or error.
 fn call(stream: &mut UnixStream, reader: &mut impl BufRead, id: u64, method: &str, params: Json) -> Result<Json, String> {
-    let line = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}).to_string();
-    stream.write_all(format!("{line}\n").as_bytes()).map_err(|e| format!("send: {e}"))?;
+    let mut request = json!({"jsonrpc": "2.0", "id": id, "method": method});
+    request["params"] = params;
+    let mut line = request.to_string();
+    line.push('\n');
+    stream.write_all(line.as_bytes()).map_err(|e| format!("send: {e}"))?;
     let mut reply = String::new();
     loop {
         reply.clear();
