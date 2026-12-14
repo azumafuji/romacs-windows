@@ -54,8 +54,8 @@ impl Leaf<'_> {
     }
 
     fn matching_rows(&mut self, rows: Value, query: Value, cells: Value, start: usize, count: usize) -> R<Vec<Value>> {
-        let smart = self.intern("smart");
-        let (mut query, mut fold) = self.fzf_query(query, smart)?;
+        let case_mode = self.intern("smart");
+        let (mut query, mut fold) = self.fzf_query(query, case_mode)?;
         // Exact mode: a bare word is exact and a quoted one fuzzy.
         for term in query.sets.iter_mut().flatten().filter(|term| !term.inverse) {
             term.kind = match term.kind { Kind::Fuzzy => Kind::Exact, Kind::Exact => Kind::Fuzzy, kind => kind };
@@ -69,12 +69,11 @@ impl Leaf<'_> {
         for (n, row) in rows.into_iter().enumerate() {
             if n % ROWS_A_POLL == 0 { self.native_poll()?; }
             let answer = match &words { Some(words) => self.words_in_row(words, row, &cells)?, None => None };
-            let matched = match answer {
-                Some(matched) => matched,
-                None => {
-                    self.row_line(&mut corpus, &mut fold, row, &cells)?;
-                    crate::fzf::match_item(&mut scratch, &query, corpus.item(0), false).is_some()
-                }
+            let matched = if let Some(matched) = answer {
+                matched
+            } else {
+                self.row_line(&mut corpus, &mut fold, row, &cells)?;
+                crate::fzf::match_item(&mut scratch, &query, corpus.item(0), false).is_some()
             };
             if matched {
                 kept.push(row);

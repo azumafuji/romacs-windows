@@ -77,7 +77,7 @@ fn ranked(cx: &mut Leaf<'_>, names: &[Value], query: Value, case: Value, paralle
     -> std::result::Result<Vec<usize>, Fault> {
     let generation = Generation::current();
     let parallel = match parallel.integer_value() {
-        Some(n) => Some(n.max(1) as usize),
+        Some(n) => Some(usize::try_from(n.max(1)).unwrap_or(usize::MAX)),
         None if parallel == Value::NIL => None,
         None => return Err(Fault::Wrong("integerp", parallel)),
     };
