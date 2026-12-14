@@ -1,7 +1,7 @@
 //! VM construction, built-in primitive registration, and startup special declarations.
 use crate::{
     CALL_OBSERVING, CALL_PROFILER, GcAccounting, HashSet, LocalZone, PRIMITIVES,
-    Primitive, RECENT_KEYS, Result, TreesitRedisplay, Value, Vm, buffer_order, cell_pairs,
+    Primitive, Result, TreesitRedisplay, Value, Vm, buffer_order, cell_pairs,
     change_hold, char_table, charset, command_loop, command_set, display, environment, file_watch,
     forwarded, frozen, functions, gc_image, gc_mark, handle, isolate, known, loader, macro_record,
     mutator, names, prim, process_jobs, profiler, properties, random, regexp, request_code, slots,
@@ -71,7 +71,6 @@ impl Vm {
             doc_file: None,
             terminal_bindings: crate::terminal::binding::TerminalRegistry::default(),
             buffer_order: buffer_order::BufferOrder::default(),
-            window_change_seen: Vec::new(),
             macro_record: macro_record::MacroRecord::default(),
             regions: frozen::Regions::default(),
             isolates: isolate::Isolates::default(),
@@ -108,8 +107,7 @@ impl Vm {
             map_cursors: Default::default(),
             local_zone: LocalZone::Process,
             zone_cache: None,
-            recent_keys: std::collections::VecDeque::new(),
-            lossage_limit: RECENT_KEYS,
+            recent_keys: Default::default(),
             conses: Default::default(),
             objects: Default::default(),
             referrers: None,

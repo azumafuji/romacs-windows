@@ -30,7 +30,7 @@ mod vm_init;
 pub use repr::{Form, GeneratedName, Result};
 pub(crate) use repr::{
     CALL_OBSERVING, CALL_PROFILER, GcAccounting, Imm, Let, LocalZone, Localness, NameMap, NameSet,
-    NameState, RECENT_KEYS, RecentKey, SpecialKind, TreesitRedisplay, Value, VariableRedirect,
+    NameState, SpecialKind, TreesitRedisplay, Value, VariableRedirect,
 };
 #[cfg(test)]
 pub(crate) use repr::TestStats;
@@ -441,11 +441,6 @@ pub struct Vm {
     // roots them itself (buffer_order.rs).
     // GC_CLASS(Root)
     buffer_order: buffer_order::BufferOrder,
-    /// The numbers of the signature the last window change functions run
-    /// saw (host_input.rs `window_change_signature'); its objects are in a
-    /// slot, which the collector updates.
-    // GC_CLASS(Free)
-    window_change_seen: Vec<u64>,
     /// The macro cells the open compiles expanded through, by scope
     /// (`macro_record`).
     // GC_CLASS(Free)
@@ -580,13 +575,8 @@ pub struct Vm {
     #[snapshot(at_rest)]
     // GC_CLASS(Free)
     zone_cache: Option<ZoneCache>,
-    /// keyboard.c recent_keys: the last input events and the commands they
-    /// ran, as names (the heap may compact under the command loop).
     // GC_CLASS(Free)
-    recent_keys: std::collections::VecDeque<RecentKey>,
-    /// keyboard.c lossage_limit: how many RECENT_KEYS entries are kept.
-    // GC_CLASS(Free)
-    lossage_limit: usize,
+    recent_keys: command::RecentKeys,
     // GC_CLASS(Barrier)
     conses: table::Table<(Value, Value)>,
     // GC_CLASS(Barrier)
