@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
-"""tools/lib/smells.py: what counts as each smell and what declares one, the
-lint census's dedup and attribution, the layout rules, and the ratchet that
-holds a tree's totals to its merge-base's."""
+"""tools/lib/smells.py: warning checks, dedup and attribution, layout rules
+and source counts held to the merge-base."""
 import contextlib
 import io
 import json
@@ -79,7 +78,6 @@ def span(file='src/lib.rs', line=1, called_from=None):
 
 
 FINISHED = json.dumps({'reason': 'build-finished', 'success': True})
-PEDANTIC = {'clippy::doc_markdown', 'clippy::float_cmp'}
 
 
 class VmReplacementTest(unittest.TestCase):
@@ -158,10 +156,16 @@ class LintCensusTest(unittest.TestCase):
                                      message(self.a, 'clippy::doc_markdown'),     # a second target
                                      message(self.a, 'clippy::doc_markdown', span(line=2)),
                                      message(self.b, 'dead_code'),
-                                     message(self.b, None),                       # "N warnings emitted"
+                                     message(self.b, None, text='1 warning emitted'),
                                      message(self.b, 'dead_code', level='note'),
                                      'Compiling pkg-b'),
                          {'pkg-a': Counter({'clippy::doc_markdown': 2}), 'pkg-b': Counter({'dead_code': 1})})
+
+    def test_a_warning_without_a_lint_code_counts_but_its_summary_does_not(self):
+        text = 'unknown and unstable feature specified for `-Ctarget-feature`: `nonesuch`'
+        warning = message(self.a, None, text=text)
+        self.assertEqual(self.census(warning, warning, message(self.a, None, text='2 warnings emitted')),
+                         {'pkg-a': Counter({f'compiler warning: {text}': 1})})
 
     def test_an_upstream_package_under_vendor_counts_nothing(self):
         vendored = Path(self.root) / 'crates/vendor/up'
@@ -210,13 +214,13 @@ class GeneratedTest(unittest.TestCase):
             self.assertFalse(smells.says_generated(root, 'vanished.json.pending'))
 
 
-def now(allows=2, todos=1, long_files=1, long_file_sizes=None, lint=3, root=('crates', 'tools'), outside=(), legacy=5,
+def now(allows=2, todos=1, long_files=1, long_file_sizes=None, root=('crates', 'tools'), outside=(), legacy=5,
         strays=2, generated=('fixture.txt',), sites=4, undocumented=1, declared=0, crate='a', replacements=0,
         functions=()):
     """A measure of a tree, its smells in CRATE."""
     return {'crates': {crate: Counter(allows=allows, todos=todos, long_files=long_files)},
             'unsafe': {crate: Counter(sites=sites, undocumented=undocumented, declared=declared)},
-            'lints': Counter({'clippy::doc_markdown': lint}) if lint else Counter(),
+            'lints': Counter(),
             'layout': {'root': list(root), 'members_outside_crates': list(outside), 'legacy_primitives': legacy,
                        'primitives_outside_prims': strays, 'generated': list(generated),
                        'vm_replacements': replacements},
@@ -227,20 +231,20 @@ def now(allows=2, todos=1, long_files=1, long_file_sizes=None, lint=3, root=('cr
 
 
 def rises(base, tree):
-    return smells.rises(smells.summary(base), smells.summary(tree), PEDANTIC)
+    return smells.rises(smells.summary(base), smells.summary(tree))
 
 
 class RatchetTest(unittest.TestCase):
     """rises(the merge-base's summary, the tree's)."""
 
-    def test_the_summary_is_the_workspaces_totals(self):
+    def test_the_summary_contains_only_source_counts(self):
         tree = now(declared=1)
         tree['crates']['b'] = Counter(allows=1)
         tree['unsafe']['b'] = Counter(sites=2, undocumented=0, declared=1)
+        tree['lints']['clippy::doc_markdown'] = 3
         self.assertEqual(smells.summary(tree), {
             'totals': {'allows': 3, 'todos': 1, 'unsafe_sites': 4, 'unsafe_undocumented': 1,
-                       'legacy_primitives': 5, 'primitives_outside_prims': 2, 'vm_replacements': 0,
-                       'lint clippy::doc_markdown': 3},
+                       'legacy_primitives': 5, 'primitives_outside_prims': 2, 'vm_replacements': 0},
             'generated': ['fixture.txt'], 'long_files': {}, 'long_functions': {}, 'lisp_keys': [],
             'rust': {'long': {}, 'keys': [], 'floors': {'unwraps': 0, 'unsafe_undocumented': 0}}})
 
@@ -248,15 +252,13 @@ class RatchetTest(unittest.TestCase):
         self.assertEqual(rises(now(), now()), [])
 
     def test_a_drop_needs_no_record(self):
-        self.assertEqual(rises(now(), now(allows=0, lint=0, legacy=1, sites=1, undocumented=0, generated=())), [])
+        self.assertEqual(rises(now(), now(allows=0, legacy=1, sites=1, undocumented=0, generated=())), [])
 
     def test_a_rise_fails_and_says_how_to_declare_it(self):
-        self.assertEqual(rises(now(), now(allows=3, lint=5, legacy=6, sites=5, undocumented=2)), [
+        self.assertEqual(rises(now(), now(allows=3, legacy=6, sites=5, undocumented=2)), [
             'allows: 3, above the 2 of its merge-base; remove 1, or declare it as `#[expect(LINT, reason = "...")]`',
             'legacy_primitives: 6, above the 5 of its merge-base; remove 1, or declare it with `defsubr!` in '
             'crates/romacs-vm/src/prims/',
-            'lint clippy::doc_markdown: 5, above the 3 of its merge-base; remove 2, or declare it as '
-            '`#[expect(clippy::doc_markdown, reason = "...")]` on the item',
             'unsafe_sites: 5, above the 4 of its merge-base; remove 1, or declare it with `UNSAFE(reason)` beside '
             'its SAFETY: comment',
             'unsafe_undocumented: 2, above the 1 of its merge-base; remove 1, or put a `// SAFETY:` comment on the '
@@ -269,20 +271,6 @@ class RatchetTest(unittest.TestCase):
 
     def test_a_declared_unsafe_site_is_not_counted(self):
         self.assertEqual(rises(now(), now(sites=5, declared=1)), [])
-
-    def test_a_new_lint_is_a_rise_from_zero(self):
-        tree = now()
-        tree['lints'] = Counter({'clippy::float_cmp': 1})
-        (problem,) = rises(now(), tree)
-        self.assertTrue(problem.startswith('lint clippy::float_cmp: 1, above the 0 of its merge-base'))
-
-    def test_a_drop_in_default_warnings_still_requires_zero(self):
-        base, tree = now(), now()
-        base['lints']['dead_code'] = 2
-        tree['lints']['dead_code'] = 1
-        self.assertEqual([problem.split(';')[0] for problem in rises(base, tree)],
-                         ['lint dead_code: 1, none allowed (2 at the merge-base)'])
-        self.assertEqual(rises(base, now()), [])
 
     def test_moving_a_smell_between_crates_is_no_rise(self):
         self.assertEqual(rises(now(), now(crate='b')), [])
@@ -397,7 +385,7 @@ class RulesTest(unittest.TestCase):
 
     def test_the_tree_keeps_its_rules(self):
         lay = smells.layout(ROOT, {})
-        self.assertEqual(smells.rules(ROOT, {'layout': lay}), [])
+        self.assertEqual(smells.rules(ROOT, {'layout': lay, 'lints': {}}), [])
 
 
 class ClippyTreeTest(unittest.TestCase):
@@ -478,10 +466,17 @@ class ClippyTreeTest(unittest.TestCase):
                                                  '-W', 'clippy::pedantic', '--cap-lints', 'warn'))
         self.assertEqual(run.call_args.kwargs['env']['CARGO_TARGET_DIR'], str(tree))
 
+    def test_a_failed_command_never_supplies_counts(self):
+        done = subprocess.CompletedProcess([], 101, stdout=FINISHED)
+        with mock.patch.dict(os.environ, {'ROMACS_CLIPPY_TARGET_DIR': ''}), \
+                mock.patch.object(smells.subprocess, 'run', return_value=done), \
+                self.assertRaisesRegex(ValueError, 'failed with 101'):
+            smells.run_clippy(self.home)
+
 
 class BaseCountsTest(unittest.TestCase):
     """The merge-base is found by git, measured in the kept checkout, and kept.
-    A tree's lint count here is the number in its file `n`."""
+    A tree's TODO count here is the number in its file `n`."""
 
     def setUp(self):
         self.repo = tempfile.mkdtemp()
@@ -489,8 +484,8 @@ class BaseCountsTest(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.repo)
         self.addCleanup(shutil.rmtree, self.cache)
         self.measured = []
-        for name, value in (('measure', self.measure), ('counting', lambda root: (self.how, PEDANTIC)),
-                            ('cache_dir', lambda: Path(self.cache))):
+        for name, value in (('measure_sources', self.measure), ('counting', lambda: self.how),
+                            ('run_clippy', lambda root: [FINISHED]), ('cache_dir', lambda: Path(self.cache))):
             patch = mock.patch.object(smells, name, value)
             patch.start()
             self.addCleanup(patch.stop)
@@ -510,9 +505,9 @@ class BaseCountsTest(unittest.TestCase):
         self.git('add', '-A')
         self.git('commit', '-q', '-m', f'{name} {n}')
 
-    def measure(self, root, clippy_json=None):
+    def measure(self, root):
         self.measured.append(str(root))
-        return now(lint=int((Path(root) / 'n').read_text()))
+        return now(todos=int((Path(root) / 'n').read_text()))
 
     def check(self, base='trunk'):
         tree = smells.summary(self.measure(self.repo))
@@ -520,11 +515,11 @@ class BaseCountsTest(unittest.TestCase):
         return smells.held_to_base(self.repo, base, tree)
 
     def rise(self, have, had):
-        return (f'lint clippy::doc_markdown: {have}, above the {had} of its merge-base; remove {have - had}, '
-                'or declare it as `#[expect(clippy::doc_markdown, reason = "...")]` on the item')
+        return (f'todos: {have}, above the {had} of its merge-base; remove {have - had}, '
+                'or name its tracker issue: `TODO(#N)`')
 
     def test_the_branch_is_held_to_its_fork_not_to_the_trunk_since(self):
-        self.commit(5, name='other')                      # the branch: unchanged in the lint
+        self.commit(5, name='other')                      # the branch: unchanged TODO count
         self.git('checkout', '-q', 'trunk')
         self.commit(3)                                    # the trunk drops
         self.git('checkout', '-q', 'branch')
@@ -566,10 +561,6 @@ class BaseCountsTest(unittest.TestCase):
         self.commit(4)
         self.assertEqual(len(self.check()), 1)
 
-    def test_supplied_diagnostics_are_not_kept_as_a_trees_counts(self):
-        smells.held_to_base(self.repo, 'trunk', smells.summary(now()), keep_own=False)
-        self.assertEqual(self.measured, [str(Path(self.cache) / 'base')])
-
     def test_counts_are_kept_per_way_of_counting(self):
         self.commit(5, name='other')
         self.check()
@@ -605,26 +596,24 @@ class TwoLanesTest(unittest.TestCase):
     the merge passes; an undeclared one fails. Measured for real, Clippy aside."""
 
     LIB = 'pub fn a() {}\n'
-    LEVELS = 'clippy::doc-markdown allow\nclippy::float-cmp allow\nclippy::single-range-in-vec-init warn\n'
-    GROUP = '    clippy::pedantic   clippy::doc-markdown, clippy::float-cmp\n'
-
-    def metadata(self, command, *, cwd, text=False):
-        self.assertEqual(Path(cwd), self.repo)
-        if text:
-            self.assertEqual(command, ['clippy-driver', '-W', 'help'])
-            return self.LEVELS + self.GROUP
-        self.assertIn(command, (['cargo', 'clippy', '-V'], ['clippy-driver', '-V']))
-        return b'clippy 1'
 
     def setUp(self):
         self.repo = Path(tempfile.mkdtemp())
         self.cache = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.repo)
         self.addCleanup(shutil.rmtree, self.cache)
-        finished = [json.dumps({'reason': 'build-finished', 'success': True})]
-        for patch in (mock.patch.dict(os.environ, {'ROMACS_SMELLS_CACHE': self.cache}),
-                      mock.patch.object(smells, 'run_clippy', lambda root: finished),
-                      mock.patch.object(subprocess, 'check_output', side_effect=self.metadata)):
+        self.manifest = str(self.repo / 'crates/romacs-vm/Cargo.toml')
+        self.supplied = Path(self.cache) / 'clippy.jsonl'
+        self.clippy = mock.Mock(return_value=[FINISHED])
+        run = subprocess.run
+
+        def git_only(command, **kwargs):
+            self.assertEqual(command[0], 'git', command)
+            return run(command, **kwargs)
+
+        for patch in (mock.patch.dict(os.environ, {'ROMACS_SMELLS_CACHE': self.cache, 'ROMACS_BASE': 'trunk'}),
+                      mock.patch.object(smells, 'run_clippy', self.clippy),
+                      mock.patch.object(subprocess, 'run', git_only)):
             patch.start()
             self.addCleanup(patch.stop)
         self.write('Cargo.toml', '[workspace]\nmembers = ["crates/romacs-vm"]\n')
@@ -642,51 +631,97 @@ class TwoLanesTest(unittest.TestCase):
     def git(self, *args):
         return subprocess.run(['git', '-c', 'user.name=t', '-c', 'user.email=t@example.org', '-c',
                                'commit.gpgsign=false', *args], cwd=self.repo, stdout=subprocess.PIPE,
-                              stderr=subprocess.STDOUT, text=True)
+                              stderr=subprocess.STDOUT, text=True, check=True)
 
     def commit(self, message):
         self.git('add', '-A')
         self.git('commit', '-q', '-m', message)
 
-    def check(self, *flags):
-        """(check's status, its problems)."""
-        args = ['smells.py', 'check', '--root', str(self.repo), '--base', 'trunk', *flags]
+    def invoke(self, command, *flags):
+        args = ['smells.py', command, '--root', str(self.repo), *flags]
         with mock.patch.object(sys, 'argv', args), \
+                contextlib.redirect_stdout(io.StringIO()) as out, \
                 contextlib.redirect_stderr(io.StringIO()) as said:
             status = smells.main()
-        return status, [line for line in said.getvalue().splitlines() if 'measuring the merge-base' not in line]
+        problems = [line for line in said.getvalue().splitlines() if 'measuring the merge-base' not in line]
+        return status, out.getvalue(), problems
 
-    def test_only_pedantic_warnings_can_survive_at_the_merge_base(self):
-        manifest = str(self.repo / 'crates/romacs-vm/Cargo.toml')
-        strict = ['clippy::new_lint', 'clippy::single_range_in_vec_init', 'dead_code']
-        warnings = [message(manifest, code) for code in [*strict, 'clippy::doc_markdown']]
-        lines = [*warnings, *warnings, FINISHED]
-        supplied = Path(self.cache) / 'clippy.json'
-        supplied.write_text('\n'.join(lines))
-        with mock.patch.object(smells, 'run_clippy', return_value=lines) as run:
-            for flags in ([], ['--clippy-json', str(supplied)]):
-                with self.subTest(flags=flags):
-                    status, problems = self.check(*flags)
-                    self.assertEqual(status, 1, problems)
-                    self.assertEqual([problem.split(';')[0] for problem in problems], [
-                        f'smells: lint {code}: 1, none allowed (1 at the merge-base)' for code in strict])
-            run.assert_called_once_with(str(self.repo))
+    def check(self, *flags):
+        status, out, problems = self.invoke('check', *flags)
+        self.assertEqual(out, '')
+        return status, problems
 
-    def test_check_refuses_an_absent_or_mismatched_driver(self):
-        for driver, why in ((FileNotFoundError('missing clippy-driver'), 'missing clippy-driver'),
-                            (b'clippy 2', 'same version')):
-            with self.subTest(driver=driver), mock.patch.object(subprocess, 'check_output',
-                                                                side_effect=[b'clippy 1', driver]):
+    def test_unchanged_or_reduced_pedantic_and_default_warnings_still_fail(self):
+        codes = ('clippy::doc_markdown', 'dead_code')
+
+        def diagnostics(count):
+            return [message(self.manifest, code, span(line=n))
+                    for code in codes for n in range(1, count + 1)] + [FINISHED]
+
+        self.supplied.write_text('\n'.join(diagnostics(2)))
+        self.assertEqual(self.check('--clippy-json', str(self.supplied))[0], 1)
+        self.clippy.assert_not_called()
+        path = smells.kept(smells.git(self.repo, 'rev-parse', 'HEAD^{tree}'), smells.counting())
+        cached = json.loads(path.read_text())
+        for code in codes:
+            self.assertNotIn(f'lint {code}', cached['totals'])
+            cached['totals'][f'lint {code}'] = 2  # stale counts cannot forgive a warning
+        smells.keep(path, cached)
+        self.git('checkout', '-q', '-b', 'branch')
+        self.write('crates/romacs-vm/src/extra.rs', self.LIB)
+        self.commit('unrelated work')
+        for count in (2, 1, 0):
+            with self.subTest(count=count):
+                self.clippy.return_value = diagnostics(count)
                 status, problems = self.check()
-                self.assertEqual(status, 1)
-                self.assertIn(why, problems[0])
+                self.assertEqual(status, 1 if count else 0, problems)
+                self.assertEqual(problems, [
+                    f'smells: lint {code}: {count}, none allowed; fix: remove {count}, or '
+                    f'declare it as `#[expect({code}, reason = "...")]` on the item' for code in codes] if count else [])
 
-    def test_pedantic_group_requires_known_default_allow_lints(self):
-        self.assertEqual(smells.pedantic_lints(self.LEVELS + self.GROUP), PEDANTIC)
-        for group in ('', self.GROUP * 2, 'clippy::pedantic  clippy::missing',
-                      'clippy::pedantic  clippy::doc-markdown,', 'clippy::pedantic clippy::single-range-in-vec-init'):
-            with self.subTest(group=group), self.assertRaisesRegex(ValueError, 'clippy::pedantic'):
-                smells.pedantic_lints(self.LEVELS + group)
+    def test_a_cold_merge_base_never_runs_clippy(self):
+        self.write('crates/romacs-vm/src/extra.rs', self.LIB)
+        self.assertEqual(self.check(), (0, []))
+        self.clippy.assert_called_once_with(str(self.repo))
+
+    def test_every_warning_fails_with_or_without_supplied_json(self):
+        codes = ['clippy::doc_markdown', 'clippy::new_lint', 'clippy::single_range_in_vec_init', 'dead_code']
+        warnings = [message(self.manifest, code) for code in codes]
+        self.clippy.return_value = [*warnings, *warnings, FINISHED]
+        self.supplied.write_text('\n'.join(self.clippy.return_value))
+        for flags in ([], ['--clippy-json', str(self.supplied)]):
+            with self.subTest(flags=flags):
+                status, problems = self.check(*flags)
+                self.assertEqual(status, 1, problems)
+                self.assertEqual([problem.split(';')[0] for problem in problems],
+                                 [f'smells: lint {code}: 1, none allowed' for code in codes])
+        self.clippy.assert_called_once_with(str(self.repo))
+
+    def test_supplied_json_needs_no_build_even_with_a_cold_baseline(self):
+        self.write('crates/romacs-vm/src/extra.rs', self.LIB)
+        warning = message(self.manifest, None, text='unknown target feature')
+        self.supplied.write_text('\n'.join([warning, warning, FINISHED]))
+        flags = ['--clippy-json', str(self.supplied)]
+        status, problems = self.check(*flags)
+        self.assertEqual(status, 1)
+        self.assertEqual(problems, ['smells: compiler warning: unknown target feature (1), none allowed; '
+                                    'fix: correct the source or compiler flags'])
+        status, out, problems = self.invoke('report', *flags)
+        self.assertEqual((status, problems), (0, []))
+        self.assertIn('warnings by lint (1):\n      1 compiler warning: unknown target feature', out)
+        self.assertIn('warnings by crate:\n      1 romacs-vm', out)
+        self.clippy.assert_not_called()
+
+    def test_check_and_report_reject_cut_off_or_failed_json(self):
+        failed = json.dumps({'reason': 'build-finished', 'success': False})
+        for command in ('check', 'report'):
+            for last in ('', failed):
+                with self.subTest(command=command, last=last):
+                    self.supplied.write_text(message(self.manifest, 'dead_code') + '\n' + last)
+                    status, out, problems = self.invoke(command, '--clippy-json', str(self.supplied))
+                    self.assertEqual((status, out), (1, ''))
+                    self.assertIn('a failed or cut-off build counts nothing', problems[0])
+        self.clippy.assert_not_called()
 
     def lane(self, name, path, text):
         self.git('checkout', '-q', '-b', name, 'trunk')
@@ -728,22 +763,6 @@ class TwoLanesTest(unittest.TestCase):
         self.commit('three')
         self.assertEqual(self.check(), (1, ['smells: todos: 1, above the 0 of its merge-base; remove 1, '
                                             'or name its tracker issue: `TODO(#N)`']))
-
-
-class CargoSettingsTest(unittest.TestCase):
-    def settings(self, home, **env):
-        with mock.patch.dict(os.environ, {'CARGO_HOME': home, **env}):
-            return smells.cargo_settings()
-
-    def test_what_changes_warnings_changes_the_settings_and_where_a_build_goes_does_not(self):
-        home = tempfile.mkdtemp()
-        self.addCleanup(shutil.rmtree, home)
-        plain = self.settings(home)
-        self.assertEqual(plain, self.settings(home, CARGO_TARGET_DIR='/elsewhere', CARGO_BUILD_JOBS='2'))
-        self.assertNotEqual(plain, self.settings(home, CARGO_PROFILE_DEV_DEBUG_ASSERTIONS='false'))
-        self.assertNotEqual(plain, self.settings(home, RUSTFLAGS='--cfg x'))
-        (Path(home) / 'config.toml').write_text('[profile.dev]\ndebug-assertions = false\n')
-        self.assertNotEqual(plain, self.settings(home))
 
 
 if __name__ == '__main__':
