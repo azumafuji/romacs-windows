@@ -1,6 +1,6 @@
 //! What one frame lays out (`Shape`): the root frame's windows or a child
 //! frame's, borrowed from the snapshot, never copied into one of their own.
-use romacs_display_protocol::{FrameGlyphBuffer, Rect};
+use romacs_display_protocol::{FrameGlyphBuffer, px, Rect};
 use romacs_layout_input::{ChildFrameSnapshot, FrameChrome, FrameSnapshot, PlacedWindowSnapshot, WindowEnd, WindowSnapshot};
 
 /// No cursor in one of WINDOWS whose cursor `internal-show-cursor`
@@ -35,7 +35,7 @@ pub(crate) fn place_busy_logo(frame: &mut FrameGlyphBuffer, shape: Shape<'_>, en
     let mut corner = (0, 0);
     for (placed, end) in shape.windows.iter().zip(ends) {
         if placed.snapshot.id == shape.minibuffer() { continue; }
-        let area = Rect::new(placed.x as f32, end.origin_y, placed.snapshot.width as f32, end.body_height);
+        let area = Rect::new(px::of(placed.x), end.origin_y, px::of(placed.snapshot.width), end.body_height);
         let edge = (placed.y + placed.snapshot.height, placed.x + placed.snapshot.width);
         if edge >= corner {
             corner = edge;

@@ -1,18 +1,18 @@
 //! The frame's bars painted over its windows: the tab bar across its top,
 //! and the marked bands (`Marked`) the pane headers' painter
 //! (`pane_headers.rs`) is made of.
-use crate::{Backend, LayoutEngine, Store, color, contrast, edges, face_at, faces, advance, is_icon, panes, set_glyph_box_edges, validate_runs, whole};
-use crate::glyphless::Glyphless;
+use crate::{Backend, LayoutEngine, Store, color, contrast, edges, face_at, faces, advance, is_icon, panes, px, set_glyph_box_edges, validate_runs, whole};
+use crate::glyphless::{Cell, Glyphless};
 use romacs_display_protocol::{frame_glyphs::{GlyphRowRole, StretchLook}, DisplayWindowId, FaceId, FrameGlyphBuffer, FrameGlyphBuilder, Rect};
 use romacs_font::FontResolver;
-use romacs_layout_input::{BandMarks, Columns, MeasureInput, NoFont, BAND_ACCENT, HeaderShape, TabBarSnapshot, TextSlice, FrameSnapshot, Face};
+use romacs_layout_input::{BandMarks, Columns, MeasureInput, NoFont, UnderlineRules, BAND_ACCENT, HeaderShape, TabBarSnapshot, TextSlice, FrameSnapshot, Face};
 
 /// SNAPSHOT's tab bar, pane headers and panes over its windows in FRAME.
 pub(crate) fn paint_bars(frame: &mut FrameGlyphBuffer, snapshot: &FrameSnapshot, store: &mut Store) -> Result<(), String> {
     let frame = &mut FrameGlyphBuilder::new(frame);
     if snapshot.tab_bar.is_some() || snapshot.pane_headers.is_some() {
         frame.rows.begin_bars();
-        if let Some(tab_bar) = &snapshot.tab_bar { paint_tab_bar(frame, tab_bar, snapshot.width as f32, store.resolver()?, &snapshot.no_font)?; }
+        if let Some(tab_bar) = &snapshot.tab_bar { paint_tab_bar(frame, tab_bar, px::of(snapshot.width), store.resolver()?, &snapshot.no_font)?; }
         if let Some(headers) = &snapshot.pane_headers { crate::pane_headers::paint_pane_headers(frame, headers, store)?; }
     }
     frame.panes = panes(snapshot);
@@ -26,34 +26,31 @@ pub(crate) fn paint_bars(frame: &mut FrameGlyphBuffer, snapshot: &FrameSnapshot,
 fn paint_tab_bar(frame: &mut FrameGlyphBuilder<'_>, tab_bar: &TabBarSnapshot, width: f32, resolver: &mut FontResolver, no_font: &NoFont) -> Result<(), String> {
     let text = &tab_bar.text;
     validate_runs(text, tab_bar.faces.len())?;
-    let face = tab_bar.face.0 as usize;
-    if face >= tab_bar.faces.len() || text.utf8.chars().any(char::is_control) { return Err("invalid tab bar".into()); }
+    let face = tab_bar.face.0;
+    if face as usize >= tab_bar.faces.len() || text.utf8.chars().any(char::is_control) { return Err("invalid tab bar".into()); }
     let face_base = frame.faces.keys().map(|id| id.get() + 1).max().unwrap_or(0);
     let face_text = whole::face_text(tab_bar.faces.len(), &[(text, face)]);
-    let (metrics, glyphless) = whole::realize_faces(&tab_bar.faces, &face_text, |index| index == face, frame, resolver, face_base, Default::default(), no_font)?;
-    let bounds = Rect::new(0.0, 0.0, width, tab_bar.height as f32);
-    frame.add_background(bounds.x, bounds.y, bounds.width, bounds.height, color(tab_bar.faces[face].background));
+    let (metrics, glyphless) = whole::realize_faces(&tab_bar.faces, &face_text, |index| index == face as usize, (frame, face_base), resolver, UnderlineRules::default(), no_font)?;
+    let bounds = Rect::new(0.0, 0.0, width, px::of(tab_bar.height));
+    frame.add_background(bounds.x, bounds.y, bounds.width, bounds.height, color(tab_bar.faces[face as usize].background));
     frame.set_draw_context(DisplayWindowId::new(0), GlyphRowRole::TabBar, Some(bounds));
-    let boxed = |index: usize| tab_bar.faces[index].decor.boxed.is_some();
+    let boxed = |index: u32| tab_bar.faces[index as usize].decor.boxed.is_some();
     let (mut x, mut box_open) = (0.0, false);
     for (byte, ch) in text.utf8.char_indices() {
         let index = face_at(text, byte, face);
-        let id = FaceId::new(face_base + index as u32);
-        let (ascent, height, cell, _) = metrics[index];
+        let id = FaceId::new(face_base + index);
+        let (ascent, height, cell, _) = metrics[index as usize];
         let advance = advance(frame, id, ch, cell);
-        let background = color(tab_bar.faces[index].background);
+        let background = color(tab_bar.faces[index as usize].background);
         if index != face { frame.add_background(x, 0.0, advance, bounds.height, background); }
-        let at = match glyphless.get(index, ch) {
-            Some(shown) => {
-                let cell = glyphless.paint(frame, index, shown, x, 0.0, (ascent, height), id, true, 0.0);
-                // Its blank character is there for a click, no cell of a run.
-                if boxed(index) { set_glyph_box_edges(frame, cell + 1, edges(false, false)); }
-                cell
-            }
-            None => {
-                crate::glyph_of(frame, ch, x, 0.0, advance, (ascent, height), id);
-                frame.rows.len() - 1
-            }
+        let at = if let Some(shown) = glyphless.get(index as usize, ch) {
+            let cell = glyphless.paint(frame, (index as usize, id), shown, (x, 0.0), (ascent, height), Cell::Button);
+            // Its blank character is there for a click, no cell of a run.
+            if boxed(index) { set_glyph_box_edges(frame, cell + 1, edges(false, false)); }
+            cell
+        } else {
+            crate::glyph_of(frame, ch, x, 0.0, advance, (ascent, height), id);
+            frame.rows.len() - 1
         };
         // Boxed characters side by side are one box run (IT_APPLY_FACE_BOX).
         let next = byte + ch.len_utf8();
@@ -154,11 +151,10 @@ impl LayoutEngine {
     ///
     /// Returns an error for faces INPUT's runs do not index, or when a font
     /// fails to resolve.
-    #[expect(clippy::cast_precision_loss, reason = "a cell is far under 2^24 px wide")]
     pub fn measure_band(&mut self, input: &MeasureInput, columns: &dyn Columns) -> Result<Vec<f32>, String> {
         if input.faces.is_empty() { return Err("missing face".into()); }
         validate_runs(&input.text, input.faces.len())?;
-        if matches!(self.store.backend, Backend::Cells { .. }) { return Ok(self.measure(input, columns)?.glyphs.iter().map(|g| g.0 as f32).collect()); }
+        if matches!(self.store.backend, Backend::Cells { .. }) { return Ok(self.measure(input, columns)?.glyphs.iter().map(|g| px::of(g.0)).collect()); }
         self.store.rules(input.font_selection, &input.font_alternatives, &input.fontsets, &input.no_font);
         let Store { backend: Backend::Fonts(resolver), faces: cache, .. } = &mut self.store else { return Err("a layout in character cells has no fonts".into()) };
         let mut fonts = faces::Fonts::Resolver(resolver);
@@ -185,7 +181,7 @@ pub(crate) fn band_pills(frame: &mut FrameGlyphBuffer, band: &Marked, chars: &[(
         let (last, width) = visible.last().unwrap_or((start, first_w));
         frame.rounded_fills.push(romacs_display_protocol::RoundedFill {
             bounds: Rect::new(bounds.x + start, bounds.y, last + width - start, bounds.height),
-            radius: pill.radius as f32, color: color(pill.background), border: pill.border.map(color),
+            radius: px::of(pill.radius), color: color(pill.background), border: pill.border.map(color),
             opaque: band.shape == HeaderShape::Float,
         });
         let Some(foreground) = pill.foreground else { continue };
@@ -207,7 +203,7 @@ pub(crate) fn publish_band_faces(frame: &mut FrameGlyphBuffer, realized: &[std::
     let face_base = frame.faces.keys().map(|id| id.get() + 1).max().unwrap_or(0);
     let len = u32::try_from(realized.len()).map_err(|e| e.to_string())?;
     let id_of = |i: usize| FaceId::new(face_base + u32::try_from(i).unwrap_or(0));
-    for (index, real) in realized.iter().enumerate() { real.publish(frame, id_of(index), Default::default()); }
+    for (index, real) in realized.iter().enumerate() { real.publish(frame, id_of(index), UnderlineRules::default()); }
     let mut glyphless = Glyphless::default();
     if has_glyphless {
         let derived = len.checked_mul(3).and_then(|n| n.checked_add(face_base)).ok_or("too many faces")?;
@@ -278,16 +274,13 @@ pub(crate) fn paint_band_glyphs(frame: &mut FrameGlyphBuilder<'_>, band: &Marked
         fill(frame, &mut run, filled, left);
         let own = box_of(index);
         if own.is_none() && band_box.is_some() { fill(frame, &mut run, left, left + width); }
-        let at = match glyphless.get(index, shown) {
-            Some(glyph) => {
-                let at = glyphless.paint(frame, index, glyph, left, y, (ascent, height), id, true, 0.0);
-                if boxes && matches!(frame.rows.get(at + 1), Some(romacs_display_protocol::FrameGlyph::Char { .. })) { frame.rows.remove(at + 1); }
-                at
-            }
-            None => {
-                frame.add_char(shown, (left, y, row), (width, height, ascent), id, romacs_display_protocol::BoxVerticalEdges::Both);
-                frame.rows.len() - 1
-            }
+        let at = if let Some(glyph) = glyphless.get(index, shown) {
+            let at = glyphless.paint(frame, (index, id), glyph, (left, y), (ascent, height), Cell::Button);
+            if boxes && matches!(frame.rows.get(at + 1), Some(romacs_display_protocol::FrameGlyph::Char { .. })) { frame.rows.remove(at + 1); }
+            at
+        } else {
+            frame.add_char(shown, (left, y, row), (width, height, ascent), id, romacs_display_protocol::BoxVerticalEdges::Both);
+            frame.rows.len() - 1
         };
         if boxes && (own.is_some() || band_box.is_none()) { run.push((at, left, width, own)); }
         filled = filled.max(left + width);

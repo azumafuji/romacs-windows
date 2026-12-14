@@ -11,7 +11,7 @@
 
 use romacs_display_protocol::font::{ResolvedCharGlyph, ResolvedFont, ResolvedGlyphId};
 use romacs_display_protocol::frame_glyphs::StretchLook;
-use romacs_display_protocol::{Color, FaceId, FrameGlyphBuffer, FrameGlyphBuilder};
+use romacs_display_protocol::{Color, FaceId, FrameGlyphBuffer, FrameGlyphBuilder, px};
 use romacs_font::InkExtents;
 use romacs_layout_input::NoFont;
 use std::collections::HashMap;
@@ -69,8 +69,7 @@ pub(crate) fn layout(method: &NoFont, ch: char, base: Base, extents: &mut dyn Fn
     let upper_len = text.len().div_ceil(2);
     let (upper, lower) = text.split_at(upper_len);
     let (Some(up), Some(low)) = (extents(upper), extents(lower).or(lower.is_empty().then_some(InkExtents::default()))) else { return empty };
-    let px = |value: f32| value.round() as i32;
-    let (up_w, low_w) = (px(up.width), px(low.width));
+    let (up_w, low_w) = (px::whole(up.width), px::whole(low.width));
     // +4: the box's two bars and a pixel's space inside each.
     let boxed = up_w.max(low_w) + 4;
     let (width, up_x, low_x) = if base.width >= boxed {
@@ -82,12 +81,13 @@ pub(crate) fn layout(method: &NoFont, ch: char, base: Base, extents: &mut dyn Fn
         (boxed, (boxed - up_w) / 2, 2)
     };
     // +5: the two bars, a pixel above and below, and one between the rows.
-    let height = px(up.ascent) + px(up.descent) + px(low.ascent) + px(low.descent) + 5;
+    let (up_descent, low_ascent, low_descent) = (px::whole(up.descent), px::whole(low.ascent), px::whole(low.descent));
+    let height = px::whole(up.ascent) + up_descent + low_ascent + low_descent + 5;
     let base_height = base.ascent + base.descent;
     // Centred vertically, as C's integer division rounds.
     let descent = base.descent - (base_height - height) / 2;
-    let low_y = descent - 2 - px(low.descent);
-    let up_y = low_y - px(low.ascent) - 1 - px(up.descent);
+    let low_y = descent - 2 - low_descent;
+    let up_y = low_y - low_ascent - 1 - up_descent;
     let mut halves = vec![Half { text: upper.to_owned(), x: up_x, y: up_y }];
     if !lower.is_empty() { halves.push(Half { text: lower.to_owned(), x: low_x, y: low_y }); }
     Glyph { width, boxed: true, halves }
@@ -122,6 +122,10 @@ pub(crate) struct Faces {
     pub spare: [FaceId; 2],
 }
 
+/// Text draws the character code and any trailing box edge. A clickable
+/// bar needs one character glyph for hit testing, even inside a box.
+pub(crate) enum Cell { Text { trail: f32 }, Button }
+
 impl Glyphless {
     pub(crate) fn get(&self, index: usize, ch: char) -> Option<&Glyph> {
         if self.glyphs.is_empty() { return None; }
@@ -133,7 +137,7 @@ impl Glyphless {
     /// `.notdef` at GLYPH's advance.
     pub(crate) fn bind(&mut self, frame: &mut FrameGlyphBuffer, (index, id): (usize, FaceId), primary: &ResolvedFont,
                        ch: char, glyph: Glyph, faces: Faces) {
-        let binding = ResolvedCharGlyph { resolved_font_id: primary.id, glyph_id: ResolvedGlyphId::new(0), advance_px: glyph.width as f32 };
+        let binding = ResolvedCharGlyph { resolved_font_id: primary.id, glyph_id: ResolvedGlyphId::new(0), advance_px: px::signed(i64::from(glyph.width)) };
         frame.char_fonts.entry(id).or_default().insert(ch, binding);
         self.faces.insert(index, faces);
         self.glyphs.insert((index, ch), glyph);
@@ -144,13 +148,12 @@ impl Glyphless {
     /// background, the box in the face's foreground, and inside it the
     /// box's text in the digit face on that background. In a band whose
     /// clicks find characters by their glyphs (the tab bar and the pane headers,
-    /// `ONE_GLYPH`), the box is empty and a blank character glyph inside it
-    /// stands for CH. The background, TRAIL wider for the side of a box
-    /// run it ends, is the glyph's cell in that run: its index is returned.
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn paint(&self, frame: &mut FrameGlyphBuilder<'_>, index: usize, glyph: &Glyph, x: f32, y: f32,
-                        (ascent, height): (f32, f32), face: FaceId, one_glyph: bool, trail: f32) -> usize {
-        let width = glyph.width as f32;
+    /// `Cell::Button`), the box holds a single blank character. The
+    /// background is the glyph's cell in a box run. Return its index.
+    pub(crate) fn paint(&self, frame: &mut FrameGlyphBuilder<'_>, (index, face): (usize, FaceId), glyph: &Glyph, (x, y): (f32, f32),
+                        (ascent, height): (f32, f32), kind: Cell) -> usize {
+        let trail = match kind { Cell::Text { trail } => trail, Cell::Button => 0.0 };
+        let width = px::signed(i64::from(glyph.width));
         let bg = frame.faces.get(&face).map(|f| f.background).unwrap_or_default();
         let fill = |frame: &mut FrameGlyphBuilder<'_>, face: FaceId, (x, y, w, h): (f32, f32, f32, f32)| {
             let bg = frame.faces.get(&face).map(|f| f.background).unwrap_or_default();
@@ -161,7 +164,7 @@ impl Glyphless {
         // The text's cells stay inside the bars, which their backgrounds
         // would otherwise cover.
         let (top, inside) = if glyph.boxed { (y + 1.0, (height - 2.0).max(0.0)) } else { (y, height) };
-        if one_glyph {
+        if matches!(kind, Cell::Button) {
             let left = if glyph.boxed { 1.0 } else { 0.0 };
             crate::glyph_of(frame, ' ', x + left, top, (width - 2.0 * left).max(0.0), (ascent - (top - y), inside), face);
         }
@@ -171,13 +174,13 @@ impl Glyphless {
                 fill(frame, line, rect);
             }
         }
-        let Some((digits, digit_cell)) = digits.filter(|_| !one_glyph) else { return cell };
+        let (Cell::Text { .. }, Some((digits, digit_cell))) = (kind, digits) else { return cell };
         let digits = self.on_background(frame, (index, digits), bg, spare);
         for half in &glyph.halves {
-            let mut at = x + half.x as f32;
+            let mut at = x + px::signed(i64::from(half.x));
             for c in half.text.chars() {
                 let advance = crate::advance(frame, digits, c, digit_cell);
-                crate::glyph_of(frame, c, at, top, advance, (ascent + half.y as f32 - (top - y), inside), digits);
+                crate::glyph_of(frame, c, at, top, advance, (ascent + px::signed(i64::from(half.y)) - (top - y), inside), digits);
                 at += advance;
             }
         }
@@ -208,16 +211,16 @@ impl Glyphless {
 mod tests {
     use super::*;
 
-    /// Fixed-pitch digits: 5 pixels each, 7 above the baseline.
-    fn digits(text: &str) -> Option<InkExtents> {
-        Some(InkExtents { width: 5.0 * text.len() as f32, ascent: 7.0, descent: 0.0 })
+    /// Fixed-pitch digits, seven pixels above the baseline.
+    fn digits(width: f32) -> impl FnMut(&str) -> Option<InkExtents> {
+        move |text| Some(InkExtents { width: width * px::count(text.len()), ascent: 7.0, descent: 0.0 })
     }
 
     const BASE: Base = Base { ascent: 15, descent: 4, width: 10 };
 
     #[test]
     fn hex_code_is_two_rows_of_the_code_in_a_box() {
-        let glyph = layout(&NoFont::HexCode, '\u{2fff}', BASE, &mut digits);
+        let glyph = layout(&NoFont::HexCode, '\u{2fff}', BASE, &mut digits(5.0));
         // Rows "2F" and "FF", 10 wide: the box is 14, wider than the base.
         assert_eq!(glyph.width, 14);
         assert!(glyph.boxed);
@@ -226,34 +229,33 @@ mod tests {
 
     #[test]
     fn a_code_beyond_the_bmp_shows_six_digits() {
-        let glyph = layout(&NoFont::HexCode, '\u{10ffff}', BASE, &mut digits);
+        let glyph = layout(&NoFont::HexCode, '\u{10ffff}', BASE, &mut digits(5.0));
         assert_eq!(glyph.width, 19);
         assert_eq!(glyph.halves.iter().map(|h| h.text.as_str()).collect::<Vec<_>>(), ["10F", "FFF"]);
     }
 
     #[test]
     fn a_narrow_code_aligns_its_rows_to_the_base_width() {
-        let narrow = |text: &str| Some(InkExtents { width: 2.0 * text.len() as f32, ascent: 7.0, descent: 0.0 });
-        let glyph = layout(&NoFont::HexCode, '\u{e000}', BASE, &mut { narrow });
+        let glyph = layout(&NoFont::HexCode, '\u{e000}', BASE, &mut digits(2.0));
         assert_eq!(glyph.width, 10);
         assert_eq!((glyph.halves[0].x, glyph.halves[1].x), (2, 4));
     }
 
     #[test]
     fn thin_space_is_one_pixel_and_unboxed() {
-        assert_eq!(layout(&NoFont::ThinSpace, 'x', BASE, &mut digits), Glyph { width: 1, boxed: false, halves: vec![] });
+        assert_eq!(layout(&NoFont::ThinSpace, 'x', BASE, &mut digits(5.0)), Glyph { width: 1, boxed: false, halves: vec![] });
     }
 
     #[test]
     fn empty_box_is_the_base_width() {
-        assert_eq!(layout(&NoFont::EmptyBox, 'x', BASE, &mut digits), Glyph { width: 10, boxed: true, halves: vec![] });
+        assert_eq!(layout(&NoFont::EmptyBox, 'x', BASE, &mut digits(5.0)), Glyph { width: 10, boxed: true, halves: vec![] });
     }
 
     #[test]
     fn an_acronym_shows_its_ascii_halves() {
-        let glyph = layout(&NoFont::Acronym("ZWSP".into()), '\u{200b}', BASE, &mut digits);
+        let glyph = layout(&NoFont::Acronym("ZWSP".into()), '\u{200b}', BASE, &mut digits(5.0));
         assert_eq!(glyph.halves.iter().map(|h| h.text.as_str()).collect::<Vec<_>>(), ["ZW", "SP"]);
-        assert_eq!(layout(&NoFont::Acronym("é".into()), 'x', BASE, &mut digits).halves, vec![]);
+        assert_eq!(layout(&NoFont::Acronym("é".into()), 'x', BASE, &mut digits(5.0)).halves, vec![]);
     }
 
     #[test]

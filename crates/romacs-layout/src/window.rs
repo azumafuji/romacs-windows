@@ -230,14 +230,30 @@ pub(crate) fn validate(snapshot: &WindowSnapshot) -> Result<bool, String> {
     {
         return Err("invalid snapshot dimensions, positions, face table or presentation".into());
     }
+    // A body width of zero is legal, and refusing it would kill redisplay.
+    //
+    // `width` here is already the *body* width: the publisher subtracts the
+    // margins (romacs-vm/src/window.rs). GNU validates margins once against
+    // the window they are assigned to (src/window.c:8477), copies them to the
+    // new window on split without re-validating (:5610-5612), and clamps the
+    // resulting body width at zero under an explicit "Don't return a negative
+    // value" (:1136-1137) -- redisplay continues. Measured on a 640px root at
+    // an 8px cell: margins (30 . 30) leave a 160px body, and splitting into two
+    // 320px windows leaves both bodies at 0 with redisplay still returning.
+    //
+    // So an empty body paints nothing and displays nothing, which makes
+    // window-end equal window-start. Returning Err here instead propagated out
+    // of the GUI loop and terminated redisplay -- the failure mode s121 was
+    // repaired to prevent. A window whose *total* geometry does not fit its
+    // parent is still rejected, by layout_frame's placement check.
     if snapshot.width == 0 { return Ok(true); }
     crate::validate_runs(&snapshot.text, snapshot.faces.len())?;
     if snapshot.stretches.windows(2).any(|w| w[0].byte >= w[1].byte)
-        || snapshot.stretches.iter().any(|s| text.get(s.byte..s.byte + 1) != Some(" ")) {
+        || snapshot.stretches.iter().any(|s| text.as_bytes().get(s.byte) != Some(&b' ')) {
         return Err("stretches out of order or not on a placeholder space".into());
     }
     if snapshot.images.windows(2).any(|w| w[0].byte >= w[1].byte)
-        || snapshot.images.iter().any(|i| text.get(i.byte..i.byte + 1) != Some(" ")) {
+        || snapshot.images.iter().any(|i| text.as_bytes().get(i.byte) != Some(&b' ')) {
         return Err("images out of order or not on a placeholder space".into());
     }
     for (band, face) in [(&snapshot.header_line, snapshot.header_line_face), (&snapshot.mode_line, snapshot.mode_line_face)] {
@@ -355,46 +371,8 @@ pub(crate) fn append_window(snapshot: &WindowSnapshot, mut frame: Option<&mut Fr
             crate::glyph(frame, left_glyph, ox + placed.x0, oy + placed.y, metrics[0], FaceId::new(face_base));
         }
     }
-    let rows = &view.end.rows;
-    fringe::paint(frame, snapshot, rows, &view.marks, fringe::Area { ox, oy, body_height, line: metrics[0].1, text_len: text.len(), reached_end: view.reached_end, face_base })?;
-    // A row starting a numbered line shows its label; any other, blanks,
-    // in the face of line numbers.
-    if let Some(numbers) = &snapshot.line_numbers {
-        frame.set_draw_context(window, GlyphRowRole::LineNumber, Some(area));
-        for row in rows.iter().filter(|r| r.y < body_height && r.y + r.height > 0.0) {
-            // A continuation row of point's line keeps its face, in blanks.
-            let (x0, label, current) = gutter(snapshot.line_numbers.as_ref(), numbers_cell, row.start);
-            let index = if current { numbers.current.0 } else { numbers.face.0 };
-            let id = FaceId::new(face_base + index);
-            let (ascent, height, cell, _) = metrics[index as usize];
-            let blanks = " ".repeat(px::cells(x0 / cell));
-            let mut at = 0.0;
-            for c in label.unwrap_or(blanks.as_str()).chars() {
-                let width = crate::advance(frame, id, c, cell);
-                if at < px::of(snapshot.width) { crate::glyph_of(frame, c, ox + at, oy + row.y, width, (ascent, height), id); }
-                at += width;
-            }
-        }
-    }
-    add_cursor(frame, snapshot, (ox, oy, body_height), cursor, view.cursor);
-    // Each band's faces are the next table after the window's, so the
-    // next window's faces start after them. The header and mode lines
-    // span the whole window, margins and fringes included.
-    let (left, right) = snapshot.chrome.insets();
-    let (band_x, band_width) = (ox - px::of(left), px::of(left + snapshot.width + right));
-    let mut copy = 0;
-    if let Some(band) = &snapshot.header_line {
-        copy += 1;
-        let bounds = Rect::new(band_x, window_top, band_width, header_height);
-        let stretches = (&snapshot.band_stretches.header_line[..], px::of(left));
-        crate::paint_band(frame, snapshot, band, snapshot.header_line_face, bounds, stretches, GlyphRowRole::HeaderLine, (face_base, copy), (&metrics, &glyphless))?;
-    }
-    if let Some(band) = &snapshot.mode_line {
-        copy += 1;
-        let bounds = Rect::new(band_x, oy + body_height, band_width, px::of(snapshot.height) - header_height - body_height);
-        let stretches = (&snapshot.band_stretches.mode_line[..], px::of(left));
-        crate::paint_band(frame, snapshot, band, snapshot.mode_line_face, bounds, stretches, GlyphRowRole::ModeLine, (face_base, copy), (&metrics, &glyphless))?;
-    }
+    let chrome = crate::chrome::Chrome { snapshot, window, area, face_base, metrics: &metrics, glyphless: &glyphless };
+    chrome.paint(frame, &view.end.rows, &view.marks, view.reached_end, (cursor, view.cursor), (window_top, header_height))?;
     Ok(view.end)
 }
 
@@ -678,8 +656,8 @@ fn rows(snapshot: &WindowSnapshot, frame: &Frame, pass: &mut Pass, default: Metr
                 let shift = shown.context.shift;
                 let scrolled = shift > 0.0 && (seen.newline || row_start < text_len);
                 rows.push(Row { start: row_start, y, height: row.height });
-                marks.push(RowMarks { continued: !last, continuation: starts || row.restart.continuation, truncated: last && row.truncated,
-                    truncated_left: last && scrolled });
+                let continuation = starts || row.restart.continuation;
+                marks.push(if last { RowMarks::last(continuation, scrolled, row.truncated) } else { RowMarks::wrapped(continuation) });
                 let marked = last && scrolled && left_mark(frame, shift) > 0.0 && y + default.1 > 0.0;
                 if let Some(pointed) = pointed {
                     let (dy, height) = row.settled.map_or((0.0, pointed.rect.2), |ascent| settled_cursor(pointed.rect, ascent, row.height));
@@ -714,4 +692,12 @@ fn left_mark(frame: &Frame, shift: f32) -> f32 { if shift > 0.0 { frame.geom.dol
 fn count(kept: &mut Kept, before: u64) {
     let counts = &mut kept.cache.counts;
     if counts.rows_wrapped > before { counts.lines_laid += 1; } else { counts.lines_served += 1; }
+}
+
+#[test]
+fn invalid_placeholder_offset_is_rejected_without_overflow() {
+    use romacs_layout_input::{Stretch, StretchWidth};
+    let mut snapshot = crate::metrics_snapshot(&crate::test_fonts::face("monospace", 16.0));
+    snapshot.stretches.push(Stretch { byte: usize::MAX, width: StretchWidth::AlignTo(1), tree: None, rule: None });
+    assert!(crate::window::validate(&snapshot).is_err());
 }
