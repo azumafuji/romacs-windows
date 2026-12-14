@@ -2535,11 +2535,6 @@ pub(crate) fn name(v: Value) -> Option<&'static str> {
 pub(crate) fn count() -> usize {
     PRIMITIVES.len() + GENERATED.len()
 }
-pub(crate) fn legacy_value(p: Primitive) -> Option<Value> {
-    (0..PRIMITIVES.len())
-        .find(|&i| descriptor(i).and_then(Descriptor::legacy) == Some(p))
-        .map(|i| Value::reference(i, 6))
-}
 
 /// A watcher that is a native leaf subr, which can run at a write point
 /// without re-entering the engine. Symbols are resolved to their function.

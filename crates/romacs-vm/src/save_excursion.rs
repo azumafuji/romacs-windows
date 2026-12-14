@@ -7,7 +7,7 @@ impl Vm {
     // Use immutable native callable constants: rebinding Lisp function cells
     // inside BODY must not intercept a special form's save/restore machinery.
     fn excursion_call(b: &mut Builder, primitive: Primitive, args: &[usize]) -> usize {
-        Self::native_call(b, Value::reference(primitive as usize, 6), args)
+        Self::native_call(b, primitive.value(), args)
     }
     pub(super) fn native_call(b: &mut Builder, callable: Value, args: &[usize]) -> usize {
         let target = b.reg();

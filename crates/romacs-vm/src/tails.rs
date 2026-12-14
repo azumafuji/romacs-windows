@@ -79,7 +79,7 @@ impl Vm {
         if error == "wrong primitive arity" && reports_subr_arity(p) {
             return Some((
                 "wrong-number-of-arguments",
-                vec![prim::legacy_value(p)?, Value::integer(argc as i64).ok()?],
+                vec![p.value(), Value::integer(argc as i64).ok()?],
             ));
         }
         let wrong = |vm: &mut Vm, predicate: &str, v: Value| {

@@ -198,7 +198,7 @@ fn leaf_kind_covers_every_current_storage_variant() {
     for (source, kind) in [("1.25", Kind::Float), ("\"x\"", Kind::String), ("[1]", Kind::Vector), ("'(x)", Kind::Cons), ("(lambda (x) x)", Kind::Closure), ("#'car", Kind::Symbol), ("(current-buffer)", Kind::Buffer), ("(make-marker)", Kind::Marker), ("(make-overlay 1 1)", Kind::Overlay), ("(make-hash-table)", Kind::HashTable), ("(selected-window)", Kind::Window)] {
         cases.push((vm.eval_source_raw(source).unwrap_or_else(|e| panic!("{source}: {e}")), kind));
     }
-    cases.push((Value::reference(Primitive::Car as usize, 6), Kind::Subr));
+    cases.push((Primitive::Car.value(), Kind::Subr));
     cases.push((vm.allocate_object(data::Object::SyntaxTable(Default::default())), Kind::SyntaxTable));
     cases.push((vm.byte_string(b"\xffraw"), Kind::Bytes));
     vm.cells.push(Value::NIL);
@@ -224,7 +224,7 @@ fn tag_is_answers_as_tag_compared() {
     for source in ["'(x)", "'x", "(lambda (x) x)", "\"s\"", "[1]", "1.5"] {
         values.push(vm.eval_source_raw(source).unwrap_or_else(|e| panic!("{source}: {e}")));
     }
-    values.push(Value::reference(Primitive::Car as usize, 6));
+    values.push(Primitive::Car.value());
     vm.cells.push(Value::NIL);
     values.push(Value::reference(vm.cells.len() - 1, 5));
     for v in values {
