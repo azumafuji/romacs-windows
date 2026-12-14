@@ -33,11 +33,17 @@ struct CompletionCase {
     ranges: CaseRanges,
 }
 
+/// Case tables store the translated character in the low word. Negative
+/// entries leave the character unchanged.
+fn translated(code: u32, mapped: i64) -> u32 {
+    if mapped < 0 { code } else { crate::repr::low_word(mapped.cast_unsigned()) }
+}
+
 impl CaseTable for CompletionCase {
     fn translate(&self, code: u32) -> u32 {
         let at = self.ranges.partition_point(|&(start, _, _)| start <= code);
         if let Some(&(_, end, mapped)) = at.checked_sub(1).and_then(|i| self.ranges.get(i)) && code <= end {
-            return if mapped < 0 { code } else { mapped as u32 };
+            return translated(code, mapped);
         }
         CaseTranslation::canonicalize_char(code)
     }
@@ -263,8 +269,8 @@ impl Leaf<'_> {
         let canon = self.completion_case_canon()?;
         let native = self.native_case_mapping(canon, 2);
         let mut fold = CaseFold { canon, native, standard: CaseTranslation::standard(), ascii: [0; 128],
-                                  other: Default::default() };
-        for c in 0..128 { fold.ascii[c] = self.canon_code(&fold, c as u32)?; }
+                                  other: std::collections::HashMap::new() };
+        for c in 0_u32..128 { fold.ascii[c as usize] = self.canon_code(&fold, c)?; }
         Ok(fold)
     }
 
@@ -272,7 +278,7 @@ impl Leaf<'_> {
     fn canon_code(&self, fold: &CaseFold, code: u32) -> std::result::Result<u32, Fault> {
         let mapped = self.char_table_element(fold.canon, code as usize)?;
         Ok(match mapped.integer_value() {
-            Some(n) if n >= 0 => n as u32,
+            Some(n) => translated(code, n),
             _ if fold.native && code >= 128 && mapped == Value::NIL => fold.standard.translate(code),
             _ => code,
         })

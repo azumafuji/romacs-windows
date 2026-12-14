@@ -34,7 +34,7 @@ fn romacs_buffer_name_completions(cx, string: Value; optional except: Value) {
     let regexps = cx.variable_or_nil("completion-regexp-list")? != Value::NIL;
     let except = cx.buffer_completion_exclusion(except);
     let empty = prefix.is_empty();
-    let mut matcher = None;
+    let mut compiled = None;
     let mut order = cx.buffer_order_walk();
     let mut steps = crate::quit::Steps::default();
     let mut keep_hidden = empty;
@@ -45,7 +45,7 @@ fn romacs_buffer_name_completions(cx, string: Value; optional except: Value) {
         if !prefix.matches(cx, name)? { continue; }
         let hidden = empty && name.starts_with(' ');
         let excluded = !hidden && except.as_deref() == Some(name);
-        let matched = !regexps || buffer_regexp_matches(cx, &mut matcher, fold, buffer)?;
+        let matched = !regexps || buffer_regexp_matches(cx, &mut compiled, fold, buffer)?;
         // The provisional list of hidden names survives only if every buffer is hidden and matches.
         if keep_hidden && (!hidden || !matched) {
             keep_hidden = false;
@@ -124,6 +124,32 @@ struct State {
 }
 
 impl State {
+    fn new(cx: &mut Leaf<'_>, mode: Mode, input: Value, collection: Value, predicate: Value) -> Self {
+        let first = if cx.kind(collection) == Kind::Obarray {
+            cx.obarray_next(collection, 0, Value::UNBOUND)
+        } else {
+            None
+        };
+        Self {
+            mode,
+            input,
+            collection,
+            predicate,
+            tail: collection,
+            pending: first.map_or(Value::UNBOUND, |(_, symbol)| symbol),
+            bucket: first.map_or(0, |(bucket, _)| bucket),
+            index: 0,
+            best: Value::NIL,
+            best_len: 0,
+            count: 0,
+            matches: Value::NIL,
+            name: Value::NIL,
+            tortoise: collection,
+            steps: 0,
+            walk: cx.next_completion_walk(),
+        }
+    }
+
     fn save(self) -> Vec<Value> {
         vec![
             Value::expect_fixnum(self.mode as usize),
@@ -247,7 +273,7 @@ fn prepare(
     predicate: Value,
 ) -> Next {
     if mode == Mode::Test {
-        cx.string_view(input)?;
+        cx.string_shape(input)?;
     }
     if cx.kind(collection) == Kind::Vector {
         collection = cx.resolve_obarray(collection)?;
@@ -255,7 +281,7 @@ fn prepare(
     let ordinary = matches!(cx.kind(collection), Kind::Obarray | Kind::HashTable)
         || collection == Value::NIL
         || (cx.pair(collection).is_some() && !super::vars::function_p(cx, collection)?);
-    cx.string_view(input)?;
+    cx.string_shape(input)?;
     if !ordinary {
         let flag = match mode {
             Mode::Try => Value::NIL,
@@ -269,29 +295,7 @@ fn prepare(
             saved: vec![],
         });
     }
-    let first = if cx.kind(collection) == Kind::Obarray {
-        cx.obarray_next(collection, 0, Value::UNBOUND)
-    } else {
-        None
-    };
-    let state = State {
-        mode,
-        input,
-        collection,
-        predicate,
-        tail: collection,
-        pending: first.map_or(Value::UNBOUND, |(_, symbol)| symbol),
-        bucket: first.map_or(0, |(bucket, _)| bucket),
-        index: 0,
-        best: Value::NIL,
-        best_len: 0,
-        count: 0,
-        matches: Value::NIL,
-        name: Value::NIL,
-        tortoise: collection,
-        steps: 0,
-        walk: cx.next_completion_walk(),
-    };
+    let state = State::new(cx, mode, input, collection, predicate);
     if mode == Mode::Test {
         test_start(cx, state)
     } else {
@@ -407,16 +411,16 @@ fn walk(cx: &mut Leaf<'_>, mut state: State) -> Next {
             return Ok(call_predicate(cx, state, candidate, associated));
         }
         if accept(cx, &mut state)? {
-            return finish(cx, state);
+            return finish(cx, &state);
         }
     }
-    finish(cx, state)
+    finish(cx, &state)
 }
 
 fn tested(cx: &mut Leaf<'_>, accepted: Value, saved: &[Value]) -> Next {
     let mut state = State::restore(saved);
     if accepted != Value::NIL && accept(cx, &mut state)? {
-        return finish(cx, state);
+        return finish(cx, &state);
     }
     walk(cx, state)
 }
@@ -426,7 +430,7 @@ fn accept(cx: &mut Leaf<'_>, state: &mut State) -> std::result::Result<bool, Fau
         state.matches = cx.cons(state.name, state.matches);
         return Ok(false);
     }
-    let name_len = cx.string_view(state.name)?.chars;
+    let name_len = cx.string_shape(state.name)?.0;
     if state.best == Value::NIL {
         state.best = state.name;
         state.best_len = name_len;
@@ -437,8 +441,8 @@ fn accept(cx: &mut Leaf<'_>, state: &mut State) -> std::result::Result<bool, Fau
     let folded = fold_case(cx)?;
     let (_, matched) = super::string_compare::prefix(cx, state.best, state.name, compare, folded)?;
     let old_best = state.best;
-    let best_length = cx.string_view(state.best)?.chars;
-    let input_length = cx.string_view(state.input)?.chars;
+    let best_length = cx.string_shape(state.best)?.0;
+    let input_length = cx.string_shape(state.input)?.0;
     if folded {
         let shorter_exact = matched == name_len && matched < best_length;
         let candidate_case =
@@ -465,7 +469,7 @@ fn accept(cx: &mut Leaf<'_>, state: &mut State) -> std::result::Result<bool, Fau
     Ok(matched <= input_length && !folded && state.count > 1)
 }
 
-fn finish(cx: &mut Leaf<'_>, state: State) -> Next {
+fn finish(cx: &mut Leaf<'_>, state: &State) -> Next {
     if state.mode == Mode::Test {
         return Ok(Step::Done(Value::NIL));
     }

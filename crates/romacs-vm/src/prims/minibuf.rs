@@ -72,36 +72,33 @@ fn prepare(cx: &mut Leaf<'_>, args: [Value; 7], minibuffer: bool) -> Next {
     // are out of scope, so it is parsed and dropped.
     let histvar = if cx.kind(hist) == leaf::Kind::Symbol { hist } else { cx.pair(hist).map_or(Value::NIL, |(car, _)| car) };
     let histvar = if histvar == Value::NIL { cx.intern("minibuffer-history") } else { histvar };
-    // read_minibuf (minibuf.c:612-632): INITIAL and its backup position,
-    // converted to a (non-positive) distance from the end of the input.
-    let (initial, pos) = match cx.pair(initial) {
-        Some((string, backup)) => {
-            let chars = cx.string_view(string).map_err(|_| Fault::Wrong("stringp", string))?.chars as i64;
-            let pos = if backup == Value::NIL {
-                0
-            } else {
-                let n = fixnum(backup)?;
-                if n < 1 { -chars } else { n - 1 - chars }
-            };
-            (string, pos)
-        }
-        None if initial == Value::NIL => (Value::NIL, 0),
-        None => {
-            cx.string_view(initial).map_err(|_| Fault::Wrong("stringp", initial))?;
-            (initial, 0)
-        }
-    };
-    let pos = Value::integer(pos).map_err(|_| Fault::Wrong("fixnump", Value::NIL))?;
+    let (initial, pos) = initial_position(cx, initial)?;
     // The Lisp half (minibuf.el, with keyboard.c's command loop) is installed
     // here when the prelude was not; then the arguments are checked again.
     if !super::keyboard::is_installed(cx)? {
-        let flag = if minibuffer { Value::TRUE } else { Value::NIL };
-        return super::keyboard::install(cx, keyboard_ready, [args.to_vec(), vec![flag]].concat());
+        let flag = Value::from_bool(minibuffer);
+        let mut saved = cx.step_vec(&args);
+        saved.push(flag);
+        return super::keyboard::install(cx, keyboard_ready, saved);
     }
     let helper = cx.intern("romacs--read-minibuf");
-    let call = [prompt, keymap, initial, pos, histvar, default, inherit];
-    let saved = vec![read, default, call[0], call[1], call[2], call[3], call[4], call[5], call[6]];
-    Ok(Step::Call { f: helper, args: call.to_vec(), then: tail(minibuffer), saved })
+    let args = cx.step_vec(&[prompt, keymap, initial, pos, histvar, default, inherit]);
+    let mut saved = cx.step_vec(&[read, default]);
+    saved.extend_from_slice(&args);
+    let then = if minibuffer { read_done } else { STRING_DONE };
+    Ok(Step::Call { f: helper, args, then, saved })
+}
+
+/// `read_minibuf` (minibuf.c:612-632) takes INITIAL and its backup position,
+/// converted to a distance from the end of the input.
+fn initial_position(cx: &Leaf<'_>, initial: Value) -> Result<(Value, Value), Fault> {
+    let (string, backup) = cx.pair(initial).unwrap_or((initial, Value::NIL));
+    let chars = if initial == Value::NIL { 0 } else {
+        crate::coordinates::text_count(cx.string_shape(string)?.0)
+    };
+    let pos = if backup == Value::NIL { 0 } else { fixnum(backup)?.max(1) - 1 - chars };
+    let pos = Value::integer(pos).map_err(|_| Fault::Wrong("fixnump", Value::NIL))?;
+    Ok((string, pos))
 }
 
 /// After the keyboard half's install, prepare again from the raw arguments.
@@ -110,10 +107,6 @@ fn keyboard_ready(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
         unreachable!("keyboard install saves eight registers")
     };
     prepare(cx, [prompt, initial, keymap, read, hist, default, inherit], caller != Value::NIL)
-}
-
-fn tail(minibuffer: bool) -> Then {
-    if minibuffer { read_done } else { string_done }
 }
 
 /// `Fread_from_minibuffer`'s tail: `read_minibuf`'s `if (expflag)` (minibuf.c:1104).
@@ -127,21 +120,20 @@ fn read_done(cx: &mut Leaf<'_>, val: Value, saved: &[Value]) -> Next {
 
 /// `Fread_string`'s tail (minibuf.c:1457): an empty answer becomes DEFAULT-VALUE,
 /// or its car when it is a cons; whatever type that is, GNU returns it as is.
-fn string_done(cx: &mut Leaf<'_>, val: Value, saved: &[Value]) -> Next {
+const STRING_DONE: Then = |cx, val, saved| {
     let default = saved[1];
-    let empty = cx.string_view(val).is_ok_and(|s| s.chars == 0);
-    if empty && default != Value::NIL {
-        return Ok(Step::Done(cx.pair(default).map_or(default, |(car, _)| car)));
-    }
-    Ok(Step::Done(val))
-}
+    let answer = if default != Value::NIL && cx.string_chars(val) == Some(0) {
+        cx.pair(default).map_or(default, |(car, _)| car)
+    } else { val };
+    Ok(Step::Done(answer))
+};
 
 /// GNU `string_to_object' (minibuf.c:269): VAL, or DEFAULT for an empty
 /// answer, read by the `read-from-string' subr itself, as GNU's C calls it
 /// (advice on the symbol does not apply). Reading may call Lisp, so it is a
 /// call: an activation GNU's C call lacks, seen in a backtrace and in eval depth.
 fn string_to_object(cx: &mut Leaf<'_>, mut val: Value, default: Value) -> Next {
-    if cx.string_view(val).is_ok_and(|s| s.chars == 0) {
+    if cx.string_chars(val) == Some(0) {
         if cx.is_readable_string(default) {
             val = default;
         } else if let Some((car, _)) = cx.pair(default).filter(|&(car, _)| cx.is_readable_string(car)) {
@@ -155,19 +147,15 @@ fn string_to_object(cx: &mut Leaf<'_>, mut val: Value, default: Value) -> Next {
 /// `string_to_object`'s tail: the object READ from the text saved, whose
 /// rest may only be whitespace.
 fn object_read(cx: &mut Leaf<'_>, read: Value, saved: &[Value]) -> Next {
-    let val = saved[0];
-    let (object, end) = cx.pair(read).expect("read-from-string returns (OBJECT . POSITION)");
-    let end = end.integer_value().expect("read position is a fixnum") as usize;
-    let view = cx.string_view(val)?;
-    if end != view.chars {
-        // Ignore trailing whitespace; any other trailing junk is an error.
-        let text: Vec<char> = view.chars().map(|c| char::from_u32(c).unwrap_or('\u{fffd}')).collect();
-        if text[end..].iter().any(|&c| !matches!(c, ' ' | '\t' | '\n')) {
-            let condition = cx.intern("invalid-read-syntax");
-            let message = cx.string("Trailing garbage following expression");
-            let data = cx.cons(message, Value::NIL);
-            return Err(Fault::Signal(condition, data));
-        }
+    let (object, end) = cx.pair(read).and_then(|(obj, pos)| pos.index_value().map(|end| (obj, end)))
+        .ok_or_else(|| Fault::Error("Invalid read-from-string result".into()))?;
+    // Only the three ASCII whitespace bytes may follow the object.
+    let rest = cx.string_view_from(saved[0], end)?;
+    if rest.bytes().iter().any(|b| !matches!(b, b' ' | b'\t' | b'\n')) {
+        let condition = cx.intern("invalid-read-syntax");
+        let message = cx.string("Trailing garbage following expression");
+        let data = cx.cons(message, Value::NIL);
+        return Err(Fault::Signal(condition, data));
     }
     Ok(Step::Done(object))
 }
