@@ -19,7 +19,8 @@
 //! is cleared and `quit` signalled, or, when it is `throw-on-input`'s tag,
 //! thrown to. A third press while one is still pending clears
 //! `inhibit-quit` first, GNU's forced quit for a graphical frame.
-use crate::{Known, Value, Vm, threaded::Escape};
+use crate::{Known, Value, Vm};
+mod poll;
 #[path = "quit_wake.rs"] mod wake;
 #[path = "quit_activity.rs"] mod activity;
 
@@ -220,15 +221,16 @@ impl QuitSignal {
     pub(super) fn note_turn_exit(&self) { self.word.fetch_or(TURN_EXIT, Ordering::Relaxed); }
     pub(super) fn clear_turn_exit(&self) { self.word.fetch_and(!(TURN_EXIT | TURN_CLOSED), Ordering::Release); }
 
-    #[inline(always)]
+    #[inline]
     pub(super) fn poll_word(&self) -> u32 {
         self.word.load(Ordering::Acquire)
     }
 
     /// A signal for an evaluator that is busy: in batch every evaluation may
     /// quit; a host with a keyboard marks its waits idle.
+    #[must_use]
     pub fn new() -> Self {
-        Self { word: AtomicU32::new(BUSY), since: AtomicU64::new(0), owner: AtomicU64::new(0), command_root: AtomicU64::new(0), waiting_owners: Default::default() }
+        Self { word: AtomicU32::new(BUSY), since: AtomicU64::new(0), owner: AtomicU64::new(0), command_root: AtomicU64::new(0), waiting_owners: std::sync::Mutex::default() }
     }
 
     /// The terminal stops the running turn, including child cleanup.
@@ -281,7 +283,15 @@ impl QuitSignal {
     fn set_busy_state_inner(&self, state: BusyState, keep_input: bool) -> u32 {
         let current = self.word.load(Ordering::Relaxed);
         let busy = state != BusyState::Idle;
-        if !busy {
+        let bits = state.to_bits();
+        if busy {
+            if current & BUSY_MODE_BITS == bits {
+                return 0;
+            }
+            if current & BUSY == 0 {
+                self.since.store(clock(), Ordering::Relaxed);
+            }
+        } else {
             let clear = if keep_input {
                 if current & FORCE_QUIT != 0 { BUSY_MODE_BITS } else { BUSY_MODE_BITS | PRESSES }
             } else {
@@ -290,18 +300,9 @@ impl QuitSignal {
             if current & clear == 0 {
                 return 0;
             }
-        } else {
-            let bits = state.to_bits();
-            if current & BUSY_MODE_BITS == bits {
-                return 0;
-            }
-            if current & BUSY == 0 {
-                self.since.store(clock(), Ordering::Relaxed);
-            }
         }
         // Pair the idle publication with the host's completion-watch load.
         let order = if busy { Ordering::AcqRel } else { Ordering::SeqCst };
-        let bits = state.to_bits();
         let previous = self.word.try_update(order, Ordering::Acquire, |word| {
             Some(if busy {
                 (word & !(BUSY_MODE_BITS | PEER_QUIT)) | bits
@@ -316,7 +317,7 @@ impl QuitSignal {
         if busy || (keep_input && previous & FORCE_QUIT != 0) { 0 } else { previous & PRESSES }
     }
 
-    #[inline(always)]
+    #[inline]
     pub(crate) fn busy_state(&self) -> BusyState {
         let word = self.word.load(Ordering::Relaxed);
         if word & BUSY == 0 {
@@ -328,12 +329,12 @@ impl QuitSignal {
         }
     }
 
-    #[inline(always)]
+    #[inline]
     pub(crate) fn non_command(&self) -> bool {
         self.word.load(Ordering::Relaxed) & NON_COMMAND != 0
     }
 
-    #[inline(always)]
+    #[inline]
     pub(crate) fn forced(&self) -> bool {
         self.word.load(Ordering::Relaxed) & FORCE_QUIT != 0
     }
@@ -342,25 +343,25 @@ impl QuitSignal {
         self.word.fetch_and(!FORCE_QUIT, Ordering::AcqRel) & FORCE_QUIT != 0
     }
 
-    #[inline(always)]
+    #[inline]
     pub(crate) fn busy(&self) -> bool {
         self.word.load(Ordering::Relaxed) & BUSY != 0
     }
 
     /// Whether a press waits, and whether the evaluator is busy: one load.
-    #[inline(always)]
+    #[inline]
     pub(crate) fn state(&self) -> (bool, bool) {
         let word = self.word.load(Ordering::Relaxed);
         (word & (PRESSES | DEADLINE) != 0, word & BUSY != 0)
     }
 
-    #[inline(always)]
+    #[inline]
     pub(crate) fn pressed(&self) -> bool {
         self.word.load(Ordering::Relaxed) & PRESSES != 0
     }
 
     /// A press, or a call's deadline passed: what a safepoint polls for.
-    #[inline(always)]
+    #[inline]
     pub(crate) fn due(&self) -> bool {
         self.word.load(Ordering::Relaxed) & (PRESSES | DEADLINE) != 0
     }
@@ -404,7 +405,7 @@ impl Vm {
     /// The current values of `quit-flag', `inhibit-quit' and
     /// `throw-on-input': a `let' binds a plain variable in its value cell,
     /// so this is the dynamic value. Unbound reads as nil.
-    #[inline(always)]
+    #[inline]
     pub(crate) fn quit_variables(&self) -> [Value; 3] {
         QUIT_NAMES.map(|k| match self.var(self.known_captured(k)) { v if v == Value::UNBOUND => Value::NIL, v => v })
     }
@@ -417,10 +418,10 @@ impl Vm {
     /// Whether an engine entering Lisp should poll at once: a press is
     /// waiting, or `quit-flag` is set while evaluation may quit. Two loads
     /// and a compare: every engine entry asks.
-    #[inline(always)]
+    #[inline]
     pub(crate) fn quit_due(&self) -> bool {
         let (pressed, busy) = self.mutator.quit.state();
-        pressed || (busy && self.var(self.known_captured(Known::QuitFlag)) != Value::NIL && self.var(self.known_captured(Known::QuitFlag)) != Value::UNBOUND)
+        pressed || (busy && !matches!(self.var(self.known_captured(Known::QuitFlag)), Value::NIL | Value::UNBOUND))
     }
 
     /// Whether a native loop's entry should stop before it starts, as
@@ -430,7 +431,7 @@ impl Vm {
     /// `debug-on-event` named another event cleared the flag and left the
     /// signal counted. A few loads where nothing is pending: every short
     /// scan asks.
-    #[inline(always)]
+    #[inline]
     pub(crate) fn entry_stop_due(&self) -> bool {
         (self.quit_due() || crate::host::user_signal_waiting(u8::MAX)) && self.native_stop_due()
     }
@@ -447,310 +448,6 @@ impl Vm {
         let [flag, _, throw_on_input] = self.quit_variables();
         word & (PRESSES | DEADLINE) != 0
             || (word & BUSY != 0 && (flag != Value::NIL || throw_on_input != Value::NIL))
-    }
-
-    /// The one poll of a long native loop, between steps it can stop at,
-    /// as GNU's C loops call `maybe_quit`: an inspect request is answered
-    /// and the loop goes on; a quit, inside a primitive Lisp called that
-    /// declared its loop's stops consistent (`Leaf::quittable`), is
-    /// `maybe_quit`'s, so what the loop did stays done. A C-g counts only
-    /// while `inhibit-quit` is nil, a debug event whatever it is, as
-    /// `handle_user_signal` clears it. A loop that cannot hold the VM between
-    /// its steps (a comparator, a C library's callback) asks
-    /// [`Self::native_stop`] instead, stops at a consistent point, and polls
-    /// here.
-    // Out of line: a loop reaches it once a chunk, never on its short path.
-    #[cold]
-    pub(crate) fn native_poll(&mut self) -> std::result::Result<(), crate::prim::Fault> {
-        if crate::host::inspect_pending() { self.with_site_leaf(|vm| vm.inspect_capture()); }
-        if !self.mutator.native_quit || !self.native_quit_reached() { return Ok(()); }
-        crate::gap_probe::safepoint(Some(self));
-        if !self.native_quit_wanted() { return Ok(()); }
-        self.quit_fault()
-    }
-
-    /// Whether a native poll quits now: a press, or `quit-flag` already set
-    /// (a C-g an `inhibit-quit` held, then released), while `inhibit-quit`
-    /// is nil (under it either stays pending), or a debug event whatever it
-    /// is. GNU's `maybe_quit` reads `Vquit_flag` the same way.
-    fn native_quit_wanted(&self) -> bool {
-        let [flag, inhibit, _] = self.quit_variables();
-        let press = self.mutator.quit.forced() || ((self.mutator.quit.due() || flag != Value::NIL) && inhibit == Value::NIL);
-        press || crate::host::user_signal_waiting(self.debug_event_mask())
-    }
-
-    /// [`Self::native_poll`] for a loop whose failures are text (the
-    /// reader, a primitive the engine runs as a kernel): inside a scope its
-    /// own entry granted ([`Self::inside_quit_scope`]), where the caller
-    /// raises the escape it leaves in `propagated_escape`, as
-    /// [`Self::poll_quit`] leaves it; the failure is [`ESCAPED`]. Reached
-    /// without one (a native caller's kernel, as process output's),
-    /// it only answers inspections.
-    // Out of line, as `native_poll`.
-    #[cold]
-    pub(crate) fn native_poll_text(&mut self) -> crate::Result<()> {
-        if crate::host::inspect_pending() { self.with_site_leaf(|vm| vm.inspect_capture()); }
-        if !self.mutator.native_quit || !self.native_quit_reached() { return Ok(()); }
-        crate::gap_probe::safepoint(Some(self));
-        if !self.native_quit_wanted() { return Ok(()); }
-        self.escape_pending().map_err(|_| ESCAPED.into())
-    }
-
-    /// A gated kernel's poll at one of its chunk boundaries, which a call
-    /// shorter than a chunk never reaches. SCOPED when the engine's own
-    /// call target called the kernel, which raises the poll's escape as it
-    /// raises a scope's (`primitive_value`): the scope is granted here, at
-    /// the first poll, rather than around every call, since no poll comes
-    /// earlier. Otherwise the poll is `native_poll_text`'s in whatever scope
-    /// the caller holds.
-    #[cold]
-    #[inline(never)]
-    pub(crate) fn kernel_poll<const SCOPED: bool>(&mut self) -> crate::Result<()> {
-        if SCOPED { self.inside_quit_scope(Self::native_poll_text) } else { self.native_poll_text() }
-    }
-
-    /// [`Self::native_stop_due`] for a gated kernel ([`Self::kernel_poll`]):
-    /// SCOPED, its own entry is the scope, whatever the flag says.
-    pub(crate) fn kernel_stop_due<const SCOPED: bool>(&self) -> bool {
-        (SCOPED || self.mutator.native_quit) && self.own_stop_due()
-    }
-
-    /// BODY outside any quit scope, the caller's restored after. A scope is
-    /// granted only at a primitive's own entry (`Leaf::quittable`) and ends
-    /// at any entry below it: Lisp its native code runs (`execute_args`, the
-    /// one way native code enters Lisp) and a primitive it enters natively
-    /// (a subr watcher). A primitive Lisp calls so starts outside one, and a
-    /// predicate's `puthash` never quits inside the caller's scope. Lisp a
-    /// primitive calls by `Step::Call` runs after the scope has closed.
-    #[inline]
-    pub(crate) fn outside_quit_scope<T>(&mut self, body: impl FnOnce(&mut Self) -> T) -> T {
-        let outer = std::mem::replace(&mut self.mutator.native_quit, false);
-        let result = body(self);
-        self.mutator.native_quit = outer;
-        result
-    }
-
-    /// BODY inside a quit scope, granted at a primitive's own entry where
-    /// its caller raises the escape a poll leaves (`Leaf::quittable` for a
-    /// leaf, the engine's call target for a kernel, the reader's entry).
-    #[expect(clippy::inline_always, reason = "format's and equal's call targets grant it every call: out of line, its closure shim showed in the short calls' instruction profiles")]
-    #[inline(always)]
-    pub(crate) fn inside_quit_scope<T>(&mut self, body: impl FnOnce(&mut Self) -> T) -> T {
-        let outer = std::mem::replace(&mut self.mutator.native_quit, true);
-        let result = body(self);
-        self.mutator.native_quit = outer;
-        result
-    }
-
-    /// `maybe_quit` inside a primitive: its escape as the primitive's
-    /// fault, a `throw-on-input` throw left in `propagated_escape`.
-    pub(crate) fn quit_fault(&mut self) -> std::result::Result<(), crate::prim::Fault> {
-        match self.maybe_quit() {
-            Some(escape) => Err(self.quit_as_fault(escape)),
-            None => Ok(()),
-        }
-    }
-
-    fn quit_as_fault(&mut self, escape: Escape) -> crate::prim::Fault {
-        match escape {
-            Escape::Signal(condition, data) => crate::prim::Fault::Signal(condition, data),
-            other => {
-                self.mutator.propagated_escape = Some(other);
-                crate::prim::Fault::Escape
-            }
-        }
-    }
-
-    /// At a child's wait, take one physical press. A second still belongs
-    /// to the stop. Report a spent call budget so its owner bounds cleanup.
-    pub(crate) fn native_poll_child(&mut self) -> (Option<crate::prim::Fault>, bool) {
-        if crate::host::inspect_pending() { self.with_site_leaf(|vm| vm.inspect_capture()); }
-        if let Err(fault) = self.stop_at_wait() { return (Some(fault), true); }
-        if !self.mutator.native_quit || !self.native_quit_reached() { return (None, false); }
-        crate::gap_probe::safepoint(Some(self));
-        if !self.quit_poll_due() && !crate::host::user_signal_waiting(self.debug_event_mask()) {
-            return (None, false);
-        }
-        let (escape, expired) = self.maybe_quit_taking(QuitSignal::take_one);
-        (escape.map(|e| self.quit_as_fault(e)), expired)
-    }
-
-    /// [`NativeStop::due`] for a loop that holds the VM borrowed: the same
-    /// answer, with nothing taken from the VM to ask it.
-    pub(crate) fn native_stop_due(&self) -> bool {
-        self.mutator.native_quit && self.own_stop_due()
-    }
-
-    /// [`Self::native_stop_due`] for a walk its own primitive asked to poll
-    /// (`equal`'s, `Walk::polled`): that primitive's entry is the scope,
-    /// whatever the flag says, and every other caller of the walk asks
-    /// nothing.
-    pub(crate) fn own_stop_due(&self) -> bool {
-        if !self.native_quit_reached() { return false; }
-        crate::gap_probe::safepoint(None);
-        let [flag, inhibit, _] = self.quit_variables();
-        self.mutator.quit.forced()
-            || (inhibit == Value::NIL && (self.mutator.quit.pressed() || self.mutator.quit.deadline_current() || flag != Value::NIL))
-            || crate::host::user_signal_waiting(self.debug_event_mask())
-    }
-
-    /// What [`Self::native_poll`] would quit for, as a probe a loop can ask
-    /// without the VM: armed only where the poll would act, so a stop it
-    /// asks for always ends in `quit`.
-    pub(crate) fn native_stop(&self) -> NativeStop {
-        let [flag, inhibit, _] = self.quit_variables();
-        let armed = self.mutator.quit.busy() && self.mutator.native_quit;
-        let inhibited = inhibit != Value::NIL;
-        NativeStop {
-            quit: (armed && (!inhibited || self.mutator.quit.non_command())).then(|| self.mutator.quit.clone()),
-            inhibited,
-            latched: armed && !inhibited && flag != Value::NIL,
-            debug_events: if armed { self.debug_event_mask() } else { 0 },
-        }
-    }
-    /// Whether a quit raised in a native loop would be acted on: the
-    /// evaluator is busy. A form compiling runs Lisp only in its macros'
-    /// expansions, whose quit, a safepoint's or a native poll's, the
-    /// compiler already defers to the form's reach (`expansion_failed`).
-    pub(crate) fn native_quit_reached(&self) -> bool {
-        self.mutator.quit.busy()
-    }
-
-    /// GNU `maybe_quit` at a safepoint, with `handle_interrupt` for each press
-    /// the host counted: the escape to raise, or None to go on. A macro
-    /// expanding while a form compiles quits too: the expansion runs where
-    /// GNU's would, inside the handlers around the form's reach or around
-    /// the load, and its escape propagates to them.
-    pub(crate) fn maybe_quit(&mut self) -> Option<Escape> {
-        self.maybe_quit_taking(QuitSignal::take).0
-    }
-
-    fn maybe_quit_taking(&mut self, take: fn(&QuitSignal) -> u32) -> (Option<Escape>, bool) {
-        if !self.mutator.quit.busy() {
-            return (None, false);
-        }
-        self.take_debug_event();
-        if self.mutator.quit.take_force_quit() {
-            self.set_quit_variable("inhibit-quit", Value::NIL);
-        }
-        for _ in 0..take(&self.mutator.quit) {
-            self.handle_interrupt();
-        }
-        // A resumed turn whose window went signals, `inhibit-quit' or not:
-        // it must not run on in the user's (`turn_selection.rs`).
-        if let Some(escape) = self.take_window_lost() {
-            self.set_quit_variable("quit-flag", Value::NIL);
-            return (Some(escape), false);
-        }
-        // A call's budget spent is its C-g (`romacs--call-deadline').
-        let expired = self.mutator.quit.take_deadline();
-        if expired {
-            self.set_quit_variable("quit-flag", Value::TRUE);
-        }
-        let [flag, inhibit, throw_on_input] = self.quit_variables();
-        if flag == Value::NIL && throw_on_input != Value::NIL && self.host_input_pending() {
-            self.set_quit_variable("quit-flag", throw_on_input);
-            let (escape, next_expired) = self.maybe_quit_taking(take);
-            return (escape, expired || next_expired);
-        }
-        if flag == Value::NIL || inhibit != Value::NIL {
-            return (None, expired);
-        }
-        // process_quit_flag.
-        self.set_quit_variable("quit-flag", Value::NIL);
-        self.mutator.mark_quit();
-        if flag == throw_on_input {
-            return (Some(Escape::Throw(flag, Value::TRUE)), expired);
-        }
-        let quit = self.intern("quit");
-        (Some(Escape::Signal(quit, Value::NIL)), expired)
-    }
-
-    /// `maybe_quit` for Rust that runs between Lisp evaluations (the
-    /// loader between forms): the escape left for the caller to propagate.
-    pub(crate) fn poll_quit(&mut self) -> crate::Result<()> {
-        crate::gap_probe::safepoint(Some(self));
-        if !self.quit_poll_due() {
-            return Ok(());
-        }
-        self.escape_pending()
-    }
-
-    /// `maybe_quit`'s escape, if any, left in `propagated_escape`.
-    fn escape_pending(&mut self) -> crate::Result<()> {
-        match self.maybe_quit() {
-            None => Ok(()),
-            Some(escape) => {
-                self.mutator.propagated_escape = Some(escape);
-                self.mutator.propagated_escape_hooked = false;
-                Err("Quit".into())
-            }
-        }
-    }
-
-    /// An isolate's interrupt or termination is pending
-    /// (`host::interrupt_pending`), for its process's own mutator only
-    /// (`Mutator::process_signals`): a second mutator never takes it.
-    pub(crate) fn process_interrupt_pending(&self) -> bool {
-        self.mutator.process_signals && crate::host::interrupt_pending()
-    }
-    /// `host::safepoint_pending`, for its process's own mutator only.
-    pub(crate) fn process_safepoint_pending(&self) -> bool {
-        self.mutator.process_signals && crate::host::safepoint_pending()
-    }
-
-    /// keyboard.c `handle_user_signal` for a signal that arrived since the
-    /// last look, from a busy evaluator's safepoint, a read's wait or a
-    /// host's idle loop: one whose event `debug-on-event` names is taken
-    /// and quits into the debugger ([`Self::debug_event`]); any other stays
-    /// an input event for the next read. Whether one was taken.
-    pub fn take_debug_event(&mut self) -> bool {
-        // A second mutator leaves the process's signals to its own one.
-        if !self.mutator.process_signals { return false; }
-        crate::host::clear_user_signal_arrival();
-        let taken = crate::host::take_user_signals(self.debug_event_mask());
-        if taken {
-            self.debug_event();
-        }
-        taken
-    }
-
-    /// The user signals `debug-on-event` names, as a mask of
-    /// `host::USER_SIGNAL_NAMES`: what a native probe stops for. None for a
-    /// mutator that is not its process's own (`Mutator::process_signals`).
-    pub(crate) fn debug_event_mask(&self) -> u8 {
-        if !self.mutator.process_signals { return 0; }
-        use crate::known::Known;
-        let [variable, events @ ..] = [Known::DebugOnEvent, Known::Sigusr2, Known::Sigusr1].map(|k| self.known_captured(k));
-        let value = self.var(variable);
-        events.iter().enumerate().fold(0, |mask, (i, &slot)| if value == Value::reference(slot + 1, 7) { mask | 1 << i } else { mask })
-    }
-
-    /// Whether `debug-on-event` names EVENT.
-    pub(crate) fn debugs_on(&self, event: &str) -> bool {
-        crate::host::USER_SIGNAL_NAMES.iter().position(|&name| name == event)
-            .is_some_and(|i| self.debug_event_mask() & 1 << i != 0)
-    }
-
-    /// keyboard.c `handle_user_signal`'s "enter the debugger in many ways":
-    /// `debug-on-next-call` and `debug-on-quit` on, `inhibit-quit` off and
-    /// `quit-flag` set, so the next safepoint quits into the debugger.
-    pub(crate) fn debug_event(&mut self) {
-        self.set_quit_variable("debug-on-next-call", Value::TRUE);
-        self.set_quit_variable("debug-on-quit", Value::TRUE);
-        self.set_quit_variable("inhibit-quit", Value::NIL);
-        self.set_quit_variable("quit-flag", Value::TRUE);
-    }
-
-    /// keyboard.c `handle_interrupt` for a graphical frame: `quit-flag` set,
-    /// and the third `C-g` in a row that found it set clears `inhibit-quit`.
-    pub(crate) fn handle_interrupt(&mut self) {
-        let pending = self.quit_variables()[0] != Value::NIL;
-        self.mutator.force_quit_count = if pending { self.mutator.force_quit_count.saturating_add(1) } else { 1 };
-        if self.mutator.force_quit_count == 3 {
-            self.set_quit_variable("inhibit-quit", Value::NIL);
-        }
-        self.set_quit_variable("quit-flag", Value::TRUE);
     }
 
     /// keyboard.c `read_char`, for a host keyboard read: whether a `C-g`
@@ -1082,172 +779,8 @@ pub(crate) enum ReadQuit {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn parked_waits_beyond_the_clock_have_no_deadline() {
-        let wait = WaitRecord::input(Vec::new(), Some(Duration::MAX));
-        assert_eq!(wait.deadline, None);
-        assert_eq!(deadline_after(Some(Duration::ZERO)), Some(past()));
-    }
-
-    #[test]
-    fn the_running_mark_starts_at_the_supplied_event_time() {
-        let signal = QuitSignal::new();
-        let sample = EventTime::from_observed_instant(crate::host::monotonic());
-        let started = clock_at(sample);
-        signal.since.store(started, Ordering::Relaxed);
-        let marks = signal.busy_marks(sample);
-        assert_eq!(marks.iter().map(|m| (m.owner, m.since)).collect::<Vec<_>>(), vec![(None, sample)]);
-        let later = signal.busy_marks(sample.plus(Duration::from_secs(3)));
-        assert_eq!(later.iter().map(|m| m.since).collect::<Vec<_>>(), vec![sample], "the same span later");
-        signal.set_busy(false);
-        assert!(signal.busy_marks(sample).is_empty());
-    }
-
-    #[test]
-    fn a_parked_command_keeps_the_mark_from_its_first_park_until_it_ends() {
-        let signal = QuitSignal::new();
-        signal.set_busy(false);
-        let sample = EventTime::from_observed_instant(crate::host::monotonic());
-        assert!(signal.busy_marks(sample).is_empty(), "idle, nothing parked");
-        signal.set_waiting_owner(7, 31, "process");
-        let first = signal.waiting_owners.lock().unwrap()[&7].since;
-        let later = sample.plus(Duration::from_secs(2));
-        let marks = signal.busy_marks(later);
-        assert!(matches!(marks[..], [m] if m.owner == Some(31) && later.saturating_since(m.since) >= Duration::from_secs(1)), "parked: marked, {marks:?}");
-        assert_eq!(signal.busy_owners(), vec![31]);
-        signal.set_busy(true);
-        signal.set_waiting_owner(7, 31, "process");
-        signal.set_busy(false);
-        assert_eq!(signal.waiting_owners.lock().unwrap()[&7].since, first, "run on and parked again: since its first park");
-        assert_eq!(signal.busy_owners(), vec![31]);
-        signal.end_waiting(7);
-        assert_eq!((signal.busy_owners(), signal.busy_marks(later)), (vec![], vec![]), "ended: unmarked");
-    }
-
-    #[test]
-    fn a_press_goes_to_a_busy_evaluator_and_a_waiting_one_reads_it() {
-        let signal = QuitSignal::new();
-        assert!(signal.interrupt() && signal.interrupt());
-        assert_eq!(signal.set_busy(false), 2, "presses not taken go to the wait");
-        assert!(!signal.interrupt(), "a waiting evaluator reads the key itself");
-        assert!(!signal.busy());
-        signal.set_busy(true);
-        assert!(signal.interrupt());
-        assert_eq!(signal.take(), 1);
-        assert_eq!(signal.take(), 0);
-    }
-
-    #[test]
-    fn a_busy_span_starts_when_the_evaluator_leaves_its_wait() {
-        let signal = QuitSignal::new();
-        signal.set_busy(false);
-        let before = clock();
-        signal.set_busy(true);
-        let started = signal.since.load(Ordering::Relaxed);
-        assert!((before..=clock()).contains(&started), "stamped as it became busy");
-        signal.set_busy(true);
-        assert_eq!(signal.since.load(Ordering::Relaxed), started, "already busy: the same span");
-        assert!(signal.busy());
-        signal.set_busy(false);
-        assert!(!signal.busy(), "waiting: not busy at all");
-        let resumed = clock();
-        signal.set_busy(true);
-        assert!(signal.since.load(Ordering::Relaxed) >= resumed, "the next span starts anew");
-    }
-
-    /// Racing presses against the evaluator leaving busy: each press is
-    /// either counted and returned by the transition, or refused (and so
-    /// queued as a key by the host), never lost or doubled.
-    #[test]
-    fn presses_racing_the_wait_are_never_lost() {
-        let signal = std::sync::Arc::new(QuitSignal::new());
-        let presser = {
-            let signal = signal.clone();
-            std::thread::spawn(move || (0..20_000).filter(|_| !signal.interrupt()).count() as u32)
-        };
-        let mut taken = 0;
-        for i in 0..20_000 {
-            taken += if i % 2 == 0 { signal.set_busy(false) } else { signal.set_busy(true); signal.take() };
-        }
-        taken += signal.set_busy(false);
-        let refused = presser.join().unwrap();
-        assert_eq!(taken + refused, 20_000);
-    }
-
-    #[test]
-    fn non_command_defers_first_quit_and_forces_second() {
-        let signal = QuitSignal::new();
-        signal.set_busy_state(BusyState::NonCommand { defer_first: true });
-        assert_eq!(signal.busy_state(), BusyState::NonCommand { defer_first: true });
-        assert!(!signal.interrupt(), "first C-g queues during non-command work");
-        assert_eq!(signal.busy_state(), BusyState::NonCommand { defer_first: false });
-        assert!(!signal.pressed() && !signal.forced());
-        // Saving and restoring across a nested read preserves `defer_first: false`.
-        let saved = signal.busy_state();
-        assert_eq!(signal.pause_busy(), 0);
-        assert_eq!(signal.busy_state(), BusyState::Idle);
-        signal.set_busy_state(saved);
-        assert_eq!(signal.busy_state(), BusyState::NonCommand { defer_first: false });
-        assert!(signal.interrupt(), "second C-g while still running takes and force-quits");
-        assert!(signal.pressed() && signal.forced());
-        assert_eq!(signal.set_busy(false), 1);
-        assert!(!signal.busy() && !signal.forced());
-
-        signal.set_busy_state(BusyState::NonCommand { defer_first: true });
-        assert!(!signal.interrupt(), "fresh non-command span defers first C-g again");
-        assert!(signal.interrupt(), "second C-g force-quits");
-    }
-}
+#[path = "quit/signal_tests.rs"]
+mod tests;
 
 #[cfg(test)]
-mod deadline_tests {
-    use super::*;
-    use std::time::Duration;
-
-    fn wait_due(signal: &QuitSignal) -> bool {
-        (0..100).any(|_| { std::thread::sleep(Duration::from_millis(5)); signal.due() })
-    }
-
-    /// One test, as the deadline is one per process: the current call's
-    /// passed deadline is taken once; a call that ended first leaves none;
-    /// one that passed while not taken is retired at the call's end.
-    #[test]
-    fn a_deadline_reaches_only_its_own_call() {
-        let signal = std::sync::Arc::new(QuitSignal::new());
-        crate::host::call_deadline::arm(signal.clone(), 1, Duration::from_millis(10));
-        assert!(wait_due(&signal), "the deadline passed");
-        assert!(!signal.pressed(), "a deadline is no key press");
-        let due = crate::host::call_deadline::suspend(&signal).unwrap();
-        assert!(!signal.due(), "a parked deadline leaves the shared signal clear");
-        crate::host::call_deadline::resume(signal.clone(), due);
-        assert!(signal.take_deadline(), "taken by its call");
-        assert!(crate::host::call_deadline::suspend(&signal).is_none(), "already delivered");
-        assert!(!signal.due(), "taken once");
-        crate::host::call_deadline::disarm(&signal);
-
-        crate::host::call_deadline::arm(signal.clone(), 2, Duration::from_millis(30));
-        crate::host::call_deadline::disarm(&signal);
-        assert!(!wait_due(&signal), "an ended call's deadline never fires");
-
-        crate::host::call_deadline::arm(signal.clone(), 3, Duration::from_millis(5));
-        assert!(wait_due(&signal));
-        crate::host::call_deadline::disarm(&signal);
-        assert!(!signal.due(), "retired with its call");
-        crate::host::call_deadline::arm(signal.clone(), 4, Duration::from_mins(1));
-        assert!(!signal.take_deadline(), "a later call takes nothing of an earlier one's");
-        crate::host::call_deadline::disarm(&signal);
-    }
-
-    #[test]
-    fn leaving_busy_keeps_a_passed_deadline_for_the_call() {
-        let signal = QuitSignal::new();
-        signal.set_deadline(true);
-        signal.set_busy(false);
-        assert!(signal.due(), "a wait inside the call keeps it");
-        signal.set_busy(true);
-        assert!(signal.due(), "and the call has it when it runs again");
-    }
-}
+mod deadline_tests;
