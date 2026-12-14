@@ -368,9 +368,8 @@ impl Vm {
     }
 
     fn text_property_pairs(&self, edit: &PropertyEdit) -> Result<Vec<(Value, Value)>, Fault> {
-        let plist = match *edit {
-            PropertyEdit::Add(plist) | PropertyEdit::Set(plist) => plist,
-            _ => return Ok(Vec::new()),
+        let (PropertyEdit::Add(plist) | PropertyEdit::Set(plist)) = *edit else {
+            return Ok(Vec::new());
         };
         if plist == Value::NIL {
             return Ok(vec![]);
