@@ -5600,7 +5600,7 @@ Bit 1 is `left', bit 2 is `right'.  Vector length is (1+ cols)."
             (org-export--table-col-borders-vec last-slash)
             cell-col-ht cell-exp-col-ht row-ends-ht
             (vector max-cols (nreverse special-rows) nil
-                    (make-vector max-cols nil) row-cells-vec row-types-vec))))
+                    nil row-cells-vec row-types-vec))))
 
 (defun org-export--table-cache (table info)
   "Return validated per-table cache vector for TABLE under INFO.
@@ -5658,27 +5658,29 @@ Caches across calls only during `org-export-as' transcoding."
          'right)
         (t 'left)))
 
-(defun org-export--table-alignment-vector (table column info)
+(defun org-export--table-alignment-vector (table column info &optional min-cols)
   "Return GNU's `:table-cell-alignment-cache' vector for TABLE at COLUMN."
   (when info
     (let* ((cache (or (plist-get info :table-cell-alignment-cache)
                       (let ((ht (make-hash-table :test #'eq)))
                         (plist-put info :table-cell-alignment-cache ht)
                         ht)))
+           (need (max (1+ column) (or min-cols 0)))
            (vec (or (gethash table cache)
-                    (puthash table (make-vector (1+ column) nil) cache))))
+                    (puthash table (make-vector need nil) cache))))
       (when (>= column (length vec))
-        (setq vec (vconcat vec (make-list (- (1+ column) (length vec)) nil)))
+        (setq vec (vconcat vec (make-list (- need (length vec)) nil)))
         (puthash table vec cache))
       vec)))
 
 (defun org-export--table-column-alignment (table tc column info)
   "Lazily compute alignment for COLUMN of TABLE/TC in column order."
   (when column
-    (let ((align-vec (org-export--table-alignment-vector table column info)))
+    (let* ((extra (aref tc 11))
+           (max-cols (aref extra 0))
+           (align-vec (org-export--table-alignment-vector table column info max-cols)))
       (or (and align-vec (aref align-vec column))
-          (let* ((extra (aref tc 11))
-                 (cache-ht (and info (plist-get info :org-export--table-cache)))
+          (let* ((cache-ht (and info (plist-get info :org-export--table-cache)))
                  (row-cells (aref extra 4))
                  (row-types (aref extra 5))
                  (rows-tail (org-element-contents table))
@@ -5714,7 +5716,9 @@ Caches across calls only during `org-export-as' transcoding."
               (setq rows-tail (cdr rows-tail) i (1+ i)))
             (let ((res (org-export--table-alignment-result
                         cookie-align number-cells total-cells)))
-              (when align-vec (aset align-vec column res))
+              (when-let* ((cur-vec (org-export--table-alignment-vector
+                                    table column info max-cols)))
+                (aset cur-vec column res))
               res))))))
 
 (defun org-export-table-row-is-special-p (table-row info)
