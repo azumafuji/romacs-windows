@@ -3,8 +3,8 @@
 ;; Maintainer: Thanos Apollo <public@thanosapollo.org>
 
 ;;; Commentary:
-;; The front end of Romacs's compiled Lisp, its analogue of
-;; `byte-compile-file', without bytecode: its artifacts hold VM2 code.
+;; The front end for compiled Lisp, Romacs's equivalent of
+;; `byte-compile-file'.
 ;; A compile process (`compiled_lisp' in Rust) calls
 ;; `romacs-compile--begin' on a file, then `romacs-compile--next' until
 ;; it returns `:eof'.  Each call reads one top-level form and walks it by
@@ -22,9 +22,8 @@
 ;;   `byte-hunk-handler's do, with their compile-time effects.
 ;;
 ;; It returns the forms to compile, each into one unit, with what the
-;; loader records of each.  Romacs's compiler then compiles them to VM2
-;; code; no byte code is made.  Compile-time evaluation happens here,
-;; once per compile, never at a compiled load.
+;; loader records of each.  Compile-time evaluation runs once here,
+;; before the compiler emits instructions for the VM.
 
 ;;; Code:
 

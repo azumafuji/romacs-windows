@@ -231,7 +231,7 @@ pub(crate) enum Body {
     Leaf(LeafBody),
     Call(fn(&mut Leaf<'_>, &[Value]) -> Next),
     /// A primitive that reads, and so may call Lisp: orchestration over the
-    /// VM under its engine's permission (`threaded_lend::read`).
+    /// VM under its engine's permission (`threaded::lend::read`).
     Reader(ReaderBody),
 }
 pub(crate) type LeafBody = fn(&mut Leaf<'_>, &[Value]) -> Out;

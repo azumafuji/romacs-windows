@@ -24,7 +24,7 @@
 //!    per-form fallback in eager mode either: `internal-macroexpand-for-load`
 //!    (macroexp.el:947) signals "Eager macro-expansion failure" and the load
 //!    aborts (measured on GNU 32.0.50 with evidence/loadup/gnu-probe/q.el). So a file is COMPLETE
-//!    only if `load` returned normally, which in VM2's loader means every form
+//!    only if `load` returned normally, which means every form
 //!    was read and evaluated without error.
 //!
 //! 3. **The drive ends at `(eval top-level t)`; its `subdirs.el` step is

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Isolated, fail-closed whole-tree VM2 census. No shared generated indexes."""
+"""Isolated, fail-closed whole-tree Lisp census. No shared generated indexes."""
 import argparse
 import collections
 import concurrent.futures
