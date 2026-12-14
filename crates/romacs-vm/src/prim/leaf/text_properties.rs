@@ -90,7 +90,7 @@ impl Leaf<'_> {
     /// properties at I's start and ended inside it), set also I's length
     /// (any shorter run); remove-list never re-scans (WATCHES false). Some is
     /// the after hooks' BEG and END.
-    pub(crate) fn property_finish(&mut self, edit: &PropertyEdit, start: Value, end: Value, buffer: Value, retry: Retry, watches: bool) -> std::result::Result<Option<(i64, i64)>, Fault> {
+    pub(crate) fn property_finish(&mut self, edit: &PropertyEdit, start: Value, end: Value, buffer: Value, retry: &Retry, watches: bool) -> std::result::Result<Option<(i64, i64)>, Fault> {
         // I moved or changed length: the markers moved apart, or (unibyte) text changed.
         let moved = if retry.start == Value::NIL {
             self.vm.buffer_state(buffer).map_err(Fault::Error)?.chars_modiff != retry.chars

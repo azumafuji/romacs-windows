@@ -176,11 +176,11 @@ fn accept_seconds(cx: &Leaf<'_>, seconds: Value, millisec: Value) -> Faulty<Opti
 }
 
 defsubr! { name = "romacs--drain-process", gnu = "process.c:5581", effect = Global,
-fn drain_process(cx, proc: Value, got_some_output: Value) -> Next {
+fn drain_process(cx, proc: Value, got_some_output: Value) -> Step {
     // Read what the process PROC, no longer running, has left, until a
     // read finds nothing; answer GOT-SOME-OUTPUT raised to the largest read.
-    if !cx.process_infd(proc) { return Ok(Step::Done(got_some_output)); }
-    Ok(drain_read(cx, proc, got_some_output))
+    if cx.process_infd(proc) { drain_read(cx, proc, got_some_output) }
+    else { Step::Done(got_some_output) }
 }}
 
 fn drain_read(cx: &mut Leaf<'_>, proc: Value, got: Value) -> Step {

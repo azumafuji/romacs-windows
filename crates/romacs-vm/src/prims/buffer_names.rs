@@ -67,7 +67,9 @@ fn rename_buffer(cx, newname: Value; optional unique: Value) -> Next {
     let text = cx.buffer_name_text(newname)?;
     if text.is_empty() { return Err(Fault::Error("Empty string is invalid as a buffer name".into())); }
     let existing = cx.lifecycle_get(newname)?;
-    let name = if existing != Value::NIL {
+    let (name, string) = if existing == Value::NIL {
+        (text, newname)
+    } else {
         if unique == Value::NIL && existing == buffer { return Ok(Step::Done(old)); }
         if unique == Value::NIL {
             // error () formats through format-message.
@@ -78,9 +80,8 @@ fn rename_buffer(cx, newname: Value; optional unique: Value) -> Next {
         }
         let generated = generate(cx, newname, old)?;
         (cx.buffer_name_text(generated)?, generated)
-    } else { (text, newname) };
+    };
     // Frename_buffer keeps the string it names the buffer with.
-    let (name, string) = name;
     cx.rename_buffer_model(buffer, &name, string)?;
     // An auto-saved buffer that visits no file renames its auto-save file.
     let visited = cx.intern("buffer-file-name");

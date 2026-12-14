@@ -153,8 +153,8 @@ mod tests {
     #[test]
     fn native_case_context_and_no_normalization() {
         check(
-            "(list (downcase \"AΣ́ AΣ́A AΣ' AΣ'A\") (upcase \"é é\") (downcase \"ẞ\"))",
-            "(\"aσ́ aσ́a aς' aς'a\" \"É É\" \"ß\")",
+            "(list (downcase \"AΣ́ AΣ́A AΣ' AΣ'A\") (upcase \"e\u{301} é\") (downcase \"ẞ\"))",
+            "(\"aσ́ aσ́a aς' aς'a\" \"E\u{301} É\" \"ß\")",
         );
     }
 

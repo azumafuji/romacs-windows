@@ -681,12 +681,11 @@ fn call_process_retire(cx, token: Value) {
 // The wait status STATUS, an integer from `waitpid', as (exit . CODE) for a process
 // that exited or (signal . NUMBER) for one a signal killed.
 defsubr! { name = "romacs--wait-status", gnu = "romacs:process", effect = Pure,
-fn wait_status(_cx, status: Integer) {
-    // (signal . N) or (exit . N), from a wait status.
+fn wait_status(cx, status: Integer) -> Value {
     let w = crate::repr::low_word(status.0.cast_unsigned()).cast_signed();
     let (kind, n) = if libc::WIFSIGNALED(w) { ("signal", libc::WTERMSIG(w)) } else { ("exit", libc::WEXITSTATUS(w)) };
-    let kind = _cx.intern(kind);
-    Ok(_cx.cons(kind, Value::expect_fixnum(n)))
+    let kind = cx.intern(kind);
+    cx.cons(kind, Value::expect_fixnum(n))
 }}
 
 // process.c:8628: sig2str's name for each number up to SIGNUM_BOUND,
@@ -751,6 +750,14 @@ mod tests {
             Ok(value) => vm.display(value).unwrap(),
             Err(error) => format!("ERR {error:?}"),
         }
+    }
+
+    #[test]
+    fn wait_status_and_drain_with_no_pipe() {
+        let mut vm = Vm::new();
+        assert_eq!(printed(&mut vm, "(romacs--wait-status 1792)"), "(exit . 7)");
+        assert_eq!(printed(&mut vm, "(romacs--wait-status 15)"), "(signal . 15)");
+        assert_eq!(printed(&mut vm, "(romacs--drain-process nil 7)"), "7");
     }
 
     /// A numeric address needs no DNS: IPv4 and IPv6 come back as
