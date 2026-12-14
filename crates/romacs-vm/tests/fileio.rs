@@ -129,17 +129,42 @@ fn reviewed_must_check_text_readonly_before_decode_and_refusals() {
     }
 }
 
+/// Run circular-input probes in a child so a broken list walker cannot
+/// hang the rest of the file I/O tests.
+fn circular_child(test: &str) -> bool {
+    if std::env::var_os("ROMACS_FILEIO_CIRCULAR_CHILD").is_some() { return true; }
+    let child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", &own_test::name(module_path!(), test), "--nocapture"])
+        .env("ROMACS_FILEIO_CIRCULAR_CHILD", "1")
+        .stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped())
+        .spawn().unwrap();
+    let output = reviewed_child_output(child, test);
+    assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"), "{test} did not run");
+    false
+}
+
+#[test]
+fn session_image_rejects_bad_buffer_lists_before_writing() {
+    if !circular_child("session_image_rejects_bad_buffer_lists_before_writing") { return; }
+    let path = dir("session-lists").join("image");
+    let mut vm = Vm::new();
+    for (input, expected) in [
+        ("(cons nil 'tail)", "(wrong-type-argument listp t)"),
+        ("(let ((x (list (current-buffer)))) (setcdr x x) x)", "(circular-list t)"),
+    ] {
+        let form = format!(r#"(let ((buffers {input}))
+          (condition-case err (romacs--session-image-write {} "()" buffers)
+            (circular-list (list 'circular-list (eq (car (cdr err)) buffers)))
+            (wrong-type-argument
+             (list (car err) (car (cdr err)) (eq (car (cdr (cdr err))) buffers)))))"#, lisp(&path));
+        assert_eq!(eval(&mut vm, &form), expected);
+        assert!(!path.exists());
+    }
+}
+
 #[test]
 fn reviewed_must_bound_circular_property_aliases() {
-    if std::env::var_os("ROMACS_FILEIO_CIRCULAR_CHILD").is_none() {
-        let child = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", &own_test::name(module_path!(), "reviewed_must_bound_circular_property_aliases"), "--nocapture"])
-            .env("ROMACS_FILEIO_CIRCULAR_CHILD", "1")
-            .stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped())
-            .spawn().unwrap();
-        reviewed_child_output(child, "REVIEWED_CIRCULAR_ALIAS_COMPLETES");
-        return;
-    }
+    if !circular_child("reviewed_must_bound_circular_property_aliases") { return; }
     let d = dir("reviewed-circular-aliases");
     let f = d.join("input");
     std::fs::write(&f, b"X").unwrap();

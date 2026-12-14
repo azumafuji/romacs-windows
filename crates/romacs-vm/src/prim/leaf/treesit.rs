@@ -98,24 +98,8 @@ impl Leaf<'_> {
     fn ts_text_value(&mut self, bytes: &[u8]) -> Value {
         self.make_string(bytes.to_vec(), !bytes.is_ascii())
     }
-    fn ts_list_values(&self, mut list: Value) -> Vec<Value> {
-        let mut out = Vec::new();
-        while let Some((car, cdr)) = self.pair(list) {
-            out.push(car);
-            list = cdr;
-        }
-        out
-    }
-
-    pub(crate) fn ts_proper_list(&self, list: Value) -> R<Vec<Value>> {
-        let mut out = Vec::new();
-        let mut tail = list;
-        while tail != Value::NIL {
-            let Some((car, cdr)) = self.pair(tail) else { return Err(Fault::Wrong("listp", tail)) };
-            out.push(car);
-            tail = cdr;
-        }
-        Ok(out)
+    fn ts_list_values(&self, list: Value) -> Vec<Value> {
+        self.vm.list_prefix(list).collect()
     }
 
     /// One Brent cycle-checked tail step (`FOR_EACH_TAIL`), polling quit periodically.

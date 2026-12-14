@@ -118,7 +118,7 @@ fn concat_list_chars(cx: &mut Leaf<'_>, list: Value) -> std::result::Result<Vec<
         if values.len() == POLL_STEPS as usize {
             // Precedence is already settled for every cons before the first poll.
             cx.quittable(Leaf::native_poll)?;
-            return list_elements_into(cx, tail, values).map_err(|fault| match fault {
+            return cx.list_elements_into(tail, values).map_err(|fault| match fault {
                 Fault::Circular(_) => Fault::Circular(list),
                 other => other,
             });
@@ -441,7 +441,7 @@ fn suffix_member(cx: &Leaf<'_>, needle: Value, list: Value) -> std::result::Resu
 // once; ASCII strings are joined without building the interleaved list.
 defsubr! { name = "romacs--concat-list", gnu = "fns.c:3484", effect = Pure,
 fn concat_list(cx, parts: Value; optional separator: Value) {
-    let parts = list_elements(cx, parts)?;
+    let parts = cx.list_elements(parts)?;
     let separator = (separator != Value::NIL && cx.string_chars(separator) != Some(0)).then_some(separator);
     if let Some(result) = cx.concat_ascii_joined::<true>(&parts, separator)? { return Ok(result); }
     let Some(separator) = separator else { return concat(cx, &parts) };
@@ -455,32 +455,3 @@ fn concat_list(cx, parts: Value; optional separator: Value) {
     }
     concat(cx, &joined)
 }}
-
-/// The elements of LIST, as `list_elements_into` reads them.
-pub(super) fn list_elements(cx: &mut Leaf<'_>, list: Value) -> std::result::Result<Vec<Value>, Fault> {
-    list_elements_into(cx, list, Vec::new())
-}
-
-/// GNU `FOR_EACH_TAIL` (lisp.h:5839) then `CHECK_LIST_END (tail, tail)`: the
-/// elements of LIST appended to VALUES, `(wrong-type-argument listp
-/// TERMINATOR)` for a dotted list, and `(circular-list TAIL)` naming the tail
-/// at which Brent's check fired (the tortoise teleports at power-of-two
-/// multiples of 4096 steps). Quit is polled every 4096 steps; nothing is
-/// made from the elements yet.
-pub(super) fn list_elements_into(cx: &mut Leaf<'_>, list: Value, mut values: Vec<Value>) -> std::result::Result<Vec<Value>, Fault> {
-    let (mut tail, mut tortoise, mut steps) = (list, list, 0u64);
-    while let Some((car, rest)) = cx.pair(tail) {
-        values.push(car);
-        tail = rest;
-        if tail == tortoise { return Err(Fault::Circular(tail)); }
-        steps += 1;
-        if steps.is_multiple_of(4096) {
-            if steps.is_power_of_two() { tortoise = tail; }
-            cx.quittable(Leaf::native_poll)?;
-        }
-    }
-    if tail != Value::NIL {
-        return Err(Fault::Wrong("listp", tail));
-    }
-    Ok(values)
-}

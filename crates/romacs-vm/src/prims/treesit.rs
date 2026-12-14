@@ -466,7 +466,7 @@ fn romacs_treesit_fontify(cx, node: Value, combined: Value, beg: Value, end: Val
 // query compiled takes effect only once that query is compiled again.
 defsubr! { name = "romacs--treesit-query-combine", gnu = "romacs:treesit", effect = Global,
 fn romacs_treesit_query_combine(cx, language: Value, queries: Value, overrides: Value) {
-    let (queries, overrides) = (cx.ts_proper_list(queries)?, cx.ts_proper_list(overrides)?);
+    let (queries, overrides) = (cx.list_elements(queries)?, cx.list_elements(overrides)?);
     if queries.is_empty() || queries.len() != overrides.len() || !queries.iter().all(|&q| matches!(cx.ts(q), Some(crate::treesit::Object::Query(_)))) {
         let predicate = cx.intern("treesit-compiled-query-p");
         return Err(cx.ts_signal("wrong-type-argument", &[predicate, queries.first().copied().unwrap_or(Value::NIL)]));

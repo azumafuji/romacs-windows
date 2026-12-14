@@ -42,6 +42,35 @@ impl Leaf<'_> {
         self.vm.list_value(items)
     }
 
+    /// The elements of LIST, as `list_elements_into` reads them.
+    pub(crate) fn list_elements(&mut self, list: Value) -> std::result::Result<Vec<Value>, Fault> {
+        self.list_elements_into(list, Vec::new())
+    }
+
+    /// GNU `FOR_EACH_TAIL` (lisp.h:5839) then `CHECK_LIST_END (tail, tail)`: the
+    /// elements of LIST appended to VALUES, `(wrong-type-argument listp
+    /// TERMINATOR)` for a dotted list, and `(circular-list TAIL)` naming the tail
+    /// at which Brent's check fired (the tortoise teleports at power-of-two
+    /// multiples of 4096 steps). Quit is polled every 4096 steps; nothing is
+    /// made from the elements yet.
+    pub(crate) fn list_elements_into(&mut self, list: Value, mut values: Vec<Value>) -> std::result::Result<Vec<Value>, Fault> {
+        let (mut tail, mut tortoise, mut steps) = (list, list, 0u64);
+        while let Some((car, rest)) = self.pair(tail) {
+            values.push(car);
+            tail = rest;
+            if tail == tortoise { return Err(Fault::Circular(tail)); }
+            steps += 1;
+            if steps.is_multiple_of(4096) {
+                if steps.is_power_of_two() { tortoise = tail; }
+                self.quittable(Leaf::native_poll)?;
+            }
+        }
+        if tail != Value::NIL {
+            return Err(Fault::Wrong("listp", tail));
+        }
+        Ok(values)
+    }
+
     /// Intern keys as supplied, including the leading colon on keywords.
     pub(crate) fn plist(&mut self, items: &[(&str, Value)]) -> Value {
         items.iter().rev().fold(Value::NIL, |tail, (key, value)| {

@@ -53,7 +53,7 @@ fn nconc(cx; rest lists) {
 // which the prelude's `mapcan' collects (lisp/vm/prelude.el).
 defsubr! { name = "romacs--nconc-list", gnu = "fns.c:3585", effect = MutatesArgs,
 fn nconc_list(cx, lists: Value) {
-    let lists = super::widen::list_elements(cx, lists)?;
+    let lists = cx.list_elements(lists)?;
     nconc_values(cx, &lists)
 }}
 

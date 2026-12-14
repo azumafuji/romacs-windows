@@ -11,26 +11,6 @@ use crate::prim::leaf::Kind;
 use super::commandp::{assq, car, cdr, form_of, get, indirect};
 use super::intspec::{Spec, subr_intspec};
 
-/// The elements of a proper list, as `Fapply` spreads them (eval.c
-/// `list_length`): a non-list value signals `(wrong-type-argument listp
-/// VALUE)`, a dotted list names its final tail (recorded: `'(1 . 2)` signals
-/// `(wrong-type-argument listp 2)`), a cycle signals `(circular-list LIST)`.
-fn proper_list(cx: &Leaf<'_>, list: Value) -> std::result::Result<Vec<Value>, Fault> {
-    let mut out = Vec::new();
-    let mut tail = list;
-    while let Some((head, rest)) = cx.pair(tail) {
-        out.push(head);
-        if out.len() > cx.list_limit() {
-            return Err(Fault::Circular(list));
-        }
-        tail = rest;
-    }
-    if tail != Value::NIL {
-        return Err(Fault::Wrong("listp", tail));
-    }
-    Ok(out)
-}
-
 // ---------------------------------------------------------------------------
 // prefix-numeric-value
 
@@ -213,8 +193,12 @@ fn got_form(cx: &mut Leaf<'_>, form: Value, saved: &[Value]) -> Next {
 /// before `funcall-interactively' runs the command (callint.c:322-333).
 fn got_values(cx: &mut Leaf<'_>, values: Value, saved: &[Value]) -> Next {
     let mut saved = saved.to_vec();
-    let args = proper_list(cx, values)?;
-    saved[ARGS] = cx.list(&args.iter().rev().copied().collect::<Vec<_>>());
+    // `Fapply` reports the whole argument list on a cycle, the tail on a dot.
+    let args = cx.list_elements(values).map_err(|fault| match fault {
+        Fault::Circular(_) => Fault::Circular(values),
+        other => other,
+    })?;
+    saved[ARGS] = args.iter().fold(Value::NIL, |tail, &value| cx.cons(value, tail));
     if saved[RECORD] != Value::NIL {
         let mut quoted: Vec<Value> = args.iter().map(|&a| quotify(cx, a)).collect();
         fix_command(cx, saved[FUNCTION], &mut quoted)?;

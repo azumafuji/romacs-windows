@@ -77,7 +77,7 @@ fn vconcat_values(cx: &mut Leaf<'_>, sequences: &[Value]) -> Result<Vec<Value>, 
     for &arg in sequences {
         if arg == Value::NIL { continue; }
         if cx.pair(arg).is_some() {
-            values = super::widen::list_elements_into(cx, arg, values)?;
+            values = cx.list_elements_into(arg, values)?;
         } else if cx.is_vector(arg) || cx.is_bool_vector(arg) {
             append_vector(cx, arg, &mut values)?;
         } else if cx.is_readable_string(arg) {

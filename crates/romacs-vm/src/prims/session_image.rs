@@ -78,13 +78,10 @@ defsubr! { name = "romacs--session-image-write", gnu = "romacs:session-image", e
 fn session_image_write(cx, file: Value, form: Value, buffers: Value) {
     let path = cx.file_name_path(file)?;
     let form_view = cx.string_view(form)?;
-    let mut list = Vec::new();
-    let mut tail = buffers;
-    while let Some((buffer, rest)) = cx.pair(tail) {
-        list.push(buffer);
-        tail = rest;
-    }
-    if tail != Value::NIL { return Err(Fault::Wrong("listp", buffers)); }
+    let list = cx.list_elements(buffers).map_err(|fault| match fault {
+        Fault::Wrong("listp", _) => Fault::Wrong("listp", buffers),
+        other => other,
+    })?;
     let mut parts = vec![("FORM", form_view.bytes().len(), form_view.multibyte, sha1(form_view.bytes()))];
     for &buffer in &list {
         if !cx.lifecycle_live_p(buffer) { return Err(Fault::Wrong("buffer-live-p", buffer)); }

@@ -35,7 +35,7 @@ fn recordp(cx, object: Value) -> Value {
 // `garbage-collect' first to leave such records out.
 defsubr! { name = "romacs-records-tagged", gnu = "romacs:records", effect = Reads,
 fn romacs_records_tagged(cx, tags: Value) {
-    let tags = super::widen::list_elements(cx, tags)?;
+    let tags = cx.list_elements(tags)?;
     Ok(cx.records_tagged(&tags))
 }}
 
@@ -49,7 +49,7 @@ fn romacs_records_tagged(cx, tags: Value) {
 defsubr! { name = "romacs-records-reshape", gnu = "romacs:records", effect = MutatesArgs,
 fn romacs_records_reshape(cx, records: Value, tag: Value, map: Value, fill: Value) {
     use crate::prim::leaf::Source;
-    let records = super::widen::list_elements(cx, records)?;
+    let records = cx.list_elements(records)?;
     let map = cx.vector_values(map)?.into_iter().map(|v| {
         if v == Value::NIL { return Ok(Source::Fill) }
         v.index_value().map(Source::Old).ok_or_else(|| Fault::Wrong("natnump", v))
@@ -64,7 +64,7 @@ fn romacs_records_reshape(cx, records: Value, tag: Value, map: Value, fill: Valu
     } else if cx.kind(fill) == leaf::Kind::Vector {
         vec![row(cx, fill)?]
     } else {
-        let rows = super::widen::list_elements(cx, fill)?.into_iter().map(|v| row(cx, v)).collect::<std::result::Result<Vec<_>, Fault>>()?;
+        let rows = cx.list_elements(fill)?.into_iter().map(|v| row(cx, v)).collect::<std::result::Result<Vec<_>, Fault>>()?;
         if rows.len() != records.len() { return Err(Fault::Wrong("listp", fill)) }
         rows
     };

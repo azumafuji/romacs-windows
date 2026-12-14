@@ -48,7 +48,7 @@ impl Leaf<'_> {
         let vector = self.kind(pattern) == Kind::Vector;
         if vector || self.pair(pattern).is_some() {
             out.bytes.push(if vector { b'[' } else { b'(' });
-            let items = if vector { self.vector_values(pattern)? } else { self.ts_proper_list(pattern)? };
+            let items = if vector { self.vector_values(pattern)? } else { self.list_elements(pattern)? };
             for (i, item) in items.into_iter().enumerate() {
                 if i > 0 { out.bytes.push(b' '); }
                 self.ts_expand_pattern(item, out)?;
@@ -81,7 +81,7 @@ impl Leaf<'_> {
     /// treesit-query-expand: the patterns of QUERY joined by spaces.
     fn ts_query_expand_bytes(&mut self, query: Value) -> R<Expanded> {
         let mut out = Expanded::default();
-        let items = if self.kind(query) == Kind::Vector { self.vector_values(query)? } else { self.ts_proper_list(query)? };
+        let items = if self.kind(query) == Kind::Vector { self.vector_values(query)? } else { self.list_elements(query)? };
         for (i, item) in items.into_iter().enumerate() {
             if i > 0 { out.bytes.push(b' '); }
             self.ts_expand_pattern(item, &mut out)?;
