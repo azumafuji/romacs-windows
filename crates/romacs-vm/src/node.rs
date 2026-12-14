@@ -4,6 +4,7 @@
 //! builder is open, which holds collection (`Vm::function`), so it neither
 //! moves nor is freed under the compiler.
 mod bindings;
+mod control;
 
 use super::{Builder, Form, GeneratedName, Known, Name, Op, Result, Value, Vm, eval_depth, expand, let_forms, prim, sealed};
 use crate::data::Object;
@@ -45,13 +46,6 @@ impl From<Value> for Node<'_> {
 enum Symbol<'a> {
     Named(&'a str),
     Generated(GeneratedName),
-}
-
-/// What a datum call of a head `expand.rs` rewrites compiles to.
-enum Rewrite {
-    Done(usize),
-    Tree,
-    Call,
 }
 
 /// FORMS as nodes.
@@ -259,12 +253,12 @@ impl Vm {
         };
         let head = head.as_str();
         if matches!(whole, Node::V(_)) && expand::rewrites(head) {
-            match self.datum_rewrite(b, head, rest)? {
-                Rewrite::Done(r) => return Ok(r),
-                Rewrite::Tree => return self.expr_converted(b, whole),
-                Rewrite::Call => {}
-            }
+            return self.datum_rewrite(b, whole, head, rest);
         }
+        self.named_call(b, whole, head, rest)
+    }
+
+    fn named_call(&mut self, b: &mut Builder, whole: Node<'_>, head: &str, rest: &[Node<'_>]) -> Result<usize> {
         // GNU eval_sub dispatches on the head's function: a symbol
         // whose function is, through aliases, a special form is
         // that form, as byte-run.el's `inline' is `progn'.
@@ -277,85 +271,27 @@ impl Vm {
             }
             return self.expr(b, &Form::List(aliased));
         }
-        match head {
-            "save-excursion" => self.save_excursion(b, rest),
-            "save-restriction" => self.save_restriction(b, rest),
-            "progn" => self.progn_nodes(b, rest),
-            "catch" if !rest.is_empty() => {
-                let tag = self.expr_node(b, rest[0])?;
-                let dest = b.reg();
-                let handler = b.emit(Op::Catch(dest, tag, 0));
-                let value = self.progn_nodes(b, &rest[1..])?;
-                b.emit(Op::Move(dest, value));
-                b.emit(Op::PopHandlers(1));
-                b.code[handler] = Op::Catch(dest, tag, b.code.len());
-                Ok(dest)
-            }
-            "unwind-protect" if !rest.is_empty() => {
-                let dest = b.reg();
-                let protect = b.emit(Op::Protect(dest, 0, 0));
-                let value = self.expr_node(b, rest[0])?;
-                b.emit(Op::LeaveProtect(value));
-                let cleanup = b.code.len();
-                self.progn_nodes(b, &rest[1..])?;
-                b.emit(Op::ResumeExit);
-                b.code[protect] = Op::Protect(dest, cleanup, b.code.len());
-                Ok(dest)
-            }
-            "quote" if rest.len() == 1 => {
-                let value = self.node_literal(rest[0])?;
-                let r = b.reg();
-                b.emit(Op::Const(r, value));
-                Ok(r)
-            }
-            "lambda" if rest.len() >= 2 => match whole {
-                Node::F(Form::List(a)) => self.closure(b, &a[1], &a[2..], false, false),
-                _ => self.closure_node(b, rest[0], &rest[1..]),
-            },
-            "function" if rest.len() == 1 => {
-                if self.node_list_head_is(rest[0], "lambda") {
-                    let parts = self.node_items(rest[0])?;
-                    if parts.len() < 2 {
-                        return Err("lambda needs an argument list".into());
-                    }
-                    if let Node::F(Form::List(parts)) = rest[0] {
-                        return self.closure(b, &parts[1], &parts[2..], false, false);
-                    }
-                    return self.closure_node(b, parts[1], &parts[2..]);
+        match (head, rest) {
+            ("save-excursion", _) => self.save_excursion(b, rest),
+            ("save-restriction", _) => self.save_restriction(b, rest),
+            ("progn", _) => self.progn_nodes(b, rest),
+            ("catch", [tag, body @ ..]) => self.expr_catch(b, *tag, body),
+            ("unwind-protect", [form, cleanup @ ..]) => self.expr_unwind(b, *form, cleanup),
+            ("if", [test, yes, no @ ..]) => self.expr_if(b, *test, *yes, no),
+            ("while", [test, body @ ..]) => self.expr_while(b, *test, body),
+            ("function", [form]) if self.node_list_head_is(*form, "lambda") => {
+                let parts = self.node_items(*form)?;
+                if parts.len() < 2 {
+                    return Err("lambda needs an argument list".into());
                 }
-                let value = self.node_literal(rest[0])?;
-                let r = b.reg();
-                b.emit(Op::Const(r, value));
-                Ok(r)
+                self.lambda_node(b, *form, &parts[1..])
             }
-            "interactive" => self.expr(b, &Form::Sym("nil".into())),
-            "if" if rest.len() >= 2 => {
-                let cond = self.expr_node(b, rest[0])?;
-                let no = b.emit(Op::Unless(cond, 0));
-                let r = b.reg();
-                let yes = self.expr_node(b, rest[1])?;
-                b.emit(Op::Move(r, yes));
-                let end = b.emit(Op::Jump(0));
-                b.code[no] = Op::Unless(cond, b.code.len());
-                let other = self.progn_nodes(b, &rest[2..])?;
-                b.emit(Op::Move(r, other));
-                b.code[end] = Op::Jump(b.code.len());
-                Ok(r)
-            }
-            "while" if !rest.is_empty() => {
-                let start = b.code.len();
-                let cond = self.expr_node(b, rest[0])?;
-                let end = b.emit(Op::Unless(cond, 0));
-                self.progn_nodes(b, &rest[1..])?;
-                b.emit(Op::Jump(start));
-                b.code[end] = Op::Unless(cond, b.code.len());
-                let r = b.reg();
-                b.emit(Op::Const(r, Value::NIL));
-                Ok(r)
-            }
-            "setq" => self.expr_setq(b, whole, rest),
-            "romacs--map-list" if rest.len() >= 4 => self.map_list(b, rest),
-            "let" | "let*" if !rest.is_empty() => self.expr_let(b, whole, head == "let*", rest[0], &rest[1..]),
+            ("lambda", [_, _, ..]) => self.lambda_node(b, whole, rest),
+            ("quote" | "function", [form]) => Ok(Self::constant(b, self.node_literal(*form)?)),
+            ("interactive", _) => self.expr(b, &Form::Sym("nil".into())),
+            ("setq", _) => self.expr_setq(b, whole, rest),
+            ("romacs--map-list", [_, _, _, _, ..]) => self.map_list(b, rest),
+            ("let" | "let*", [vars, body @ ..]) => self.expr_let(b, whole, head == "let*", *vars, body),
             _ => match whole.tree_args() {
                 Some(tree) => self.expr_tree_call(b, whole, head, tree),
                 None if matches!(head, "defvar" | "defconst") => match self.defvar_node(b, head, rest)? {
@@ -609,88 +545,6 @@ impl Vm {
         b.emit(Op::Const(r, value));
         r
     }
-    /// A datum call of HEAD, a head `expand.rs` rewrites, on ARGS: the
-    /// rewrite's code for `and`, `or`, `cond`, `prog1` and `prog2` (its
-    /// temporaries registers), a plain call for a `funcall` it leaves alone,
-    /// else the tree rewrite.
-    fn datum_rewrite(&mut self, b: &mut Builder, head: &str, args: &[Node<'_>]) -> Result<Rewrite> {
-        Ok(Rewrite::Done(match head {
-            "and" | "or" if args.is_empty() => Self::constant(b, if head == "and" { Value::TRUE } else { Value::NIL }),
-            "and" | "or" => {
-                let r = b.reg();
-                let mut exits = vec![];
-                for (i, &arg) in args.iter().enumerate() {
-                    let value = self.expr_node(b, arg)?;
-                    b.emit(Op::Move(r, value));
-                    if i + 1 == args.len() {
-                        break;
-                    }
-                    if head == "and" {
-                        exits.push(b.emit(Op::Unless(r, 0)));
-                    } else {
-                        let next = b.emit(Op::Unless(r, 0));
-                        exits.push(b.emit(Op::Jump(0)));
-                        b.code[next] = Op::Unless(r, b.code.len());
-                    }
-                }
-                let end = b.code.len();
-                for exit in exits {
-                    b.code[exit] = match b.code[exit] { Op::Unless(reg, _) => Op::Unless(reg, end), _ => Op::Jump(end) };
-                }
-                r
-            }
-            "cond" => {
-                let mut clauses = Vec::with_capacity(args.len());
-                for &clause in args {
-                    let Some(items) = self.node_proper_items(clause) else { return Ok(Rewrite::Tree) };
-                    clauses.push(items);
-                }
-                let r = b.reg();
-                let mut exits = vec![];
-                for items in clauses.iter().filter(|items| !items.is_empty()) {
-                    let test = self.expr_node(b, items[0])?;
-                    b.emit(Op::Move(r, test));
-                    let next = b.emit(Op::Unless(r, 0));
-                    if items.len() > 1 {
-                        let value = self.progn_nodes(b, &items[1..])?;
-                        b.emit(Op::Move(r, value));
-                    }
-                    exits.push(b.emit(Op::Jump(0)));
-                    b.code[next] = Op::Unless(r, b.code.len());
-                }
-                b.emit(Op::Const(r, Value::NIL));
-                let end = b.code.len();
-                for exit in exits {
-                    b.code[exit] = Op::Jump(end);
-                }
-                r
-            }
-            "prog1" | "prog2" => {
-                let index = usize::from(head == "prog2");
-                if args.len() <= index {
-                    return Ok(Rewrite::Tree);
-                }
-                for &arg in &args[..index] {
-                    self.expr_node(b, arg)?;
-                }
-                let value = self.expr_node(b, args[index])?;
-                let r = b.reg();
-                b.emit(Op::Move(r, value));
-                self.progn_nodes(b, &args[index + 1..])?;
-                r
-            }
-            "funcall" if !(args.len() == 3 && self.node_items(args[0]).is_ok_and(|q| q.len() == 2
-                && (self.node_is(q[0], "function") || self.node_is(q[0], "quote")) && self.node_is(q[1], "maphash"))) =>
-            {
-                return Ok(Rewrite::Call);
-            }
-            _ => return Ok(Rewrite::Tree),
-        }))
-    }
-    /// NODE's elements when it is a proper list, nil the empty one.
-    fn node_proper_items<'a>(&self, node: Node<'a>) -> Option<Vec<Node<'a>>> {
-        self.node_items(node).ok()
-    }
     /// A datum `defvar` or `defconst` of ARGS, as the tree compiler lowers
     /// one (`expr_tree_call`), or None for a shape it signals for.
     fn defvar_node(&mut self, b: &mut Builder, head: &str, args: &[Node<'_>]) -> Result<Option<usize>> {
@@ -735,6 +589,13 @@ impl Vm {
         }
         Ok(Some(Self::constant(b, symbol)))
     }
+    fn lambda_node(&mut self, b: &mut Builder, whole: Node<'_>, args: &[Node<'_>]) -> Result<usize> {
+        match whole.tree_args() {
+            Some(parts) => self.closure(b, &parts[0], &parts[1..], false, false),
+            None => self.closure_node(b, args[0], &args[1..]),
+        }
+    }
+
     /// A `lambda` of datum parts ARGS and BODY, as `closure` compiles one
     /// that is no definition: its metadata (a docstring, `(:documentation
     /// FORM)`, an interactive form) taken out, each converted alone.
