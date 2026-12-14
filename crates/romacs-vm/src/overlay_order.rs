@@ -11,8 +11,8 @@ use crate::Value;
 #[derive(Clone, Copy)]
 pub(crate) struct SortItem {
     pub overlay: Value,
-    pub start: u32,
-    pub end: u32,
+    pub start: usize,
+    pub end: usize,
     pub priority: i64,
     pub secondary: i64,
     /// `Overlay::inserted`, which orders equal starts.
@@ -100,4 +100,16 @@ fn merge_sort<T: Copy>(mut items: Vec<T>, compare: &impl Fn(&T, &T) -> std::cmp:
     out.extend_from_slice(&left[i..]);
     out.extend_from_slice(&right[j..]);
     out
+}
+
+#[cfg(all(test, target_pointer_width = "64"))]
+#[test]
+fn the_shorter_overlay_wins_even_when_the_other_extends_past_four_gib() {
+    let item = |end| SortItem {
+        overlay: Value::NIL, start: 0, end, priority: 0, secondary: 0, inserted: 0,
+    };
+    let short = item(9);
+    let long = item((1_usize << 32) + 2);
+    assert!(compare_overlays(&short, &long).is_gt());
+    assert!(compare_overlays(&long, &short).is_lt());
 }

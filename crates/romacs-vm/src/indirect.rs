@@ -208,13 +208,13 @@ impl Vm {
         let (keymap, cases, syntax, category) = (from.local_keymap, from.case_tables, from.syntax_table, from.category_table);
         // copy_overlays walks the overlays in tree order: ascending start,
         // equal starts latest inserted first (overlay_order::tree_order).
-        let mut overlays: Vec<(Value, u32, u32, u64)> = from.overlay_values.iter().filter_map(|(&id, &v)| {
+        let mut overlays: Vec<(Value, usize, usize, u64)> = from.overlay_values.iter().filter_map(|(&id, &v)| {
             let r = from.store().overlays().range(id)?;
             let inserted = match self.object_if(v) {
                 Some(Object::Overlay(o)) => o.inserted,
                 _ => 0,
             };
-            Some((v, r.start as u32, r.end as u32, inserted))
+            Some((v, r.start, r.end, inserted))
         }).collect();
         overlays.sort_by_key(|&(_, start, _, inserted)| (start, std::cmp::Reverse(inserted)));
         per_buffer.reset_visit();
@@ -258,7 +258,7 @@ impl Vm {
     /// `copy_overlays` (buffer.c): OVERLAY, at START..END of the shared text,
     /// copied into BUFFER with its insertion types and a copy of its
     /// property list.
-    fn copy_overlay(&mut self, overlay: Value, start: u32, end: u32, buffer: Value) -> Result<()> {
+    fn copy_overlay(&mut self, overlay: Value, start: usize, end: usize, buffer: Value) -> Result<()> {
         let source = self.overlay(overlay)?.clone();
         if source.id.is_none() { return Ok(()); }
         let copy = self.allocate_object(Object::Overlay(Box::new(crate::annotations::Overlay {

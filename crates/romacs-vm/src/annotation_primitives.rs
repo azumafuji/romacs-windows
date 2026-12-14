@@ -181,18 +181,18 @@ impl Vm {
         }
     }
     /// `buffer_position` in the coordinates of BUFFER's overlay store.
-    fn overlay_position(&self, buffer: Value, v: Value, clip: bool) -> Result<u32> {
+    fn overlay_position(&self, buffer: Value, v: Value, clip: bool) -> Result<usize> {
         if clip && let Some(Object::Bignum(n)) = self.object_if(v) {
             return if n.sign() == num_bigint::Sign::Minus {
                 Ok(0)
             } else {
-                u32::try_from(self.annotated(buffer)?.len_bytes()).map_err(|_| "buffer too large".into())
+                Ok(self.annotated(buffer)?.len_bytes())
             };
         }
         let at = self.buffer_position(buffer, v, clip)?;
         let Object::ByteBuffer(b) = self.object(buffer)? else { return Ok(at) };
         let text = b.shown().ok_or("unibyte buffer not mirrored")?;
-        u32::try_from(text.byte_of_char(CharOffset(at as usize))?.0).map_err(|_| "buffer too large".into())
+        Ok(text.byte_of_char(CharOffset(at))?.0)
     }
     /// Every overlay of BUFFER with its ends in BUFFER's own text: bytes,
     /// which for a unibyte buffer are its characters.
@@ -254,10 +254,7 @@ impl Vm {
         let Some(pos) = self.text_mut(buffer)?.remove_marker(id) else {
             return Ok(None);
         };
-        match self.object(buffer)? {
-            Object::Buffer(b) => Ok(Some((b.char_of_byte(ByteOffset(pos))?.0 + 1) as i64)),
-            _ => Ok(Some(pos as i64 + 1)),
-        }
+        self.text(buffer)?.position(ByteOffset(pos)).map(Some)
     }
     /// The byte offset MARKER points at in its buffer, or None if it points nowhere.
     pub(crate) fn marker_byte(&self, marker: &Marker) -> Result<Option<usize>> {
@@ -311,10 +308,7 @@ impl Vm {
     pub(super) fn marker_position_value(&self, v: Value) -> Result<Value> {
         let m = self.marker(v)?;
         match self.marker_byte(m)? {
-            Some(pos) => match self.object(m.buffer)? {
-                Object::Buffer(b) => Value::integer(b.char_of_byte(ByteOffset(pos))?.0 + 1),
-                _ => Value::integer(pos as i64 + 1),
-            },
+            Some(pos) => Value::integer(self.text(m.buffer)?.position(ByteOffset(pos))?),
             None => Ok(Value::NIL),
         }
     }
@@ -325,7 +319,7 @@ impl Vm {
     /// is at it. The positions to ask within the buffer, or None for nothing.
     fn overlays_in_bounds(&self, buffer: Value, beg: Value, end: Value) -> Result<Option<(Value, Value)>> {
         let (s, e) = (self.scalar_position(beg)?, self.scalar_position(end)?);
-        let z = i64::try_from(self.annotated(buffer)?.len_chars()).map_err(|_| "buffer too large")? + 1;
+        let z = CharOffset(self.annotated(buffer)?.len_chars()).position();
         if s > e || (s >= 1 && e <= z) { return Ok(Some((beg, end))); }
         if s > z || e < 1 || (e == 1 && z > 1) { return Ok(None); }
         Ok(Some((Value::integer(s.max(1))?, Value::integer(e.min(z))?)))
@@ -336,28 +330,17 @@ impl Vm {
         }
         self.marker_position_value(v)?.as_integer()
     }
-    fn buffer_position(&self, buffer: Value, v: Value, clip: bool) -> Result<u32> {
+    fn buffer_position(&self, buffer: Value, v: Value, clip: bool) -> Result<usize> {
         self.require_live_buffer(buffer)?;
         let n = self.scalar_position(v)?;
-        if let Object::ByteBuffer(b) = self.object(buffer)? {
-            let max = b.len_bytes() as i64 + 1;
-            if !clip && (n < 1 || n > max) {
-                return Err("index out of range".into());
-            }
-            return u32::try_from(n.clamp(1, max) - 1).map_err(|_| "buffer too large".into());
-        }
-        let b = self.annotated(buffer)?;
-        let max = b.len_chars() as i64 + 1;
-        let n = if clip {
-            n.clamp(1, max)
+        let text = self.text(buffer)?;
+        let len = text.len_chars();
+        let at = if clip {
+            CharOffset::clipped(n, len)
         } else {
-            if n < 1 || n > max {
-                return Err("index out of range".into());
-            }
-            n
+            CharOffset::from_position(n).filter(|c| c.0 <= len).ok_or("index out of range")?
         };
-        u32::try_from(b.byte_of_char(CharOffset((n - 1) as usize))?.0)
-            .map_err(|_| "buffer too large".into())
+        Ok(text.byte_of_char(at)?.0)
     }
     pub(super) fn set_marker_object(
         &mut self,
@@ -383,7 +366,7 @@ impl Vm {
         if let (Some(a), Some(p)) = (m.anchor, destination)
             && m.buffer == buffer
         {
-            self.set_buffer_marker(buffer, a, p as usize, m.bias)?;
+            self.set_buffer_marker(buffer, a, p, m.bias)?;
             return Ok(v);
         }
         let last_position = match m.anchor {
@@ -391,7 +374,7 @@ impl Vm {
             None => None,
         };
         let anchor = match destination {
-            Some(p) => Some(self.create_buffer_marker(buffer, 0, p as usize, m.bias)?),
+            Some(p) => Some(self.create_buffer_marker(buffer, 0, p, m.bias)?),
             None => None,
         };
         let Object::Marker(target) = self.object_mut(v)? else {
@@ -421,7 +404,7 @@ impl Vm {
         // A buffer with no store yet (unibyte, never shown) shows nothing.
         if let Ok(store) = self.overlay_store_mut(buffer) { store.overlay_revision = revision; }
     }
-    pub(crate) fn overlay_range(&self, v: Value) -> Result<Option<(u32, u32)>> {
+    pub(crate) fn overlay_range(&self, v: Value) -> Result<Option<(usize, usize)>> {
         let o = self.overlay(v)?;
         let Some(id) = o.id else {
             return Ok(None);
@@ -432,7 +415,7 @@ impl Vm {
             .overlays()
             .range(id)
             .ok_or("invalid overlay anchor")?;
-        Ok(Some((r.start as u32, r.end as u32)))
+        Ok(Some((r.start, r.end)))
     }
     pub(crate) fn delete_overlay_object(&mut self, v: Value) -> Result<()> {
         self.overlay_changed(v)?;
@@ -478,9 +461,9 @@ impl Vm {
         }
         Ok(())
     }
-    fn remove_covers_index(&self, buffer: Value, start: u32, end: u32, key: Value, value: Value) -> Result<bool> {
+    fn remove_covers_index(&self, buffer: Value, start: usize, end: usize, key: Value, value: Value) -> Result<bool> {
         let target = self.annotated(buffer)?;
-        if start != 0 || end as usize != target.len_bytes() {
+        if start != 0 || end != target.len_bytes() {
             return Ok(false);
         }
         for &overlay in target.overlay_values.values() {
@@ -536,18 +519,18 @@ impl Vm {
         Ok(v)
     }
 
-    fn relocate_overlay(&mut self, v: Value, buffer: Value, start: u32, end: u32) -> Result<()> {
+    fn relocate_overlay(&mut self, v: Value, buffer: Value, start: usize, end: usize) -> Result<()> {
         let id = self.overlay(v)?.id.ok_or("invalid overlay anchor")?;
         let target = self.overlay_store_mut(buffer)?;
         crate::text::apply_store_overlay(
             target.store_mut(),
             id,
-            romacs_store::OverlayEdit::Move { range: start as usize..end as usize },
+            romacs_store::OverlayEdit::Move { range: start..end },
         )?;
         Ok(())
     }
 
-    pub(crate) fn attach_overlay(&mut self, v: Value, buffer: Value, start: u32, end: u32) -> Result<()> {
+    pub(crate) fn attach_overlay(&mut self, v: Value, buffer: Value, start: usize, end: usize) -> Result<()> {
         let (front, rear) = {
             let o = self.overlay(v)?;
             (o.front == Bias::Right, o.rear == Bias::Right)
@@ -560,7 +543,7 @@ impl Vm {
             target.store_mut(),
             id,
             romacs_store::OverlayEdit::Make {
-                range: start as usize..end as usize,
+                range: start..end,
                 front_advance: front,
                 rear_advance: rear,
                 owner,
@@ -679,7 +662,7 @@ impl Vm {
         };
         if self.overlay_store(object).is_some() {
             let byte = self.overlay_position(object, position, false)?;
-            return self.char_property_at_byte(object, byte as usize, property, window);
+            return self.char_property_at_byte(object, byte, property, window);
         }
         let at = usize::try_from(position.as_integer()?).map_err(|_| "index out of range")?;
         let raw = self.annotation_raw(object, at)?;
@@ -804,7 +787,7 @@ impl Vm {
     pub(crate) fn overlay_positions(&self, overlay: Value) -> Result<Option<(i64, i64)>> {
         let Some((start, end)) = self.overlay_range(overlay)? else { return Ok(None) };
         let text = self.annotated(self.overlay(overlay)?.buffer)?;
-        let position = |byte: u32| text.char_of_byte(ByteOffset(byte as usize)).map(|c| c.0 as i64 + 1);
+        let position = |byte| text.char_of_byte(ByteOffset(byte)).map(CharOffset::position);
         Ok(Some((position(start)?, position(end)?)))
     }
 
@@ -850,14 +833,13 @@ impl Vm {
             return text_property(self, pos, property);
         }
         let b = self.annotated(object).map_err(Fault::Error)?;
-        let begv = b.char_of_byte(b.accessible().start).map_err(Fault::Error)?.0 as i64 + 1;
-        let max = b.len_chars() as i64 + 1;
-        let byte = |n: i64| b.byte_of_char(CharOffset((n.clamp(1, max) - 1) as usize)).map(|b| b.0 as u32);
+        let begv = b.char_of_byte(b.accessible().start).map_err(Fault::Error)?.position();
+        let byte = |n| b.byte_of_char(CharOffset::clipped(n, b.len_chars()));
         let (at, low, high) = (byte(pos), byte(pos - 1), byte(pos + 1));
-        let (at, low, high) = (at.map_err(Fault::Error)?, low.map_err(Fault::Error)?, high.map_err(Fault::Error)?);
+        let (at, low, high) = (at.map_err(Fault::Error)?.0, low.map_err(Fault::Error)?, high.map_err(Fault::Error)?);
         let mut candidates = Vec::new();
         // ITREE_FOREACH (posn - 1, posn + 1): every overlay meeting that span.
-        self.visit_overlay_bytes(object, ByteOffset(low as usize)..ByteOffset(high as usize), false, |overlay, _| candidates.push(overlay))
+        self.visit_overlay_bytes(object, low..high, false, |overlay, _| candidates.push(overlay))
             .map_err(Fault::Error)?;
         let mut having: Vec<(SortItem, Value)> = vec![];
         for overlay in candidates {
@@ -1056,14 +1038,8 @@ impl Vm {
     fn overlay_position_value(&self, p: Primitive, x: Value) -> Result<Value> {
         if let Some((a, b)) = self.overlay_range(x)? {
             let buffer = self.annotated(self.overlay(x)?.buffer)?;
-            Value::integer(
-                buffer
-                    .char_of_byte(ByteOffset(
-                        if p == Primitive::OverlayStart { a } else { b } as usize
-                    ))?
-                    .0
-                    + 1,
-            )
+            let byte = if p == Primitive::OverlayStart { a } else { b };
+            Value::integer(buffer.char_of_byte(ByteOffset(byte))?.position())
         } else {
             Ok(Value::NIL)
         }
@@ -1119,7 +1095,7 @@ impl Vm {
         if p == NextOverlayChange {
             let next = target.store().overlays().next_change(
                 target.overlay_owner,
-                a as usize,
+                a,
                 target.accessible().end.0,
             );
             return Value::integer(target.char_of_byte(ByteOffset(next))?.0 + 1);
@@ -1127,10 +1103,10 @@ impl Vm {
         let mut found = Vec::new();
         target.store().overlays().visit_in(
             target.overlay_owner,
-            a as usize,
-            b as usize,
+            a,
+            b,
             p == OverlaysAt,
-            b as usize == target.len_bytes(),
+            b == target.len_bytes(),
             &mut |id, _, _| {
                 if let Some(&v) = target.overlay_values.get(&id) {
                     found.push(v);
@@ -1150,7 +1126,7 @@ impl Vm {
         let target = self.annotated(buffer)?;
         let bound = |i: usize, default: ByteOffset| {
             let value = args.get(i).copied().unwrap_or(Value::NIL);
-            if value == Value::NIL { Ok(default.0 as u32) } else { self.overlay_position(buffer, value, false) }
+            if value == Value::NIL { Ok(default.0) } else { self.overlay_position(buffer, value, false) }
         };
         let a = bound(0, target.accessible().start)?;
         let b = bound(1, target.accessible().end)?;
@@ -1164,10 +1140,10 @@ impl Vm {
         let mut found = Vec::new();
         target.store().overlays().visit_in(
             target.overlay_owner,
-            a as usize,
-            b as usize,
+            a,
+            b,
             false,
-            b as usize == target.len_bytes(),
+            b == target.len_bytes(),
             &mut |id, _, _| {
                 if let Some(&v) = target.overlay_values.get(&id) {
                     found.push(v);
@@ -1182,10 +1158,10 @@ impl Vm {
         Ok(Value::NIL)
     }
 
-    fn exclude_overlay_span(&mut self, buffer: Value, overlay: Value, a: u32, b: u32) -> Result<()> {
+    fn exclude_overlay_span(&mut self, buffer: Value, overlay: Value, a: usize, b: usize) -> Result<()> {
         let Some((s, e)) = self.overlay_range(overlay)? else { return Ok(()) };
         let position = |vm: &Self, at| {
-            Value::integer(vm.annotated(buffer)?.char_of_byte(ByteOffset(at as usize))?.0 + 1)
+            Value::integer(vm.annotated(buffer)?.char_of_byte(ByteOffset(at))?.0 + 1)
         };
         if s < a && e > b {
             let mut left = self.overlay(overlay)?.clone();
@@ -1626,7 +1602,7 @@ impl Vm {
     /// can change: a walk costs the boundaries it passes, not the buffer's.
     fn previous_value_change(&self, object: Value, property: Value, initial: Value, (position, floor): (i64, i64)) -> Result<Option<i64>> {
         let Object::Buffer(b) = self.object(object)? else { return Err("multibyte buffer required".into()) };
-        let byte = |n: i64| b.byte_of_char(CharOffset((n.clamp(1, b.len_chars() as i64 + 1) - 1) as usize));
+        let byte = |n: i64| b.byte_of_char(CharOffset::clipped(n, b.len_chars()));
         let (floor, mut at) = (byte(floor)?, byte(position)?.min(b.accessible().end));
         // A malformed alias list leaves every key deciding.
         let keys = self.deciding_keys(property).ok();
@@ -1643,7 +1619,7 @@ impl Vm {
                 return Ok(None);
             }
             if self.char_property_at_byte(object, b.body().char_start_before(previous.0), property, None)?.0 != initial {
-                return Ok(Some(b.char_of_byte(previous)?.0 as i64 + 1));
+                return Ok(Some(b.char_of_byte(previous)?.position()));
             }
             at = previous;
         }
@@ -1659,12 +1635,12 @@ impl Vm {
             // Bounded in bytes, so neither edge of the restriction is converted.
             Object::Buffer(b) => {
                 let r = b.accessible();
-                let byte = usize::try_from(position - 1).ok().and_then(|c| b.byte_of_char(CharOffset(c)).ok());
+                let byte = CharOffset::from_position(position).and_then(|c| b.byte_of_char(c).ok());
                 let byte = byte.filter(|byte| r.start <= *byte && *byte <= r.end).ok_or_else(|| Fault::Range1(at))?;
                 return self.char_property_at_byte(object, byte.0, property, None).map(|hit| hit.0).map_err(Fault::Error);
             }
             Object::ByteBuffer(b) => {
-                let (begv, zv) = (b.restriction.start.0 as i64 + 1, b.restriction.end.0 as i64 + 1);
+                let (begv, zv) = (CharOffset(b.restriction.start.0).position(), CharOffset(b.restriction.end.0).position());
                 if position < begv || position > zv {
                     return Err(Fault::Range1(at));
                 }
@@ -1679,27 +1655,30 @@ impl Vm {
     fn char_property_boundaries_before(&self, object: Value, position: i64, low: i64) -> std::result::Result<Vec<i64>, crate::prim::Fault> {
         use crate::prim::Fault;
         let Some(Object::ByteBuffer(b)) = self.object_if(object) else { return Err(Fault::Error("unibyte buffer required".into())) };
-        let (low, mut at, mut positions) = (ByteOffset((low - 1).max(0) as usize), ByteOffset((position - 1).max(0) as usize), vec![]);
-        while at > low {
-            at = ByteOffset(b.store().props().previous_change(at.0, low.0));
-            if at > low { positions.push(at.0 as i64 + 1); }
+        let low = CharOffset::clipped(low, b.len_bytes());
+        let high = CharOffset::clipped(position, b.len_bytes());
+        let mut positions = Vec::new();
+        let mut at = high.0;
+        while at > low.0 {
+            at = b.store().props().previous_change(at, low.0);
+            if at > low.0 { positions.push(CharOffset(at).position()); }
         }
         if let Some(text) = b.shown() {
-            let byte = |n: i64| text.byte_of_char(CharOffset((n - 1).clamp(0, b.len_bytes() as i64) as usize)).map(|at| at.0 as u32).map_err(Fault::Error);
-            let (from, to) = (byte(low.0 as i64 + 1)?, byte(position)?);
+            let from = text.byte_of_char(low).map_err(Fault::Error)?.0;
+            let to = text.byte_of_char(high).map_err(Fault::Error)?.0;
             let mut ends = Vec::new();
             text.store().overlays().visit_in(
                 text.overlay_owner,
-                from as usize,
-                to as usize,
+                from,
+                to,
                 false,
-                to as usize == text.len_bytes(),
+                to == text.len_bytes(),
                 &mut |_, start, end| {
-                    ends.extend([start, end].into_iter().filter(|&e| e > from as usize && e < to as usize));
+                    ends.extend([start, end].into_iter().filter(|&e| e > from && e < to));
                 },
             );
             for end in ends {
-                positions.push(text.char_of_byte(ByteOffset(end)).map_err(Fault::Error)?.0 as i64 + 1);
+                positions.push(text.char_of_byte(ByteOffset(end)).map_err(Fault::Error)?.position());
             }
             positions.sort_unstable_by(|a, b| b.cmp(a));
             positions.dedup();
@@ -1779,7 +1758,7 @@ impl Vm {
         let (bytes, start) = match self.object_if(object) {
             Some(Object::Buffer(b)) => {
                 let r = b.accessible();
-                (r.clone(), b.char_of_byte(r.start).map_err(Fault::Error)?.0 as i64 + 1)
+                (r.clone(), b.char_of_byte(r.start).map_err(Fault::Error)?.position())
             }
             _ => {
                 let len = self.str_view(object).map_or(0, |s| s.bytes().len());
@@ -2001,7 +1980,7 @@ impl Vm {
             Object::String(s) | Object::RawString(s) => s.char_of_byte(byte.0).and_then(|c| i64::try_from(c).ok())
                 .ok_or_else(|| Fault::Error("property boundary is not a character boundary".into())),
             Object::Bytes(_) => Ok(byte.0 as i64),
-            Object::Buffer(buffer) => Ok(buffer.char_of_byte(byte).map_err(Fault::Error)?.0 as i64 + 1),
+            Object::Buffer(buffer) => Ok(buffer.char_of_byte(byte).map_err(Fault::Error)?.position()),
             Object::ByteBuffer(_) => Ok(byte.0 as i64 + 1),
             _ => unreachable!(),
         }

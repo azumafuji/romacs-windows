@@ -223,7 +223,7 @@ impl Vm {
             for (key, at, is_after) in [(before, start, false), (after, end, true)] {
                 let string = self.overlay_property(overlay, key)?;
                 if self.str_view(string).is_some_and(|s| s.chars > 0) {
-                    shown.push((at as usize, OverlayEntry { overlay, string, priority, after: is_after, start: i64::from(start) }));
+                    shown.push((at, OverlayEntry { overlay, string, priority, after: is_after, start: coordinates::text_count(start) }));
                 }
             }
         }

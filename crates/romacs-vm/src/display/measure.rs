@@ -34,7 +34,7 @@ impl ElementFaces {
     /// (`redisplay--update-region-highlight`): priority (nil . 100), so it
     /// is merged among the overlays as GNU sorts them.
     pub(super) fn add_region(&mut self, range: std::ops::Range<usize>, face: Value) {
-        let item = SortItem { overlay: Value::NIL, start: range.start as u32, end: range.end as u32, priority: 0, secondary: 100, inserted: u64::MAX };
+        let item = SortItem { overlay: Value::NIL, start: range.start, end: range.end, priority: 0, secondary: 100, inserted: u64::MAX };
         self.overlays.push((item, range.start, range.end, face));
     }
 

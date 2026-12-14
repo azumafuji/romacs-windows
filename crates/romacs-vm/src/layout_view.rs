@@ -152,7 +152,7 @@ impl<'a> ViewFaces<'a> {
             let shown_in = get(window);
             if start >= end || matches!(self.vm.object_if(shown_in), Some(Object::Window(_))) && shown_in != self.window { return; }
             let (priority, secondary) = self.vm.sort_priority(get(priority));
-            let item = crate::overlay_order::SortItem { overlay, start: start as u32, end: end as u32, priority, secondary, inserted: o.inserted };
+            let item = crate::overlay_order::SortItem { overlay, start, end, priority, secondary, inserted: o.inserted };
             out.push((item, start, end, get(face)));
         });
         out

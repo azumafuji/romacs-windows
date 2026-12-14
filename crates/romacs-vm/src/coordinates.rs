@@ -12,6 +12,12 @@ impl CharOffset {
         usize::try_from(position.checked_sub(1)?).ok().map(Self)
     }
 
+    /// Clamp a one-based position to the full extent of a text.
+    pub(crate) fn clipped(position: i64, len: usize) -> Self {
+        let offset = usize::try_from(position.saturating_sub(1).max(0)).unwrap_or(len);
+        Self(offset.min(len))
+    }
+
     pub(crate) fn checked_position(self) -> Option<i64> {
         i64::try_from(self.0.checked_add(1)?).ok()
     }
@@ -40,6 +46,17 @@ mod tests {
             let at = CharOffset::from_position(pos).unwrap();
             assert_eq!(at.0, usize::try_from(pos - 1).unwrap());
             assert_eq!(at.position(), pos);
+        }
+    }
+
+    #[test]
+    fn clipped_positions_include_the_end_and_handle_extreme_inputs() {
+        for pos in [i64::MIN, 0, 1] {
+            assert_eq!(CharOffset::clipped(pos, 5), CharOffset(0));
+        }
+        assert_eq!(CharOffset::clipped(4, 5), CharOffset(3));
+        for pos in [6, 7, i64::MAX] {
+            assert_eq!(CharOffset::clipped(pos, 5), CharOffset(5));
         }
     }
 
