@@ -165,6 +165,14 @@ pub(crate) fn hex(bytes: &[u8]) -> String {
     data_encoding::HEXLOWER.encode(bytes)
 }
 
+/// Read exactly 32 hexadecimal bytes. World keys accept either case.
+pub(crate) fn parse_sha256(text: &[u8]) -> Option<[u8; 32]> {
+    if text.len() != 64 { return None; }
+    let mut digest = [0; 32];
+    data_encoding::HEXLOWER_PERMISSIVE.decode_mut(text, &mut digest).ok()?;
+    Some(digest)
+}
+
 pub(crate) fn sha256(bytes: &[u8]) -> [u8; 32] {
     use sha2::Digest;
     sha2::Sha256::digest(bytes).into()

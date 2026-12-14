@@ -25,11 +25,7 @@ pub(super) fn file_digest(store: &Path, file: &std::fs::File, remember: bool) ->
 }
 
 fn cached_digest(text: &str) -> Option<[u8; 32]> {
-    let mut digest = [0; 32];
-    for (i, byte) in digest.iter_mut().enumerate() {
-        *byte = u8::from_str_radix(text.get(2 * i..2 * i + 2)?, 16).ok()?;
-    }
-    Some(digest)
+    crate::digest::parse_sha256(text.trim_end().as_bytes())
 }
 
 /// How much of a file one digest worker reads at a time.
@@ -294,6 +290,9 @@ mod tests {
         let text = "aB".repeat(32);
         assert_eq!(cached_digest(&text), Some([0xab; 32]));
         assert_eq!(cached_digest(&format!("{text}\n")), Some([0xab; 32]));
+        assert_eq!(cached_digest(&"Ab".repeat(32)), Some([0xab; 32]));
+        assert_eq!(cached_digest(&"+0".repeat(32)), None);
+        assert_eq!(cached_digest(&format!("{text}00")), None);
         assert_eq!(cached_digest(&text[..63]), None);
         assert_eq!(cached_digest(&format!("{}λ", &text[..63])), None);
         assert_eq!(cached_digest(&format!("{}zz", &text[..62])), None);
