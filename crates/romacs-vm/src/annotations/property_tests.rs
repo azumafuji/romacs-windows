@@ -84,3 +84,90 @@ fn category_plist_values_are_compacted_roots_and_keep_identity() {
     assert_ne!(before, after, "must move heap indices");
     assert_eq!(vm.display(after).unwrap(), "[42]");
 }
+
+#[test]
+fn directional_search_resolves_aliases_categories_and_explicit_nil_at_run_edges() {
+    let mut vm = Vm::new();
+    let value = vm.eval_source_raw(r#"
+        (let ((s "αβγδεζη")
+              (char-property-alias-alist '((p q)))
+              (default-text-properties '(p 9)))
+          (put 'same 'p 1)
+          (put-text-property 0 2 'q 1 s)
+          (put-text-property 2 3 'category 'same s)
+          (put-text-property 3 4 'p nil s)
+          (put-text-property 4 5 'q 9 s)
+          (put-text-property 6 7 'face 'bold s)
+          (list (next-single-property-change 0 'p s)
+                (previous-single-property-change 7 'p s)
+                (next-single-property-change 4 'p s)
+                (previous-single-property-change 3 'p s)
+                (text-property-any 7 0 'p nil s)
+                (text-property-not-all 0 7 'p 1 s)
+                (next-property-change 1 s 1)
+                (previous-property-change 5 s 6)))"#).unwrap();
+    assert_eq!(vm.display(value).unwrap(), "(3 4 nil nil 3 3 1 6)");
+}
+
+#[test]
+fn narrowed_char_walks_cross_mirrored_octets_and_skip_hidden_changes() {
+    let mut vm = Vm::new();
+    vm.install_lisp_prelude().unwrap();
+    let value = vm.eval_source_raw(r#"
+        (mapcar (lambda (multi)
+          (with-temp-buffer
+            (set-buffer-multibyte multi)
+            (insert (if multi "αβγδεζη" (unibyte-string 128 129 130 131 132 133 134)))
+            (put-text-property 2 5 'p 'yes)
+            (put-text-property 3 4 'face 'bold)
+            (overlay-put (make-overlay 4 6) 'p 'yes)
+            (narrow-to-region 2 7)
+            (list (next-single-char-property-change 2 'p)
+                  (previous-single-char-property-change 7 'p)
+                  (previous-single-char-property-change 6 'p)
+                  (previous-single-property-change 6 'p)
+                  (next-single-property-change 2 'p)
+                  (previous-single-char-property-change 6 'p nil 3))))
+          '(t nil))"#).unwrap();
+    assert_eq!(vm.display(value).unwrap(), "((6 6 2 5 5 3) (6 6 2 5 5 3))");
+}
+
+#[test]
+fn sticky_inheritance_keeps_a_left_nil_unless_the_right_supplies_the_key() {
+    let mut vm = Vm::new();
+    let value = vm.eval_source_raw(r#"
+        (with-temp-buffer
+          (insert "αβ")
+          (set-text-properties 1 2 '(p nil q nil r left rear-nonsticky (r)))
+          (set-text-properties 2 3 '(p right r right front-sticky (p q r)))
+          (goto-char 2)
+          (insert-and-inherit "λ")
+          (list (get-text-property 2 'p)
+                (get-text-property 2 'r)
+                (text-properties-at 2)))"#).unwrap();
+    assert_eq!(vm.display(value).unwrap(), "(right right (front-sticky (p r) p right r right q nil))");
+}
+
+#[test]
+fn motion_filters_other_windows_and_returns_the_buffers_own_octet_offset() {
+    use crate::coordinates::ByteOffset;
+    let mut vm = Vm::new();
+    vm.install_lisp_prelude().unwrap();
+    let window = vm.eval_source_raw(r#"
+        (progn
+          (set-buffer (get-buffer-create "motion-test"))
+          (set-buffer-multibyte nil)
+          (insert (unibyte-string 128 129 130 131 132))
+          (put-text-property 1 5 'invisible t)
+          (let ((other (make-overlay 2 3)))
+            (overlay-put other 'invisible 'other)
+            (overlay-put other 'window (minibuffer-window)))
+          (selected-window))"#).unwrap();
+    let query = (vm.buffer_cell(), vm.intern("invisible"), Value::TRUE);
+    for (filter, end) in [(None, 1), (Some(window), 4)] {
+        let next = vm.next_value_change_with(
+            query, (ByteOffset(0), ByteOffset(5)), filter, Vm::native_poll_text, std::convert::identity,
+        ).unwrap();
+        assert_eq!(next, Some(ByteOffset(end)));
+    }
+}

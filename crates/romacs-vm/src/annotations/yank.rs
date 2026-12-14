@@ -1,5 +1,5 @@
 //! Kill ring and property runs consumed by the Lisp yank handlers.
-use super::{Place, defaults::YANK_EXCLUDED};
+use super::{Place, PropertyText, defaults::YANK_EXCLUDED};
 use crate::coordinates::{ByteOffset, CharOffset};
 use crate::data::{self, LispString, Object};
 use crate::properties::Key;
@@ -29,7 +29,7 @@ impl Vm {
         let string = self.mutator.stack[start];
         self.str_view(string).ok_or("string required")?;
         let old = self.annotation_variable("kill-ring");
-        let values = self.list_values(old)?;
+        let length = self.annotation_list_length(old)?;
         let ring = if n == 2 && self.mutator.stack[start + 1] != Value::NIL && old != Value::NIL {
             let at = self.writable_cons(old)?;
             self.conses.set_car(at, string);
@@ -42,7 +42,7 @@ impl Vm {
                 return Err("positive kill-ring-max required".into());
             }
             let ring = self.alloc_cons(string, old);
-            if values.len() >= max {
+            if length >= max {
                 let mut tail = ring;
                 for _ in 1..max {
                     tail = self.cons_pair(tail)?.1;
@@ -89,26 +89,17 @@ impl Vm {
         Ok(values[at])
     }
 
-    /// The first segment whose resolved handler is HANDLER, or None when
-    /// the entire string uses it. Property runs already have byte offsets.
-    fn yank_segment(&self, source: Value, key: Value, handler: Value) -> Result<Option<LispString>> {
-        let Some(Object::String(text) | Object::RawString(text)) = self.object_if(source) else {
-            return Ok(None);
-        };
-        let runs = text.properties.runs();
-        let limit = text.bytes().len();
-        let mut at = 0;
-        while at < limit {
-            at = runs.next_change(at, limit);
-            if at == limit { break; }
-            let place = Place::store(runs.at(at).map(|(set, _)| set), &self.store_pool);
-            if self.annotation_resolve(&place, key)? != handler {
-                let mut part = LispString::from_bytes(text.bytes()[..at].to_vec(), text.is_multibyte());
-                part.properties = text.properties.slice(0..at);
-                return Ok(Some(part));
-            }
+    /// The first boundary where the resolved handler or property differs.
+    fn yank_run_end(
+        &self, text: PropertyText<'_>, range: std::ops::Range<ByteOffset>, key: Value, value: Value,
+    ) -> Result<ByteOffset> {
+        let end = range.end;
+        for span in text.spans(range) {
+            if span.end == end { break; }
+            let place = Place::at(text.runs(), &self.store_pool, span.end);
+            if self.annotation_resolve(&place, key)? != value { return Ok(span.end); }
         }
-        Ok(None)
+        Ok(end)
     }
 
     pub(super) fn yank_part(&mut self, start: usize, n: usize) -> Result<Value> {
@@ -117,7 +108,15 @@ impl Vm {
         self.str_view(source).ok_or("string required")?;
         let key = Value::reference(self.slot("yank-handler") + 1, 7);
         let handler = self.annotation_resolve(&self.annotation_place(source, 0)?, key)?;
-        let part = self.yank_segment(source, key, handler)?;
+        let part = if let Some(Object::String(s) | Object::RawString(s)) = self.object_if(source) {
+            let text = PropertyText::String(s);
+            let end = self.yank_run_end(text, text.accessible(), key, handler)?.0;
+            (end < s.bytes().len()).then(|| {
+                let mut part = LispString::from_bytes(s.bytes()[..end].to_vec(), s.is_multibyte());
+                part.properties = s.properties.slice(0..end);
+                part
+            })
+        } else { None };
         let fields = self.list_values(handler)?;
         let function = fields.first().copied().unwrap_or(Value::NIL);
         let (string, next) = if let Some(part) = part {
@@ -136,27 +135,20 @@ impl Vm {
         }
         let index = self.buffer_index()?;
         let object = self.buffer_cell();
-        let a = usize::try_from(self.mutator.stack[start].as_integer()?)
-            .map_err(|_| "index out of range")?;
-        let end = usize::try_from(self.mutator.stack[start + 1].as_integer()?)
-            .map_err(|_| "index out of range")?;
+        let a = self.mutator.stack[start].as_integer()?;
+        if a < 0 { return Err("index out of range".into()); }
+        let end = self.mutator.stack[start + 1].as_integer()?;
+        if end < 0 { return Err("index out of range".into()); }
         let key = self.mutator.stack[start + 2];
         let value = self.annotation_resolve(&self.annotation_place(object, a)?, key)?;
-        let Object::Buffer(text) = &self.objects[index] else {
-            return Err("text buffer required".into());
-        };
-        let mut at = text.byte_of_char(CharOffset(a.checked_sub(1).ok_or("index out of range")?))?;
-        let limit = text.byte_of_char(CharOffset(end.checked_sub(1).ok_or("index out of range")?))?;
-        if at > limit || limit > text.accessible().end {
-            return Err("index out of range".into());
-        }
-        while at < limit {
-            at = ByteOffset(text.store().props().next_change(at.0, limit.0));
-            if at == limit { break; }
-            let place = Self::annotation_place_at_byte(text, &self.store_pool, at)?;
-            if self.annotation_resolve(&place, key)? != value { break; }
-        }
-        let end = Value::integer(text.char_of_byte(at)?.position())?;
+        let text = self.text_at(index)?;
+        if !text.multibyte() { return Err("text buffer required".into()); }
+        let text = PropertyText::Buffer(text);
+        let at = text.byte(a)?;
+        let limit = text.byte(end).map_err(|_| "index out of range")?;
+        if at > limit || limit > text.accessible().end { return Err("index out of range".into()); }
+        let next = self.yank_run_end(text, at..limit, key, value)?;
+        let end = Value::integer(text.position(next)?)?;
         Ok(self.allocate_object(Object::Vector(vec![value, end])))
     }
 
@@ -173,7 +165,7 @@ impl Vm {
             return Ok(Value::NIL);
         }
         let category = if op == YankCategory {
-            let plist = self.list_values(self.annotation_symbol_plist(value)?)?;
+            let plist = self.list_values(self.symbol_plist(value)?)?;
             if !plist.len().is_multiple_of(2) {
                 return Err("property list required".into());
             }

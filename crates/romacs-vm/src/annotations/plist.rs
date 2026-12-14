@@ -61,9 +61,6 @@ impl Vm {
         self.slots[slot].builtin_plist_pending = false;
         Ok(plist)
     }
-    pub(super) fn annotation_symbol_plist(&self, symbol: Value) -> Result<Value> {
-        self.symbol_plist(symbol)
-    }
     /// GNU `plist_get` (fns.c:2632): `eq` keys, `FOR_EACH_TAIL_SAFE`, so a
     /// malformed or circular plist answers nil instead of signalling.
     pub(crate) fn plist_lookup(&self, plist: Value, key: Value) -> Value {
