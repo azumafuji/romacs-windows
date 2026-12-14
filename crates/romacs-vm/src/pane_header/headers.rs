@@ -66,7 +66,7 @@ impl Vm {
     pub(crate) fn pane_headers_snapshot(&mut self, frame: u64, windows: &[PlacedWindowSnapshot]) -> Result<Option<PaneHeaders>> {
         let top = self.frame_of_id(frame)?;
         let style = self.frame(top)?.pane_header.style;
-        if style == PaneHeaderStyle::None || !self.window_system_open() {
+        if style == PaneHeaderStyle::None || !self.ui.window_system_open() {
             for placed in windows { self.pane_headers.forget(placed.snapshot.id); }
             return Ok(None);
         }
@@ -136,7 +136,7 @@ impl Vm {
     /// key the one its header was expanded under. Runs no Lisp.
     pub(crate) fn pane_headers_current(&mut self, top: Value, windows: &[PlacedWindowSnapshot], shown: Option<&PaneHeaders>) -> Result<bool> {
         let style = self.frame(top)?.pane_header.style;
-        if style == PaneHeaderStyle::None || !self.window_system_open() { return Ok(shown.is_none()); }
+        if style == PaneHeaderStyle::None || !self.ui.window_system_open() { return Ok(shown.is_none()); }
         let plan = self.pane_header_plan(top, windows, style)?;
         let Some(shown) = shown else { return Ok(plan.is_empty()) };
         if plan.len() != shown.headers.len() { return Ok(false); }
@@ -226,7 +226,7 @@ impl Vm {
     /// its own (`float_header_height`), over its pane's body.
     pub(crate) fn refit_pane_headers(&mut self, top: Value, headers: Option<&PaneHeaders>) -> Result<bool> {
         let Some(faces) = headers.map(ordinary_faces).filter(|faces| !faces.is_empty()) else { return Ok(false) };
-        if !self.display_state.hosted || !self.has_layout_host() { return Ok(false); }
+        if !self.display_state.hosted || !self.ui.has_layout() { return Ok(false); }
         let revision = self.display_state.face_revision;
         let measured = match &self.display_state.header_fit {
             Some((r, fit, height)) if *r == revision && *fit == faces => *height,

@@ -96,7 +96,7 @@ impl Vm {
         let Ok(b) = self.shown_text(buffer) else { return Ok(false) };
         let point_byte = byte_at(b, point)?;
         let place = match published {
-            Some((snapshot, at)) if self.has_layout_host() => match self.query_snapshot(snapshot, buffer, romacs_layout_input::Query::XOf { pos: at })? {
+            Some((snapshot, at)) if self.ui.has_layout() => match self.query_snapshot(snapshot, buffer, romacs_layout_input::Query::XOf { pos: at })? {
                 Some(romacs_layout_input::Reply::XOf(place)) => Some(place),
                 _ => None,
             },
@@ -352,7 +352,7 @@ impl Vm {
     }
 
     pub(crate) fn scroll_visible_place(&mut self, window: Value, buffer: Value, start: usize, point: usize, body_px: u32) -> Result<Option<romacs_layout_input::PlacedPos>> {
-        if !self.has_layout_host() || point < start { return Ok(None); }
+        if !self.ui.has_layout() || point < start { return Ok(None); }
         let vscroll = self.window(window)?.vscroll_px;
         let opts = crate::layout_view::QueryOpts { body_height: Some(px::of(body_px)), vscroll_px: Some(vscroll), point_byte: Some(point), width: None };
         let q = romacs_layout_input::Query::Visible { start, pos: Some(point) };

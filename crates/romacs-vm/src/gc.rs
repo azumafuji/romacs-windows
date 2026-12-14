@@ -364,7 +364,7 @@ impl Vm {
         self.mutator_rest.site_leaf = (0, 0);
         // A panic in a host wait drops its host, as it did when the wait
         // kept it on the native stack.
-        self.ui_set(None, |ui| &mut ui.host_wait);
+        self.ui.set(None, |ui| &mut ui.host_wait);
         // So does a panic inside a key read its activations (command_loop).
         self.reads = crate::command_loop::Reads::default();
         // A collection the panic stopped may have left the generations
@@ -877,7 +877,7 @@ impl Vm {
     }
     /// Whether the host has a key press queued (`HostInput::key_pending`).
     pub(super) fn host_key_pending(&mut self) -> bool {
-        self.with_host_input(super::host_input::HostInput::key_pending).unwrap_or(false)
+        self.ui.with_input(super::host_input::HostInput::key_pending).unwrap_or(false)
     }
     /// The running mutator's bindings, to rewrite: the saved values and
     /// their buffers.
@@ -1524,7 +1524,7 @@ impl Vm {
         let marking = unsafe { gc_mark::Marking::new(self, n, minor_changed.is_some()) };
         let mut own = gc_mark::Worker::default();
         // All a mark wants of the VM but to read it, while nothing else asks.
-        let mut host = if until_key { self.ui(|ui| ui.host_input.take()).flatten() } else { None };
+        let mut host = if until_key { self.ui.with(|ui| ui.host_input.take()).flatten() } else { None };
         // Lent to the mark, which visits an entry through `&mut`, and back
         // however it ends.
         let mut lists = std::mem::take(&mut self.lambda_lists);
@@ -1558,7 +1558,7 @@ impl Vm {
         })));
         // The host goes back however the mark ended: a session that lost it
         // would see no key at any later idle collection.
-        if until_key { self.ui(|ui| ui.host_input = host); }
+        if until_key { self.ui.with(|ui| ui.host_input = host); }
         self.lambda_lists = lists;
         let finished = finished.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
         if !finished { return None; }

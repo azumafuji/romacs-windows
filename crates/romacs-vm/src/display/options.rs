@@ -447,7 +447,7 @@ impl Vm {
         let (id, mini) = (w.id, w.mini);
         let painted = || self.display_state.previous.contains_key(&id)
             && self.display_state.shown.get(&id).is_some_and(|shown| shown.key.faces == self.display_state.face_revision);
-        Ok(self.display_state.hosted && self.has_layout_host() && (!mini || painted()))
+        Ok(self.display_state.hosted && self.ui.has_layout() && (!mini || painted()))
     }
     /// GNU's `Fwindow_line_height` (window.c:2048) for live WINDOW over the
     /// rows painting lays out from its start: LINE nil is point's row,
@@ -514,7 +514,7 @@ impl Vm {
     /// Where point shows on its line in WINDOW via `Query::XOf`.
     /// None without a layout host.
     pub(crate) fn point_place(&mut self, window: Value, point_byte: usize) -> Result<Option<romacs_layout_input::PointPlace>> {
-        if !self.has_layout_host() { return Ok(None); }
+        if !self.ui.has_layout() { return Ok(None); }
         let buffer = self.window(window)?.buffer;
         let opts = crate::layout_view::QueryOpts { vscroll_px: Some(0), point_byte: Some(point_byte), ..Default::default() };
         if self.is_plain_for_query(window, buffer)? {
@@ -546,7 +546,7 @@ impl Vm {
     /// row height, as `min_row_height`.  Kept per table and face revision.
     pub(crate) fn row_floor_of(&mut self, table: &TableRef) -> u32 {
         let line = self.window_state.line.max(1);
-        if !self.has_layout_host() { return line; }
+        if !self.ui.has_layout() { return line; }
         let revision = self.display_state.face_revision;
         if let Some((known, height)) = self.face_table(table).floor.get() && known == revision { return height; }
         let default = self.face_table(table).face(FaceHandle(0));

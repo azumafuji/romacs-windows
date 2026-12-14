@@ -190,7 +190,7 @@ impl Vm {
     /// band places by: no box's side adds to an advance, as the band's
     /// painter adds none.
     pub(super) fn band_advances(&mut self, faces: &[Face], face: romacs_layout_input::FaceHandle, text: &romacs_layout_input::TextSlice) -> Result<Vec<f32>> {
-        if !(self.display_state.hosted && self.has_layout_host()) {
+        if !(self.display_state.hosted && self.ui.has_layout()) {
             let (rule, column) = (self.width_rule()?, px::of(self.window_state.column.max(1)));
             return Ok(text.utf8.chars().map(|c| px::count(rule.width(u32::from(c))) * column).collect());
         }

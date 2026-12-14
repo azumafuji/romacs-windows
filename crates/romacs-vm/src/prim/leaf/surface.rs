@@ -31,7 +31,7 @@ impl Leaf<'_> {
         let n = id.integer_value().ok_or_else(|| Fault::Wrong("fixnump", id))?;
         let Ok(id) = u32::try_from(n) else { return Ok(Value::NIL) };
         self.vm.release_surface_pointer_of(id).map_err(Fault::Error)?;
-        let freed = self.vm.with_display(|display| {
+        let freed = self.vm.ui.with_display(|display| {
             let freed = display.surfaces.remove(id);
             if freed { display.host.free_surface(id); }
             freed
@@ -50,11 +50,11 @@ impl Leaf<'_> {
     /// pictures; its id.
     pub(crate) fn surface_connect_stream(&mut self, path: Value) -> Out {
         let file = self.string_text(path)?;
-        if !self.vm.with_display(|display| display.open).unwrap_or(false) {
+        if !self.vm.ui.with_display(|display| display.open).unwrap_or(false) {
             return Err(Fault::Error("no display: surfaces need a GUI session".into()));
         }
         let stream = connect(std::path::Path::new(&file)).map_err(|error| Fault::Error(format!("{file}: {error}")))?;
-        let attached = self.vm.with_display(|display| display.host.attach_surface_stream(stream));
+        let attached = self.vm.ui.with_display(|display| display.host.attach_surface_stream(stream));
         integer(attached.unwrap_or_else(|| Err("the display closed".into())).map_err(Fault::Error)?)
     }
 
@@ -63,7 +63,7 @@ impl Leaf<'_> {
     /// the stream still attached.
     pub(crate) fn surface_detach_stream(&mut self, stream: Value) -> Out {
         let stream = natural_number(stream)?;
-        let detached = self.vm.with_display(|display| display.host.detach_surface_stream(stream)).unwrap_or(Ok(false));
+        let detached = self.vm.ui.with_display(|display| display.host.detach_surface_stream(stream)).unwrap_or(Ok(false));
         Ok(if detached.map_err(Fault::Error)? { Value::TRUE } else { Value::NIL })
     }
 
@@ -72,7 +72,7 @@ impl Leaf<'_> {
     /// display.
     pub(crate) fn surface_bind(&mut self, stream: Value, producer: Value) -> Out {
         let (stream, producer) = (natural_number(stream)?, natural_number(producer)?);
-        let surface = self.vm.with_display(|display| -> R<Option<u32>> {
+        let surface = self.vm.ui.with_display(|display| -> R<Option<u32>> {
             if !display.open { return Ok(None) }
             let surface = display.surfaces.allocate();
             display.host.bind_external_surface(stream, producer, surface).map_err(Fault::Error)?;
@@ -103,7 +103,7 @@ impl Leaf<'_> {
     /// STREAM are dropped from now on; its surface keeps the last. Nil.
     pub(crate) fn surface_unbind(&mut self, stream: Value, producer: Value) -> Out {
         let (stream, producer) = (natural_number(stream)?, natural_number(producer)?);
-        self.vm.with_display(|display| display.host.unbind_external_surface(stream, producer));
+        self.vm.ui.with_display(|display| display.host.unbind_external_surface(stream, producer));
         Ok(Value::NIL)
     }
 }

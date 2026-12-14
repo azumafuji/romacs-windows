@@ -26,7 +26,7 @@ impl Vm {
         // Until a buffer first asks, one global read and nothing more.
         let asked = self.slot(KEY_EDGES_ASKED);
         let wanted = self.variable_value(asked)? != Value::NIL && self.selected_buffer_wants_key_edges()?;
-        self.with_display(|display| {
+        self.ui.with_display(|display| {
             if display.key_edges != wanted {
                 display.key_edges = wanted;
                 display.host.set_key_edges(wanted);

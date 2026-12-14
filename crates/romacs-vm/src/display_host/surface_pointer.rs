@@ -53,7 +53,7 @@ impl Vm {
         let selected = self.selected_window_value()?;
         let buffer = self.window(selected)?.buffer;
         let wanted = self.named_buffer_value_or_nil(buffer, SURFACE_POINTER_FUNCTION)? != Value::NIL;
-        self.with_display(|display| {
+        self.ui.with_display(|display| {
             if display.surface_pointers != wanted {
                 display.surface_pointers = wanted;
                 display.host.set_surface_pointers(wanted);
@@ -88,7 +88,7 @@ impl Vm {
         {
             return Ok(true);
         }
-        let sent = self.with_display(|display| display.open.then(|| display.request_capture(surface))).flatten();
+        let sent = self.ui.with_display(|display| display.open.then(|| display.request_capture(surface))).flatten();
         let Some(sent) = sent else { return Ok(false) };
         let (generation, superseded) = sent?;
         if let Some(superseded) = superseded {
@@ -114,7 +114,7 @@ impl Vm {
     pub(crate) fn release_surface_pointer(&mut self, reason: PointerResetReason) {
         let slot = self.slot(SURFACE_CAPTURE);
         self.set_var(slot, Value::NIL);
-        self.with_display(|display| display.host.release_pointer(reason));
+        self.ui.with_display(|display| display.host.release_pointer(reason));
     }
 
     /// Let go of a capture of SURFACE, as it is destroyed.
@@ -135,7 +135,7 @@ impl Vm {
             .filter(|&entry| self.cons_pair_if(entry).is_none_or(|(id, _)| Some(id) != key)).collect();
         let kept = self.list_value(&kept);
         self.set_var(slot, kept);
-        if generation != 0 && self.with_display(|display| display.capture_generation) == Some(generation) {
+        if generation != 0 && self.ui.with_display(|display| display.capture_generation) == Some(generation) {
             let capture = self.slot(SURFACE_CAPTURE);
             self.set_var(capture, Value::NIL);
         }

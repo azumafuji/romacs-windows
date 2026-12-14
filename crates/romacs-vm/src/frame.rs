@@ -338,10 +338,6 @@ impl Vm {
         let slot = self.slot(UNREAD_SWITCH_FRAME);
         self.set_var(slot, event);
     }
-    /// Whether the host shows more top-level frames than the first.
-    pub(crate) fn host_top_level_frames(&mut self) -> bool {
-        self.with_host_input(super::host_input::HostInput::top_level_frames).unwrap_or(false)
-    }
     /// frame.el `frame-use-time': the highest `window-use-time' of any
     /// window in FRAME's window tree, 0 for none.
     pub(crate) fn frame_use_time(&self, frame: Value) -> u64 {
@@ -625,7 +621,7 @@ impl crate::window::Windows<'_> {
     pub(crate) fn set_unread_switch_frame(&mut self, event: Value) { self.vm.set_unread_switch_frame(event) }
     /// Whether the host shows top-level frames beyond the first.
     pub(crate) fn host_top_level_frames(&mut self) -> bool {
-        self.vm.host_top_level_frames()
+        self.vm.ui.top_level_frames()
     }
     /// The selected frame's top-level frame.
     pub(crate) fn selected_top_frame(&mut self) -> Value {
@@ -683,7 +679,7 @@ impl crate::window::Windows<'_> {
     }
     /// Only a host managing its own top-level windows can hide or iconify them.
     pub(crate) fn set_top_frame_visibility(&mut self, frame: Value, state: FrameVisibility) -> std::result::Result<(), Fault> {
-        if !self.vm.window_system_open() || !self.vm.host_top_level_frames() { return Ok(()); }
+        if !self.vm.ui.window_system_open() || !self.vm.ui.top_level_frames() { return Ok(()); }
         let f = self.vm.frame_mut(frame).map_err(internal)?;
         let (visible, iconified) = (state == FrameVisibility::Visible, state == FrameVisibility::Iconified);
         if (f.visible, f.iconified) != (visible, iconified) {
@@ -738,7 +734,7 @@ impl crate::window::Windows<'_> {
         let frame = self.decode_live_frame(frame)?;
         let top = self.vm.top_frame(frame);
         let id = self.vm.frame(top).map_err(internal)?.id;
-        self.vm.with_host_input(|host| host.focus_frame(id));
+        self.vm.ui.with_input(|host| host.focus_frame(id));
         Ok(())
     }
     /// A live child frame, or GNU's error for the top-level frame CALLER cannot

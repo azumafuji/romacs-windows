@@ -574,7 +574,7 @@ mod tests {
         vm.set_host_input(Some(Box::new(PanicAfter(3))));
         let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| vm.collect_garbage_until_key()));
         assert!(unwound.is_err(), "the fixture panics part way through");
-        assert!(vm.has_host_input(), "the host is back after the panic");
+        assert!(vm.ui.has_keyboard(), "the host is back after the panic");
         vm.set_host_input(None);
         vm.collect_garbage();
         vm.eval_source_raw("(let ((i 0)) (while (< i 300000) (cons i nil) (setq i (1+ i))))").unwrap();
@@ -715,7 +715,7 @@ mod tests {
         vm.collect(&mut []);
         assert_eq!(shape(take(&mut vm)), r#"(0 (automatic MS command "next-line" T OBJECTS BYTES LATE))"#);
         // Idle again: the command has ended, whatever the variable holds.
-        vm.idle_since = Some(crate::host::monotonic());
+        vm.ui.idle_since = Some(crate::host::monotonic());
         vm.set_host_input(Some(Box::new(KeyAfter(usize::MAX))));
         vm.collect(&mut []);
         assert_eq!(shape(take(&mut vm)), "(0 (automatic MS nil nil T OBJECTS BYTES LATE))");

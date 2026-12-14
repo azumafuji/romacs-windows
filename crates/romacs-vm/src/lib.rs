@@ -78,7 +78,6 @@ pub use treesit::query_memo::SharedGraphsCheck;
 mod layout_host;
 mod layout_view;
 mod display_host;
-mod session_host;
 mod ui;
 mod terminal;
 mod browser_host;
@@ -106,7 +105,7 @@ pub use layout_host::LayoutHost;
 pub use display::{cursor_colour, placed_animations};
 pub use display_host::{DECODE_QUIT, DisplayHost, DocumentCreate, FaceFont, FontEntity, FontQuery, GlyphMetrics, ModelCreate, NO_MODELS, OpenedFont, OtfTable};
 pub use graphics::{ImageFacts, ImageQuery, ImageSource};
-pub use session_host::SessionHost;
+pub use ui::SessionHost;
 pub use romacs_layout_input::WindowEnd;
 pub use browser_host::{
     BrowserButton, BrowserDownloadAction, BrowserEvent, BrowserEventKind, BrowserField, BrowserGo, BrowserHost, BrowserKey, BrowserMouse, BrowserOpen, BrowserPageState, BrowserPointer,
@@ -369,33 +368,16 @@ pub struct Vm {
     #[snapshot(at_rest)]
     // GC_CLASS(Root)
     profiler: profiler::Profiler,
-    /// A host event a `switch-frame` event went before, and the id of the
-    /// top-level frame it came from: the next read's (`host_input.rs`).
-    #[snapshot(at_rest)]
-    // GC_CLASS(Free)
-    deferred_event: Option<(host_input::HostEvent, Option<u64>)>,
     /// The native keys command steps read, and the frames that showed
     /// what the steps did (typing.rs).
     #[snapshot(at_rest)]
     // GC_CLASS(Free)
     typing: typing::Typing,
-    /// This VM's key to the UI its host attached on the host's thread
-    /// (ui.rs): the layout, session, display and terminal hosts live
-    /// there, not in the VM.
+    /// The host thread's UI binding, keyboard state and requested display effects.
     /// Detach every host before moving a VM to another thread.
     #[snapshot(at_rest)]
     // GC_CLASS(Free)
-    ui_key: Option<ui::UiKey>,
-    /// The visual configuration Lisp asked for (`romacs--effect-set`),
-    /// which the open display shows.
-    #[snapshot(at_rest)]
-    // GC_CLASS(Free)
-    visual: Box<romacs_display_protocol::VisualConfig>,
-    /// keyboard.c `timer_idleness_start_time`: when the command loop began
-    /// waiting idle for a key, while it does.
-    #[snapshot(at_rest)]
-    // GC_CLASS(Free)
-    idle_since: Option<std::time::Instant>,
+    ui: ui::Ui,
     /// The escapes deferred to a reach so far (`defer_escape`): each one's
     /// id, never used again, so code compiled for a spent one takes no other.
     // GC_CLASS(Free)

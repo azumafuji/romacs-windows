@@ -216,7 +216,7 @@ impl Source<'_, '_> {
             return Ok(Some(n * px::signed64(self.view.column) + alignment.take_gutter(self.view.lnum)));
         }
         let Some((mut car, cdr)) = self.leaf.pair(prop) else { return Ok(None) };
-        if car == s.image && self.leaf.vm.window_system_open() && let Some(spec) = self.leaf.image_spec(prop)? {
+        if car == s.image && self.leaf.vm.ui.window_system_open() && let Some(spec) = self.leaf.image_spec(prop)? {
             self.leaf.vm.note_unknown();
             let env = self.leaf.image_env(Value::NIL)?;
             let (_, entry, _) = self.leaf.image_lookup_display(&spec, &env)?;

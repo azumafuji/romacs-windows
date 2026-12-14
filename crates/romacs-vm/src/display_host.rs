@@ -352,32 +352,23 @@ impl Vm {
         // Nor are the pane headers it painted: their bands and click maps.
         self.pane_headers = crate::display::HeaderParts::default();
         let display = host.map(|host| Display { host: Box::new(crate::host_calls::Counted(host)), open: false, face_fonts: rustc_hash::FxHashMap::default(), font_objects: FontObjects::default(), surfaces: Surfaces::default(), key_edges: false, surface_pointers: false, capture_generation: 0 });
-        self.ui_set(display, |ui| &mut ui.display);
+        self.ui.set(display, |ui| &mut ui.display);
     }
     /// Put the frame on the attached display, as GNU's window-system
     /// initialization does: from here `framep' and `window-system' answer
     /// the display's backend. False when no display is attached.
     pub fn open_display(&mut self) -> bool {
-        // What Lisp asked for before the display opened shows on it.
-        let visual = (*self.visual != romacs_display_protocol::VisualConfig::default()).then(|| (*self.visual).clone());
-        self.with_display(|display| {
-            display.open = true;
-            if let Some(visual) = &visual { display.host.set_visual_config(visual); }
-        }).is_some()
+        self.ui.open_display()
     }
     /// Whether frames show fringes: on an open display, and in an owner,
     /// whose frames are laid out for its master's display with none open
     /// here (`WindowState::laid_for_display`).
     pub(crate) fn fringes_shown(&self) -> bool {
-        self.window_system_open() || self.window_state.laid_for_display
-    }
-    /// Whether the frame is on an open display: GNU's `FRAME_WINDOW_P`.
-    pub(crate) fn window_system_open(&self) -> bool {
-        self.ui_ref(|ui| ui.display.as_ref().is_some_and(|display| display.open)).unwrap_or(false)
+        self.ui.window_system_open() || self.window_state.laid_for_display
     }
     /// GNU's frame type: the open display's backend symbol, else t.
     pub(crate) fn frame_type(&mut self) -> Value {
-        match self.with_window_system_host(|host| host.window_system().to_owned()) {
+        match self.ui.with_window_system(|host| host.window_system().to_owned()) {
             Some(name) => self.intern(&name),
             None => Value::TRUE,
         }

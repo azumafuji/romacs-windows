@@ -273,7 +273,7 @@ impl Leaf<'_> {
         if self.vm.str_view(spec).is_some_and(|view| view.chars > 0) {
             return Ok(Some(DisplayObject::String(spec)));
         }
-        if !self.vm.window_system_open() { return Ok(None); }
+        if !self.vm.ui.window_system_open() { return Ok(None); }
         let Some((head, _)) = self.pair(spec) else { return Ok(None) };
         let (image, surface) = (self.intern("image"), self.intern("surface"));
         let ok = (head == image && self.image_spec(spec)?.is_some())

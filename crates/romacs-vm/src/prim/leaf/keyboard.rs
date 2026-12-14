@@ -56,13 +56,12 @@ impl Leaf<'_> {
         self.vm.store_stream(store);
     }
 
-    pub(crate) fn idle_since(&self) -> Option<std::time::Instant> { self.vm.idle_since }
+    pub(crate) fn idle_since(&self) -> Option<std::time::Instant> { self.vm.ui.idle_since }
     pub(crate) fn redisplay_since_mark(&mut self, renew: bool) -> Option<u64> {
         self.vm.display_state.mark.read(renew)
     }
     pub(crate) fn set_idle_since(&mut self, since: Option<std::time::Instant>) {
-        self.vm.idle_since = since;
-        crate::compiled_lisp::note_idle(since);
+        self.vm.ui.set_idle_since(since);
     }
 
     pub(crate) fn recent_keys(&mut self, include_commands: bool) -> Value { self.vm.recent_keys_value(include_commands) }
@@ -100,18 +99,18 @@ impl Leaf<'_> {
     /// returns the quit character for it; then whether an attached host
     /// holds input not yet read. No Lisp runs.
     pub(crate) fn host_input_pending(&mut self) -> bool {
-        self.vm.quit_input_pending() || self.vm.host_input_pending()
+        self.vm.quit_input_pending() || self.vm.ui.input_pending()
     }
 
     /// Drop queued host input (keyboard.c `Fdiscard_input`).
     pub(crate) fn discard_host_input(&mut self) {
-        self.vm.discard_host_input();
+        self.vm.ui.discard_input();
     }
 
     /// `romacs--take-key-repeats`: (REPEATS AFTER-PRESS LONGEST-HOLD-MS)
     /// from the attached host's display, else nil.
     pub(crate) fn take_key_repeats(&mut self) -> crate::prim::Out {
-        let Some(counts) = self.vm.with_host_input(crate::host_input::HostInput::take_key_repeats).flatten() else { return Ok(Value::NIL) };
+        let Some(counts) = self.vm.ui.with_input(crate::host_input::HostInput::take_key_repeats).flatten() else { return Ok(Value::NIL) };
         let int = |n: u64| Value::integer(i64::try_from(n).unwrap_or(i64::MAX)).map_err(Fault::Error);
         let after_press = counts.after_press.iter().map(|&n| int(n)).collect::<std::result::Result<Vec<_>, _>>()?;
         let after_press = self.vector_from(after_press);

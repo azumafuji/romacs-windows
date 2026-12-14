@@ -70,7 +70,7 @@ impl Leaf<'_> {
         }
         let (session, value) = self
             .vm
-            .with_terminal_host(|host| {
+            .ui.with_terminal(|host| {
                 let session = start(host, columns, rows)?;
                 let Some(value) = Value::fixnum(session) else {
                     let _ = host.close(session);
@@ -107,7 +107,7 @@ impl Leaf<'_> {
 
     pub(crate) fn terminal_helper_version(&mut self, session: i64) -> Out {
         let id = u64::try_from(session).map_err(|_| Fault::Error("Invalid terminal session".into()))?;
-        let version = self.vm.with_terminal_host(|host| host.helper_version(id)).map_err(Fault::Error)?;
+        let version = self.vm.ui.with_terminal(|host| host.helper_version(id)).map_err(Fault::Error)?;
         match version {
             Some(v) => Value::integer(v).map_err(Fault::Error),
             None => Ok(Value::NIL),
@@ -116,7 +116,7 @@ impl Leaf<'_> {
 
     pub(crate) fn terminal_transport_counts(&mut self, session: i64) -> Out {
         let id = u64::try_from(session).map_err(|_| Fault::Error("Invalid terminal session".into()))?;
-        let counts = self.vm.with_terminal_host(|host| host.transport_counts(id)).map_err(Fault::Error)?;
+        let counts = self.vm.ui.with_terminal(|host| host.transport_counts(id)).map_err(Fault::Error)?;
         Ok(match counts {
             Some((fulls, deltas)) => {
                 let count = |n: u64| Value::integer(i64::try_from(n).unwrap_or(i64::MAX)).map_err(Fault::Error);
@@ -339,7 +339,7 @@ impl Leaf<'_> {
     pub(crate) fn terminal_state(&mut self, session: i64) -> Out {
         let id = u64::try_from(session).map_err(|_| Fault::Error("Invalid terminal session".into()))?;
         let state = self.vm.terminal_input_state(id).map_err(Fault::Error)?;
-        let attach_error = self.vm.with_terminal_host(|host| host.attach_error(id)).ok().flatten();
+        let attach_error = self.vm.ui.with_terminal(|host| host.attach_error(id)).ok().flatten();
         let selected = self.vm.selected_window_value().map_err(Fault::Error)?;
         let binding = self
             .vm

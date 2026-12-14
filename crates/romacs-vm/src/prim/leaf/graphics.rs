@@ -198,7 +198,7 @@ impl Leaf<'_> {
     /// The environment GNU's `lookup_image` sees for FRAME (nil, the
     /// selected frame): a window-system frame, else GNU's error.
     pub(crate) fn image_env(&mut self, frame: Value) -> std::result::Result<ImageEnv, Fault> {
-        if !self.vm.window_system_open() { return Err(Fault::Error("Window system frame should be used".into())) }
+        if !self.vm.ui.window_system_open() { return Err(Fault::Error("Window system frame should be used".into())) }
         let frame = self.face_frame(frame, true)?;
         // The same frame, faces, display and cell, the same environment:
         // a redisplay asks once for all the images it shows.
@@ -329,7 +329,7 @@ impl Leaf<'_> {
         // Each press is taken (`maybe_quit'), so a later one quits again;
         // one left untaken (the evaluator not busy) is not polled again.
         let finished = loop {
-            let finished = self.vm.with_window_system_host(|host| host.finish_decode(entry.facts.id, &|| quittable && signal.pressed()))
+            let finished = self.vm.ui.with_window_system(|host| host.finish_decode(entry.facts.id, &|| quittable && signal.pressed()))
                 .unwrap_or_else(|| Err("Window system frame should be used".into()));
             if !finished.as_ref().is_err_and(|e| e == crate::display_host::DECODE_QUIT) { break finished; }
             self.vm.quit_fault()?;
@@ -359,7 +359,7 @@ impl Leaf<'_> {
                 // A failed image is loaded again, as GNU's lookup_image frees
                 // and reloads one; here at once, so a decode that fails after
                 // its header does not size it again.
-                self.vm.with_window_system_host(|host| if retry { host.decode_image(query) } else { host.begin_decode(query) })
+                self.vm.ui.with_window_system(|host| if retry { host.decode_image(query) } else { host.begin_decode(query) })
                     .unwrap_or_else(|| Err("Window system frame should be used".into()))
             }
             Err(message) => Err(message),
@@ -449,14 +449,14 @@ impl Leaf<'_> {
 
     /// Whether the selected frame is a window-system frame.
     pub(crate) fn window_system_frame_p(&self) -> bool {
-        self.vm.window_system_open()
+        self.vm.ui.window_system_open()
     }
 
     /// Drop the cached images REMOVE says to, forget their pixels in the
     /// display host, and have the windows showing them redrawn.
     pub(crate) fn image_uncache(&mut self, remove: impl Fn(&ImageKey, &ImageEntry) -> bool) {
         let released = self.vm.images.retain(|k, e| !remove(k, e));
-        self.vm.with_window_system_host(|host| for id in released { host.release_image(id); });
+        self.vm.ui.with_window_system(|host| for id in released { host.release_image(id); });
         self.vm.display_state.version += 1;
     }
 
@@ -555,7 +555,7 @@ impl Leaf<'_> {
             None => return Err(Fault::Wrong("stringp", file)),
         };
         let Some(path) = self.image_find_file(&name)? else { return Ok(Value::NIL) };
-        let Some((width, height)) = self.vm.with_window_system_host(|host| host.image_header_size(&path)).flatten() else {
+        let Some((width, height)) = self.vm.ui.with_window_system(|host| host.image_header_size(&path)).flatten() else {
             return Ok(Value::NIL);
         };
         let (width, height) = (Value::integer(width).unwrap(), Value::integer(height).unwrap());
@@ -632,7 +632,7 @@ impl crate::Vm {
     /// laid out again when one shows differently (`reshown`).  The loaders' messages, for *Messages*, and
     /// whether any finished (the frame on screen shows them).
     pub fn image_completions(&mut self) -> (Vec<String>, bool) {
-        let Some(finished) = self.with_window_system_host(crate::display_host::DisplayHost::finished_decodes) else { return (vec![], false) };
+        let Some(finished) = self.ui.with_window_system(crate::display_host::DisplayHost::finished_decodes) else { return (vec![], false) };
         if finished.is_empty() { return (vec![], false); }
         let (mut messages, mut relayout) = (vec![], false);
         for (id, result) in finished {

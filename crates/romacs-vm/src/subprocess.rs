@@ -283,7 +283,7 @@ impl Drop for Table {
 impl Table {
     /// SIGHUP to the group of each `call-process` child a parked turn waits
     /// for, as `shut_down_emacs`'s `kill_buffer_processes`: the session ends
-    /// with them (`Vm::end_session`), or the VM does.
+    /// with them (`Leaf::end_session`), or the VM does.
     fn hang_up_waits(&mut self) -> Vec<Orphan> {
         std::mem::take(&mut self.waits).into_values().map(|c| {
             // HOST(thread): the session's or the VM's end: no turn resumes after it

@@ -508,7 +508,7 @@ impl Vm {
     /// allocating nothing: the command loop asks at every idle check and
     /// every millisecond a paint is in flight.
     pub fn live_image_due(&mut self) -> Option<Duration> {
-        let since = self.idle_since?;
+        let since = self.ui.idle_since?;
         self.live_image.poll_writer();
         let saver = &self.live_image;
         if saver.asked.is_some() || saver.pass.is_some() || saver.writer.is_some()

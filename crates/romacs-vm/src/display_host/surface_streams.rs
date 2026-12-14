@@ -19,7 +19,7 @@ impl Vm {
     /// Whether Lisp detached STREAM: an end it hears of now, queued
     /// before the detach, is not its to hear.
     pub(crate) fn surface_stream_detached(&mut self, stream: u64) -> bool {
-        self.with_display(|display| display.open && !display.host.surface_stream_attached(stream)).unwrap_or(false)
+        self.ui.with_display(|display| display.open && !display.host.surface_stream_attached(stream)).unwrap_or(false)
     }
 
     /// Run stream STREAM's END as the special event it is, between

@@ -305,7 +305,7 @@ impl Vm {
         for (byte, face, c, factor) in relative {
             let runs = vec![FaceRun { bytes: 0..c.len_utf8(), face }];
             let input = self.measure_input(faces, c.to_string(), runs)?;
-            let advance = if self.has_layout_host() { self.host_layout(&input)?.glyphs[0].0 } else { self.window_state.column };
+            let advance = if self.ui.has_layout() { self.host_layout(&input)?.glyphs[0].0 } else { self.window_state.column };
             faces = input.faces;
             let width = romacs_layout_input::StretchWidth::Width { width: px::truncate64(factor * f64::from(advance)), zero_ok: false };
             let at = stretches.partition_point(|s: &romacs_layout_input::Stretch| s.byte < byte);
