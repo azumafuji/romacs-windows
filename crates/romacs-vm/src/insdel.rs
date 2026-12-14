@@ -115,10 +115,10 @@ impl Vm {
 
     /// The byte offset of the current buffer's character position POSITION.
     fn change_byte(&self, buffer: Value, position: i64) -> Faulty<ByteOffset> {
-        let at = usize::try_from(position - 1).map_err(|_| Fault::Error("position out of range".into()))?;
+        let at = CharOffset::from_position(position).ok_or_else(|| Fault::Error("position out of range".into()))?;
         match self.object_if(buffer) {
-            Some(Object::Buffer(b)) => b.byte_of_char(CharOffset(at)).map_err(Fault::Error),
-            _ => Ok(ByteOffset(at)),
+            Some(Object::Buffer(b)) => b.byte_of_char(at).map_err(Fault::Error),
+            _ => Ok(ByteOffset(at.0)),
         }
     }
 
@@ -594,7 +594,7 @@ impl Vm {
 
     /// The rest of a quiet insertion once its text is in: `record_insert`,
     /// and deactivate-mark unless modification hooks are inhibited.
-    pub(crate) fn quiet_inserted(&mut self, quiet: QuietInsertion, length: usize) -> Faulty<()> {
+    pub(crate) fn quiet_inserted(&mut self, quiet: &QuietInsertion, length: usize) -> Faulty<()> {
         // insert_from_string does nothing at all for an empty string.
         if length == 0 { return Ok(()); }
         if let Some((index, point, unmodified)) = quiet.undo {
@@ -619,7 +619,7 @@ impl Vm {
         if !self.text_at_mut(index).map_err(Fault::Error)?.quiet_insert_utf8(s, false) {
             return Ok(false);
         }
-        self.quiet_inserted(quiet, s.chars().count())?;
+        self.quiet_inserted(&quiet, s.chars().count())?;
         self.display_state.version += 1;
         Ok(true)
     }
@@ -642,7 +642,7 @@ impl Vm {
         let Ok(mut text) = crate::text_access::TextMut::of(target) else { return Ok(false) };
         let length = chars.len();
         if !text.quiet_insert_utf8(chars.as_str(), before) { return Ok(false) }
-        self.quiet_inserted(quiet, length)?;
+        self.quiet_inserted(&quiet, length)?;
         self.display_state.version += 1;
         Ok(true)
     }

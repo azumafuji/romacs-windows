@@ -173,14 +173,12 @@ fn before_called(cx: &mut Leaf<'_>, value: Value, saved: &[Value]) -> Next {
         }
         _ => {}
     }
-    match before_run(cx, &mut saved)? {
-        Some(step) => Ok(step),
-        None => {
-            let mut resumed = vec![saved[PRESERVE], saved[OVERLAYS]];
-            resumed.extend_from_slice(&saved[WIDTH..]);
-            Resume::then(saved[RESUME])(cx, Value::NIL, &resumed)
-        }
+    if let Some(step) = before_run(cx, &mut saved)? {
+        return Ok(step);
     }
+    let mut resumed = vec![saved[PRESERVE], saved[OVERLAYS]];
+    resumed.extend_from_slice(&saved[WIDTH..]);
+    Resume::then(saved[RESUME])(cx, Value::NIL, &resumed)
 }
 
 /// `verify_interval_modification`'s hooks: each function of each list with
@@ -197,8 +195,8 @@ fn modify(cx: &mut Leaf<'_>, saved: &mut [Value]) -> Answer<Option<(Value, Vec<V
         let Some((functions, rest)) = cx.pair(saved[HOOKS]) else { break };
         (saved[FUNCTIONS], saved[HOOKS]) = (functions, rest);
     }
-    if let Some(at) = saved[HELD].integer_value() {
-        saved[PRESERVE] = Value::expect_fixnum(cx.held_position(at as usize)?);
+    if let Some(at) = saved[HELD].index_value() {
+        saved[PRESERVE] = Value::expect_fixnum(cx.held_position(at)?);
         saved[HELD] = Value::NIL;
         cx.release_hold()?;
     }
@@ -299,8 +297,8 @@ fn signal_before_change(cx, beg: Value, end: Value, preserve: Value, first: Valu
         return bounce(cx, Known::SignalBeforeChange, args);
     }
     let mut saved = vec![Value::NIL; S_WIDTH];
-    saved[S_PHASE] = Value::expect_fixnum(if first != Value::NIL { FIRST } else { BEFORE });
-    saved[S_BEG..S_BEG + 3].copy_from_slice(&[beg, end, preserve]);
+    saved[S_PHASE] = Value::expect_fixnum(if first == Value::NIL { BEFORE } else { FIRST });
+    saved[S_BEG..BEG_HOLD].copy_from_slice(&[beg, end, preserve]);
     if first == Value::NIL { saved[S_WALK..].copy_from_slice(walk); }
     let next = signal_run(cx, saved);
     unbound_if_done(cx, next)
@@ -355,8 +353,8 @@ fn hold(cx: &mut Leaf<'_>, saved: &mut [Value], from: usize) -> Answer<()> {
 
 /// Position I (BEG, END, PRESERVE) where its hold has moved it, or as it was.
 fn fetch(cx: &Leaf<'_>, saved: &[Value], i: usize) -> Answer<Value> {
-    match saved[BEG_HOLD + i].integer_value() {
-        Some(at) => Ok(Value::expect_fixnum(cx.held_position(at as usize)?)),
+    match saved[BEG_HOLD + i].index_value() {
+        Some(at) => Ok(Value::expect_fixnum(cx.held_position(at)?)),
         None => Ok(saved[S_BEG + i]),
     }
 }
@@ -427,7 +425,7 @@ fn before_change(cx: &mut Leaf<'_>, saved: &mut [Value]) -> Answer<Option<(Value
         }
         let args = [saved[ARGS], saved[ARGS + 1]];
         if let Some(f) = hook_walk::next(cx, &mut saved[S_WALK..], &args)? { return Ok(Some((f, args.to_vec()))); }
-        if let Some(at) = saved[RESET].integer_value() { cx.disarm_reset(at as usize); }
+        if let Some(at) = saved[RESET].index_value() { cx.disarm_reset(at); }
     }
     saved[S_PHASE] = Value::expect_fixnum(OVERLAY);
     if cx.has_overlays()? {
@@ -442,16 +440,12 @@ fn before_change(cx: &mut Leaf<'_>, saved: &mut [Value]) -> Answer<Option<(Value
 
 /// `report_overlay_modification` before the change: OVERLAY nil BEG END.
 fn overlay_change(cx: &mut Leaf<'_>, saved: &mut [Value]) -> Answer<Option<(Value, Vec<Value>)>> {
-    match overlay_next(cx, saved, PAIRS)? {
-        Some((f, overlay)) => {
-            hold(cx, saved, 2)?;
-            Ok(Some((f, vec![overlay, Value::NIL, saved[ARGS], saved[ARGS + 1]])))
-        }
-        None => {
-            saved[S_PHASE] = Value::expect_fixnum(SIGNAL_DONE);
-            Ok(None)
-        }
-    }
+    let Some((f, overlay)) = overlay_next(cx, saved, PAIRS)? else {
+        saved[S_PHASE] = Value::expect_fixnum(SIGNAL_DONE);
+        return Ok(None);
+    };
+    hold(cx, saved, 2)?;
+    Ok(Some((f, vec![overlay, Value::NIL, saved[ARGS], saved[ARGS + 1]])))
 }
 
 /// The next overlay hook function with its overlay, from the pairs at
@@ -615,7 +609,7 @@ fn signal_after_change(cx, beg: Value, end: Value, length: Value, behind: Value,
 fn signalled_after(cx: &mut Leaf<'_>, args: &[Value], result: Value) -> Next {
     let mut saved = cx.step_vec(&[Value::NIL; T_WIDTH]);
     saved[T_PHASE] = Value::expect_fixnum(T_HOOK);
-    saved[T_BEG..T_BEG + 5].copy_from_slice(&args[..5]);
+    saved[T_BEG..T_RESET].copy_from_slice(&args[..5]);
     (saved[T_PAIRS], saved[T_RESULT]) = (args[5], result);
     let hook = cx.known_symbol(Known::AfterChangeFunctions);
     if let Some(w) = hook_walk::start(cx, hook)? {
@@ -634,7 +628,7 @@ fn after_hooks(cx: &mut Leaf<'_>, mut saved: Vec<Value>) -> Next {
             Some(T_OVERLAY) => overlay_next(cx, &mut saved, T_PAIRS)?.map(|(f, overlay)| {
                 (f, vec![overlay, Value::TRUE, saved[T_BEG], saved[T_BEG + 1], saved[T_BEG + 2]])
             }),
-            Some(T_BEHIND) | Some(T_IN_FRONT) => insert_hook(cx, &mut saved),
+            Some(T_BEHIND | T_IN_FRONT) => insert_hook(cx, &mut saved),
             _ => {
                 let result = saved[T_RESULT];
                 cx.give_step_vec(saved);
@@ -668,7 +662,7 @@ fn after_change(cx: &mut Leaf<'_>, saved: &mut [Value]) -> Answer<Option<(Value,
     if saved[T_WALK] != Value::NIL {
         let args = [saved[T_BEG], saved[T_BEG + 1], saved[T_BEG + 2]];
         if let Some(f) = hook_walk::next(cx, &mut saved[T_WALK..T_RESULT], &args)? { return Ok(Some((f, cx.step_vec(&args)))); }
-        if let Some(at) = saved[T_RESET].integer_value() { cx.disarm_reset(at as usize); }
+        if let Some(at) = saved[T_RESET].index_value() { cx.disarm_reset(at); }
     }
     saved[T_PHASE] = Value::expect_fixnum(T_OVERLAY);
     Ok(None)

@@ -9,8 +9,9 @@
 //! a bare `Vm::new()` stays bare. Its `romacs--before-change` and
 //! `romacs--after-change` bridge the changes not yet on the native entries.
 use super::{Fault, Kind, Leaf, Next, Step, Then, Value};
+use crate::coordinates::text_count;
 use crate::known::Known;
-use super::change::{self, Entered, Resume};
+use super::change::{self, Entered, Resume, position};
 
 /// Whether the Lisp half must be installed before a change runs Lisp.
 pub(crate) fn half_missing(cx: &mut Leaf<'_>) -> std::result::Result<bool, Fault> {
@@ -22,6 +23,21 @@ pub(crate) fn half_missing(cx: &mut Leaf<'_>) -> std::result::Result<bool, Fault
 pub(crate) fn install_half(cx: &mut Leaf<'_>, then: Then, saved: Vec<Value>) -> Next {
     let form = super::lisp_half(cx, "vm/insdel.el")?;
     Ok(Step::Call { f: cx.intern("eval"), args: vec![form, Value::TRUE], then, saved })
+}
+
+/// Enter a Lisp operation now or resume it with its arguments after
+/// installation. Resolve its symbol only once the Lisp half is present.
+fn with_half(cx: &mut Leaf<'_>, args: &[Value], operation: Then) -> Next {
+    if half_missing(cx)? {
+        let saved = cx.step_vec(args);
+        install_half(cx, operation, saved)
+    } else {
+        operation(cx, Value::NIL, args)
+    }
+}
+
+fn lisp_operation(cx: &mut Leaf<'_>, name: &str, args: &[Value], then: Then) -> Step {
+    Step::Call { f: cx.intern(name), args: args.to_vec(), then, saved: vec![] }
 }
 
 // Registers of an insertion between its steps:
@@ -85,17 +101,17 @@ fn insert_from(cx: &mut Leaf<'_>, mut saved: Vec<Value>) -> Next {
 /// The insertion itself, then its after entry.
 fn insert_one(cx: &mut Leaf<'_>, saved: &mut [Value], overlays: Value) -> std::result::Result<Entered, Fault> {
     let kind = saved[0].integer_value().expect("insert kind");
-    let next = saved[1].integer_value().expect("argument index");
-    let arg = saved[ARGS + next as usize];
+    let next = saved[1].saved_index();
+    let arg = saved[ARGS + next];
     if !cx.insert_plain(arg, kind & 1 != 0, kind & 2 != 0)? { cx.insert_change(arg, kind & 1 != 0, kind & 2 != 0)?; }
     saved[1] = Value::expect_fixnum(next + 1);
     let point = cx.point_char()?;
     let start = match cx.string_chars(arg) {
-        Some(_) if kind & 4 == 0 => change::position(saved[2])?,
-        length => point - length.unwrap_or(1) as i64,
+        Some(_) if kind & 4 == 0 => position(saved[2])?,
+        length => point - text_count(length.unwrap_or(1)),
     };
     // The last argument of an insertion that runs nothing after it.
-    let last = ARGS + next as usize + 1 == saved.len() && kind & SELF_INSERT == 0;
+    let last = ARGS + next + 1 == saved.len() && kind & SELF_INSERT == 0;
     let resume = if last { Resume::InsertReturn } else { Resume::InsertNext };
     change::after(cx, start, point, 0, saved[3], saved[4], overlays, resume, saved)
 }
@@ -162,9 +178,9 @@ pub(super) fn delete_edit(cx: &mut Leaf<'_>, _: Value, resumed: &[Value]) -> Nex
 
 fn delete_one(cx: &mut Leaf<'_>, caller: &[Value], preserve: Value, overlays: Value) -> Next {
     let extract = caller[0] != Value::NIL;
-    let from = change::position(preserve)?;
+    let from = position(preserve)?;
     let (_, _, zv) = cx.point_extent()?;
-    let to = zv.min(from + change::position(caller[1])?);
+    let to = zv.min(from + position(caller[1])?);
     let text = cx.delete_change(from, to, extract)?;
     let result = if extract { text } else { Value::NIL };
     match change::after(cx, from, from, to - from, Value::NIL, Value::NIL, overlays, Resume::DeleteDone, &[result])? {
@@ -264,8 +280,9 @@ fn self_insert_command(cx, n: Value; optional c: Value) -> Next {
         }
         return self_insert_char(cx, Value::NIL, &[c]);
     }
-    if half_missing(cx)? { return install_half(cx, self_insert, vec![n, c]); }
-    self_insert(cx, Value::NIL, &[n, c])
+    with_half(cx, &[n, c], |cx, _, args| {
+        Ok(lisp_operation(cx, "romacs--self-insert", args, super::RETURN_NIL))
+    })
 }}
 
 /// cmds.c's call of `undo-auto-amalgamate', done here while it and its
@@ -336,10 +353,6 @@ fn amalgamation_plan(cx: &mut Leaf<'_>, count: Value, buffers: Value) -> std::re
     Ok((tail == Value::NIL).then_some(Amalgamation::Pop))
 }
 
-fn self_insert(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
-    Ok(Step::Call { f: cx.intern("romacs--self-insert"), args: saved.to_vec(), then: super::RETURN_NIL, saved: vec![] })
-}
-
 /// `internal_self_insert` of character SAVED[0] once: natively when
 /// `plain_self_insert`, else the Lisp half's `romacs--internal-self-insert`.
 fn self_insert_char(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
@@ -381,11 +394,11 @@ fn plain_self_insert(cx: &mut Leaf<'_>, c: Value) -> std::result::Result<bool, F
     if value(cx, Known::AbbrevMode)? != Value::NIL { return Ok(false); }
     if value(cx, Known::AutoFillFunction)? == Value::NIL { return Ok(true); }
     let chars = value(cx, Known::AutoFillChars)?;
-    let Some(code) = c.integer_value() else { return Ok(false) };
+    let Some(code) = c.index_value() else { return Ok(false) };
     let fills = if cx.kind(chars) == Kind::CharTable {
-        cx.char_table_element(chars, code as usize)? != Value::NIL
+        cx.char_table_element(chars, code)? != Value::NIL
     } else {
-        code == ' ' as i64 || code == '\n' as i64
+        code == usize::from(b' ') || code == usize::from(b'\n')
     };
     Ok(!fills)
 }
@@ -419,14 +432,11 @@ fn overlay_change_hooks(cx, beg: Value, end: Value) {
 defsubr! { name = "replace-region-contents", gnu = "editfns.c:1922", effect = Global,
 fn replace_region_contents(cx, beg: Value, end: Value, source: Value; optional max_secs: Value, max_costs: Value, inherit: Value) -> Next {
     let (from, to) = cx.validate_region(beg, end)?;
-    let saved = cx.step_vec(&[Value::expect_fixnum(from), Value::expect_fixnum(to), source, max_secs, max_costs, inherit]);
-    if half_missing(cx)? { return install_half(cx, replace_region, saved); }
-    replace_region(cx, Value::NIL, &saved)
+    let args = [Value::expect_fixnum(from), Value::expect_fixnum(to), source, max_secs, max_costs, inherit];
+    with_half(cx, &args, |cx, _, args| {
+        Ok(lisp_operation(cx, "romacs--replace-region-contents", args, super::RETURNED))
+    })
 }}
-
-fn replace_region(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
-    Ok(Step::Call { f: cx.intern("romacs--replace-region-contents"), args: saved.to_vec(), then: super::RETURNED, saved: vec![] })
-}
 
 // validate_region for the Lisp half: (FROM . TO) of the current buffer.
 defsubr! { name = "romacs--validate-region", gnu = "buffer.c:2504", effect = Reads,
@@ -447,17 +457,17 @@ fn prepare_change(cx, beg: Value, end: Value) -> Next {
         cx.change_deactivates_mark(prepared.inhibited)?;
         return Ok(Step::Done(cx.cons(Value::NIL, Value::NIL)));
     }
-    if half_missing(cx)? { return install_half(cx, prepare_installed, vec![beg, end]); }
+    if half_missing(cx)? {
+        return install_half(cx, |cx, _, args| {
+            Ok(lisp_operation(cx, "romacs--prepare-change", args, super::RETURNED))
+        }, vec![beg, end]);
+    }
     let buffer = cx.current_buffer()?;
     let hooks = cx.list(&prepared.modification_hooks);
     let args = cx.step_vec(&[buffer, beg, end, hooks, Value::from_bool(prepared.undo_notice_due()), Value::NIL]);
     let saved = cx.step_vec(&[Value::from_bool(prepared.inhibited)]);
     Ok(Step::Call { f: cx.intern("romacs--before-change"), args, then: change_prepared, saved })
 }}
-
-fn prepare_installed(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
-    Ok(Step::Call { f: cx.intern("romacs--prepare-change"), args: saved.to_vec(), then: super::RETURNED, saved: vec![] })
-}
 
 fn change_prepared(cx: &mut Leaf<'_>, before: Value, saved: &[Value]) -> Next {
     cx.change_deactivates_mark(saved[0] != Value::NIL)?;
@@ -479,7 +489,9 @@ fn replace_range(cx, from: Value, to: Value, source: Value, adjust: Value) -> Ne
     let prepared = cx.prepare_change(start, end)?;
     let insert_hooks = prepared.behind != Value::NIL || prepared.in_front != Value::NIL;
     if (prepared.runs_before() || cx.after_change_runs(false, insert_hooks)?) && half_missing(cx)? {
-        return install_half(cx, replace_installed, vec![from, to, source, adjust]);
+        return install_half(cx, |cx, _, args| {
+            Ok(lisp_operation(cx, "romacs--replace-range", args, super::RETURNED))
+        }, vec![from, to, source, adjust]);
     }
     let mut saved = vec![Value::NIL; REPLACE_WIDTH];
     saved.copy_from_slice(&[from, Value::expect_fixnum(end - start), source, adjust, Value::from_bool(prepared.inhibited), prepared.behind, prepared.in_front]);
@@ -489,10 +501,6 @@ fn replace_range(cx, from: Value, to: Value, source: Value, adjust: Value) -> Ne
     let args = cx.step_vec(&[buffer, from, to, hooks, Value::from_bool(prepared.undo_notice_due()), from]);
     Ok(Step::Call { f: cx.intern("romacs--before-change"), args, then: replace_prepared, saved })
 }}
-
-fn replace_installed(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
-    Ok(Step::Call { f: cx.intern("romacs--replace-range"), args: saved.to_vec(), then: super::RETURNED, saved: vec![] })
-}
 
 fn replace_prepared(cx: &mut Leaf<'_>, before: Value, saved: &[Value]) -> Next {
     let (preserved, overlays) = cx.pair(before).expect("romacs--before-change value");
@@ -504,7 +512,6 @@ fn replacement_text(cx: &mut Leaf<'_>, source: Value) -> std::result::Result<Val
     if cx.string_chars(source).is_some() { return Ok(source); }
     let field = |i: i64| cx.vector_get(source, Value::expect_fixnum(i));
     let (buffer, beg, end) = (field(0)?, field(1)?, field(2)?);
-    let position = |v: Value| v.integer_value().ok_or_else(|| Fault::Wrong("fixnump", v));
     cx.buffer_region_text(buffer, position(beg)?, position(end)?)
 }
 
@@ -541,7 +548,6 @@ fn char_codes(cx: &Leaf<'_>, text: Value) -> std::result::Result<Vec<u32>, Fault
 // memory than there is.
 defsubr! { name = "romacs--replace-runs", gnu = "editfns.c:2148", effect = Reads,
 fn replace_runs(cx, beg: Value, end: Value, source: Value, too_expensive: Value, max_secs: Value) {
-    let position = |v: Value| v.integer_value().ok_or_else(|| Fault::Wrong("fixnump", v));
     let (min_a, end_a) = (position(beg)?, position(end)?);
     let text = cx.region_text(min_a, end_a)?;
     let a = char_codes(cx, text)?;
@@ -557,12 +563,14 @@ fn replace_runs(cx, beg: Value, end: Value, source: Value, too_expensive: Value,
         // A limit past what a time_t holds is no limit.
         (secs < 9.2e18).then(|| crate::host::monotonic() + std::time::Duration::from_secs_f64(secs.max(0.0)))
     };
-    let expensive = position(too_expensive)? as isize;
+    let expensive = isize::try_from(position(too_expensive)?)
+        .map_err(|_| Fault::Error("comparison limit out of range".into()))?;
     let Some((deletions, insertions)) = super::compareseq::compare(&a, &b, expensive, deadline) else {
         return Ok(Value::TRUE);
     };
     let runs: Vec<Value> = super::compareseq::runs(&deletions, &insertions).into_iter().map(|(i, i_end, j, j_end)| {
-        let run = [min_a + i as i64, min_a + i_end as i64, min_b + j as i64, min_b + j_end as i64].map(Value::expect_fixnum);
+        let run = [min_a + text_count(i), min_a + text_count(i_end), min_b + text_count(j), min_b + text_count(j_end)]
+            .map(Value::expect_fixnum);
         cx.list(&run)
     }).collect();
     Ok(cx.list(&runs))

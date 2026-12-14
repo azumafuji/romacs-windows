@@ -59,8 +59,8 @@ impl Vm {
         let byte = {
             let Object::Buffer(b) = &self.objects[index] else { return Ok(None) };
             // As `copy-marker', clipped to the whole buffer.
-            let at = (position - 1).clamp(0, b.len_chars() as i64) as usize;
-            b.byte_of_char(coordinates::CharOffset(at))?.0
+            let at = coordinates::CharOffset::clipped(position, b.len_chars());
+            b.byte_of_char(at)?.0
         };
         let anchor = self.create_buffer_marker(buffer, HOLD_ORIGIN, byte, Bias::Left)?;
         let at = self.mutator.dynamic.len();
@@ -111,7 +111,7 @@ impl Vm {
             return Err("Marker does not point anywhere".into());
         };
         let byte = b.store().markers().resolve(anchor).ok_or("Marker does not point anywhere")?;
-        Ok(b.char_of_byte(coordinates::ByteOffset(byte))?.0 as i64 + 1)
+        Ok(b.char_of_byte(coordinates::ByteOffset(byte))?.position())
     }
 
     /// Reset HOOK's binding to nil should the next `Step::Call`'s activation
@@ -135,7 +135,7 @@ impl Vm {
         // Unbinding runs in an escape too, where it must not fail: a killed
         // buffer's excursion or current buffer is let go.
         if owner == Value::TRUE {
-            if let Some(index) = payload.integer_value() { self.map_cursors.close(index as usize); }
+            if let Some(index) = payload.index_value() { self.map_cursors.close(index); }
             return Ok(());
         }
         match self.object_if(payload) {

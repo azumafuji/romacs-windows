@@ -6,6 +6,11 @@ use crate::known::Known;
 use crate::prim::Fault;
 use crate::{Primitive, Result, Value, Vm};
 
+/// Modification counts include only the removed characters of a nonempty range.
+fn removed_chars(from: i64, to: i64) -> Faulty<usize> {
+    usize::try_from((to - from).max(0)).map_err(|_| Fault::Error("region length out of range".into()))
+}
+
 impl Vm {
     /// Run a storage kernel on ARGS outside the engine's registers, which
     /// point into its own stack: the kernel gets the reused kernel stack, and
@@ -165,10 +170,12 @@ impl Vm {
         let (point, begv, zv) = self.point_extent()?;
         let from = from.max(begv);
         let to = to.min(zv).max(from);
-        let inserted = text_count(self.str_view(text).ok_or_else(|| Fault::Wrong("stringp", text))?.chars().count());
+        let inserted = self.str_view(text).ok_or_else(|| Fault::Wrong("stringp", text))?.len();
         if from == to && inserted == 0 {
             return Ok(None);
         }
+        let changed = removed_chars(from, to)? + inserted;
+        let inserted = text_count(inserted);
         // A unibyte buffer takes the text as bytes (`unibyte_text'),
         // converted before undo records anything.
         let bytes = match self.objects[index] {
@@ -179,7 +186,8 @@ impl Vm {
         // position it would have from FROM, before undo records anything
         // or point moves.
         if bytes.is_none() && let Some(view) = self.str_view(text).filter(crate::lstring::StrView::is_multibyte) {
-            crate::text::check_held(view.bytes(), from as usize).map_err(Fault::Error)?;
+            let at = usize::try_from(from).map_err(|_| Fault::Error("position out of range".into()))?;
+            crate::text::check_held(view.bytes(), at).map_err(Fault::Error)?;
         }
         if self.undo_list_of(index) != Value::TRUE {
             let unmodified = !self.buffer_state(buffer).map_err(Fault::Error)?.modified();
@@ -204,7 +212,7 @@ impl Vm {
         }
         let state = self.buffer_state_mut(buffer).map_err(Fault::Error)?;
         *state.modification = modification;
-        state.modification.changed((to - from + inserted) as usize, true);
+        state.modification.changed(changed, true);
         let point = if from < point || point == to { point + from + inserted - point.min(to) } else { point };
         self.set_change_point(buffer, point)?;
         Ok(Some((from, to, inserted)))
@@ -235,16 +243,17 @@ impl Vm {
         Ok(())
     }
 
-    /// `make_buffer_string_both` with properties: FROM..TO of BUFFER.
     /// insdel.c `modify_text`'s bookkeeping once its before hooks ran: the
     /// first change's undo entry when the buffer was unmodified, then the
     /// modification counts advanced for FROM..TO, even when no text changes.
     pub(crate) fn modify_text(&mut self, from: i64, to: i64) -> Faulty<()> {
         let buffer = self.current_buffer_value()?;
         if !self.buffer_state(buffer).map_err(Fault::Error)?.modified() { self.record_first_change().map_err(Fault::Error)?; }
-        self.buffer_state_mut(buffer).map_err(Fault::Error)?.modification.changed((to - from).max(0) as usize, true);
+        self.buffer_state_mut(buffer).map_err(Fault::Error)?.modification.changed(removed_chars(from, to)?, true);
         Ok(())
     }
+
+    /// `make_buffer_string_both` with properties: FROM..TO of BUFFER.
     pub(crate) fn buffer_text(&mut self, buffer: Value, from: i64, to: i64) -> Faulty<Value> {
         self.buffer_string(buffer, from, to, true)
     }
@@ -272,7 +281,8 @@ impl Vm {
     /// listed, so only what is listed is gathered.
     pub(crate) fn marker_adjustments(&mut self, index: usize, from: i64, to: i64) -> Result<Vec<(Value, i64)>> {
         let Object::Buffer(b) = &self.objects[index] else { return Ok(Vec::new()) };
-        let (a, z) = (b.byte_of_char(CharOffset((from - 1) as usize))?.0, b.byte_of_char(CharOffset((to - 1) as usize))?.0);
+        let byte = |at| b.byte_of_char(CharOffset::from_position(at).ok_or("position out of range")?);
+        let (a, z) = (byte(from)?.0, byte(to)?.0);
         let mut inside = b.store().markers().between(a, z);
         if inside.is_empty() { return Ok(Vec::new()); }
         inside.sort_unstable_by_key(|&(anchor, ..)| anchor);
