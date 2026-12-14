@@ -1,3 +1,4 @@
+use sha2::Digest;
 use super::*;
 use crate::model::scene::{ModelScene, remaining_limits};
 use std::io::Write;
@@ -72,7 +73,6 @@ fn digest_mismatch_and_missing_files_fail_with_the_path() {
     };
     let err = load_scene(&[wrong], &cancel).unwrap_err();
     assert!(err.contains("a.obj") && err.contains("digest"), "{err}");
-    use sha2::Digest;
     let right = ModelMeshSpec {
         path: a,
         sha256: Some(sha2::Sha256::digest(TRIANGLE).into()),
@@ -262,7 +262,7 @@ fn completed_results_awaiting_admission_are_bounded() {
         cancel: Arc::new(AtomicBool::new(false)),
     };
     let capacity = MAX_QUEUED_LOADS + 1;
-    for id in 0..capacity as u32 {
+    for id in 0..u32::try_from(capacity).unwrap() {
         let deadline = Instant::now() + Duration::from_secs(5);
         while loader.submit(request(id)).is_err() {
             assert!(Instant::now() < deadline, "request {id} never accepted");

@@ -1,4 +1,6 @@
+use std::fmt::Write as _;
 use super::*;
+use crate::model::assert_xyz;
 use crate::model::obj::parse_obj;
 
 fn mesh(text: &str) -> ObjMesh {
@@ -10,10 +12,10 @@ fn frame_is_bbox_midpoint_and_max_distance_over_all_vertices() {
     // The unused vertex (10,0,0) still shapes the frame, as in canvas-3d.
     let scene =
         ModelScene::new(vec![mesh("v 0 0 0\nv 2 0 0\nv 0 2 0\nv 10 0 0\nf 1 2 3\n")]).unwrap();
-    assert_eq!(scene.centre(), [5.0, 1.0, 0.0]);
+    assert_xyz(scene.centre(), [5.0, 1.0, 0.0]);
     let expected = (25.0f64 + 1.0).sqrt();
     assert!((scene.radius() - expected).abs() < 1e-12);
-    assert_eq!(scene.normalise([5.0, 1.0, 0.0]), [0.0, 0.0, 0.0]);
+    assert_xyz(scene.normalise([5.0, 1.0, 0.0]), [0.0, 0.0, 0.0]);
 }
 
 #[test]
@@ -23,7 +25,7 @@ fn frame_spans_every_mesh() {
         mesh("v 3 0 0\nv 4 0 0\nv 3 1 0\nf 1 2 3\n"),
     ])
     .unwrap();
-    assert_eq!(scene.centre(), [2.0, 0.5, 0.0]);
+    assert_xyz(scene.centre(), [2.0, 0.5, 0.0]);
     assert_eq!(scene.triangle_count(), 2);
 }
 
@@ -43,9 +45,9 @@ fn degenerate_triangles_and_scenes_are_rejected() {
 fn tiny_triangles_keep_their_normal() {
     // Products of 1e-200 edges underflow without the power-of-two scaling.
     let n = face_normal([[0.0; 3], [1e-200, 0.0, 0.0], [0.0, 1e-200, 0.0]]).unwrap();
-    assert_eq!(n, [0.0, 0.0, 1.0]);
+    assert_xyz(n, [0.0, 0.0, 1.0]);
     let n = face_normal([[0.0; 3], [5e-324, 0.0, 0.0], [0.0, 5e-324, 0.0]]).unwrap();
-    assert_eq!(n, [0.0, 0.0, 1.0], "subnormal edges");
+    assert_xyz(n, [0.0, 0.0, 1.0]);
     assert!(face_normal([[1.0; 3], [1.0; 3], [1.0; 3]]).is_none());
 }
 
@@ -111,10 +113,10 @@ fn parity_with_canvas_3d_on_real_asset() {
             sha2::Digest::update(&mut hasher, i.to_le_bytes());
         }
     }
-    let digest: String = sha2::Digest::finalize(hasher)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
+    let mut digest = String::new();
+    for byte in sha2::Digest::finalize(hasher) {
+        write!(digest, "{byte:02x}").unwrap();
+    }
     assert_eq!(
         digest, words[8],
         "every coordinate and triangle matches canvas-3d"
