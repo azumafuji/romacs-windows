@@ -256,6 +256,7 @@ impl Value {
     }
     /// Encode a VM-owned count, code or register already known to fit.
     /// Use `integer` or `fixnum` when the caller can supply a larger number.
+    #[inline]
     pub(crate) fn expect_fixnum(n: impl TryInto<i64>) -> Self {
         Self::fixnum(n).expect("internal value fits a fixnum")
     }
