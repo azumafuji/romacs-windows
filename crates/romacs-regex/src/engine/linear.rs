@@ -76,7 +76,7 @@ impl Linear {
         !matches!(self, Linear::Ineligible)
     }
 
-    fn loop_bit(&self, pc: usize) -> Option<u64> {
+    pub(super) fn loop_bit(&self, pc: usize) -> Option<u64> {
         match self {
             Linear::PathSensitive(loops) => loops
                 .binary_search(&(pc as u32))
@@ -241,7 +241,7 @@ pub(crate) fn any_epsilon_cycle(bytecode: &[u8], avoid: &[u32]) -> bool {
 type Caps = SmallVec<[Option<u32>; 8]>;
 
 /// `pc` of a thread that has reached the end of the program.
-const MATCH_PC: usize = usize::MAX;
+pub(super) const MATCH_PC: usize = usize::MAX;
 
 #[derive(Clone)]
 struct Thread {
@@ -286,15 +286,15 @@ impl Scratch {
 }
 
 /// Everything the closure and the step read, fixed for one run.
-struct Vm<'a> {
-    pattern: &'a CompiledPattern,
-    bytecode: &'a [u8],
-    linear: &'a Linear,
-    text: &'a [u8],
-    stop: usize,
-    point: usize,
-    syntax: &'a dyn SyntaxLookup,
-    num_regs: usize,
+pub(super) struct Vm<'a> {
+    pub(super) pattern: &'a CompiledPattern,
+    pub(super) bytecode: &'a [u8],
+    pub(super) linear: &'a Linear,
+    pub(super) text: &'a [u8],
+    pub(super) stop: usize,
+    pub(super) point: usize,
+    pub(super) syntax: &'a dyn SyntaxLookup,
+    pub(super) num_regs: usize,
 }
 
 impl Vm<'_> {
@@ -441,11 +441,10 @@ impl Vm<'_> {
         }
     }
 
-    /// Run the consuming op of `thread` at `d`: where it resumes (`pc`,
+    /// Run consuming op `(pc, lit_off_in)` at `d`: where it resumes (`pc`,
     /// literal offset) and the position after the character, or `None`.
-    fn step(&self, thread: &Thread, d: usize) -> Option<(usize, usize, usize)> {
+    pub(super) fn step(&self, pc: usize, lit_off_in: usize, d: usize) -> Option<(usize, usize, usize)> {
         let bytecode = self.bytecode;
-        let pc = thread.pc;
         let tm = self.pattern.target_multibyte;
         let translate = &self.pattern.translate;
         let (next_pc, len) = match RegexOp::from_byte(bytecode[pc])? {
@@ -454,7 +453,7 @@ impl Vm<'_> {
                 let lit = &bytecode[pc + 2..pc + 2 + count];
                 let (pat_advance, text_advance) = match_exactn_char_at(
                     lit,
-                    thread.lit_off,
+                    lit_off_in,
                     self.pattern.multibyte,
                     tm,
                     translate,
@@ -462,7 +461,7 @@ impl Vm<'_> {
                     d,
                     self.stop,
                 )?;
-                let lit_off = thread.lit_off + pat_advance;
+                let lit_off = lit_off_in + pat_advance;
                 if lit_off < count {
                     return Some((pc, lit_off, d + text_advance));
                 }
@@ -527,7 +526,7 @@ impl Vm<'_> {
 }
 
 #[inline]
-fn is_consuming(byte: u8) -> bool {
+pub(super) fn is_consuming(byte: u8) -> bool {
     matches!(
         RegexOp::from_byte(byte),
         Some(
@@ -584,7 +583,7 @@ pub enum SearchOutcome {
 }
 
 /// Steps between quit polls.
-const QUIT_POLL_STEPS: usize = 4096;
+pub(super) const QUIT_POLL_STEPS: usize = 4096;
 
 fn with_scratch<R>(f: impl FnOnce(&mut Scratch) -> R) -> R {
     SCRATCH.with(|cell| match cell.try_borrow_mut() {
@@ -594,7 +593,7 @@ fn with_scratch<R>(f: impl FnOnce(&mut Scratch) -> R) -> R {
     })
 }
 
-fn vm<'a>(
+pub(super) fn vm<'a>(
     pattern: &'a CompiledPattern,
     text: &'a [u8],
     stop: usize,
@@ -676,7 +675,7 @@ pub fn run_anchored(
 /// the position `next_d` reached if the step consumed.
 #[inline]
 fn advance(vm: &Vm<'_>, scratch: &mut Scratch, nlist: &mut Vec<Thread>, thread: &Thread, d: usize) -> Option<usize> {
-    let (next_pc, lit_off, next_d) = vm.step(thread, d)?;
+    let (next_pc, lit_off, next_d) = vm.step(thread.pc, thread.lit_off, d)?;
     if lit_off != 0 {
         nlist.push(Thread { pc: next_pc, lit_off, start: thread.start, caps: thread.caps.clone() });
     } else {

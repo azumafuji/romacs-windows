@@ -44,6 +44,7 @@ pub(crate) mod fastmap;
 pub(crate) mod fusion;
 pub(crate) mod line_local;
 pub(crate) mod linear;
+pub(crate) mod linear_backward;
 pub(crate) mod matcher;
 pub(crate) mod opcode;
 pub(crate) mod optimize;
@@ -51,6 +52,7 @@ pub(crate) mod pattern;
 pub(crate) mod required;
 pub(crate) mod scan;
 pub(crate) mod search;
+pub(crate) mod search_backward;
 pub(crate) mod syntax;
 pub(crate) mod syntax_lead;
 pub(crate) mod translate;
@@ -109,3 +111,7 @@ mod horizon_tests;
 #[cfg(test)]
 #[path = "tests/charset_flag_test.rs"]
 mod charset_flag_tests;
+
+#[cfg(test)]
+#[path = "tests/backward_search_test.rs"]
+mod backward_search_tests;

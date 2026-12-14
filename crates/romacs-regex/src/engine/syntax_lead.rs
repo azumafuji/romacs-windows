@@ -115,20 +115,19 @@ fn consumers(bytecode: &[u8], starts: &[usize]) -> Option<Vec<usize>> {
 /// holding and both edges of every branch and counter are followed.  A
 /// case-folding pattern has none: its bytes are translated ones.
 pub(crate) fn syntax_lead(pattern: &CompiledPattern) -> Option<SyntaxLead> {
-    if pattern.translate.is_some() {
-        return None;
-    }
+    let translated = pattern.translate.is_some();
     let bytecode = &pattern.buffer[..];
     let mut lead = SyntaxLead { bytes: [false; 128], classes: 0 };
     for pc in consumers(bytecode, &[0])? {
         match RegexOp::from_byte(bytecode[pc])? {
-            RegexOp::Exactn => {
+            RegexOp::Exactn if !translated => {
                 if let Some(slot) = lead.bytes.get_mut(usize::from(*bytecode.get(pc + 2)?)) {
                     *slot = true;
                 }
             }
             RegexOp::Charset
-                if !pattern.multibyte_charsets.contains_key(&pc)
+                if !translated
+                    && !pattern.multibyte_charsets.contains_key(&pc)
                     && !pattern.charset_class_bits.contains_key(&pc) =>
             {
                 let bitmap = bytecode.get(pc + 2..pc + 2 + usize::from(bytecode[pc + 1] & 0x7F))?;

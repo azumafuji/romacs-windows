@@ -1050,14 +1050,14 @@ impl Leaf<'_> {
     fn listing(&mut self, op: Op, args: &[Value], (index, table): (usize, Value), options: scan::Options, saved: Option<i64>)
         -> std::result::Result<Listing, Fault> {
         let count = match op {
-            Op::ScanLists | Op::ScanSexps => args[1].integer_value().filter(|&count| count > 0),
+            Op::ScanLists | Op::ScanSexps => args[1].integer_value().filter(|&count| count != 0),
             _ => None,
         };
         let Some(count) = count.filter(|_| matches!(self.vm.objects[index], data::Object::Buffer(_))) else {
             return Ok(Listing::default());
         };
         let left = match saved {
-            None if SyntaxIndex::pays(count) && self.unbound_count(args, index)? => None,
+            None if SyntaxIndex::pays(count.saturating_abs()) && self.unbound_count(args, index)? => None,
             None => Some(super::quit_poll::POLL_STEPS),
             Some(left) => u32::try_from(left).ok(),
         };
@@ -1072,8 +1072,8 @@ impl Leaf<'_> {
     fn unbound_count(&mut self, args: &[Value], index: usize) -> std::result::Result<bool, Fault> {
         let (Some(from), Some(count)) = (args[0].integer_value(), args[1].integer_value()) else { return Ok(false) };
         let (begv, zv, _) = self.syntax_bounds(index)?;
-        let span = zv.char - from.clamp(begv.char, zv.char);
-        Ok(count > span && SyntaxIndex::pays(span))
+        let span = if count > 0 { zv.char - from.clamp(begv.char, zv.char) } else { from.clamp(begv.char, zv.char) - begv.char };
+        Ok(count.unsigned_abs() > span.max(0) as u64 && SyntaxIndex::pays(span))
     }
 
     /// A run's part in carrying a leaf read across a stop for Lisp: the id
@@ -1104,8 +1104,8 @@ impl Leaf<'_> {
     /// so that each takes the property changes Lisp made.
     fn lists_served(&mut self, op: Op, args: &[Value], index: usize, table: Value, options: scan::Options)
         -> std::result::Result<Option<Served>, Fault> {
-        let forward = matches!(op, Op::ScanLists | Op::ScanSexps) && args[1].integer_value().is_some_and(|count| count > 0);
-        if !forward || !matches!(self.vm.objects[index], data::Object::Buffer(_)) { return Ok(None); }
+        let directed = matches!(op, Op::ScanLists | Op::ScanSexps) && args[1].integer_value().is_some_and(|count| count != 0);
+        if !directed || !matches!(self.vm.objects[index], data::Object::Buffer(_)) { return Ok(None); }
         let [inhibited, check] = self.vm.summary_variables().map_err(Fault::Error)?;
         if inhibited {
             buffer_text(self.vm, index).syntax.borrow_mut().stats.list_declined[Decline::Inhibited as usize] += 1;

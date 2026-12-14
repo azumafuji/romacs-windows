@@ -355,18 +355,14 @@ impl<'a> ChunkSearch<'a> {
         loop {
             let lo = self.floor(cur, at.saturating_sub(span).max(limit));
             let ws = self.floor(cur, lo.saturating_sub(SEARCH_MARGIN));
-            let (pt, multibyte, stop) = (rel_point(self.point, ws, we), self.multibyte, origin - ws);
+            let (pt, stop) = (rel_point(self.point, ws, we), origin - ws);
             let bytes = self.window_bytes(cur, ws..we);
             (q.rebase)(ws);
-            let mut overflowed = false;
-            for cand in (lo..=at).rev() {
-                let c = cand - ws;
-                if multibyte && c < bytes.len() && (bytes[c] & 0xC0) == 0x80 { continue; }
-                if let Some((_, r)) = regex::re_match(q.pat, bytes, c, stop, q.syntax, pt) { return Some((cand, rebase_regs(r, ws))); }
-                if regex::take_matcher_overflow() { overflowed = true; break; }
-                if regex::host::quit_pending() { return None; }
+            let range = -((at - lo) as isize);
+            if let Some((p, r)) = regex::re_search_bounded(q.pat, bytes, at - ws, range, stop, q.syntax, pt) {
+                return Some((ws + p, rebase_regs(r, ws)));
             }
-            if overflowed { self.overflow = true; return None; }
+            if self.check_overflow() || regex::host::quit_pending() { return None; }
             if lo <= limit { return None; }
             at = self.floor(cur, lo - 1);
             span = span.saturating_mul(2);
