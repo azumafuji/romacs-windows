@@ -272,7 +272,7 @@ impl Leaf<'_> {
         } else {
             self.unencodable_in_string(string, start, end, count, check)?
         };
-        Ok(if count == Value::NIL { positions.first().copied().unwrap_or(Value::NIL) } else { self.coding_list(&positions) })
+        Ok(if count == Value::NIL { positions.first().copied().unwrap_or(Value::NIL) } else { self.list(&positions) })
     }
     /// Ffind_coding_systems_region_internal: t when the text needs no
     /// encoding (unibyte or ASCII), else the base coding systems of
@@ -320,7 +320,7 @@ impl Leaf<'_> {
         result.extend(candidates.iter().map(|(name, _, _)| *name));
         result.push(self.intern("raw-text"));
         result.push(self.intern("no-conversion"));
-        Ok(self.coding_list(&result))
+        Ok(self.list(&result))
     }
     /// Ffind_operation_coding_system up to calling a function entry: the
     /// answer, or Err with the function to call with the argument list.

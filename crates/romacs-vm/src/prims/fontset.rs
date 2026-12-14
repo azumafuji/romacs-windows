@@ -140,7 +140,7 @@ fn font_def(cx: &mut Leaf<'_>, spec: Value, encodings: &mut Encodings) -> std::r
         // Fsignal (Qfont, ...), which is no error symbol.
         let message = cx.string("Invalid error symbol");
         let symbol = cx.intern("font");
-        let data = cx.coding_list(&[message, symbol]);
+        let data = cx.list(&[message, symbol]);
         return Err(Fault::Signal(cx.intern("error"), data));
     };
     let mut def = font::font_def_of(cx, spec)?;
@@ -336,7 +336,7 @@ defsubr! { name = "fontset-list", gnu = "fontset.c:2083", effect = Reads,
 fn fontset_list(cx) {
     let names: Vec<String> = cx.fontsets().iter().map(|(_, set)| set.name.clone()).collect();
     let values: Vec<Value> = names.iter().rev().map(|name| cx.string(name)).collect();
-    Ok(cx.coding_list(&values))
+    Ok(cx.list(&values))
 }}
 
 // Ffontset_font: the first (FAMILY . REGISTRY) for CH, or with ALL each one,
@@ -369,7 +369,7 @@ fn fontset_font(cx, name: Value, ch: Value; optional all: Value) {
         if set == 0 { break; }
         set = 0;
     }
-    Ok(cx.coding_list(&list))
+    Ok(cx.list(&list))
 }}
 
 /// The names of the fonts defs were realized to, looked up once per call:
@@ -394,9 +394,9 @@ fn info_alist(cx: &mut Leaf<'_>, group: &romacs_layout_input::Alternatives, name
             };
             if let Some(name) = name { item.push(cx.string(&name)); }
         }
-        items.push(cx.coding_list(&item));
+        items.push(cx.list(&item));
     }
-    Ok(cx.coding_list(&items))
+    Ok(cx.list(&items))
 }
 
 /// (FALLBACK (FROM TO . ALIST) ...) for a fontset's table.
@@ -411,7 +411,7 @@ fn info_table(cx: &mut Leaf<'_>, id: usize, names: &mut OpenedNames) -> Out {
         let tail = cx.cons(Value::integer(i64::from(to)).unwrap(), alist);
         items.push(cx.cons(Value::integer(i64::from(from)).unwrap(), tail));
     }
-    Ok(cx.coding_list(&items))
+    Ok(cx.list(&items))
 }
 
 // What `fontset-info' tabulates: FONTSET's table and, unless it is the
@@ -473,7 +473,7 @@ fn romacs_stage_fontsets(cx) {
     let default = cx.string(crate::fontsets::DEFAULT_NAME);
     let short = cx.string("fontset-default");
     let pair = cx.cons(default, short);
-    let list = cx.coding_list(&[pair]);
+    let list = cx.list(&[pair]);
     set_aliases(cx, list)?;
     Ok(Value::NIL)
 }}

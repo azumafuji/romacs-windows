@@ -127,5 +127,5 @@ fn romacs_match_rows(cx, rows: Value, query: Value, cells: Value; optional start
         None => Err(Fault::Wrong("natnump", v)),
     };
     let kept = cx.match_rows(rows, query, cells, natural(start, 0)?, natural(count, usize::MAX)?)?;
-    Ok(super::orderless::list(cx, &kept))
+    Ok(cx.list(&kept))
 }}

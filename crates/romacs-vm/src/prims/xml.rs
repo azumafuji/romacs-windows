@@ -55,7 +55,7 @@ fn document(cx: &mut Leaf<'_>, nodes: &[Node], discard_comments: Value) -> Value
     let mut items = vec![cx.intern("top"), Value::NIL];
     items.extend(earlier.iter().filter(|n| !matches!(n, Node::Other)).map(|n| dom(cx, n)));
     items.push(dom(cx, last));
-    cx.coding_list(&items)
+    cx.list(&items)
 }
 
 /// An element as xml.el and make_dom build it,
@@ -67,7 +67,7 @@ fn dom(cx: &mut Leaf<'_>, node: &Node) -> Value {
         Node::Text(text) | Node::Cdata(text) => string(cx, text),
         Node::Comment(text) => {
             let items = [cx.intern("comment"), Value::NIL, string(cx, text)];
-            cx.coding_list(&items)
+            cx.list(&items)
         }
         Node::Other => Value::NIL,
         Node::Element { name, attrs, children } => {
@@ -75,9 +75,9 @@ fn dom(cx: &mut Leaf<'_>, node: &Node) -> Value {
                 let (k, v) = (cx.intern(k), string(cx, v));
                 cx.cons(k, v)
             }).collect();
-            let mut items = vec![cx.intern(name), cx.coding_list(&attrs)];
+            let mut items = vec![cx.intern(name), cx.list(&attrs)];
             items.extend(children.iter().map(|c| dom(cx, c)));
-            cx.coding_list(&items)
+            cx.list(&items)
         }
     }
 }

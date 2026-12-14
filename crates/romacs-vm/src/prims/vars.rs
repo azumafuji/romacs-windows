@@ -241,7 +241,7 @@ fn internal_delete_indirect_variable(cx, symbol: Value) {
     let symbol = self::symbol(cx, symbol)?;
     if cx.variable_alias(symbol)?.is_none() {
         let text = cx.byte_string(b"Cannot undeclare a variable that is not an alias");
-        let data = cx.coding_list(&[text, symbol]);
+        let data = cx.list(&[text, symbol]);
         return Err(Fault::Signal(cx.intern("error"), data));
     }
     cx.delete_variable_alias(symbol);

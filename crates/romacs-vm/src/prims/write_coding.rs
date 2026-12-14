@@ -71,7 +71,7 @@ pub(super) fn choose(cx: &mut Leaf<'_>, mut r: Vec<Value>) -> Next {
         at(&mut r, Stage::Finish);
         if cx.variable_or_nil("coding-system-require-warning")? != Value::NIL && let Some(f) = select_function(cx)? {
             // Confirm that VAL can surely encode the current region.
-            let t_val = cx.coding_list(&[Value::TRUE, csw]);
+            let t_val = cx.list(&[Value::TRUE, csw]);
             let args = vec![r[START], r[END], t_val, Value::NIL, r[FILENAME]];
             return Ok(Step::Call { f, args, then: answered, saved: r });
         }
@@ -98,7 +98,7 @@ pub(super) fn choose(cx: &mut Leaf<'_>, mut r: Vec<Value>) -> Next {
     match cx.find_operation_coding(&args)? {
         Ok(pair) => { r[VAL] = pair; advance(cx, r) }
         Err(function) => {
-            let list = cx.coding_list(&args);
+            let list = cx.list(&args);
             Ok(Step::Call { f: function, args: vec![list], then: operation_answered, saved: r })
         }
     }

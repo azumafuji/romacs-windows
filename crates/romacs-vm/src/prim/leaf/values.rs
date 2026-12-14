@@ -17,6 +17,10 @@ impl Leaf<'_> {
         self.vm.alloc_cons(car, cdr)
     }
 
+    pub(crate) fn list(&mut self, items: &[Value]) -> Value {
+        self.vm.list_value(items)
+    }
+
     pub fn setcar(&mut self, v: Value, value: Value) -> std::result::Result<Value, Fault> {
         self.set_pair(v, value, true)
     }

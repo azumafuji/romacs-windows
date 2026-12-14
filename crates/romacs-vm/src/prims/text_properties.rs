@@ -55,7 +55,7 @@ fn property_edit(cx: &mut Leaf<'_>, kind: i64, edit: &PropertyEdit, start: Value
         }
         PropertyBegin::Hooks { buffer, start: beg, end: stop, prepared, retry } => {
             let arg = arg(cx);
-            let hooks = prepared.modification_hooks.iter().rev().fold(Value::NIL, |tail, &h| cx.cons(h, tail));
+            let hooks = cx.list(&prepared.modification_hooks);
             let undoable = if prepared.undoable { Value::TRUE } else { Value::NIL };
             let (b, e) = (Value::integer(beg).unwrap(), Value::integer(stop).unwrap());
             let chars = cx.bigint(retry.chars.into());
@@ -90,10 +90,6 @@ fn finished(_: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
     Ok(Step::Done(if matches!(saved[0].integer_value(), Some(3..=5)) { Value::NIL } else { Value::TRUE }))
 }
 
-fn list(cx: &mut Leaf<'_>, values: Vec<Value>) -> Value {
-    values.into_iter().rev().fold(Value::NIL, |tail, v| cx.cons(v, tail))
-}
-
 defsubr! { name = "add-text-properties", gnu = "textprop.c:1296", effect = Global,
 fn add_text_properties(cx, start: Value, end: Value, properties: Value; optional object: Value) -> Step {
     property_change(cx, 0, start, end, properties, object)
@@ -114,7 +110,7 @@ fn remove_text_properties(cx, start: Value, end: Value, properties: Value; optio
         names.push(name);
         tail = cx.pair(rest).map_or(Value::NIL, |(_, next)| next);
     }
-    let names = list(cx, names);
+    let names = cx.list(&names);
     property_change(cx, 2, start, end, names, object)
 }}
 
@@ -127,7 +123,7 @@ fn remove_list_of_text_properties(cx, start: Value, end: Value, list_of_properti
         names.push(name);
         tail = rest;
     }
-    let names = list(cx, names);
+    let names = cx.list(&names);
     property_change(cx, 6, start, end, names, object)
 }}
 

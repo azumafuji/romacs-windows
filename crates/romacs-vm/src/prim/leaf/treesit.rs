@@ -91,13 +91,10 @@ impl Leaf<'_> {
     pub(crate) fn ts_allocate(&mut self, object: ts::Object) -> Value {
         self.vm.allocate_object(data::Object::Treesit(Box::new(object)))
     }
-    pub(crate) fn ts_list(&mut self, values: &[Value]) -> Value {
-        values.iter().rev().fold(Value::NIL, |tail, &v| self.cons(v, tail))
-    }
     /// The condition CONDITION with DATA.
     pub(crate) fn ts_signal(&mut self, condition: &str, data: &[Value]) -> Fault {
         let condition = self.intern(condition);
-        let data = self.ts_list(data);
+        let data = self.list(data);
         Fault::Signal(condition, data)
     }
     fn ts_message(&mut self, condition: &str, message: &str, rest: &[Value]) -> Fault {
@@ -329,20 +326,20 @@ impl Leaf<'_> {
             for message in errors {
                 data.push(self.make_string(message.into_bytes(), false));
             }
-            return Ok(Err(self.ts_list(&data)));
+            return Ok(Err(self.list(&data)));
         };
         let (lang, file) = match native::language_symbol(handle, &c_name) {
             Ok(found) => found,
             Err(message) => {
                 let data = [self.intern("symbol-error"), self.make_string(message.into_bytes(), false)];
-                return Ok(Err(self.ts_list(&data)));
+                return Ok(Err(self.list(&data)));
             }
         };
         if !lang.compatible() {
             let library = String::from_utf8_lossy(&library);
             let message = format!("{library}'s ABI version is {}, but supported versions are {}-{}", lang.abi_version(), native::MIN_ABI_VERSION, native::ABI_VERSION);
             let data = [self.intern("language-grammar-version-mismatch"), self.string(&message)];
-            return Ok(Err(self.ts_list(&data)));
+            return Ok(Err(self.list(&data)));
         }
         LANGUAGES.lock().unwrap().push((name, lang.clone(), file.clone()));
         Ok(Ok((lang, file)))
@@ -398,7 +395,7 @@ impl Leaf<'_> {
         let base = self.ts_base(buffer);
         if tag == Value::TRUE {
             let predicate = [self.intern("not"), Value::TRUE];
-            let predicate = self.ts_list(&predicate);
+            let predicate = self.list(&predicate);
             return Err(self.ts_wrong(predicate, Value::TRUE));
         }
         self.ts_check_size(base)?;
@@ -456,7 +453,7 @@ impl Leaf<'_> {
         let parsers: Vec<Value> = self.ts_registry(base)?.parsers.iter().map(|(p, _)| *p).filter(|&p| {
             self.ts_parser(p).is_ok_and(|p| (language == Value::NIL || p.language == language) && (tag == Value::TRUE || p.tag == tag) && p.buffer == buffer)
         }).collect();
-        Ok(self.ts_list(&parsers))
+        Ok(self.list(&parsers))
     }
 
     pub(crate) fn ts_parser_field(&mut self, parser: Value, field: fn(&ts::Parser) -> Value) -> Out {
@@ -828,7 +825,7 @@ impl Leaf<'_> {
             let (b, e) = (self.ts_char(buffer, visible_beg + i64::from(b))?, self.ts_char(buffer, visible_beg + i64::from(e))?);
             pairs.push(self.cons(fixnum(b), fixnum(e)));
         }
-        Ok(self.ts_list(&pairs))
+        Ok(self.list(&pairs))
     }
     pub(crate) fn ts_reparse_done(&mut self, parser: Value) {
         if self.ts_parser(parser).is_ok() {
@@ -907,7 +904,7 @@ impl Leaf<'_> {
         self.ts_check_parser(parser)?;
         let mut functions = self.ts_list_values(self.ts_parser(parser)?.notifiers);
         functions.reverse();
-        Ok(self.ts_list(&functions))
+        Ok(self.list(&functions))
     }
     pub(crate) fn ts_add_notifier(&mut self, parser: Value, function: Value) -> Out {
         self.ts_check_parser(parser)?;
@@ -923,7 +920,7 @@ impl Leaf<'_> {
         self.ts_check_parser(parser)?;
         self.ts_symbol(function)?;
         let functions: Vec<Value> = self.ts_list_values(self.ts_parser(parser)?.notifiers).into_iter().filter(|&f| f != function).collect();
-        let functions = self.ts_list(&functions);
+        let functions = self.list(&functions);
         self.ts_parser_mut(parser).notifiers = functions;
         Ok(Value::NIL)
     }
@@ -1036,7 +1033,7 @@ impl Leaf<'_> {
             _ => {
                 let message = self.string("Expecting `named', `missing', `extra', `outdated', `has-error', or `live', but got");
                 let error = self.intern("error");
-                let data = self.ts_list(&[message, property]);
+                let data = self.list(&[message, property]);
                 return Err(Fault::Signal(error, data));
             }
         };
@@ -1105,7 +1102,7 @@ impl Leaf<'_> {
     pub(crate) fn ts_subtree_stat(&mut self, node: Value) -> Out {
         let ts_node = self.ts_node(node)?.node;
         let stat = native::subtree_stat(ts_node, None);
-        Ok(self.ts_list(&[fixnum(stat.depth), fixnum(stat.width), fixnum(stat.count)]))
+        Ok(self.list(&[fixnum(stat.depth), fixnum(stat.width), fixnum(stat.count)]))
     }
     /// `romacs--treesit-subtree-exceeds`: whether NODE's subtree is deeper
     /// than DEPTH or has a node with more than WIDTH children, as
@@ -1656,14 +1653,14 @@ impl Leaf<'_> {
                     if self.current_buffer()? != buffer {
                         // GNU runs the predicates in the parser's buffer.
                         let quote = self.intern("quote");
-                        let args = self.ts_list(&args);
-                        let (f, args) = (self.ts_list(&[quote, f]), self.ts_list(&[quote, args]));
+                        let args = self.list(&args);
+                        let (f, args) = (self.list(&[quote, f]), self.list(&[quote, args]));
                         let call = [self.intern("apply"), f, args];
-                        let call = self.ts_list(&call);
+                        let call = self.list(&call);
                         let switch = [self.intern("set-buffer"), buffer];
-                        let switch = self.ts_list(&switch);
+                        let switch = self.list(&switch);
                         let form = [self.intern("save-current-buffer"), switch, call];
-                        let form = self.ts_list(&form);
+                        let form = self.list(&form);
                         let eval = self.intern("eval");
                         return Ok(Next::Call { f: eval, args: vec![form, Value::TRUE], task });
                     }
@@ -1671,7 +1668,7 @@ impl Leaf<'_> {
                 }
                 Err(data) => {
                     let condition = self.intern("treesit-query-error");
-                    let data = self.ts_list(&data);
+                    let data = self.list(&data);
                     return Err(Fault::Signal(condition, data));
                 }
             }
@@ -1696,12 +1693,12 @@ impl Leaf<'_> {
                 items.push(if node_only { pair[1] } else { self.cons(pair[0], pair[1]) });
             }
             if grouped {
-                out.push(self.ts_list(&items));
+                out.push(self.list(&items));
             } else {
                 out.extend(items);
             }
         }
-        Ok(Next::Done(self.ts_list(&out)))
+        Ok(Next::Done(self.list(&out)))
     }
 }
 
@@ -1751,7 +1748,7 @@ impl Leaf<'_> {
         let invalid = |cx: &mut Self, message: &str, pred: Option<Value>| {
             let mut data = vec![cx.string(message)];
             data.extend(pred);
-            Some(("treesit-invalid-predicate", cx.ts_list(&data)))
+            Some(("treesit-invalid-predicate", cx.list(&data)))
         };
         if level > 99 {
             return Ok(invalid(self, "Predicate recursion level exceeded: it must not exceed 100 levels", None));
@@ -1765,7 +1762,7 @@ impl Leaf<'_> {
             let definition = self.ts_thing_definition(pred, language)?;
             if definition == Value::NIL {
                 let data = [self.string("Cannot find the definition of the predicate in `treesit-thing-settings'"), pred];
-                return Ok(Some(("treesit-predicate-not-found", self.ts_list(&data))));
+                return Ok(Some(("treesit-predicate-not-found", self.list(&data))));
             }
             return self.ts_validate(definition, language, level + 1);
         }
@@ -2180,7 +2177,7 @@ impl Leaf<'_> {
     fn ts_nreverse_cdr(&mut self, cell: Value) {
         let children = self.ts_list_values(self.pair(cell).map_or(Value::NIL, |(_, d)| d));
         let reversed: Vec<Value> = children.into_iter().rev().collect();
-        let list = self.ts_list(&reversed);
+        let list = self.list(&reversed);
         let _ = self.setcdr(cell, list);
     }
     /// treesit_build_sparse_tree, iterative.
@@ -2246,9 +2243,9 @@ impl Leaf<'_> {
             let abi = native::Language::from_function(grammar.language).abi_version();
             let plist = [keys[0], self.intern(grammar.name), keys[1], self.string(grammar.url),
                          keys[2], self.string(grammar.commit), keys[3], fixnum(i64::from(abi))];
-            out.push(self.ts_list(&plist));
+            out.push(self.list(&plist));
         }
-        Ok(self.ts_list(&out))
+        Ok(self.list(&out))
     }
     pub(crate) fn ts_grammar_location(&mut self, language: Value) -> Out {
         self.ts_symbol(language)?;
@@ -2285,7 +2282,7 @@ impl Leaf<'_> {
         let cache = self.ts_linecols(buffer)[1];
         let keys = [self.intern(":line"), self.intern(":col"), self.intern(":bytepos")];
         let plist = [keys[0], fixnum(cache.line), keys[1], fixnum(cache.col), keys[2], fixnum(cache.bytepos)];
-        Ok(self.ts_list(&plist))
+        Ok(self.list(&plist))
     }
 }
 

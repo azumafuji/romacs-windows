@@ -60,15 +60,14 @@ fn file_attributes(cx, filename: Value; optional id_format: Value) -> Step {
 
 /// (condition-case err (expand-file-name 'NAME nil) (t err))
 fn catching_expansion(cx: &mut Leaf<'_>, name: Value) -> Value {
-    let list = |cx: &mut Leaf<'_>, items: &[Value]| items.iter().rev().fold(Value::NIL, |tail, &head| cx.cons(head, tail));
     let quote = cx.intern("quote");
-    let quoted = list(cx, &[quote, name]);
+    let quoted = cx.list(&[quote, name]);
     let expand = cx.intern("expand-file-name");
-    let call = list(cx, &[expand, quoted, Value::NIL]);
+    let call = cx.list(&[expand, quoted, Value::NIL]);
     let err = cx.intern("err");
-    let catch_all = list(cx, &[Value::TRUE, err]);
+    let catch_all = cx.list(&[Value::TRUE, err]);
     let condition_case = cx.intern("condition-case");
-    list(cx, &[condition_case, err, call, catch_all])
+    cx.list(&[condition_case, err, call, catch_all])
 }
 
 fn attributes_expanded(cx: &mut Leaf<'_>, expanded: Value, saved: &[Value]) -> Next {

@@ -181,22 +181,21 @@ fn run_window_scroll_functions(cx; optional window: Value) -> Step {
     //                          (run-hook-with-args 'window-scroll-functions WINDOW START))
     //     (set-buffer old)))
     let old = cx.intern("romacs--window-scroll-old-buffer");
-    let list = |cx: &mut Leaf<'_>, items: &[Value]| items.iter().rev().fold(Value::NIL, |tail, &v| cx.cons(v, tail));
     let quote = cx.intern("quote");
-    let quoted_hook = list(cx, &[quote, hook]);
+    let quoted_hook = cx.list(&[quote, hook]);
     let (run, set_buffer, current) = (cx.intern("run-hook-with-args"), cx.intern("set-buffer"), cx.intern("current-buffer"));
     let (progn, unwind, let_) = (cx.intern("progn"), cx.intern("unwind-protect"), cx.intern("let"));
-    let quoted = |cx: &mut Leaf<'_>, v: Value| { let q = cx.intern("quote"); list(cx, &[q, v]) };
+    let quoted = |cx: &mut Leaf<'_>, v: Value| { let q = cx.intern("quote"); cx.list(&[q, v]) };
     let (window_q, buffer_q, start_q) = (quoted(cx, window), quoted(cx, buffer), quoted(cx, start));
-    let run_form = list(cx, &[run, quoted_hook, window_q, start_q]);
-    let set_form = list(cx, &[set_buffer, buffer_q]);
-    let body = list(cx, &[progn, set_form, run_form]);
-    let restore = list(cx, &[set_buffer, old]);
-    let protected = list(cx, &[unwind, body, restore]);
-    let current_form = list(cx, &[current]);
-    let binding = list(cx, &[old, current_form]);
-    let bindings = list(cx, &[binding]);
-    let form = list(cx, &[let_, bindings, protected]);
+    let run_form = cx.list(&[run, quoted_hook, window_q, start_q]);
+    let set_form = cx.list(&[set_buffer, buffer_q]);
+    let body = cx.list(&[progn, set_form, run_form]);
+    let restore = cx.list(&[set_buffer, old]);
+    let protected = cx.list(&[unwind, body, restore]);
+    let current_form = cx.list(&[current]);
+    let binding = cx.list(&[old, current_form]);
+    let bindings = cx.list(&[binding]);
+    let form = cx.list(&[let_, bindings, protected]);
     let eval = cx.intern("eval");
     Ok(Step::Call { f: eval, args: vec![form, Value::TRUE], then: scrolled, saved: vec![] })
 }}
