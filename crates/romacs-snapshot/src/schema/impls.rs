@@ -202,13 +202,8 @@ fn store_chunks_buffer<V: romacs_store::Value + Schema>(
     if !overlays.is_empty() {
         let mut place = romacs_store::Place::whole(len);
         for (id, range, ov) in overlays.all_entries() {
-            let make = romacs_store::OverlayEdit::Make {
-                range,
-                front_advance: ov.front_advance,
-                rear_advance: ov.rear_advance,
-                owner: ov.owner,
-            };
-            let _ = buf.apply(romacs_store::Op::Overlay { id, edit: make }, &mut place);
+            let mask = overlays.overlay_prop_mask(id).unwrap_or(u64::MAX);
+            let _ = buf.make_overlay_masked(id, range, ov.front_advance, ov.rear_advance, ov.owner, mask);
             if ov.evaporate {
                 let _ = buf.apply(romacs_store::Op::Overlay { id, edit: romacs_store::OverlayEdit::Evaporate(true) }, &mut place);
             }
@@ -1060,6 +1055,8 @@ mod store_tests {
             ).unwrap();
             buf.apply(romacs_store::Op::Overlay { id: ov_id, edit: romacs_store::OverlayEdit::Face(Some(romacs_store::props::FaceKey(9))) }, &mut place).unwrap();
             buf.apply(romacs_store::Op::Overlay { id: ov_id, edit: romacs_store::OverlayEdit::Display(Some(romacs_store::props::DisplayKey(11))) }, &mut place).unwrap();
+            let mask = 1u64 << 2;
+            assert!(buf.set_overlay_prop_mask(ov_id, mask));
             let copied = buf.copy(&mut copier);
             assert_eq!(copied.text().is_multibyte(), buf.text().is_multibyte());
             assert_eq!(copied.text().internal(0..copied.text().len_bytes()), buf.text().internal(0..buf.text().len_bytes()));
@@ -1071,11 +1068,13 @@ mod store_tests {
             assert_eq!(copied.overlays().range(ov_id), Some(0..buf.text().len_bytes()));
             let cov = copied.overlays().get(ov_id).unwrap();
             assert_eq!((cov.front_advance, cov.rear_advance, cov.owner, cov.face, cov.display), (true, false, 7, Some(romacs_store::props::FaceKey(9)), Some(romacs_store::props::DisplayKey(11))));
+            assert_eq!((copied.overlays().prop_mask(7), copied.overlays().overlay_prop_mask(ov_id)), (mask, Some(mask)));
             let mut partial = Partial::default();
             let stepped = buf.copy_step(&mut partial, &mut copier).unwrap();
             assert_eq!(stepped.text().internal(0..stepped.text().len_bytes()), buf.text().internal(0..buf.text().len_bytes()));
             assert_eq!(stepped.markers().in_range(0, buf.text().len_bytes()), vec![a, b]);
             assert_eq!(stepped.overlays().range(ov_id), Some(0..buf.text().len_bytes()));
+            assert_eq!((stepped.overlays().prop_mask(7), stepped.overlays().overlay_prop_mask(ov_id)), (mask, Some(mask)));
         }
     }
 

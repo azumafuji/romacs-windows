@@ -4,6 +4,8 @@
 mod tests;
 #[path = "annotation_keys.rs"]
 mod keys;
+#[path = "overlay_mask.rs"]
+mod overlay_mask;
 use crate::{
     annotations::{Marker, Overlay},
     coordinates::{ByteOffset, CharOffset},
@@ -140,13 +142,6 @@ impl Vm {
             b.store().overlays().next_change(b.overlay_owner, position.0, b.len_bytes()),
         ))
     }
-    /// `next_overlay_change_byte' in OBJECT's own bytes.
-    fn next_overlay_change_own(&self, object: Value, at: ByteOffset) -> Result<ByteOffset> {
-        let Some(Object::ByteBuffer(_)) = self.object_if(object) else { return self.next_overlay_change_byte(object, at) };
-        let Some(text) = self.overlay_store(object) else { return Ok(ByteOffset(usize::MAX)) };
-        let next = self.next_overlay_change_byte(object, text.byte_of_char(CharOffset(at.0))?)?;
-        Ok(ByteOffset(text.char_of_byte(next)?.0))
-    }
     /// Read one overlay property by symbol name without Lisp evaluation or interning.
     /// An absent property returns nil; the returned Value follows normal GC rooting rules.
     pub(crate) fn overlay_property_named(&self, overlay: Value, key: &str) -> Result<Value> {
@@ -214,9 +209,9 @@ impl Vm {
         self.mirror_shown(buffer)?;
         let unibyte = matches!(self.object(buffer)?, Object::ByteBuffer(_));
         for (v, start, end) in overlays {
-            let (front, rear) = {
+            let (front, rear, mask) = {
                 let o = self.overlay(v)?;
-                (o.front == Bias::Right, o.rear == Bias::Right)
+                (o.front == Bias::Right, o.rear == Bias::Right, overlay_mask::overlay_prop_mask(&o.properties))
             };
             let id = self.anchor_ids.allocate(OVERLAY_ORIGIN);
             let target = self.overlay_store_mut(buffer)?;
@@ -225,16 +220,9 @@ impl Vm {
             };
             let (start, end) = (store_at(target, start)?, store_at(target, end)?);
             let owner = target.overlay_owner;
-            crate::text::apply_store_overlay(
-                target.store_mut(),
-                id,
-                romacs_store::OverlayEdit::Make {
-                    range: start..end,
-                    front_advance: front,
-                    rear_advance: rear,
-                    owner,
-                },
-            )?;
+            target.store_mut()
+                .make_overlay_masked(id, start..end, front, rear, owner, mask)
+                .map_err(|_| "position out of range".to_owned())?;
             target.overlay_values.insert(id, v);
             let Object::Overlay(o) = self.object_mut(v)? else { unreachable!() };
             o.id = Some(id);
@@ -548,24 +536,17 @@ impl Vm {
     }
 
     pub(crate) fn attach_overlay(&mut self, v: Value, buffer: Value, start: u32, end: u32) -> Result<()> {
-        let (front, rear) = {
+        let (front, rear, mask) = {
             let o = self.overlay(v)?;
-            (o.front == Bias::Right, o.rear == Bias::Right)
+            (o.front == Bias::Right, o.rear == Bias::Right, overlay_mask::overlay_prop_mask(&o.properties))
         };
         self.delete_overlay_object(v)?;
         let id = self.anchor_ids.allocate(OVERLAY_ORIGIN);
         let target = self.overlay_store_mut(buffer)?;
         let owner = target.overlay_owner;
-        crate::text::apply_store_overlay(
-            target.store_mut(),
-            id,
-            romacs_store::OverlayEdit::Make {
-                range: start as usize..end as usize,
-                front_advance: front,
-                rear_advance: rear,
-                owner,
-            },
-        )?;
+        target.store_mut()
+            .make_overlay_masked(id, start as usize..end as usize, front, rear, owner, mask)
+            .map_err(|_| "position out of range".to_owned())?;
         target.overlay_values.insert(id, v);
         let Object::Overlay(o) = self.object_mut(v)? else {
             unreachable!()
@@ -622,25 +603,19 @@ impl Vm {
     pub(crate) fn overlay_get(&self, overlay: Value, prop: Value) -> Result<Value> {
         let properties = &self.overlay(overlay)?.properties;
         if properties.is_empty() { return Ok(Value::NIL); }
-        let category = self.names.get("category").map(|&slot| Value::reference(slot + 1, 7));
+        let category = crate::properties::Key::CATEGORY.symbol();
         let mut fallback = Value::NIL;
         for &(key, value) in properties {
             if key == prop { return Ok(value); }
-            if Some(key) == category && (value == Value::NIL || value == Value::TRUE || value.index(7).is_ok()) {
+            if key == category && (value == Value::NIL || value == Value::TRUE || value.index(7).is_ok()) {
                 fallback = self.symbol_property(value, prop)?;
             }
         }
         if fallback != Value::NIL { return Ok(fallback); }
-        for entry in self.list_values(self.annotation_variable("char-property-alias-alist"))? {
-            let Ok((key, aliases)) = self.cons_pair(entry) else { continue };
-            if key != prop { continue; }
-            for alias in self.list_values(aliases)? {
-                if let Some(&(_, value)) = properties.iter().find(|(k, _)| *k == alias)
-                    && value != Value::NIL { return Ok(value); }
-            }
-            break;
-        }
-        Ok(Value::NIL)
+        let aliases = self.alias_tail_for_prop(prop)?;
+        Ok(self.visit_alias_list(aliases, |alias| {
+            properties.iter().find(|(k, _)| *k == alias).map(|&(_, v)| v).filter(|&v| v != Value::NIL)
+        })?.unwrap_or(Value::NIL))
     }
     pub(crate) fn overlay_property(&self, v: Value, key: Value) -> Result<Value> {
         Ok(self
@@ -709,29 +684,41 @@ impl Vm {
     /// the text, together with that overlay or nil. A multibyte buffer is
     /// read at BYTE, with no position converted.
     pub(crate) fn char_property_at_byte(&self, buffer: Value, byte: usize, property: Value, window: Option<Value>) -> Result<(Value, Value)> {
+        self.char_property_at_byte_masked(buffer, byte, property, window, None)
+    }
+    /// [`Self::char_property_at_byte`] reusing a precomputed overlay query mask across a walk.
+    pub(super) fn char_property_at_byte_masked(&self, buffer: Value, byte: usize, property: Value, window: Option<Value>, precomputed_mask: Option<u64>) -> Result<(Value, Value)> {
         let object = self.object(buffer)?;
         let text = match object {
             Object::Buffer(b) => b,
             Object::ByteBuffer(b) => b.shown().ok_or("unibyte buffer not mirrored")?,
             _ => return Err("buffer required".into()),
         };
-        let mut found = Vec::new();
-        text.store().overlays().visit_in(
-            text.overlay_owner,
-            byte,
-            byte,
-            true,
-            byte == text.len_bytes(),
-            &mut |id, _, _| {
-                if let Some(&overlay) = text.overlay_values.get(&id)
-                    && window.is_none_or(|w| self.overlay_applies_to(overlay, w))
-                {
-                    found.push(overlay);
-                }
-            },
-        );
-        let hit = self.ordered_overlay_hit(found, property)?;
-        if hit.0 != Value::NIL { return Ok(hit); }
+        let overlays = text.store().overlays();
+        let owner_mask = overlays.prop_mask(text.overlay_owner);
+        if owner_mask != 0 {
+            let mask = precomputed_mask.unwrap_or_else(|| self.overlay_query_mask(property));
+            if mask == u64::MAX || (owner_mask & mask) != 0 {
+                let mut found = Vec::new();
+                overlays.visit_in_masked(
+                    text.overlay_owner,
+                    byte,
+                    byte,
+                    true,
+                    byte == text.len_bytes(),
+                    mask,
+                    &mut |id, _, _| {
+                        if let Some(&overlay) = text.overlay_values.get(&id)
+                            && window.is_none_or(|w| self.overlay_applies_to(overlay, w))
+                        {
+                            found.push(overlay);
+                        }
+                    },
+                );
+                let hit = self.ordered_overlay_hit(found, property)?;
+                if hit.0 != Value::NIL { return Ok(hit); }
+            }
+        }
         let place = match object {
             Object::Buffer(b) => Self::annotation_place_at_byte(b, &self.store_pool, ByteOffset(byte))?,
             // A unibyte buffer keeps its properties by its own positions,
@@ -749,24 +736,32 @@ impl Vm {
     pub(crate) fn char_property_absent(&self, buffer: Value, property: Value, bytes: std::ops::Range<usize>) -> bool {
         let Ok(Object::Buffer(b)) = self.object(buffer) else { return false };
         if !b.overlay_values.is_empty() {
-            let mut present = false;
-            b.store().overlays().visit_in(
-                b.overlay_owner,
-                bytes.start,
-                bytes.end,
-                false,
-                true,
-                &mut |id, _, _| {
-                    if !present
-                        && let Some(&overlay) = b.overlay_values.get(&id)
-                        && !self.overlay_get(overlay, property).is_ok_and(|v| v == Value::NIL)
-                    {
-                        present = true;
+            let overlays = b.store().overlays();
+            let owner_mask = overlays.prop_mask(b.overlay_owner);
+            if owner_mask != 0 {
+                let mask = self.overlay_query_mask(property);
+                if mask == u64::MAX || (owner_mask & mask) != 0 {
+                    let mut present = false;
+                    overlays.visit_in_masked(
+                        b.overlay_owner,
+                        bytes.start,
+                        bytes.end,
+                        false,
+                        true,
+                        mask,
+                        &mut |id, _, _| {
+                            if !present
+                                && let Some(&overlay) = b.overlay_values.get(&id)
+                                && !self.overlay_get(overlay, property).is_ok_and(|v| v == Value::NIL)
+                            {
+                                present = true;
+                            }
+                        },
+                    );
+                    if present {
+                        return false;
                     }
-                },
-            );
-            if present {
-                return false;
+                }
             }
         }
         let (aliases, defaults) = self.textget_variables();
@@ -1084,6 +1079,7 @@ impl Vm {
         } else {
             o.properties.push((args[1], args[2]));
         }
+        self.sync_overlay_prop_mask(x)?;
         if changed { self.overlay_changed(x)?; }
         if self.overlay(x)?.buffer != Value::NIL
             && args[2] != Value::NIL
@@ -1577,59 +1573,25 @@ impl Vm {
             return integer(limit.max(begv));
         }
         let initial = self.char_property_accessible(position - i64::from(position >= 0), property)?;
-        if let Some(Object::Buffer(_)) = self.object_if(object) {
-            if let Some(at) = self.previous_value_change(object, property, initial, (position, limit.max(begv))).map_err(Fault::Error)? {
-                return integer(at);
-            }
-            // As the walk below: BEGV is its last step.
-            if begv > limit && self.char_property_accessible(begv - 1, property)? != initial {
-                return integer(begv);
-            }
-            return integer(limit);
+        let zv = self.text(object).map_err(Fault::Error)?.bounds().map_err(Fault::Error)?.1;
+        if position > zv {
+            let at = integer(position)?;
+            return Err(Fault::Range(at, at));
         }
-        // Fprevious_char_property_change's steps: each is the nearest
-        // overlay endpoint or text-property boundary before the last, never
-        // below BEGV, so BEGV ends the walk.
-        let boundaries = self.char_property_boundaries_before(object, position, limit.max(begv))?;
-        for at in boundaries.into_iter().chain([begv]) {
-            if at <= limit { break; }
-            if self.char_property_accessible(at - 1, property)? != initial {
-                return integer(at);
-            }
+        let (at, floor) = self.previous_change_bounds(object, position, limit.max(begv)).map_err(Fault::Error)?;
+        if let Some(found) = self.previous_value_change_with(
+            (object, property, initial),
+            (at, floor),
+            None,
+            Self::native_poll,
+            Fault::Error,
+        )? {
+            return integer(self.property_query_scalar(object, found)?);
+        }
+        if begv > limit && self.char_property_accessible(begv - 1, property)? != initial {
+            return integer(begv);
         }
         integer(limit)
-    }
-
-    /// Fprevious_single_char_property_change's walk in OBJECT, a multibyte
-    /// buffer and the current one: from POSITION back to FLOOR, the nearest
-    /// position whose character before reads PROPERTY other than INITIAL,
-    /// if any is above FLOOR. It steps from one boundary to the nearest
-    /// before it, as GNU's does, over the runs of the keys that decide
-    /// PROPERTY and the overlays' ends, which hold every place its value
-    /// can change: a walk costs the boundaries it passes, not the buffer's.
-    fn previous_value_change(&self, object: Value, property: Value, initial: Value, (position, floor): (i64, i64)) -> Result<Option<i64>> {
-        let Object::Buffer(b) = self.object(object)? else { return Err("multibyte buffer required".into()) };
-        let byte = |n: i64| b.byte_of_char(CharOffset((n.clamp(1, b.len_chars() as i64 + 1) - 1) as usize));
-        let (floor, mut at) = (byte(floor)?, byte(position)?.min(b.accessible().end));
-        // A malformed alias list leaves every key deciding.
-        let keys = self.deciding_keys(property).ok();
-        loop {
-            let text = match &keys {
-                Some(keys) => keys.iter().fold(floor, |p, key| {
-                    p.max(ByteOffset(b.store().props().single_prop_change(romacs_store::Dir::Backward, at.0, p.0, crate::store_val::store_key(*key)).0))
-                }),
-                None => ByteOffset(b.store().props().previous_change(at.0, floor.0)),
-            };
-            let overlay = ByteOffset(b.store().overlays().previous_change(b.overlay_owner, at.0, floor.0));
-            let previous = text.max(overlay);
-            if previous <= floor {
-                return Ok(None);
-            }
-            if self.char_property_at_byte(object, b.body().char_start_before(previous.0), property, None)?.0 != initial {
-                return Ok(Some(b.char_of_byte(previous)?.0 as i64 + 1));
-            }
-            at = previous;
-        }
     }
 
     /// Fget_char_property in the current buffer: POSITION's PROPERTY from
@@ -1657,46 +1619,15 @@ impl Vm {
         self.get_char_property_values(at, property, object).map_err(Fault::Error)
     }
 
-    /// The positions above LOW and below POSITION in a unibyte buffer where
-    /// a text property run or an overlay starts or ends, nearest first.
-    fn char_property_boundaries_before(&self, object: Value, position: i64, low: i64) -> std::result::Result<Vec<i64>, crate::prim::Fault> {
-        use crate::prim::Fault;
-        let Some(Object::ByteBuffer(b)) = self.object_if(object) else { return Err(Fault::Error("unibyte buffer required".into())) };
-        let (low, mut at, mut positions) = (ByteOffset((low - 1).max(0) as usize), ByteOffset((position - 1).max(0) as usize), vec![]);
-        while at > low {
-            at = ByteOffset(b.store().props().previous_change(at.0, low.0));
-            if at > low { positions.push(at.0 as i64 + 1); }
-        }
-        if let Some(text) = b.shown() {
-            let byte = |n: i64| text.byte_of_char(CharOffset((n - 1).clamp(0, b.len_bytes() as i64) as usize)).map(|at| at.0 as u32).map_err(Fault::Error);
-            let (from, to) = (byte(low.0 as i64 + 1)?, byte(position)?);
-            let mut ends = Vec::new();
-            text.store().overlays().visit_in(
-                text.overlay_owner,
-                from as usize,
-                to as usize,
-                false,
-                to as usize == text.len_bytes(),
-                &mut |_, start, end| {
-                    ends.extend([start, end].into_iter().filter(|&e| e > from as usize && e < to as usize));
-                },
-            );
-            for end in ends {
-                positions.push(text.char_of_byte(ByteOffset(end)).map_err(Fault::Error)?.0 as i64 + 1);
-            }
-            positions.sort_unstable_by(|a, b| b.cmp(a));
-            positions.dedup();
-        }
-        Ok(positions)
-    }
-
     /// First byte in `(at, stop)` where `property` in `object` (a buffer, in
-    /// `window` if given) differs from `initial`, skipping unrelated text runs.
+    /// `window` if given) differs from `initial`, skipping unrelated text runs
+    /// and masked overlays.
     pub(crate) fn next_value_change_with<E>(
         &mut self, (object, property, initial): (Value, Value, Value), (mut at, stop): (ByteOffset, ByteOffset),
         window: Option<Value>, mut poll: impl FnMut(&mut Self) -> std::result::Result<(), E>, err: impl Fn(String) -> E,
     ) -> std::result::Result<Option<ByteOffset>, E> {
         let keys = self.deciding_keys(property).ok();
+        let ov_mask = self.overlay_query_mask_for(object, property);
         let mut steps = 0u32;
         while at < stop {
             if steps.is_multiple_of(1024) { poll(self)?; }
@@ -1707,16 +1638,13 @@ impl Vm {
                 }),
                 _ => self.property_next_text_boundary(object, at, stop),
             };
-            let overlay = match self.object_if(object) {
-                Some(Object::Buffer(b)) => ByteOffset(b.store().overlays().next_change(b.overlay_owner, at.0, text.0)),
-                _ => self.next_overlay_change_own(object, at).map_err(&err)?,
-            };
+            let overlay = self.next_overlay_change_masked_own(object, at, text, ov_mask).map_err(&err)?;
             let next = text.min(overlay);
             if next >= stop { return Ok(None); }
             let value = match self.object_if(object) {
-                Some(Object::Buffer(_)) => self.char_property_at_byte(object, next.0, property, window).map_err(&err)?.0,
+                Some(Object::Buffer(_)) => self.char_property_at_byte_masked(object, next.0, property, window, Some(ov_mask)).map_err(&err)?.0,
                 Some(Object::ByteBuffer(b)) => match b.shown() {
-                    Some(shown) => self.char_property_at_byte(object, shown.byte_of_char(CharOffset(next.0)).map_err(&err)?.0, property, window).map_err(&err)?.0,
+                    Some(shown) => self.char_property_at_byte_masked(object, shown.byte_of_char(CharOffset(next.0)).map_err(&err)?.0, property, window, Some(ov_mask)).map_err(&err)?.0,
                     None => self.annotation_raw(object, next.0 + 1).and_then(|raw| self.annotation_resolve(&raw, property)).map_err(&err)?,
                 },
                 _ => return Err(err("buffer required".into())),
@@ -1974,7 +1902,7 @@ impl Vm {
     }
     /// The last byte before AT, at least START, where OBJECT's text
     /// properties change.
-    fn property_previous_text_boundary(&self, object: Value, at: ByteOffset, start: ByteOffset) -> ByteOffset {
+    pub(super) fn property_previous_text_boundary(&self, object: Value, at: ByteOffset, start: ByteOffset) -> ByteOffset {
         self.object_prop_runs(object).map_or(start, |r| ByteOffset(r.previous_change(at.0, start.0)))
     }
     fn property_next_text_boundary(
