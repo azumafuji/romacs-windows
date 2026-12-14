@@ -7,6 +7,7 @@ the desktop assets of an unpacked build. Existing destinations require --replace
 """
 import argparse
 import os
+import sys
 from pathlib import Path
 import tempfile
 
@@ -68,7 +69,8 @@ def write_entry(desktop, contents):
 def install(prefix, applications, replace=False, *, runtime=None):
     launcher = prefix.absolute() / "bin/romacs"
     desktop = applications.absolute() / "romacs.desktop"
-    icon = desktop.parent.parent / "icons/hicolor/scalable/apps/romacs.svg"
+    theme = desktop.parent.parent / "icons/hicolor"
+    icon = theme / "scalable/apps/romacs.svg"
     targets = (desktop, icon) if runtime is not None else (launcher, desktop, icon)
     if not replace and any(p.exists() or p.is_symlink() for p in targets):
         raise FileExistsError("install destinations exist; inspect them before using --replace")
@@ -82,6 +84,11 @@ def install(prefix, applications, replace=False, *, runtime=None):
     if runtime is None:
         install_link(Path(__file__).resolve().with_name("romacs"), launcher)
     install_link(artwork, icon)
+    # GNOME watches the theme root, not its scalable/apps subdirectory.
+    try:
+        os.utime(theme)
+    except OSError as error:
+        print(f"Could not refresh the icon theme: {error}", file=sys.stderr)
     write_entry(desktop, contents)
     print(launcher)
     print(desktop)

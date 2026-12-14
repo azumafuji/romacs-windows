@@ -604,6 +604,19 @@ desktop_asset_is_ours() {
     return 1
 }
 
+# GNOME watches the theme root, not its scalable/apps subdirectory.
+refresh_icon_theme() {
+    touch -cm -- "${1%/scalable/apps/*}" || warn "could not refresh the icon theme for $(tilde "$1")."
+}
+
+remove_desktop_assets() {
+    local file
+    rm -f -- "$@"
+    for file in "$@"; do
+        if [[ $file == */"$icon_path" ]]; then refresh_icon_theme "$file"; fi
+    done
+}
+
 prepare_desktop_move() {
     local path old new
     [ "$data_home" != "$HOME/.local/share" ] || return 0
@@ -672,12 +685,13 @@ place_release() {
     chmod 0644 -- "$icon_tmp"
     mv -T -- "$icon_tmp" "$icon_file"
     icon_tmp=''
+    refresh_icon_theme "$icon_file"
     desktop_tmp=$(mktemp "${desktop_file%/*}/.romacs-install.XXXXXX")
     write_desktop_entry >"$desktop_tmp"
     chmod 0644 -- "$desktop_tmp"
     mv -T -- "$desktop_tmp" "$desktop_file"
     desktop_tmp=''
-    if [ "${#legacy_desktop[@]}" -gt 0 ]; then rm -f -- "${legacy_desktop[@]}"; fi
+    if [ "${#legacy_desktop[@]}" -gt 0 ]; then remove_desktop_assets "${legacy_desktop[@]}"; fi
     if command -v update-desktop-database >/dev/null 2>&1; then
         update-desktop-database -q "${desktop_file%/*}" || true
     fi
@@ -1027,7 +1041,7 @@ remove_desktop_files() {
             if desktop_asset_is_ours "$dir/$path" "$path"; then files+=("$dir/$path"); fi
         done
     done
-    if [ "${#files[@]}" -gt 0 ]; then rm -f -- "${files[@]}"; fi
+    if [ "${#files[@]}" -gt 0 ]; then remove_desktop_assets "${files[@]}"; fi
     if command -v update-desktop-database >/dev/null 2>&1; then
         for dir in "${dirs[@]}"; do
             update-desktop-database -q "$dir/applications" 2>/dev/null || true
