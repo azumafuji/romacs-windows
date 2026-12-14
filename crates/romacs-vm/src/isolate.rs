@@ -800,7 +800,7 @@ impl Vm {
         // still read (the frame naming the interrupt's job is there).
         let interrupted = self.process_interrupt_pending() || (self.mutator.process_signals && crate::host::terminate_pending());
         let timeout = if interrupted { Some(std::time::Duration::ZERO) } else { timeout };
-        let deadline = timeout.map(|timeout| crate::host::monotonic() + timeout);
+        let deadline = timeout.and_then(|timeout| crate::host::monotonic().checked_add(timeout));
         loop {
             let timeout = deadline.map(|deadline| deadline.saturating_duration_since(crate::host::monotonic()));
             let mut fds = self.isolate_fds();
@@ -1033,12 +1033,6 @@ impl Vm {
     /// Forget worker ID: its socket closes; its pidfd is dropped.
     pub(crate) fn isolate_close(&mut self, id: u64) -> bool {
         self.isolates.workers.remove(&id).is_some()
-    }
-
-    pub(crate) fn isolate_ids(&self) -> Vec<u64> {
-        let mut ids: Vec<u64> = self.isolates.workers.keys().copied().collect();
-        ids.sort_unstable();
-        ids
     }
 
     /// Frames waiting from peer ID.

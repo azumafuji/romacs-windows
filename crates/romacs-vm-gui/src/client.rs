@@ -105,7 +105,8 @@ pub fn socket_path(name: &str) -> PathBuf {
     runtime_dir().join("romacs").join(name).join("server.sock")
 }
 
-fn unit(name: &str) -> String { format!("romacs-server-{name}") }
+/// The systemd user unit that runs server NAME.
+pub(crate) fn unit(name: &str) -> String { format!("romacs-server-{name}") }
 
 /// The `systemd-run' command that starts server NAME's transient unit:
 /// EXE serving NAME with LAUNCH, in HOME, without the variables UNSET.

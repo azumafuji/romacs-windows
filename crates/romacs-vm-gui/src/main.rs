@@ -824,7 +824,7 @@ fn run() -> Result<Option<exit::Exit>, String> {
     let mut quick = false;
     // Default standalone workspace. Running loadup.el by default was measured and
     // reverted: launch-to-ready 0.13s -> 0.95s (median of 5) with zero journey steps gained
-    // and zero journey keys taken over by GNU (evidence/loadup/LOADUP.md).
+    // and zero journey keys taken over by GNU.
     let mut launch = startup::Launch::Workspace;
     let mut world_store = None;
     let mut world_reset = None;
@@ -847,9 +847,6 @@ fn run() -> Result<Option<exit::Exit>, String> {
             // Its client has nothing to visit: the first paint is the landing.
             "--serve-landing" => serve_landing = true,
             "--world-store" => world_store = Some(std::path::absolute(args.next().ok_or("missing world store")?).map_err(|e| e.to_string())?),
-            // Waiting for a missing world to build is what a launch does
-            // now; the flag stays accepted for the scripts that passed it.
-            "--world-wait" => {}
             "--world-reset" => world_reset = Some(false),
             "--world-reset=all" => world_reset = Some(true),
             "--help" => { print!("{USAGE}"); return Ok(None); }
@@ -1704,15 +1701,13 @@ fn evaluate(
     }
     // The frame's geometry is this process's: a world holds the chain's on
     // GNU batch's initial frame.
-    let (line_height, column_width) = romacs_layout::frame_metrics(&vm.display_default_face()?)?;
+    let (line_height, column_width) = measure::frame_cell(&vm, &engine)?;
     vm.set_frame_geometry(width, height, line_height, column_width)?;
     // A live GUI has a keyboard: prompts read it mid-command (prompt.rs).
     let host = shared.clone();
     let last_presentation = || host.borrow().presentation;
     if live {
         vm.set_host_input(Some(Box::new(prompt::GuiHost { shared: host.clone(), sender: sender.clone(), engine: engine.clone(), images: images.clone(), native_ready: native_ready.clone(), processes: vec![] })));
-    }
-    if live {
         if launch != startup::Launch::GnuOnly && carry.is_none() {
             vm.eval_source(world::INTERPROGRAM)?;
         }
@@ -1746,7 +1741,7 @@ fn evaluate(
         // (the evaluator is busy to the input thread until its first wait).
         // Each step goes on past a quit; Romacs's own defaults before them
         // are not quit (a C-g then waits as a key).
-        if live { vm.enter_busy(); }
+        vm.enter_busy();
         if load_user_init && launch != startup::Launch::GnuOnly && let Some(path) = user_init::path() {
             // `load-path' before the packages and the init add to it: a
             // directory they add may shadow a library loaded already
@@ -1792,7 +1787,7 @@ fn evaluate(
         };
         // The startup Lisp a C-g could quit has run: one typed late waits
         // for the first read.
-        if live { leave_evaluator_busy(&mut vm, sender); }
+        leave_evaluator_busy(&mut vm, sender);
         // As GNU's command loop reports an error that ends `command-line-1';
         // else startup's own message is shown, as GNU's first redisplay
         // shows it before the command loop's first timer runs.
@@ -1817,13 +1812,13 @@ fn evaluate(
         startup::mark_phase("finish-loadup");
         eprintln!("romacs: {}", started.status());
         if let Some(loadup) = started.loadup.as_ref().filter(|_| diagnostics()) {
-            for line in loadup.table().lines() { eprintln!("romacs-loadup: {line}"); }
+            for line in loadup.table().lines() { romacs_vm_gui::stderr::line(&format!("romacs-loadup: {line}")); }
         }
         // Per journey key: whose command it runs. The journey judge reads these
         // so a reply can never pass a stand-in off as GNU's command.
         for (key, gnu, romacs) in startup::STAND_INS.into_iter().filter(|_| diagnostics()) {
             if let Some(b) = started.bindings.iter().find(|b| b.key == key) {
-                eprintln!("romacs-binding: {key}\t{gnu}\t{}", if b.gnu_defined { gnu } else { romacs });
+                romacs_vm_gui::stderr::line(&format!("romacs-binding: {key}\t{gnu}\t{}", if b.gnu_defined { gnu } else { romacs }));
             }
         }
         let face = vm.display_default_face()?;
@@ -1832,7 +1827,7 @@ fn evaluate(
         } else {
             eprintln!("romacs: font family={} pixels={}", face.family, face.pixel_size);
         }
-        let (lh, cw) = romacs_layout::frame_metrics(&face)?;
+        let (lh, cw) = engine.borrow_mut().frame_metrics(&face)?;
         if vm.selected_root_id() != romacs_display_runtime::paint_host::INITIAL_FRAME {
             (width, height) = vm.root_size(vm.selected_root_id()).unwrap_or((width, height));
         }
@@ -1960,7 +1955,7 @@ fn evaluate(
                 // read_char's timer_stop_idle: Emacs is idle until a key arrives.
                 if live && timers::ends_idle(&event, Some(&previous.frame.snapshot)) { vm.timer_stop_idle(); }
                 command_start = Instant::now();
-                if live && roots::window_event(&mut vm, &host, &event, root, (&mut width, &mut height))? {
+                if live && roots::window_event(&mut vm, &host, &engine, &event, root, (&mut width, &mut height))? {
                     live_presentation.changed();
                     continue;
                 }

@@ -94,9 +94,9 @@ impl LaunchFont {
     /// The default face's spec, and the frame's `font-parameter' naming
     /// the font as given, each as Lisp.
     fn parts(&self) -> (String, String) {
-        let family = lisp_string(&self.family);
+        let family = startup::lisp_string(&self.family);
         (format!("((t (:family {family} :height {})))", self.points * 10),
-         format!("(modify-frame-parameters nil '((font-parameter . {})))", lisp_string(&format!("{}-{}", self.family, self.points))))
+         format!("(modify-frame-parameters nil '((font-parameter . {})))", startup::lisp_string(&format!("{}-{}", self.family, self.points))))
     }
 
     /// The font declared before GNU's Lisp, whose own `defface' (custom.el)
@@ -116,7 +116,7 @@ impl LaunchFont {
         let (spec, frame) = self.parts();
         format!("(progn (put 'default 'face-defface-spec '{spec}) \
                  (dolist (frame (frame-list)) (set-face-attribute 'default frame :family {} :height {})) {frame})",
-                lisp_string(&self.family), self.points * 10)
+                startup::lisp_string(&self.family), self.points * 10)
     }
 }
 
@@ -273,12 +273,7 @@ pub fn store_warning_form(reason: &str) -> String {
          A world store holds images this session runs as code, so Romacs uses one only where no one else \
          can change it or the directories above it. To fix it, correct the ownership or permissions named \
          above, or give the store a directory of your own with --world-store DIR or XDG_CACHE_HOME.");
-    format!("(display-warning 'romacs-world {} :warning)", lisp_string(&message))
-}
-
-/// TEXT in Lisp's string read syntax.
-fn lisp_string(text: &str) -> String {
-    format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""))
+    format!("(display-warning 'romacs-world {} :warning)", startup::lisp_string(&message))
 }
 
 /// `--world-census`: the census (`romacs_vm::world::image::census`) of the
