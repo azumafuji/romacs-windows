@@ -107,15 +107,6 @@ fn take_post_gc(cx) {
     Ok(if cx.take_post_gc() { Value::TRUE } else { Value::NIL })
 }}
 
-/// A plist of ROWS, each key the keyword of its name.
-fn plist(cx: &mut Leaf<'_>, rows: &[(&str, Value)]) -> Value {
-    rows.iter().rev().fold(Value::NIL, |tail, &(key, value)| {
-        let key = cx.intern(&format!(":{key}"));
-        let tail = cx.cons(value, tail);
-        cx.cons(key, tail)
-    })
-}
-
 // Where the process's heap bytes are: a plist of the production
 // allocator's :platform-allocated and :platform-resident bytes
 // (`romacs_allocator::stats`, 0 where it keeps none), the arenas' :used,
@@ -135,23 +126,23 @@ fn arena_census(cx) {
         cx.cons(row, tail)
     });
     let (allocated, resident) = romacs_allocator::stats().unwrap_or((0, 0));
-    let rows = [("platform-allocated", int(allocated)), ("platform-resident", int(resident)), ("used", int(c.used)),
-        ("small-free", int(c.small_free)), ("slab-rest", int(c.slab_rest)), ("runs-kept", int(c.runs_kept)),
-        ("runs-released", int(c.runs_released)), ("above-top", int(c.above_top)), ("classes", classes)];
+    let rows = [(":platform-allocated", int(allocated)), (":platform-resident", int(resident)), (":used", int(c.used)),
+        (":small-free", int(c.small_free)), (":slab-rest", int(c.slab_rest)), (":runs-kept", int(c.runs_kept)),
+        (":runs-released", int(c.runs_released)), (":above-top", int(c.above_top)), (":classes", classes)];
     let heap_file = match crate::world::arena::heap_file() {
-        None => return Ok(plist(cx, &rows)),
+        None => return Ok(cx.plist(&rows)),
         Some(Err(refused)) => cx.string(&format!("{refused:?}")),
         Some(Ok(s)) => {
             let count = |n: u64| int(usize::try_from(n).unwrap_or(usize::MAX));
             let readers = if s.readers == usize::MAX { Value::TRUE } else { int(s.readers) };
-            plist(cx, &[("mapped", int(s.mapped)), ("folds", count(s.folds)), ("folded-pages", count(s.folded_pages)),
-                ("punched", count(s.punched)), ("kept", count(s.kept)), ("readers", readers), ("lazy-forks", count(s.lazy_forks)),
-                ("plain-forks", count(s.plain_forks)), ("failed-folds", count(s.failed_folds)), ("outside", count(s.outside))])
+            cx.plist(&[(":mapped", int(s.mapped)), (":folds", count(s.folds)), (":folded-pages", count(s.folded_pages)),
+                (":punched", count(s.punched)), (":kept", count(s.kept)), (":readers", readers), (":lazy-forks", count(s.lazy_forks)),
+                (":plain-forks", count(s.plain_forks)), (":failed-folds", count(s.failed_folds)), (":outside", count(s.outside))])
         }
     };
     let mut all = rows.to_vec();
-    all.push(("heap-file", heap_file));
-    Ok(plist(cx, &all))
+    all.push((":heap-file", heap_file));
+    Ok(cx.plist(&all))
 }}
 
 // Copy the pages written since the last fold into the heap file
