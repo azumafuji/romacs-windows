@@ -62,14 +62,6 @@ impl Leaf<'_> {
         self.vm.list_values(list).map_err(Fault::Error)?.into_iter().map(|item| self.string_bytes(item)).collect()
     }
 
-    pub(super) fn plist(&mut self, items: &[(&str, Value)]) -> Value {
-        items.iter().rev().fold(Value::NIL, |tail, (key, value)| {
-            let key = self.intern(key);
-            let tail = self.cons(*value, tail);
-            self.cons(key, tail)
-        })
-    }
-
     fn keeper_status(&mut self, status: Status) -> Value {
         let (name, value) = match status {
             Status::Running => ("running", None),
