@@ -66,7 +66,7 @@ impl SpellText {
     }
 
     /// The misspelled ranges overlapping R.
-    pub(crate) fn errors_in(&self, r: Range<usize>) -> &[Range<usize>] {
+    pub(crate) fn errors_in(&self, r: Range<usize>) -> Vec<Range<usize>> {
         self.marks.errors_in(r)
     }
 
