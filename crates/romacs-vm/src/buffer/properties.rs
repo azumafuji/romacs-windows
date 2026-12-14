@@ -1,5 +1,9 @@
 //! Text property lookup, range validation, hooks, undo and installation.
+#[path = "face_prop.rs"]
+mod face_prop;
+
 use super::{plan::{Change, Region}, PropertyEdit, PropertyPlan};
+use face_prop::{FaceInstall, PreparedInstall};
 use crate::{
     annotations, coordinates::{ByteOffset, CharOffset}, data::{self, Object}, prim::{Fault, Out},
     properties::{Key, Plist}, HashSet, Known, Value, Vm,
@@ -89,65 +93,6 @@ impl Vm {
         })
     }
 
-    /// The undo entries (BEG END PROP OLD-VALUE) of CHANGE over RANGE of a
-    /// buffer, interval by interval in order, as `add_properties`,
-    /// `remove_properties` and `set_properties` record them.
-    fn property_undo(&self, object: Value, range: Range<ByteOffset>, change: &Change) -> Result<Vec<(i64, i64, Value, Value)>, Fault> {
-        let mut undo = Vec::new();
-        let mut at = range.start;
-        while at < range.end {
-            let next = self.runs_next_change(object, at, range.end);
-            let (b, e) = (self.char_position(object, at)?, self.char_position(object, next)?);
-            let mut record = |key: Key, old: Option<Value>| undo.push((b, e, key.symbol(), old.unwrap_or(Value::NIL)));
-            match change {
-                Change::Reset => {}
-                Change::Add(pairs) => for &(key, value) in pairs.iter() {
-                    let before = self.runs_get_property(object, at, key);
-                    if before != Some(value) { record(key, before); }
-                },
-                Change::Remove(keys) => for &key in keys {
-                    let before = self.runs_get_property(object, at, key);
-                    if before.is_some() { record(key, before); }
-                },
-                Change::Face { face, .. } => {
-                    let before = self.runs_get_property(object, at, Key::FACE);
-                    if before != Some(*face) { record(Key::FACE, before); }
-                }
-                Change::Set(pairs) => {
-                    // set_properties: each old property PROPERTIES gives
-                    // another value, then each new one the text lacked.
-                    let present = self.runs_properties_at(object, at);
-                    for &(key, value) in &present {
-                        // property_value is Qunbound for a key PROPERTIES lacks.
-                        if pairs.property(key) != Some(value) { record(key, Some(value)); }
-                    }
-                    for &(key, _) in pairs.iter() {
-                        if present.property(key).is_none() { record(key, None); }
-                    }
-                }
-            }
-            at = next;
-        }
-        Ok(undo)
-    }
-
-    /// The `face` of `add_properties` over RANGE of OBJECT: each interval whose face
-    /// is not FACE, with the list that combines them.
-    fn combined_faces(&mut self, object: Value, range: Range<ByteOffset>, face: Value, append: bool) -> Vec<(Range<ByteOffset>, Value)> {
-        let mut runs = Vec::new();
-        let mut at = range.start;
-        while at < range.end {
-            let next = self.runs_next_change(object, at, range.end);
-            let before = self.runs_get_property(object, at, Key::FACE);
-            if before != Some(face) { runs.push((at..next, before)); }
-            at = next;
-        }
-        runs.into_iter().map(|(run, before)| (run, match before {
-            None => face,
-            Some(old) => self.combined_face(old, face, append),
-        })).collect()
-    }
-
     /// modify_text_properties' tail for BUFFER, after its hooks: with HOOKS
     /// (modification hooks not inhibited) deactivate-mark is set; then the
     /// first-change entry and the modification count.
@@ -174,35 +119,47 @@ impl Vm {
         Ok(self.undo_list_of(index) != Value::TRUE)
     }
 
-    /// Install PLAN, recording its undo entries first with UNDO, for a
-    /// buffer that keeps undo.
-    pub(crate) fn property_install(&mut self, plan: PropertyPlan, undo: bool) -> Result<(), Fault> {
+    /// Prepare any interruptible payloads (bulk face runs and streamed undo
+    /// records) before MODIFF, first-change undo, or text-property mutation.
+    fn prepare_property_install(&mut self, plan: &PropertyPlan, undo: bool) -> Result<PreparedInstall, Fault> {
         if Self::image_value(plan.object) {
             let (condition, data) = self.read_only_signal(plan.object);
             return Err(Fault::Signal(condition, data));
         }
+        self.inside_quit_scope(|vm| {
+            let faces = match plan.change {
+                Change::Face { face, append } => vm.prepare_face_install(plan.object, plan.range.clone(), face, append)?,
+                _ => FaceInstall::None,
+            };
+            let undo = if undo {
+                vm.property_undo_streamed(plan.object, plan.range.clone(), &plan.change)?
+            } else {
+                Vec::new()
+            };
+            Ok(PreparedInstall { faces, undo })
+        })
+    }
+
+    /// Commit a prepared property change (non-interruptible): records undo
+    /// entries, promotes unibyte `Bytes` if needed, and installs the runs.
+    fn commit_property_install(&mut self, plan: PropertyPlan, prepared: PreparedInstall) -> Result<(), Fault> {
         let index = plan.object.object_index().map_err(Fault::Error)?;
-        if undo {
-            let undo = self.property_undo(plan.object, plan.range.clone(), &plan.change)?;
+        if !prepared.undo.is_empty() {
             let current = self.buffer_cell();
             self.set_buffer_cell(plan.object);
-            let result = undo.iter().try_for_each(|(beg, end, prop, value)| {
+            let result = prepared.undo.iter().try_for_each(|(beg, end, prop, value)| {
                 self.record_property_change(*beg, *end, *prop, *value).map_err(Fault::Error)
             });
             self.set_buffer_cell(current);
             result?;
         }
-        let faces = match plan.change {
-            Change::Face { face, append } => self.combined_faces(plan.object, plan.range.clone(), face, append),
-            _ => Vec::new(),
-        };
         let (change, range) = (plan.change, plan.range);
         if let Object::Bytes(bytes) = self.objects.entry_mut(index) {
             let string = Box::new(data::LispString::from_bytes(bytes.clone(), false));
             *self.objects.entry_mut(index) = if string.is_utf8() { Object::String(string) } else { Object::RawString(string) };
         }
         let is_buffer = self.buffer_state_if(plan.object).is_some();
-        self.install_property_change(index, change, range, faces);
+        self.install_property_change(index, change, range, prepared.faces);
         if is_buffer {
             self.display_state.version += 1;
         } else {
@@ -211,12 +168,19 @@ impl Vm {
         Ok(())
     }
 
+    /// Install PLAN, recording its undo entries first with UNDO, for a
+    /// buffer that keeps undo.
+    pub(crate) fn property_install(&mut self, plan: PropertyPlan, undo: bool) -> Result<(), Fault> {
+        let prepared = self.prepare_property_install(&plan, undo)?;
+        self.commit_property_install(plan, prepared)
+    }
+
     fn install_property_change(
         &mut self,
         index: usize,
         change: Change,
         range: Range<ByteOffset>,
-        faces: Vec<(Range<ByteOffset>, Value)>,
+        faces: FaceInstall,
     ) {
         use crate::store_val::store_key;
         use romacs_store::{PropSet, Typed};
@@ -246,13 +210,14 @@ impl Vm {
                 }
             }
             Change::Remove(keys) => self.apply_prop_remove(index, bytes, &keys),
-            Change::Face { .. } => {
-                let fk = store_key(Key::FACE);
-                let sv_faces: Vec<_> = faces.into_iter().map(|(r, f)| (r.start.0..r.end.0, self.intern_store_val(f))).collect();
-                for (r, f) in sv_faces {
-                    self.apply_prop_put(index, r, &[(fk, f, Typed::None)], false);
+            Change::Face { .. } => match faces {
+                FaceInstall::None => {}
+                FaceInstall::Single(f) => {
+                    let sv = self.intern_store_val(f);
+                    self.apply_prop_put(index, bytes, &[(store_key(Key::FACE), sv, Typed::None)], false);
                 }
-            }
+                FaceInstall::Bulk(runs) => self.apply_prop_splice(index, bytes, runs),
+            },
         }
     }
 
@@ -312,10 +277,12 @@ impl Vm {
 
     /// The whole of a property change that runs no Lisp: HOOKS says whether
     /// modification hooks were not inhibited (none being set), UNDO whether
-    /// a buffer keeps undo.
+    /// a buffer keeps undo. Interruptible preparation runs before MODIFF or
+    /// first-change undo so a mid-build quit leaves the buffer untouched.
     pub(crate) fn property_apply(&mut self, plan: PropertyPlan, hooks: bool, undo: bool) -> Result<(), Fault> {
+        let prepared = self.prepare_property_install(&plan, undo)?;
         if self.buffer_state_if(plan.object).is_some() { self.property_modify_tail(plan.object, hooks)?; }
-        self.property_install(plan, undo)
+        self.commit_property_install(plan, prepared)
     }
 
     /// A property edit on a string, which has no change hooks.
@@ -344,14 +311,17 @@ impl Vm {
     /// the end; a single face becomes a two-element list.
     fn combined_face(&mut self, old: Value, face: Value, append: bool) -> Value {
         let cons = |vm: &mut Self, car, cdr| vm.alloc_cons(car, cdr);
-        let anonymous = self.cons_pair(old).ok().is_some_and(|(head, _)| {
-            head.index_if(7).and_then(|n| n.checked_sub(1)).and_then(|n| self.symbol_names.get(n)).is_some_and(|n| n.starts_with(':'))
-        });
-        if self.cons_pair(old).is_ok() && !anonymous {
-            if !append { return cons(self, face, old); }
-            let items = self.list_values(old).unwrap_or_default();
-            let tail = cons(self, face, Value::NIL);
-            return items.into_iter().rev().fold(tail, |rest, item| cons(self, item, rest));
+        if let Some((head, _)) = self.cons_pair_if(old) {
+            let anonymous = head.index_if(7)
+                .and_then(|n| n.checked_sub(1))
+                .and_then(|n| self.symbol_names.get(n))
+                .is_some_and(|n| n.starts_with(':'));
+            if !anonymous {
+                if !append { return cons(self, face, old); }
+                let items = self.list_values(old).unwrap_or_default();
+                let tail = cons(self, face, Value::NIL);
+                return items.into_iter().rev().fold(tail, |rest, item| cons(self, item, rest));
+            }
         }
         let tail = cons(self, if append { face } else { old }, Value::NIL);
         cons(self, if append { old } else { face }, tail)
