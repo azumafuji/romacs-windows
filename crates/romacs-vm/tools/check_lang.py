@@ -78,7 +78,7 @@ def main():
                 # The VM prints a Lisp condition, including its arguments.
                 condition = result.stderr.strip()
                 passed = (kind == "error" and result.returncode == 1 and not result.stdout
-                          and condition.startswith(f"vm2: ({expected} ".encode()) and condition.endswith(b")"))
+                          and condition.startswith(f"romacs-vm: ({expected} ".encode()) and condition.endswith(b")"))
             rows.append(dict(form=form, source=source, transport=json.loads(data), expected=expected, kind=kind,
                 actual=got, error=result.stderr.decode(), passed=passed,
                 ir_ok=ir.returncode == 0, ir=ir.stdout.decode()))

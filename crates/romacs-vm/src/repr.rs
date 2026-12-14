@@ -243,7 +243,7 @@ impl Value {
     }
     /// Encode a signed number or native count without wrapping into a negative fixnum.
     pub fn integer(n: impl TryInto<i64>) -> Result<Self> {
-        Self::fixnum(n).ok_or_else(|| "fixnum overflow (bignums not implemented)".into())
+        Self::fixnum(n).ok_or_else(|| "fixnum overflow".into())
     }
     /// The fixnum N, allocation-free for threaded handlers: a Result's error
     /// String, or an out-of-line call returning through a stack slot, stops
