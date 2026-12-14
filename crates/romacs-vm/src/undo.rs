@@ -283,7 +283,7 @@ impl Vm {
                 UndoEdit::Cdr(i, next) => self.conses.collector_set_cdr(i, next),
                 UndoEdit::List(buffer, list) => self.collector_set_undo_list_of(buffer, list),
                 UndoEdit::Compacted(buffer) => self.collector_note_undo_compacted(buffer),
-                UndoEdit::Offer => self.undo_offers_due = true,
+                UndoEdit::Offer => self.aftermath.undo_offers_due = true,
             }
         }
     }
@@ -373,7 +373,7 @@ impl Vm {
         // The first of a run takes the collection's note with it, so that a
         // quit leaves the rest to the next collection; the run's later ones,
         // which have asked about some, look whatever the note says.
-        if !std::mem::take(&mut self.undo_offers_due) && asked == Value::NIL { return Ok(Value::NIL); }
+        if !std::mem::take(&mut self.aftermath.undo_offers_due) && asked == Value::NIL { return Ok(Value::NIL); }
         // As many as there are conses: a circular list comes to an end.
         let mut excluded = HashSet::default();
         let mut rest = asked;

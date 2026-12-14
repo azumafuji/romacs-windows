@@ -29,7 +29,7 @@ mod vm_display;
 mod vm_init;
 pub use repr::{Form, GeneratedName, Result};
 pub(crate) use repr::{
-    CALL_OBSERVING, CALL_PROFILER, GcAccounting, Imm, Let, LocalZone, Localness, NameMap, NameSet,
+    CALL_OBSERVING, CALL_PROFILER, Imm, Let, LocalZone, Localness, NameMap, NameSet,
     NameState, SpecialKind, TreesitRedisplay, Value, VariableRedirect,
 };
 #[cfg(test)]
@@ -505,9 +505,8 @@ pub struct Vm {
     #[snapshot(at_rest)]
     // GC_CLASS(Root)
     reads: command_loop::Reads,
-    /// GC accounting, timing, log, pacing, and stress state (`gc.rs`).
     // GC_CLASS(Free)
-    gc: GcAccounting,
+    gc: gc::Accounting,
     /// The restored world image, as `make_image_permanent` found it.
     // The restored image's symbols of obarrays of their own, by slot: roots of
     // every full (a minor reclaims no symbol); the rest of it holds no Value.
@@ -518,10 +517,6 @@ pub struct Vm {
     #[snapshot(at_rest)]
     // GC_CLASS(Free)
     payload_settled: usize,
-    /// In a child forked for one job: the heap it was forked with and the
-    /// growth over it allowed, in objects (`Vm::set_job_budget`).
-    // GC_CLASS(Free)
-    job_budget: Option<(usize, usize)>,
     /// What the funnels have handed out (gc.rs).
     // GC_CLASS(Free)
     allocation: gc::Allocation,
@@ -608,21 +603,8 @@ pub struct Vm {
     command_set: command_set::CommandSet,
     // GC_CLASS(Free)
     completion_case_memo: Option<CaseMemo>,
-    /// alloc.c's `finalizers': every finalizer not yet found unreachable.
-    /// Not roots; the collector dooms those it does not reach.
-    // GC_CLASS(Cache)
-    finalizers: Vec<Value>,
-    /// alloc.c's `doomed_finalizers': unreachable finalizers kept alive
-    /// until `romacs--run-finalizers' calls their functions.
-    // GC_CLASS(Root)
-    doomed_finalizers: std::collections::VecDeque<Value>,
-    /// A collection ended since `post-gc-hook' last ran or was found nil (`Vm::post_gc_hook_due').
-    // GC_CLASS(Free)
-    post_gc_due: bool,
-    /// A collection found a list for `undo-outer-limit-function`, and the
-    /// aftermath has not looked (`Vm::take_undo_offer`).
-    // GC_CLASS(Free)
-    undo_offers_due: bool,
+    /// Pending collector callbacks. Each field declares its own GC class.
+    aftermath: gc::Aftermath,
     /// Embedder `Rooted` handles; see handle.rs. None in a copy, which no
     /// embedder holds.
     #[snapshot(fresh)]

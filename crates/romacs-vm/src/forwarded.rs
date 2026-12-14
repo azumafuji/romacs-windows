@@ -1327,7 +1327,7 @@ impl Vm {
     pub(super) fn count_collection(&mut self, elapsed_ns: u64) {
         let (done, elapsed) = self.forwarded.gc_done;
         self.forwarded.ints[done] = self.forwarded.ints[done].saturating_add(1);
-        self.post_gc_due = true;
+        self.aftermath.post_gc_due = true;
         let value = self.forwarded.objects[elapsed];
         if value == Value::UNBOUND || matches!(self.object_if(value), Some(data::Object::Float(_))) {
             self.gc.stats.elapsed_ns += elapsed_ns;
