@@ -201,7 +201,7 @@ impl Value {
     pub const NIL: Self = Self(0);
     pub const TRUE: Self = Self(2);
     /// t for true, nil for false.
-    #[inline(always)]
+    #[inline]
     pub const fn from_bool(b: bool) -> Self {
         if b { Self::TRUE } else { Self::NIL }
     }

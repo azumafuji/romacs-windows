@@ -1,7 +1,7 @@
 //! The GNU DEFUN interactive specs of the VM2 subrs that GNU defines as
 //! commands, which `interactive-form` and `call-interactively` read
 //! (callint.rs).
-use super::*;
+use crate::Value;
 
 /// The interactive specs of the VM2 subrs that GNU defines as commands. The
 /// strings are GNU's own DEFUN intspec arguments (each recorded live through

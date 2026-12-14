@@ -146,12 +146,12 @@ mod tests {
         let now = Instant::now();
         let (a, b, c) = (waits.next_id(), waits.next_id(), waits.next_id());
         waits.park(a, Wait::Poll { fds: Vec::new(), deadline: Some(now) });
-        waits.park(b, Wait::Poll { fds: Vec::new(), deadline: Some(now + Duration::from_secs(60)) });
+        waits.park(b, Wait::Poll { fds: Vec::new(), deadline: Some(now + Duration::from_mins(1)) });
         waits.park(c, Wait::Poll { fds: Vec::new(), deadline: None });
         assert_eq!(waits.deadline(), Some(now));
         assert_eq!(waits.take_ready(now, &[c], &[]), vec![(c, Woke::Quit), (a, Woke::Polled(Vec::new()))]);
         assert!(waits.take_ready(now, &[c], &[]).is_empty(), "each is taken once");
-        assert_eq!(waits.take_ready(now + Duration::from_secs(60), &[], &[]), vec![(b, Woke::Polled(Vec::new()))]);
+        assert_eq!(waits.take_ready(now + Duration::from_mins(1), &[], &[]), vec![(b, Woke::Polled(Vec::new()))]);
         assert!(waits.is_empty());
     }
 }
