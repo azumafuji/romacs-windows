@@ -411,7 +411,7 @@ fn fresh_vm(args: &Args) -> Vm {
 fn load_chain(vm: &mut Vm, args: &Args, from: usize, to: usize, chain: &mut Vec<Json>) -> bool {
     for link in &args.preload[from..to] {
         let result = match catch_unwind(AssertUnwindSafe(|| vm.load_file(link).map(|_| ()))) {
-            Ok(r) => r.map(|()| ()),
+            Ok(r) => r,
             Err(_) => panic_exit("chain", &link.display().to_string(), None),
         };
         let failed = result.is_err();

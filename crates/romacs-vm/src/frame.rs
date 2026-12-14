@@ -582,7 +582,7 @@ impl Vm {
     pub(super) fn host_minibuffer(&mut self, root: Value, host: Option<Value>) -> Result<()> {
         let old = self.minibuffer_host(root);
         if old == host { return Ok(()); }
-        for f in old { self.frame_mut(f)?.hosts_minibuffer = false; }
+        if let Some(frame) = old { self.frame_mut(frame)?.hosts_minibuffer = false; }
         if let Some(frame) = host { self.frame_mut(frame)?.hosts_minibuffer = true; }
         for frame in old.into_iter().chain(host) {
             let geometry = self.child_geometry(frame)?;
