@@ -1,5 +1,6 @@
 //! Registry bootstrap, aliases, lazy definitions and property access.
 use super::category::CATEGORIES;
+use crate::prim::leaf::charset::charset_character;
 use super::{Fault, Kind, Leaf, Out, R, Value};
 use crate::{HashSet, data, hash};
 
@@ -256,7 +257,7 @@ impl Leaf<'_> {
         let spec = self.coding_spec(coding).unwrap_or(Value::NIL);
         if spec == Value::NIL { return Ok(None); }
         let attrs = self.vector_get(spec, Value::expect_fixnum(0)).map_err(|_| "coding spec")?;
-        Ok(self.vector_get(attrs, Value::expect_fixnum(2)).ok().and_then(Value::integer_value).and_then(|c| char::from_u32(c as u32)))
+        Ok(self.vector_get(attrs, Value::expect_fixnum(2)).ok().and_then(charset_character).and_then(char::from_u32))
     }
 
     pub(crate) fn coding_p(&mut self, name: Value) -> Out {
@@ -270,13 +271,12 @@ impl Leaf<'_> {
     }
 
     pub(crate) fn coding_check(&mut self, name: Value) -> Out {
-        if self.coding_p(name)? != Value::NIL {
-            Ok(name)
-        } else {
+        if self.coding_p(name)? == Value::NIL {
             let condition = self.intern("coding-system-error");
             let data = self.cons(name, Value::NIL);
-            Err(Fault::Signal(condition, data))
+            return Err(Fault::Signal(condition, data));
         }
+        Ok(name)
     }
 
     pub(in crate::prim::leaf) fn coding_required(&mut self, name: Value) -> Out {
@@ -351,7 +351,7 @@ impl Leaf<'_> {
         if mnemonic && matches!(self.kind(value), Kind::String | Kind::Bytes) {
             return Ok(Value::expect_fixnum(self.string_char_at(value, 0).map_or(0, |(c, _)| i64::from(c))));
         }
-        if value.integer_value().is_some_and(|n| (0..=0x3f_ff_ff).contains(&n)) {
+        if charset_character(value).is_some() {
             Ok(value)
         } else {
             Err(Fault::Wrong("characterp", value))
@@ -360,6 +360,11 @@ impl Leaf<'_> {
 
     pub(super) fn coding_default_char(&self, value: Value) -> Out {
         if value == Value::NIL { Ok(Value::expect_fixnum(32)) } else { self.coding_character(value, false) }
+    }
+
+    pub(in crate::prim::leaf) fn coding_replacement(&self, attrs: Value) -> R<u32> {
+        let value = self.vector_get(attrs, Value::expect_fixnum(11))?;
+        Ok(charset_character(value).unwrap_or(32))
     }
 
     pub(super) fn coding_translation(&self, value: Value) -> R<()> {

@@ -14,7 +14,7 @@ defsubr! { name = "unify-charset", gnu = "charset.c:1318", effect = Global,
 fn unify_charset(cx, charset: Value; optional unify_map: Value, deunify: Value) { cx.unify_charset(charset, unify_map, deunify) }}
 
 defsubr! { name = "charsetp", gnu = "charset.c:642", effect = Reads,
-fn charsetp(cx, object: Value) -> Value { if cx.is_charset(object) { Value::TRUE } else { Value::NIL } }}
+fn charsetp(cx, object: Value) -> Value { Value::from_bool(cx.is_charset(object)) }}
 
 defsubr! { name = "set-charset-priority", gnu = "charset.c:2165", effect = Global,
 fn set_charset_priority(cx, first: Value; rest others) {
@@ -34,7 +34,7 @@ defsubr! { name = "sort-charsets", gnu = "charset.c:2246", effect = Global,
 fn sort_charsets(cx, charsets: Value) { cx.sort_charsets(charsets) }}
 
 defsubr! { name = "charset-priority-list", gnu = "charset.c:2146", effect = Reads,
-fn charset_priority_list(cx; optional highestp: Value) { cx.charset_priority_list(highestp) }}
+fn charset_priority_list(cx; optional highestp: Value) -> Value { cx.charset_priority_list(highestp) }}
 
 defsubr! { name = "decode-char", gnu = "charset.c:1828", effect = Reads,
 fn decode_char(cx, charset: Value, code_point: Value) { cx.decode_char(charset, code_point) }}
@@ -49,27 +49,27 @@ fn map_charset_chars(cx, function: Value, charset: Value; optional arg: Value, f
     let calls = cx.charset_map_calls(charset, from_code, to_code)?;
     let mut flat = Vec::with_capacity(3 * calls.len());
     for run in calls {
-        let walk = run.walk.map_or(-1, |id| id as i64);
-        flat.extend([run.start, run.end, walk].map(|n| Value::integer(n).expect("charset range is a fixnum")));
+        let walk = run.walk.map_or(Value::expect_fixnum(-1), Value::expect_fixnum);
+        flat.extend([Value::expect_fixnum(run.start), Value::expect_fixnum(run.end), walk]);
     }
     let calls = cx.vector_from(flat);
-    next_charset_call(cx, &[function, arg, calls, Value::integer(0).unwrap(), Value::NIL])
+    next_charset_call(cx, &[function, arg, calls, Value::expect_fixnum(0), Value::NIL])
 }}
 fn next_charset_call(cx: &mut Leaf<'_>, saved: &[Value]) -> Next {
     let &[function, arg, calls, at, range] = saved else { unreachable!("five registers") };
     let at = at.saved_index();
     if at * 3 >= cx.vector_len(calls)? { return Ok(Step::Done(Value::NIL)); }
-    let field = |cx: &Leaf<'_>, k: usize| cx.vector_get(calls, Value::integer(k).unwrap());
+    let field = |cx: &Leaf<'_>, k: usize| cx.vector_get(calls, Value::expect_fixnum(k));
     let (start, end, walk) = (field(cx, 3 * at)?, field(cx, 3 * at + 1)?, field(cx, 3 * at + 2)?);
-    let shared = at > 0 && walk != Value::integer(-1).unwrap() && field(cx, 3 * at - 1)? == walk;
+    let shared = at > 0 && walk != Value::expect_fixnum(-1) && field(cx, 3 * at - 1)? == walk;
     let range = if shared { cx.setcar(range, start)?; cx.setcdr(range, end)?; range } else { cx.cons(start, end) };
     Ok(Step::Call { f: function, args: vec![range, arg], then: charset_called,
-        saved: vec![function, arg, calls, Value::integer(at as i64 + 1).unwrap(), range] })
+        saved: vec![function, arg, calls, Value::expect_fixnum(at + 1), range] })
 }
 fn charset_called(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
     let at = saved[3].saved_index() - 1;
-    let walk = cx.vector_get(saved[2], Value::integer(3 * at + 2).unwrap())?;
-    if walk != Value::integer(-1).unwrap() { cx.setcar(saved[4], Value::NIL)?; }
+    let walk = cx.vector_get(saved[2], Value::expect_fixnum(3 * at + 2))?;
+    if walk != Value::expect_fixnum(-1) { cx.setcar(saved[4], Value::NIL)?; }
     next_charset_call(cx, saved)
 }
 

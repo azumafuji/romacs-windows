@@ -217,8 +217,8 @@ impl Leaf<'_> {
             CATEGORY_RAW_TEXT, CATEGORY_SYSTEMS, CATEGORY_UTF_8_AUTO, CATEGORY_UTF_8_NOSIG,
             PRIORITIES,
         };
-        let systems = self.coding_category_state(CATEGORY_SYSTEMS)?;
-        let priorities = self.coding_category_state(PRIORITIES)?;
+        let systems = self.coding_category_state(CATEGORY_SYSTEMS);
+        let priorities = self.coding_category_state(PRIORITIES);
         let mut chosen = None;
         for i in 0..CATEGORY_RAW_TEXT {
             let cat = self.vector_get(priorities, Value::integer(i).map_err(Fault::Error)?)?.integer_value().unwrap_or(0) as usize;
