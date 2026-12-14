@@ -202,6 +202,7 @@ impl Early {
     /// Whether the thread has sent its result (or ended without one),
     /// waiting at most SLICE for it.
     pub(crate) fn wait(&mut self, slice: std::time::Duration) -> bool {
+        // HOST(pure): receives only from the in-process parser thread (rule 5)
         self.result.wait(slice)
     }
     /// Whether a parser of LANGUAGE that sees LENGTH bytes whole can use

@@ -789,4 +789,5 @@ fn builder_status(status: std::process::ExitStatus) -> Result<String, String> {
 }
 
 #[cfg(test)]
+#[path = "store/store_tests.rs"]
 mod tests;
