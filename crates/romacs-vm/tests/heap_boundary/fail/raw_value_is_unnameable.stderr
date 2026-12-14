@@ -8,4 +8,4 @@ note: the struct `Value` is defined here
  --> src/lib.rs
   |
   | pub(crate) use repr::Value;
-  |                      ^^^^^
+  |                ^^^^^^^^^^^
