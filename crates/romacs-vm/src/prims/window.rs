@@ -8,7 +8,7 @@
 //! the window tree. T2 bodies run Lisp through `Step::Call`. Nothing here
 //! collects; every Value a body returns is rooted in a window, a slot, or a
 //! fresh allocation.
-use super::{Fault, Leaf, Next, Step, Value};
+use super::{Fault, Leaf, Next, Step, Then, Value};
 
 defsubr! { name = "window-valid-p", gnu = "window.c:323", effect = Reads,
 fn window_valid_p(cx, object: Value) -> Value {
@@ -460,29 +460,38 @@ fn redisplay(cx; optional _force: Value) -> Next {
         let f = cx.intern("romacs--pre-redisplay");
         return Ok(Step::Call { f, args: vec![windows], then: redisplay_hooks_ran, saved: vec![] });
     }
-    redisplay_settled(cx, Value::NIL, &[])
+    redisplay_settled(cx)
 }}
-fn redisplay_hooks_ran(cx: &mut Leaf<'_>, value: Value, saved: &[Value]) -> Next {
+fn redisplay_hooks_ran(cx: &mut Leaf<'_>, _: Value, _: &[Value]) -> Next {
     cx.pre_redisplay_ran();
-    redisplay_settled(cx, value, saved)
+    redisplay_settled(cx)
 }
-fn redisplay_settled(cx: &mut Leaf<'_>, _: Value, _: &[Value]) -> Next {
-    let scrolled = cx.redisplay_point_visibility_now()?;
-    Ok(redisplay_scroll_next(cx, &scrolled))
+fn redisplay_settled(cx: &mut Leaf<'_>) -> Next {
+    let windows = cx.redisplay_windows()?;
+    redisplay_scroll_next(cx, Value::NIL, &windows)
 }
-fn redisplay_scroll_next(cx: &mut Leaf<'_>, mut remaining: &[Value]) -> Step {
-    while let Some((&window, rest)) = remaining.split_first() {
-        remaining = rest;
-        if !cx.window_is_live(window) { continue; }
-        let f = cx.intern("romacs--redisplay-scroll-functions");
-        return Step::Call {
-            f,
-            args: vec![window],
-            then: |cx, _, saved| Ok(redisplay_scroll_next(cx, saved)),
-            saved: rest.to_vec(),
+fn redisplay_scroll_next(cx: &mut Leaf<'_>, _: Value, windows: &[Value]) -> Next {
+    for (index, &window) in windows.iter().enumerate() {
+        if !cx.redisplay_window_ready(window) { continue; }
+        let forced = cx.take_forced_start(window)?;
+        // Forced hooks run before point correction, so retain the current
+        // window in the traced continuation. A normal scroll is settled.
+        let (then, saved): (Then, _) = if forced && cx.has_scroll_hook(window)? {
+            (redisplay_forced, &windows[index..])
+        } else if cx.redisplay_point_visibility_now(window, forced)? {
+            (redisplay_scroll_next, &windows[index + 1..])
+        } else {
+            continue;
         };
+        let f = cx.intern("romacs--redisplay-scroll-functions");
+        return Ok(Step::Call { f, args: cx.step_vec(&[window]), then, saved: cx.step_vec(saved) });
     }
-    Step::Done(Value::TRUE)
+    Ok(Step::Done(Value::TRUE))
+}
+fn redisplay_forced(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
+    let window = saved[0];
+    if cx.redisplay_window_ready(window) { cx.redisplay_point_visibility_now(window, true)?; }
+    redisplay_scroll_next(cx, Value::NIL, &saved[1..])
 }
 
 defsubr! { name = "pos-visible-in-window-p", gnu = "window.c:1998", effect = Reads,
