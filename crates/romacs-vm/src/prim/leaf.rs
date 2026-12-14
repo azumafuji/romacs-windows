@@ -193,7 +193,6 @@ mod world;
 pub(crate) use call_process_wait::{ChildEnd, call_process_reap, call_process_stop, wait_child};
 #[cfg(test)]
 pub(crate) use display_hosted::{NO_RUNS, RUN_CHARS};
-pub(crate) use browser::page_id as browser_page;
 pub(crate) use call_process_wait::call_process;
 pub(crate) use casing::{CaseMapping, RegionCase};
 pub(crate) use completion::{CompletionWalks, NativeSpec, OrderlessPass, OrderlessSpec};
@@ -211,3 +210,4 @@ pub(crate) use strings::ConcatPart;
 pub(crate) use syntax_scan::{NearParen, Op as SyntaxOp, Outcome as SyntaxOutcome};
 pub(crate) use text_pixel_size::{TextSizeArgs, LineLabels};
 pub(crate) use text_properties::{PropertyBegin, Retry};
+pub(crate) use values::natural_number;

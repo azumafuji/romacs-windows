@@ -1,5 +1,5 @@
 //! The keeper from a leaf (`crate::keeper`).
-use super::{Fault, Leaf, Out, Value};
+use super::{Fault, Leaf, Out, Value, natural_number};
 use romacs_keeper::proto::Row;
 use romacs_keeper::spawn::{End, Spec, Status};
 use romacs_keeper::client::WaitError;
@@ -8,17 +8,13 @@ use romacs_record::Handle;
 
 fn failed(message: String) -> Fault { Fault::Error(message) }
 
-fn natural(value: Value) -> std::result::Result<u64, Fault> {
-    value.integer_value().and_then(|n| u64::try_from(n).ok()).ok_or_else(|| Fault::Wrong("natnump", value))
-}
-
 /// A natural number that fits T: a slot, a signal, a size.
 fn small<T: TryFrom<u64>>(value: Value) -> std::result::Result<T, Fault> {
-    T::try_from(natural(value)?).map_err(|_| Fault::Wrong("natnump", value))
+    T::try_from(natural_number(value)?).map_err(|_| Fault::Wrong("natnump", value))
 }
 
 fn handle(value: Value) -> std::result::Result<Handle, Fault> {
-    Handle::from_raw(natural(value)?).ok_or_else(|| Fault::Wrong("romacs-keeper-handle-p", value))
+    Handle::from_raw(natural_number(value)?).ok_or_else(|| Fault::Wrong("romacs-keeper-handle-p", value))
 }
 
 fn integer(value: impl TryInto<i64>) -> Value {
@@ -110,7 +106,7 @@ impl Leaf<'_> {
             slots.push((small(number)?, end));
         }
         Ok(Spec { argv: self.byte_strings(*argv)?, env: self.byte_strings(*env)?, cwd: self.string_bytes(*directory)?,
-                  umask: small(*umask)?, limits: Vec::new(), sigmask: natural(*sigmask)?,
+                  umask: small(*umask)?, limits: Vec::new(), sigmask: natural_number(*sigmask)?,
                   setsid: *setsid != Value::NIL, fds: slots, pty_size: (80, 24) })
     }
 
@@ -157,7 +153,7 @@ impl Leaf<'_> {
                 done(result)
             }
             "list" => self.keeper_list(arg(0)),
-            "configure" => { let idle = natural(arg(0))?; done(self.keeper(|client| client.configure(idle))) }
+            "configure" => { let idle = natural_number(arg(0))?; done(self.keeper(|client| client.configure(idle))) }
             "close-orphans" => Ok(integer(self.keeper(Client::close_orphans)?)),
             "exec" => { let program = path(&self.string_bytes(arg(0))?); done(self.keeper(|client| crate::host::keeper_exec(client, &program))) }
             "shutdown" => { let result = self.keeper(Client::shutdown); self.vm.keeper = None; done(result) }
@@ -228,7 +224,7 @@ impl Leaf<'_> {
             "release" => self.keeper_release(arg(0)),
             "read" => {
                 let timeout = self.keeper_seconds(arg(3))?;
-                match self.link()?.read(natural(arg(0))?, small(arg(1))?, small(arg(2))?, timeout).map_err(failed)? {
+                match self.link()?.read(natural_number(arg(0))?, small(arg(1))?, small(arg(2))?, timeout).map_err(failed)? {
                     None => Ok(Value::TRUE),
                     Some(bytes) if bytes.is_empty() => Ok(Value::NIL),
                     Some(bytes) => Ok(self.make_string(bytes, false)),
@@ -236,7 +232,7 @@ impl Leaf<'_> {
             }
             "write" => {
                 let (bytes, timeout) = (self.string_bytes(arg(2))?, self.keeper_seconds(arg(3))?);
-                Ok(integer(self.link()?.write(natural(arg(0))?, small(arg(1))?, &bytes, timeout).map_err(failed)?))
+                Ok(integer(self.link()?.write(natural_number(arg(0))?, small(arg(1))?, &bytes, timeout).map_err(failed)?))
             }
             "close-slot" => {
                 let (kept, slot) = (handle(arg(0))?, small::<u32>(arg(1))?);

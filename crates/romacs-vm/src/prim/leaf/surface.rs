@@ -3,15 +3,10 @@
 //! (`surface-frames`, `doc/external-surfaces.org`). The display side owns
 //! the streams (`romacs_display_runtime::paint_host::PaintSender`); Lisp
 //! holds their ids and binds their producers to surfaces it allocates.
-use super::{Fault, Leaf, Value};
+use super::{Fault, Leaf, Value, natural_number};
 use crate::prim::Out;
 
 type R<T> = std::result::Result<T, Fault>;
-
-/// VALUE as a stream or producer id: a natural number.
-fn id(value: Value) -> R<u64> {
-    value.integer_value().and_then(|n| u64::try_from(n).ok()).ok_or_else(|| Fault::Wrong("natnump", value))
-}
 
 /// N as a Lisp integer.
 fn integer(n: u64) -> Out {
@@ -67,7 +62,7 @@ impl Leaf<'_> {
     /// and is now detached, nil when it was not. A busy display signals,
     /// the stream still attached.
     pub(crate) fn surface_detach_stream(&mut self, stream: Value) -> Out {
-        let stream = id(stream)?;
+        let stream = natural_number(stream)?;
         let detached = self.vm.with_display(|display| display.host.detach_surface_stream(stream)).unwrap_or(Ok(false));
         Ok(if detached.map_err(Fault::Error)? { Value::TRUE } else { Value::NIL })
     }
@@ -76,7 +71,7 @@ impl Leaf<'_> {
     /// display that PRODUCER's pictures on STREAM draw as, or nil with no
     /// display.
     pub(crate) fn surface_bind(&mut self, stream: Value, producer: Value) -> Out {
-        let (stream, producer) = (id(stream)?, id(producer)?);
+        let (stream, producer) = (natural_number(stream)?, natural_number(producer)?);
         let surface = self.vm.with_display(|display| -> R<Option<u32>> {
             if !display.open { return Ok(None) }
             let surface = display.surfaces.allocate();
@@ -107,7 +102,7 @@ impl Leaf<'_> {
     /// `romacs-surface-unbind` STREAM PRODUCER: PRODUCER's pictures on
     /// STREAM are dropped from now on; its surface keeps the last. Nil.
     pub(crate) fn surface_unbind(&mut self, stream: Value, producer: Value) -> Out {
-        let (stream, producer) = (id(stream)?, id(producer)?);
+        let (stream, producer) = (natural_number(stream)?, natural_number(producer)?);
         self.vm.with_display(|display| display.host.unbind_external_surface(stream, producer));
         Ok(Value::NIL)
     }

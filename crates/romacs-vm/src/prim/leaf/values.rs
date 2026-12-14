@@ -2,6 +2,11 @@
 use super::{Fault, Leaf, Value, Vm, data, hash};
 use crate::prim::Out;
 
+/// A nonnegative fixnum for a host argument checked with `natnump`.
+pub(crate) fn natural_number(value: Value) -> std::result::Result<u64, Fault> {
+    value.integer_value().and_then(|n| u64::try_from(n).ok()).ok_or_else(|| Fault::Wrong("natnump", value))
+}
+
 impl Leaf<'_> {
     #[inline(always)]
     pub fn pair(&self, v: Value) -> Option<(Value, Value)> {

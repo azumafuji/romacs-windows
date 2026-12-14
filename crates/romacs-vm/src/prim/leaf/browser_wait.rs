@@ -2,7 +2,7 @@
 //! descriptor wakes the same continuation whether the engine parks or has
 //! to block in place. A call is sent once. A load watches afresh on each
 //! wake, before checking the page, so it cannot miss a change.
-use super::{Fault, Leaf, Value};
+use super::{Fault, Leaf, Value, natural_number};
 use crate::{BrowserTicket, Vm};
 use crate::prim::{Next, Step};
 use crate::quit::{Quit, WaitRecord};
@@ -74,7 +74,7 @@ impl Leaf<'_> {
     }
 
     pub(crate) fn browser_call(&mut self, id: Value, method: Value, params: Value, timeout: Value) -> Next {
-        let page = super::browser::page_id(id)?;
+        let page = natural_number(id)?;
         let (method, params) = (self.string_text(method)?, self.string_text(params)?);
         let deadline = self.browser_deadline(timeout)?;
         let ticket = self.vm.with_browser_host(|host| host.call(page, &method, &params)).flatten().map_err(Fault::Error)?;
@@ -82,7 +82,7 @@ impl Leaf<'_> {
     }
 
     pub(crate) fn browser_wait(&mut self, id: Value, timeout: Value) -> Next {
-        self.browser_load(super::browser::page_id(id)?, self.browser_deadline(timeout)?)
+        self.browser_load(natural_number(id)?, self.browser_deadline(timeout)?)
     }
 
     fn browser_load(&mut self, page: u64, deadline: Option<std::time::Instant>) -> Next {
