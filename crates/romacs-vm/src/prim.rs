@@ -217,11 +217,10 @@ pub(crate) enum Catches {
     Everything,
     /// `error' and its children.
     Errors,
-    /// `(debug t)`: every signal, the debugger considered first
-    /// (keyboard.c's C handler `error` of `command_loop`).
+    /// `(debug t)`: every signal, the debugger first (keyboard.c `command_loop`).
     DebugAll,
-    /// `(debug quit)`.
-    DebugQuit,
+    /// `(debug quit)`, and `(debug error)` (internal-macroexpand-for-load).
+    DebugQuit, DebugErrors,
 }
 pub(crate) type Next = std::result::Result<Step, Fault>;
 

@@ -79,6 +79,7 @@ impl Vm {
             Catches::Errors => Some((self.known_symbol(crate::known::Known::Error), false)),
             Catches::DebugAll => Some((Value::TRUE, true)),
             Catches::DebugQuit => Some((self.known_symbol(crate::known::Known::Quit), true)),
+            Catches::DebugErrors => Some((self.known_symbol(crate::known::Known::Error), true)),
         };
         let condition = clause.map(|(choices, debug)| {
             let at = self.mutator.signal_handlers.len();

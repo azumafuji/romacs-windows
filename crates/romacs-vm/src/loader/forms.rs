@@ -1,6 +1,6 @@
 //! One file's read-eval loop. Both source and compiled files advance
 //! one top-level form at a time and finish the same load report entry.
-use super::{Primitive, OpenFile, toplevel::Cursor, Value, Gc, Mx, Out, Path, Result, RootFrame, Vm, decode_source, eval_toplevel, finished_form};
+use super::{Primitive, OpenFile, toplevel::{Cursor, Request, SavedRequest}, Value, Gc, Mx, Out, Path, Result, RootFrame, Vm, decode_source, eval_toplevel, finished_form};
 use crate::compiled_lisp::Compiled;
 use std::sync::Arc;
 
@@ -64,7 +64,7 @@ pub(super) fn run<'b>(m: &mut Mx<'_, 'b, Vm>, mut gc: Gc<'_, 'b>, path: &Path, i
         };
         match evaluated {
             Ok(()) => m.leaf(step, |vm, step| vm.loader.step_ok(step)),
-            Err(e) => return Err(file.failed(m, path, &position, step, e)),
+            Err(e) => return Err(file.failed(m, path, &position, step, e).1),
         }
     }
     complete(m, history_slot)
@@ -130,12 +130,13 @@ impl File {
         }
     }
 
-    fn failed(&self, m: &mut Mx<'_, '_, Vm>, path: &Path, pos: &Position, step: usize, error: String) -> String {
+    fn failed(&self, m: &mut Mx<'_, '_, Vm>, path: &Path, pos: &Position, step: usize, error: String) -> (String, String) {
         let text = self.text(path, pos);
-        let message = format!("{}: line {} form {}: {}: {error}", path.display(), pos.line, pos.ordinal,
+        let site = format!("{}: line {} form {}: {}", path.display(), pos.line, pos.ordinal,
                               text.trim().chars().take(180).collect::<String>());
+        let message = format!("{site}: {error}");
         m.leaf((step, error, text), |vm, (step, error, text)| vm.loader.step_failed(step, error, text));
-        message
+        (site, message)
     }
 }
 
@@ -182,7 +183,7 @@ impl Queue {
 }
 
 fn take_form(vm: &mut Vm, (scratch, form): (&RootFrame, RootFrame)) {
-    vm.set_rooted(scratch, 1, vm.rooted(&form, 0));
+    vm.set_rooted(scratch, FORM, vm.rooted(&form, 0));
     vm.drop_frame(form);
 }
 
@@ -201,13 +202,18 @@ impl Pending {
         result
     }
 
-    fn save(self, m: &mut Mx<'_, '_, Vm>, cursor: Cursor, args: &RootFrame, arity: usize, entry: usize, out: Out<'_>) -> (usize, RootFrame) {
-        let saved = cursor.save(m, args, arity, entry, self.queue.map(|_| (out.0, MATCH)));
+    fn save(self, m: &mut Mx<'_, '_, Vm>, cursor: Cursor, args: &RootFrame, arity: usize, request: Request, out: Out<'_>) -> RootFrame {
+        // Keep the unexpanded form for a macro autoload retry, followed
+        // by the saved match data of an autoload queue, if any.
+        let first = if matches!(request, Request::Expand { load: Some(_), .. }) { FORM } else { MATCH };
+        let end = MATCH + usize::from(self.queue.is_some());
+        let extra = (first < end).then_some((out.0, first, end));
+        let saved = cursor.save(m, args, arity, request, extra);
         self.suspend_file(m);
-        (entry, saved)
+        saved
     }
 
-    fn next<'b>(&mut self, m: &mut Mx<'_, 'b, Vm>, mut gc: Gc<'_, 'b>, cursor: &mut Cursor, out: Out<'_>) -> Result<Option<usize>> {
+    fn next<'b>(&mut self, m: &mut Mx<'_, 'b, Vm>, mut gc: Gc<'_, 'b>, cursor: &mut Cursor, out: Out<'_>) -> Result<Option<Request>> {
         let report = self.file.report;
         let Some((form, position)) = self.file.read(m, gc.by_ref(), &self.open.path)? else {
             complete(m, self.open.history)?;
@@ -215,32 +221,47 @@ impl Pending {
             self.open.finish_forms(m, gc.by_ref(), Ok(()))?;
             let Some(call) = m.leaf(self.open.named.as_str(), super::after_load_form)? else { return Ok(None) };
             m.leaf((out.0, call), take_form);
-            return cursor.descend(m, gc, (out.0, 1), false, out);
+            return cursor.descend(m, gc, (out.0, FORM), false, out);
         };
         self.phase = Phase::Form(position.enter(m, report), position);
         match form {
             Form::Source(form) => {
                 m.leaf((out.0, form), take_form);
-                cursor.descend(m, gc, (out.0, 1), true, out)
+                cursor.descend(m, gc, (out.0, FORM), true, out)
             }
             Form::Unit(compiled, slots, index) => {
-                m.leaf((compiled, slots, index), |vm, (compiled, slots, index)| vm.install_compiled_unit(compiled, slots, index)).map(Some)
+                m.leaf((compiled, slots, index), |vm, (compiled, slots, index)| vm.install_compiled_unit(compiled, slots, index)).map(|entry| Some(Request::Run(entry)))
             }
         }
     }
 
-    fn finish(&mut self, m: &mut Mx<'_, '_, Vm>, result: Result<()>) -> Result<()> {
+    fn finish(&mut self, m: &mut Mx<'_, '_, Vm>, result: Result<()>, unwinding: bool) -> Result<()> {
         let Phase::Form(step, position) = std::mem::replace(&mut self.phase, Phase::Reading) else { return result };
         match result {
             Ok(()) => { m.leaf(step, |vm, step| vm.loader.step_ok(step)); Ok(()) }
-            Err(error) => Err(self.file.failed(m, &self.open.path, &position, step, error)),
+            Err(error) => {
+                let (site, message) = self.file.failed(m, &self.open.path, &position, step, error);
+                if matches!(self.queue, Some(Queue::Autoload(..))) {
+                    // A macro load's outer guard catches the signal after
+                    // this file has closed. Only an unwind lacks its text.
+                    let context = if unwinding { site } else { message.clone() };
+                    m.leaf((context, unwinding), |vm, context| {
+                        if let Some(walk) = vm.mutator_rest.walks.last_mut()
+                            && matches!(walk.request, SavedRequest::Expand { load: Some(_), .. }) {
+                            walk.autoload_error = Some(context);
+                        }
+                    });
+                }
+                Err(message)
+            }
         }
     }
 }
 
-// The last scratch slot carries require's saved match data. It follows
-// the progn tails in the continuation whenever a file request runs.
-const MATCH: usize = 2;
+// Save this contiguous range after the progn tails. A macro autoload
+// needs the unexpanded form, a queued load its caller's match data.
+const FORM: usize = 1;
+const MATCH: usize = FORM + 1;
 
 /// A file may provide several features, even under a plain load or
 /// autoload. Keep a peer's require behind the rest of the same file.
@@ -324,13 +345,17 @@ fn finish_queue<'b>(m: &mut Mx<'_, 'b, Vm>, gc: Gc<'_, 'b>, queue: Option<Queue>
     Ok(())
 }
 
-pub(crate) fn prepare<'b>(m: &mut Mx<'_, 'b, Vm>, mut gc: Gc<'_, 'b>, args: &RootFrame, out: Out<'_>, p: Primitive, resume: Option<bool>) -> Result<Admission<Option<(usize, RootFrame)>>> {
+pub(crate) fn prepare<'b>(m: &mut Mx<'_, 'b, Vm>, mut gc: Gc<'_, 'b>, args: &RootFrame, out: Out<'_>, p: Primitive, resume: Option<bool>) -> Result<Admission<Option<RootFrame>>> {
     let (mut pending, arity, mut cursor) = if resume.is_some() {
         let pending = Pending::resume_file(m)?;
         let arity = m.leaf((args, out.0, pending.queue.is_some()), |vm, (args, scratch, queued)| {
-            let n = vm.rooted_values(args).len();
-            if queued { vm.set_rooted(scratch, MATCH, vm.rooted(args, n - 1)); }
-            vm.mutator_rest.walks.last().map_or(n, |walk| walk.argc)
+            let Some(walk) = vm.mutator_rest.walks.last() else { return vm.rooted_values(args).len() };
+            let arity = walk.argc;
+            let retry = matches!(walk.request, SavedRequest::Expand { load: Some(_), .. });
+            let n = walk.expander_at().unwrap_or(vm.rooted_values(args).len()) - usize::from(queued);
+            if queued { vm.set_rooted(scratch, MATCH, vm.rooted(args, n)); }
+            if retry { vm.set_rooted(scratch, FORM, vm.rooted(args, n - 1)); }
+            arity
         });
         (pending, arity, Cursor::restore(m, args)?)
     } else {
@@ -339,21 +364,21 @@ pub(crate) fn prepare<'b>(m: &mut Mx<'_, 'b, Vm>, mut gc: Gc<'_, 'b>, args: &Roo
             Admission::Ready(None) => return Ok(Admission::Ready(None)),
             Admission::Busy(id) => return Ok(Admission::Busy(id)),
         };
-        (pending, m.leaf(args, |vm, args| vm.rooted_values(args).len()), Cursor::default())
+        (pending, m.leaf(args, |vm, args| vm.rooted_values(args).len()), Cursor::stepping(m))
     };
-    // A resumed form only visits the saved progn tails. Its outer
-    // expression has already been compiled and cannot be re-entered.
+    // A macro autoload retries its original form. Other steps resume
+    // with an expansion or the next child of a saved progn.
     let mut next = match resume {
         None => pending.next(m, gc.by_ref(), &mut cursor, out),
-        Some(false) => cursor.advance(m, gc.by_ref(), (out.0, 1), out),
+        Some(false) => cursor.advance(m, gc.by_ref(), (out.0, FORM), out),
         Some(true) => Err("nonlocal exit".into()),
     };
     let result = loop {
-        if let Ok(Some(entry)) = next { return Ok(Admission::Ready(Some(pending.save(m, cursor, args, arity, entry, out)))); }
+        if let Ok(Some(request)) = next { return Ok(Admission::Ready(Some(pending.save(m, cursor, args, arity, request, out)))); }
         cursor.close(m);
         if !matches!(pending.phase, Phase::Form(..)) { break next.map(drop); }
-        if let Err(error) = pending.finish(m, next.map(drop)) { break Err(error); }
-        cursor = Cursor::default();
+        if let Err(error) = pending.finish(m, next.map(drop), resume == Some(true)) { break Err(error); }
+        cursor = Cursor::stepping(m);
         next = pending.next(m, gc.by_ref(), &mut cursor, out);
     };
     let completion = pending.queue.map(|queue| (queue, pending.open.path.clone()));

@@ -2,6 +2,8 @@
 use super::*;
 use sha2::{Digest, Sha256};
 mod prepared;
+mod head;
+pub(crate) use head::Expanded;
 #[cfg(test)]
 mod cache_tests;
 pub use prepared::PreparedHandle;
@@ -494,49 +496,6 @@ impl Vm {
         }
         Ok(Some(form))
     }
-    /// `expand_macro` for a top-level form, a Lisp value: the form rooted at
-    /// FRAME's slot I is replaced by its expansion there; false when it has
-    /// none. Nothing holds collection at a form's top level, so the form is
-    /// read from its root again after anything that may run Lisp, and its
-    /// arguments go to the expander as the reader made them, as GNU's
-    /// `macroexpand' passes them. SOURCE when the form is the reader's datum
-    /// as read: only the backquote's template needs its spelling.
-    pub(super) fn expand_rooted(&mut self, frame: &crate::gc::RootFrame, i: usize, source: bool) -> Result<bool> {
-        let Ok((head, _)) = self.cons_pair(self.rooted(frame, i)) else {
-            return Ok(false);
-        };
-        let Some(head) = head.index_if(7).and_then(|slot| slot.checked_sub(1)) else {
-            return Ok(false);
-        };
-        // REENTRY(call_macro, rooted): the form is FRAME's, read again below
-        let Some((slot, function)) = self.call_macro(head)? else {
-            return Ok(false);
-        };
-        let form = self.rooted(frame, i);
-        if head == self.known_slot(Known::Backquote) && self.standard_backquote(function) {
-            let datum = if source { self.source_form(form, 0) } else { self.expansion_form(form, 0) };
-            if let Ok(Form::List(items)) = datum
-                && let [_, template] = items.as_slice()
-                && let Ok(part) = expand::Walk::standard().template(template, 0)
-            {
-                let value = self.literal(&part.form)?;
-                self.set_rooted(frame, i, value);
-                return Ok(true);
-            }
-        }
-        // The argument list, walked without allocating: no collection can
-        // move it before the expander roots it. An improper or circular one
-        // is no macro call here, as a dotted form is none; converting the
-        // form reports it.
-        let Some(arguments) = self.proper_list(self.cons_pair(form)?.1) else {
-            return Ok(false);
-        };
-        // REENTRY(run_expander, rooted): the arguments were read from FRAME's form just before; the call roots them
-        let value = self.run_expander(slot, function, &arguments)?;
-        self.collect_expanded(value)?;
-        self.set_rooted(frame, i, value);
-        Ok(true)
-    }
     /// What a guarded compile records of an expansion compiled as a datum:
     /// the names it spells (`compile_guarded`).
     pub(crate) fn collect_expanded(&mut self, expansion: Value) -> Result<()> {
@@ -576,10 +535,7 @@ impl Vm {
         if self.macros_inhibited {
             return Ok(None);
         }
-        let slot = self.macro_alias_end(head);
-        if !self.is_macro(slot) && self.autoload_macro(self.slots[slot].function) {
-            let fundef = self.slots[slot].function;
-            let symbol = Value::reference(slot + 1, 7);
+        if let Some((fundef, symbol)) = self.macro_autoload(head) {
             let macro_only = self.intern("macro");
             // The load's forms hand back what leaves them, as a nested
             // load's do (`nested_then`): a quit taken inside one included.
@@ -609,6 +565,22 @@ impl Vm {
                     _ => error,
                 });
             }
+        }
+        self.loaded_macro(head)
+    }
+    /// The macro autoload a call headed by HEAD loads first, as its
+    /// definition and the symbol whose cell holds it; None when it has none.
+    fn macro_autoload(&self, head: usize) -> Option<(Value, Value)> {
+        let slot = self.macro_alias_end(head);
+        let fundef = self.slots[slot].function;
+        (!self.macros_inhibited && !self.is_macro(slot) && self.autoload_macro(fundef))
+            .then(|| (fundef, Value::reference(slot + 1, 7)))
+    }
+    /// `call_macro` after its autoload, loaded or none: the macro HEAD
+    /// expands through now.
+    fn loaded_macro(&mut self, head: usize) -> Result<Option<(usize, Value)>> {
+        if self.macros_inhibited {
+            return Ok(None);
         }
         // The load may have made the symbol an alias (eval.c:1326-1332 uses
         // the definition autoload_do_load returns, the end of that chain).
@@ -647,7 +619,7 @@ impl Vm {
         })
     }
     /// A signal's condition and data as compilation reports it: `(NAME DATA...)'.
-    fn condition_text(&self, condition: Value, data: Value) -> String {
+    pub(super) fn condition_text(&self, condition: Value, data: Value) -> String {
         let name = self.display(condition).unwrap_or_default();
         let data = self.display(data).unwrap_or_default();
         format!("({name}{})", data.strip_prefix('(').and_then(|d| d.strip_suffix(')')).filter(|d| !d.is_empty()).map(|d| format!(" {d}")).unwrap_or_default())

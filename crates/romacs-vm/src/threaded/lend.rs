@@ -263,12 +263,13 @@ pub(crate) fn compile_rooted<'b>(m: &mut Mx<'_, 'b, Vm>, gc: Gc<'_, 'b>, (frame,
         vm.compile_request(crate::node::Node::V(form)).map(|(function, _)| function)
     }, (), |_, (), compiled| compiled)
 }
-/// Replace the top-level form rooted at FRAME's slot I by its macro
-/// expansion, a macro's autoload loaded first: false when it has none
-/// (`Vm::expand_rooted`).
-pub(crate) fn expand_toplevel<'b>(m: &mut Mx<'_, 'b, Vm>, gc: Gc<'_, 'b>, (frame, i): (&RootFrame, usize), source: bool) -> Result<bool> {
-    // REENTRY(expand_rooted, rooted): the form and its expansion are FRAME's; the requester holds no Value
-    m.request(&EngineKey, gc, |vm| vm.expand_rooted(frame, i, source), (), |_, (), expanded| expanded)
+/// Return only plain data from the request. The frame, if any, roots the
+/// expander's call until the walker saves it in continuation registers.
+pub(crate) fn expand_toplevel<'b>(m: &mut Mx<'_, 'b, Vm>, gc: Gc<'_, 'b>, (frame, i): (&RootFrame, usize), source: bool, (steps, loaded): (bool, bool)) -> Result<crate::source_cache::Expanded> {
+    use crate::source_cache::Expanded;
+    // REENTRY(expand_rooted, rooted): the form and expansion are FRAME's, the call is rooted separately
+    m.request(&EngineKey, gc, |vm| vm.expand_rooted(frame, i, source, steps, loaded),
+              (), |_, (), result| result.map(Expanded::into_plain)).map(Expanded::from_plain)
 }
 /// The function rooted first in FRAME, called on the rest, THEN consuming its
 /// value at once.
