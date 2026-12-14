@@ -63,8 +63,8 @@ fn input_range(cx: &Leaf<'_>, [visit, beg, end, replace]: [Value; 4], empty: boo
             return Err(Fault::Error("Cannot do file visiting in a non-empty buffer".into()));
         }
     }
-    let beg_offset = if beg != Value::NIL { file_offset(cx, beg)? } else { 0 };
-    let end_offset = if end != Value::NIL { file_offset(cx, end)? } else { u64::MAX }.max(beg_offset);
+    let beg_offset = if beg == Value::NIL { 0 } else { file_offset(cx, beg)? };
+    let end_offset = if end == Value::NIL { u64::MAX } else { file_offset(cx, end)? }.max(beg_offset);
     Ok(beg_offset..end_offset)
 }
 
@@ -95,6 +95,6 @@ fn auto_coding_tail(read_len: usize, size: u64, beg_offset: u64, end_offset: u64
         } else {
             size.saturating_sub(3 * 1024).min(end_offset.saturating_sub(3 * 1024)).saturating_sub(beg_offset)
         };
-        start as usize
+        usize::try_from(start).unwrap_or(usize::MAX)
     })
 }

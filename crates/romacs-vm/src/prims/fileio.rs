@@ -173,17 +173,27 @@ pub(super) fn handler(cx: &mut Leaf<'_>, name: Value, operation: &str, args: Vec
 /// GNU `file_offset` (fileio.c:3949): a non-negative integer, or a float
 /// with an exact non-negative integral value.
 pub(super) fn file_offset(cx: &Leaf<'_>, v: Value) -> std::result::Result<u64, Fault> {
-    if let Some(n) = v.integer_value() {
-        if n >= 0 {
-            return Ok(n.cast_unsigned());
-        }
+    let offset = if let Some(n) = v.integer_value() {
+        u64::try_from(n).ok()
     } else if cx.kind(v) == Kind::Float {
-        let f = cx.float_value(v)?;
-        if (0.0..9.223_372_036_854_776e18).contains(&f) && f.fract() == 0.0 {
-            return Ok(f as u64);
-        }
+        crate::numbers::exact_unsigned(cx.float_value(v)?).filter(|&n| i64::try_from(n).is_ok())
+    } else { None };
+    offset.ok_or(Fault::Wrong("file-offset", v))
+}
+
+#[test]
+fn file_offsets_require_a_whole_nonnegative_signed_offset() {
+    let mut vm = crate::Vm::new();
+    let mut cx = Leaf::new(&mut vm);
+    let limit = 9_223_372_036_854_775_808.0_f64;
+    for (n, expected) in [(0.0, 0), (-0.0, 0), (42.0, 42), (limit.next_down(), (1u64 << 63) - 1024)] {
+        let value = cx.float(n);
+        assert_eq!(file_offset(&cx, value).ok(), Some(expected));
     }
-    Err(Fault::Wrong("file-offset", v))
+    for n in [-1.0, 0.5, 1.0_f64.next_up(), limit, limit.next_up(), f64::NAN, f64::INFINITY] {
+        let value = cx.float(n);
+        assert!(matches!(file_offset(&cx, value), Err(Fault::Wrong("file-offset", arg)) if arg == value));
+    }
 }
 
 // GNU Finsert_file_contents (fileio.c:4057) up to the coding decision: the
