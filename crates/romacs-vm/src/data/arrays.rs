@@ -135,11 +135,10 @@ impl Vm {
     }
 
     pub(crate) fn data_primitive(&mut self, op: Primitive, start: usize, n: usize) -> Result<Value> {
-        use Primitive::{Aref, Aset, CopySequence, Vector};
+        use Primitive::{Aref, Aset, Vector};
         let stack = &self.mutator.stack;
         match (op, n) {
             (Vector, _) => Ok(self.allocate_object(Object::Vector(stack[start..start + n].to_vec()))),
-            (CopySequence, 1) => self.copy_sequence(stack[start]),
             (Aref, 2) | (Aset, 3) => {
                 let array = stack[start];
                 let index = stack[start + 1].as_integer()?;
@@ -212,9 +211,13 @@ impl Vm {
         Ok(value)
     }
 
-    fn copy_sequence(&mut self, sequence: Value) -> Result<Value> {
+    pub(crate) fn copy_sequence<const ENGINE: bool>(
+        &mut self, _: Primitive, start: usize, n: usize,
+    ) -> Result<Value> {
+        if n != 1 { return Err("wrong primitive arity".into()); }
+        let sequence = self.mutator.stack[start];
         if sequence == Value::NIL { return Ok(sequence); }
-        if sequence.tag() == 3 { return self.copy_list::<false>(sequence); }
+        if sequence.tag() == 3 { return self.copy_list::<ENGINE>(sequence); }
         let copy = match self.object(sequence)? {
             Object::String(text) | Object::RawString(text) => self.string_object((**text).clone()),
             object @ (Object::Vector(_) | Object::Record(_) | Object::CharTable(_)

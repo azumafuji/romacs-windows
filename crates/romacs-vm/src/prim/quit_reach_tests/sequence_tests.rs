@@ -286,7 +286,7 @@ fn nreverse_of_a_multibyte_string_quits_between_parts() {
 /// calls it.
 fn call_kernel(vm: &mut Vm, p: crate::Primitive, args: &[Value], engine: bool) -> crate::Result<Value> {
     vm.with_kernel_stack(args, |vm, n| {
-        if engine { crate::threaded::primitive_target(p)(vm, p, 0, n) } else { vm.primitive(p, 0, n) }
+        if engine { (crate::prim_call::legacy_call(p).kernel)(vm, p, 0, n) } else { vm.primitive(p, 0, n) }
     })
 }
 

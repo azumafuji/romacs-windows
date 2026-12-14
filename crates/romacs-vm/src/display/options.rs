@@ -43,11 +43,6 @@ impl Vm {
         n: usize,
     ) -> Result<Value> {
         use Primitive as Op;
-        if matches!(p, Op::SelectedWindow | Op::WindowBuffer | Op::WindowPoint | Op::WindowStart)
-            || (p as usize >= Op::DeleteWindowInternal as usize && p as usize <= Op::WindowTotalWidth as usize)
-        {
-            return self.window_primitive(p, start, n);
-        }
         let valid = match p {
             Op::DisplayDefineFace => n == 2,
             Op::SelectedFrame => n == 0,

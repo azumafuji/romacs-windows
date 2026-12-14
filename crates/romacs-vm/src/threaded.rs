@@ -11,7 +11,7 @@
 //! by `code::validate` (`threaded/code.rs`), in files `Registers` owns.
 use super::{
     Arc, Closure, Form, Function, Imm, NameMap, Op, Primitive, Result, Value, VariableRedirect, Vm,
-    backtrace, coordinates, data, eval_depth, handle, hash, mutator, numbers, prim, regexp, sealed,
+    backtrace, coordinates, data, eval_depth, handle, mutator, numbers, prim, sealed,
 };
 use crate::brand::{Gc, Plain, orchestrate};
 use crate::gc::RootFrame;
@@ -66,7 +66,6 @@ use unwind::{Control, ControlKind, call_debugger, fail, native_stack_failure, ra
 
 pub(crate) use entry::{ParkedEngine, execute, execute_args, resume_parked};
 pub(crate) use frames::{Frame, Suspended, WINDOW, register_tops};
-pub(crate) use primitives::primitive_target;
 pub(crate) use program::Program;
 pub(crate) use unwind::Escape;
 

@@ -52,7 +52,7 @@ pub(crate) fn legacy_call(p: Primitive) -> &'static CallDesc {
 }
 
 fn describe(p: Primitive) -> CallDesc {
-    CallDesc { kernel: crate::threaded::primitive_target(p), adapter: adapter(p), flags: flags(p) }
+    CallDesc { kernel: p.kernel::<true>(), adapter: adapter(p), flags: flags(p) }
 }
 
 fn adapter(p: Primitive) -> Adapter {

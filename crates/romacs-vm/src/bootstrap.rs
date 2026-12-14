@@ -6,7 +6,6 @@ impl Vm {
         use Primitive as Op;
         match (p, &self.mutator.stack[start..start + n]) {
             (Op::List, _) => Ok(self.list_from_stack(start, n)),
-            (Op::Max, _) => self.min_max::<false>(start, n, std::cmp::Ordering::Greater),
             (Op::BareSymbol, &[value]) => {
                 if value.tag_is(7) || value == Value::NIL || value == Value::TRUE {
                     Ok(value)

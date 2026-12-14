@@ -1,7 +1,7 @@
 //! Ordinary data calls. No allocation here is a collector safepoint: transient
 //! Values live only inside this synchronous call; returned graphs use the
 //! existing traced cons/object arenas and the caller's register roots.
-use super::{HashMap, Known, Primitive, Result, Value, Vm, char_table, coordinates, data, hash, lstring, prim};
+use super::{HashMap, Known, Result, Value, Vm, char_table, coordinates, data, hash, lstring, prim};
 #[path = "print_body.rs"]
 mod print_body;
 #[path = "print_options.rs"]
@@ -12,27 +12,13 @@ use print_options::{PrintFlag, PrintOption};
 use std::fmt::Write as _;
 
 impl Vm {
-    pub(super) fn eval_data_primitive(
-        &mut self,
-        p: Primitive,
-        start: usize,
-        n: usize,
-    ) -> Result<Value> {
-        use Primitive::{Append, DeepEqual, Min};
-        match p {
-            DeepEqual => {
-                if n != 2 {
-                    return Err("wrong primitive arity".into());
-                }
-                // Polled only inside its own call target's scope.
-                let (a, b) = (self.mutator.stack[start], self.mutator.stack[start + 1]);
-                let equal = if self.mutator.native_quit { self.equal_primitive(a, b)? } else { self.equal_text(a, b)? };
-                Ok(if equal { Value::TRUE } else { Value::NIL })
-            }
-            Min => self.min_max::<false>(start, n, std::cmp::Ordering::Less),
-            Append => self.append_values::<false>(start, n),
-            _ => unreachable!("eval data dispatch"),
+    pub(super) fn equal_call(&mut self, start: usize, n: usize) -> Result<Value> {
+        if n != 2 {
+            return Err("wrong primitive arity".into());
         }
+        let (a, b) = (self.mutator.stack[start], self.mutator.stack[start + 1]);
+        let equal = if self.mutator.native_quit { self.equal_primitive(a, b)? } else { self.equal_text(a, b)? };
+        Ok(Value::from_bool(equal))
     }
 
     /// `append` of the N arguments at START. Past a chunk, polled per chunk

@@ -346,7 +346,7 @@ impl Vm {
 
     fn edge_primitive(&mut self, p: Primitive, start: usize, n: usize) -> Result<Value> {
         use Primitive::{
-            BufferString, ByteString, DecodeBufferUtf8, DecodeUtf8, EncodeBufferUtf8, EncodeUtf8,
+            BufferString, ByteString, DecodeBufferUtf8, DecodeUtf8, EncodeBufferUtf8,
             InsertFileBytes, IsMultibyte, StringToBytes,
         };
         if matches!(p, EncodeBufferUtf8 | DecodeBufferUtf8) {
@@ -364,9 +364,6 @@ impl Vm {
         }
         if n != usize::from(p != BufferString) {
             return Err("wrong primitive arity".into());
-        }
-        if p == EncodeUtf8 {
-            return self.string_as_unibyte::<false>(self.mutator.stack[start]);
         }
         if matches!(p, DecodeUtf8 | StringToBytes | IsMultibyte) {
             return self.convert_string(p, self.mutator.stack[start]);
