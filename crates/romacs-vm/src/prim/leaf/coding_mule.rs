@@ -6,7 +6,7 @@
 //! consume_chars do. Composition sequences signal (ledger/divergences
 //! VM2-CODING-COMPOSITION).
 use super::*;
-use super::coding::{CodingToken, Decoded, num};
+use super::coding::{CodingToken, Decoded, Runs, num};
 
 // coding.c CODING_ISO_FLAG_*.
 const LONG_FORM: i64 = 0x1;
@@ -32,7 +32,17 @@ fn composition_refusal(what: &str) -> Fault {
     Fault::Error(format!("VM2 {what} composition sequences are not implemented"))
 }
 
-/// The bytes of a token stream, as ONE_MORE_BYTE reads them: a byte, or a
+/// An incomplete sequence leaves the entire tail untouched. For an invalid
+/// sequence the decoder emits only the first token and retries the rest.
+enum SequenceError {
+    Incomplete,
+    Invalid,
+    Composition,
+}
+use SequenceError::{Composition, Incomplete, Invalid};
+type Sequence<T> = std::result::Result<T, SequenceError>;
+
+/// The bytes of a token stream, as `ONE_MORE_BYTE` reads them: a byte, or a
 /// multibyte source character negated.
 struct Source<'a> {
     tokens: &'a [CodingToken],
@@ -48,26 +58,278 @@ impl Source<'_> {
             CodingToken::Character(c) => -(c as i32),
         })
     }
+
+    fn read(&mut self) -> Sequence<i32> {
+        self.next().ok_or(Incomplete)
+    }
+
+    fn read_iso_payload(&mut self, first: i32, dimension: i64) -> Sequence<u32> {
+        let mut continuation = || {
+            let byte = self.read()?;
+            if byte < 0x20 || (0x80..0xA0).contains(&byte) || (first & 0x80) != (byte & 0x80) {
+                return Err(Invalid);
+            }
+            Ok(byte)
+        };
+        let code = if dimension <= 1 {
+            first
+        } else {
+            let second = continuation()?;
+            if dimension == 2 {
+                (first << 8) | second
+            } else {
+                // GNU validates the third byte but repeats the second in its place.
+                continuation()?;
+                (first << 16) | (second << 8) | second
+            }
+        };
+        Ok((code & 0x7F_7F_7F) as u32)
+    }
+
+    /// `emacs_mule_char`, with an explicit charset byte in the private forms.
+    fn mule_code(
+        &mut self,
+        first: i32,
+        ascii: usize,
+        eight_bit: usize,
+        bytes: &[u8; 256],
+        charsets: &[Option<usize>; 256],
+    ) -> Sequence<(usize, u32)> {
+        if first < 0x80 {
+            return Ok((ascii, first as u32));
+        }
+        if first == 0x80 {
+            return match self.read()? {
+                0xF2..=0xF5 | 0xA0..=0xBF | 0xFF => Err(Composition),
+                _ => Err(Invalid),
+            };
+        }
+        if first >= 0xA0 {
+            return Err(Invalid);
+        }
+        let (lead, width) = match bytes[first as usize] {
+            2 => (first, 1),
+            3 if matches!(first, 0x9A | 0x9B) => {
+                let lead = self.read()?;
+                if lead < 0xA0 {
+                    return Err(Invalid);
+                }
+                (lead, 1)
+            }
+            3 => (first, 2),
+            4 => (self.read()?, 2),
+            _ => return Ok((eight_bit, first as u32)),
+        };
+        let index = usize::try_from(lead).map_err(|_| Invalid)?;
+        let id = charsets[index].ok_or(Invalid)?;
+        let mut code = 0;
+        for _ in 0..width {
+            let byte = self.read()?;
+            if byte < 0xA0 {
+                return Err(Invalid);
+            }
+            code = (code << 8) | (byte as u32 & 0x7F);
+        }
+        Ok((id, code))
+    }
 }
 
-/// The invocation and designation state of coding_system.spec.iso_2022.
+/// The invocation and designation state of `coding_system.spec.iso_2022`.
 struct IsoState {
     flags: i64,
     initial: [i32; 4],
     designation: [i32; 4],
     invocation: [i32; 2],
     single_shifting: bool,
-    /// CODING_ISO_REQUEST: the register each charset id requests, 255 for none.
+    /// `CODING_ISO_REQUEST` gives the register each charset id requests, 255 for none.
     safe: Vec<u8>,
 }
 
 impl IsoState {
-    /// CODING_ISO_INVOKED_CHARSET.
+    /// `CODING_ISO_INVOKED_CHARSET`.
     fn invoked(&self, plane: usize) -> i32 {
         match self.invocation[plane] { r if r < 0 => -1, r => self.designation[r as usize] }
     }
     fn request(&self, id: usize) -> Option<usize> {
         self.safe.get(id).copied().filter(|&r| r != 255).map(usize::from)
+    }
+
+    fn lock_shift(&mut self, reg: usize) -> Sequence<()> {
+        // SI can return to G0 even when it has no designation.
+        if self.flags & LOCKING_SHIFT == 0 || (reg != 0 && self.designation[reg] < 0) {
+            return Err(Invalid);
+        }
+        self.invocation[0] = reg as i32;
+        Ok(())
+    }
+}
+
+/// CTEXT extended segments and `XFree86` embedded UTF-8 pass through unchanged.
+enum Segment {
+    Text,
+    Extended(usize),
+    Utf8,
+}
+
+struct IsoDecoder<'a> {
+    iso: IsoState,
+    ascii: i32,
+    src: Source<'a>,
+    segment: Segment,
+    out: Vec<CodingToken>,
+    runs: Runs,
+}
+
+impl IsoDecoder<'_> {
+    fn pass_through(&mut self, c: i32) -> Sequence<bool> {
+        match self.segment {
+            Segment::Text => return Ok(false),
+            Segment::Extended(left) => {
+                self.segment = if left == 1 { Segment::Text } else { Segment::Extended(left - 1) };
+            }
+            Segment::Utf8 if c == ESC => {
+                let end = self.src.at + 2;
+                let next = self.src.tokens.get(self.src.at..end).ok_or(Incomplete)?;
+                if matches!(next, [CodingToken::Byte(b'%'), CodingToken::Byte(b'@')]) {
+                    self.src.at = end;
+                    self.out.extend([b'\x1b', b'%', b'@'].map(CodingToken::Byte));
+                    self.segment = Segment::Text;
+                    return Ok(true);
+                }
+            }
+            Segment::Utf8 => {}
+        }
+        self.out.push(CodingToken::Byte(c as u8));
+        Ok(true)
+    }
+
+    fn start_segment(&mut self) -> Sequence<()> {
+        match u8::try_from(self.src.read()?).unwrap_or(0) {
+            b'/' => {
+                let dim = self.src.read()?;
+                if !(0x30..=0x34).contains(&dim) {
+                    return Err(Invalid);
+                }
+                let high = self.src.read()?;
+                if high < 128 {
+                    return Err(Invalid);
+                }
+                let low = self.src.read()?;
+                if low < 128 {
+                    return Err(Invalid);
+                }
+                self.out.extend([b'\x1b', b'%', b'/'].map(CodingToken::Byte));
+                self.out.extend([dim, high, low].map(|b| CodingToken::Byte(b as u8)));
+                let length = ((high - 128) * 128 + (low - 128)) as usize;
+                if length != 0 {
+                    self.segment = Segment::Extended(length);
+                }
+            }
+            b'G' => {
+                self.out.extend([b'\x1b', b'%', b'G'].map(CodingToken::Byte));
+                self.segment = Segment::Utf8;
+            }
+            _ => return Err(Invalid),
+        }
+        Ok(())
+    }
+
+    /// `DECODE_DESIGNATION`. A rejected designation also makes the next
+    /// ASCII designation on that register invalid after installing it.
+    fn designate(&mut self, first: i32, charsets: &crate::charset::Registry) -> Sequence<()> {
+        if self.iso.flags & DESIGNATION == 0 {
+            return Err(Invalid);
+        }
+        let (dim, lead) = if first == i32::from(b'$') {
+            (2, self.src.read()?)
+        } else {
+            (1, first)
+        };
+        let (reg, chars96, last) = match lead {
+            0x40..=0x42 if dim == 2 => (0, false, lead),
+            0x28..=0x2B => ((lead - 0x28) as usize, false, self.src.read()?),
+            0x2C..=0x2F => ((lead - 0x2C) as usize, true, self.src.read()?),
+            _ => return Err(Invalid),
+        };
+        let key = (dim, chars96, i64::from(last));
+        let found = (0x30..128).contains(&last)
+            .then(|| charsets.iso.iter().find(|(k, _)| *k == key).map(|(_, id)| *id))
+            .flatten()
+            .filter(|&id| self.iso.request(id).is_some());
+        let Some(mut id) = found else {
+            self.iso.designation[reg] = -2;
+            return Err(Invalid);
+        };
+        if Some(id) == charsets.jis_roman && self.iso.flags & USE_ROMAN != 0 {
+            id = self.ascii as usize;
+        } else if Some(id) == charsets.jis_1978 && self.iso.flags & USE_OLDJIS != 0 {
+            id = charsets.jis_0208.unwrap_or(id);
+        }
+        let previous = self.iso.designation[reg];
+        self.iso.designation[reg] = id as i32;
+        if previous == -2 && id == self.ascii as usize {
+            return Err(Invalid);
+        }
+        Ok(())
+    }
+
+    fn single_shift(&mut self, reg: usize) -> Sequence<(i32, i32)> {
+        let id = self.iso.designation[reg];
+        if self.iso.flags & SINGLE_SHIFT == 0 || id < 0 {
+            return Err(Invalid);
+        }
+        let c = self.src.read()?;
+        if c < 0x20 || (0x80..0xA0).contains(&c) {
+            return Err(Invalid);
+        }
+        if self.iso.flags & SEVEN_BITS == 0 {
+            let high_required = self.iso.flags & LEVEL_4 == 0;
+            if (c >= 0x80) != high_required {
+                return Err(Invalid);
+            }
+        }
+        Ok((id, c))
+    }
+
+    /// Direction changes no character. Nested direction is unsupported.
+    fn direction(&mut self) -> Sequence<()> {
+        if self.iso.flags & DIRECTION == 0 {
+            return Err(Invalid);
+        }
+        match u8::try_from(self.src.read()?).unwrap_or(0) {
+            b']' => Ok(()),
+            b'0'..=b'2' if self.src.read()? == i32::from(b']') => Ok(()),
+            _ => Err(Invalid),
+        }
+    }
+
+    /// An escape consumes a control sequence or starts one shifted character.
+    fn escape(&mut self, first: i32, charsets: &crate::charset::Registry) -> Sequence<Option<(i32, i32)>> {
+        let flags = self.iso.flags;
+        let mut c = match first {
+            0x19 if flags & SEVEN_BITS == 0 => return Err(Invalid),
+            0x19 | 0x8E => i32::from(b'N'),
+            0x8F => i32::from(b'O'),
+            0x9B => i32::from(b'['),
+            _ => self.src.read()?,
+        };
+        while c == i32::from(b'&') {
+            if !(0x40..=0x7E).contains(&self.src.read()?) || self.src.read()? != ESC {
+                return Err(Invalid);
+            }
+            c = self.src.read()?;
+        }
+        match u8::try_from(c).unwrap_or(0) {
+            b'n' => self.iso.lock_shift(2)?,
+            b'o' => self.iso.lock_shift(3)?,
+            b'N' => return self.single_shift(2).map(Some),
+            b'O' => return self.single_shift(3).map(Some),
+            b'0' | b'2'..=b'4' if flags & COMPOSITION != 0 => return Err(Composition),
+            b'[' => self.direction()?,
+            b'%' => self.start_segment()?,
+            _ => self.designate(c, charsets)?,
+        }
+        Ok(None)
     }
 }
 
@@ -91,215 +353,91 @@ impl Leaf<'_> {
         })
     }
 
-    /// coding.c decode_coding_iso_2022 over EOL-decoded TOKENS.
+    /// coding.c `decode_coding_iso_2022` over EOL-decoded TOKENS.
     pub(super) fn coding_decode_iso_2022(&mut self, attrs: Value, tokens: &[CodingToken]) -> std::result::Result<Decoded, Fault> {
-        let mut iso = self.iso_state(attrs)?;
-        let ascii = self.named_charset_id("ascii")? as i32;
-        let (jis_roman, jis_1978, jis_0208) = (self.vm.charsets.jis_roman, self.vm.charsets.jis_1978, self.vm.charsets.jis_0208);
-        let table = self.vm.charsets.iso.clone();
-        let mut src = Source { tokens, at: 0 };
-        let mut out = Vec::with_capacity(tokens.len());
-        let (mut runs, mut last_id, mut last_offset) = (Vec::new(), ascii, 0);
-        let (mut extsegment, mut embedded_utf8) = (0usize, false);
-        let raw = |c: i32| if c < 0 { CodingToken::Character((-c) as u32) } else { CodingToken::Byte(c as u8) };
-        // DECODE_DESIGNATION; false when the designation is invalid (or
-        // ASCII after an invalid one), which is invalid code.
-        let designate = |iso: &mut IsoState, reg: usize, dim: i64, chars96: bool, final_char: i32| -> bool {
-            let id = (0x30..128).contains(&final_char)
-                .then(|| table.iter().find(|(k, _)| *k == (dim, chars96, i64::from(final_char))).map(|(_, id)| *id))
-                .flatten()
-                .filter(|&id| iso.request(id).is_some());
-            let Some(mut id) = id else { iso.designation[reg] = -2; return false };
-            let prev = iso.designation[reg];
-            if Some(id) == jis_roman && iso.flags & USE_ROMAN != 0 { id = ascii as usize; }
-            else if Some(id) == jis_1978 && iso.flags & USE_OLDJIS != 0 { id = jis_0208.unwrap_or(id); }
-            iso.designation[reg] = id as i32;
-            !(prev == -2 && id == ascii as usize)
+        let mut decoder = IsoDecoder {
+            iso: self.iso_state(attrs)?,
+            ascii: self.named_charset_id("ascii")? as i32,
+            src: Source { tokens, at: 0 },
+            segment: Segment::Text,
+            out: Vec::with_capacity(tokens.len()),
+            runs: Runs::default(),
         };
-        'main: loop {
-            let base = src.at;
-            let Some(mut c1) = src.next() else { break };
-            macro_rules! more { () => { match src.next() { Some(c) => c, None => { src.at = base; break 'main } } } }
-            macro_rules! invalid { () => {{
-                src.at = base;
-                out.push(raw(src.next().unwrap()));
-                iso.invocation[0] = 0;
-                iso.designation[0] = ascii;
-                continue 'main;
-            }} }
-            if c1 < 0 { invalid!(); }
-            if extsegment > 0 {
-                out.push(raw(c1));
-                extsegment -= 1;
-                continue;
-            }
-            if embedded_utf8 {
-                if c1 == ESC {
-                    if src.at + 1 >= tokens.len() { src.at = base; break }
-                    out.push(CodingToken::Byte(ESC as u8));
-                    if matches!(tokens[src.at..src.at + 2], [CodingToken::Byte(b'%'), CodingToken::Byte(b'@')]) {
-                        src.at += 2;
-                        out.extend([CodingToken::Byte(b'%'), CodingToken::Byte(b'@')]);
-                        embedded_utf8 = false;
-                    }
-                } else {
-                    out.push(raw(c1));
-                }
-                continue;
-            }
-            let (id0, id1) = (iso.invoked(0), iso.invoked(1));
-            let charset: i32 = match c1 {
-                0x20 | 0x7F => if id0 < 0 || !self.charset_chars96(id0 as usize) { ascii } else { id0 },
-                0x21..=0x7E => if id0 < 0 { ascii } else { id0 },
-                0xA0..=0xFF => {
-                    if matches!(c1, 0xA0 | 0xFF) && (id1 < 0 || !self.charset_chars96(id1 as usize) || iso.flags & SEVEN_BITS != 0) { invalid!(); }
-                    if id1 < 0 { invalid!(); }
-                    id1
-                }
-                0x0E => {
-                    if iso.flags & LOCKING_SHIFT == 0 || iso.designation[1] < 0 { invalid!(); }
-                    iso.invocation[0] = 1;
-                    continue;
-                }
-                0x0F => {
-                    if iso.flags & LOCKING_SHIFT == 0 { invalid!(); }
-                    iso.invocation[0] = 0;
-                    continue;
-                }
-                0x00..=0x1F if !matches!(c1, 0x19 | 0x1B) => ascii,
-                0x80..=0x9F if !matches!(c1, 0x8E | 0x8F | 0x9B) => invalid!(),
-                _ => {
-                    // The escape sequences, with SS2, SS3 and CSI as ESC N, O, [.
-                    c1 = match c1 {
-                        0x19 if iso.flags & SEVEN_BITS == 0 || iso.flags & SINGLE_SHIFT == 0 => invalid!(),
-                        0x8E if iso.flags & SINGLE_SHIFT == 0 => invalid!(),
-                        0x8F if iso.flags & SINGLE_SHIFT == 0 => invalid!(),
-                        0x19 | 0x8E => i32::from(b'N'),
-                        0x8F => i32::from(b'O'),
-                        0x9B => i32::from(b'['),
-                        _ => more!(),
-                    };
-                    loop {
-                        match u8::try_from(c1).unwrap_or(0) {
-                            b'&' => {
-                                c1 = more!();
-                                if !(0x40..=0x7E).contains(&c1) { invalid!(); }
-                                if more!() != ESC { invalid!(); }
-                                c1 = more!();
-                                continue;
-                            }
-                            b'$' => {
-                                if iso.flags & DESIGNATION == 0 { invalid!(); }
-                                c1 = more!();
-                                let (reg, chars96) = match c1 {
-                                    0x40..=0x42 => (0, false),
-                                    0x28..=0x2B => { let r = (c1 - 0x28) as usize; c1 = more!(); (r, false) }
-                                    0x2C..=0x2F => { let r = (c1 - 0x2C) as usize; c1 = more!(); (r, true) }
-                                    _ => invalid!(),
-                                };
-                                if !designate(&mut iso, reg, 2, chars96, c1) { invalid!(); }
-                                continue 'main;
-                            }
-                            b'n' | b'o' => {
-                                let reg = if c1 == i32::from(b'n') { 2 } else { 3 };
-                                if iso.flags & LOCKING_SHIFT == 0 || iso.designation[reg] < 0 { invalid!(); }
-                                iso.invocation[0] = reg as i32;
-                                continue 'main;
-                            }
-                            b'N' | b'O' => {
-                                let reg = if c1 == i32::from(b'N') { 2 } else { 3 };
-                                if iso.flags & SINGLE_SHIFT == 0 || iso.designation[reg] < 0 { invalid!(); }
-                                let id = iso.designation[reg];
-                                c1 = more!();
-                                if c1 < 0x20 || (0x80..0xA0).contains(&c1)
-                                    || (iso.flags & SEVEN_BITS == 0 && if iso.flags & LEVEL_4 != 0 { c1 >= 0x80 } else { c1 < 0x80 }) {
-                                    invalid!();
-                                }
-                                break if id < 0 { ascii } else { id };
-                            }
-                            b'0' | b'2' | b'3' | b'4' => {
-                                if iso.flags & COMPOSITION == 0 { invalid!(); }
-                                return Err(composition_refusal("ISO-2022"));
-                            }
-                            b'1' => invalid!(),
-                            b'[' => {
-                                if iso.flags & DIRECTION == 0 { invalid!(); }
-                                // Nested direction is not supported; the
-                                // direction itself changes no character.
-                                match u8::try_from(more!()).unwrap_or(0) {
-                                    b']' => {}
-                                    b'0' | b'1' | b'2' => if more!() != i32::from(b']') { invalid!(); },
-                                    _ => invalid!(),
-                                }
-                                continue 'main;
-                            }
-                            b'%' => {
-                                match u8::try_from(more!()).unwrap_or(0) {
-                                    b'/' => {
-                                        // A CTEXT extended segment, kept as is.
-                                        let dim = more!();
-                                        if !(0x30..=0x34).contains(&dim) { invalid!(); }
-                                        let m = more!();
-                                        if m < 128 { invalid!(); }
-                                        let l = more!();
-                                        if l < 128 { invalid!(); }
-                                        out.extend([b'\x1b', b'%', b'/'].map(CodingToken::Byte));
-                                        out.extend([dim, m, l].map(|b| CodingToken::Byte(b as u8)));
-                                        extsegment = ((m - 128) * 128 + (l - 128)) as usize;
-                                    }
-                                    b'G' => {
-                                        // XFree86's embedded UTF-8, kept as is.
-                                        out.extend([b'\x1b', b'%', b'G'].map(CodingToken::Byte));
-                                        embedded_utf8 = true;
-                                    }
-                                    _ => invalid!(),
-                                }
-                                continue 'main;
-                            }
-                            _ => {
-                                if iso.flags & DESIGNATION == 0 { invalid!(); }
-                                let (reg, chars96) = match c1 {
-                                    0x28..=0x2B => ((c1 - 0x28) as usize, false),
-                                    0x2C..=0x2F => ((c1 - 0x2C) as usize, true),
-                                    _ => invalid!(),
-                                };
-                                c1 = more!();
-                                if !designate(&mut iso, reg, 1, chars96, c1) { invalid!(); }
-                                continue 'main;
-                            }
-                        }
+        loop {
+            let base = decoder.src.at;
+            let Some(first) = decoder.src.next() else { break };
+            match self.iso_code(&mut decoder, first) {
+                Ok(None) => {}
+                Ok(Some((id, code))) => {
+                    let i = self.vm.charsets.ids[id];
+                    match self.charset_decode(i, code)? {
+                        Some(c) => decoder.out.push(CodingToken::decoded(c)),
+                        None => decoder.out.extend_from_slice(&tokens[base..decoder.src.at]),
                     }
                 }
-            };
-            if charset != ascii && last_id != charset {
-                if last_id != ascii { runs.push((last_offset, out.len(), last_id as usize)); }
-                (last_id, last_offset) = (charset, out.len());
-            }
-            let id = charset as usize;
-            let dimension = self.charset_record_of(id).dimension;
-            let mut code = c1;
-            if dimension > 1 {
-                let c2 = more!();
-                if c2 < 0x20 || (0x80..0xA0).contains(&c2) || (c1 & 0x80) != (c2 & 0x80) { invalid!(); }
-                if dimension == 2 {
-                    code = (c1 << 8) | c2;
-                } else {
-                    let c3 = more!();
-                    if c3 < 0x20 || (0x80..0xA0).contains(&c3) || (c1 & 0x80) != (c3 & 0x80) { invalid!(); }
-                    // GNU repeats C2 where C3 belongs.
-                    code = (c1 << 16) | (c2 << 8) | c2;
+                Err(Invalid) => {
+                    decoder.src.at = base + 1;
+                    decoder.out.push(tokens[base]);
+                    decoder.iso.invocation[0] = 0;
+                    decoder.iso.designation[0] = decoder.ascii;
                 }
-            }
-            let i = self.vm.charsets.ids[id];
-            match self.charset_decode(i, (code & 0x7F7F7F) as u32)? {
-                Some(c) => out.push(CodingToken::decoded(c)),
-                None => out.extend(tokens[base..src.at].iter().copied()),
+                Err(Incomplete) => {
+                    decoder.src.at = base;
+                    break;
+                }
+                Err(Composition) => return Err(composition_refusal("ISO-2022")),
             }
         }
-        if last_id != ascii { runs.push((last_offset, out.len(), last_id as usize)); }
-        // decode_coding: an unfinished sequence's bytes as raw bytes.
-        out.extend(tokens[src.at..].iter().copied());
-        Ok((out, runs))
+        let runs = decoder.runs.finish(decoder.out.len());
+        decoder.out.extend_from_slice(&tokens[decoder.src.at..]);
+        Ok((decoder.out, runs))
+    }
+
+    /// Resolve a byte against the invoked charset, then validate its continuation.
+    fn iso_code(&self, decoder: &mut IsoDecoder<'_>, first: i32) -> Sequence<Option<(usize, u32)>> {
+        if first < 0 {
+            return Err(Invalid);
+        }
+        if decoder.pass_through(first)? {
+            return Ok(None);
+        }
+        let iso = &mut decoder.iso;
+        let (id0, id1) = (iso.invoked(0), iso.invoked(1));
+        let (charset, c) = match first {
+            0x20 | 0x7F if id0 < 0 || !self.charset_chars96(id0 as usize) => (decoder.ascii, first),
+            0x20..=0x7F => (if id0 < 0 { decoder.ascii } else { id0 }, first),
+            0xA0..=0xFF => {
+                if id1 < 0 {
+                    return Err(Invalid);
+                }
+                if matches!(first, 0xA0 | 0xFF)
+                    && (!self.charset_chars96(id1 as usize) || iso.flags & SEVEN_BITS != 0)
+                {
+                    return Err(Invalid);
+                }
+                (id1, first)
+            }
+            0x0E | 0x0F => {
+                let reg = usize::from(first == 0x0E);
+                iso.lock_shift(reg)?;
+                return Ok(None);
+            }
+            0x00..=0x1F if !matches!(first, 0x19 | ESC) => (decoder.ascii, first),
+            0x80..=0x9F if !matches!(first, 0x8E | 0x8F | 0x9B) => return Err(Invalid),
+            _ => {
+                let Some(shifted) = decoder.escape(first, &self.vm.charsets)? else {
+                    return Ok(None);
+                };
+                shifted
+            }
+        };
+        let id = charset as usize;
+        // ISO runs start even if a later byte is invalid or missing.
+        if charset != decoder.ascii {
+            decoder.runs.record(decoder.out.len(), id);
+        }
+        let code = decoder.src.read_iso_payload(c, self.charset_record_of(id).dimension)?;
+        Ok(Some((id, code)))
     }
 
     /// coding.c encode_coding_iso_2022 over TOKENS whose line ends
@@ -474,7 +612,7 @@ impl Leaf<'_> {
         Ok(())
     }
 
-    /// coding.c decode_coding_emacs_mule over EOL-decoded TOKENS.
+    /// coding.c `decode_coding_emacs_mule` over EOL-decoded TOKENS.
     pub(super) fn coding_decode_emacs_mule(&mut self, tokens: &[CodingToken]) -> std::result::Result<Decoded, Fault> {
         let ascii = self.named_charset_id("ascii")?;
         let eight_bit = self.named_charset_id("eight-bit")?;
@@ -485,84 +623,37 @@ impl Leaf<'_> {
         }
         let mut src = Source { tokens, at: 0 };
         let mut out = Vec::with_capacity(tokens.len());
-        let (mut runs, mut last_id, mut last_offset) = (Vec::new(), ascii, 0);
-        'main: loop {
+        let mut runs = Runs::default();
+        loop {
             let base = src.at;
-            let Some(c) = src.next() else { break };
-            if c < 0 {
-                out.push(CodingToken::Character((-c) as u32));
+            let Some(first) = src.next() else { break };
+            if first < 0 {
+                out.push(tokens[base]);
                 continue;
             }
-            if c == 0x80 {
-                // DECODE_EMACS_MULE_COMPOSITION_START: a valid header starts
-                // a composition; otherwise 0x80 is invalid code.
-                match src.next() {
-                    None => { src.at = base; break }
-                    Some(h) if (0xF2..=0xF5).contains(&h) || (0xA0..0xC0).contains(&h) || h == 0xFF => {
-                        return Err(composition_refusal("emacs-mule"));
-                    }
-                    Some(_) => { src.at = base + 1; out.push(CodingToken::Byte(0x80)); continue }
+            let decoded = match src.mule_code(first, ascii, eight_bit, &bytes, &charsets) {
+                Ok((id, code)) => self.charset_decode(self.vm.charsets.ids[id], code)?.map(|ch| (id, ch)),
+                Err(Invalid) => None,
+                Err(Incomplete) => {
+                    src.at = base;
+                    break;
                 }
-            }
-            // emacs_mule_char: -1 invalid code, None the source ran out.
-            let decoded: Option<std::result::Result<(usize, u32), ()>> = if c < 0x80 {
-                Some(Ok((ascii, c as u32)))
+                Err(Composition) => return Err(composition_refusal("emacs-mule")),
+            };
+            let Some((id, ch)) = decoded else {
+                src.at = base + 1;
+                out.push(CodingToken::Byte(first as u8));
+                continue;
+            };
+            if id == ascii {
+                runs.end(out.len());
             } else {
-                let mut char_of = || -> Option<std::result::Result<(usize, u32), ()>> {
-                    if c >= 0xA0 { return Some(Err(())) }
-                    let (id, code) = match bytes[c as usize] {
-                        2 => {
-                            let Some(id) = charsets[c as usize] else { return Some(Err(())) };
-                            let b = src.next()?;
-                            if b < 0xA0 { return Some(Err(())) }
-                            (id, (b & 0x7F) as u32)
-                        }
-                        3 if c == 0x9A || c == 0x9B => {
-                            let b = src.next()?;
-                            let Some(id) = (b >= 0xA0).then(|| charsets[b as usize]).flatten() else { return Some(Err(())) };
-                            let b = src.next()?;
-                            if b < 0xA0 { return Some(Err(())) }
-                            (id, (b & 0x7F) as u32)
-                        }
-                        3 => {
-                            let Some(id) = charsets[c as usize] else { return Some(Err(())) };
-                            let b1 = src.next()?;
-                            if b1 < 0xA0 { return Some(Err(())) }
-                            let b2 = src.next()?;
-                            if b2 < 0xA0 { return Some(Err(())) }
-                            (id, (((b1 & 0x7F) << 8) | (b2 & 0x7F)) as u32)
-                        }
-                        4 => {
-                            let b = src.next()?;
-                            let Some(id) = (b >= 0).then(|| charsets[b as usize]).flatten() else { return Some(Err(())) };
-                            let b1 = src.next()?;
-                            if b1 < 0xA0 { return Some(Err(())) }
-                            let b2 = src.next()?;
-                            if b2 < 0xA0 { return Some(Err(())) }
-                            (id, (((b1 & 0x7F) << 8) | (b2 & 0x7F)) as u32)
-                        }
-                        _ => (if c < 0x80 { ascii } else { eight_bit }, c as u32),
-                    };
-                    Some(Ok((id, code)))
-                };
-                char_of()
-            };
-            let (id, ch) = match decoded {
-                None => { src.at = base; break 'main }
-                Some(Ok((id, code))) => match self.charset_decode(self.vm.charsets.ids[id], code)? {
-                    Some(ch) => (id, ch),
-                    None => { src.at = base + 1; out.push(CodingToken::Byte(c as u8)); continue }
-                },
-                Some(Err(())) => { src.at = base + 1; out.push(CodingToken::Byte(c as u8)); continue }
-            };
-            if last_id != id {
-                if last_id != ascii { runs.push((last_offset, out.len(), last_id)); }
-                (last_id, last_offset) = (id, out.len());
+                runs.record(out.len(), id);
             }
             out.push(CodingToken::decoded(ch));
         }
-        if last_id != ascii { runs.push((last_offset, out.len(), last_id)); }
-        out.extend(tokens[src.at..].iter().copied());
+        let runs = runs.finish(out.len());
+        out.extend_from_slice(&tokens[src.at..]);
         Ok((out, runs))
     }
 

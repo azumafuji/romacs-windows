@@ -2,29 +2,31 @@
 use super::{CharsetRun, CodingToken, Decoded, Kind, Leaf, R, Value, coding_safe, num};
 use crate::prim::leaf::coding_mule::FULL_SUPPORT;
 
-/// `ADD_CHARSET_DATA` records each non-ASCII charset up to the start of
-/// the next one. ASCII and undecodable bytes do not end a run.
+/// `ADD_CHARSET_DATA` records a non-ASCII charset until the next one.
+/// Undecodable bytes stay in the run. Only Emacs Mule ends it on ASCII.
 #[derive(Default)]
-struct Runs {
+pub(in crate::prim::leaf) struct Runs {
     complete: Vec<CharsetRun>,
     current: Option<(usize, usize)>,
 }
 
 impl Runs {
-    fn record(&mut self, at: usize, id: usize) {
-        if let Some((start, previous)) = self.current {
-            if previous == id {
-                return;
-            }
-            self.complete.push((start, at, previous));
+    pub(in crate::prim::leaf) fn record(&mut self, at: usize, id: usize) {
+        if self.current.is_some_and(|(_, previous)| previous == id) {
+            return;
         }
+        self.end(at);
         self.current = Some((at, id));
     }
 
-    fn finish(mut self, end: usize) -> Vec<CharsetRun> {
-        if let Some((start, id)) = self.current {
+    pub(in crate::prim::leaf) fn end(&mut self, end: usize) {
+        if let Some((start, id)) = self.current.take() {
             self.complete.push((start, end, id));
         }
+    }
+
+    pub(in crate::prim::leaf) fn finish(mut self, end: usize) -> Vec<CharsetRun> {
+        self.end(end);
         self.complete
     }
 }
