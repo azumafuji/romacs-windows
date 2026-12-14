@@ -265,6 +265,11 @@ legacy! {
 }
 
 impl Primitive {
+    pub(crate) fn accepts(self, argc: usize) -> bool {
+        let (min, max) = self.arity();
+        argc >= min && max.is_none_or(|limit| argc <= limit)
+    }
+
     /// Tag 6 uses the legacy ordinal directly. Generated primitives start
     /// after the last legacy row (see `prim::descriptor`).
     pub(crate) const fn value(self) -> crate::Value {

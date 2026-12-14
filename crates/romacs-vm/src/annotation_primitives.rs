@@ -32,7 +32,7 @@ impl Vm {
         if (p as usize) < Op::MakeMarker as usize {
             return self.text_annotation_primitive(p, start, n);
         }
-        if !annotation_arity(p, n) { return Err("wrong primitive arity".into()); }
+        if !p.accepts(n) { return Err("wrong primitive arity".into()); }
         let mut fixed = [Value::NIL; 5];
         let variable = if n > 5 {
             Some(self.mutator.stack[start..start + n].to_vec())
@@ -308,25 +308,6 @@ impl Vm {
             self.delete_overlay_object(overlay)?;
         }
         Ok(())
-    }
-}
-
-fn annotation_arity(p: Primitive, n: usize) -> bool {
-    use Primitive as Op;
-    match p {
-        Op::MakeMarker => n == 0,
-        Op::SetMarker => (2..=3).contains(&n),
-        Op::MoveOverlay => (3..=4).contains(&n),
-        Op::CopyMarker => n <= 2,
-        Op::MarkerPosition | Op::MarkerBuffer | Op::MarkerInsertionType | Op::DeleteOverlay | Op::OverlayStart
-        | Op::OverlayEnd | Op::NextOverlayChange => n == 1,
-        Op::OverlaysAt => (1..=2).contains(&n),
-        Op::SetMarkerInsertionType | Op::OverlayGet | Op::OverlaysIn => n == 2,
-        Op::OverlayPut => n == 3,
-        Op::MakeOverlay => (2..=5).contains(&n),
-        Op::RemoveOverlays => n <= 4,
-        Op::InsertBeforeMarkers => true,
-        _ => false,
     }
 }
 

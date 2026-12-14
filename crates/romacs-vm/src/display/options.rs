@@ -43,15 +43,7 @@ impl Vm {
         n: usize,
     ) -> Result<Value> {
         use Primitive as Op;
-        let valid = match p {
-            Op::DisplayDefineFace => n == 2,
-            Op::SelectedFrame => n == 0,
-            Op::WindowVscroll => n <= 2,
-            Op::SetWindowVscroll => (2..=4).contains(&n),
-            Op::DisplayError => n >= 1,
-            _ => n <= 1,
-        };
-        if !valid { return Err("wrong primitive arity".into()); }
+        if !p.accepts(n) { return Err("wrong primitive arity".into()); }
         if p == Op::DisplayError {
             let message = self.format_string(start, n)?;
             return Err(self.source_string(message)?.to_owned());

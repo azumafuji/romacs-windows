@@ -5,22 +5,9 @@ use romacs_core::window_geometry;
 use super::{SELECTED, WindowReq};
 use crate::{Primitive, Result, Value, Vm, data::Object};
 
-fn window_primitive_arity_ok(p: Primitive, n: usize) -> bool {
-    match p {
-        Primitive::SelectedWindow => n == 0,
-        Primitive::SetWindowPoint | Primitive::WindowParameter => n == 2,
-        Primitive::SetWindowStart | Primitive::SetWindowMargins | Primitive::SetWindowNewPixel => (2..=3).contains(&n),
-        Primitive::SetWindowParameter => n == 3,
-        Primitive::SplitWindowInternal => n == 4 || n == 5,
-        Primitive::WindowTotalHeight | Primitive::WindowTotalWidth | Primitive::WindowResizeApply => n <= 2,
-        Primitive::DeleteWindowInternal | Primitive::Windowp | Primitive::WindowLiveP => n == 1,
-        _ => n <= 1,
-    }
-}
-
 impl Vm {
     pub(crate) fn window_primitive(&mut self, p: Primitive, start: usize, n: usize) -> Result<Value> {
-        if !window_primitive_arity_ok(p, n) {
+        if !p.accepts(n) {
             return Err("wrong primitive arity".into());
         }
         let arg = |i: usize| if i < n { self.mutator.stack[start + i] } else { Value::NIL };
