@@ -94,7 +94,7 @@ fn fault_surface_has_typed_gnu_conditions() {
 }
 
 defsubr! { name = "romacs--zero-arity-test", gnu = "data.c:688", effect = Pure,
-fn zero_arity(cx) { Ok(Value::NIL) }}
+fn zero_arity(cx) -> Value { Value::NIL }}
 
 #[test]
 fn zero_argument_declarations_count_only_lisp_parameters() {
@@ -116,12 +116,12 @@ impl Arg for List {
 }
 
 defsubr! { name = "romacs--optional-leaf-test", gnu = "data.c:1", effect = Pure,
-fn optional_leaf(cx, required: Integer; optional first: Value, second: List) {
+fn optional_leaf(cx, required: Integer; optional first: Value, second: List) -> Value {
     let tail = cx.cons(first, second.0);
-    Ok(cx.cons(Value::integer(required.0).unwrap(), tail))
+    cx.cons(Value::expect_fixnum(required.0), tail)
 }}
 defsubr! { name = "romacs--many-leaf-test", gnu = "data.c:1", effect = Pure,
-fn many_leaf(cx; rest args) { Ok(Value::integer(args.len()).unwrap()) }}
+fn many_leaf(cx; rest args) -> Value { Value::expect_fixnum(args.len()) }}
 defsubr! { name = "romacs--optional-call-test", gnu = "data.c:1", effect = Pure,
 fn optional_call(cx, required: Integer; optional extra: Value) -> Step {
     Step::Done(extra)
@@ -131,8 +131,8 @@ fn many_call(cx, required: Integer; rest args) -> Step {
     Step::Done(Value::integer(args.len()).unwrap())
 }}
 defsubr! { name = "romacs--mixed-leaf-test", gnu = "data.c:1", effect = Pure,
-fn mixed_leaf(cx; optional extra: Value; rest args) {
-    Ok(cx.cons(extra, Value::integer(args.len()).unwrap()))
+fn mixed_leaf(cx; optional extra: Value; rest args) -> Value {
+    cx.cons(extra, Value::expect_fixnum(args.len()))
 }}
 defsubr! { name = "romacs--mixed-call-test", gnu = "data.c:1", effect = Pure,
 fn mixed_call(cx; optional extra: Value; rest args) -> Step {
@@ -238,7 +238,7 @@ fn widened_arity_many_and_optional_many_work_for_both_tiers() {
         for count in [0, 1, 32] {
             let args = vec![one; required + count];
             assert!(
-                matches!(arity_result(&mut vm, d, &args), Ok(v) if v.integer_value() == Some(count as i64))
+                matches!(arity_result(&mut vm, d, &args), Ok(v) if v.index_value() == Some(count))
             );
         }
     }
