@@ -1,10 +1,9 @@
 //! GNU casefiddle.c:capitalize. Default case mappings are oracle-exported;
 //! word membership comes from the current buffer's syntax table.
 use super::*;
+use crate::case_tables::{CASES, WORD_RANGES};
 use crate::lstring::{char_string, BYTE8_OFFSET};
 use crate::prim::leaf::CaseMapping;
-
-include!("capitalize-tables.in");
 
 fn mapping(code: u32) -> Option<&'static (u32, u32, &'static [u32], &'static [u32])> {
     CASES.binary_search_by_key(&code, |row| row.0).ok().map(|i| &CASES[i])

@@ -36,6 +36,8 @@ pub(crate) use repr::{
 pub(crate) use repr::TestStats;
 pub(crate) use ir::{Binding, Builder, Function, LazyBody, Name, Op, PendingBody, lambda_arity, optimize};
 mod keymap;
+#[path = "prims/capitalize-tables.in"]
+mod case_tables;
 mod char_table;
 mod graphics;
 mod width_rule;

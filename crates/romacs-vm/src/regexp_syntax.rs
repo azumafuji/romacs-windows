@@ -24,13 +24,6 @@ pub(crate) fn parse_syntax_descriptor(description: &crate::lstring::OwnedStr) ->
     Ok(Some((code, matching.filter(|&c| c != 32 && c != 0))))
 }
 
-// Reuse the maintained GNU-exported word/symbol membership ranges. The
-// accompanying case mappings are unused here; no second Unicode data copy.
-#[allow(dead_code)]
-mod unicode_membership {
-    include!("prims/capitalize-tables.in");
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -364,7 +357,7 @@ impl Vm {
         // override. Word/symbol membership is exact for the exported GNU
         // defaults; nonword Unicode classes are conservatively punctuation.
         // Full Unicode delimiter/whitespace syntax remains a separate port.
-        for &(from, to, membership) in unicode_membership::WORD_RANGES {
+        for &(from, to, membership) in crate::case_tables::WORD_RANGES {
             if to < 128 {
                 continue;
             }
