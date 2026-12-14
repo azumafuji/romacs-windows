@@ -39,3 +39,7 @@ mod test_home;
 static ALLOCATOR: romacs_vm::world::arena::Arena = romacs_vm::world::arena::Arena;
 #[cfg(test)]
 mod test_world;
+
+#[cfg(test)]
+#[path = "../tests/support/evaluator.rs"]
+mod evaluator;
