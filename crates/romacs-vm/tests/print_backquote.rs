@@ -4,6 +4,7 @@
 #[path = "support/gnu_batch.rs"]
 mod gnu_batch;
 use romacs_vm::Vm;
+include!("support/eval_printed.rs");
 
 const PROBE: &str = r#"(let ((p (lambda (form) (prin1-to-string form)))
        (cycle (list '\` 1)))
@@ -28,7 +29,6 @@ const PROBE: &str = r#"(let ((p (lambda (form) (prin1-to-string form)))
 fn backquote_forms_print_as_pinned_gnu() {
     let expected = gnu_batch::outputs(&[format!("(prin1 {PROBE})")]).remove(0);
     let mut vm = Vm::new();
-    let actual = vm.eval_source(&format!("(prin1-to-string {PROBE})")).and_then(romacs_vm::Local::display)
-        .map(|s| serde_json::from_str::<String>(&s).unwrap_or(s));
+    let actual = eval_printed(&mut vm, &format!("(prin1-to-string {PROBE})"));
     assert_eq!(actual, Ok(expected));
 }

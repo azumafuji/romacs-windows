@@ -2,7 +2,7 @@
 //! `byte_op_kernels.el', as a compiled call and through `funcall', over fixnum
 //! limits, bignums, floats, markers and wrong types, with condition data.
 use std::path::{Path, PathBuf};
-include!("support/eval.rs");
+include!("support/eval_printed.rs");
 #[path = "support/gnu_lisp.rs"]
 mod gnu_lisp;
 use gnu_lisp::gnu_lisp;
@@ -29,8 +29,7 @@ fn romacs() -> String {
         let mut vm = gnu_lisp(&[]);
         vm.eval_source("(defalias 'bok-compile #'identity)").unwrap();
         vm.load_file(&cases()).unwrap();
-        let text = eval_display(&mut vm, "(bok-run)").unwrap();
-        serde_json::from_str::<String>(&text).unwrap_or(text)
+        eval_printed(&mut vm, "(bok-run)").unwrap()
     }).unwrap().join().unwrap()
 }
 

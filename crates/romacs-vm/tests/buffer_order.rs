@@ -10,14 +10,15 @@ mod gnu_batch;
 use gnu_lisp::gnu_lisp;
 use romacs_vm::world::store::World;
 use std::path::Path;
+include!("support/eval_printed.rs");
 
 /// The names of the `bo-` buffers in `buffer-list`'s order: only those, as
 /// each engine may make buffers of its own as it runs.
 const NAMES: &str = r#"(lambda () (delq nil (mapcar (lambda (b) (let ((n (buffer-name b))) (and n (string-match "\\`bo-" n) n))) (buffer-list))))"#;
 
 fn printed(mut vm: romacs_vm::Vm, source: &str) -> String {
-    vm.eval_source(&format!("(prin1-to-string {source})")).and_then(romacs_vm::Local::display)
-        .map_or_else(|e| format!("error: {e}"), |s| serde_json::from_str::<String>(&s).unwrap_or(s))
+    eval_printed(&mut vm, &format!("(prin1-to-string {source})"))
+        .unwrap_or_else(|error| format!("error: {error}"))
 }
 fn in_thread(f: impl FnOnce() -> String + Send + 'static) -> String {
     std::thread::Builder::new().stack_size(256 << 20).spawn(f).unwrap().join().unwrap()

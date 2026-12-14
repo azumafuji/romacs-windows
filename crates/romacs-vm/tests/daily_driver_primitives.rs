@@ -17,6 +17,7 @@ mod gnu_lisp;
 #[path = "support/gnu_batch.rs"]
 mod gnu_batch;
 use gnu_lisp::gnu_lisp;
+include!("support/eval_printed.rs");
 
 const CASES: &[&str] = &[
     // other-window-for-scrolling: the next window, and the commands on it.
@@ -134,8 +135,8 @@ fn romacs(cases: &[String]) -> Vec<String> {
     let cases = cases.to_vec();
     std::thread::Builder::new().stack_size(256 << 20).spawn(move || {
         let mut vm = gnu_lisp(&[]);
-        cases.iter().map(|c| vm.eval_source(&format!("(prin1-to-string {c})")).and_then(romacs_vm::Local::display)
-            .map_or_else(|e| format!("error: {e}"), |s| serde_json::from_str::<String>(&s).unwrap_or(s))).collect()
+        cases.iter().map(|c| eval_printed(&mut vm, &format!("(prin1-to-string {c})"))
+            .unwrap_or_else(|error| format!("error: {error}"))).collect()
     }).unwrap().join().unwrap()
 }
 

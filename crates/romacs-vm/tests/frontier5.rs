@@ -8,7 +8,7 @@
 //! `#<subr>`) are asserted through `text-properties-at`/`car` instead of the
 //! printer.
 use romacs_vm::Vm;
-include!("support/eval.rs");
+include!("support/eval_printed.rs");
 
 /// SOURCE evaluated in a fresh VM collecting at every safepoint, printed as
 /// `(ok VALUE)` / `(sig CONDITION)`.
@@ -16,8 +16,7 @@ fn gnu(source: &str) -> String {
     let mut vm = Vm::new();
     vm.set_collection_floor(1);
     let wrapped = format!("(prin1-to-string (condition-case e (list 'ok {source}) (error (list 'sig e))))");
-    let printed = eval_display(&mut vm, &wrapped).unwrap_or_else(|e| format!("VM-ERROR {e}"));
-    serde_json::from_str::<String>(&printed).unwrap_or(printed)
+    eval_printed(&mut vm, &wrapped).unwrap_or_else(|e| format!("VM-ERROR {e}"))
 }
 
 fn check(rows: &[(&str, &str)]) {

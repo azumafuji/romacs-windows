@@ -1,5 +1,5 @@
 use romacs_vm::Vm;
-include!("support/eval.rs");
+include!("support/eval_printed.rs");
 
 fn collecting_vm() -> Vm {
     let mut vm = Vm::new();
@@ -10,8 +10,7 @@ fn collecting_vm() -> Vm {
 
 fn show(vm: &mut Vm, source: &str) -> String {
     let wrapped = format!("(prin1-to-string (condition-case e (list 'ok {source}) (error (list 'sig e))))");
-    let printed = eval_display(vm, &wrapped).unwrap_or_else(|e| format!("VM-ERROR {e}"));
-    serde_json::from_str::<String>(&printed).unwrap_or(printed)
+    eval_printed(vm, &wrapped).unwrap_or_else(|e| format!("VM-ERROR {e}"))
 }
 
 fn churn(live: usize) -> String {
@@ -51,8 +50,7 @@ fn walk(sequence: &str, elements: u64, callback: &str, check: &str, expected: &s
     vm.eval_source(&format!("(progn (setq mf-out (condition-case e {map} (error (list 'sig e)))) \
                              (setq mf-shown (prin1-to-string (condition-case e (list 'ok {check}) (error (list 'sig e))))) nil)")).unwrap();
     let during = vm.heap_stats().collections - before;
-    let shown = eval_display(&mut vm, "mf-shown").unwrap_or_else(|e| format!("VM-ERROR {e}"));
-    let shown = serde_json::from_str::<String>(&shown).unwrap_or(shown);
+    let shown = eval_printed(&mut vm, "mf-shown").unwrap_or_else(|e| format!("VM-ERROR {e}"));
     assert_eq!(shown, expected, "{map}: identity and contents after moving collections inside the walk");
     assert!(during >= elements, "{map}: each callback must collect; saw {during}");
     assert_eq!(show(&mut vm, "mf-ballast"), "(ok nil)", "{map}: every callback dropped one ballast chunk");

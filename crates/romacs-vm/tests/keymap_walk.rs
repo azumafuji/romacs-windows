@@ -9,14 +9,12 @@
 #[path = "support/gnu_lisp.rs"]
 mod gnu_lisp;
 use gnu_lisp::gnu_lisp;
+include!("support/eval_signal.rs");
 
 /// FORM's value as `prin1` prints it, in GNU batch's VM.
 fn printed(form: &str) -> String {
     let mut vm = gnu_lisp(&[]);
-    let printed = match vm.eval_source(&format!("(prin1-to-string {form})")) {
-        Ok(value) => value.display().unwrap(),
-        Err(e) => format!("VM-ERROR {e}"),
-    };
+    let printed = eval_signal(&mut vm, &format!("(prin1-to-string {form})"), "VM-ERROR");
     serde_json::from_str(&printed).unwrap_or(printed)
 }
 

@@ -3,16 +3,14 @@
 //! list is evaluated as GNU compiles it. The advice is in place before
 //! bytecomp.el loads, so its own load-time calls see it. cc-defs.el's
 //! `(if (byte-code-function-p f) f (byte-compile f))` is the consumer.
-use romacs_vm::{Local, Vm};
+use romacs_vm::Vm;
+include!("support/eval_printed.rs");
 #[path = "support/gnu_ert_vm.rs"]
 mod gnu_ert_vm;
 
 fn query(vm: &mut Vm, form: &str) -> String {
     let source = format!("(condition-case e (prin1-to-string {form}) (error (format \"signal %S\" e)))");
-    match vm.eval_source(&source).and_then(Local::display) {
-        Ok(text) => serde_json::from_str::<String>(&text).unwrap_or(text),
-        Err(error) => format!("VM error: {error}"),
-    }
+    eval_printed(vm, &source).unwrap_or_else(|error| format!("VM error: {error}"))
 }
 
 #[test]
