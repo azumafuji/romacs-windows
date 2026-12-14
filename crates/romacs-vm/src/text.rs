@@ -495,7 +495,7 @@ pub(crate) fn check_held(bytes: &[u8], at: usize) -> Result<()> {
 
 /// Convert GNU-internal bytes into a same-length valid UTF-8 placeholder
 /// string plus the sorted byte offsets of every non-Unicode character.
-fn internal_to_placeholders(bytes: &[u8]) -> (String, Vec<u32>) {
+fn internal_to_placeholders(bytes: &[u8]) -> (String, Vec<usize>) {
     if let Ok(s) = std::str::from_utf8(bytes) {
         return (s.to_owned(), Vec::new());
     }
@@ -509,7 +509,7 @@ fn internal_to_placeholders(bytes: &[u8]) -> (String, Vec<u32>) {
         if char::from_u32(code).is_some() {
             out.extend_from_slice(&rest[..width]);
         } else {
-            raw.push(out.len() as u32);
+            raw.push(out.len());
             out.push(placeholder_lead(rest[0]));
             out.extend_from_slice(&rest[1..width]);
         }
@@ -1139,7 +1139,7 @@ impl Text {
         Ok((text, grown))
     }
     /// The byte offsets of raw-byte characters, which `binary` shrinks by one byte each.
-    pub(crate) fn raw_byte_offsets(&self) -> Vec<u32> {
+    pub(crate) fn raw_byte_offsets(&self) -> Vec<usize> {
         if !self.store.text().has_raw() {
             return Vec::new();
         }
@@ -1153,7 +1153,7 @@ impl Text {
                         let mut gnu = base;
                         for &byte in b {
                             if byte >= 0x80 {
-                                out.push(gnu as u32);
+                                out.push(gnu);
                                 gnu += 2;
                             } else {
                                 gnu += 1;
@@ -1164,7 +1164,7 @@ impl Text {
                         let mut off = 0;
                         while off < b.len() {
                             if matches!(b[off], 0xc0 | 0xc1) && off + 1 < b.len() {
-                                out.push((base + off) as u32);
+                                out.push(base + off);
                                 off += 2;
                             } else {
                                 off += 1;
@@ -1519,7 +1519,7 @@ impl TextBody {
     }
     /// R of the text as valid UTF-8 with same-width placeholders, plus the
     /// sorted offsets (from R's start) of every non-Unicode character.
-    pub(crate) fn shown_slice(&self, r: Range<ByteOffset>) -> Result<(Cow<'_, str>, Vec<u32>)> {
+    pub(crate) fn shown_slice(&self, r: Range<ByteOffset>) -> Result<(Cow<'_, str>, Vec<usize>)> {
         self.validate_range(&r)?;
         if let Some(s) = self.store.text().contiguous(r.start.0..r.end.0).map_err(|_| "index out of range")? {
             return Ok((s, Vec::new()));

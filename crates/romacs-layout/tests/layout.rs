@@ -574,7 +574,7 @@ fn an_escape_rises_as_its_face_whatever_else_the_window_shows() {
     use romacs_layout_input::{BoxLine, Decor};
     let mut snapshot = scene();
     snapshot.faces[0].decor = Decor { boxed: Some(BoxLine { vertical: 1, horizontal: 2, color: None, style: 1 }), ..Default::default() };
-    let escape_heights = |text: &str, raw: u32| {
+    let escape_heights = |text: &str, raw: usize| {
         let mut s = snapshot.clone();
         s.text = TextSlice { raw: vec![raw], ..support::slice(text) };
         romacs_layout::layout(&s, 1).unwrap().glyph_list().iter().filter_map(|g| match g {

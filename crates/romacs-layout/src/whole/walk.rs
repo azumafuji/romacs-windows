@@ -177,7 +177,7 @@ impl<'a> Walk<'a> {
         let snapshot = self.chrome.snapshot;
         if self.pen.drawing {
             if self.chrome.area.height > 0.0
-                && let Ok(i) = snapshot.text.extends.binary_search_by_key(&byte, |e| e.byte as usize) {
+                && let Ok(i) = snapshot.text.extends.binary_search_by_key(&byte, |e| e.byte) {
                 self.extend(frame, snapshot.text.extends[i].face.0);
             }
             self.finish_row(frame, byte + 1, Break::Newline);
@@ -203,7 +203,7 @@ impl<'a> Walk<'a> {
             place.truncated_right |= self.pen.cut.is_some();
         }
         if self.end.end == len {
-            if self.pen.y < self.chrome.area.height && let Some(extend) = snapshot.text.extends.last().filter(|e| e.byte as usize == len) {
+            if self.pen.y < self.chrome.area.height && let Some(extend) = snapshot.text.extends.last().filter(|e| e.byte == len) {
                 self.extend(frame, extend.face.0);
             }
             // The final row holds the text's end position too.

@@ -398,12 +398,12 @@ impl<'a> Lines<'a> {
         let text = &snapshot.text;
         Lines { snapshot, at: from, done: false,
             run: text.face_runs.partition_point(|run| run.bytes.end <= from),
-            raw: text.raw.partition_point(|&byte| (byte as usize) < from),
+            raw: text.raw.partition_point(|&byte| byte < from),
             stretch: snapshot.stretches.partition_point(|s| s.byte < from),
             image: snapshot.images.partition_point(|i| i.byte < from),
-            flip: snapshot.wrap_flips.partition_point(|&byte| (byte as usize) < from),
+            flip: snapshot.wrap_flips.partition_point(|&byte| byte < from),
             label: snapshot.line_numbers.as_ref().map_or(0, |numbers| numbers.labels.partition_point(|label| label.0 <= from)),
-            extend: text.extends.partition_point(|e| (e.byte as usize) < from) }
+            extend: text.extends.partition_point(|e| e.byte < from) }
     }
 
     /// Read the next line into VIEW, its faces realised through TABLE;
@@ -430,16 +430,16 @@ impl<'a> Lines<'a> {
             self.run += 1;
         }
         let relative = |byte: usize| byte - start;
-        while let Some(&byte) = text.raw.get(self.raw).filter(|&&byte| (byte as usize) < end) { view.raw.push(relative(byte as usize)); self.raw += 1; }
+        while let Some(&byte) = text.raw.get(self.raw).filter(|&&byte| byte < end) { view.raw.push(relative(byte)); self.raw += 1; }
         while let Some(stretch) = snapshot.stretches.get(self.stretch).filter(|s| s.byte < end) { view.stretches.push(Stretch { byte: relative(stretch.byte), ..*stretch }); self.stretch += 1; }
         while let Some(image) = snapshot.images.get(self.image).filter(|i| i.byte < end) { view.images.push(InlineImage { byte: image.byte - start, ..*image }); self.image += 1; }
-        while let Some(&byte) = snapshot.wrap_flips.get(self.flip).filter(|&&byte| (byte as usize) < end) { view.flips.push(relative(byte as usize)); self.flip += 1; }
+        while let Some(&byte) = snapshot.wrap_flips.get(self.flip).filter(|&&byte| byte < end) { view.flips.push(relative(byte)); self.flip += 1; }
         // xdisp.c extend_face_to_end_of_line: the newline's entry; the row
         // ending at point-max takes the last one, when it is there.
-        while text.extends.get(self.extend).is_some_and(|e| (e.byte as usize) < end) { self.extend += 1; }
+        while text.extends.get(self.extend).is_some_and(|e| e.byte < end) { self.extend += 1; }
         let extend = match newline {
-            Some(at) => text.extends.get(self.extend).filter(|e| e.byte as usize == at),
-            None => text.extends.last().filter(|e| e.byte as usize == bytes.len()),
+            Some(at) => text.extends.get(self.extend).filter(|e| e.byte == at),
+            None => text.extends.last().filter(|e| e.byte == bytes.len()),
         };
         view.extend = match extend {
             Some(extend) => Some(view.slot(extend.face.0, table, faces, fonts)?),
@@ -447,10 +447,10 @@ impl<'a> Lines<'a> {
         };
         // Past the newline, the lists' entries on it belong to no line.
         if let Some(at) = newline {
-            while text.raw.get(self.raw).is_some_and(|&byte| byte as usize <= at) { self.raw += 1; }
+            while text.raw.get(self.raw).is_some_and(|&byte| byte <= at) { self.raw += 1; }
             while snapshot.stretches.get(self.stretch).is_some_and(|s| s.byte <= at) { self.stretch += 1; }
             while snapshot.images.get(self.image).is_some_and(|i| i.byte <= at) { self.image += 1; }
-            while snapshot.wrap_flips.get(self.flip).is_some_and(|&byte| byte as usize <= at) { self.flip += 1; }
+            while snapshot.wrap_flips.get(self.flip).is_some_and(|&byte| byte <= at) { self.flip += 1; }
             self.at = at + 1;
         } else {
             self.done = true;
