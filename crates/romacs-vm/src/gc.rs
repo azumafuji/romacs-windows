@@ -965,23 +965,7 @@ impl Vm {
         if self.gc.stress.verify && n > 1 {
             marked = self.verify_mark(marked, n, roots, &in_obarray);
         }
-        // Before the reference walk, which follows the lists this leaves.
-        self.apply_undo_edits(std::mem::take(&mut marked.state.undo.edits));
-        if self.gc.stress.verify {
-            self.check_reachable(roots, &marked.code_marks, &marked.state.region_marks, &marked.state.obarray_symbols_live.reached);
-        }
-        let Marked { marking, own, doomed, code_marks, payload, state } = marked;
-        let MarkState { mut native_nodes, nodes_since: _, whole: _, weak_tables, weak_kept: _, live_obarrays, obarray_symbols_live, region_marks, untraced_lists, undo_owners: _, undo: _, undo_strong: _, #[cfg(test)] weak_visits: _, #[cfg(test)] holders_read: _, #[cfg(test)] last_mark } = state;
-        #[cfg(test)]
-        { self.gc.stress.last_mark = last_mark; }
-        lap.lap(&mut self.gc.times, Phase::Mark);
-        self.gc.marked_payload = payload;
-        self.settle_cell_pairs();
-        self.gc.times.entries = [self.conses.len(), self.closures.len(), self.cells.len(), self.objects.len()];
-        self.aftermath.doom(&doomed);
-        self.gc.stats.allocations += before.saturating_sub(self.gc.retained) as u64;
-        let pads = self.gc.stress.take_pads();
-        self.drop_weak(&weak_tables, untraced_lists, &obarray_symbols_live, &region_marks);
+        let pads = self.commit_full_mark(roots, &mut marked, before, &mut lap);
         // Both taken here, by the collection they were planted for.
         #[cfg(test)]
         let (before_scan, before_sweep) = (std::mem::take(&mut self.gc.stress.faults.allocate_before_scan), std::mem::take(&mut self.gc.stress.faults.allocate_before_sweep));
@@ -990,7 +974,64 @@ impl Vm {
             let _ = self.alloc_cons(Value::NIL, Value::NIL);
         }
         lap.lap(&mut self.gc.times, Phase::Weak);
-        self.retire_code(&code_marks);
+        self.retire_unmarked(&marked, &mut lap);
+        let compacting = self.gc.stress.compacts(std::mem::take(&mut self.allocation.compact));
+        lap.lap(&mut self.gc.times, Phase::Census);
+        if !compacting {
+            self.reclaim_obarray_symbols(&own_symbols, &marked.state.obarray_symbols_live.reached);
+            lap.lap(&mut self.gc.times, Phase::Obarray);
+            #[cfg(test)]
+            if before_sweep {
+                let _ = self.alloc_cons(Value::NIL, Value::NIL);
+            }
+            self.sweep_in_place(&marked.marking, marked.own, &self.whole_tables());
+            self.store_pool.reclaim_dead();
+            lap.lap(&mut self.gc.times, Phase::Sweep);
+            self.finish_full_collection(before, &mut lap);
+            return true;
+        }
+        // The dead with side effects end before their entries move: markers
+        // leave their buffers (a sweep in place finds them itself).
+        let dead = marked.marking.dead_objects(self);
+        self.unanchor(&dead);
+        // Compaction: every live entry moves down, every reference is
+        // rewritten, and no entry is left free. Past here a panic leaves the
+        // references half rewritten, which nothing can undo.
+        // Stress fillers go only where live objects would move past them,
+        // and the image's entries never move (`Table::compaction_map`).
+        let (fill, maps) = self.compaction_maps(pads);
+        self.compact_heap(roots, &own_symbols, &mut marked.state, &fill, &maps);
+        lap.lap(&mut self.gc.times, Phase::Rewrite);
+        self.finish_full_collection(before, &mut lap);
+        true
+    }
+
+    /// Apply a mark once no key can interrupt it. Queue finalizers before
+    /// dropping weak references and save the stress padding for compaction.
+    fn commit_full_mark(&mut self, roots: &[Value], marked: &mut Marked, before: usize, lap: &mut Lap) -> usize {
+        let state = &mut marked.state;
+        // Before the reference walk, which follows the lists this leaves.
+        self.apply_undo_edits(std::mem::take(&mut state.undo.edits));
+        if self.gc.stress.verify {
+            self.check_reachable(roots, &marked.code_marks, &state.region_marks, &state.obarray_symbols_live.reached);
+        }
+        #[cfg(test)]
+        { self.gc.stress.last_mark = state.last_mark; }
+        lap.lap(&mut self.gc.times, Phase::Mark);
+        self.gc.marked_payload = marked.payload;
+        self.settle_cell_pairs();
+        self.gc.times.entries = [self.conses.len(), self.closures.len(), self.cells.len(), self.objects.len()];
+        self.aftermath.doom(&marked.doomed);
+        self.gc.stats.allocations += before.saturating_sub(self.gc.retained) as u64;
+        let pads = self.gc.stress.take_pads();
+        let untraced_lists = std::mem::take(&mut state.untraced_lists);
+        self.drop_weak(&state.weak_tables, untraced_lists, &state.obarray_symbols_live, &state.region_marks);
+        pads
+    }
+
+    fn retire_unmarked(&mut self, marked: &Marked, lap: &mut Lap) {
+        let Marked { code_marks, state, .. } = marked;
+        self.retire_code(code_marks);
         lap.lap(&mut self.gc.times, Phase::Retire);
         // The code this collection traced, for the next one's pacing.
         self.gc.code = code_marks.iter().zip(&self.functions).filter(|&(&live, _)| live).map(|(_, f)| f.code.len()).sum::<usize>()
@@ -1002,40 +1043,24 @@ impl Vm {
         }
         // Unmarked regions go now: no surviving value names one, and no weak
         // entry into one is left (swept above), so their ids can be reused.
-        self.sweep_regions(&region_marks);
-        for &i in &live_obarrays {
+        self.sweep_regions(&state.region_marks);
+        for &i in &state.live_obarrays {
             if let data::Object::Obarray(t) = &mut self.objects.collector_entries_mut()[i] {
-                t.reclaim_removed(&obarray_symbols_live.reached);
+                t.reclaim_removed(&state.obarray_symbols_live.reached);
             }
         }
-        let compacting = self.gc.stress.compacts(std::mem::take(&mut self.allocation.compact));
-        lap.lap(&mut self.gc.times, Phase::Census);
-        if !compacting {
-            self.reclaim_obarray_symbols(&own_symbols, &obarray_symbols_live.reached);
-            lap.lap(&mut self.gc.times, Phase::Obarray);
-            #[cfg(test)]
-            if before_sweep {
-                let _ = self.alloc_cons(Value::NIL, Value::NIL);
-            }
-            self.sweep_in_place(&marking, own, &self.whole_tables()); self.store_pool.reclaim_dead();
-            lap.lap(&mut self.gc.times, Phase::Sweep);
-            self.shrink_tables();
-            lap.lap(&mut self.gc.times, Phase::Shrink);
-            self.settle_collection(before);
-            lap.lap(&mut self.gc.times, Phase::Settle);
-            if self.gc.stress.verify { self.check_settled(); }
-            return true;
-        }
-        // The dead with side effects end before their entries move: markers
-        // leave their buffers (a sweep in place finds them itself).
-        let dead = marking.dead_objects(self);
-        self.unanchor(&dead);
-        // Compaction: every live entry moves down, every reference is
-        // rewritten, and no entry is left free. Past here a panic leaves the
-        // references half rewritten, which nothing can undo.
-        // Stress fillers go only where live objects would move past them,
-        // and the image's entries never move (`Table::compaction_map`).
-        let (fill, maps) = self.compaction_maps(pads);
+    }
+
+    fn finish_full_collection(&mut self, before: usize, lap: &mut Lap) {
+        self.shrink_tables();
+        lap.lap(&mut self.gc.times, Phase::Shrink);
+        self.settle_collection(before);
+        lap.lap(&mut self.gc.times, Phase::Settle);
+        if self.gc.stress.verify { self.check_settled(); }
+    }
+
+    fn compact_heap(&mut self, roots: &mut [Value], own_symbols: &[usize], state: &mut MarkState,
+                    fill: &[usize], maps: &[Vec<usize>]) {
         let mut rewrite = |v: &mut Value| {
             let tag = v.tag();
             let arena = match tag {
@@ -1052,6 +1077,21 @@ impl Vm {
             assert_ne!(i, usize::MAX, "rewriting an unmarked root");
             *v = Value::reference(i + offset, tag);
         };
+        self.compact_values(maps, &rewrite);
+        self.rewrite_root_slots(roots, &mut rewrite);
+        self.rewrite_globals(own_symbols, &state.obarray_symbols_live.reached, &mut rewrite);
+        self.compact_objects(&maps[3], &mut state.native_nodes, &mut rewrite);
+        self.rewrite_code(&mut rewrite);
+        // Stress fillers: unreachable, so the next collection drops them.
+        self.conses.collector_prepend(fill[0], || (Value::NIL, Value::NIL));
+        self.closures.collector_prepend(fill[1], || Closure { function: 0, captures: vec![], metadata: vec![], document: Value::NIL });
+        self.cells.collector_prepend(fill[2], || Value::NIL);
+        self.objects.collector_prepend(fill[3], || data::Object::String(Box::new(data::LispString::from_bytes(vec![], true))));
+    }
+
+    /// Move conses, closures and cells, using the old cell marks to
+    /// forward the lexical pair index before the cells move.
+    fn compact_values(&mut self, maps: &[Vec<usize>], rewrite: &impl Fn(&mut Value)) {
         self.conses.collector_compact(&maps[0], |p| {
             rewrite(&mut p.0);
             rewrite(&mut p.1);
@@ -1070,38 +1110,43 @@ impl Vm {
             rewrite(&mut pair);
             Some((cell.payload() as usize, pair))
         });
-        self.cells.collector_compact(&maps[2], |v| rewrite(v));
-        self.rewrite_root_slots(roots, &mut rewrite);
+        self.cells.collector_compact(&maps[2], rewrite);
+    }
+
+    fn rewrite_globals(&mut self, own_symbols: &[usize], live: &HashSet<usize>, rewrite: &mut impl Fn(&mut Value)) {
         if let Some(escape) = &mut self.mutator.propagated_escape {
-            escape.visit_values(&mut |v| rewrite(v));
+            escape.visit_values(rewrite);
         }
         for v in &mut self.mutator.thrown_no_catch {
             rewrite(v);
         }
         for handler in &mut self.mutator.signal_handlers {
-            handler.visit_values(&mut |v| rewrite(v));
+            handler.visit_values(rewrite);
         }
-        self.mutator.backtrace.visit_values(&mut |v| rewrite(v));
-        self.profiler.visit_values(&mut |v| rewrite(v));
-        self.reclaim_obarray_symbols(&own_symbols, &obarray_symbols_live.reached);
+        self.mutator.backtrace.visit_values(rewrite);
+        self.profiler.visit_values(rewrite);
+        self.reclaim_obarray_symbols(own_symbols, live);
         for name in self.slots.collector_names_mut() { rewrite(name); }
         for s in self.slots.collector_iter_mut() {
             rewrite(s.raw_value_mut());
             for v in [&mut s.function, &mut s.plist, &mut s.macro_cell] { rewrite(v); }
         }
-        self.visit_runtime_tables(&mut |v| rewrite(v));
+        self.visit_runtime_tables(rewrite);
         for v in &mut self.standard_case_tables { rewrite(v); }
         rewrite(&mut self.mutator.command_point.1);
-        self.aftermath.rewrite(&rewrite);
-        self.charsets.rewrite(&rewrite);
-        self.rewrite_bindings(&mut |v| rewrite(v));
+        self.aftermath.rewrite(rewrite);
+        self.charsets.rewrite(rewrite);
+        self.rewrite_bindings(rewrite);
         // Keyed by the list's bits, which move with it.
         self.lambda_lists = std::mem::take(&mut self.lambda_lists).into_iter().map(|(list, mut entry)| {
             let mut list = Value(list);
             rewrite(&mut list);
-            entry.visit_values(&mut |v| rewrite(v));
+            entry.visit_values(rewrite);
             (list.0, entry)
         }).collect();
+    }
+
+    fn compact_objects(&mut self, map: &[usize], native_nodes: &mut HashSet<usize>, rewrite: &mut impl Fn(&mut Value)) {
         // Forward each physical native slot once, even when several live
         // cursors retain the same subtree (possibly detached from its table).
         native_nodes.clear();
@@ -1116,70 +1161,65 @@ impl Vm {
                 object.index_if(0)?.checked_sub(1)
             });
         }
-        self.objects.collector_compact(&maps[3], |object| {
-                match object {
-                    data::Object::Vector(values) | data::Object::Record(values) => {
-                        for v in values {
-                            rewrite(v);
-                        }
-                    }
-                    data::Object::Window(w) => w.visit_values(&mut |v| rewrite(v)),
-                    data::Object::Frame(f) => f.visit_values(&mut |v| rewrite(v)),
-                    data::Object::Terminal(t) => t.visit_values(&mut |v| rewrite(v)),
-                    data::Object::WindowConfiguration(c) => c.visit_values(&mut |v| rewrite(v)),
-                    data::Object::Sqlite(_) | data::Object::Backing(_) | data::Object::FileChunks(_) | data::Object::Free => {}
-                    data::Object::Treesit(t) => t.visit_values(&mut |v| rewrite(v)),
-                    data::Object::Finalizer(function) | data::Object::SymbolWithPos(function, _) => rewrite(function),
-                    data::Object::Process(p) => p.visit_values(&mut |v| rewrite(v)),
-                    data::Object::Buffer(t) => t.visit_values(&mut |v| rewrite(v)),
-                    data::Object::ByteBuffer(t) => t.visit_values(&mut |v| rewrite(v)),
-                    data::Object::Marker(m) => m.visit_values(&mut |v| rewrite(v)),
-                    data::Object::Overlay(o) => o.visit_values(&mut |v| rewrite(v)),
-                    data::Object::HashTable(t) => t.forward(&mut |v| rewrite(v)),
-                    data::Object::Obarray(t) => t.visit_values(&mut |v| rewrite(v)),
-                    data::Object::CharTable(t) => t.collector_visit_values(&mut native_nodes, 0, &mut |v| rewrite(v)),
-                    data::Object::SubCharTable(node) => char_table::collector_visit_node(node, &mut native_nodes, 0, &mut |v| rewrite(v)),
-                    data::Object::String(_)
-                    | data::Object::RawString(_)
-                    | data::Object::Float(_)
-                    | data::Object::Bignum(_)
-                    | data::Object::BoolVector(_)
-                    | data::Object::Bytes(..)
-                    | data::Object::SyntaxTable(_) => {}
-                }
-        });
+        self.objects.collector_compact(map, |object| Self::rewrite_object(object, native_nodes, rewrite));
         // With the tables' nodes forwarded above, so a subtree a cursor shares
         // with its table moves once.
-        self.map_cursors.collector_visit_values(&mut native_nodes, 0, &mut |v| rewrite(v));
+        self.map_cursors.collector_visit_values(native_nodes, 0, rewrite);
         // Reclaim dead store handles after dead buffers/strings are dropped above,
         // then forward only live pool values.
-        self.store_pool.reclaim_dead(); self.store_pool.rewrite(&mut rewrite);
+        self.store_pool.reclaim_dead();
+        self.store_pool.rewrite(rewrite);
+    }
+
+    fn rewrite_object(object: &mut data::Object, native_nodes: &mut HashSet<usize>, rewrite: &mut impl FnMut(&mut Value)) {
+        match object {
+            data::Object::Vector(values) | data::Object::Record(values) => {
+                for v in values {
+                    rewrite(v);
+                }
+            }
+            data::Object::Window(w) => w.visit_values(rewrite),
+            data::Object::Frame(f) => f.visit_values(rewrite),
+            data::Object::Terminal(t) => t.visit_values(rewrite),
+            data::Object::WindowConfiguration(c) => c.visit_values(rewrite),
+            data::Object::Sqlite(_) | data::Object::Backing(_) | data::Object::FileChunks(_) | data::Object::Free => {}
+            data::Object::Treesit(t) => t.visit_values(rewrite),
+            data::Object::Finalizer(function) | data::Object::SymbolWithPos(function, _) => rewrite(function),
+            data::Object::Process(p) => p.visit_values(rewrite),
+            data::Object::Buffer(t) => t.visit_values(rewrite),
+            data::Object::ByteBuffer(t) => t.visit_values(rewrite),
+            data::Object::Marker(m) => m.visit_values(rewrite),
+            data::Object::Overlay(o) => o.visit_values(rewrite),
+            data::Object::HashTable(t) => t.forward(rewrite),
+            data::Object::Obarray(t) => t.visit_values(rewrite),
+            data::Object::CharTable(t) => t.collector_visit_values(native_nodes, 0, rewrite),
+            data::Object::SubCharTable(node) => char_table::collector_visit_node(node, native_nodes, 0, rewrite),
+            data::Object::String(_)
+            | data::Object::RawString(_)
+            | data::Object::Float(_)
+            | data::Object::Bignum(_)
+            | data::Object::BoolVector(_)
+            | data::Object::Bytes(..)
+            | data::Object::SyntaxTable(_) => {}
+        }
+    }
+
+    fn rewrite_code(&mut self, rewrite: &mut impl FnMut(&mut Value)) {
         for f in self.functions.collector_iter_mut() {
             // Function Arcs are private to this VM; no executable shares IR.
             let f = Arc::get_mut(f).expect("source IR must be exclusively owned at a wait point");
             // Retired functions dropped their bodies before forwarding, so
             // every body still present was marked through its function.
-            visit_function_values(f, &mut rewrite);
+            visit_function_values(f, rewrite);
         }
         for program in self.programs_mut() {
-            program.visit_values(&mut |v| rewrite(v));
+            program.visit_values(rewrite);
         }
         for engine in self.mutator_rest.suspended.iter_mut().chain(self.owner_turns.all_mut().flat_map(|turn| &mut turn.rest.suspended)) {
-            engine.visit_values(&mut |v| rewrite(v));
+            engine.visit_values(rewrite);
         }
-        // Stress fillers: unreachable, so the next collection drops them.
-        self.conses.collector_prepend(fill[0], || (Value::NIL, Value::NIL));
-        self.closures.collector_prepend(fill[1], || Closure { function: 0, captures: vec![], metadata: vec![], document: Value::NIL });
-        self.cells.collector_prepend(fill[2], || Value::NIL);
-        self.objects.collector_prepend(fill[3], || data::Object::String(Box::new(data::LispString::from_bytes(vec![], true))));
-        lap.lap(&mut self.gc.times, Phase::Rewrite);
-        self.shrink_tables();
-        lap.lap(&mut self.gc.times, Phase::Shrink);
-        self.settle_collection(before);
-        lap.lap(&mut self.gc.times, Phase::Settle);
-        if self.gc.stress.verify { self.check_settled(); }
-        true
     }
+
     /// A lexical pair's cell takes its value, which marking only read.
     fn settle_cell_pairs(&mut self) {
         let pairs: Vec<(usize, Value)> = self.cell_pairs.iter().filter(|&(i, _)| self.cells.marked(i))
@@ -1474,7 +1514,6 @@ impl Vm {
     fn mark_heap(&mut self, roots: &[Value], in_obarray: &[bool], r#for: MarkFor, n: usize, lap: &mut Lap) -> Option<Marked> {
         let until_key = matches!(r#for, MarkFor::Collection { until_key: true });
         let keep_weak = matches!(r#for, MarkFor::Only { keep_weak: true });
-        let keep = |v: &Value| traced(*v, in_obarray);
         let undo_limits = self.undo_view();
         let mut pending = self.mark_roots(roots, in_obarray, matches!(r#for, MarkFor::Minor));
         self.binding_roots(&mut pending);
@@ -1485,11 +1524,7 @@ impl Vm {
         // only what may name what is not of it.
         if minor_changed.is_none() { self.image_roots(&mut pending, &mut code_pending, &mut code_marks); }
         lap.lap(&mut self.gc.times, Phase::Roots);
-        let untraced_lists = self.lambda_lists.keys().copied().collect();
-        let undo_strong = keep_weak || matches!(r#for, MarkFor::Minor);
-        let mut state = MarkState { region_marks: vec![false; self.regions.len()], untraced_lists, nodes_since: self.allocation.since, whole: true, undo_strong, ..MarkState::default() };
-        state.region_marks[0] = true;
-        self.state_roots(minor_changed.is_some(), &mut state, &mut pending);
+        let mut state = self.initial_mark_state(r#for, &mut pending);
         // GNU dooms finalizers once, after the roots and before the weak
         // tables' contents are marked.
         let mut finalizers_doomed = false;
@@ -1511,33 +1546,25 @@ impl Vm {
             marking.publish_roots(&view, std::mem::take(&mut pending), std::mem::take(&mut code_pending));
             // Here while the threads start on the rest: suspended engines'
             // lowered code.
-            this.lowered_roots(minor_changed.as_deref(), &mut |v| if keep(&v) { pending.push(v) });
-            marking.add(&mut own, &mut pending);
+            this.lowered_roots(minor_changed.as_deref(), &mut |v| if traced(v, in_obarray) { pending.push(v) });
+            let mut key_pending = || host.as_mut().is_some_and(|host| host.key_pending());
             loop {
+                marking.add(&mut own, &mut pending);
                 let drained = marking.round(&view, &mut own, KEY_POLL,
-                    &mut |handed, pending| this.mark_serial(handed, in_obarray, pending, &mut state),
-                    &mut || host.as_mut().is_some_and(|host| host.key_pending()));
+                    &mut |handed, pending| this.mark_serial(handed, in_obarray, pending, &mut state), &mut key_pending);
                 if !drained { return false; }
                 // As garbage_collect: undo lists, then finalizers, then weak
                 // tables. A buffer one of those reaches comes back here.
                 if !state.undo_owners.is_empty() {
                     let owners = std::mem::take(&mut state.undo_owners);
-                    if !this.undo_round(owners, &undo_limits, &marking, &mut pending, &mut state.undo,
-                        &mut || host.as_mut().is_some_and(|host| host.key_pending())) { return false; }
-                    marking.add(&mut own, &mut pending);
+                    if !this.undo_round(owners, &undo_limits, &marking, &mut pending, &mut state.undo, &mut key_pending) { return false; }
                     continue;
                 }
                 if !std::mem::replace(&mut finalizers_doomed, true) && this.aftermath.find_unreachable(&this.objects, &mut pending, &mut doomed) {
-                    marking.add(&mut own, &mut pending);
                     continue;
                 }
-                let Some(more) = this.weak_round(&mut state, &mut lists, keep_weak, &mut pending,
-                    &mut || host.as_mut().is_some_and(|host| host.key_pending())) else { return false };
-                if more {
-                    marking.add(&mut own, &mut pending);
-                    continue;
-                }
-                return true;
+                let Some(more) = this.weak_round(&mut state, &mut lists, keep_weak, &mut pending, &mut key_pending) else { return false };
+                if !more { return true; }
             }
         })));
         // The host goes back however the mark ended: a session that lost it
@@ -1645,16 +1672,24 @@ impl Vm {
         }
         changed
     }
-    /// A minor reclaims no region and no symbol: to its weak rounds every
-    /// one is live, as each is to what it drops afterwards. Of char tables
-    /// it reads the nodes written since the last collection.
-    /// The roots read into the mark's own state: a minor's keeps, then the
-    /// traversals' cursors, of whose char tables a minor reads the nodes
-    /// written since the last collection, as an object's.
-    fn state_roots(&mut self, minor: bool, state: &mut MarkState, pending: &mut Vec<Value>) {
-        if minor { self.minor_keeps(state); }
+    /// Start with the executable image, the regions and symbols a minor
+    /// keeps, and the char-table nodes held by traversal cursors.
+    fn initial_mark_state(&mut self, purpose: MarkFor, pending: &mut Vec<Value>) -> MarkState {
+        let untraced_lists = self.lambda_lists.keys().copied().collect();
+        let undo_strong = matches!(purpose, MarkFor::Only { keep_weak: true } | MarkFor::Minor);
+        let mut state = MarkState {
+            region_marks: vec![false; self.regions.len()],
+            untraced_lists,
+            nodes_since: self.allocation.since,
+            whole: true,
+            undo_strong,
+            ..MarkState::default()
+        };
+        state.region_marks[0] = true;
+        if matches!(purpose, MarkFor::Minor) { self.minor_keeps(&mut state); }
         let since = if state.whole { 0 } else { state.nodes_since };
         self.map_cursors.collector_visit_values(&mut state.native_nodes, since, &mut |v| pending.push(*v));
+        state
     }
     fn minor_keeps(&self, state: &mut MarkState) {
         state.whole = false;
