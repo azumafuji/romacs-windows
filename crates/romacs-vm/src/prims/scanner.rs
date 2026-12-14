@@ -1,5 +1,6 @@
 //! Scanners (lisp/emacs-lisp/romacs-scanner.el): a table tabulated from a Lisp step
 //! function, run over buffer text. Romacs's own; GNU has no equivalent.
+use crate::coordinates::text_count;
 use crate::prim::Fault;
 use crate::Value;
 
@@ -49,8 +50,8 @@ fn run(table: &Bytes, state: usize, bytes: &[u8], mut marked: impl FnMut(usize))
 
 /// The characters BYTES hold: in multibyte text, the bytes that are not a
 /// character's trailing bytes (10xxxxxx), counted eight at a time.
-fn characters(bytes: &[u8], multibyte: bool) -> usize {
-    if !multibyte { return bytes.len(); }
+fn characters(bytes: &[u8], multibyte: bool) -> i64 {
+    if !multibyte { return text_count(bytes.len()); }
     let words = bytes.chunks_exact(8);
     let rest = words.remainder();
     let trailing: usize = words.map(|word| {
@@ -58,7 +59,7 @@ fn characters(bytes: &[u8], multibyte: bool) -> usize {
         // Bit 7 set and bit 6 clear: at most eight a word.
         usize::try_from((word & !(word << 1) & HIGH).count_ones()).expect("a count of bytes")
     }).sum();
-    bytes.len() - trailing - rest.iter().filter(|&&byte| byte & 0xC0 == 0x80).count()
+    text_count(bytes.len() - trailing - rest.iter().filter(|&&byte| byte & 0xC0 == 0x80).count())
 }
 
 /// A scan's progress: the automaton's state, the marks counted, the
@@ -70,12 +71,12 @@ fn scan_segment(table: &Bytes, bytes: &[u8], multibyte: bool, only_count: bool, 
     p.state = run(table, p.state, bytes, |at| {
         p.total += 1;
         if !only_count {
-            p.position += characters(&bytes[reached..at], multibyte) as i64;
+            p.position += characters(&bytes[reached..at], multibyte);
             reached = at;
             p.positions.push(p.position);
         }
     });
-    if !only_count { p.position += characters(&bytes[reached..], multibyte) as i64; }
+    if !only_count { p.position += characters(&bytes[reached..], multibyte); }
 }
 
 fn scan_chunks(

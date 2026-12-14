@@ -1,12 +1,11 @@
 //! GNU fns.c property-list mutation. Symbol `put` additionally owns its
 //! symbol slot and image-copy policy; here the caller's cons identity is kept.
 use super::{Fault, Leaf, Next, Step, Value};
-use super::fns_equal::for_each_tail_step;
+use super::fns_equal::{for_each_tail_step, next_tail};
 
 defsubr! { name = "plist-put", gnu = "fns.c:2667", effect = Global,
 fn plist_put(cx, plist: Value, prop: Value, val: Value; optional predicate: Value) -> Next {
-    scan(cx, &[plist, prop, val, predicate, plist, Value::NIL, plist,
-               Value::integer(0).unwrap()])
+    scan(cx, &[plist, prop, val, predicate, plist, Value::NIL, plist, Value::expect_fixnum(0)])
 }}
 
 // All cursor state lives in traced continuation registers across PREDICATE.
@@ -24,7 +23,7 @@ fn scan(cx: &mut Leaf<'_>, state: &[Value]) -> Next {
                 args: vec![key, prop],
                 then: tested,
                 saved: vec![plist, prop, val, predicate, tail, prev, tortoise,
-                            Value::integer(steps).expect("walk count is a fixnum")],
+                            Value::expect_fixnum(steps)],
             });
         }
         if cx.eq(key, prop) {
@@ -58,58 +57,70 @@ fn tested(cx: &mut Leaf<'_>, matched: Value, saved: &[Value]) -> Next {
     state[5] = state[4];
     state[4] = tail;
     state[6] = tortoise;
-    state[7] = Value::integer(steps).expect("walk count is a fixnum");
+    state[7] = Value::expect_fixnum(steps);
     scan(cx, &state)
 }
 
 defsubr! { name = "plist-get", gnu = "fns.c:2609", effect = Global,
-fn plist_get(cx, plist: Value, prop: Value; optional predicate: Value) -> Next {
-    get_scan(cx, &[prop, predicate, plist, plist, Value::integer(0).unwrap()])
+fn plist_get(cx, plist: Value, prop: Value; optional predicate: Value) -> Step {
+    get_scan(cx, prop, predicate, plist, plist, 0)
 }}
 
 // GNU Fplist_get: FOR_EACH_TAIL_SAFE over PROP VALUE pairs, so a dotted
 // or circular PLIST ends the walk with nil instead of signalling. A
 // predicate's cursor lives in traced continuation registers.
-fn get_scan(cx: &mut Leaf<'_>, state: &[Value]) -> Next {
-    let [prop, predicate, mut tail, mut tortoise, count] =
-        *<&[Value; 5]>::try_from(state).expect("plist-get saves five registers");
-    let mut steps = count.integer_value().expect("saved walk count");
+fn get_scan(cx: &Leaf<'_>, prop: Value, predicate: Value,
+            mut tail: Value, mut tortoise: Value, mut steps: i64) -> Step {
     while let Some((key, rest)) = cx.pair(tail) {
-        let Some((value, _)) = cx.pair(rest) else { break };
+        let Some((value, cdr)) = cx.pair(rest) else { break };
         if predicate != Value::NIL {
-            return Ok(Step::Call {
+            return Step::Call {
                 f: predicate,
                 args: vec![key, prop],
                 then: get_tested,
-                saved: vec![prop, predicate, tail, tortoise, Value::integer(steps).expect("walk count is a fixnum")],
-            });
+                saved: vec![prop, predicate, tail, tortoise, Value::expect_fixnum(steps)],
+            };
         }
-        if cx.eq(key, prop) { return Ok(Step::Done(value)); }
-        match get_step(cx, rest, tortoise, steps) {
-            Some(next) => (tail, tortoise, steps) = next,
-            None => break,
-        }
+        if cx.eq(key, prop) { return Step::Done(value); }
+        let Some(next) = next_tail(cdr, tortoise, steps) else { break };
+        (tail, tortoise, steps) = next;
     }
-    Ok(Step::Done(Value::NIL))
+    Step::Done(Value::NIL)
 }
 
 fn get_tested(cx: &mut Leaf<'_>, matched: Value, saved: &[Value]) -> Next {
-    let mut state = <[Value; 5]>::try_from(saved).expect("plist-get saves five registers");
+    let &[prop, predicate, tail, tortoise, count] = saved else {
+        unreachable!("plist-get saves five registers")
+    };
     // GNU reads XCDR (tail) again after the call; a predicate that broke
     // that pair leaves a malformed list, refused rather than read.
-    let rest = cx.pair(state[2]).ok_or_else(|| Fault::Wrong("plistp", state[2]))?.1;
-    let (value, _) = cx.pair(rest).ok_or_else(|| Fault::Wrong("plistp", rest))?;
+    let rest = cx.pair(tail).ok_or_else(|| Fault::Wrong("plistp", tail))?.1;
+    let (value, cdr) = cx.pair(rest).ok_or_else(|| Fault::Wrong("plistp", rest))?;
     if matched != Value::NIL { return Ok(Step::Done(value)); }
-    let Some((tail, tortoise, steps)) = get_step(cx, rest, state[3], state[4].integer_value().expect("saved walk count")) else {
+    let steps = count.integer_value().expect("saved walk count");
+    let Some((tail, tortoise, steps)) = next_tail(cdr, tortoise, steps) else {
         return Ok(Step::Done(Value::NIL));
     };
-    state[2] = tail;
-    state[3] = tortoise;
-    state[4] = Value::integer(steps).expect("walk count is a fixnum");
-    get_scan(cx, &state)
+    Ok(get_scan(cx, prop, predicate, tail, tortoise, steps))
 }
 
-/// `FOR_EACH_TAIL_SAFE`'s step past REST, or None where it found a cycle.
-fn get_step(cx: &Leaf<'_>, rest: Value, tortoise: Value, steps: i64) -> Option<(Value, Value, i64)> {
-    for_each_tail_step(cx, rest, tortoise, steps).ok()
+#[cfg(test)]
+mod tests {
+    use crate::Vm;
+
+    #[test]
+    fn plist_get_uses_the_cdr_left_by_each_predicate() {
+        let mut vm = Vm::new();
+        vm.set_gc_moving(true);
+        let form = "(let ((p (list 'a 1 'b 2)))
+                      (plist-get p 'b
+                        (lambda (key wanted)
+                          (if (eq key 'a)
+                              (setcdr p (list 3 'b 4))
+                            (setcdr (cdr (cdr p)) (list 5)))
+                          (garbage-collect)
+                          (eq key wanted))))";
+        assert_eq!(vm.eval_source(form).unwrap().as_integer().unwrap(), 5);
+        assert!(vm.heap_stats().collections > 0);
+    }
 }

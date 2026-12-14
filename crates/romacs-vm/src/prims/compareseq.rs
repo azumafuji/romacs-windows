@@ -8,22 +8,24 @@
 const SNAKE_LIMIT: isize = 20;
 
 /// The characters each sequence loses (A) and gains (B), or None when the
-/// comparison passed DEADLINE.
+/// comparison passed DEADLINE or the diagonal tables could not be reserved.
 pub(crate) fn compare(a: &[u32], b: &[u32], too_expensive: isize, deadline: Option<std::time::Instant>) -> Option<(Vec<bool>, Vec<bool>)> {
     let diags = a.len() + b.len() + 3;
-    let mut fd = Vec::new();
-    let mut bd = Vec::new();
+    let mut forward = Vec::new();
+    let mut backward = Vec::new();
     // editfns.c falls back to a plain replacement when this cannot be had.
-    fd.try_reserve_exact(diags).ok()?;
-    bd.try_reserve_exact(diags).ok()?;
-    fd.resize(diags, 0);
-    bd.resize(diags, 0);
+    forward.try_reserve_exact(diags).ok()?;
+    backward.try_reserve_exact(diags).ok()?;
+    forward.resize(diags, 0);
+    backward.resize(diags, 0);
+    let end = Point { x: a.len().cast_signed(), y: b.len().cast_signed() };
+    let frontier = |xs| Frontier { xs, zero: end.y + 1, low: 0, high: 0 };
     let mut cx = Context {
-        a, b, fd, bd, offset: b.len().cast_signed() + 1, too_expensive, deadline,
+        a, b, forward: frontier(forward), backward: frontier(backward), too_expensive, deadline,
         quit: 0, aborted: false,
         deletions: vec![false; a.len()], insertions: vec![false; b.len()],
     };
-    if cx.compareseq(0, a.len().cast_signed(), 0, b.len().cast_signed(), false) { return None; }
+    cx.compareseq(Region { start: Point { x: 0, y: 0 }, end, minimal: false })?;
     Some((cx.deletions, cx.insertions))
 }
 
@@ -49,10 +51,8 @@ pub(crate) fn runs(deletions: &[bool], insertions: &[bool]) -> Vec<(usize, usize
 struct Context<'a> {
     a: &'a [u32],
     b: &'a [u32],
-    fd: Vec<isize>,
-    bd: Vec<isize>,
-    /// Index of diagonal 0 in FD and BD.
-    offset: isize,
+    forward: Frontier,
+    backward: Frontier,
     too_expensive: isize,
     deadline: Option<std::time::Instant>,
     /// `buffer_chars_equal`'s quit counter: the deadline is read when it wraps.
@@ -62,7 +62,91 @@ struct Context<'a> {
     insertions: Vec<bool>,
 }
 
-struct Partition { xmid: isize, ymid: isize, lo_minimal: bool, hi_minimal: bool }
+/// An edit-graph vertex. X and Y index A and B respectively.
+#[derive(Clone, Copy)]
+struct Point { x: isize, y: isize }
+
+impl Point {
+    fn diagonal(self) -> isize { self.x - self.y }
+    fn sum(self) -> isize { self.x + self.y }
+    fn before(self, other: Self) -> bool { self.x < other.x && self.y < other.y }
+}
+
+#[derive(Clone, Copy)]
+struct Region { start: Point, end: Point, minimal: bool }
+
+/// A meeting proves both halves minimal. A heuristic commits just one.
+#[derive(Clone, Copy)]
+enum Minimal { Prefix, Suffix, Both }
+
+impl Region {
+    /// Recurse on the shorter half first, preferring the prefix on a tie.
+    fn split(self, at: Point, minimal: Minimal) -> (Self, Self) {
+        let prefix = Self { start: self.start, end: at, minimal: !matches!(minimal, Minimal::Suffix) };
+        let suffix = Self { start: at, end: self.end, minimal: !matches!(minimal, Minimal::Prefix) };
+        if self.end.sum() - at.sum() < at.sum() - self.start.sum() {
+            (suffix, prefix)
+        } else {
+            (prefix, suffix)
+        }
+    }
+}
+
+/// Furthest X reached on each diagonal in one search direction. The table
+/// is reused at every partition, with a sentinel outside each active edge.
+struct Frontier {
+    xs: Vec<isize>,
+    zero: isize,
+    low: isize,
+    high: isize,
+}
+
+impl Frontier {
+    fn start(&mut self, point: Point) {
+        self.low = point.diagonal();
+        self.high = self.low;
+        self.set(self.low, point.x);
+    }
+
+    fn set(&mut self, diagonal: isize, x: isize) {
+        self.xs[(diagonal + self.zero).cast_unsigned()] = x;
+    }
+
+    fn x(&self, diagonal: isize) -> isize {
+        self.xs[(diagonal + self.zero).cast_unsigned()]
+    }
+
+    fn contains(&self, diagonal: isize) -> bool {
+        self.low <= diagonal && diagonal <= self.high
+    }
+
+    fn expand(&mut self, region: Region, sentinel: isize) {
+        if self.low > region.start.x - region.end.y {
+            self.low -= 1;
+            self.set(self.low - 1, sentinel);
+        } else {
+            self.low += 1;
+        }
+        if self.high < region.end.x - region.start.y {
+            self.high += 1;
+            self.set(self.high + 1, sentinel);
+        } else {
+            self.high -= 1;
+        }
+    }
+
+    /// GNU visits every other diagonal in descending order. The first
+    /// equal-cost candidate wins, so the order determines the edit script.
+    fn diagonals(&self) -> impl Iterator<Item = isize> + use<> {
+        let (low, mut next) = (self.low, self.high);
+        std::iter::from_fn(move || {
+            if next < low { return None; }
+            let diagonal = next;
+            next -= 2;
+            Some(diagonal)
+        })
+    }
+}
 
 impl Context<'_> {
     fn early_abort(&self) -> bool {
@@ -77,183 +161,174 @@ impl Context<'_> {
         !self.aborted && self.a[x.cast_unsigned()] == self.b[y.cast_unsigned()]
     }
 
-    fn f(&mut self, d: isize) -> &mut isize { &mut self.fd[(d + self.offset).cast_unsigned()] }
-    fn b(&mut self, d: isize) -> &mut isize { &mut self.bd[(d + self.offset).cast_unsigned()] }
-
-    /// diffseq.h `diag`: the midpoint of the shortest edit script for
-    /// [XOFF, XLIM) against [YOFF, YLIM), with the heuristics GNU enables.
-    fn diag(&mut self, xoff: isize, xlim: isize, yoff: isize, ylim: isize, find_minimal: bool) -> Partition {
-        let (dmin, dmax) = (xoff - ylim, xlim - yoff);
-        let (fmid, bmid) = (xoff - yoff, xlim - ylim);
-        let (mut fmin, mut fmax, mut bmin, mut bmax) = (fmid, fmid, bmid, bmid);
-        let odd = (fmid - bmid) & 1 != 0;
-        *self.f(fmid) = xoff;
-        *self.b(bmid) = xlim;
-        let mut c = 1;
-        loop {
-            let mut big_snake = false;
-            if fmin > dmin { fmin -= 1; *self.f(fmin - 1) = -1; } else { fmin += 1; }
-            if fmax < dmax { fmax += 1; *self.f(fmax + 1) = -1; } else { fmax -= 1; }
-            let mut d = fmax;
-            while d >= fmin {
-                let (tlo, thi) = (*self.f(d - 1), *self.f(d + 1));
-                let x0 = if tlo < thi { thi } else { tlo + 1 };
-                let (mut x, mut y) = (x0, x0 - d);
-                while x < xlim && y < ylim && self.equal(x, y) { x += 1; y += 1; }
-                big_snake |= x - x0 > SNAKE_LIMIT;
-                *self.f(d) = x;
-                if odd && bmin <= d && d <= bmax && *self.b(d) <= x {
-                    return Partition { xmid: x, ymid: y, lo_minimal: true, hi_minimal: true };
-                }
-                d -= 2;
-            }
-            if bmin > dmin { bmin -= 1; *self.b(bmin - 1) = isize::MAX; } else { bmin += 1; }
-            if bmax < dmax { bmax += 1; *self.b(bmax + 1) = isize::MAX; } else { bmax -= 1; }
-            let mut d = bmax;
-            while d >= bmin {
-                let (tlo, thi) = (*self.b(d - 1), *self.b(d + 1));
-                let x0 = if tlo < thi { tlo } else { thi - 1 };
-                let (mut x, mut y) = (x0, x0 - d);
-                while xoff < x && yoff < y && self.equal(x - 1, y - 1) { x -= 1; y -= 1; }
-                big_snake |= x0 - x > SNAKE_LIMIT;
-                *self.b(d) = x;
-                if !odd && fmin <= d && d <= fmax && x <= *self.f(d) {
-                    return Partition { xmid: x, ymid: y, lo_minimal: true, hi_minimal: true };
-                }
-                d -= 2;
-            }
-            if self.aborted {
-                return Partition { xmid: xoff, ymid: yoff, lo_minimal: true, hi_minimal: true };
-            }
-            if !find_minimal {
-                if 200 < c && big_snake {
-                    if let Some(part) = self.forward_snake(xoff, xlim, yoff, ylim, fmin, fmax, fmid, c) { return part; }
-                    if let Some(part) = self.backward_snake(xoff, xlim, yoff, ylim, bmin, bmax, bmid, c) { return part; }
-                }
-                if c >= self.too_expensive {
-                    return self.halfway(xoff, xlim, yoff, ylim, (fmin, fmax), (bmin, bmax));
-                }
-            }
-            c += 1;
+    fn skip_prefix(&mut self, mut start: Point, end: Point) -> Point {
+        while start.before(end) && self.equal(start.x, start.y) {
+            start.x += 1;
+            start.y += 1;
         }
+        start
+    }
+
+    fn skip_suffix(&mut self, start: Point, mut end: Point) -> Point {
+        while start.before(end) && self.equal(end.x - 1, end.y - 1) {
+            end.x -= 1;
+            end.y -= 1;
+        }
+        end
+    }
+
+    /// diffseq.h `diag`: grow the two searches by one edit each. On an odd
+    /// path length they can first meet in the forward pass, on an even
+    /// length in the backward pass.
+    fn diag(&mut self, region: Region) -> Option<(Region, Region)> {
+        let odd = (region.start.diagonal() - region.end.diagonal()) & 1 != 0;
+        self.forward.start(region.start);
+        self.backward.start(region.end);
+        let mut cost = 1;
+        let halves = loop {
+            let mut big_snake = false;
+            if let Some(at) = self.advance_forward(region, odd, &mut big_snake)
+                .or_else(|| self.advance_backward(region, !odd, &mut big_snake))
+            {
+                break region.split(at, Minimal::Both);
+            }
+            if self.aborted { return None; }
+            if !region.minimal {
+                if cost > 200 && big_snake {
+                    if let Some(at) = self.forward_snake(region, cost) {
+                        break region.split(at, Minimal::Prefix);
+                    }
+                    if let Some(at) = self.backward_snake(region, cost) {
+                        break region.split(at, Minimal::Suffix);
+                    }
+                }
+                if cost >= self.too_expensive {
+                    break self.halfway(region);
+                }
+            }
+            cost += 1;
+        };
+        (!self.aborted).then_some(halves)
+    }
+
+    fn advance_forward(&mut self, region: Region, check_overlap: bool, big_snake: &mut bool) -> Option<Point> {
+        self.forward.expand(region, -1);
+        for diagonal in self.forward.diagonals() {
+            let left = self.forward.x(diagonal - 1);
+            let right = self.forward.x(diagonal + 1);
+            let x = if left < right { right } else { left + 1 };
+            let at = self.skip_prefix(Point { x, y: x - diagonal }, region.end);
+            *big_snake |= at.x - x > SNAKE_LIMIT;
+            self.forward.set(diagonal, at.x);
+            if check_overlap && self.backward.contains(diagonal) && self.backward.x(diagonal) <= at.x {
+                return Some(at);
+            }
+        }
+        None
+    }
+
+    fn advance_backward(&mut self, region: Region, check_overlap: bool, big_snake: &mut bool) -> Option<Point> {
+        self.backward.expand(region, isize::MAX);
+        for diagonal in self.backward.diagonals() {
+            let left = self.backward.x(diagonal - 1);
+            let right = self.backward.x(diagonal + 1);
+            let x = if left < right { left } else { right - 1 };
+            let at = self.skip_suffix(region.start, Point { x, y: x - diagonal });
+            *big_snake |= x - at.x > SNAKE_LIMIT;
+            self.backward.set(diagonal, at.x);
+            if check_overlap && self.forward.contains(diagonal) && at.x <= self.forward.x(diagonal) {
+                return Some(at);
+            }
+        }
+        None
     }
 
     /// The forward diagonal with the most progress, ending in a big snake.
-    #[allow(clippy::too_many_arguments)]
-    fn forward_snake(&mut self, xoff: isize, xlim: isize, yoff: isize, ylim: isize, fmin: isize, fmax: isize, fmid: isize, c: isize) -> Option<Partition> {
-        let (mut best, mut part) = (0, None);
-        let mut d = fmax;
-        while d >= fmin {
-            let dd = d - fmid;
-            let x = *self.f(d);
-            let y = x - d;
-            let v = (x - xoff) * 2 - dd;
-            if v > 12 * (c + dd.abs()) && v > best
-                && xoff + SNAKE_LIMIT <= x && x < xlim && yoff + SNAKE_LIMIT <= y && y < ylim
+    fn forward_snake(&mut self, region: Region, cost: isize) -> Option<Point> {
+        let (mut best, mut candidate) = (0, None);
+        for diagonal in self.forward.diagonals() {
+            let x = self.forward.x(diagonal);
+            let at = Point { x, y: x - diagonal };
+            let progress = at.sum() - region.start.sum();
+            let drift = (diagonal - region.start.diagonal()).abs();
+            if progress > 12 * (cost + drift) && progress > best
+                && region.start.x + SNAKE_LIMIT <= x && region.start.y + SNAKE_LIMIT <= at.y
+                && at.before(region.end)
+                && (1..=SNAKE_LIMIT).all(|k| self.equal(x - k, at.y - k))
             {
-                let mut k = 1;
-                while self.equal(x - k, y - k) {
-                    if k == SNAKE_LIMIT {
-                        best = v;
-                        part = Some(Partition { xmid: x, ymid: y, lo_minimal: true, hi_minimal: false });
-                        break;
-                    }
-                    k += 1;
-                }
+                best = progress;
+                candidate = Some(at);
             }
-            d -= 2;
         }
-        part
+        candidate
     }
 
     /// The backward diagonal with the most progress, starting a big snake.
-    #[allow(clippy::too_many_arguments)]
-    fn backward_snake(&mut self, xoff: isize, xlim: isize, yoff: isize, ylim: isize, bmin: isize, bmax: isize, bmid: isize, c: isize) -> Option<Partition> {
-        let (mut best, mut part) = (0, None);
-        let mut d = bmax;
-        while d >= bmin {
-            let dd = d - bmid;
-            let x = *self.b(d);
-            let y = x - d;
-            let v = (xlim - x) * 2 + dd;
-            if v > 12 * (c + dd.abs()) && v > best
-                && xoff < x && x <= xlim - SNAKE_LIMIT && yoff < y && y <= ylim - SNAKE_LIMIT
+    fn backward_snake(&mut self, region: Region, cost: isize) -> Option<Point> {
+        let (mut best, mut candidate) = (0, None);
+        for diagonal in self.backward.diagonals() {
+            let x = self.backward.x(diagonal);
+            let at = Point { x, y: x - diagonal };
+            let progress = region.end.sum() - at.sum();
+            let drift = (diagonal - region.end.diagonal()).abs();
+            if progress > 12 * (cost + drift) && progress > best
+                && region.start.before(at)
+                && x <= region.end.x - SNAKE_LIMIT && at.y <= region.end.y - SNAKE_LIMIT
+                && (0..SNAKE_LIMIT).all(|k| self.equal(x + k, at.y + k))
             {
-                let mut k = 0;
-                while self.equal(x + k, y + k) {
-                    if k == SNAKE_LIMIT - 1 {
-                        best = v;
-                        part = Some(Partition { xmid: x, ymid: y, lo_minimal: false, hi_minimal: true });
-                        break;
-                    }
-                    k += 1;
-                }
+                best = progress;
+                candidate = Some(at);
             }
-            d -= 2;
         }
-        part
+        candidate
     }
 
-    /// Past `TOO_EXPENSIVE`: halfway between the best forward and backward
-    /// diagonals so far.
-    fn halfway(&mut self, xoff: isize, xlim: isize, yoff: isize, ylim: isize, (fmin, fmax): (isize, isize), (bmin, bmax): (isize, isize)) -> Partition {
-        let (mut fxybest, mut fxbest) = (-1, 0);
-        let mut d = fmax;
-        while d >= fmin {
-            let mut x = (*self.f(d)).min(xlim);
-            let mut y = x - d;
-            if ylim < y { x = ylim + d; y = ylim; }
-            if fxybest < x + y { fxybest = x + y; fxbest = x; }
-            d -= 2;
+    /// Past `TOO_EXPENSIVE`, clip each diagonal to the region and take
+    /// the more advanced search. GNU prefers the backward search on a tie.
+    fn halfway(&self, region: Region) -> (Region, Region) {
+        let mut prefix = region.start;
+        for diagonal in self.forward.diagonals() {
+            let x = self.forward.x(diagonal).min(region.end.x).min(region.end.y + diagonal);
+            let at = Point { x, y: x - diagonal };
+            if prefix.sum() < at.sum() { prefix = at; }
         }
-        let (mut bxybest, mut bxbest) = (isize::MAX, 0);
-        let mut d = bmax;
-        while d >= bmin {
-            let mut x = xoff.max(*self.b(d));
-            let mut y = x - d;
-            if y < yoff { x = yoff + d; y = yoff; }
-            if x + y < bxybest { bxybest = x + y; bxbest = x; }
-            d -= 2;
+        let mut suffix = region.end;
+        for diagonal in self.backward.diagonals() {
+            let x = self.backward.x(diagonal).max(region.start.x).max(region.start.y + diagonal);
+            let at = Point { x, y: x - diagonal };
+            if at.sum() < suffix.sum() { suffix = at; }
         }
-        if (xlim + ylim) - bxybest < fxybest - (xoff + yoff) {
-            Partition { xmid: fxbest, ymid: fxybest - fxbest, lo_minimal: true, hi_minimal: false }
+        if region.end.sum() - suffix.sum() < prefix.sum() - region.start.sum() {
+            region.split(prefix, Minimal::Prefix)
         } else {
-            Partition { xmid: bxbest, ymid: bxybest - bxbest, lo_minimal: false, hi_minimal: true }
+            region.split(suffix, Minimal::Suffix)
         }
     }
 
-    /// diffseq.h `compareseq`: true when the deadline ended it early. It
-    /// recurses into the smaller half only, so its depth stays logarithmic.
-    fn compareseq(&mut self, mut xoff: isize, mut xlim: isize, mut yoff: isize, mut ylim: isize, mut find_minimal: bool) -> bool {
+    /// diffseq.h `compareseq` recurses into the smaller half only, so its
+    /// depth stays logarithmic. A deadline abort discards the entire script.
+    fn compareseq(&mut self, mut region: Region) -> Option<()> {
         loop {
-            while xoff < xlim && yoff < ylim && self.equal(xoff, yoff) { xoff += 1; yoff += 1; }
-            while xoff < xlim && yoff < ylim && self.equal(xlim - 1, ylim - 1) { xlim -= 1; ylim -= 1; }
-            if self.aborted { return true; }
-            if xoff == xlim {
-                for y in yoff..ylim {
+            region.start = self.skip_prefix(region.start, region.end);
+            region.end = self.skip_suffix(region.start, region.end);
+            if self.aborted { return None; }
+            if region.start.x == region.end.x {
+                for y in region.start.y..region.end.y {
                     self.insertions[y.cast_unsigned()] = true;
-                    if self.early_abort() { return true; }
+                    if self.early_abort() { return None; }
                 }
-                return false;
+                return Some(());
             }
-            if yoff == ylim {
-                for x in xoff..xlim {
+            if region.start.y == region.end.y {
+                for x in region.start.x..region.end.x {
                     self.deletions[x.cast_unsigned()] = true;
-                    if self.early_abort() { return true; }
+                    if self.early_abort() { return None; }
                 }
-                return false;
+                return Some(());
             }
-            let part = self.diag(xoff, xlim, yoff, ylim, find_minimal);
-            if self.aborted { return true; }
-            let low = (xoff, part.xmid, yoff, part.ymid, part.lo_minimal);
-            let high = (part.xmid, xlim, part.ymid, ylim, part.hi_minimal);
-            let (first, second) = if (xlim + ylim) - (part.xmid + part.ymid) < (part.xmid + part.ymid) - (xoff + yoff) {
-                (high, low)
-            } else {
-                (low, high)
-            };
-            if self.compareseq(first.0, first.1, first.2, first.3, first.4) { return true; }
-            (xoff, xlim, yoff, ylim, find_minimal) = second;
+            let (first, second) = self.diag(region)?;
+            self.compareseq(first)?;
+            region = second;
         }
     }
 }
@@ -263,8 +338,12 @@ mod tests {
     use super::*;
 
     fn script(a: &str, b: &str) -> Vec<(usize, usize, usize, usize)> {
+        script_at_cost(a, b, 1_000_000)
+    }
+
+    fn script_at_cost(a: &str, b: &str, cost: isize) -> Vec<(usize, usize, usize, usize)> {
         let (a, b): (Vec<u32>, Vec<u32>) = (a.chars().map(u32::from).collect(), b.chars().map(u32::from).collect());
-        let (deletions, insertions) = compare(&a, &b, 1_000_000, None).unwrap();
+        let (deletions, insertions) = compare(&a, &b, cost, None).unwrap();
         runs(&deletions, &insertions)
     }
 
@@ -275,6 +354,15 @@ mod tests {
         assert_eq!(script("abXc", "abc"), vec![(2, 3, 2, 2)]);
         assert_eq!(script("abc", "aXbYc"), vec![(2, 2, 3, 4), (1, 1, 1, 2)]);
         assert_eq!(script("abc", ""), vec![(0, 3, 0, 0)]);
+    }
+
+    #[test]
+    fn equal_cost_paths_keep_the_characters_selected_by_gnu() {
+        // Label each source character with its position before calling
+        // replace-region-contents. GNU keeps "ba" at different offsets in
+        // the replacement when the first round reaches the cost limit.
+        assert_eq!(script("abba", "baab"), vec![(4, 4, 2, 4), (0, 2, 0, 0)]);
+        assert_eq!(script_at_cost("abba", "baab", 1), vec![(4, 4, 3, 4), (3, 3, 1, 2), (0, 2, 0, 0)]);
     }
 
     #[test]

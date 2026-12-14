@@ -415,6 +415,7 @@ impl Generation {
 mod tests {
     use super::*;
     use super::algorithm::fuzzy_v1;
+    use crate::coordinates::text_count;
     use std::cmp::max;
 
     fn codes(s: &str) -> Vec<u32> {
@@ -447,9 +448,9 @@ mod tests {
         let got = algo(&text, &classes, &codes(&pattern)).map(|f| match f.positions {
             Some(mut p) if !p.is_empty() => {
                 p.sort_unstable();
-                (p[0] as i64, p[p.len() - 1] as i64 + 1, f.score)
+                (text_count(p[0]), text_count(p[p.len() - 1] + 1), f.score)
             }
-            _ => (f.start as i64, f.end as i64, f.score),
+            _ => (text_count(f.start), text_count(f.end), f.score),
         });
         assert_eq!(got.unwrap_or((-1, -1, 0)), (sidx, eidx, score), "{input:?} / {pattern:?}");
     }
@@ -551,8 +552,9 @@ mod tests {
     #[test]
     fn long_string() {
         // TestLongString: past fzf's slab, V2 takes V1, with the same answer.
-        let mut input = "x".repeat(u16::MAX as usize * 2);
-        input.replace_range(u16::MAX as usize..u16::MAX as usize + 1, "z");
+        let offset = usize::from(u16::MAX);
+        let mut input = "x".repeat(offset * 2);
+        input.replace_range(offset..=offset, "z");
         let at = i64::from(u16::MAX);
         assert_match(v2, true, &input, "zx", at, at + 2, M * 2 + CONSEC);
     }
@@ -597,9 +599,9 @@ mod tests {
 
     #[test]
     fn parses_the_extended_syntax() {
+        use Kind::*;
         // pattern_test.go TestParseTermsExtended, fuzzy mode.
         let q = query("aaa 'bbb ^ccc ddd$ !eee !'fff !^ggg !hhh$ | ^iii$ ^xxx | 'yyy | zzz$ | !ZZZ |");
-        use Kind::*;
         assert_eq!(q.sets, vec![
             vec![term(Fuzzy, false, "aaa")],
             vec![term(Exact, false, "bbb")],

@@ -13,8 +13,8 @@ fn delete(cx, elt: Value, seq: Value) {
 }}
 
 defsubr! { name = "nlistp", gnu = "data.c:342", effect = Pure,
-fn nlistp(cx, object: Value) {
-    not_list(cx, object)
+fn nlistp(cx, object: Value) -> Value {
+    Value::from_bool(object != Value::NIL && cx.pair(object).is_none())
 }}
 
 // Tier (PRIMITIVE-DOCTRINE section 3, candidate C5): a nil TESTFN compares with
@@ -36,7 +36,7 @@ fn assoc_scan(cx: &mut Leaf<'_>, key: Value, alist: Value, testfn: Value,
     while let Some((element, _)) = cx.pair(tail) {
         if let Some((candidate, _)) = cx.pair(element) {
             if testfn != Value::NIL {
-                let steps = Value::integer(steps).expect("FOR_EACH_TAIL count is a fixnum");
+                let steps = Value::expect_fixnum(steps);
                 return Ok(Step::Call {
                     f: testfn,
                     args: vec![candidate, key],
@@ -69,16 +69,25 @@ fn assoc_tested(cx: &mut Leaf<'_>, matched: Value, saved: &[Value]) -> Next {
     assoc_scan(cx, key, alist, testfn, tail, tortoise, steps)
 }
 
-// One FOR_EACH_TAIL_STEP_CYCLEP (lisp.h:5899-5904): step, signal
-// `(circular-list TAIL)' on meeting the tortoise, and teleport the tortoise at
-// each power-of-two multiple of FOR_EACH_TAIL_THRESHOLD (4096).
+/// GNU's `FOR_EACH_TAIL_THRESHOLD` for walks that can quit.
+pub(super) fn tail_poll_due(steps: i64) -> bool {
+    steps.cast_unsigned().is_multiple_of(4096)
+}
+
+/// Read the cdr after the loop body, which may have changed it.
 pub(super) fn for_each_tail_step(cx: &Leaf<'_>, tail: Value, tortoise: Value, steps: i64)
     -> std::result::Result<(Value, Value, i64), Fault> {
     let tail = cx.pair(tail).expect("FOR_EACH_TAIL steps a cons").1;
-    if tail == tortoise { return Err(Fault::Circular(tail)); }
+    next_tail(tail, tortoise, steps).ok_or_else(|| Fault::Circular(tail))
+}
+
+/// GNU's `FOR_EACH_TAIL_STEP_CYCLEP` for walks saved in Lisp registers.
+/// A cycle ends a safe walk and signals the detecting tail in a strict one.
+pub(super) fn next_tail(tail: Value, tortoise: Value, steps: i64) -> Option<(Value, Value, i64)> {
+    if tail == tortoise { return None; }
     let steps = steps + 1;
-    let teleport = steps & 4095 == 0 && steps.cast_unsigned().is_power_of_two();
-    Ok((tail, if teleport { tail } else { tortoise }, steps))
+    let teleport = tail_poll_due(steps) && steps.cast_unsigned().is_power_of_two();
+    Some((tail, if teleport { tail } else { tortoise }, steps))
 }
 
 pub(super) fn equal(cx: &Leaf<'_>, a: Value, b: Value) -> std::result::Result<bool, Fault> {
@@ -149,11 +158,6 @@ fn delete_from_list(cx: &mut Leaf<'_>, elt: Value, mut seq: Value) -> Out {
     Ok(seq)
 }
 
-// GNU Fnlistp: `(not (listp OBJECT))'.
-fn not_list(cx: &mut Leaf<'_>, object: Value) -> Out {
-    Ok(if object == Value::NIL || cx.pair(object).is_some() { Value::NIL } else { Value::TRUE })
-}
-
 defsubr! { name = "equal-including-properties", gnu = "fns.c:2822", effect = Pure,
 fn equal_including_properties(cx, o1: Value, o2: Value) {
     let same = cx.equal_including_properties(o1, o2).map_err(|e| match e {
@@ -163,5 +167,5 @@ fn equal_including_properties(cx, o1: Value, o2: Value) {
         crate::hash::HashFault::Internal(m) => Fault::Error(m),
         _ => Fault::Error("equal-including-properties failed".into()),
     })?;
-    Ok(if same { Value::TRUE } else { Value::NIL })
+    Ok(Value::from_bool(same))
 }}

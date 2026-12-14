@@ -1,8 +1,19 @@
 //! GNU editfns.c compare-buffer-substrings.
 use super::{Leaf, Value};
+use crate::coordinates::CharOffset;
+use std::cmp::Ordering;
 
 /// Characters compared whole at a time, and between two polls.
 const CHUNK: usize = 1 << 12;
+
+/// GNU signs the one-based position of the first mismatch by the ordering.
+fn comparison(order: Ordering, offset: usize) -> Value {
+    Value::expect_fixnum(match order {
+        Ordering::Less => -CharOffset(offset).position(),
+        Ordering::Greater => CharOffset(offset).position(),
+        Ordering::Equal => 0,
+    })
+}
 
 defsubr! { name = "compare-buffer-substrings", gnu = "editfns.c:1752", effect = Reads,
 fn compare_buffer_substrings(cx, buffer1: Value, start1: Value, end1: Value, buffer2: Value, start2: Value, end2: Value) {
@@ -24,17 +35,14 @@ fn compare_buffer_substrings(cx, buffer1: Value, start1: Value, end1: Value, buf
             let (a, b) = (first[n], second[n]);
             if a == b { continue; }
             let (a, b) = if fold {
-                if canon.is_none() { canon = Some(cx.case_canon_translation()?); }
-                let table = canon.as_ref().expect("made above");
+                let table = match &canon {
+                    Some(table) => table,
+                    None => canon.insert(cx.case_canon_translation()?),
+                };
                 (table.translate(a), table.translate(b))
             } else { (a, b) };
-            if a != b { return Ok(Value::integer(if a < b { -1 - n as i64 } else { n as i64 + 1 }).unwrap()); }
+            if a != b { return Ok(comparison(a.cmp(&b), n)); }
         }
     }
-    let n = first.len().min(second.len()) as i64;
-    Ok(Value::integer(match first.len().cmp(&second.len()) {
-        std::cmp::Ordering::Greater => n + 1,
-        std::cmp::Ordering::Less => -n - 1,
-        std::cmp::Ordering::Equal => 0,
-    }).unwrap())
+    Ok(comparison(first.len().cmp(&second.len()), common))
 }}
