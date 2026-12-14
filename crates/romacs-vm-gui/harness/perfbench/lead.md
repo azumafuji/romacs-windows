@@ -1,45 +1,34 @@
 # Romacs
 
+**An experiment in unconstrained personal computing.**
+
+[Install on Linux](#install) · [First steps](#first-steps) · [Benchmarks](#comparison-with-similar-programs) · [Build from source](#build-and-run)
+
 ![YouTube playing Mozart (Hardstyle Remix) beside the Romacs landing screen in a single frame](https://romacs.org/screenshots/romacs-intro.webp)
 
-A Lisp machine in Rust with a Smalltalk-style live image: isolated worker VMs,
-decoupled GPU rendering, direct C FFI, and native agent orchestration.  Ready
-out of the box — tree-sitter, fuzzy completion, embedded terminal, PDF reader,
-themes, and agents work on first launch.
+We want a computing environment where everything is live, everything is
+programmable, and everything is yours to change.
 
-- **Live image.**  World snapshots, atomic session images, and live Lisp
-  updates carry buffers, windows, histories, and running sessions across
-  supervised restarts — closer to a Pharo image than a cold-boot text editor.
-- **Isolated worker VMs.**  Message-passing isolates run parses, searches,
-  syncs, and background loads over frozen snapshots off the main VM.
-- **Composable syntax engine.**  Monoidal rope syntax summaries skip untouched
-  text on edits; tree-sitter queries compile and match natively in Rust.
-- **Direct C FFI.**  Call any shared library straight from Lisp via `libffi`,
-  with no C glue required.
-- **Decoupled GPU display & agents.**  Immutable frame snapshots hand off to a
-  dedicated `wgpu` render thread; Claude, Codex, and multi-agent sessions live
-  inside the machine with every buffer, window, and process open to Lisp and
-  MCP.
-- **Emacs Lisp runtime.**  Programmable top to bottom in Emacs Lisp and held to
-  the GNU test suite — existing packages and init files carry over if you have
-  them.
+We speak Emacs Lisp and inherited the hacker spirit of Emacs. GNU Emacs
+compatibility is welcome, but it does not dictate our direction.
 
-Yes, [Doom runs in a Romacs buffer](https://github.com/romacs-org/romacs-doom).
-The game runs in a separate C process, with one Emacs Lisp file connecting
-it to Romacs through the [external surface protocol](doc/external-surfaces.org).
+We want Mozart Hardstyle in a buffer. We want Elden Ring with `C-g` as dodge roll.
 
-For a full overview of Romacs's design and repository layout, see
-[ARCHITECTURE.md](ARCHITECTURE.md).
+And we want it **obscenely fast**.
+
+We want to push the limits of modern hardware, question every millisecond of
+latency, and see just how much performance we can squeeze out of a fully
+programmable environment. There is no such thing as fast enough.
+
+> The pursuit of excellence does not need justification.
+>
+> — [Mitchell Hashimoto](https://x.com/mitchellh/status/2074225453217505494)
+
+**Romacs is our attempt.**
 
 ## Comparison with similar programs
 
 ### GNU Emacs
-
-The OG Emacs.  Romacs brings ~15× faster key input, 100×+ faster syntax
-parsing, GPU rendering, isolated worker VMs, and a complete out-of-the-box
-setup.  It also gives you real freedom to modify the machine as you wish:
-direct `libffi` binds any shared library or external program straight from
-Lisp, with no module gatekeeping deciding what software you are allowed to run.
 
 | | Romacs | GNU Emacs | |
 | --- | ---: | ---: | ---: |

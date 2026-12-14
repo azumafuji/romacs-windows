@@ -1,46 +1,35 @@
 <!-- perfbench-lead-begin -->
 # Romacs
 
+**An experiment in unconstrained personal computing.**
+
+[Install on Linux](#install) · [First steps](#first-steps) · [Benchmarks](#comparison-with-similar-programs) · [Build from source](#build-and-run)
+
 ![YouTube playing Mozart (Hardstyle Remix) beside the Romacs landing screen in a single frame](https://romacs.org/screenshots/romacs-intro.webp)
 
-A Lisp machine in Rust with a Smalltalk-style live image: isolated worker VMs,
-decoupled GPU rendering, direct C FFI, and native agent orchestration.  Ready
-out of the box — tree-sitter, fuzzy completion, embedded terminal, PDF reader,
-themes, and agents work on first launch.
+We want a computing environment where everything is live, everything is
+programmable, and everything is yours to change.
 
-- **Live image.**  World snapshots, atomic session images, and live Lisp
-  updates carry buffers, windows, histories, and running sessions across
-  supervised restarts — closer to a Pharo image than a cold-boot text editor.
-- **Isolated worker VMs.**  Message-passing isolates run parses, searches,
-  syncs, and background loads over frozen snapshots off the main VM.
-- **Composable syntax engine.**  Monoidal rope syntax summaries skip untouched
-  text on edits; tree-sitter queries compile and match natively in Rust.
-- **Direct C FFI.**  Call any shared library straight from Lisp via `libffi`,
-  with no C glue required.
-- **Decoupled GPU display & agents.**  Immutable frame snapshots hand off to a
-  dedicated `wgpu` render thread; Claude, Codex, and multi-agent sessions live
-  inside the machine with every buffer, window, and process open to Lisp and
-  MCP.
-- **Emacs Lisp runtime.**  Programmable top to bottom in Emacs Lisp and held to
-  the GNU test suite — existing packages and init files carry over if you have
-  them.
+We speak Emacs Lisp and inherited the hacker spirit of Emacs. GNU Emacs
+compatibility is welcome, but it does not dictate our direction.
 
-Yes, [Doom runs in a Romacs buffer](https://github.com/romacs-org/romacs-doom).
-The game runs in a separate C process, with one Emacs Lisp file connecting
-it to Romacs through the [external surface protocol](doc/external-surfaces.org).
+We want Mozart Hardstyle in a buffer. We want Elden Ring with `C-g` as dodge roll.
 
-For a full overview of Romacs's design and repository layout, see
-[ARCHITECTURE.md](ARCHITECTURE.md).
+And we want it **obscenely fast**.
+
+We want to push the limits of modern hardware, question every millisecond of
+latency, and see just how much performance we can squeeze out of a fully
+programmable environment. There is no such thing as fast enough.
+
+> The pursuit of excellence does not need justification.
+>
+> — [Mitchell Hashimoto](https://x.com/mitchellh/status/2074225453217505494)
+
+**Romacs is our attempt.**
 
 ## Comparison with similar programs
 
 ### GNU Emacs
-
-The OG Emacs.  Romacs brings ~15× faster key input, 100×+ faster syntax
-parsing, GPU rendering, isolated worker VMs, and a complete out-of-the-box
-setup.  It also gives you real freedom to modify the machine as you wish:
-direct `libffi` binds any shared library or external program straight from
-Lisp, with no module gatekeeping deciding what software you are allowed to run.
 
 | | Romacs | GNU Emacs | |
 | --- | ---: | ---: | ---: |
@@ -55,13 +44,12 @@ Lisp, with no module gatekeeping deciding what software you are allowed to run.
 Full results, losses included: [doc/benchmarks.md](doc/benchmarks.md).
 <!-- perfbench-lead-end -->
 
-#### TRAMP
+<details>
+<summary>Remote editing vs. GNU TRAMP</summary>
 
-Romacs replaces GNU TRAMP's shell-scraping Elisp with a multiplexed binary RPC
-daemon (`romacs-remote`) over direct Tailscale WireGuard TCP, SSH, or
-containers, with `inotify`-invalidated caching and a zero-setup Python 3
-fallback.  Measured against GNU TRAMP on a 1 ms LAN Tailscale host and a 121 ms
-WAN host:
+Romacs uses `romacs-remote` over Tailscale, SSH, or containers, with a
+Python 3 fallback. We measured against GNU TRAMP on a 1 ms LAN connection
+over Tailscale and a 121 ms WAN connection over SSH.
 
 | | Romacs | GNU TRAMP | |
 | --- | ---: | ---: | ---: |
@@ -72,28 +60,10 @@ WAN host:
 | Open file or list `/etc`, 121 ms WAN (1 RTT / cached) | **122 ms** / **62 µs** | 1.28 s | **10×** / **20,600×** |
 | 20× `file-attributes` (LAN / 121 ms WAN) | **140 µs** / **190 µs** | 33 ms / 151 ms | **235×** / **795×** |
 
-### T3Code
+</details>
 
-Romacs's built-in agent orchestration module is heavily inspired by
-[T3Code](https://github.com/pingdotgg/t3code).  Like T3Code, Romacs works as an
-ADE by wrapping existing agent harnesses (Claude Code, Codex, `agy`) across git
-worktrees rather than replacing them with a custom agent loop.
-
-Where Romacs differs is the process architecture and the tools it exposes to
-those harnesses:
-
-- **Out-of-process supervision and MCP relay.**  `romacs-agent-host` supervises
-  every harness in its own process over NDJSON on a Unix socket, and
-  `romacs-mcp` runs as a separate stdio-to-Unix-socket relay with automatic
-  reconnect.  Harnesses stay alive and keep their MCP connection across live
-  Lisp updates and full Romacs restarts (with `romacs-keeper` carrying session
-  state).
-- **Orchestration and machine tools.**  Through MCP, harnesses get cross-harness
-  delegation in isolated worktrees, mid-turn steering, reactive wakes (no
-  polling), multi-account quota pools with mid-task switching, and persistent
-  `systemd`/file watches — plus direct access to the live Lisp machine itself:
-  buffers, windows, open PDFs, live Lisp eval, live ERT runs, and supervised
-  restarts.
+<details>
+<summary>Browser tasks vs. ChatGPT desktop, Playwright MCP, and Chrome DevTools MCP</summary>
 
 <!-- agentbench-chatgpt-begin -->
 ### ChatGPT desktop
@@ -132,31 +102,48 @@ shops that block headless Chrome.
 Method, per-task results and losses: [crates/romacs-vm-gui/harness/README.md](crates/romacs-vm-gui/harness/README.md).
 <!-- agentbench-wins-end -->
 
+</details>
+
 ## Install
+
+You'll need Linux (x86_64 or aarch64), glibc 2.39 or newer, a Vulkan driver,
+and a Wayland or X11 session.
 
 ```sh
 curl -fsSL https://thanosapollo.org/romacs/install.sh | bash
 ```
 
-Romacs runs on x86_64 and aarch64 Linux with glibc 2.39 or newer, such as Ubuntu 24.04,
-Debian 13 and Arch, in a Wayland or X11 session with a Vulkan driver (on aarch64,
-startup world images require a 47- or 48-bit VA kernel; narrower VA kernels fall
-back to booting from source).  The installer
-checks the download against its `SHA256SUMS`, installs under `~/.local`, and
-asks before using `sudo`, only to add missing system libraries.
+Run `romacs` to start. If your shell can't find it, run `~/.local/bin/romacs`.
+
+<details>
+<summary>Installation details and uninstall instructions</summary>
+
+The installer checks the download against `SHA256SUMS`, installs under
+`~/.local`, and asks before using `sudo` to add missing system libraries.
+On aarch64, startup world images require a 47- or 48-bit VA kernel.
+On kernels with fewer address bits, Romacs boots from source.
 
 The installer links `romacs`, `romacs-mcp` (editor tools over stdio) and
 `romacs-relay` (remote agent sessions) in `~/.local/bin`. The editor finds
 `romacs-attach-tool` beside its binary. Installing starts no services.
 
-Options go after `bash -s --`.  `--uninstall` removes Romacs and leaves
-your init and data:
+To remove Romacs while keeping
+your init file and data, run
 
 ```sh
 curl -fsSL https://thanosapollo.org/romacs/install.sh | bash -s -- --uninstall
 ```
 
-## Editing style
+</details>
+
+## First steps
+
+Open a project, start an agent, or pick an editing style on the welcome
+screen. Tree-sitter, fuzzy completion, a terminal, and a PDF reader come
+built in. If you're coming from GNU Emacs, some packages and parts of your
+init file may need changes.
+
+### Editing style
 
 Romacs starts with **Enlightened (Emacs)**. On the welcome screen, press
 `V` for **Evil (Vim)**, `H` for **Hybrid**, or `E` to return to Emacs. Clicking a
@@ -167,7 +154,22 @@ press `i` to write and Escape twice to return to the transcript. Evil ships with
 Romacs and works offline. See [editing styles and keymaps](doc/ui.org#vim-editing-with-evil)
 for Hybrid, project shortcuts and custom bindings.
 
+### A few things to try
+
+- **Change Romacs while it runs.** Evaluate Emacs Lisp in a buffer, redefine
+  a command, or call a shared library directly with `libffi`.
+- **Put agents to work.** Run Claude Code, Codex, or `agy` in separate Git
+  worktrees. They can inspect buffers, run Lisp, and keep working across
+  supervised restarts. [T3Code](https://github.com/pingdotgg/t3code) inspired
+  the workflow.
+- **[Run Doom in a buffer](https://github.com/romacs-org/romacs-doom).**
+  One Emacs Lisp file connects the game to Romacs through the
+  [external surface protocol](doc/external-surfaces.org).
+
 ## Development
+
+[How Romacs works](ARCHITECTURE.md) covers the Rust runtime, live images,
+worker VMs, and GPU rendering.
 
 `master` is the public development branch. For a stable build, use a
 [tagged release](https://github.com/romacs-org/romacs/releases/latest).
