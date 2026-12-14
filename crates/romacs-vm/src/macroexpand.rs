@@ -333,12 +333,11 @@ mod tests {
 
     #[test]
     fn macroexpand_autoload_and_shadow() {
-        let dir = std::path::PathBuf::from(std::env::var("TMPDIR").unwrap())
-            .join(format!("macroexpand-autoload-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let scratch = tempfile::tempdir().unwrap();
+        let dir = scratch.path();
         std::fs::write(dir.join("mx-load.el"), "(defmacro mx-loaded (x) (list 'quote (list 'loaded x)))\n(defalias 'mx-auto 'mx-loaded)\n").unwrap();
         let mut vm = Vm::new();
-        vm.set_load_path(std::slice::from_ref(&dir)).unwrap();
+        vm.set_load_path(&[dir.to_owned()]).unwrap();
         let setup =
             "(autoload 'mx-auto \"mx-load\" nil nil 'macro) (defalias 'mx-auto-alias 'mx-auto)";
         let expression = "(list (macroexpand '(mx-auto-alias 9) '((mx-auto))) (car (symbol-function 'mx-auto)) (macroexpand '(mx-auto-alias 9)) (macroexpand '(mx-auto-alias 10)))";
@@ -348,8 +347,7 @@ mod tests {
         assert_eq!(vm.display(value).unwrap(), expected);
         if let Ok(oracle) = std::env::var("ROMACS_GNU_ORACLE") {
             let source = format!(
-                "(let ((print-quoted nil) (load-path (cons {:?} load-path))) {setup} (prin1 {expression}))",
-                dir.to_str().unwrap()
+                "(let ((print-quoted nil) (load-path (cons {dir:?} load-path))) {setup} (prin1 {expression}))"
             );
             let output = std::process::Command::new(oracle)
                 .args(["--batch", "-Q", "--eval", &source])
@@ -362,7 +360,6 @@ mod tests {
             );
             assert_eq!(String::from_utf8_lossy(&output.stdout), expected);
         }
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
