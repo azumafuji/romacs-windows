@@ -569,9 +569,7 @@ with the chunks newest first until completion."
                (list :type 'delta :text (if shown "\n" (concat text "\n")) :message id)
                (list :type 'message-end :message id)))))
     ("reasoning" (when completed (romacs-agent--codex-summary-end id item shown)))
-    ("contextCompaction"
-     (cons (list :type 'handshake :state (list :compaction (not completed)))
-           (when completed (list (list :type 'status :text "Context compacted")))))
+    ("contextCompaction" (romacs-agent--compaction-events (not completed) (and completed "Context compacted")))
     ;; A plan proposed (plan mode): the completed item is the plan, no
     ;; request; proceeding with it is leaving plan mode (:proceed).
     ("plan" (when (and completed (stringp (gethash "text" item)))
@@ -682,7 +680,6 @@ not a model's own."
       ("item/mcpToolCall/progress"
        (when-let* ((message (romacs-agent--value (gethash "message" params))))
          (list (list :type 'tool-output :id (gethash "itemId" params) :text (concat message "\n")))))
-      ("item/reasoning/summaryPartAdded" nil)
       ("turn/plan/updated" (list (list :type 'status :text (romacs-agent--codex-plan params (plist-get context :marks)))))
       ("account/rateLimits/updated" (romacs-agent--codex-rate-limits-events params))
       ("thread/tokenUsage/updated" (romacs-agent--codex-token-usage-events state params))
@@ -703,8 +700,8 @@ not a model's own."
       ("thread/settings/updated"
        (when-let* ((patch (romacs-agent--codex-speed-patch (gethash "threadSettings" params))))
          (list (list :type 'handshake :state patch))))
-      ("thread/compacted" '((:type handshake :state (:compaction nil))))
-      ((or "thread/status/changed" "thread/readState/changed"
+      ("thread/compacted" (romacs-agent--compaction-events nil))
+      ((or "thread/status/changed" "thread/readState/changed" "item/reasoning/summaryPartAdded"
            "mcpServer/startupStatus/updated" "remoteControl/status/changed" "skills/changed" "turn/diff/updated"
            "item/fileChange/outputDelta" "item/fileChange/patchUpdated" "item/reasoning/textDelta" "item/plan/delta"
            "hook/started" "hook/completed" "turn/moderationMetadata")

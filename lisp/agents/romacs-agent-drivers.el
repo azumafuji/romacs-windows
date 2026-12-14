@@ -303,6 +303,11 @@ DRIVER, when given, is the driver whose records a probe of SESSION reads."
              (when-let* ((context (plist-get driver :decode-context)))
                (funcall context session direction object)))))
 
+(defun romacs-agent--compaction-events (active &optional notice)
+  "Report whether compaction is ACTIVE, followed by any transcript NOTICE."
+  (cons (list :type 'handshake :state (list :compaction active))
+        (when notice (list (list :type 'status :text notice)))))
+
 (defun romacs-agent--idle-compact-prompt (session)
   "SESSION's harness prompt for idle compaction, if it has one."
   (plist-get (or (romacs-agent-driver session)
