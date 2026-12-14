@@ -17,7 +17,7 @@ pub(crate) use plan::{PropertyEdit, PropertyPlan};
 #[cfg(test)]
 mod model_tests;
 #[cfg(test)]
-mod tests;
+mod encoding_property_tests;
 
 /// The objects that name a buffer, by index in `objects` (`Vm::referrers`).
 #[derive(Clone, Default, romacs_snapshot::Snapshot)]
