@@ -202,6 +202,20 @@ mod tests {
     }
 
     #[test]
+    fn category_table_factories_follow_the_compiler_property_override() -> crate::Result<()> {
+        let mut vm = Vm::new();
+        let value = vm.eval_source(
+            "(let ((overriding-plist-environment '((category-table char-table-extra-slots 3))))
+               (list (get 'category-table 'char-table-extra-slots)
+                     (char-table-extra-slot (make-category-table) 2)
+                     (char-table-extra-slot (make-char-table 'category-table) 2)))"
+        )?;
+        assert_eq!(value.display()?, "(3 nil nil)");
+        assert_eq!(vm.eval_source("(get 'category-table 'char-table-extra-slots)")?.as_integer()?, 2);
+        Ok(())
+    }
+
+    #[test]
     fn changing_the_slot_count_only_affects_new_category_tables() -> crate::Result<()> {
         let mut vm = Vm::new();
         for (count, error) in [

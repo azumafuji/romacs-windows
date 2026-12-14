@@ -112,6 +112,15 @@ impl Vm {
             }
         }
     }
+    /// Lisp `get` and native callers that depend on the same property.
+    /// SYMBOL is already checked. Track just KEY as the startup input.
+    pub(super) fn observed_property(&mut self, symbol: Value, key: Value) -> prim::Out {
+        self.observe_builtin_plist(symbol);
+        if self.tracking.is_some() {
+            self.tracked_property(symbol, Some(key), world::Access::Read, None);
+        }
+        self.get_property(symbol, key)
+    }
     /// CONDITION's property KEY, nil for a non-symbol.
     fn condition_property(&mut self, condition: Value, key: Known) -> Value {
         self.observe_builtin_plist(condition);
@@ -231,14 +240,11 @@ impl Vm {
             return self.error_message(x);
         }
         self.symbolp(x)?;
-        self.observe_builtin_plist(x);
         let y = self.mutator.stack[start + 1];
         if p == Get {
-            if self.tracking.is_some() {
-                self.tracked_property(x, Some(y), world::Access::Read, None);
-            }
-            return self.get_property(x, y).map_err(|fault| self.get_fault(fault));
+            return self.observed_property(x, y).map_err(|fault| self.get_fault(fault));
         }
+        self.observe_builtin_plist(x);
         if p == Put {
             let value = self.mutator.stack[start + 2];
             return self.put_plist(x, y, value);

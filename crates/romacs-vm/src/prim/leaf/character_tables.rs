@@ -29,9 +29,9 @@ impl Leaf<'_> {
         self.vm.char_table_own(table, index).map_err(Fault::Error)
     }
     pub(super) fn char_table_extra_count(&mut self, purpose: Value) -> Result<usize, Fault> {
-        let plist = self.observed_symbol_plist(purpose)?;
+        self.check_symbol(purpose)?;
         let property = self.intern("char-table-extra-slots");
-        let count = self.vm.plist_lookup(plist, property);
+        let count = self.vm.observed_property(purpose, property)?;
         if count == Value::NIL { return Ok(0); }
         count.index_value().ok_or_else(|| Fault::Wrong("wholenump", count))
     }
