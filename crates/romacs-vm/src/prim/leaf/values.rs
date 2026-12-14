@@ -88,34 +88,34 @@ impl Leaf<'_> {
         self.vm.allocate_object(data::Object::Vector(values))
     }
 
-    pub fn vector_values(&self, v: Value) -> std::result::Result<Vec<Value>, Fault> {
-        match self.vm.object_if(v) {
-            Some(data::Object::Vector(a)) => Ok(a.clone()),
-            _ => Err(Fault::Wrong("vectorp", v)),
+    /// The vector's slots, read in place.
+    pub(crate) fn vector_slots(&self, vector: Value) -> Option<&[Value]> {
+        match self.vm.object_if(vector) {
+            Some(data::Object::Vector(slots)) => Some(&slots[..]),
+            _ => None,
         }
     }
-    /// `vectorp`: where `vector_len` and `vector_values` answer, with
-    /// nothing copied and no error built.
+    /// The vector's slots, to rewrite in place through the write barrier
+    /// (`Vm::update_elements`): a frozen or image vector is refused.
+    pub(crate) fn vector_slots_mut(&mut self, vector: Value) -> std::result::Result<&mut [Value], Fault> {
+        let len = self.vector_len(vector)?;
+        let i = self.writable_object(vector)?;
+        self.vm.update_elements(i, 0..len).map_err(|_| Fault::Wrong("vectorp", vector))
+    }
+
+    pub fn vector_values(&self, v: Value) -> std::result::Result<Vec<Value>, Fault> {
+        self.vector_slots(v).map(<[Value]>::to_vec).ok_or(Fault::Wrong("vectorp", v))
+    }
     pub fn is_vector(&self, v: Value) -> bool {
-        matches!(self.vm.object_if(v), Some(data::Object::Vector(_)))
+        self.vector_slots(v).is_some()
     }
     pub fn vector_len(&self, v: Value) -> std::result::Result<usize, Fault> {
-        match self.vm.object_if(v) {
-            Some(data::Object::Vector(a)) => Ok(a.len()),
-            _ => Err(Fault::Wrong("vectorp", v)),
-        }
+        self.vector_slots(v).map(<[Value]>::len).ok_or(Fault::Wrong("vectorp", v))
     }
     pub fn vector_get(&self, v: Value, index: Value) -> std::result::Result<Value, Fault> {
-        let n = index
-            .integer_value()
-            .ok_or_else(|| Fault::Wrong("integerp", index))?;
-        match self.vm.object_if(v) {
-            Some(data::Object::Vector(a)) => usize::try_from(n)
-                .ok()
-                .and_then(|i| a.get(i).copied())
-                .ok_or_else(|| Fault::Range(v, index)),
-            _ => Err(Fault::Wrong("vectorp", v)),
-        }
+        let n = index.integer_value().ok_or(Fault::Wrong("integerp", index))?;
+        let slots = self.vector_slots(v).ok_or(Fault::Wrong("vectorp", v))?;
+        usize::try_from(n).ok().and_then(|i| slots.get(i).copied()).ok_or(Fault::Range(v, index))
     }
     pub fn vector_set(
         &mut self,
@@ -126,7 +126,7 @@ impl Leaf<'_> {
         let n = index
             .integer_value()
             .ok_or_else(|| Fault::Wrong("integerp", index))?;
-        if !matches!(self.vm.object_if(v), Some(data::Object::Vector(_))) {
+        if !self.is_vector(v) {
             return Err(Fault::Wrong("vectorp", v));
         }
         let object = self.writable_object(v)?;

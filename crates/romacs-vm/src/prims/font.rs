@@ -171,9 +171,9 @@ fn error(_cx: &mut Leaf<'_>, message: String) -> Fault { Fault::Error(message) }
 enum Kind3 { Spec, Entity, Object }
 fn font_kind(cx: &mut Leaf<'_>, value: Value) -> Option<Kind3> {
     let slots = cx.record_slots(value)?;
-    let tag = *slots.first()?;
+    let (tag, count) = (*slots.first()?, slots.len());
     [(Kind3::Spec, "font-spec", SPEC_SLOTS), (Kind3::Entity, "font-entity", ENTITY_SLOTS), (Kind3::Object, "font-object", OBJECT_SLOTS)]
-        .into_iter().find(|(_, name, len)| tag == cx.intern(name) && slots.len() == *len).map(|(kind, _, _)| kind)
+        .into_iter().find(|(_, name, len)| tag == cx.intern(name) && count == *len).map(|(kind, _, _)| kind)
 }
 fn check_font(cx: &mut Leaf<'_>, value: Value) -> std::result::Result<Kind3, Fault> {
     font_kind(cx, value).ok_or_else(|| Fault::Wrong("font", value))

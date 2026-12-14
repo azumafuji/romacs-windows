@@ -31,9 +31,9 @@ impl Leaf<'_> {
     }
 
     /// A record's slots, its type first; None for anything else.
-    pub(crate) fn record_slots(&self, value: Value) -> Option<Vec<Value>> {
+    pub(crate) fn record_slots(&self, value: Value) -> Option<&[Value]> {
         match self.vm.object_if(value) {
-            Some(data::Object::Record(slots)) => Some(slots.clone()),
+            Some(data::Object::Record(slots)) => Some(slots),
             _ => None,
         }
     }

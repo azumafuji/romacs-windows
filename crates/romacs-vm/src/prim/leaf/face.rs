@@ -196,21 +196,6 @@ impl Leaf<'_> {
         Ok(props)
     }
 
-    /// The vector's slots, read in place.
-    pub(crate) fn vector_slots(&self, vector: Value) -> Option<&[Value]> {
-        match self.vm.object_if(vector) {
-            Some(data::Object::Vector(slots)) => Some(&slots[..]),
-            _ => None,
-        }
-    }
-    /// The vector's slots, to rewrite in place through the write barrier
-    /// (`Vm::update_elements`): a frozen or image vector is refused.
-    pub(crate) fn vector_slots_mut(&mut self, vector: Value) -> std::result::Result<&mut [Value], Fault> {
-        let len = self.vector_len(vector)?;
-        let i = self.writable_object(vector)?;
-        self.vm.update_elements(i, 0..len).map_err(|_| Fault::Wrong("vectorp", vector))
-    }
-
     /// Whether romacs-frame.el's display record is missing: GNU's Lisp is
     /// not in this VM.
     pub(crate) fn display_record_missing(&self) -> bool {
