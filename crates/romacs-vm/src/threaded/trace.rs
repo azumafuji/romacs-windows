@@ -159,7 +159,7 @@ pub(super) fn nested_with_room<'a, 'b, B: Plain>(m: &mut Orch<'_, 'b, 'a>, gc: G
 /// suspended, borrowing two hundred levels; its value goes to the
 /// destination register of the instruction at DEST, when given. False with
 /// its escape pending.
-fn debugger_lent<'a, 'b>(m: &mut Orch<'_, 'b, 'a>, gc: Gc<'_, 'b>, form: &Form, dest: Option<Pc<'_>>) -> bool {
+fn debugger_lent<'b>(m: &mut Orch<'_, 'b, '_>, gc: Gc<'_, 'b>, form: &Form, dest: Option<Pc<'_>>) -> bool {
     nested_with_room(m, gc, Nested::Form(form), dest.map(super::lend::Pc::a), |e, dest, value| {
         if let Some(dest) = dest { e.set_reg(dest, value); }
     })
@@ -200,7 +200,7 @@ fn exit_form(e: &mut Engine<'_>, mark: usize, value: Value) -> Box<Form> {
     Box::new(debugger_form(e.vm, &[exit, value]))
 }
 #[inline(never)]
-fn debugged_call<'x, 'a, 'b>(mut m: Orch<'_, 'b, 'a>, mut gc: Gc<'_, 'b>, (pc, form): (Pc<'x>, Box<Form>)) -> Continue<'x> {
+fn debugged_call<'x, 'b>(mut m: Orch<'_, 'b, '_>, mut gc: Gc<'_, 'b>, (pc, form): (Pc<'x>, Box<Form>)) -> Continue<'x> {
     if debugger_lent(&mut m, gc.by_ref(), &form, None) { Continue::Poll(pc) } else { Continue::Stop }
 }
 /// GNU funcall's debug-on-exit: the debugger gets `(exit VALUE)` as a
@@ -213,7 +213,7 @@ fn debug_on_exit(mut e: Eng<'_, '_>, pc: Pc<'_>, mark: usize) -> Value {
     orchestrate(e, (pc, form), debugged_exit, continue_at)
 }
 #[inline(never)]
-fn debugged_exit<'x, 'a, 'b>(mut m: Orch<'_, 'b, 'a>, mut gc: Gc<'_, 'b>, (pc, form): (Pc<'x>, Box<Form>)) -> Continue<'x> {
+fn debugged_exit<'x, 'b>(mut m: Orch<'_, 'b, '_>, mut gc: Gc<'_, 'b>, (pc, form): (Pc<'x>, Box<Form>)) -> Continue<'x> {
     if debugger_lent(&mut m, gc.by_ref(), &form, Some(pc)) { Continue::Return(pc) } else { Continue::Stop }
 }
 /// The backtrace mark of a native entry of TARGET: the native activation's,
@@ -327,6 +327,6 @@ fn return_unbind_now(e: &mut Engine<'_>, n: usize) -> Option<bool> {
 /// A return's unbinding with unlet watchers, which may collect; the return
 /// value is read from its register after.
 #[inline(never)]
-fn return_lent<'x, 'a, 'b>(mut m: Orch<'_, 'b, 'a>, mut gc: Gc<'_, 'b>, (pc, n): (Pc<'x>, usize)) -> Continue<'x> {
+fn return_lent<'x, 'b>(mut m: Orch<'_, 'b, '_>, mut gc: Gc<'_, 'b>, (pc, n): (Pc<'x>, usize)) -> Continue<'x> {
     if unbind_lent(&mut m, gc.by_ref(), n) { Continue::Stop } else { Continue::Return(pc) }
 }

@@ -154,7 +154,7 @@ pub(super) fn release_control(e: &mut Engine<'_>, control: &Control) {
 /// its selected condition target through eval/load and cleanup unchanged.
 /// The pending escape (`e.escape`) is engine state, traced, while the hook,
 /// the handlers and the debugger run Lisp. Whether one replaced it.
-pub(super) fn prepare_signal<'a, 'b>(m: &mut Orch<'_, 'b, 'a>, gc: Gc<'_, 'b>, hooked: bool, failed_depth: Option<usize>) -> bool {
+pub(super) fn prepare_signal<'b>(m: &mut Orch<'_, 'b, '_>, gc: Gc<'_, 'b>, hooked: bool, failed_depth: Option<usize>) -> bool {
     prepare(m, gc, hooked, failed_depth, true)
 }
 
@@ -257,7 +257,7 @@ enum Found {
 }
 // SAFETY: a root frame and indices.
 unsafe impl Plain for Found {}
-fn search<'a, 'b>(m: &mut Orch<'_, 'b, 'a>, mut gc: Gc<'_, 'b>) -> bool {
+fn search<'b>(m: &mut Orch<'_, 'b, '_>, mut gc: Gc<'_, 'b>) -> bool {
     let mut at = m.leaf((), |e, ()| e.vm.mutator.signal_handlers.len());
     while at != 0 {
         at -= 1;
@@ -297,7 +297,7 @@ fn search<'a, 'b>(m: &mut Orch<'_, 'b, 'a>, mut gc: Gc<'_, 'b>) -> bool {
 /// inline caches forwarded in place, its instruction allocations unmoved),
 /// the reader boundary forwarding its registers; the handler's function and
 /// the error object rooted in FRAME.
-fn handler_callback<'a, 'b>(m: &mut Orch<'_, 'b, 'a>, mut gc: Gc<'_, 'b>, frame: RootFrame, group: usize) -> bool {
+fn handler_callback<'b>(m: &mut Orch<'_, 'b, '_>, mut gc: Gc<'_, 'b>, frame: RootFrame, group: usize) -> bool {
     let (mask, saved_depth, token) = m.leaf(group, |e, group| {
         let mask = e.vm.mutator.signal_handlers.len();
         e.vm.mutator.signal_handlers.push(SignalHandler::Mask(group));

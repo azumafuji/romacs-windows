@@ -137,7 +137,7 @@ fn glyphless_pixels(source: &mut Source<'_, '_>, e: &Elem) -> R<i64> {
     Ok(boxed.max(base))
 }
 
-impl<'a> Leaf<'a> {
+impl Leaf<'_> {
     /// The elements VIEW's window shows from FROM, a line start, through
     /// the last before TO (and the strings at TO, when it is ZV), as a
     /// snapshot publishes them for the host to paint.

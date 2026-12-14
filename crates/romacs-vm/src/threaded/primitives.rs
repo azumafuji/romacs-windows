@@ -40,7 +40,7 @@ fn generated_step<'x>(e: &mut Engine<'_>, pc: Pc<'x>, target: Value, start: usiz
 /// the reader may call Lisp; its step then continues the call.
 #[inline(never)]
 #[expect(clippy::boxed_local, reason = "an orchestration's input fits two words (`orchestrate`), so its caller keeps its sibling calls")]
-pub(super) fn read_body<'x, 'a, 'b>(mut m: Orch<'_, 'b, 'a>, mut gc: Gc<'_, 'b>, read: Box<(Pc<'x>, Imm, usize, usize)>) -> Continue<'x> {
+pub(super) fn read_body<'x, 'b>(mut m: Orch<'_, 'b, '_>, mut gc: Gc<'_, 'b>, read: Box<(Pc<'x>, Imm, usize, usize)>) -> Continue<'x> {
     let (pc, target, start, argc) = *read;
     let saved_depth = m.leaf((), |e, ()| {
         e.vm.mutator.propagated_escape = None;
@@ -364,7 +364,7 @@ pub(super) fn primitive(mut e: Eng<'_, '_>, pc: Pc<'_>, target: Value, start: us
 // a Lisp loop made (eval-buffer's readevalloop, one per top-level form).
 /// Run a native Lisp caller with this frame suspended and its arguments rooted.
 #[inline(never)]
-fn loader_body<'x, 'a, 'b>(mut m: Orch<'_, 'b, 'a>, mut gc: Gc<'_, 'b>, (pc, call): (Pc<'x>, Box<(Primitive, usize, usize)>)) -> Continue<'x> {
+fn loader_body<'x, 'b>(mut m: Orch<'_, 'b, '_>, mut gc: Gc<'_, 'b>, (pc, call): (Pc<'x>, Box<(Primitive, usize, usize)>)) -> Continue<'x> {
     let (p, start, argc) = *call;
     if matches!(p, Primitive::EvalToplevel | Primitive::Load | Primitive::Require | Primitive::AutoloadDoLoad) && m.leaf((), |e, ()| e.vm.may_park()) {
         return lend::start_load(&mut m, gc, pc, p, start, argc);

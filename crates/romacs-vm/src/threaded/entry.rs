@@ -522,14 +522,14 @@ fn put_back_program(engine: &mut Engine<'_>, give_back: bool) {
 /// A collection at an engine's entry: a stress one, or one allocation asked
 /// for and found due.
 #[inline(never)]
-fn entry_collect<'a, 'b>(mut m: Orch<'_, 'b, 'a>, mut gc: Gc<'_, 'b>, (): ()) {
+fn entry_collect<'b>(mut m: Orch<'_, 'b, '_>, mut gc: Gc<'_, 'b>, (): ()) {
     lend::collect(&mut m, gc.by_ref(), false);
 }
 /// The driver's continuation of a lend that leaves nothing to do.
 fn done(_: Eng<'_, '_>, (): ()) {}
 /// The engine's exit unwinding, its unlet watchers free to collect.
 #[inline(never)]
-fn unwind_lent<'a, 'b>(mut m: Orch<'_, 'b, 'a>, mut gc: Gc<'_, 'b>, n: usize) {
+fn unwind_lent<'b>(mut m: Orch<'_, 'b, '_>, mut gc: Gc<'_, 'b>, n: usize) {
     // REENTRY(unwind, suspended): `lend::unwind', which takes the permission
     lend::unwind(&mut m, gc.by_ref(), n);
 }

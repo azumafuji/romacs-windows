@@ -69,7 +69,7 @@ fn set_global_checked(e: &mut Engine<'_>, slot: usize, reg: usize) -> Option<Res
 }
 /// A watched set of SLOT to register REG of the current frame, read again
 /// after the watchers.
-fn set_global_lent<'a, 'b>(m: &mut Orch<'_, 'b, 'a>, gc: Gc<'_, 'b>, slot: usize, reg: usize) -> Result<()> {
+fn set_global_lent<'b>(m: &mut Orch<'_, 'b, '_>, gc: Gc<'_, 'b>, slot: usize, reg: usize) -> Result<()> {
     lend::watched(m, gc, Write::Set(slot, reg), reg, |e, reg, outcome| {
         let value = e.reg(reg);
         write_failed(e, outcome, value)
@@ -117,7 +117,7 @@ fn bind_special_now(e: &mut Engine<'_>, slot: usize, value: Value) -> Option<Res
 /// specbind of SLOT to the value rooted in FRAME at I, from orchestration:
 /// a watched variable's watchers may collect, and the value is read back
 /// for a fault's data.
-pub(super) fn bind_special<'a, 'b>(m: &mut Orch<'_, 'b, 'a>, gc: Gc<'_, 'b>, slot: usize, frame: &RootFrame, i: usize) -> Result<()> {
+pub(super) fn bind_special<'b>(m: &mut Orch<'_, 'b, '_>, gc: Gc<'_, 'b>, slot: usize, frame: &RootFrame, i: usize) -> Result<()> {
     let now = m.leaf((slot, frame, i), |e, (slot, frame, i)| {
         let value = e.vm.rooted(frame, i);
         bind_special_now(e, slot, value)
@@ -195,13 +195,13 @@ fn assign_global_step(e: &mut Engine<'_>, slot: usize, reg: usize) -> Option<boo
     set_global_checked(e, slot, reg).map(|outcome| stepped(e, outcome))
 }
 #[inline(never)]
-fn assign_lent<'x, 'a, 'b>(mut m: Orch<'_, 'b, 'a>, mut gc: Gc<'_, 'b>, pc: Pc<'x>) -> Continue<'x> {
+fn assign_lent<'x, 'b>(mut m: Orch<'_, 'b, '_>, mut gc: Gc<'_, 'b>, pc: Pc<'x>) -> Continue<'x> {
     let (slot, reg) = pc.set_global();
     let outcome = set_global_lent(&mut m, gc.by_ref(), slot, reg);
     after_if(m.leaf(outcome, |e, outcome| stepped(e, outcome)), pc)
 }
 #[inline(never)]
-fn bind_lent<'x, 'a, 'b>(mut m: Orch<'_, 'b, 'a>, mut gc: Gc<'_, 'b>, pc: Pc<'x>) -> Continue<'x> {
+fn bind_lent<'x, 'b>(mut m: Orch<'_, 'b, '_>, mut gc: Gc<'_, 'b>, pc: Pc<'x>) -> Continue<'x> {
     let (slot, reg) = pc.bind();
     let frame = m.leaf(reg, |e, reg| { let value = e.reg(reg); e.vm.root_frame(&[value]) });
     let outcome = bind_special(&mut m, gc.by_ref(), slot, &frame, 0);
@@ -211,7 +211,7 @@ fn bind_lent<'x, 'a, 'b>(mut m: Orch<'_, 'b, 'a>, mut gc: Gc<'_, 'b>, pc: Pc<'x>
     }), pc)
 }
 #[inline(never)]
-fn unbind_lent_at<'x, 'a, 'b>(mut m: Orch<'_, 'b, 'a>, mut gc: Gc<'_, 'b>, pc: Pc<'x>) -> Continue<'x> {
+fn unbind_lent_at<'x, 'b>(mut m: Orch<'_, 'b, '_>, mut gc: Gc<'_, 'b>, pc: Pc<'x>) -> Continue<'x> {
     unbind_lent(&mut m, gc.by_ref(), pc.unbind_count());
     after_if(m.leaf((), |e, ()| e.escape.is_none()), pc)
 }
@@ -289,7 +289,7 @@ fn unbind_late_now(e: &mut Engine<'_>, cell: usize) -> Option<Result<()>> {
 /// `Op::BindLate`'s watched binding: the slot bound to the late binding's
 /// cell value, then the cell forwarding to the dynamic value.
 #[inline(never)]
-fn bind_late_lent<'x, 'a, 'b>(mut m: Orch<'_, 'b, 'a>, mut gc: Gc<'_, 'b>, pc: Pc<'x>) -> Continue<'x> {
+fn bind_late_lent<'x, 'b>(mut m: Orch<'_, 'b, '_>, mut gc: Gc<'_, 'b>, pc: Pc<'x>) -> Continue<'x> {
     let (slot, cell) = pc.late_bind();
     let frame = m.leaf(cell, |e, cell| { let value = late_value(e, cell); e.vm.root_frame(&[value]) });
     let outcome = bind_special(&mut m, gc.by_ref(), slot, &frame, 0);
@@ -303,13 +303,13 @@ fn bind_late_lent<'x, 'a, 'b>(mut m: Orch<'_, 'b, 'a>, mut gc: Gc<'_, 'b>, pc: P
 }
 /// `Op::UnbindLate`'s watched unbinding.
 #[inline(never)]
-fn unbind_late_lent<'x, 'a, 'b>(mut m: Orch<'_, 'b, 'a>, mut gc: Gc<'_, 'b>, pc: Pc<'x>) -> Continue<'x> {
+fn unbind_late_lent<'x, 'b>(mut m: Orch<'_, 'b, '_>, mut gc: Gc<'_, 'b>, pc: Pc<'x>) -> Continue<'x> {
     unbind_lent(&mut m, gc.by_ref(), 1);
     after_if(m.leaf((), |e, ()| e.escape.is_none()), pc)
 }
 /// `Op::WriteLate`'s watched set of its slot.
 #[inline(never)]
-fn write_late_lent<'x, 'a, 'b>(mut m: Orch<'_, 'b, 'a>, mut gc: Gc<'_, 'b>, pc: Pc<'x>) -> Continue<'x> {
+fn write_late_lent<'x, 'b>(mut m: Orch<'_, 'b, '_>, mut gc: Gc<'_, 'b>, pc: Pc<'x>) -> Continue<'x> {
     let (slot, reg) = pc.late_write();
     let outcome = set_global_lent(&mut m, gc.by_ref(), slot, reg);
     after_if(m.leaf(outcome, |e, outcome| stepped(e, outcome)), pc)

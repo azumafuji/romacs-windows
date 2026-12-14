@@ -104,14 +104,14 @@ pub(super) fn unbind_now(e: &mut Engine<'_>, n: usize) -> Option<Option<Escape>>
 }
 /// `unbind_now`'s lend: the unlet watchers may collect. True when a restore
 /// signalled; its escape is then the pending one.
-pub(super) fn unbind_lent<'a, 'b>(m: &mut Orch<'_, 'b, 'a>, gc: Gc<'_, 'b>, n: usize) -> bool {
+pub(super) fn unbind_lent<'b>(m: &mut Orch<'_, 'b, '_>, gc: Gc<'_, 'b>, n: usize) -> bool {
     // REENTRY(unbind, suspended): `lend::unbind', which takes the permission
     lend::unbind(m, gc, n, (), |e, (), signal| signal.map(|signal| e.escape = Some(signal)).is_some())
 }
 /// Unbind N from orchestration: in a leaf when nothing is trapped, else lent.
 /// True when a restore signalled; its escape is then the pending one.
 #[inline]
-fn unbind_from<'a, 'b>(m: &mut Orch<'_, 'b, 'a>, gc: Gc<'_, 'b>, n: usize) -> bool {
+fn unbind_from<'b>(m: &mut Orch<'_, 'b, '_>, gc: Gc<'_, 'b>, n: usize) -> bool {
     let done = m.leaf(n, |e, n| unbind_now(e, n).map(|signal| signal.map(|signal| e.escape = Some(signal)).is_some()));
     match done {
         Some(signalled) => signalled,
@@ -123,7 +123,7 @@ fn unbind_from<'a, 'b>(m: &mut Orch<'_, 'b, 'a>, gc: Gc<'_, 'b>, n: usize) -> bo
 /// and DATA. Whether its escape replaced the pending one.
 #[cold]
 #[inline(never)]
-pub(super) fn signal_hook<'a, 'b>(m: &mut Orch<'_, 'b, 'a>, gc: Gc<'_, 'b>, failed_depth: Option<usize>) -> bool {
+pub(super) fn signal_hook<'b>(m: &mut Orch<'_, 'b, '_>, gc: Gc<'_, 'b>, failed_depth: Option<usize>) -> bool {
     let form = m.leaf((), |e, ()| {
         let Some(&Escape::Signal(condition, data)) = e.escape.as_ref() else { return None };
         let slot = e.vm.slot("signal-hook-function");
@@ -142,7 +142,7 @@ pub(super) fn signal_hook<'a, 'b>(m: &mut Orch<'_, 'b, 'a>, gc: Gc<'_, 'b>, fail
 /// leaves it. Whether its escape replaced the pending one.
 #[cold]
 #[inline(never)]
-pub(super) fn call_debugger<'a, 'b>(m: &mut Orch<'_, 'b, 'a>, mut gc: Gc<'_, 'b>, failed_depth: Option<usize>) -> bool {
+pub(super) fn call_debugger<'b>(m: &mut Orch<'_, 'b, '_>, mut gc: Gc<'_, 'b>, failed_depth: Option<usize>) -> bool {
     let (test, call) = m.leaf((), |e, ()| {
         let Some(&Escape::Error { conditions, object, .. }) = e.escape.as_ref() else { unreachable!("a pending error") };
         let sym = |name: &str| Form::Sym(name.into());
@@ -175,7 +175,7 @@ pub(super) fn quoted(vm: &Vm, value: Value) -> Form {
 /// escape it leaves replaces the pending one (Err). Its objects are rooted
 /// handles, and the pending escape is engine state the suspension traces.
 /// Ok(whether its value is non-nil), read at once.
-fn run_in_signal<'a, 'b>(m: &mut Orch<'_, 'b, 'a>, gc: Gc<'_, 'b>, form: &Form, room: i64, failed_depth: Option<usize>) -> std::result::Result<bool, ()> {
+fn run_in_signal<'b>(m: &mut Orch<'_, 'b, '_>, gc: Gc<'_, 'b>, form: &Form, room: i64, failed_depth: Option<usize>) -> std::result::Result<bool, ()> {
     let around = m.leaf((room, failed_depth), |e, (room, failed_depth)| {
         let saved_depth = e.vm.mutator.eval_depth;
         // A refused activation has already incremented GNU's depth, even though
@@ -388,7 +388,7 @@ fn begin_unwind(e: &mut Engine<'_>, (): ()) {
 /// None as the engine ends. The escape stays the pending one,
 /// traced, across every restore and handler that runs Lisp on the way.
 #[inline(never)]
-pub(super) fn route_escape<'a, 'b>(mut m: Orch<'_, 'b, 'a>, mut gc: Gc<'_, 'b>, (): ()) -> Option<usize> {
+pub(super) fn route_escape<'b>(mut m: Orch<'_, 'b, '_>, mut gc: Gc<'_, 'b>, (): ()) -> Option<usize> {
     // What the native call that escaped queued came before its escape.
     drain_writes(&mut m, gc.by_ref());
     let (mut original, failed_depth, hooked) = m.leaf((), |e, ()| {

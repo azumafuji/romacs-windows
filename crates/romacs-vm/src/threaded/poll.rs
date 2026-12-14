@@ -40,7 +40,7 @@ pub(super) fn poll_resume(mut e: Eng<'_, '_>, pc: Pc<'_>) -> Value {
 /// `poll_resume`'s collection, a collection's aftermath and
 /// the quit test, then the instruction it resumes.
 #[inline(never)]
-fn polled<'x, 'a, 'b>(mut m: Orch<'_, 'b, 'a>, mut gc: Gc<'_, 'b>, (pc, collect): (Pc<'x>, bool)) -> Continue<'x> {
+fn polled<'x, 'b>(mut m: Orch<'_, 'b, '_>, mut gc: Gc<'_, 'b>, (pc, collect): (Pc<'x>, bool)) -> Continue<'x> {
     // A step that polls next; and a native return that forgot is not lost.
     if !drain_writes(&mut m, gc.by_ref()) {
         return Continue::Stop;
@@ -183,7 +183,7 @@ pub(super) fn drain_after(e: Eng<'_, '_>, pc: Pc<'_>) -> Value {
 /// (`romacs--run-finalizers`) runs the doomed finalizers and
 /// `post-gc-hook` (`Vm::run_aftermath`), borrowing room near the depth
 /// limit, as GNU's handlers have. False with an escape pending.
-fn aftermath<'a, 'b>(m: &mut Orch<'_, 'b, 'a>, gc: Gc<'_, 'b>, runner: Imm) -> bool {
+fn aftermath<'b>(m: &mut Orch<'_, 'b, '_>, gc: Gc<'_, 'b>, runner: Imm) -> bool {
     nested_with_room(m, gc, Nested::Aftermath(runner), (), |_, (), _| {})
 }
 /// An aftermath runner as plain data: it is a symbol of the initial obarray.
@@ -194,7 +194,7 @@ fn plain_runner(vm: &Vm, runner: Option<Value>) -> Option<Imm> {
 /// when collection is held (GNU's `garbage_collection_inhibited`), in the
 /// call's register; then the aftermath, at once (`Vm::finalizer_runner`).
 #[inline(never)]
-pub(super) fn collect_explicit<'x, 'a, 'b>(mut m: Orch<'_, 'b, 'a>, mut gc: Gc<'_, 'b>, pc: Pc<'x>) -> Continue<'x> {
+pub(super) fn collect_explicit<'x, 'b>(mut m: Orch<'_, 'b, '_>, mut gc: Gc<'_, 'b>, pc: Pc<'x>) -> Continue<'x> {
     if !drain_writes(&mut m, gc.by_ref()) {
         return Continue::Stop;
     }
@@ -217,7 +217,7 @@ pub(super) fn collect_explicit<'x, 'a, 'b>(mut m: Orch<'_, 'b, 'a>, mut gc: Gc<'
 /// comes first; whether it did, in the call's register; then the aftermath
 /// through the gate (a wait for input).
 #[inline(never)]
-pub(super) fn collect_idle<'x, 'a, 'b>(mut m: Orch<'_, 'b, 'a>, mut gc: Gc<'_, 'b>, pc: Pc<'x>) -> Continue<'x> {
+pub(super) fn collect_idle<'x, 'b>(mut m: Orch<'_, 'b, '_>, mut gc: Gc<'_, 'b>, pc: Pc<'x>) -> Continue<'x> {
     if !drain_writes(&mut m, gc.by_ref()) {
         return Continue::Stop;
     }
@@ -231,7 +231,7 @@ pub(super) fn collect_idle<'x, 'a, 'b>(mut m: Orch<'_, 'b, 'a>, mut gc: Gc<'_, '
 }
 /// After a collection a call asked for: RUNNER's aftermath, then the
 /// instruction after PC.
-fn collected_then<'x, 'a, 'b>(m: &mut Orch<'_, 'b, 'a>, gc: Gc<'_, 'b>, pc: Pc<'x>, runner: Option<Imm>) -> Continue<'x> {
+fn collected_then<'x, 'b>(m: &mut Orch<'_, 'b, '_>, gc: Gc<'_, 'b>, pc: Pc<'x>, runner: Option<Imm>) -> Continue<'x> {
     after_if(runner.is_none_or(|runner| aftermath(m, gc, runner)), pc)
 }
 /// The instruction after PC when OK, else the pending escape's way out.

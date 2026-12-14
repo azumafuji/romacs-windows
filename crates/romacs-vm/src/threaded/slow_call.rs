@@ -150,7 +150,7 @@ fn retry_target<'x>(e: &mut Engine<'_>, retry: Box<(Pc<'x>, RootFrame, (usize, u
 /// the call retried from FUNCTION (`goto retry`): FUNCTION and FUNDEF rooted
 /// in the frame across the load.
 #[inline(never)]
-pub(super) fn autoload_call<'x, 'a, 'b>(mut m: Orch<'_, 'b, 'a>, mut gc: Gc<'_, 'b>, retry: Box<(Pc<'x>, RootFrame, (usize, usize), bool)>) -> Continue<'x> {
+pub(super) fn autoload_call<'x, 'b>(mut m: Orch<'_, 'b, '_>, mut gc: Gc<'_, 'b>, retry: Box<(Pc<'x>, RootFrame, (usize, usize), bool)>) -> Continue<'x> {
     if m.leaf((), |e, ()| e.vm.may_park()) {
         return m.leaf(retry, lend::autoload_step);
     }
@@ -159,7 +159,7 @@ pub(super) fn autoload_call<'x, 'a, 'b>(mut m: Orch<'_, 'b, 'a>, mut gc: Gc<'_, 
 }
 /// The call RETRY names, when the run before it succeeded; else its frame
 /// released and the run's escape pending.
-fn retried<'x, 'a, 'b>(m: &mut Orch<'_, 'b, 'a>, ok: bool, retry: Box<(Pc<'x>, RootFrame, (usize, usize), bool)>) -> Continue<'x> {
+fn retried<'x>(m: &mut Orch<'_, '_, '_>, ok: bool, retry: Box<(Pc<'x>, RootFrame, (usize, usize), bool)>) -> Continue<'x> {
     if ok {
         return Continue::Retry(retry);
     }
@@ -173,7 +173,7 @@ fn retried<'x, 'a, 'b>(m: &mut Orch<'_, 'b, 'a>, ok: bool, retry: Box<(Pc<'x>, R
 /// while the list is unchanged (`Vm::lambda_list_closure`); the list itself
 /// stays the function. The list is rooted in the frame, then its closure.
 #[inline(never)]
-pub(super) fn lambda_call<'x, 'a, 'b>(mut m: Orch<'_, 'b, 'a>, mut gc: Gc<'_, 'b>, retry: Box<(Pc<'x>, RootFrame, (usize, usize), bool)>) -> Continue<'x> {
+pub(super) fn lambda_call<'x, 'b>(mut m: Orch<'_, 'b, '_>, mut gc: Gc<'_, 'b>, retry: Box<(Pc<'x>, RootFrame, (usize, usize), bool)>) -> Continue<'x> {
     // Compiling the list is Romacs's own work, which GNU's interpreter does
     // not do: `debug-on-next-call' waits for the lambda's activation.
     m.leaf((), |e, ()| e.vm.profiler.held += 1);
@@ -237,7 +237,7 @@ fn lambda_list_failure(vm: &mut Vm, list: Value, args: Vec<Value>) -> Option<Lam
 /// per binding while watchers run Lisp.
 #[inline(never)]
 #[expect(clippy::boxed_local, reason = "an orchestration's input fits two words (`orchestrate`), so its caller keeps its sibling calls")]
-pub(super) fn lambda_list_raise<'x, 'a, 'b>(mut m: Orch<'_, 'b, 'a>, mut gc: Gc<'_, 'b>, failure: Box<(RootFrame, usize, usize, &'static str)>) -> Continue<'x> {
+pub(super) fn lambda_list_raise<'x, 'b>(mut m: Orch<'_, 'b, '_>, mut gc: Gc<'_, 'b>, failure: Box<(RootFrame, usize, usize, &'static str)>) -> Continue<'x> {
     let (frame, data, bindings, condition) = *failure;
     for k in 0..bindings {
         let at = data + 2 * k;
