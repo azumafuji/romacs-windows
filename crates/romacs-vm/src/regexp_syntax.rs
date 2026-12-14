@@ -1,6 +1,6 @@
 //! The current syntax table, read live for one engine call, as GNU's `SYNTAX()`
 //! reads it; the borrow of the VM keeps it unchanged for that call.
-use super::{Fault, Object, Primitive, SearchResult, Value, Vm, data, regex};
+use super::{Fault, Object, Primitive, SearchResult, Value, Vm, regex};
 use crate::char_table::CharTable;
 use regex::{SyntaxClass, SyntaxLookup};
 
@@ -269,6 +269,12 @@ impl VmSyntax<'_> {
         self.property_class(code, pos).unwrap_or_else(|| self.class(code))
     }
 }
+
+/// A plain cache hit never needs a VM table or subject properties.
+pub(super) fn lookup<'a>(syntax: Option<&'a VmSyntax<'_>>) -> &'a dyn SyntaxLookup {
+    match syntax { Some(s) => s, None => &regex::DefaultSyntaxLookup }
+}
+
 impl SyntaxLookup for VmSyntax<'_> {
     fn char_syntax(&self, c: char) -> SyntaxClass {
         self.class(c as u32)
@@ -305,21 +311,7 @@ impl Vm {
     pub(crate) fn word_motion_syntax(
         &mut self,
     ) -> std::result::Result<SyntaxSource, crate::prim::Fault> {
-        self.regexp_syntax(None).map_err(|fault| match fault {
-            Fault::Wrong(predicate, value) => crate::prim::Fault::Wrong(predicate, value),
-            Fault::Internal(text) => crate::prim::Fault::Error(text),
-            Fault::Text(name, text) => {
-                let condition = self.intern(name);
-                let text = self.allocate_object(Object::String(Box::new(data::LispString::new(&text))));
-                let data = self.list_value(&[text]);
-                crate::prim::Fault::Signal(condition, data)
-            }
-            Fault::Signal(name, values) => {
-                let condition = self.intern(name);
-                let data = self.list_value(&values);
-                crate::prim::Fault::Signal(condition, data)
-            }
-        })
+        self.regexp_syntax(None).map_err(|fault| self.regexp_fault(fault))
     }
 
     fn regexp_standard_syntax(&mut self) -> Value {
@@ -586,9 +578,9 @@ impl Vm {
         self.forget_table_bound_patterns();
         let (from, to) = if args[0].tag() == 3 {
             let (a, b) = self.cons_pair(args[0])?;
-            (Self::regexp_int(a)?, Self::regexp_int(b)?)
+            (super::fixnum(a)?, super::fixnum(b)?)
         } else {
-            let c = Self::regexp_int(args[0])?;
+            let c = super::fixnum(args[0])?;
             (c, c)
         };
         let description = crate::lstring::OwnedStr::copy(self.str_view(args[1]).ok_or_else(|| Fault::Wrong("stringp", args[1]))?);

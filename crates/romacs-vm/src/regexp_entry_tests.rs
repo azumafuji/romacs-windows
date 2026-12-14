@@ -40,9 +40,65 @@ fn negative_match_end_stays_signed_after_extracting_a_multibyte_slice() -> crate
     assert_eq!(vm.display(slice)?, r#""β""#);
     let raw = vm.eval_source_raw("(list (match-data t) (match-end 0))")?;
     assert_eq!(vm.display(raw)?, "((1 -1) -1)");
-    vm.regexp_translate_match_data(2);
+    vm.mutator.regexp.translate(2);
     let positions = vm.eval_source_raw("(match-data t)")?;
     assert_eq!(vm.display(positions)?, "(3 1)");
+    Ok(())
+}
+
+/// Failed repeats publish the last success. NOERROR controls point, and
+/// a negative repeat reverses the search before clipping its bound.
+#[test]
+fn narrowed_repeats_keep_the_last_match_even_when_the_count_fails() -> crate::Result<()> {
+    let mut vm = Vm::new();
+    let result = vm.eval_source_raw(r#"(progn
+      (insert "xéλ-éλy") (narrow-to-region 2 7) (goto-char 2)
+      (list (re-search-forward "é\\(λ\\)\\(x\\)?" 100 t 3)
+            (point) (match-beginning 0) (match-end 1) (match-end 2)
+            (re-search-forward "é" nil 'move 3) (point)
+            (re-search-forward "é\\(λ\\)" -9 nil -2) (point) (match-string 1)
+            (looking-at "é" t) (match-string 1)))"#)?;
+    assert_eq!(vm.display(result)?, r#"(nil 2 5 7 nil nil 7 2 2 "λ" t "λ")"#);
+    Ok(())
+}
+
+#[test]
+fn bounds_signal_before_clipping_and_preserve_signed_arguments() -> crate::Result<()> {
+    let mut vm = Vm::new();
+    let result = vm.eval_source_raw(r#"(progn
+      (insert "aβcd") (goto-char 2)
+      (let ((m (make-marker)))
+        (list (condition-case err (re-search-forward "a" m) (error err))
+              (condition-case err (re-search-forward "a" 1 nil 1) (error err))
+              (condition-case err (re-search-forward "a" 3 t 0) (error err))
+              (condition-case err (string-match "x" "éβ" -3) (error err))
+              (progn (set-match-data '(1 -9))
+                     (condition-case err (match-string 0 "éβ") (error err))))))"#)?;
+    let wrong = r#"(error "Invalid search bound (wrong side of point)")"#;
+    assert_eq!(vm.display(result)?, format!(
+        r#"((error "Marker does not point anywhere") {wrong} {wrong} (args-out-of-range "éβ" -3) (args-out-of-range "éβ" 1 -9))"#
+    ));
+    Ok(())
+}
+
+#[test]
+fn set_match_data_checks_the_entire_list_before_reseating() -> crate::Result<()> {
+    let mut vm = Vm::new();
+    let result = vm.eval_source_raw(r#"(progn
+      (insert "aβcd")
+      (let* ((m (copy-marker 2)) (n (copy-marker 4)) (l (list m n 1 -1))
+             (h (copy-marker 3)) (bad (list h 2)))
+        (setcdr (cdr bad) bad)
+        (set-match-data l t)
+        (list l (marker-position m) (marker-position n)
+              (match-beginning 0) (match-end 0) (match-end 1)
+              (progn (set-match-data '(1 3)) (match-data))
+              (condition-case e (set-match-data (cons h '(4 . 1)) t) (error e))
+              (marker-position h)
+              (condition-case e (set-match-data bad t) (error (car e)))
+              (marker-position h)
+              (match-data))))"#)?;
+    assert_eq!(vm.display(result)?, "((nil nil 1 -1) nil nil 2 4 -1 (1 3) (wrong-type-argument listp 1) 3 circular-list 3 (1 3))");
     Ok(())
 }
 

@@ -189,7 +189,7 @@ impl Leaf<'_> {
         self.vm.modify_text(from, to)
     }
     pub(crate) fn update_search_regs(&mut self, oldstart: i64, oldend: i64, newend: i64) {
-        self.vm.regexp_update_search_regs(oldstart, oldend, newend);
+        self.vm.mutator.regexp.update_search_regs(oldstart, oldend, newend);
     }
     /// The widening of `Ferase_buffer`: no labeled restriction stays
     /// (buffer.c:2490), then `Fwiden`.

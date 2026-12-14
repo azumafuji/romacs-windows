@@ -28,8 +28,8 @@ pub(super) fn through_op(e: &Engine<'_>, op: audited::ThroughOp, x: Value, y: Va
         Nthcdr => e.vm.nthcdr_kernel(x, y),
         SymbolFunction => function_cell(e.vm, x).unwrap_or(Value::UNBOUND),
         SymbolValue => if watched(e) { Value::UNBOUND } else { e.vm.plain_symbol_value(x) },
-        MatchBeginning => e.vm.match_limit_kernel(x, false),
-        MatchEnd => e.vm.match_limit_kernel(x, true),
+        MatchBeginning => e.vm.mutator.regexp.limit_kernel(x, false),
+        MatchEnd => e.vm.mutator.regexp.limit_kernel(x, true),
     }
 }
 /// In-place point/buffer read or motion for `threaded/hot.rs`.
