@@ -44,11 +44,19 @@ pub(super) struct CaseEdit {
     old_end: usize,
     new_start: usize,
     new_len: usize,
+    orig_end_idx: usize,
     char_delta: isize,
     in_place: bool,
 }
 
+pub(super) struct PreparedBulk {
+    new_pt: usize,
+    remapped: Vec<(AnchorId, usize, Bias)>,
+    spliced_props: Option<romacs_store::Runs<romacs_store::PropSet<crate::store_val::StoreVal>>>,
+}
+
 pub(super) struct BulkPlan {
+    start: i64,
     span_start: usize,
     span_end: usize,
     out_bytes: Vec<u8>,
@@ -58,7 +66,9 @@ pub(super) struct BulkPlan {
     pub(super) first_char: i64,
     pub(super) last_char: i64,
     pub(super) added_chars: i64,
+    modiff_delta: u64,
     deferred: Option<DeferredUnstorable>,
+    prepared: Option<PreparedBulk>,
 }
 
 fn can_bulk(vm: &Vm, index: usize) -> bool {
@@ -69,9 +79,12 @@ fn can_bulk(vm: &Vm, index: usize) -> bool {
     )
 }
 
+/// Exact store storability predicate matching `romacs-store/src/chunk.rs`:
+/// accepts Unicode scalars, surrogates, 4-byte extended chars (`<= 0x1F_FFFF`),
+/// and raw bytes (`0x3F_FF80..=0x3F_FFFF`); rejects 5-byte extended chars.
 #[inline]
 fn is_storable(c: u32) -> bool {
-    char::from_u32(c).is_some() || (0x003f_ff80..=0x003f_ffff).contains(&c)
+    c <= 0x001F_FFFF || (0x003F_FF80..=0x003F_FFFF).contains(&c)
 }
 
 #[inline]
@@ -142,7 +155,10 @@ fn map_point_byte(orig_pt: usize, edits: &[CaseEdit]) -> usize {
     orig_pt.wrapping_add_signed(delta)
 }
 
-fn remap_markers(
+const PREP_POLL_ITEMS: usize = 4096;
+
+fn remap_markers_polled(
+    cx: &mut Leaf<'_>,
     saved: Vec<(AnchorId, usize, Bias)>,
     edits: &[CaseEdit],
 ) -> std::result::Result<Vec<(AnchorId, usize, Bias)>, Fault> {
@@ -150,7 +166,10 @@ fn remap_markers(
     out.try_reserve(saved.len())
         .map_err(|_| Fault::Error("Memory exhausted".into()))?;
     let (mut ei, mut delta) = (0usize, 0isize);
-    for (id, orig, bias) in saved {
+    for (k, (id, orig, bias)) in saved.into_iter().enumerate() {
+        if k > 0 && k % PREP_POLL_ITEMS == 0 {
+            cx.native_poll()?;
+        }
         while ei < edits.len() {
             let e = &edits[ei];
             if e.in_place {
@@ -174,44 +193,101 @@ fn remap_markers(
     Ok(out)
 }
 
-fn push_prop_runs(
-    store: &crate::text::StoreBuf,
-    range: std::ops::Range<usize>,
-    runs: &mut Vec<(usize, romacs_store::PropSet<crate::store_val::StoreVal>)>,
-) -> std::result::Result<(), Fault> {
-    for (seg, set) in store.prop_runs(range) {
-        runs.try_reserve(1)
-            .map_err(|_| Fault::Error("Memory exhausted".into()))?;
-        runs.push((seg.len(), set.clone()));
-    }
-    Ok(())
-}
-
-fn build_spliced_props(
-    store: &crate::text::StoreBuf,
+fn build_spliced_props_polled(
+    cx: &mut Leaf<'_>,
+    index: usize,
     plan: &BulkPlan,
 ) -> std::result::Result<Option<romacs_store::Runs<romacs_store::PropSet<crate::store_val::StoreVal>>>, Fault> {
-    if store.props_is_empty() {
+    let empty = matches!(&cx.vm.objects[index], data::Object::Buffer(b) if b.store().props_is_empty());
+    if empty {
         return Ok(None);
     }
     let mut runs = Vec::new();
     let mut cursor = plan.span_start;
+    let mut steps = 0usize;
     for e in &plan.edits {
         if e.in_place { continue; }
         if cursor < e.old_start {
-            push_prop_runs(store, cursor..e.old_start, &mut runs)?;
+            collect_prop_runs_polled(cx, index, cursor..e.old_start, &mut runs, &mut steps)?;
         }
         if e.new_len > 0 {
+            steps += 1;
+            if steps >= PREP_POLL_ITEMS {
+                steps = 0;
+                cx.native_poll()?;
+            }
+            let data::Object::Buffer(b) = &cx.vm.objects[index] else {
+                return Err(Fault::Error("buffer required".into()));
+            };
             runs.try_reserve(1)
                 .map_err(|_| Fault::Error("Memory exhausted".into()))?;
-            runs.push((e.new_len, store.props_at(e.old_start)));
+            runs.push((e.new_len, b.store().props_at(e.old_start)));
         }
         cursor = e.old_end;
     }
     if cursor < plan.span_end {
-        push_prop_runs(store, cursor..plan.span_end, &mut runs)?;
+        collect_prop_runs_polled(cx, index, cursor..plan.span_end, &mut runs, &mut steps)?;
     }
     Ok(Some(romacs_store::Runs::from_runs(runs)))
+}
+
+fn collect_prop_runs_polled(
+    cx: &mut Leaf<'_>,
+    index: usize,
+    range: std::ops::Range<usize>,
+    runs: &mut Vec<(usize, romacs_store::PropSet<crate::store_val::StoreVal>)>,
+    steps: &mut usize,
+) -> std::result::Result<(), Fault> {
+    let mut at = range.start;
+    while at < range.end {
+        let next = {
+            let data::Object::Buffer(b) = &cx.vm.objects[index] else {
+                return Err(Fault::Error("buffer required".into()));
+            };
+            let mut end = at;
+            for (seg, set) in b.store().prop_runs(at..range.end) {
+                runs.try_reserve(1)
+                    .map_err(|_| Fault::Error("Memory exhausted".into()))?;
+                runs.push((seg.len(), set.clone()));
+                end = seg.end;
+                *steps += 1;
+                if *steps >= PREP_POLL_ITEMS {
+                    break;
+                }
+            }
+            end
+        };
+        if next <= at { break; }
+        at = next;
+        if *steps >= PREP_POLL_ITEMS {
+            *steps = 0;
+            cx.native_poll()?;
+        }
+    }
+    Ok(())
+}
+
+/// Pre-compute remapped markers and spliced property runs inside the
+/// interruptible planning phase before live buffer mutation or undo starts.
+pub(super) fn prepare_bulk_apply(
+    cx: &mut Leaf<'_>,
+    plan: &mut BulkPlan,
+) -> std::result::Result<(), Fault> {
+    let index = cx.vm.buffer_index().map_err(Fault::Error)?;
+    if !plan.has_change || plan.all_in_place || !can_bulk(cx.vm, index) {
+        return Ok(());
+    }
+    let (orig_pt, saved_markers) = {
+        let data::Object::Buffer(b) = &cx.vm.objects[index] else {
+            return Err(Fault::Error("buffer required".into()));
+        };
+        (b.point.0, b.store().markers().between(plan.span_start, plan.span_end))
+    };
+    let new_pt = map_point_byte(orig_pt, &plan.edits);
+    let remapped = remap_markers_polled(cx, saved_markers, &plan.edits)?;
+    let spliced_props = build_spliced_props_polled(cx, index, plan)?;
+    plan.prepared = Some(PreparedBulk { new_pt, remapped, spliced_props });
+    Ok(())
 }
 
 struct StreamState {
@@ -225,6 +301,7 @@ struct StreamState {
     first_char: i64,
     last_end_idx: usize,
     added_chars: i64,
+    modiff_delta: u64,
     all_in_place: bool,
     projected: usize,
     out_bytes: Vec<u8>,
@@ -245,6 +322,7 @@ impl StreamState {
             first_char: 0,
             last_end_idx: 0,
             added_chars: 0,
+            modiff_delta: 0,
             all_in_place: true,
             projected,
             out_bytes: Vec::new(),
@@ -255,10 +333,8 @@ impl StreamState {
 
     fn push_stepwise_or_resize_edit(
         &mut self,
-        byte_pos: usize,
-        old_len: usize,
-        new_start: usize,
-        new_len: usize,
+        (byte_pos, old_len, orig_end_idx): (usize, usize, usize),
+        (new_start, new_len): (usize, usize),
         in_place: bool,
         char_delta_i64: i64,
     ) -> std::result::Result<(), Fault> {
@@ -266,10 +342,16 @@ impl StreamState {
             if let Some(last) = self.edits.last_mut() && last.in_place {
                 last.old_end = byte_pos + old_len;
                 last.new_len = self.out_bytes.len() - last.new_start;
+                last.orig_end_idx = orig_end_idx;
                 return Ok(());
             }
         } else if in_place {
             return Ok(());
+        } else {
+            let cost = usize::try_from((char_delta_i64 + 2).max(1)).unwrap_or(1);
+            self.modiff_delta = self
+                .modiff_delta
+                .saturating_add(u64::from(usize::BITS - cost.leading_zeros()));
         }
         self.edits.try_reserve(1).map_err(|_| Fault::Error("Memory exhausted".into()))?;
         self.edits.push(CaseEdit {
@@ -277,6 +359,7 @@ impl StreamState {
             old_end: byte_pos + old_len,
             new_start,
             new_len,
+            orig_end_idx,
             char_delta: isize::try_from(char_delta_i64).unwrap_or(0),
             in_place,
         });
@@ -306,7 +389,12 @@ impl StreamState {
         self.out_bytes.extend_from_slice(rep);
         self.all_in_place &= in_place;
         let char_delta_i64 = i64::try_from(char_len).unwrap_or(1) - 1;
-        self.push_stepwise_or_resize_edit(byte_pos, old_len, new_start, rep.len(), in_place, char_delta_i64)?;
+        self.push_stepwise_or_resize_edit(
+            (byte_pos, old_len, nth + 1),
+            (new_start, rep.len()),
+            in_place,
+            char_delta_i64,
+        )?;
         self.span_end = byte_pos + old_len;
         self.out_end = self.out_bytes.len();
         self.last_end_idx = nth + 1;
@@ -321,6 +409,7 @@ impl StreamState {
         self.out_bytes.truncate(self.out_end);
         let last_char = self.start + i64::try_from(self.last_end_idx).unwrap_or(i64::MAX) + self.added_chars;
         Some(BulkPlan {
+            start: self.start,
             span_start: self.span_start,
             span_end: self.span_end,
             out_bytes: self.out_bytes,
@@ -330,7 +419,9 @@ impl StreamState {
             first_char: self.first_char,
             last_char,
             added_chars: self.added_chars,
+            modiff_delta: self.modiff_delta,
             deferred,
+            prepared: None,
         })
     }
 }
@@ -516,8 +607,8 @@ pub(super) fn build_bulk_plan(
 pub(super) fn apply_bulk_plan(
     cx: &mut Leaf<'_>,
     index: usize,
-    plan: &BulkPlan,
-    added_so_far: &mut i64,
+    plan: &mut BulkPlan,
+    committed: &mut Option<(i64, i64, i64)>,
 ) -> std::result::Result<(), Fault> {
     let mut byte_delta = 0isize;
     if plan.has_change {
@@ -531,12 +622,13 @@ pub(super) fn apply_bulk_plan(
                     )
                 })
                 .map_err(Fault::Error)?;
+            *committed = Some((plan.first_char, plan.last_char, 0));
         } else if can_bulk(cx.vm, index) {
             apply_single_splice(cx, index, plan)?;
-            *added_so_far = plan.added_chars;
+            *committed = Some((plan.first_char, plan.last_char, plan.added_chars));
             byte_delta = plan.out_bytes.len().cast_signed() - (plan.span_end - plan.span_start).cast_signed();
         } else {
-            byte_delta = apply_stepwise(cx, index, plan, added_so_far)?;
+            byte_delta = apply_stepwise(cx, index, plan, committed)?;
         }
     }
     if let Some(def) = &plan.deferred {
@@ -553,18 +645,20 @@ pub(super) fn apply_bulk_plan(
 fn apply_single_splice(
     cx: &mut Leaf<'_>,
     index: usize,
-    plan: &BulkPlan,
+    plan: &mut BulkPlan,
 ) -> std::result::Result<(), Fault> {
-    let (orig_pt, saved_mod, saved_markers, spliced_props) = {
+    let prepared = if let Some(prep) = plan.prepared.take() {
+        prep
+    } else {
+        prepare_bulk_apply(cx, plan)?;
+        plan.prepared.take().ok_or_else(|| Fault::Error("buffer required".into()))?
+    };
+    let saved_mod = {
         let data::Object::Buffer(b) = &cx.vm.objects[index] else {
             return Err(Fault::Error("buffer required".into()));
         };
-        let saved = b.store().markers().between(plan.span_start, plan.span_end);
-        let props = build_spliced_props(b.store(), plan)?;
-        (b.point.0, *b.state.modification, saved, props)
+        *b.state.modification
     };
-    let new_pt = map_point_byte(orig_pt, &plan.edits);
-    let remapped = remap_markers(saved_markers, &plan.edits)?;
     cx.vm
         .text_at_mut(index)
         .and_then(|mut t| {
@@ -575,7 +669,7 @@ fn apply_single_splice(
             )
         })
         .map_err(Fault::Error)?;
-    if let Some(runs) = spliced_props
+    if let Some(runs) = prepared.spliced_props
         && let data::Object::Buffer(b) = cx.vm.objects.entry_mut(index)
     {
         let uninterned = b.has_uninterned_key;
@@ -585,49 +679,42 @@ fn apply_single_splice(
             uninterned,
         );
     }
-    replay_rewrite_modiff(cx, index, saved_mod, &plan.edits);
-    if !remapped.is_empty() {
+    if let data::Object::Buffer(b) = cx.vm.objects.entry_mut(index) {
+        *b.state.modification = saved_mod;
+        if plan.modiff_delta > 0 {
+            b.state.modification.modiff = b.state.modification.modiff.saturating_add(plan.modiff_delta);
+            b.state.modification.chars_modiff = b.state.modification.modiff;
+        }
+    }
+    if !prepared.remapped.is_empty() {
         let mut t = cx.vm.text_at_mut(index).map_err(Fault::Error)?;
-        for (id, pos, bias) in remapped {
+        for (id, pos, bias) in prepared.remapped {
             t.set_marker(id, pos, bias).map_err(Fault::Error)?;
         }
     }
     cx.vm
         .text_at_mut(index)
         .map_err(Fault::Error)?
-        .set_point(ByteOffset(new_pt));
+        .set_point(ByteOffset(prepared.new_pt));
     Ok(())
-}
-
-fn replay_rewrite_modiff(
-    cx: &mut Leaf<'_>,
-    index: usize,
-    saved_mod: crate::modification::Modification,
-    edits: &[CaseEdit],
-) {
-    if let data::Object::Buffer(b) = cx.vm.objects.entry_mut(index) {
-        *b.state.modification = saved_mod;
-        for e in edits {
-            if !e.in_place {
-                let cost = usize::try_from((e.char_delta + 2).max(1)).unwrap_or(1);
-                b.state.record_text_change(cost);
-            }
-        }
-    }
 }
 
 fn apply_stepwise(
     cx: &mut Leaf<'_>,
     index: usize,
     plan: &BulkPlan,
-    added_so_far: &mut i64,
+    committed: &mut Option<(i64, i64, i64)>,
 ) -> std::result::Result<isize, Fault> {
-    let (mut delta, mut idx) = (0isize, 0usize);
+    let (mut delta, mut idx, mut added) = (0isize, 0usize, 0i64);
     while idx < plan.edits.len() {
         let stop = (idx + STEPWISE_BATCH).min(plan.edits.len());
         let marks = cx.vm.family_record(index);
-        let res = apply_stepwise_batch(cx, index, plan, &mut idx, stop, &mut delta, added_so_far);
+        let res = apply_stepwise_batch(cx, index, plan, &mut idx, stop, &mut delta, &mut added);
         cx.vm.family_fetch(marks);
+        if idx > 0 {
+            let last_end = i64::try_from(plan.edits[idx - 1].orig_end_idx).unwrap_or(i64::MAX);
+            *committed = Some((plan.first_char, plan.start + last_end + added, added));
+        }
         res.map_err(Fault::Error)?;
         if idx < plan.edits.len() {
             cx.native_poll()?;
@@ -663,4 +750,51 @@ fn apply_stepwise_batch(
         *idx += 1;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::Vm;
+
+    #[test]
+    fn four_byte_extended_and_surrogate_case_mappings_are_stored_in_buffer() {
+        let mut vm = Vm::new();
+        vm.install_lisp_prelude().unwrap();
+        let got = vm.eval_source_raw(
+            "(let* ((b1 (get-buffer-create \"ext-case\"))
+                    (b2 (make-indirect-buffer b1 \"ext-case-ind\"))
+                    (up (char-table-extra-slot (current-case-table) 0))
+                    (old-a (aref up ?a)) (old-b (aref up ?b)))
+               (unwind-protect
+                   (progn (aset up ?a #x110000) (aset up ?b #xd800)
+                          (set-buffer b1) (erase-buffer) (insert \"abc\")
+                          (let ((t0 (buffer-chars-modified-tick)))
+                            (upcase-region 1 4)
+                            (list (append (buffer-string) nil) (> (buffer-chars-modified-tick) t0)
+                                  (with-current-buffer b2 (append (buffer-string) nil)))))
+                 (aset up ?a old-a) (aset up ?b old-b)))",
+        ).unwrap();
+        assert_eq!(vm.display(got).unwrap(), "((1114112 55296 67) t (1114112 55296 67))");
+    }
+
+    #[test]
+    fn batched_casing_modiff_tick_and_unstorable_prefix_undo_parity() {
+        let mut vm = Vm::new();
+        vm.install_lisp_prelude().unwrap();
+        let got = vm.eval_source_raw(
+            "(list
+               (with-temp-buffer (insert \"ßß\") (let ((t0 (buffer-chars-modified-tick)))
+                 (upcase-region 1 3) (list (- (buffer-chars-modified-tick) t0) (buffer-string))))
+               (with-temp-buffer (insert \"ßß\") (make-overlay 1 2) (let ((t0 (buffer-chars-modified-tick)))
+                 (upcase-region 1 3) (list (- (buffer-chars-modified-tick) t0) (buffer-string))))
+               (with-temp-buffer
+                 (let* ((up (char-table-extra-slot (current-case-table) 0)) (old (aref up 20013)))
+                   (unwind-protect
+                       (progn (aset up 20013 #x200000) (insert (string ?a ?b 20013 ?c ?d)) (setq buffer-undo-list nil)
+                         (let ((err (condition-case e (upcase-region 1 (point-max)) (error (car e)))))
+                           (list err (append (buffer-string) nil) (car buffer-undo-list) (car (cdr buffer-undo-list)))))
+                     (aset up 20013 old)))))",
+        ).unwrap();
+        assert_eq!(vm.display(got).unwrap(), "((6 \"SSSS\") (6 \"SSSS\") (error (65 66 20013 99 100) (1 . 6) (\"ab中cd\" . -1)))");
+    }
 }

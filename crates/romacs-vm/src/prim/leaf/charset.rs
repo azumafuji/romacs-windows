@@ -223,13 +223,12 @@ impl Leaf<'_> {
     /// `ascii' alone; unibyte text is `ascii' and `eight-bit'.
     pub fn find_charsets(&mut self, start: Value, end: Value, table: Value) -> super::super::Out {
         let (source, multibyte, is_ascii) = self.charset_source(start, end)?;
-        let mut tables = Vec::new();
-        self.quittable(|cx| cx.translation_char_tables(table, &mut tables))?;
         if multibyte && is_ascii {
             let ascii = self.builtin_charset_ids().ascii;
             return Ok(self.list(&[self.charset_id_name(ascii)]));
         }
-        let found = self.quittable(|cx| cx.scan_charsets(source, multibyte, &tables))?;
+        let dag = self.quittable(|cx| cx.translation_dag(table))?;
+        let found = self.quittable(|cx| cx.scan_charsets(source, multibyte, &dag))?;
         let names: Vec<Value> = found.into_iter().map(|id| self.charset_id_name(id)).collect();
         Ok(self.list(&names))
     }
@@ -253,35 +252,23 @@ impl Leaf<'_> {
         &mut self,
         source: CharsetSource,
         multibyte: bool,
-        tables: &[Value],
+        dag: &super::coding_safe::TranslationDag,
     ) -> std::result::Result<std::collections::BTreeSet<usize>, Fault> {
         let builtins = self.builtin_charset_ids();
         if multibyte {
-            self.scan_multibyte_charsets(source, tables, builtins)
+            self.scan_multibyte_charsets(source, dag, builtins)
         } else {
-            self.scan_unibyte_charsets(source, tables, builtins)
+            self.scan_unibyte_charsets(source, dag, builtins)
         }
-    }
-    fn translate_charset_char(&self, mut c: u32, tables: &[Value]) -> std::result::Result<u32, Fault> {
-        for &table in tables {
-            let to = self.vm.char_table_get(table, c as usize).map_err(Fault::Error)?;
-            if let Some(to) = to.integer_value()
-                .and_then(|n| u32::try_from(n).ok())
-                .filter(|&n| n <= crate::lstring::MAX_CHAR)
-            {
-                c = to;
-            }
-        }
-        Ok(c)
     }
     fn scan_unibyte_charsets(
         &mut self,
         source: CharsetSource,
-        tables: &[Value],
+        dag: &super::coding_safe::TranslationDag,
         builtins: BuiltinCharsetIds,
     ) -> std::result::Result<std::collections::BTreeSet<usize>, Fault> {
         let mut found = std::collections::BTreeSet::new();
-        if tables.is_empty() {
+        if dag.is_empty() {
             let (mut has_ascii, mut has_eight_bit) = (false, false);
             self.visit_charset_bytes(source, false, |slice| {
                 if !has_ascii && slice.iter().any(|&b| b < 0x80) { has_ascii = true; }
@@ -299,11 +286,12 @@ impl Leaf<'_> {
             }
             true
         })?;
+        let mut memo = crate::HashMap::default();
         for (word_idx, mut bits) in (0u32..4).zip(mask) {
             while bits != 0 {
                 let bit = bits.trailing_zeros();
                 bits &= bits - 1;
-                let c = self.translate_charset_char(word_idx * 64 + bit, tables)?;
+                let c = self.apply_translation_dag(dag, &mut memo, word_idx * 64 + bit)?;
                 found.insert(if c < 0x80 { builtins.ascii } else { builtins.eight_bit });
                 if found.len() == 2 { return Ok(found); }
             }
@@ -313,16 +301,16 @@ impl Leaf<'_> {
     fn scan_multibyte_charsets(
         &mut self,
         source: CharsetSource,
-        tables: &[Value],
+        dag: &super::coding_safe::TranslationDag,
         builtins: BuiltinCharsetIds,
     ) -> std::result::Result<std::collections::BTreeSet<usize>, Fault> {
-        let mut seen = MultibyteSeen::new(!tables.is_empty());
+        let mut seen = MultibyteSeen::new(!dag.is_empty());
         match source {
             CharsetSource::String(val) => self.collect_string_multibyte(val, &mut seen)?,
             CharsetSource::Buffer { from, to } => self.collect_buffer_multibyte(from, to, &mut seen)?,
         }
         let mut found = std::collections::BTreeSet::new();
-        if tables.is_empty() {
+        if dag.is_empty() {
             if seen.has_ascii { found.insert(builtins.ascii); }
             for (idx, c) in seen.non_ascii.into_iter().enumerate() {
                 if idx > 0 && idx % 256 == 0 { self.native_poll()?; }
@@ -330,16 +318,17 @@ impl Leaf<'_> {
             }
             return Ok(found);
         }
+        let mut memo = crate::HashMap::default();
         let mut ascii_bits = seen.ascii_mask;
         while ascii_bits != 0 {
             let b = ascii_bits.trailing_zeros();
             ascii_bits &= ascii_bits - 1;
-            let c = self.translate_charset_char(b, tables)?;
+            let c = self.apply_translation_dag(dag, &mut memo, b)?;
             found.insert(self.char_charset_id_with(c, builtins)?);
         }
         for (idx, c) in seen.non_ascii.into_iter().enumerate() {
             if idx > 0 && idx % 256 == 0 { self.native_poll()?; }
-            let c = self.translate_charset_char(c, tables)?;
+            let c = self.apply_translation_dag(dag, &mut memo, c)?;
             found.insert(self.char_charset_id_with(c, builtins)?);
         }
         Ok(found)
@@ -738,6 +727,17 @@ mod tests {
                  (set-charset-priority 'iso-8859-1)
                  (list (find-charset-string (string-to-multibyte \"aλ\") (list xs xs))
                        (condition-case e (find-charset-string \"a\" cyc) (circular-list (car e)))))
+               ;; 26-deep shared DAG (67M logical entries) stays O(26) memory & time
+               (let* ((t1 (make-char-table 'translation-table))
+                      (_ (aset t1 ?a ?b))
+                      (_ (aset t1 ?b ?é))
+                      (xs (list t1))
+                      (i 0))
+                 (while (< i 26)
+                   (setq xs (list xs xs) i (1+ i)))
+                 (set-charset-priority 'iso-8859-1)
+                 (list (find-charset-string (string-to-multibyte \"a\") xs)
+                       (find-charset-string (string-to-multibyte \"aλ\") xs)))
                ;; Uninterning builtin charset names does not break find-charset / char-charset
                (progn
                  (unintern \"emacs\" nil)
@@ -747,7 +747,7 @@ mod tests {
         ).unwrap();
         assert_eq!(
             vm.display(got).unwrap(),
-            "(args-out-of-range ((iso-8859-1 unicode) circular-list) (t 2))"
+            "(args-out-of-range ((iso-8859-1 unicode) circular-list) ((ascii) (iso-8859-1 unicode)) (t 2))"
         );
     }
 }

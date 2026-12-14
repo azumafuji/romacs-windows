@@ -2,6 +2,15 @@
 
 use crate::scanner::{Cursor, Error, Surrogates};
 
+const DECODE_POLL_BYTES: usize = 16 * 1024;
+
+/// Outcome of [`decode_string_until`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DecodeStop {
+    Ok,
+    Stopped,
+}
+
 /// Append to OUTPUT the decoded bytes of INSIDE, what stands between the
 /// quotes of a string or key accepted by `Scanner::new`. A string whose
 /// flags say it holds no escape is its own decoding and needs no call.
@@ -14,6 +23,26 @@ pub fn decode_string(inside: &[u8], output: &mut Vec<u8>) -> Result<(), Error> {
     let len = output.len();
     let result = rewrite(inside, output, Surrogates::Strict, Rewrite::All);
     if result.is_err() {
+        output.truncate(len);
+    }
+    result
+}
+
+/// Like [`decode_string`], polling `stop` every 16 KiB so huge escaped strings
+/// remain interruptible. Leaves `output` truncated to its entry length on stop
+/// or error.
+///
+/// # Errors
+///
+/// Returns [`Error`] on invalid JSON escape sequences or lone surrogates.
+pub fn decode_string_until(
+    inside: &[u8],
+    output: &mut Vec<u8>,
+    stop: &mut impl FnMut() -> bool,
+) -> Result<DecodeStop, Error> {
+    let len = output.len();
+    let result = rewrite_until(inside, output, Surrogates::Strict, Rewrite::All, stop);
+    if !matches!(result, Ok(DecodeStop::Ok)) {
         output.truncate(len);
     }
     result
@@ -33,10 +62,28 @@ pub(crate) fn rewrite(
     policy: Surrogates,
     which: Rewrite,
 ) -> Result<(), Error> {
+    let _ = rewrite_until(input, output, policy, which, &mut || false)?;
+    Ok(())
+}
+
+fn rewrite_until(
+    input: &[u8],
+    output: &mut Vec<u8>,
+    policy: Surrogates,
+    which: Rewrite,
+    stop: &mut impl FnMut() -> bool,
+) -> Result<DecodeStop, Error> {
     let mut cursor = Cursor { input, at: 0 };
     let mut from = 0;
+    let mut next_poll = DECODE_POLL_BYTES;
     while let Some(plain) = input[cursor.at..].iter().position(|&byte| byte == b'\\') {
         let slash = cursor.at + plain;
+        if slash >= next_poll {
+            if stop() {
+                return Ok(DecodeStop::Stopped);
+            }
+            next_poll = slash.saturating_add(DECODE_POLL_BYTES);
+        }
         cursor.at = slash + 1;
         let (scalar, repaired) = match cursor.escape(policy) {
             Ok(escape) => escape,
@@ -53,6 +100,15 @@ pub(crate) fn rewrite(
             from = cursor.at;
         }
     }
-    output.extend_from_slice(&input[from..]);
-    Ok(())
+    let mut tail = &input[from..];
+    while tail.len() > DECODE_POLL_BYTES {
+        let (chunk, rest) = tail.split_at(DECODE_POLL_BYTES);
+        output.extend_from_slice(chunk);
+        tail = rest;
+        if stop() {
+            return Ok(DecodeStop::Stopped);
+        }
+    }
+    output.extend_from_slice(tail);
+    Ok(DecodeStop::Ok)
 }

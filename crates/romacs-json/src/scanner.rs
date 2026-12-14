@@ -62,6 +62,28 @@ pub enum ErrorKind {
     NumberRange,
 }
 
+/// Outcome of [`Scanner::next_until`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScanStep {
+    Event(Event),
+    Done,
+    Stopped,
+}
+
+enum StepFault {
+    Kind(ErrorKind),
+    Stopped,
+}
+
+impl From<ErrorKind> for StepFault {
+    fn from(kind: ErrorKind) -> Self {
+        Self::Kind(kind)
+    }
+}
+
+const STRING_POLL_BYTES: usize = 16 * 1024;
+const DIGIT_POLL_BYTES: usize = 4096;
+
 /// Error and byte cursor after the bytes consumed, as in GNU json.c.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Error {
@@ -194,10 +216,46 @@ impl Scanner {
 
     /// Read one token, or finish the prefix without consuming its suffix.
     pub fn next(&mut self, input: &[u8]) -> Result<Option<Event>, Error> {
+        match self.next_until(input, &mut || false)? {
+            ScanStep::Event(event) => Ok(Some(event)),
+            ScanStep::Done => Ok(None),
+            ScanStep::Stopped => unreachable!("non-stopping scan never stops"),
+        }
+    }
+
+    /// Like [`Self::next`], polling `stop` every 16 KiB inside long strings
+    /// and every 4 KiB inside long numbers. On stop, leaves cursor & phase
+    /// untouched and returns `Ok(ScanStep::Stopped)`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error`] on malformed JSON or exceeding the container depth limit.
+    pub fn next_until(
+        &mut self,
+        input: &[u8],
+        stop: &mut impl FnMut() -> bool,
+    ) -> Result<ScanStep, Error> {
+        let (saved_at, saved_phase) = (self.at, self.phase);
         let mut cursor = Cursor { input, at: self.at };
-        let event = self.event(&mut cursor);
-        self.at = cursor.at;
-        event.map_err(|kind| self.fail(kind))
+        match self.event(&mut cursor, stop) {
+            Ok(Some(event)) => {
+                self.at = cursor.at;
+                Ok(ScanStep::Event(event))
+            }
+            Ok(None) => {
+                self.at = cursor.at;
+                Ok(ScanStep::Done)
+            }
+            Err(StepFault::Stopped) => {
+                self.at = saved_at;
+                self.phase = saved_phase;
+                Ok(ScanStep::Stopped)
+            }
+            Err(StepFault::Kind(kind)) => {
+                self.at = cursor.at;
+                Err(self.fail(kind))
+            }
+        }
     }
 
     /// Skip at most LIMIT bytes of the whitespace, and of the `:` or `,`
@@ -252,13 +310,17 @@ impl Scanner {
         }
     }
 
-    fn event(&mut self, cursor: &mut Cursor<'_>) -> Result<Option<Event>, ErrorKind> {
+    fn event(
+        &mut self,
+        cursor: &mut Cursor<'_>,
+        stop: &mut impl FnMut() -> bool,
+    ) -> Result<Option<Event>, StepFault> {
         loop {
             match self.phase {
                 Phase::Done => return Ok(None),
-                Phase::Failed(kind) => return Err(kind),
-                Phase::Value => return self.value(cursor).map(Some),
-                Phase::Key => return self.key(cursor).map(Some),
+                Phase::Failed(kind) => return Err(StepFault::Kind(kind)),
+                Phase::Value => return self.value(cursor, stop).map(Some),
+                Phase::Key => return self.key(cursor, stop).map(Some),
                 Phase::Colon => {
                     cursor.skip_space();
                     cursor.require(b':')?;
@@ -284,18 +346,22 @@ impl Scanner {
         }
     }
 
-    fn value(&mut self, cursor: &mut Cursor<'_>) -> Result<Event, ErrorKind> {
+    fn value(
+        &mut self,
+        cursor: &mut Cursor<'_>,
+        stop: &mut impl FnMut() -> bool,
+    ) -> Result<Event, StepFault> {
         cursor.skip_space();
         let start = cursor.at;
         let kind = match cursor.take()? {
             b'{' => return Ok(self.open(start, Container::Object, EventKind::ObjectStart)),
             b'[' => return Ok(self.open(start, Container::Array, EventKind::ArrayStart)),
-            b'"' => EventKind::String(cursor.string(self.surrogates)?),
+            b'"' => EventKind::String(cursor.string(self.surrogates, stop)?),
             b'n' => cursor.literal(b"ull", EventKind::Null)?,
             b't' => cursor.literal(b"rue", EventKind::True)?,
             b'f' => cursor.literal(b"alse", EventKind::False)?,
-            digit @ (b'-' | b'0'..=b'9') => EventKind::Number(cursor.number(digit)?),
-            _ => return Err(ErrorKind::Syntax),
+            digit @ (b'-' | b'0'..=b'9') => EventKind::Number(cursor.number(digit, stop)?),
+            _ => return Err(StepFault::Kind(ErrorKind::Syntax)),
         };
         self.value_done();
         Ok(Event {
@@ -333,11 +399,15 @@ impl Scanner {
         Ok(())
     }
 
-    fn key(&mut self, cursor: &mut Cursor<'_>) -> Result<Event, ErrorKind> {
+    fn key(
+        &mut self,
+        cursor: &mut Cursor<'_>,
+        stop: &mut impl FnMut() -> bool,
+    ) -> Result<Event, StepFault> {
         cursor.skip_space();
         let start = cursor.at;
         cursor.require(b'"')?;
-        let flags = cursor.string(self.surrogates)?;
+        let flags = cursor.string(self.surrogates, stop)?;
         self.phase = Phase::Colon;
         Ok(Event {
             kind: EventKind::Key(flags),
@@ -429,10 +499,18 @@ impl Cursor<'_> {
         Ok(kind)
     }
 
-    fn digits(&mut self) {
+    fn digits(&mut self, stop: &mut impl FnMut() -> bool) -> Result<(), StepFault> {
+        let mut next_poll = self.at.saturating_add(DIGIT_POLL_BYTES);
         while matches!(self.peek(), Some(b'0'..=b'9')) {
             self.at += 1;
+            if self.at >= next_poll {
+                if stop() {
+                    return Err(StepFault::Stopped);
+                }
+                next_poll = self.at.saturating_add(DIGIT_POLL_BYTES);
+            }
         }
+        Ok(())
     }
 
     fn digit(&mut self) -> Result<u8, ErrorKind> {
@@ -444,16 +522,20 @@ impl Cursor<'_> {
         }
     }
 
-    fn number(&mut self, first: u8) -> Result<NumberKind, ErrorKind> {
+    fn number(
+        &mut self,
+        first: u8,
+        stop: &mut impl FnMut() -> bool,
+    ) -> Result<NumberKind, StepFault> {
         let digit = if first == b'-' { self.digit()? } else { first };
         if digit != b'0' {
-            self.digits();
+            self.digits(stop)?;
         }
         let fraction = self.peek() == Some(b'.');
         if fraction {
             self.at += 1;
             self.digit()?;
-            self.digits();
+            self.digits(stop)?;
         }
         let exponent = matches!(self.peek(), Some(b'e' | b'E'));
         if exponent {
@@ -462,7 +544,7 @@ impl Cursor<'_> {
                 self.at += 1;
             }
             self.digit()?;
-            self.digits();
+            self.digits(stop)?;
         }
         Ok(if fraction || exponent {
             NumberKind::Float
@@ -471,10 +553,25 @@ impl Cursor<'_> {
         })
     }
 
-    fn string(&mut self, policy: Surrogates) -> Result<StringFlags, ErrorKind> {
+    fn string(
+        &mut self,
+        policy: Surrogates,
+        stop: &mut impl FnMut() -> bool,
+    ) -> Result<StringFlags, StepFault> {
         let mut flags = StringFlags::default();
+        let mut next_poll = self.at.saturating_add(STRING_POLL_BYTES);
         loop {
-            self.at += plain_len(&self.input[self.at..]);
+            if self.at >= next_poll {
+                if stop() {
+                    return Err(StepFault::Stopped);
+                }
+                next_poll = self.at.saturating_add(STRING_POLL_BYTES);
+            }
+            let limit = self.input.len().min(next_poll);
+            self.at += plain_len(&self.input[self.at..limit]);
+            if self.at == limit && limit < self.input.len() {
+                continue;
+            }
             match self.take()? {
                 b'"' => return Ok(flags),
                 b'\\' => {
@@ -483,7 +580,7 @@ impl Cursor<'_> {
                     flags.repair |= repair;
                 }
                 c @ 0x80..=0xff => self.utf8(c)?,
-                _ => return Err(ErrorKind::Syntax),
+                _ => return Err(StepFault::Kind(ErrorKind::Syntax)),
             }
         }
     }

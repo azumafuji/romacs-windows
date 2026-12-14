@@ -491,4 +491,33 @@ mod tests {
             "((80000 12345 \"tail\") (json-parse-error 2 10013) (123 4) (t \"rest\"))"
         );
     }
+
+    #[test]
+    fn json_parse_quits_mid_giant_string_and_giant_integer() {
+        for setup in [
+            "(setq big-json (concat \"\\\"\" (make-string 100000 ?a) \"\\\"\"))",
+            "(setq big-json (concat \"\\\"\" (apply #'concat (make-list 30000 \"\\\\n\")) \"\\\"\"))",
+            "(setq big-json (make-string 20000 ?9))",
+        ] {
+            let mut vm = Vm::new();
+            vm.install_lisp_prelude().unwrap();
+            vm.eval_source_raw(setup).unwrap();
+            let signal = std::sync::Arc::new(crate::QuitSignal::new());
+            vm.share_quit_signal(signal.clone());
+            vm.enter_busy();
+            let val = vm.eval_source_raw("big-json").unwrap();
+            assert!(signal.interrupt());
+            let mut leaf = super::Leaf { vm: &mut vm };
+            let res = leaf.quittable(|cx| cx.json_parse_string(val, &[]));
+            assert!(res.is_err(), "expected quit on {setup}");
+        }
+        // Also verify exact giant BigInt value (> 4096 digits) when not interrupted!
+        let mut vm = Vm::new();
+        let got = vm.eval_source_raw(
+            "(let* ((s (concat \"-\" (make-string 5000 ?9)))
+                    (n (json-parse-string s)))
+               (list (< n 0) (string= (number-to-string n) s)))",
+        ).unwrap();
+        assert_eq!(vm.display(got).unwrap(), "(t t)");
+    }
 }
