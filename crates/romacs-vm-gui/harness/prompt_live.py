@@ -104,16 +104,21 @@ def command(args, editor: str):
     return args.binary, ('--geometry', f'{W}x{H}')
 
 
-def ready_line(log: Path, timeout: float, proc) -> dict:
-    """Romacs's ready reply, the first line it writes to stdout, which shares
-    LOG with its stderr."""
-    deadline = time.time() + timeout
-    while time.time() < deadline and proc.poll() is None:
-        for line in log.read_text(errors='replace').splitlines():
-            if '"ready":' in line:
-                return json.loads(line)
-        time.sleep(.05)
-    raise TimeoutError('no ready reply')
+def exercise_prompts(env, shot):
+    wtype(env, FORM1)
+    wtype(env, '-M', 'ctrl', '-k', 'x', '-k', 'e', '-m', 'ctrl')
+    shot('prompt', 'Name: ')
+    wtype(env, 'abc')
+    shot('typed', 'Name: abc')
+    wtype(env, '-k', 'Return')
+    shot('returned')
+    wtype(env, '-k', 'Return')
+    wtype(env, FORM2)
+    wtype(env, '-M', 'ctrl', '-k', 'x', '-k', 'e', '-m', 'ctrl')
+    wtype(env, 'zz')
+    shot('quit-prompt', 'Q: zz')
+    wtype(env, '-M', 'ctrl', '-k', 'g', '-m', 'ctrl')
+    shot('quit')
 
 
 def run(args, editor: str) -> dict:
@@ -126,8 +131,7 @@ def run(args, editor: str) -> dict:
         if editor == 'gnu':
             time.sleep(4)
         else:
-            ready = ready_line(log, args.timeout, proc)
-            assert ready.get('ready') is True, ready
+            live.wait_for_frame(log, args.timeout, proc)
             time.sleep(1)
         result['command'] = [program, *argv]
         seen = 0
@@ -157,20 +161,7 @@ def run(args, editor: str) -> dict:
                                        'cursor_blocks': blinks,
                                        'cursor_px': cursor_pixels(png, rows), 'rows': rows}
 
-        wtype(env, FORM1)
-        wtype(env, '-M', 'ctrl', '-k', 'x', '-k', 'e', '-m', 'ctrl')
-        shot('prompt', 'Name: ')
-        wtype(env, 'abc')
-        shot('typed', 'Name: abc')
-        wtype(env, '-k', 'Return')
-        shot('returned')
-        wtype(env, '-k', 'Return')
-        wtype(env, FORM2)
-        wtype(env, '-M', 'ctrl', '-k', 'x', '-k', 'e', '-m', 'ctrl')
-        wtype(env, 'zz')
-        shot('quit-prompt', 'Q: zz')
-        wtype(env, '-M', 'ctrl', '-k', 'g', '-m', 'ctrl')
-        shot('quit')
+        exercise_prompts(env, shot)
         result['alive'] = proc.poll() is None
     live.save_json(out / 'result.json', result)
     return result

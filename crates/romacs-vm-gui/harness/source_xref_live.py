@@ -16,6 +16,7 @@ import os
 from pathlib import Path
 import time
 
+from live_oracle import wait_for_frame
 from parity_live import C, K, M, T, lisp_string, private_tree, romacs_engine
 import parity_live
 
@@ -55,6 +56,8 @@ def wait(engine, form, timeout=15):
 
 
 def check_definitions(engine, check):
+    # The init-file probe can answer before the compositor can send keys.
+    wait_for_frame(engine.root / 'engine.log', engine.timeout, engine.process)
     tree = engine.ask('source-directory')
     check('source-directory names the source tree', isinstance(tree, str) and Path(tree, 'crates/romacs-vm/src/prims').is_dir(), tree)
     engine.ask(JOURNEY)
