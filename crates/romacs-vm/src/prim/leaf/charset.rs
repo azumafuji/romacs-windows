@@ -8,7 +8,7 @@ pub(super) fn charset_character(value: Value) -> Option<u32> {
     u32::try_from(value.integer_value()?).ok().filter(|&c| c <= crate::lstring::MAX_CHAR)
 }
 
-fn character(value: Value) -> Result<u32, Fault> {
+pub(super) fn character(value: Value) -> Result<u32, Fault> {
     charset_character(value).ok_or_else(|| Fault::Wrong("characterp", value))
 }
 

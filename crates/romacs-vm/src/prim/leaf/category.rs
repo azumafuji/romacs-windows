@@ -19,7 +19,7 @@ impl Leaf<'_> {
         // deferred with the first table to keep VM startup heap-free.
         let property = self.intern("char-table-extra-slots");
         if self.vm.symbol_property(purpose, property).unwrap_or(Value::NIL) == Value::NIL {
-            let _ = self.vm.put_symbol_property(purpose, property, Value::integer(2).unwrap());
+            let _ = self.vm.put_symbol_property(purpose, property, Value::expect_fixnum(2));
         }
         let mut table = crate::char_table::CharTable::new(purpose);
         table.initialize(2, Value::NIL).expect("two extra slots");
@@ -72,7 +72,7 @@ impl Leaf<'_> {
     /// `CHAR_HAS_CATEGORY` of C in TABLE.
     pub(crate) fn char_has_category(&mut self, table: Value, c: usize, category: u8) -> std::result::Result<bool, Fault> {
         let set = self.char_table_element(table, c)?;
-        Ok(self.bool_vector(set).ok().and_then(|bits| bits.get(category as usize)).unwrap_or(false))
+        Ok(self.bool_vector(set).ok().and_then(|bits| bits.get(usize::from(category))).unwrap_or(false))
     }
 
     /// `check_category_table`: nil is the current buffer's table.
@@ -94,14 +94,14 @@ impl Leaf<'_> {
         self.char_table_mut(table)
     }
 
-    pub(crate) fn category_docstring(&mut self, table: Value, category: usize) -> super::super::Out {
+    pub(crate) fn category_docstring(&mut self, table: Value, category: u8) -> super::super::Out {
         let docs = self.category_table_ref(table)?.extras()[0];
-        self.vector_get(docs, Value::integer(category as i64 - 32).unwrap())
+        self.vector_get(docs, Value::expect_fixnum(category - b' '))
     }
 
-    pub(crate) fn set_category_docstring(&mut self, table: Value, category: usize, doc: Value) -> std::result::Result<(), Fault> {
+    pub(crate) fn set_category_docstring(&mut self, table: Value, category: u8, doc: Value) -> std::result::Result<(), Fault> {
         let docs = self.category_table_ref(table)?.extras()[0];
-        self.vector_set(docs, Value::integer(category as i64 - 32).unwrap(), doc).map(|_| ())
+        self.vector_set(docs, Value::expect_fixnum(category - b' '), doc).map(|_| ())
     }
 
     /// `hash_get_category_set`: one shared set per distinct contents.
@@ -147,7 +147,7 @@ impl Leaf<'_> {
         copy.map_entries(&mut |value| if let Some(item) = next.next() { *value = item; });
         if let Ok(bits) = self.bool_vector(copy.default()) { copy.set_default(self.bool_vector_from(bits)); }
         let docs = self.vector_values(copy.extras()[0])?;
-        copy.set_extra(0, self.vector(&docs));
+        copy.set_extra(0, self.vector_from(docs));
         Ok(self.vm.allocate_object(data::Object::CharTable(Box::new(copy))))
     }
 }

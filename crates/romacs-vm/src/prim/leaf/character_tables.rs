@@ -1,6 +1,7 @@
 //! Character table contents, parents, defaults and range assignments.
 use super::{Fault, HashSet, Leaf, Value, char_table, data};
 use crate::prim::Out;
+use super::charset::{character, charset_character};
 
 impl Leaf<'_> {
     /// The char table V names, to write (`Vm::char_table_at_mut`).
@@ -38,8 +39,7 @@ impl Leaf<'_> {
             plist = tail;
         }
         let n = if count == Value::NIL { 0 } else {
-            count.as_integer().ok().filter(|&n| n >= 0)
-                .ok_or_else(|| Fault::Wrong("wholenump", count))? as usize
+            count.index_value().ok_or_else(|| Fault::Wrong("wholenump", count))?
         };
         let mut table = char_table::CharTable::new(purpose);
         table.initialize(n, init).map_err(Fault::Error)?;
@@ -51,11 +51,11 @@ impl Leaf<'_> {
         let Some(data::Object::CharTable(t)) = self.vm.object_if(table) else {
             return Err(Fault::Wrong("char-table-p", table));
         };
-        let i = n.as_integer().map_err(|_| Fault::Wrong("fixnump", n))?;
-        if i < 0 || i as usize >= t.extras().len() { return Err(Fault::Range(table, n)); }
-        let old = t.extras()[i as usize];
+        let index = n.integer_value().ok_or_else(|| Fault::Wrong("fixnump", n))?;
+        let i = usize::try_from(index).map_err(|_| Fault::Range(table, n))?;
+        let old = t.extras().get(i).copied().ok_or_else(|| Fault::Range(table, n))?;
         if let Some(value) = set {
-            self.char_table_mut(table)?.set_extra(i as usize, value);
+            self.char_table_mut(table)?.set_extra(i, value);
             Ok(value)
         } else { Ok(old) }
     }
@@ -90,12 +90,9 @@ impl Leaf<'_> {
         }
         let bounds = if range == Value::NIL { None }
         else if range == Value::TRUE { Some((0, char_table::CharTable::LEN - 1)) }
-        else if let Some(c) = range.integer_value().filter(|&n| n >= 0 && n < char_table::CharTable::LEN as i64) {
-            Some((c as usize, c as usize))
-        } else if let Some((from, to)) = self.pair(range) {
-            let character = |v: Value| v.integer_value().filter(|&n| n >= 0 && n < char_table::CharTable::LEN as i64)
-                .map(|n| n as usize).ok_or_else(|| Fault::Wrong("characterp", v));
-            Some((character(from)?, character(to)?))
+        else if let Some(c) = charset_character(range) { Some((c as usize, c as usize)) }
+        else if let Some((from, to)) = self.pair(range) {
+            Some((character(from)? as usize, character(to)? as usize))
         } else { return Err(Fault::Error("Invalid RANGE argument to ‘set-char-table-range’".into())); };
         let slot = self.vm.literal_table_slot(value);
         let t = self.char_table_mut(table)?;
@@ -109,7 +106,7 @@ impl Leaf<'_> {
         Ok(match crate::regexp::parse_syntax_descriptor(&description).map_err(Fault::Error)? {
             None => Value::NIL,
             Some((code, matching)) => self.vm.regexp_syntax_entry(code,
-                matching.map_or(Value::NIL, |c| Value::integer(c).unwrap())),
+                matching.map_or(Value::NIL, Value::expect_fixnum)),
         })
     }
 }
