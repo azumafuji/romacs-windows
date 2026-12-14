@@ -1,15 +1,27 @@
-;;; romacs-display.el --- the switches of redisplay -*- lexical-binding: t -*-
+;;; romacs-display.el --- Buffer placement and redisplay checks -*- lexical-binding: t -*-
 
 ;; SPDX-License-Identifier: GPL-3.0-or-later
 ;; Maintainer: Thanos Apollo <public@thanosapollo.org>
 
 ;;; Commentary:
 
+;; `romacs-display-buffer-beside' shows a buffer without changing focus.
 ;; Redisplay answers a window from its last snapshot while what that
 ;; snapshot read is unchanged (crates/romacs-vm/src/display.rs,
 ;; `reuse_shown').  `romacs--display-stats' counts what it did.
 
 ;;; Code:
+
+(defun romacs-display-buffer-beside (buffer)
+  "Show BUFFER beside the selected window without moving focus.
+Return the window used, or nil if BUFFER is already visible or
+`display-buffer' cannot show it."
+  (unless (get-buffer-window buffer 'visible)
+    (save-selected-window
+      (display-buffer
+       buffer
+       '((display-buffer-reuse-window display-buffer-use-some-window display-buffer-pop-up-window)
+         (inhibit-same-window . t))))))
 
 (defvar romacs-display-check nil
   "Non-nil makes redisplay build in full the text of each window it reuses,
