@@ -20,7 +20,13 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools/lib'))
 import lisp_layout  # noqa: E402
 # Outputs live in the user cache, never in the tree, where smells would flag them.
-CACHE = Path(os.environ.get('XDG_CACHE_HOME') or Path.home() / '.cache') / 'romacs/lisp-census'
+
+def cache_dir(root):
+    cache = Path(os.environ.get('XDG_CACHE_HOME') or Path.home() / '.cache')
+    return cache / 'romacs/lisp-census' / hashlib.sha256(os.fsencode(root.resolve())).hexdigest()
+
+
+CACHE = cache_dir(ROOT)
 ARTIFACT = CACHE / 'LISP-CENSUS.json'
 # R210 dual census. COLD keeps the historical method so old numbers stay
 # comparable; WARM is the parity metric and has its own artifact.
@@ -514,9 +520,10 @@ def main():
     if args.eager_target:
         result.update(eager_target=True, measurement_regime='eager_counterfactual')
         result['method'] = EAGER_METHOD + result['method']
-    temporary = args.output.with_suffix(args.output.suffix + '.tmp')
-    temporary.write_text(json.dumps(result, indent=2, ensure_ascii=True) + '\n')
-    temporary.replace(args.output)
+    with tempfile.TemporaryDirectory(dir=args.output.parent) as directory:
+        temporary = Path(directory) / args.output.name
+        temporary.write_text(json.dumps(result, indent=2, ensure_ascii=True) + '\n')
+        temporary.replace(args.output)
     print(json.dumps({'summary': summary, 'runtime_seconds': result['runtime_seconds'], 'output': str(args.output)}, indent=2))
     return 0 if summary['measurement_complete'] else 2
 
