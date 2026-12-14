@@ -363,7 +363,7 @@ impl Isolates {
 }
 
 /// The build this process is, as its embedder named it once at start
-/// (`set_build_id`), else this crate's own (`VM2_COMPILER_ID`, its sources
+/// (`set_build_id`), else this crate's own (`COMPILER_ID`, its sources
 /// and features): a worker's binary identity. A fork has its zygote's, being
 /// its image.
 static BUILD_ID: std::sync::OnceLock<String> = std::sync::OnceLock::new();
@@ -376,7 +376,7 @@ pub fn set_build_id(id: &str) {
 
 /// This process's binary identity (`set_build_id`).
 pub(crate) fn build_id() -> &'static str {
-    BUILD_ID.get().map_or(env!("VM2_COMPILER_ID"), String::as_str)
+    BUILD_ID.get().map_or(crate::COMPILER_ID, String::as_str)
 }
 
 /// The hello a worker sends first: binary identity and boot.

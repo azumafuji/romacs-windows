@@ -94,5 +94,5 @@ fn main() {
     assert!(rustc.status.success());
     hash.update(rustc.stdout);
     let id = data_encoding::HEXLOWER.encode(&hash.finalize());
-    println!("cargo:rustc-env=VM2_COMPILER_ID={id}");
+    println!("cargo:rustc-env=ROMACS_COMPILER_ID={id}");
 }

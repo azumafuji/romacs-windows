@@ -40,7 +40,7 @@ const NAME_ANONYMOUS: u8 = 2;
 /// The code format a graph's bodies are in: a hash (FNV-1a) of the
 /// compiler's identity.
 pub(super) fn code_format() -> u64 {
-    env!("VM2_COMPILER_ID").bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3))
+    crate::COMPILER_ID.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3))
 }
 
 /// Whether BYTES are a code graph.

@@ -21,6 +21,10 @@
 mod repr;
 mod ir;
 mod compile;
+
+/// Build fingerprint shared by IR, compiled Lisp, frozen code and isolates.
+const COMPILER_ID: &str = env!("ROMACS_COMPILER_ID");
+
 mod symbols;
 mod unbind;
 mod legacy_prim;

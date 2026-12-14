@@ -13,14 +13,12 @@
 //! kind, and the files the compile loaded), the name table and the units.
 use super::codec::{Reader, Writer};
 pub(crate) use crate::digest::hex;
-use crate::host;
+use crate::{COMPILER_ID, host};
 use serde_json::Value as Json;
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 
 const MAGIC: &[u8] = b"RLC7\n";
-/// The compiler identity hashes the artifact codec along with the rest of the VM.
-const COMPILER_ID: &str = env!("VM2_COMPILER_ID");
 /// The default cap on the store's artifacts, in bytes.
 pub(super) const BUDGET: u64 = 256 << 20;
 

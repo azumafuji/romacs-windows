@@ -5,7 +5,6 @@ mod prepared;
 #[cfg(test)]
 mod cache_tests;
 pub use prepared::PreparedHandle;
-const COMPILER: &str = concat!("vm2-source-ir-3:", env!("VM2_COMPILER_ID"));
 #[derive(Clone, Copy, Default, Debug, romacs_snapshot::Snapshot)]
 pub struct SourceCacheStats {
     pub hits: u64,
@@ -70,7 +69,8 @@ pub(super) struct SourceCache {
 }
 fn key(source: &str) -> String {
     let mut hash = Sha256::new();
-    hash.update(COMPILER.as_bytes());
+    hash.update(b"vm2-source-ir-3:");
+    hash.update(crate::COMPILER_ID.as_bytes());
     hash.update([0]);
     hash.update(source.as_bytes());
     crate::digest::hex(&hash.finalize())
