@@ -54,6 +54,12 @@ is no JSON object."
                                                    :null-object :null :false-object :false))))
     (and (hash-table-p message) message)))
 
+(defun romacs-agent--uuid ()
+  "A random version 4 UUID for a session, client or command."
+  (format "%04x%04x-%04x-4%03x-%04x-%04x%04x%04x"
+          (random 65536) (random 65536) (random 65536) (random 4096)
+          (logior #x8000 (random 16384)) (random 65536) (random 65536) (random 65536)))
+
 (defun romacs-agent-rpc-object (&rest pairs)
   "A JSON object of PAIRS, keys and values alternating."
   (let ((object (make-hash-table :test #'equal)))
