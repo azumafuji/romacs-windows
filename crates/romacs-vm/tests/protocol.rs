@@ -48,6 +48,10 @@ fn real_stream_registers_named_calls_invokes_and_exposes_ir() {
         output.read_line(&mut line).unwrap();
         serde_json::from_str(&line).unwrap()
     };
+    assert_eq!(send(json!({"string": "abc"})), json!({"value": "\"abc\""}));
+    assert_eq!(send(json!({"vector": [1, 2]})), json!({"value": "[1 2]"}));
+    assert!(send(Value::Null)["error"].is_string());
+    assert_eq!(send(json!(42)), json!({"value": "42"}));
     assert_eq!(send(json!({"source":"(defun named (x y) (+ x y))"}))["value"], "named");
     let handle = send(json!({"prepare":"named","arity":2}))["handle"].as_u64().unwrap();
     assert_eq!(
