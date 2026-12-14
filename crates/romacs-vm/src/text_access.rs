@@ -460,13 +460,6 @@ impl<'a> TextMut<'a> {
             Self::Unibyte(_) => false,
         }
     }
-    /// Fast quiet UTF-8 append for `threaded::quiet_append`; returns false to fall back.
-    pub(crate) fn quiet_insert_utf8(&mut self, s: &str, before_markers: bool) -> bool {
-        match self {
-            Self::Multibyte(b) => b.quiet_insert_utf8(s, before_markers),
-            Self::Unibyte(_) => false,
-        }
-    }
     /// Fill an empty unibyte buffer with raw BYTES, leaving point and markers at BEG.
     pub(crate) fn fill_raw(&mut self, bytes: &[u8]) -> Result<()> {
         self.fill_raw_piece(romacs_store::Piece::octets(bytes))

@@ -66,12 +66,12 @@ impl Prepared {
     }
 }
 
-/// An insertion at point that may skip the bracket (`Vm::quiet_insertion`): whether
-/// modification hooks are inhibited, and buffer, point and modified state
-/// for its undo record when undo is on.
-pub(crate) struct QuietInsertion {
+/// A buffer admitted for insertion without running Lisp. Its undo record
+/// needs the original point and modified state when recording is enabled.
+struct QuietInsertion {
+    buffer: usize,
     inhibited: bool,
-    undo: Option<(usize, i64, bool)>,
+    undo: Option<(i64, bool)>,
     /// `deactivate-mark`'s slot, which no watcher hears.
     deactivate: usize,
 }
@@ -547,7 +547,7 @@ impl Vm {
     /// Its before entry's twins have then run (`change::quiet_before`), so
     /// the caller has made sure its text goes in. Undo, when on, is then recorded by
     /// `quiet_inserted`.
-    pub(crate) fn quiet_insertion(&mut self) -> Option<QuietInsertion> {
+    fn quiet_insertion(&mut self) -> Option<QuietInsertion> {
         // Its watchers are Lisp, and this insertion is the one that runs none.
         let (deactivate, combined) = (self.known_slot(Known::DeactivateMark), self.known_slot(Known::RomacsCombinedChanges));
         if self.variable_trapped(self.indirect_variable(deactivate)) { return None; }
@@ -559,88 +559,69 @@ impl Vm {
         // An edit of shared text moves the other buffers' positions: the
         // general call does that. Decided here, before any twin runs.
         if b.base != Value::NIL || !b.indirect.is_empty() || !b.state.live { return None; }
-        let interior = b.point.0 != b.len_bytes();
-        // An insertion whose undo notice is due calls Lisp: it goes to the
-        // general call before preparing here.
-        if self.undo_list_of(index) != Value::TRUE {
-            let buffer = self.current_buffer_value().ok()?;
-            if self.undo_notice_due(buffer).ok()? { return None; }
-        }
-        let Object::Buffer(b) = &self.objects[index] else { return None };
-        let at = if interior { b.char_of_byte(b.point).ok()?.position() } else { CharOffset(b.len_chars()).position() };
+        let at = if b.point.0 == b.len_bytes() {
+            CharOffset(b.len_chars()).position()
+        } else {
+            b.char_of_byte(b.point).ok()?.position()
+        };
         let unmodified = !b.state.modified();
-        // No intervals or overlays, and the notice is known not due.
-        let buffer = self.current_buffer_value().ok()?;
+        let buffer = self.buffer_cell();
+        // An undo notice calls Lisp. Leave it to the general call before preparing.
+        if self.undo_list_of(index) != Value::TRUE && self.undo_notice_due(buffer).ok()? { return None; }
         let prepared = self.prepare_change_at(buffer, at, at, None, false, false).ok()?;
         // After hooks, and deferred changes waiting to run, are the general
         // call's. A change with neither that GNU would only record under
         // `combine-after-change-calls' calls no hook when they run.
         if prepared.after || self.changes_pending_in(combined).ok()? { return None; }
-        match prepared.before {
-            Before::Quiet => {}
+        let recording = match prepared.before {
+            Before::Quiet => prepared.keeps_undo(),
             Before::General => return None,
             Before::Functions(hooks) => {
                 let mut cx = crate::prim::Leaf::new(self);
                 if !crate::prim::prims::change::quiet_before(&mut cx, hooks, at).ok()? { return None; }
+                self.undo_list_of(index) != Value::TRUE
             }
-        }
-        let undo = (self.undo_list_of(index) != Value::TRUE).then_some((index, at, unmodified));
-        Some(QuietInsertion { inhibited: prepared.inhibited, undo, deactivate })
+        };
+        let undo = recording.then_some((at, unmodified));
+        Some(QuietInsertion { buffer: index, inhibited: prepared.inhibited, undo, deactivate })
     }
 
-    /// The rest of a quiet insertion once its text is in: `record_insert`,
-    /// and deactivate-mark unless modification hooks are inhibited.
-    pub(crate) fn quiet_inserted(&mut self, quiet: &QuietInsertion, length: usize) -> Faulty<()> {
-        // insert_from_string does nothing at all for an empty string.
-        if length == 0 { return Ok(()); }
-        if let Some((index, point, unmodified)) = quiet.undo {
-            self.record_insert(index, point, text_count(length), unmodified).map_err(Fault::Error)?;
+    /// The text is in. Record undo, deactivate the mark and notify display.
+    fn quiet_inserted(&mut self, quiet: &QuietInsertion, length: usize) -> Faulty<bool> {
+        if let Some((point, unmodified)) = quiet.undo {
+            self.record_insert(quiet.buffer, point, text_count(length), unmodified).map_err(Fault::Error)?;
         }
         if !quiet.inhibited { self.store_deactivated(quiet.deactivate)?; }
-        Ok(())
+        self.display_state.version += 1;
+        Ok(true)
     }
 
-    /// A quiet insertion of S at point, as the bytecode `insert` op makes
-    /// one (`quiet_insert` in threaded/kernels.rs): false when the insertion would run
-    /// Lisp or the text is shared, for the general path.
+    /// Insert native text at point. False leaves the edit to the general call.
     pub(crate) fn quiet_insert_str(&mut self, s: &str) -> Faulty<bool> {
-        // A watched write waiting to run goes first, on the general path.
         if !self.mutator.deferred_writes.is_empty() { return Ok(false); }
         if s.is_empty() { return Ok(true); }
         let Some(quiet) = self.quiet_insertion() else { return Ok(false) };
-        let index = self.buffer_index().map_err(Fault::Error)?;
-        if matches!(&self.objects[index], Object::Buffer(t) if t.base != Value::NIL || !t.indirect.is_empty()) {
-            return Ok(false);
-        }
-        if !self.text_at_mut(index).map_err(Fault::Error)?.quiet_insert_utf8(s, false) {
-            return Ok(false);
-        }
-        self.quiet_inserted(&quiet, s.chars().count())?;
-        self.display_state.version += 1;
-        Ok(true)
+        let Object::Buffer(target) = self.objects.entry_mut(quiet.buffer) else { return Ok(false) };
+        if !target.quiet_insert_utf8(s, false) { return Ok(false); }
+        self.quiet_inserted(&quiet, s.chars().count())
     }
 
-    /// A quiet insertion of the string ARG at point, as `quiet_insert_str`
-    /// makes one, BEFORE moving the markers at point past it: false for a
-    /// string with properties, or an insertion that would run Lisp, for the
-    /// general path.
+    /// Insert a Lisp string at point, moving markers there past it if BEFORE.
+    /// Both the bytecode op and primitives take the general call on false.
     pub(crate) fn quiet_insert_value(&mut self, arg: Value, before: bool) -> Faulty<bool> {
         if !self.mutator.deferred_writes.is_empty() { return Ok(false); }
-        let Some(Object::String(s)) = self.object_if(arg) else { return Ok(false) };
+        // Only private strings can be borrowed alongside the buffer. Decline
+        // frozen ones before preparing a change or running a native hook.
+        let Some(source) = arg.object_index_if() else { return Ok(false) };
+        let Some(Object::String(s)) = self.objects.get(source) else { return Ok(false) };
         if !s.is_utf8() || !s.properties.is_empty() { return Ok(false); }
-        if s.len() == 0 { return Ok(true); }
+        let length = s.len();
+        if length == 0 { return Ok(true); }
         let Some(quiet) = self.quiet_insertion() else { return Ok(false) };
-        let index = self.buffer_index().map_err(Fault::Error)?;
-        let source = arg.index(0).map_err(Fault::Error)? - 1;
-        // A frozen region's string is past the private table: the general path.
-        if source >= self.objects.len() { return Ok(false); }
-        let (target, Object::String(chars)) = self.objects.entry_mut_with(index, source) else { return Ok(false) };
-        let Ok(mut text) = crate::text_access::TextMut::of(target) else { return Ok(false) };
-        let length = chars.len();
-        if !text.quiet_insert_utf8(chars.as_str(), before) { return Ok(false) }
-        self.quiet_inserted(&quiet, length)?;
-        self.display_state.version += 1;
-        Ok(true)
+        let (Object::Buffer(target), Object::String(chars)) = self.objects.entry_mut_with(quiet.buffer, source)
+            else { return Ok(false) };
+        if !target.quiet_insert_utf8(chars.as_str(), before) { return Ok(false); }
+        self.quiet_inserted(&quiet, length)
     }
 
     /// deactivate-mark set by a change whose hooks were not inhibited.

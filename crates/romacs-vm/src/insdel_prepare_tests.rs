@@ -13,6 +13,14 @@ fn prepares_of(setup: &str, edit: &str) -> usize {
 }
 
 #[test]
+fn a_frozen_string_prepares_its_insertion_once() {
+    let setup = r#"(setq buffer-undo-list t frozen-text (freeze "aλ"))"#;
+    for edit in ["(insert frozen-text)", "(insert-before-markers frozen-text)"] {
+        assert_eq!(prepares_of(setup, edit), 1, "{edit}");
+    }
+}
+
+#[test]
 fn an_interior_insertion_prepares_once() {
     let setup = r#"(setq buffer-undo-list t) (insert "abcdef") (goto-char 3)"#;
     assert_eq!(prepares_of(setup, r#"(insert "x")"#), 1);
