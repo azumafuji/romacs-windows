@@ -4,6 +4,7 @@
 //! less the printed length as `insert` signals a character, and point is
 //! at the insertion while they run. Compared against pinned GNU.
 use romacs_vm::Vm;
+include!("support/eval.rs");
 #[path = "support/gnu_ert_vm.rs"]
 mod gnu_ert_vm;
 
@@ -38,7 +39,7 @@ fn oracle(expression: &str) -> String {
 
 fn romacs(vm: &mut Vm, expression: &str) -> String {
     let source = format!("(progn (defvar log nil) {SETUP} (let ((print-escape-newlines t)) (prin1-to-string {expression})))");
-    match vm.eval_source(&source).and_then(|v| v.display()) {
+    match eval_display(vm, &source) {
         Ok(text) => text,
         Err(error) => format!("VM error: {error}"),
     }

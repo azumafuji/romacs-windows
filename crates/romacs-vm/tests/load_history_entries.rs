@@ -2,6 +2,7 @@
 //! pinned GNU, so `symbol-file`, `feature-file` and `unload-feature` read the
 //! same `load-history`.
 use romacs_vm::Vm;
+include!("support/eval.rs");
 
 const FILE: &str = "\
 ;;; -*- lexical-binding: t -*-
@@ -51,7 +52,7 @@ fn a_load_records_what_gnu_records() {
     let mut vm = Vm::new();
     vm.install_lisp_prelude().unwrap();
     vm.load_file(&path).unwrap();
-    let actual = vm.eval_source(&report).and_then(|v| v.display()).unwrap();
+    let actual = eval_display(&mut vm, &report).unwrap();
     std::fs::remove_dir_all(&dir).unwrap();
     assert_eq!(actual.trim_matches('"').replace("\\\"", "\""), expected);
 }
@@ -74,9 +75,8 @@ fn a_compile_time_require_is_not_a_dependency() {
     vm.install_lisp_prelude().unwrap();
     vm.eval_source("(progn (provide 'lhe-dep-a) (provide 'lhe-dep-b))").unwrap();
     vm.load_file(&path).unwrap();
-    let requires = vm.eval_source(&format!(
-        "(let ((out nil)) (dolist (x (cdr (assoc {file:?} load-history)) (nreverse out)) (if (eq (car-safe x) 'require) (setq out (cons (cdr x) out)))))"))
-        .and_then(|v| v.display()).unwrap();
+    let requires = eval_display(&mut vm, &format!(
+        "(let ((out nil)) (dolist (x (cdr (assoc {file:?} load-history)) (nreverse out)) (if (eq (car-safe x) 'require) (setq out (cons (cdr x) out)))))")).unwrap();
     std::fs::remove_dir_all(&dir).unwrap();
     assert_eq!(requires, "(lhe-dep-b)");
 }

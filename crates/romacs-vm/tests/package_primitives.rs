@@ -9,6 +9,7 @@
 #[path = "support/gnu_batch.rs"]
 mod gnu_batch;
 use romacs_vm::Vm;
+include!("support/eval.rs");
 
 /// One expression per line.
 const CASES: &str = r#"
@@ -104,7 +105,7 @@ fn matches_gnu(cases: &str, vm: fn() -> Vm) {
     let answers = gnu_batch::outputs(&expressions.iter().map(|e| format!("(prin1 {})", source(e))).collect::<Vec<_>>());
     for (expression, expected) in expressions.iter().zip(answers) {
         let source = source(expression);
-        let actual = vm().eval_source(&source).and_then(|v| v.display());
+        let actual = eval_display(&mut vm(), &source);
         if actual.as_deref() != Ok(expected.as_str()) {
             let text = |codes: &str| codes.trim_matches(|c| c == '(' || c == ')').split_whitespace()
                 .filter_map(|n| n.parse::<u32>().ok().and_then(char::from_u32)).collect::<String>();
@@ -119,7 +120,7 @@ fn matches_gnu(cases: &str, vm: fn() -> Vm) {
 #[test]
 fn base64_decode_region_puts_raw_bytes_in_a_multibyte_buffer() {
     let source = "(prin1-to-string (with-temp-buffer (insert \"x_-8\") (goto-char 2) (list (condition-case e (base64-decode-region 2 5 t) (error e)) (buffer-string) (point) buffer-undo-list)))";
-    let actual = Vm::new().eval_source(source).and_then(|v| v.display()).unwrap();
+    let actual = eval_display(&mut Vm::new(), source).unwrap();
     let printed: String = serde_json::from_str(&actual).unwrap();
     assert_eq!(printed, "(2 \"x\\377\\357\" 2 t)");
 }

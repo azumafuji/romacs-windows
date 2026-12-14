@@ -1,9 +1,10 @@
 use romacs_vm::Vm;
+include!("support/eval.rs");
 
 fn check(source: &str, expected: &str) {
     let mut vm = Vm::new();
     vm.set_collection_floor(1);
-    let actual = vm.eval_source(source).and_then(|v| v.display()).unwrap();
+    let actual = eval_display(&mut vm, source).unwrap();
     assert_eq!(actual, expected, "{source}");
 }
 

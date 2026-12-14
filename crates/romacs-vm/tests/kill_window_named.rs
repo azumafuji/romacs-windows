@@ -9,6 +9,7 @@ mod gnu_lisp;
 #[path = "support/gnu_batch.rs"]
 mod gnu_batch;
 use gnu_lisp::gnu_lisp;
+include!("support/eval.rs");
 
 const CASES: &[&str] = &[
     // Shown, then killed: the window shows the buffer it showed before, and
@@ -71,7 +72,7 @@ fn kill_cleans_every_window_naming_as_pinned_gnu() {
     let expected = gnu_batch::outputs(&CASES.iter().map(|c| format!("(prin1 {c})")).collect::<Vec<_>>());
     let actual = std::thread::Builder::new().stack_size(256 << 20).spawn(|| {
         let mut vm = gnu_lisp(&[]);
-        CASES.iter().map(|c| vm.eval_source(&format!("(prin1-to-string {c})")).and_then(romacs_vm::Local::display)
+        CASES.iter().map(|c| eval_display(&mut vm, &format!("(prin1-to-string {c})"))
             .map_or_else(|e| format!("error: {e}"), |s| serde_json::from_str::<String>(&s).unwrap_or(s))).collect::<Vec<_>>()
     }).unwrap().join().unwrap();
     for ((case, expected), actual) in CASES.iter().zip(&expected).zip(&actual) {
@@ -88,7 +89,7 @@ fn kill_cleans_every_window_naming_as_pinned_gnu() {
 fn kill_skips_windows_for_a_buffer_no_window_named() {
     let actual = std::thread::Builder::new().stack_size(256 << 20).spawn(|| {
         let mut vm = gnu_lisp(&[]);
-        vm.eval_source(r#"(prin1-to-string
+        eval_display(&mut vm, r#"(prin1-to-string
           (let* ((walks 0) (walk (lambda (&rest _) (setq walks (1+ walks))))
                  (count (lambda (thunk) (setq walks 0) (funcall thunk) walks))
                  (ignore (lambda (&rest _) nil)))
@@ -107,7 +108,7 @@ fn kill_skips_windows_for_a_buffer_no_window_named() {
                              (load "window" nil t)
                              (advice-remove 'replace-buffer-in-windows ignore)
                              (funcall count (lambda () (kill-buffer (get-buffer-create "ks-reloaded"))))))
-              (advice-remove 'window-list-1 walk))))"#).and_then(romacs_vm::Local::display)
+              (advice-remove 'window-list-1 walk))))"#)
             .map_or_else(|e| format!("error: {e}"), |s| serde_json::from_str::<String>(&s).unwrap_or(s))
     }).unwrap().join().unwrap();
     assert_eq!(actual, "(0 0 1 1 0 0)");

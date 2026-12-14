@@ -2,6 +2,7 @@
 #[path = "support/gnu_lisp.rs"]
 mod gnu_lisp;
 use romacs_vm::Vm;
+include!("support/eval.rs");
 
 fn compare(source: &str) {
     let mut vm = Vm::new();
@@ -20,7 +21,7 @@ fn compare_in(vm: &mut Vm, source: &str) {
         .output().unwrap();
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     let gnu = String::from_utf8(output.stdout).unwrap();
-    let romacs = vm.eval_source(&source).and_then(|value| value.display());
+    let romacs = eval_display(vm, &source);
     assert_eq!(romacs, Ok(format!("{gnu:?}")), "{source}");
 }
 

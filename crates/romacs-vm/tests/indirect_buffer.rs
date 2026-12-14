@@ -6,6 +6,7 @@
 //! run the editing buffer's change hooks. Killing a base kills its
 //! indirect buffers.
 use romacs_vm::Vm;
+include!("support/eval.rs");
 
 /// One expression per line.
 const CASES: &str = r#"
@@ -45,7 +46,7 @@ fn indirect_buffers_match_pinned_gnu() {
         let expected = String::from_utf8(output.stdout).unwrap();
         let mut vm = Vm::new();
         vm.install_lisp_prelude().unwrap();
-        let actual = vm.eval_source(&source).and_then(|v| v.display());
+        let actual = eval_display(&mut vm, &source);
         if actual.as_deref() != Ok(expected.as_str()) {
             let text = |codes: &str| codes.trim_matches(|c| c == '(' || c == ')').split_whitespace()
                 .filter_map(|n| n.parse::<u32>().ok().and_then(char::from_u32)).collect::<String>();

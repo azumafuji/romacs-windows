@@ -5,8 +5,9 @@
 //! `child_frames_oracle.py --probe`).
 use romacs_vm::{CommandEvent, HostEvent, HostFrame, HostInput, Vm};
 use std::collections::VecDeque;
+include!("support/eval.rs");
 #[path = "support/gui_probe.rs"]
-#[expect(dead_code, reason = "only uses the display host on a prelude-only VM")]
+#[expect(dead_code, reason = "uses a prelude-only VM for the probe")]
 mod gui_probe;
 /// A host whose display shows any number of top-level frames, and which
 /// is never asked for input.
@@ -19,9 +20,7 @@ impl HostInput for Display {
     fn top_level_frames(&mut self) -> bool { true }
 }
 
-fn forms(text: &str) -> impl Iterator<Item = &str> {
-    text.lines().filter(|line| !line.is_empty() && !line.starts_with(';'))
-}
+use gui_probe::forms;
 
 fn session(host: bool) -> Vm {
     let mut vm = Vm::new();
@@ -41,12 +40,9 @@ fn top_level_frames_match_pinned_gnu() {
     let mut vm = session(true);
     let actual: Vec<String> = forms(probe).map(|form| {
         if form.starts_with("(setq ") {
-            vm.eval_source(form).map(|_| "-".to_owned()).unwrap_or_else(|e| format!("setup failed: {e}"))
+            vm.eval_source(form).map_or_else(|error| format!("setup failed: {error}"), |_| "-".to_owned())
         } else {
-            let source = format!("(prin1-to-string (condition-case e {form} (error (list 'signal e))))");
-            vm.eval_source(&source).and_then(|v| v.display()).map(|printed| {
-                printed[1..printed.len() - 1].replace("\\\"", "\"").replace("\\\\", "\\")
-            }).unwrap_or_else(|e| format!("eval failed: {e}"))
+            gui_probe::printed(&mut vm, form)
         }
     }).collect();
     assert_eq!(actual.len(), expected.len(), "top_frames.gnu is stale: rerun child_frames_oracle.py --probe");
@@ -114,7 +110,7 @@ fn two_frames(script: impl FnOnce(u64, u64) -> Vec<(HostEvent, u64)>) -> Vm {
 }
 
 fn eval(vm: &mut Vm, source: &str) -> String {
-    vm.eval_source(source).and_then(|v| v.display()).unwrap_or_else(|e| format!("VM-ERROR {e}"))
+    eval_display(vm, source).unwrap_or_else(|error| format!("VM-ERROR {error}"))
 }
 
 /// keyboard.c `kbd_buffer_get_event`: a key from a frame neither the last

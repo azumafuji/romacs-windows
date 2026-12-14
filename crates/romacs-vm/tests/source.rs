@@ -1,4 +1,5 @@
 use romacs_vm::Vm;
+include!("support/eval.rs");
 
 #[test]
 fn readable_ir_is_reachable_for_source_submissions() {
@@ -31,7 +32,7 @@ fn numeric_looking_symbols_remain_symbols_and_integer_dot_is_integer() {
         ("'infinity", "infinity"),
         ("(+ 1. 2.)", "3"),
     ] {
-        let actual = vm.eval_source(source).and_then(|v| v.display());
+        let actual = eval_display(&mut vm, source);
         assert_eq!(actual, Ok(expected.to_owned()), "{source}");
     }
 }

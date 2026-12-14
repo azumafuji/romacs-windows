@@ -1,4 +1,5 @@
 use romacs_vm::{Fixed, Vm};
+include!("support/eval.rs");
 
 fn printed(vm: &mut Vm, source: &str) -> String {
     let value = vm
@@ -132,7 +133,7 @@ fn record_gc_traces_and_forwards_owned_slots() {
         assert_eq!(vm.heap_stats().collections, collections + 1);
         vm.declare_special_rooted("record-gc-root", &root).unwrap();
         drop(root);
-        assert_eq!(vm.eval_source(check).and_then(|value| value.display()), Ok("(gc-class 777 888)".into()), "RECORD_GC_FORWARD");
+        assert_eq!(eval_display(&mut vm, check), Ok("(gc-class 777 888)".into()), "RECORD_GC_FORWARD");
         vm.declare_special("record-gc-root", Fixed::NIL);
         vm.collect_garbage();
         let stats = vm.heap_stats();

@@ -32,7 +32,7 @@ fn vm(setup: &str) -> Vm {
 }
 
 /// Collections BODY makes run N times.
-fn collections(vm: &mut Vm, body: &str, n: usize) -> i64 {
+fn collections(vm: &mut Vm, body: &str, n: usize) -> usize {
     let form = format!("(let ((gcs gcs-done)) (dotimes (_ {n}) {body}) (- gcs-done gcs))");
     vm.eval_source(&form).unwrap().display().unwrap().parse().unwrap()
 }
@@ -42,12 +42,12 @@ fn collections(vm: &mut Vm, body: &str, n: usize) -> i64 {
 fn assert_collected(setup: &str, body: &str, every: usize) {
     let mut vm = vm(setup);
     let few = collections(&mut vm, body, N);
-    let rss_n = rss_kb();
+    let baseline_kb = rss_kb();
     let many = collections(&mut vm, body, 4 * N);
-    let rss_4n = rss_kb();
-    assert!(few as usize >= N / every, "{body}: {few} collections over {N} runs");
+    let final_kb = rss_kb();
+    assert!(few >= N / every, "{body}: {few} collections over {N} runs");
     assert!(many >= 3 * few, "{body}: {many} collections over {} runs, {few} over {N}", 4 * N);
-    assert!(rss_4n < rss_n + 128 * 1024, "{body}: resident {rss_n} kB after {N} runs, {rss_4n} kB after {}", 4 * N);
+    assert!(final_kb < baseline_kb + 128 * 1024, "{body}: resident {baseline_kb} kB after {N} runs, {final_kb} kB after {}", 4 * N);
 }
 
 fn assert_collected_in_child(name: &str, setup: &str, body: &str, every: usize) {
@@ -128,5 +128,5 @@ fn a_big_kept_vector_paces_collection_by_its_size() {
     // (VM2-GC-GENERATIONS).
     vm.set_gc_minor(false);
     let made = collections(&mut vm, "(make-string 1048576 ?x)", N);
-    assert!((made as usize) <= N / 8, "{made} collections over {N} strings beside a ten-million-slot vector");
+    assert!(made <= N / 8, "{made} collections over {N} strings beside a ten-million-slot vector");
 }

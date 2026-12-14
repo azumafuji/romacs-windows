@@ -1,11 +1,9 @@
 //! GNU xdisp.c `message_dolog`: `message` logs to *Messages* in a bare VM.
 use romacs_vm::Vm;
+include!("support/eval_signal.rs");
 
 fn eval(vm: &mut Vm, source: &str) -> String {
-    match vm.eval_source(source) {
-        Ok(value) => value.display().unwrap(),
-        Err(error) => format!("ERROR: {error}"),
-    }
+    eval_signal(vm, source, "ERROR:")
 }
 
 fn log(vm: &mut Vm) -> String {

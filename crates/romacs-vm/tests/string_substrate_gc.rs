@@ -24,7 +24,7 @@ const GC_SOURCE: &str = "(let ((p (cons 'p1a-gc-car 'p1a-gc-cdr)) (s (string 111
 fn p1a_gc_raw_properties_and_retention() {
     let mut vm = Vm::new(); vm.set_collection_floor(1);
     // Warm compilation and interning on the SAME fixed source before measuring.
-    let root = vm.eval_source(GC_SOURCE).ok().map(|v| v.root());
+    let root = vm.eval_source(GC_SOURCE).ok().map(romacs_vm::Local::root);
     vm.collect_garbage();
     let check = "(list (eq (get-text-property 0 'p1a-gc-key (car p1a-gc-result)) (car (cdr p1a-gc-result))) (car (get-text-property 0 'p1a-gc-only-key (car p1a-gc-result))) (length (car p1a-gc-result)) (string-bytes (car p1a-gc-result)) (aref (car p1a-gc-result) 0) (aref (car p1a-gc-result) 1))";
     match &root { Some(r) => vm.declare_special_rooted("p1a-gc-result",r).unwrap(), None => vm.declare_special("p1a-gc-result",Fixed::NIL) }

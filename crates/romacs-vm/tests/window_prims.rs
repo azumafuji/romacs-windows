@@ -4,6 +4,7 @@
 //! ONLY through a window, so an untraced or unforwarded slot shows up here as
 //! wrong contents after one collection, or as objects that are never freed.
 use romacs_vm::Vm;
+include!("support/eval.rs");
 
 const JUNK: &str = "(let ((i 0)) (while (< i 2000) (copy-sequence \"junk\") (setq i (1+ i))))";
 
@@ -18,8 +19,7 @@ const SPLIT: &str = "(let* ((a (selected-window)) (h (window-pixel-height a)) (h
      (setq wp-a a wp-b b wp-p (window-parent b) wp-h h wp-half half) nil)";
 
 fn show(vm: &mut Vm, source: &str) -> String {
-    vm.eval_source(&format!("(condition-case e {source} (error (list 'sig e)))"))
-        .and_then(|v| v.display())
+    eval_display(vm, &format!("(condition-case e {source} (error (list 'sig e)))"))
         .unwrap_or_else(|e| format!("VM-ERROR {e}"))
 }
 

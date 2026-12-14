@@ -9,6 +9,8 @@ use romacs_vm::{CommandEvent, HostEvent, HostFrame, HostInput, KeyOutcome, Outco
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::rc::Rc;
+include!("support/eval.rs");
+include!("support/pixels.rs");
 #[path = "support/gnu_lisp.rs"]
 mod gnu_lisp;
 
@@ -55,7 +57,7 @@ fn alike(a: &FrameSnapshot, b: &FrameSnapshot) -> bool {
 fn laid(snapshot: &WindowSnapshot, paint: Paint) -> WindowEnd {
     let len = snapshot.text.utf8.len();
     let visible_end = match paint { Paint::Head(n) => (snapshot.start_byte + n).min(len + 1), _ => len + 1 };
-    WindowEnd { id: snapshot.id, end: len, visible_end, body_height: snapshot.height as f32,
+    WindowEnd { id: snapshot.id, end: len, visible_end, body_height: pixels(snapshot.height),
         rows: vec![Row { start: snapshot.start_byte, y: 0.0, height: 20.0 }], origin_y: 0.0, point: Some(PointPlace::default()) }
 }
 
@@ -146,7 +148,7 @@ impl Session {
     }
 
     fn eval(&mut self, source: &str) -> String {
-        self.vm.eval_source(source).and_then(|v| v.display()).unwrap_or_else(|e| format!("VM-ERROR {e}"))
+        eval_display(&mut self.vm, source).unwrap_or_else(|e| format!("VM-ERROR {e}"))
     }
 
     /// One command, as the GUI loop runs it.

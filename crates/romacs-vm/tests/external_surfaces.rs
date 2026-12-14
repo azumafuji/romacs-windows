@@ -6,6 +6,7 @@ use romacs_vm::Vm;
 use std::cell::RefCell;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::rc::Rc;
+include!("support/eval_signal.rs");
 
 #[derive(Default)]
 struct Log {
@@ -56,10 +57,7 @@ fn session() -> (Vm, Rc<RefCell<Log>>) {
 }
 
 fn eval(vm: &mut Vm, source: &str) -> String {
-    match vm.eval_source(source) {
-        Ok(value) => value.display().unwrap(),
-        Err(e) => format!("ERROR {e}"),
-    }
+    eval_signal(vm, source, "ERROR")
 }
 
 /// A listening socket in a fresh directory: its path.

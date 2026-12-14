@@ -5,13 +5,10 @@
 #[path = "support/own_test.rs"]
 mod own_test;
 use romacs_vm::Vm;
+include!("support/eval_ok.rs");
 
 const CHILD: &str = "ROMACS_MUTATOR_SIGNALS_CHILD";
 const LOOP: &str = "(progn (dotimes (_ 100000)) 'ran)";
-
-fn eval(vm: &mut Vm, source: &str) -> String {
-    vm.eval_source(source).and_then(romacs_vm::Local::display).unwrap()
-}
 
 #[test]
 fn a_second_mutator_leaves_the_process_signals_and_quits_by_its_own_word() {
@@ -39,6 +36,6 @@ fn a_second_mutator_leaves_the_process_signals_and_quits_by_its_own_word() {
     assert_eq!(eval(&mut first, "(romacs--take-user-signal)"), "sigusr1", "the process's own mutator takes it");
     assert!(second.quit_signal().interrupt(), "a busy evaluator's word takes the press");
     assert_eq!(eval(&mut first, LOOP), "ran", "a press on another VM's word quits nothing here");
-    let quit = second.eval_source(LOOP).and_then(romacs_vm::Local::display);
+    let quit = eval_display(&mut second, LOOP);
     assert_eq!(quit, Err("(quit)".into()), "its own word's press quits it");
 }

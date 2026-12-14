@@ -1,4 +1,5 @@
 use romacs_vm::Vm;
+include!("support/eval_ok.rs");
 
 
 #[test]
@@ -48,10 +49,6 @@ fn invalid_dotted_face_is_wrapped_in_error_data() {
     assert_eq!(eval(&mut vm, "(condition-case e (internal-get-lisp-face-attribute '(a . b) :weight t) (error e))"), "(error \"Invalid face\" (a . b))");
 }
 
-
-fn eval(vm: &mut Vm, source: &str) -> String {
-    vm.eval_source(source).unwrap().display().unwrap()
-}
 
 #[test]
 fn predicate_returns_the_live_global_vector() {

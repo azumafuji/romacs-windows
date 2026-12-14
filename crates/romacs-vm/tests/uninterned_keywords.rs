@@ -2,6 +2,7 @@
 //! `SYMBOL_NOWRITE`): an uninterned symbol named `:x` is an ordinary
 //! variable to set, bind, localize, alias and watch, against pinned GNU.
 use romacs_vm::Vm;
+include!("support/eval.rs");
 
 const CASES: &str = r#"
 (let ((s (make-symbol ":x"))) (set s 1) (symbol-value s))
@@ -30,7 +31,7 @@ fn oracle(expression: &str) -> String {
 }
 
 fn romacs(expression: &str) -> String {
-    match Vm::new().eval_source(&wrapped(expression)).and_then(|v| v.display()) {
+    match eval_display(&mut Vm::new(), &wrapped(expression)) {
         Ok(text) => text,
         Err(error) => format!("VM error: {error}"),
     }

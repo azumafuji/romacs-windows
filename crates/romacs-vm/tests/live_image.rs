@@ -20,9 +20,7 @@ const NAME: &str = "a_live_image_holds_the_vm_and_a_worker_adopts_it";
 /// The world a test image derives from: any key will do.
 const WORLD: [u8; 32] = [7; 32];
 
-fn hex(key: &[u8; 32]) -> String {
-    key.iter().map(|b| format!("{b:02x}")).collect()
-}
+include!("support/hex.rs");
 
 fn eval(vm: &mut Vm, source: &str) -> String {
     vm.eval_source(source).unwrap_or_else(|e| panic!("{source}: {e:?}")).display().unwrap()
@@ -50,6 +48,7 @@ fn session(marks: &Path) -> Vm {
     vm.install_lisp_prelude().unwrap();
     let sentinel = marks.join("sentinel");
     let exit = marks.join("exit");
+    let (sentinel, exit) = (sentinel.as_os_str(), exit.as_os_str());
     eval(&mut vm, &format!("(progn (setq exec-suffixes '(\"\") exec-path '(\"/usr/bin\" \"/bin\"))
                                    (setq live-sleeper (make-process :name \"live-sleeper\" :command '(\"sleep\" \"60\")
                                       :sentinel (lambda (_p _e) (write-region \"ran\" nil {sentinel:?}))))
@@ -99,7 +98,7 @@ fn pass(vm: &mut Vm, budget: Duration) -> (usize, Json) {
         if let Some(last) = vm.live_image_last().filter(|last| Some(last.generation) != previous) {
             return (steps, json!({"file": last.path, "generation": last.generation}));
         }
-        assert!(start.elapsed() < Duration::from_secs(60), "no image: {}", eval(vm, "(romacs--live-image-state)"));
+        assert!(start.elapsed() < Duration::from_mins(1), "no image: {}", eval(vm, "(romacs--live-image-state)"));
     }
 }
 

@@ -1,4 +1,5 @@
 use romacs_vm::Vm;
+include!("support/eval.rs");
 
 #[test]
 fn condition_case_preserves_uninterned_handler_identity() {
@@ -15,7 +16,7 @@ fn condition_case_preserves_uninterned_handler_identity() {
     let source = r#"(let ((err 'outer))
         (list (generated-handler (signal 'error '("witness")))
               (generated-handler 42) err))"#;
-    let result = vm.eval_source(source).and_then(|v| v.display());
+    let result = eval_display(&mut vm, source);
     let recorded: serde_json::Value =
         serde_json::from_str(include_str!("fixtures/condition-generated-gnu32.json")).unwrap();
     assert_eq!(

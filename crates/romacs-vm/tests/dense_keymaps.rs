@@ -11,6 +11,7 @@
 #[path = "support/gnu_lisp.rs"]
 mod gnu_lisp;
 use gnu_lisp::gnu_lisp;
+include!("support/eval_printed.rs");
 
 /// Both sides define DK-MAP: a dense keymap of ten slots, 3 and 4 bound,
 /// 6 bound to t, with a sparse parent binding 5, 6 and 7.
@@ -60,8 +61,7 @@ fn dense_keymaps_match_pinned_gnu() {
     let actual = std::thread::Builder::new().stack_size(256 << 20).spawn(move || {
         let mut vm = gnu_lisp(&[]);
         vm.eval_source(SETUP).unwrap();
-        CASES.iter().map(|form| vm.eval_source(&format!("(prin1-to-string {form})")).and_then(|v| v.display())
-            .map(|s| serde_json::from_str::<String>(&s).unwrap_or(s))).collect::<Vec<_>>()
+        CASES.iter().map(|form| eval_printed(&mut vm, &format!("(prin1-to-string {form})"))).collect::<Vec<_>>()
     }).unwrap().join().unwrap();
     let failures: Vec<String> = CASES.iter().zip(&expected).zip(&actual)
         .filter(|((_, gnu), mine)| mine.as_deref() != Ok(gnu.as_str()))

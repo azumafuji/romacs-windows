@@ -10,7 +10,7 @@ use std::rc::Rc;
 struct ScaleDisplay(Rc<RefCell<Vec<f32>>>);
 
 impl romacs_vm::DisplayHost for ScaleDisplay {
-    fn window_system(&self) -> &str { "pgtk" }
+    fn window_system(&self) -> &'static str { "pgtk" }
     fn display_name(&self) -> String { String::new() }
     fn list_fonts(&mut self, _: &romacs_vm::FontQuery) -> Vec<romacs_vm::FontEntity> { vec![] }
     fn font_families(&mut self) -> Vec<String> { vec![] }

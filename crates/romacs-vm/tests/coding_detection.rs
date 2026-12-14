@@ -8,6 +8,7 @@
 //! while decoding).
 use romacs_vm::Vm;
 use std::path::PathBuf;
+include!("support/eval.rs");
 #[path = "support/gnu_ert_vm.rs"]
 mod gnu_ert_vm;
 
@@ -29,7 +30,7 @@ fn oracle(expression: &str) -> String {
 }
 
 fn romacs(vm: &mut Vm, expression: &str) -> String {
-    match vm.eval_source(&format!("(prin1-to-string {expression})")).and_then(|v| v.display()) {
+    match eval_display(vm, &format!("(prin1-to-string {expression})")) {
         Ok(text) => text,
         Err(error) => format!("VM error: {error}"),
     }

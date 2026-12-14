@@ -8,6 +8,7 @@
 //! batch session never has, restores as the expansion does; and the
 //! marked macro compiles to the native form.
 use romacs_vm::Vm;
+include!("support/eval.rs");
 
 const PRELUDE: &str = r"(progn
 (defmacro save-match-data (&rest body)
@@ -55,7 +56,7 @@ fn native_save_match_data_moves_pins_as_pinned_gnu_moves_markers() {
         vm.install_lisp_prelude().unwrap();
         vm.eval_source(PRELUDE).unwrap();
         vm.eval_source(STATE).unwrap();
-        let actual = vm.eval_source(&source).and_then(|v| v.display());
+        let actual = eval_display(&mut vm, &source);
         if actual.as_deref() != Ok(expected.as_str()) {
             failures.push(format!("{expression}\n  GNU    {expected}\n  Romacs {actual:?}"));
         }
@@ -68,7 +69,7 @@ fn after_unset(form: &str) -> String {
     vm.install_lisp_prelude().unwrap();
     vm.eval_source(PRELUDE).unwrap();
     let probe = format!("(list ({form} (string-match \"q\" \"q\")) (match-data) (match-beginning 0) (match-data t))");
-    vm.eval_source(&probe).and_then(|v| v.display()).unwrap()
+    eval_display(&mut vm, &probe).unwrap()
 }
 
 /// Instructions for 500 uses of FORM around a body that does nothing,
@@ -80,7 +81,7 @@ fn cost(form: &str) -> i64 {
     let probe = format!("(with-temp-buffer (insert \"hello world\") (goto-char 1) (re-search-forward \"wor\\\\(ld\\\\)\") \
         (let ((f (lambda () ({form} (+ 1 1))))) (funcall f) \
           (let ((a (romacs-instructions))) (let ((i 0)) (while (< i 500) (funcall f) (setq i (1+ i)))) (- (romacs-instructions) a))))");
-    vm.eval_source(&probe).and_then(|v| v.display()).unwrap().parse().unwrap()
+    eval_display(&mut vm, &probe).unwrap().parse().unwrap()
 }
 
 /// The marked macro compiles as the native form, which makes no marker:

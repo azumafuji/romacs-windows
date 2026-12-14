@@ -3,6 +3,7 @@
 //! url-http.el sets its connection buffers' own, which must not reach the
 //! default every other buffer shows.
 use romacs_vm::Vm;
+include!("support/eval_printed.rs");
 
 const CASES: &[&str] = &[
     "(local-variable-if-set-p 'mode-line-format)",
@@ -27,9 +28,7 @@ fn mode_line_format_is_per_buffer_as_in_pinned_gnu() {
         let expected = String::from_utf8(output.stdout).unwrap();
         let mut vm = Vm::new();
         vm.install_lisp_prelude().unwrap();
-        let actual = vm.eval_source(&source).and_then(|v| v.display()).map(|printed| {
-            serde_json::from_str::<String>(&printed).unwrap_or(printed)
-        }).unwrap_or_else(|e| format!("ERR {e}"));
+        let actual = eval_printed(&mut vm, &source).unwrap_or_else(|e| format!("ERR {e}"));
         if actual != expected {
             failures.push(format!("{expression}\n  GNU    {expected}\n  Romacs {actual}"));
         }

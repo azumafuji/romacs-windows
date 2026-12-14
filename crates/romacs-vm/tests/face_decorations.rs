@@ -8,14 +8,11 @@
 //! text's own face, so what it leaves unspecified shows through.
 use romacs_layout_input::{Face, Line, WindowSnapshot};
 use romacs_vm::Vm;
+include!("support/eval_ok.rs");
 #[path = "support/gui_probe.rs"]
 #[expect(dead_code, reason = "uses the session, not the probe runner")]
 mod gui_probe;
 use gui_probe::gnu_session;
-
-fn eval(vm: &mut Vm, form: &str) -> String {
-    vm.eval_source(form).unwrap_or_else(|e| panic!("{form}: {e}")).display().unwrap()
-}
 
 fn window(vm: &mut Vm) -> WindowSnapshot {
     vm.frame_snapshot(1216, 876).unwrap().windows[0].snapshot.clone()
@@ -53,7 +50,7 @@ fn a_face_s_lines_and_inverse_video_reach_the_display() {
     assert_eq!((inverse.foreground, inverse.background), ([0xee; 3], [0x11; 3]));
     assert_eq!(face_at(&w, 6).decor.underline, Some(Line { position: None, style: 1, color: None }));
     assert_eq!(face_at(&w, 8).decor.underline, Some(Line { position: None, style: 2, color: None }));
-    assert_eq!(face_at(&w, 10).decor, Default::default());
+    assert_eq!(face_at(&w, 10).decor, romacs_layout_input::Decor::default());
 }
 
 #[test]
@@ -127,7 +124,7 @@ fn the_default_face_s_lines_extend_and_strings_extend_their_own_face() {
     eval(&mut vm, "(set-face-attribute 'default nil :underline t)");
     let w = window(&mut vm);
     let defaults: Vec<u32> = w.text.extends.iter().filter(|e| e.face.0 == 0).map(|e| e.byte).collect();
-    assert_eq!(defaults, [1, w.text.utf8.len() as u32], "{:?}", w.text.extends);
+    assert_eq!(defaults, [1, u32::try_from(w.text.utf8.len()).unwrap()], "{:?}", w.text.extends);
 }
 
 #[test]

@@ -3,6 +3,7 @@
 //! connection buffers, which are unibyte, carry the process mark and its
 //! header markers.
 use romacs_vm::Vm;
+include!("support/eval_printed.rs");
 
 const SETUP: &str = r#"(progn (set-buffer (get-buffer-create "u")) (set-buffer-multibyte nil) (erase-buffer) (insert "abcdef"))"#;
 
@@ -37,9 +38,7 @@ fn unibyte_markers_match_pinned_gnu() {
         let mut vm = Vm::new();
         vm.install_lisp_prelude().unwrap();
         vm.set_collection_floor(1);
-        let actual = vm.eval_source(&source).and_then(|v| v.display()).map(|printed| {
-            serde_json::from_str::<String>(&printed).unwrap_or(printed)
-        }).unwrap_or_else(|e| format!("ERR {e}"));
+        let actual = eval_printed(&mut vm, &source).unwrap_or_else(|e| format!("ERR {e}"));
         if actual != expected {
             failures.push(format!("{expression}\n  GNU    {expected}\n  Romacs {actual}"));
         }

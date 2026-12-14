@@ -14,6 +14,8 @@
 //! The GNU log text (*Messages*) is not compared: Romacs has no *Messages*
 //! buffer and prints closures differently.
 use romacs_vm::Vm;
+include!("support/eval_ok.rs");
+use self::eval as printed;
 
 /// Ten rows of 20 pixels, no mode line: the window shows lines 6 to 15.
 const SETUP: &str = r#"
@@ -75,10 +77,6 @@ fn romacs_vm(case: &str) -> Vm {
     vm
 }
 
-fn printed(vm: &mut Vm, source: &str) -> String {
-    vm.eval_source(source).and_then(|v| v.display()).unwrap()
-}
-
 fn gnu(case: &str) -> String {
     let binary = std::env::var("ROMACS_GNU_ORACLE").expect("pinned GNU oracle");
     let walk = "(window-text-pixel-size nil romacs-fl-start romacs-fl-end)";
@@ -123,10 +121,10 @@ fn unchanged_redisplay_calls_nothing() {
 fn first_snapshot_shows_the_fontified_faces() {
     let mut vm = romacs_vm(CASES[0].1);
     let snapshot = vm.display_snapshot(400, 200).unwrap();
-    let red = snapshot.faces.iter().position(|face| face.foreground == [255, 0, 0]).expect("the red face") as u32;
+    let red = snapshot.faces.iter().position(|face| face.foreground == [255, 0, 0]).expect("the red face");
     let start = snapshot.start_byte;
     let run = snapshot.text.face_runs.iter().find(|run| run.bytes.start == start).unwrap();
-    assert_eq!((run.bytes.clone(), run.face.0), (start..start + 4, red));
+    assert_eq!((run.bytes.clone(), run.face.0), (start..start + 4, u32::try_from(red).unwrap()));
 }
 
 /// Collections inside the functions move nothing redisplay still reads.

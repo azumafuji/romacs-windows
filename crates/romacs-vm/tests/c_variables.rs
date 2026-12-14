@@ -6,16 +6,13 @@
 //! `set_internal`, `default_value`, `set_default_internal`; eval.c `specbind`,
 //! `do_one_unbind`).
 use romacs_vm::Vm;
+include!("support/eval_ok.rs");
+use self::eval as shown;
 
 fn settled(vm: &mut Vm) -> (usize, usize) {
     vm.collect_garbage();
     let stats = vm.heap_stats();
     (stats.live_objects, stats.live_bytes)
-}
-
-fn shown(vm: &mut Vm, source: &str) -> String {
-    let value = vm.eval_source(source).unwrap_or_else(|e| panic!("{source}: {e}"));
-    value.display().unwrap()
 }
 
 const GARBAGE: &str = "(let ((i 0) (g nil)) (while (< i 2000) (setq g (cons i g)) (setq i (1+ i))) nil)";

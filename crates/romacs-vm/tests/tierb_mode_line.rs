@@ -10,17 +10,13 @@
 #[path = "support/cells.rs"]
 mod cells;
 use romacs_vm::Vm;
+include!("support/eval_ok.rs");
 
 const LINE: u32 = 20;
 const COLUMN: u32 = 10;
 /// GNU's probe window: 23 lines total, 22 of text, 80 columns.
 const WIDTH: u32 = 80 * COLUMN;
 const HEIGHT: u32 = (23 + 1) * LINE;
-
-fn eval(vm: &mut Vm, source: &str) -> String {
-    let value = vm.eval_source(source).unwrap_or_else(|e| panic!("{source}: {e}"));
-    value.display().unwrap()
-}
 
 /// GNU's probe buffer: `line N` for 200 lines, line 3 is `κόσμε<TAB>x`.
 fn probe() -> Vm {

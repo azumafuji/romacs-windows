@@ -2,6 +2,7 @@
 //! condition's template, the `: ` and `, ` separators, and which data
 //! items print with princ rather than prin1.
 use romacs_vm::Vm;
+include!("support/eval.rs");
 
 const CASES: &str = r#"
 (error-message-string '(user-error "abc"))
@@ -40,7 +41,7 @@ fn oracle(expression: &str) -> String {
 
 fn romacs(expression: &str) -> String {
     let source = format!("(prin1-to-string (condition-case e {expression} (error (list 'signal e))))");
-    match Vm::new().eval_source(&source).and_then(|v| v.display()) {
+    match eval_display(&mut Vm::new(), &source) {
         Ok(text) => text,
         Err(error) => format!("VM error: {error}"),
     }

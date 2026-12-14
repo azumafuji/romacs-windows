@@ -14,7 +14,7 @@ fn font(family: &str, weight: i64, slant: i64) -> FontEntity {
                  registry: "iso10646-1".into(), file: format!("{family}-{weight}-{slant}.ttf"), index: 0 }
 }
 impl DisplayHost for Fonts {
-    fn window_system(&self) -> &str { "pgtk" }
+    fn window_system(&self) -> &'static str { "pgtk" }
     fn display_name(&self) -> String { String::new() }
     fn list_fonts(&mut self, query: &FontQuery) -> Vec<FontEntity> {
         [font("Mono", 80, 100), font("Mono", 200, 100), font("Mono", 80, 200), font("Plain", 80, 100)]

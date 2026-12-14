@@ -12,6 +12,7 @@ use romacs_vm::{CommandEvent, HostEvent, HostFrame, HostInput, Vm};
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::rc::Rc;
+include!("support/eval_signal.rs");
 
 #[derive(Default)]
 struct Seen {
@@ -75,10 +76,7 @@ fn vm_with(events: Vec<HostEvent>, pending: bool) -> (Vm, Rc<RefCell<Seen>>) {
 }
 
 fn eval(vm: &mut Vm, source: &str) -> String {
-    match vm.eval_source(source) {
-        Ok(value) => value.display().unwrap(),
-        Err(e) => format!("VM-ERROR {e}"),
-    }
+    eval_signal(vm, source, "VM-ERROR")
 }
 
 /// The prompt is displayed in the selected minibuffer window before every

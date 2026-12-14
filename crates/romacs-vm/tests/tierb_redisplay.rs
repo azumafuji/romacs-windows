@@ -16,6 +16,7 @@
 #[path = "support/cells.rs"]
 mod cells;
 use romacs_vm::Vm;
+include!("support/eval_ok.rs");
 
 const LINE: u32 = 20;
 const COLUMN: u32 = 10;
@@ -39,11 +40,6 @@ fn long_buffer(text_rows: u32) -> Vm {
     )
     .unwrap();
     vm
-}
-
-fn eval(vm: &mut Vm, source: &str) -> String {
-    let value = vm.eval_source(source).unwrap_or_else(|e| panic!("{source}: {e}"));
-    value.display().unwrap()
 }
 
 fn goto_line(vm: &mut Vm, line: usize) {

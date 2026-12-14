@@ -10,6 +10,7 @@ use romacs_vm::{CommandEvent, HostEvent, HostFrame, HostInput, Vm};
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::rc::Rc;
+include!("support/eval_signal.rs");
 
 #[derive(Default)]
 struct Log {
@@ -51,10 +52,7 @@ fn session(available: bool) -> (Vm, Rc<RefCell<Log>>) {
 }
 
 fn eval(vm: &mut Vm, source: &str) -> String {
-    match vm.eval_source(source) {
-        Ok(value) => value.display().unwrap(),
-        Err(e) => format!("ERROR {e}"),
-    }
+    eval_signal(vm, source, "ERROR")
 }
 
 const CREATE: &str = r#"(romacs-model--create '(("/m/a.obj" nil) ("/m/b.obj" nil)) '(10 -20 1.5) '(0 0.5 1) 64 48)"#;

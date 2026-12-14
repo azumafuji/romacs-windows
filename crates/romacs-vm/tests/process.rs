@@ -15,6 +15,7 @@ mod gnu_batch;
 use romacs_vm::Vm;
 use std::os::fd::OwnedFd;
 use std::path::Path;
+include!("support/eval.rs");
 #[path = "support/gnu_lisp.rs"]
 mod gnu_lisp;
 use gnu_lisp::gnu_lisp;
@@ -116,7 +117,7 @@ fn mismatches(vm: &mut Vm, expressions: &[&str], base: &Path) -> Vec<String> {
         .map(|(index, expression)| format!("(progn {PROLOGUE} (prin1 {}))", source(index, expression, "gnu"))).collect::<Vec<_>>());
     let mut failures = Vec::new();
     for ((index, expression), expected) in expressions.iter().enumerate().zip(answers) {
-        let actual = vm.eval_source(&source(index, expression, "romacs")).and_then(|v| v.display());
+        let actual = eval_display(vm, &source(index, expression, "romacs"));
         if actual.as_deref() != Ok(expected.as_str()) {
             let text = |codes: &str| codes.trim_matches(|c| c == '(' || c == ')').split_whitespace()
                 .filter_map(|n| n.parse::<u32>().ok().and_then(char::from_u32)).collect::<String>();
@@ -332,8 +333,7 @@ fn a_quit_in_an_expansions_call_process_runs_its_child_once() {
                   (call-process "python3" nil t nil "-c" {QUIT_OUTPUT_CHILD:?} {marker_name:?} "4096" {count_name:?})))
               ''expanded))"#)).unwrap();
         let presser = press_once_drained(&signal, &marker);
-        let value = vm.eval_source("(condition-case nil (eval '(list (quit-expansion-child)) t) (quit 'quit))")
-            .and_then(romacs_vm::Local::display);
+        let value = eval_display(&mut vm, "(condition-case nil (eval '(list (quit-expansion-child)) t) (quit 'quit))");
         presser.join().unwrap();
         let runs = std::fs::read_to_string(&count).unwrap();
         assert_eq!((value.as_deref(), runs.trim()), (Ok("quit"), "1"), "hook {hook}: one C-g quits the call, its child run once");
@@ -355,10 +355,10 @@ fn a_quit_whose_output_is_not_inserted_leaves_no_c_g_quit_behind() {
         std::fs::create_dir_all(&dir).unwrap();
         let marker = dir.join("drained");
         let presser = press_once_drained(&signal, &marker);
-        let value = vm.eval_source(&format!(r#"(progn (setq default-directory "/")
+        let value = eval_display(&mut vm, &format!(r#"(progn (setq default-directory "/")
             (with-temp-buffer (setq buffer-read-only t) (let ((coding-system-for-read 'no-conversion))
               (condition-case nil (call-process "python3" nil t nil "-c" {QUIT_OUTPUT_CHILD:?} {:?} "4096") (buffer-read-only 'read-only) (quit 'quit)))))"#,
-            marker.display().to_string())).and_then(romacs_vm::Local::display);
+            marker.display().to_string()));
         presser.join().unwrap();
         assert_eq!(value.as_deref(), Ok("read-only"), "round {round}: the insertion's error ends the call");
     }
@@ -366,7 +366,7 @@ fn a_quit_whose_output_is_not_inserted_leaves_no_c_g_quit_behind() {
     let left = outstanding_quits(&mut vm);
     assert_eq!(left.as_deref(), Ok("0"), "a token outlived its call");
     vm.eval_source("(defmacro quit-stale () (romacs--call-process-quit))").unwrap();
-    let value = vm.eval_source("(eval '(if nil (quit-stale) 'else) t)").and_then(romacs_vm::Local::display);
+    let value = eval_display(&mut vm, "(eval '(if nil (quit-stale) 'else) t)");
     assert_eq!(value.as_deref(), Ok("else"), "the unraised quit was taken by another caller");
 }
 
@@ -384,10 +384,10 @@ fn a_throw_out_of_call_process_s_run_leaves_no_token_behind() {
         std::fs::create_dir_all(&dir).unwrap();
         let marker = dir.join("drained");
         let presser = press_once_drained(&signal, &marker);
-        let value = vm.eval_source(&format!(r#"(progn (setq default-directory "/")
+        let value = eval_display(&mut vm, &format!(r#"(progn (setq default-directory "/")
             (with-temp-buffer (let ((coding-system-for-read 'no-conversion))
               (catch 'quit-test-out (call-process "python3" nil t nil "-c" {QUIT_OUTPUT_CHILD:?} {:?} "4096")))))"#,
-            marker.display().to_string())).and_then(romacs_vm::Local::display);
+            marker.display().to_string()));
         presser.join().unwrap();
         assert_eq!(value.as_deref(), Ok("thrown"), "round {round}: the advice threw out of the quit's result");
     }
@@ -402,9 +402,8 @@ fn a_throw_out_of_call_process_s_run_leaves_no_token_behind() {
 #[test]
 fn dropped_vm_children_are_reaped() {
     let mut vm = gnu_lisp(&[]);
-    let pids = vm.eval_source(r#"(progn (setq default-directory "/") (list (process-id (make-process :name "live" :command (list "sleep" "10") :connection-type 'pipe :noquery t))
-                                       (let ((p (make-process :name "dead" :command (list "sleep" "10") :connection-type 'pipe :noquery t))) (delete-process p) (process-id p))))"#)
-        .and_then(|v| v.display()).unwrap();
+    let pids = eval_display(&mut vm, r#"(progn (setq default-directory "/") (list (process-id (make-process :name "live" :command (list "sleep" "10") :connection-type 'pipe :noquery t))
+                                       (let ((p (make-process :name "dead" :command (list "sleep" "10") :connection-type 'pipe :noquery t))) (delete-process p) (process-id p))))"#).unwrap();
     let pids: Vec<u32> = pids.trim_matches(|c| c == '(' || c == ')').split_whitespace().map(|n| n.parse().unwrap()).collect();
     assert_eq!(pids.len(), 2);
     drop(vm);
@@ -429,6 +428,7 @@ fn reaper_threads() -> usize {
 // thread, however many there are, and are each reaped once they exit.
 #[test]
 fn dropped_vm_children_share_one_reaper() {
+    use std::io::Write;
     let base = scratch("reaper");
     std::fs::create_dir_all(&base).unwrap();
     let fifo = base.join("release");
@@ -437,13 +437,12 @@ fn dropped_vm_children_share_one_reaper() {
     let release = std::fs::OpenOptions::new().read(true).write(true).open(&fifo).unwrap();
     let mut vm = gnu_lisp(&[]);
     let script = format!("trap '' HUP; echo ready; read x < {}", fifo.display());
-    let pids = vm.eval_source(&format!(r#"(progn (setq default-directory "/") (let* ((out "")
+    let pids = eval_display(&mut vm, &format!(r#"(progn (setq default-directory "/") (let* ((out "")
             (ps (mapcar (lambda (_) (make-process :name "hup" :command (list "sh" "-c" {script:?}) :connection-type 'pipe :noquery t
                                                   :filter (lambda (_p s) (setq out (concat out s)))))
                         (number-sequence 1 8))))
        (while (< (length out) (* 8 (length "ready\n"))) (accept-process-output nil 1))
-       (mapcar #'process-id ps)))"#))
-        .and_then(|v| v.display()).unwrap();
+       (mapcar #'process-id ps)))"#)).unwrap();
     let pids: Vec<u32> = pids.trim_matches(|c| c == '(' || c == ')').split_whitespace().map(|n| n.parse().unwrap()).collect();
     assert_eq!(pids.len(), 8);
     drop(vm);
@@ -452,7 +451,6 @@ fn dropped_vm_children_share_one_reaper() {
         assert!(!stat.contains(") Z "), "child {pid} did not survive the hangup: {stat}");
     }
     assert_eq!(reaper_threads(), 1);
-    use std::io::Write;
     (&release).write_all(&b"\n".repeat(pids.len())).unwrap();
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     for pid in &pids {
@@ -481,13 +479,12 @@ fn dropped_vm_children_share_one_reaper() {
 #[test]
 fn default_filter_output_spends_a_dispatch() {
     let mut vm = gnu_lisp(&[]);
-    let mut spent = |fast: &str| vm.eval_source(&format!(r#"(let* ((fast-read-process-output {fast}) (buf (generate-new-buffer "spent"))
+    let mut spent = |fast: &str| eval_display(&mut vm, &format!(r#"(let* ((fast-read-process-output {fast}) (buf (generate-new-buffer "spent"))
              (p (make-process :name "spent" :buffer buf :command '("sh" "-c" "printf abc; sleep 30") :connection-type 'pipe :noquery t))
              (left (let ((romacs--process-dispatches 5))
                      (while (= romacs--process-dispatches 5) (accept-process-output p 5))
                      romacs--process-dispatches)))
-        (prog1 (list left (with-current-buffer buf (buffer-string))) (delete-process p) (kill-buffer buf)))"#))
-        .and_then(|v| v.display()).unwrap();
+        (prog1 (list left (with-current-buffer buf (buffer-string))) (delete-process p) (kill-buffer buf)))"#)).unwrap();
     assert_eq!(spent("t"), r#"(4 "abc")"#);
     assert_eq!(spent("nil"), r#"(4 "abc")"#);
 }
@@ -531,9 +528,9 @@ fn a_quit_held_by_a_timer_ends_the_wait() {
                             std::thread::sleep(Duration::from_millis(1));
                         }
                         std::thread::sleep(Duration::from_millis(200 + 29 * trial));
-                        let pressed = Instant::now();
+                        let sent_at = Instant::now();
                         assert!(signal.interrupt(), "a busy evaluator takes the press");
-                        pressed
+                        sent_at
                     })
                 };
                 let value = vm.eval_source(&format!(
@@ -541,9 +538,9 @@ fn a_quit_held_by_a_timer_ends_the_wait() {
                        (unwind-protect (condition-case nil (progn (held-quit-begun) {wait} 'finished) (quit 'quit))
                          (cond ((timerp source) (cancel-timer source)) ((processp source) (delete-process source)))))"));
                 let ended = Instant::now();
-                let pressed = presser.join().unwrap();
+                let sent_at = presser.join().unwrap();
                 let value = value.and_then(romacs_vm::Local::display);
-                let latency = ended.saturating_duration_since(pressed);
+                let latency = ended.saturating_duration_since(sent_at);
                 if value.as_deref() != Ok("quit") || latency > Duration::from_millis(250) {
                     failures.push(format!("{name} under {source}, trial {trial}: {value:?} {latency:?} after C-g"));
                 }
@@ -560,5 +557,5 @@ fn a_quit_held_by_a_timer_ends_the_wait() {
 fn outstanding_quits(vm: &mut romacs_vm::Vm) -> romacs_vm::Result<String> {
     let quits = vm.private_symbol("#:vm2-call-process-quits").expect("a call made the quit list").root();
     vm.declare_special_rooted("process-test-quits", &quits)?;
-    vm.eval_source("(length (symbol-value process-test-quits))").and_then(romacs_vm::Local::display)
+    eval_display(vm, "(length (symbol-value process-test-quits))")
 }

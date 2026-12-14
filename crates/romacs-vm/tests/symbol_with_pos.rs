@@ -1,5 +1,6 @@
 use romacs_vm::Vm;
 use std::path::PathBuf;
+include!("support/eval.rs");
 #[path = "support/source_only_bootstrap.rs"]
 mod source_only_bootstrap;
 use source_only_bootstrap::SourceOnlyEmacsLisp;
@@ -26,7 +27,7 @@ fn predicate_rejects_every_bare_kind() {
         "(funcall #'symbol-with-pos-p 'ordinary)",
         "(let ((symbols-with-pos-enabled t)) (symbol-with-pos-p 'ordinary))",
     ] {
-        let result = vm.eval_source(form).and_then(|v| v.display());
+        let result = eval_display(&mut vm, form);
         assert_eq!(result, Ok("nil".into()), "predicate must reject a bare object: {form}");
     }
     assert_eq!(vm.eval_source("(list (fboundp 'symbol-with-pos-p) (functionp #'symbol-with-pos-p))").unwrap().display().unwrap(), "(t t)");
@@ -35,7 +36,7 @@ fn predicate_rejects_every_bare_kind() {
 /// VALUE of SOURCE in VM, printed with `prin1`.
 fn printed(vm: &mut Vm, source: &str) -> String {
     let form = format!("(prin1-to-string {source})");
-    let text = vm.eval_source(&form).and_then(romacs_vm::Local::display).unwrap_or_else(|e| panic!("{source}: {e}"));
+    let text = eval_display(vm, &form).unwrap_or_else(|e| panic!("{source}: {e}"));
     serde_json::from_str::<String>(&text).unwrap()
 }
 

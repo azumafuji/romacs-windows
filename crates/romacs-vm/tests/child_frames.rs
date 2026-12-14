@@ -2,13 +2,14 @@
 //! such as posframe, keymap-popup and which-key observe (`child_frames.el`),
 //! evaluated form by form in one session and compared, as printed, with
 //! pinned GNU X11's answers (`child_frames.gnu`, `child_frames_oracle.py`).
-use romacs_vm::{Local, Vm};
+use romacs_vm::Vm;
+#[path = "support/frame_probe.rs"]
+mod frame_probe;
+include!("support/eval_signal.rs");
 #[path = "support/cells.rs"]
 mod cells;
 
-fn forms(text: &str) -> impl Iterator<Item = &str> {
-    text.lines().filter(|line| !line.is_empty() && !line.starts_with(';'))
-}
+use frame_probe::forms;
 
 #[test]
 fn child_frame_queries_match_pinned_gnu() {
@@ -21,13 +22,9 @@ fn child_frame_queries_match_pinned_gnu() {
     let mut failures = Vec::new();
     let actual: Vec<String> = forms(probe).map(|form| {
         if form.starts_with("(setq ") {
-            vm.eval_source(form).map(|_| "-".to_owned()).unwrap_or_else(|e| format!("setup failed: {e}"))
+            vm.eval_source(form).map_or_else(|error| format!("setup failed: {error}"), |_| "-".to_owned())
         } else {
-            let source = format!("(prin1-to-string (condition-case e {form} (error (list 'signal e))))");
-            // `display' prints the printed string as Lisp reads it.
-            vm.eval_source(&source).and_then(Local::display).map(|printed| {
-                printed[1..printed.len() - 1].replace("\\\"", "\"").replace("\\\\", "\\")
-            }).unwrap_or_else(|e| format!("eval failed: {e}"))
+            frame_probe::printed(&mut vm, form)
         }
     }).collect();
     assert_eq!(actual.len(), expected.len(), "child_frames.gnu is stale: rerun child_frames_oracle.py");
@@ -289,7 +286,7 @@ type Alphas = std::rc::Rc<std::cell::RefCell<Vec<(u64, [f32; 2], f32)>>>;
 /// A window system that records each `alpha` setter with its frame's id.
 struct AlphaDisplay(Alphas);
 impl romacs_vm::DisplayHost for AlphaDisplay {
-    fn window_system(&self) -> &str { "pgtk" }
+    fn window_system(&self) -> &'static str { "pgtk" }
     fn display_name(&self) -> String { String::new() }
     fn list_fonts(&mut self, _: &romacs_vm::FontQuery) -> Vec<romacs_vm::FontEntity> { vec![] }
     fn font_families(&mut self) -> Vec<String> { vec![] }
@@ -327,7 +324,7 @@ fn child_frames_have_their_own_opacity() {
     assert_eq!(answer.display().unwrap(),
                "(50 70 (args-out-of-range 0 100) (wrong-type-argument numberp a) 3 nil (40 . 60) (args-out-of-range 0.0 1.0) 1.5 nil)");
     let snapshot = vm.frame_snapshot(800, 600).unwrap();
-    assert_eq!(snapshot.background_alpha, 1.0, "the host frame keeps its own");
+    assert_eq!(snapshot.background_alpha.to_bits(), 1.0_f32.to_bits(), "the host frame keeps its own");
     assert_eq!(snapshot.children.iter().map(|c| c.background_alpha).collect::<Vec<_>>(), [0.5]);
     let id = snapshot.children[0].id;
     assert_eq!(*setters.borrow(), [(id, [0.7, 0.7], 0.2), (id, [0.4, 0.6], 0.2)]);
@@ -371,10 +368,7 @@ fn hand_off_session() -> Vm {
 }
 
 fn printed(vm: &mut Vm, source: &str) -> String {
-    match vm.eval_source(source) {
-        Ok(value) => value.display().unwrap(),
-        Err(e) => format!("VM-ERROR {e}"),
-    }
+    eval_signal(vm, source, "VM-ERROR")
 }
 
 /// Hiding the selected child frame, by `make-frame-invisible` or a

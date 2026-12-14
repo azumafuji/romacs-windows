@@ -2,10 +2,10 @@
 //! with the comment above its defsubr! (build.rs collects it); a GNU
 //! primitive still answers from DOC (romacs#340).
 use romacs_vm::Vm;
+include!("support/eval_printed.rs");
 
 fn eval(vm: &mut Vm, source: &str) -> String {
-    let printed = vm.eval_source(source).and_then(|v| v.display()).unwrap_or_else(|e| panic!("{source}: {e}"));
-    serde_json::from_str(&printed).unwrap_or(printed)
+    eval_printed(vm, source).unwrap_or_else(|error| panic!("{source}: {error}"))
 }
 
 /// FUNCTION's raw documentation, as simple.el's `function-documentation'

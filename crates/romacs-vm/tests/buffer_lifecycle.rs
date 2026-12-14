@@ -1,4 +1,5 @@
 use romacs_vm::Vm;
+include!("support/eval.rs");
 
 fn boot() -> Vm {
     let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -11,7 +12,7 @@ fn boot() -> Vm {
     vm
 }
 fn check(vm: &mut Vm, source: &str, expected: &str, message: &str) {
-    let actual = vm.eval_source(source).and_then(|v| v.display());
+    let actual = eval_display(vm, source);
     assert_eq!(actual.as_deref(), Ok(expected), "{message}: {actual:?}");
 }
 

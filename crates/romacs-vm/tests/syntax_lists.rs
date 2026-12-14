@@ -8,6 +8,7 @@
 //! `romacs-syntax-summaries-stats`, that the index folded: a missing fast
 //! path fails on the counts, never on time.
 use romacs_vm::Vm;
+include!("support/eval.rs");
 #[path = "support/own_test.rs"]
 mod own_test;
 
@@ -152,8 +153,8 @@ fn gnu(source: &str) -> String {
 fn romacs(source: &str) -> (Result<String, String>, String) {
     let mut vm = Vm::new();
     vm.install_lisp_prelude().unwrap();
-    let value = vm.eval_source(source).and_then(romacs_vm::Local::display).map_err(|e| format!("{e:?}"));
-    let folded = vm.eval_source("romacs--folded").and_then(romacs_vm::Local::display).unwrap();
+    let value = eval_display(&mut vm, source).map_err(|e| format!("{e:?}"));
+    let folded = eval_display(&mut vm, "romacs--folded").unwrap();
     (value, folded)
 }
 
@@ -200,7 +201,7 @@ fn own_process(test: &str) -> bool {
 fn shown(expression: &str) -> String {
     let mut vm = Vm::new();
     vm.install_lisp_prelude().unwrap();
-    let shown = vm.eval_source(expression).and_then(romacs_vm::Local::display).unwrap_or_else(|e| panic!("{expression}: {e:?}"));
+    let shown = eval_display(&mut vm, expression).unwrap_or_else(|e| panic!("{expression}: {e:?}"));
     assert!(deltas(&shown).iter().all(|delta| delta[6] == 0), "a context lost its summaries: {shown}");
     shown
 }
@@ -223,7 +224,7 @@ const COUNTERS: &str = r"(progn
 /// characters skipped, of those on summaries made before the call, leaves
 /// summarized, contexts invalidated.
 fn deltas(shown: &str) -> Vec<Vec<i64>> {
-    shown.split(")").filter_map(|group| {
+    shown.split(')').filter_map(|group| {
         let numbers: Vec<i64> = group.trim_matches(['(', ' ']).split(' ').filter_map(|n| n.parse().ok()).collect();
         (numbers.len() == 7).then_some(numbers)
     }).collect()

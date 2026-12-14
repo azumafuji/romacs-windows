@@ -2,6 +2,7 @@
 //! point, markers (`transpose_markers`, or kept with LEAVE-MARKERS), text
 //! properties, overlays, undo, change hooks and its errors.
 use romacs_vm::Vm;
+include!("support/eval.rs");
 
 /// One expression per line.  The multibyte cases compare characters only:
 /// after a transposition with LEAVE-MARKERS pinned GNU leaves point's
@@ -68,7 +69,7 @@ fn transpose_regions_matches_pinned_gnu() {
         let expected = String::from_utf8(output.stdout).unwrap();
         let mut vm = Vm::new();
         vm.install_lisp_prelude().unwrap();
-        let actual = vm.eval_source(&source).and_then(|v| v.display());
+        let actual = eval_display(&mut vm, &source);
         if actual.as_deref() != Ok(expected.as_str()) {
             let text = |codes: &str| codes.trim_matches(|c| c == '(' || c == ')').split_whitespace()
                 .filter_map(|n| n.parse::<u32>().ok().and_then(char::from_u32)).collect::<String>();
@@ -92,6 +93,6 @@ fn multibyte_positions_stay_coherent() {
               (let ((ok t))
                 (dolist (p (append (list (point) (overlay-start o) (overlay-end o)) (mapcar #'marker-position ms)) ok)
                   (unless (= (position-bytes p) (1+ (string-bytes (buffer-substring 1 p)))) (setq ok (list 'bad p)))))))");
-        assert_eq!(vm.eval_source(&check).and_then(|v| v.display()).as_deref(), Ok("t"), "LEAVE-MARKERS {leave}");
+        assert_eq!(eval_display(&mut vm, &check).as_deref(), Ok("t"), "LEAVE-MARKERS {leave}");
     }
 }

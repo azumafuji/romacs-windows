@@ -113,7 +113,7 @@ fn warm_funcall_site_vs_reused_function_ids() {
             &mut vm,
             &format!("(call-it (let ((k (list {round}))) (lambda (x) (- x (car k)))))"),
         );
-        assert_eq!(r, (5 - round as i64).to_string(), "src round {round}");
+        assert_eq!(r, (5 - i64::from(round)).to_string(), "src round {round}");
         vm.clear_source_cache();
         vm.collect_garbage();
     }

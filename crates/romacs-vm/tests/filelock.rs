@@ -96,8 +96,9 @@ fn nil_lockname_and_unlock_error_callback() {
 
 use romacs_vm::Vm;
 use std::path::{Path, PathBuf};
-fn eval(vm: &mut Vm, s: &str) -> String {
-    match vm.eval_source(s) { Ok(v) => v.display().unwrap(), Err(e) => format!("VM-ERROR {e}") }
+include!("support/eval_signal.rs");
+fn eval(vm: &mut Vm, source: &str) -> String {
+    eval_signal(vm, source, "VM-ERROR")
 }
 fn quoted(p: &Path) -> String { serde_json::to_string(p.to_str().unwrap()).unwrap() }
 fn dir(name: &str) -> PathBuf {

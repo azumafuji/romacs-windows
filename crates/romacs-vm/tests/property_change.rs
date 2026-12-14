@@ -1,4 +1,5 @@
 use romacs_vm::Vm;
+include!("support/eval.rs");
 
 fn probes() -> Vec<String> {
     let mut cases = Vec::new();
@@ -88,7 +89,7 @@ fn queries_match_live_gnu_and_preserve_effective_overlay_values() {
         let expected = String::from_utf8(output.stdout).unwrap();
         let mut vm = Vm::new();
         vm.set_collection_floor(1);
-        let actual = vm.eval_source(&source).and_then(|v| v.display());
+        let actual = eval_display(&mut vm, &source);
         if actual.as_deref() != Ok(expected.as_str()) {
             failures.push(format!("{expression}\nGNU {expected}\nVM {actual:?}"));
         }

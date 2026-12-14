@@ -1,4 +1,5 @@
 use romacs_vm::Vm;
+include!("support/eval.rs");
 
 fn collecting_vm() -> Vm {
     let mut vm = Vm::new();
@@ -9,7 +10,7 @@ fn collecting_vm() -> Vm {
 
 fn show(vm: &mut Vm, source: &str) -> String {
     let wrapped = format!("(prin1-to-string (condition-case e (list 'ok {source}) (error (list 'sig e))))");
-    let printed = vm.eval_source(&wrapped).and_then(|v| v.display()).unwrap_or_else(|e| format!("VM-ERROR {e}"));
+    let printed = eval_display(vm, &wrapped).unwrap_or_else(|e| format!("VM-ERROR {e}"));
     serde_json::from_str::<String>(&printed).unwrap_or(printed)
 }
 
@@ -50,7 +51,7 @@ fn walk(sequence: &str, elements: u64, callback: &str, check: &str, expected: &s
     vm.eval_source(&format!("(progn (setq mf-out (condition-case e {map} (error (list 'sig e)))) \
                              (setq mf-shown (prin1-to-string (condition-case e (list 'ok {check}) (error (list 'sig e))))) nil)")).unwrap();
     let during = vm.heap_stats().collections - before;
-    let shown = vm.eval_source("mf-shown").and_then(|v| v.display()).unwrap_or_else(|e| format!("VM-ERROR {e}"));
+    let shown = eval_display(&mut vm, "mf-shown").unwrap_or_else(|e| format!("VM-ERROR {e}"));
     let shown = serde_json::from_str::<String>(&shown).unwrap_or(shown);
     assert_eq!(shown, expected, "{map}: identity and contents after moving collections inside the walk");
     assert!(during >= elements, "{map}: each callback must collect; saw {during}");

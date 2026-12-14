@@ -3,6 +3,7 @@
 //! by `owner--turn-start` and closed by `romacs-turn-end` on every exit,
 //! with the outcome it left by.
 use romacs_vm::Vm;
+include!("support/eval.rs");
 #[path = "support/gnu_lisp.rs"]
 mod gnu_lisp;
 
@@ -40,7 +41,7 @@ fn logged() -> Vm {
 }
 
 fn eval(vm: &mut Vm, source: &str) -> String {
-    vm.eval_source(source).and_then(romacs_vm::Local::display).unwrap_or_else(|e| format!("VM-ERROR {e}"))
+    eval_display(vm, source).unwrap_or_else(|error| format!("VM-ERROR {error}"))
 }
 
 /// The log after a recursive edit reads KEYS.

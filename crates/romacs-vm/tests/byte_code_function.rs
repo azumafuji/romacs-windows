@@ -1,4 +1,5 @@
 use romacs_vm::Vm;
+include!("support/eval.rs");
 
 #[test]
 fn byte_code_function_p_rejects_non_bytecode_objects() {
@@ -19,7 +20,7 @@ fn byte_code_function_p_rejects_non_bytecode_objects() {
         "(funcall 'byte-code-function-p nil)",
     ] {
         assert_eq!(
-            vm.eval_source(form).and_then(|v| v.display()),
+            eval_display(&mut vm, form),
             Ok("nil".into()),
             "non-bytecode object must return nil: {form}"
         );

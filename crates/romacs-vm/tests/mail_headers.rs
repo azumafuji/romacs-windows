@@ -1,6 +1,7 @@
 #[path = "support/tree_lisp.rs"]
 mod tree_lisp;
 use romacs_vm::Vm;
+include!("support/eval.rs");
 
 #[test]
 fn following_char_uses_unicode_and_the_accessible_end() {
@@ -28,10 +29,9 @@ fn pristine_gnu_header_extraction_preserves_folding_duplicates_and_point() {
     let source = tree_lisp::text("mail/mailheader.el");
     let end = source.find("(defun mail-header-extract-no-properties").unwrap();
     vm.eval_source(&source[..end]).unwrap();
-    let actual = vm.eval_source(r#"(with-temp-buffer
+    let actual = eval_display(&mut vm, r#"(with-temp-buffer
       (insert "From: Alice <alice@example.invalid>\nTo: Bob <bob@example.invalid>\nSubject: Folded\n\tΕλληνικά\nX-Trace: first\nX-Trace: second\n\n")
       (goto-char (point-min))
-      (list (mail-header-extract) (point)))"#)
-        .and_then(|value| value.display()).unwrap_or_else(|error| format!("VM-ERROR: {error}"));
+      (list (mail-header-extract) (point)))"#).unwrap_or_else(|error| format!("VM-ERROR: {error}"));
     assert_eq!(actual, r#"(((from . "Alice <alice@example.invalid>") (to . "Bob <bob@example.invalid>") (subject . "Folded Ελληνικά") (x-trace . "first") (x-trace . "second")) 1)"#, "UNCHANGED_GNU_HEADER_PARSER_MUST_RUN_ON_ROMACS");
 }

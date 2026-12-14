@@ -4,16 +4,13 @@
 //! Lisp. Their geometry as GNU's tab line answers it, batch left alone,
 //! what each header shows, and what a click there finds.
 use romacs_vm::Vm;
+include!("support/eval_ok.rs");
 #[path = "support/gui_probe.rs"]
 #[expect(dead_code, reason = "uses the session, not the probe runner")]
 mod gui_probe;
 #[path = "support/tree_lisp.rs"]
 mod tree_lisp;
 use gui_probe::{gnu_ert_vm, gnu_session};
-
-fn eval(vm: &mut Vm, form: &str) -> String {
-    vm.eval_source(form).unwrap_or_else(|e| panic!("{form}: {e}")).display().unwrap()
-}
 
 /// A session whose root frame shows pane headers in STYLE.
 fn session(style: &str) -> Vm {

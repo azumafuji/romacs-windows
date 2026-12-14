@@ -4,6 +4,7 @@
 //! Every case binds its keys in a private global map and empties *scratch*.
 use romacs_vm::Vm;
 use std::path::Path;
+include!("support/keyboard_cases.rs");
 #[path = "support/gnu_lisp.rs"]
 mod gnu_lisp;
 use gnu_lisp::gnu_lisp;
@@ -362,8 +363,7 @@ fn gnu_results(root: &Path) -> Vec<String> {
     let binary = std::env::var("ROMACS_GNU_ORACLE").expect("pinned GNU oracle");
     let home = std::env::temp_dir().join(format!("kbd-macro-gnu-{}", std::process::id()));
     std::fs::create_dir_all(&home).unwrap();
-    let program = CASES.iter().map(|case| format!("(kt-case (princ (prin1-to-string {case}))) (princ \"\\n\\x1e\\n\")"))
-        .collect::<String>();
+    let program = keyboard_cases(CASES);
     let output = std::process::Command::new(binary).env("HOME", &home).current_dir(root)
         .args(["-Q", "--batch", "--eval", &format!("(progn {PRELUDE} {program})")]).output().unwrap();
     std::fs::remove_dir_all(&home).ok();

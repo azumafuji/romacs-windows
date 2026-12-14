@@ -2,6 +2,7 @@
 //! compose-string-internal: `compose_text`'s `composition` property
 //! ((LENGTH . COMPONENTS) . MODIFICATION-FUNC). Pinned GNU 32.0.50 answers.
 use romacs_vm::Vm;
+include!("support/eval_printed.rs");
 
 #[test]
 fn compose_internals_put_gnus_composition_property() {
@@ -14,7 +15,7 @@ fn compose_internals_put_gnus_composition_property() {
         ("(progn (set-buffer (get-buffer-create \"ci\")) (insert \"abcd\") (list (compose-region-internal 2 4 [?a ?b]) (get-text-property 2 'composition)))", "(nil ((2 . [97 98])))"),
         ("(condition-case e (compose-region-internal 1 2 'sym) (error e))", "(wrong-type-argument vectorp sym)"),
     ] {
-        let got = vm.eval_source(&format!("(prin1-to-string {form})")).and_then(|v| v.display()).map(|s| serde_json::from_str::<String>(&s).unwrap_or(s));
+        let got = eval_printed(&mut vm, &format!("(prin1-to-string {form})"));
         assert_eq!(got.as_deref(), Ok(expected), "{form}");
     }
 }

@@ -10,9 +10,12 @@
 //! real font, laid out by romacs-layout as the GUI lays it out.
 use romacs_vm::Vm;
 use std::{cell::RefCell, rc::Rc};
+include!("support/eval.rs");
+include!("support/pixels.rs");
 #[path = "support/gui_probe.rs"]
 #[expect(dead_code, reason = "uses the display host and printer on its own VM")]
 mod gui_probe;
+use gui_probe::forms;
 
 struct Engine(Rc<RefCell<romacs_layout::LayoutEngine>>);
 impl romacs_vm::LayoutHost for Engine {
@@ -61,21 +64,19 @@ impl Session {
             assert!(s.header_line.is_none(), "the probe shows no header lines");
             // The text area, placed at its origin, and the right fringe a
             // cursor after a full row shows in (`overflow-newline-into-fringe').
-            let (x0, y0) = (placed.x as f32, placed.y as f32);
-            let (x1, y1) = (x0 + (s.width + s.chrome.right_fringe) as f32, y0 + end.body_height);
-            for c in frame.window_cursors.iter().filter(|c| c.window_id.get() == s.id as i64) {
+            let (x0, y0) = (pixels(placed.x), pixels(placed.y));
+            let (x1, y1) = (x0 + pixels(s.width + s.chrome.right_fringe), y0 + end.body_height);
+            let id = i64::try_from(s.id).unwrap();
+            for c in frame.window_cursors.iter().filter(|c| c.window_id.get() == id) {
                 if c.x < x0 || c.y < y0 || c.x + c.width > x1 + 0.01 || c.y + c.height > y1 + 0.01 {
                     outside.push(format!("window {}: cursor ({}, {}) {}x{} outside ({x0}, {y0})-({x1}, {y1})", s.id, c.x, c.y, c.width, c.height));
                 }
             }
         }
-        let shown = frame.window_cursors.iter().any(|c| c.window_id.get() == selected as i64);
+        let selected = i64::try_from(selected).unwrap();
+        let shown = frame.window_cursors.iter().any(|c| c.window_id.get() == selected);
         (outside, shown)
     }
-}
-
-fn forms(text: &str) -> impl Iterator<Item = &str> {
-    text.lines().filter(|line| !line.is_empty() && !line.starts_with(';'))
 }
 
 #[test]
@@ -335,14 +336,14 @@ fn first_display_and_margin_changes_scroll_without_point_moving() {
 #[test]
 fn rows_over_newlines_shown_as_spaces_do_not_add_up_by_line() {
     let mut s = session();
-    let found = s.vm.eval_source("(progn
+    let found = eval_display(&mut s.vm, "(progn
         (switch-to-buffer (get-buffer-create \"run-on\"))
         (dolist (c '(?a ?b ?c ?d ?e)) (insert (make-string 70 c) \"\\n\"))
         (insert \"f\")
         (setq buffer-display-table (make-display-table) truncate-lines nil word-wrap nil)
         (aset buffer-display-table ?\\n [32])
         (goto-char 356)
-        (list (vertical-motion -1) (point)))").and_then(|v| v.display());
+        (list (vertical-motion -1) (point)))");
     assert_eq!(found.as_deref(), Ok("(-1 214)"));
 }
 
@@ -351,13 +352,13 @@ fn rows_over_newlines_shown_as_spaces_do_not_add_up_by_line() {
 #[test]
 fn rows_over_an_overlay_string_do_not_add_up_by_line() {
     let mut s = session();
-    let found = s.vm.eval_source("(progn
+    let found = eval_display(&mut s.vm, "(progn
         (switch-to-buffer (get-buffer-create \"before\"))
         (insert \"q\\na\\nbXc\\n\")
         (overlay-put (make-overlay 6 7) 'before-string (make-string 150 ?s))
         (setq truncate-lines nil word-wrap nil)
         (goto-char 6)
-        (list (vertical-motion -3) (point)))").and_then(|v| v.display());
+        (list (vertical-motion -3) (point)))");
     assert_eq!(found.as_deref(), Ok("(-3 1)"));
 }
 
@@ -367,7 +368,7 @@ fn rows_over_an_overlay_string_do_not_add_up_by_line() {
 #[test]
 fn a_reseat_delivers_the_overlay_string_a_walk_passed() {
     let mut s = session();
-    let found = s.vm.eval_source("(progn
+    let found = eval_display(&mut s.vm, "(progn
         (switch-to-buffer (get-buffer-create \"replayed\"))
         (insert \"q\\na\\nbc\\nd\")
         (setq buffer-display-table (make-display-table) truncate-lines nil word-wrap nil)
@@ -375,7 +376,7 @@ fn a_reseat_delivers_the_overlay_string_a_walk_passed() {
         (aset buffer-display-table ?\\r [10])
         (overlay-put (make-overlay 5 6) 'before-string \"\\r\")
         (goto-char 6)
-        (list (vertical-motion -2) (point)))").and_then(|v| v.display());
+        (list (vertical-motion -2) (point)))");
     assert_eq!(found.as_deref(), Ok("(-1 1)"));
 }
 
@@ -399,7 +400,7 @@ fn window_line_height_is_nil_until_redisplay() {
 /// line is cut from the published snapshot with only the faces it uses,
 /// so a truncated window costs as a wrapped one does.
 #[test]
-#[ignore]
+#[ignore = "manual cursor motion scaling probe, run single-threaded"]
 fn cursor_motion_per_key_with_many_faces() {
     for (faces, runs) in [(50usize, 1usize), (2000, 1), (2000, 2000)] {
         for truncate in ["nil", "t"] {

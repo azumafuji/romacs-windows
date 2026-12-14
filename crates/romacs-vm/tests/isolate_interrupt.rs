@@ -8,12 +8,7 @@ use romacs_vm::Vm;
 use rustix::process::{Signal, getpid, kill_process};
 use std::sync::mpsc::{RecvTimeoutError, channel};
 use std::time::{Duration, Instant};
-
-fn eval(vm: &mut Vm, source: &str) -> String {
-    vm.eval_source(source)
-        .and_then(|value| value.display())
-        .unwrap_or_else(|error| format!("ERROR {error}"))
-}
+include!("support/eval_or_error.rs");
 
 fn eval_with_signal(vm: &mut Vm, signal: Signal, delay_ms: u64, source: &str) -> String {
     let timeout = Duration::from_secs(3);

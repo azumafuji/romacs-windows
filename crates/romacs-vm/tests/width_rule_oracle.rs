@@ -11,6 +11,7 @@
 #[path = "support/gnu_lisp.rs"]
 mod gnu_lisp;
 use gnu_lisp::gnu_lisp;
+include!("support/eval_printed.rs");
 
 /// Runs of `string-width` over 0..#x10FFFF, and the first character of
 /// each that is a Unicode scalar, which the other cases mix into their
@@ -62,8 +63,7 @@ fn widths_match_pinned_gnu_on_every_path() {
     let actual = std::thread::Builder::new().stack_size(256 << 20).spawn(move || {
         let mut vm = gnu_lisp(&[]);
         vm.eval_source(SETUP).unwrap();
-        CASES.iter().map(|form| vm.eval_source(&format!("(prin1-to-string {form})")).and_then(|v| v.display())
-            .map(|s| serde_json::from_str::<String>(&s).unwrap_or(s))).collect::<Vec<_>>()
+        CASES.iter().map(|form| eval_printed(&mut vm, &format!("(prin1-to-string {form})"))).collect::<Vec<_>>()
     }).unwrap().join().unwrap();
     for ((form, gnu), mine) in CASES.iter().zip(&expected).zip(&actual) {
         let mine = mine.as_deref().unwrap_or("<error>");

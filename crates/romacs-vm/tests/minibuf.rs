@@ -6,14 +6,12 @@
 //! `executing-kbd-macro' t (ert-x.el `ert-simulate-keys'); the same sources
 //! are probes in the recorded corpus.
 use romacs_vm::Vm;
+include!("support/eval_signal.rs");
 
 /// The printed value, or the VM's error, so a missing primitive fails at the
 /// assertion that names the expected GNU answer.
 fn eval(vm: &mut Vm, source: &str) -> String {
-    match vm.eval_source(source) {
-        Ok(value) => value.display().unwrap(),
-        Err(e) => format!("VM-ERROR {e}"),
-    }
+    eval_signal(vm, source, "VM-ERROR")
 }
 
 fn keys(events: &str, body: &str) -> String {

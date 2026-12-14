@@ -12,6 +12,7 @@
 //! and redisplay's fontification and mode-line `:eval` beside
 //! `format-mode-line`.
 use romacs_vm::{CommandEvent, HostEvent, HostFrame, HostInput, Vm};
+include!("support/eval_signal.rs");
 
 /// A watcher recording each call with a fresh copy of the new value, and
 /// whether its own `(garbage-collect)` ran.
@@ -36,10 +37,7 @@ fn vm(stress: bool) -> Vm {
 }
 
 fn eval(vm: &mut Vm, source: &str) -> String {
-    match vm.eval_source(source) {
-        Ok(value) => value.display().unwrap(),
-        Err(e) => format!("VM-ERROR {e}"),
-    }
+    eval_signal(vm, source, "VM-ERROR")
 }
 
 /// SOURCE's printed value and its callbacks' collection results, without
@@ -67,7 +65,7 @@ fn assert_case(source: &str, prepare: impl Fn(&mut Vm)) {
 #[test]
 fn watchers_and_expanders_collect_across_moving_collections() {
     for case in CASES {
-        assert_case(&case.replace("W", W), |_| {});
+        assert_case(&case.replace('W', W), |_| {});
     }
 }
 
@@ -160,7 +158,7 @@ fn redisplay_and_format_mode_line_collect_across_moving_collections() {
             assert!(!eval(vm, &setup).starts_with("VM-ERROR"));
         },
         |vm| {
-            let snapshot = vm.frame_snapshot(800, 600).map(|f| f.windows).map_err(|e| e.to_string());
+            let snapshot = vm.frame_snapshot(800, 600).map(|f| f.windows);
             format!("{snapshot:?}\n{}", eval(vm, &report))
         },
     );
@@ -205,7 +203,7 @@ fn lambda_list_bindings_collect_across_moving_collections() {
          r#"((wrong-type-argument integerp "bad") t ((let "\"bad\"") (set "134217728") (unlet "134217728")))"#),
     ];
     for (source, expected) in cases {
-        let source = source.replace("W", W);
+        let source = source.replace('W', W);
         let (plain, stressed, gcs) = run(&source, |_| {});
         assert_eq!(stressed, plain, "{source}");
         assert_eq!(plain, expected, "{source}");

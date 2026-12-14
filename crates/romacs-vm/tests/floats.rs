@@ -1,4 +1,5 @@
 use romacs_vm::{Fixed, Vm};
+include!("support/eval.rs");
 
 #[test]
 fn float_source_arithmetic_and_printing() {
@@ -19,7 +20,7 @@ fn float_source_arithmetic_and_printing() {
         ("-0.0", "-0.0"),
         ("'[1.0 (2.5 . 3)]", "[1.0 (2.5 . 3)]"),
     ] {
-        let actual = vm.eval_source(source).and_then(|v| v.display());
+        let actual = eval_display(&mut vm, source);
         assert_eq!(actual, Ok(expected.into()), "{source}");
     }
 }

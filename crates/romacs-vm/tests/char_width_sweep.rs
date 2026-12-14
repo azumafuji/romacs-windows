@@ -8,6 +8,7 @@
 //! is two columns in both.  Surrogates, which a Romacs buffer cannot hold
 //! (ledger/divergences VM2-RAWTEXT1), are left out of the column sweep.
 use romacs_vm::Vm;
+include!("support/eval_printed.rs");
 #[path = "support/gnu_lisp.rs"]
 mod gnu_lisp;
 use gnu_lisp::gnu_lisp;
@@ -36,8 +37,7 @@ fn every_code_points_width_and_column_match_pinned_gnu() {
     let gnu = String::from_utf8(output.stdout).unwrap();
     let mine = std::thread::Builder::new().stack_size(256 << 20).spawn(move || {
         let mut vm = gnu_lisp(&[]);
-        vm.eval_source(&format!("(prin1-to-string {SWEEP})")).and_then(|v| v.display())
-            .map(|s| serde_json::from_str::<String>(&s).unwrap_or(s))
+        eval_printed(&mut vm, &format!("(prin1-to-string {SWEEP})"))
     }).unwrap().join().unwrap().unwrap();
     // The first differing run, to name what differs.
     let (g, m): (Vec<&str>, Vec<&str>) = (gnu.split(") (").collect(), mine.split(") (").collect());
@@ -67,8 +67,7 @@ fn a_bare_session_has_gnus_dumped_widths() {
     let mine = std::thread::Builder::new().stack_size(64 << 20).spawn(|| {
         let mut vm = Vm::new();
         vm.install_lisp_prelude().unwrap();
-        vm.eval_source(&format!("(prin1-to-string {WIDTHS})")).and_then(|v| v.display())
-            .map(|s| serde_json::from_str::<String>(&s).unwrap_or(s))
+        eval_printed(&mut vm, &format!("(prin1-to-string {WIDTHS})"))
     }).unwrap().join().unwrap().unwrap();
     assert_eq!(gnu, mine);
 }

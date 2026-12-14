@@ -9,10 +9,8 @@ mod own_test;
 use romacs_core::{ClaimKey, Step, TurnId, Wait, Woke};
 use romacs_vm::Vm;
 use std::time::Instant;
-
-fn text(vm: &mut Vm, form: &str) -> String {
-    vm.eval_source(form).and_then(romacs_vm::Local::display).unwrap()
-}
+include!("support/eval_ok.rs");
+use self::eval as text;
 
 fn bootstrap(moving: bool, verify: bool, stress: u32) -> Vm {
     let mut vm = gnu_lisp::gnu_lisp(&[]);
@@ -62,7 +60,7 @@ fn turns_park_at_their_waits_and_resume_in_any_order() {
         finish(&mut vm, a, parked_a);
         assert_eq!(text(&mut vm, "(list t-a t-b s1-special)"), "((a (kept)) b outer)", "{moving} {verify} {stress}");
         let ended = vm.resume_turn(a, Woke::Polled(Vec::new())).unwrap_err();
-        assert!(ended.to_string().contains("no turn waits"), "{ended}");
+        assert!(ended.contains("no turn waits"), "{ended}");
     }
 }
 
@@ -122,7 +120,7 @@ fn an_error_after_a_resume_ends_the_turn_with_it() {
             Err(error) => break error,
         }
     };
-    assert!(error.to_string().contains("After the wait"), "{error}");
+    assert!(error.contains("After the wait"), "{error}");
     assert!(vm.resume_turn(id, Woke::Claimed(ClaimKey::Buffer(romacs_core::BufferId(1)))).is_err(), "no claims yet");
     assert_eq!(text(&mut vm, "s1-special"), "outer");
     assert!(matches!(vm.run_turn(id, "(sleep-for 0.01)").unwrap(), Step::Waiting(_)), "its id is free again");

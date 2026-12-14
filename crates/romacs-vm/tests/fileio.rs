@@ -9,17 +9,16 @@
 //! printer escapes the newline where GNU prints it raw, a printer difference
 //! that is not the primitive's.
 use romacs_vm::Vm;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt as _};
 use std::path::PathBuf;
+include!("support/eval_signal.rs");
 #[path = "support/own_test.rs"]
 mod own_test;
 
 /// The printed value, or the VM's error, so a missing or wrong primitive
 /// fails at the assertion that names the GNU answer.
 fn eval(vm: &mut Vm, source: &str) -> String {
-    match vm.eval_source(source) {
-        Ok(value) => value.display().unwrap(),
-        Err(e) => format!("VM-ERROR {e}"),
-    }
+    eval_signal(vm, source, "VM-ERROR")
 }
 
 /// A fresh directory per test (tests run in parallel threads).
@@ -104,7 +103,6 @@ fn reviewed_must_bound_stalled_fifo_write_in_completed_subprocess() {
         reviewed_child_output(child, "REVIEWED_FIFO_CHILD_COMPLETES");
         return;
     }
-    use std::os::unix::fs::OpenOptionsExt as _;
     let d = dir("reviewed-stalled-fifo");
     let fifo = d.join("pipe");
     rustix::fs::mknodat(rustix::fs::CWD, &fifo, rustix::fs::FileType::Fifo, rustix::fs::Mode::from_raw_mode(0o600), 0).unwrap();
@@ -514,6 +512,7 @@ fn the_visited_file_name_survives_a_moving_collection() {
 /// write with no reader returns ENXIO rather than blocking indefinitely.
 #[test]
 fn fifo_writes_deliver_to_readers_and_fail_closed_without_one() {
+    use std::io::Read as _;
     // A concurrent test can fork while the reader is open. CLOEXEC closes its
     // inherited copy only at exec, so dropping our copy does not yet establish
     // the no-reader precondition. Open the FIFO in an isolated test process.
@@ -526,8 +525,6 @@ fn fifo_writes_deliver_to_readers_and_fail_closed_without_one() {
         child_output_with_timeout(child, "FILEIO8_FIFO_CHILD_COMPLETES", std::time::Duration::from_secs(30));
         return;
     }
-    use std::io::Read as _;
-    use std::os::unix::fs::OpenOptionsExt as _;
     let d = dir("fifo");
     let fifo = d.join("pipe");
     rustix::fs::mknodat(rustix::fs::CWD, &fifo, rustix::fs::FileType::Fifo, rustix::fs::Mode::from_raw_mode(0o600), 0).expect("mkfifo");
@@ -557,7 +554,6 @@ fn fifo_writes_deliver_to_readers_and_fail_closed_without_one() {
 }
 #[test]
 fn visited_modtime_records_metadata_not_contents() {
-    use std::os::unix::fs::MetadataExt;
     let d = dir("mtime"); let path = d.join("file");
     std::fs::write(&path, "first").unwrap();
     let mut vm = Vm::new();
@@ -570,12 +566,12 @@ fn visited_modtime_records_metadata_not_contents() {
     let seconds = meta.mtime(); let nanos = meta.mtime_nsec();
     let expected = format!("({} {} {} {})", seconds.div_euclid(65536), seconds.rem_euclid(65536), nanos / 1000, nanos % 1000 * 1000);
     assert_eq!(eval(&mut vm, "(visited-file-modtime)"), expected, "MTIME_DESCRIPTOR_TIME_RECORDED");
-    let changed = std::time::UNIX_EPOCH + std::time::Duration::new(meta.mtime() as u64 + 2, meta.mtime_nsec() as u32);
+    let t = meta.modified().unwrap();
+    let changed = t + std::time::Duration::from_secs(2);
     std::fs::File::open(&path).unwrap().set_times(std::fs::FileTimes::new().set_modified(changed)).unwrap();
     assert_eq!(eval(&mut vm, "(verify-visited-file-modtime)"), "nil", "MTIME_TIMESTAMP_ONLY_CHANGE");
     std::fs::write(&path, "other").unwrap();
     let file = std::fs::File::open(&path).unwrap();
-    let t = std::time::UNIX_EPOCH + std::time::Duration::new(meta.mtime() as u64, meta.mtime_nsec() as u32);
     file.set_times(std::fs::FileTimes::new().set_modified(t)).unwrap();
     assert_eq!(eval(&mut vm, "(verify-visited-file-modtime)"), "t", "MTIME_NOT_CONTENTS");
     std::fs::write(&path, "longer contents").unwrap(); file.set_times(std::fs::FileTimes::new().set_modified(t)).unwrap();
@@ -615,13 +611,12 @@ fn visited_modtime_timeforms_gnu() {
 
 #[test]
 fn visited_modtime_default_descriptor_ticks() {
-    use std::os::unix::fs::MetadataExt;
     let d = dir("mtime-ticks"); let path = d.join("file");
     std::fs::write(&path, "timestamp").unwrap();
     let mut vm = Vm::new();
     eval(&mut vm, &format!("(insert-file-contents {} t)", lisp(&path)));
     let meta = std::fs::metadata(&path).unwrap();
-    let ticks = meta.mtime() as i128 * 1_000_000_000 + meta.mtime_nsec() as i128;
+    let ticks = i128::from(meta.mtime()) * 1_000_000_000 + i128::from(meta.mtime_nsec());
     assert_eq!(eval(&mut vm, "(visited-file-modtime)"), format!("({ticks} . 1000000000)"), "MTIME_DESCRIPTOR_TICKS");
     assert_eq!(eval(&mut vm, "(set-visited-file-modtime (visited-file-modtime)) (verify-visited-file-modtime)"), "t", "MTIME_TICKS_ROUNDTRIP");
 }

@@ -1,4 +1,5 @@
 use romacs_vm::Vm;
+include!("support/eval.rs");
 
 fn compare(name: &str, source: &str) {
     let binary = std::env::var("ROMACS_GNU_ORACLE").expect("pinned GNU oracle");
@@ -19,7 +20,7 @@ fn compare(name: &str, source: &str) {
     vm.install_lisp_prelude().unwrap();
     vm.eval_source("(defun bt-compile (function) function)")
         .unwrap();
-    let actual = vm.eval_source(source).and_then(|v| v.display());
+    let actual = eval_display(&mut vm, source);
     assert_eq!(actual.as_deref(), Ok(expected.as_str()), "{name}: {source}");
 }
 
@@ -649,7 +650,7 @@ fn frames_and_locals_equal_the_per_frame_primitives() {
       (list (equal bulk (nreverse each)) (nth 4 (nth 1 bulk)) (length bulk)))))
   (fset 'bt-binder (lambda (n) (let ((bt-v1 n) (bt-v2 (* n 2))) (if (> n 0) (bt-binder (1- n)) (bt-leaf)))))
   (bt-binder 3))";
-    let value = vm.eval_source(source).and_then(|v| v.display());
+    let value = eval_display(&mut vm, source);
     let value = value.unwrap();
     assert!(value.starts_with("(t ((bt-v1 . 0) (bt-v2 . 0)) "), "{value}");
 }

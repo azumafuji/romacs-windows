@@ -1,4 +1,5 @@
 use romacs_vm::Vm;
+include!("support/eval.rs");
 
 #[test]
 fn string_to_number_gnu_prefix_radix_float_and_faults() {
@@ -52,6 +53,6 @@ fn string_to_number_bignums_match_pinned_gnu() {
     let mut vm = Vm::new();
     vm.install_lisp_prelude().unwrap();
     vm.set_collection_floor(1);
-    let actual = vm.eval_source(&format!("(condition-case e {source} (error (list 'signal e)))")).and_then(|v| v.display());
+    let actual = eval_display(&mut vm, &format!("(condition-case e {source} (error (list 'signal e)))"));
     assert_eq!(actual.as_deref(), Ok(expected.as_str()));
 }

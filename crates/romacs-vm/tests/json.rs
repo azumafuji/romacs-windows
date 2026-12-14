@@ -4,6 +4,7 @@
 #[path = "support/gnu_batch.rs"]
 mod gnu_batch;
 use romacs_vm::Vm;
+include!("support/eval.rs");
 
 /// One expression per line.
 const CASES: &str = r#"
@@ -174,7 +175,7 @@ fn compare_with_pinned_gnu(expressions: &[&str]) {
     let answers = gnu_batch::outputs(&expressions.iter().map(|e| format!("(prin1 {})", source(e))).collect::<Vec<_>>());
     for (expression, expected) in expressions.iter().zip(answers) {
         let source = source(expression);
-        let actual = Vm::new().eval_source(&source).and_then(|v| v.display());
+        let actual = eval_display(&mut Vm::new(), &source);
         if actual.as_deref() != Ok(expected.as_str()) {
             let text = |codes: &str| codes.trim_matches(|c| c == '(' || c == ')').split_whitespace()
                 .filter_map(|n| n.parse::<u32>().ok().and_then(char::from_u32)).collect::<String>();

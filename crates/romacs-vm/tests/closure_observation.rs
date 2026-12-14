@@ -74,7 +74,7 @@ fn closure_printers_preserve_return_identity_and_exact_newline_framing() {
             "CLOSURE_PRINT_RETURN_AND_FRAMING",
         );
     }
-    let chars: Vec<_> = b"#<interpreted-function>".iter().map(|c| c.to_string()).collect();
+    let chars: Vec<_> = b"#<interpreted-function>".iter().map(u8::to_string).collect();
     check(
         "(append (prin1-to-string (lambda (x) x)) nil)",
         &format!("({})", chars.join(" ")),

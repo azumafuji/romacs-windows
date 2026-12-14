@@ -3,6 +3,7 @@
 //! continuous numbering the table survives between print calls, `princ`
 //! included; an override binds numbering for one call.
 use romacs_vm::Vm;
+include!("support/eval.rs");
 
 const CASES: &str = r##"
 (let ((print-circle t) (a (list 1)) (b (list 2))) (prin1-to-string (list a b b a)))
@@ -44,7 +45,7 @@ fn oracle(expression: &str) -> String {
 
 fn romacs(expression: &str) -> String {
     let source = format!("(let ((print-circle nil)) (prin1-to-string {expression}))");
-    match Vm::new().eval_source(&source).and_then(|v| v.display()) {
+    match eval_display(&mut Vm::new(), &source) {
         Ok(text) => text,
         Err(error) => format!("VM error: {error}"),
     }

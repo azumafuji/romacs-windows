@@ -1,4 +1,5 @@
 use romacs_vm::Vm;
+include!("support/eval.rs");
 #[path = "support/own_test.rs"]
 mod own_test;
 
@@ -43,7 +44,7 @@ fn getenv_internal_matches_pinned_gnu_bytes_and_precedence() {
         assert!(result.status.success(), "synthetic environment probe failed");
         let expected = String::from_utf8(result.stdout).unwrap();
         let mut vm = Vm::new();
-        assert_eq!(vm.eval_source(&source).and_then(|v| v.display()).as_deref(), Ok(expected.as_str()), "{expression}");
+        assert_eq!(eval_display(&mut vm, &source).as_deref(), Ok(expected.as_str()), "{expression}");
     }
 }
 
@@ -83,7 +84,7 @@ fn setenv_internal_matches_pinned_gnu() {
         let expected = String::from_utf8(result.stdout).unwrap();
         let mut vm = Vm::new();
         vm.load_file(&env_el).expect("load env.el");
-        assert_eq!(vm.eval_source(&source).and_then(|v| v.display()).as_deref(), Ok(expected.as_str()), "{case}");
+        assert_eq!(eval_display(&mut vm, &source).as_deref(), Ok(expected.as_str()), "{case}");
     }
 }
 
@@ -109,6 +110,7 @@ fn dynamic_environment_binding_and_gc_preserve_exact_values() {
 
 #[test]
 fn environment_snapshot_is_local_to_each_vm() {
+    use std::os::unix::ffi::OsStringExt;
     if std::env::var_os("ROMACS_ENVIRONMENT_CHILD").is_some() {
         let mut first = Vm::new();
         let mut second = Vm::new();
@@ -123,7 +125,6 @@ fn environment_snapshot_is_local_to_each_vm() {
         assert_eq!(first.eval_source(r#"(equal (getenv-internal "ROMACS_ENV_TEST" initial-environment) "launch")"#).unwrap().display().unwrap(), "t");
         return;
     }
-    use std::os::unix::ffi::OsStringExt;
     let result = std::process::Command::new(std::env::current_exe().unwrap())
         .args(["--exact", &own_test::name(module_path!(), "environment_snapshot_is_local_to_each_vm")])
         .env_clear().env("ROMACS_ENVIRONMENT_CHILD", "1")

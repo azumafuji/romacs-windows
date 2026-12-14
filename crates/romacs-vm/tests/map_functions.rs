@@ -6,6 +6,7 @@
 #[path = "support/gnu_lisp.rs"]
 mod gnu_lisp;
 use gnu_lisp::gnu_lisp;
+include!("support/eval_printed.rs");
 
 fn compare(name: &str, source: &str) {
     let binary = std::env::var("ROMACS_GNU_ORACLE").expect("pinned GNU oracle");
@@ -22,7 +23,7 @@ fn compare(name: &str, source: &str) {
     let source = format!("(prin1-to-string (progn (defun bt-compile (function) function) {source}))");
     let actual = std::thread::Builder::new().stack_size(256 << 20).spawn(move || {
         let mut vm = gnu_lisp(&[]);
-        vm.eval_source(&source).and_then(|v| v.display()).map(|s| serde_json::from_str::<String>(&s).unwrap_or(s))
+        eval_printed(&mut vm, &source)
     }).unwrap().join().unwrap();
     assert_eq!(actual.as_deref(), Ok(expected.as_str()), "{name}");
 }

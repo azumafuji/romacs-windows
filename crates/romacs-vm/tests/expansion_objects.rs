@@ -18,11 +18,8 @@
 //!   (funcall (car (eval-when-compile (list (lambda () 9)))))      => 9
 use romacs_vm::Vm;
 use std::path::PathBuf;
-
-fn shown(vm: &mut Vm, source: &str) -> String {
-    let value = vm.eval_source(source).unwrap_or_else(|e| panic!("{source}: {e}"));
-    value.display().unwrap()
-}
+include!("support/eval_ok.rs");
+use self::eval as shown;
 
 /// byte-run.el's own definition, verbatim in effect.
 const EVAL_WHEN_COMPILE: &str = "(defalias 'eo-ewc (cons 'macro (function (lambda (&rest body) (list 'quote (eval (cons 'progn body) t))))))";

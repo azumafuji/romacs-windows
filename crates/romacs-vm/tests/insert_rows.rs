@@ -1,6 +1,7 @@
 //! `romacs-insert-rows' against `insert' of the same text with the same
 //! properties: every state a change leaves, seen by the same Lisp.
 use romacs_vm::Vm;
+include!("support/eval.rs");
 
 /// `rt-reference' prints rows as `romacs-insert-rows' documents: one string,
 /// whose properties are added to it where they go, as an insertion of it keeps them.
@@ -156,7 +157,7 @@ fn printed(function: &str, expression: &str) -> String {
 
 /// EXPRESSION's value, printed, where FUNCTION inserts ROWS in COLUMNS.
 fn printed_in(function: &str, rows: &str, columns: &str, expression: &str) -> String {
-    session(function, rows, columns).eval_source(expression).and_then(|v| v.display()).unwrap_or_else(|e| panic!("{expression}: {e}"))
+    eval_display(&mut session(function, rows, columns), expression).unwrap_or_else(|e| panic!("{expression}: {e}"))
 }
 
 /// The SETUPS where the reference and the primitive differ, ROWS in COLUMNS.

@@ -1,5 +1,6 @@
 use romacs_vm::Vm;
-fn answer(vm:&mut Vm,source:&str)->Result<String,String>{vm.eval_source(source).and_then(|v|v.display())}
+include!("support/eval.rs");
+use self::eval_display as answer;
 #[test]
 fn menu_mode_noninteractive_arguments_enable_or_explicitly_toggle_truth() {
     let mut vm=Vm::new();

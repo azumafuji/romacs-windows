@@ -3,12 +3,10 @@
 //! `funcall_lambda` with dynamic binding (eval.c:3172). Expected answers are
 //! pinned GNU 32.0.50's (`emacs -Q --batch`).
 use romacs_vm::Vm;
+include!("support/eval.rs");
 
 fn eval(vm: &mut Vm, source: &str) -> String {
-    match vm.eval_source(source) {
-        Ok(value) => value.display().unwrap_or_else(|e| format!("VM-ERROR {e}")),
-        Err(e) => format!("VM-ERROR {e}"),
-    }
+    eval_display(vm, source).unwrap_or_else(|error| format!("VM-ERROR {error}"))
 }
 
 #[test]

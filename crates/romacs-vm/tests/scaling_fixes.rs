@@ -3,10 +3,7 @@
 //! instruction count (`romacs-instructions`) at two sizes. A machine
 //! without the counter fails these tests: they never pass unmeasured.
 use romacs_vm::Vm;
-
-fn eval(vm: &mut Vm, source: &str) -> String {
-    vm.eval_source(source).and_then(|v| v.display()).unwrap_or_else(|e| panic!("{source}: {e}"))
-}
+include!("support/eval_ok.rs");
 
 /// Instructions FORM costs in VM, after SETUP.
 fn cost(vm: &mut Vm, setup: &str, form: &str) -> f64 {

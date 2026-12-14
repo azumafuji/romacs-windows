@@ -2,6 +2,7 @@
 //! against pinned GNU in batch: one buffer per case, TEXT inserted, point
 //! at each position in turn.
 use romacs_vm::Vm;
+include!("support/eval.rs");
 
 /// (TEXT SETUP): SETUP runs in the buffer after the insertion.
 const CASES: &[(&str, &str)] = &[
@@ -37,7 +38,7 @@ fn paragraph_direction_matches_pinned_gnu() {
         let output = std::process::Command::new(&binary).args(["-Q", "--batch", "--eval", &format!("(prin1 {source})")]).output().unwrap();
         assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
         let expected = String::from_utf8(output.stdout).unwrap();
-        let actual = vm.eval_source(&source).and_then(|v| v.display());
+        let actual = eval_display(&mut vm, &source);
         if actual.as_deref() != Ok(expected.as_str()) {
             failures.push(format!("{text} {setup}\n  GNU    {expected}\n  Romacs {actual:?}"));
         }
@@ -56,5 +57,5 @@ fn a_fresh_vm_answers_for_the_scratch_buffer_it_has_not_made() {
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     let expected = String::from_utf8(output.stdout).unwrap();
     let mut vm = Vm::new();
-    assert_eq!(vm.eval_source(form).and_then(|v| v.display()), Ok(expected));
+    assert_eq!(eval_display(&mut vm, form), Ok(expected));
 }

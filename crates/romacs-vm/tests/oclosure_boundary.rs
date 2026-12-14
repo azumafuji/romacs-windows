@@ -1,10 +1,8 @@
 //! Ordinary compiled closures discard their source body. Explicit
 //! interpreted constructors own the body in their metadata.
 use romacs_vm::Vm;
-
-fn value(vm: &mut Vm, source: &str) -> String {
-    vm.eval_source(source).unwrap().display().unwrap()
-}
+include!("support/eval_ok.rs");
+use self::eval as value;
 
 #[test]
 fn ordinary_oclosure_prototype_stops_at_the_owned_array_boundary() {
