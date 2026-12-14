@@ -47,38 +47,82 @@ impl Vm {
         Ok(())
     }
 
+    /// Union overlay property mask for OBJECT's owner, or 0 when it has none.
+    #[inline]
+    pub(super) fn owner_overlay_prop_mask(&self, object: Value) -> u64 {
+        self.overlay_store(object)
+            .map_or(0, |b| b.store().overlays().prop_mask(b.overlay_owner))
+    }
+
+    /// Query mask for PROPERTY on OBJECT, returning 0 immediately when OBJECT
+    /// has no overlays with non-zero mask (avoids scanning `char-property-alias-alist`).
+    #[inline]
+    pub(super) fn overlay_query_mask_for(&self, object: Value, property: Value) -> u64 {
+        if self.owner_overlay_prop_mask(object) == 0 {
+            return 0;
+        }
+        self.overlay_query_mask(property)
+    }
+
+    /// Fold symbol alias bits from a single `char-property-alias-alist` entry's
+    /// alias list into MASK without allocating; returns `u64::MAX` on improper
+    /// or circular lists so callers fall back to unmasked queries.
+    fn fold_alias_list_mask(&self, aliases: Value, mut mask: u64) -> u64 {
+        let (mut tail, mut tortoise, mut step, mut power) = (aliases, aliases, 0usize, 1usize);
+        while tail != Value::NIL {
+            let Ok((alias, next)) = self.cons_pair(tail) else {
+                return u64::MAX;
+            };
+            if let Some(k) = crate::properties::Key::of(alias) {
+                mask |= romacs_store::props::key_bit(crate::store_val::store_key(k));
+            }
+            if next == tortoise {
+                return u64::MAX;
+            }
+            step += 1;
+            if step == power {
+                tortoise = next;
+                power = power.saturating_mul(2);
+                step = 0;
+            }
+            tail = next;
+        }
+        mask
+    }
+
     /// 64-bit query mask for PROPERTY: its own bit (if symbol), the opaque
-    /// `category`/non-symbol bit, and every symbol alias in
-    /// `char-property-alias-alist`. Falls back to `u64::MAX` (unmasked) when
-    /// `char-property-alias-alist` is malformed so callers signal identically.
+    /// `category`/non-symbol bit, and every symbol alias in the first matching
+    /// entry of `char-property-alias-alist` (zero-allocation walk with cycle
+    /// detection, falling back to `u64::MAX` on improper/circular alists).
     pub(super) fn overlay_query_mask(&self, property: Value) -> u64 {
         let mut mask = opaque_overlay_bit();
         if let Some(k) = crate::properties::Key::of(property) {
             mask |= romacs_store::props::key_bit(crate::store_val::store_key(k));
         }
-        let alist = self.annotation_variable("char-property-alias-alist");
+        let alist = self.textget_variables().0;
         if alist == Value::NIL {
             return mask;
         }
-        let Ok(entries) = self.list_values(alist) else {
-            return u64::MAX;
-        };
-        for entry in entries {
-            let Ok((key, aliases)) = self.cons_pair(entry) else {
-                continue;
-            };
-            if key != property {
-                continue;
-            }
-            let Ok(list) = self.list_values(aliases) else {
+        let (mut tail, mut tortoise, mut step, mut power) = (alist, alist, 0usize, 1usize);
+        while tail != Value::NIL {
+            let Ok((entry, next)) = self.cons_pair(tail) else {
                 return u64::MAX;
             };
-            for alias in list {
-                if let Some(k) = crate::properties::Key::of(alias) {
-                    mask |= romacs_store::props::key_bit(crate::store_val::store_key(k));
-                }
+            if let Ok((key, aliases)) = self.cons_pair(entry)
+                && key == property
+            {
+                return self.fold_alias_list_mask(aliases, mask);
             }
-            break;
+            if next == tortoise {
+                return u64::MAX;
+            }
+            step += 1;
+            if step == power {
+                tortoise = next;
+                power = power.saturating_mul(2);
+                step = 0;
+            }
+            tail = next;
         }
         mask
     }
@@ -160,24 +204,26 @@ impl Vm {
         }
     }
 
-    /// PROPERTY of the character immediately before AT in OBJECT (multibyte or unibyte).
+    /// PROPERTY of the character immediately before AT in OBJECT (multibyte or unibyte),
+    /// reusing precomputed overlay query mask `ov_mask` across the walk.
     fn char_property_before_own(
         &self,
         object: Value,
         at: ByteOffset,
         property: Value,
         window: Option<Value>,
+        ov_mask: u64,
     ) -> Result<Value> {
         match self.object_if(object) {
             Some(Object::Buffer(b)) => {
                 let before = b.body().char_start_before(at.0);
-                Ok(self.char_property_at_byte(object, before, property, window)?.0)
+                Ok(self.char_property_at_byte_masked(object, before, property, window, Some(ov_mask))?.0)
             }
             Some(Object::ByteBuffer(b)) => {
                 let before = at.0 - 1;
                 if let Some(shown) = b.shown() {
                     let byte = shown.byte_of_char(CharOffset(before))?.0;
-                    Ok(self.char_property_at_byte(object, byte, property, window)?.0)
+                    Ok(self.char_property_at_byte_masked(object, byte, property, window, Some(ov_mask))?.0)
                 } else {
                     let raw = self.annotation_raw(object, before + 1)?;
                     self.annotation_resolve(&raw, property)
@@ -200,7 +246,7 @@ impl Vm {
         err: impl Fn(String) -> E,
     ) -> std::result::Result<Option<ByteOffset>, E> {
         let keys = self.deciding_keys(property).ok();
-        let ov_mask = self.overlay_query_mask(property);
+        let ov_mask = self.overlay_query_mask_for(object, property);
         let mut steps = 0u32;
         while at > floor {
             if steps.is_multiple_of(1024) {
@@ -223,7 +269,7 @@ impl Vm {
             if previous <= floor {
                 return Ok(None);
             }
-            let value = self.char_property_before_own(object, previous, property, window).map_err(&err)?;
+            let value = self.char_property_before_own(object, previous, property, window, ov_mask).map_err(&err)?;
             if value != initial {
                 return Ok(Some(previous));
             }
@@ -317,5 +363,74 @@ mod tests {
         assert_eq!(vm.eval_source_raw("(next-single-char-property-change 2 'tag)").unwrap().integer_value(), Some(4));
         assert_eq!(vm.eval_source_raw("(next-single-char-property-change 4 'tag)").unwrap().integer_value(), Some(7));
         assert_eq!(vm.eval_source_raw("(next-single-char-property-change 7 'tag)").unwrap().integer_value(), Some(9));
+    }
+
+    #[test]
+    fn alias_alist_large_and_circular_and_category_unintern_stay_sound() {
+        let mut vm = Vm::new();
+        // 10,000-entry char-property-alias-alist + circular alist safety.
+        vm.eval_source_raw(r"(progn
+            (insert (make-string 100 ?a))
+            (let ((ov (make-overlay 20 40)))
+              (overlay-put ov 'real-alias 'found-it))
+            (setq big-alist (list (cons 'wanted '(real-alias))))
+            (let ((i 0))
+              (while (< i 10000)
+                (setq big-alist (cons (cons 'other-key '(other-alias)) big-alist))
+                (setq i (1+ i)))))").unwrap();
+        assert_eq!(
+            vm.eval_source_raw("(equal (let ((char-property-alias-alist big-alist)) (list (next-single-char-property-change 1 'wanted) (previous-single-char-property-change 101 'wanted) (get-char-property 25 'wanted))) '(20 40 found-it))").unwrap(),
+            Value::TRUE,
+        );
+        // Circular alist falls back to unmasked without hanging.
+        vm.eval_source_raw("(progn (setq cyc (list (cons 'x '(y)))) (setcdr cyc cyc))").unwrap();
+        let err_sym = vm.eval_source_raw("(let ((char-property-alias-alist cyc)) (condition-case e (next-single-char-property-change 1 'wanted) (error (car e))))").unwrap();
+        assert_eq!(err_sym, vm.intern("error"));
+        // Zero-overlay buffer skips alias scan completely.
+        vm.eval_source_raw("(progn (set-buffer (get-buffer-create \" *empty-ov*\")) (insert \"abc\"))").unwrap();
+        assert_eq!(vm.owner_overlay_prop_mask(vm.buffer_cell()), 0);
+        // Uninterning and reinterning "category" keeps overlay-get and mask aligned on built-in Qcategory.
+        let mut vm2 = Vm::new();
+        vm2.eval_source_raw(r#"(progn
+            (insert "abcdef")
+            (setq old-cat 'category)
+            (unintern "category" obarray)
+            (setq new-cat (intern "category"))
+            (put 'sym-cat 'invisible t)
+            (setq ov-old (make-overlay 2 4))
+            (overlay-put ov-old old-cat 'sym-cat)
+            (setq ov-new (make-overlay 4 6))
+            (overlay-put ov-new new-cat 'sym-cat))"#).unwrap();
+        assert_eq!(vm2.eval_source_raw("(overlay-get ov-old 'invisible)").unwrap(), Value::TRUE);
+        assert_eq!(vm2.eval_source_raw("(overlay-get ov-new 'invisible)").unwrap(), Value::NIL);
+        assert_eq!(vm2.eval_source_raw("(next-single-char-property-change 1 'invisible)").unwrap().integer_value(), Some(2));
+        assert_eq!(vm2.eval_source_raw("(next-single-char-property-change 2 'invisible)").unwrap().integer_value(), Some(4));
+        assert_eq!(vm2.eval_source_raw("(previous-single-char-property-change 7 'invisible)").unwrap().integer_value(), Some(4));
+    }
+
+    #[test]
+    fn previous_single_char_property_change_matches_gnu_zv_plus_one_bounds() {
+        for mb in ["t", "nil"] {
+            let mut vm = Vm::new();
+            vm.eval_source_raw(&format!(
+                "(progn (set-buffer-multibyte {mb}) (insert \"abcdef\") (narrow-to-region 2 4))"
+            )).unwrap();
+            let check = |vm: &mut Vm, expr: &str, want: &str| {
+                assert_eq!(
+                    vm.eval_source_raw(&format!("(equal (condition-case e {expr} (error e)) '{want})")).unwrap(),
+                    Value::TRUE,
+                    "mb={mb} expr={expr} want={want}"
+                );
+            };
+            check(&mut vm, "(previous-single-char-property-change 5 'p)", "(args-out-of-range 5 5)");
+            check(&mut vm, "(previous-single-char-property-change 6 'p)", "(args-out-of-range 5)");
+            check(&mut vm, "(previous-single-char-property-change 5 'p nil 1)", "(args-out-of-range 5 5)");
+            check(&mut vm, "(previous-single-char-property-change 5 'p nil 5)", "5");
+            check(&mut vm, "(previous-single-char-property-change 5 'p nil 6)", "6");
+            check(&mut vm, "(previous-single-char-property-change 4 'p)", "2");
+            check(&mut vm, "(previous-single-char-property-change 1 'p nil 0)", "(args-out-of-range 0)");
+            check(&mut vm, "(previous-single-char-property-change 2 'p nil 1)", "(args-out-of-range 1)");
+            check(&mut vm, "(previous-single-char-property-change 4 'p nil 1)", "(args-out-of-range 1)");
+        }
     }
 }

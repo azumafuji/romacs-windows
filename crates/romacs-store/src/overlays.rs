@@ -131,6 +131,12 @@ impl Overlays {
     #[must_use] #[inline]
     pub fn prop_mask(&self, owner: u32) -> u64 { self.tree(owner).map_or(0, Itree::prop_mask) }
 
+    /// ID's 64-bit property mask; None when absent.
+    #[must_use] #[inline]
+    pub fn overlay_prop_mask(&self, id: OverlayId) -> Option<u64> {
+        self.holding(id)?.prop_mask_of(id)
+    }
+
     /// Sets ID's 64-bit property mask across both start and end indexes; false when absent.
     pub fn set_prop_mask(&mut self, id: OverlayId, mask: u64) -> bool {
         self.holding_owner_mut(id)

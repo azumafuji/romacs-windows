@@ -289,6 +289,12 @@ impl Itree {
         if self.root == NIL { 0 } else { self.n(self.root).subtree_prop_mask }
     }
 
+    /// ID's 64-bit property mask; None when absent.
+    #[inline]
+    pub(crate) fn prop_mask_of(&self, id: AnchorId) -> Option<u64> {
+        Some(self.n(self.slot(id)?).prop_mask)
+    }
+
     /// Sets ID's 64-bit property mask; false when it is not here.
     pub(crate) fn set_prop_mask(&mut self, id: AnchorId, mask: u64) -> bool {
         let Some(slot) = self.slot(id) else { return false; };

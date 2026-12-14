@@ -603,11 +603,11 @@ impl Vm {
     pub(crate) fn overlay_get(&self, overlay: Value, prop: Value) -> Result<Value> {
         let properties = &self.overlay(overlay)?.properties;
         if properties.is_empty() { return Ok(Value::NIL); }
-        let category = self.names.get("category").map(|&slot| Value::reference(slot + 1, 7));
+        let category = crate::properties::Key::CATEGORY.symbol();
         let mut fallback = Value::NIL;
         for &(key, value) in properties {
             if key == prop { return Ok(value); }
-            if Some(key) == category && (value == Value::NIL || value == Value::TRUE || value.index(7).is_ok()) {
+            if key == category && (value == Value::NIL || value == Value::TRUE || value.index(7).is_ok()) {
                 fallback = self.symbol_property(value, prop)?;
             }
         }
@@ -690,33 +690,40 @@ impl Vm {
     /// the text, together with that overlay or nil. A multibyte buffer is
     /// read at BYTE, with no position converted.
     pub(crate) fn char_property_at_byte(&self, buffer: Value, byte: usize, property: Value, window: Option<Value>) -> Result<(Value, Value)> {
+        self.char_property_at_byte_masked(buffer, byte, property, window, None)
+    }
+    /// [`Self::char_property_at_byte`] reusing a precomputed overlay query mask across a walk.
+    pub(super) fn char_property_at_byte_masked(&self, buffer: Value, byte: usize, property: Value, window: Option<Value>, precomputed_mask: Option<u64>) -> Result<(Value, Value)> {
         let object = self.object(buffer)?;
         let text = match object {
             Object::Buffer(b) => b,
             Object::ByteBuffer(b) => b.shown().ok_or("unibyte buffer not mirrored")?,
             _ => return Err("buffer required".into()),
         };
-        let mask = self.overlay_query_mask(property);
         let overlays = text.store().overlays();
-        if mask == u64::MAX || (overlays.prop_mask(text.overlay_owner) & mask) != 0 {
-            let mut found = Vec::new();
-            overlays.visit_in_masked(
-                text.overlay_owner,
-                byte,
-                byte,
-                true,
-                byte == text.len_bytes(),
-                mask,
-                &mut |id, _, _| {
-                    if let Some(&overlay) = text.overlay_values.get(&id)
-                        && window.is_none_or(|w| self.overlay_applies_to(overlay, w))
-                    {
-                        found.push(overlay);
-                    }
-                },
-            );
-            let hit = self.ordered_overlay_hit(found, property)?;
-            if hit.0 != Value::NIL { return Ok(hit); }
+        let owner_mask = overlays.prop_mask(text.overlay_owner);
+        if owner_mask != 0 {
+            let mask = precomputed_mask.unwrap_or_else(|| self.overlay_query_mask(property));
+            if mask == u64::MAX || (owner_mask & mask) != 0 {
+                let mut found = Vec::new();
+                overlays.visit_in_masked(
+                    text.overlay_owner,
+                    byte,
+                    byte,
+                    true,
+                    byte == text.len_bytes(),
+                    mask,
+                    &mut |id, _, _| {
+                        if let Some(&overlay) = text.overlay_values.get(&id)
+                            && window.is_none_or(|w| self.overlay_applies_to(overlay, w))
+                        {
+                            found.push(overlay);
+                        }
+                    },
+                );
+                let hit = self.ordered_overlay_hit(found, property)?;
+                if hit.0 != Value::NIL { return Ok(hit); }
+            }
         }
         let place = match object {
             Object::Buffer(b) => Self::annotation_place_at_byte(b, &self.store_pool, ByteOffset(byte))?,
@@ -735,28 +742,31 @@ impl Vm {
     pub(crate) fn char_property_absent(&self, buffer: Value, property: Value, bytes: std::ops::Range<usize>) -> bool {
         let Ok(Object::Buffer(b)) = self.object(buffer) else { return false };
         if !b.overlay_values.is_empty() {
-            let mask = self.overlay_query_mask(property);
             let overlays = b.store().overlays();
-            if mask == u64::MAX || (overlays.prop_mask(b.overlay_owner) & mask) != 0 {
-                let mut present = false;
-                overlays.visit_in_masked(
-                    b.overlay_owner,
-                    bytes.start,
-                    bytes.end,
-                    false,
-                    true,
-                    mask,
-                    &mut |id, _, _| {
-                        if !present
-                            && let Some(&overlay) = b.overlay_values.get(&id)
-                            && !self.overlay_get(overlay, property).is_ok_and(|v| v == Value::NIL)
-                        {
-                            present = true;
-                        }
-                    },
-                );
-                if present {
-                    return false;
+            let owner_mask = overlays.prop_mask(b.overlay_owner);
+            if owner_mask != 0 {
+                let mask = self.overlay_query_mask(property);
+                if mask == u64::MAX || (owner_mask & mask) != 0 {
+                    let mut present = false;
+                    overlays.visit_in_masked(
+                        b.overlay_owner,
+                        bytes.start,
+                        bytes.end,
+                        false,
+                        true,
+                        mask,
+                        &mut |id, _, _| {
+                            if !present
+                                && let Some(&overlay) = b.overlay_values.get(&id)
+                                && !self.overlay_get(overlay, property).is_ok_and(|v| v == Value::NIL)
+                            {
+                                present = true;
+                            }
+                        },
+                    );
+                    if present {
+                        return false;
+                    }
                 }
             }
         }
@@ -1569,6 +1579,11 @@ impl Vm {
             return integer(limit.max(begv));
         }
         let initial = self.char_property_accessible(position - i64::from(position >= 0), property)?;
+        let zv = self.text(object).map_err(Fault::Error)?.bounds().map_err(Fault::Error)?.1;
+        if position > zv {
+            let at = integer(position)?;
+            return Err(Fault::Range(at, at));
+        }
         let (at, floor) = self.previous_change_bounds(object, position, limit.max(begv)).map_err(Fault::Error)?;
         if let Some(found) = self.previous_value_change_with(
             (object, property, initial),
@@ -1618,7 +1633,7 @@ impl Vm {
         window: Option<Value>, mut poll: impl FnMut(&mut Self) -> std::result::Result<(), E>, err: impl Fn(String) -> E,
     ) -> std::result::Result<Option<ByteOffset>, E> {
         let keys = self.deciding_keys(property).ok();
-        let ov_mask = self.overlay_query_mask(property);
+        let ov_mask = self.overlay_query_mask_for(object, property);
         let mut steps = 0u32;
         while at < stop {
             if steps.is_multiple_of(1024) { poll(self)?; }
@@ -1633,9 +1648,9 @@ impl Vm {
             let next = text.min(overlay);
             if next >= stop { return Ok(None); }
             let value = match self.object_if(object) {
-                Some(Object::Buffer(_)) => self.char_property_at_byte(object, next.0, property, window).map_err(&err)?.0,
+                Some(Object::Buffer(_)) => self.char_property_at_byte_masked(object, next.0, property, window, Some(ov_mask)).map_err(&err)?.0,
                 Some(Object::ByteBuffer(b)) => match b.shown() {
-                    Some(shown) => self.char_property_at_byte(object, shown.byte_of_char(CharOffset(next.0)).map_err(&err)?.0, property, window).map_err(&err)?.0,
+                    Some(shown) => self.char_property_at_byte_masked(object, shown.byte_of_char(CharOffset(next.0)).map_err(&err)?.0, property, window, Some(ov_mask)).map_err(&err)?.0,
                     None => self.annotation_raw(object, next.0 + 1).and_then(|raw| self.annotation_resolve(&raw, property)).map_err(&err)?,
                 },
                 _ => return Err(err("buffer required".into())),

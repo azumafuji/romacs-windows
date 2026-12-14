@@ -673,6 +673,102 @@ pub(crate) mod tests {
         assert_eq!(o.next_change_masked(0, 0, 1_000_000, query), 1_000_000);
     }
 
+    #[derive(Clone, Copy)]
+    struct MaskModel {
+        id: u32,
+        b: usize,
+        e: usize,
+        fa: bool,
+        ra: bool,
+        mask: u64,
+    }
+
+    fn model_insert_step(model: &mut [MaskModel], pos: usize, add: usize, bm: bool) {
+        for m in model {
+            let move_b = if bm {
+                m.b >= pos
+            } else {
+                m.b > pos || (m.b == pos && m.fa && (m.b != m.e || m.ra))
+            };
+            if m.e > pos || (m.e == pos && (bm || m.ra)) {
+                m.e += add;
+            }
+            if move_b {
+                m.b += add;
+            }
+        }
+    }
+
+    fn apply_mask_step(
+        ovs: &mut Overlays,
+        model: &mut Vec<MaskModel>,
+        len: &mut usize,
+        next: &mut u32,
+        rng: &mut impl FnMut(usize) -> usize,
+    ) {
+        let bits = [0u64, 1 << 2, 1 << 3, 1 << 12, 1 << 40, (1 << 2) | (1 << 40)];
+        match rng(7) {
+            0 | 1 => {
+                let (b, fa, ra, mask) = (rng(*len + 1), rng(2) == 0, rng(2) == 0, bits[rng(bits.len())]);
+                let e = b + rng(*len + 1 - b).min(10);
+                *next += 1;
+                ovs.make_with_mask(id(*next), b..e, fa, ra, 0, mask);
+                model.push(MaskModel { id: *next, b, e, fa, ra, mask });
+            }
+            2 if !model.is_empty() => {
+                let i = rng(model.len());
+                let b = rng(*len + 1);
+                let e = b + rng(*len + 1 - b).min(10);
+                assert!(ovs.move_to(id(model[i].id), b..e));
+                (model[i].b, model[i].e) = (b, e);
+            }
+            3 if !model.is_empty() => {
+                let i = rng(model.len());
+                let mask = bits[rng(bits.len())];
+                assert!(ovs.set_prop_mask(id(model[i].id), mask));
+                model[i].mask = mask;
+            }
+            4 if !model.is_empty() => {
+                let gone = model.remove(rng(model.len())).id;
+                assert!(ovs.delete(id(gone)).is_some());
+            }
+            5 => {
+                let (pos, add, bm) = (rng(*len + 1), 1 + rng(4), rng(4) == 0);
+                ovs.insert(pos, add, bm);
+                model_insert_step(model, pos, add, bm);
+                *len += add;
+            }
+            _ => {
+                let a = rng(*len + 1);
+                let b = a + rng(*len + 1 - a).min(6);
+                let _ = ovs.delete_text(a, b);
+                for m in model.iter_mut() {
+                    let shift = |p: usize| if p > a { a.max(p - (b - a).min(p)) } else { p };
+                    (m.b, m.e) = (shift(m.b), shift(m.e));
+                }
+                *len -= b - a;
+            }
+        }
+    }
+
+    fn check_masked_model(ovs: &Overlays, model: &[MaskModel], len: usize, pos: usize) {
+        let union = model.iter().fold(0u64, |acc, m| acc | m.mask);
+        assert_eq!(ovs.prop_mask(0), union);
+        for &query in &[1 << 2, 1 << 3, 1 << 40, (1 << 3) | (1 << 40), u64::MAX] {
+            let matching = model.iter().filter(|m| query == u64::MAX || (m.mask & query) != 0);
+            let want_next = matching.clone().flat_map(|m| [m.b, m.e]).filter(|&p| p > pos).min().unwrap_or(len).min(len);
+            let want_prev = matching.clone().flat_map(|m| [m.b, m.e]).filter(|&p| p < pos).max().unwrap_or(0);
+            assert_eq!(ovs.next_change_masked(0, pos, len, query), want_next, "pos={pos} query={query:#x}");
+            assert_eq!(ovs.previous_change_masked(0, pos, 0, query), want_prev, "pos={pos} query={query:#x}");
+            let mut visited = Vec::new();
+            ovs.visit_in_masked(0, pos, pos, true, pos == len, query, &mut |ov_id, _, _| visited.push(ov_id.serial));
+            visited.sort_unstable();
+            let mut want_at: Vec<u32> = matching.filter(|m| m.b <= pos && pos < m.e).map(|m| m.id).collect();
+            want_at.sort_unstable();
+            assert_eq!(visited, want_at, "visit_in_masked pos={pos} query={query:#x}");
+        }
+    }
+
     #[test]
     fn random_masked_queries_and_edits_match_model() {
         let mut state = 0x517c_c1b7_2722_0a95_u64;
@@ -680,62 +776,10 @@ pub(crate) mod tests {
             state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
             usize::try_from(state >> 33).unwrap_or(0) % k.max(1)
         };
-        let bits = [0u64, 1 << 2, 1 << 3, 1 << 12, 1 << 40, (1 << 2) | (1 << 40)];
-        let (mut ovs, mut len, mut next) = (Overlays::default(), 60usize, 0u32);
-        let mut model: Vec<(u32, usize, usize, bool, u64)> = Vec::new();
+        let (mut ovs, mut model, mut len, mut next) = (Overlays::default(), Vec::new(), 60usize, 0u32);
         for _ in 0..400 {
-            match rng(6) {
-                0 | 1 => {
-                    let b = rng(len + 1);
-                    let e = b + rng(len + 1 - b).min(10);
-                    let ra = rng(2) == 0;
-                    let m = bits[rng(bits.len())];
-                    next += 1;
-                    ovs.make(id(next), b..e, false, ra, 0);
-                    assert!(ovs.set_prop_mask(id(next), m));
-                    model.push((next, b, e, ra, m));
-                }
-                2 if !model.is_empty() => {
-                    let idx = rng(model.len());
-                    let k = model[idx].0;
-                    let b = rng(len + 1);
-                    let e = b + rng(len + 1 - b).min(10);
-                    assert!(ovs.move_to(id(k), b..e));
-                    model[idx].1 = b;
-                    model[idx].2 = e;
-                }
-                3 if !model.is_empty() => {
-                    let idx = rng(model.len());
-                    let k = model[idx].0;
-                    let m = bits[rng(bits.len())];
-                    assert!(ovs.set_prop_mask(id(k), m));
-                    model[idx].4 = m;
-                }
-                4 if !model.is_empty() => {
-                    let idx = rng(model.len());
-                    let k = model.remove(idx).0;
-                    assert!(ovs.delete(id(k)).is_some());
-                }
-                _ => {
-                    let a = rng(len + 1);
-                    let b = a + rng(len + 1 - a).min(6);
-                    let _ = ovs.delete_text(a, b);
-                    for entry in &mut model {
-                        let shift = |p: usize| if p > a { a.max(p - (b - a).min(p)) } else { p };
-                        entry.1 = shift(entry.1);
-                        entry.2 = shift(entry.2);
-                    }
-                    len -= b - a;
-                }
-            }
-            let pos = rng(len + 1);
-            for &query in &[1 << 2, 1 << 3, 1 << 40, (1 << 3) | (1 << 40), u64::MAX] {
-                let matching = model.iter().filter(|x| query == u64::MAX || (x.4 & query) != 0);
-                let want_next = matching.clone().flat_map(|x| [x.1, x.2]).filter(|&p| p > pos).min().unwrap_or(len).min(len);
-                let want_prev = matching.clone().flat_map(|x| [x.1, x.2]).filter(|&p| p < pos).max().unwrap_or(0);
-                assert_eq!(ovs.next_change_masked(0, pos, len, query), want_next, "pos={pos} query={query:#x}");
-                assert_eq!(ovs.previous_change_masked(0, pos, 0, query), want_prev, "pos={pos} query={query:#x}");
-            }
+            apply_mask_step(&mut ovs, &mut model, &mut len, &mut next, &mut rng);
+            check_masked_model(&ovs, &model, len, rng(len + 1));
         }
     }
 }
