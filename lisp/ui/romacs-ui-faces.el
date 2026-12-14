@@ -243,8 +243,8 @@ colour of no more than CHROMA (0.035 by default)."
       (and (> (sqrt (+ (* a a) (* b b))) (or chroma 0.035))
            (mod (* (atan b a) (/ 180 float-pi)) 360)))))
 
-(defun romacs-ui-faces--light-p (bg)
-  "Whether BG, #rrggbb, is a light background: Oklch lightness over a half."
+(defun romacs-ui-faces-light-p (bg)
+  "Return non-nil if BG, a #rrggbb color, has Oklab lightness above 0.5."
   (> (car (romacs-color-oklab bg)) 0.5))
 
 (defun romacs-ui-faces--apart-p (hue others &optional degrees)
@@ -276,7 +276,7 @@ background.  A light background takes `romacs-ui-faces--light-states'
 first; on a dark one a derived warning is a little brighter, to stand
 off an amber."
   (pcase-let* ((bg (plist-get colours :bg))
-               (light (romacs-ui-faces--light-p bg))
+               (light (romacs-ui-faces-light-p bg))
                (`(,band . ,hues) (or (and light (alist-get state romacs-ui-faces--light-states))
                                      (alist-get state romacs-ui-faces--states)))
                (theme (plist-get colours (intern (format ":%s" state))))
@@ -369,7 +369,7 @@ another stand apart instead of fusing into one column."
 the gamut starves of chroma at 5.5:1 (`romacs-ui-faces--starved-chroma':
 teal) reads at 4.5:1, lighter, so lightness keeps it from its neighbours."
   (let* ((bg (plist-get colours :bg)) (fg (plist-get colours :fg))
-         (light (romacs-ui-faces--light-p bg)) (i -1))
+         (light (romacs-ui-faces-light-p bg)) (i -1))
     (mapcar (lambda (hue)
               (let ((colour (romacs-ui-hue-colour hue bg fg)))
                 (when (and light (not (romacs-ui-faces--hue colour romacs-ui-faces--starved-chroma)))
@@ -411,7 +411,7 @@ its halved inactive band stays visible on muted dark themes too.")
 (defun romacs-ui-faces--row-active (bg hl-line fg)
   "The band of a focused list's row at point: HL-LINE lifted toward FG
 until it stands at least `romacs-ui-faces--active-lift' off BG."
-  (let* ((light (romacs-ui-faces--light-p bg))
+  (let* ((light (romacs-ui-faces-light-p bg))
          (target (if light (cdr romacs-ui-faces--active-lift) (car romacs-ui-faces--active-lift)))
          (band hl-line))
     (if (>= (romacs-color-contrast band bg) target)
@@ -454,7 +454,7 @@ unfocused marked row and an unmarked cursor row.")
 at calm chroma (`romacs-ui-faces--marked-chroma') until it stands LIFTS
 \=(default `romacs-ui-faces--marked-lift') off BG, as long as FG still
 reads on it at 4.5:1."
-  (let* ((light (romacs-ui-faces--light-p bg))
+  (let* ((light (romacs-ui-faces-light-p bg))
          (lifts (or lifts romacs-ui-faces--marked-lift))
          (target (if light (cdr lifts) (car lifts)))
          (chroma (if light (cdr romacs-ui-faces--marked-chroma) (car romacs-ui-faces--marked-chroma)))

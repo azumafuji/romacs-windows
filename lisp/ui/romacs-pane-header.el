@@ -154,10 +154,6 @@ brighter already."
 
 (defvar romacs-pane-header-style)
 
-(defun romacs-pane-header--light-p (bg)
-  "Whether BG, #rrggbb, is a light background."
-  (> (car (romacs-color-oklab bg)) 0.5))
-
 (defun romacs-pane-header--grounds (colours)
   "The backgrounds header text shows on for COLOURS' :style, a plist:
 :active, the focused pane's (a `pill' header's frame and tab, a `strip'
@@ -205,7 +201,7 @@ inactive bands, low in chroma whatever the mode line's tint, unless
 COLOURS gives either; and
 :rule, a whisper of a hairline (1.6:1, as `romacs-ui-rule')."
   (let* ((bg (plist-get colours :bg)) (fg (plist-get colours :fg))
-         (light (romacs-pane-header--light-p bg))
+         (light (romacs-ui-faces-light-p bg))
          (band (lambda (contrast fallback &optional toward)
                  (or (romacs-color-band bg (or toward fg) contrast) (romacs-color-mix bg fg fallback))))
          (given (plist-get colours :strips)))
@@ -262,7 +258,7 @@ the focused pane's."
            (warning (let ((theirs (plist-get colours :warning)))
                       (if (and theirs (> (romacs-pane-header--chroma theirs) romacs-pane-header--grey)) theirs
                         (romacs-ui-hue-colour 75 bg fg 4.5))))
-           (light (romacs-pane-header--light-p bg))
+           (light (romacs-ui-faces-light-p bg))
            (grounds (romacs-pane-header--grounds colours))
            (active (plist-get grounds :active)) (inactive (plist-get grounds :inactive)) (shared (plist-get grounds :shared))
            ;; The focused pane's text, never dimmed.
