@@ -3,7 +3,7 @@
 //! fonts it draws with. The VM asks synchronously, as it asks the layout
 //! host; no Lisp value crosses. The display opens once the session leaves
 //! the batch chain, so a world, captured before that, never holds it.
-use crate::Vm;
+use crate::{Value, Vm};
 
 mod models;
 mod documents;
@@ -318,13 +318,37 @@ pub(crate) struct Display {
 }
 
 impl Vm {
+    /// The special event between commands follows the same binding as
+    /// one returned to a read by `host_input`. No event outlives the call.
+    fn dispatch_display_event(&mut self, event: Value) -> crate::Result<()> {
+        // REENTRY(call_prepared_source_raw, clean): the event is only the call's argument and no heap value is used after it
+        self.call_prepared_source_raw("(lambda (event) (romacs--run-special-event event))", &[event])?;
+        Ok(())
+    }
+
+    fn event_text(&mut self, text: &str) -> Value {
+        self.make_lisp_string(text.as_bytes().to_vec(), !text.is_ascii())
+    }
+
+    fn optional_float(&mut self, value: Option<f32>) -> Value {
+        value.map_or(Value::NIL, |value| self.allocate_float(f64::from(value)))
+    }
+
+    fn event_modifiers(&mut self, bits: u32) -> Value {
+        let names = romacs_display_protocol::key_edge::modifier_names(bits);
+        names.into_iter().rev().fold(Value::NIL, |tail, name| {
+            let modifier = self.intern(name);
+            self.alloc_cons(modifier, tail)
+        })
+    }
+
     /// Attach (Some) or detach (None) the embedder's window system. It
     /// stays closed, the frame an initial-terminal frame, until
     /// [`Vm::open_display`].
     pub fn set_display_host(&mut self, host: Option<Box<dyn DisplayHost>>) {
         // Another display's font-objects are none of this one's.
         let objects = self.slot(crate::prim::FONT_OBJECTS);
-        self.set_var(objects, crate::Value::NIL);
+        self.set_var(objects, Value::NIL);
         // Nor are the pane headers it painted: their bands and click maps.
         self.pane_headers = crate::display::HeaderParts::default();
         let display = host.map(|host| Display { host: Box::new(crate::host_calls::Counted(host)), open: false, face_fonts: rustc_hash::FxHashMap::default(), font_objects: FontObjects::default(), surfaces: Surfaces::default(), key_edges: false, surface_pointers: false, capture_generation: 0 });
@@ -352,10 +376,10 @@ impl Vm {
         self.ui_ref(|ui| ui.display.as_ref().is_some_and(|display| display.open)).unwrap_or(false)
     }
     /// GNU's frame type: the open display's backend symbol, else t.
-    pub(crate) fn frame_type(&mut self) -> crate::Value {
+    pub(crate) fn frame_type(&mut self) -> Value {
         match self.with_window_system_host(|host| host.window_system().to_owned()) {
             Some(name) => self.intern(&name),
-            None => crate::Value::TRUE,
+            None => Value::TRUE,
         }
     }
 }

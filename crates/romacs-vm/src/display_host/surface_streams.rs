@@ -32,8 +32,6 @@ impl Vm {
             return Ok(());
         }
         let value = self.surface_stream_ended_value(stream, end)?;
-        // REENTRY(call_prepared_source_raw, clean): the event list is only the call's argument; its value is discarded, and nothing heap from before it is used after
-        self.call_prepared_source_raw("(lambda (event) (romacs--run-special-event event))", &[value])?;
-        Ok(())
+        self.dispatch_display_event(value)
     }
 }
