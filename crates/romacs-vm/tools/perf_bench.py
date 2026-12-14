@@ -45,6 +45,8 @@ def summarize(report):
     """
     if not report.get("complete"):
         raise RuntimeError("cannot summarize an incomplete measurement")
+    if not report.get("cases"):
+        raise RuntimeError("no funcall or letbind cases to summarize")
     for row in report["cases"]:
         row["whole_process_2n_ratios"] = {}
         samples = [s for s in report["samples"] if s["case"] == row["case"]
@@ -69,7 +71,7 @@ def summarize(report):
     return report
 
 
-def perf_case(name, n, engine, binary, record):
+def perf_case(name, n, body, engine, binary, record):
     row: dict[str, Any] = dict(case=name, engine=engine, n=n, medians={})
     for factor in (1, 2):
         source = body.replace("N", str(n * factor))
@@ -137,7 +139,7 @@ def main():
                 continue
             n *= args.multiplier
             for engine in ("vm2", "gnu"):
-                row = perf_case(name, n, engine, args.binary, record)
+                row = perf_case(name, n, body, engine, args.binary, record)
                 report["cases"].append(row)
                 save()
                 print(json.dumps(row), flush=True)
