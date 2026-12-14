@@ -28,7 +28,7 @@ impl Home {
             let dir = base.join(format!("romacs-treesit-faces-{}-{nanos}-{attempt}", std::process::id()));
             match std::fs::create_dir(&dir) {
                 Ok(()) => return Home(dir),
-                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
                 Err(error) => panic!("{}: {error}", dir.display()),
             }
         }

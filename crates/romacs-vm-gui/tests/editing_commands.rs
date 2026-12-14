@@ -1,18 +1,14 @@
-use romacs_vm_gui::{command, echo, presentation, startup};
+use romacs_vm_gui::{command, echo, presentation};
 
 use romacs_vm::{CommandEvent, HostEvent, HostFrame, HostInput, Vm};
 use std::collections::VecDeque;
 
-fn printed(vm: &mut Vm, source: &str) -> String {
-    match vm.eval_source(source) {
-        Ok(value) => value.display().unwrap(),
-        Err(error) => format!("VM-ERROR {error}"),
-    }
-}
+#[path = "support/editing.rs"]
+mod editing;
+use editing::printed;
+
 fn setup() -> Vm {
-    let mut vm = Vm::new();
-    vm.set_frame_geometry(1000, 700, 20, 10).unwrap();
-    startup::initialize_files(&mut vm, &[]).unwrap();
+    let mut vm = editing::workspace();
     vm.eval_source("(switch-to-buffer (get-buffer-create \"editing-contract\")) (insert \"first λ\nsecond\n\") (goto-char 5)").unwrap();
     vm
 }

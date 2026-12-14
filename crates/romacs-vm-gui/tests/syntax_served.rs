@@ -63,8 +63,8 @@ fn electric_pair_scans_fold_what_the_first_key_propertized() {
     let _ = std::fs::remove_dir_all(&root);
     assert_eq!(expected.0, Some(0), "GNU: {}", expected.2);
     assert_eq!(actual.0, Some(0), "Romacs: {}", actual.2);
-    let line = |out: &str, head: &str| out.lines().find(|line| line.starts_with(head)).map(str::to_owned)
-        .unwrap_or_else(|| panic!("no {head} line in {out}"));
+    let line = |out: &str, head: &str| out.lines().find(|line| line.starts_with(head))
+        .map_or_else(|| panic!("no {head} line in {out}"), str::to_owned);
     assert_eq!(line(&actual.1, "(value"), line(&expected.1, "(value"), "the first key's result");
     assert_eq!(line(&actual.1, "(again"), line(&expected.1, "(again"), "the second key's result");
     let folded = actual.1.lines().find(|line| line.starts_with("(folded")).expect("a count line");
