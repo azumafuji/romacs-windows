@@ -612,16 +612,10 @@ impl Vm {
             }
         }
         if fallback != Value::NIL { return Ok(fallback); }
-        for entry in self.list_values(self.annotation_variable("char-property-alias-alist"))? {
-            let Ok((key, aliases)) = self.cons_pair(entry) else { continue };
-            if key != prop { continue; }
-            for alias in self.list_values(aliases)? {
-                if let Some(&(_, value)) = properties.iter().find(|(k, _)| *k == alias)
-                    && value != Value::NIL { return Ok(value); }
-            }
-            break;
-        }
-        Ok(Value::NIL)
+        let aliases = self.alias_tail_for_prop(prop)?;
+        Ok(self.visit_alias_list(aliases, |alias| {
+            properties.iter().find(|(k, _)| *k == alias).map(|&(_, v)| v).filter(|&v| v != Value::NIL)
+        })?.unwrap_or(Value::NIL))
     }
     pub(crate) fn overlay_property(&self, v: Value, key: Value) -> Result<Value> {
         Ok(self

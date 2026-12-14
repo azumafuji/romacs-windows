@@ -64,20 +64,21 @@ impl Vm {
         self.overlay_query_mask(property)
     }
 
-    /// Fold symbol alias bits from a single `char-property-alias-alist` entry's
-    /// alias list into MASK without allocating; returns `u64::MAX` on improper
-    /// or circular lists so callers fall back to unmasked queries.
-    fn fold_alias_list_mask(&self, aliases: Value, mut mask: u64) -> u64 {
-        let (mut tail, mut tortoise, mut step, mut power) = (aliases, aliases, 0usize, 1usize);
+    /// First matching entry's alias list in `char-property-alias-alist` (via the
+    /// built-in `Known::CharPropertyAliasAlist` slot), walking zero-allocation
+    /// with Brent cycle detection and stopping at the first match (GNU `assq`).
+    pub(super) fn alias_tail_for_prop(&self, property: Value) -> Result<Value> {
+        let alist = self.textget_variables().0;
+        let (mut tail, mut tortoise, mut step, mut power) = (alist, alist, 0usize, 1usize);
         while tail != Value::NIL {
-            let Ok((alias, next)) = self.cons_pair(tail) else {
-                return u64::MAX;
-            };
-            if let Some(k) = crate::properties::Key::of(alias) {
-                mask |= romacs_store::props::key_bit(crate::store_val::store_key(k));
+            let (entry, next) = self.cons_pair(tail)?;
+            if let Ok((key, aliases)) = self.cons_pair(entry)
+                && key == property
+            {
+                return Ok(aliases);
             }
             if next == tortoise {
-                return u64::MAX;
+                return Err("circular list".into());
             }
             step += 1;
             if step == power {
@@ -87,42 +88,55 @@ impl Vm {
             }
             tail = next;
         }
-        mask
+        Ok(Value::NIL)
+    }
+
+    /// Walk a proper alias list zero-allocation with Brent cycle detection until
+    /// `f` returns `Some(hit)` or the list ends.
+    pub(super) fn visit_alias_list(
+        &self,
+        aliases: Value,
+        mut f: impl FnMut(Value) -> Option<Value>,
+    ) -> Result<Option<Value>> {
+        let (mut tail, mut tortoise, mut step, mut power) = (aliases, aliases, 0usize, 1usize);
+        while tail != Value::NIL {
+            let (alias, next) = self.cons_pair(tail)?;
+            if let Some(hit) = f(alias) {
+                return Ok(Some(hit));
+            }
+            if next == tortoise {
+                return Err("circular list".into());
+            }
+            step += 1;
+            if step == power {
+                tortoise = next;
+                power = power.saturating_mul(2);
+                step = 0;
+            }
+            tail = next;
+        }
+        Ok(None)
     }
 
     /// 64-bit query mask for PROPERTY: its own bit (if symbol), the opaque
     /// `category`/non-symbol bit, and every symbol alias in the first matching
-    /// entry of `char-property-alias-alist` (zero-allocation walk with cycle
-    /// detection, falling back to `u64::MAX` on improper/circular alists).
+    /// entry of `char-property-alias-alist` (falling back to `u64::MAX` on
+    /// improper/circular lists).
     pub(super) fn overlay_query_mask(&self, property: Value) -> u64 {
         let mut mask = opaque_overlay_bit();
         if let Some(k) = crate::properties::Key::of(property) {
             mask |= romacs_store::props::key_bit(crate::store_val::store_key(k));
         }
-        let alist = self.textget_variables().0;
-        if alist == Value::NIL {
-            return mask;
-        }
-        let (mut tail, mut tortoise, mut step, mut power) = (alist, alist, 0usize, 1usize);
-        while tail != Value::NIL {
-            let Ok((entry, next)) = self.cons_pair(tail) else {
-                return u64::MAX;
-            };
-            if let Ok((key, aliases)) = self.cons_pair(entry)
-                && key == property
-            {
-                return self.fold_alias_list_mask(aliases, mask);
+        let Ok(aliases) = self.alias_tail_for_prop(property) else {
+            return u64::MAX;
+        };
+        if self.visit_alias_list(aliases, |alias| {
+            if let Some(k) = crate::properties::Key::of(alias) {
+                mask |= romacs_store::props::key_bit(crate::store_val::store_key(k));
             }
-            if next == tortoise {
-                return u64::MAX;
-            }
-            step += 1;
-            if step == power {
-                tortoise = next;
-                power = power.saturating_mul(2);
-                step = 0;
-            }
-            tail = next;
+            None
+        }).is_err() {
+            return u64::MAX;
         }
         mask
     }
@@ -382,27 +396,39 @@ mod tests {
             vm.eval_source_raw("(equal (let ((char-property-alias-alist big-alist)) (list (next-single-char-property-change 1 'wanted) (previous-single-char-property-change 101 'wanted) (get-char-property 25 'wanted))) '(20 40 found-it))").unwrap(),
             Value::TRUE,
         );
-        // Circular alist falls back to unmasked without hanging.
+        // Circular alist without match signals error without hanging;
+        // matching first entry followed by a circular tail still resolves cleanly.
         vm.eval_source_raw("(progn (setq cyc (list (cons 'x '(y)))) (setcdr cyc cyc))").unwrap();
         let err_sym = vm.eval_source_raw("(let ((char-property-alias-alist cyc)) (condition-case e (next-single-char-property-change 1 'wanted) (error (car e))))").unwrap();
         assert_eq!(err_sym, vm.intern("error"));
+        assert_eq!(
+            vm.eval_source_raw("(equal (let ((char-property-alias-alist (cons (cons 'wanted '(real-alias)) cyc))) (list (next-single-char-property-change 1 'wanted) (previous-single-char-property-change 101 'wanted) (get-char-property 25 'wanted))) '(20 40 found-it))").unwrap(),
+            Value::TRUE,
+        );
         // Zero-overlay buffer skips alias scan completely.
         vm.eval_source_raw("(progn (set-buffer (get-buffer-create \" *empty-ov*\")) (insert \"abc\"))").unwrap();
         assert_eq!(vm.owner_overlay_prop_mask(vm.buffer_cell()), 0);
-        // Uninterning and reinterning "category" keeps overlay-get and mask aligned on built-in Qcategory.
+        // Uninterning/reinterning "category" and "char-property-alias-alist" keeps mask and overlay-get aligned.
         let mut vm2 = Vm::new();
         vm2.eval_source_raw(r#"(progn
             (insert "abcdef")
-            (setq old-cat 'category)
+            (setq old-cat 'category old-alist 'char-property-alias-alist)
+            (set old-alist '((aliased-prop my-alt)))
             (unintern "category" obarray)
-            (setq new-cat (intern "category"))
+            (unintern "char-property-alias-alist" obarray)
+            (setq new-cat (intern "category") new-alist (intern "char-property-alias-alist"))
+            (set new-alist '((aliased-prop wrong-alt)))
             (put 'sym-cat 'invisible t)
-            (setq ov-old (make-overlay 2 4))
+            (setq ov-old (make-overlay 2 4) ov-new (make-overlay 4 6))
             (overlay-put ov-old old-cat 'sym-cat)
-            (setq ov-new (make-overlay 4 6))
-            (overlay-put ov-new new-cat 'sym-cat))"#).unwrap();
+            (overlay-put ov-old 'my-alt 'from-builtin)
+            (overlay-put ov-new new-cat 'sym-cat)
+            (overlay-put ov-new 'wrong-alt 'from-reinterned))"#).unwrap();
         assert_eq!(vm2.eval_source_raw("(overlay-get ov-old 'invisible)").unwrap(), Value::TRUE);
         assert_eq!(vm2.eval_source_raw("(overlay-get ov-new 'invisible)").unwrap(), Value::NIL);
+        assert_eq!(vm2.eval_source_raw("(overlay-get ov-old 'aliased-prop)").unwrap(), vm2.intern("from-builtin"));
+        assert_eq!(vm2.eval_source_raw("(overlay-get ov-new 'aliased-prop)").unwrap(), Value::NIL);
+        assert_eq!(vm2.eval_source_raw("(next-single-char-property-change 1 'aliased-prop)").unwrap().integer_value(), Some(2));
         assert_eq!(vm2.eval_source_raw("(next-single-char-property-change 1 'invisible)").unwrap().integer_value(), Some(2));
         assert_eq!(vm2.eval_source_raw("(next-single-char-property-change 2 'invisible)").unwrap().integer_value(), Some(4));
         assert_eq!(vm2.eval_source_raw("(previous-single-char-property-change 7 'invisible)").unwrap().integer_value(), Some(4));

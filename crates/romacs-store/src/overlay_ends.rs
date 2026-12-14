@@ -699,6 +699,13 @@ pub(crate) mod tests {
         }
     }
 
+    fn model_delete_step(model: &mut [MaskModel], a: usize, b: usize) {
+        let shift = |p: usize| if p > a { a.max(p - (b - a).min(p)) } else { p };
+        for m in model {
+            (m.b, m.e) = (shift(m.b), shift(m.e));
+        }
+    }
+
     fn apply_mask_step(
         ovs: &mut Overlays,
         model: &mut Vec<MaskModel>,
@@ -716,15 +723,13 @@ pub(crate) mod tests {
                 model.push(MaskModel { id: *next, b, e, fa, ra, mask });
             }
             2 if !model.is_empty() => {
-                let i = rng(model.len());
-                let b = rng(*len + 1);
+                let (i, b) = (rng(model.len()), rng(*len + 1));
                 let e = b + rng(*len + 1 - b).min(10);
                 assert!(ovs.move_to(id(model[i].id), b..e));
                 (model[i].b, model[i].e) = (b, e);
             }
             3 if !model.is_empty() => {
-                let i = rng(model.len());
-                let mask = bits[rng(bits.len())];
+                let (i, mask) = (rng(model.len()), bits[rng(bits.len())]);
                 assert!(ovs.set_prop_mask(id(model[i].id), mask));
                 model[i].mask = mask;
             }
@@ -742,10 +747,7 @@ pub(crate) mod tests {
                 let a = rng(*len + 1);
                 let b = a + rng(*len + 1 - a).min(6);
                 let _ = ovs.delete_text(a, b);
-                for m in model.iter_mut() {
-                    let shift = |p: usize| if p > a { a.max(p - (b - a).min(p)) } else { p };
-                    (m.b, m.e) = (shift(m.b), shift(m.e));
-                }
+                model_delete_step(model, a, b);
                 *len -= b - a;
             }
         }
