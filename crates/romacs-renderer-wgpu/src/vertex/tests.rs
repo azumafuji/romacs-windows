@@ -265,163 +265,93 @@ fn format_size(format: wgpu::VertexFormat) -> u64 {
     }
 }
 
+#[track_caller]
+fn contiguous(desc: &wgpu::VertexBufferLayout<'_>) {
+    let mut offset = 0;
+    for attr in desc.attributes {
+        assert_eq!(attr.offset, offset, "location {}", attr.shader_location);
+        offset += format_size(attr.format);
+    }
+    assert_eq!(offset, desc.array_stride);
+}
+
+#[track_caller]
+fn unique_locations(desc: &wgpu::VertexBufferLayout<'_>) {
+    let mut locations = std::collections::HashSet::new();
+    for attr in desc.attributes {
+        assert!(locations.insert(attr.shader_location), "duplicate {attr:?}");
+    }
+}
+
+#[track_caller]
+fn sequential_locations(desc: &wgpu::VertexBufferLayout<'_>) {
+    for (location, attr) in (0u32..).zip(desc.attributes) {
+        assert_eq!(attr.shader_location, location);
+    }
+}
+
 #[test]
 fn rect_vertex_offsets_are_contiguous() {
-    let desc = RectVertex::desc();
-    for i in 1..desc.attributes.len() {
-        let prev = &desc.attributes[i - 1];
-        let curr = &desc.attributes[i];
-        assert_eq!(
-            prev.offset + format_size(prev.format),
-            curr.offset,
-            "Gap between attributes {} and {} in RectVertex",
-            i - 1,
-            i
-        );
-    }
-    // Last attribute end should equal stride
-    let last = desc.attributes.last().unwrap();
-    assert_eq!(last.offset + format_size(last.format), desc.array_stride);
+    contiguous(&RectVertex::desc());
 }
 
 #[test]
 fn texture_vertex_offsets_are_contiguous() {
-    let desc = TextureVertex::desc();
-    for i in 1..desc.attributes.len() {
-        let prev = &desc.attributes[i - 1];
-        let curr = &desc.attributes[i];
-        assert_eq!(
-            prev.offset + format_size(prev.format),
-            curr.offset,
-            "Gap between attributes {} and {} in TextureVertex",
-            i - 1,
-            i
-        );
-    }
-    let last = desc.attributes.last().unwrap();
-    assert_eq!(last.offset + format_size(last.format), desc.array_stride);
+    contiguous(&TextureVertex::desc());
 }
 
 #[test]
 fn glyph_vertex_offsets_are_contiguous() {
-    let desc = GlyphVertex::desc();
-    for i in 1..desc.attributes.len() {
-        let prev = &desc.attributes[i - 1];
-        let curr = &desc.attributes[i];
-        assert_eq!(
-            prev.offset + format_size(prev.format),
-            curr.offset,
-            "Gap between attributes {} and {} in GlyphVertex",
-            i - 1,
-            i
-        );
-    }
-    let last = desc.attributes.last().unwrap();
-    assert_eq!(last.offset + format_size(last.format), desc.array_stride);
+    contiguous(&GlyphVertex::desc());
 }
 
 #[test]
 fn rounded_rect_vertex_offsets_are_contiguous() {
-    let desc = RoundedRectVertex::desc();
-    for i in 1..desc.attributes.len() {
-        let prev = &desc.attributes[i - 1];
-        let curr = &desc.attributes[i];
-        assert_eq!(
-            prev.offset + format_size(prev.format),
-            curr.offset,
-            "Gap between attributes {} and {} in RoundedRectVertex",
-            i - 1,
-            i
-        );
-    }
-    let last = desc.attributes.last().unwrap();
-    assert_eq!(last.offset + format_size(last.format), desc.array_stride);
+    contiguous(&RoundedRectVertex::desc());
 }
 
 // ---- Shader location uniqueness tests ----
 
 #[test]
 fn rect_vertex_shader_locations_unique() {
-    let desc = RectVertex::desc();
-    let locs: Vec<u32> = desc.attributes.iter().map(|a| a.shader_location).collect();
-    for i in 0..locs.len() {
-        for j in (i + 1)..locs.len() {
-            assert_ne!(locs[i], locs[j], "Duplicate shader location in RectVertex");
-        }
-    }
+    unique_locations(&RectVertex::desc());
 }
 
 #[test]
 fn texture_vertex_shader_locations_unique() {
-    let desc = TextureVertex::desc();
-    let locs: Vec<u32> = desc.attributes.iter().map(|a| a.shader_location).collect();
-    for i in 0..locs.len() {
-        for j in (i + 1)..locs.len() {
-            assert_ne!(
-                locs[i], locs[j],
-                "Duplicate shader location in TextureVertex"
-            );
-        }
-    }
+    unique_locations(&TextureVertex::desc());
 }
 
 #[test]
 fn glyph_vertex_shader_locations_unique() {
-    let desc = GlyphVertex::desc();
-    let locs: Vec<u32> = desc.attributes.iter().map(|a| a.shader_location).collect();
-    for i in 0..locs.len() {
-        for j in (i + 1)..locs.len() {
-            assert_ne!(locs[i], locs[j], "Duplicate shader location in GlyphVertex");
-        }
-    }
+    unique_locations(&GlyphVertex::desc());
 }
 
 #[test]
 fn rounded_rect_vertex_shader_locations_unique() {
-    let desc = RoundedRectVertex::desc();
-    let locs: Vec<u32> = desc.attributes.iter().map(|a| a.shader_location).collect();
-    for i in 0..locs.len() {
-        for j in (i + 1)..locs.len() {
-            assert_ne!(
-                locs[i], locs[j],
-                "Duplicate shader location in RoundedRectVertex"
-            );
-        }
-    }
+    unique_locations(&RoundedRectVertex::desc());
 }
 
 // ---- Shader locations start at 0 and are sequential ----
 
 #[test]
 fn rect_vertex_shader_locations_sequential() {
-    let desc = RectVertex::desc();
-    for (i, attr) in desc.attributes.iter().enumerate() {
-        assert_eq!(attr.shader_location, i as u32);
-    }
+    sequential_locations(&RectVertex::desc());
 }
 
 #[test]
 fn texture_vertex_shader_locations_sequential() {
-    let desc = TextureVertex::desc();
-    for (i, attr) in desc.attributes.iter().enumerate() {
-        assert_eq!(attr.shader_location, i as u32);
-    }
+    sequential_locations(&TextureVertex::desc());
 }
 
 #[test]
 fn glyph_vertex_shader_locations_sequential() {
-    let desc = GlyphVertex::desc();
-    for (i, attr) in desc.attributes.iter().enumerate() {
-        assert_eq!(attr.shader_location, i as u32);
-    }
+    sequential_locations(&GlyphVertex::desc());
 }
 
 #[test]
 fn rounded_rect_vertex_shader_locations_sequential() {
-    let desc = RoundedRectVertex::desc();
-    for (i, attr) in desc.attributes.iter().enumerate() {
-        assert_eq!(attr.shader_location, i as u32);
-    }
+    sequential_locations(&RoundedRectVertex::desc());
 }
 
 // ---- First attribute always starts at offset 0 ----
@@ -438,43 +368,65 @@ fn all_descriptors_start_at_offset_zero() {
 
 #[test]
 fn rect_vertex_zeroed_is_valid() {
-    let v: RectVertex = bytemuck::Zeroable::zeroed();
-    assert_eq!(v.position, [0.0, 0.0]);
-    assert_eq!(v.color, [0.0, 0.0, 0.0, 0.0]);
+    assert_eq!(
+        RectVertex::zeroed(),
+        RectVertex {
+            position: [0.0; 2],
+            color: [0.0; 4]
+        }
+    );
 }
 
 #[test]
 fn texture_vertex_zeroed_is_valid() {
-    let v: TextureVertex = bytemuck::Zeroable::zeroed();
-    assert_eq!(v.position, [0.0, 0.0]);
-    assert_eq!(v.tex_coords, [0.0, 0.0]);
+    assert_eq!(
+        TextureVertex::zeroed(),
+        TextureVertex {
+            position: [0.0; 2],
+            tex_coords: [0.0; 2]
+        }
+    );
 }
 
 #[test]
 fn glyph_vertex_zeroed_is_valid() {
-    let v: GlyphVertex = bytemuck::Zeroable::zeroed();
-    assert_eq!(v.position, [0.0, 0.0]);
-    assert_eq!(v.tex_coords, [0.0, 0.0]);
-    assert_eq!(v.color, [0.0, 0.0, 0.0, 0.0]);
+    assert_eq!(
+        GlyphVertex::zeroed(),
+        GlyphVertex {
+            position: [0.0; 2],
+            tex_coords: [0.0; 2],
+            color: [0.0; 4]
+        }
+    );
 }
 
 #[test]
 fn rounded_rect_vertex_zeroed_is_valid() {
-    let v: RoundedRectVertex = bytemuck::Zeroable::zeroed();
-    assert_eq!(v.position, [0.0, 0.0]);
-    assert_eq!(v.color, [0.0, 0.0, 0.0, 0.0]);
-    assert_eq!(v.rect_min, [0.0, 0.0]);
-    assert_eq!(v.rect_max, [0.0, 0.0]);
-    assert_eq!(v.params, [0.0, 0.0]);
-    assert_eq!(v.style_params, [0.0, 0.0, 0.0, 0.0]);
-    assert_eq!(v.color2, [0.0, 0.0, 0.0, 0.0]);
+    assert_eq!(
+        RoundedRectVertex::zeroed(),
+        RoundedRectVertex {
+            position: [0.0; 2],
+            color: [0.0; 4],
+            rect_min: [0.0; 2],
+            rect_max: [0.0; 2],
+            params: [0.0; 2],
+            style_params: [0.0; 4],
+            color2: [0.0; 4]
+        }
+    );
 }
 
 #[test]
 fn uniforms_zeroed_is_valid() {
-    let u: Uniforms = bytemuck::Zeroable::zeroed();
-    assert_eq!(u.screen_size, [0.0, 0.0]);
-    assert_eq!(u.content_alpha, 0.0);
+    assert_eq!(
+        Uniforms::zeroed(),
+        Uniforms {
+            screen_size: [0.0; 2],
+            content_alpha: 0.0,
+            clip_radius: 0.0,
+            clip_rect: [0.0; 4]
+        }
+    );
 }
 
 // ---- Bytemuck cast round-trip: struct <-> byte slice ----
@@ -488,8 +440,7 @@ fn rect_vertex_bytemuck_cast_roundtrip() {
     let bytes: &[u8] = bytemuck::bytes_of(&v);
     assert_eq!(bytes.len(), size_of::<RectVertex>());
     let v2: &RectVertex = bytemuck::from_bytes(bytes);
-    assert_eq!(v2.position, v.position);
-    assert_eq!(v2.color, v.color);
+    assert_eq!(*v2, v);
 }
 
 #[test]
@@ -502,9 +453,7 @@ fn glyph_vertex_bytemuck_cast_roundtrip() {
     let bytes: &[u8] = bytemuck::bytes_of(&v);
     assert_eq!(bytes.len(), size_of::<GlyphVertex>());
     let v2: &GlyphVertex = bytemuck::from_bytes(bytes);
-    assert_eq!(v2.position, v.position);
-    assert_eq!(v2.tex_coords, v.tex_coords);
-    assert_eq!(v2.color, v.color);
+    assert_eq!(*v2, v);
 }
 
 #[test]
@@ -521,33 +470,43 @@ fn rounded_rect_vertex_bytemuck_cast_roundtrip() {
     let bytes: &[u8] = bytemuck::bytes_of(&v);
     assert_eq!(bytes.len(), size_of::<RoundedRectVertex>());
     let v2: &RoundedRectVertex = bytemuck::from_bytes(bytes);
-    assert_eq!(v2.position, v.position);
-    assert_eq!(v2.color, v.color);
-    assert_eq!(v2.rect_min, v.rect_min);
-    assert_eq!(v2.rect_max, v.rect_max);
-    assert_eq!(v2.params, v.params);
-    assert_eq!(v2.style_params, v.style_params);
-    assert_eq!(v2.color2, v.color2);
+    assert_eq!(*v2, v);
 }
 
 // ---- Instanced quads ----
 
 #[test]
 fn coverage_glyph_instance_is_one_compact_record_per_glyph() {
-    assert_eq!(size_of::<CoverageGlyphInstance>(), 64, "a quarter of six 48-byte vertices");
+    assert_eq!(
+        size_of::<CoverageGlyphInstance>(),
+        64,
+        "a quarter of six 48-byte vertices"
+    );
     let desc = CoverageGlyphInstance::desc();
     assert_eq!(desc.array_stride, 64);
     assert_eq!(desc.step_mode, wgpu::VertexStepMode::Instance);
-    let offsets: Vec<_> = desc.attributes.iter().map(|a| (a.shader_location, a.offset)).collect();
+    let offsets: Vec<_> = desc
+        .attributes
+        .iter()
+        .map(|a| (a.shader_location, a.offset))
+        .collect();
     assert_eq!(offsets, [(0, 0), (1, 16), (2, 32), (3, 48)]);
 }
 
 #[test]
 fn rect_instance_is_one_compact_record_per_rect() {
-    assert_eq!(size_of::<RectInstance>(), 32, "two 16-byte attributes, not six 24-byte vertices");
+    assert_eq!(
+        size_of::<RectInstance>(),
+        32,
+        "two 16-byte attributes, not six 24-byte vertices"
+    );
     let desc = RectInstance::desc();
     assert_eq!(desc.step_mode, wgpu::VertexStepMode::Instance);
-    let offsets: Vec<_> = desc.attributes.iter().map(|a| (a.shader_location, a.offset)).collect();
+    let offsets: Vec<_> = desc
+        .attributes
+        .iter()
+        .map(|a| (a.shader_location, a.offset))
+        .collect();
     assert_eq!(offsets, [(0, 0), (1, 16)]);
 }
 
@@ -559,5 +518,15 @@ fn a_solid_rect_is_six_list_vertices_or_one_instance_with_the_same_corners() {
     RectInstance::push_solid(&mut instances, bounds, color);
     assert_eq!(instances, [RectInstance { bounds, color }]);
     let positions: Vec<_> = vertices.iter().map(|v| v.position).collect();
-    assert_eq!(positions, [[1.0, 2.0], [5.0, 2.0], [1.0, 9.0], [5.0, 2.0], [5.0, 9.0], [1.0, 9.0]]);
+    assert_eq!(
+        positions,
+        [
+            [1.0, 2.0],
+            [5.0, 2.0],
+            [1.0, 9.0],
+            [5.0, 2.0],
+            [5.0, 9.0],
+            [1.0, 9.0]
+        ]
+    );
 }

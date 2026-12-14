@@ -2,32 +2,23 @@
 
 use bytemuck::{Pod, Zeroable};
 
+/// wgpu indexes draws with u32, including draws from an indexed mesh.
+pub(crate) fn draw_count<T>(items: &[T]) -> u32 {
+    u32::try_from(items.len()).unwrap_or(u32::MAX)
+}
+
 /// Vertex for solid color rectangles.
 #[repr(C)]
-#[derive(Copy, Clone, Debug, Pod, Zeroable)]
+#[derive(Copy, Clone, Debug, PartialEq, Pod, Zeroable)]
 pub(crate) struct RectVertex {
     pub position: [f32; 2],
     pub color: [f32; 4],
 }
 
 impl RectVertex {
+    const ATTRIBUTES: [wgpu::VertexAttribute; 2] = wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x4];
     pub fn desc() -> wgpu::VertexBufferLayout<'static> {
-        wgpu::VertexBufferLayout {
-            array_stride: std::mem::size_of::<RectVertex>() as wgpu::BufferAddress,
-            step_mode: wgpu::VertexStepMode::Vertex,
-            attributes: &[
-                wgpu::VertexAttribute {
-                    offset: 0,
-                    shader_location: 0,
-                    format: wgpu::VertexFormat::Float32x2,
-                },
-                wgpu::VertexAttribute {
-                    offset: std::mem::size_of::<[f32; 2]>() as wgpu::BufferAddress,
-                    shader_location: 1,
-                    format: wgpu::VertexFormat::Float32x4,
-                },
-            ],
-        }
+        layout::<Self>(wgpu::VertexStepMode::Vertex, &Self::ATTRIBUTES)
     }
 }
 
@@ -45,7 +36,7 @@ impl RectInstance {
     const ATTRIBUTES: [wgpu::VertexAttribute; 2] = wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4];
 
     pub fn desc() -> wgpu::VertexBufferLayout<'static> {
-        instance_layout::<Self>(&Self::ATTRIBUTES)
+        layout::<Self>(wgpu::VertexStepMode::Instance, &Self::ATTRIBUTES)
     }
 }
 
@@ -71,37 +62,23 @@ impl SolidRect for RectInstance {
 
 /// Vertex for textured quads (images, video, webkit).
 #[repr(C)]
-#[derive(Copy, Clone, Debug, Pod, Zeroable)]
+#[derive(Copy, Clone, Debug, PartialEq, Pod, Zeroable)]
 pub(crate) struct TextureVertex {
     pub position: [f32; 2],
     pub tex_coords: [f32; 2],
 }
 
+#[cfg(test)]
 impl TextureVertex {
-    #[cfg(test)]
+    const ATTRIBUTES: [wgpu::VertexAttribute; 2] = wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2];
     pub fn desc() -> wgpu::VertexBufferLayout<'static> {
-        wgpu::VertexBufferLayout {
-            array_stride: std::mem::size_of::<TextureVertex>() as wgpu::BufferAddress,
-            step_mode: wgpu::VertexStepMode::Vertex,
-            attributes: &[
-                wgpu::VertexAttribute {
-                    offset: 0,
-                    shader_location: 0,
-                    format: wgpu::VertexFormat::Float32x2,
-                },
-                wgpu::VertexAttribute {
-                    offset: std::mem::size_of::<[f32; 2]>() as wgpu::BufferAddress,
-                    shader_location: 1,
-                    format: wgpu::VertexFormat::Float32x2,
-                },
-            ],
-        }
+        layout::<Self>(wgpu::VertexStepMode::Vertex, &Self::ATTRIBUTES)
     }
 }
 
 /// Vertex for glyph rendering (textured with color).
 #[repr(C)]
-#[derive(Copy, Clone, Debug, Pod, Zeroable)]
+#[derive(Copy, Clone, Debug, PartialEq, Pod, Zeroable)]
 pub(crate) struct GlyphVertex {
     pub position: [f32; 2],
     pub tex_coords: [f32; 2],
@@ -109,30 +86,29 @@ pub(crate) struct GlyphVertex {
 }
 
 impl GlyphVertex {
+    /// A tinted textured quad, two triangles in the image pipeline's winding.
+    pub(crate) fn quad([x0, y0, x1, y1]: [f32; 4], [u0, v0, u1, v1]: [f32; 4], color: [f32; 4]) -> [Self; 6] {
+        let vertex = |position, tex_coords| Self {
+            position,
+            tex_coords,
+            color,
+        };
+        let top_left = vertex([x0, y0], [u0, v0]);
+        let bottom_right = vertex([x1, y1], [u1, v1]);
+        [
+            top_left,
+            vertex([x1, y0], [u1, v0]),
+            bottom_right,
+            top_left,
+            bottom_right,
+            vertex([x0, y1], [u0, v1]),
+        ]
+    }
+
+    const ATTRIBUTES: [wgpu::VertexAttribute; 3] =
+        wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2, 2 => Float32x4];
     pub fn desc() -> wgpu::VertexBufferLayout<'static> {
-        wgpu::VertexBufferLayout {
-            array_stride: std::mem::size_of::<GlyphVertex>() as wgpu::BufferAddress,
-            step_mode: wgpu::VertexStepMode::Vertex,
-            attributes: &[
-                wgpu::VertexAttribute {
-                    offset: 0,
-                    shader_location: 0,
-                    format: wgpu::VertexFormat::Float32x2,
-                },
-                wgpu::VertexAttribute {
-                    offset: std::mem::size_of::<[f32; 2]>() as wgpu::BufferAddress,
-                    shader_location: 1,
-                    format: wgpu::VertexFormat::Float32x2,
-                },
-                wgpu::VertexAttribute {
-                    // position (2) + tex_coords (2) = 4 floats offset
-                    offset: (std::mem::size_of::<[f32; 2]>() + std::mem::size_of::<[f32; 2]>())
-                        as wgpu::BufferAddress,
-                    shader_location: 2,
-                    format: wgpu::VertexFormat::Float32x4,
-                },
-            ],
-        }
+        layout::<Self>(wgpu::VertexStepMode::Vertex, &Self::ATTRIBUTES)
     }
 }
 
@@ -157,15 +133,18 @@ impl CoverageGlyphInstance {
         wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Float32x4, 3 => Float32x4];
 
     pub fn desc() -> wgpu::VertexBufferLayout<'static> {
-        instance_layout::<Self>(&Self::ATTRIBUTES)
+        layout::<Self>(wgpu::VertexStepMode::Instance, &Self::ATTRIBUTES)
     }
 }
 
-/// A buffer of one T per instance, read through ATTRIBUTES.
-fn instance_layout<T>(attributes: &'static [wgpu::VertexAttribute]) -> wgpu::VertexBufferLayout<'static> {
+/// A stream of tightly packed vertex or instance records.
+fn layout<T>(
+    step_mode: wgpu::VertexStepMode,
+    attributes: &'static [wgpu::VertexAttribute],
+) -> wgpu::VertexBufferLayout<'static> {
     wgpu::VertexBufferLayout {
         array_stride: std::mem::size_of::<T>() as wgpu::BufferAddress,
-        step_mode: wgpu::VertexStepMode::Instance,
+        step_mode,
         attributes,
     }
 }
@@ -178,7 +157,7 @@ pub(crate) const QUAD_VERTICES: std::ops::Range<u32> = 0..4;
 /// Each vertex carries the full rect geometry so the fragment shader can
 /// compute the signed distance field per-pixel for anti-aliased rounded corners.
 #[repr(C)]
-#[derive(Copy, Clone, Debug, Pod, Zeroable)]
+#[derive(Copy, Clone, Debug, PartialEq, Pod, Zeroable)]
 pub(crate) struct RoundedRectVertex {
     /// Quad corner position (screen pixels, slightly oversized for AA fringe)
     pub position: [f32; 2],
@@ -197,69 +176,9 @@ pub(crate) struct RoundedRectVertex {
 }
 
 impl RoundedRectVertex {
+    const ATTRIBUTES: [wgpu::VertexAttribute; 7] = wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x4, 2 => Float32x2, 3 => Float32x2, 4 => Float32x2, 5 => Float32x4, 6 => Float32x4];
     pub fn desc() -> wgpu::VertexBufferLayout<'static> {
-        use std::mem::size_of;
-        wgpu::VertexBufferLayout {
-            array_stride: size_of::<RoundedRectVertex>() as wgpu::BufferAddress,
-            step_mode: wgpu::VertexStepMode::Vertex,
-            attributes: &[
-                // @location(0) position
-                wgpu::VertexAttribute {
-                    offset: 0,
-                    shader_location: 0,
-                    format: wgpu::VertexFormat::Float32x2,
-                },
-                // @location(1) color
-                wgpu::VertexAttribute {
-                    offset: size_of::<[f32; 2]>() as wgpu::BufferAddress,
-                    shader_location: 1,
-                    format: wgpu::VertexFormat::Float32x4,
-                },
-                // @location(2) rect_min
-                wgpu::VertexAttribute {
-                    offset: (size_of::<[f32; 2]>() + size_of::<[f32; 4]>()) as wgpu::BufferAddress,
-                    shader_location: 2,
-                    format: wgpu::VertexFormat::Float32x2,
-                },
-                // @location(3) rect_max
-                wgpu::VertexAttribute {
-                    offset: (size_of::<[f32; 2]>() + size_of::<[f32; 4]>() + size_of::<[f32; 2]>())
-                        as wgpu::BufferAddress,
-                    shader_location: 3,
-                    format: wgpu::VertexFormat::Float32x2,
-                },
-                // @location(4) params [border_width, corner_radius]
-                wgpu::VertexAttribute {
-                    offset: (size_of::<[f32; 2]>()
-                        + size_of::<[f32; 4]>()
-                        + size_of::<[f32; 2]>()
-                        + size_of::<[f32; 2]>()) as wgpu::BufferAddress,
-                    shader_location: 4,
-                    format: wgpu::VertexFormat::Float32x2,
-                },
-                // @location(5) style_params [style_id, speed, reserved, reserved]
-                wgpu::VertexAttribute {
-                    offset: (size_of::<[f32; 2]>()
-                        + size_of::<[f32; 4]>()
-                        + size_of::<[f32; 2]>()
-                        + size_of::<[f32; 2]>()
-                        + size_of::<[f32; 2]>()) as wgpu::BufferAddress,
-                    shader_location: 5,
-                    format: wgpu::VertexFormat::Float32x4,
-                },
-                // @location(6) color2 [r, g, b, a]
-                wgpu::VertexAttribute {
-                    offset: (size_of::<[f32; 2]>()
-                        + size_of::<[f32; 4]>()
-                        + size_of::<[f32; 2]>()
-                        + size_of::<[f32; 2]>()
-                        + size_of::<[f32; 2]>()
-                        + size_of::<[f32; 4]>()) as wgpu::BufferAddress,
-                    shader_location: 6,
-                    format: wgpu::VertexFormat::Float32x4,
-                },
-            ],
-        }
+        layout::<Self>(wgpu::VertexStepMode::Vertex, &Self::ATTRIBUTES)
     }
 }
 
@@ -290,7 +209,12 @@ impl Uniforms {
     /// alpha it produces scaled by `content_alpha`, uncut.
     #[must_use]
     pub const fn new(screen_size: [f32; 2], content_alpha: f32) -> Self {
-        Self { screen_size, content_alpha, clip_radius: -1.0, clip_rect: [0.0; 4] }
+        Self {
+            screen_size,
+            content_alpha,
+            clip_radius: -1.0,
+            clip_rect: [0.0; 4],
+        }
     }
 
     /// The same draw cut to RECT, (left, top, right, bottom) in device
@@ -298,7 +222,11 @@ impl Uniforms {
     /// positive).
     #[must_use]
     pub const fn clipped(self, rect: [f32; 4], radius: f32) -> Self {
-        Self { clip_rect: rect, clip_radius: radius.max(0.0), ..self }
+        Self {
+            clip_rect: rect,
+            clip_radius: radius.max(0.0),
+            ..self
+        }
     }
 }
 
