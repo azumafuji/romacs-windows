@@ -41,6 +41,7 @@ use crate::data::Object;
 use std::sync::Arc;
 
 mod code;
+mod codec;
 mod computation;
 mod pressure;
 mod seed;
@@ -95,7 +96,7 @@ impl Backing {
     pub(crate) fn len(&self) -> usize {
         match self {
             Backing::Inline(bytes) => bytes.len(),
-            Backing::Sealed(file) => crate::host::file_metadata(file).map(|m| m.len() as usize).unwrap_or(0),
+            Backing::Sealed(file) => crate::host::file_metadata(file).ok().and_then(|m| usize::try_from(m.len()).ok()).unwrap_or(0),
         }
     }
     /// BYTES as a backing: a sealed memfd from a page up, else inline.
@@ -265,32 +266,7 @@ fn frozen_value(region: usize, index: usize, tag: u64) -> Value {
 
 // The encoding.
 
-struct Writer(Vec<u8>);
-impl Writer {
-    fn u8(&mut self, n: u8) { self.0.push(n); }
-    fn u32(&mut self, n: u32) { self.0.extend_from_slice(&n.to_le_bytes()); }
-    fn u64(&mut self, n: u64) { self.0.extend_from_slice(&n.to_le_bytes()); }
-    fn bytes(&mut self, b: &[u8]) { self.u64(b.len() as u64); self.0.extend_from_slice(b); }
-}
-
-struct Reader<'a> { bytes: &'a [u8], at: usize }
-impl<'a> Reader<'a> {
-    fn take(&mut self, n: usize) -> Result<&'a [u8]> {
-        let end = self.at.checked_add(n).filter(|&end| end <= self.bytes.len()).ok_or("truncated frozen region")?;
-        let out = &self.bytes[self.at..end];
-        self.at = end;
-        Ok(out)
-    }
-    fn u8(&mut self) -> Result<u8> { Ok(self.take(1)?[0]) }
-    fn u32(&mut self) -> Result<u32> { Ok(u32::from_le_bytes(self.take(4)?.try_into().unwrap())) }
-    fn u64(&mut self) -> Result<u64> { Ok(u64::from_le_bytes(self.take(8)?.try_into().unwrap())) }
-    fn count(&mut self) -> Result<usize> {
-        let n = self.u64()?;
-        usize::try_from(n).ok().filter(|&n| n <= self.bytes.len()).ok_or_else(|| "frozen region count out of range".into())
-    }
-    fn bytes(&mut self) -> Result<&'a [u8]> { let n = self.count()?; self.take(n) }
-    fn done(&self) -> bool { self.at == self.bytes.len() }
-}
+use codec::{Reader, Writer};
 
 /// The edges a region's words encode: immediates as their bits, conses and
 /// objects region-relative, symbols by descriptor; in a code graph
@@ -553,7 +529,7 @@ impl<'a> Walk<'a> {
     }
 
     /// The bytes of the discovered graph with ROOT.
-    fn encode(&self, root: Value) -> Vec<u8> {
+    fn encode(&self, root: Value) -> std::result::Result<Vec<u8>, Refusal> {
         let mut w = Writer(Vec::new());
         w.0.extend_from_slice(MAGIC);
         w.u64(self.cons_nodes.len() as u64);
@@ -565,7 +541,7 @@ impl<'a> Walk<'a> {
         w.u64(0);
         debug_assert_eq!(w.0.len(), HEADER);
         for &node in &self.cons_nodes {
-            let (car, cdr) = self.vm.cons_pair(self.nodes[node].value).expect("discovered cons");
+            let (car, cdr) = self.vm.cons_pair(self.nodes[node].value).map_err(|_| self.refusal(node))?;
             w.u64(self.edge(car).word());
             w.u64(self.edge(cdr).word());
         }
@@ -577,7 +553,8 @@ impl<'a> Walk<'a> {
         let mut entries = Vec::with_capacity(self.object_nodes.len() + self.symbols.len());
         for &node in &self.object_nodes {
             let start = w.0.len();
-            self.encode_object(&mut w, self.vm.object_if(self.nodes[node].value).expect("discovered object"));
+            let object = self.vm.object_if(self.nodes[node].value).ok_or_else(|| self.refusal(node))?;
+            self.encode_object(&mut w, object).map_err(|_| self.refusal(node))?;
             entries.push((start - blob, w.0.len() - start, 0u64));
         }
         for (name, interned) in &self.symbols {
@@ -592,32 +569,36 @@ impl<'a> Walk<'a> {
             w.0[at..at + 8].copy_from_slice(&(offset as u64).to_le_bytes());
             w.0[at + 8..at + 16].copy_from_slice(&((len as u64) | (flag << 63)).to_le_bytes());
         }
-        w.0
+        Ok(w.0)
     }
 
-    fn encode_object(&self, w: &mut Writer, object: &Object) {
-        match object {
-            Object::String(s) | Object::RawString(s) => {
-                w.u8(KIND_STRING);
-                w.u8(u8::from(s.is_multibyte()) | STRING_OBJECT);
-                w.bytes(s.bytes());
-                let runs: Vec<_> = s.properties.runs().iter(0..s.bytes().len()).collect();
-                w.u32(runs.len() as u32);
-                for (range, set) in runs {
-                    w.u64(range.start as u64);
-                    w.u64(range.end as u64);
-                    w.u32(set.props().len() as u32);
-                    for p in set.props() {
-                        w.bytes(self.vm.property_key_name(crate::store_val::key_from_store(p.key)).expect("the walk refused other keys").as_bytes());
-                        w.u64(self.edge(self.vm.store_pool.resolve(&p.value)).word());
-                    }
-                }
+    fn encode_string(&self, w: &mut Writer, s: &data::LispString) -> Result<()> {
+        w.u8(KIND_STRING);
+        w.u8(u8::from(s.is_multibyte()) | STRING_OBJECT);
+        w.bytes(s.bytes());
+        let runs: Vec<_> = s.properties.runs().iter(0..s.bytes().len()).collect();
+        w.short_count(runs.len())?;
+        for (range, set) in runs {
+            w.u64(range.start as u64);
+            w.u64(range.end as u64);
+            w.short_count(set.props().len())?;
+            for p in set.props() {
+                let name = self.vm.property_key_name(crate::store_val::key_from_store(p.key)).ok_or("invalid frozen property key")?;
+                w.bytes(name.as_bytes());
+                w.u64(self.edge(self.vm.store_pool.resolve(&p.value)).word());
             }
+        }
+        Ok(())
+    }
+
+    fn encode_object(&self, w: &mut Writer, object: &Object) -> Result<()> {
+        match object {
+            Object::String(s) | Object::RawString(s) => self.encode_string(w, s)?,
             Object::Bytes(bytes) => {
                 w.u8(KIND_STRING);
                 w.u8(0);
                 w.bytes(bytes);
-                w.u32(0);
+                w.short_count(0)?;
             }
             Object::Vector(items) | Object::Record(items) => {
                 w.u8(if matches!(object, Object::Vector(_)) { KIND_VECTOR } else { KIND_RECORD });
@@ -641,9 +622,9 @@ impl<'a> Walk<'a> {
                 w.u64(self.edge(t.purpose()).word());
                 w.u64(self.edge(t.default()).word());
                 w.u64(self.edge(t.parent()).word());
-                w.u32(t.extras().len() as u32);
+                w.short_count(t.extras().len())?;
                 for &v in t.extras() { w.u64(self.edge(v).word()); }
-                let runs = char_table_runs(t, usize::MAX).expect("discovered char-table");
+                let runs = char_table_runs(t, usize::MAX)?;
                 w.u64(runs.len() as u64);
                 for (from, to, v) in runs {
                     w.u64(from as u64);
@@ -653,6 +634,7 @@ impl<'a> Walk<'a> {
             }
             _ => unreachable!("only freezable objects are discovered"),
         }
+        Ok(())
     }
 }
 
@@ -710,7 +692,7 @@ enum DecodedObject {
 
 fn decode(bytes: &[u8]) -> Result<Decoded> {
     if bytes.len() < HEADER || &bytes[..8] != MAGIC { return Err("not a frozen region".into()); }
-    let mut r = Reader { bytes, at: 8 };
+    let mut r = Reader::new(bytes, 8)?;
     let (conses, objects, symbols, blob_len) = (r.count()?, r.count()?, r.count()?, r.count()?);
     let root_word = r.u64()?;
     let _reserved = r.u64()?;
@@ -726,9 +708,9 @@ fn decode(bytes: &[u8]) -> Result<Decoded> {
 /// (offset, length, flag) into the blob of `blob_len` bytes that ends the
 /// encoding. The pairs, and each entry as its absolute range and flag.
 fn sections(r: &mut Reader, counts: &Counts, entries: usize, blob_len: usize) -> Result<Sections> {
-    let blob_start = r.at.checked_add(counts.conses.checked_mul(16).ok_or("frozen region count out of range")?)
+    let blob_start = r.position().checked_add(counts.conses.checked_mul(16).ok_or("frozen region count out of range")?)
         .and_then(|at| at.checked_add(entries.checked_mul(16)?)).ok_or("frozen region count out of range")?;
-    if blob_start.checked_add(blob_len) != Some(r.bytes.len()) { return Err("invalid frozen region lengths".into()); }
+    if blob_start.checked_add(blob_len) != Some(r.encoded_len) { return Err("invalid frozen region lengths".into()); }
     let mut pairs = Vec::with_capacity(counts.conses);
     for _ in 0..counts.conses { pairs.push((Edge::parse(r.u64()?, counts)?, Edge::parse(r.u64()?, counts)?)); }
     let mut table = Vec::with_capacity(entries);
@@ -752,7 +734,7 @@ fn symbol_entry(bytes: &[u8], interned: bool) -> Result<(String, bool)> {
 
 /// The object BYTES encode, its edges within COUNTS.
 fn decode_object(bytes: &[u8], counts: &Counts) -> Result<DecodedObject> {
-    let mut r = Reader { bytes, at: 0 };
+    let mut r = Reader::new(bytes, 0)?;
     let edge = |word: u64| Edge::parse(word, counts);
     let object = match r.u8()? {
         KIND_STRING => decode_string(&mut r, &edge)?,
@@ -809,7 +791,7 @@ fn decode_char_table(r: &mut Reader, edge: &impl Fn(u64) -> Result<Edge>) -> Res
     let mut runs = Vec::with_capacity(n);
     let mut next = 0;
     for _ in 0..n {
-        let (from, to) = (r.u64()? as usize, r.u64()? as usize);
+        let (from, to) = (r.index()?, r.index()?);
         if from != next || to < from || to >= char_table::CharTable::LEN { return Err("frozen char-table runs are not a partition".into()); }
         runs.push((from, to, edge(r.u64()?)?));
         next = to + 1;
@@ -958,7 +940,7 @@ impl Vm {
     pub(crate) fn encode_frozen(&self, root: Value) -> std::result::Result<Vec<u8>, Refusal> {
         let mut walk = Walk::new(self);
         walk.discover(root)?;
-        Ok(walk.encode(root))
+        walk.encode(root)
     }
 
     /// Freeze ROOT: the same value when it is a region's root already, else
@@ -990,13 +972,19 @@ impl Vm {
     fn place_private(&mut self, decoded: &Decoded, value: &dyn Fn(Edge) -> Value) -> Result<()> {
         let base = self.objects.len();
         let (conses, objects) = self.place(decoded, value)?;
-        let tables: Vec<usize> = objects.iter().enumerate().filter(|(_, o)| matches!(o, Object::HashTable(_))).map(|(i, _)| i).collect();
-        let profiled: usize = objects.iter().map(crate::data::profiled_bytes).sum();
-        self.allocation.allocated += (conses.len() * size_of::<(Value, Value)>() + profiled) as u64;
+        let mut tables = Vec::new();
+        let mut profiled = conses.len() * size_of::<(Value, Value)>();
+        let mut payload = 0;
+        for (i, object) in objects.iter().enumerate() {
+            if matches!(object, Object::HashTable(_)) { tables.push(i); }
+            profiled += data::profiled_bytes(object);
+            payload += data::payload_bytes(object);
+            self.allocation.consed.count(object);
+        }
+        self.allocation.allocated += profiled as u64;
         self.allocation.consed.conses += conses.len() as u64;
-        objects.iter().for_each(|object| self.allocation.consed.count(object));
         self.conses.extend(conses);
-        self.charge_payload(objects.iter().map(crate::data::payload_bytes).sum());
+        self.charge_payload(payload);
         self.objects.extend(objects);
         for i in tables {
             let DecodedObject::HashTable { test, entries } = &decoded.objects[i] else { unreachable!() };
@@ -1082,9 +1070,7 @@ impl Vm {
         for object in &decoded.objects {
             objects.push(match object {
                 DecodedObject::String { multibyte, object, bytes, runs } => {
-                    if !object {
-                        Object::Bytes(bytes.clone())
-                    } else {
+                    if *object {
                         let mut string = data::LispString::from_bytes(bytes.clone(), *multibyte);
                         let str_len = string.bytes().len();
                         for (from, to, values) in runs {
@@ -1094,6 +1080,8 @@ impl Vm {
                             }
                         }
                         if string.is_utf8() { Object::String(Box::new(string)) } else { Object::RawString(Box::new(string)) }
+                    } else {
+                        Object::Bytes(bytes.clone())
                     }
                 }
                 DecodedObject::Vector(items) => Object::Vector(items.iter().map(|&e| value(e)).collect()),
