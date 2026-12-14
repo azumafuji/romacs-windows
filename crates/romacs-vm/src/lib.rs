@@ -32,9 +32,10 @@ use legacy_prim::registry::{Primitive, PRIMITIVES, PRIMITIVES_FILE};
 mod vm_display;
 mod vm_init;
 pub use repr::{Form, GeneratedName, Result};
+pub(crate) use repr::Value;
 pub(crate) use repr::{
     CALL_OBSERVING, CALL_PROFILER, Imm, Let, Localness, NameMap, NameSet,
-    NameState, SpecialKind, Value, VariableRedirect,
+    NameState, SpecialKind, VariableRedirect,
 };
 #[cfg(test)]
 pub(crate) use repr::TestStats;
