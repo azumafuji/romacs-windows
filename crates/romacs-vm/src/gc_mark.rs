@@ -277,12 +277,9 @@ pub(super) struct MarkView<'a> {
     /// A minor's: the slots written since the last collection, which it
     /// reads in place of every slot.
     written_slots: Option<Vec<Range<usize>>>,
-    slots: &'a [Slot],
-    /// By slot, its symbol's name (`Slots::names`).
-    names: &'a [Value],
+    slots: &'a crate::slots::Slots,
     variable_redirects: &'a [Option<VariableRedirect>],
     functions: &'a [Arc<Function>],
-    generated_symbols: &'a HashMap<GeneratedName, usize>,
     cell_pairs: &'a crate::cell_pairs::CellPairs,
     programs: Vec<&'a threaded::Program>,
     /// The running engine's register stack, then the suspended ones'.
@@ -297,8 +294,8 @@ impl Vm {
     pub(super) fn mark_view<'a>(&'a self, in_obarray: &'a [bool], code_marks: &'a [AtomicBool], written_slots: Option<Vec<Range<usize>>>) -> MarkView<'a> {
         MarkView {
             written_slots,
-            slots: &self.slots, names: self.slots.names(), variable_redirects: &self.variable_redirects, functions: &self.functions,
-            generated_symbols: &self.generated_symbols, cell_pairs: &self.cell_pairs,
+            slots: &self.slots, variable_redirects: &self.variable_redirects, functions: &self.functions,
+            cell_pairs: &self.cell_pairs,
             programs: self.programs().collect(),
             stacks: self.register_roots(),
             in_obarray, code_marks,
@@ -635,12 +632,11 @@ impl Marking {
                         w.stack.push(Value::reference(target + 1, 7));
                     }
                     w.stack.extend([s.function, s.macro_cell].into_iter().filter(keep));
-                    // GNU alloc.c:6673 marks `u.s.plist` with the symbol. VM2
-                    // symbols are never reclaimed (DIVERGENCES VM2-BOOT4), so a
-                    // plist is a root for every slot, interned or not.
+                    // As in GNU alloc.c:6673, mark the plist with the symbol.
+                    // Reclaimable slots were excluded by `in_obarray` above.
                     if keep(&s.plist) { w.stack.push(s.plist); }
                     if keep(&s.raw_value()) { w.stack.push(s.raw_value()); }
-                    if keep(&view.names[slot]) { w.stack.push(view.names[slot]); }
+                    if keep(&view.slots.names()[slot]) { w.stack.push(view.slots.names()[slot]); }
                 }
                 units
             }
@@ -949,7 +945,7 @@ impl Marking {
     /// work it took.
     fn trace_code(&self, view: &MarkView<'_>, id: usize, w: &mut Worker) -> usize {
         let function = &view.functions[id];
-        function_edges(function, view.in_obarray, view.generated_symbols, &mut w.stack, &mut w.code);
+        function_edges(function, view.in_obarray, view.slots, &mut w.stack, &mut w.code);
         for program in &view.programs {
             program.trace_function(id, &mut w.stack, &mut w.code);
         }
@@ -963,7 +959,7 @@ impl Marking {
 /// their own: IN_OBARRAY), onto STACK, and the functions its closure sites
 /// and pending body name onto CODE: a table function's (`trace_code`, which
 /// adds its lowered code).
-pub(crate) fn function_edges(function: &crate::Function, in_obarray: &[bool], generated_symbols: &HashMap<GeneratedName, usize>, stack: &mut Vec<Value>, code: &mut Vec<usize>) {
+pub(crate) fn function_edges(function: &crate::Function, in_obarray: &[bool], slots: &crate::slots::Slots, stack: &mut Vec<Value>, code: &mut Vec<usize>) {
     let keep = |v: &Value| traced(*v, in_obarray);
     let source = function.lazy.iter().chain(&function.source);
     stack.extend(source.clone().map(|lazy| lazy.body));
@@ -971,7 +967,7 @@ pub(crate) fn function_edges(function: &crate::Function, in_obarray: &[bool], ge
     let capture_names = function.environment.iter()
         .flat_map(|layout| &layout.slots).filter_map(|slot| slot.name.as_ref());
     for name in capture_names.chain(source.clone().flat_map(|lazy| &lazy.names)) {
-        if let Name::Generated(id) = name && let Some(&slot) = generated_symbols.get(id) {
+        if let Name::Generated(id) = name && let Some(slot) = slots.generated_slot(*id) {
             stack.push(Value::reference(slot + 1, 7));
         }
     }
@@ -986,7 +982,7 @@ pub(crate) fn function_edges(function: &crate::Function, in_obarray: &[bool], ge
         let mut next = Some(form);
         while let Some(form) = next.take().or_else(|| nested.pop()) {
             match form {
-                Form::Generated(id) => if let Some(&slot) = generated_symbols.get(id) { stack.push(Value::reference(slot + 1, 7)); },
+                Form::Generated(id) => if let Some(slot) = slots.generated_slot(*id) { stack.push(Value::reference(slot + 1, 7)); },
                 Form::List(items) | Form::Vector(items) => nested.extend(items),
                 Form::Dotted(items, tail) => { nested.extend(items); nested.push(tail); }
                 _ => {}

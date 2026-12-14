@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Isolated, fail-closed whole-tree VM2 census. No shared generated indexes."""
+"""Isolated, fail-closed whole-tree Lisp census. No shared generated indexes."""
 import argparse
 import collections
 import concurrent.futures
@@ -35,7 +35,7 @@ EAGER_ARTIFACT = CACHE / 'LISP-CENSUS-EAGER.json'
 EAGER_METHOD = 'EAGER COUNTERFACTUAL: after the unchanged normal bootstrap (if warm), bind internal-macroexpand-for-load to a Lisp identity solely in the census adapter to select the loader eager regime. This is measurement instrumentation, NOT the GNU Lisp implementation of macroexpansion. '
 METHODS = {
     'cold': 'COLD (diagnostic of raw capability). ',
-    'warm': 'WARM (parity metric). Every target VM first installs the VM2 Lisp prelude and loads the GNU loadup.el bootstrap chain in order, stopping at the first chain file or form that fails (as far as the chain reaches); the chain\'s own steps and counters are excluded from the target\'s figures. The COLD method text that follows applies except that the chain IS preloaded: ',
+    'warm': 'WARM (parity metric). Every target VM first installs the Romacs Lisp prelude and loads the GNU loadup.el bootstrap chain in order, stopping at the first chain file or form that fails (as far as the chain reaches); the chain\'s own steps and counters are excluded from the target\'s figures. The COLD method text that follows applies except that the chain IS preloaded: ',
 }
 
 
@@ -113,7 +113,7 @@ def recommendations(rows):
             reason = 'Candidate call attribution points to macroexp--accumulate. cadr already exists at lisp/subr.el:727. Cheapest local bootstrap rewrite to test: (cadr var+list) -> (car (cdr var+list)) at lisp/emacs-lisp/macroexp.el:75, definition form 5; it removes this first frontier for the observed files, NOT a proof they then load. Loading the existing subr definition in a reviewed bootstrap sequence is another option. Source line text is checked before emitting this pinned recommendation.'
             location, form = 'lisp/emacs-lisp/macroexp.el', 5
         elif head in {'declare-function', 'defgroup', 'defsubst', 'defmacro', 'defvar-keymap'}:
-            reason = f'Failure arises in {head}, not evidence the named argument should become a global variable. Restore a VM2-compatible declaration/bootstrap helper once; look up the existing definitions in subr.el (declare-function), custom.el (defgroup), or emacs-lisp/byte-run.el (defsubst). Preserve semantics; no no-op runtime shim.'
+            reason = f'Failure arises in {head}, not evidence the named argument should become a global variable. Restore a Romacs-compatible declaration/bootstrap helper once; look up the existing definitions in subr.el (declare-function), custom.el (defgroup), or emacs-lisp/byte-run.el (defsubst). Preserve semantics; no no-op runtime shim.'
         out.append({'symbol': name, 'files_blocked_at_first_frontier': len({r['file'] for r in entries}), 'attribution': 'provisional_post_verdict_replay', 'recommended_remedy': remedy, 'reasoning': reason, 'edit_or_failure_file': location, 'form_index': form, 'example_failure_head': head, 'deletion_assessment': 'No deletion recommendation: loading failure is not evidence a subsystem is outside the product. Owner scope/usage evidence is required.'})
     return sorted(out, key=lambda r: (-r['files_blocked_at_first_frontier'], r['symbol']))
 

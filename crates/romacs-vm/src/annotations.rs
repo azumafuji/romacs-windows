@@ -699,7 +699,7 @@ impl Vm {
         Err("circular list".into())
     }
     /// The slot holding SYMBOL's own data (a positioned one's under the flag); nil and t's
-    /// live in the slots named "nil" and "t", as their function cells do (prim.rs).
+    /// live in the slots named "nil" and "t", as their function cells do (prim/leaf/symbol_cells.rs).
     /// `None` means nil/t before anything was stored there, i.e. an empty plist.
     pub(super) fn plist_owner(&self, symbol: Value) -> Result<Option<usize>> {
         let symbol = self.sympos_bare(symbol);

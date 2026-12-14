@@ -1,0 +1,239 @@
+//! Primitive access to pairs, vectors, numbers, equality and hashes.
+use super::{Fault, Leaf, Value, Vm, data, hash};
+use crate::prim::Out;
+
+/// A nonnegative fixnum for a host argument checked with `natnump`.
+pub(crate) fn natural_number(value: Value) -> std::result::Result<u64, Fault> {
+    value.integer_value().and_then(|n| u64::try_from(n).ok()).ok_or_else(|| Fault::Wrong("natnump", value))
+}
+
+impl Leaf<'_> {
+    #[inline(always)]
+    pub fn pair(&self, v: Value) -> Option<(Value, Value)> {
+        if v.tag() != 3 { return None; }
+        // A match, not `or_else': the closure would not inline here.
+        match self.vm.private_cons(v) {
+            Some(pair) => Some(pair),
+            None => self.vm.cons_pair(v).ok(),
+        }
+    }
+    #[inline(always)]
+    pub fn cons(&mut self, car: Value, cdr: Value) -> Value {
+        self.vm.alloc_cons(car, cdr)
+    }
+
+    pub(crate) fn list(&mut self, items: &[Value]) -> Value {
+        self.vm.list_value(items)
+    }
+
+    /// Intern keys as supplied, including the leading colon on keywords.
+    pub(crate) fn plist(&mut self, items: &[(&str, Value)]) -> Value {
+        items.iter().rev().fold(Value::NIL, |tail, (key, value)| {
+            let key = self.intern(key);
+            let tail = self.cons(*value, tail);
+            self.cons(key, tail)
+        })
+    }
+
+    pub(crate) fn plist_value(&self, mut plist: Value, key: Value) -> Value {
+        for _ in 0..self.list_limit() {
+            let Some((k, rest)) = self.pair(plist) else { break };
+            let Some((v, rest)) = self.pair(rest) else { break };
+            if k == key { return v; }
+            plist = rest;
+        }
+        Value::NIL
+    }
+
+    pub fn setcar(&mut self, v: Value, value: Value) -> std::result::Result<Value, Fault> {
+        self.set_pair(v, value, true)
+    }
+    pub fn setcdr(&mut self, v: Value, value: Value) -> std::result::Result<Value, Fault> {
+        self.set_pair(v, value, false)
+    }
+    fn set_pair(
+        &mut self,
+        v: Value,
+        value: Value,
+        car: bool,
+    ) -> std::result::Result<Value, Fault> {
+        // Image and frozen conses are readable, never writable.
+        if Vm::image_value(v) && v.tag() == 3 {
+            return Err(self.read_only(v));
+        }
+        let i = v
+            .index_if(3)
+            .filter(|&i| i < self.vm.conses.len())
+            .ok_or_else(|| Fault::Wrong("consp", v))?;
+        if car {
+            self.vm.conses.set_car(i, value);
+        } else {
+            self.vm.conses.set_cdr(i, value);
+        }
+        Ok(value)
+    }
+
+    pub fn list_limit(&self) -> usize {
+        self.vm.list_limit()
+    }
+
+    pub fn vector(&mut self, values: &[Value]) -> Value {
+        self.vm
+            .allocate_object(data::Object::Vector(values.to_vec()))
+    }
+    /// Allocate a vector that takes VALUES without copying (make-vector
+    /// reserves fallibly, so a large vector is never held twice).
+    pub fn vector_from(&mut self, values: Vec<Value>) -> Value {
+        self.vm.allocate_object(data::Object::Vector(values))
+    }
+
+    pub fn vector_values(&self, v: Value) -> std::result::Result<Vec<Value>, Fault> {
+        match self.vm.object_if(v) {
+            Some(data::Object::Vector(a)) => Ok(a.clone()),
+            _ => Err(Fault::Wrong("vectorp", v)),
+        }
+    }
+    /// `vectorp`: where `vector_len` and `vector_values` answer, with
+    /// nothing copied and no error built.
+    pub fn is_vector(&self, v: Value) -> bool {
+        matches!(self.vm.object_if(v), Some(data::Object::Vector(_)))
+    }
+    pub fn vector_len(&self, v: Value) -> std::result::Result<usize, Fault> {
+        match self.vm.object_if(v) {
+            Some(data::Object::Vector(a)) => Ok(a.len()),
+            _ => Err(Fault::Wrong("vectorp", v)),
+        }
+    }
+    pub fn vector_get(&self, v: Value, index: Value) -> std::result::Result<Value, Fault> {
+        let n = index
+            .integer_value()
+            .ok_or_else(|| Fault::Wrong("integerp", index))?;
+        match self.vm.object_if(v) {
+            Some(data::Object::Vector(a)) => usize::try_from(n)
+                .ok()
+                .and_then(|i| a.get(i).copied())
+                .ok_or_else(|| Fault::Range(v, index)),
+            _ => Err(Fault::Wrong("vectorp", v)),
+        }
+    }
+    pub fn vector_set(
+        &mut self,
+        v: Value,
+        index: Value,
+        value: Value,
+    ) -> std::result::Result<Value, Fault> {
+        let n = index
+            .integer_value()
+            .ok_or_else(|| Fault::Wrong("integerp", index))?;
+        if !matches!(self.vm.object_if(v), Some(data::Object::Vector(_))) {
+            return Err(Fault::Wrong("vectorp", v));
+        }
+        let object = self.writable_object(v)?;
+        let slot = usize::try_from(n).map_err(|_| Fault::Range(v, index))?;
+        self.vm.update_element(object, slot, value).map_err(|_| Fault::Range(v, index))?;
+        Ok(value)
+    }
+
+    /// GNU `substring': type-check ARRAY, normalize its bounds and
+    /// copy the requested elements or characters once.
+    pub(crate) fn substring(&mut self, array: Value, from: Value, to: Value) -> Out {
+        let source = self.vm.array_source(array).ok_or_else(|| Fault::Wrong("arrayp", array))?;
+        let size = source.len() as i64;
+        let bound = |v: Value, default: i64| -> std::result::Result<i64, Fault> {
+            if v == Value::NIL { return Ok(default); }
+            let n = v.integer_value().ok_or_else(|| Fault::Wrong("integerp", v))?;
+            Ok(if n < 0 { n + size } else { n })
+        };
+        let start = bound(from, 0)?;
+        let end = bound(to, size)?;
+        if !(0 <= start && start <= end && end <= size) {
+            return Err(Fault::Range3(array, from, to));
+        }
+        let copied = source.copy(start as usize..end as usize);
+        let result = self.vm.copied(copied);
+        Ok(self.vm.allocate_object(result))
+    }
+
+    /// Owned integer payload: no arena borrow escapes the leaf boundary.
+    pub fn bigint_value(&self, v: Value) -> Option<num_bigint::BigInt> { self.vm.bigint_value(v) }
+    pub(crate) fn bignum_ref(&self, v: Value) -> Option<&crate::data::Bignum> { self.vm.bignum_ref(v) }
+    pub(crate) fn int_ref(&self, v: Value) -> Option<crate::numbers::bignum_ops::IntRef<'_>> { self.vm.int_ref(v) }
+    pub fn bigint(&mut self, n: num_bigint::BigInt) -> Value { self.vm.bigint(n) }
+    pub fn float(&mut self, value: f64) -> Value { self.vm.allocate_float(value) }
+
+    /// `floatp`: where `float_value` answers, with no error built.
+    pub fn is_float(&self, v: Value) -> bool {
+        matches!(self.vm.object_if(v), Some(data::Object::Float(_)))
+    }
+    pub fn float_value(&self, v: Value) -> std::result::Result<f64, Fault> {
+        match self.vm.object_if(v) {
+            Some(data::Object::Float(n)) => Ok(*n),
+            _ => Err(Fault::Wrong("floatp", v)),
+        }
+    }
+    /// A fixnum or float for display and motion calculations.
+    #[expect(clippy::cast_precision_loss, reason = "display coordinates use floating-point arithmetic")]
+    pub(crate) fn number_value(&self, v: Value) -> Option<f64> {
+        v.integer_value().map(|n| n as f64).or_else(|| self.float_value(v).ok())
+    }
+    pub fn eq(&self, a: Value, b: Value) -> bool {
+        self.vm.lisp_eq(a, b)
+    }
+    pub fn eql(&self, a: Value, b: Value) -> bool {
+        self.vm.eql(a, b)
+    }
+    /// `Vm::quick_cmp'.
+    pub fn quick_compare(&self, a: Value, b: Value) -> Option<Option<std::cmp::Ordering>> {
+        self.vm.quick_cmp(a, b)
+    }
+    /// Reuses GNU-compatible cycle/depth handling, preserving its typed errors.
+    pub fn equal(&self, a: Value, b: Value) -> std::result::Result<bool, hash::HashFault> {
+        self.vm.equal(a, b)
+    }
+    pub fn equal_including_properties(&self, a: Value, b: Value) -> std::result::Result<bool, hash::HashFault> {
+        self.vm.equal_including_properties(a, b)
+    }
+
+    pub fn sxhash(&self, value: Value) -> Value {
+        let hash = self.vm.public_sxhash::<false>(value).unwrap_or_else(|| unreachable!());
+        Self::sxhash_fixnum(hash)
+    }
+    pub fn sxhash_quittable(&mut self, value: Value) -> Out {
+        match self.vm.public_sxhash::<true>(value) {
+            Some(hash) => Ok(Self::sxhash_fixnum(hash)),
+            None => self.finish_sxhash_stop(value),
+        }
+    }
+    #[cold]
+    #[inline(never)]
+    fn finish_sxhash_stop(&mut self, value: Value) -> Out {
+        self.quittable(Self::native_poll)?;
+        Ok(self.sxhash(value))
+    }
+    fn sxhash_fixnum(hash: u64) -> Value {
+        Value::fixnum((hash & ((1u64 << 60) - 1)) as i64).unwrap_or_else(|| unreachable!())
+    }
+
+    pub fn sxhash_eq(&mut self, value: Value) -> Out {
+        const MASK: u64 = (1 << 60) - 1;
+        if !matches!(value.tag(), 0 | 3 | 4 | 5) || value == Value::NIL {
+            return Ok(Value::integer((value.0 & MASK) as i64).unwrap());
+        }
+        let slot = self.vm.slot("#:vm2-sxhash-eq");
+        if self.vm.var(slot) == Value::UNBOUND {
+            let table = hash::HashTable::new_local_bindings();
+            let cell_value = self.vm.allocate_object(data::Object::HashTable(Box::new(table)));
+            self.vm.set_var(slot, cell_value);
+        }
+        let table = self.vm.var(slot);
+        if let Some(hash) = self.vm.declaration_hash_get(table, value).map_err(Fault::Error)? {
+            return Ok(hash);
+        }
+        let counter = self.vm.slot("#:vm2-next-eq-hash");
+        let hash = self.vm.var(counter).integer_value().unwrap_or(0);
+        let value_hash = Value::integer(hash).map_err(Fault::Error)?;
+        self.vm.set_var(counter, Value::integer(((hash as u64 + 1) & MASK) as i64).unwrap());
+        self.vm.declaration_hash_put(table, value, value_hash).map_err(Fault::Error)?;
+        Ok(value_hash)
+    }
+}

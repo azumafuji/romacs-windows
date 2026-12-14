@@ -722,16 +722,16 @@ mod tests {
             let seen = std::rc::Rc::new(std::cell::Cell::new(0));
             vm.set_host_input(Some(Box::new(Looks(seen.clone()))));
             assert!(vm.collect_garbage_until_key());
-            assert_eq!(vm.doomed_finalizers.len(), 1, "the fixture's finalizer is unreachable");
+            assert_eq!(vm.aftermath.queue_lengths().1, 1, "the fixture's finalizer is unreachable");
             seen.get() - 1
         };
         let mut vm = made();
         vm.set_host_input(Some(Box::new(KeyAfter(looks))));
         assert!(!vm.collect_garbage_until_key());
-        assert_eq!((vm.finalizers.len(), vm.doomed_finalizers.len()), (1, 0), "an abandoned collection doomed a finalizer");
+        assert_eq!(vm.aftermath.queue_lengths(), (1, 0), "an abandoned collection doomed a finalizer");
         vm.set_host_input(None);
         assert!(vm.collect_garbage_until_key());
-        assert_eq!((vm.finalizers.len(), vm.doomed_finalizers.len()), (0, 1));
+        assert_eq!(vm.aftermath.queue_lengths(), (0, 1));
     }
 
     #[test]

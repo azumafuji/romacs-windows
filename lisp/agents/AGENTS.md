@@ -1,60 +1,48 @@
 # lisp/agents
 
-An interface to agent harnesses (Claude Code, Codex, agy): their sessions,
-drivers, the MCP bridge, and the chat/board UI.
+Agent sessions, chat and board, harness drivers and the MCP bridge.
 
 ## Boundary
 
-- Session DAG (strictly acyclic, zero upward refs; no harness-specific options):
-  `lisp/agents/romacs-agent-core.el` -> `lisp/agents/romacs-agent-drivers.el` ->
-  `lisp/agents/romacs-agent-providers.el` -> `lisp/agents/romacs-agent-transport.el` ->
-  `lisp/agents/romacs-agent-journal.el` -> `lisp/agents/romacs-agent-relay.el` ->
-  `lisp/agents/romacs-agent-state.el` -> `lisp/agents/romacs-agent-attach.el` ->
-  `lisp/agents/romacs-agent-selection.el` -> `lisp/agents/romacs-agent-launch.el` ->
-  `lisp/agents/romacs-agent.el`.
-- Focused submodules: `lisp/agents/romacs-agent-driver.el` (JSON-RPC/mode/image),
-  `lisp/agents/romacs-agent-pools.el` (pools/usage/auth), `lisp/agents/romacs-agent-queue.el`
-  (queue/draft), `lisp/agents/romacs-agent-kept.el` (snapshots), `lisp/agents/romacs-agent-fold.el`
-  (folding), `lisp/agents/romacs-agent-wake.el` (wakes/asks; read back by `lisp/agents/romacs-agent-incoming.el`), `lisp/agents/romacs-agent-reap.el`,
-  `lisp/agents/romacs-agent-delegate.el`, `lisp/agents/romacs-agent-sent.el`, `lisp/agents/romacs-agent-task-read.el`,
-  `lisp/agents/romacs-agent-tools.el`, `lisp/agents/romacs-agent-diagnose.el` (failed eval as data), `lisp/agents/romacs-agent-context.el` (context),
-  `lisp/agents/romacs-agent-rows.el` (rows), and leaf bridges (`lisp/agents/romacs-agent-gnosis.el`,
-  `lisp/agents/romacs-agent-documents.el`, `lisp/agents/romacs-agent-browser.el`, `lisp/agents/romacs-agent-mail.el`, `lisp/agents/romacs-agent-term.el`). Chat log DAG:
-  `lisp/agents/romacs-agent-log-core.el` -> `lisp/agents/romacs-agent-log-blocks.el` ->
-  `lisp/agents/romacs-agent-log-render.el` -> `lisp/agents/romacs-agent-log-source.el` ->
-  `lisp/agents/romacs-agent-log-draft.el` -> `lisp/agents/romacs-agent-log.el`.
-- Harness drivers (`lisp/agents/romacs-agent-claude.el`, `lisp/agents/romacs-agent-codex.el`,
-  `lisp/agents/romacs-agent-agy.el`) own their `defcustom` options and call `romacs-agent-define-harness`.
-  Study/domain bridges never enter the session DAG; register context snapshots via
-  `romacs-agent-register-context-provider` and text-only rows via `romacs-agent-rows-define` lazily.
+- Outside this directory, read sessions through the stable, autoloaded
+  `romacs-agent-api.el`. Keep private `--` functions here.
+- Keep both load orders acyclic. A layer may use earlier layers only.
+  - Sessions in `romacs-agent.el` load core → drivers → providers → transport →
+    journal → relay → state → attach → selection → launch.
+  - Chat in `romacs-agent-log.el` loads core → blocks → render → source → draft.
+- For a client request, find the method in `romacs-agent-service.el`.
+  Its sibling files cover the peer and paging, list, subscriptions,
+  history, catalog and commands. The wire format is in `doc/agent-protocol.org`.
+- For a tool call, start at `romacs-mcp.el` for listening and admission,
+  `romacs-mcp-protocol.el` for dispatch or `romacs-mcp-peer.el` for replies.
+- Keep domain bridges outside the session layers. Register context lazily
+  with `romacs-agent-register-context-provider` and text rows with `romacs-agent-rows-define`.
 
 ## Contracts
 
-- Public session API, held stable: `lisp/agents/romacs-agent-api.el` (autoloaded); agents and Lisp
-  outside this directory read sessions through it, never through `--` internals.
-- Drivers decode records purely via `:decode`, which every driver has, and `:decode-context`
-  (`romacs-agent--decode-driver-record`).
-- Workers discover driver features via `romacs-agent--driver-features`; a new harness needs only its driver
-  file, a glyph in `lisp/agents/romacs-agent-glyphs.el`, and a `require` at the end of `lisp/agents/romacs-agent.el`.
-- All hooks in `lisp/agents/` run through `romacs-agent--run-hook` so draft
-  admission defers observers (`romacs-agent-submit-admission-tests.el`).
-- Chat reasoning (`lisp/agents/romacs-agent-log-blocks.el`) keeps full text in
-  the buffer and folds via `buffer-invisibility-spec` (`summary`, `full`, `hide`).
-- Floating chat drafts live in `lisp/agents/romacs-agent-composer.el`; read via
-  `romacs-agent-log--draft-raw` and mutate via `romacs-agent-log--edit-draft`.
+- Each driver (e.g. `romacs-agent-codex.el`) owns its options and calls
+  `romacs-agent-define-harness`. Decode records purely with `:decode` and
+  `:decode-context`. Add a glyph in
+  `romacs-agent-glyphs.el` and require the driver at the end of `romacs-agent.el`.
+  Workers discover it through `romacs-agent--driver-features`.
+- Run hooks through `romacs-agent--run-hook` so draft admission can defer observers.
+- Floating drafts live in `romacs-agent-composer.el`. Use the helpers in
+  `romacs-agent-log-draft.el` to read (`romacs-agent-log--draft-raw`) or
+  edit (`romacs-agent-log--edit-draft`) any draft.
+- Keep full reasoning text in the buffer. Fold it with `buffer-invisibility-spec`
+  in `romacs-agent-log-blocks.el` (summary, full or hide).
+- Read the harness log through its driver. Keep the old SQLite store read-only.
+  Romacs owns the answers, messages, queue and titles.
 
 ## Tests
 
-- Focused ERT: `make check-romacs-agent` (or `tools/test-ert --module romacs-agent`).
-- Golden transcript properties: `test/romacs/lisp/romacs-agent-log-golden-tests.el`.
+- Run `make check-romacs-agent` or `tools/test-ert --module romacs-agent`.
+- See `romacs-agent-submit-admission-tests.el` for hooks and
+  `romacs-agent-log-golden-tests.el` for transcript properties.
 
 ## Traps
 
-- `romacs-agent-chat-mode` is an obsolete alias for `romacs-agent-log-mode` (desktop restore);
-  never reuse it (`romacs-agent-chat-permission-mode` switches permission mode).
-- `romacs-agent--restart` commits `pending-selection`; non-selection restarts use `romacs-agent--relaunch`.
-
-## Decisions
-
-- The harness log (Claude/Codex `.jsonl`, agy DB) is the source of truth, read via its driver.
-- Old SQLite store is read-only; Romacs keeps only its own metadata (answers, messages, queue, titles).
+- Desktop restore needs `romacs-agent-chat-mode` as an alias of `romacs-agent-log-mode`.
+  Use `romacs-agent-chat-permission-mode` to change permission mode.
+- `romacs-agent--restart` commits `pending-selection`. For all other restarts
+  use `romacs-agent--relaunch`.

@@ -55,7 +55,7 @@ fn prompt_shape_matches_gnu() {
 /// bytes must survive. The same request with a command that does not allocate
 /// counts the request-boundary collections, so a larger count proves at least
 /// one collection happened inside the prompt (`garbage-collect' itself does
-/// not collect mid-request in VM2, so the churn allocates instead).
+/// not collect mid-request in Romacs, so the churn allocates instead).
 #[test]
 fn collection_during_prompt_keeps_arguments_and_bytes() {
     let source = keys(
@@ -105,7 +105,7 @@ fn prompt_is_displayed_in_the_minibuffer_window() {
 /// calling window made the unwind signal before the active level was reset,
 /// so every later prompt was refused as recursive. GNU 32.0.50, same keys
 /// with `split-window'/`delete-window': the prompt returns "", the default is
-/// unbound again and the next prompt works: ("" nil ""). VM2's
+/// unbound again and the next prompt works: ("" nil ""). Romacs's
 /// `delete-window-internal' is used because GNU's window.el is not loaded.
 #[test]
 fn deleting_the_calling_window_does_not_poison_later_prompts() {

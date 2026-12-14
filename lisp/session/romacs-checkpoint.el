@@ -27,12 +27,13 @@
 (require 'cl-lib)
 (require 'subr-x)
 (require 'romacs-checkpoint-write)
+(require 'warm-restart-paths)
 (require 'warm-restart-text)
 
-(declare-function warm-restart--buffer-id "warm-restart" ())
-(declare-function warm-restart--read "warm-restart" (file))
-(declare-function warm-restart--ordered "warm-restart" (records))
-(declare-function warm-restart--restore-one "warm-restart" (record blobs buffers))
+(declare-function warm-restart--buffer-id "warm-restart-image" ())
+(declare-function warm-restart--read "warm-restart-image" (file))
+(declare-function warm-restart--ordered "warm-restart-image" (records))
+(declare-function warm-restart--restore-one "warm-restart-buffer" (record blobs buffers))
 (declare-function timer--function "timer" (timer))
 (defvar warm-restart-last-report)
 (defvar romacs-server-name)
@@ -466,8 +467,7 @@ server adopted one, `--restore' started it, or its restore ran or waits."
                                  (and (symbolp f) (string-prefix-p "warm-restart--" (symbol-name f)))))
                timer-list)
       (and (bound-and-true-p romacs-server-name)
-           (file-exists-p (expand-file-name (format "pending-%s" romacs-server-name)
-                                            (romacs-checkpoint--base-directory))))))
+           (file-exists-p (warm-restart--pending-path romacs-server-name)))))
 
 (defun romacs-checkpoint--startup-check ()
   "At a session's start, recover the stale checkpoints, or say there are

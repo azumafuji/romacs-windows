@@ -24,7 +24,7 @@ fn shown(vm: &mut Vm, source: &str) -> String {
 }
 
 /// GNU subr.el `add-hook' guards its `setf' forms so that they never run --
-/// and therefore are never expanded -- before gv.el is loaded. VM2's native
+/// and therefore are never expanded -- before gv.el is loaded. Romacs's native
 /// `setf' refuses the `alist-get' place, which is what stopped the bootstrap
 /// at subr.el form 228. GNU: (f3 nil) => skipped.
 #[test]
@@ -91,7 +91,7 @@ fn reach_time_expansion_keeps_a_non_error_condition_structured() {
     );
 }
 
-/// GNU data.c:541: t only for an interpreted closure. VM2 loads no .elc, so
+/// GNU data.c:541: t only for an interpreted closure. Romacs loads no .elc, so
 /// every closure built from Lisp source is interpreted in GNU's sense; a
 /// primitive is not. GNU: car => nil, nil => nil, (lambda (x) x) => t,
 /// (interpreted-function-p) => (wrong-number-of-arguments ...).

@@ -368,7 +368,7 @@ impl Vm {
         // A forced body can have renamed binders in its fixed register order.
         let sorted = names.is_sorted();
         let slots = names.iter().map(|name| {
-            let exposed = !matches!(name, Name::Generated(id) if !self.generated_symbols.contains_key(id));
+            let exposed = !matches!(name, Name::Generated(id) if self.slots.generated_slot(*id).is_none());
             let binding = outer[name];
             let binding = if binding.late {
                 let shadow = binding.shadow.and_then(|id| {
@@ -518,7 +518,7 @@ impl Vm {
         args: &[usize],
     ) -> usize {
         let fun = b.reg();
-        b.emit(Op::Const(fun, Value::reference(primitive as usize, 6)));
+        b.emit(Op::Const(fun, primitive.value()));
         let start = b.next;
         for &arg in args {
             let dst = b.reg();

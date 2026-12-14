@@ -639,7 +639,7 @@ face specs for the new background mode."
 	      (modify-frame-parameters frame params)
 	      (romacs--recalc-faces-except frame locally-modified-faces))))))))
 
-;; composite.c's `find-composition-internal'. VM2 builds no composition
+;; composite.c's `find-composition-internal'. Romacs builds no composition
 ;; glyph strings: where GNU would find a static composition, or an automatic
 ;; one could form (the current buffer shows in a window and a character near
 ;; POS has a `composition-function-table' entry), it refuses

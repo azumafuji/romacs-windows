@@ -22,7 +22,7 @@ fn romacs_orderless_filter(cx, candidates: Value, components: Value, ignore_case
             kept.push(candidate);
         }
     }
-    Ok(list(cx, &kept))
+    Ok(cx.list(&kept))
 }}
 
 // orderless--highlight over STRINGS: each component's spans get face N mod
@@ -47,7 +47,7 @@ fn romacs_orderless_highlight(cx, components: Value, strings: Value, ignore_case
         }
         out.push(string);
     }
-    Ok(list(cx, &out))
+    Ok(cx.list(&out))
 }}
 
 // minibuffer--sort-by-length-alpha: shorter first, then `string<'; stable.
@@ -64,7 +64,7 @@ fn romacs_sort_by_length_alpha(cx, elems: Value) {
     })));
     if let Some(fault) = failed { return Err(fault); }
     let sorted: Vec<Value> = keyed.into_iter().map(|(_, elem)| elem).collect();
-    Ok(list(cx, &sorted))
+    Ok(cx.list(&sorted))
 }}
 
 // minibuffer--sort-by-position: ELEMS by the first position of an `equal'
@@ -80,15 +80,11 @@ fn romacs_sort_by_history(cx, hist: Value, elems: Value) {
         .collect();
     keyed.sort_by_key(|&(position, _)| position);
     let sorted: Vec<Value> = keyed.into_iter().map(|(_, elem)| elem).collect();
-    Ok(list(cx, &sorted))
+    Ok(cx.list(&sorted))
 }}
 
 pub(super) fn number(n: usize) -> Value {
     Value::integer(n as i64).unwrap()
-}
-
-pub(super) fn list(cx: &mut Leaf<'_>, values: &[Value]) -> Value {
-    values.iter().rev().fold(Value::NIL, |tail, &value| cx.cons(value, tail))
 }
 
 /// LIST's elements, through FOR_EACH_TAIL.

@@ -141,28 +141,34 @@ impl FaceKeys {
     }
 }
 
-impl Vm {
-    /// `#:vm2-defface': FACE from SPEC, without faces.el.
-    pub(crate) fn declare_face(&mut self, face: Value, spec: Value) -> crate::Result<()> {
-        let mut leaf = Leaf { vm: self };
-        crate::prim::prims::face_spec::declare(&mut leaf, face, spec).map_err(|_| "cannot declare face".to_owned())?;
-        self.display_state.faces_changed();
-        Ok(())
-    }
-
-    // Like obarray, materialize the C-initialized hash on first symbol use,
-    // keeping construction heap-free without making boundp observe a void cell.
+impl Leaf<'_> {
+    /// The global face table exists as soon as its symbol is interned.
     pub(crate) fn initialize_face_slot(&mut self, name: &str, slot: usize) {
         if name == "face--new-frame-defaults" {
-            let table = hash::HashTable::new(hash::Test::Eq, hash::Weakness::None, 8);
-            let cell_value = self.allocate_object(data::Object::HashTable(Box::new(table)));
-            self.set_var(slot, cell_value);
-            self.declare_special_slot(slot, true);
+            let table = self.face_table_new(hash::Weakness::None);
+            self.vm.set_var(slot, table);
+            self.vm.declare_special_slot(slot, true);
         }
     }
-}
 
-impl Leaf<'_> {
+    /// What a function `:height' of the face NAME came to, None for none.
+    pub(crate) fn note_face_height(&mut self, name: String, height: Option<i64>) {
+        match height {
+            Some(height) => { self.vm.display_state.face_heights.insert(name, height); }
+            None => { self.vm.display_state.face_heights.remove(&name); }
+        }
+    }
+
+    /// xfaces.c clear_face_cache with face_change: realize every face
+    /// afresh and republish every window.
+    pub(crate) fn clear_face_cache(&mut self) {
+        self.vm.display_state.faces_changed();
+        self.vm.display_state.free_realized_faces();
+    }
+    pub(crate) fn request_redisplay(&mut self) {
+        self.vm.display_state.free_realized_faces();
+    }
+
     pub(crate) fn face_keys(&self) -> FaceKeys { self.vm.face_keys }
 
     /// FACE's properties as `get' finds them: the first of each.
@@ -285,10 +291,6 @@ impl Leaf<'_> {
         }
     }
 
-    pub(crate) fn face_put(&mut self, symbol: Value, key: Value, value: Value) -> std::result::Result<(), Fault> {
-        self.vm.put_symbol_property(symbol, key, value).map(|_| ()).map_err(Fault::Error)
-    }
-
     /// The stored frame parameter KEY of FRAME, without the computed ones
     /// `frame-parameter' adds: a read a face recalculation makes per spec.
     pub(crate) fn stored_frame_parameter(&self, frame: Value, key: Value) -> Value {
@@ -345,7 +347,7 @@ impl Leaf<'_> {
 
     /// The frame whose faces FRAME shows: FRAME, unless it is a child
     /// frame that never had faces of its own, which shows its parent's
-    /// (ledger/divergences VM2-CHILD-FRAME).
+    /// (ledger/divergences/VM2-CHILD-FRAME.md).
     pub(crate) fn face_owner(&mut self, mut frame: Value) -> super::super::Out {
         loop {
             if self.face_table(frame, false)? != Value::NIL { return Ok(frame); }

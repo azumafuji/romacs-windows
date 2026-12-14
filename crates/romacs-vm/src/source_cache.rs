@@ -436,7 +436,7 @@ impl Vm {
         Some(form_stamp(&forms))
     }
     fn constant_macro(&self, slot: usize) -> bool {
-        if !self.generated_slots.is_empty() {
+        if self.slots.has_generated() {
             return false;
         }
         let Some(i) = self.slots[slot].function.index_if(4) else {
@@ -616,7 +616,7 @@ impl Vm {
         if !self.is_macro(slot) {
             return Ok(None);
         }
-        // An alias head counts as an expansion of its own (VM2's former
+        // An alias head counts as an expansion of its own (Romacs's former
         // limit counted it before testing, then the macro).
         self.macro_record.expansions += 1 + usize::from(slot != head);
         if self.mutator.expanding.len() >= 128 || self.macro_record.expansions > 4096 {

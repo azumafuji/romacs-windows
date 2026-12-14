@@ -8,9 +8,8 @@ fn keywordp(cx, object: Value) {
 
 // GNU data.c:388: SYMBOLP, then `SREF (SYMBOL_NAME (object), 0) == ':'` (the
 // first BYTE; an empty name reads its NUL terminator), then
-// SYMBOL_INTERNED_IN_INITIAL_OBARRAY_P. VM2 has one obarray, and a symbol is
-// interned in it exactly when that obarray maps its name back to the same
-// object, so a `make-symbol' ":x" fails the last test as in GNU.
+// SYMBOL_INTERNED_IN_INITIAL_OBARRAY_P. Look up the name in the initial
+// obarray and check identity so an uninterned `:x' fails the last test.
 fn is_keyword(cx: &Leaf<'_>, object: Value) -> bool {
     let object = cx.sympos_bare(object);
     let Ok(name) = cx.symbol_name(object) else { return false };

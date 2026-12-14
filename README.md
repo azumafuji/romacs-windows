@@ -169,6 +169,8 @@ for Hybrid, project shortcuts and custom bindings.
 
 ## Development
 
+[Find a subsystem](ARCHITECTURE.md) · [Follow a Lisp form through the VM](crates/romacs-vm/README.md) · [Run the tests](doc/testing.md)
+
 `master` is the public development branch. For a stable build, use a
 [tagged release](https://github.com/romacs-org/romacs/releases/latest).
 

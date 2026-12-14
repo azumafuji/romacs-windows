@@ -5,7 +5,7 @@
 //!
 //! Portions Copyright (C) 2010-2026 Free Software Foundation, Inc.
 use super::leaf_scalars::number;
-use super::orderless::{elements, list};
+use super::orderless::elements;
 use super::*;
 
 type Triple = [f64; 3];
@@ -39,7 +39,7 @@ fn rgb_bytes(cx: &mut Leaf<'_>, hex: Value) -> std::result::Result<[u8; 3], Faul
         return Err(Fault::Wrong("stringp", hex));
     };
     if view.bytes.len() < 7 {
-        let data = list(cx, &[hex]);
+        let data = cx.list(&[hex]);
         return Err(Fault::Signal(cx.intern("args-out-of-range"), data));
     }
     Ok(decode_rgb(view.bytes))
@@ -217,7 +217,7 @@ fn in_gamut(lab: Triple) -> bool {
 
 fn triple(cx: &mut Leaf<'_>, values: Triple) -> Value {
     let floats = values.map(|v| cx.float(v));
-    list(cx, &floats)
+    cx.list(&floats)
 }
 
 fn lab_of(cx: &mut Leaf<'_>, lab: Value) -> std::result::Result<Triple, Fault> {
@@ -610,7 +610,7 @@ fn compute_floor_moves(
         });
         if let Some(moved_val) = moved {
             let min_val = cx.float(minimum);
-            out.push(list(cx, &[face, fg_val, moved_val, bg_val, min_val]));
+            out.push(cx.list(&[face, fg_val, moved_val, bg_val, min_val]));
         }
     }
     Ok(out)
@@ -638,7 +638,7 @@ fn romacs_color_floor_faces(cx, rows: Value, canvas: Value, dim_colours: Value, 
         };
         let (index, candidates) = index_floor_candidates(cx, rows, &policy)?;
         let out = compute_floor_moves(cx, &index, &candidates, &policy)?;
-        Ok(list(cx, &out))
+        Ok(cx.list(&out))
     })
 }}
 
@@ -659,7 +659,7 @@ defsubr! { name = "xw-color-values", gnu = "xfns.c", effect = Pure,
 fn xw_color_values(cx, color: Value; optional _frame: Value) {
     let Some(rgb) = rgb16(cx, color)? else { return Ok(Value::NIL) };
     let values = rgb.map(|c| Value::integer(i64::from(c)).unwrap());
-    Ok(list(cx, &values))
+    Ok(cx.list(&values))
 }}
 
 // Whether COLOR names a colour.
@@ -672,7 +672,7 @@ fn xw_color_defined_p(cx, color: Value; optional _frame: Value) {
 defsubr! { name = "xw-defined-colors", gnu = "xfns.c", effect = Pure,
 fn xw_defined_colors(cx; optional _frame: Value) {
     let names: Vec<Value> = romacs_display_protocol::X11_COLOR_NAMES.iter().map(|n| cx.string(n)).collect();
-    Ok(list(cx, &names))
+    Ok(cx.list(&names))
 }}
 
 #[cfg(test)]

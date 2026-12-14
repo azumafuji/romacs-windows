@@ -1,16 +1,12 @@
 //! The macro record (`crate::macro_record`): which compiled functions
 //! expanded through a function cell, and what writes to such cells would
 //! make stale. Not in GNU.
-use crate::prim::{Fault, Leaf};
+use crate::prim::Fault;
 use crate::Value;
 use crate::macro_record::Named;
 
 fn symbol(slot: usize) -> Value {
     Value::reference(slot + 1, 7)
-}
-
-fn list(cx: &mut Leaf<'_>, values: &[Value]) -> Value {
-    values.iter().rev().fold(Value::NIL, |tail, &value| cx.cons(value, tail))
 }
 
 /// N as a fixnum; nil past the fixnums, which no count reaches.
@@ -52,7 +48,7 @@ fn macro_capture_end(cx, depth: Value, record: Value) {
 defsubr! { name = "romacs-who-macroexpands", gnu = "romacs:macro-record", effect = Reads,
 fn who_macroexpands(cx, name: Value; optional transitive: Value) {
     let callers: Vec<Value> = cx.who_macroexpands(name, transitive != Value::NIL)?.into_iter().map(symbol).collect();
-    Ok(list(cx, &callers))
+    Ok(cx.list(&callers))
 }}
 
 // Return the writes to function cells that some compiled code expanded
@@ -73,15 +69,15 @@ fn macro_invalidation_stats(cx) {
     let mut log = Vec::with_capacity(writes.len());
     for write in &writes {
         let joined: Vec<Value> = write.joined.iter().copied().map(symbol).collect();
-        let joined = list(cx, &joined);
+        let joined = cx.list(&joined);
         let named = match &write.symbol {
             Named::Interned(slot) => symbol(*slot),
             Named::Name(name) => cx.string(name),
         };
         let fields = [named, integer(write.functions as u64), integer(write.rounds as u64), integer(write.ns), joined];
-        log.push(list(cx, &fields));
+        log.push(cx.list(&fields));
     }
-    let log = list(cx, &log);
+    let log = cx.list(&log);
     let functions = writes.iter().map(|w| w.functions as u64).sum();
     let scan_ns = writes.iter().map(|w| w.ns).sum();
     let max_scan_ns = writes.iter().map(|w| w.ns).max().unwrap_or(0);
@@ -92,5 +88,5 @@ fn macro_invalidation_stats(cx) {
         plist.push(cx.intern(&format!(":{key}")));
         plist.push(value);
     }
-    Ok(list(cx, &plist))
+    Ok(cx.list(&plist))
 }}

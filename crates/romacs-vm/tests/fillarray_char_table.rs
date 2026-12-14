@@ -2,9 +2,9 @@ use romacs_vm::Vm;
 
 /// Ffillarray (fns.c:3308) on a char-table: every character and the
 /// default become ITEM, dropping sub-tables, and the parent still answers
-/// for nil. Here GNU and VM2 agree; GNU alone keeps a stale ASCII cache,
+/// for nil. Here GNU and Romacs agree; GNU alone keeps a stale ASCII cache,
 /// so an ASCII character it had set reads its old value there
-/// (VM2-FILLARRAY1), which VM2 does not reproduce.
+/// (VM2-FILLARRAY1), which Romacs does not reproduce.
 #[test]
 fn fillarray_fills_char_tables_as_gnu_does() {
     let oracle = std::env::var("ROMACS_GNU_ORACLE").expect("pinned GNU oracle");

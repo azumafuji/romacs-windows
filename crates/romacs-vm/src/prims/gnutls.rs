@@ -7,7 +7,7 @@ use super::*;
 defsubr! { name = "gnutls-available-p", gnu = "gnutls.c:2949", effect = Pure,
 fn gnutls_available_p(cx) {
     let names = [cx.intern("gnutls"), cx.intern("gnutls3")];
-    Ok(cx.coding_list(&names))
+    Ok(cx.list(&names))
 }}
 
 defsubr! { name = "gnutls-boot", gnu = "gnutls.c:1915", effect = Global,

@@ -130,11 +130,6 @@ THEN receives two nils."
        (message "romacs-agent checkpoint: %s" (error-message-string err))
        (run-at-time 0 nil #'romacs-agent-diff--finish session turn edge then output nil)))))
 
-(defun romacs-agent-diff--live-p (session)
-  "Whether SESSION's events now happen now: the registered session, its
-journal's replay over."
-  (and (eq (romacs-agent-loaded (romacs-agent-id session)) session) (romacs-agent-caught-up session)))
-
 (defvar romacs-agent-diff--turns (make-hash-table :test #'equal)
   "A session's id to the request id of its last message read back: the
 turn its end ends.")
@@ -146,7 +141,7 @@ turn its end ends.")
 (defun romacs-agent-diff--on-input (session request)
   "A message was just written: checkpoint its turn's start, before the
 harness has acted on it."
-  (when (and romacs-agent-checkpoints (romacs-agent-cwd session) (romacs-agent-diff--live-p session))
+  (when (and romacs-agent-checkpoints (romacs-agent-cwd session) (romacs-agent--live-p session))
     (romacs-agent-diff--snapshot session request 'start)))
 
 (defun romacs-agent-diff--on-event (session event)
@@ -156,7 +151,7 @@ harness has acted on it."
               (puthash (romacs-agent-id session) request romacs-agent-diff--turns)))
     ;; A turn ends done, or cut by its harness's exit.
     ((or 'done (and 'exit (guard (romacs-agent-interrupted session))))
-     (when-let* (((and romacs-agent-checkpoints (romacs-agent-cwd session) (romacs-agent-diff--live-p session)))
+     (when-let* (((and romacs-agent-checkpoints (romacs-agent-cwd session) (romacs-agent--live-p session)))
                  (request (romacs-agent-diff-current session)))
        (romacs-agent-diff--snapshot session request 'end)))))
 

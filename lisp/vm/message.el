@@ -1,5 +1,5 @@
 (progn
-;;; message.el --- VM2: the *Messages* log of `message'  -*- lexical-binding: t -*-
+;;; message.el --- Log messages in *Messages*  -*- lexical-binding: t -*-
 
 ;; SPDX-License-Identifier: GPL-3.0-or-later
 ;; Maintainer: Thanos Apollo <public@thanosapollo.org>

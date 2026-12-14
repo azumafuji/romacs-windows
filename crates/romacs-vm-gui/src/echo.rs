@@ -434,7 +434,7 @@ mod tests {
         assert!(loadup.rows.iter().flat_map(|r| &r.nested).any(|n| n.0 == "emacs-lisp/pcase.el"), "{}", loadup.table());
         assert!(started.bindings.is_empty(), "--gnu-lisp installs no stand-ins");
         let (mut commands, mut presentation) = (crate::command::Commands::default(), crate::presentation::Presentation::default());
-        // GNU's global-map is subr.el's, not VM2's built-in one.
+        // GNU's global-map is subr.el's, not Romacs's built-in one.
         let map = vm.eval_source("(eq (lookup-key global-map [6]) 'forward-char)").unwrap();
         assert_eq!(map.display().unwrap(), "t");
         vm.eval_source("(erase-buffer)").unwrap();

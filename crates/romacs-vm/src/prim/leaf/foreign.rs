@@ -1,11 +1,10 @@
 //! Foreign functions' Lisp side: types and values read from Lisp, results
 //! made into Lisp (`crate::foreign`).
-use super::{Fault, Leaf, Value};
+use super::{Fault, Leaf, Out, Value};
 use crate::foreign::native::{self, Signature};
 use crate::foreign::{Datum, Type, encode};
 use num_bigint::BigInt;
 
-type Out = super::super::Out;
 type Result<T> = std::result::Result<T, Fault>;
 
 fn error(message: impl Into<String>) -> Fault {

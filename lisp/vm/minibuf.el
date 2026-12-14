@@ -1,5 +1,5 @@
 (progn
-;;; minibuf.el --- VM2: the Lisp half of read-from-minibuffer  -*- lexical-binding: t -*-
+;;; minibuf.el --- Reading from the minibuffer  -*- lexical-binding: t -*-
 
 ;; SPDX-License-Identifier: GPL-3.0-or-later
 ;; Maintainer: Thanos Apollo <public@thanosapollo.org>
@@ -50,10 +50,9 @@ prompt's showing is its first (minibuf.c:1068)."
 ;; C-g in `minibuffer-local-map' from Lisp (minibuffer.el:3407-3415), and
 ;; `exit-minibuffer' / `minibuffer-quit-recursive-edit' are Lisp
 ;; (minibuffer.el:3077, 3104); `abort-minibuffers' is C (minibuf.c:472).
-;; VM2 cannot load minibuffer.el yet, so these minimal copies are installed
-;; only where nothing is defined or bound. Loading GNU's minibuffer.el
-;; replaces the two Lisp functions and rebinds the keys; `abort-minibuffers'
-;; is C in GNU, so this Lisp copy stays until VM2 has that primitive.
+;; Install only missing definitions and bindings. Loading minibuffer.el
+;; replaces the two Lisp functions and rebinds the keys. Romacs supplies
+;; `abort-minibuffers' here.
 (unless (fboundp 'minibuffer-quit-recursive-edit)
   (defun minibuffer-quit-recursive-edit (&optional levels)
     "Quit the command that requested this minibuffer input (minibuffer.el:3104)."
@@ -80,9 +79,8 @@ innermost-loop checks, which need recursive minibuffers)."
   "Bind C-g, C-j and RET in the top-level `minibuffer-local-map' where
 nothing binds them, once per VM, on its first minibuffer read, unless
 GNU's minibuffer.el loaded, whose bindings a user may since have
-removed.  Not at prelude time: a keymap primitive's first use installs
-VM2's own `global-map' and `esc-map', and subr.el's `defvar's of GNU's
-would then change nothing."
+removed.  Calling a keymap primitive at prelude time would install
+Romacs's `global-map' and `esc-map' before subr.el can define them."
   (let ((map (default-toplevel-value 'minibuffer-local-map)))
     (when (and (not romacs--minibuf-keys-bound) (not (featurep 'minibuffer)) (keymapp map))
       (setq romacs--minibuf-keys-bound t)
@@ -100,9 +98,8 @@ is no input to read."
     (if (eq (selected-window) (minibuffer-window))
         (signal 'user-error '("Command attempted to use minibuffer while in minibuffer"))
       (throw 'exit "Command attempted to use minibuffer while in minibuffer")))
-  ;; minibuf.c:653: outside a keyboard macro batch GNU reads stdin; VM2
-  ;; without a host keyboard has no terminal input, which batch GNU reports
-  ;; at end of file. With a host keyboard (the GUI) it is interactive GNU.
+  ;; Outside a keyboard macro, batch GNU reads stdin (minibuf.c:653).
+  ;; Without a host keyboard, report the same error as GNU at EOF.
   (unless (or executing-kbd-macro (romacs--host-input-p))
     (signal 'end-of-file '("Error reading from stdin"))))
 

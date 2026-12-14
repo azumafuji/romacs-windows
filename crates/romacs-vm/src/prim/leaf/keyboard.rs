@@ -2,6 +2,74 @@
 use super::*;
 
 impl Leaf<'_> {
+    /// The input stream's command keys (`command_loop::Streams`).
+    pub(crate) fn command_keys(&self) -> &[Value] {
+        self.vm.streams().keys(self.vm.stream())
+    }
+    /// Where the stream's single command's keys start.
+    pub(crate) fn single_command_key_start(&self) -> usize {
+        self.vm.streams().single_key_start(self.vm.stream())
+    }
+    /// The raw keys of the stream's last key sequence.
+    pub(crate) fn raw_command_keys(&self) -> &[Value] {
+        self.vm.streams().raw_keys(self.vm.stream())
+    }
+    /// keyboard.c `command_loop_1`'s top, after a host's command
+    /// (`command_loop::reset`).
+    pub(crate) fn command_loop_top(&mut self) -> std::result::Result<(), Fault> {
+        crate::command_loop::reset(self.vm).map_err(Fault::Error)
+    }
+    /// `command_loop_top` after reading `this-command`, which it
+    /// clears: the command that ran.
+    pub(crate) fn command_loop_finish(&mut self) -> std::result::Result<Value, Fault> {
+        crate::command_loop::finish(self.vm).map_err(Fault::Error)
+    }
+    /// `call-interactively`'s command variables and `current-prefix-arg`
+    /// from the current stream, and that stream's number, a fixnum
+    /// (`Vm::command_context`).
+    pub(crate) fn command_context(&mut self) -> ([Value; 5], Value) {
+        let (values, stream) = self.vm.command_context();
+        (values, Value::integer(i64::try_from(stream.number()).unwrap_or(i64::MAX)).unwrap_or(Value::NIL))
+    }
+    /// The command variables restored into the stream numbered STREAM
+    /// (`Vm::restore_command_context`).
+    pub(crate) fn restore_command_context(&mut self, stream: Value, values: [Value; 4]) -> std::result::Result<(), Fault> {
+        let stream = stream.integer_value().and_then(|n| usize::try_from(n).ok()).and_then(|n| self.vm.streams().id(n))
+            .ok_or_else(|| Fault::Error("call-interactively's saved stream is gone".into()))?;
+        self.vm.restore_command_context(stream, values).map_err(Fault::Error)
+    }
+    /// The current input stream's number (`Vm::input_stream_current`).
+    pub(crate) fn input_stream_current(&self) -> usize {
+        self.vm.input_stream_current()
+    }
+    /// A new input stream: its number (`Vm::input_stream_open`).
+    pub(crate) fn input_stream_open(&mut self) -> std::result::Result<usize, Fault> {
+        self.vm.input_stream_open().map_err(Fault::Error)
+    }
+    /// Make input stream N current: the previous one's number
+    /// (`Vm::input_stream_select`).
+    pub(crate) fn input_stream_select(&mut self, n: usize) -> std::result::Result<usize, Fault> {
+        self.vm.input_stream_select(n).map_err(Fault::Error)
+    }
+    /// Write the stream's command keys (`Streams::store`).
+    pub(crate) fn store_command_keys(&mut self, store: crate::command_loop::Store<'_>) {
+        self.vm.store_stream(store);
+    }
+
+    pub(crate) fn idle_since(&self) -> Option<std::time::Instant> { self.vm.idle_since }
+    pub(crate) fn redisplay_since_mark(&self) -> Option<Option<u64>> { self.vm.redisplay_since_mark }
+    pub(crate) fn set_redisplay_since_mark(&mut self, mark: Option<Option<u64>>) { self.vm.redisplay_since_mark = mark; }
+    pub(crate) fn set_idle_since(&mut self, since: Option<std::time::Instant>) {
+        self.vm.idle_since = since;
+        crate::compiled_lisp::note_idle(since);
+    }
+
+    pub(crate) fn recent_keys(&mut self, include_commands: bool) -> Value { self.vm.recent_keys_value(include_commands) }
+    pub(crate) fn record_recent_key(&mut self, value: Value, command: bool) { self.vm.record_recent_value(value, command) }
+    pub(crate) fn clear_recent_keys(&mut self) { self.vm.recent_keys.clear() }
+    pub(crate) fn lossage_limit(&self) -> usize { self.vm.recent_keys.limit() }
+    pub(crate) fn set_lossage_limit(&mut self, limit: usize) { self.vm.recent_keys.set_limit(limit) }
+
     /// The value of the variable K names, None while void.
     pub(crate) fn known_value(&mut self, k: crate::known::Known) -> std::result::Result<Option<Value>, Fault> {
         let slot = self.vm.known_slot(k);

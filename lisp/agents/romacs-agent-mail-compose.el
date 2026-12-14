@@ -41,15 +41,6 @@
 (defvar message-fcc-handler-function)
 (defvar gnus-message-archive-group)
 
-(defun romacs-agent-mail--show-beside (buffer)
-  "Display BUFFER beside the current window without moving focus."
-  (unless (get-buffer-window buffer 'visible)
-    (save-selected-window
-      (display-buffer
-       buffer
-       '((display-buffer-reuse-window display-buffer-use-some-window display-buffer-pop-up-window)
-         (inhibit-same-window . t))))))
-
 (defun romacs-agent-mail--default-account ()
   "Return the first account with `:smtp' configured, else the first account."
   (or (cl-find-if (lambda (e) (plist-get (cdr e) :smtp)) romacs-mail-accounts)

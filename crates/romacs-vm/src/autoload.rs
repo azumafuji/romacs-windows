@@ -16,7 +16,7 @@
 //! way out, and a nested load that succeeded is not undone by its caller's
 //! failure (the inner level reset its queue to `t` before returning).
 //!
-//! VM2 has no `function-history` (ledger/divergences VM2-AUTOLOAD1), so a symbol's
+//! Romacs has no `function-history` (ledger/divergences VM2-AUTOLOAD1), so a symbol's
 //! record is `(SYMBOL . OLD-DEFINITION)` captured at the `defalias`, where GNU
 //! re-reads the previous definition from that symbol property when it undoes.
 //!
@@ -81,7 +81,7 @@ impl Vm {
         text
     }
     /// GNU `Findirect_function (FUNNAME, Qnil)`: the end of the alias chain,
-    /// a macro reconstructed as `(macro . F)` from VM2's slot flag.
+    /// a macro reconstructed as `(macro . F)` from Romacs's slot flag.
     pub(super) fn autoload_indirect(&mut self, funname: Value) -> Result<Value> {
         let mut v = funname;
         let mut steps = 0;
@@ -164,7 +164,7 @@ impl Vm {
             self.set_rooted(args, OUT, fundef);
             return Ok(None);
         }
-        // `will_dump_p ()' is never true for a VM2 session: no dump exists.
+        // GNU skips this check while dumping. World builds use the ordinary load path.
         if !(funname == Value::NIL || funname == Value::TRUE || (funname.tag() == 7 && funname != Value::UNBOUND)) {
             let symbolp = self.intern("symbolp");
             return Err(self.signal_error("wrong-type-argument", &[symbolp, funname], "wrong type argument: symbolp".into()));
@@ -324,7 +324,7 @@ pub(crate) fn queued_load<'b>(m: &mut Mx<'_, 'b, Vm>, mut gc: Gc<'_, 'b>, file: 
     }
     Ok(path)
 }
-/// `Fload (FILE, NOERROR, Qt, Qnil, MUST-SUFFIX)`, VM2's source loader.
+/// `Fload (FILE, NOERROR, Qt, Qnil, MUST-SUFFIX)`, Romacs's source loader.
 fn load_queued_source<'b>(m: &mut Mx<'_, 'b, Vm>, gc: Gc<'_, 'b>, file: crate::loader::Out<'_>, noerror: bool, must_suffix: bool) -> Result<std::path::PathBuf> {
     let found = m.leaf((file, noerror, must_suffix), |vm, ((frame, i), noerror, must_suffix)| {
         let file = vm.rooted(frame, i);

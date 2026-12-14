@@ -110,6 +110,29 @@ class Over(unittest.TestCase):
         self.assertIsNone(agents_md.relative(root, '/elsewhere/tools/gate'))
         self.assertIsNone(agents_md.relative(root, '../tree2/x'))
 
+    def test_notes_cover_tracked_edits_and_new_files_without_a_local_trunk(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+
+        def git(*args):
+            subprocess.run(['git', '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid',
+                            '-c', 'commit.gpgsign=false', *args], cwd=root, check=True)
+
+        git('init', '-q', '-b', 'topic')
+        for module in ('one', 'two', 'quiet'):
+            (root / module).mkdir()
+            (root / module / 'AGENTS.md').write_text(f'# {module}\n')
+        (root / 'one/file').touch()
+        git('add', '.')
+        git('commit', '-qm', 'base')
+        git('update-ref', 'refs/remotes/origin/beta', 'HEAD')
+        (root / 'one/file').unlink()
+        (root / 'two/new file').touch()
+        notes = subprocess.check_output([sys.executable, '-IB', str(ROOT / 'tools/lib/agents_md.py'),
+                                         'notes', '--root', str(root)], text=True)
+        self.assertIn('== one/AGENTS.md', notes)
+        self.assertIn('== two/AGENTS.md', notes)
+        self.assertNotIn('quiet', notes)
+
     def test_notes_are_the_files_text_under_their_names(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)

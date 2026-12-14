@@ -20,7 +20,7 @@
 (require 'romacs-agent-core)
 (require 'romacs-agent-journal)
 
-(declare-function warm-restart-pending-file "warm-restart" (server))
+(declare-function warm-restart-pending-file "warm-restart-paths" (server))
 (declare-function romacs-agent--journal-notes "romacs-agent-kept" (session type &optional end))
 (declare-function romacs-agent-events-end "romacs-agent-events" (session))
 (declare-function romacs-agent-events-last "romacs-agent-events" (session needles predicate &optional end))

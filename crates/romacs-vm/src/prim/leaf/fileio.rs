@@ -7,11 +7,20 @@
 //! inserted characters live in the buffer's rope, which the collector does not
 //! move. The only Lisp objects the file primitives keep are the strings they
 //! store in per-buffer variables (`buffer-file-name`), which the buffer's own
-//! `visit_values` traces (forwarded.rs COLLECTOR CONTRACT).
+//! `visit_values_but` traces (`forwarded/per_buffer.rs`).
 use super::*;
 use crate::coordinates::ByteOffset;
 use crate::properties::Key;
 mod stream;
+
+/// Keep the system message without the suffix Rust adds for an OS error.
+pub(in crate::prim) fn io_text(error: &std::io::Error) -> String {
+    let mut text = error.to_string();
+    if let Some(end) = text.rfind(" (os error ") {
+        text.truncate(end);
+    }
+    text
+}
 
 /// Extract `VisitedModtime` from OS file metadata.
 pub(crate) fn metadata_modtime(meta: &std::fs::Metadata) -> crate::forwarded::VisitedModtime {
@@ -50,7 +59,7 @@ pub(crate) fn visited_modtime_matches(state: crate::forwarded::VisitedModtime, p
 /// What GNU's insert/write code reads about `current_buffer` before it acts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct BufferShape {
-    /// Unibyte (`enable-multibyte-characters` nil): a VM2 `ByteBuffer`.
+    /// Unibyte (`enable-multibyte-characters` nil): a `ByteBuffer`.
     pub unibyte: bool,
     /// `BEG == Z`: the whole buffer, ignoring narrowing, is empty.
     pub empty: bool,
@@ -98,6 +107,26 @@ fn taken_markers(object: &data::Object) -> crate::Result<Vec<TakenMarker>> {
 }
 
 impl Leaf<'_> {
+    /// ENCODE_FILE: the host bytes of the file name VALUE.
+    pub fn file_name_bytes(&self, value: Value) -> std::result::Result<Vec<u8>, Fault> {
+        self.vm.file_name_bytes(value).ok_or_else(|| Fault::Wrong("stringp", value))
+    }
+
+    /// A host path owns the bytes returned by ENCODE_FILE.
+    pub(in crate::prim) fn file_name_path(&self, value: Value) -> std::result::Result<std::path::PathBuf, Fault> {
+        use std::os::unix::ffi::OsStringExt;
+        Ok(std::ffi::OsString::from_vec(self.file_name_bytes(value)?).into())
+    }
+
+    /// DECODE_FILE keeps ASCII unibyte and preserves invalid bytes as raw characters.
+    pub(in crate::prim) fn file_name_value<'a>(&mut self, bytes: impl Into<std::borrow::Cow<'a, [u8]>>) -> Value {
+        let bytes = bytes.into();
+        if bytes.is_ascii() {
+            return self.make_string(bytes.into_owned(), false);
+        }
+        self.make_string(crate::text::octets_as_multibyte(&bytes).0, true)
+    }
+
     /// Whether the regexp cache already establishes a file name pattern's validity.
     #[inline]
     pub fn file_name_pattern_cached(&self, pattern: Value) -> bool {
@@ -121,14 +150,8 @@ impl Leaf<'_> {
     pub fn fileio_modtime(&mut self, buffer: Value) -> std::result::Result<(crate::forwarded::VisitedModtime, Option<Value>), Fault> {
         let current = self.current_buffer()?;
         let target = if buffer == Value::NIL { current } else { buffer };
-        let index = target.index(0).ok().and_then(|i| i.checked_sub(1))
-            .filter(|&i| matches!(self.vm.objects.get(i), Some(data::Object::Buffer(_) | data::Object::ByteBuffer(_))))
-            .ok_or_else(|| Fault::Wrong("bufferp", target))?;
-        let state = match &self.vm.objects[index] {
-            data::Object::Buffer(b) => b.per_buffer.1,
-            data::Object::ByteBuffer(b) => b.per_buffer.1,
-            _ => unreachable!(),
-        };
+        let state = target.object_index_if().and_then(|i| self.vm.per_buffer(i))
+            .ok_or_else(|| Fault::Wrong("bufferp", target))?.modtime;
         // T1 leaf: no callbacks or collection. Restore even on variable errors.
         self.vm.set_buffer_cell(target);
         let symbol = self.intern("buffer-file-name");
@@ -139,11 +162,8 @@ impl Leaf<'_> {
 
     pub fn fileio_set_modtime(&mut self, state: crate::forwarded::VisitedModtime) -> std::result::Result<(), Fault> {
         let index = self.vm.buffer_index().map_err(Fault::Error)?;
-        match self.vm.objects.entry_mut(index) {
-            data::Object::Buffer(b) => b.per_buffer.1 = state,
-            data::Object::ByteBuffer(b) => b.per_buffer.1 = state,
-            _ => unreachable!(),
-        }
+        let Some(locals) = self.vm.per_buffer_mut(index) else { unreachable!() };
+        locals.modtime = state;
         Ok(())
     }
 
@@ -166,13 +186,6 @@ impl Leaf<'_> {
     /// FILE closed.
     pub fn fileio_close_output(&mut self, file: std::fs::File) -> std::io::Result<()> {
         crate::host::close_file(file)
-    }
-
-    /// GNU `Fcurrent_buffer`, creating VM2's lazy `*scratch*` like every
-    /// buffer primitive does.
-    pub fn current_buffer(&mut self) -> std::result::Result<Value, Fault> {
-        self.vm.buffer_index().map_err(Fault::Error)?;
-        Ok(self.vm.buffer_cell())
     }
 
     pub fn buffer_shape(&mut self) -> std::result::Result<BufferShape, Fault> {
@@ -431,7 +444,7 @@ impl Leaf<'_> {
         let replacement = match &self.vm.objects[index] {
             data::Object::Buffer(t) if !multibyte => {
                 if t.len_bytes() != 0 {
-                    return Err(fileio_refusal("insert-file-contents unibyte toggle of a buffer with text"));
+                    return Err(Fault::unsupported("insert-file-contents unibyte toggle of a buffer with text"));
                 }
                 let mut b = t.binary();
                 b.state = t.state.clone();
@@ -450,7 +463,7 @@ impl Leaf<'_> {
             }
             data::Object::ByteBuffer(b) if multibyte => {
                 if !b.is_empty() {
-                    return Err(fileio_refusal("insert-file-contents multibyte toggle of a buffer with text"));
+                    return Err(Fault::unsupported("insert-file-contents multibyte toggle of a buffer with text"));
                 }
                 let mut a: crate::annotations::AnnotatedBuffer = match &b.held {
                     Some(held) => (**held).clone(),
@@ -520,12 +533,12 @@ impl Leaf<'_> {
     }
 
     /// The unibyte toggle's refusal of a multibyte current buffer that
-    /// shares its text, before anything changes (DIVERGENCES.md VM2-INDIRECT1).
+    /// shares its text, before anything changes (ledger/divergences/VM2-INDIRECT1.md).
     pub fn fileio_refuse_shared(&mut self) -> std::result::Result<(), Fault> {
         let index = self.vm.buffer_index().map_err(Fault::Error)?;
         match &self.vm.objects[index] {
             data::Object::Buffer(t) if t.base != Value::NIL || !t.indirect.is_empty() =>
-                Err(fileio_refusal("insert-file-contents unibyte toggle of a buffer sharing its text")),
+                Err(Fault::unsupported("insert-file-contents unibyte toggle of a buffer sharing its text")),
             _ => Ok(()),
         }
     }
@@ -581,18 +594,9 @@ impl Leaf<'_> {
         self.vm.fault(fault)
     }
 
-    /// GNU `Ffboundp`: the function cell is not void.
-    pub fn fboundp(&self, symbol: Value) -> bool {
-        self.symbol_function(symbol).is_ok_and(|f| f != Value::NIL)
-    }
-
     /// GNU `bset_<field> (current_buffer, VALUE)` for a per-buffer C variable.
     pub fn bset(&mut self, name: &str, value: Value) -> std::result::Result<(), Fault> {
         self.vm.bset_current(name, value)
     }
-}
-
-fn fileio_refusal(what: &str) -> Fault {
-    Fault::Error(format!("VM2 {what} is unsupported"))
 }
 

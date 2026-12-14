@@ -193,7 +193,8 @@ def prompt(obj):
 
 emit({'type': 'system', 'subtype': 'init', 'session_id': native, 'model': 'claude-test'})
 while True:
-    for marker in sorted(control.glob('*.go')):
+    # write-region briefly creates a .#NAME.go lock beside the command.
+    for marker in sorted(control.glob('[!.]*.go')):
         marker.unlink()
         command(marker.stem)
     if select.select([sys.stdin], [], [], 0.02)[0]:
@@ -1044,7 +1045,8 @@ while True:
         handle(spec)
         (control / (marker.stem + '.done')).touch()
     if select.select([sys.stdin], [], [], 0.01)[0]:
-        line = sys.stdin.readline()
+        # Leave a prompt queued behind the handshake visible to select.
+        line = sys.stdin.buffer.raw.readline()
         if not line:
             break
         message = json.loads(line)

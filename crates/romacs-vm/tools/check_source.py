@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Run historical language cases as SOURCE, plus reader/productivity cases.
-No Form JSON or inherited reader is involved in VM2's request path.
+No Form JSON or inherited reader is involved in Romacs's request path.
 """
 import argparse
 import json

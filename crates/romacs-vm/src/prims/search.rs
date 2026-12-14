@@ -40,8 +40,7 @@ fn replaced(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
     Ok(Step::Call { f: cx.intern(function), args, then: moved, saved: saved.to_vec() })
 }
 
-// move_if_not_intangible: point to the end of the replacement. VM2 has no
-// intangible text, so `inhibit-point-motion-hooks' changes nothing here.
+// A modification hook can narrow the buffer before point moves.
 fn moved(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
     let (_, begv, zv) = cx.point_extent()?;
     cx.goto_char_position(saved[1].integer_value().expect("newpoint").clamp(begv, zv))?;

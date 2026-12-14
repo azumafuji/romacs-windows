@@ -1,6 +1,23 @@
-;;; window-tests.el --- Window resizing tests -*- lexical-binding: t -*-
+;;; window-tests.el --- Window placement and resizing tests -*- lexical-binding: t -*-
 
 (require 'ert)
+(require 'romacs-display)
+
+(ert-deftest romacs-display-buffer-beside-keeps-focus ()
+  (with-temp-buffer
+    (let ((buffer (current-buffer)))
+      (save-window-excursion
+        (delete-other-windows)
+        (let* ((focus (selected-window))
+               (original (window-buffer focus))
+               (beside (split-window focus nil 'below)))
+          (should (eq (romacs-display-buffer-beside buffer) beside))
+          (should (eq (window-buffer beside) buffer))
+          (should (eq (selected-window) focus))
+          (should (eq (window-buffer focus) original))
+          (should-not (romacs-display-buffer-beside buffer))
+          (should (eq (selected-window) focus))
+          (should (eq (window-buffer beside) buffer)))))))
 
 (ert-deftest romacs-delete-other-windows-preserves-subtree-height ()
   (save-window-excursion

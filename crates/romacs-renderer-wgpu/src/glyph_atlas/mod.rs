@@ -465,29 +465,7 @@ pub struct WgpuGlyphAtlas {
 impl WgpuGlyphAtlas {
     /// Create a new wgpu glyph atlas
     pub fn new(device: &wgpu::Device) -> Self {
-        // Create bind group layout for glyph texture + sampler
-        let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("Glyph Bind Group Layout"),
-            entries: &[
-                wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 1,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                    count: None,
-                },
-            ],
-        });
-
+        let bind_group_layout = crate::sampled_texture::layout(device, "Glyph Bind Group Layout");
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("Glyph Sampler"),
             address_mode_u: wgpu::AddressMode::ClampToEdge,
@@ -498,7 +476,7 @@ impl WgpuGlyphAtlas {
             mipmap_filter: wgpu::MipmapFilterMode::Nearest,
             ..Default::default()
         });
-        let atlas_config = GlyphAtlasConfig::default_for_device(device);
+        let atlas_config = GlyphAtlasConfig::default();
 
         Self {
             atlas_cache: FxHashMap::default(),

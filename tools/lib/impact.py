@@ -56,13 +56,13 @@ return everything for the caller to handle.
 """
 import argparse
 import json
-import os
 import pathlib
 import re
 import subprocess
 import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+from git_changes import changed  # noqa: E402
 import test_modules  # noqa: E402
 
 # The rules a change can break anywhere, which no path would select: what may
@@ -213,6 +213,8 @@ QUICK_TOOLS = {
     'tools/romacs-lint': ('test_romacs_lint',),
     'tools/dev-check': ('test_dev_check',),
     'tools/gate': ('gate_test', 'gate_vm_test', 'test_gate_changed', 'test_gate_features'),
+    'tools/lib/agents_md.py': ('test_agents_md',),
+    'tools/lib/git_changes.py': ('test_gate_changed', 'test_dev_check', 'test_agents_md', 'test_impact'),
     'tools/lib/impact.py': ('test_impact', 'test_gate_changed', 'test_dev_check'),
     'tools/lib/python_tests.py': ('test_python_tests',),
     'tools/lib/test_modules.py': ('test_test_modules', 'test_impact'),
@@ -502,28 +504,6 @@ def quick_runs(paths, root, metadata):
             return None
         result.append((package, flags, ' | '.join(terms) if names else 'all()'))
     return result
-
-
-def changed(root, base='beta'):
-    """The paths ROOT changes since its merge-base with BASE (or origin/BASE),
-    uncommitted ones too."""
-    def git(*args, check=True):
-        return subprocess.run(['git', '-C', str(root), *args], capture_output=True, text=True, check=check)
-    if git('rev-parse', '--verify', '--quiet', base, check=False).returncode and \
-            not git('rev-parse', '--verify', '--quiet', f'origin/{base}', check=False).returncode:
-        base = f'origin/{base}'
-    since = git('merge-base', 'HEAD', base).stdout.strip()
-    return sorted(changed_paths(root, since))
-
-
-def changed_paths(root, since, staged=False):
-    """Include both sides of renames and preserve whitespace in file names."""
-    def names(*args):
-        data = subprocess.check_output(['git', *args], cwd=root)
-        return {os.fsdecode(name) for name in data.split(b'\0') if name}
-    cached = ['--cached'] if staged else []
-    tracked = names('diff', '--name-only', '--no-renames', '-z', *cached, since)
-    return tracked if staged else tracked | names('ls-files', '-o', '--exclude-standard', '-z')
 
 
 def metadata_of(root):

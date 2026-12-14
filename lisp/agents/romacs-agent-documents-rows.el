@@ -22,22 +22,18 @@
     (let ((answer (ignore-errors (json-parse-string output :null-object nil :false-object nil))))
       (and (hash-table-p answer) (gethash key answer)))))
 
-(defun romacs-agent-documents-rows--in (input key)
-  "INPUT's KEY, INPUT a tool's arguments, or nil."
-  (and (hash-table-p input) (gethash key input)))
-
 (defun romacs-agent-documents-rows--where (input)
   "Where INPUT, a tool's arguments, points: a page of a document, in words."
-  (let* ((page (romacs-agent-documents-rows--in input "page"))
-         (label (romacs-agent-documents-rows--in input "label"))
-         (file (romacs-agent-documents-rows--in input "file"))
+  (let* ((page (romacs-agent-rows--get input "page"))
+         (label (romacs-agent-rows--get input "label"))
+         (file (romacs-agent-rows--get input "file"))
          (page (cond ((integerp page) (format "p. %d" page)) ((stringp label) (format "p. %s" label)))))
     (string-join (delq nil (list page (if (stringp file) (file-name-nondirectory file) "the document shown")))
                  " of ")))
 
 (defun romacs-agent-documents-rows--quoted (input key)
   "INPUT's KEY in quotes, cut short, or nil."
-  (let ((text (romacs-agent-documents-rows--in input key)))
+  (let ((text (romacs-agent-rows--get input key)))
     (and (stringp text) (format "\"%s\"" (truncate-string-to-width (string-replace "\n" " " text) 48 nil nil "...")))))
 
 (defun romacs-agent-documents-rows--counted (n thing)
@@ -50,7 +46,7 @@
 
 (defun romacs-agent-documents-rows--read-row (input)
   "A document_read call's INPUT in words."
-  (let ((pages (romacs-agent-documents-rows--in input "pages")))
+  (let ((pages (romacs-agent-rows--get input "pages")))
     (concat "read " (if (stringp pages) (concat "pp. " pages) (romacs-agent-documents-rows--where input)))))
 
 (defun romacs-agent-documents-rows--picture-ended (_input output)
@@ -70,7 +66,7 @@
   (romacs-agent-rows-define "document_read" :row #'romacs-agent-documents-rows--read-row)
   (romacs-agent-rows-define
    "document_page_image" :ended #'romacs-agent-documents-rows--picture-ended
-   :row (lambda (in) (concat "picture " (if (romacs-agent-documents-rows--in in "rect") "an area of " "")
+   :row (lambda (in) (concat "picture " (if (romacs-agent-rows--get in "rect") "an area of " "")
                              (romacs-agent-documents-rows--where in))))
   (romacs-agent-rows-define
    "document_search" :row (lambda (in) (concat "search " (romacs-agent-documents-rows--quoted in "text")))
@@ -78,7 +74,7 @@
   (romacs-agent-rows-define "document_outline" :row (lambda (_in) "read the outline")
                             :ended (romacs-agent-documents-rows--many "headings" "heading"))
   (romacs-agent-rows-define
-   "document_mark" :row (lambda (in) (if (romacs-agent-documents-rows--in in "text")
+   "document_mark" :row (lambda (in) (if (romacs-agent-rows--get in "text")
                                          (concat "point at " (romacs-agent-documents-rows--quoted in "text"))
                                        "drop the marks")))
   (romacs-agent-rows-define

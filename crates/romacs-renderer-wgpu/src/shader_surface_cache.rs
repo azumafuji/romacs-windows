@@ -244,6 +244,7 @@ impl ShaderSurfaceCache {
     /// The layout of a surface's bind group: its uniforms, a channel
     /// texture and the channel sampler.
     fn uniform_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
+        let [channel, sampler] = crate::sampled_texture::bindings(1);
         device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("Shader Surface Uniforms"),
             entries: &[
@@ -257,22 +258,8 @@ impl ShaderSurfaceCache {
                     },
                     count: None,
                 },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 1,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 2,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                    count: None,
-                },
+                channel,
+                sampler,
             ],
         })
     }

@@ -1,25 +1,27 @@
 #!/usr/bin/env python3
-"""Guarded S6 calibration. VM2-warm retains source IR; GNU/SBCL eval read and
+"""Guarded S6 calibration. Warm Romacs retains source IR; GNU/SBCL eval read and
 interpret/compile anew. This agent-only warm-state asymmetry is intentional.
-Cold VM2 clears its source lookup before every request (same persistent VM).
+Cold Romacs clears its source lookup before every request (same persistent VM).
 Prepared handles bypass the source frontend after registration. Startup and
 registration costs remain in raw counts, but amortize out of adjacent slopes.
 """
-import argparse,json,statistics,subprocess,hashlib
+import json,statistics,subprocess,hashlib
 from pathlib import Path
-from bench import guarded,load,COUNTER,SOURCE
+from bench import COUNTER, gnu, guarded, load, slope_parser
 import sbcl_eval_calibration as old
 
 def main():
-    p=argparse.ArgumentParser();p.add_argument('--probe',required=True);p.add_argument('--output',required=True);args=p.parse_args()
-    cases={name:body.replace('N','20') for name,_,body in load(SOURCE,'s6_cases').CASES if name!='buf-insert'}
+    parser = slope_parser()
+    parser.add_argument('--probe', required=True)
+    args = parser.parse_args()
+    cases={name:body.replace('N','20') for name,_,body in load(args.source,'s6_cases').CASES if name!='buf-insert'}
     cases['tiny-add']='(+ 1 2)';old.CL['tiny-add']='(+ 1 2)'
     attrs=load(COUNTER,'s6_counter').attributes
     report={'probe_sha256':hashlib.sha256(Path(args.probe).read_bytes()).hexdigest(),'scope':__doc__,'load_before':Path('/proc/loadavg').read_text(),'resolution':36,'floor':72,'reps':3,'samples':[],'cases':[]}
     def save():Path(args.output).write_text(json.dumps(report,indent=2)+'\n')
     try:
         for name,source in cases.items():
-            expected=int(subprocess.check_output(['/usr/bin/emacs','-Q','--batch','--eval',f'(progn (setq lexical-binding t) (princ {source}))'],text=True))
+            expected=int(subprocess.check_output([gnu(),'-Q','--batch','--eval',f'(progn (setq lexical-binding t) (princ {source}))'],text=True))
             row={'name':name,'source':source,'expected':expected,'medians':{},'slopes':{}}
             for engine in ['vm2-cold','vm2-warm','vm2-handle','gnu-eval','sbcl-compile','sbcl-interpret','gnu-compiled','sbcl-compiled']:
                 medians={}

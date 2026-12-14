@@ -29,9 +29,8 @@ fn runtime_hierarchy_and_success_arm() {
     let result = vm.execute(entry).and_then(|v| v.display());
     assert_eq!(result, Ok("[7 43]".into()));
 
-    // json.el's load-order ancestry transition, as observed in GNU, without
-    // claiming that VM2 can load the GNU library. define-error is the
-    // supported substrate.
+    // Reproduce json.el's change in error ancestry with `define-error'
+    // alone, without loading the library.
     let worlds = json!([
         ["json-end-of-file", "json-parse-error", "json-error", "error"],
         ["json-end-of-file", "end-of-file", "error", "json-error"]

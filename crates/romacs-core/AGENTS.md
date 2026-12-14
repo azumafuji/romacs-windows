@@ -4,7 +4,8 @@ The editor core: the turn, wait and claim types `romacs-vm`'s command loop parks
 
 ## Boundary
 
-- Core is no Vm2: each subsystem (claims, waits, and later buffers, windows, input, processes, display) is its own small state struct with pure transitions, composed only at the top-level shell. No god struct, no grab-bag context; pass narrow data.
+- Give each subsystem its own small state and pure transitions. Pass only
+  the data it needs. Compose subsystems where the command loop runs.
 - Safe Rust: `#![forbid(unsafe_code)]`, and every leaf moved in from `romacs-vm` stays under it. No micro-crates: leaves are modules here.
 - Never depends on `romacs-vm` (`cargo tree -p romacs-core`). Editor objects appear as ids (`BufferId`, `TurnId`); the VM keeps its Lisp values.
 

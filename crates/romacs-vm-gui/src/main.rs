@@ -1,4 +1,4 @@
-//! Launchable VM2 editor; --wayland retains the JSON-line oracle transport.
+//! Romacs GUI and batch entry point. The --wayland test transport uses JSON lines.
 use romacs_display_protocol::FrameGlyphBuffer;
 use romacs_display_protocol::submission::{SubmissionReceipt, SubmittedWindow};
 use romacs_display_runtime::paint_host::{PaintHost, PaintSender};
@@ -822,7 +822,7 @@ fn run() -> Result<Option<exit::Exit>, String> {
     let mut trace_scene = false;
     let mut load_user_init = true;
     let mut quick = false;
-    // Default: VM2's workspace. Running loadup.el by default was measured and
+    // Default standalone workspace. Running loadup.el by default was measured and
     // reverted: launch-to-ready 0.13s -> 0.95s (median of 5) with zero journey steps gained
     // and zero journey keys taken over by GNU.
     let mut launch = startup::Launch::Workspace;

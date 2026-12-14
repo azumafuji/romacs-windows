@@ -1139,20 +1139,12 @@ impl Vm {
             PosixSearchBackward => (ReSearchBackward, true),
             p => (p, false),
         };
-        let valid = match p {
-            SyntaxTable | StandardSyntaxTable => n == 0,
-            CopySyntaxTable => n <= 1,
-            ModifySyntaxEntry => (2..=3).contains(&n),
-            LookingAt | MatchString => (1..=2).contains(&n),
-            StringMatch => (2..=4).contains(&n),
-            ReSearchForward | ReSearchBackward | SearchForward | SearchBackward => (1..=4).contains(&n),
-            MatchData => n <= 3,
-            _ => n == 1,
-        };
+        let valid = crate::prim::arity(primitive.value())
+            .is_some_and(|(min, max)| n >= min && max.is_none_or(|max| n <= max));
         if !valid {
             return Err(Fault::Signal(
                 "wrong-number-of-arguments",
-                vec![crate::prim::legacy_value(primitive).unwrap_or(Value::NIL), Value::integer(n as i64)?],
+                vec![primitive.value(), Value::integer(n as i64)?],
             ));
         }
         let arg = |i| {
@@ -1163,32 +1155,19 @@ impl Vm {
             }
         };
         let args = [arg(0), arg(1), arg(2), arg(3)];
-        if matches!(
-            p,
-            SyntaxTable
-                | StandardSyntaxTable
-                | CopySyntaxTable
-                | SetSyntaxTable
-                | ModifySyntaxEntry
-        ) {
-            return self.regexp_syntax_primitive(p, &args);
-        }
         match p {
-            MatchBeginning | MatchEnd => {
-                return self
-                    .regexp_group(args[0])?
-                    .map(|(a, b)| Value::integer(if p == MatchBeginning { a } else { b } as i64))
-                    .unwrap_or(Ok(Value::NIL))
-                    .map_err(Into::into);
+            SyntaxTable | StandardSyntaxTable | CopySyntaxTable | SetSyntaxTable | ModifySyntaxEntry => {
+                self.regexp_syntax_primitive(p, &args)
             }
-            MatchString => return self.regexp_match_string(args[0], args[1]),
-            MatchData => return self.regexp_match_data(args[0], args[1], args[2]),
-            _ => (),
+            MatchBeginning | MatchEnd => self.regexp_group(args[0])?
+                .map(|(a, b)| Value::integer(if p == MatchBeginning { a } else { b } as i64))
+                .unwrap_or(Ok(Value::NIL))
+                .map_err(Into::into),
+            MatchString => self.regexp_match_string(args[0], args[1]),
+            MatchData => self.regexp_match_data(args[0], args[1], args[2]),
+            StringMatch => self.regexp_string_match(&args, posix),
+            _ => self.regexp_buffer_search(p, posix, &args),
         }
-        if p == StringMatch {
-            return self.regexp_string_match(&args, posix);
-        }
-        self.regexp_buffer_search(p, posix, &args)
     }
     /// `string-match` of PATTERN in STRING from START, unless INHIBIT
     /// leaving the match data; for the longest match when POSIX.

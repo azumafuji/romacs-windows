@@ -17,11 +17,8 @@ fn load(vm: &mut Vm, name: &str, text: &str) -> Result<Value> {
 /// The one generated (uninterned) slot named NAME. Found by scanning the
 /// symbol table, so the lookup itself creates no Lisp reference.
 fn uninterned(vm: &Vm, name: &str) -> Value {
-    let found: Vec<_> = vm
-        .generated_slots
-        .keys()
-        .copied()
-        .filter(|&slot| vm.symbol_names[slot] == name)
+    let found: Vec<_> = (0..vm.slots.len())
+        .filter(|&slot| vm.symbol_names[slot] == name && vm.slots.identity(slot).is_some())
         .collect();
     assert_eq!(found.len(), 1, "exactly one uninterned {name}: {found:?}");
     Value::reference(found[0] + 1, 7)

@@ -125,7 +125,7 @@ impl Vm {
         // `indicate-buffer-boundaries': `left' or `right' puts every
         // boundary and arrow there; an alist places each by `t', `top',
         // `bottom', `up' and `down'; anything else, the boundaries left.
-        let setting = if mini { Value::NIL } else { self.buffer_value(buffer, "indicate-buffer-boundaries")? };
+        let setting = if mini { Value::NIL } else { self.named_buffer_value_or_nil(buffer, "indicate-buffer-boundaries")? };
         let (left, right) = (self.intern("left"), self.intern("right"));
         let side = |v: Value| if v == left { Some(Side::Left) } else if v == right { Some(Side::Right) } else { None };
         let [mut top, mut bottom, mut up, mut down] = [None; 4];
@@ -149,7 +149,7 @@ impl Vm {
         }
         // `indicate-empty-lines': the left fringe, or the right one when
         // it says `right' or the left has no width.
-        let empty = self.buffer_value(buffer, "indicate-empty-lines")?;
+        let empty = self.named_buffer_value_or_nil(buffer, "indicate-empty-lines")?;
         if empty != Value::NIL {
             let s = if empty == right || fringes[0] == 0 { Side::Right } else { Side::Left };
             out.empty_line[s as usize] = self.logical_bitmap(buffer, "empty-line", s, face, table)?;
@@ -210,13 +210,6 @@ impl Vm {
         let align = match self.display(item(self, 2))?.as_str() { "top" => BitmapAlign::Top, "bottom" => BitmapAlign::Bottom, _ => BitmapAlign::Center };
         let period = if item(self, 3) != Value::NIL { bits.len().min(255) as u8 } else { 0 };
         Ok(Some(FringeBitmap { number: number16, bits, width, align, period, face }))
-    }
-
-    /// BUFFER's value of the variable NAME.
-    fn buffer_value(&mut self, buffer: Value, name: &str) -> Result<Value> {
-        let slot = self.slot(name);
-        let value = self.value_in_buffer(slot, buffer)?;
-        Ok(if value == Value::UNBOUND { Value::NIL } else { value })
     }
 
     /// The cdr of KEY's first entry in ALIST, None when it has none.

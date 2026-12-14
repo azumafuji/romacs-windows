@@ -4,7 +4,7 @@ error[E0599]: no method named `value` found for struct `Next<'f>` in the current
 11 |         r.window(&mut e)[pc.a()] = next.value();
    |                                         ^^^^^ method not found in `Next<'_>`
    |
-  ::: tests/threaded_core/fail/../../../src/threaded_audited.rs
+  ::: tests/threaded_core/fail/../../../src/threaded/audited.rs
    |
    | pub(super) struct Next<'f>(*const Inst, Brand<'f>);
    | -------------------------- method `value` not found for this struct

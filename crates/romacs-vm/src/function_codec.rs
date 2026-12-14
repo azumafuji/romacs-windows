@@ -220,7 +220,7 @@ pub(crate) fn write_form(refs: &mut impl CodeRefs, out: &mut Writer, form: &Form
         Form::Float(f) => { out.byte(1); out.u(f.to_bits()) }
         Form::Sym(s) => { out.byte(2); let i = refs.name(s); out.n(i) }
         Form::Generated(id) => {
-            let slot = *refs.vm().generated_symbols.get(id).ok_or("unknown generated symbol")?;
+            let slot = refs.vm().slots.generated_slot(*id).ok_or("unknown generated symbol")?;
             out.byte(3);
             let (Ref::Name(i) | Ref::Uninterned(i)) = refs.symbol(slot)? else { return Err("a generated symbol".into()) };
             out.n(i);
@@ -495,8 +495,8 @@ pub(crate) fn read_name(r: &mut Reader, tag: u8, symbols: Symbols, vm: &Vm) -> R
         }
         3 => {
             let slot = *symbols.uninterned.get(r.n()?).ok_or_else(bad)?;
-            let id = vm.generated_slots.get(&slot).ok_or_else(bad)?;
-            Ok(Name::Generated(*id))
+            let id = vm.slots.identity(slot).ok_or_else(bad)?;
+            Ok(Name::Generated(id))
         }
         _ => Err(bad().into()),
     }

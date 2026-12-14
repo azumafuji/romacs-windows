@@ -5,7 +5,6 @@ use crate::sqlite::{Bind, Column, Connection, Handle, State, Statement, Step};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-type Out = super::super::Out;
 type Result<T> = std::result::Result<T, Fault>;
 
 /// GNU's `db_count': each in-memory database is named `:memory:N'.
@@ -66,9 +65,6 @@ impl Leaf<'_> {
     /// build_string: unibyte when ASCII.
     fn sqlite_string(&mut self, text: &str) -> Value {
         self.make_string(text.as_bytes().to_vec(), !text.is_ascii())
-    }
-    fn sqlite_list(&mut self, values: Vec<Value>) -> Value {
-        values.into_iter().rev().fold(Value::NIL, |tail, v| self.cons(v, tail))
     }
     fn sqlite_signal(&mut self, is_locked: bool, data: Value) -> Fault {
         let condition = self.intern(if is_locked { "sqlite-locked-error" } else { "sqlite-error" });
@@ -228,7 +224,7 @@ impl Leaf<'_> {
                 let errmsg = match &e.errmsg { Some(m) => self.sqlite_string(m), None => Value::NIL };
                 let code = Value::integer(e.code).map_err(Fault::Error)?;
                 let extended = Value::integer(e.extended).map_err(Fault::Error)?;
-                let data = self.sqlite_list(vec![errstr, errmsg, code, extended]);
+                let data = self.list(&[errstr, errmsg, code, extended]);
                 return Err(self.sqlite_signal(can_lock && locked(e.code as i32), data));
             }
         };
@@ -257,11 +253,11 @@ impl Leaf<'_> {
                 }
             });
         }
-        Ok(self.sqlite_list(values))
+        Ok(self.list(&values))
     }
     fn sqlite_column_names(&mut self, statement: &mut Statement) -> Value {
         let names: Vec<Value> = statement.column_names().iter().map(|n| self.sqlite_string(n)).collect();
-        self.sqlite_list(names)
+        self.list(&names)
     }
 
     /// Deliver a stop the progress handler requested after SQLite rolled back.
@@ -290,7 +286,7 @@ impl Leaf<'_> {
             Ok(())
         })?;
         let end = self.sqlite_outcome(end)?;
-        if !rows.is_empty() { return Ok(self.sqlite_list(rows)); }
+        if !rows.is_empty() { return Ok(self.list(&rows)); }
         match end {
             Step::Done => Value::integer(statement.connection().changes()).map_err(Fault::Error),
             Step::Row | Step::Stopped => unreachable!("all rows visited and stop delivered"),
@@ -322,7 +318,7 @@ impl Leaf<'_> {
             Ok(())
         })?;
         self.sqlite_outcome(end)?;
-        let rows = self.sqlite_list(rows);
+        let rows = self.list(&rows);
         if return_type == self.intern("full") {
             let columns = self.sqlite_column_names(&mut statement);
             return Ok(self.cons(columns, rows));
@@ -416,7 +412,7 @@ impl Leaf<'_> {
         let State::Set { statement: Some(statement), .. } = &mut self.sqlite_handle_mut(set).state else { unreachable!("checked") };
         let names = statement.column_names();
         let names: Vec<Value> = names.iter().map(|n| self.sqlite_string(n)).collect();
-        Ok(self.sqlite_list(names))
+        Ok(self.list(&names))
     }
 
     pub(crate) fn sqlite_more_p(&mut self, set: Value) -> Out {

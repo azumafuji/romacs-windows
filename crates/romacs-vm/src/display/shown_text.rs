@@ -244,7 +244,7 @@ impl Vm {
         };
         // Labelled as from START, a span's too: GNU's iterator sizes them
         // from the line it starts on, not from the window's start.
-        let labels = crate::prim::window_line_numbers(self, window, start).ok().flatten();
+        let labels = crate::prim::Leaf::new(self).window_line_numbers(window, start).ok().flatten();
         Ok((shown_rows::Question { shown, start_byte, start, point_byte, point, at_zv, labels }, rows, region, mini))
     }
     /// `window_text`, its rows read from the walk the window keeps when
@@ -371,7 +371,7 @@ impl Vm {
             let tables = [Known::BufferDisplayTable, Known::StandardDisplayTable].into_iter()
                 .map(|k| { let slot = self.known_slot(k); self.value_in_buffer(slot, buffer) })
                 .any(|v| v.is_ok_and(|v| v != Value::NIL && v != Value::UNBOUND));
-            if !plain || tables { found = crate::prim::window_text_shows_glyphs(self, window, shown.start, shown.end).unwrap_or(false); }
+            if !plain || tables { found = crate::prim::Leaf::new(self).window_text_shows_glyphs(window, shown.start, shown.end).unwrap_or(false); }
         }
         Ok(found)
     }

@@ -2,7 +2,7 @@
 //! descriptor wakes the same continuation whether the engine parks or has
 //! to block in place. A call is sent once. A load watches afresh on each
 //! wake, before checking the page, so it cannot miss a change.
-use super::{Fault, Leaf, Value};
+use super::{Fault, Leaf, Value, natural_number};
 use crate::{BrowserTicket, Vm};
 use crate::prim::{Next, Step};
 use crate::quit::{Quit, WaitRecord};
@@ -21,14 +21,6 @@ pub(crate) struct BrowserWait {
     ticket: BrowserTicket,
     target: WaitingFor,
     deadline: Option<std::time::Instant>,
-}
-
-impl Vm {
-    /// Browser waits register with a peer before the engine accepts
-    /// the park. Other waits have no such outstanding registration.
-    pub(crate) fn abandon_wait(&mut self) {
-        if let Some(wait) = self.mutator_rest.browser_wait.take() { wait.retire(self); }
-    }
 }
 
 impl BrowserWait {
@@ -67,6 +59,12 @@ impl BrowserWait {
 }
 
 impl Leaf<'_> {
+    /// Browser waits register with a peer before the engine accepts
+    /// the park. Other waits have no such outstanding registration.
+    pub(crate) fn abandon_wait(&mut self) {
+        if let Some(wait) = self.vm.mutator_rest.browser_wait.take() { wait.retire(self.vm); }
+    }
+
     fn browser_deadline(&self, timeout: Value) -> R<Option<std::time::Instant>> {
         if timeout == Value::NIL { return Ok(None) }
         #[expect(clippy::cast_precision_loss, reason = "seconds of a timeout")]
@@ -76,7 +74,7 @@ impl Leaf<'_> {
     }
 
     pub(crate) fn browser_call(&mut self, id: Value, method: Value, params: Value, timeout: Value) -> Next {
-        let page = super::browser::page_id(id)?;
+        let page = natural_number(id)?;
         let (method, params) = (self.string_text(method)?, self.string_text(params)?);
         let deadline = self.browser_deadline(timeout)?;
         let ticket = self.vm.with_browser_host(|host| host.call(page, &method, &params)).flatten().map_err(Fault::Error)?;
@@ -84,7 +82,7 @@ impl Leaf<'_> {
     }
 
     pub(crate) fn browser_wait(&mut self, id: Value, timeout: Value) -> Next {
-        self.browser_load(super::browser::page_id(id)?, self.browser_deadline(timeout)?)
+        self.browser_load(natural_number(id)?, self.browser_deadline(timeout)?)
     }
 
     fn browser_load(&mut self, page: u64, deadline: Option<std::time::Instant>) -> Next {

@@ -7,6 +7,9 @@
 //! Each `Vm` field and each `Object` variant declares its GC class at its
 //! declaration. Table entry types are derived from the VM's tables and the
 //! variants of their payload enums. A public entry field requires a reason.
+#[path = "support/vm_sources.rs"]
+mod vm_sources;
+use vm_sources::sources;
 #[path = "support/rust_tokens.rs"]
 mod rust_tokens;
 use rust_tokens::{Token, tokens, tokens_at};
@@ -149,11 +152,15 @@ fn every_vm_field_and_object_variant_has_a_class() {
     let mut vm = member_declarations(&vm_body);
     let mut problems = Vec::new();
     // Each flattened only while Vm declares it once, as the struct alone.
-    for (field, ty) in [("mutator", "Mutator"), ("mutator_rest", "MutatorRest")] {
-        let at = vm.iter().position(|(name, _)| name == field).expect("Vm holds both mutator parts");
+    for (field, module, ty) in [
+        ("mutator", "mutator", "Mutator"),
+        ("mutator_rest", "mutator", "MutatorRest"),
+        ("aftermath", "gc", "Aftermath"),
+    ] {
+        let at = vm.iter().position(|(name, _)| name == field).expect("Vm holds each classified part");
         let (_, index) = vm.remove(at);
-        assert!(vm_body.get(index + 1..index + 7).is_some_and(|t| t == [":", "mutator", ":", ":", ty, ","]),
-                "Vm declares `{field}: mutator::{ty}`");
+        assert!(vm_body.get(index + 1..index + 7).is_some_and(|t| t == [":", module, ":", ":", ty, ","]),
+                "Vm declares `{field}: {module}::{ty}`");
     }
     let positions = |words: &[String], lines: &[usize]| {
         member_declarations(words).into_iter().map(|(name, at)| (name, lines[at])).collect::<Vec<_>>()
@@ -163,11 +170,15 @@ fn every_vm_field_and_object_variant_has_a_class() {
     let mut fields = positions(&body, &lines);
     let (body, lines) = body_of(&mutator, "struct", "MutatorRest");
     fields.extend(positions(&body, &lines));
+    let aftermath = source("gc/aftermath.rs");
+    let (body, lines) = body_of(&aftermath, "struct", "Aftermath");
+    let callbacks = positions(&body, &lines);
+    problems.extend(classes("gc/aftermath.rs", &aftermath, &callbacks));
     let (body, lines) = body_of(&data, "enum", "Object");
     let variants = positions(&body, &lines);
-    let field_names: BTreeSet<_> = vm.iter().chain(&fields).map(|(name, _)| name).collect();
-    assert_eq!(field_names.len(), vm.len() + fields.len(), "a field name occurs in more than one VM part");
-    assert!(vm.len() + fields.len() > 100 && variants.len() > 20, "the class scan found too little");
+    let field_names: BTreeSet<_> = vm.iter().chain(&fields).chain(&callbacks).map(|(name, _)| name).collect();
+    assert_eq!(field_names.len(), vm.len() + fields.len() + callbacks.len(), "a field name occurs in more than one VM part");
+    assert!(vm.len() + fields.len() + callbacks.len() > 100 && variants.len() > 20, "the class scan found too little");
     problems.extend(classes("lib.rs", &lib, &vm));
     problems.extend(classes("mutator.rs", &mutator, &fields));
     problems.extend(classes("data.rs", &data, &variants));
@@ -210,12 +221,12 @@ const PAST_THE_BARRIER: &[(&str, MayCall)] = &[
     ("collector_entry_mut", |file| collector(file) || ["forwarded.rs", "undo.rs"].contains(&file)),
     ("collector_set_cdr", |file| collector(file) || file == "undo.rs"),
     ("collector_set_undo_list_of", |file| ["forwarded.rs", "undo.rs"].contains(&file)),
-    ("collector_slot_mut", |file| collector(file) || file == "slots.rs"),
+    ("collector_reclaim_symbol", |file| collector(file) || file == "slots.rs"),
     // A built-in condition's startup state, which no Lisp writes.
     ("startup_slot_mut", |file| ["slots.rs", "conditions.rs"].contains(&file)),
     ("collector_change", |file| ["functions.rs", "request_code.rs"].contains(&file)),
     // A secret's wipe (`clear-string`).
-    ("unlogged_entry_mut", |file| ["table.rs", "prim.rs"].contains(&file)),
+    ("unlogged_entry_mut", |file| ["table.rs", "prim/leaf/strings.rs"].contains(&file)),
     // Past the value-cell funnel (`slots.rs`: `Vm::var`, `Vm::set_var`): the
     // collector's reads and rewrites.
     ("raw_value", |file| collector(file) || file == "slots.rs"),
@@ -576,24 +587,6 @@ fn declarations(file: &str, t: &[String], at: &[usize]) -> Vec<Shape> {
         out.push(shape);
         i = j + 1;
     }
-    out
-}
-
-fn sources() -> Vec<(String, String)> {
-    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    let mut stack = vec![src.clone()];
-    let mut out = vec![];
-    while let Some(dir) = stack.pop() {
-        for entry in std::fs::read_dir(&dir).unwrap() {
-            let path = entry.unwrap().path();
-            if path.is_dir() {
-                stack.push(path);
-            } else if path.extension().is_some_and(|e| e == "rs") {
-                out.push((path.strip_prefix(&src).unwrap().to_string_lossy().into_owned(), std::fs::read_to_string(&path).unwrap()));
-            }
-        }
-    }
-    out.sort();
     out
 }
 
