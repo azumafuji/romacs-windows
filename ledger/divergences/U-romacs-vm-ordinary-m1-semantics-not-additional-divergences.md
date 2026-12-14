@@ -3,7 +3,7 @@
 Replay the checked-in GNU answers with a private Emacs home:
 
 ```
-python3 crates/romacs-vm/tools/annotation_m1_oracle.py --oracle emacs
+python3 crates/romacs-vm/tools/annotation_m1_oracle.py
 ```
 
 The runner creates a private HOME/XDG tree even when invoked from a normal
