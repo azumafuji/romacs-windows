@@ -98,7 +98,7 @@ pub(crate) struct WaitRecord {
 /// The deadline TIMEOUT from now: None waits for ever, and a zero one is a
 /// moment already passed, read off no clock.
 pub(crate) fn deadline_after(timeout: Option<Duration>) -> Option<std::time::Instant> {
-    timeout.map(|t| if t.is_zero() { past() } else { crate::host::monotonic() + t })
+    timeout.and_then(|t| if t.is_zero() { Some(past()) } else { crate::host::monotonic().checked_add(t) })
 }
 
 /// A moment already passed: the first this asked for. Any deadline at or
@@ -1084,6 +1084,13 @@ pub(crate) enum ReadQuit {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parked_waits_beyond_the_clock_have_no_deadline() {
+        let wait = WaitRecord::input(Vec::new(), Some(Duration::MAX));
+        assert_eq!(wait.deadline, None);
+        assert_eq!(deadline_after(Some(Duration::ZERO)), Some(past()));
+    }
 
     #[test]
     fn the_running_mark_starts_at_the_supplied_event_time() {
