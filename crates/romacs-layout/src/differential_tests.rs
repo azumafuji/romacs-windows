@@ -536,6 +536,18 @@ fn barred(window: &WindowSnapshot, text: &str) -> FrameSnapshot {
     frame
 }
 
+#[test]
+fn a_rejected_header_cannot_erase_the_last_valid_header() {
+    let mut engine = crate::test_fonts::engine();
+    let window = snapshot(&mut Rng(5), 1);
+    let valid = std::rc::Rc::new(barred(&window, "12:00"));
+    let invalid = std::rc::Rc::new(barred(&window, "12:\n01"));
+    let (first, _) = engine.layout_frame(&valid, 1, None).unwrap();
+    assert_eq!(engine.layout_frame(&invalid, 2, None).unwrap_err(), "invalid pane header");
+    let (again, _) = engine.layout_frame(&valid, 3, None).unwrap();
+    assert!(again.glyphs().eq(first.glyphs()), "retry lost the original pane header");
+}
+
 /// A pane header that changes, a clock say, over windows that do not:
 /// the header is painted again and no window is walked, its cursor and
 /// glyphs the last frame's.
@@ -578,7 +590,7 @@ fn a_moved_point_repaints_the_bar_and_shares_the_windows_glyphs() {
     }
 }
 
-/// Crossing `MAX_FACES` between two `cursors_moved` paints clears `store.faces`
+/// Crossing `MAX_FACES` between two retained frame refreshes clears `store.faces`
 /// and `store.faces.fonts` without bumping `retired`: a pane header's icon must
 /// still resolve into `frame.fonts` across both a pill change and an
 /// icon-leave/icon-return reuse, and `Store::check` must pass.
@@ -634,7 +646,7 @@ fn header_icon_survives_max_faces_clear() {
     check_fonts(&first, true);
     // Cross MAX_FACES so Paint 2's Store::rules clears store.faces and store.faces.fonts.
     cross_max_faces(&mut engine);
-    // Paint 2 (cursors_moved): the header's icon + pill foreground change.
+    // The second paint refreshes the header's icon and pill foreground.
     let (changed, _) = engine.layout_frame(&std::rc::Rc::new(make(1, " 1:11 *", [9, 8, 7], true)), 2, cursor).unwrap();
     check_fonts(&changed, true);
     // Paint 3: icon leaves (icon font pruned from frame.fonts).
