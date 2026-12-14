@@ -141,6 +141,13 @@ impl LispString {
         Self::with_metadata(bytes, chars, flags)
     }
 
+    /// The character count and UTF-8 validity of text before it acquires
+    /// string storage, measured exactly as in `from_bytes`.
+    pub(crate) fn encoding(bytes: &[u8], multibyte: bool) -> (usize, bool) {
+        let (chars, flags) = Self::measure_bytes(bytes, multibyte);
+        (chars, flags & UTF8 != 0)
+    }
+
     fn measure_bytes(bytes: &[u8], multibyte: bool) -> (usize, u8) {
         let kind = if multibyte { MULTIBYTE } else { 0 };
         if bytes.is_ascii() { return (bytes.len(), kind | ASCII | UTF8); }

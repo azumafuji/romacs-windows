@@ -1,6 +1,7 @@
 //! String concatenation, including byte widening and text property ranges.
 use super::{Fault, HashSet, Leaf, Out, Value};
-use crate::quit::{KERNEL_CHUNK, POLL_STEPS};
+use crate::prim::leaf::ConcatPart;
+use crate::quit::{KERNEL_CHUNK, POLL_STEPS, Stopped};
 
 defsubr! { name = "concat", gnu = "fns.c:737", effect = Pure,
 fn concat(cx; rest args) {
@@ -36,10 +37,61 @@ fn concat_fallback(cx: &mut Leaf<'_>, args: &[Value]) -> Out {
         }
     }
     let size = if multibyte { capacity.saturating_add(extra) } else { capacity };
+    build_string(cx, size, multibyte, |out, cx, poll| out.append(cx, args, &encoded_parts, poll))
+}
+
+/// A Lisp string with its properties, or text supplied by a native renderer.
+pub(super) enum Fragment {
+    String(Value),
+    Text((Vec<u8>, bool)),
+}
+
+/// Join native labels and Lisp strings without allocating a Lisp object for
+/// every label. A multibyte ASCII key makes the whole description multibyte.
+pub(super) fn join(cx: &mut Leaf<'_>, parts: &[Fragment], separator: &[u8]) -> Out {
+    let mut multibyte = false;
+    let mut size = parts.len().saturating_sub(1).saturating_mul(separator.len());
+    for part in parts {
+        let (len, multi) = match part {
+            Fragment::String(v) => {
+                let s = cx.string_ref(*v).ok_or(Fault::Wrong("stringp", *v))?;
+                (s.bytes().len(), s.is_multibyte())
+            }
+            Fragment::Text((bytes, multi)) => (bytes.len(), *multi),
+        };
+        size = size.saturating_add(len);
+        multibyte |= multi;
+    }
+    let separator = plain(separator, false);
+    build_string(cx, size, multibyte, |out, cx, poll| {
+        let stopped = || poll && cx.concat_stop_due();
+        for (i, part) in parts.iter().enumerate() {
+            if i != 0 { out.push(&separator, stopped)?; }
+            let piece = match part {
+                Fragment::String(v) => string_part(cx, *v),
+                Fragment::Text((bytes, multi)) => plain(bytes, *multi),
+            };
+            out.push(&piece, stopped)?;
+        }
+        Ok(())
+    })
+}
+
+fn string_part<'a>(cx: &'a Leaf<'_>, value: Value) -> ConcatPart<'a> {
+    cx.concat_part(value).expect("validated string argument")
+}
+
+fn plain(bytes: &[u8], multibyte: bool) -> ConcatPart<'_> {
+    let (chars, utf8) = crate::data::LispString::encoding(bytes, multibyte);
+    ConcatPart { bytes, chars, multibyte, ascii: bytes.is_ascii(), utf8, properties: None }
+}
+
+fn build_string(cx: &mut Leaf<'_>, size: usize, multibyte: bool,
+                append: impl Fn(&mut ConcatOutput, &Leaf<'_>, bool) -> Result<(), Stopped>) -> Out {
     let build = |cx: &Leaf<'_>, poll| {
         let mut out = ConcatOutput::new(size, multibyte);
-        out.append(cx, args, &encoded_parts, poll)?;
-        Ok::<_, crate::quit::Stopped>(out.finish())
+        append(&mut out, cx, poll)?;
+        Ok::<_, Stopped>(out.finish())
     };
     let string = if let Ok(string) = build(cx, true) {
         string
@@ -58,8 +110,8 @@ struct Encoded {
 }
 
 impl Encoded {
-    fn as_part(&self) -> crate::prim::leaf::ConcatPart<'_> {
-        crate::prim::leaf::ConcatPart {
+    fn as_part(&self) -> ConcatPart<'_> {
+        ConcatPart {
             bytes: &self.bytes, chars: self.chars, multibyte: true,
             ascii: self.bytes.len() == self.chars, utf8: self.utf8, properties: None,
         }
@@ -140,24 +192,24 @@ impl ConcatOutput {
     /// Each non-string argument has already been encoded. Read the
     /// strings in place, in argument order, until a poll stops the copy.
     fn append(&mut self, cx: &Leaf<'_>, args: &[Value], encoded: &[(usize, Encoded)], poll: bool)
-        -> std::result::Result<(), crate::quit::Stopped> {
+        -> std::result::Result<(), Stopped> {
         let mut strings = encoded.iter().peekable();
         let mut steps = crate::quit::Steps::default();
         for (index, &arg) in args.iter().enumerate() {
-            if steps.tick() && poll && cx.concat_stop_due() { return Err(crate::quit::Stopped); }
+            if steps.tick() && poll && cx.concat_stop_due() { return Err(Stopped); }
             if arg == Value::NIL { continue; }
             let part = if let Some((_, piece)) = strings.next_if(|(i, _)| *i == index) {
                 piece.as_part()
             } else {
-                cx.concat_part(arg).expect("validated string argument")
+                string_part(cx, arg)
             };
             self.push(&part, || poll && cx.concat_stop_due())?;
         }
         Ok(())
     }
 
-    fn push(&mut self, part: &crate::prim::leaf::ConcatPart<'_>, mut stop: impl FnMut() -> bool)
-        -> std::result::Result<(), crate::quit::Stopped> {
+    fn push(&mut self, part: &ConcatPart<'_>, mut stop: impl FnMut() -> bool)
+        -> std::result::Result<(), Stopped> {
         let at = self.bytes.len();
         self.chars += part.chars;
         let widen = self.multibyte && !part.multibyte && !part.ascii;
@@ -166,7 +218,7 @@ impl ConcatOutput {
             let mut rest = bytes;
             while !rest.is_empty() {
                 if self.budget == 0 {
-                    if stop() { return Err(crate::quit::Stopped); }
+                    if stop() { return Err(Stopped); }
                     self.budget = KERNEL_CHUNK;
                 }
                 let mut len = self.budget.min(rest.len());
