@@ -4,7 +4,7 @@
 //! within a window's height of the screen (or with `scroll-conservatively`
 //! above 100), scroll just enough; farther, centre it. A row taller than the
 //! window counts as shown. A forced start stands and moves offscreen point to
-//! the nearest shown row inside `scroll-margin`, via `romacs-layout`'s pure
+//! the row at half the body height, via `romacs-layout`'s pure
 //! `just_visible` query.
 //!
 //! The rows a window shows are what its redisplay fontifies
@@ -62,10 +62,10 @@ impl Vm {
     /// cursor inside the text area (`hscroll_window`). A changed hscroll
     /// can change how lines wrap, so the start is checked again.
     /// Returns true when `window-start` changed.
-    pub(crate) fn keep_point_visible(&mut self, window: Value, text_height: u32) -> Result<bool> {
-        let mut moved = self.redisplay_point_visibility(window, text_height)?;
+    pub(crate) fn keep_point_visible(&mut self, window: Value, text_height: u32, forced: bool) -> Result<bool> {
+        let mut moved = self.redisplay_point_visibility(window, text_height, forced)?;
         if self.hscroll_window(window, None)? {
-            moved |= self.redisplay_point_visibility(window, text_height)?;
+            moved |= self.redisplay_point_visibility(window, text_height, false)?;
         }
         Ok(moved)
     }
@@ -140,11 +140,10 @@ impl Vm {
     /// Keep point visible in live, non-minibuffer `window`, whose text area is
     /// `text_height` pixels, via the single point-visibility rule.
     /// Returns true when `window-start` moved.
-    pub(crate) fn redisplay_point_visibility(&mut self, window: Value, text_height: u32) -> Result<bool> {
+    fn redisplay_point_visibility(&mut self, window: Value, text_height: u32, forced: bool) -> Result<bool> {
         let w = self.window(window)?;
         if w.mini || !w.live() || text_height == 0 { return Ok(false); }
-        let (buffer, start_marker, forced) = (w.buffer, w.start, w.viewport.force_start);
-        self.window_mut(window)?.viewport.force_start = false;
+        let (buffer, start_marker) = (w.buffer, w.start);
         self.mirror_shown(buffer)?;
         if self.shown_text(buffer).is_err() { return Ok(false); }
         let old_point = self.window_point_value(window)?.as_integer()?;

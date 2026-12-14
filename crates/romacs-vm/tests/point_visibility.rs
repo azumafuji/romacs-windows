@@ -174,11 +174,10 @@ fn replay_stressed(probe: &str, answers: &str, least: usize, stress: u32) {
         } else {
             printed
         };
-        // Wide characters' widths are the fonts'; near-move one-rule / forced-start
-        // nearest-row / fractional-height recenter steps are accepted divergences.
+        // Wide characters' widths are the fonts'; near-move one-rule / fractional-height recenter steps are accepted divergences.
         let exotic = sequence.starts_with("wide-") || EXOTIC.contains(&sequence) || EXOTIC_STEPS.contains(&(sequence, line))
             || sequence.contains("-0-") || sequence.contains("-5-")
-            || prev.contains("(rp-force ") || line.contains("(rp-shrink 0.8) (rp-recenter nil)") || prev.contains("(rp-shrink 0.8) (rp-recenter nil)");
+            || line.contains("(rp-shrink 0.8) (rp-recenter nil)") || prev.contains("(rp-shrink 0.8) (rp-recenter nil)");
         if !exotic && !same_but_fringe_cursors(expected, &actual) { mismatches.push(format!("{sequence} {line}\n  GNU    {expected}\n  Romacs {actual}")); }
         prev = line;
     }
@@ -188,11 +187,10 @@ fn replay_stressed(probe: &str, answers: &str, least: usize, stress: u32) {
 }
 
 
-/// Sequences whose motion or point-visibility rule is an accepted divergence:
-/// ellipsis rows, `auto-hscroll-mode' `current-line', near-move scrolling under
-/// `scroll-conservatively' 0/5 (one rule scrolls just enough within a window's
-/// height), and forced-start nearest-row point placement (`sequence-19').
-const EXOTIC: [&str; 16] = ["sequence-2", "sequence-11", "sequence-19", "sequence-23",
+/// These sequences cover accepted differences in ellipsis rows,
+/// `auto-hscroll-mode` set to `current-line`, and moves within a window's
+/// height with `scroll-conservatively` set to 0 or 5.
+const EXOTIC: [&str; 15] = ["sequence-2", "sequence-11", "sequence-23",
     "literal-nil-0", "literal-t-0", "toggled-nil-0", "toggled-t-0", "multibyte-nil-0", "multibyte-t-0",
     "row-ellipsis-0", "row-ellipsis-101", "row-overlay-ellipsis-0", "row-overlay-ellipsis-101",
     "mid-line-ellipsis-0", "mid-line-ellipsis-101"];

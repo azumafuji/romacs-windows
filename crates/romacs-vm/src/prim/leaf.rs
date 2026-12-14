@@ -158,6 +158,7 @@ mod quit_poll;
 mod random;
 mod reading;
 mod records;
+mod redisplay;
 pub(crate) mod remote;
 pub(crate) mod remote_proc;
 mod search;

@@ -897,6 +897,7 @@ fn within_height<'v>(
 struct ScreenScan {
     hit: Option<(bool, bool)>,
     hit_full: bool,
+    middle: Option<usize>,
     edges: [(Option<usize>, Option<usize>); 3],
     end_after: Option<usize>,
     last_bottom: f32,
@@ -904,7 +905,7 @@ struct ScreenScan {
 
 fn scan_screen<'v>(
     env: &mut Env<'_, 'v>, view: &'v dyn TextView, kept: &mut Kept<'_, '_>,
-    start: usize, pos: usize, margin: f32, force_start: bool,
+    start: usize, pos: usize, margin: f32,
 ) -> Result<ScreenScan, String> {
     let (zv, body, at_bob) = (view.bounds().end, env.ctx.body_height, start == view.bounds().start && env.ctx.vscroll_px == 0);
     let mut scan = ScreenScan::default();
@@ -913,6 +914,8 @@ fn scan_screen<'v>(
         let fit = row_margin_fit(vis.y, vis.row.height, body, margin, at_bob);
         let full = (vis.row.height > body && vis.y < body && vis.y + vis.row.height > 0.0)
             || (vis.y >= 0.0 && vis.y + vis.row.height <= body);
+        // GNU force_start stops at the first bottom reaching half height or ZV.
+        if scan.last_bottom < (body / 2.0).floor() { scan.middle = Some(rstart); }
         for (slot, ok) in scan.edges.iter_mut().zip([fit == (true, true), full, vis.y + vis.row.height > 0.0]) {
             if ok { slot.0.get_or_insert(rstart); slot.1 = Some(rstart); }
         }
@@ -921,7 +924,7 @@ fn scan_screen<'v>(
         if row_contains(handle, &vis.row, pos, next_line, zv) {
             scan.hit = Some(fit);
             scan.hit_full = full;
-            if !force_start && fit == (true, true) { return ControlFlow::Break(()); }
+            if fit == (true, true) { return ControlFlow::Break(()); }
         }
         ControlFlow::Continue(())
     })?;
@@ -934,9 +937,7 @@ fn just_visible<'v>(
     start: usize, pos: usize, margin: f32, force_start: bool, never_centre: bool,
 ) -> Result<Visibility, String> {
     let body = env.ctx.body_height;
-    if env.ctx.width == 0 || body <= 0.0 {
-        return Ok(Visibility { start, point: pos, clear_vscroll: false });
-    }
+    if env.ctx.width == 0 || body <= 0.0 { return Ok(Visibility { start, point: pos, clear_vscroll: false }); }
     let margin = margin.clamp(0.0, (body / 4.0).max(0.0));
     if !force_start && pos < start {
         let near = never_centre || within_height(env, view, kept, pos, start, body, false)?;
@@ -944,23 +945,20 @@ fn just_visible<'v>(
             else { centre_middle(env, view, kept, pos, body)? };
         return Ok(Visibility { start: new_start, point: pos, clear_vscroll: true });
     }
-    let scan = scan_screen(env, view, kept, start, pos, margin, force_start)?;
-    if scan.hit == Some((true, true)) {
-        return Ok(Visibility { start, point: pos, clear_vscroll: false });
-    }
+    let scan = scan_screen(env, view, kept, start, pos, margin)?;
+    if scan.hit == Some((true, true)) { return Ok(Visibility { start, point: pos, clear_vscroll: false }); }
     if force_start && !scan.hit_full {
-        let above = pos < start || scan.hit.is_some_and(|(top_ok, _)| !top_ok);
-        let pair = scan.edges.into_iter().find(|e| e.0.is_some()).unwrap_or_default();
-        return Ok(Visibility { start, point: if above { pair.0 } else { pair.1 }.unwrap_or(start), clear_vscroll: false });
+        let (first, last) = scan.edges.into_iter().find(|e| e.0.is_some()).unwrap_or_default();
+        let row = match scan.hit { None => scan.middle, Some((false, _)) => first, Some(_) => last };
+        return Ok(Visibility { start, point: row.unwrap_or(start), clear_vscroll: false });
     }
-    if scan.hit.is_some_and(|(top_ok, _)| !top_ok) {
-        return Ok(Visibility { start: just_visible_start(env, view, kept, pos, body, margin, true)?, point: pos, clear_vscroll: true });
-    }
-    let near = never_centre || scan.hit.is_some() || match scan.end_after {
+    // A visible cursor inside the margin sends force_start to try_to_scroll.
+    let above = scan.hit.is_some_and(|(top_ok, _)| !top_ok);
+    let near = never_centre || !force_start && (scan.hit.is_some() || match scan.end_after {
         Some(after) => within_height(env, view, kept, after, pos, body - (scan.last_bottom - body).max(0.0), true)?,
         None => true,
-    };
-    let new_start = if near { just_visible_start(env, view, kept, pos, body, margin, false)? }
+    });
+    let new_start = if near { just_visible_start(env, view, kept, pos, body, margin, above)? }
         else { centre_middle(env, view, kept, pos, body)? };
     Ok(Visibility { start: new_start, point: pos, clear_vscroll: true })
 }
@@ -1198,9 +1196,9 @@ mod tests {
             (0, line(1), 20.0, false, false, v(0, line(1), false)),
             (line(10), line(11), 20.0, false, false, v(line(9), line(11), true)),
             (line(10), line(18), 20.0, false, false, v(line(11), line(18), true)),
-            // force_start stands and moves offscreen/clipped point to nearest shown row inside margin.
-            (line(20), line(5), 20.0, true, false, v(line(20), line(22), false)),
-            (line(20), line(40), 20.0, true, false, v(line(20), line(27), false)),
+            // The fifth row ends exactly halfway down a ten-row body.
+            (line(20), line(5), 20.0, true, false, v(line(20), line(24), false)),
+            (line(20), line(40), 20.0, true, false, v(line(20), line(24), false)),
             (line(20), line(25), 20.0, true, false, v(line(20), line(25), false)),
         ] {
             assert_eq!(eng.just_visible(&view, &ctx, &OneColumn, s, p, m, force, never).unwrap(), want);

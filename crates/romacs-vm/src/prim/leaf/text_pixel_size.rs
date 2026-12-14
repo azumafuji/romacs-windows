@@ -252,51 +252,6 @@ impl Leaf<'_> {
         Value::integer(moved).map_err(Fault::Error)
     }
 
-    /// The windows argument `pre-redisplay-function` takes now, if a host
-    /// lays the frame out and it has anything to do.
-    pub(crate) fn pre_redisplay_call(&mut self) -> std::result::Result<Option<Value>, Fault> {
-        if !self.vm.redisplays() { return Ok(None); }
-        self.vm.pre_redisplay_call().map_err(Fault::Error)
-    }
-
-    /// The hooks `pre_redisplay_call` named have run.
-    pub(crate) fn pre_redisplay_ran(&mut self) {
-        self.vm.pre_redisplay_ran();
-    }
-
-    /// Settle each live window's start as the next layout will
-    /// (`Vm::redisplay_point_visibility_now`), and record the end that
-    /// layout will show, so `window-end` without UPDATE (isearch's
-    /// `window-group-end`) answers the new display too.
-    pub(crate) fn redisplay_point_visibility_now(&mut self) -> std::result::Result<Vec<Value>, Fault> {
-        if !self.vm.redisplays() { return Ok(Vec::new()); }
-        let scrolled = self.vm.redisplay_point_visibility_now().map_err(Fault::Error)?;
-        for w in self.vm.leaf_windows().map_err(Fault::Error)? {
-            let shown = matches!(self.vm.object_if(w), Some(Object::Window(x)) if x.live() && !x.mini && x.height > 0);
-            if !shown { continue; }
-            // A window not laid out yet ends where motion reaches; one
-            // the measurement cannot follow keeps its last end.
-            let laid = self.vm.window_layout(w).map_err(Fault::Error)?.map(|laid| laid.end);
-            let walked = if laid.is_none() { self.window_end(w, Value::TRUE).ok().and_then(Value::index_value) } else { None };
-            let buffer = self.vm.window(w).map_err(Fault::Error)?.buffer;
-            let Ok(b) = self.vm.shown_text(buffer) else { continue };
-            let end = match (laid, walked) {
-                (Some(byte), _) => b.char_of_byte(ByteOffset(byte)).map_err(Fault::Error)?.0 + 1,
-                (None, Some(end)) => end,
-                (None, None) => continue,
-            };
-            let distance = (b.len_chars() + 1).saturating_sub(end);
-            let index = w.index(0).map_err(Fault::Error)? - 1;
-            if let Object::Window(x) = self.vm.objects.entry_mut(index) { x.viewport.distance = distance; }
-            if laid.is_some() { self.vm.record_end_laid(w).map_err(Fault::Error)?; }
-        }
-        Ok(scrolled)
-    }
-
-    pub(crate) fn window_is_live(&self, window: Value) -> bool {
-        self.vm.window(window).is_ok_and(crate::window::Window::live)
-    }
-
     /// Whether WINDOW's buffer bytes FROM..TO show other glyphs than their
     /// characters (`text_shows_glyphs`).
     pub(crate) fn window_text_shows_glyphs(&mut self, window: Value, from: usize, to: usize) -> std::result::Result<bool, Fault> {
