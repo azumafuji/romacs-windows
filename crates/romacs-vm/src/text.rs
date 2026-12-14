@@ -331,9 +331,9 @@ impl Text {
         self.body.same(&other.body)
     }
     /// The unibyte storage of this text (set-buffer-multibyte nil): each
-    /// raw-byte character becomes its byte, so positions after one move
-    /// back (`raw_byte_offsets`); the caller moves the anchors.
-    pub(crate) fn binary(&self) -> crate::bytes::ByteBuffer {
+    /// raw-byte character becomes its byte. Return the original offsets
+    /// that shrank so the caller can adjust its markers and overlays.
+    pub(crate) fn binary(&self) -> (crate::bytes::ByteBuffer, Vec<usize>) {
         let (bytes, raw_bytes) = collect_unibyte_bytes(self.store.text());
         let map = |at: ByteOffset| ByteOffset(at.0 - raw_bytes.partition_point(|&p| p < at.0));
         let mut out = crate::bytes::ByteBuffer::from_bytes(
@@ -371,7 +371,7 @@ impl Text {
         out.restriction = map(self.restriction.start)..map(self.restriction.end);
         out.had_intervals = self.has_intervals();
         out.has_uninterned_key = self.has_uninterned_key;
-        out
+        (out, raw_bytes)
     }
     /// The multibyte text of unibyte B (set-buffer-multibyte t): valid
     /// UTF-8 stays, other bytes become raw-byte characters, two bytes
@@ -422,44 +422,6 @@ impl Text {
         text.had_intervals = b.had_intervals || !b.store().props_is_empty();
         text.has_uninterned_key = b.has_uninterned_key;
         Ok((text, grown))
-    }
-    /// The byte offsets of raw-byte characters, which `binary` shrinks by one byte each.
-    pub(crate) fn raw_byte_offsets(&self) -> Vec<usize> {
-        if !self.store.text().has_raw() {
-            return Vec::new();
-        }
-        let mut out = Vec::new();
-        let len = self.len_bytes();
-        if let Ok(chunks) = self.store.text().chunks(0..len) {
-            for (slice, base) in chunks {
-                match slice {
-                    Slice::Utf8(_) => {}
-                    Slice::Raw(b) => {
-                        let mut gnu = base;
-                        for &byte in b {
-                            if byte >= 0x80 {
-                                out.push(gnu);
-                                gnu += 2;
-                            } else {
-                                gnu += 1;
-                            }
-                        }
-                    }
-                    Slice::Verbatim(b) => {
-                        let mut off = 0;
-                        while off < b.len() {
-                            if matches!(b[off], 0xc0 | 0xc1) && off + 1 < b.len() {
-                                out.push(base + off);
-                                off += 2;
-                            } else {
-                                off += 1;
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        out
     }
     #[must_use]
     pub fn accessible(&self) -> Range<ByteOffset> {

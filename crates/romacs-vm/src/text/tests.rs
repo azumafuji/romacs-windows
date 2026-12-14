@@ -35,7 +35,7 @@ fn modification_tracks_edits_noops_failures_and_representation_changes() {
     let before = *text.state.modification;
     assert!(text.replace(ByteOffset(1)..ByteOffset(2), b"").is_err());
     assert_eq!(*text.state.modification, before);
-    let mut binary = text.binary();
+    let (mut binary, _) = text.binary();
     assert_eq!(*binary.state.modification, before);
     binary.replace(ByteOffset(0)..ByteOffset(0), b"").unwrap();
     assert_eq!(*binary.state.modification, before);
@@ -425,7 +425,8 @@ fn raw_bytes_convert_with_unibyte_storage() {
     t.point = ByteOffset(3);
     t.narrow(ByteOffset(1)..ByteOffset(4)).unwrap();
     t.put_property(ByteOffset(3)..ByteOffset(4), "p", Value::integer(1).unwrap()).unwrap();
-    let binary = t.binary();
+    let (binary, raw) = t.binary();
+    assert_eq!(raw, [1]);
     assert_eq!(binary.all_bytes().as_ref(), [b'A', 0xe9, b'B']);
     assert_eq!(binary.point, ByteOffset(2));
     assert_eq!(binary.restriction, ByteOffset(1)..ByteOffset(3));
@@ -457,7 +458,7 @@ fn placeholders_read_as_what_they_stand_for() {
     assert_eq!(t.slice_standing_in(whole.clone(), &LETTER_STAND_INS).unwrap(), "a\u{aa}\u{3042}\u{10000}é\u{e800}\u{1f600}");
     assert_eq!(t.slice_standing_in(whole, &COLUMN_STAND_INS).unwrap(), "a\u{80}\u{20ac}\u{10000}é\u{e800}\u{1f600}");
     assert_eq!(
-        t.binary().all_bytes().as_ref(),
+        t.binary().0.all_bytes().as_ref(),
         internal
             .iter()
             .copied()
