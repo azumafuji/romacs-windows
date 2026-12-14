@@ -7,10 +7,6 @@ use crate::quit::WaitRecord;
 use crate::prim::{CallOutput, CallSpec};
 use crate::subprocess::Slot;
 
-fn check_process(cx: &Leaf<'_>, v: Value) -> std::result::Result<(), Fault> {
-    cx.process(v).map(|_| ())
-}
-
 /// `get_process`: a process, a process or buffer name, a buffer, or nil for
 /// the current buffer.
 pub(crate) fn get_process(cx: &mut Leaf<'_>, name: Value) -> Out {
@@ -39,7 +35,7 @@ pub(crate) fn get_process(cx: &mut Leaf<'_>, name: Value) -> Out {
         }
         return Ok(proc);
     }
-    check_process(cx, obj)?;
+    cx.process(obj)?;
     Ok(obj)
 }
 
@@ -56,13 +52,12 @@ fn slot_of(field: &str) -> Option<Slot> {
 
 defsubr! { name = "processp", gnu = "process.c:1051", effect = Pure,
 fn processp(cx, object: Value) -> Value {
-    if cx.processp(object) { Value::TRUE } else { Value::NIL }
+    Value::from_bool(cx.processp(object))
 }}
 
 defsubr! { name = "get-process", gnu = "process.c:1058", effect = Reads,
 fn get_process_prim(cx, name: Value) {
     if cx.processp(name) { return Ok(name); }
-    cx.string_view(name)?;
     cx.process_named(name)
 }}
 
@@ -98,15 +93,13 @@ fn process_command(cx, process: Value) { cx.process_slot(process, Slot::Command)
 
 defsubr! { name = "process-tty-name", gnu = "process.c:1301", effect = Reads,
 fn process_tty_name(cx, process: Value; optional stream: Value) {
-    let tty = cx.process_slot(process, Slot::TtyName)?;
-    let pty_in = cx.process_numeric(process, "pty-in")? != Value::NIL;
-    let pty_out = cx.process_numeric(process, "pty-out")? != Value::NIL;
-    let stderr_proc = cx.process_slot(process, Slot::Stderrproc)?;
+    let process = cx.process(process)?;
+    let tty = process.get(Slot::TtyName);
     if stream == Value::NIL { return Ok(tty); }
-    let on = match cx.symbol_name(stream).ok().as_deref() {
-        Some("stdin") => pty_in,
-        Some("stdout") => pty_out,
-        Some("stderr") => pty_out && stderr_proc == Value::NIL,
+    let on = match cx.symbol_name_ref(stream).ok() {
+        Some("stdin") => process.pty_in,
+        Some("stdout") => process.pty_out,
+        Some("stderr") => process.pty_out && process.get(Slot::Stderrproc) == Value::NIL,
         _ => {
             let message = cx.string("Unknown stream");
             let data = cx.cons(stream, Value::NIL);
@@ -162,28 +155,16 @@ fn plist_put(cx: &mut Leaf<'_>, plist: Value, key: Value, value: Value) -> Out {
     Ok(plist)
 }
 
-fn plist_get(cx: &Leaf<'_>, plist: Value, key: Value) -> Value {
-    let mut tail = plist;
-    while let Some((k, rest)) = cx.pair(tail) {
-        let Some((v, next)) = cx.pair(rest) else { break };
-        if k == key { return v; }
-        tail = next;
-    }
-    Value::NIL
-}
-
 defsubr! { name = "set-process-filter", gnu = "process.c:1405", effect = Global,
 fn set_process_filter(cx, process: Value, filter: Value) {
-    check_process(cx, process)?;
+    cx.process(process)?;
     let filter = if filter == Value::NIL { cx.intern("internal-default-process-filter") } else { filter };
     if cx.process_infd(process) {
         let listen = cx.intern("listen");
-        let status = cx.process_slot(process, Slot::Status)?;
-        let old = cx.process_slot(process, Slot::Filter)?;
-        let command = cx.process_slot(process, Slot::Command)?;
-        if filter == Value::TRUE && status != listen {
+        let p = cx.process(process)?;
+        if filter == Value::TRUE && p.get(Slot::Status) != listen {
             cx.set_process_reading(process, false);
-        } else if old == Value::TRUE && command != Value::TRUE {
+        } else if p.get(Slot::Filter) == Value::TRUE && p.get(Slot::Command) != Value::TRUE {
             cx.set_process_reading(process, true);
         }
     }
@@ -197,14 +178,13 @@ fn set_process_filter(cx, process: Value, filter: Value) {
 // buffer now ask (`setup_process_decoder').  For subprocess.el.
 defsubr! { name = "romacs--proc-setup-decoder", gnu = "romacs:process", effect = Global,
 fn proc_setup_decoder(cx, process: Value) {
-    check_process(cx, process)?;
     cx.setup_process_decoder(process)?;
     Ok(Value::NIL)
 }}
 
 defsubr! { name = "set-process-sentinel", gnu = "process.c:1464", effect = Global,
 fn set_process_sentinel(cx, process: Value, sentinel: Value) {
-    check_process(cx, process)?;
+    cx.process(process)?;
     let sentinel = if sentinel == Value::NIL { cx.intern("internal-default-process-sentinel") } else { sentinel };
     cx.set_process_slot(process, Slot::Sentinel, sentinel)?;
     put_childp(cx, process, ":sentinel", sentinel)?;
@@ -213,7 +193,7 @@ fn set_process_sentinel(cx, process: Value, sentinel: Value) {
 
 defsubr! { name = "set-process-window-size", gnu = "process.c:1543", effect = Global,
 fn set_process_window_size(cx, process: Value, height: Value, width: Value) {
-    check_process(cx, process)?;
+    cx.process(process)?;
     let dim = |v: Value| v.integer_value().and_then(|n| u16::try_from(n).ok())
         .ok_or_else(|| Fault::Wrong("natnump", v));
     let (h, w) = (dim(height)?, dim(width)?);
@@ -227,7 +207,7 @@ fn set_process_inherit_coding_system_flag(cx, process: Value, flag: Value) {
 }}
 
 defsubr! { name = "process-inherit-coding-system-flag", gnu = "process.c:8443", effect = Reads,
-fn process_inherit_coding_system_flag(cx, process: Value) { cx.process_numeric(process, "inherit-coding") }}
+fn process_inherit_coding_system_flag(cx, process: Value) { Ok(Value::from_bool(cx.process(process)?.inherit_coding)) }}
 
 defsubr! { name = "set-process-query-on-exit-flag", gnu = "process.c:1590", effect = Global,
 fn set_process_query_on_exit_flag(cx, process: Value, flag: Value) {
@@ -237,25 +217,27 @@ fn set_process_query_on_exit_flag(cx, process: Value, flag: Value) {
 
 defsubr! { name = "process-query-on-exit-flag", gnu = "process.c:1604", effect = Reads,
 fn process_query_on_exit_flag(cx, process: Value) {
-    Ok(if cx.process_numeric(process, "kill-without-query")? == Value::NIL { Value::TRUE } else { Value::NIL })
+    Ok(Value::from_bool(!cx.process(process)?.kill_without_query))
 }}
 
 defsubr! { name = "process-contact", gnu = "process.c:1614", effect = Reads,
 fn process_contact(cx, process: Value; optional key: Value, no_block: Value) {
-    let contact = cx.process_slot(process, Slot::Childp)?;
-    let network = cx.process_slot(process, Slot::Type)? == cx.intern("network");
-    let serial = cx.process_slot(process, Slot::Type)? == cx.intern("serial");
-    let pipe = cx.process_slot(process, Slot::Type)? == cx.intern("pipe");
+    let process = cx.process(process)?;
+    let contact = process.get(Slot::Childp);
+    let kind = process.get(Slot::Type);
+    let network = kind == cx.intern("network");
+    let serial = kind == cx.intern("serial");
+    let pipe = kind == cx.intern("pipe");
     if (!network && !serial && !pipe) || key == Value::TRUE { return Ok(contact); }
     if key == Value::NIL && (network || serial) {
         let (a, b) = if network { (":host", ":service") } else { (":port", ":speed") };
         let (a, b) = (cx.intern(a), cx.intern(b));
-        let (a, b) = (plist_get(cx, contact, a), plist_get(cx, contact, b));
+        let (a, b) = (cx.plist_value(contact, a), cx.plist_value(contact, b));
         let tail = cx.cons(b, Value::NIL);
         return Ok(cx.cons(a, tail));
     }
     if key == Value::NIL { return Ok(Value::TRUE); }
-    Ok(plist_get(cx, contact, key))
+    Ok(cx.plist_value(contact, key))
 }}
 
 defsubr! { name = "process-plist", gnu = "process.c:1671", effect = Reads,
@@ -263,14 +245,14 @@ fn process_plist(cx, process: Value) { cx.process_slot(process, Slot::Plist) }}
 
 defsubr! { name = "set-process-plist", gnu = "process.c:1680", effect = Global,
 fn set_process_plist(cx, process: Value, plist: Value) {
-    check_process(cx, process)?;
+    cx.process(process)?;
     if plist != Value::NIL && cx.pair(plist).is_none() { return Err(Fault::Wrong("listp", plist)); }
     cx.set_process_slot(process, Slot::Plist, plist)
 }}
 
 defsubr! { name = "set-process-thread", gnu = "process.c:1508", effect = Global,
 fn set_process_thread(cx, process: Value, thread: Value) {
-    check_process(cx, process)?;
+    cx.process(process)?;
     // A build without threads: nil, no thread, is the only one a process takes.
     if thread != Value::NIL { return Err(Fault::Wrong("threadp", thread)); }
     Ok(Value::NIL)
@@ -278,7 +260,7 @@ fn set_process_thread(cx, process: Value, thread: Value) {
 
 defsubr! { name = "process-thread", gnu = "process.c:1533", effect = Reads,
 fn process_thread(cx, process: Value) {
-    check_process(cx, process)?;
+    cx.process(process)?;
     Ok(Value::NIL)
 }}
 
@@ -290,9 +272,8 @@ fn process_type(cx, process: Value) {
 
 defsubr! { name = "process-coding-system", gnu = "process.c:8052", effect = Reads,
 fn process_coding_system(cx, process: Value) {
-    let decode = cx.process_slot(process, Slot::Decode)?;
-    let encode = cx.process_slot(process, Slot::Encode)?;
-    Ok(cx.cons(decode, encode))
+    let p = cx.process(process)?;
+    Ok(cx.cons(p.get(Slot::Decode), p.get(Slot::Encode)))
 }}
 
 defsubr! { name = "process-running-child-p", gnu = "process.c:7046", effect = Reads,
@@ -380,7 +361,7 @@ fn proc_get(cx, process: Value, field: Value) {
     let name = cx.symbol_name_ref(field)?;
     let Some(slot) = slot_of(name) else { return cx.process_numeric(process, name); };
     // GNU reads p->status only after update_status.
-    if matches!(slot, Slot::Status) { check_process(cx, process)?; cx.update_status(process); }
+    if matches!(slot, Slot::Status) { return cx.update_status(process); }
     cx.process_slot(process, slot)
 }}
 
@@ -393,9 +374,7 @@ defsubr! { name = "romacs--proc-set", gnu = "romacs:process", effect = Global,
 fn proc_set(cx, process: Value, field: Value, value: Value) {
     let name = cx.symbol_name(field)?;
     if let Some(slot) = slot_of(&name) { return cx.set_process_slot(process, slot, value); }
-    check_process(cx, process)?;
-    if name == "reading" { cx.set_process_reading(process, value != Value::NIL); }
-    else { cx.set_process_flag(process, &name, value != Value::NIL)?; }
+    cx.set_process_flag(process, &name, value != Value::NIL)?;
     Ok(value)
 }}
 
@@ -456,7 +435,7 @@ fn proc_remove(cx, process: Value) { cx.remove_process(process) }}
 
 defsubr! { name = "romacs--proc-deactivate", gnu = "process.c:4841", effect = Global,
 fn proc_deactivate(cx, process: Value) {
-    check_process(cx, process)?;
+    cx.process(process)?;
     cx.deactivate_process(process);
     Ok(Value::NIL)
 }}
@@ -510,7 +489,7 @@ defsubr! { name = "romacs--proc-activity", gnu = "romacs:process", effect = Read
 fn proc_activity(cx) { Value::integer(cx.process_activity().cast_signed()).map_err(Fault::Error) }}
 
 defsubr! { name = "romacs--proc-input-pending", gnu = "process.c:5566", effect = Global,
-fn proc_input_pending(cx) { Ok(if cx.process_input_pending()? { Value::TRUE } else { Value::NIL }) }}
+fn proc_input_pending(cx) { cx.process_input_pending().map(Value::from_bool) }}
 
 defsubr! { name = "romacs--proc-read", gnu = "process.c:6259", effect = Global,
 fn proc_read(cx, process: Value) { cx.process_read(process) }}
@@ -522,7 +501,7 @@ fn proc_read_done(cx, process: Value, nread: Integer, errno: Value) {
 }}
 
 defsubr! { name = "romacs--proc-ticks-pending", gnu = "process.c:5545", effect = Reads,
-fn proc_ticks_pending(cx) -> Value { if cx.process_ticks_pending() { Value::TRUE } else { Value::NIL } }}
+fn proc_ticks_pending(cx) -> Value { Value::from_bool(cx.process_ticks_pending()) }}
 
 defsubr! { name = "romacs--proc-ticks-acknowledge", gnu = "process.c:7859", effect = Global,
 fn proc_ticks_acknowledge(cx) -> Value { cx.process_ticks_acknowledge(); Value::NIL }}
@@ -531,8 +510,8 @@ defsubr! { name = "romacs--proc-changed", gnu = "process.c:7867", effect = Globa
 fn proc_changed(cx, process: Value; optional reader: Value) {
     // Acknowledge a changed status unless its output is held. READER is
     // the process waited for, t for any, or nil for explicit deletion.
-    check_process(cx, process)?;
-    Ok(if cx.process_changed(process, reader) { Value::TRUE } else { Value::NIL })
+    cx.process(process)?;
+    Ok(Value::from_bool(cx.process_changed(process, reader)))
 }}
 
 // Mark PROCESS's status as changed, as GNU's `p->tick = ++process_tick' does: the next
@@ -545,7 +524,7 @@ fn proc_tick(cx, process: Value) {
     if process == Value::NIL {
         cx.process_ticks_raise();
     } else {
-        check_process(cx, process)?;
+        cx.process(process)?;
         cx.process_tick(process);
     }
     Ok(Value::NIL)
@@ -555,7 +534,10 @@ defsubr! { name = "romacs--proc-status-finish", gnu = "process.c:7889", effect =
 fn proc_status_finish(cx, process: Value) { cx.process_status_finish(process) }}
 
 defsubr! { name = "romacs--proc-status-message", gnu = "process.c:813", effect = Reads,
-fn proc_status_message(cx, process: Value) { cx.update_status(process); cx.status_message(process) }}
+fn proc_status_message(cx, process: Value) {
+    let status = cx.process_slot(process, Slot::Status)?;
+    cx.status_message(process, status)
+}}
 
 defsubr! { name = "romacs--proc-reap", gnu = "process.c:7701", effect = Global,
 fn proc_reap(cx) -> Value { cx.reap_children(); Value::NIL }}
@@ -564,7 +546,7 @@ fn proc_reap(cx) -> Value { cx.reap_children(); Value::NIL }}
 // waits for the next send, or with NOWAIT for any wait, to write it (`Writer`).
 defsubr! { name = "romacs--proc-send", gnu = "process.c:6740", effect = Global,
 fn proc_send(cx, process: Value, bytes: Value; optional nowait: Value) {
-    let bytes = if bytes == Value::NIL { None } else { Some(cx.string_bytes(bytes)?) };
+    let bytes = if bytes == Value::NIL { Vec::new() } else { cx.string_bytes(bytes)? };
     let writer = if nowait == Value::NIL { crate::subprocess::Writer::Send } else { crate::subprocess::Writer::Waits };
     cx.process_send(process, bytes, writer)
 }}
@@ -592,8 +574,8 @@ fn proc_signal(cx, process: Value, signo: Integer, current_group: Value) {
 
 defsubr! { name = "romacs--proc-kill-for-delete", gnu = "process.c:1129", effect = Global,
 fn proc_kill_for_delete(cx, process: Value) {
-    check_process(cx, process)?;
-    Ok(if cx.process_kill_for_delete(process)? { Value::TRUE } else { Value::NIL })
+    cx.process(process)?;
+    cx.process_kill_for_delete(process).map(Value::from_bool)
 }}
 
 // get_current_directory's check: report_file_error ("Setting current
@@ -626,9 +608,8 @@ fn signal_description(cx, signal: Integer) -> Value {
 }}
 
 fn call_output(cx: &Leaf<'_>, spec: Value) -> std::result::Result<CallOutput, Fault> {
-    Ok(if spec == Value::TRUE { CallOutput::Same }
-        else if spec == Value::NIL { CallOutput::Discard }
-        else if matches!(cx.kind(spec), Kind::Symbol) { CallOutput::Pipe }
+    Ok(if spec == Value::NIL { CallOutput::Discard }
+        else if spec == Value::TRUE || matches!(cx.kind(spec), Kind::Symbol) { CallOutput::Output }
         else { CallOutput::File(cx.string_bytes(spec)?) })
 }
 
@@ -640,22 +621,14 @@ fn call_output(cx: &Leaf<'_>, spec: Value) -> std::result::Result<CallOutput, Fa
 defsubr! { name = "romacs--call-process-run", gnu = "callproc.c:351", effect = Global,
 #[expect(clippy::too_many_arguments, reason = "a fixed-arity primitive: its parameters are its Lisp arguments")]
 fn call_process_run(cx, argv: Value, env: Value, dir: Value, infile: Value, output: Value, error: Value, wait: Value, token: Value) -> Next {
-    crate::prim::leaf::call_process(cx, &[argv, env, dir, infile, output, error, wait, token], call_process_spawn)
-}}
-
-/// `romacs--call-process-run`'s child, spawned from its VALUES: its pid and
-/// output pipe, or None when the call does not wait for it.
-fn call_process_spawn(cx: &mut Leaf<'_>, values: &[Value]) -> std::result::Result<Option<(i32, Option<std::os::fd::OwnedFd>)>, Fault> {
-    let &[argv, env, dir, infile, output, error, wait, token] = values else { unreachable!("eight arguments") };
     if !matches!(cx.kind(token), Kind::Cons) { return Err(Fault::Wrong("consp", token)); }
-    let argv = byte_list(cx, argv)?;
-    let env = byte_list(cx, env)?;
-    let dir = cx.string_bytes(dir)?;
-    let infile = cx.string_bytes(infile)?;
-    let output = if output == Value::TRUE { CallOutput::Pipe } else { call_output(cx, output)? };
-    let error = call_output(cx, error)?;
-    cx.call_process_spawn(CallSpec { argv, env, dir, infile, output, error, wait: wait != Value::NIL })
-}
+    let call = CallSpec {
+        argv: byte_list(cx, argv)?, env: byte_list(cx, env)?,
+        dir: cx.string_bytes(dir)?, infile: cx.string_bytes(infile)?,
+        output: call_output(cx, output)?, error: call_output(cx, error)?, wait: wait != Value::NIL,
+    };
+    crate::prim::leaf::call_process(cx, call, token)
+}}
 
 // The quit `romacs--call-process-run' took in its wait, raised again once
 // call-process has inserted the output read before it: as C-g's quit
@@ -696,18 +669,6 @@ fn signal_names(cx) -> Value {
         .fold(Value::NIL, |list, name| { let name = cx.string(&name); cx.cons(name, list) })
 }}
 
-/// An IP ADDRESS as `make-network-process` takes one: [A B C D PORT] for
-/// IPv4, [X1 ... X8 PORT] for IPv6 (`conv_sockaddr_to_lisp`), PORT 0.
-fn address_vector(cx: &mut Leaf<'_>, address: std::net::IpAddr) -> Value {
-    let int = |n: u16| Value::fixnum(i64::from(n)).expect("a 16-bit value is a fixnum");
-    let mut items: Vec<Value> = match address {
-        std::net::IpAddr::V4(v4) => v4.octets().iter().map(|&o| int(u16::from(o))).collect(),
-        std::net::IpAddr::V6(v6) => v6.segments().iter().map(|&s| int(s)).collect(),
-    };
-    items.push(int(0));
-    cx.vector(&items)
-}
-
 // Fnetwork_lookup_address_info: NAME's addresses, as `make-network-process'
 // takes them, from the resolver (host::lookup_addresses).  FAMILY nil, ipv4
 // or ipv6; HINT nil or numeric (no DNS).  A failed lookup says why in the
@@ -730,7 +691,7 @@ fn network_lookup_address_info(cx, name: Value; optional family: Value, hint: Va
         else { return Err(Fault::Error("Unsupported hints value".into())) };
     match crate::host::lookup_addresses(&text, family, numeric) {
         Ok(addresses) => {
-            let items: Vec<Value> = addresses.into_iter().map(|a| address_vector(cx, a)).collect();
+            let items: Vec<Value> = addresses.into_iter().map(|a| cx.ip_address(a, 0)).collect();
             Ok(Step::Done(cx.list(&items)))
         }
         Err(reason) => {

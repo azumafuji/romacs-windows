@@ -43,7 +43,7 @@ impl Leaf<'_> {
     /// MESSAGE); any other caller gets the error.
     fn boot_error(&mut self, proc: Value, message: String) -> Out {
         if self.non_blocking_client(proc)? {
-            let failed = self.sym("failed");
+            let failed = self.intern("failed");
             let text = self.make_string(message.into_bytes(), true);
             let status = self.list(&[failed, text]);
             self.process_mut(proc).set(Slot::Status, status);

@@ -98,26 +98,18 @@ impl Leaf<'_> {
         if let Some(ref err_fd) = bridge.stderr_read {
             sp::set_nonblocking(err_fd.as_fd()).map_err(|e| Fault::Error(e.to_string()))?;
         }
-        let filter = self.process(proc)?.get(Slot::Filter);
-        let command = self.process(proc)?.get(Slot::Command);
-        let channel = Channel {
+        self.process(proc)?;
+        let mut channel = Channel {
             infd: Some(bridge.stdout_read),
             outfd: Some(bridge.stdin_write),
             remote_proc: Some((bridge.conn_key, bridge.proc_id)),
-            reading: filter != Value::TRUE && command != Value::TRUE,
             ..Channel::default()
         };
-        let run = self.sym("run");
-        self.process_mut(proc).set(Slot::Status, run);
-        if let Some(tty) = bridge.tty_name {
-            let tty_v = self.string(&tty);
-            self.process_mut(proc).set(Slot::TtyName, tty_v);
-        }
+        let run = self.intern("run");
+        let tty = bridge.tty_name.map(|name| self.string(&name));
         let p = self.process_mut(proc);
-        p.pid = i64::from(bridge.remote_pid);
-        p.alive = true;
-        p.pty_in = is_pty;
-        p.pty_out = is_pty;
+        p.set(Slot::Status, run);
+        p.started(&mut channel, i64::from(bridge.remote_pid), tty, is_pty, is_pty);
         self.attach_channel(proc, channel);
         if let Some(err_fd) = bridge.stderr_read
             && let Some(c) = self.channel_mut(stderrproc)
@@ -131,22 +123,20 @@ impl Leaf<'_> {
         Ok(proc)
     }
 
-    pub(crate) fn remote_finish_if_eof(&mut self, proc: Value) -> std::result::Result<(), Fault> {
-        let remote_id = self.channel(proc).and_then(|c| c.remote_proc.clone());
-        let Some((conn_key, proc_id)) = remote_id else { return Ok(()) };
-        let status_info = self.vm.remote.take_proc_exit(&conn_key, proc_id);
+    pub(super) fn remote_finish_if_eof(&mut self, proc: Value) {
+        let Some((key, id)) = self.channel(proc).and_then(|c| c.remote_proc.as_ref()) else { return };
+        let status_info = self.vm.remote.take_proc_exit(key, *id);
         let (sym_name, code) = match status_info {
             Some((Some(ec), _)) => ("exit", i64::from(ec)),
             Some((None, Some(sig))) => ("signal", i64::from(sig)),
             _ => ("exit", 0),
         };
-        let sym = self.sym(sym_name);
+        let sym = self.intern(sym_name);
         let status = self.list(&[sym, fixnum(code)]);
         self.process_mut(proc).alive = false;
         self.process_mut(proc).set(Slot::Status, status);
         self.process_tick(proc);
         self.deactivate_process(proc);
-        Ok(())
     }
 
     /// None for a local process. A failed bridge send still belongs to the bridge.
@@ -155,16 +145,9 @@ impl Leaf<'_> {
         Some(self.vm.remote.signal_process(key, *id, signo).is_ok())
     }
 
-    pub(crate) fn remote_try_window_size(
-        &mut self,
-        proc: Value,
-        width: u16,
-        height: u16,
-    ) -> std::result::Result<Option<Value>, Fault> {
-        let remote_id = self.channel(proc).and_then(|c| c.remote_proc.clone());
-        let Some((conn_key, proc_id)) = remote_id else { return Ok(None) };
-        let ok = self.vm.remote.resize_process(&conn_key, proc_id, width, height).is_ok();
-        Ok(Some(if ok { Value::TRUE } else { Value::NIL }))
+    pub(super) fn remote_try_window_size(&self, proc: Value, width: u16, height: u16) -> Option<Value> {
+        let (key, id) = self.channel(proc)?.remote_proc.as_ref()?;
+        Some(Value::from_bool(self.vm.remote.resize_process(key, *id, width, height).is_ok()))
     }
 
     pub(crate) fn remote_watch_add(&mut self, filename: Value, watch_attributes: bool) -> Out {

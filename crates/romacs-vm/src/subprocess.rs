@@ -2,13 +2,17 @@
 //! native state, descriptors, spawning, reaping and polling. Nothing here
 //! calls Lisp; the wait loop that runs filters, sentinels and timers is Lisp
 //! (lisp/vm/subprocess.el) over the leaf primitives in prims/process.rs.
+mod channel;
+mod pty;
 mod reaper;
+
+pub(crate) use channel::{Channel, StreamDecodeState, Wake, Writer};
+pub(crate) use pty::{Pty, terminal_signal, tty_eof_char, tty_pgrp};
 
 use crate::Value;
 use reaper::{Orphan, REAPER, reaped, spawn_reaper};
 use std::collections::BTreeMap;
 use std::io;
-use rustix::termios::Termios;
 use std::os::fd::{AsRawFd, BorrowedFd, OwnedFd, RawFd};
 
 /// Lisp-visible slots of GNU's `struct Lisp_Process`, traced by the collector.
@@ -83,6 +87,16 @@ impl Process {
             readmax,
         }
     }
+    /// The PID Lisp sees may be remote. Only a local spawn populates
+    /// `Channel::pid` and gives the table a child to reap.
+    pub(crate) fn started(&mut self, channel: &mut Channel, pid: i64, tty: Option<Value>, pty_in: bool, pty_out: bool) {
+        self.pid = pid;
+        self.alive = true;
+        self.pty_in = pty_in;
+        self.pty_out = pty_out;
+        if let Some(name) = tty { self.set(Slot::TtyName, name); }
+        channel.reading = self.get(Slot::Filter) != Value::TRUE && self.get(Slot::Command) != Value::TRUE;
+    }
     pub(crate) fn get(&self, slot: Slot) -> Value {
         self.slots[slot as usize]
     }
@@ -94,76 +108,6 @@ impl Process {
     }
     pub(crate) fn storage_bytes(&self) -> usize {
         size_of_val(self)
-    }
-}
-
-/// Who writes a channel's output: a synchronous send while what it took
-/// is unwritten, as GNU's `write_queue`, or else any wait.
-#[derive(Default, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Writer {
-    /// Only a send: a send that left early, quit or thrown out of, leaves
-    /// the rest for the next send to the process (romacs#427), and the
-    /// send's own wait only ends once it can write (`Wake::Writable`).
-    Send,
-    /// Any wait, as the peer reads: what `romacs-process-send-nowait`
-    /// leaves, and a TLS session's own records (`gnutls-bye`, a handshake's
-    /// last flight) once no send holds the channel.
-    #[default]
-    Waits,
-}
-
-#[derive(Default, Clone, Copy)]
-pub(crate) struct StreamDecodeState { pub utf16_surrogate: u32, pub utf16_bom_checked: bool }
-
-/// GNU's `open_fd[]` and infd/outfd for one process.
-#[derive(Default)]
-pub(crate) struct Channel {
-    pub infd: Option<OwnedFd>,
-    pub outfd: Option<OwnedFd>,
-    /// `open_fd[SUBPROCESS_STDIN]`: a pipe process's unread input end.
-    pub child_stdin: Option<OwnedFd>,
-    /// `open_fd[SUBPROCESS_STDOUT]`: write end lent to a child as stderr.
-    pub child_stdout: Option<OwnedFd>,
-    /// A Linux pidfd: readable when the child exits (GNU's SIGCHLD wakeup).
-    pub pidfd: Option<OwnedFd>,
-    /// The local child's PID and process group, zero for bridges and other non-children.
-    pub pid: i32,
-    /// GNU `decoding_buf`: undecoded bytes held over to the next read.
-    pub carryover: Vec<u8>,
-    /// Per-channel UTF-16 streaming decoder state across reads.
-    pub decode: StreamDecodeState,
-    /// GNU `write_queue`: bytes not yet written, taken as the peer reads.
-    pub pending: std::collections::VecDeque<u8>,
-    /// Who writes `pending` and the records behind it (`Channel::settle`).
-    pub writer: Writer,
-    /// `set-process-framing`: output split into frames before Lisp sees it.
-    pub framer: Option<crate::framing::Framer>,
-    /// `add_process_read_fd`: the wait polls `infd`.
-    pub reading: bool,
-    /// :nowait connection addresses still to try (`NON_BLOCKING_CONNECT_FD`).
-    pub connecting: Option<Vec<std::net::SocketAddr>>,
-    /// `CODING_MODE_LAST_BLOCK`: EOF was seen and the carryover flushed.
-    pub last_block: bool,
-    /// TLS session `gnutls-boot` started; reads/writes use it when READY.
-    pub tls: Option<Box<crate::tls::Session>>,
-    /// `gnutls-deinit` stage while no session is attached.
-    pub tls_stage: u8,
-    pub remote_proc: Option<(String, u64)>,
-}
-
-impl Channel {
-    /// Whether output waits to be written: the queue, or the records a
-    /// ready TLS session made of bytes it took and the socket has not.
-    pub(crate) fn unwritten(&self) -> bool {
-        !self.pending.is_empty()
-            || self.tls.as_deref().is_some_and(|s| s.active && s.stage == crate::tls::stage::READY && s.wants_write())
-    }
-    /// A send's end, its writes made: whether all is written.  What is left
-    /// waits for WRITER; once nothing is, any wait writes what comes next.
-    pub(crate) fn settle(&mut self, writer: Writer) -> bool {
-        let done = !self.unwritten();
-        self.writer = if done { Writer::Waits } else { writer };
-        done
     }
 }
 
@@ -241,10 +185,6 @@ impl Table {
     pub(crate) fn owns(&self, pid: i32) -> bool {
         self.deleted.iter().any(|&(owned, _)| owned == pid)
     }
-    /// Whether killed children wait to be reaped (`reap_deleted`).
-    pub(crate) fn has_deleted(&self) -> bool {
-        !self.deleted.is_empty()
-    }
     /// Reap killed children recorded by `delete-process' and `call-process'.
     pub(crate) fn reap_deleted(&mut self) {
         self.deleted.retain(|(pid, file)| {
@@ -314,120 +254,81 @@ pub(crate) fn set_nonblocking(fd: BorrowedFd<'_>) -> io::Result<()> {
     Ok(rustix::fs::fcntl_setfl(fd, flags | rustix::fs::OFlags::NONBLOCK)?)
 }
 
-pub(crate) fn dup(fd: &OwnedFd) -> io::Result<OwnedFd> {
+fn dup(fd: &OwnedFd) -> io::Result<OwnedFd> {
     // HOST(pure): in-process: a duplicate in this process's own descriptor table
     fd.try_clone()
 }
 
-/// The terminal modes of the pty on FD, or None if it is not one.
-pub(crate) fn terminal_modes(fd: BorrowedFd<'_>) -> Option<Termios> {
-    // HOST(pure): a terminal's modes: a query
-    rustix::termios::tcgetattr(fd).ok()
-}
-
-/// sysdep.c `child_setup_tty`: the terminal modes a pty child starts with.
-pub(crate) fn child_setup_tty(fd: BorrowedFd<'_>) {
-    use rustix::termios::{ControlModes, InputModes, LocalModes, OptionalActions, OutputModes, SpecialCodeIndex};
-    let Some(mut s) = terminal_modes(fd) else { return };
-    s.output_modes |= OutputModes::OPOST;
-    s.output_modes &= !OutputModes::ONLCR;
-    s.output_modes &= !(OutputModes::NLDLY | OutputModes::CRDLY | OutputModes::TABDLY | OutputModes::BSDLY
-        | OutputModes::VTDLY | OutputModes::FFDLY);
-    s.local_modes &= !LocalModes::ECHO;
-    s.local_modes |= LocalModes::ISIG;
-    s.input_modes &= !(InputModes::IUCLC | InputModes::ISTRIP);
-    s.output_modes &= !(OutputModes::OLCUC | OutputModes::TAB3);
-    s.control_modes = (s.control_modes & !ControlModes::CSIZE) | ControlModes::CS8;
-    s.special_codes[SpecialCodeIndex::VERASE] = 0xff;
-    s.special_codes[SpecialCodeIndex::VKILL] = 0xff;
-    // GNU keeps ICANON on and sets VEOF to C-d (sysdep.c:588-606).
-    s.local_modes |= LocalModes::ICANON;
-    s.special_codes[SpecialCodeIndex::VEOF] = 4;
-    s.special_codes[SpecialCodeIndex::VEOL] = 0xff;
-    // HOST(pure): in-process: the modes of a pty this session made, before any child has it
-    let _ = rustix::termios::tcsetattr(fd, OptionalActions::Now, &s);
-}
-
-/// The pty's end-of-file character (`process_send_eof` sends it).
-pub(crate) fn tty_eof_char(fd: BorrowedFd<'_>) -> u8 {
-    terminal_modes(fd).map_or(4, |s| s.special_codes[rustix::termios::SpecialCodeIndex::VEOF])
-}
-
-/// A close-on-exec duplicate of FD numbered 3 or above, so placing a child's
-/// standard descriptors cannot close it first.
-fn duplicate_above_stdio(fd: BorrowedFd<'_>) -> io::Result<OwnedFd> {
-    // HOST(pure): in-process: a duplicate in this process's own descriptor table
-    Ok(rustix::io::fcntl_dupfd_cloexec(fd, 3)?)
-}
-
-/// What a spawned child gets: GNU `emacs_spawn`'s arguments.
-pub(crate) struct Spawn<'a> {
-    pub argv: &'a [Vec<u8>],
-    pub env: &'a [Vec<u8>],
-    pub dir: &'a [u8],
-    pub stdin: BorrowedFd<'a>,
-    pub stdout: BorrowedFd<'a>,
-    pub stderr: BorrowedFd<'a>,
-    /// `pty_in`: make STDIN the controlling terminal.
-    pub controlling_tty: bool,
+/// The child's descriptors close in the parent when spawn returns.
+/// A missing stderr shares stdout.
+pub(crate) struct ChildFds {
+    pub stdin: OwnedFd,
+    pub stdout: OwnedFd,
+    pub stderr: Option<OwnedFd>,
 }
 
 /// `emacs_spawn`: `POSIX_SPAWN_SETSID`, default SIGINT/SIGQUIT/SIGPROF, an
 /// empty signal mask, the given descriptors and environment.
-pub(crate) fn spawn(spec: &Spawn<'_>) -> io::Result<i32> {
+pub(crate) fn spawn(argv: &[Vec<u8>], env: &[Vec<u8>], dir: &[u8], child: ChildFds, controlling_tty: bool) -> io::Result<i32> {
+    use std::ffi::OsStr;
     use std::os::unix::ffi::OsStrExt;
     use std::os::unix::process::CommandExt;
     // A process creation retries a reaper that failed to start.
     REAPER.adopt(Vec::new(), spawn_reaper);
+    let ChildFds { stdin, stdout, stderr } = child;
+    // Duplicate above fd 2 so installing a standard descriptor cannot close another.
+    let streams = || -> io::Result<_> {
+        // HOST(pure): in-process: a duplicate in this process's own descriptor table
+        let copy = |fd: &OwnedFd| rustix::io::fcntl_dupfd_cloexec(fd, 3);
+        Ok([copy(&stdin)?, copy(&stdout)?, copy(stderr.as_ref().unwrap_or(&stdout))?])
+    };
     // A program named by a path and no controlling terminal: posix_spawn,
     // which a fork's page-table copy would make cost what the heap weighs.
-    if !spec.controlling_tty && spec.argv.first().is_some_and(|p| p.contains(&b'/')) {
-        let fds = [duplicate_above_stdio(spec.stdin)?, duplicate_above_stdio(spec.stdout)?, duplicate_above_stdio(spec.stderr)?];
-        let env: Vec<Vec<u8>> = spec.env.iter().filter(|e| e.contains(&b'=')).cloned().collect();
-        // HOST(via process_spawn): spawned by the primitive (prim/leaf/process.rs)
-        let pid = crate::host::spawn_child(spec.argv, &env, spec.dir, fds.each_ref().map(AsRawFd::as_raw_fd))?;
+    if !controlling_tty && argv.first().is_some_and(|p| p.contains(&b'/')) {
+        let fds = streams()?;
+        let env: Vec<Vec<u8>> = env.iter().filter(|e| e.contains(&b'=')).cloned().collect();
+        // HOST(via process_spawn): spawned by the primitive (prim/leaf/process/spawn.rs)
+        let pid = crate::host::spawn_child(argv, &env, dir, fds.each_ref().map(AsRawFd::as_raw_fd))?;
         crate::isolate::child_spawned(pid);
         return Ok(pid);
     }
-    let os = |b: &[u8]| std::ffi::OsStr::from_bytes(b).to_os_string();
-    // HOST(via process_spawn): spawned by the primitive (prim/leaf/process.rs)
-    let mut command = crate::host::command(os(&spec.argv[0]))?;
-    command.args(spec.argv[1..].iter().map(|a| os(a)));
+    // HOST(via process_spawn): spawned by the primitive (prim/leaf/process/spawn.rs)
+    let mut command = crate::host::command(OsStr::from_bytes(&argv[0]))?;
+    command.args(argv[1..].iter().map(|a| OsStr::from_bytes(a)));
     command.env_clear();
-    for entry in spec.env {
+    for entry in env {
         if let Some(eq) = entry.iter().position(|&b| b == b'=') {
-            command.env(os(&entry[..eq]), os(&entry[eq + 1..]));
+            command.env(OsStr::from_bytes(&entry[..eq]), OsStr::from_bytes(&entry[eq + 1..]));
         }
     }
-    command.current_dir(os(spec.dir));
-    let stdio = |fd: BorrowedFd<'_>| duplicate_above_stdio(fd).map(std::process::Stdio::from);
-    command.stdin(stdio(spec.stdin)?).stdout(stdio(spec.stdout)?).stderr(stdio(spec.stderr)?);
-    let tty = spec.controlling_tty;
+    command.current_dir(OsStr::from_bytes(dir));
+    let [input, output, error] = streams()?;
+    command.stdin(input).stdout(output).stderr(error);
     // UNSAFE(std runs code between fork and exec only through the unsafe pre_exec)
     // SAFETY: the hook runs in the forked child before exec, and calls only
     // async-signal-safe functions (setsid, ioctl, signal), allocating nothing.
     unsafe {
         command.pre_exec(move || {
             // HOST(escape): in the forked child before exec: a session of its own
-            // HOST(via process_spawn): spawned by the primitive (prim/leaf/process.rs)
+            // HOST(via process_spawn): spawned by the primitive (prim/leaf/process/spawn.rs)
             if libc::setsid() < 0 {
                 return Err(io::Error::last_os_error());
             }
-            if tty {
+            if controlling_tty {
                 // HOST(escape): the forked child's controlling terminal, before exec; the spawn is the acquisition
-                // HOST(via process_spawn): spawned by the primitive (prim/leaf/process.rs)
+                // HOST(via process_spawn): spawned by the primitive (prim/leaf/process/spawn.rs)
                 libc::ioctl(0, libc::TIOCSCTTY, 0);
             }
             for signal in [libc::SIGINT, libc::SIGQUIT, libc::SIGPROF] {
                 // HOST(escape): in the forked child before exec: the default dispositions it starts with
-                // HOST(via process_spawn): spawned by the primitive (prim/leaf/process.rs)
+                // HOST(via process_spawn): spawned by the primitive (prim/leaf/process/spawn.rs)
                 libc::signal(signal, libc::SIG_DFL);
             }
             Ok(())
         });
     }
     // HOST(acquisition): starts the child; host::command is its world-build guard
-    // HOST(via process_spawn): spawned by the primitive (prim/leaf/process.rs)
+    // HOST(via process_spawn): spawned by the primitive (prim/leaf/process/spawn.rs)
     let child = command.spawn()?;
     // The Child handle is dropped without waiting: the table reaps the pid.
     let pid = child.id().cast_signed();
@@ -687,8 +588,7 @@ fn poll_millis(fds: &[(RawFd, i16)], millis: i32, raw: fn(&mut [libc::pollfd], i
 /// A socket address as `conv_sockaddr_to_lisp` reads it: IPv4 and IPv6 with
 /// their port, or a local socket's path (empty for an unnamed socket).
 pub(crate) enum Address {
-    V4([u8; 4], u16),
-    V6([u16; 8], u16),
+    Inet(std::net::SocketAddr),
     Local(Vec<u8>),
 }
 
@@ -697,11 +597,11 @@ fn decode_sockaddr(address: rustix::net::SocketAddrAny) -> Option<Address> {
     match address.address_family() {
         rustix::net::AddressFamily::INET => {
             let v4 = std::net::SocketAddrV4::try_from(address).ok()?;
-            Some(Address::V4(v4.ip().octets(), v4.port()))
+            Some(Address::Inet(v4.into()))
         }
         rustix::net::AddressFamily::INET6 => {
             let v6 = std::net::SocketAddrV6::try_from(address).ok()?;
-            Some(Address::V6(v6.ip().segments(), v6.port()))
+            Some(Address::Inet(v6.into()))
         }
         rustix::net::AddressFamily::UNIX => Some(Address::Local(local_name(&address))),
         _ => None,
@@ -745,18 +645,12 @@ pub(crate) fn accept(listener: BorrowedFd<'_>) -> io::Result<(OwnedFd, Option<Ad
 }
 
 /// `SO_ERROR` of the socket FD: how its nonblocking connect ended.
-pub(crate) fn socket_error(fd: BorrowedFd<'_>) -> i32 {
+fn socket_error(fd: BorrowedFd<'_>) -> i32 {
     // HOST(take): reads and clears SO_ERROR: a nonblocking connect's outcome, consumed
     match rustix::net::sockopt::socket_error(fd) {
         Ok(Ok(())) => 0,
         Ok(Err(error)) | Err(error) => error.raw_os_error(),
     }
-}
-
-/// `emacs_get_tty_pgrp`: the foreground group of the pty on FD.
-pub(crate) fn tty_pgrp(fd: BorrowedFd<'_>) -> Option<i32> {
-    // HOST(pure): a terminal's foreground process group: a query
-    rustix::termios::tcgetpgrp(fd).ok().map(rustix::process::Pid::as_raw_nonzero).map(std::num::NonZeroI32::get)
 }
 
 /// GNU's strsignal text for SIGNAL (glibc's English table).

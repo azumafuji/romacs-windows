@@ -81,10 +81,11 @@ impl Leaf<'_> {
     /// Output held in the pipe cannot delay another process's sentinel.
     pub(crate) fn process_input_pending(&mut self) -> std::result::Result<bool, Fault> {
         let mut fds = Vec::new();
-        for proc in self.process_values() {
+        let mut tail = self.process_alist();
+        while let Some((_, proc)) = self.next_process(&mut tail) {
             if self.output_holder(proc, self.vm.process_turn()).is_some() { continue; }
             let Some(channel) = self.channel_mut(proc).filter(|c| c.reading) else { continue };
-            if channel.tls.as_deref_mut().is_some_and(|s| s.active && s.plaintext_pending()) {
+            if channel.plaintext_pending() {
                 return Ok(true);
             }
             if let Some(fd) = &channel.infd { fds.push((fd.as_raw_fd(), libc::POLLIN)); }
