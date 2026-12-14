@@ -49,27 +49,23 @@ fn main() -> io::Result<()> {
     }
 
     let out_dir = PathBuf::from(std::env::var_os("OUT_DIR").expect("OUT_DIR"));
-    let mut out = io::BufWriter::new(fs::File::create(out_dir.join("x11_colors.rs"))?);
-    write_colors(&mut out, &names, colors)?;
+    fs::write(out_dir.join("x11_names.rs"), format!("&{names:?}"))?;
+    let mut out = io::BufWriter::new(fs::File::create(out_dir.join("x11_lookup.rs"))?);
+    write_lookup(&mut out, colors)?;
     out.flush()
 }
 
-fn write_colors(
-    out: &mut impl Write,
-    names: &[String],
-    colors: BTreeMap<String, Rgb>,
-) -> io::Result<()> {
-    writeln!(
-        out,
-        "/// Every name in file order, as `etc/rgb.txt` spells it."
-    )?;
-    writeln!(out, "pub const X11_COLOR_NAMES: &[&str] = &{names:?};")?;
-    // BTreeMap iteration orders the aliases for binary search.
-    writeln!(out, "static X11_COLORS: &[(&str, Rgb)] = &[")?;
+/// Group aliases into one match arm per color so lookup has no table walk.
+fn write_lookup(out: &mut impl Write, colors: BTreeMap<String, Rgb>) -> io::Result<()> {
+    let mut aliases: BTreeMap<Rgb, Vec<String>> = BTreeMap::new();
     for (name, rgb) in colors {
-        writeln!(out, "    ({name:?}, {rgb:?}),")?;
+        aliases.entry(rgb).or_default().push(format!("{name:?}"));
     }
-    writeln!(out, "];")
+    writeln!(out, "match name {{")?;
+    for (rgb, keys) in aliases {
+        writeln!(out, "    {} => Some({rgb:?}),", keys.join(" | "))?;
+    }
+    writeln!(out, "    _ => None,\n}}")
 }
 
 /// Keep original spellings for Lisp. Lookup also accepts names without spaces.

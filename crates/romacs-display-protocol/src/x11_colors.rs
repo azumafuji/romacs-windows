@@ -19,13 +19,11 @@
 //! `rgb:R/G/B` / `rgbi:R/G/B` forms -- plus the name database. The evaluator
 //! reads the 16-bit channels; a renderer takes each channel's high byte.
 
-type Rgb = (u8, u8, u8);
+/// Every name in file order, as `etc/rgb.txt` spells it.
+pub const X11_COLOR_NAMES: &[&str] = include!(concat!(env!("OUT_DIR"), "/x11_names.rs"));
 
-include!(concat!(env!("OUT_DIR"), "/x11_colors.rs"));
-
-fn named_rgb(name: &str) -> Option<Rgb> {
-    let index = X11_COLORS.binary_search_by_key(&name, |&(key, _)| key).ok()?;
-    Some(X11_COLORS[index].1)
+fn named_rgb(name: &str) -> Option<(u8, u8, u8)> {
+    include!(concat!(env!("OUT_DIR"), "/x11_lookup.rs"))
 }
 
 /// Look up one X11 color name, case-insensitively.
@@ -116,7 +114,12 @@ fn parse_float_color_comp(component: &[u8]) -> Option<u16> {
     };
     if (0.0..=1.0).contains(&value) {
         let channel = (value * f64::from(u16::MAX)).round_ties_even();
-        u16::try_from(crate::px::extent64(channel)).ok()
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "a normalized finite component rounds into the 16-bit channel range"
+        )]
+        Some(channel as u16)
     } else {
         None
     }
