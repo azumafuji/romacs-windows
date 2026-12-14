@@ -150,3 +150,16 @@ fn nested_cleanups_run_before_restoring_point_and_restriction() -> Result<()> {
     assert_eq!(vm.display(value)?, "(42 (3 4 4) 1 2 5)");
     Ok(())
 }
+
+#[test]
+fn handler_arms_distinguish_cleanup_errors_from_success() -> Result<()> {
+    let mut vm = Vm::new();
+    let value = vm.eval_source_raw(
+        r#"(list (condition-case e
+                     (catch 'stop (unwind-protect (throw 'stop :ignored) (error "interrupt")))
+                   (error (car e)) (:success e))
+                 (condition-case x 7 (error nil) nil (:success (1+ x))))"#,
+    )?;
+    assert_eq!(vm.display(value)?, "(error 8)");
+    Ok(())
+}

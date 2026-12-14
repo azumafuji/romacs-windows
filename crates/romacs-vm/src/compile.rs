@@ -1,6 +1,7 @@
 //! Register-VM Lisp compiler: forms and nodes to `Op` sequences, lazy bodies,
 //! deferred escapes, condition-case, and lexical/dynamic binding emission.
 use crate::ir::optimize;
+use crate::repr::{call, quote, sym};
 use crate::{
     Binding, Builder, Form, Function, LocalSpecials, Name, NameMap, Node, Op,
     Result, Value, Vm, closure_key, eval_depth, expand, node, prim,
@@ -11,6 +12,28 @@ use std::sync::Arc;
 mod deferred;
 mod lazy;
 use deferred::take_deferred_escape_form;
+
+/// GNU `eval_sub` rejects a single dotted argument list first. With more
+/// operands it checks the function before reaching the final atom. A
+/// lambda becomes a closure, while an existing function applies directly.
+fn indirect_call(items: &[Form], tail: Option<&Form>, function_object: bool) -> Form {
+    let head = &items[0];
+    let lambda = matches!(head, Form::List(parts)
+        if matches!(parts.first(), Some(Form::Sym(name)) if name == "lambda"));
+    let signal = |kind, data| call("signal", vec![quote(sym(kind)), quote(Form::List(data))]);
+    if let Some(tail) = tail {
+        if items.len() == 1 || matches!(head, Form::Sym(_) | Form::Generated(_)) || lambda || function_object {
+            return signal("wrong-type-argument", vec![sym("listp"), tail.clone()]);
+        }
+    } else if lambda || function_object {
+        let function = if lambda { call("function", vec![head.clone()]) } else { head.clone() };
+        let mut forms = Vec::with_capacity(items.len() + 1);
+        forms.extend([sym("funcall"), function]);
+        forms.extend_from_slice(&items[1..]);
+        return Form::List(forms);
+    }
+    signal("invalid-function", vec![head.clone()])
+}
 
 struct FinishFn<'a> {
     args: &'a [Form],
@@ -381,64 +404,12 @@ impl Vm {
         self.expr_unexpanded(b, f)
     }
 
-    /// GNU `eval_sub` checks the argument list before the head, so a
-    /// one-element dotted form is (wrong-type-argument listp TAIL); with
-    /// more elements a non-symbol head is invalid, and a function call
-    /// signals on the final atom when it walks its arguments.
-    fn compile_dotted(&mut self, b: &mut Builder, items: &[Form], tail: &Form) -> Result<usize> {
-        let quote = |f: Form| Form::List(vec![Form::Sym("quote".into()), f]);
-        // A function object (closure, subr) is a function head too.
-        let lambda = matches!(&items[0], Form::List(l) if matches!(l.first(), Some(Form::Sym(s)) if s == "lambda"))
-            || matches!(&items[0], Form::Object(object) if object.value(self).is_ok_and(|v| matches!(v.tag(), 4 | 6)));
-        let (condition, data) = if items.len() == 1 || matches!(items[0], Form::Sym(_) | Form::Generated(_)) || lambda {
-            ("wrong-type-argument", vec![Form::Sym("listp".into()), tail.clone()])
-        } else {
-            ("invalid-function", vec![items[0].clone()])
-        };
-        let signal = Form::List(vec![
-            Form::Sym("signal".into()),
-            quote(Form::Sym(condition.into())),
-            quote(Form::List(data)),
-        ]);
-        self.expr(b, &signal)
-    }
-
-    /// GNU `eval_sub` (src/eval.c) passes a non-symbol head through `function`:
-    /// a lambda becomes a closure applied to the evaluated arguments; a
-    /// function object applies directly; any other head signals
-    /// `(invalid-function HEAD)` before an argument is evaluated.
-    fn compile_non_symbol_head(&mut self, b: &mut Builder, a: &[Form]) -> Result<usize> {
-        match &a[0] {
-            Form::List(l) if matches!(l.first(), Some(Form::Sym(s)) if s == "lambda") => {
-                let function = Form::List(vec![Form::Sym("function".into()), a[0].clone()]);
-                let mut call = vec![Form::Sym("funcall".into()), function];
-                call.extend(a[1..].iter().cloned());
-                self.expr(b, &Form::List(call))
-            }
-            Form::Object(object) if object.value(self).is_ok_and(|v| matches!(v.tag(), 4 | 6)) => {
-                let mut call = vec![Form::Sym("funcall".into()), a[0].clone()];
-                call.extend(a[1..].iter().cloned());
-                self.expr(b, &Form::List(call))
-            }
-            head => {
-                let quote = |f: Form| Form::List(vec![Form::Sym("quote".into()), f]);
-                let signal = Form::List(vec![
-                    Form::Sym("signal".into()),
-                    quote(Form::Sym("invalid-function".into())),
-                    quote(Form::List(vec![head.clone()])),
-                ]);
-                self.expr(b, &signal)
-            }
-        }
-    }
-
     /// F, no call of a Lisp macro, compiled.
     pub(crate) fn expr_unexpanded(&mut self, b: &mut Builder, f: &Form) -> Result<usize> {
         if let Some(expanded) = expand::expand(f)? {
             return self.expr(b, &expanded);
         }
         match f {
-            Form::Dotted(items, tail) => self.compile_dotted(b, items, tail),
             Form::Int(_) | Form::Float(_) | Form::String(_) | Form::Bytes(_) | Form::Vector(_) => {
                 Ok(b.constant(self.literal(f)?))
             }
@@ -451,13 +422,15 @@ impl Vm {
             }
             Form::Sym(s) if s == "nil" || s == "t" || s.starts_with(':') => Ok(b.constant(self.intern(s))),
             Form::Sym(_) | Form::Generated(_) => Ok(b.read_variable(&f.name()?, |name| self.name_slot(name))),
-            Form::List(a) if a.is_empty() => Ok(b.constant(Value::NIL)),
-            Form::List(a) => {
-                if !matches!(&a[0], Form::Sym(_) | Form::Generated(_)) {
-                    return self.compile_non_symbol_head(b, a);
-                }
-                let items: Vec<node::Node<'_>> = a.iter().map(node::Node::F).collect();
-                self.expr_call(b, node::Node::F(f), &items)
+            Form::List(items) if items.is_empty() => Ok(b.constant(Value::NIL)),
+            Form::List(items) if matches!(items[0], Form::Sym(_) | Form::Generated(_)) => {
+                self.expr_call(b, Node::F(f), &node::form_nodes(items))
+            }
+            Form::Dotted(items, _) | Form::List(items) => {
+                let object = matches!(&items[0], Form::Object(object)
+                    if object.value(self).is_ok_and(|value| matches!(value.tag(), 4 | 6)));
+                let tail = match f { Form::Dotted(_, tail) => Some(tail.as_ref()), _ => None };
+                self.expr(b, &indirect_call(items, tail, object))
             }
         }
     }
@@ -485,10 +458,11 @@ impl Vm {
         }
         let dest = b.reg();
         let payload = b.reg();
-        let mut handlers = Vec::new();
+        let first = b.code.len();
         for (_, conditions) in clauses.iter().rev() {
-            handlers.push(b.emit(Op::Condition(payload, *conditions, 0)));
+            b.emit(Op::Condition(payload, *conditions, 0));
         }
+        let handlers = first..b.code.len();
         let value = self.expr(b, &rest[1])?;
         b.emit(Op::Move(dest, value));
         b.emit(Op::PopHandlers(clauses.len()));
@@ -497,7 +471,7 @@ impl Vm {
             self.condition_arm(b, &variable, payload, &clause[1..], dest)?;
         }
         let mut ends = vec![b.emit(Op::Jump(0))];
-        for ((clause, conditions), handler) in clauses.into_iter().zip(handlers.into_iter().rev()) {
+        for ((clause, conditions), handler) in clauses.into_iter().zip(handlers.rev()) {
             b.code[handler] = Op::Condition(payload, conditions, b.code.len());
             // All clauses belong to one dynamic scope; the unwinder removes its
             // siblings before entering this arm, not just the matching clause.

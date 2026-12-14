@@ -424,46 +424,48 @@ impl Vm {
                 f.arity, f.required, f.rest, f.captures, f.regs
             );
             for (pc, &op) in f.code.iter().enumerate() {
-                let line = self.format_op(f, op)?;
+                let line = op.format(&f.sites, |value| self.display(value))?;
                 let _ = writeln!(&mut out, "  {pc:04} {line}");
             }
         }
         Ok(out)
     }
+}
 
-    fn format_op(&self, function: &Function, op: Op) -> Result<String> {
-        Ok(match op {
-            Op::Const(d, v) => format!("r{d} = const {}", self.display(v)?),
-            Op::Move(d, s) => format!("r{d} = r{s}"),
-            Op::Cell(r) => format!("r{r} = new-cell r{r}"),
-            Op::ReadCell(d, s) => format!("r{d} = cell-value r{s}"),
-            Op::WriteCell(d, s) => format!("cell-value r{d} = r{s}"),
-            Op::Global(d, s) => format!("r{d} = value s{s}"),
-            Op::Sealed(d, s, start, count) => format!("r{d} = sealed s{s} r{start}..+{count}"),
-            Op::SetGlobal(s, r) => format!("value s{s} = r{r}"),
-            Op::Bind(s, r) => format!("bind-special s{s} r{r}"),
-            Op::Unbind(n) => format!("unbind {n}"),
-            Op::BindLate(s, r) => format!("bind-late s{s} cell r{r}"),
-            Op::UnbindLate(r) => format!("unbind-late cell r{r}"),
-            Op::ReadLate(d, c, s) => format!("r{d} = late-value cell r{c} s{s}"),
-            Op::WriteLate(c, v, s) => format!("late-value cell r{c} s{s} = r{v}"),
-            Op::LateForwarded(d, c) => format!("r{d} = late-dynamic cell r{c}"),
-            Op::Jump(to) => format!("jump {to:04}"),
-            Op::Unless(r, to) => format!("unless r{r} jump {to:04}"),
-            Op::Closure(d, target, site) => format!("r{d} = closure f{target} captures {:?}", function.sites[site]),
-            Op::Define(s, r) => format!("function s{s} = r{r}"),
-            Op::DefineMacro(s, r) => format!("macro s{s} = r{r}"),
-            Op::Call(d, t, start, n) => format!("r{d} = funcall r{t} args r{start} count {n}"),
-            Op::Direct(d, s, start, n) => format!("r{d} = call s{s} args r{start} count {n}"),
-            Op::MapCall(d, t, start, done) => format!("r{d} = map-call r{t} cursor r{start} done {done:04}"),
-            Op::MapNext(start, to) => format!("map-next cursor r{start} jump {to:04}"),
-            Op::Return(r) => format!("return r{r}"),
-            Op::Catch(d, tag, to) => format!("catch r{tag} -> r{d} resume {to:04}"),
-            Op::Condition(d, conditions, to) => format!("condition {} -> r{d} resume {to:04}", self.display(conditions)?),
-            Op::PopHandlers(n) => format!("pop-handlers {n}"),
-            Op::Protect(d, cleanup, end) => format!("protect r{d} cleanup {cleanup:04} resume {end:04}"),
-            Op::LeaveProtect(r) => format!("leave-protect r{r}"),
-            Op::ResumeExit => "resume-exit".into(),
+impl Op {
+    fn format(self, sites: &[Vec<usize>], display: impl FnOnce(Value) -> Result<String>) -> Result<String> {
+        Ok(match self {
+            Self::Const(d, v) => format!("r{d} = const {}", display(v)?),
+            Self::Move(d, s) => format!("r{d} = r{s}"),
+            Self::Cell(r) => format!("r{r} = new-cell r{r}"),
+            Self::ReadCell(d, s) => format!("r{d} = cell-value r{s}"),
+            Self::WriteCell(d, s) => format!("cell-value r{d} = r{s}"),
+            Self::Global(d, s) => format!("r{d} = value s{s}"),
+            Self::Sealed(d, s, start, count) => format!("r{d} = sealed s{s} r{start}..+{count}"),
+            Self::SetGlobal(s, r) => format!("value s{s} = r{r}"),
+            Self::Bind(s, r) => format!("bind-special s{s} r{r}"),
+            Self::Unbind(n) => format!("unbind {n}"),
+            Self::BindLate(s, r) => format!("bind-late s{s} cell r{r}"),
+            Self::UnbindLate(r) => format!("unbind-late cell r{r}"),
+            Self::ReadLate(d, c, s) => format!("r{d} = late-value cell r{c} s{s}"),
+            Self::WriteLate(c, v, s) => format!("late-value cell r{c} s{s} = r{v}"),
+            Self::LateForwarded(d, c) => format!("r{d} = late-dynamic cell r{c}"),
+            Self::Jump(to) => format!("jump {to:04}"),
+            Self::Unless(r, to) => format!("unless r{r} jump {to:04}"),
+            Self::Closure(d, target, site) => format!("r{d} = closure f{target} captures {:?}", sites[site]),
+            Self::Define(s, r) => format!("function s{s} = r{r}"),
+            Self::DefineMacro(s, r) => format!("macro s{s} = r{r}"),
+            Self::Call(d, t, start, n) => format!("r{d} = funcall r{t} args r{start} count {n}"),
+            Self::Direct(d, s, start, n) => format!("r{d} = call s{s} args r{start} count {n}"),
+            Self::MapCall(d, t, start, done) => format!("r{d} = map-call r{t} cursor r{start} done {done:04}"),
+            Self::MapNext(start, to) => format!("map-next cursor r{start} jump {to:04}"),
+            Self::Return(r) => format!("return r{r}"),
+            Self::Catch(d, tag, to) => format!("catch r{tag} -> r{d} resume {to:04}"),
+            Self::Condition(d, conditions, to) => format!("condition {} -> r{d} resume {to:04}", display(conditions)?),
+            Self::PopHandlers(n) => format!("pop-handlers {n}"),
+            Self::Protect(d, cleanup, end) => format!("protect r{d} cleanup {cleanup:04} resume {end:04}"),
+            Self::LeaveProtect(r) => format!("leave-protect r{r}"),
+            Self::ResumeExit => "resume-exit".into(),
         })
     }
 }
