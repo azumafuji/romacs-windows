@@ -45,7 +45,9 @@ impl WgpuRenderer {
     /// the image cache's layout/sampler so the inline-media phase can draw it
     /// with the shared image pipeline. Texture is allocated at physical
     /// resolution (logical size x current scale factor).
-    #[allow(clippy::too_many_arguments)]
+    ///
+    /// # Errors
+    /// Returns the shader validation, pipeline creation or size error.
     pub fn create_shader_surface(
         &mut self,
         id: u32,

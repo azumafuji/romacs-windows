@@ -1,3 +1,4 @@
+use romacs_display_protocol::px;
 use super::*;
 use std::sync::Mutex;
 
@@ -8,15 +9,9 @@ struct Host {
 }
 
 impl DocumentGpuHost for Host {
-    #[expect(
-        clippy::cast_possible_truncation,
-        clippy::cast_precision_loss,
-        clippy::cast_sign_loss,
-        reason = "small positive test pixel dimensions"
-    )]
     fn document_target(&mut self, id: u32, logical: (u32, u32), scale: f32) -> Result<(u32, u32), String> {
         self.log.push(format!("target {id} {logical:?}"));
-        Ok(((logical.0 as f32 * scale) as u32, (logical.1 as f32 * scale) as u32))
+        Ok((px::extent(px::of(logical.0) * scale), px::extent(px::of(logical.1) * scale)))
     }
     fn document_page_upload(&mut self, _id: u32, key: PageKey, _w: u32, _h: u32, _rgba: &[u8]) -> Result<(), String> {
         self.log.push(format!("upload {} {}", key.page, key.width));
@@ -87,8 +82,8 @@ impl PageSource for Source {
 }
 
 /// A document of PAGES pages, as an open of SOURCE yields it.
-fn opening(source: Arc<Source>, pages: u32) -> Opened {
-    Ok(Opening { source, pages, first_page: (576.0, 776.0) })
+fn opening(source: Arc<Source>, pages: u32) -> Opening {
+    Opening { source, pages, first_page: (576.0, 776.0) }
 }
 
 fn source(pages: usize) -> Arc<Source> {
@@ -106,7 +101,7 @@ fn opening_source(source: Source) -> (DocumentStore, Arc<Source>, Host, Instant)
     let mut store = DocumentStore::default();
     let source = Arc::new(source);
     store.create(1, (600, 800));
-    store.sender().send(Message::Opened(1, opening(source.clone(), 10))).unwrap();
+    store.sender().send(Message::Opened(1, Ok(opening(source.clone(), 10)))).unwrap();
     (store, source, Host::default(), Instant::now())
 }
 
@@ -114,7 +109,7 @@ fn opened(pages: usize) -> (DocumentStore, Arc<Source>, Host, Instant) {
     let mut store = DocumentStore::default();
     let source = self::source(pages);
     store.create(1, (600, 800));
-    store.sender().send(Message::Opened(1, opening(source.clone(), u32::try_from(pages).unwrap()))).unwrap();
+    store.sender().send(Message::Opened(1, Ok(opening(source.clone(), u32::try_from(pages).unwrap())))).unwrap();
     let mut host = Host::default();
     let now = Instant::now();
     store.tick(now, &mut host);
@@ -228,7 +223,7 @@ fn goto_before_opening_lands_once_open() {
     let mut store = DocumentStore::default();
     store.create(1, (600, 800));
     store.update(1, DocumentChange::Goto { page: 7, y: None, center: false });
-    store.sender().send(Message::Opened(1, opening(source(10), 10))).unwrap();
+    store.sender().send(Message::Opened(1, Ok(opening(source(10), 10)))).unwrap();
     let mut host = Host::default();
     store.tick(Instant::now(), &mut host);
     let moved = store.take_events().into_iter().find_map(|(_, e)| match e { DocumentEvent::Moved(p) => Some(p), _ => None });
@@ -239,7 +234,7 @@ fn goto_before_opening_lands_once_open() {
 fn zoom_keeps_the_place_and_shows_the_old_picture_meanwhile() {
     let mut store = DocumentStore::default();
     store.create(1, (600, 800));
-    store.sender().send(Message::Opened(1, opening(source(10), 10))).unwrap();
+    store.sender().send(Message::Opened(1, Ok(opening(source(10), 10)))).unwrap();
     let mut host = Host::default();
     store.tick(Instant::now(), &mut host);
     store.tick(Instant::now(), &mut host);

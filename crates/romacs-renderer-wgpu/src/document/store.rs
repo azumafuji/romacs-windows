@@ -11,6 +11,7 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
+use romacs_display_protocol::px;
 use romacs_display_protocol::document::{DocumentChange, DocumentEvent, DocumentFit, DocumentMark, DocumentPlace, PageRect};
 
 use super::layout::{self, Column};
@@ -151,18 +152,16 @@ pub struct Ticked {
 }
 
 impl Doc {
-    #[expect(clippy::cast_precision_loss, reason = "surface dimensions in logical pixels fit in f32")]
     fn new(logical: (u32, u32)) -> Self {
         Self {
-            source: None, sizes: Vec::new(), sizes_from: Sizes::Estimated, logical, fit: DocumentFit::Width, column: layout::column(&[], 1.0, logical.0 as f32),
+            source: None, sizes: Vec::new(), sizes_from: Sizes::Estimated, logical, fit: DocumentFit::Width, column: layout::column(&[], 1.0, px::of(logical.0)),
             top: 0.0, target: 0.0, invert: false, background: [0.5, 0.5, 0.5], marks: Vec::new(), selection: None,
             drag: None, asked: HashMap::new(), held: Vec::new(), goal: None, told: None, sized: false, dirty: true, failed: false, moving: false,
         }
     }
 
-    #[expect(clippy::cast_precision_loss, reason = "surface dimensions in logical pixels fit in f32")]
     fn surface(&self) -> (f32, f32) {
-        (self.logical.0 as f32, self.logical.1 as f32)
+        (px::of(self.logical.0), px::of(self.logical.1))
     }
 
     /// Lay the pages out again at the fit, keeping the place at the top
@@ -491,16 +490,10 @@ fn tell_place(id: u32, doc: &mut Doc, events: &mut Vec<(u32, DocumentEvent)>) {
 }
 
 /// The picture of page I (zero-based) DOC wants at SCALE device pixels per logical one.
-#[expect(
-    clippy::cast_precision_loss,
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    reason = "page width is clamped to 1..=MAX_PICTURE"
-)]
 fn wanted_key(doc: &Doc, i: usize, scale: f32) -> PageKey {
     let (w, h) = doc.column.sizes[i];
-    let most = MAX_PICTURE as f32 * (w / h.max(1.0)).min(1.0);
-    let width = (w * scale).round().clamp(1.0, most.max(1.0)) as u32;
+    let most = px::of(MAX_PICTURE) * (w / h.max(1.0)).min(1.0);
+    let width = px::extent((w * scale).round().clamp(1.0, most.max(1.0)));
     PageKey { page: u32::try_from(i).unwrap_or(u32::MAX - 1) + 1, width, invert: doc.invert }
 }
 

@@ -10,8 +10,10 @@
 //! allocation) come back as `Err`. Device loss is reported by wgpu's
 //! device-lost callback instead, not by these methods.
 
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU8, Ordering};
+use romacs_display_protocol::px;
+
+mod pick;
+use pick::PickTargets;
 
 use romacs_display_protocol::model::{MODEL_MAX_MESHES, ModelMeshDisplay, ModelMeshMode};
 
@@ -58,9 +60,9 @@ pub(crate) fn clip_scale(view: &ModelView, width: u32, height: u32) -> [f32; 2] 
     let (w, h) = (f64::from(width.max(1)), f64::from(height.max(1)));
     let s = view.zoom * 0.8;
     if w >= h {
-        [(s * h / w) as f32, s as f32]
+        [px::narrow(s * h / w), px::narrow(s)]
     } else {
-        [s as f32, (s * w / h) as f32]
+        [px::narrow(s), px::narrow(s * w / h)]
     }
 }
 
@@ -75,7 +77,7 @@ pub(crate) fn model_target_px(width: u32, height: u32, scale: f32, max_edge: u32
     };
     let (w, h) = (f64::from(width.max(1)) * scale, f64::from(height.max(1)) * scale);
     let fit = (f64::from(max_edge.max(1)) / w.max(h)).min(1.0);
-    let px = |v: f64| ((v * fit).round() as u32).clamp(1, max_edge.max(1));
+    let px = |v: f64| px::extent64((v * fit).round()).clamp(1, max_edge.max(1));
     (px(w), px(h))
 }
 
@@ -259,13 +261,12 @@ struct CameraUniform {
 
 impl CameraUniform {
     fn new(view: &ModelView, logical: (u32, u32)) -> Self {
-        let r = view.rotation();
-        let row = |i: usize| [r[i][0] as f32, r[i][1] as f32, r[i][2] as f32, 0.0];
+        let [r0, r1, r2] = view.rotation().map(narrow);
         let scale = clip_scale(view, logical.0, logical.1);
         Self {
-            r0: row(0),
-            r1: row(1),
-            r2: row(2),
+            r0,
+            r1,
+            r2,
             scale: [scale[0], scale[1], 0.0, 0.0],
             pick: [0.0, 0.0, 1.0, 1.0],
             focus: narrow(view.target),
@@ -303,9 +304,9 @@ fn display_records(display: &[ModelMeshDisplay]) -> Vec<MeshDisplayUniform> {
 }
 
 /// A normalised-frame point as the shader's `vec4<f32>` (w 0).
-#[expect(clippy::cast_possible_truncation, reason = "a target within MODEL_MAX_TARGET keeps its value as f32")]
 fn narrow(point: [f64; 3]) -> [f32; 4] {
-    [point[0] as f32, point[1] as f32, point[2] as f32, 0.0]
+    let [x, y, z] = point.map(px::narrow);
+    [x, y, z, 0.0]
 }
 
 /// Colour, MSAA and depth targets at one physical size.
@@ -317,20 +318,6 @@ struct Targets {
     width_px: u32,
     height_px: u32,
 }
-
-struct PickTargets {
-    ids: wgpu::Texture,
-    ids_view: wgpu::TextureView,
-    depth: wgpu::TextureView,
-    staging: wgpu::Buffer,
-    /// 0 idle, 1 mapping, 2 mapped, 3 map failed.
-    state: Arc<AtomicU8>,
-}
-
-const PICK_IDLE: u8 = 0;
-const PICK_MAPPING: u8 = 1;
-const PICK_MAPPED: u8 = 2;
-const PICK_MAP_FAILED: u8 = 3;
 
 /// Render targets created by [`ModelGpu::stage_targets`] and not yet
 /// committed.
@@ -361,7 +348,6 @@ pub(crate) struct ModelGpu {
     /// Original f64 geometry in the normalised frame, in global face order.
     /// CPU-owned (72 bytes per triangle), not part of GPU byte accounting.
     pick_triangles: Vec<[[f64; 3]; 3]>,
-    pick_request: Option<PickRequest>,
     targets: Targets,
     pick: PickTargets,
     /// Geometry and fixed-resource bytes ([`geometry_bytes`]).
@@ -444,46 +430,12 @@ impl Targets {
             wgpu::TextureUsages::empty(),
         );
         Self {
-            msaa: msaa.create_view(&Default::default()),
-            depth: depth.create_view(&Default::default()),
-            view: texture.create_view(&Default::default()),
+            msaa: msaa.create_view(&wgpu::TextureViewDescriptor::default()),
+            depth: depth.create_view(&wgpu::TextureViewDescriptor::default()),
+            view: texture.create_view(&wgpu::TextureViewDescriptor::default()),
             texture,
             width_px: size.0,
             height_px: size.1,
-        }
-    }
-}
-
-impl PickTargets {
-    fn new(device: &wgpu::Device) -> Self {
-        let one = (1, 1);
-        let ids = target(
-            device,
-            "model pick ids",
-            one,
-            PICK_IDS_FORMAT,
-            1,
-            wgpu::TextureUsages::COPY_SRC,
-        );
-        let depth = target(
-            device,
-            "model pick depth",
-            one,
-            DEPTH_FORMAT,
-            1,
-            wgpu::TextureUsages::empty(),
-        );
-        Self {
-            ids_view: ids.create_view(&Default::default()),
-            ids,
-            depth: depth.create_view(&Default::default()),
-            staging: device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("model pick staging"),
-                size: PICK_STAGING_BYTES,
-                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-                mapped_at_creation: false,
-            }),
-            state: Arc::new(AtomicU8::new(PICK_IDLE)),
         }
     }
 }
@@ -506,6 +458,7 @@ fn flatten(scene: &ModelScene) -> Result<Flat, String> {
         pick_triangles: Vec::new(),
     };
     for (mesh_index, mesh) in scene.meshes().iter().enumerate() {
+        let mesh_index = u16::try_from(mesh_index).map_err(|_| "too many model meshes")?;
         let base = u32::try_from(flat.positions.len()).map_err(|_| "model too large")?;
         flat.positions.extend(mesh.vertices.iter().map(|v| {
             let p = scene.normalise(*v);
@@ -518,7 +471,8 @@ fn flatten(scene: &ModelScene) -> Result<Flat, String> {
                 [0, 1, 2].map(|axis| (v[axis] - scene.centre()[axis]) / scene.radius())
             }));
             let n = face_normal(tri.map(|i| mesh.vertices[i as usize])).ok_or("degenerate triangle")?;
-            flat.faces.push([n[0] as f32, n[1] as f32, n[2] as f32, mesh_index as f32]);
+            let [x, y, z] = n.map(px::narrow);
+            flat.faces.push([x, y, z, f32::from(mesh_index)]);
         }
     }
     Ok(flat)
@@ -602,7 +556,6 @@ impl ModelGpu {
                 #[cfg(test)]
                 geometry_bytes: geometry_bytes(flat.positions.len() as u64, flat.faces.len() as u64),
                 pick_triangles: flat.pick_triangles,
-                pick_request: None,
                 targets: Targets::new(device, size_px),
                 pick: PickTargets::new(device),
             }
@@ -730,160 +683,6 @@ impl ModelGpu {
         encoder.finish()
     }
 
-    /// Start a pick of `request`'s texel. One pick at a time: the staging
-    /// buffer is reused only after its mapping has returned.
-    pub(crate) fn pick_start(
-        &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        request: &PickRequest,
-    ) -> Result<(), String> {
-        if self.pick.state.load(Ordering::Acquire) != PICK_IDLE {
-            return Err("model pick already in flight".to_owned());
-        }
-        let (w, h) = (request.size_px.0.max(1), request.size_px.1.max(1));
-        let (x, y) = (request.texel.0.min(w - 1), request.texel.1.min(h - 1));
-        let mut uniform = CameraUniform::new(&request.view, request.logical);
-        // The texel centre in NDC (y up), magnified so one texel covers the
-        // whole 1x1 target and its centre lands on the target's sample.
-        uniform.pick = [
-            (x as f32 + 0.5) / w as f32 * 2.0 - 1.0,
-            1.0 - (y as f32 + 0.5) / h as f32 * 2.0,
-            w as f32,
-            h as f32,
-        ];
-        scoped(device, "model pick rejected", || {
-            queue.write_buffer(&self.pick_camera, 0, bytemuck::bytes_of(&uniform));
-            let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("model pick"),
-            });
-            {
-                let attachment = |view| {
-                    Some(wgpu::RenderPassColorAttachment {
-                        view,
-                        depth_slice: None,
-                        resolve_target: None,
-                        ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                            store: wgpu::StoreOp::Store,
-                        },
-                    })
-                };
-                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("model pick pass"),
-                    color_attachments: &[attachment(&self.pick.ids_view)],
-                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                        view: &self.pick.depth,
-                        depth_ops: Some(wgpu::Operations {
-                            load: wgpu::LoadOp::Clear(1.0),
-                            store: wgpu::StoreOp::Discard,
-                        }),
-                        stencil_ops: None,
-                    }),
-                    timestamp_writes: None,
-                    occlusion_query_set: None,
-                    multiview_mask: None,
-                });
-                pass.set_pipeline(&self.pipelines.pick);
-                pass.set_bind_group(0, &self.pipelines.pick_bind_group, &[]);
-                pass.draw(0..self.vertex_count, 0..1);
-            }
-            {
-                let texture = &self.pick.ids;
-                let offset = 0;
-                encoder.copy_texture_to_buffer(
-                    wgpu::TexelCopyTextureInfo {
-                        texture,
-                        mip_level: 0,
-                        origin: wgpu::Origin3d::ZERO,
-                        aspect: wgpu::TextureAspect::All,
-                    },
-                    wgpu::TexelCopyBufferInfo {
-                        buffer: &self.pick.staging,
-                        layout: wgpu::TexelCopyBufferLayout {
-                            offset,
-                            bytes_per_row: Some(256),
-                            rows_per_image: Some(1),
-                        },
-                    },
-                    wgpu::Extent3d {
-                        width: 1,
-                        height: 1,
-                        depth_or_array_layers: 1,
-                    },
-                );
-            }
-            queue.submit(Some(encoder.finish()));
-        })?;
-        self.pick_request = Some(*request);
-        let state = self.pick.state.clone();
-        state.store(PICK_MAPPING, Ordering::Release);
-        self.pick
-            .staging
-            .slice(..)
-            .map_async(wgpu::MapMode::Read, move |result| {
-                state.store(
-                    if result.is_ok() {
-                        PICK_MAPPED
-                    } else {
-                        PICK_MAP_FAILED
-                    },
-                    Ordering::Release,
-                );
-            });
-        Ok(())
-    }
-
-    /// Advance the outstanding pick without blocking.
-    pub(crate) fn pick_poll(&mut self, device: &wgpu::Device) -> PickPoll {
-        match self.pick.state.load(Ordering::Acquire) {
-            PICK_IDLE => return PickPoll::Idle,
-            PICK_MAPPING => {
-                let _ = device.poll(wgpu::PollType::Poll);
-            }
-            _ => {}
-        }
-        match self.pick.state.load(Ordering::Acquire) {
-            PICK_MAPPING => PickPoll::Pending,
-            PICK_MAPPED => {
-                let raw = {
-                    let Ok(mapped) = self.pick.staging.slice(..).get_mapped_range() else {
-                        self.pick.staging.unmap();
-                        self.pick.state.store(PICK_IDLE, Ordering::Release);
-                        return PickPoll::Failed("model pick readback unavailable".to_owned());
-                    };
-                    let ids: [u32; 2] = bytemuck::pod_read_unaligned(&mapped[0..8]);
-                    if ids[1] == 0 {
-                        Ok(RawPick { hit: None })
-                    } else {
-                        self.pick_request
-                            .as_ref()
-                            .and_then(|request| {
-                                self.pick_triangles
-                                    .get((ids[1] - 1) as usize)
-                                    .and_then(|triangle| pick_weights(*triangle, request))
-                            })
-                            .map(|weights| RawPick {
-                                hit: Some((ids[1] - 1, weights)),
-                            })
-                            .ok_or_else(|| "model pick intersection unavailable".to_owned())
-                    }
-                };
-                self.pick.staging.unmap();
-                self.pick.state.store(PICK_IDLE, Ordering::Release);
-                self.pick_request = None;
-                match raw {
-                    Ok(raw) => PickPoll::Done(raw),
-                    Err(error) => PickPoll::Failed(error),
-                }
-            }
-            PICK_MAP_FAILED => {
-                self.pick.state.store(PICK_IDLE, Ordering::Release);
-                PickPoll::Failed("model pick readback failed".to_owned())
-            }
-            _ => PickPoll::Idle,
-        }
-    }
 }
 
 /// The camera uniform of `draw`, its highlight paints in its layers, and
@@ -893,9 +692,9 @@ impl ModelGpu {
 fn draw_uniform(draw: &ModelDraw) -> (CameraUniform, Vec<(u32, &[u32])>) {
     let mut uniform = CameraUniform::new(&draw.view, draw.logical);
     let paints = draw.highlight.paints();
-    uniform.count[0] = paints.len() as f32;
     let mut regions = Vec::new();
-    for (slot, (number, (color, paint))) in uniform.layers.iter_mut().zip(paints.into_iter().enumerate()) {
+    for (number, (slot, (color, paint))) in (0u32..).zip(uniform.layers.iter_mut().zip(paints)) {
+        uniform.count[0] += 1.0;
         slot.colour = [color[0], color[1], color[2], 1.0];
         match paint {
             PaintRef::Mesh(mesh) => slot.paint[0] = f32::from(mesh) + 1.0,
@@ -905,7 +704,7 @@ fn draw_uniform(draw: &ModelDraw) -> (CameraUniform, Vec<(u32, &[u32])>) {
             }
             PaintRef::Faces(faces) => {
                 slot.paint[2] = 1.0;
-                regions.push((number as u32, faces));
+                regions.push((number, faces));
             }
         }
     }
@@ -926,57 +725,17 @@ fn mark_words(regions: &[(u32, &[u32])], words: usize) -> Vec<u32> {
     out
 }
 
-/// Intersect the orthographic texel-centre ray with the GPU-selected face.
-/// GPU depth/tie/coverage decides identity; original f64 geometry decides
-/// coordinates. Solving in camera XY is the ray/triangle intersection for
-/// this orthographic camera, without an artificial ray-origin distance.
-fn pick_weights(triangle: [[f64; 3]; 3], request: &PickRequest) -> Option<[f64; 3]> {
-    let q = triangle.map(|p| request.view.camera_point(p));
-    let (w, h) = (request.size_px.0.max(1), request.size_px.1.max(1));
-    let (x, y) = (request.texel.0.min(w - 1), request.texel.1.min(h - 1));
-    let (lw, lh) = (
-        f64::from(request.logical.0.max(1)),
-        f64::from(request.logical.1.max(1)),
-    );
-    let scale = request.view.zoom * 0.8;
-    let sx = scale * (lh / lw).min(1.0);
-    let sy = scale * (lw / lh).min(1.0);
-    let p = [
-        ((f64::from(x) + 0.5) / f64::from(w) * 2.0 - 1.0) / sx,
-        (1.0 - (f64::from(y) + 0.5) / f64::from(h) * 2.0) / sy,
-    ];
-    let a = [q[1][0] - q[0][0], q[1][1] - q[0][1]];
-    let b = [q[2][0] - q[0][0], q[2][1] - q[0][1]];
-    let d = [p[0] - q[0][0], p[1] - q[0][1]];
-    let det = a[0] * b[1] - a[1] * b[0];
-    let b1 = (d[0] * b[1] - d[1] * b[0]) / det;
-    let b2 = (a[0] * d[1] - a[1] * d[0]) / det;
-    let weights = [1.0 - b1 - b2, b1, b2];
-    if !weights
-        .iter()
-        .all(|v| v.is_finite() && *v >= -1e-5 && *v <= 1.0 + 1e-5)
-    {
-        return None;
-    }
-    // A GPU-covered boundary may lie just outside the f64 triangle because
-    // rasterisation uses f32 geometry. Snap only that rounding fringe; keep
-    // public point-target weights nonnegative and summing to one.
-    let weights = weights.map(|v| v.clamp(0.0, 1.0));
-    let sum: f64 = weights.iter().sum();
-    Some(weights.map(|v| v / sum))
-}
-
 /// The clear colour for an Emacs (sRGB) `background`: the target is an
 /// `*Srgb` format, so the clear value is linear and the GPU encodes it back
 /// to the caller's bytes (like the shader's decode of the bone colour).
 pub(crate) fn clear_color(background: [f32; 4]) -> wgpu::Color {
     let [r, g, b, a] = background;
-    let c = romacs_display_protocol::types::Color { r, g, b, a }.srgb_to_linear();
+    let linear = romacs_display_protocol::types::Color { r, g, b, a }.srgb_to_linear();
     wgpu::Color {
-        r: f64::from(c.r),
-        g: f64::from(c.g),
-        b: f64::from(c.b),
-        a: f64::from(c.a),
+        r: f64::from(linear.r),
+        g: f64::from(linear.g),
+        b: f64::from(linear.b),
+        a: f64::from(linear.a),
     }
 }
 

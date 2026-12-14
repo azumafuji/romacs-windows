@@ -137,6 +137,7 @@ fn write_raster(queue: &wgpu::Queue, texture: &wgpu::Texture, raster: ImageRaste
 
 impl ImageCache {
     /// Create a new image cache
+    #[must_use]
     pub fn new(device: &wgpu::Device) -> Self {
         Self {
             textures: HashMap::new(),

@@ -64,8 +64,8 @@ pub(crate) fn power_preference() -> wgpu::PowerPreference {
 fn adapter_rank(kind: wgpu::DeviceType, preference: wgpu::PowerPreference) -> u8 {
     use wgpu::{DeviceType, PowerPreference};
     match (preference, kind) {
-        (PowerPreference::None, _) => 0,
-        (PowerPreference::LowPower, DeviceType::IntegratedGpu)
+        (PowerPreference::None, _)
+        | (PowerPreference::LowPower, DeviceType::IntegratedGpu)
         | (PowerPreference::HighPerformance, DeviceType::DiscreteGpu) => 0,
         (_, DeviceType::IntegratedGpu | DeviceType::DiscreteGpu) => 1,
         (_, DeviceType::Other) => 2,
@@ -78,6 +78,7 @@ fn adapter_rank(kind: wgpu::DeviceType, preference: wgpu::PowerPreference) -> u8
 /// `enumerate_adapters`): the best fit for `power_preference`, keeping the
 /// enumeration's order among equals, that can present to SURFACE when one
 /// is given.
+#[must_use]
 pub fn choose_adapter(
     mut adapters: Vec<wgpu::Adapter>,
     surface: Option<&wgpu::Surface<'_>>,
@@ -149,6 +150,9 @@ pub fn disabled_features(limits: &wgpu::Limits, downlevel: wgpu::DownlevelFlags)
 ///
 /// Keeping this policy here keeps standalone and windowed renderer entry
 /// points from silently creating devices with different capabilities.
+///
+/// # Errors
+/// Returns the adapter error when the requested device cannot be created.
 pub async fn request_renderer_device(
     adapter: &wgpu::Adapter,
     label: &'static str,
@@ -168,7 +172,7 @@ async fn request_device_within(
         label: Some(label),
         required_features: requested_features(adapter),
         required_limits,
-        memory_hints: Default::default(),
+        memory_hints: wgpu::MemoryHints::default(),
         experimental_features: wgpu::ExperimentalFeatures::disabled(),
         trace: wgpu::Trace::Off,
     };
@@ -195,6 +199,55 @@ async fn request_device_within(
 #[cfg(any(test, feature = "test-gpu"))]
 pub mod test_gpu {
     use std::sync::OnceLock;
+
+    /// Read a resolved four-byte texture, in its native channel order,
+    /// without the row padding required for GPU transfers.
+    ///
+    /// # Panics
+    ///
+    /// Fails the test if mapping or waiting for the device fails.
+    #[must_use]
+    pub fn read_texture(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        texture: &wgpu::Texture,
+        timeout: std::time::Duration,
+    ) -> Vec<u8> {
+        let row = texture.width() * 4;
+        let pitch = row.next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("test readback"),
+            size: u64::from(pitch) * u64::from(texture.height()),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        encoder.copy_texture_to_buffer(
+            texture.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(pitch),
+                    rows_per_image: Some(texture.height()),
+                },
+            },
+            texture.size(),
+        );
+        queue.submit(Some(encoder.finish()));
+        let slice = buffer.slice(..);
+        slice.map_async(wgpu::MapMode::Read, |result| result.expect("map readback buffer"));
+        device.poll(wgpu::PollType::Wait {
+            submission_index: None,
+            timeout: Some(timeout),
+        }).expect("readback completed");
+        let mapped = slice.get_mapped_range().expect("readback buffer remains mapped");
+        let mut bytes = Vec::with_capacity(row as usize * texture.height() as usize);
+        for source in mapped.chunks_exact(pitch as usize) {
+            bytes.extend_from_slice(&source[..row as usize]);
+        }
+        bytes
+    }
 
     /// The process's instance, without a display: offscreen rendering only.
     pub fn instance() -> &'static wgpu::Instance {
@@ -229,16 +282,21 @@ pub mod test_gpu {
     }
 
     /// A device of its own on the shared adapter, as DESCRIPTOR asks.
+    #[must_use]
     pub fn device(descriptor: &wgpu::DeviceDescriptor<'_>) -> Option<(wgpu::Device, wgpu::Queue)> {
         pollster::block_on(adapter()?.request_device(descriptor)).ok()
     }
 
     /// A device as the renderer requests it (`request_renderer_device`).
+    #[must_use]
     pub fn renderer_device(label: &'static str) -> Option<(wgpu::Device, wgpu::Queue)> {
         pollster::block_on(super::request_renderer_device(adapter()?, label)).ok()
     }
 
     /// An offscreen renderer WIDTH by HEIGHT on a device of its own.
+    ///
+    /// # Errors
+    /// Returns an error when no suitable offscreen device is available.
     pub fn renderer(width: u32, height: u32) -> Result<crate::WgpuRenderer, String> {
         let (device, queue) =
             renderer_device("Romacs Test Device").ok_or("no usable GPU adapter for a test renderer")?;
@@ -246,6 +304,7 @@ pub mod test_gpu {
     }
 
     /// Whether the renderer's device on this adapter draws 3D models.
+    #[must_use]
     pub fn draws_models() -> bool {
         adapter().is_some_and(|adapter| {
             let limits = super::renderer_limits(&super::adapter_limits(adapter));
@@ -255,6 +314,7 @@ pub mod test_gpu {
 
     /// A device of its own on the shared adapter, with an OpenGL 3.3 GPU's
     /// limits (`gl33_limits`).
+    #[must_use]
     pub fn gl33_device() -> Option<(wgpu::Device, wgpu::Queue)> {
         let adapter = adapter()?;
         let allowed = super::gl33_limits(adapter.limits());
@@ -263,6 +323,9 @@ pub mod test_gpu {
 
     /// `renderer` on a device whose limits are an OpenGL 3.3 GPU's
     /// (`gl33_limits`), as `ROMACS_GPU_LIMITS=gl33` asks of the program.
+    ///
+    /// # Errors
+    /// Returns an error when no suitable offscreen device is available.
     pub fn gl33_renderer(width: u32, height: u32) -> Result<crate::WgpuRenderer, String> {
         let (device, queue) = gl33_device().ok_or("no usable GPU adapter for a test renderer")?;
         Ok(crate::WgpuRenderer::offscreen(std::sync::Arc::new(device), std::sync::Arc::new(queue), width, height))

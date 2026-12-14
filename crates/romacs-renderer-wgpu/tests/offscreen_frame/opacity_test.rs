@@ -23,29 +23,17 @@ fn native_content_keeps_completed_content_opacity() {
             format,
             1.0,
         );
-        let target = renderer.device().create_texture(&wgpu::TextureDescriptor {
-            label: Some("native-inset-target"),
-            size: wgpu::Extent3d {
-                width: W,
-                height: H,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
-            view_formats: &[],
-        });
-        let view = target.create_view(&Default::default());
+        let (target, view) = render_target(
+            &renderer, "native-inset-target", format, wgpu::TextureUsages::empty(),
+        );
         let atlas = WgpuGlyphAtlas::new(renderer.device());
         let mut h = Harness {
             renderer,
+            atlas,
             target,
             view,
-            atlas,
         };
-        let surface = mapping_for(&FrameGlyphBuffer::with_size(W as f32, H as f32), W, H)
+        let surface = mapping_for(&blank_frame(), W, H)
             .surface();
         let cw = surface.device_width().get();
         let ch = surface.device_height().get();
@@ -53,7 +41,7 @@ fn native_content_keeps_completed_content_opacity() {
             .renderer
             .acquire_snapshot(SnapshotSize::new(cw, ch).unwrap())
             .unwrap();
-        let mut frame = FrameGlyphBuffer::with_size(cw as f32, ch as f32);
+        let mut frame = FrameGlyphBuffer::with_size(px::of(cw), px::of(ch));
         for background in [Color::GREEN, Color::rgb(0.15, 0.45, 0.75)] {
             frame.background = background;
             h.renderer.render_frame_glyphs(
@@ -79,7 +67,7 @@ fn native_content_keeps_completed_content_opacity() {
                 for (got, component) in center.iter().zip([straight.r, straight.g, straight.b, 1.0])
                 {
                     assert!(
-                        got.abs_diff((255.0 * alpha * component).round() as u8) <= 1,
+                        got.abs_diff(Color::round_byte(255.0 * alpha * component)) <= 1,
                         "native premultiplied storage {format:?}/{alpha}: {center:?}"
                     );
                 }
@@ -95,7 +83,7 @@ fn native_content_keeps_completed_content_opacity() {
 }
 
 fn picture() -> FrameGlyphBuffer {
-    let mut frame = FrameGlyphBuffer::with_size(W as f32, H as f32);
+    let mut frame = blank_frame();
     frame.background = Color::BLACK;
     frame.background_alpha = 0.5;
     frame.set_face_with_font(
@@ -146,7 +134,7 @@ fn child_background_alpha_and_frame_opacity_apply_once() {
         return;
     };
     h.renderer.resize(W, H);
-    let mut parent = FrameGlyphBuffer::with_size(W as f32, H as f32);
+    let mut parent = blank_frame();
     parent.background_alpha = 0.0;
     let child = picture();
     for radius in [0.0, 8.0] {
@@ -164,7 +152,7 @@ fn child_background_alpha_and_frame_opacity_apply_once() {
                     &child,
                     0.0,
                     0.0,
-                    romacs_display_protocol::RootSurfaceRect::new(0.0, 0.0, W as f32, H as f32)
+                    romacs_display_protocol::RootSurfaceRect::new(0.0, 0.0, px::of(W), px::of(H))
                         .unwrap(),
                     &mut h.atlas,
                     W,
@@ -179,12 +167,12 @@ fn child_background_alpha_and_frame_opacity_apply_once() {
                 )
                 .expect("child picture admitted");
             let pixels = read_back(&h);
-            let expected = (128.0_f32 * alpha).round() as u8;
+            let expected = Color::round_byte(128.0 * alpha);
             assert!(
                 px(&pixels, 80, 50)[3].abs_diff(expected) <= 1,
                 "child background opacity: radius {radius}, alpha {alpha}"
             );
-            if alpha == 1.0 {
+            if alpha.eq(&1.0) {
                 assert!(opaque_text(&pixels) > 0);
             }
         }
@@ -198,7 +186,7 @@ fn draw_popup(h: &mut Harness, child: &FrameGlyphBuffer, radius: f32, alpha: f32
             child,
             0.0,
             0.0,
-            romacs_display_protocol::RootSurfaceRect::new(0.0, 0.0, W as f32, H as f32).unwrap(),
+            romacs_display_protocol::RootSurfaceRect::new(0.0, 0.0, px::of(W), px::of(H)).unwrap(),
             &mut h.atlas,
             W,
             H,
@@ -216,7 +204,7 @@ fn draw_popup(h: &mut Harness, child: &FrameGlyphBuffer, radius: f32, alpha: f32
 #[test]
 fn colored_uncovered_child_fill_matches_square_and_rounded() {
     let mut h = try_harness().expect("GPU adapter required for opacity regression");
-    let mut parent = FrameGlyphBuffer::with_size(W as f32, H as f32);
+    let mut parent = blank_frame();
     parent.background_alpha = 0.0;
     let mut child = parent.clone();
     child.background = Color::GREEN;
@@ -229,12 +217,12 @@ fn colored_uncovered_child_fill_matches_square_and_rounded() {
             draw_popup(&mut h, &child, radius, alpha);
             let pixels = read_back(&h);
             let center = px(&pixels, 48, 32);
-            let expected_green = if alpha == 1.0 { 187 } else { 137 };
+            let expected_green = if alpha.eq(&1.0) { 187 } else { 137 };
             assert!(
                 center[1].abs_diff(expected_green) <= 1,
                 "{radius}/{alpha}: {center:?}"
             );
-            assert!(center[3].abs_diff((128.0_f32 * alpha).round() as u8) <= 1);
+            assert!(center[3].abs_diff(Color::round_byte(128.0 * alpha)) <= 1);
             if radius > 0.0 {
                 assert_eq!(px(&pixels, 0, 0), [0; 4], "rounded corner clips fill");
                 let edge = px(&pixels, 4, 0);
@@ -278,9 +266,9 @@ fn mandatory_child_picture_refusal_is_typed_and_recovers_after_lease_release() {
     }
     let mut h = try_harness().expect("real GPU adapter required");
     assert_eq!(h.renderer.gpu_budget().limit_bytes().get(), 1_048_576);
-    let mut parent = FrameGlyphBuffer::with_size(W as f32, H as f32);
+    let mut parent = blank_frame();
     parent.background = Color::BLUE;
-    let mut child = FrameGlyphBuffer::with_size(W as f32, H as f32);
+    let mut child = blank_frame();
     child.background = Color::GREEN;
     child.background_alpha = 0.5;
     let draw = |h: &mut Harness, child: &FrameGlyphBuffer| {
@@ -289,7 +277,7 @@ fn mandatory_child_picture_refusal_is_typed_and_recovers_after_lease_release() {
             child,
             0.0,
             0.0,
-            romacs_display_protocol::RootSurfaceRect::new(0.0, 0.0, W as f32, H as f32).unwrap(),
+            romacs_display_protocol::RootSurfaceRect::new(0.0, 0.0, px::of(W), px::of(H)).unwrap(),
             &mut h.atlas,
             W,
             H,
@@ -333,7 +321,7 @@ fn mandatory_child_picture_refusal_is_typed_and_recovers_after_lease_release() {
 fn prepared_child_rejects_a_wrong_size_scratch() {
     use romacs_renderer_wgpu::renderer::{ChildPreparationError, PreparedChildFrame};
     let mut h = try_harness().expect("GPU required for child preparation regression");
-    let child = FrameGlyphBuffer::with_size(W as f32, H as f32);
+    let child = blank_frame();
     let size = SnapshotSize::new(W, H).unwrap();
     let picture = h.renderer.acquire_snapshot(size).unwrap();
     let small = h

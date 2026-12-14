@@ -1,6 +1,7 @@
 //! Procedural rasterizer for Unicode Braille Patterns (`U+2800..=U+28FF`).
 
-use super::{Canvas, f32_to_u32_clamped, u32_to_f32};
+use romacs_display_protocol::px;
+use super::{Canvas, cell_size};
 
 /// Standard 8-dot Unicode Braille bit positions indexed by `[row][col]`.
 const DOT_BITS: [[u8; 2]; 4] = [
@@ -24,7 +25,7 @@ pub(super) fn draw(cp: u32, canvas: &mut Canvas) {
     let half_w = (w / 2).max(1);
     let quarter_h = (h / 4).max(1);
 
-    let dot_w = f32_to_u32_clamped((u32_to_f32(w) * 0.25).round())
+    let dot_w = cell_size((px::of(w) * 0.25).round())
         .max(1)
         .min(half_w.saturating_sub(1).max(1));
     let dot_h = dot_w.min(quarter_h.saturating_sub(1).max(1));

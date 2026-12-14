@@ -6,6 +6,7 @@
 //! with rows that share slot ids, and with each text row placed from a row
 //! kept across frames, as layout places them.
 use super::*;
+use romacs_display_protocol::FrameGlyphBuilder;
 use romacs_display_protocol::face::UnderlineStyle;
 use romacs_display_protocol::frame_glyphs::{FringeBitmapData, FringeSide, WindowCursor};
 use romacs_display_protocol::display_rows::{DisplayRow, FrameRow, FrameRows, INKS_PER_SLOT, Look, PlacedRow, RowExtra, RowGlyph, RowInk, RowKind};
@@ -58,21 +59,25 @@ fn face(frame: &mut FrameGlyphBuffer, id: u32, fg: Color, bg: Color) {
 /// SCENE's frame at SCALE; with `shared_slots`, a frame cell taller than
 /// its rows, so glyphs of two rows can share a slot id (derived from pixels),
 /// which places no cursor.
-#[expect(
-    clippy::too_many_lines,
-    clippy::cast_precision_loss,
-    reason = "one scene's whole frame, built in one place from a test's few rows and columns"
-)]
 fn scene_frame(scene: &Scene, scale: f32, shared_slots: bool) -> FrameGlyphBuffer {
-    let mut frame = FrameGlyphBuffer::with_size(W as f32 / scale, H as f32 / scale);
+    let mut frame = FrameGlyphBuffer::with_size(px::of(W) / scale, px::of(H) / scale);
     (frame.char_width, frame.char_height) = (CELL, if shared_slots { 2.0 * ROW } else { ROW });
     frame.background = scene.bg;
-    face(&mut frame, SELECTED, scene.fg, Color::rgb(0.2, 0.3, 0.6));
-    face(&mut frame, MODE, scene.fg, Color::rgb(0.35, 0.35, 0.4));
-    face(&mut frame, BOXED, scene.fg, scene.bg);
-    face(&mut frame, WAVY, scene.fg, scene.bg);
-    face(&mut frame, UNDERLINED, scene.fg, scene.bg);
-    face(&mut frame, NORMAL, scene.fg, scene.bg);
+    scene_faces(&mut frame, scene);
+    let mut builder = FrameGlyphBuilder::new(&mut frame);
+    scene_windows(&mut builder, scene);
+    scene_mode_line(&mut builder, scene);
+    scene_cursors(&mut frame, scene);
+    frame
+}
+
+fn scene_faces(frame: &mut FrameGlyphBuffer, scene: &Scene) {
+    face(frame, SELECTED, scene.fg, Color::rgb(0.2, 0.3, 0.6));
+    face(frame, MODE, scene.fg, Color::rgb(0.35, 0.35, 0.4));
+    face(frame, BOXED, scene.fg, scene.bg);
+    face(frame, WAVY, scene.fg, scene.bg);
+    face(frame, UNDERLINED, scene.fg, scene.bg);
+    face(frame, NORMAL, scene.fg, scene.bg);
     {
         let boxed = frame.faces.get_mut(&FaceId::new(BOXED)).unwrap();
         boxed.attributes |= FaceAttributes::BOX;
@@ -88,44 +93,48 @@ fn scene_frame(scene: &Scene, scale: f32, shared_slots: bool) -> FrameGlyphBuffe
         underlined.underline_style = UnderlineStyle::Line;
         underlined.underline_color = Some(Color::rgb(0.3, 0.9, 0.3));
     }
-    let mut frame_b = romacs_display_protocol::FrameGlyphBuilder::new(&mut frame);
-    let text = |frame: &mut romacs_display_protocol::FrameGlyphBuilder<'_>,
-                window: i64,
-                x0: f32,
-                lines: &[&str],
-                first: usize,
-                styled: &dyn Fn(usize, usize) -> u32| {
-        frame.set_draw_context(DisplayWindowId::new(window), GlyphRowRole::Text, None);
-        for (row, line) in lines.iter().skip(first).take(4).enumerate() {
-            for (col, ch) in line.chars().enumerate() {
-                let (x, y) = (x0 + 2.0 + col as f32 * CELL, 1.0 + row as f32 * ROW);
-                let id = styled(row + first, col);
-                // The first line's tail is set two pixels taller: one
-                // underline run over glyphs of two heights.
-                let height = if window == 1 && row + first == 0 && col >= 3 { ROW + 2.0 } else { ROW };
-                if id == SELECTED {
-                    frame.add_stretch(
-                        (x, y, frame.slot_row(y)),
-                        (CELL, ROW),
-                        Color::rgb(0.2, 0.3, 0.6),
-                        FaceId::new(SELECTED),
-                        romacs_display_protocol::frame_glyphs::StretchLook::default(),
-                    );
-                }
-                frame.add_char(ch, (x, y, frame.slot_row(y)), (CELL, height, 9.0), FaceId::new(id), BoxVerticalEdges::Both);
+}
+
+fn text(
+    frame: &mut FrameGlyphBuilder<'_>,
+    window: i64,
+    x0: f32,
+    lines: &[&str],
+    first: usize,
+    styled: impl Fn(usize, usize) -> u32,
+) {
+    frame.set_draw_context(DisplayWindowId::new(window), GlyphRowRole::Text, None);
+    for (row, line) in lines.iter().skip(first).take(4).enumerate() {
+        for (col, ch) in line.chars().enumerate() {
+            let (x, y) = (x0 + 2.0 + px::count(col) * CELL, 1.0 + px::count(row) * ROW);
+            let id = styled(row + first, col);
+            // The first line's tail is set two pixels taller: one
+            // underline run over glyphs of two heights.
+            let height = if window == 1 && row + first == 0 && col >= 3 { ROW + 2.0 } else { ROW };
+            if id == SELECTED {
+                frame.add_stretch(
+                    (x, y, frame.slot_row(y)),
+                    (CELL, ROW),
+                    Color::rgb(0.2, 0.3, 0.6),
+                    FaceId::new(SELECTED),
+                    romacs_display_protocol::frame_glyphs::StretchLook::default(),
+                );
             }
+            frame.add_char(ch, (x, y, frame.slot_row(y)), (CELL, height, 9.0), FaceId::new(id), BoxVerticalEdges::Both);
         }
-    };
+    }
+}
+
+fn scene_windows(frame_b: &mut FrameGlyphBuilder<'_>, scene: &Scene) {
     frame_b.set_draw_context(DisplayWindowId::new(1), GlyphRowRole::Text, None);
     frame_b.add_background(0.0, 0.0, SPLIT, 52.0, scene.bg);
-    let selected = scene.selected.clone();
     text(
-        &mut frame_b,
+        frame_b,
         1,
         0.0,
         &scene.left,
         scene.first,
-        &|row, col| match &selected {
+        |row, col| match &scene.selected {
             Some((r, cols)) if *r == row && cols.contains(&col) => SELECTED,
             _ if row == 0 => UNDERLINED,
             _ if row == 1 && col < 4 => BOXED,
@@ -134,8 +143,8 @@ fn scene_frame(scene: &Scene, scale: f32, shared_slots: bool) -> FrameGlyphBuffe
     );
     frame_b.add_border(SPLIT, 0.0, 2.0, 52.0, Color::rgb(0.5, 0.5, 0.5));
     frame_b.set_draw_context(DisplayWindowId::new(2), GlyphRowRole::Text, None);
-    frame_b.add_background(SPLIT + 2.0, 0.0, W as f32 - SPLIT - 2.0, 52.0, scene.bg);
-    text(&mut frame_b, 2, SPLIT + 2.0, &scene.right, 0, &|row, col| {
+    frame_b.add_background(SPLIT + 2.0, 0.0, px::of(W) - SPLIT - 2.0, 52.0, scene.bg);
+    text(frame_b, 2, SPLIT + 2.0, &scene.right, 0, |row, col| {
         if row == 2 && (1..5).contains(&col) {
             WAVY
         } else {
@@ -150,30 +159,37 @@ fn scene_frame(scene: &Scene, scale: f32, shared_slots: bool) -> FrameGlyphBuffe
         );
         frame_b.push_fringe_bitmap((SPLIT + 2.0, 1.0 + 3.0 * ROW, 2.0, ROW), 1, FaceId::new(NORMAL), FringeSide::Left);
     }
+}
+
+fn scene_mode_line(frame_b: &mut FrameGlyphBuilder<'_>, scene: &Scene) {
     // The mode line shows point's line and column, as a status bar does.
     frame_b.set_draw_context(DisplayWindowId::new(1), GlyphRowRole::ModeLine, None);
     frame_b.add_stretch(
         (0.0, 52.0, frame_b.slot_row(52.0)),
-        (W as f32, ROW),
+        (px::of(W), ROW),
         Color::rgb(0.35, 0.35, 0.4),
         FaceId::new(MODE),
         romacs_display_protocol::frame_glyphs::StretchLook::default(),
     );
-    let (row, col, style) = scene.cursor;
+    let (row, col, _) = scene.cursor;
     for (at, ch) in format!("L{row} C{col}").chars().enumerate() {
-        frame_b.add_char(ch, (2.0 + at as f32 * CELL, 52.0, frame_b.slot_row(52.0)), (CELL, ROW, 9.0), FaceId::new(MODE), BoxVerticalEdges::Both);
+        frame_b.add_char(ch, (2.0 + px::count(at) * CELL, 52.0, frame_b.slot_row(52.0)), (CELL, ROW, 9.0), FaceId::new(MODE), BoxVerticalEdges::Both);
     }
+}
+
+fn scene_cursors(frame: &mut FrameGlyphBuffer, scene: &Scene) {
+    let (row, col, style) = scene.cursor;
     frame.window_cursors.push(WindowCursor {
         window_id: DisplayWindowId::new(1),
-        x: 2.0 + col as f32 * CELL,
-        y: 1.0 + row as f32 * ROW,
+        x: 2.0 + px::count(col) * CELL,
+        y: 1.0 + px::count(row) * ROW,
         width: CELL,
         height: ROW,
         style,
         color: Color::rgb(1.0, 0.5, 0.0),
         cursor_fg: Color::rgb(0.05, 0.05, 0.05),
         active: true,
-        char_cell: Some(romacs_display_protocol::CharCell { x: 2.0 + col as f32 * CELL, width: CELL, byte: None }),
+        char_cell: Some(romacs_display_protocol::CharCell { x: 2.0 + px::count(col) * CELL, width: CELL, byte: None }),
     });
     // The other window's cursor, unselected: drawn hollow.
     frame.window_cursors.push(WindowCursor {
@@ -188,7 +204,6 @@ fn scene_frame(scene: &Scene, scale: f32, shared_slots: bool) -> FrameGlyphBuffe
         active: false,
         char_cell: None,
     });
-    frame
 }
 
 /// The scenes a session goes through, and whether each shows its cursor.

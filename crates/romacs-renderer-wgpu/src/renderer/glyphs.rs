@@ -1,5 +1,6 @@
 //! Glyphs methods for `WgpuRenderer`.
 
+use super::geometry::{Light, add_light, add_rect};
 use super::super::glyph_atlas::WgpuGlyphAtlas;
 use super::super::vertex::{RectInstance, RectVertex};
 use super::cursor_presentation::{InverseVideoCell, PresentedCursorPaint, ResolvedCursorPaint};
@@ -51,8 +52,10 @@ fn assert_frame_mapping(
     frame_glyphs: &FrameGlyphBuffer,
 ) {
     debug_assert_eq!(mapping.presentation(), frame_glyphs.presentation_id);
-    debug_assert_eq!(mapping.content_logical_size().width(), frame_glyphs.width);
-    debug_assert_eq!(mapping.content_logical_size().height(), frame_glyphs.height);
+    debug_assert_eq!(
+        Ok(mapping.content_logical_size()),
+        romacs_display_protocol::GeometrySize::from_px(frame_glyphs.width, frame_glyphs.height)
+    );
 }
 
 impl WgpuRenderer {
@@ -107,24 +110,24 @@ impl WgpuRenderer {
             let glow = Color { a: light.glow, ..paint.body_background };
             // Style 12 pads its quad by the reach plus one: the footprint
             // `cursor_light_outset' promises.
-            self.add_rounded_rect_styled(cursor_glow_vertices, (x, y, w, h), w.min(h) / 2.0, &glow,
-                                         12, super::cursor_look::glow_reach(&self.cursor_look));
+            add_light(cursor_glow_vertices, (x, y, w, h), w.min(h) / 2.0, &glow,
+                                         Light::Glow(super::cursor_look::glow_reach(&self.cursor_look)));
         }
 
         if !(style.is_hollow() || cursor_visible) {
             return;
         }
         match style {
-            CursorStyle::FilledBox => self.add_rect(cursor_bg_vertices, cx, cy, cw, ch, effective_color),
-            CursorStyle::Bar(bar_w) => self.add_rect(cursor_vertices, cx, cy, bar_w.min(cw), ch, effective_color),
+            CursorStyle::FilledBox => add_rect(cursor_bg_vertices, cx, cy, cw, ch, effective_color),
+            CursorStyle::Bar(bar_w) => add_rect(cursor_vertices, cx, cy, bar_w.min(cw), ch, effective_color),
             CursorStyle::Hbar(hbar_h) => {
-                self.add_rect(cursor_vertices, cx, cy + ch - hbar_h, cw, hbar_h, effective_color);
+                add_rect(cursor_vertices, cx, cy + ch - hbar_h, cw, hbar_h, effective_color);
             }
             CursorStyle::Hollow => {
-                self.add_rect(cursor_vertices, cx, cy, cw, 1.0, effective_color);
-                self.add_rect(cursor_vertices, cx, cy + ch - 1.0, cw, 1.0, effective_color);
-                self.add_rect(cursor_vertices, cx, cy, 1.0, ch, effective_color);
-                self.add_rect(cursor_vertices, cx + cw - 1.0, cy, 1.0, ch, effective_color);
+                add_rect(cursor_vertices, cx, cy, cw, 1.0, effective_color);
+                add_rect(cursor_vertices, cx, cy + ch - 1.0, cw, 1.0, effective_color);
+                add_rect(cursor_vertices, cx, cy, 1.0, ch, effective_color);
+                add_rect(cursor_vertices, cx + cw - 1.0, cy, 1.0, ch, effective_color);
             }
         }
     }
@@ -132,7 +135,6 @@ impl WgpuRenderer {
     /// Fill PAINT's domain, moved by (`OFFSET_X`, `OFFSET_Y`), with COLOR under
     /// PAINT's clip.
     pub(super) fn add_paint_rect(
-        &self,
         vertices: &mut Vec<RectInstance>,
         color: &Color,
         paint: super::clip::FacePaint,
@@ -141,7 +143,7 @@ impl WgpuRenderer {
     ) {
         let domain = paint.domain();
         let start = vertices.len();
-        self.add_rect(
+        add_rect(
             vertices,
             domain.x + offset_x,
             domain.y + offset_y,
@@ -228,7 +230,9 @@ impl WgpuRenderer {
         // The panes over everything the windows drew (VM2-PANE-CHROME).
         self.pane_quads += self.draw_panes(&mut ctx.pass, frame_glyphs, &draw);
         drop(ctx);
-        stats.buffers_created = self.arenas.buffers_created_since_snapshot() as usize + self.draw_parameters.take_created();
+        stats.buffers_created = usize::try_from(self.arenas.buffers_created_since_snapshot())
+            .unwrap_or(usize::MAX)
+            .saturating_add(self.draw_parameters.take_created());
         self.glyph_stats = stats.clone();
         stats.log_if_enabled();
         self.submit_root_glyphs(encoder, root_gpu_timing, frame_glyphs);
@@ -304,7 +308,7 @@ impl WgpuRenderer {
         };
         render_pass.set_pipeline(pipeline);
         render_pass.set_vertex_buffer(0, upload.buffer_slice());
-        render_pass.draw(0..rect_vertices.len() as u32, 0..1);
+        render_pass.draw(0..crate::vertex::draw_count(rect_vertices), 0..1);
     }
 
     /// Draw RECTS into the render pass as instanced quads through PIPELINE.

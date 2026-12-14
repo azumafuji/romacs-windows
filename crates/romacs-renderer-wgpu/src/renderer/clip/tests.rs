@@ -53,6 +53,6 @@ fn partial_box_clip_contains_sharp_and_rounded_vertices() {
     assert!(
         rounded
             .iter()
-            .all(|v| v.rect_min == [10.0, 5.0] && v.rect_max == [20.0, 15.0])
+            .all(|v| *v == RoundedRectVertex { position: v.position, ..template })
     );
 }

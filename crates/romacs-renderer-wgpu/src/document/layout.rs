@@ -130,8 +130,8 @@ impl Column {
 }
 
 #[cfg(test)]
-#[expect(clippy::float_cmp, reason = "exact fixture geometry")]
 mod tests {
+    use romacs_display_protocol::types::Px;
     use super::*;
 
     fn book() -> Column {
@@ -142,9 +142,9 @@ mod tests {
     fn pages_stack_with_gaps() {
         let c = book();
         assert_eq!(c.tops, vec![GAP, GAP * 2.0 + 400.0, GAP * 3.0 + 800.0]);
-        assert_eq!(c.height, GAP * 4.0 + 1000.0);
-        assert_eq!(c.left(0), 150.0);
-        assert_eq!(c.left(2), 50.0);
+        assert_eq!(Px(c.height), Px(GAP * 4.0 + 1000.0));
+        assert_eq!(Px(c.left(0)), Px(150.0));
+        assert_eq!(Px(c.left(2)), Px(50.0));
     }
 
     #[test]
@@ -168,10 +168,10 @@ mod tests {
     fn fits_take_the_widest_and_tallest_page() {
         let sizes = [(100.0, 200.0), (200.0, 100.0)];
         let width = fit_scale(DocumentFit::Width, &sizes, (424.0, 300.0));
-        assert_eq!(width, 2.0);
+        assert!(width.eq(&2.0));
         let page = fit_scale(DocumentFit::Page, &sizes, (424.0, 224.0));
-        assert_eq!(page, 1.0);
-        assert_eq!(fit_scale(DocumentFit::Scale(100.0), &sizes, (1.0, 1.0)), 16.0);
+        assert!(page.eq(&1.0));
+        assert!(fit_scale(DocumentFit::Scale(100.0), &sizes, (1.0, 1.0)).eq(&16.0));
     }
 
     #[test]
@@ -180,13 +180,13 @@ mod tests {
         let new = column(&[(100.0, 50.0), (100.0, 200.0), (100.0, 200.0)], 1.0, 124.0);
         let inside = old.anchor(old.tops[1] + 30.0).unwrap();
         assert_eq!(inside, Anchor { page: 1, down: 30.0, above: 0.0 });
-        assert_eq!(new.height_at(inside), new.tops[1] + 30.0);
+        assert_eq!(Px(new.height_at(inside)), Px(new.tops[1] + 30.0));
         let gap = old.anchor(old.tops[2] - GAP).unwrap();
         assert_eq!(gap, Anchor { page: 2, down: 0.0, above: GAP });
-        assert_eq!(new.height_at(gap), new.tops[2] - GAP);
+        assert_eq!(Px(new.height_at(gap)), Px(new.tops[2] - GAP));
         assert_eq!(old.anchor(0.0), Some(Anchor { page: 0, down: 0.0, above: GAP }));
         let low = old.anchor(old.tops[0] + 150.0).unwrap();
-        assert_eq!(new.height_at(low), new.tops[0] + 50.0, "down at most the page's new height");
+        assert_eq!(Px(new.height_at(low)), Px(new.tops[0] + 50.0), "down at most the page's new height");
         assert_eq!(column(&[], 1.0, 124.0).anchor(0.0), None);
     }
 }

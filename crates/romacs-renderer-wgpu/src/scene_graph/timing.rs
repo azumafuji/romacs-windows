@@ -47,15 +47,16 @@ impl SceneTimer {
     /// Whether this render can be timed; true claims the query slots.
     pub fn begin(&self, targets: usize) -> bool {
         let free = matches!(*self.lock(), State::Idle | State::Ready(_));
-        free && targets as u32 <= MAX_TARGETS
+        free && targets <= MAX_TARGETS as usize
     }
 
-    pub fn writes(&self, index: usize) -> wgpu::RenderPassTimestampWrites<'_> {
-        self.queries.writes(index as u32)
+    pub fn writes(&self, index: usize) -> Option<wgpu::RenderPassTimestampWrites<'_>> {
+        Some(self.queries.writes(u32::try_from(index).ok()?))
     }
 
     pub fn resolve(&self, encoder: &mut wgpu::CommandEncoder, targets: Vec<TargetId>) {
-        self.queries.resolve(encoder, targets.len() as u32);
+        let Ok(count) = u32::try_from(targets.len()) else { return };
+        self.queries.resolve(encoder, count);
         *self.lock() = State::Recorded(targets);
     }
 

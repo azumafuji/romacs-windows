@@ -23,6 +23,7 @@ pub(super) struct CursorLight {
 /// `plain`.  The cursor layer's footprint is the cursor's rect grown by
 /// this on every side, and the glow is drawn within it (its quad is padded
 /// by exactly this, `glow_reach` + 1).
+#[must_use]
 pub fn cursor_light_outset(look: &CursorLookConfig) -> f32 {
     if look.style == CursorLookStyle::Plain { 0.0 } else { glow_reach(look) + 1.0 }
 }
@@ -50,13 +51,14 @@ pub(super) fn cursor_light(look: &CursorLookConfig, style: CursorStyle, active: 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use romacs_display_protocol::types::Px;
 
     #[test]
     fn the_footprint_grows_by_the_glow_and_not_at_all_for_plain() {
         let soft = CursorLookConfig::default();
-        assert_eq!(cursor_light_outset(&soft), soft.glow_reach + 1.0);
+        assert_eq!(Px(cursor_light_outset(&soft)), Px(soft.glow_reach + 1.0));
         let plain = CursorLookConfig { style: CursorLookStyle::Plain, ..Default::default() };
-        assert_eq!(cursor_light_outset(&plain), 0.0);
+        assert_eq!(Px(cursor_light_outset(&plain)), Px(0.0));
     }
 
     #[test]
@@ -70,14 +72,14 @@ mod tests {
     #[test]
     fn soft_lights_the_focused_cursor_and_ghosts_the_rest() {
         let look = CursorLookConfig::default();
-        let lit = cursor_light(&look, CursorStyle::Bar(2.0), true, true);
-        assert_eq!((lit.body, lit.glow, lit.hollow_box), (1.0, look.glow_opacity, false));
-        let unselected = cursor_light(&look, CursorStyle::Bar(1.0), false, true);
-        assert_eq!((unselected.body, unselected.glow), (look.ghost_opacity, 0.0));
-        let unfocused = cursor_light(&look, CursorStyle::FilledBox, true, false);
-        assert_eq!((unfocused.body, unfocused.hollow_box), (look.ghost_opacity, true));
-        let unfocused_bar = cursor_light(&look, CursorStyle::Bar(2.0), true, false);
-        assert_eq!((unfocused_bar.body, unfocused_bar.glow), (look.ghost_opacity, 0.0));
-        assert_eq!(cursor_light(&look, CursorStyle::FilledBox, true, true).glow, 0.0, "a block is not lit");
+        let lit = CursorLight { body: 1.0, glow: look.glow_opacity, hollow_box: false };
+        let ghost = CursorLight { body: look.ghost_opacity, glow: 0.0, hollow_box: false };
+        let bar = CursorStyle::Bar(2.0);
+        let block = CursorStyle::FilledBox;
+        assert_eq!(cursor_light(&look, bar, true, true), lit);
+        assert_eq!(cursor_light(&look, CursorStyle::Bar(1.0), false, true), ghost);
+        assert_eq!(cursor_light(&look, block, true, false), CursorLight { hollow_box: true, ..ghost });
+        assert_eq!(cursor_light(&look, bar, true, false), ghost);
+        assert_eq!(cursor_light(&look, block, true, true), CursorLight { glow: 0.0, ..lit });
     }
 }

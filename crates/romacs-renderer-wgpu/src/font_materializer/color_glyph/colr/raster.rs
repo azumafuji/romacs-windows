@@ -1,8 +1,9 @@
 //! COLR recorded-graph measurement and `tiny-skia` rasterization.
 
-use super::super::{ColorFaceBytes, ColorGlyphRaster, ColorGlyphRequest};
-use super::{ClipSource, GraphRecorder, MAX_PIXELS, MAX_SIDE, PaintRecord, Positioned, Step};
+use super::super::{ColorFaceBytes, ColorGlyphRaster, ColorGlyphRequest, raster_size};
+use super::{ClipSource, GraphRecorder, PaintRecord, Positioned, Step};
 use crate::font_materializer::raster_sources::ColorGlyphSource;
+use romacs_display_protocol::px;
 use tiny_skia::{
     BlendMode, FillRule, Mask, Paint as SkiaPaint, Path, PathBuilder, Pixmap, PixmapPaint, Point,
     Shader, SpreadMode, Transform as SkiaTransform,
@@ -35,7 +36,7 @@ pub(in super::super) fn paint_colr_glyph(
     let device =
         SkiaTransform::from_row(scale, 0.0, 0.0, -scale, request.offset.0, request.offset.1);
     let bounds = measure(&recorder, device)?;
-    let place = SkiaTransform::from_translate(-bounds.left_px as f32, -bounds.top_px as f32);
+    let place = SkiaTransform::from_translate(px::signed(-i64::from(bounds.left_px)), px::signed(-i64::from(bounds.top_px)));
     // Pixel = place(device(font unit)) — the grid translation happens in
     // device space, after the graph transform has been applied.
     let placement = place.pre_concat(device);
@@ -172,18 +173,10 @@ fn snap_device_bounds(union: RectF) -> Option<DeviceBounds> {
     let top = union.y_min.floor();
     let width = union.x_max.ceil() - left;
     let height = union.y_max.ceil() - top;
-    let cap = MAX_SIDE as f32;
-    if !(1.0..=cap).contains(&width) || !(1.0..=cap).contains(&height) {
-        return None;
-    }
-    let width_cells = width as u32;
-    let height_cells = height as u32;
-    if u64::from(width_cells) * u64::from(height_cells) > MAX_PIXELS {
-        return None;
-    }
+    let (width_cells, height_cells) = raster_size(width, height)?;
     Some(DeviceBounds {
-        left_px: left as i32,
-        top_px: top as i32,
+        left_px: px::whole(left),
+        top_px: px::whole(top),
         width_cells,
         height_cells,
     })
@@ -231,7 +224,7 @@ fn shape_bounds(
 ) -> Option<RectF> {
     let path = positioned
         .path
-        .and_then(|id| recorder.paths.get(id.0 as usize))?;
+        .and_then(|id| recorder.paths.get(id.0))?;
     let bounds = path.bounds();
     let matrix = device.pre_concat(positioned.transform);
     transformed_corners(
@@ -358,13 +351,13 @@ fn replay_geometry<'a>(
     shape: &Positioned,
 ) -> Option<(&'a Path, SkiaTransform, ClipSource)> {
     if shape.path.is_some() {
-        let path = paths.get(shape.path?.0 as usize)?;
+        let path = paths.get(shape.path?.0)?;
         return Some((path, shape.transform, ClipSource::Outline(*shape)));
     }
     let frame = clips.last()?;
     match frame.source {
         ClipSource::Outline(outline) if outline.path.is_some() => {
-            let path = paths.get(outline.path?.0 as usize)?;
+            let path = paths.get(outline.path?.0)?;
             Some((path, outline.transform, ClipSource::Outline(outline)))
         }
         ClipSource::Box {
@@ -429,14 +422,12 @@ fn composite_is_bounded(mode: CompositeMode, source: bool, backdrop: bool) -> bo
     match mode {
         // Always bounded.
         CompositeMode::Clear => true,
-        CompositeMode::Source | CompositeMode::SourceOut => source,
-        CompositeMode::Destination | CompositeMode::DestinationOut => backdrop,
         // Porter-Duff output alpha: source-atop paints only where the
         // backdrop is opaque, destination-atop only where the source is —
         // stronger than the table's "all other modes" fallback, which would
         // reject these graphs even when one operand bounds them.
-        CompositeMode::SourceAtop => backdrop,
-        CompositeMode::DestinationAtop => source,
+        CompositeMode::Destination | CompositeMode::DestinationOut | CompositeMode::SourceAtop => backdrop,
+        CompositeMode::Source | CompositeMode::SourceOut | CompositeMode::DestinationAtop => source,
         CompositeMode::SourceIn | CompositeMode::DestinationIn => source || backdrop,
         _ => source && backdrop,
     }
@@ -448,7 +439,7 @@ fn resolve<'p>(
     device: SkiaTransform,
     positioned: &Positioned,
 ) -> Option<(&'p Path, SkiaTransform)> {
-    let path = positioned.path.and_then(|id| paths.get(id.0 as usize))?;
+    let path = positioned.path.and_then(|id| paths.get(id.0))?;
     Some((path, device.pre_concat(positioned.transform)))
 }
 
@@ -543,9 +534,9 @@ impl<'a> RasterState<'a> {
         let (width, height) = self.size;
         let mut corners = [
             Point::from_xy(0.0, 0.0),
-            Point::from_xy(width as f32, 0.0),
-            Point::from_xy(width as f32, height as f32),
-            Point::from_xy(0.0, height as f32),
+            Point::from_xy(px::of(width), 0.0),
+            Point::from_xy(px::of(width), px::of(height)),
+            Point::from_xy(0.0, px::of(height)),
         ];
         for corner in &mut corners {
             inverse.map_point(corner);
@@ -687,7 +678,8 @@ fn fill_clip_mask<'m>(
 /// shape it paints, and multiplying it in again would square every edge.
 fn intersect_masks(parent: &Mask, child: &mut Mask) {
     for (child_byte, parent_byte) in child.data_mut().iter_mut().zip(parent.data()) {
-        *child_byte = ((u16::from(*child_byte) * u16::from(*parent_byte) + 127) / 255) as u8;
+        let product = u16::from(*child_byte) * u16::from(*parent_byte);
+        *child_byte = u8::try_from((product + 127) / 255).unwrap_or(u8::MAX);
     }
 }
 

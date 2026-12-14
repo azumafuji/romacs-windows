@@ -34,16 +34,16 @@ fn after_a_window_switch_the_glow_sits_on_the_selected_cursor_only() {
     let Some(mut h) = try_harness() else {
         return;
     };
-    let mut frame = FrameGlyphBuffer::with_size(W as f32, H as f32);
+    let mut frame = blank_frame();
     frame.window_cursors.push(bar(1, 10.0, false));
     frame.window_cursors.push(bar(2, 70.0, true));
     h.renderer.cursor_focused = true;
     let drawn = draw(&mut h, &frame, "window-switch");
-    let background = pxb(&drawn, 50, 4);
-    assert_ne!(pxb(&drawn, 75, 28), background, "the selected bar is lit round it");
-    assert_eq!(pxb(&drawn, 15, 28), background, "the window it left has no light");
+    let background = px(&drawn, 50, 4);
+    assert_ne!(px(&drawn, 75, 28), background, "the selected bar is lit round it");
+    assert_eq!(px(&drawn, 15, 28), background, "the window it left has no light");
     for x in 20..62 {
-        assert_eq!(pxb(&drawn, x, 28), background, "nothing between the two windows at x {x}");
+        assert_eq!(px(&drawn, x, 28), background, "nothing between the two windows at x {x}");
     }
 }
 
@@ -54,7 +54,7 @@ fn after_a_window_switch_the_glow_sits_on_the_selected_cursor_only() {
 /// 0. Glyph slots are layout's: each row's from its top.
 pub(super) fn tall_header_frame(style: CursorStyle, cursor_fg: Option<Color>) -> FrameGlyphBuffer {
     let window = DisplayWindowId::new(1);
-    let mut frame = FrameGlyphBuffer::with_size(W as f32, H as f32);
+    let mut frame = blank_frame();
     (frame.char_width, frame.char_height) = (7.0, 12.0);
     frame.background = Color::rgb(0.10, 0.12, 0.16);
     frame.set_face_with_font(FaceId::default(), Color::rgb(0.9, 0.9, 0.9), None, "monospace", 400, false, 14.0, 0, None, 0, None, 0, None);
@@ -90,12 +90,12 @@ pub(super) fn tall_header_frame(style: CursorStyle, cursor_fg: Option<Color>) ->
 /// the given foreground.
 pub(super) fn scrolled_frame(cursor_fg: Color) -> FrameGlyphBuffer {
     let window = DisplayWindowId::new(1);
-    let mut frame = FrameGlyphBuffer::with_size(W as f32, H as f32);
+    let mut frame = blank_frame();
     (frame.char_width, frame.char_height) = (10.0, 12.0);
     frame.background = Color::rgb(0.10, 0.12, 0.16);
     frame.set_face_with_font(FaceId::default(), Color::rgb(0.9, 0.9, 0.9), None, "monospace", 400, false, 14.0, 0, None, 0, None, 0, None);
     let mut frame_b = romacs_display_protocol::FrameGlyphBuilder::new(&mut frame);
-    frame_b.set_draw_context(window, GlyphRowRole::Text, Some(romacs_display_protocol::Rect::new(8.0, 0.0, W as f32 - 8.0, H as f32)));
+    frame_b.set_draw_context(window, GlyphRowRole::Text, Some(romacs_display_protocol::Rect::new(8.0, 0.0, px::of(W) - 8.0, px::of(H))));
     frame_b.add_char('M', (5.0, 16.0, frame_b.slot_row(16.0)), (10.0, 12.0, 9.0), FaceId::default(), romacs_display_protocol::BoxVerticalEdges::Both);
     frame_b.add_char('M', (15.0, 16.0, frame_b.slot_row(16.0)), (10.0, 12.0, 9.0), FaceId::default(), romacs_display_protocol::BoxVerticalEdges::Both);
     frame.window_cursors.push(WindowCursor {
@@ -115,7 +115,7 @@ pub(super) fn scrolled_frame(cursor_fg: Color) -> FrameGlyphBuffer {
 
 /// Whether A and B differ anywhere in columns LEFT..RIGHT of rows 16..28.
 fn differs_in_columns(a: &[u8], b: &[u8], (left, right): (u32, u32)) -> bool {
-    (16..28).any(|y| (left..right).any(|x| pxb(a, x, y) != pxb(b, x, y)))
+    (16..28).any(|y| (left..right).any(|x| px(a, x, y) != px(b, x, y)))
 }
 
 /// A box clamped off the character it shows on draws that character in
@@ -136,7 +136,7 @@ fn a_box_clamped_off_its_character_inverts_that_one_not_the_next() {
 /// Whether DRAWN and BARE, the frame without its cursor, differ anywhere in
 /// the first 8 columns of rows TOP..BOTTOM.
 fn differs_in_rows(drawn: &[u8], bare: &[u8], (top, bottom): (u32, u32)) -> bool {
-    (top..bottom).any(|y| (0..8).any(|x| pxb(drawn, x, y) != pxb(bare, x, y)))
+    (top..bottom).any(|y| (0..8).any(|x| px(drawn, x, y) != px(bare, x, y)))
 }
 
 /// A cursor whose settled top lies 1.5 grid rows down, under a header line

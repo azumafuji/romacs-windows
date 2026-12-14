@@ -7,7 +7,8 @@
 
 use super::color::linear_premultiplied;
 use super::draw::{Cap, FillRule, Join, NodeId, PathPaint, PathStroke};
-use crate::vertex::RectVertex;
+use crate::vertex::{RectVertex, draw_count};
+use romacs_display_protocol::px;
 use kurbo::{Affine, BezPath, PathEl};
 use lyon::math::point;
 use lyon::path::Path;
@@ -94,7 +95,7 @@ pub(super) fn emit(
 ) {
     let to_device = Affine::scale(scale) * transform;
     let mut part = |range: &[u32], color: [f32; 4]| {
-        let base = vertices.len() as u32;
+        let base = draw_count(vertices);
         // Every part re-emits the vertices it uses; fill and stroke never
         // share any, since lyon builds each into its own buffers.
         let (min, max) = match (range.iter().min(), range.iter().max()) {
@@ -104,7 +105,7 @@ pub(super) fn emit(
         for local in &mesh.vertices[min as usize..=max as usize] {
             let device = to_device * kurbo::Point::new(f64::from(local[0]), f64::from(local[1]));
             vertices.push(RectVertex {
-                position: [device.x as f32, device.y as f32],
+                position: [device.x, device.y].map(px::narrow),
                 color,
             });
         }
@@ -127,9 +128,9 @@ pub(super) fn emit(
 fn tolerance(transform: Affine, scale: f64) -> (f32, i32) {
     // The most stretched direction needs the finest flattening.
     let pixels_per_unit = (scale * super::rects::scale_range(transform).1).max(1e-6);
-    let bucket = pixels_per_unit.log2().round() as i32;
+    let bucket = px::position(pixels_per_unit.log2().round());
     let tolerance = TOLERANCE_PX / 2f64.powi(bucket);
-    (tolerance as f32, bucket)
+    (px::narrow(tolerance), bucket)
 }
 
 pub(super) fn tessellate(paint: &PathPaint, tolerance: f32) -> Mesh {
@@ -177,7 +178,7 @@ fn stroke_path(path: &BezPath, stroke: &PathStroke) -> Path {
 
 fn stroke_options(stroke: &PathStroke, tolerance: f32) -> StrokeOptions {
     StrokeOptions::tolerance(tolerance)
-        .with_line_width(stroke.width as f32)
+        .with_line_width(px::narrow(stroke.width))
         .with_line_join(match stroke.join {
             Join::Miter => LineJoin::Miter,
             Join::Round => LineJoin::Round,
@@ -193,7 +194,7 @@ fn stroke_options(stroke: &PathStroke, tolerance: f32) -> StrokeOptions {
 /// kurbo elements to a lyon path. A segment without a preceding move starts
 /// at the last point (or the origin), as SVG does.
 fn lyon_path(elements: impl Iterator<Item = PathEl>) -> Path {
-    let to = |p: kurbo::Point| point(p.x as f32, p.y as f32);
+    let to = |p: kurbo::Point| point(px::narrow(p.x), px::narrow(p.y));
     let mut builder = Path::builder();
     let mut open = false;
     let mut last = kurbo::Point::ZERO;

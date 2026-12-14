@@ -16,6 +16,14 @@ pub(crate) struct ModelBudget {
     reserved: HashMap<u32, u64>,
 }
 
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "only the diagnostic rounds byte counts to tenths of a MiB; reservations use u64"
+)]
+fn mebibytes(bytes: u64) -> f64 {
+    bytes as f64 / (1024.0 * 1024.0)
+}
+
 impl ModelBudget {
     pub(crate) fn with_limit(limit: u64) -> Self {
         Self {
@@ -49,12 +57,11 @@ impl ModelBudget {
     pub fn reserve(&mut self, id: u32, bytes: u64) -> Result<(), String> {
         let after = self.used.saturating_add(bytes);
         if after > self.limit {
-            const MIB: f64 = 1024.0 * 1024.0;
             return Err(format!(
                 "model needs {:.1} MiB; the model budget has {:.1} of {:.0} MiB left",
-                bytes as f64 / MIB,
-                self.limit.saturating_sub(self.used) as f64 / MIB,
-                self.limit as f64 / MIB
+                mebibytes(bytes),
+                mebibytes(self.limit.saturating_sub(self.used)),
+                mebibytes(self.limit)
             ));
         }
         self.used = after;

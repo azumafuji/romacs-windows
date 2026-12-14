@@ -67,6 +67,9 @@ pub struct OutlineSource {
 /// The outline source for face `FACE_INDEX` of the file PATH whose contents are
 /// BYTES. SFNT bytes are returned as they are, so faces of one collection
 /// share them; a webfont is decoded; a legacy bitmap container is refused.
+///
+/// # Errors
+/// Returns a font source error for a bitmap-only face or an undecodable webfont.
 pub fn outline_source(
     path: &str,
     bytes: Arc<Vec<u8>>,
@@ -78,15 +81,26 @@ pub fn outline_source(
             let sfnt = WebFont::decode_to_sfnt(path, face_index, &bytes)?;
             ttf_parser::Face::parse(&sfnt, 0).map_err(|error| FontSourceError::Decode {
                 path: path.to_owned(),
-                reason: format!("decoded face {face_index} is not a valid standalone SFNT: {error}"),
+                reason: format!(
+                    "decoded face {face_index} is not a valid standalone SFNT: {error}"
+                ),
             })?;
-            Ok(OutlineSource { bytes: Arc::new(sfnt), index: 0 })
+            Ok(OutlineSource {
+                bytes: Arc::new(sfnt),
+                index: 0,
+            })
         }
-        FontContainer::Sfnt => Ok(OutlineSource { bytes, index: face_index }),
+        FontContainer::Sfnt => Ok(OutlineSource {
+            bytes,
+            index: face_index,
+        }),
     }
 }
 
 /// Read the file PATH and return the outline source of its face `FACE_INDEX`.
+///
+/// # Errors
+/// Returns a read error if the file is unavailable, or an error from [`outline_source`].
 pub fn read_outline_source(path: &str, face_index: u32) -> Result<OutlineSource, FontSourceError> {
     let bytes = std::fs::read(path).map_err(|error| FontSourceError::Read {
         path: path.to_owned(),
@@ -100,6 +114,8 @@ pub fn read_outline_source(path: &str, face_index: u32) -> Result<OutlineSource,
 /// `CoreText` and future native adapters use this one serializer instead of
 /// handing platform handles to layout/rendering or duplicating `OpenType`
 /// checksum rules. The output contains one face at collection index zero.
+/// Returns [`None`] for empty input or a directory too large for SFNT.
+#[must_use]
 pub fn standalone_sfnt_from_tables(mut tables: Vec<(u32, Vec<u8>)>) -> Option<Vec<u8>> {
     tables.retain(|(_, data)| !data.is_empty());
     tables.sort_unstable_by_key(|(tag, _)| *tag);
@@ -112,15 +128,8 @@ pub fn standalone_sfnt_from_tables(mut tables: Vec<(u32, Vec<u8>)>) -> Option<Ve
             data[8..12].fill(0);
         }
     }
-    let sfnt_version = if tables
-        .iter()
-        .any(|(tag, _)| *tag == CFF_TAG || *tag == CFF2_TAG)
-    {
-        OTTO_TAG
-    } else {
-        TRUE_TYPE_TAG
-    };
-    Some(WebFont::serialize_sfnt(sfnt_version, tables))
+    let sfnt_version = WebFont::outline_flavor(&tables);
+    WebFont::serialize_sfnt(sfnt_version, tables)
 }
 
 impl FontContainer {
@@ -210,7 +219,10 @@ impl WebFont {
 
         let tables = Self::extract_web_font_tables(file_path, &provider)?;
         let sfnt_version = Self::sfnt_version_for_tables(provider.sfnt_version(), &tables);
-        Ok(Self::serialize_sfnt(sfnt_version, tables))
+        Self::serialize_sfnt(sfnt_version, tables).ok_or_else(|| FontSourceError::Decode {
+            path: file_path.to_owned(),
+            reason: "table directory exceeds SFNT limits".to_owned(),
+        })
     }
 
     fn extract_web_font_tables(
@@ -261,6 +273,10 @@ impl WebFont {
         // allsorts currently reports the WOFF2 container's `ttcf` flavor
         // for every selected collection member. We emit one standalone
         // face, so its header must name that face's outline flavor.
+        Self::outline_flavor(tables)
+    }
+
+    fn outline_flavor(tables: &[(u32, Vec<u8>)]) -> u32 {
         if tables
             .iter()
             .any(|(tag, _)| *tag == CFF_TAG || *tag == CFF2_TAG)
@@ -271,81 +287,44 @@ impl WebFont {
         }
     }
 
-    fn serialize_sfnt(sfnt_version: u32, tables: Vec<(u32, Vec<u8>)>) -> Vec<u8> {
-        #[derive(Clone, Copy)]
-        struct Record {
-            tag: u32,
-            checksum: u32,
-            offset: u32,
-            length: u32,
-        }
-
-        let num_tables = tables.len() as u16;
-        let table_dir_len = 12usize + tables.len() * 16;
-        let table_data_start = Self::align4(table_dir_len);
-        let mut out = vec![0u8; table_data_start];
-        let mut records = Vec::with_capacity(tables.len());
-
-        for (tag, table) in tables {
-            let length = table.len() as u32;
-            let checksum = Self::checksum(&table);
-            let offset = out.len() as u32;
-            out.extend_from_slice(&table);
-
-            let pad = (4 - (table.len() % 4)) % 4;
-            if pad > 0 {
-                out.resize(out.len() + pad, 0);
-            }
-
-            records.push(Record {
-                tag,
-                checksum,
-                offset,
-                length,
-            });
-        }
-
-        let (search_range, entry_selector, range_shift) = Self::sfnt_search_params(num_tables);
+    fn serialize_sfnt(sfnt_version: u32, tables: Vec<(u32, Vec<u8>)>) -> Option<Vec<u8>> {
+        let count = u16::try_from(tables.len()).ok()?;
+        let (search_range, entry_selector, range_shift) = Self::sfnt_search_params(count)?;
+        let mut out = vec![0u8; 12 + tables.len() * 16];
         Self::write_u32_be(&mut out, 0, sfnt_version);
-        Self::write_u16_be(&mut out, 4, num_tables);
+        Self::write_u16_be(&mut out, 4, count);
         Self::write_u16_be(&mut out, 6, search_range);
         Self::write_u16_be(&mut out, 8, entry_selector);
         Self::write_u16_be(&mut out, 10, range_shift);
 
-        for (i, rec) in records.iter().enumerate() {
-            let base = 12 + i * 16;
-            Self::write_u32_be(&mut out, base, rec.tag);
-            Self::write_u32_be(&mut out, base + 4, rec.checksum);
-            Self::write_u32_be(&mut out, base + 8, rec.offset);
-            Self::write_u32_be(&mut out, base + 12, rec.length);
-        }
-
-        if let Some(head_rec) = records.iter().find(|rec| rec.tag == HEAD_TAG) {
-            let head_off = head_rec.offset as usize;
-            if head_off + 12 <= out.len() {
-                let whole_sum = Self::checksum(&out);
-                let check_sum_adjustment = 0xB1B0_AFBAu32.wrapping_sub(whole_sum);
-                Self::write_u32_be(&mut out, head_off + 8, check_sum_adjustment);
+        let mut head = None;
+        for (index, (tag, table)) in tables.into_iter().enumerate() {
+            let base = 12 + index * 16;
+            let length = u32::try_from(table.len()).ok()?;
+            let offset = u32::try_from(out.len()).ok()?;
+            let end = offset.checked_add(length)?.checked_next_multiple_of(4)?;
+            Self::write_u32_be(&mut out, base, tag);
+            Self::write_u32_be(&mut out, base + 4, Self::checksum(&table));
+            Self::write_u32_be(&mut out, base + 8, offset);
+            Self::write_u32_be(&mut out, base + 12, length);
+            if tag == HEAD_TAG && length >= 12 {
+                head = Some(out.len());
             }
+            out.extend_from_slice(&table);
+            out.resize(end as usize, 0);
         }
-
-        out
+        if let Some(head) = head {
+            let adjustment = 0xB1B0_AFBAu32.wrapping_sub(Self::checksum(&out));
+            Self::write_u32_be(&mut out, head + 8, adjustment);
+        }
+        Some(out)
     }
 
-    fn sfnt_search_params(num_tables: u16) -> (u16, u16, u16) {
-        if num_tables == 0 {
-            return (0, 0, 0);
-        }
-
-        let mut max_pow2 = 1u16;
-        let mut entry_selector = 0u16;
-        while max_pow2.saturating_mul(2) <= num_tables {
-            max_pow2 *= 2;
-            entry_selector += 1;
-        }
-        let search_range = max_pow2 * 16;
-        let range_shift = num_tables * 16 - search_range;
-        (search_range, entry_selector, range_shift)
+    fn sfnt_search_params(count: u16) -> Option<(u16, u16, u16)> {
+        let selector = count.checked_ilog2()?;
+        let search_range = (1_u16 << selector).checked_mul(16)?;
+        let range_shift = (count - (1_u16 << selector)) * 16;
+        Some((search_range, u16::try_from(selector).ok()?, range_shift))
     }
 
     fn checksum(bytes: &[u8]) -> u32 {
@@ -364,10 +343,6 @@ impl WebFont {
 
     fn write_u32_be(out: &mut [u8], offset: usize, value: u32) {
         out[offset..offset + 4].copy_from_slice(&value.to_be_bytes());
-    }
-
-    fn align4(value: usize) -> usize {
-        (value + 3) & !3
     }
 }
 

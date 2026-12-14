@@ -46,11 +46,13 @@ fn page_draw(background: [f32; 3], rect: [f32; 4], tints: Vec<Tint>) -> Document
 
 #[test]
 fn a_document_quad_maps_device_pixels_to_clip_space() {
-    let [a, b, c, _, _, d] = quad([0.0, 0.0, 8.0, 4.0], (8, 4), [0.0; 4]);
-    assert_eq!((a.position, a.uv), ([-1.0, 1.0], [0.0, 0.0]));
-    assert_eq!((b.position, b.uv), ([1.0, 1.0], [1.0, 0.0]));
-    assert_eq!((c.position, c.uv), ([1.0, -1.0], [1.0, 1.0]));
-    assert_eq!((d.position, d.uv), ([-1.0, -1.0], [0.0, 1.0]));
+    let vertices = quad([0.0, 0.0, 8.0, 4.0], (8, 4), [0.0; 4]);
+    let corner = |position, tex_coords| GlyphVertex { position, tex_coords, color: [0.0; 4] };
+    let a = corner([-1.0, 1.0], [0.0, 0.0]);
+    let b = corner([1.0, 1.0], [1.0, 0.0]);
+    let c = corner([1.0, -1.0], [1.0, 1.0]);
+    let d = corner([-1.0, -1.0], [0.0, 1.0]);
+    assert_eq!(vertices, [a, b, c, a, c, d]);
     let [centre, ..] = quad([4.0, 2.0, 8.0, 4.0], (8, 4), [0.0; 4]);
     assert_eq!(centre.position.map(f32::to_bits), [0.0f32, 0.0].map(f32::to_bits));
 }

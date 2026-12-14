@@ -1,6 +1,7 @@
 //! Pane geometry at the effective scales a display gives (1, 1.25, 1.5
 //! and 2): device-pixel edges rounded once, a hairline and focus edge one
 //! device pixel wide, corners as squares of the radius.
+use romacs_display_protocol::types::Px;
 use super::*;
 
 const SCALES: [f32; 4] = [1.0, 1.25, 1.5, 2.0];
@@ -30,8 +31,8 @@ fn a_shared_boundary_lands_on_one_device_column() {
         assert!(dim.iter().all(|&e| is_whole(e)), "scale {scale}: {dim:?}");
         // The dimmed pane's box starts at the device column its API edge
         // rounds to, the one the divider before it ends at.
-        assert_eq!(dim[0].round(), device_edge(608.0, scale), "scale {scale}");
-        assert_eq!(dim[2].round(), device_edge(1210.0, scale), "scale {scale}");
+        assert_eq!(Px(dim[0].round()), Px(device_edge(608.0, scale)), "scale {scale}");
+        assert_eq!(Px(dim[2].round()), Px(device_edge(1210.0, scale)), "scale {scale}");
         // Every device column from the first pane's box to the second's is
         // either a box's or the divider's, never both.
         let [first, second] = panes.map(|p| (device_edge(p.bounds.x, scale), device_edge(p.bounds.x + p.bounds.width, scale)));
@@ -51,7 +52,7 @@ fn the_hairline_and_focus_edge_are_one_device_pixel() {
         }
         // The selected pane's left edge is the accent, on its first device column.
         let left = g.edges.iter().find(|(r, c)| *c == ACCENT && r.height > r.width).unwrap().0;
-        assert_eq!(device(left, scale)[0].round(), device_edge(6.0, scale), "scale {scale}");
+        assert_eq!(Px(device(left, scale)[0].round()), Px(device_edge(6.0, scale)), "scale {scale}");
         for corner in &g.corners {
             let (_, width) = corner.edge.unwrap();
             assert!(((width * scale) - 1.0).abs() < 1e-3, "scale {scale}");
