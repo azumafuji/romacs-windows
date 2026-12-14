@@ -1387,19 +1387,13 @@ impl Vm {
                     None => Ok(Value::NIL),
                 };
             }
-            let found = self.property_value_runs(
-                romacs_store::Dir::Forward,
-                runs,
-                property,
-                bytes,
-                |run, here| ((here == value) == equal).then_some(run.start),
-            )?;
-            if let RunWalk::Walked(found) = found {
+            if let RunWalk::Walked(found) = self.property_value_runs(romacs_store::Dir::Forward, runs, property, bytes, |run, here| ((here == value) == equal).then_some(run.start))? {
                 let Some(byte) = found else { return Ok(Value::NIL) };
                 return Value::integer(self.property_query_scalar(object, byte)?).map_err(Fault::Error);
             }
         }
         for at in from..to {
+            if (at - from).unsigned_abs().is_multiple_of(1024) { self.native_poll()?; }
             let raw = self.annotation_raw(object, at as usize).map_err(Fault::Error)?;
             if (self.annotation_resolve(&raw, property).map_err(Fault::Error)? == value) == equal {
                 return Value::integer(at).map_err(Fault::Error);
@@ -1550,13 +1544,15 @@ impl Vm {
             romacs_store::Dir::Forward => (bytes.start.0, bytes.end.0),
             romacs_store::Dir::Backward => (bytes.end.0, bytes.start.0),
         };
-        let mut unset = None;
+        let (mut unset, mut steps) = (None, 0u32);
         'walk: loop {
             let active: Vec<_> = keys.iter().filter_map(|&k| {
                 let sk = crate::store_val::store_key(k);
                 runs.has_prop_key(sk).then_some((k, sk))
             }).collect();
             while match dir { romacs_store::Dir::Forward => cur < limit, romacs_store::Dir::Backward => cur > limit } {
+                steps = steps.wrapping_add(1);
+                if steps.is_multiple_of(1024) && self.native_stop_due() { return Ok(RunWalk::ByPosition); }
                 let (span, values) = self.step_key_run(runs, dir, cur, limit, &active);
                 if !looked_up && !values.iter().any(|(k, _)| *k == name) {
                     looked_up = true;
@@ -1576,27 +1572,14 @@ impl Vm {
         }
     }
 
-    pub(crate) fn next_single_char_property_change_values(
-        &mut self,
-        position: Value,
-        property: Value,
-        object: Value,
-        limit: Value,
-    ) -> crate::prim::Out {
+    pub(crate) fn next_single_char_property_change_values(&mut self, position: Value, property: Value, object: Value, limit: Value) -> crate::prim::Out {
         use crate::prim::Fault;
         let object = self.property_query_object(object)?;
         let string = self.str_view(object).is_some();
-        if !string
-            && !matches!(
-                self.object_if(object),
-                Some(Object::Buffer(_) | Object::ByteBuffer(_))
-            )
-        {
+        if !string && !matches!(self.object_if(object), Some(Object::Buffer(_) | Object::ByteBuffer(_))) {
             return Err(Fault::Wrong("bufferp", object));
         }
-        if string {
-            return self.property_single_change(position, property, object, limit, true);
-        }
+        if string { return self.property_single_change(position, property, object, limit, true); }
         self.require_live_buffer(object).map_err(Fault::Error)?;
         let current = self.buffer_cell();
         self.set_buffer_cell(object);
@@ -1762,63 +1745,72 @@ impl Vm {
         Ok(positions)
     }
 
-    fn property_single_change(
-        &mut self,
-        position: Value,
-        property: Value,
-        object: Value,
-        limit: Value,
-        string: bool,
-    ) -> crate::prim::Out {
+    /// First byte in `(at, stop)` where `property` in `object` (a buffer, in
+    /// `window` if given) differs from `initial`, skipping unrelated text runs.
+    pub(crate) fn next_value_change_with<E>(
+        &mut self, (object, property, initial): (Value, Value, Value), (mut at, stop): (ByteOffset, ByteOffset),
+        window: Option<Value>, mut poll: impl FnMut(&mut Self) -> std::result::Result<(), E>, err: impl Fn(String) -> E,
+    ) -> std::result::Result<Option<ByteOffset>, E> {
+        let keys = self.deciding_keys(property).ok();
+        let mut steps = 0u32;
+        while at < stop {
+            if steps.is_multiple_of(1024) { poll(self)?; }
+            steps = steps.wrapping_add(1);
+            let text = match (&keys, self.object_prop_runs(object)) {
+                (Some(keys), Some(runs)) => keys.iter().fold(stop, |lim, &k| {
+                    lim.min(ByteOffset(runs.single_prop_change(romacs_store::Dir::Forward, at.0, lim.0, crate::store_val::store_key(k)).0))
+                }),
+                _ => self.property_next_text_boundary(object, at, stop),
+            };
+            let overlay = match self.object_if(object) {
+                Some(Object::Buffer(b)) => ByteOffset(b.store().overlays().next_change(b.overlay_owner, at.0, text.0)),
+                _ => self.next_overlay_change_own(object, at).map_err(&err)?,
+            };
+            let next = text.min(overlay);
+            if next >= stop { return Ok(None); }
+            let value = match self.object_if(object) {
+                Some(Object::Buffer(_)) => self.char_property_at_byte(object, next.0, property, window).map_err(&err)?.0,
+                Some(Object::ByteBuffer(b)) => match b.shown() {
+                    Some(shown) => self.char_property_at_byte(object, shown.byte_of_char(CharOffset(next.0)).map_err(&err)?.0, property, window).map_err(&err)?.0,
+                    None => self.annotation_raw(object, next.0 + 1).and_then(|raw| self.annotation_resolve(&raw, property)).map_err(&err)?,
+                },
+                _ => return Err(err("buffer required".into())),
+            };
+            if value != initial { return Ok(Some(next)); }
+            at = next;
+        }
+        Ok(None)
+    }
+
+    fn property_single_change(&mut self, position: Value, property: Value, object: Value, limit: Value, string: bool) -> crate::prim::Out {
         use crate::prim::Fault;
-        let mut bound = if string && limit != Value::NIL {
-            Some(self.text_property_position(limit)?)
-        } else {
-            None
-        };
+        let mut bound = if string && limit != Value::NIL { Some(self.text_property_position(limit)?) } else { None };
         let (position, bytes, end) = self.property_query_cursor(object, position, true)?;
-        let initial = self
-            .get_char_property_values(
-                Value::integer(position).map_err(Fault::Error)?,
-                property,
-                object,
-            )
-            .map_err(Fault::Error)?;
-        if !string && limit != Value::NIL {
-            bound = Some(self.text_property_position(limit)?);
+        let initial = self.get_char_property_values(Value::integer(position).map_err(Fault::Error)?, property, object).map_err(Fault::Error)?;
+        if !string && limit != Value::NIL { bound = Some(self.text_property_position(limit)?); }
+        let bound = if string { bound.unwrap_or(end) } else { bound.unwrap_or(end).min(end) };
+        if bound <= position { return Value::integer(bound).map_err(Fault::Error); }
+        if !string && let Some(stop) = self.property_run_bytes(object, position, bound).map(|r| r.end) {
+            let found = self.next_value_change_with((object, property, initial), (bytes.start, stop), None, Self::native_poll, Fault::Error)?;
+            return Value::integer(match found { Some(b) => self.property_query_scalar(object, b)?, None => bound }).map_err(Fault::Error);
         }
-        let bound = if string {
-            bound.unwrap_or(end)
-        } else {
-            bound.unwrap_or(end).min(end)
-        };
-        if bound <= position {
-            return Value::integer(bound).map_err(Fault::Error);
+        let stop = bound.min(end);
+        if position < stop
+            && let Some(runs) = self.object_prop_runs(object)
+            && let Some(run_bytes) = self.property_run_bytes(object, position, stop)
+            && let RunWalk::Walked(found) = self.single_property_change_in_runs(romacs_store::Dir::Forward, runs, run_bytes, property)?
+        {
+            return Value::integer(match found { Some(b) => self.property_query_scalar(object, b)?, None => bound }).map_err(Fault::Error);
         }
+        if self.object_prop_runs(object).is_none() { return Value::integer(bound).map_err(Fault::Error); }
         let (mut at, mut steps) = (bytes.start, 0u32);
         while at < bytes.end {
-            // A constant property can span millions of other runs.
-            steps = steps.wrapping_add(1);
             if steps.is_multiple_of(1024) { self.native_poll()?; }
-            let mut next = self.property_next_text_boundary(object, at, bytes.end);
-            if !string {
-                next = next.min(
-                    self.next_overlay_change_own(object, at)
-                        .map_err(Fault::Error)?,
-                );
-            }
+            steps = steps.wrapping_add(1);
+            let next = self.property_next_text_boundary(object, at, bytes.end);
             let scalar = self.property_query_scalar(object, next)?;
-            if next >= bytes.end || scalar >= bound {
-                break;
-            }
-            let value = self
-                .get_char_property_values(
-                    Value::integer(scalar).map_err(Fault::Error)?,
-                    property,
-                    object,
-                )
-                .map_err(Fault::Error)?;
-            if value != initial {
+            if next >= bytes.end || scalar >= bound { break; }
+            if self.get_char_property_values(Value::integer(scalar).map_err(Fault::Error)?, property, object).map_err(Fault::Error)? != initial {
                 return Value::integer(scalar).map_err(Fault::Error);
             }
             at = next;
@@ -1887,8 +1879,10 @@ impl Vm {
         let here = self.property_textget(object, pos, prop)?;
         // The runs after POSITION, one at a time, as GNU walks intervals:
         // the cost is the runs passed, not the object's.
-        let mut at = bytes.start;
+        let (mut at, mut steps) = (bytes.start, 0u32);
         loop {
+            if steps.is_multiple_of(1024) { self.native_poll()?; }
+            steps = steps.wrapping_add(1);
             let next = self.property_next_text_boundary(object, at, bytes.end);
             if next >= bytes.end { return none(); }
             let b = self.property_query_scalar(object, next)?;
@@ -1934,8 +1928,11 @@ impl Vm {
         };
         let (mut at, mut b) = run(self, bytes.start)?;
         if let Some(prop) = prop {
-            let here = self.property_textget(object, pos - 1, prop)?;
+            let (here, mut steps) = (self.property_textget(object, pos - 1, prop)?, 0u32);
+            self.native_poll()?;
             while b > start && limit.is_none_or(|l| b > l) && self.property_textget(object, b - 1, prop)? == here {
+                steps = steps.wrapping_add(1);
+                if steps.is_multiple_of(1024) { self.native_poll()?; }
                 (at, b) = run(self, at)?;
             }
         }

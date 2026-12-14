@@ -2552,18 +2552,11 @@ impl Vm {
             if a < 0 || z as u64 > string.len() as u64 {
                 return Err(range_error());
             }
-            let offset = |index| {
-                ByteOffset(if string.is_multibyte() {
-                    string
-                        .chars()
-                        .take(index)
-                        .map(|code| crate::lstring::char_string(code, &mut [0; 5]))
-                        .sum()
-                } else {
-                    index
-                })
+            let offset = |index| match text {
+                Some(Object::String(s) | Object::RawString(s)) => s.byte_offset(CharOffset(index)).map(ByteOffset).ok_or_else(range_error),
+                _ => Ok(ByteOffset(index)),
             };
-            let range = offset(a as usize)..offset(z as usize);
+            let range = offset(a as usize)?..offset(z as usize)?;
             let has = matches!(text, Some(Object::String(s) | Object::RawString(s)) if s.properties.has_intervals());
             let whole = range.start.0 == 0 && range.end.0 == string.bytes().len();
             (range, has, whole)
