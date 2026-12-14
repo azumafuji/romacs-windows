@@ -30,25 +30,16 @@ fn indirect(cx: &Leaf<'_>, f: Value) -> std::result::Result<Value, Fault> {
 }
 
 /// GNU `Fget` on a symbol's own plist (fns.c `plist_get`, eq keys).
-fn get(cx: &Leaf<'_>, symbol: Value, property: Value) -> std::result::Result<Value, Fault> {
-    let mut tail = cx.symbol_plist(symbol)?;
-    for _ in 0..=cx.list_limit() {
-        let Some((key, rest)) = cx.pair(tail) else { return Ok(Value::NIL) };
-        let Some((value, rest)) = cx.pair(rest) else { return Ok(Value::NIL) };
-        if key == property {
-            return Ok(value);
-        }
-        tail = rest;
-    }
-    Ok(Value::NIL)
+fn get(cx: &Leaf<'_>, symbol: Value, property: Value) -> Out {
+    Ok(cx.plist_value(cx.symbol_plist(symbol)?, property))
 }
 
 /// GNU `Fcar`/`Fcdr`: nil gives nil, a non-list signals `listp`.
-fn car(cx: &Leaf<'_>, v: Value) -> std::result::Result<Value, Fault> {
+fn car(cx: &Leaf<'_>, v: Value) -> Out {
     if v == Value::NIL { return Ok(v) }
     cx.pair(v).map(|p| p.0).ok_or_else(|| Fault::Wrong("listp", v))
 }
-fn cdr(cx: &Leaf<'_>, v: Value) -> std::result::Result<Value, Fault> {
+fn cdr(cx: &Leaf<'_>, v: Value) -> Out {
     if v == Value::NIL { return Ok(v) }
     cx.pair(v).map(|p| p.1).ok_or_else(|| Fault::Wrong("listp", v))
 }
@@ -117,6 +108,20 @@ fn interactive_form(cx, cmd: Value) -> Step {
     form_of(cx, cmd)
 }}
 
+fn subr_form(cx: &mut Leaf<'_>, fun: Value, interactive: Value) -> Next {
+    let spec = match subr_intspec(fun) {
+        None => return Ok(Step::Done(Value::NIL)),
+        Some(None) => Value::NIL,
+        Some(Some(spec)) if spec.starts_with('(') => {
+            let text = cx.string(spec);
+            let read = cx.read_from_string(text, Value::NIL, Value::NIL)?;
+            cx.pair(read).expect("read-from-string returns a cons").0
+        }
+        Some(Some(spec)) => cx.string(spec),
+    };
+    Ok(Step::Done(cx.list(&[interactive, spec])))
+}
+
 /// GNU `Finteractive_form` (data.c:1139-1210).
 fn form_of(cx: &mut Leaf<'_>, cmd: Value) -> Next {
     if indirect(cx, cmd)? == Value::NIL {
@@ -137,20 +142,7 @@ fn form_of(cx: &mut Leaf<'_>, cmd: Value) -> Next {
     }
     let interactive = cx.intern("interactive");
     match cx.kind(fun) {
-        Kind::Subr => match subr_intspec(fun) {
-            None => Ok(Step::Done(Value::NIL)),
-            Some(None) => Ok(Step::Done(cx.list(&[interactive, Value::NIL]))),
-            Some(Some(spec)) => {
-                let spec = if spec.starts_with('(') {
-                    let text = cx.string(spec);
-                    let read = cx.read_from_string(text, Value::NIL, Value::NIL)?;
-                    cx.pair(read).expect("read-from-string returns a cons").0
-                } else {
-                    cx.string(spec)
-                };
-                Ok(Step::Done(cx.list(&[interactive, spec])))
-            }
-        },
+        Kind::Subr => subr_form(cx, fun, interactive),
         // GNU's CLOSURE_INTERACTIVE slot is Romacs's registration table; without it an OClosure asks
         // the generic `oclosure-interactive-form' (data.c:1186), other closures give nil.
         Kind::Closure => match cx.interactive_spec(fun) {
@@ -478,10 +470,14 @@ fn spec_bytes(cx: &Leaf<'_>, saved: &[Value]) -> std::result::Result<std::borrow
 }
 
 /// The KEYS vector (callint.c:286-292): the argument, else this-command-keys.
-fn keys(cx: &mut Leaf<'_>, saved: &[Value]) -> std::result::Result<Vec<Value>, Fault> {
+fn keys(cx: &Leaf<'_>, saved: &[Value]) -> std::result::Result<Vec<Value>, Fault> {
     let keys = saved[KEYS];
     if keys == Value::NIL { return Ok(cx.command_keys().to_vec()); }
     Ok(if cx.kind(keys) == Kind::Vector { cx.vector_values(keys)? } else { vec![] })
+}
+
+fn next_event(cx: &Leaf<'_>, keys: &[Value], start: usize) -> usize {
+    keys[start..].iter().position(|&k| cx.pair(k).is_some()).map_or(keys.len(), |i| start + i)
 }
 
 /// The special leading characters `+ * - @ ^' (callint.c:358-411).
@@ -495,11 +491,9 @@ fn prefix_codes_in(cx: &mut Leaf<'_>, mut saved: Vec<Value>, spec: std::borrow::
     if index(saved[POS]) == 0 && !inhibit_mouse_event_check(cx)? {
         // The first event with parameters (EVENT_HAS_PARAMETERS is CONSP).
         let first = if saved[KEYS] == Value::NIL {
-            let keys = cx.command_keys();
-            keys.iter().position(|&k| cx.pair(k).is_some()).unwrap_or(keys.len())
+            next_event(cx, cx.command_keys(), 0)
         } else {
-            let keys = keys(cx, &saved)?;
-            keys.iter().position(|&k| cx.pair(k).is_some()).unwrap_or(keys.len())
+            next_event(cx, &keys(cx, &saved)?, 0)
         };
         saved[NEXT_EVENT] = fixnum(first as i64);
     }
@@ -594,143 +588,142 @@ fn call_form(cx: &mut Leaf<'_>, name: &str) -> Value {
     cx.list(&[f])
 }
 
+/// An event with parameters, unless mouse event checks are inhibited.
+fn push_event(cx: &mut Leaf<'_>, saved: &mut [Value]) -> std::result::Result<(), Fault> {
+    let keys = keys(cx, saved)?;
+    let next = index(saved[NEXT_EVENT]);
+    let Some(&event) = keys.get(next) else {
+        let function = saved[FUNCTION];
+        let name = if cx.kind(function) == Kind::Symbol { cx.symbol_name(function)? } else { "command".into() };
+        return Err(Fault::Error(format!("{name} must be bound to an event with parameters")));
+    };
+    let after = if inhibit_mouse_event_check(cx)? { next + 1 } else { next_event(cx, &keys, next + 1) };
+    saved[NEXT_EVENT] = fixnum(after as i64);
+    let history = quotify(cx, event);
+    push(cx, saved, event, history);
+    Ok(())
+}
+
+fn prompt_end(spec: &[u8], pos: usize) -> usize {
+    spec[pos + 1..].iter().position(|&b| b == b'\n').map_or(spec.len(), |i| pos + 1 + i)
+}
+
+fn prompt_message(cx: &mut Leaf<'_>, prompt: &[u8]) -> Out {
+    let template = cx.make_string(prompt.to_vec(), crate::environment::multibyte(prompt));
+    cx.format_message(template, &[])
+}
+
+/// Save the current line for a region or buffer query. A direct reader
+/// returns to the end of its prompt instead.
+fn request_argument(cx: &mut Leaf<'_>, mut saved: Vec<Value>, code: u8, pos: usize, prompt: &[u8]) -> Next {
+    if code == b'R' {
+        saved[POS] = fixnum(pos as i64);
+        let f = cx.intern("use-region-p");
+        return Ok(Step::Call { f, args: vec![], then: region_p, saved });
+    }
+    if matches!(code, b'b' | b'B') {
+        saved[POS] = fixnum(pos as i64);
+        let current = cx.current_buffer()?;
+        if code == b'b' && cx.windows().window_minibuffer_p(Value::NIL)? == Value::NIL {
+            return buffer_default(cx, current, &saved);
+        }
+        let f = cx.intern("other-buffer");
+        return Ok(Step::Call { f, args: vec![current, Value::NIL, Value::NIL], then: buffer_default, saved });
+    }
+    let message = prompt_message(cx, prompt)?;
+    let (f, args) = match code {
+        b's' => {
+            let f = crate::prim::subr_named("read-string").expect("read-string subr");
+            (f, vec![message, Value::NIL, Value::NIL, Value::NIL, Value::NIL])
+        }
+        b'C' | b'v' => {
+            let f = cx.intern(if code == b'C' { "read-command" } else { "read-variable" });
+            (f, vec![message, Value::NIL])
+        }
+        _ => {
+            let lambda = cx.intern("lambda");
+            let [default, mustmatch, initial, predicate] = match code {
+                b'D' => {
+                    let directory = cx.variable_or_nil("default-directory")?;
+                    [directory, lambda, Value::NIL, cx.intern("file-directory-p")]
+                }
+                b'f' => [Value::NIL, lambda, Value::NIL, Value::NIL],
+                b'F' => [Value::NIL; 4],
+                _ => [Value::NIL, Value::NIL, cx.make_string(vec![], false), Value::NIL],
+            };
+            (cx.intern("read-file-name"), vec![message, Value::NIL, default, mustmatch, initial, predicate])
+        }
+    };
+    saved[POS] = fixnum((pos + 1 + prompt.len()) as i64);
+    Ok(Step::Call { f, args, then: read_argument, saved })
+}
+
+fn invalid_code(rest: &[u8]) -> Fault {
+    if b"ackKMnNSxXzZ".contains(&rest[0]) {
+        return unsupported(&format!("the input-reading code `{}'", char::from(rest[0])));
+    }
+    let shown = String::from_utf8_lossy(rest).chars().next().unwrap_or('\u{fffd}');
+    let letter = u32::from(shown);
+    Fault::Error(format!("Invalid control letter ‘{shown}’ (#o{letter:03o}, #x{letter:04x}) in interactive calling string"))
+}
+
 /// One code letter per line (callint.c:449-762), from byte POS onward.
 fn arg_codes(cx: &mut Leaf<'_>, mut saved: Vec<Value>, spec: std::borrow::Cow<'static, [u8]>) -> Next {
     let mut pos = index(saved[POS]);
     while pos < spec.len() {
-        let line_end = spec[pos + 1..].iter().position(|&b| b == b'\n').map_or(spec.len(), |i| pos + 1 + i);
+        let line_end = prompt_end(&spec, pos);
         let prompt = &spec[pos + 1..line_end];
-        // GNU expands % using the previous arguments. This path accepts
-        // literal prompts only.
         if prompt.contains(&b'%') {
             return Err(unsupported("a `%' in an interactive prompt"));
         }
         let prefix = saved[PREFIX];
-        match spec[pos] {
-            b'i' => push(cx, &mut saved, Value::NIL, Value::NIL),
-            b'P' => { let h = quotify(cx, prefix); push(cx, &mut saved, prefix, h) }
-            b'p' => { let n = prefix_numeric(cx, prefix); push(cx, &mut saved, n, n) }
-            b'N' if prefix != Value::NIL => { let n = prefix_numeric(cx, prefix); push(cx, &mut saved, n, n) }
-            b'Z' if prefix == Value::NIL => push(cx, &mut saved, Value::NIL, Value::NIL),
-            b'd' => {
+        match (spec[pos], prefix == Value::NIL) {
+            (b'i', _) | (b'Z', true) => push(cx, &mut saved, Value::NIL, Value::NIL),
+            (b'P', _) => {
+                let history = quotify(cx, prefix);
+                push(cx, &mut saved, prefix, history);
+            }
+            (b'p', _) | (b'N', false) => {
+                let n = prefix_numeric(cx, prefix);
+                push(cx, &mut saved, n, n);
+            }
+            (b'd', _) => {
                 let point = fixnum(cx.point()?);
                 let h = call_form(cx, "point");
                 push(cx, &mut saved, point, h);
             }
-            b'm' => {
+            (b'm', _) => {
                 cx.editor_checked_mark(false)?;
                 let mark = cx.editor_mark_marker()?;
                 let h = call_form(cx, "mark");
                 push_position(cx, &mut saved, mark, h)?;
             }
-            b'r' => push_region(cx, &mut saved, false)?,
-            b'R' => {
-                saved[POS] = fixnum(pos as i64);
-                let f = cx.intern("use-region-p");
-                return Ok(Step::Call { f, args: vec![], then: region_p, saved });
-            }
-            b'e' => {
-                let keys = keys(cx, &saved)?;
-                let next = index(saved[NEXT_EVENT]);
-                let Some(&event) = keys.get(next) else {
-                    let function = saved[FUNCTION];
-                    let name = if cx.kind(function) == Kind::Symbol { cx.symbol_name(function)? } else { "command".into() };
-                    return Err(Fault::Error(format!("{name} must be bound to an event with parameters")));
-                };
-                let after = if inhibit_mouse_event_check(cx)? {
-                    next + 1
-                } else {
-                    keys[next + 1..].iter().position(|&k| cx.pair(k).is_some()).map_or(keys.len(), |i| next + 1 + i)
-                };
-                saved[NEXT_EVENT] = fixnum(after as i64);
-                let history = quotify(cx, event);
-                push(cx, &mut saved, event, history);
-            }
-            // No `k'/`K' code is supported, so no up-event is ever saved; an
-            // argument with varies == 0 makes the call arg_from_tty.
-            b'U' => {
+            (b'r', _) => push_region(cx, &mut saved, false)?,
+            (b'e', _) => push_event(cx, &mut saved)?,
+            (b'U', _) => {
                 push(cx, &mut saved, Value::NIL, Value::NIL);
                 saved[FLAGS] = fixnum(index(saved[FLAGS]) as i64 | ARG_FROM_TTY);
             }
-            // read_file_name (callint.c:229): `read-file-name' through its
-            // symbol with DEFAULT, MUSTMATCH, INITIAL and PREDICATE; and
-            // Fread_string, called directly, not through its symbol.
-            b'D' | b'f' | b'F' | b'G' | b's' => {
-                // make_string (callint.c:456): the prompt's bytes, multibyte
-                // only if they form multibyte text.
-                let template = cx.make_string(prompt.to_vec(), crate::environment::multibyte(prompt));
-                let message = cx.format_message(template, &[])?;
-                let (f, args) = if spec[pos] == b's' {
-                    let f = crate::prim::subr_named("read-string").expect("read-string subr");
-                    (f, vec![message, Value::NIL, Value::NIL, Value::NIL, Value::NIL])
-                } else {
-                    let lambda = cx.intern("lambda");
-                    let [default, mustmatch, initial, predicate] = match spec[pos] {
-                        b'D' => {
-                            let directory = cx.intern("default-directory");
-                            let directory = cx.variable_value(directory)?.unwrap_or(Value::NIL);
-                            [directory, lambda, Value::NIL, cx.intern("file-directory-p")]
-                        }
-                        b'f' => [Value::NIL, lambda, Value::NIL, Value::NIL],
-                        b'F' => [Value::NIL; 4],
-                        _ => [Value::NIL, Value::NIL, cx.make_string(vec![], false), Value::NIL],
-                    };
-                    (cx.intern("read-file-name"), vec![message, Value::NIL, default, mustmatch, initial, predicate])
-                };
-                saved[POS] = fixnum(line_end.min(spec.len()) as i64);
-                return Ok(Step::Call { f, args, then: read_argument, saved });
+            (b'R' | b'b' | b'B' | b'D' | b'f' | b'F' | b'G' | b's' | b'C' | b'v', _) => {
+                return request_argument(cx, saved, spec[pos], pos, prompt);
             }
-            // callint.c:503-514: Fread_buffer, `b' an existing buffer that
-            // defaults to the current one (from the minibuffer, another
-            // one), `B' any name, defaulting to another buffer.
-            b'b' | b'B' => {
-                saved[POS] = fixnum(pos as i64);
-                let current = cx.current_buffer()?;
-                if spec[pos] == b'b' && cx.windows().window_minibuffer_p(Value::NIL)? == Value::NIL {
-                    return buffer_default(cx, current, &saved);
-                }
-                let f = cx.intern("other-buffer");
-                return Ok(Step::Call { f, args: vec![current, Value::NIL, Value::NIL], then: buffer_default, saved });
-            }
-            // callint.c:495, 698: a command's or an option's name.
-            b'C' | b'v' => {
-                let template = cx.make_string(prompt.to_vec(), crate::environment::multibyte(prompt));
-                let message = cx.format_message(template, &[])?;
-                let f = cx.intern(if spec[pos] == b'C' { "read-command" } else { "read-variable" });
-                saved[POS] = fixnum(line_end.min(spec.len()) as i64);
-                return Ok(Step::Call { f, args: vec![message, Value::NIL], then: read_argument, saved });
-            }
-            b'a' | b'c' | b'k' | b'K' | b'M' | b'n' | b'N'
-            | b'S' | b'x' | b'X' | b'z' | b'Z' => {
-                let code = spec[pos] as char;
-                return Err(unsupported(&format!("the input-reading code `{code}'")));
-            }
-            _ => {
-                let text = String::from_utf8_lossy(&spec[pos..]);
-                let letter = text.chars().next().map_or(spec[pos] as u32, |c| c as u32);
-                let shown = char::from_u32(letter).unwrap_or('\u{fffd}');
-                return Err(Fault::Error(format!(
-                    "Invalid control letter ‘{shown}’ (#o{letter:03o}, #x{letter:04x}) in interactive calling string"
-                )));
-            }
+            _ => return Err(invalid_code(&spec[pos..])),
         }
-        pos = if line_end < spec.len() { line_end + 1 } else { spec.len() };
+        pos = (line_end + 1).min(spec.len());
     }
     saved[POS] = fixnum(pos as i64);
     finish(cx, saved)
 }
 
-/// `b' and `B' with their DEFAULT: read the buffer name.
+/// Read a buffer name after choosing the default.
 fn buffer_default(cx: &mut Leaf<'_>, default: Value, saved: &[Value]) -> Next {
     let spec = spec_bytes(cx, saved)?;
     let pos = index(saved[POS]);
-    let line_end = spec[pos + 1..].iter().position(|&b| b == b'\n').map_or(spec.len(), |i| pos + 1 + i);
-    let prompt = spec[pos + 1..line_end].to_vec();
-    let template = cx.make_string(prompt.clone(), crate::environment::multibyte(&prompt));
-    let message = cx.format_message(template, &[])?;
-    let mustmatch = if spec[pos] == b'b' { Value::TRUE } else { Value::NIL };
+    let line_end = prompt_end(&spec, pos);
+    let message = prompt_message(cx, &spec[pos + 1..line_end])?;
+    let mustmatch = Value::from_bool(spec[pos] == b'b');
     let mut saved = saved.to_vec();
-    saved[POS] = fixnum(line_end.min(spec.len()) as i64);
+    saved[POS] = fixnum(line_end as i64);
     let f = cx.intern("read-buffer");
     Ok(Step::Call { f, args: vec![message, default, mustmatch, Value::NIL], then: read_argument, saved })
 }
@@ -773,8 +766,7 @@ fn region_p(cx: &mut Leaf<'_>, active: Value, saved: &[Value]) -> Next {
     }
     let spec = spec_bytes(cx, &saved)?;
     let pos = index(saved[POS]);
-    let next = spec[pos + 1..].iter().position(|&b| b == b'\n').map_or(spec.len(), |i| pos + 2 + i);
-    saved[POS] = fixnum(next.min(spec.len()) as i64);
+    saved[POS] = fixnum((prompt_end(&spec, pos) + 1).min(spec.len()) as i64);
     arg_codes(cx, saved, spec)
 }
 

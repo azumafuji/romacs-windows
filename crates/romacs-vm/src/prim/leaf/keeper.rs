@@ -8,6 +8,10 @@ use romacs_record::Handle;
 
 fn failed(message: String) -> Fault { Fault::Error(message) }
 
+fn done(result: std::result::Result<(), Fault>) -> Out {
+    result.map(|()| Value::NIL)
+}
+
 /// A natural number that fits T: a slot, a signal, a size.
 fn small<T: TryFrom<u64>>(value: Value) -> std::result::Result<T, Fault> {
     T::try_from(natural_number(value)?).map_err(|_| Fault::Wrong("natnump", value))
@@ -131,10 +135,9 @@ impl Leaf<'_> {
     }
 
     /// The operations on the link itself and on the keeper as a whole.
-    fn keeper_session_op(&mut self, name: &str, args: &[Value]) -> Option<Out> {
+    fn keeper_session_op(&mut self, op: Value, name: &str, args: &[Value]) -> Out {
         let arg = |index: usize| args.get(index).copied().unwrap_or(Value::NIL);
-        let done = |result: std::result::Result<(), Fault>| result.map(|()| Value::NIL);
-        Some((|| match name {
+        match name {
             "attach" => self.keeper_attach(arg(0)),
             "attached" => Ok(self.vm.keeper.as_ref().map_or(Value::NIL, |link| integer(link.client.keeper.pid))),
             "socket" => {
@@ -180,8 +183,8 @@ impl Leaf<'_> {
                 }).collect();
                 Ok(self.vm.list_value(&events))
             }
-            _ => Err(Fault::Wrong("", Value::NIL)),
-        })()).filter(|out| !matches!(out, Err(Fault::Wrong("", _))))
+            _ => self.keeper_handle_op(op, name, args),
+        }
     }
 
     /// The keeper's rows, the wait over within SECONDS when they are not nil.
@@ -203,10 +206,9 @@ impl Leaf<'_> {
     }
 
     /// The operations on one handle.
-    fn keeper_handle_op(&mut self, name: &str, args: &[Value]) -> Option<Out> {
+    fn keeper_handle_op(&mut self, op: Value, name: &str, args: &[Value]) -> Out {
         let arg = |index: usize| args.get(index).copied().unwrap_or(Value::NIL);
-        let done = |result: std::result::Result<(), Fault>| result.map(|()| Value::NIL);
-        Some((|| match name {
+        match name {
             "spawn" => {
                 let (kind, metadata) = (String::from_utf8_lossy(&self.string_bytes(arg(0))?).into_owned(), self.string_bytes(arg(2))?);
                 let spec = self.keeper_spec(args.get(4..).unwrap_or(&[]))?;
@@ -246,16 +248,22 @@ impl Leaf<'_> {
             "signal" => { let (kept, signal) = (handle(arg(0))?, small(arg(1))?); done(self.keeper(|client| client.signal(kept, signal, arg(2) != Value::NIL))) }
             "set-kept" => { let kept = handle(arg(0))?; done(self.keeper(|client| client.set_kept(kept, arg(1) != Value::NIL))) }
             "set-metadata" => { let (kept, metadata) = (handle(arg(0))?, self.string_bytes(arg(1))?); done(self.keeper(|client| client.set_metadata(kept, &metadata))) }
-            "set-deadline" => {
-                let at = if arg(1) == Value::NIL { 0 } else {
-                    let since = std::time::Duration::try_from_secs_f64(self.float_value(arg(1))?).map_err(|_| Fault::Wrong("natnump", arg(1)))?;
-                    u64::try_from(since.as_millis()).unwrap_or(u64::MAX).max(1)
-                };
-                let kept = handle(arg(0))?;
-                done(self.keeper(|client| client.set_deadline(kept, at)))
-            }
-            _ => Err(Fault::Wrong("", Value::NIL)),
-        })()).filter(|out| !matches!(out, Err(Fault::Wrong("", _))))
+            "set-deadline" => self.keeper_set_deadline(arg(0), arg(1)),
+            _ => Err(Fault::Wrong("romacs-keeper-operation-p", op)),
+        }
+    }
+
+    fn keeper_set_deadline(&mut self, raw: Value, seconds: Value) -> Out {
+        // Zero clears the deadline. Even a submillisecond time must stay positive.
+        let at = if seconds == Value::NIL {
+            0
+        } else {
+            let since = std::time::Duration::try_from_secs_f64(self.float_value(seconds)?)
+                .map_err(|_| Fault::Wrong("natnump", seconds))?;
+            u64::try_from(since.as_millis()).unwrap_or(u64::MAX).max(1)
+        };
+        let kept = handle(raw)?;
+        done(self.keeper(|client| client.set_deadline(kept, at)))
     }
 
     fn keeper_release(&mut self, raw: Value) -> Out {
@@ -280,7 +288,6 @@ impl Leaf<'_> {
                 .map_or(Value::NIL, integer));
         }
         // Every wait on the keeper is one a quit may end (`Self::keeper`).
-        self.quittable(|cx| cx.keeper_session_op(&name, args).or_else(|| cx.keeper_handle_op(&name, args))
-            .unwrap_or_else(|| Err(Fault::Wrong("romacs-keeper-operation-p", op))))
+        self.quittable(|cx| cx.keeper_session_op(op, &name, args))
     }
 }

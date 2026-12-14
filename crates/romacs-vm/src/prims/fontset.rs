@@ -4,6 +4,7 @@
 //! leaves (lisp/ui/romacs-frame.el): a change of a frame's ASCII font goes
 //! through its default face.
 use super::font;
+use super::str::{char_code, character};
 use super::*;
 use romacs_layout_input::{FontDef, FontsetMode, FontsetTarget};
 use std::sync::Arc;
@@ -181,11 +182,6 @@ fn listed(cx: &Leaf<'_>, mut list: Value, item: Value) -> bool {
     false
 }
 
-fn character(cx: &Leaf<'_>, value: Value) -> std::result::Result<u32, Fault> {
-    let _ = cx;
-    value.integer_value().filter(|&c| (0..=crate::lstring::MAX_CHAR as i64).contains(&c)).map(|c| c as u32).ok_or_else(|| Fault::Wrong("characterp", value))
-}
-
 /// TARGETS with overlapping ranges joined, as set_fontset_font folds a
 /// script's ranges into a charset's: a character gets each font once.
 fn merged_targets(targets: Vec<FontsetTarget>) -> Vec<FontsetTarget> {
@@ -208,46 +204,58 @@ fn merged_targets(targets: Vec<FontsetTarget>) -> Vec<FontsetTarget> {
     others
 }
 
-/// set_fontset_font's work on ID: ADD's mode, what CHARACTERS and SPEC name.
-fn add_font(cx: &mut Leaf<'_>, id: usize, characters: Value, spec: Value, add: Value, encodings: &mut Encodings) -> std::result::Result<bool, Fault> {
-    let def = font_def(cx, spec, encodings)?;
-    let mut ascii_changed = false;
-    let mut targets: Vec<FontsetTarget> = Vec::new();
+/// The ranges named by CHARACTERS and whether to set the ASCII font.
+fn font_targets(cx: &mut Leaf<'_>, characters: Value) -> std::result::Result<(Vec<FontsetTarget>, bool), Fault> {
     if characters == Value::NIL {
-        targets.push(FontsetTarget::Fallback);
-    } else if characters.integer_value().is_some_and(|c| (0..=crate::lstring::MAX_CHAR as i64).contains(&c)) {
-        let c = character(cx, characters)?;
-        if c < 0x80 { return Err(Fault::Error("Can\u{2019}t set a font for partial ASCII range".into())); }
-        targets.push(FontsetTarget::Range(c, c));
+        return Ok((vec![FontsetTarget::Fallback], false));
+    }
+    let range = if let Some(c) = char_code(characters) {
+        Some((c, c))
     } else if let Some((from, to)) = cx.pair(characters) {
-        let (from, to) = (character(cx, from)?, character(cx, to)?);
-        if from < 0x80 {
-            if from != 0 || to < 0x7F { return Err(Fault::Error("Can\u{2019}t set a font for partial ASCII range".into())); }
-            ascii_changed = true;
-        }
-        targets.push(FontsetTarget::Range(from, to));
-    } else if cx.kind(characters) == Kind::Symbol {
-        let table = cx.variable_or_nil("char-script-table")?;
-        let zero = Value::integer(0).unwrap();
-        let scripts = cx.char_table_extra(table, zero, None)?;
-        let script = listed(cx, scripts, characters);
-        if script {
-            if cx.symbol_name(characters)? == "latin" { ascii_changed = true; }
-            targets.extend(script_ranges(cx, characters)?.iter().map(|&(from, to)| FontsetTarget::Range(from, to)));
-        }
-        if cx.is_charset(characters) {
-            if cx.charset_ascii_compatible(characters)? { ascii_changed = true; }
-            // Set_fontset_font: the charset's ranges and the script's, with
-            // ASCII only when the charset changes the ASCII font.
-            let runs = cx.charset_map_calls(characters, Value::NIL, Value::NIL)?;
-            targets.extend(runs.into_iter().map(|run| FontsetTarget::Range(run.start as u32, run.end as u32)));
-        } else if !script {
-            return Err(Fault::Error(format!("Invalid script or charset name: {}", cx.symbol_name(characters)?)));
-        }
+        Some((character(from)?, character(to)?))
     } else {
+        None
+    };
+    if let Some((from, to)) = range {
+        if from < 0x80 && (from != 0 || to < 0x7F) {
+            return Err(Fault::Error("Can\u{2019}t set a font for partial ASCII range".into()));
+        }
+        return Ok((vec![FontsetTarget::Range(from, to)], from == 0));
+    }
+    if cx.kind(characters) != Kind::Symbol {
         return Err(Fault::Error("Invalid second argument for setting a font in a fontset".into()));
     }
-    let mode = if add == Value::NIL { FontsetMode::Overwrite } else if cx.symbol_name(add).is_ok_and(|name| name == "prepend") { FontsetMode::Prepend } else { FontsetMode::Append };
+    // A symbol can name both a script and a charset.
+    let table = cx.variable_or_nil("char-script-table")?;
+    let scripts = cx.char_table_extra(table, Value::integer(0).unwrap(), None)?;
+    let script = listed(cx, scripts, characters);
+    let mut targets = Vec::new();
+    let mut ascii_changed = false;
+    if script {
+        ascii_changed = cx.symbol_name(characters)? == "latin";
+        targets.extend(script_ranges(cx, characters)?.iter().map(|&(from, to)| FontsetTarget::Range(from, to)));
+    }
+    if cx.is_charset(characters) {
+        ascii_changed |= cx.charset_ascii_compatible(characters)?;
+        let runs = cx.charset_map_calls(characters, Value::NIL, Value::NIL)?;
+        targets.extend(runs.into_iter().map(|run| FontsetTarget::Range(run.start as u32, run.end as u32)));
+    } else if !script {
+        return Err(Fault::Error(format!("Invalid script or charset name: {}", cx.symbol_name(characters)?)));
+    }
+    Ok((targets, ascii_changed))
+}
+
+/// Apply SPEC to the selected ranges of ID, respecting ADD's mode.
+fn add_font(cx: &mut Leaf<'_>, id: usize, characters: Value, spec: Value, add: Value, encodings: &mut Encodings) -> std::result::Result<bool, Fault> {
+    let def = font_def(cx, spec, encodings)?;
+    let (mut targets, mut ascii_changed) = font_targets(cx, characters)?;
+    let mode = if add == Value::NIL {
+        FontsetMode::Overwrite
+    } else if cx.symbol_name(add).is_ok_and(|name| name == "prepend") {
+        FontsetMode::Prepend
+    } else {
+        FontsetMode::Append
+    };
     if ascii_changed {
         if spec == Value::NIL { return Err(Fault::Error("Can\u{2019}t set ASCII font to nil".into())); }
         let has_ascii = cx.fontsets().get(id).get(0).is_some();
@@ -346,7 +354,7 @@ fn fontset_list(cx) {
 defsubr! { name = "fontset-font", gnu = "fontset.c:2013", effect = Reads,
 fn fontset_font(cx, name: Value, ch: Value; optional all: Value) {
     let id = check_name(cx, name, Value::NIL)?;
-    let c = character(cx, ch)?;
+    let c = character(ch)?;
     let mut list = Vec::new();
     let mut set = id;
     loop {
