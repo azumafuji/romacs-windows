@@ -5,7 +5,7 @@ use super::insdel::{found_overlays, half_missing, install_half};
 use super::{Fault, Leaf, Next, Step, Value};
 
 // Registers across the change's Lisp:
-//   [ROWS, COLUMNS, PROPERTIES, START, COUNT, ELLIPSIS, BEFORE, OPOINT, INHIBITED, OVERLAYS]
+//   [ROWS, COLUMNS, PROPERTIES, START, COUNT, ELLIPSIS, BEFORE, OPOINT, INHIBITED]
 const BEFORE: usize = 6;
 const OPOINT: usize = 7;
 
@@ -49,7 +49,7 @@ fn romacs_insert_rows(cx, rows: Value, columns: Value; optional properties: Valu
         None if v == Value::NIL => Ok(Value::expect_fixnum(other)),
         _ => Err(Fault::Wrong("natnump", v)),
     };
-    let saved = vec![rows, columns, properties, natural(start, 0)?, natural(count, Value::MAX_FIXNUM)?, ellipsis, before, Value::NIL, Value::NIL, Value::NIL];
+    let saved = vec![rows, columns, properties, natural(start, 0)?, natural(count, Value::MAX_FIXNUM)?, ellipsis, before, Value::NIL, Value::NIL];
     if !cx.takes_prepared()? { return Ok(Step::Done(Value::expect_fixnum(0))); }
     insert_rows(cx, saved)
 }}
@@ -72,7 +72,7 @@ fn insert_rows(cx: &mut Leaf<'_>, mut saved: Vec<Value>) -> Next {
     }
     saved[OPOINT] = Value::expect_fixnum(point);
     saved[OPOINT + 1] = Value::from_bool(prepared.inhibited);
-    if !prepared.runs_before() { return edit(cx, saved, rows); }
+    if !prepared.runs_before() { return edit(cx, &saved, rows, Value::NIL); }
     // Its Lisp may change the rows: what was printed is dropped.
     let buffer = cx.current_buffer()?;
     let args = vec![buffer, Value::expect_fixnum(point), Value::expect_fixnum(point), Value::NIL, Value::from_bool(prepared.undo_notice_due())];
@@ -86,20 +86,18 @@ fn installed(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
 // A hook that made the rows unprintable here leaves nothing inserted: a caller
 // that then inserts them itself runs the before hooks again.
 fn hooked(cx: &mut Leaf<'_>, before: Value, saved: &[Value]) -> Next {
-    let mut saved = saved.to_vec();
-    saved[OPOINT + 2] = found_overlays(cx, before);
-    match printed(cx, &saved)?.filter(|rows| rows.rows() > 0) {
-        Some(rows) if cx.takes_prepared()? => edit(cx, saved, rows),
+    let overlays = found_overlays(cx, before);
+    match printed(cx, saved)?.filter(|rows| rows.rows() > 0) {
+        Some(rows) if cx.takes_prepared()? => edit(cx, saved, rows, overlays),
         _ => Ok(Step::Done(Value::expect_fixnum(0))),
     }
 }
 
 /// The insertion of ROWS, then its after hooks when any run.
-fn edit(cx: &mut Leaf<'_>, saved: Vec<Value>, rows: crate::prim::leaf::PrintedRows) -> Next {
+fn edit(cx: &mut Leaf<'_>, saved: &[Value], rows: crate::prim::leaf::PrintedRows, overlays: Value) -> Next {
     cx.change_deactivates_mark(saved[OPOINT + 1] != Value::NIL)?;
     let count = Value::expect_fixnum(rows.rows());
     cx.insert_printed(rows, saved[BEFORE] != Value::NIL)?;
-    let overlays = saved[OPOINT + 2];
     if !cx.after_change_runs(overlays != Value::NIL, false)? { return Ok(Step::Done(count)); }
     let (buffer, point) = (cx.current_buffer()?, cx.point_char()?);
     let args = vec![buffer, saved[OPOINT], Value::expect_fixnum(point), Value::expect_fixnum(0), Value::NIL, Value::NIL, overlays];
