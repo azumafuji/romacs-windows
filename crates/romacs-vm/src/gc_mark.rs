@@ -12,7 +12,7 @@
 //! thread it did not start. What a sweep frees that owns memory is a `Grave`,
 //! `Send` by construction, dropped after the pause.
 use super::{Arc, Closure, Form, Function, Name, Op, Value, VariableRedirect, Vm, data, threaded};
-use crate::gc::traced;
+use crate::gc::{Dead, traced};
 use crate::table::{RangeSwept, RawTable};
 use crossbeam_deque::{Injector, Steal};
 use std::ops::Range;
@@ -344,6 +344,10 @@ pub(super) struct Worker {
 }
 
 impl Worker {
+    /// Add VALUES to this worker for the next round.
+    pub(super) fn add(&mut self, values: &mut Vec<Value>) {
+        self.stack.append(values);
+    }
     /// Keep up to ROOM dead strings' boxes for the VM's pool.
     pub(super) fn keep_strings(&mut self, room: usize) {
         self.string_room = room;
@@ -360,7 +364,7 @@ impl Worker {
 #[derive(Default)]
 pub(super) struct Swept {
     pub(super) tables: [RangeSwept; 4],
-    pub(super) dead: Vec<u32>,
+    pub(super) dead: Dead,
 }
 
 #[cfg(test)]
@@ -594,24 +598,21 @@ impl Marking {
     /// Publish the roots: VALUES, CODE and the ranges of symbol slots and
     /// register stacks.
     pub(super) fn publish_roots(&self, view: &MarkView<'_>, values: Vec<Value>, code: Vec<usize>) {
-        for chunk in values.chunks(CHUNK) {
-            self.publish(Work::Trace { values: chunk.to_vec(), code: Vec::new() });
+        fn chunks<T: Copy>(roots: Vec<T>, size: usize, publish: impl Fn(Vec<T>)) {
+            if roots.len() <= size {
+                if !roots.is_empty() { publish(roots); }
+            } else {
+                for part in roots.chunks(size) { publish(part.to_vec()); }
+            }
         }
-        for chunk in code.chunks(CHUNK / 8) {
-            self.publish(Work::Trace { values: Vec::new(), code: chunk.to_vec() });
-        }
+        chunks(values, CHUNK, |values| self.publish(Work::Trace { values, code: Vec::new() }));
+        chunks(code, CHUNK / 8, |code| self.publish(Work::Trace { values: Vec::new(), code }));
         match &view.written_slots {
-            None => for from in (0..view.slots.len()).step_by(RANGE) {
-                self.publish(Work::Slots(from..(from + RANGE).min(view.slots.len())));
-            },
-            Some(written) => for range in written {
-                self.publish(Work::Slots(range.clone()));
-            },
+            None => for range in parts(view.slots.len()) { self.publish(Work::Slots(range)); },
+            Some(written) => for range in written { self.publish(Work::Slots(range.clone())); },
         }
         for (stack, registers) in view.stacks.iter().enumerate() {
-            for from in (0..registers.len()).step_by(RANGE) {
-                self.publish(Work::Registers(stack, from..(from + RANGE).min(registers.len())));
-            }
+            for range in parts(registers.len()) { self.publish(Work::Registers(stack, range)); }
         }
     }
     /// Do WORK, or, for tracing, move it into W: the entries it looked at.
@@ -737,10 +738,6 @@ impl Marking {
             }
         }
     }
-    /// VALUES for the next round, in W.
-    pub(super) fn add(&self, w: &mut Worker, values: &mut Vec<Value>) {
-        w.stack.append(values);
-    }
     /// Whether VM's tables are as this found them (`RawTable::holds`): the
     /// VM is written between a mark and its sweep, and nothing there may
     /// allocate, grow or cut a table, or begin or clear a mark.
@@ -751,9 +748,9 @@ impl Marking {
     /// The dead objects `Grave::takes` refuses in VM: those whose end has side
     /// effects, which the collecting thread sees to before a compaction. A
     /// sweep in place finds them itself (`Swept::dead`).
-    pub(super) fn dead_objects(&self, vm: &Vm) -> Vec<u32> {
+    pub(super) fn dead_objects(&self, vm: &Vm) -> Dead {
         assert!(self.holds(vm), "a table changed between its mark and its sweep");
-        vm.objects.unreached(|object| !Grave::takes(object))
+        vm.objects.unreached(|object| !Grave::takes(object)).collect()
     }
     /// Sweep RANGES of VM's tables, a full's each whole, a minor's set
     /// cards (`Table::touched`): their freed counts and ends, and the dead
@@ -785,9 +782,9 @@ impl Marking {
     /// and cells own nothing; a closure's vectors are small and few; what an
     /// object owns goes to W's graves when DEFER, or is dropped here (one
     /// thread, or the dropper busy).
-    fn sweep_range(&self, w: &mut Worker, table: usize, range: Range<usize>, defer: bool) -> (RangeSwept, Vec<u32>) {
+    fn sweep_range(&self, w: &mut Worker, table: usize, range: Range<usize>, defer: bool) -> (RangeSwept, Dead) {
         let dead = if self.verify { crate::gc::POISON } else { Value::NIL };
-        let mut kept = Vec::new();
+        let mut kept = Dead::default();
         // SAFETY: each range is one chunk's, and starts on a multiple of 8.
         let figures = unsafe {
             match table {
@@ -797,7 +794,7 @@ impl Marking {
                 _ => self.objects.sweep_range(range, self.verify, |i, object| {
                     let keep = match &*object {
                         data::Object::String(s) | data::Object::RawString(s) => w.strings.len() < w.string_room && s.reusable(),
-                        other if !Grave::takes(other) => return kept.push(i as u32),
+                        other if !Grave::takes(other) => return kept.push(i),
                         _ => false,
                     };
                     if keep && let data::Object::String(s) | data::Object::RawString(s) = std::mem::replace(object, data::Object::Free) {
@@ -822,7 +819,7 @@ impl Marking {
         if !values.is_empty() || !code.is_empty() { self.publish(Work::Trace { values, code }); }
     }
     #[cold]
-    fn refuse_stale(&self, table: &str, i: usize) -> ! {
+    fn refuse_stale(table: &str, i: usize) -> ! {
         panic!("a live reference to free {table} entry {i}");
     }
     /// Trace from W until it is empty or LIMIT units of work are done: a cons,
@@ -833,7 +830,7 @@ impl Marking {
         let keep = |v: &Value| traced(*v, in_obarray);
         loop {
             while let Some(id) = w.code.pop() {
-                if Self::claim_code(view, id) { limit = limit.saturating_sub(self.trace_code(view, id, w)); }
+                if Self::claim_code(view, id) { limit = limit.saturating_sub(Self::trace_code(view, id, w)); }
                 if w.code.len() > CHUNK / 32 { self.share(w); }
                 if limit == 0 { return 0; }
             }
@@ -851,15 +848,15 @@ impl Marking {
                 limit -= 1;
                 let i = v.payload();
                 if !self.conses.claim(i) {
-                    if self.verify && self.conses.is_free(i) { self.refuse_stale("cons", i); }
+                    if self.verify && self.conses.is_free(i) { Self::refuse_stale("cons", i); }
                     break;
                 }
-                let (a, b) = *marked(&self.conses, i);
-                if keep(&a) {
-                    w.stack.push(a);
+                let (car, cdr) = *marked(&self.conses, i);
+                if keep(&car) {
+                    w.stack.push(car);
                     if w.stack.len() > 2 * CHUNK { self.share(w); }
                 }
-                v = b;
+                v = cdr;
             }
             let tag = v.tag();
             if tag == 7 {
@@ -876,7 +873,7 @@ impl Marking {
                 0 if v != Value::NIL => {
                     let i = v.payload() - 1;
                     if !self.objects.claim(i) {
-                        if self.verify && self.objects.is_free(i) { self.refuse_stale("object", i); }
+                        if self.verify && self.objects.is_free(i) { Self::refuse_stale("object", i); }
                         continue;
                     }
                     match self.objects.seen(i) {
@@ -917,7 +914,7 @@ impl Marking {
                 4 => {
                     let i = v.payload();
                     if !self.closures.claim(i) {
-                        if self.verify && self.closures.is_free(i) { self.refuse_stale("closure", i); }
+                        if self.verify && self.closures.is_free(i) { Self::refuse_stale("closure", i); }
                         continue;
                     }
                     let closure = marked(&self.closures, i);
@@ -929,7 +926,7 @@ impl Marking {
                 5 => {
                     let i = v.payload();
                     if !self.cells.claim(i) {
-                        if self.verify && self.cells.is_free(i) { self.refuse_stale("cell", i); }
+                        if self.verify && self.cells.is_free(i) { Self::refuse_stale("cell", i); }
                         continue;
                     }
                     // A cell of a lexical pair reads the pair, and takes its
@@ -943,7 +940,7 @@ impl Marking {
     /// What function ID holds: its literals, the symbols and functions it
     /// names (`function_edges`), and its lowered code in every program. The
     /// work it took.
-    fn trace_code(&self, view: &MarkView<'_>, id: usize, w: &mut Worker) -> usize {
+    fn trace_code(view: &MarkView<'_>, id: usize, w: &mut Worker) -> usize {
         let function = &view.functions[id];
         function_edges(function, view.in_obarray, view.slots, &mut w.stack, &mut w.code);
         for program in &view.programs {
@@ -1293,8 +1290,8 @@ mod tests {
     /// harm when the grave is dropped.
     #[test]
     fn a_freed_entry_is_reused_before_its_grave_is_dropped() {
-        let _alone = test::alone();
         const N: i64 = 20_000;
+        let _alone = test::alone();
         let list = |what: char| format!("(let ((i 0) (all nil)) (while (< i {N}) (setq all (cons (make-string 64 ?{what}) all)) (setq i (1+ i))) all)");
         let mut vm = Vm::new();
         vm.install_lisp_prelude().unwrap();
@@ -1467,7 +1464,7 @@ mod tests {
             // The sweep's, which moving stress would replace.
             vm.set_gc_stress(0);
             vm.eval_source_raw("(defvar kept (make-list 1000 nil))").unwrap();
-            if scan { vm.gc.stress.faults.allocate_before_scan = true } else { vm.gc.stress.faults.allocate_before_sweep = true }
+            if scan { vm.gc.stress.faults.allocate.before_scan = true } else { vm.gc.stress.faults.allocate.before_sweep = true }
             let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| vm.collect_garbage()));
             let said = said(unwound);
             assert!(said.contains("a table changed between its mark and its sweep"), "before the {}: {said:?}", if scan { "scan" } else { "sweep" });

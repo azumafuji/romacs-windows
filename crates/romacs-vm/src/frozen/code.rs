@@ -416,7 +416,7 @@ impl CodeWalk<'_> {
         let mut sections: Vec<Vec<u8>> = self.data.object_nodes.iter().map(|&node| {
             let mut w = Writer(vec![]);
             let object = self.data.vm.object_if(self.data.nodes[node].value).ok_or("a discovered object is gone")?;
-            self.data.encode_object(&mut w, object);
+            self.data.encode_object(&mut w, object)?;
             Ok(w.0)
         }).collect::<Result<_>>()?;
         sections.extend(self.data.symbols.iter().map(|(name, _)| name.as_bytes().to_vec()));
@@ -502,7 +502,7 @@ struct Graph {
 
 fn decode(bytes: &[u8]) -> Result<Graph> {
     if bytes.len() < HEADER || !is_code(bytes) { return Err("not a frozen region".into()); }
-    let mut r = Reader { bytes, at: 8 };
+    let mut r = Reader::new(bytes, 8)?;
     let mut count = || r.count();
     let (conses, objects, symbols, closures, cells) = (count()?, count()?, count()?, count()?, count()?);
     let (functions, subrs, generated, blob_len) = (count()?, count()?, count()?, count()?);
@@ -525,7 +525,7 @@ fn decode(bytes: &[u8]) -> Result<Graph> {
 }
 
 fn decode_closure(bytes: &[u8], counts: &Counts) -> Result<ClosureEntry> {
-    let mut r = Reader { bytes, at: 0 };
+    let mut r = Reader::new(bytes, 0)?;
     // An ordinal into the graph's functions, bounded by `validate`.
     let function = usize::try_from(r.u64()?).map_err(|_| "frozen closure function is invalid")?;
     let mut edges = || -> Result<Vec<Edge>> { let n = r.count()?; (0..n).map(|_| Edge::parse(r.u64()?, counts)).collect() };
@@ -536,7 +536,7 @@ fn decode_closure(bytes: &[u8], counts: &Counts) -> Result<ClosureEntry> {
 }
 
 fn decode_cell(bytes: &[u8], counts: &Counts) -> Result<CellEntry> {
-    let mut r = Reader { bytes, at: 0 };
+    let mut r = Reader::new(bytes, 0)?;
     let entry = match r.u8()? {
         0 => CellEntry::Content(Edge::parse_content(r.u64()?, counts)?),
         1 => match Edge::parse(r.u64()?, counts)? { pair @ Edge::Cons(_) => CellEntry::Pair(pair), _ => return Err("frozen cell pair is no cons".into()) },
@@ -547,7 +547,7 @@ fn decode_cell(bytes: &[u8], counts: &Counts) -> Result<CellEntry> {
 }
 
 fn decode_generated(bytes: &[u8]) -> Result<(u8, usize)> {
-    let mut r = Reader { bytes, at: 0 };
+    let mut r = Reader::new(bytes, 0)?;
     // An ordinal into the descriptors or the anonymous names, bounded where
     // the names are made (`code_symbols`).
     let entry = (r.u8()?, usize::try_from(r.u64()?).map_err(|_| "frozen generated name is invalid")?);

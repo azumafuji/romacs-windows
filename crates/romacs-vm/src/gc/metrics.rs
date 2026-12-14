@@ -1,5 +1,5 @@
 //! Heap measurements, collection records and phase timings.
-use crate::{Closure, HashSet, Slot, Value, annotations, bytes, char_table, data, slots::Slots, table::Table};
+use crate::{Closure, HashSet, Slot, Value, Vm, annotations, bytes, char_table, data, slots::Slots, table::Table};
 
 #[derive(Clone, Copy, Debug, Default, romacs_snapshot::Snapshot)]
 pub struct HeapStats {
@@ -68,16 +68,23 @@ fn object_storage_bytes(o: &data::Object, capacity: bool, native_nodes: &mut Has
 /// or so, this holds a burst; past it collections are only counted.
 pub(crate) const COLLECTION_RECORDS: usize = 256;
 
+/// Why a collection ran. The requests can overlap, so the log reports
+/// them in priority order (`CollectionRecord::kind`).
+#[derive(Clone, Debug, Default, romacs_snapshot::Snapshot)]
+pub(super) struct Trigger {
+    /// Idle collection that finished without yielding to a key.
+    idle: bool,
+    /// Asked for by `garbage-collect` or the host.
+    explicit: bool,
+    /// A minor: only what was made since the last collection could go.
+    pub(super) minor: bool,
+}
+
 /// A finished collection, for a real pause to name itself in the usage log
 /// (lisp/session/romacs-usage-log.el). MS bounds what a key or command waited.
 #[derive(Clone, Debug, Default, romacs_snapshot::Snapshot)]
 pub(crate) struct CollectionRecord {
-    /// Idle collection that finished without yielding to a key.
-    pub(crate) idle: bool,
-    /// Asked for by `garbage-collect` or the host.
-    pub(crate) explicit: bool,
-    /// A minor: only what was made since the last collection could go.
-    pub(crate) minor: bool,
+    pub(super) trigger: Trigger,
     /// Its pause in microseconds: a 120 Hz frame is 8.3 ms.
     pub(crate) us: u32,
     /// The command it ran in or at the end of, "anonymous" for a closure: a
@@ -121,14 +128,16 @@ impl CollectionLog {
             self.dropped += 1;
             return None;
         }
-        let us = (elapsed_ns.unwrap_or(0) / 1_000).min(u64::from(u32::MAX)) as u32;
-        Some(CollectionRecord { idle, explicit, minor, us, late, ..CollectionRecord::default() })
+        let us = u32::try_from(elapsed_ns.unwrap_or(0) / 1_000).unwrap_or(u32::MAX);
+        let trigger = Trigger { idle, explicit, minor };
+        Some(CollectionRecord { trigger, us, late, ..CollectionRecord::default() })
     }
 }
 
 impl CollectionRecord {
     pub(super) fn kind(&self) -> &'static str {
-        if self.minor { "minor" } else if self.idle { "idle" } else if self.explicit { "explicit" } else { "automatic" }
+        let Trigger { minor, idle, explicit } = self.trigger;
+        if minor { "minor" } else if idle { "idle" } else if explicit { "explicit" } else { "automatic" }
     }
     pub(super) fn met(&self) -> Option<&'static str> {
         match (&self.command, self.key, self.redisplay) {
@@ -137,6 +146,35 @@ impl CollectionRecord {
             (None, false, true) => Some("redisplay"),
             (None, false, false) => None,
         }
+    }
+}
+
+impl Vm {
+    /// Keep a finished collection's record, `elapsed_ns` long if a clock timed
+    /// it, IDLE as in `collect_until_key`. One look at the host and one at the
+    /// command variable, per collection: a key pays nothing.
+    pub(crate) fn note_collection(&mut self, elapsed_ns: Option<u64>, idle: bool, minor: bool, late: f64) {
+        let Some(mut record) = self.gc.collection_log.begin(elapsed_ns, idle, minor, late) else { return };
+        if self.idle_since.is_none() && !idle { record.command = self.command_name(); }
+        record.redisplay = record.command.is_none() && self.idle_since.is_some() && !self.has_host_input();
+        record.key = record.command.is_none() && self.host_key_pending();
+        record.at = elapsed_ns
+            .and_then(|_| crate::host::clock().duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|since| since.as_secs_f64());
+        record.objects = self.private_objects();
+        record.bytes = table_bytes(self.live_counts()) + self.gc.marked_payload;
+        self.gc.collection_log.records.push(record);
+    }
+    /// The running command's name, or the last one's in the command loop's
+    /// tail (`romacs--command-loop-top` has cleared the running one).
+    fn command_name(&mut self) -> Option<String> {
+        let mut bound = |name: &str| {
+            let slot = self.names.get(name).copied()?;
+            // Through the variable: `real-last-command' is keyboard-local.
+            self.variable_value(slot).ok().filter(|&value| value != Value::NIL && value != Value::UNBOUND)
+        };
+        let binding = bound("real-this-command").or_else(|| bound("real-last-command"))?;
+        Some(binding.index(7).ok().and_then(|i| self.symbol_names.get(i.saturating_sub(1)).cloned()).unwrap_or_else(|| "anonymous".into()))
     }
 }
 
@@ -168,7 +206,9 @@ impl Lap {
         // HOST(Instant::now, pure): a collection's phase clock (`romacs--gc-phases'), running only once
         // `host::collection_clock' started it, which no builder does, its heap being the image
         let now = std::time::Instant::now();
-        times.ns[phase as usize] += (now - at).as_nanos() as u64;
+        let elapsed = now - at;
+        let ns = elapsed.as_secs().wrapping_mul(1_000_000_000).wrapping_add(u64::from(elapsed.subsec_nanos()));
+        times.ns[phase as usize] += ns;
         self.0 = Some(now);
     }
 }
@@ -217,5 +257,31 @@ impl Census {
             ("intervals", 0, 0, Some(0)),
             ("buffers", size_of::<data::Object>(), buffers, None),
         ]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{COLLECTION_RECORDS, CollectionLog};
+
+    #[test]
+    fn overlapping_collection_requests_are_consumed_in_priority_order() {
+        let mut log = CollectionLog::default();
+        for (minor, idle, explicit, kind) in [
+            (true, true, true, "minor"),
+            (false, true, true, "idle"),
+            (false, false, true, "explicit"),
+            (false, false, false, "automatic"),
+        ] {
+            log.explicit = explicit;
+            let record = log.begin(Some(u64::MAX), idle, minor, 0.0);
+            assert_eq!(record.map(|r| (r.kind(), r.us)), Some((kind, u32::MAX)));
+            assert!(!log.explicit);
+        }
+        log.explicit = true;
+        log.records.resize_with(COLLECTION_RECORDS, Default::default);
+        assert!(log.begin(None, false, false, 0.0).is_none());
+        assert!(!log.explicit);
+        assert_eq!(log.dropped, 1);
     }
 }

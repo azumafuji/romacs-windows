@@ -5,11 +5,13 @@ use super::{Arc, Closure, Function, HashSet, Value, VariableRedirect, Vm, annota
 
 mod accounting;
 mod aftermath;
+mod dead;
 mod metrics;
 mod stress;
 
 pub(crate) use accounting::{Accounting, Allocation, Consed};
 pub(crate) use aftermath::Aftermath;
+pub(crate) use dead::Dead;
 pub use metrics::HeapStats;
 pub(crate) use metrics::Census;
 use metrics::{CollectionLog, Lap, Phase, PHASES};
@@ -33,6 +35,28 @@ pub(crate) struct RootFrame {
 // SAFETY: a frame holds indices into its VM's traced `external_roots`, never a
 // Value; every read, write and release checks the VM is the frame's.
 unsafe impl crate::brand::Plain for RootFrame {}
+
+impl RootFrame {
+    #[inline]
+    fn span(&self, vm: &Vm) -> std::ops::Range<usize> {
+        assert!(std::ptr::eq(self.vm, vm), "a root frame of another VM");
+        self.base..self.base + self.len
+    }
+
+    #[inline]
+    fn index(&self, vm: &Vm, i: usize) -> usize {
+        let span = self.span(vm);
+        assert!(i < self.len, "root frame index");
+        span.start + i
+    }
+
+    #[inline]
+    fn release(self, vm: &mut Vm) {
+        let span = self.span(vm);
+        assert_eq!(vm.mutator.external_roots.len(), span.end, "root frames are released in reverse order");
+        vm.mutator.external_roots.truncate(span.start);
+    }
+}
 
 /// What a completed mark holds, for the rest of the collection.
 struct Marked {
@@ -162,7 +186,7 @@ pub(crate) const MEMORY_FULL: &str = "Memory exhausted--use M-x save-some-buffer
 /// Whether the mark must visit V: a heap reference, or a symbol interned in
 /// an obarray of its own, the only symbols a collection reclaims. Anything
 /// else the mark would pop and discard.
-#[inline(always)]
+#[inline]
 pub(crate) fn traced(v: Value, in_obarray: &[bool]) -> bool {
     match v.tag() {
         0 => v != Value::NIL,
@@ -235,8 +259,8 @@ pub fn assert_no_retention_growth(
     }
     report.collections = vm.heap_stats().collections - before;
     assert_eq!(
-        report.collections as usize,
-        sizes.len(),
+        report.collections,
+        sizes.len() as u64,
         "each size must be measured after exactly one counted collection: {report:?}"
     );
     let flat = |v: &[usize]| v.iter().all(|x| *x == v[0]);
@@ -366,19 +390,16 @@ impl Vm {
         RootFrame { base, len: values.len(), vm: std::ptr::from_ref(self) }
     }
     pub(crate) fn rooted(&self, frame: &RootFrame, i: usize) -> Value {
-        assert!(std::ptr::eq(frame.vm, self), "a root frame of another VM");
-        assert!(i < frame.len, "root frame index");
-        self.mutator.external_roots[frame.base + i]
+        let index = frame.index(self, i);
+        self.mutator.external_roots[index]
     }
     pub(crate) fn set_rooted(&mut self, frame: &RootFrame, i: usize, value: Value) {
-        assert!(std::ptr::eq(frame.vm, self), "a root frame of another VM");
-        assert!(i < frame.len, "root frame index");
-        self.mutator.external_roots[frame.base + i] = value;
+        let index = frame.index(self, i);
+        self.mutator.external_roots[index] = value;
     }
     /// FRAME's values, forwarded.
     pub(crate) fn rooted_values(&self, frame: &RootFrame) -> &[Value] {
-        assert!(std::ptr::eq(frame.vm, self), "a root frame of another VM");
-        &self.mutator.external_roots[frame.base..frame.base + frame.len]
+        &self.mutator.external_roots[frame.span(self)]
     }
     /// Release FRAME, returning its forwarded values.
     pub(crate) fn release_frame<const N: usize>(&mut self, frame: RootFrame) -> [Value; N] {
@@ -388,9 +409,7 @@ impl Vm {
         values
     }
     pub(crate) fn drop_frame(&mut self, frame: RootFrame) {
-        assert!(std::ptr::eq(frame.vm, self), "a root frame of another VM");
-        assert_eq!(self.mutator.external_roots.len(), frame.base + frame.len, "root frames are released in reverse order");
-        self.mutator.external_roots.truncate(frame.base);
+        frame.release(self);
     }
     /// GNU's `garbage_collection_inhibited`, derived from its owners: a
     /// collection may run only when no frame keeps heap Values in untraced
@@ -461,7 +480,7 @@ impl Vm {
     /// Make every collection compact, as stress collections do, or return
     /// to compacting on demand (`will_compact`).
     pub fn set_gc_moving(&mut self, moving: bool) {
-        self.gc.stress.moving = moving;
+        self.gc.stress.compaction.always = moving;
     }
     /// Whether the running engine should poll at its next tick: allocation
     /// passed another `POLL_STEP` since the last settled request, or
@@ -539,7 +558,7 @@ impl Vm {
     }
     /// The request code compiled since the last collection over its threshold.
     fn code_share(&self) -> f64 {
-        self.request_code.since_collection as f64 / self.code_collection_threshold() as f64
+        accounting::metric(self.request_code.since_collection as u64) / accounting::metric(self.code_collection_threshold() as u64)
     }
     /// Objects past the automatic trigger now (`CollectionRecord::late`):
     /// a minor's, `MINOR_BYTES` since the last collection, or a full's.
@@ -801,41 +820,15 @@ impl Vm {
     /// Release grossly oversized tables and free lists, but retain modest
     /// slack for allocation.
     fn shrink_tables(&mut self) {
-        let budget = self.collection_budget().1 as usize;
+        let budget = accounting::table_slack(self.collection_budget().1);
         self.objects.shrink(1024, budget);
         self.conses.shrink(16384, budget);
         self.cells.shrink(1024, budget);
         self.closures.shrink(1024, budget);
     }
-    /// Keep a finished collection's record, `elapsed_ns` long if a clock timed
-    /// it, IDLE as in `collect_until_key`. One look at the host and one at the
-    /// command variable, per collection: a key pays nothing.
-    pub(super) fn note_collection(&mut self, elapsed_ns: Option<u64>, idle: bool, minor: bool, late: f64) {
-        let Some(mut record) = self.gc.collection_log.begin(elapsed_ns, idle, minor, late) else { return };
-        if self.idle_since.is_none() && !idle { record.command = self.command_name(); }
-        record.redisplay = record.command.is_none() && self.idle_since.is_some() && !self.has_host_input();
-        record.key = record.command.is_none() && self.host_key_pending();
-        record.at = elapsed_ns
-            .and_then(|_| crate::host::clock().duration_since(std::time::UNIX_EPOCH).ok())
-            .map(|since| since.as_secs_f64());
-        record.objects = self.private_objects();
-        record.bytes = metrics::table_bytes(self.live_counts()) + self.gc.marked_payload;
-        self.gc.collection_log.records.push(record);
-    }
     /// Live entries in the same order as `GcTimes::marked`.
     fn live_counts(&self) -> [usize; 4] {
         [self.conses.live(), self.closures.live(), self.cells.live(), self.objects.live()]
-    }
-    /// The running command's name, or the last one's in the command loop's
-    /// tail (`romacs--command-loop-top` has cleared the running one).
-    fn command_name(&mut self) -> Option<String> {
-        let mut bound = |name: &str| {
-            let slot = self.names.get(name).copied()?;
-            // Through the variable: `real-last-command' is keyboard-local.
-            self.variable_value(slot).ok().filter(|&value| value != Value::NIL && value != Value::UNBOUND)
-        };
-        let binding = bound("real-this-command").or_else(|| bound("real-last-command"))?;
-        Some(binding.index(7).ok().and_then(|i| self.symbol_names.get(i.saturating_sub(1)).cloned()).unwrap_or_else(|| "anonymous".into()))
     }
     /// The records since the last call, emptied: (DROPPED RECORD...), each
     /// RECORD (KIND MS MET COMMAND T OBJECTS BYTES LATE), KIND `minor`, `idle`,
@@ -962,14 +955,14 @@ impl Vm {
         // key can still end it.
         if until_key && (!self.fault_in_sweep() || self.host_key_pending()) { return false; }
         if self.gc.stress.verify && n > 1 {
-            marked = self.verify_mark(marked, n, roots, &in_obarray);
+            marked = self.verify_mark(&marked, n, roots, &in_obarray);
         }
         let pads = self.commit_full_mark(roots, &mut marked, before, &mut lap);
         // Both taken here, by the collection they were planted for.
         #[cfg(test)]
-        let (before_scan, before_sweep) = (std::mem::take(&mut self.gc.stress.faults.allocate_before_scan), std::mem::take(&mut self.gc.stress.faults.allocate_before_sweep));
+        let fault = std::mem::take(&mut self.gc.stress.faults.allocate);
         #[cfg(test)]
-        if before_scan {
+        if fault.before_scan {
             let _ = self.alloc_cons(Value::NIL, Value::NIL);
         }
         lap.lap(&mut self.gc.times, Phase::Weak);
@@ -980,7 +973,7 @@ impl Vm {
             self.reclaim_obarray_symbols(&own_symbols, &marked.state.obarray_symbols_live.reached);
             lap.lap(&mut self.gc.times, Phase::Obarray);
             #[cfg(test)]
-            if before_sweep {
+            if fault.before_sweep {
                 let _ = self.alloc_cons(Value::NIL, Value::NIL);
             }
             self.sweep_in_place(&marked.marking, marked.own, &self.whole_tables());
@@ -1062,13 +1055,10 @@ impl Vm {
                     fill: &[usize], maps: &[Vec<usize>]) {
         let mut rewrite = |v: &mut Value| {
             let tag = v.tag();
-            let arena = match tag {
-                // Same omission as the mark phase, same cause: tag 3..=5 was
-                // guarded against image values but tag 0 was not. A mapped
-                // string never moves, so rewriting its reference is wrong as
-                // well as out of bounds.
-                0 if *v != Value::NIL && !Self::image_value(*v) => 3,
-                3..=5 if !Self::image_value(*v) => (tag - 3) as usize,
+            // Mapped entries never move, including tag 0 strings.
+            let arena = match usize::try_from(tag) {
+                Ok(0) if *v != Value::NIL && !Self::image_value(*v) => 3,
+                Ok(kind @ 3..=5) if !Self::image_value(*v) => kind - 3,
                 _ => return,
             };
             let offset = usize::from(tag == 0);
@@ -1181,7 +1171,6 @@ impl Vm {
             data::Object::Frame(f) => f.visit_values(rewrite),
             data::Object::Terminal(t) => t.visit_values(rewrite),
             data::Object::WindowConfiguration(c) => c.visit_values(rewrite),
-            data::Object::Sqlite(_) | data::Object::Backing(_) | data::Object::FileChunks(_) | data::Object::Free => {}
             data::Object::Treesit(t) => t.visit_values(rewrite),
             data::Object::Finalizer(function) | data::Object::SymbolWithPos(function, _) => rewrite(function),
             data::Object::Process(p) => p.visit_values(rewrite),
@@ -1199,7 +1188,8 @@ impl Vm {
             | data::Object::Bignum(_)
             | data::Object::BoolVector(_)
             | data::Object::Bytes(..)
-            | data::Object::SyntaxTable(_) => {}
+            | data::Object::Sqlite(_) | data::Object::Backing(_) | data::Object::FileChunks(_)
+            | data::Object::Free | data::Object::SyntaxTable(_) => {}
         }
     }
 
@@ -1271,9 +1261,9 @@ impl Vm {
         for list in untraced_lists { self.lambda_lists.remove(&list); }
     }
     /// The dead markers of DEAD leave their buffers.
-    fn unanchor(&mut self, dead: &[u32]) {
-        for &i in dead {
-            if let data::Object::Marker(m) = &self.objects[i as usize] && let Some(anchor) = m.anchor {
+    fn unanchor(&mut self, dead: &Dead) {
+        for i in dead.iter() {
+            if let data::Object::Marker(m) = &self.objects[i] && let Some(anchor) = m.anchor {
                 let buffer = m.buffer;
                 let Ok(index) = buffer.index(0) else { continue };
                 match self.objects.collector_entries_mut().get_mut(index.saturating_sub(1)) {
@@ -1303,9 +1293,9 @@ impl Vm {
         // rest are dropped. (A panic in the sweep leaves them so, free and
         // anchored; the VM is used again only after `promote_all`.)
         self.unanchor(&dead);
-        if let Some(referrers) = &mut self.referrers { referrers.forget(&dead, &self.objects); }
-        for &i in &dead {
-            self.objects.collector_entries_mut()[i as usize] = data::Object::Free;
+        if let Some(referrers) = &mut self.referrers { referrers.forget(dead.iter(), &self.objects); }
+        for i in dead.iter() {
+            self.objects.collector_entries_mut()[i] = data::Object::Free;
         }
         self.conses.swept(swept[0], verify, &runs[0]);
         self.closures.swept(swept[1], verify, &runs[1]);
@@ -1486,11 +1476,11 @@ impl Vm {
         }
         for turn in self.owner_turns.all_mut() {
             turn.mutator.resolved_buffer = None;
-            turn.rest.regexp_cache = Default::default();
+            turn.rest.regexp_cache = crate::regexp::PatternCache::default();
             for program in &mut turn.rest.spare_programs { program.forget_code(); }
         }
         for rest in &mut self.owner_turns.spare {
-            rest.regexp_cache = Default::default();
+            rest.regexp_cache = crate::regexp::PatternCache::default();
             for program in &mut rest.spare_programs { program.forget_code(); }
         }
     }
@@ -1548,7 +1538,7 @@ impl Vm {
             this.lowered_roots(minor_changed.as_deref(), &mut |v| if traced(v, in_obarray) { pending.push(v) });
             let mut key_pending = || host.as_mut().is_some_and(|host| host.key_pending());
             loop {
-                marking.add(&mut own, &mut pending);
+                own.add(&mut pending);
                 let drained = marking.round(&view, &mut own, KEY_POLL,
                     &mut |handed, pending| this.mark_serial(handed, in_obarray, pending, &mut state), &mut key_pending);
                 if !drained { return false; }
@@ -1723,7 +1713,7 @@ impl Vm {
     /// The re-mark's state goes on, its colours being these: the tables were
     /// last taken by it (`RawTable::holds`). It sweeps on the threads' N, so
     /// verify keeps the threaded sweep and its graves.
-    fn verify_mark(&mut self, threads: Marked, n: usize, roots: &[Value], in_obarray: &[bool]) -> Marked {
+    fn verify_mark(&mut self, threads: &Marked, n: usize, roots: &[Value], in_obarray: &[bool]) -> Marked {
         fn sorted<T: Ord + Clone>(list: &[T]) -> Vec<T> { let mut list = list.to_vec(); list.sort_unstable(); list }
         let colors = [self.conses.colors(), self.closures.colors(), self.cells.colors(), self.objects.colors()];
         self.clear_marks();
@@ -1849,7 +1839,7 @@ impl Vm {
         let mut result = self.list_value(&[marked, entries, image, remembered, store_pool]);
         for (name, ns) in PHASES.iter().zip(times.ns).rev() {
             let symbol = self.intern(name);
-            let seconds = self.allocate_object(data::Object::Float(ns as f64 / 1e9));
+            let seconds = self.allocate_object(data::Object::Float(accounting::metric(ns) / 1e9));
             let row = self.alloc_cons(symbol, seconds);
             result = self.alloc_cons(row, result);
         }
@@ -2061,7 +2051,7 @@ mod tests {
         vm.gc.collection_log = CollectionLog::default();
         let before = vm.conses.live();
         vm.eval_source_raw("(dotimes (i 1200000) (let ((c (list i i))) (when (= 0 (% i 2000)) (setq minor-keep (cons c minor-keep)))))").unwrap();
-        let minors = vm.gc.collection_log.records.iter().filter(|record| record.minor).count();
+        let minors = vm.gc.collection_log.records.iter().filter(|record| record.trigger.minor).count();
         assert!(minors >= 4, "2.4M conses, a minor each 256K objects: {minors}");
         assert_eq!(vm.gc.collection_log.records.len(), minors, "and no full");
         assert!(vm.conses.live() < before + 400_000, "the garbage went: {before} to {}", vm.conses.live());
@@ -2083,7 +2073,7 @@ mod tests {
         vm.collect(&mut []);
         vm.gc.collection_log = CollectionLog::default();
         vm.eval_source_raw("(dotimes (_ 8192) (make-string 65536 ?x))").unwrap();
-        let minors = vm.gc.collection_log.records.iter().filter(|record| record.minor).count();
+        let minors = vm.gc.collection_log.records.iter().filter(|record| record.trigger.minor).count();
         assert!(minors >= 64, "512 MiB of strings, a minor each 4 MiB: {minors}");
         assert_eq!(vm.gc.collection_log.records.len(), minors, "and no full");
     }
@@ -2170,7 +2160,7 @@ mod tests {
         // when allocation brings the minor.
         let last = vm.eval_source_raw("(progn (fset 'entry-callee #'(lambda () '(1 2))) (entry-caller) (entry-caller)
           (fset 'entry-callee #'(lambda () nil)) (dotimes (i 400000) (list i i)) (entry-caller))").unwrap();
-        assert!(vm.gc.collection_log.records.iter().any(|record| record.minor), "a minor ran inside the request");
+        assert!(vm.gc.collection_log.records.iter().any(|record| record.trigger.minor), "a minor ran inside the request");
         assert_eq!(last, Value::NIL, "and the site calls the new one");
         vm.collect(&mut []);
     }
@@ -2515,12 +2505,12 @@ mod tests {
         vm.eval_source_raw("(setq gc-cons-threshold 1000000000 stress-keep nil)").unwrap();
         vm.collect(&mut []);
         vm.gc.collection_log = CollectionLog::default();
-        vm.gc.stress.inplace = true;
+        vm.gc.stress.compaction.inplace = true;
         vm.set_gc_stress(1);
         vm.eval_source_raw("(dotimes (i 20) (setq stress-keep (cons (list i) stress-keep)))").unwrap();
         vm.set_gc_stress(0);
-        let minors = vm.gc.collection_log.records.iter().filter(|record| record.minor).count();
-        assert!(minors >= 1, "forced collections were minors: {:?}", vm.gc.collection_log.records.iter().map(|record| record.minor).collect::<Vec<_>>());
+        let minors = vm.gc.collection_log.records.iter().filter(|record| record.trigger.minor).count();
+        assert!(minors >= 1, "forced collections were minors: {:?}", vm.gc.collection_log.records.iter().map(|record| record.trigger.minor).collect::<Vec<_>>());
         assert_eq!(vm.eval_source_raw("(length stress-keep)").unwrap(), Value::integer(20).unwrap());
     }
 
@@ -2700,7 +2690,7 @@ mod tests {
         let mut roots = [Value::reference(1, 0), Value::reference(2, 0), Value::reference(3, 0)];
         vm.collect(&mut roots);
         let actual = rows(&mut vm);
-        assert_eq!(actual["symbols"][1], symbol_count as i64, "GC_PUBLIC_SYMBOLS_ONLY");
+        assert_eq!(usize::try_from(actual["symbols"][1]), Ok(symbol_count), "GC_PUBLIC_SYMBOLS_ONLY");
         assert_eq!(actual["strings"][1], 1, "GC_REAL_STRINGS");
         assert_eq!(actual["string-bytes"], [1, 3], "GC_REAL_STRING_BYTES");
         assert_eq!(actual["vectors"][1], 1, "GC_REAL_VECTORS");
@@ -2743,7 +2733,7 @@ mod tests {
         }
     }
 
-    fn conses(vm: &mut Vm, n: i64) -> Vec<Value> {
+    fn conses(vm: &mut Vm, n: usize) -> Vec<Value> {
         (0..n).map(|i| vm.alloc_cons(Value::integer(i).unwrap(), Value::NIL)).collect()
     }
 
@@ -2786,13 +2776,14 @@ mod tests {
         vm.collect(&mut []);
         // The floor's trigger, as `collection_budget` sets it: twice what the
         // last collection kept, at least the floor, less what it kept.
-        let budget = u32::try_from(vm.gc.retained.saturating_mul(2).max(100_000) - vm.gc.retained).unwrap();
+        let budget = vm.gc.retained.saturating_mul(2).max(100_000) - vm.gc.retained;
+        assert!(u32::try_from(budget).is_ok());
         let trigger = |vm: &Vm| vm.collection_budget().1.to_string();
         assert_eq!(trigger(&vm), budget.to_string(), "the floor sets the trigger");
-        conses(&mut vm, i64::from(budget / 2));
+        conses(&mut vm, budget / 2);
         vm.collect(&mut []);
         assert_eq!(trigger(&vm), budget.to_string(), "dead conses leave the trigger where it was");
-        conses(&mut vm, i64::from(budget) + 5_000);
+        conses(&mut vm, budget + 5_000);
         vm.collect(&mut []);
         let late: Vec<String> = vm.gc.collection_log.records.iter().map(|record| record.late.to_string()).collect();
         assert_eq!(late[late.len() - 2..], ["0", "5000"], "below the trigger, then 5,000 past it: {late:?}");
@@ -2953,13 +2944,13 @@ mod tests {
         vm.set_gc_verify(false);
         let n = 1_000_000;
         let list = conses(&mut vm, n);
-        let last = list[n as usize - 1];
-        let mut roots = [last];
+        let survivor = list[n - 1];
+        let mut roots = [survivor];
         for idle in [false, false, false, true, true] {
             vm.collect_until_key(&mut roots, idle);
-            assert_eq!(roots[0], last, "nothing moved");
+            assert_eq!(roots[0], survivor, "nothing moved");
         }
-        assert_eq!(vm.conses.unused(), n as usize - 1);
+        assert_eq!(vm.conses.unused(), n - 1);
         assert_eq!(vm.alloc_cons(Value::NIL, Value::NIL), list[0], "the lowest entry is reused");
         vm.collect_compacting_with(&mut roots);
         assert_eq!(roots[0], Value::reference(0, 3), "a request compacts");
@@ -2981,7 +2972,7 @@ mod tests {
         let mut after = vec![];
         for n in [160_000, 320_000, 640_000] {
             let list = conses(&mut vm, n);
-            let mut roots = [list[n as usize - 1]];
+            let mut roots = [list[n - 1]];
             vm.collect(&mut roots);
             roots[0] = Value::NIL;
             vm.collect(&mut roots);

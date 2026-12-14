@@ -67,7 +67,7 @@ pub(crate) enum Home {
 }
 impl Home {
     /// Whether the collector reclaims the symbol once unreached.
-    #[inline(always)]
+    #[inline]
     pub(crate) fn reclaimable(self) -> bool {
         matches!(self, Home::Custom | Home::Uninterned)
     }
@@ -97,13 +97,13 @@ impl Slot {
 impl Slot {
     /// The value cell as stored, past the funnel: what the collector
     /// reads (`PAST_THE_BARRIER` holds its files).
-    #[inline(always)]
+    #[inline]
     pub(crate) fn raw_value(&self) -> Value {
         self.value
     }
     /// As `raw_value`, to rewrite in place (the collector's forwarding, the
     /// restore's relocation).
-    #[inline(always)]
+    #[inline]
     pub(crate) fn raw_value_mut(&mut self) -> &mut Value {
         &mut self.value
     }
@@ -113,49 +113,47 @@ impl crate::Vm {
     /// SLOT's value cell: the stored value, no buffer-local, forwarding or
     /// watcher (`Vm::variable_value` reads those on top of it). Every read of
     /// a value cell enters here.
-    #[inline(always)]
+    #[inline]
     pub(crate) fn var(&self, slot: usize) -> Value {
         self.slots[slot].value
     }
     /// Store VALUE in SLOT's value cell, through the slot's write handout
     /// (its card, its written bit). Every write enters here.
-    #[inline(always)]
+    #[inline]
     pub(crate) fn set_var(&mut self, slot: usize, value: Value) {
         self.slots[slot].value = value;
     }
     /// Attempt the same store, leaving bounds failures to the caller.
-    #[inline(always)]
+    #[inline]
     pub(crate) fn try_set_var(&mut self, slot: usize, value: Value) -> bool {
         let Some(slot) = self.slots.write_handout(slot) else { return false };
         slot.value = value;
         true
     }
     /// Store VALUE in SLOT's value cell, as `set_var`; the value it held.
-    #[inline(always)]
+    #[inline]
     pub(crate) fn replace_var(&mut self, slot: usize, value: Value) -> Value {
         std::mem::replace(&mut self.slots[slot].value, value)
     }
     /// The current buffer's cell: the buffer its slot holds, nil before the
     /// first one.
-    #[inline(always)]
+    #[inline]
     pub(crate) fn buffer_cell(&self) -> Value {
-        self.slots[self.known_captured(crate::known::Known::CurrentBuffer)].value
+        self.var(self.known_captured(crate::known::Known::CurrentBuffer))
     }
     /// Make VALUE the current buffer's cell's value.
-    #[inline(always)]
+    #[inline]
     pub(crate) fn set_buffer_cell(&mut self, value: Value) {
-        let slot = self.known_captured(crate::known::Known::CurrentBuffer);
-        self.slots[slot].value = value;
+        self.set_var(self.known_captured(crate::known::Known::CurrentBuffer), value);
     }
     /// As `set_buffer_cell`; the value it held.
-    #[inline(always)]
+    #[inline]
     pub(crate) fn replace_buffer_cell(&mut self, value: Value) -> Value {
-        let slot = self.known_captured(crate::known::Known::CurrentBuffer);
-        std::mem::replace(&mut self.slots[slot].value, value)
+        self.replace_var(self.known_captured(crate::known::Known::CurrentBuffer), value)
     }
     /// Whether SLOT's function cell holds a macro expander, while user macros
     /// are not temporarily inhibited (`annotations.rs`).
-    #[inline(always)]
+    #[inline]
     pub(crate) fn is_macro(&self, slot: usize) -> bool {
         !self.macros_inhibited && self.slots.get(slot).is_some_and(|cell| cell.is_macro)
     }
@@ -198,20 +196,20 @@ impl Default for Slots {
 
 impl std::ops::Deref for Slots {
     type Target = [Slot];
-    #[inline(always)]
+    #[inline]
     fn deref(&self) -> &[Slot] {
         &self.list
     }
 }
 impl std::ops::Index<usize> for Slots {
     type Output = Slot;
-    #[inline(always)]
+    #[inline]
     fn index(&self, i: usize) -> &Slot {
         &self.list[i]
     }
 }
 impl std::ops::IndexMut<usize> for Slots {
-    #[inline(always)]
+    #[inline]
     fn index_mut(&mut self, i: usize) -> &mut Slot {
         self.write_handout(i).expect("a slot and its write card")
     }
@@ -262,7 +260,7 @@ impl Slots {
     /// Slot I, about to be written: its card set and its symbol marked
     /// written since the world's restore (`romacs--written-p`). Every
     /// handout of a writable slot ends here.
-    #[inline(always)]
+    #[inline]
     fn write_handout(&mut self, i: usize) -> Option<&mut Slot> {
         let slot = self.list.get_mut(i)?;
         *self.cards.get_mut(i / CARD)? = 1;

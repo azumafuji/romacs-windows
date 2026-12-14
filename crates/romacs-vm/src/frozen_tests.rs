@@ -402,7 +402,7 @@ fn gc_stress_moves_nothing_frozen() {
 }
 
 #[test]
-#[ignore]
+#[ignore = "manual timing comparison over a project file listing"]
 fn checkpoint_frozen_versus_private_reads() {
     // M1's checkpoint measurement: a project's file listing (ROMACS_CHECKPOINT_DIR,
     // else lisp/) frozen and private, under length, a filter and string-match.

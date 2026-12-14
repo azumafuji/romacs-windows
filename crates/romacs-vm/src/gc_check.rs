@@ -19,6 +19,7 @@
 //! `Op::visit_values`), whose own guard is moving stress, which rewrites
 //! through them; and a field that holds Values but is in no root list at all,
 //! this one, the marker's or a compaction's.
+use data::Object;
 use super::{Function, HashSet, Op, Value, VariableRedirect, Vm, char_table, data, hash};
 
 /// What the reference walk reached, by table, function, region and the
@@ -165,7 +166,7 @@ impl Vm {
         for &(slot, old, buffer, _) in &self.mutator.dynamic {
             values.extend([old, self.var(slot), buffer, Value::reference(slot + 1, 7)]);
         }
-        self.map_cursors.collector_visit_values(&mut Default::default(), 0, &mut |v| values.push(*v));
+        self.map_cursors.collector_visit_values(&mut HashSet::default(), 0, &mut |v| values.push(*v));
         // Every symbol but those of an obarray of their own is a root; a
         // buffer-local value is its buffer's (`PerBuffer`).
         for (slot, s) in self.slots.iter().enumerate() {
@@ -242,13 +243,11 @@ impl Vm {
                 let i = v.payload() - 1;
                 if !first(&mut r.tables[3], i) { return; }
                 let mut push = |v: &mut Value| values.push(*v);
-                use data::Object;
                 match &mut self.objects.collector_entries_mut()[i] {
                     Object::Vector(slots) | Object::Record(slots) => slots.iter_mut().for_each(&mut push),
                     Object::Finalizer(function) | Object::SymbolWithPos(function, _) => push(function),
                     Object::String(s) | Object::RawString(s) => self.store_pool.trace_runs_props(s.properties.runs(), s.properties.has_uninterned_key(), |v| values.push(v)),
                     Object::HashTable(t) if t.weakness == hash::Weakness::None => t.visit_values(&mut push),
-                    Object::HashTable(_) => {}
                     Object::CharTable(t) => t.collector_visit_values(native, 0, &mut push),
                     Object::SubCharTable(node) => char_table::collector_visit_node(node, native, 0, &mut push),
                     Object::Window(w) => w.visit_values(&mut push),
@@ -262,7 +261,7 @@ impl Vm {
                     Object::Marker(m) => m.visit_values(&mut push),
                     Object::Overlay(o) => o.visit_values(&mut push),
                     Object::Obarray(t) => t.visit_values(&mut push),
-                    Object::Float(_) | Object::Bignum(_) | Object::BoolVector(_) | Object::Bytes(..) | Object::FileChunks(_) | Object::SyntaxTable(_) | Object::Sqlite(_) | Object::Backing(_) | Object::Free => {}
+                    Object::HashTable(_) | Object::Float(_) | Object::Bignum(_) | Object::BoolVector(_) | Object::Bytes(..) | Object::FileChunks(_) | Object::SyntaxTable(_) | Object::Sqlite(_) | Object::Backing(_) | Object::Free => {}
                 }
             }
             _ => {}
