@@ -356,6 +356,7 @@ impl<'a> Engine<'a> {
 }
 
 /// Lower the callee and enter its register file before the first poll.
+#[inline]
 pub(super) fn start(engine: &mut Engine<'_>, function: usize, args: &[Value], once: bool) -> Result<Marks> {
     let vm = &mut *engine.vm;
     vm.require_live_function(function)?;
@@ -402,6 +403,7 @@ pub(super) fn start(engine: &mut Engine<'_>, function: usize, args: &[Value], on
     Ok(marks)
 }
 
+#[inline]
 pub(super) fn poll(engine: &mut Engine<'_>, mut gc: Gc<'_, '_>) -> Option<Value> {
     if engine.vm.gc.stress.due() && engine.vm.may_collect(1) {
         orchestrate(Eng::lend(engine, gc.by_ref()), (), entry_collect, done);
@@ -472,6 +474,7 @@ pub(super) fn park(engine: &mut Engine<'_>, marks: Marks, wait: crate::quit::Wai
     engine.vm.mutator_rest.parked_engine = Some(Box::new(parked));
 }
 
+#[inline]
 pub(super) fn finish(engine: &mut Engine<'_>, marks: Marks, mut value: Value, mut gc: Gc<'_, '_>) -> Result<Value> {
     // A normal return has already unbound through return_unbind. With a
     // variable trapped, the restores' watchers may collect: VALUE is rooted.
