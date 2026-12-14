@@ -105,54 +105,96 @@ pub(super) fn take_step<'x>(
     // BOUND: what the step's body bound for the activation its call
     // opens (`Vm::bind_for_step`); a continuation's are in its own already.
     let bound = std::mem::take(&mut e.vm.mutator.step_bound);
-    let (f, args, saved, action) = match step {
-        Err(Some((condition, data))) => {
-            e.escape = Some(Escape::Signal(condition, data));
-            return Continue::Stop;
-        }
-        // A watcher's escape, its handler search already done.
-        Err(None) => {
-            e.escape = e.vm.mutator.propagated_escape.take();
-            e.escape_hooked = std::mem::take(&mut e.vm.mutator.propagated_escape_hooked);
-            e.failed_eval_depth = e.vm.mutator.propagated_eval_depth.take();
-            return Continue::Stop;
-        }
+    let caller = Caller { pc, target, bound };
+    let step = match step {
+        Err(signal) => return step_escape(e, signal),
+        Ok(step) => step,
+    };
+    match step {
         // Collections are lends, which the dispatch makes (`continue_at`).
-        Ok(prim::Step::Collect) => {
+        prim::Step::Collect => {
             leave_native(e);
             return Continue::Collect(pc);
         }
-        Ok(prim::Step::CollectIdle) => {
+        prim::Step::CollectIdle => {
             leave_native(e);
             return Continue::CollectIdle(pc);
         }
-        Ok(prim::Step::ResumeLoad { unwinding }) => return if unwinding { Continue::UnwindLoad } else { Continue::ResumeLoad },
-        Ok(prim::Step::RetryLoad) => return Continue::RetryLoad,
-        Ok(prim::Step::Safepoint) => {
+        prim::Step::ResumeLoad { unwinding } => return if unwinding { Continue::UnwindLoad } else { Continue::ResumeLoad },
+        prim::Step::RetryLoad => return Continue::RetryLoad,
+        prim::Step::Safepoint => {
             leave_native(e);
             e.set_reg(pc.a(), Value::NIL);
             return Continue::PollAfter(pc);
         }
-        Ok(prim::Step::Done(value)) => return finish_step(e, pc, value),
-        Ok(prim::Step::Call { f, args, then, saved }) => (f, args, saved, Action::Call(then)),
-        Ok(prim::Step::Protected { f, args, protect, saved }) => (f, args, saved, Action::Protected(protect)),
+        prim::Step::Done(value) => return finish_step(e, pc, value),
+        prim::Step::Call { f, args, then, saved } => {
+            if !caller.call(e, f, args, then, saved) { return lend::refused_step(e, false); }
+        }
+        prim::Step::Protected { f, args, protect, saved } => {
+            if !caller.protect(e, f, args, protect, saved) { return lend::refused_step(e, false); }
+        }
         // Only a continuation may ask again (`resume_step`).
-        Ok(prim::Step::Again { .. }) => {
+        prim::Step::Again { .. } => {
             fail(e, "Step::Again outside a continuation");
             return Continue::Stop;
         }
-        Ok(prim::Step::Handle { body, handlers }) => (body, Vec::new(), Vec::new(), Action::Handle(handlers)),
-        // Laid out as a call of nothing: its continuation runs on what
-        // woke it, written to `K_RES`.
-        Ok(prim::Step::Park { wait, then, saved }) => (Value::NIL, Vec::new(), saved, Action::Park(wait, then)),
-    };
-    let width = K_SAVED + saved.len() + args.len();
-    let Some(offset) = reserve_activation(e, pc, bound, width) else {
-        return lend::refused_step(e, matches!(action, Action::Park(..)));
-    };
-    let index = action.index(e, &saved);
-    write_activation(e, offset, target, index, f, saved, args);
-    action.enter(e)
+        prim::Step::Handle { body, handlers } => {
+            if !caller.call(e, body, Vec::new(), handler_bind_return, Vec::new()) {
+                return lend::refused_step(e, false);
+            }
+            bind_handlers(e, handlers);
+        }
+        // A parked call has no callee. It resumes on what woke it, in K_RES.
+        prim::Step::Park { wait, then, saved } => {
+            if !caller.call(e, Value::NIL, Vec::new(), then, saved) { return lend::refused_step(e, true); }
+            e.park = Some(*wait);
+            return Continue::Park;
+        }
+    }
+    // Every Value of the request now lives in registers or traced handler storage.
+    e.budget -= 1;
+    if e.budget < 0 { Continue::Poll(Pc::k_call()) } else { step_at(e, Pc::k_call()) }
+}
+
+fn step_escape(e: &mut Engine<'_>, signal: Option<(Value, Value)>) -> Continue<'static> {
+    if let Some((condition, data)) = signal {
+        e.escape = Some(Escape::Signal(condition, data));
+    } else {
+        // A watcher's escape, its handler search already done.
+        e.escape = e.vm.mutator.propagated_escape.take();
+        e.escape_hooked = std::mem::take(&mut e.vm.mutator.propagated_escape_hooked);
+        e.failed_eval_depth = e.vm.mutator.propagated_eval_depth.take();
+    }
+    Continue::Stop
+}
+
+/// The same call site may open a normal, protected, handler or parked activation.
+struct Caller<'x> {
+    pc: Pc<'x>,
+    target: Value,
+    bound: usize,
+}
+
+impl Caller<'_> {
+    fn reserve(&self, e: &mut Engine<'_>, args: &[Value], saved: &[Value]) -> Option<usize> {
+        reserve_activation(e, self.pc, self.bound, K_SAVED + saved.len() + args.len())
+    }
+
+    fn call(self, e: &mut Engine<'_>, f: Value, args: Vec<Value>, then: prim::Then, saved: Vec<Value>) -> bool {
+        let Some(offset) = self.reserve(e, &args, &saved) else { return false };
+        let index = e.vm.mutator_rest.continuations.index(then);
+        write_activation(e, offset, self.target, index, f, saved, args);
+        true
+    }
+
+    fn protect(self, e: &mut Engine<'_>, f: Value, args: Vec<Value>, protect: &'static prim::Protect, saved: Vec<Value>) -> bool {
+        let Some(offset) = self.reserve(e, &args, &saved) else { return false };
+        let index = protect_index(e, protect, &saved);
+        write_activation(e, offset, self.target, index, f, saved, args);
+        protect_call(e, protect);
+        true
+    }
 }
 
 /// Reuse the activation on a resume. Otherwise push the current frame
@@ -215,59 +257,24 @@ fn write_activation(e: &mut Engine<'_>, offset: usize, target: Value, index: usi
     e.call_flags &= !CF_SPREAD;
 }
 
-/// A continuation activation does exactly one of these before dispatch.
-enum Action {
-    Call(prim::Then),
-    Protected(&'static prim::Protect),
-    Handle(Vec<(Value, Value)>),
-    Park(Box<crate::quit::WaitRecord>, prim::Then),
+/// Record an internal frame before the request's saved values move into registers.
+fn protect_index(e: &mut Engine<'_>, protect: &'static prim::Protect, saved: &[Value]) -> usize {
+    let internal = protect.frame != crate::step_call::CallFrame::Ordinary;
+    if internal {
+        count_level(e, false);
+        lend::internal_call(e, protect.frame, saved);
+    }
+    ((e.vm.mutator_rest.continuations.protect_index(protect) + 1) << K_PROTECT_SHIFT)
+        | (usize::from(internal) * K_FREE_LEVEL)
 }
 
-impl Action {
-    /// Encode the return handler, recording an internal frame before the
-    /// request's saved values move into registers.
-    fn index(&self, e: &mut Engine<'_>, saved: &[Value]) -> usize {
-        let then = match *self {
-            Self::Call(then) | Self::Park(_, then) => then,
-            Self::Handle(_) => handler_bind_return,
-            Self::Protected(protect) => {
-                let internal = protect.frame != crate::step_call::CallFrame::Ordinary;
-                if internal {
-                    count_level(e, false);
-                    lend::internal_call(e, protect.frame, saved);
-                }
-                return ((e.vm.mutator_rest.continuations.protect_index(protect) + 1) << K_PROTECT_SHIFT)
-                    | (usize::from(internal) * K_FREE_LEVEL);
-            }
-        };
-        e.vm.mutator_rest.continuations.index(then)
+fn bind_handlers(e: &mut Engine<'_>, handlers: Vec<(Value, Value)>) {
+    let mark = e.vm.mutator.signal_handlers.len();
+    for (conditions, function) in handlers.into_iter().rev() {
+        e.vm.mutator.signal_handlers.push(SignalHandler::Bind { conditions, function, group: mark });
     }
-
-    fn enter<'x>(self, e: &mut Engine<'_>) -> Continue<'x> {
-        match self {
-            Self::Call(_) => {}
-            Self::Protected(protect) => protect_call(e, protect),
-            Self::Handle(handlers) => {
-                let mark = e.vm.mutator.signal_handlers.len();
-                for (conditions, function) in handlers.into_iter().rev() {
-                    e.vm.mutator.signal_handlers.push(SignalHandler::Bind { conditions, function, group: mark });
-                }
-                e.controls.push(Control { kind: ControlKind::HandlerBind { mark },
-                    dest: 0, target: 0, dynamic: e.vm.mutator.dynamic.len(), registry: None });
-            }
-            Self::Park(wait, _) => {
-                e.park = Some(*wait);
-                return Continue::Park;
-            }
-        }
-        // Every Value of the request now lives in registers or traced handler storage.
-        e.budget -= 1;
-        if e.budget < 0 {
-            Continue::Poll(Pc::k_call())
-        } else {
-            step_at(e, Pc::k_call())
-        }
-    }
+    e.controls.push(Control { kind: ControlKind::HandlerBind { mark },
+        dest: 0, target: 0, dynamic: e.vm.mutator.dynamic.len(), registry: None });
 }
 
 /// A completed continuation may still owe a handler exit or an unwind.
