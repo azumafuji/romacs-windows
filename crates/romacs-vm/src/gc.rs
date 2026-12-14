@@ -5,11 +5,13 @@ use super::{Arc, Closure, Function, HashSet, Value, VariableRedirect, Vm, annota
 
 mod accounting;
 mod aftermath;
+mod dead;
 mod metrics;
 mod stress;
 
 pub(crate) use accounting::{Accounting, Allocation, Consed};
 pub(crate) use aftermath::Aftermath;
+pub(crate) use dead::Dead;
 pub use metrics::HeapStats;
 pub(crate) use metrics::Census;
 use metrics::{CollectionLog, Lap, Phase, PHASES};
@@ -1245,9 +1247,9 @@ impl Vm {
         for list in untraced_lists { self.lambda_lists.remove(&list); }
     }
     /// The dead markers of DEAD leave their buffers.
-    fn unanchor(&mut self, dead: &[u32]) {
-        for &i in dead {
-            if let data::Object::Marker(m) = &self.objects[i as usize] && let Some(anchor) = m.anchor {
+    fn unanchor(&mut self, dead: &Dead) {
+        for i in dead.iter() {
+            if let data::Object::Marker(m) = &self.objects[i] && let Some(anchor) = m.anchor {
                 let buffer = m.buffer;
                 let Ok(index) = buffer.index(0) else { continue };
                 match self.objects.collector_entries_mut().get_mut(index.saturating_sub(1)) {
@@ -1277,9 +1279,9 @@ impl Vm {
         // rest are dropped. (A panic in the sweep leaves them so, free and
         // anchored; the VM is used again only after `promote_all`.)
         self.unanchor(&dead);
-        if let Some(referrers) = &mut self.referrers { referrers.forget(&dead, &self.objects); }
-        for &i in &dead {
-            self.objects.collector_entries_mut()[i as usize] = data::Object::Free;
+        if let Some(referrers) = &mut self.referrers { referrers.forget(dead.iter(), &self.objects); }
+        for i in dead.iter() {
+            self.objects.collector_entries_mut()[i] = data::Object::Free;
         }
         self.conses.swept(swept[0], verify, &runs[0]);
         self.closures.swept(swept[1], verify, &runs[1]);

@@ -1000,10 +1000,10 @@ impl<T> Table<T> {
     }
     /// The entries in use that the mark standing did not reach and WANTED
     /// accepts: the dead, before their sweep.
-    pub(crate) fn unreached(&self, wanted: impl Fn(&T) -> bool) -> Vec<u32> {
+    pub(crate) fn unreached(&self, wanted: impl Fn(&T) -> bool) -> impl Iterator<Item = usize> {
         self.colors.iter().zip(&self.entries).enumerate()
-            .filter(|&(i, (&color, entry))| unreached(color, self.sticky) && !self.reached_as_image(i) && wanted(entry))
-            .map(|(i, _)| i as u32).collect()
+            .filter(move |&(i, (&color, entry))| unreached(color, self.sticky) && !self.reached_as_image(i) && wanted(entry))
+            .map(|(i, _)| i)
     }
     /// Every entry in use becomes old, as a sweep would leave it, and the log
     /// is empty: what a world image holds, whose every entry is old to the

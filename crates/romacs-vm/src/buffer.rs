@@ -84,8 +84,8 @@ impl Referrers {
     /// buffers, read before they are freed. A dead marker may be in chains
     /// it left, or have left every buffer, so all of them are walked: the
     /// index's size, not the heap's.
-    pub(crate) fn forget(&mut self, dead: &[u32], objects: &table::Table<Object>) {
-        let gone: HashSet<usize> = dead.iter().map(|&i| i as usize).filter(|&i| matches!(&objects[i],
+    pub(crate) fn forget(&mut self, dead: impl Iterator<Item = usize>, objects: &table::Table<Object>) {
+        let gone: HashSet<usize> = dead.filter(|&i| matches!(&objects[i],
             Object::Window(_) | Object::Marker(_) | Object::Overlay(_) | Object::Buffer(_) | Object::ByteBuffer(_))).collect();
         if !gone.is_empty() { self.forward(|i| (!gone.contains(&i)).then_some(i)); }
     }

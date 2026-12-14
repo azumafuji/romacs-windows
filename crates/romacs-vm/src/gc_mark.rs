@@ -12,7 +12,7 @@
 //! thread it did not start. What a sweep frees that owns memory is a `Grave`,
 //! `Send` by construction, dropped after the pause.
 use super::{Arc, Closure, Form, Function, Name, Op, Value, VariableRedirect, Vm, data, threaded};
-use crate::gc::traced;
+use crate::gc::{Dead, traced};
 use crate::table::{RangeSwept, RawTable};
 use crossbeam_deque::{Injector, Steal};
 use std::ops::Range;
@@ -360,7 +360,7 @@ impl Worker {
 #[derive(Default)]
 pub(super) struct Swept {
     pub(super) tables: [RangeSwept; 4],
-    pub(super) dead: Vec<u32>,
+    pub(super) dead: Dead,
 }
 
 #[cfg(test)]
@@ -751,9 +751,9 @@ impl Marking {
     /// The dead objects `Grave::takes` refuses in VM: those whose end has side
     /// effects, which the collecting thread sees to before a compaction. A
     /// sweep in place finds them itself (`Swept::dead`).
-    pub(super) fn dead_objects(&self, vm: &Vm) -> Vec<u32> {
+    pub(super) fn dead_objects(&self, vm: &Vm) -> Dead {
         assert!(self.holds(vm), "a table changed between its mark and its sweep");
-        vm.objects.unreached(|object| !Grave::takes(object))
+        vm.objects.unreached(|object| !Grave::takes(object)).collect()
     }
     /// Sweep RANGES of VM's tables, a full's each whole, a minor's set
     /// cards (`Table::touched`): their freed counts and ends, and the dead
@@ -785,9 +785,9 @@ impl Marking {
     /// and cells own nothing; a closure's vectors are small and few; what an
     /// object owns goes to W's graves when DEFER, or is dropped here (one
     /// thread, or the dropper busy).
-    fn sweep_range(&self, w: &mut Worker, table: usize, range: Range<usize>, defer: bool) -> (RangeSwept, Vec<u32>) {
+    fn sweep_range(&self, w: &mut Worker, table: usize, range: Range<usize>, defer: bool) -> (RangeSwept, Dead) {
         let dead = if self.verify { crate::gc::POISON } else { Value::NIL };
-        let mut kept = Vec::new();
+        let mut kept = Dead::default();
         // SAFETY: each range is one chunk's, and starts on a multiple of 8.
         let figures = unsafe {
             match table {
@@ -797,7 +797,7 @@ impl Marking {
                 _ => self.objects.sweep_range(range, self.verify, |i, object| {
                     let keep = match &*object {
                         data::Object::String(s) | data::Object::RawString(s) => w.strings.len() < w.string_room && s.reusable(),
-                        other if !Grave::takes(other) => return kept.push(i as u32),
+                        other if !Grave::takes(other) => return kept.push(i),
                         _ => false,
                     };
                     if keep && let data::Object::String(s) | data::Object::RawString(s) = std::mem::replace(object, data::Object::Free) {
