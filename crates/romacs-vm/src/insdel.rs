@@ -17,33 +17,53 @@ use data::Object;
 
 type Faulty<T> = std::result::Result<T, Fault>;
 
+/// Undo recording and its optional notification are independent of
+/// `inhibit-modification-hooks`. A disabled undo list never gets a notice.
+enum Undo {
+    Disabled,
+    Recording,
+    Notify,
+}
+
+/// Work found by preparation apart from the undo notice. Only the middle
+/// case can run a native twin of `before-change-functions`. Other work
+/// (text or overlay hooks, first change, lock, region save) needs Lisp.
+enum Before {
+    Quiet,
+    Functions(Value),
+    General,
+}
+
 /// What `prepare_to_modify_buffer` found before a change of START..END.
 pub(crate) struct Prepared {
+    undo: Undo,
+    before: Before,
     /// `inhibit-modification-hooks` was set: no hook runs and the mark stays.
     pub inhibited: bool,
-    /// The buffer keeps undo: its undo list is not t.
-    pub undo: bool,
-    /// `undo-auto--undoable-change` runs first (the buffer keeps undo).
-    pub undoable: bool,
-    /// Some Lisp must run before the change.
-    pub before: bool,
+    /// An overlay hook is due. Lisp checks the overlays afresh if any
+    /// earlier hook runs before `report_overlay_modification`.
+    pub overlays: bool,
+    /// `after-change-functions` was set (not inhibited).
+    pub after: bool,
     /// The changed characters' distinct `modification-hooks` values.
     pub modification_hooks: Vec<Value>,
     /// An insertion's `insert-behind-hooks' and `insert-in-front-hooks'.
     pub behind: Value,
     pub in_front: Value,
-    /// Some overlay hook would run if the change met the overlays now.
-    /// When other Lisp runs first, `romacs--before-change` finds them
-    /// afresh after it, as `report_overlay_modification` does.
-    pub overlays: bool,
-    /// `after-change-functions` was set (not inhibited).
-    pub after: bool,
-    /// Something but `before-change-functions` makes BEFORE: the undo
-    /// notice, a text or overlay hook, the first-change hook, the file lock
-    /// or the region save (`change::quiet_before`).
-    pub others: bool,
-    /// `before-change-functions` as prepare read it (nil when inhibited).
-    pub hooks: Value,
+}
+
+impl Prepared {
+    pub(crate) fn keeps_undo(&self) -> bool {
+        !matches!(self.undo, Undo::Disabled)
+    }
+
+    pub(crate) fn undo_notice_due(&self) -> bool {
+        matches!(self.undo, Undo::Notify)
+    }
+
+    pub(crate) fn runs_before(&self) -> bool {
+        self.undo_notice_due() || !matches!(self.before, Before::Quiet)
+    }
 }
 
 /// An insertion at point that may skip the bracket (`Vm::quiet_insertion`): whether
@@ -192,8 +212,8 @@ impl Vm {
 
     /// PREPARED with `run_undoable_change`'s notice when it is due.
     fn noticed(&mut self, buffer: Value, mut prepared: Prepared) -> Faulty<Prepared> {
-        if prepared.undo && self.undo_notice_due(buffer)? {
-            (prepared.undoable, prepared.before, prepared.others) = (true, true, true);
+        if prepared.keeps_undo() && self.undo_notice_due(buffer)? {
+            prepared.undo = Undo::Notify;
         }
         Ok(prepared)
     }
@@ -227,44 +247,26 @@ impl Vm {
         // Before anything of the change runs: a refused claim calls the
         // primitive again once it is the turn's.
         self.claim_write(index, "text")?;
-        // Fbarf_if_buffer_read_only (START).
-        let read_only = self.change_value(read_only_slot)?;
-        if read_only != Value::NIL
-            && self.change_value(inhibit_read_only_slot)? == Value::NIL
-            && match bytes {
-                Some((start_byte, _)) if intervals => {
-                    let plist = self.char_properties(buffer, start_byte);
-                    self.text_property_in(&plist, Key::INHIBIT_READ_ONLY)? == Value::NIL
-                }
-                _ => true,
-            }
-        {
-            return Err(self.text_property_signal("buffer-read-only", &[buffer]));
-        }
-        let undo = self.undo_list_of(index) != Value::TRUE;
+        let text = bytes.filter(|_| intervals);
+        let read_only = self.check_buffer_writable(buffer, text.map(|(at, _)| at), read_only_slot, inhibit_read_only_slot)?;
+        let undo = if self.undo_list_of(index) == Value::TRUE { Undo::Disabled } else { Undo::Recording };
         let inhibited = self.change_value(inhibit_hooks_slot)? != Value::NIL;
-        let (mut behind, mut in_front, mut modification_hooks) = (Value::NIL, Value::NIL, Vec::new());
-        if let Some((start_byte, end_byte)) = bytes.filter(|_| intervals) {
-            if start == end {
-                (behind, in_front) = self.verify_insertion(buffer, start, start_byte)?;
-            } else {
-                self.check_text_edit(buffer, start_byte..end_byte, read_only)?;
-                if !inhibited {
-                    modification_hooks = self.modification_hooks_in(buffer, start_byte..end_byte)?;
-                }
-            }
+        let mut prepared = Prepared {
+            inhibited, undo, before: Before::Quiet, after: false, overlays: false,
+            modification_hooks: Vec::new(), behind: Value::NIL, in_front: Value::NIL,
+        };
+        if let Some((from, to)) = text {
+            self.prepare_intervals(buffer, (start == end).then_some(start), from..to, read_only, &mut prepared)?;
         }
-        let mut prepared = Prepared { inhibited, undo, undoable: false, before: false, modification_hooks, behind, in_front, overlays: false, after: false, others: false, hooks: Value::NIL };
         if inhibited {
             return Ok(prepared);
         }
-        if let Some((start_byte, end_byte)) = bytes.filter(|_| overlays) {
-            prepared.overlays = !self.overlay_change_hooks(buffer, start_byte, end_byte)?.is_empty();
+        if let Some((from, to)) = bytes.filter(|_| overlays) {
+            prepared.overlays = !self.overlay_change_hooks(buffer, from, to)?.is_empty();
         }
         let unmodified = !self.buffer_state(buffer).map_err(Fault::Error)?.modified();
-        let after = self.change_value(after_slot)?;
-        prepared.after = after != Value::NIL;
-        prepared.others |= !prepared.modification_hooks.is_empty()
+        prepared.after = self.change_value(after_slot)? != Value::NIL;
+        let other = !prepared.modification_hooks.is_empty()
             || prepared.overlays
             || (unmodified && self.change_value(first_slot)? != Value::NIL)
             // lock_file for a visited file's first change, or its
@@ -273,9 +275,47 @@ impl Vm {
             // select-active-regions saves the region before it changes.
             || (self.change_value(mark_active_slot)? != Value::NIL
                 && self.change_value(select_regions_slot)? != Value::NIL);
-        prepared.hooks = self.change_value(before_slot)?;
-        prepared.before = prepared.others || prepared.hooks != Value::NIL;
+        let hooks = self.change_value(before_slot)?;
+        if other {
+            prepared.before = Before::General;
+        } else if hooks != Value::NIL {
+            prepared.before = Before::Functions(hooks);
+        }
         Ok(prepared)
+    }
+
+    /// `verify_interval_modification` checks read-only text even when the
+    /// change cannot call hooks. An insertion consults both its neighbours.
+    fn prepare_intervals(&mut self, buffer: Value, insertion: Option<i64>, bytes: std::ops::Range<ByteOffset>,
+                         read_only: Value, prepared: &mut Prepared) -> Faulty<()> {
+        if let Some(at) = insertion {
+            (prepared.behind, prepared.in_front) = self.verify_insertion(buffer, at, bytes.start)?;
+        } else {
+            self.check_text_edit(buffer, bytes.clone(), read_only)?;
+            if !prepared.inhibited {
+                prepared.modification_hooks = self.modification_hooks_in(buffer, bytes)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// `Fbarf_if_buffer_read_only` at the start of the change. The interval
+    /// check below still needs the value of `buffer-read-only`.
+    fn check_buffer_writable(&mut self, buffer: Value, at: Option<ByteOffset>, read_only_slot: usize, inhibit_read_only_slot: usize) -> Faulty<Value> {
+        let read_only = self.change_value(read_only_slot)?;
+        if read_only != Value::NIL
+            && self.change_value(inhibit_read_only_slot)? == Value::NIL
+            && match at {
+                Some(start_byte) => {
+                    let plist = self.char_properties(buffer, start_byte);
+                    self.text_property_in(&plist, Key::INHIBIT_READ_ONLY)? == Value::NIL
+                }
+                None => true,
+            }
+        {
+            return Err(self.text_property_signal("buffer-read-only", &[buffer]));
+        }
+        Ok(read_only)
     }
 
     /// Whether a change of BUFFER locks a visited file: its base's, when
@@ -540,9 +580,13 @@ impl Vm {
         // call's. A change with neither that GNU would only record under
         // `combine-after-change-calls' calls no hook when they run.
         if prepared.after || self.changes_pending_in(combined).ok()? { return None; }
-        if prepared.before {
-            let mut cx = crate::prim::Leaf::new(self);
-            if !crate::prim::prims::change::quiet_before(&mut cx, &prepared, at).ok()? { return None; }
+        match prepared.before {
+            Before::Quiet => {}
+            Before::General => return None,
+            Before::Functions(hooks) => {
+                let mut cx = crate::prim::Leaf::new(self);
+                if !crate::prim::prims::change::quiet_before(&mut cx, hooks, at).ok()? { return None; }
+            }
         }
         let undo = (self.undo_list_of(index) != Value::TRUE).then_some((index, at, unmodified));
         Some(QuietInsertion { inhibited: prepared.inhibited, undo, deactivate })

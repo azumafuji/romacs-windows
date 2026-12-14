@@ -11,15 +11,15 @@ defsubr! { name = "transpose-regions", gnu = "editfns.c:4539", effect = Global,
 fn transpose_regions(cx, startr1: Value, endr1: Value, startr2: Value, endr2: Value; optional leave_markers: Value) -> Next {
     let Some((args, [s1, e1, s2, e2])) = cx.transpose_regions_span(startr1, endr1, startr2, endr2)? else { return Ok(Step::Done(Value::NIL)) };
     let prepared = cx.prepare_change(s1, e2)?;
-    if (prepared.before || cx.after_change_runs(false, false)?) && super::insdel::half_missing(cx)? {
+    if (prepared.runs_before() || cx.after_change_runs(false, false)?) && super::insdel::half_missing(cx)? {
         return super::insdel::install_half(cx, restart, vec![startr1, endr1, startr2, endr2, leave_markers]);
     }
     let mut saved = vec![startr1, endr1, startr2, endr2, leave_markers, Value::expect_fixnum(s1), Value::expect_fixnum(e1), Value::expect_fixnum(s2), Value::expect_fixnum(e2), Value::from_bool(prepared.inhibited)];
     saved.extend(args.map(Value::expect_fixnum));
-    if !prepared.before { return swap(cx, Value::NIL, &saved); }
+    if !prepared.runs_before() { return swap(cx, Value::NIL, &saved); }
     let buffer = cx.current_buffer()?;
     let hooks = prepared.modification_hooks.iter().rev().fold(Value::NIL, |tail, &h| cx.cons(h, tail));
-    let args = vec![buffer, Value::expect_fixnum(s1), Value::expect_fixnum(e2), hooks, Value::from_bool(prepared.undoable)];
+    let args = vec![buffer, Value::expect_fixnum(s1), Value::expect_fixnum(e2), hooks, Value::from_bool(prepared.undo_notice_due())];
     Ok(Step::Call { f: cx.intern("romacs--before-change"), args, then: swap, saved })
 }}
 

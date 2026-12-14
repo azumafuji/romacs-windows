@@ -67,15 +67,15 @@ fn insert_rows(cx: &mut Leaf<'_>, mut saved: Vec<Value>) -> Next {
     let point = cx.point_char()?;
     let prepared = cx.prepare_change(point, point)?;
     if prepared.behind != Value::NIL || prepared.in_front != Value::NIL || prepared.overlays { return none; }
-    if (prepared.before || cx.after_change_runs(false, false)?) && half_missing(cx)? {
+    if (prepared.runs_before() || cx.after_change_runs(false, false)?) && half_missing(cx)? {
         return install_half(cx, installed, saved);
     }
     saved[OPOINT] = Value::expect_fixnum(point);
     saved[OPOINT + 1] = Value::from_bool(prepared.inhibited);
-    if !prepared.before { return edit(cx, saved, rows); }
+    if !prepared.runs_before() { return edit(cx, saved, rows); }
     // Its Lisp may change the rows: what was printed is dropped.
     let buffer = cx.current_buffer()?;
-    let args = vec![buffer, Value::expect_fixnum(point), Value::expect_fixnum(point), Value::NIL, Value::from_bool(prepared.undoable)];
+    let args = vec![buffer, Value::expect_fixnum(point), Value::expect_fixnum(point), Value::NIL, Value::from_bool(prepared.undo_notice_due())];
     Ok(Step::Call { f: cx.intern("romacs--before-change"), args, then: hooked, saved })
 }
 

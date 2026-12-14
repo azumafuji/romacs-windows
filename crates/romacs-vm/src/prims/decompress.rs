@@ -46,10 +46,10 @@ fn decompress_prepare(cx, from: Value, to: Value) -> Next {
     let (start, end) = (position(from)?, position(to)?);
     let prepared = cx.prepare_change(start, end)?;
     let saved = vec![from, to, if prepared.inhibited { Value::TRUE } else { Value::NIL }];
-    if !prepared.before { return modified(cx, Value::NIL, &saved); }
+    if !prepared.runs_before() { return modified(cx, Value::NIL, &saved); }
     let buffer = cx.current_buffer()?;
     let hooks = prepared.modification_hooks.iter().rev().fold(Value::NIL, |tail, &v| cx.cons(v, tail));
-    let undoable = if prepared.undoable { Value::TRUE } else { Value::NIL };
+    let undoable = if prepared.undo_notice_due() { Value::TRUE } else { Value::NIL };
     let args = vec![buffer, from, to, hooks, undoable, from];
     Ok(Step::Call { f: cx.intern("romacs--before-change"), args, then: modified, saved })
 }}

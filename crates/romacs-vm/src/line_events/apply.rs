@@ -53,7 +53,7 @@ impl crate::Vm {
         let Some((start, end)) = spans_cover(spans, from, natural(begv), natural(zv)) else { return Ok(false) };
         let (start, end) = (i64::try_from(start).unwrap_or(i64::MAX), i64::try_from(end).unwrap_or(i64::MAX));
         let prepared = self.prepare_change(start, end)?;
-        if prepared.before || prepared.after {
+        if prepared.runs_before() || prepared.after {
             return Ok(false);
         }
         if !prepared.inhibited {

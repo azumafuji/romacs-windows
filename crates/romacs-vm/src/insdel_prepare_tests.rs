@@ -172,3 +172,37 @@ fn read_only_text_refuses_a_plain_insertion() {
         assert_eq!(refused.display().unwrap(), "refused", "{setup}");
     }
 }
+
+/// A pending undo notification runs before other hooks, even when those
+/// hooks are inhibited. A signal there or in the before hook stops the edit.
+#[test]
+fn inserting_orders_undo_and_change_hooks() {
+    let mut vm = Vm::new();
+    vm.install_lisp_prelude().unwrap();
+    vm.eval_source(r#"(progn
+        (set-buffer (get-buffer-create "notices"))
+        (defun note-change (phase)
+          (setq changes (cons phase changes))
+          (if (eq phase fail-at) (error "stop")))
+        (defun undo-auto--undoable-change () (note-change 'undo))
+        (set (make-local-variable 'before-change-functions)
+             (list (lambda (_b _e) (note-change 'before))))
+        (set (make-local-variable 'after-change-functions)
+             (list (lambda (_b _e _l) (note-change 'after)))))"#).unwrap();
+    for (undo_list, inhibit, failure, expected) in [
+        ("nil", "nil", "nil", "(1 (undo before after))"),
+        ("nil", "t", "nil", "(1 (undo))"),
+        ("t", "nil", "nil", "(1 (before after))"),
+        ("t", "t", "nil", "(1 nil)"),
+        ("nil", "nil", "undo", "(0 (undo))"),
+        ("nil", "nil", "before", "(0 (undo before))"),
+    ] {
+        let form = format!(r#"(progn
+            (setq changes nil fail-at '{failure} buffer-undo-list {undo_list})
+            (let ((size (buffer-size)) (inhibit-modification-hooks {inhibit}))
+              (condition-case nil (insert "x") (error nil))
+              (list (- (buffer-size) size) (nreverse changes))))"#);
+        let actual = vm.eval_source(&form).unwrap().display().unwrap();
+        assert_eq!(actual, expected, "{form}");
+    }
+}

@@ -197,7 +197,7 @@ impl Leaf<'_> {
         // print_prepare moved point to a marker stream before any refusal.
         let prepared = self.vm.prepare_change(at, at).inspect_err(|_| if marker { let _ = self.goto_char_position(at); })?;
         let insert_hooks = prepared.behind != Value::NIL || prepared.in_front != Value::NIL;
-        Ok(prepared.before || self.vm.after_change_runs(false, insert_hooks)?)
+        Ok(prepared.runs_before() || self.vm.after_change_runs(false, insert_hooks)?)
     }
 
     pub(crate) fn print_into_buffer(&mut self, text: Value, stream: Value) -> std::result::Result<(), Fault> {

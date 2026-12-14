@@ -59,7 +59,7 @@ impl Leaf<'_> {
         let prepared = self.in_buffer(buffer, |cx| {
             let prepared = cx.vm.prepare_property_change(buffer, start, end, bytes)?;
             // signal_after_change with no overlay or insert hook: `after-change-functions' alone.
-            Ok(if prepared.before || prepared.after { Ok(prepared) } else { Err((!prepared.inhibited, prepared.undo)) })
+            Ok(if prepared.runs_before() || prepared.after { Ok(prepared) } else { Err((!prepared.inhibited, prepared.keeps_undo())) })
         })?;
         match prepared {
             // No Lisp runs: what was just read of the buffer still holds.

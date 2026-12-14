@@ -93,15 +93,15 @@ const INHIBITED: i64 = 8;
 /// The before entry for a change of BEG..END prepared as PREPARED (its
 /// read-only checks made, its modification hooks found), PRESERVE the
 /// caller's position to relocate, the caller's registers CALLER.
-pub(crate) fn before(cx: &mut Leaf<'_>, beg: i64, end: i64, preserve: Option<i64>, prepared: Prepared,
+pub(crate) fn before(cx: &mut Leaf<'_>, beg: i64, end: i64, preserve: Option<i64>, prepared: &Prepared,
                      resume: Resume, caller: &[Value]) -> Answer<Entered> {
     let preserve = preserve.map_or(Value::NIL, Value::expect_fixnum);
-    if !prepared.before {
+    if !prepared.runs_before() {
         if !prepared.inhibited { cx.change_deactivates_mark(false)?; }
         return Ok(Entered::Done(preserve, Value::NIL));
     }
     let hooks = cx.list(&prepared.modification_hooks);
-    let mut saved = vec![Value::expect_fixnum(if prepared.undoable { UNDO } else { MODIFY }), resume.code(), Value::expect_fixnum(beg), Value::expect_fixnum(end),
+    let mut saved = vec![Value::expect_fixnum(if prepared.undo_notice_due() { UNDO } else { MODIFY }), resume.code(), Value::expect_fixnum(beg), Value::expect_fixnum(end),
                          preserve, hooks, Value::NIL, Value::NIL, Value::NIL];
     saved.extend_from_slice(&[Value::NIL; hook_walk::WIDTH]);
     saved.extend_from_slice(caller);
@@ -111,19 +111,18 @@ pub(crate) fn before(cx: &mut Leaf<'_>, beg: i64, end: i64, preserve: Option<i64
     })
 }
 
-/// The before entry of an insertion at AT, prepared as PREPARED, when it
+/// The before entry of an insertion at AT with HOOKS, when it
 /// calls no Lisp: `before-change-functions' are twins only and nothing
 /// else is due. Decided with nothing done, then done (the twins run, with
 /// no activation and no binding, which nothing they read can tell): true;
 /// false, with nothing done, for the general call. `deactivate-mark' is
 /// the quiet insertion's own.
-pub(crate) fn quiet_before(cx: &mut Leaf<'_>, prepared: &Prepared, at: i64) -> Answer<bool> {
-    if !prepared.before { return Ok(true); }
-    if prepared.others || prepared.inhibited || !cx.plain_variable(Known::InhibitModificationHooks) {
+pub(crate) fn quiet_before(cx: &mut Leaf<'_>, hooks: Value, at: i64) -> Answer<bool> {
+    if !cx.plain_variable(Known::InhibitModificationHooks) {
         return Ok(false);
     }
     let hook = cx.known_symbol(Known::BeforeChangeFunctions);
-    let Some(twins) = hook_walk::twins_of(cx, hook, prepared.hooks)? else { return Ok(false) };
+    let Some(twins) = hook_walk::twins_of(cx, hook, hooks)? else { return Ok(false) };
     twins.run(cx, &[Value::expect_fixnum(at), Value::expect_fixnum(at)])
 }
 

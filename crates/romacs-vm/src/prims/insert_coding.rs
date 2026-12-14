@@ -203,11 +203,11 @@ fn prepare(cx: &mut Leaf<'_>, mut r: Vec<Value>, resume: i64) -> Next {
     let prepared = cx.prepare_change(point, point)?;
     (r[BEHIND], r[IN_FRONT]) = (prepared.behind, prepared.in_front);
     let insert_hooks = prepared.behind != Value::NIL || prepared.in_front != Value::NIL;
-    if (prepared.before || cx.after_change_runs(false, insert_hooks)?) && super::insdel::half_missing(cx)? {
+    if (prepared.runs_before() || cx.after_change_runs(false, insert_hooks)?) && super::insdel::half_missing(cx)? {
         return super::insdel::install_half(cx, reprepare, r);
     }
-    if prepared.before {
-        let undoable = if prepared.undoable { Value::TRUE } else { Value::NIL };
+    if prepared.runs_before() {
+        let undoable = if prepared.undo_notice_due() { Value::TRUE } else { Value::NIL };
         let mut args = vec![cx.current_buffer()?, checked_fixnum(point)?, checked_fixnum(point)?, Value::NIL, undoable];
         let mut f = cx.intern("romacs--before-change");
         if resume == RESUME_REPLACE && unvisited(cx, &r)? {
