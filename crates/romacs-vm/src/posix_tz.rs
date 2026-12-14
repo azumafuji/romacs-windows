@@ -33,7 +33,7 @@ fn tzname(s: &str) -> Option<(String, &str)> {
 
 /// One `%hu`: optional white space and sign, then digits, as an unsigned
 /// short (a minus sign wraps).
-fn hu(s: &str) -> Option<(u32, &str)> {
+fn hu(s: &str) -> Option<(u16, &str)> {
     let s = s.trim_start_matches([' ', '\t', '\n', '\x0b', '\x0c', '\r']);
     let (negative, s) = match s.as_bytes().first() {
         Some(b'+') => (false, &s[1..]),
@@ -42,14 +42,15 @@ fn hu(s: &str) -> Option<(u32, &str)> {
     };
     let digits = s.bytes().take_while(u8::is_ascii_digit).count();
     if digits == 0 { return None; }
-    let n = s[..digits].parse::<u64>().unwrap_or(u64::MAX) as u32;
-    Some(((if negative { n.wrapping_neg() } else { n }) & 0xffff, &s[digits..]))
+    let parsed = s[..digits].parse::<u64>().unwrap_or(u64::MAX);
+    let n = u16::try_from(parsed & u64::from(u16::MAX)).ok()?;
+    Some((if negative { n.wrapping_neg() } else { n }, &s[digits..]))
 }
 
 /// sscanf "%hu%n:%hu%n:%hu%n": up to three colon-separated numbers; the
 /// rest starts after the last one read.
-fn hms(s: &str) -> (Option<[u32; 3]>, &str) {
-    let mut fields = [0u32; 3];
+fn hms(s: &str) -> (Option<[u16; 3]>, &str) {
+    let mut fields = [0u16; 3];
     let mut rest = s;
     let mut parsed = 0;
     for (i, field) in fields.iter_mut().enumerate() {
@@ -83,14 +84,14 @@ fn rule(s: &str, start: bool) -> Option<(Change, &str)> {
     let s = s.strip_prefix(',').unwrap_or(s);
     let (date, rest) = if let Some(body) = s.strip_prefix('J') {
         let digits = body.bytes().take_while(u8::is_ascii_digit).count();
-        let d: u32 = body[..digits].parse().ok()?;
+        let d: u16 = body[..digits].parse().ok()?;
         if d == 0 || d > 365 { return None; }
-        (Date::Julian1(d as u16), &body[digits..])
+        (Date::Julian1(d), &body[digits..])
     } else if s.starts_with(|c: char| c.is_ascii_digit()) {
         let digits = s.bytes().take_while(u8::is_ascii_digit).count();
-        let d: u32 = s[..digits].parse().ok()?;
+        let d: u16 = s[..digits].parse().ok()?;
         if d > 365 { return None; }
-        (Date::Julian0(d as u16), &s[digits..])
+        (Date::Julian0(d), &s[digits..])
     } else if let Some(body) = s.strip_prefix('M') {
         // sscanf "M%hu.%hu.%hu%n".
         let mut parts = [0u16; 3];
@@ -98,7 +99,7 @@ fn rule(s: &str, start: bool) -> Option<(Change, &str)> {
         for (i, part) in parts.iter_mut().enumerate() {
             if i > 0 { rest = rest.strip_prefix('.')?; }
             let (n, after) = hu(rest)?;
-            *part = n as u16;
+            *part = n;
             rest = after;
         }
         let [m, n, d] = parts;
@@ -244,6 +245,16 @@ mod tests {
         let zone = PosixTz::parse("AAA0BBB,M3.1.0,M12.5.0");
         assert!(!zone.at(i64::MIN).dst);
         assert!(zone.at(i64::MAX).dst);
+    }
+
+    #[test]
+    fn short_fields_wrap_but_julian_dates_are_range_checked() {
+        assert_eq!(hu(" -1:2"), Some((65_535, ":2")));
+        assert_eq!(hu("65536"), Some((0, "")));
+        assert_eq!(hu("18446744073709551616"), Some((65_535, "")));
+        assert!(rule("J65537", true).is_none());
+        assert!(rule("65536", true).is_none());
+        assert!(rule("M65537.2.0", true).is_some());
     }
 
     #[test]
