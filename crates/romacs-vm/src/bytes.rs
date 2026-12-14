@@ -53,7 +53,7 @@ pub(crate) struct BufferState {
 }
 impl Default for BufferState {
     fn default() -> Self {
-        Self { name: None, name_slot: None, display_id: 0, live: true, inhibit_buffer_hooks: false, kill_hints: KillHints::default(), order_node: None, modification: Default::default(), defun_start: None, terminal: None, mode_line_tick: 0 }
+        Self { name: None, name_slot: None, display_id: 0, live: true, inhibit_buffer_hooks: false, kill_hints: KillHints::default(), order_node: None, modification: crate::indirect::Shared::default(), defun_start: None, terminal: None, mode_line_tick: 0 }
     }
 }
 impl BufferState {
