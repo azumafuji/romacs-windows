@@ -238,7 +238,7 @@ Each entry holds an undo list cell, the old composer start and the delta.")
     (remhash (romacs-agent-log-call-id block) romacs-agent-log--subagents))
   (remhash (romacs-agent-log-call-id block) romacs-agent-log--blocks))
 (defvar-local romacs-agent-log--current nil
-  "The id of the call at the transcript's top level that runs now, or nil.")
+  "Table of top-level call ids running in this turn, or nil.")
 (defvar-local romacs-agent-log--early nil
   "Output that came before its call, an alist of ID to TEXT.")
 (cl-defstruct (romacs-agent-log-stream (:constructor romacs-agent-log-stream--make) (:copier nil))

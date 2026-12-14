@@ -379,6 +379,14 @@ started: a request repeated after a lost reply finds its session.")
 of the session it started so, when no loaded session is indexed by them:
 one a start left a row (`romacs-agent-store-requested').")
 
+(defun romacs-agent-context-percent (session)
+  "Integer context usage percentage for SESSION, or nil when unknown."
+  (when-let* ((session)
+              (used (romacs-agent-context-used session))
+              (window (or (plist-get (romacs-agent-driver-state session) :window) (romacs-agent-context-window session)))
+              ((and (numberp used) (numberp window) (> window 0))))
+    (min 100 (max 0 (round (* 100.0 (/ (float used) window)))))))
+
 (defun romacs-agent-sessions ()
   "Every known session, newest first."
   (sort (hash-table-values romacs-agent--sessions)
