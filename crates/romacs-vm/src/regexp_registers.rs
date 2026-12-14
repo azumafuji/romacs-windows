@@ -1,6 +1,6 @@
 //! Match registers, Lisp match data and string or buffer slices.
 use super::{Fault, SearchResult, register};
-use crate::{HashSet, Value, Vm, annotations, coordinates::{ByteOffset, CharOffset}, data::Object, prim};
+use crate::{HashSet, Value, Vm, annotations, data::Object, prim};
 use romacs_regex::MatchRegisters;
 
 /// `set-match-data` can store a negative end in a native register.
@@ -202,26 +202,9 @@ impl Vm {
                 ],
             )
         };
-        let start = a.min(b).checked_sub(1).ok_or_else(fail)?;
-        let end = a.max(b).checked_sub(1).ok_or_else(fail)?;
-        Ok(match &self.objects[index] {
-            Object::Buffer(t) => {
-                let start = t.byte_of_char(CharOffset(start)).map_err(|_| fail())?;
-                let end = t.byte_of_char(CharOffset(end)).map_err(|_| fail())?;
-                let accessible = t.accessible();
-                if start < accessible.start || end > accessible.end {
-                    return Err(fail());
-                }
-                self.string_object(t.lisp_string(start..end)?)
-            }
-            Object::ByteBuffer(t) => {
-                if start < t.restriction.start.0 || end > t.restriction.end.0 {
-                    return Err(fail());
-                }
-                t.text_object(ByteOffset(start)..ByteOffset(end))
-            }
-            _ => unreachable!("buffer_index validates"),
-        })
+        let range = self.text_at(index)?.accessible_span(register_position(a), register_position(b))
+            .map_err(|_| fail())?;
+        self.text_substring_object(index, range, true).map_err(Fault::from)
     }
 
     /// `Fmatch_data (Qnil, Qnil, Qnil)` for `save_match_data_load` (autoload.rs).

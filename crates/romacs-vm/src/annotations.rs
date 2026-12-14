@@ -326,14 +326,7 @@ impl Vm {
         let from = self.scalar_position(self.mutator.stack[start])?;
         let to = self.scalar_position(self.mutator.stack[start + 1])?;
         let index = self.buffer_index()?;
-        let text = self.text_at(index)?;
-        let byte = |at| text.byte_of_char(CharOffset::from_position(at).ok_or("index out of range")?);
-        let (from, to) = (byte(from)?, byte(to)?);
-        let range = from.min(to)..from.max(to);
-        let accessible = text.accessible();
-        if range.start < accessible.start || range.end > accessible.end {
-            return Err("index out of range".into());
-        }
+        let range = self.text_at(index)?.accessible_span(from, to)?;
         let object = self.text_substring_object(index, range, true)?;
         Ok(self.allocate_object(object))
     }

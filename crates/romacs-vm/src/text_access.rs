@@ -120,6 +120,17 @@ impl<'a> TextRef<'a> {
     pub(crate) fn byte_of_position(self, position: i64) -> Result<ByteOffset> {
         self.byte_of_char(CharOffset::from_position(position).ok_or("position out of range")?)
     }
+    /// A substring or match may give its endpoints in either order.
+    /// Both positions must lie in the accessible part of the buffer.
+    pub(crate) fn accessible_span(self, a: i64, b: i64) -> Result<Range<ByteOffset>> {
+        let byte = |at| self.byte_of_position(at).map_err(|_| "index out of range");
+        let span = byte(a.min(b))?..byte(a.max(b))?;
+        let visible = self.accessible();
+        if span.start < visible.start || span.end > visible.end {
+            return Err("index out of range".into());
+        }
+        Ok(span)
+    }
     /// The Lisp position (a character position from 1) of byte offset AT.
     pub(crate) fn position(self, at: ByteOffset) -> Result<i64> {
         i64::try_from(self.char_of_byte(at)?.0)
