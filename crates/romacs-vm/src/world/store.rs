@@ -47,6 +47,8 @@ use std::os::fd::AsFd;
 use std::path::{Path, PathBuf};
 
 mod keyed;
+mod names;
+use names::world_file;
 
 /// The format written to the manifest.
 pub const FORMAT: &str = "romacs-world 3";
@@ -1324,12 +1326,6 @@ fn plan_family(worlds: &[Stored], current: &str, now: u64, most: usize) -> Vec<S
         }
     }
     delete
-}
-
-/// Whether NAME is a world's file in a store: a key, a dot and a suffix.
-fn world_file(name: &str) -> Option<(&str, &str)> {
-    let (key, suffix) = name.split_at_checked(64)?;
-    (key.bytes().all(|b| b.is_ascii_hexdigit()) && suffix.starts_with('.')).then_some((key, &suffix[1..]))
 }
 
 /// Forget STORE's failure records: every world's transient failures and
