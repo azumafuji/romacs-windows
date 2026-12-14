@@ -4,11 +4,11 @@
 //! stepped one character at a time with every live thread in the order the
 //! backtracker would try it, so the first thread to reach `succeed` is the
 //! match GNU's backtracker returns -- registers included -- while the work is
-//! bounded by `text * pattern`, never exponential.  It runs two ways:
+//! bounded by `text * pattern`, never exponential. It runs in three modes:
 //!
 //! * **anchored** ([`run_anchored`]): one candidate start, the budgeted
 //!   backtracker's fallback when a candidate turns catastrophic;
-//! * **unanchored** ([`run_search`]): a whole forward search in ONE pass.  A
+//! * **forward** ([`run_search`]): a whole forward search in ONE pass.  A
 //!   new thread is started at every candidate position with the lowest
 //!   priority, so an earlier start always outranks a later one, and a match
 //!   cuts every thread of lower priority -- GNU's "first candidate that
@@ -16,6 +16,8 @@
 //!   removes the quadratic search loop: `re_search` tries each candidate with
 //!   an anchored attempt, which costs up to the rest of the text per
 //!   candidate even when every attempt is linear.
+//! * **backward** ([`run_search_backward`]): an unanchored pass that gives
+//!   new starts the highest priority and recovers captures at the winner.
 //!
 //! # GNU's empty-loop rule
 //!
@@ -46,11 +48,17 @@
 //! candidate back ([`SearchOutcome::Defer`]) so the backtracker decides it
 //! with GNU's "Stack overflow in regexp matcher".
 
+#[path = "linear_backward.rs"]
+mod backward;
+pub(super) use backward::run_search_backward;
+
 use crate::engine::matcher::step::{Subject, re_text_char};
 use crate::engine::opcode::{RegexOp, jump_target, opcode_len};
 use crate::engine::pattern::{CompiledPattern, MatchMode, MatchRegisters, register_position};
 use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
+use std::cell::RefCell;
+use std::thread::LocalKey;
 
 /// How the linear matcher may run a compiled pattern.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -225,33 +233,33 @@ type Caps = SmallVec<[i64; 8]>;
 /// `pc` of a thread that has reached the end of the program.
 const MATCH_PC: usize = usize::MAX;
 
-#[derive(Clone)]
-struct Thread {
+#[derive(Clone, Copy)]
+struct Thread<C = Caps> {
     /// The consuming op the thread waits on, or [`MATCH_PC`].
     pc: usize,
     /// Bytes of an `exactn` literal already consumed.
     lit_off: usize,
     /// The candidate position this thread's match would start at.
     start: usize,
-    caps: Caps,
+    caps: C,
 }
 
 /// Reused per-thread VM state.  Dedup stamps are generation-numbered, so
 /// nothing is cleared between steps or runs.
 #[derive(Default)]
-struct Scratch {
+struct Scratch<C = Caps> {
     seen: Vec<u32>,
     masks: FxHashMap<(usize, u64), u32>,
     generation: u32,
-    lists: Lists,
-    stack: Vec<(usize, u64, Caps)>,
+    lists: Lists<C>,
+    stack: Vec<(usize, u64, C)>,
 }
 
 thread_local! {
-    static SCRATCH: std::cell::RefCell<Scratch> = std::cell::RefCell::new(Scratch::default());
+    static SCRATCH: RefCell<Scratch> = RefCell::new(Scratch::default());
 }
 
-impl Scratch {
+impl<C> Scratch<C> {
     fn next_generation(&mut self, len: usize) {
         if self.seen.len() < len + 1 {
             self.seen.resize(len + 1, 0);
@@ -303,13 +311,14 @@ impl<'a> Vm<'a> {
 
     /// Append the ordered closure of `start_pc` at `d`. A saved thread
     /// either waits to consume one character or has already succeeded.
-    fn add_thread(
+    /// Backward search uses an empty array in place of capture slots.
+    fn add_thread<C: Clone + AsMut<[i64]>>(
         &self,
-        scratch: &mut Scratch,
-        list: &mut Vec<Thread>,
+        scratch: &mut Scratch<C>,
+        list: &mut Vec<Thread<C>>,
         start_pc: usize,
         start: usize,
-        caps: Caps,
+        caps: C,
         d: usize,
     ) {
         let sensitive = matches!(self.subject.pattern.linear, Linear::PathSensitive(_));
@@ -323,18 +332,15 @@ impl<'a> Vm<'a> {
             else {
                 continue;
             };
-            let ready = op.consumes() || matches!(op, RegexOp::Succeed | RegexOp::PosixEnd);
-            if !scratch.first_visit(pc.min(code.len()), mask, sensitive && !ready) {
+            let matched = matches!(op, RegexOp::Succeed | RegexOp::PosixEnd);
+            let ready = op.consumes() || matched;
+            let stamp = if matched { code.len() } else { pc };
+            if !scratch.first_visit(stamp, mask, sensitive && !ready) {
                 continue;
             }
             if ready {
-                let pc = if matches!(op, RegexOp::Succeed | RegexOp::PosixEnd) {
-                    MATCH_PC
-                } else {
-                    pc
-                };
                 list.push(Thread {
-                    pc,
+                    pc: if matched { MATCH_PC } else { pc },
                     lit_off: 0,
                     start,
                     caps,
@@ -345,9 +351,9 @@ impl<'a> Vm<'a> {
                 RegexOp::NoOp => pc + 1,
                 RegexOp::StartMemory | RegexOp::StopMemory => {
                     let group = usize::from(code[pc + 1]);
-                    if group < self.num_regs {
-                        let slot = 2 * group + usize::from(op == RegexOp::StopMemory);
-                        caps[slot] = register_position(d);
+                    let slot = 2 * group + usize::from(op == RegexOp::StopMemory);
+                    if let Some(value) = caps.as_mut().get_mut(slot) {
+                        *value = register_position(d);
                     }
                     pc + 2
                 }
@@ -364,7 +370,7 @@ impl<'a> Vm<'a> {
     }
 
     #[inline]
-    fn split(&self, scratch: &mut Scratch, pc: usize, mask: u64, caps: Caps) {
+    fn split<C: Clone>(&self, scratch: &mut Scratch<C>, pc: usize, mask: u64, caps: C) {
         let target = jump_target(self.bytecode, pc);
         match self.subject.pattern.linear.loop_bit(pc) {
             // CHECK_INFINITE_LOOP found this loop's failure point at
@@ -380,7 +386,7 @@ impl<'a> Vm<'a> {
     }
 
     /// Resume instruction, literal offset and position after one character.
-    fn step(&self, thread: &Thread, d: usize) -> Option<(usize, usize, usize)> {
+    fn step<C>(&self, thread: &Thread<C>, d: usize) -> Option<(usize, usize, usize)> {
         let code = self.bytecode;
         let pc = thread.pc;
         let (next_pc, len) = match RegexOp::from_byte(code[pc])? {
@@ -428,19 +434,18 @@ pub struct AnchoredOutcome {
     pub reach: usize,
 }
 
-/// The result of an unanchored forward search.
+/// The result of an unanchored search.
 pub enum SearchOutcome {
     /// The match GNU's candidate loop returns: its start and registers.
     Found(usize, MatchRegisters),
     /// No candidate in the range matches.
     NotFound,
-    /// Every candidate before this one fails; this one's paths have run far
-    /// enough that GNU's fail stack might overflow there, so the backtracker
-    /// must decide it.
+    /// The anchored matcher must decide this candidate, either to check
+    /// GNU's fail-stack bound or to recover a backward match's registers.
     Defer(usize),
     /// A quit is pending: abandon the search as the backtracker does.
     Quit,
-    /// Under a tentative right horizon, this earliest candidate's fate depends
+    /// Under a tentative right horizon, a candidate's fate depends
     /// on bytes at or past `stop`.
     Horizon(usize),
 }
@@ -448,30 +453,31 @@ pub enum SearchOutcome {
 /// Steps between quit polls.
 const QUIT_POLL_STEPS: usize = 4096;
 
-fn with_scratch<R>(f: impl FnOnce(&mut Scratch) -> R) -> R {
-    SCRATCH.with(|cell| match cell.try_borrow_mut() {
-        Ok(mut scratch) => f(&mut scratch),
-        // A syntax callback re-entering the matcher gets fresh state.
-        Err(_) => f(&mut Scratch::default()),
-    })
-}
-
 /// Keep both ordered thread lists across runs, even on early return
 /// for a pending quit, exhausted budget or tentative horizon.
 #[derive(Default)]
-struct Lists {
-    current: Vec<Thread>,
-    next: Vec<Thread>,
+struct Lists<C = Caps> {
+    current: Vec<Thread<C>>,
+    next: Vec<Thread<C>>,
 }
 
-fn run<R>(vm: &Vm<'_>, f: impl FnOnce(&mut Scratch, &mut Lists) -> R) -> R {
-    with_scratch(|scratch| {
+fn run<C: Default + 'static, R>(
+    cell: &'static LocalKey<RefCell<Scratch<C>>>,
+    vm: &Vm<'_>,
+    f: impl FnOnce(&mut Scratch<C>, &mut Lists<C>) -> R,
+) -> R {
+    let execute = |scratch: &mut Scratch<C>| {
         let mut lists = std::mem::take(&mut scratch.lists);
         lists.current.clear();
         scratch.next_generation(vm.bytecode.len());
         let outcome = f(scratch, &mut lists);
         scratch.lists = lists;
         outcome
+    };
+    cell.with(|cell| match cell.try_borrow_mut() {
+        Ok(mut scratch) => execute(&mut scratch),
+        // A syntax callback re-entering the matcher gets fresh state.
+        Err(_) => execute(&mut Scratch::default()),
     })
 }
 
@@ -516,11 +522,7 @@ impl Vm<'_> {
         {
             progress.touch(first.start);
         }
-        let width = if d < subject.stop {
-            re_text_char(subject.text, d, subject.pattern.target_multibyte()).map(|(_, len)| len)
-        } else {
-            None
-        };
+        let next = self.next_position(d);
         scratch.next_generation(self.bytecode.len());
         lists.next.clear();
         for thread in &lists.current {
@@ -551,7 +553,19 @@ impl Vm<'_> {
             }
         }
         std::mem::swap(&mut lists.current, &mut lists.next);
-        width.map(|len| d + len)
+        next
+    }
+
+    fn next_position(&self, d: usize) -> Option<usize> {
+        if d >= self.subject.stop {
+            return None;
+        }
+        re_text_char(
+            self.subject.text,
+            d,
+            self.subject.pattern.target_multibyte(),
+        )
+        .map(|(_, len)| d + len)
     }
 
     /// No earlier threads are active, so whole non-starters may be skipped.
@@ -572,7 +586,7 @@ impl Vm<'_> {
 /// Match `pattern` anchored at `pos`, ending by `stop`.
 pub(crate) fn run_anchored(subject: Subject<'_>, pos: usize) -> AnchoredOutcome {
     let vm = Vm::new(subject);
-    run(&vm, |scratch, lists| {
+    run(&SCRATCH, &vm, |scratch, lists| {
         let mut progress = Progress {
             reach: pos,
             ..Progress::default()
@@ -608,7 +622,7 @@ pub(crate) fn run_search(
 ) -> SearchOutcome {
     let vm = Vm::new(subject);
     let last = last.min(subject.text.len());
-    run(&vm, |scratch, lists| {
+    run(&SCRATCH, &vm, |scratch, lists| {
         let mut progress = Progress::default();
         let mut d = from;
         let mut steps = 0usize;

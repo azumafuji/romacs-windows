@@ -123,14 +123,48 @@ impl FrameRow {
         }
     }
 
-    /// Keep its glyphs KEEP says.
-    fn retain(&mut self, keep: &mut impl FnMut(&FrameGlyph) -> bool) {
-        let kept: Vec<bool> = self.glyphs().map(|glyph| keep(&glyph)).collect();
-        if kept.iter().all(|kept| *kept) { return; }
+    /// Keep its glyphs KEEP says, keeping every glyph before FROM unconditionally.
+    fn retain_from(&mut self, from: usize, keep: &mut impl FnMut(&FrameGlyph) -> bool) -> usize {
+        let len = self.len();
+        if from >= len { return 0; }
+        let kept: Vec<bool> = self.glyphs().skip(from).map(|glyph| keep(&glyph)).collect();
+        if kept.iter().all(|kept| *kept) { return 0; }
         let mut glyphs: Vec<FrameGlyph> = self.glyphs().collect();
         let mut at = 0;
-        glyphs.retain(|_| { at += 1; kept[at - 1] });
+        glyphs.retain(|_| {
+            let idx = at;
+            at += 1;
+            idx < from || kept[idx - from]
+        });
+        let removed = len - glyphs.len();
         *self = loose(glyphs);
+        removed
+    }
+
+    /// Keep its glyphs KEEP says.
+    fn retain(&mut self, keep: &mut impl FnMut(&FrameGlyph) -> bool) {
+        self.retain_from(0, keep);
+    }
+}
+
+/// The `(row_index, offset_in_row)` of glyph INDEX inside ROWS (whose glyphs
+/// sum to TOTAL), walking from the nearer end so tail lookups are O(1).
+fn locate_row(rows: &[FrameRow], total: usize, index: usize) -> Option<(usize, usize)> {
+    if index >= total { return None; }
+    if index <= total / 2 {
+        let mut at = index;
+        for (i, row) in rows.iter().enumerate() {
+            if at < row.len() { return Some((i, at)); }
+            at -= row.len();
+        }
+        None
+    } else {
+        let mut rem = total - index;
+        for (i, row) in rows.iter().enumerate().rev() {
+            if rem <= row.len() { return Some((i, row.len() - rem)); }
+            rem -= row.len();
+        }
+        None
     }
 }
 
@@ -245,14 +279,14 @@ impl FrameRows {
 
     /// The glyph at INDEX, as a frame's.
     #[must_use]
-    pub fn get(&self, mut index: usize) -> Option<FrameGlyph> {
-        for row in self.rows() {
-            if index < row.len() {
-                return row.glyph(index);
-            }
-            index -= row.len();
-        }
-        None
+    pub fn get(&self, index: usize) -> Option<FrameGlyph> {
+        let (rows, total, at) = if index < self.counts[0] {
+            (&self.body[..], self.counts[0], index)
+        } else {
+            (&self.bars[..], self.counts[1], index - self.counts[0])
+        };
+        let (row, offset) = locate_row(rows, total, at)?;
+        rows[row].glyph(offset)
     }
 
     /// The last glyph, as a frame's.
@@ -262,32 +296,100 @@ impl FrameRows {
     }
 
     /// Every glyph from FROM on, as a frame's: the rows before it skipped whole.
-    pub fn glyphs_from(&self, mut from: usize) -> impl Iterator<Item = FrameGlyph> + '_ {
-        let mut rows = self.rows();
-        let first = rows.by_ref().find(|row| {
-            let before = from >= row.len();
-            if before { from -= row.len(); }
-            !before
-        });
-        first.into_iter().flat_map(move |row| row.glyphs().skip(from)).chain(rows.flat_map(FrameRow::glyphs))
+    pub fn glyphs_from(&self, from: usize) -> impl Iterator<Item = FrameGlyph> + '_ {
+        let (body, bars, skip) = if from < self.counts[0] {
+            let (row, offset) = locate_row(&self.body, self.counts[0], from).unwrap_or((self.body.len(), 0));
+            (&self.body[row..], &self.bars[..], offset)
+        } else {
+            let (row, offset) = locate_row(&self.bars, self.counts[1], from - self.counts[0]).unwrap_or((self.bars.len(), 0));
+            (&[][..], &self.bars[row..], offset)
+        };
+        let mut rows = body.iter().chain(bars.iter());
+        let first = rows.next();
+        first.into_iter().flat_map(move |row| row.glyphs().skip(skip)).chain(rows.flat_map(FrameRow::glyphs))
     }
 
     /// Change each glyph of RANGE with CHANGE, given its index, copying
     /// only the rows a change is in.
     pub fn update(&mut self, range: std::ops::Range<usize>, mut change: impl FnMut(usize, &mut FrameGlyph)) {
-        let mut first = 0;
-        for part in [&mut self.body, &mut self.bars] {
-            let len: usize = part.iter().map(FrameRow::len).sum();
-            if range.start >= first + len || range.end <= first {
-                first += len;
-                continue;
+        if range.is_empty() { return; }
+        let body_len = self.counts[0];
+        let parts = [(&mut self.body, 0usize, body_len), (&mut self.bars, body_len, self.counts[1])];
+        for (part, offset, len) in parts {
+            if range.start >= offset + len || range.end <= offset { continue; }
+            let local_start = range.start.saturating_sub(offset);
+            let Some((start_row, start_in_row)) = locate_row(part, len, local_start) else { continue };
+            let mut first = offset + local_start - start_in_row;
+            for row in &mut Arc::make_mut(part)[start_row..] {
+                if first >= range.end { break; }
+                let row_len = row.len();
+                row.update((first, range.start.saturating_sub(first)), &mut change, |at| at < range.end);
+                first += row_len;
             }
+        }
+    }
+
+    /// Change each glyph in rows passing `row_filter` with CHANGE, skipping
+    /// non-matching rows without unpacking or copying them.
+    pub fn update_rows(&mut self, mut row_filter: impl FnMut(&FrameRow) -> bool, mut change: impl FnMut(usize, &mut FrameGlyph)) {
+        let body_len = self.counts[0];
+        for (part, mut first) in [(&mut self.body, 0usize), (&mut self.bars, body_len)] {
+            if !part.iter().any(&mut row_filter) { continue; }
             for row in Arc::make_mut(part) {
-                let (start, len) = (first, row.len());
-                first += len;
-                if start + len > range.start && start < range.end {
-                    row.update((start, range.start.saturating_sub(start)), &mut change, |at| at < range.end);
+                let row_len = row.len();
+                if row_filter(row) {
+                    row.update((first, 0), &mut change, |_| true);
                 }
+                first += row_len;
+            }
+        }
+    }
+
+    /// Keep the glyphs KEEP says in rows passing `row_filter`, skipping
+    /// non-matching rows without unpacking or copying them.
+    pub fn retain_rows(&mut self, mut row_filter: impl FnMut(&FrameRow) -> bool, mut keep: impl FnMut(&FrameGlyph) -> bool) {
+        let [body_count, bars_count] = &mut self.counts;
+        let parts = [(&mut self.body, body_count), (&mut self.bars, bars_count)];
+        for (part, count) in parts {
+            if !part.iter().any(&mut row_filter) { continue; }
+            let rows = Arc::make_mut(part);
+            let mut removed = 0usize;
+            for row in rows.iter_mut() {
+                if row_filter(row) { removed += row.retain_from(0, &mut keep); }
+            }
+            if removed > 0 {
+                rows.retain(|row| !row.is_empty());
+                *count -= removed;
+            }
+        }
+    }
+
+    /// Keep every glyph before FROM, and from FROM on keep the glyphs KEEP
+    /// says, in one pass, skipping untouched rows before FROM.
+    pub fn retain_from(&mut self, from: usize, mut keep: impl FnMut(&FrameGlyph) -> bool) {
+        let body_len = self.counts[0];
+        let [body_count, bars_count] = &mut self.counts;
+        let parts = [(&mut self.body, 0usize, body_count), (&mut self.bars, body_len, bars_count)];
+        for (part, offset, count) in parts {
+            let len = *count;
+            if from >= offset + len { continue; }
+            let local = from.saturating_sub(offset);
+            let Some((start_row, start_in_row)) = locate_row(part, len, local) else { continue };
+            let rows = Arc::make_mut(part);
+            let mut removed = rows[start_row].retain_from(start_in_row, &mut keep);
+            for row in &mut rows[start_row + 1..] {
+                removed += row.retain_from(0, &mut keep);
+            }
+            if removed > 0 {
+                let mut write = start_row;
+                for read in start_row..rows.len() {
+                    if !rows[read].is_empty() {
+                        if write != read { rows.swap(write, read); }
+                        write += 1;
+                    }
+                }
+                rows.truncate(write);
+                *count -= removed;
             }
         }
     }
@@ -350,5 +452,61 @@ impl From<Vec<FrameGlyph>> for FrameRows {
 impl Extend<FrameGlyph> for FrameRows {
     fn extend<I: IntoIterator<Item = FrameGlyph>>(&mut self, glyphs: I) {
         glyphs.into_iter().for_each(|glyph| self.push(glyph));
+    }
+}
+
+#[cfg(test)]
+mod frame_rows_tests {
+    use super::*;
+    use crate::display_rows::{DisplayRow, Look, RowGlyph, RowInk, RowKind};
+    use crate::face::BoxVerticalEdges;
+    use crate::frame_glyphs::{DisplaySlotId, GlyphRowRole};
+    use crate::types::{Color, DisplayWindowId, FaceId};
+
+    fn placed_row(y: f32, count: u16, start_ch: u32) -> PlacedRow {
+        let glyphs: Vec<RowGlyph> = (0..count).map(|i| RowGlyph {
+            x: f32::from(i) * 8.0, y: 0.0, dy: 0.0, width: 8.0, height: 16.0, ascent: 12.0,
+            ch: start_ch + u32::from(i), byte: u32::from(i), slot: 0, kind: RowKind::Char,
+            look: Look::new(BoxVerticalEdges::Both, RowInk::Face),
+        }).collect();
+        PlacedRow {
+            origin: (0.0, y), window: DisplayWindowId::new(1), role: GlyphRowRole::Text,
+            clip: None, ink_clip: None, cell: (8.0, 16.0),
+            palette: Arc::from([FaceId::new(1), FaceId::new(1), FaceId::new(1)]),
+            row: Arc::new(DisplayRow::new(glyphs, vec![]).lasting()),
+        }
+    }
+
+    #[test]
+    fn tail_get_glyphs_from_update_and_retain_from_match_linear() {
+        let mut rows = FrameRows::default();
+        for r in 0..40u16 {
+            rows.place(placed_row(f32::from(r * 16), 10, u32::from(b'a')));
+        }
+        rows.begin_bars();
+        for i in 0..15u16 {
+            rows.push(FrameGlyph::Stretch {
+                window_id: DisplayWindowId::new(1), row_role: GlyphRowRole::ModeLine, clip_rect: None,
+                slot_id: DisplaySlotId { window_id: DisplayWindowId::new(1), row: 40, col: i },
+                x: f32::from(i) * 8.0, y: 640.0, width: 8.0, height: 16.0, bg: Color::BLACK,
+                face_id: FaceId::new(2), box_vertical_edges: BoxVerticalEdges::Both, tree: None, rule: None,
+            });
+        }
+        assert_eq!(rows.len(), 415);
+        let all: Vec<FrameGlyph> = rows.glyphs().collect();
+        for idx in [0, 1, 9, 10, 199, 200, 399, 400, 414] {
+            assert_eq!(rows.get(idx), Some(all[idx].clone()), "get({idx})");
+            assert_eq!(rows.glyphs_from(idx).collect::<Vec<_>>(), all[idx..], "glyphs_from({idx})");
+        }
+        assert_eq!(rows.get(415), None);
+        // Updating a bar glyph keeps body Arc shared.
+        let cloned = rows.clone();
+        rows.update(414..415, |_, g| if let FrameGlyph::Stretch { width, .. } = g { *width = 99.0; });
+        assert!(rows.shares(&cloned), "bar update must preserve body COW sharing");
+        assert!(matches!(rows.get(414), Some(FrameGlyph::Stretch { width, .. }) if width.to_bits() == 99.0f32.to_bits()));
+        // retain_from removes only matching glyphs from index >= from.
+        rows.retain_from(395, |g| !matches!(g, FrameGlyph::Stretch { .. }));
+        assert_eq!(rows.len(), 400);
+        assert_eq!(rows.glyphs().collect::<Vec<_>>(), all[..400]);
     }
 }

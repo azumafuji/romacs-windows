@@ -693,41 +693,21 @@ impl Anchors {
     /// The smallest anchor position strictly after POS, in O(log m).
     #[must_use]
     pub fn next_after(&self, pos: usize) -> Option<usize> {
-        let key = narrow(pos);
-        let mut best: Option<u32> = None;
-        for (tree, &root) in self.roots.iter().enumerate() {
-            let tagged = self.has_tags[tree];
-            let mut t = root;
-            let mut above = KEEP;
-            while t != NIL {
-                #[cfg(test)]
-                tests::visit();
-                let e = self.e(t);
-                let p = if tagged { above.on(e.pos) } else { e.pos };
-                if tagged {
-                    above = e.tag.then(above);
-                }
-                if p > key {
-                    best = Some(best.map_or(p, |b| b.min(p)));
-                    t = e.l;
-                } else {
-                    t = e.r;
-                }
-            }
-        }
-        best.map(|p| p as usize)
+        self.nearest(narrow(pos), crate::Dir::Forward)
     }
 
     /// The largest anchor position strictly before POS, in O(log m).
     #[must_use]
     pub fn prev_before(&self, pos: usize) -> Option<usize> {
-        if pos == 0 {
-            return None;
-        }
-        let key = narrow(pos);
+        if pos == 0 { return None; }
+        self.nearest(narrow(pos), crate::Dir::Backward)
+    }
+
+    #[inline]
+    fn nearest(&self, key: u32, dir: crate::Dir) -> Option<usize> {
+        use crate::Dir::{Backward, Forward};
         let mut best: Option<u32> = None;
-        for (tree, &root) in self.roots.iter().enumerate() {
-            let tagged = self.has_tags[tree];
+        for (&root, &tagged) in self.roots.iter().zip(&self.has_tags) {
             let mut t = root;
             let mut above = KEEP;
             while t != NIL {
@@ -735,15 +715,19 @@ impl Anchors {
                 tests::visit();
                 let e = self.e(t);
                 let p = if tagged { above.on(e.pos) } else { e.pos };
-                if tagged {
-                    above = e.tag.then(above);
-                }
-                if p < key {
-                    best = Some(best.map_or(p, |b| b.max(p)));
-                    t = e.r;
-                } else {
-                    t = e.l;
-                }
+                if tagged { above = e.tag.then(above); }
+                t = match dir {
+                    Forward if p > key => {
+                        best = Some(best.map_or(p, |b| b.min(p)));
+                        e.l
+                    }
+                    Backward if p < key => {
+                        best = Some(best.map_or(p, |b| b.max(p)));
+                        e.r
+                    }
+                    Forward => e.r,
+                    Backward => e.l,
+                };
             }
         }
         best.map(|p| p as usize)
@@ -769,6 +753,24 @@ impl Anchors {
             todo.extend([l, r].into_iter().filter(|&c| c != NIL));
         }
         self.has_tags = [false; 2];
+    }
+
+    /// Anchors moved by deleting `a..b` for undo: left-biased in `(a + 1)..=b`
+    /// and right-biased in `a..b`, as `(id, byte_pos, bias, birth)` in O(log m + k).
+    #[must_use]
+    pub fn moving_on_delete(&self, a: usize, b: usize) -> Vec<(AnchorId, usize, Bias, u64)> {
+        let (a, b) = (narrow(a), narrow(b));
+        if self.is_empty() || a >= b { return Vec::new(); }
+        let mut sides = [Vec::new(), Vec::new()];
+        self.collect(self.roots[0], KEEP, (a + 1, b), &mut sides[0]);
+        self.collect(self.roots[1], KEEP, (a, b - 1), &mut sides[1]);
+        let mut out = Vec::with_capacity(sides[0].len() + sides[1].len());
+        for (tree, found) in sides.into_iter().enumerate() {
+            for (t, pos) in found {
+                if let Some(id) = self.e(t).id { out.push((id, pos as usize, bias_of(tree == 1), self.e(t).birth)); }
+            }
+        }
+        out
     }
 
     /// The anchors at positions A..=B in the order they were made: GNU's

@@ -7,8 +7,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::node::{Channel, ImageSource, Kind, NodeId, SceneId, SceneRef};
-use crate::scene::{Scene, ancestors};
+use crate::node::{Channel, ImageSource, Kind, NodeId, SceneId};
+use crate::scene::Scene;
 
 /// A rendered texture: `(scene, root or target group)`.
 pub type Unit = (SceneId, NodeId);
@@ -20,70 +20,57 @@ pub struct Edge {
     pub source: Unit,
 }
 
-/// The unit a node draws into: its nearest target-group ancestor, or the root.
-#[must_use]
-pub(crate) fn enclosing_target(scene: &Scene, id: NodeId) -> NodeId {
-    let start = scene
-        .node(id)
-        .and_then(|n| n.parent)
-        .unwrap_or(NodeId::ROOT);
-    ancestors(scene.nodes(), start)
-        .find(|a| *a == NodeId::ROOT || scene.node(*a).is_some_and(|n| n.kind.is_target()))
-        .unwrap_or(NodeId::ROOT)
-}
-
-/// Cross-scene references made by a node.
-pub(crate) fn scene_refs(kind: &Kind) -> impl Iterator<Item = SceneRef> + '_ {
-    let channels = match kind {
-        Kind::Shader(s) => s.channels.as_slice(),
-        _ => &[],
-    };
-    let image = match kind {
-        Kind::Image(i) => match i.source {
-            ImageSource::Scene(r) => Some(r),
-            ImageSource::File(_) => None,
-        },
-        _ => None,
-    };
-    channels
-        .iter()
-        .filter_map(|c| match c {
-            Channel::Scene(r) => Some(*r),
-            Channel::Local(_) => None,
-        })
-        .chain(image)
-}
-
 /// Every edge whose consumer lies in `scene`.
 #[must_use]
 pub fn edges(scene: &Scene) -> Vec<Edge> {
     let unit = |n| (scene.id, n);
-    scene
-        .nodes()
-        .iter()
-        .flat_map(|(id, node)| {
-            let consumer = unit(enclosing_target(scene, *id));
-            let nested = (node.kind.is_target() && *id != NodeId::ROOT).then_some(unit(*id));
-            let locals = match &node.kind {
-                Kind::Shader(s) => s
-                    .channels
-                    .iter()
-                    .filter_map(|c| match c {
-                        Channel::Local(n) => Some(unit(*n)),
-                        Channel::Scene(_) => None,
-                    })
-                    .collect(),
-                _ => Vec::new(),
-            };
-            let remote = scene_refs(&node.kind).map(|r| (r.scene, r.node));
-            nested
-                .into_iter()
-                .chain(locals)
-                .chain(remote)
-                .map(move |source| Edge { consumer, source })
-                .collect::<Vec<_>>()
-        })
-        .collect()
+    let mut out = Vec::new();
+    let mut stack = vec![(NodeId::ROOT, NodeId::ROOT)];
+    while let Some((id, enclosing)) = stack.pop() {
+        let Some(node) = scene.node(id) else {
+            continue;
+        };
+        let consumer = unit(enclosing);
+        if node.kind.is_target() && id != NodeId::ROOT {
+            out.push(Edge {
+                consumer,
+                source: unit(id),
+            });
+        }
+        push_node_ref_edges(&node.kind, scene.id, consumer, &mut out);
+        let child_enclosing = if id == NodeId::ROOT || node.kind.is_target() {
+            id
+        } else {
+            enclosing
+        };
+        for &child in node.children.iter().rev() {
+            stack.push((child, child_enclosing));
+        }
+    }
+    out
+}
+
+fn push_node_ref_edges(kind: &Kind, scene_id: SceneId, consumer: Unit, out: &mut Vec<Edge>) {
+    match kind {
+        Kind::Shader(s) => {
+            for c in &s.channels {
+                let source = match c {
+                    Channel::Local(n) => (scene_id, *n),
+                    Channel::Scene(r) => (r.scene, r.node),
+                };
+                out.push(Edge { consumer, source });
+            }
+        }
+        Kind::Image(i) => {
+            if let ImageSource::Scene(r) = i.source {
+                out.push(Edge {
+                    consumer,
+                    source: (r.scene, r.node),
+                });
+            }
+        }
+        _ => {}
+    }
 }
 
 /// A topological order of `units` under `edges` (sources first), or a cycle.
@@ -162,4 +149,99 @@ pub fn units(scene: &Scene) -> BTreeSet<Unit> {
         .filter(|(id, n)| **id == NodeId::ROOT || n.kind.is_target())
         .map(|(id, _)| (scene.id, *id))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::diff::{Diff, Op};
+    use crate::motion::Policy;
+    use crate::node::{Fit, ImageNode, NodeSpec, SceneRef, ShaderNode};
+
+    #[test]
+    fn edges_match_enclosing_target_across_nested_targets_and_refs() {
+        let mut s = Scene::new(SceneId(1), 1);
+        let target_a = NodeSpec::new(
+            1,
+            Kind::Group {
+                flex: None,
+                target: true,
+            },
+        )
+        .child(
+            NodeSpec::new(2, Kind::group()).child(
+                NodeSpec::new(
+                    3,
+                    Kind::Group {
+                        flex: None,
+                        target: true,
+                    },
+                )
+                .child(NodeSpec::new(
+                    4,
+                    Kind::Shader(ShaderNode {
+                        channels: vec![
+                            Channel::Local(NodeId(1)),
+                            Channel::Scene(SceneRef {
+                                scene: SceneId(2),
+                                generation: 1,
+                                node: NodeId::ROOT,
+                            }),
+                        ],
+                        ..ShaderNode::default()
+                    }),
+                ))
+                .child(NodeSpec::new(
+                    5,
+                    Kind::Image(ImageNode {
+                        source: ImageSource::Scene(SceneRef {
+                            scene: SceneId(3),
+                            generation: 1,
+                            node: NodeId(7),
+                        }),
+                        fit: Fit::Contain,
+                    }),
+                )),
+            ),
+        );
+        s = s
+            .apply(
+                &Diff {
+                    base: s.rev(),
+                    ops: vec![Op::Insert {
+                        parent: NodeId::ROOT,
+                        index: 0,
+                        node: target_a,
+                    }],
+                },
+                Policy::On,
+            )
+            .expect("apply");
+        let mut got = edges(&s);
+        got.sort();
+        let mut expected = vec![
+            Edge {
+                consumer: (SceneId(1), NodeId::ROOT),
+                source: (SceneId(1), NodeId(1)),
+            },
+            Edge {
+                consumer: (SceneId(1), NodeId(1)),
+                source: (SceneId(1), NodeId(3)),
+            },
+            Edge {
+                consumer: (SceneId(1), NodeId(3)),
+                source: (SceneId(1), NodeId(1)),
+            },
+            Edge {
+                consumer: (SceneId(1), NodeId(3)),
+                source: (SceneId(2), NodeId::ROOT),
+            },
+            Edge {
+                consumer: (SceneId(1), NodeId(3)),
+                source: (SceneId(3), NodeId(7)),
+            },
+        ];
+        expected.sort();
+        assert_eq!(got, expected);
+    }
 }

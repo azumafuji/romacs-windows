@@ -22,7 +22,7 @@
 //! scan quadratic even when each attempt is linear.  The engine therefore
 //! carries a linear-time Pike VM (`engine/linear.rs`) that reproduces the
 //! backtracker's leftmost-first answer and registers: it takes over a
-//! candidate whose backtracking turns catastrophic, and the rest of a forward
+//! candidate whose backtracking turns catastrophic, and the rest of a
 //! search whose candidates cost more than the text justifies.  Patterns it
 //! cannot run (backreferences, interval counters, `??`, nullable non-greedy
 //! loops, POSIX) stay on the backtracker, decided at compile time.  The one
@@ -78,7 +78,7 @@ pub use engine::matcher::fail::{MATCHER_OVERFLOW_MESSAGE, take_matcher_overflow}
 pub use engine::matcher::{HorizonMatch, re_match, re_match_horizon};
 pub use engine::optimize::pattern_max_match_chars;
 pub use engine::line_local::pattern_is_line_local;
-pub use engine::search::{HorizonSearch, re_search, re_search_horizon};
+pub use engine::search::{HorizonSearch, re_search, re_search_bounded, re_search_horizon};
 // Host boundary: syntax and case.
 pub use engine::class::{char_class_bit, char_in_classes};
 pub use engine::syntax::{

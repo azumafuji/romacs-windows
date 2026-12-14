@@ -72,16 +72,26 @@ impl RequiredByte {
 /// so a search that has nothing to test pays only [`RequiredByte::may_reject`].
 #[inline(never)]
 pub(crate) fn rejects(pattern: &CompiledPattern, text: &[u8], start: usize, range: isize) -> bool {
-    let required = &pattern.required;
-    if pattern.translate.is_some() || pattern.can_be_null() || pattern.buffer.is_empty() {
-        required.state.set(RequiredState::Absent);
-        return false;
-    }
     let (lowest, stop) = if range < 0 {
         (start.saturating_sub(range.unsigned_abs()), start)
     } else {
         (start, start.saturating_add(range.unsigned_abs()))
     };
+    rejects_span(pattern, text, lowest, stop)
+}
+
+#[inline(never)]
+pub(crate) fn rejects_span(
+    pattern: &CompiledPattern,
+    text: &[u8],
+    lowest: usize,
+    stop: usize,
+) -> bool {
+    let required = &pattern.required;
+    if pattern.translate.is_some() || pattern.can_be_null() || pattern.buffer.is_empty() {
+        required.state.set(RequiredState::Absent);
+        return false;
+    }
     let stop = stop.min(text.len());
     if lowest >= stop || stop - lowest >= PREFILTER_MIN_BUILD_SPAN {
         return false;

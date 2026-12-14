@@ -125,11 +125,11 @@ pub struct MatchScratch {
     pub(crate) counters: SmallVec<[(usize, u16); 4]>,
     /// Work done by the candidates of the current search, in bytes stepped
     /// or failure points popped: `re_search` resets it and hands the rest of
-    /// a forward search to the linear matcher once it exceeds what the text
+    /// the search to the linear matcher once it exceeds what the text
     /// justifies (`search::search_work_budget`).
     pub(crate) work: u64,
     /// The work at which the current search switches ([`note_search_work`]);
-    /// `u64::MAX` outside a forward search that may switch.
+    /// `u64::MAX` outside a search that may switch.
     pub(crate) work_budget: u64,
     /// A parity run exhausted that budget in this search: the candidate is a
     /// freeze in GNU, not an overflow, so the linear answers stand from here
@@ -164,7 +164,7 @@ thread_local! {
     /// -2).  Same TLS-flag idiom as the quit poll.
     ///
     /// The same cell carries [`MATCHER_SWITCH`]: the candidates of the current
-    /// forward search have done more work than its budget, and the rest of the
+    /// search have done more work than its budget, and the rest of the
     /// search should run in the linear matcher.  Sharing the cell keeps the
     /// per-candidate check `re_search` already made to one read.
     static MATCHER_OVERFLOW: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };

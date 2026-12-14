@@ -221,39 +221,33 @@ content outside themata or their fields, without changing the draft."
 If NEW-P replace the ids of themata with NEW, used for new themata to
 generate new thema id."
   (cl-assert (listp ids) nil "IDS value must be a list.")
-  (let ((id-values (mapcar (lambda (id)
-                             (if (listp id) (car id) id))
-                           ids)))
-    (gnosis-tags--check-org (gnosis-get-tags-for-ids id-values))
-    (dolist (id id-values)
-      (let* ((thema-data
-              (append (gnosis-select
-                      '[type keimenon hypothesis answer accepted-aliases rubric]
-                      'themata `(= id ,id) t)
-                     (gnosis-select 'parathema 'extras
-                                    `(= id ,id) t)))
-             ;; Resolve legacy fields before native list markers are added.
-             (fields (if (equal (downcase (car thema-data)) "image-occlusion")
-                         (gnosis-image-occlusion-fields (nth 2 thema-data) (nth 3 thema-data))
-                       (list (nth 2 thema-data) (nth 3 thema-data))))
-             (tags (gnosis-select 'tag 'thema-tag
-                                  `(= thema-id ,id) t)))
-        (gnosis-export--insert-thema
-         (if new-p "NEW" (number-to-string id))
-         (nth 0 thema-data)
-         (nth 1 thema-data)
-         (concat (string-remove-prefix
-                  "\n" gnosis-export-separator)
-                 (mapconcat #'identity
-                            (car fields)
-                            gnosis-export-separator))
-         (if (equal (downcase (car thema-data)) "agent-eval")
-             (car (cadr fields))
-           (concat (string-remove-prefix
-                    "\n" gnosis-export-separator)
-                   (mapconcat #'identity (cadr fields) gnosis-export-separator)))
-         (nth 6 thema-data)
-         tags nil (nth 4 thema-data) (nth 5 thema-data))))))
+    (let* ((id-values (mapcar (lambda (id) (if (listp id) (car id) id)) ids))
+           (unique-ids (gnosis-tags--dedup-ids id-values))
+           (db (gnosis--ensure-db))
+           (rows-by-id (gnosis-import--index-rows
+                        (gnosis-sqlite-select-batch
+                         db "SELECT t.id, t.type, t.keimenon, t.hypothesis, t.answer, t.accepted_aliases, t.rubric, e.parathema FROM themata t LEFT JOIN extras e ON e.id = t.id WHERE t.id IN (%s)" unique-ids)))
+           (tags-by-id (make-hash-table :test #'eql :size (length unique-ids)))
+           (seen-tags (make-hash-table :test #'equal))
+           (sep (string-remove-prefix "\n" gnosis-export-separator)) all-tags)
+      (pcase-dolist (`(,tid ,tag)
+                     (gnosis-sqlite-select-batch
+                      db "SELECT thema_id, tag FROM thema_tag WHERE thema_id IN (%s)" unique-ids))
+        (push tag (gethash tid tags-by-id))
+        (unless (gethash tag seen-tags) (puthash tag t seen-tags) (push tag all-tags)))
+      (gnosis-tags--check-org (nreverse all-tags))
+      (dolist (id id-values)
+        (pcase-let* ((`(,_ ,type ,keimenon ,hyp ,ans ,aliases ,rubric ,para) (gethash id rows-by-id))
+                     (fields (if (equal (downcase type) "image-occlusion")
+                                 (gnosis-image-occlusion-fields hyp ans)
+                               (list hyp ans))))
+          (gnosis-export--insert-thema
+           (if new-p "NEW" (number-to-string id)) type keimenon
+           (concat sep (mapconcat #'identity (car fields) gnosis-export-separator))
+           (if (equal (downcase type) "agent-eval")
+               (car (cadr fields))
+             (concat sep (mapconcat #'identity (cadr fields) gnosis-export-separator)))
+           para (reverse (gethash id tags-by-id)) nil aliases rubric)))))
 
 (defun gnosis-save-thema (thema &optional return-ids)
   "Save THEMA.
@@ -351,7 +345,7 @@ A committed draft cannot save again if closing it is interrupted or vetoed."
             (cl-loop for thema in themata
                      for result = (gnosis-save-thema thema t)
                      if (stringp result) do (push result errors)
-                     else do (setq saved-ids (append saved-ids result)))
+                     else do (dolist (id result) (push id saved-ids)))
             (when errors
               (throw 'gnosis-save-failed nil))
             (when (and receipt gnosis--draft-original)
@@ -370,7 +364,7 @@ A committed draft cannot save again if closing it is interrupted or vetoed."
       ;; Recursive review edits leave nonlocally; notify after teardown even
       ;; on that path, using only identities returned by committed writers.
       (unwind-protect (gnosis-edit-quit)
-        (dolist (id (seq-uniq saved-ids))
+        (dolist (id (seq-uniq (nreverse saved-ids)))
           (run-hook-with-args 'gnosis-save-hook id))))))
 
 ;;; SQLite export
@@ -733,24 +727,24 @@ the export; errors preserve the previous file."
          (file (expand-file-name file))
          (suspended-ids
           (unless include-suspended
-            (mapcar #'car
-                    (gnosis-sqlite-select
-                     db "SELECT thema_id FROM scheduler_state WHERE suspended = 1"))))
+            (mapcar #'car (gnosis-sqlite-select
+                           db "SELECT thema_id FROM scheduler_state WHERE suspended = 1"))))
          (selection-p (or include-tags exclude-tags suspended-ids))
          (ids (when selection-p
-                (seq-difference (gnosis-filter-by-tags include-tags exclude-tags)
-                                suspended-ids)))
+                (seq-difference (gnosis-filter-by-tags include-tags exclude-tags) suspended-ids)))
+         (id-set (when selection-p
+                   (let ((ht (make-hash-table :test #'eql :size (length ids))))
+                     (dolist (id ids ht) (puthash id t ht)))))
          (count (if selection-p (length ids)
                   (caar (sqlite-select db "SELECT COUNT(*) FROM themata")))))
-    (when (seq-some (lambda (row)
-                      (or (not selection-p) (member (car row) ids)))
-                    (gnosis-sqlite-select db "SELECT id FROM themata WHERE lower(type) IN (?, ?)"
-                                          '("model" "model-name")))
-      (user-error "Model resource content export is unsupported; back up DB and assets together"))
-    (when (seq-some (lambda (row) (or (not selection-p) (member (car row) ids)))
-                    (gnosis-sqlite-select db "SELECT id FROM themata WHERE lower(type) IN (?, ?)"
-                                          '("image-region" "image-occlusion")))
-      (user-error "Region and occlusion content export is unsupported"))
+    (pcase-dolist (`(,types . ,msg)
+                   '((("model" "model-name") .
+                      "Model resource content export is unsupported; back up DB and assets together")
+                     (("image-region" "image-occlusion") .
+                      "Region and occlusion content export is unsupported")))
+      (when (seq-some (lambda (row) (or (not selection-p) (gethash (car row) id-set)))
+                      (gnosis-sqlite-select db "SELECT id FROM themata WHERE lower(type) IN (?, ?)" types))
+        (user-error "%s" msg)))
     (gnosis-export--check-destination db file)
     (when (called-interactively-p 'any)
       (unless (y-or-n-p (format "Export %d themata to %s? " count file))
@@ -902,28 +896,32 @@ TAGS is sorted; SQL NULL and empty strings remain distinct."
   '("type" "keimenon" "hypothesis" "answer" "parathema" "review_image" "tags" "accepted_aliases" "rubric")
   "Field names in a normalized portable content row, after its ID.")
 
+(defun gnosis-import--index-rows (rows)
+  "Return an `eql' hash table mapping each row's car ID to its first row."
+  (let ((table (make-hash-table :test #'eql :size (length rows))))
+    (dolist (row rows table)
+      (unless (gethash (car row) table) (puthash (car row) row table)))))
+
 (defun gnosis-import--change-plan (incoming current)
   "Return new and changed preview rows from INCOMING and CURRENT content.
 Content rows follow `gnosis-import--content-rows'."
-  (let ((new (cl-remove-if (lambda (row) (assoc (car row) current)) incoming))
-        (changed
-         (cl-loop for row in incoming
-                  for old = (assoc (car row) current)
-                  when (and old (not (equal row old)))
-                  collect
-                  (append (seq-take row 3)
-                          (list
-                           (cl-loop for name in gnosis-import--content-fields
-                                    for before in (cdr old)
-                                    for after in (cdr row)
-                                    unless (equal before after)
-                                    collect (list name before after)))))))
-    (list (mapcar (lambda (row) (seq-take row 3)) new) changed)))
+  (let ((current-by-id (gnosis-import--index-rows current)) new changed)
+    (dolist (row incoming (list (nreverse new) (nreverse changed)))
+      (let ((old (gethash (car row) current-by-id)))
+        (cond
+         ((null old) (push (seq-take row 3) new))
+         ((not (equal row old))
+          (push (append (seq-take row 3)
+                        (list (cl-loop for name in gnosis-import--content-fields
+                                       for before in (cdr old) for after in (cdr row)
+                                       unless (equal before after)
+                                       collect (list name before after))))
+                changed)))))))
 
 (defun gnosis-import--destination-state (db ids)
   "Return DB identity and relevant content state for IDS."
-  (let ((rows (gnosis-import--content-rows db "main" ids)))
-    (list db (mapcar (lambda (id) (cons id (assoc id rows))) ids))))
+  (let ((rows-by-id (gnosis-import--index-rows (gnosis-import--content-rows db "main" ids))))
+    (list db (mapcar (lambda (id) (cons id (gethash id rows-by-id))) ids))))
 
 (defun gnosis-import--diff-snapshot (file)
   "Compute an import preview from immutable snapshot FILE.
@@ -937,17 +935,16 @@ and DETAILS retains (ID CURRENT INCOMING) entries for those same IDs."
     (unwind-protect
         (gnosis-sqlite-with-transaction db
           (gnosis-import--format-version-in-db db "import_db")
-          (let* ((ids (mapcar #'car (sqlite-select
-                                    db "SELECT id FROM import_db.themata ORDER BY id")))
+          (let* ((ids (mapcar #'car (sqlite-select db "SELECT id FROM import_db.themata ORDER BY id")))
                  (incoming (gnosis-import--content-rows db "import_db" ids))
                  (current (gnosis-import--content-rows db "main" ids))
                  (plan (gnosis-import--change-plan incoming current))
-                 (reviewed-ids (mapcar #'car (append (car plan) (cadr plan)))))
-            (append plan
-                    (list (gnosis-import--destination-state db reviewed-ids)
-                          (mapcar (lambda (id)
-                                    (list id (assoc id current) (assoc id incoming)))
-                                  reviewed-ids)))))
+                 (reviewed-ids (mapcar #'car (append (car plan) (cadr plan))))
+                 (cur-ht (gnosis-import--index-rows current))
+                 (inc-ht (gnosis-import--index-rows incoming)))
+            (append plan (list (gnosis-import--destination-state db reviewed-ids)
+                               (mapcar (lambda (id) (list id (gethash id cur-ht) (gethash id inc-ht)))
+                                       reviewed-ids)))))
       (sqlite-execute db "DETACH DATABASE import_db"))))
 
 (defun gnosis-import--check-source (file)

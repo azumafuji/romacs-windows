@@ -139,7 +139,7 @@ pub struct CompiledPattern {
     /// How the linear-time matcher may run this pattern ([`linear::Linear`],
     /// computed at compile time by [`linear::classify`]): the routing for
     /// the budgeted backtracker's fallback and for `re_search`'s
-    /// one-pass forward search.  A superset of `pike_eligible`, which
+    /// one-pass search.  A superset of `pike_eligible`, which
     /// keeps its step-1 meaning (the fuzzers select cases by it): the
     /// linear matcher also runs a capture inside a nullable loop, with
     /// GNU's empty-loop rule.

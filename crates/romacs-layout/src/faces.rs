@@ -495,6 +495,14 @@ impl<'a> Table<'a> {
     }
 }
 
+/// The window's base faces and the first unused id above them. Copies
+/// for the bands and glyphless characters use higher ids.
+pub(crate) struct Published {
+    pub(crate) metrics: Vec<Metrics>,
+    pub(crate) glyphless: Glyphless,
+    pub(crate) next: u32,
+}
+
 /// Publish TABLE's faces from `FACE_BASE` on in FRAME, as a window that
 /// shows SHOWN in each needs them: each face some character uses, the
 /// default and those KEEP accepts, with the characters of SHOWN bound, and
@@ -502,9 +510,9 @@ impl<'a> Table<'a> {
 /// faces published above every copy of the table a window's bands make.
 /// Each face's ascent, height, nominal advance and space width; a face
 /// not published answers zeros.
-#[allow(clippy::too_many_arguments, reason = "one window's publication: its table, what it shows, and where it goes")]
-pub(crate) fn publish(table: &mut Table, shown: &[Shows], keep: impl Fn(usize) -> bool, frame: &mut FrameGlyphBuffer, face_base: u32,
-                      rules: UnderlineRules, faces: &mut Faces, resolver: &mut Fonts<'_>) -> Result<(Vec<Metrics>, Glyphless), String> {
+pub(crate) fn publish(table: &mut Table, shown: &[Shows], keep: &[bool], (frame, face_base): (&mut FrameGlyphBuffer, u32),
+                      rules: UnderlineRules, faces: &mut Faces, resolver: &mut Fonts<'_>) -> Result<Published, String> {
+    let mut next = face_base;
     let count = table.len();
     let mut metrics = Vec::with_capacity(count);
     let mut glyphless = Glyphless::default();
@@ -515,13 +523,14 @@ pub(crate) fn publish(table: &mut Table, shown: &[Shows], keep: impl Fn(usize) -
     glyphless.end = len.checked_mul(4).and_then(|n| n.checked_add(derived)).ok_or("too many faces")?;
     let id_at = |base: u32, index: usize| u32::try_from(index).ok().and_then(|i| base.checked_add(i)).map(FaceId::new).ok_or("too many faces");
     for (index, shows) in shown.iter().enumerate().take(count) {
-        if index != 0 && !keep(index) && !shows.used {
+        if index != 0 && !keep[index] && !shows.used {
             metrics.push((0.0, 0.0, 0.0, 0.0));
             continue;
         }
         let id = id_at(face_base, index)?;
         let real = table.get(index, faces, resolver)?;
         real.publish(frame, id, rules);
+        next = id.get() + 1;
         metrics.push(real.metrics);
         let mut wide = shows.wide.clone();
         if shows.selector { wide.push('\u{1F600}'); }
@@ -532,7 +541,7 @@ pub(crate) fn publish(table: &mut Table, shown: &[Shows], keep: impl Fn(usize) -
         if unresolved.is_empty() { continue; }
         bind_glyphless(&real, (index, id), (derived, count), &unresolved, (frame, &mut glyphless), faces, resolver)?;
     }
-    Ok((metrics, glyphless))
+    Ok(Published { metrics, glyphless, next })
 }
 
 /// Publish the glyphless digit and box-line faces for REAL at `(INDEX, ID)`

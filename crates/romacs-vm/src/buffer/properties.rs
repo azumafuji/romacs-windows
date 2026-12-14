@@ -453,9 +453,17 @@ impl Vm {
             let a = usize::try_from(a).map_err(|_| range_error())?;
             let z = usize::try_from(z).map_err(|_| range_error())?;
             if z > string.len() { return Err(range_error()); }
-            let has = matches!(self.object_if(object),
-                Some(Object::String(s) | Object::RawString(s)) if s.properties.has_intervals());
-            Region::string(string, a, z, has)
+            let obj = self.object_if(object);
+            let offset = |index| match obj {
+                Some(Object::String(s) | Object::RawString(s)) => {
+                    s.byte_offset(CharOffset(index)).map(ByteOffset).ok_or_else(range_error)
+                }
+                _ => Ok(ByteOffset(index)),
+            };
+            let range = offset(a)?..offset(z)?;
+            let whole = range.start.0 == 0 && range.end.0 == string.bytes().len();
+            let has = matches!(obj, Some(Object::String(s) | Object::RawString(s)) if s.properties.has_intervals());
+            Region::string(range, whole, has)
         } else {
             if a < 1 { return Err(range_error()); }
             let text = self.text(object).map_err(Fault::Error)?;

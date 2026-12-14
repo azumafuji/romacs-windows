@@ -11,6 +11,8 @@ use super::{
     SSTRING, SSTRING_FENCE, SSYMBOL, SWHITESPACE, SWORD, ST_COMMENT_STYLE,
 };
 
+mod backward;
+
 /// Whether a forward list scan at Top, past a character of syntax S, is
 /// at Top again: no first half of a comment starter, and a prefix or a
 /// class its dispatch passes over, or a word (WORDS: inside a list, or not
@@ -243,9 +245,10 @@ impl<T: Text> Scanner<'_, T> {
             let ended = self.back_decode(scan.from, scan.comnested, scan.comstyle);
             scan.back_to_comment(ended)?;
         }
+        scan.at = ScanAt::Top;
         while scan.count < 0 {
             // Backward, a poll stops where the scan starts again.
-            self.poll()?;
+            self.poll().map_err(|halt| scan.stopped(halt))?;
             if scan.from.char <= self.begv.char { return scan.limit(); }
             if self.backward_item(&mut scan, symbol, sexpflag)? { scan.count += 1; }
         }

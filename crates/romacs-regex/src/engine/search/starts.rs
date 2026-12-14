@@ -9,7 +9,6 @@ use crate::engine::translate::{
     AsciiPreimage, CaseTranslation, ascii_translated_leading_code,
     multibyte_translated_leading_code,
 };
-use memchr::memmem::FinderRev;
 use regex_automata::Span;
 
 impl Search<'_, '_> {
@@ -25,15 +24,8 @@ impl Search<'_, '_> {
         let pattern = self.subject.pattern;
         let long = self.subject.text.len() - start >= PREFILTER_MIN_BUILD_SPAN;
         if !self.use_fastmap {
-            if !fastmap_force_disabled() {
-                let lead = if long {
-                    pattern.syntax_lead()
-                } else {
-                    pattern.syntax_lead.get().and_then(Option::as_ref)
-                };
-                if let Some(lead) = lead {
-                    return self.syntax(start, lead);
-                }
+            if let Some(lead) = syntax_lead_scan(pattern, long) {
+                return self.syntax(start, lead);
             }
         } else if folds_exactly(pattern, self.subject.stop - start) {
             let literal = if long {
@@ -57,30 +49,6 @@ impl Search<'_, '_> {
         }
         let use_fastmap = self.use_fastmap;
         self.characters(start, |pos| skip(pattern, text, pos, use_fastmap))
-    }
-
-    pub(super) fn backward(&mut self, start: usize) -> Option<Stop> {
-        let pattern = self.subject.pattern;
-        let len = self.subject.text.len();
-        if self.use_fastmap && start <= len && folds_exactly(pattern, start - self.last) {
-            if pattern.translate.is_none()
-                && let Some(finder) = pattern.backward_literal()
-                && (!self.scratch.horizon || finder.needle().len() <= len - start)
-            {
-                return self.reverse_literal(start, finder);
-            }
-            let long = start - self.last >= PREFILTER_MIN_BUILD_SPAN;
-            if let Some(scan) = ByteScan::new(pattern, long) {
-                return self.bytes::<true>(start, scan);
-            }
-        }
-        (self.last..=start).rev().find_map(|pos| {
-            if skip(pattern, self.subject.text, pos, self.use_fastmap) == 0 {
-                self.candidate(pos)
-            } else {
-                None
-            }
-        })
     }
 
     fn lines(&mut self, mut pos: usize) -> Option<Stop> {
@@ -157,7 +125,11 @@ impl Search<'_, '_> {
         };
         let mut window = Span {
             start: start.saturating_add(offset).min(text.len()),
-            end: (self.last + 1).min(text.len()),
+            end: self
+                .last
+                .saturating_add(offset)
+                .saturating_add(prefilter.max_len)
+                .min(self.subject.stop),
         };
         while window.start <= window.end {
             let Some(hit) = prefilter.pf.find(text, window) else {
@@ -193,24 +165,11 @@ impl Search<'_, '_> {
         })
     }
 
-    fn reverse_literal(&mut self, start: usize, finder: &FinderRev<'_>) -> Option<Stop> {
-        let width = finder.needle().len();
-        let mut upper = if self.scratch.horizon {
-            start + width
-        } else {
-            start
-        };
-        loop {
-            let pos = self.last + finder.rfind(&self.subject.text[self.last..upper])?;
-            if let Some(stop) = self.candidate(pos) {
-                return Some(stop);
-            }
-            // Keep overlapping occurrences.
-            upper = pos + width - 1;
-        }
-    }
-
-    fn bytes<const REVERSE: bool>(&mut self, start: usize, scan: ByteScan<'_>) -> Option<Stop> {
+    pub(super) fn bytes<const REVERSE: bool>(
+        &mut self,
+        start: usize,
+        scan: ByteScan<'_>,
+    ) -> Option<Stop> {
         let text = self.subject.text;
         let (mut lo, last) = if REVERSE {
             (self.last, start)
@@ -269,10 +228,21 @@ impl Search<'_, '_> {
     }
 }
 
+/// A long scan builds the syntax lead. Short scans reuse it once available.
+pub(super) fn syntax_lead_scan(pattern: &CompiledPattern, long: bool) -> Option<&SyntaxLead> {
+    if fastmap_force_disabled() {
+        None
+    } else if long {
+        pattern.syntax_lead()
+    } else {
+        pattern.syntax_lead.get().and_then(Option::as_ref)
+    }
+}
+
 /// Zero admits a candidate. A nonzero result gives the number of bytes
 /// the forward scanner may pass without testing another start.
 #[inline]
-fn skip(pattern: &CompiledPattern, text: &[u8], pos: usize, use_fastmap: bool) -> usize {
+pub(super) fn skip(pattern: &CompiledPattern, text: &[u8], pos: usize, use_fastmap: bool) -> usize {
     let Some(&byte) = text.get(pos) else {
         return 0;
     };
@@ -317,7 +287,7 @@ fn folded_skip(
     }
 }
 
-fn folds_exactly(pattern: &CompiledPattern, span: usize) -> bool {
+pub(super) fn folds_exactly(pattern: &CompiledPattern, span: usize) -> bool {
     pattern
         .translation()
         .is_none_or(|t| t.ascii_preimage_for_span(span) == AsciiPreimage::AsciiOnly)
@@ -330,13 +300,13 @@ fn continuation(byte: u8) -> bool {
 
 /// A byte-only scan can use the same fastmap in either direction.
 #[derive(Clone, Copy)]
-enum ByteScan<'a> {
+pub(super) enum ByteScan<'a> {
     Sparse(SparseAsciiFastmap),
     Table(&'a [bool; 256]),
 }
 
 impl<'a> ByteScan<'a> {
-    fn new(pattern: &'a CompiledPattern, long: bool) -> Option<Self> {
+    pub(super) fn new(pattern: &'a CompiledPattern, long: bool) -> Option<Self> {
         let Some(table) = pattern.translation() else {
             return Some(
                 pattern

@@ -30,10 +30,29 @@ const MAX_CONTEXTS: usize = 8;
 struct Layout {
     context: Context,
     rows: Vec<Row>,
+    /// Exclusive prefix sums of `Row::raw_height`: `raw_prefix[i]` is the sum
+    /// of `rows[..i]`'s `raw_height` (`raw_prefix.len() == rows.len() + 1`).
+    raw_prefix: Vec<f32>,
+    /// Index of the first row with `Row::mixed == true`, or `usize::MAX`.
+    first_mixed: usize,
     next: Option<Restart>,
     /// The rows of the line's earlier version after the change, until a
     /// new row meets one of them.
     resume: Option<Resume>,
+}
+
+impl Layout {
+    fn empty(context: Context, next: Option<Restart>) -> Self {
+        Self { context, rows: vec![], raw_prefix: vec![0.0], first_mixed: usize::MAX, next, resume: None }
+    }
+
+    fn push(&mut self, row: Row) {
+        let index = self.rows.len();
+        if row.mixed && self.first_mixed == usize::MAX { self.first_mixed = index; }
+        let sum = self.raw_prefix[index] + row.raw_height;
+        self.raw_prefix.push(sum);
+        self.rows.push(row);
+    }
 }
 
 /// What is left of an earlier version's layout while its line is wrapped
@@ -155,11 +174,11 @@ fn common_end(old: &LineText, new: &LineText, from: usize) -> Option<usize> {
         && tail(&old.images, old_start, |i| i.byte).iter().map(|i| romacs_layout_input::InlineImage { byte: shift.at(i.byte), ..*i })
             .eq(tail(&new.images, start, |i| i.byte).iter().copied());
     // Each character's face: the runs reaching past START, cut there.
-    let cut = |line: &LineText, from: usize, moved: &dyn Fn(usize) -> usize| -> Vec<Run> {
-        line.runs.iter().filter(|run| run.end > from)
-            .map(|run| Run { start: moved(run.start.max(from)), end: moved(run.end), slot: run.slot }).collect()
-    };
-    (same && cut(old, old_start, &|byte| shift.at(byte)) == cut(new, start, &|byte| byte)).then_some(start)
+    let old_runs = &old.runs[old.runs.partition_point(|run| run.end <= old_start)..];
+    let new_runs = &new.runs[new.runs.partition_point(|run| run.end <= start)..];
+    let same_runs = old_runs.iter().map(|run| Run { start: shift.at(run.start.max(old_start)), end: shift.at(run.end), slot: run.slot })
+        .eq(new_runs.iter().map(|run| Run { start: run.start.max(start), end: run.end, slot: run.slot }));
+    (same && same_runs).then_some(start)
 }
 
 impl Cache {
@@ -253,7 +272,7 @@ impl Cache {
         let resumed = resumed.map(|(_, layout)| layout);
         self.counts.rows_reused += resumed.as_ref().map_or(0, |layout| layout.rows.len()) as u64;
         self.counts.lines_resumed += u64::from(resumed.is_some());
-        let layout = resumed.unwrap_or(Layout { context: context.clone(), rows: vec![], next: Some(Restart::start(rise)), resume: None });
+        let layout = resumed.unwrap_or_else(|| Layout::empty(context.clone(), Some(Restart::start(rise))));
         // The earlier version's rows kept to be met again count too.
         let grown: usize = layout.rows.iter().chain(layout.resume.iter().flat_map(|resume| &resume.rows)).map(Row::bytes).sum();
         let entry = self.entries.get_mut(&key).expect("its entry");
@@ -275,17 +294,20 @@ impl Cache {
         let new = &entry.line;
         if new.text.len() <= RESUME_MIN || !new.simple { return None; }
         // A version that shares half of the line with it.
-        let (from_key, old_line, old, at) = entry.earlier.iter().find_map(|known| {
+        let (from_key, old_line, old, at, common) = entry.earlier.iter().find_map(|known| {
             let entry = self.entries.get(known)?;
             if !entry.line.simple { return None; }
             // Its rows found so far hold, resumed or not.
             let layout = entry.layouts.iter().find(|layout| layout.context == *context)?;
             let at = first_difference(&entry.line, new);
-            let end = common_end(&entry.line, new, at).map_or(0, |from| new.text.len() - from);
-            (2 * (at + end) >= new.text.len().min(entry.line.text.len())).then_some((*known, &entry.line, layout, at))
+            let common = common_end(&entry.line, new, at);
+            let end = common.map_or(0, |from| new.text.len() - from);
+            (2 * (at + end) >= new.text.len().min(entry.line.text.len())).then_some((*known, &entry.line, layout, at, common))
         })?;
         let keep = old.rows.partition_point(|row| row.horizon <= at);
         let rows = old.rows[..keep].to_vec();
+        let raw_prefix = old.raw_prefix[..=keep].to_vec();
+        let first_mixed = if old.first_mixed < keep { old.first_mixed } else { usize::MAX };
         let next = match old.rows.get(keep) {
             Some(row) => Some(row.restart),
             None => old.next,
@@ -293,9 +315,9 @@ impl Cache {
         // Every row was kept and the old line had no more: nothing at the
         // difference was read, and the line is laid out again whole.
         next?;
-        let resume = common_end(old_line, new, at).filter(|_| keep < old.rows.len()).map(|from| Resume {
+        let resume = common.filter(|_| keep < old.rows.len()).map(|from| Resume {
             rows: old.rows[keep..].to_vec(), next: old.next, shift: Shift { old: old_line.text.len(), new: new.text.len() }, from });
-        Some((from_key, Layout { context: context.clone(), rows, next, resume }))
+        Some((from_key, Layout { context: context.clone(), rows, raw_prefix, first_mixed, next, resume }))
     }
 
     /// Wrap the rows of layout LAYOUT of KEY's line through row INDEX.
@@ -309,7 +331,7 @@ impl Cache {
             let mut walk = Walk { line: &line, context: &context, faces, fonts: fonts.reborrow() };
             let (row, next) = wrap(&mut walk, &restart);
             grown += row.bytes();
-            layout.rows.push(row);
+            layout.push(row);
             layout.next = next;
             self.counts.rows_wrapped += 1;
             grown += meet(layout, &mut self.counts);
@@ -361,8 +383,15 @@ impl Cache {
     /// glyph of another font's metrics, and those rows' heights before
     /// they were settled. The rows are there: `locate` found INDEX.
     pub(crate) fn above(&self, key: u64, layout: usize, index: usize) -> (bool, f32) {
-        let rows = &self.entries[&key].layouts[layout].rows[..index];
-        (rows.iter().any(|row| row.mixed), rows.iter().map(|row| row.raw_height).sum())
+        let lay = &self.entries[&key].layouts[layout];
+        (lay.first_mixed < index, lay.raw_prefix[index])
+    }
+
+    /// How many rows of layout LAYOUT of KEY's line have been wrapped, and the
+    /// last row's height, if any.
+    pub(crate) fn len_and_last_height(&self, key: u64, layout: usize) -> (usize, Option<f32>) {
+        let rows = &self.entries[&key].layouts[layout].rows;
+        (rows.len(), rows.last().map(|row| row.height))
     }
 }
 
@@ -407,7 +436,8 @@ fn meet(layout: &mut Layout, counts: &mut Counts) -> usize {
     counts.resyncs += 1;
     let rows: Vec<Row> = resume.rows[at..].iter().map(|row| Row { restart: row.restart.moved(shift), end: moved(row.end), horizon: moved(row.horizon), ..row.clone() }).collect();
     layout.next = resume.next.map(|old| old.moved(shift));
-    layout.rows.extend(rows);
+    layout.raw_prefix.reserve(rows.len());
+    for row in rows { layout.push(row); }
     layout.resume = None;
     // Counted when the earlier version's rows were kept.
     0
@@ -458,5 +488,31 @@ mod tests {
         }
         assert_eq!(super::common_prefix(&a, &a[..100]), 100);
         assert_eq!(super::common_suffix(&a, &a), 300);
+    }
+
+    #[test]
+    fn layout_prefix_sums_and_first_mixed_match_linear_scan() {
+        use crate::wrap::{Context, Mode, Restart, Row};
+        let ctx = Context {
+            width: 800.0, mode: Mode::Window, last_x: 800.0, glyphs_mark: false,
+            special: '\\', left_glyph: '$', dollar: 0.0, tab_width: 8,
+            x0: 0.0, number_cell: 0.0, numbered: false, shift: 0.0, ghosts: None,
+        };
+        let mut layout = super::Layout::empty(ctx, None);
+        let heights = [16.0f32, 20.0, 16.0, 24.0, 18.0, 16.0];
+        let mixed_flags = [false, false, true, false, true, false];
+        for (i, (&h, &m)) in heights.iter().zip(&mixed_flags).enumerate() {
+            layout.push(Row {
+                restart: Restart::start((12.0, h)), end: i + 1, horizon: i + 1,
+                raw_height: h, height: h, settled: None, continued: i + 1 < heights.len(),
+                truncated: false, mixed: m, pen: 10.0, x0: 0.0, ops: None,
+            });
+        }
+        for idx in 0..=heights.len() {
+            let expected_mixed = layout.rows[..idx].iter().any(|r| r.mixed);
+            let expected_sum: f32 = layout.rows[..idx].iter().map(|r| r.raw_height).sum();
+            assert_eq!(layout.first_mixed < idx, expected_mixed, "idx {idx}");
+            assert_eq!(crate::Px(layout.raw_prefix[idx]), crate::Px(expected_sum), "idx {idx}");
+        }
     }
 }

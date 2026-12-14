@@ -99,6 +99,7 @@ mod clipboard;
 mod coding;
 mod coding_mule;
 mod coding_safe;
+mod compare_buffer;
 mod compiled_lisp;
 mod completion;
 mod definitions;

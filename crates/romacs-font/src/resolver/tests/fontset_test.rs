@@ -90,6 +90,22 @@ fn a_rule_without_a_family_prefers_the_face_family() {
 }
 
 #[test]
+fn realized_face_is_reused_until_opened_faces_are_cleared() {
+    let mut resolver = fixtures();
+    publish(&mut resolver, fallback_to_face(), None, &[], 1);
+    let first = resolver.resolve_char(&request(), 'Ж').unwrap();
+    let next = resolver.resolve_char(&request(), 'Я').unwrap();
+    assert_eq!(first.font.id, next.font.id);
+    assert_ne!(first.glyph.glyph_id, next.glyph.glyph_id);
+    assert_eq!(resolver.realized.values().map(Vec::len).sum::<usize>(), 1);
+
+    resolver.clear_fonts();
+    assert!(resolver.realized.is_empty());
+    assert!(resolver.opened.is_empty());
+    assert_eq!(resolver.resolve_char(&request(), 'Я').unwrap(), next);
+}
+
+#[test]
 fn a_new_revision_retires_every_answer() {
     let mut resolver = fixtures();
     let mut rules = fallback_to_face();

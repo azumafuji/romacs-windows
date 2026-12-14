@@ -104,32 +104,6 @@ impl Leaf<'_> {
         })
     }
 
-    /// One side of compare-buffer-substrings (editfns.c:1752): BUFFER (nil,
-    /// a buffer or its name) from START to END, each nil for that end of its
-    /// accessible text and in either order, as character codes; a unibyte
-    /// buffer's bytes above 127 are raw-byte characters (`make_char_multibyte`).
-    pub(crate) fn buffer_substring_codes(&mut self, buffer: Value, start: Value, end: Value) -> std::result::Result<Vec<u32>, Fault> {
-        let buffer = if buffer == Value::NIL { self.current_buffer()? } else {
-            let found = self.lifecycle_get(buffer)?;
-            if found == Value::NIL {
-                return Err(Fault::Error(match self.vm.str_view(buffer) {
-                    Some(_) => format!("No buffer named {}", self.string_text(buffer)?),
-                    None => "Invalid buffer argument".into(),
-                }));
-            }
-            if !self.lifecycle_live_p(found) { return Err(Fault::Error("Selecting deleted buffer".into())); }
-            found
-        };
-        let position = |leaf: &Self, v: Value, default: i64| if v == Value::NIL { Ok(default) } else { leaf.fix_position(v) };
-        let text = self.vm.text(buffer).map_err(Fault::Error)?;
-        let (begv, zv) = text.bounds().map_err(Fault::Error)?;
-        let (s, e) = (position(self, start, begv)?, position(self, end, zv)?);
-        let (s, e) = (s.min(e), s.max(e));
-        if !(begv <= s && e <= zv) { return Err(Fault::Range(start, end)); }
-        let from = self.vm.byte_position(buffer, s)?;
-        let to = self.vm.byte_position(buffer, e)?;
-        text.char_codes(from..to).map_err(Fault::Error)
-    }
     /// `validate_region` swaps endpoints and names the buffer in errors.
     /// The coding search keeps the original order and reports only positions.
     fn buffer_byte_range(&mut self, start: Value, end: Value, swap: bool) -> Result<BufferRange<'_>, Fault> {

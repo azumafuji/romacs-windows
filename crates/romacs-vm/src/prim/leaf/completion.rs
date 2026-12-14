@@ -39,6 +39,17 @@ fn translated(code: u32, mapped: i64) -> u32 {
     if mapped < 0 { code } else { crate::repr::low_word(mapped.cast_unsigned()) }
 }
 
+/// Both comparison and completion use the current buffer's case table.
+/// Only the untouched native table delegates non-ASCII holes to Unicode.
+#[inline]
+pub(super) fn canonical(code: u32, mapped: Value, native: bool) -> u32 {
+    match mapped.integer_value() {
+        Some(n) => translated(code, n),
+        _ if native && code >= 128 && mapped == Value::NIL => CaseTranslation::canonicalize_char(code),
+        _ => code,
+    }
+}
+
 impl CaseTable for CompletionCase {
     fn translate(&self, code: u32) -> u32 {
         let at = self.ranges.partition_point(|&(start, _, _)| start <= code);
@@ -102,12 +113,6 @@ impl Leaf<'_> {
                 (Translation::Completion(canon), Some(CaseTranslation::from_case_table(std::sync::Arc::new(case))))
             }
         })
-    }
-
-    /// The current buffer's case-canon translation (`case_canon_table`),
-    /// as minibuf.c folds case with it.
-    pub(crate) fn case_canon_translation(&mut self) -> std::result::Result<CaseTranslation, Fault> {
-        Ok(self.completion_translation(true, false, None)?.1.expect("folding translates"))
     }
 
     /// A new `all-completions` walk's identity.
@@ -209,7 +214,6 @@ pub(crate) struct CaseFold {
     /// Whether CANON is Romacs's own standard table, whose non-ASCII
     /// entries it leaves to the standard folding.
     native: bool,
-    standard: CaseTranslation,
     pub(super) ascii: [u32; 128],
     other: std::collections::HashMap<u32, u32>,
 }
@@ -268,7 +272,7 @@ impl Leaf<'_> {
     pub(crate) fn case_fold(&mut self) -> std::result::Result<CaseFold, Fault> {
         let canon = self.completion_case_canon()?;
         let native = self.native_case_mapping(canon, 2);
-        let mut fold = CaseFold { canon, native, standard: CaseTranslation::standard(), ascii: [0; 128],
+        let mut fold = CaseFold { canon, native, ascii: [0; 128],
                                   other: std::collections::HashMap::new() };
         for c in 0_u32..128 { fold.ascii[c as usize] = self.canon_code(&fold, c)?; }
         Ok(fold)
@@ -277,11 +281,7 @@ impl Leaf<'_> {
     /// CODE through FOLD's canon table, as `CompletionCase` translates it.
     fn canon_code(&self, fold: &CaseFold, code: u32) -> std::result::Result<u32, Fault> {
         let mapped = self.char_table_element(fold.canon, code as usize)?;
-        Ok(match mapped.integer_value() {
-            Some(n) => translated(code, n),
-            _ if fold.native && code >= 128 && mapped == Value::NIL => fold.standard.translate(code),
-            _ => code,
-        })
+        Ok(canonical(code, mapped, fold.native))
     }
 
     /// CODE folded by FOLD, or itself without one.

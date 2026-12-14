@@ -2,7 +2,7 @@
 //! Both layout passes supply their own geometry and realised faces.
 
 use crate::fringe::{self, RowMarks};
-use crate::{CursorRect, Glyphless, Metrics, add_cursor, advance, box_step, color, edges, face_at,
+use crate::{CursorRect, Glyphless, Metrics, add_cursor, advance, bars, box_step, color, edges,
             glyph_of, pane_headers, px, set_glyph_box_edges, settle_row};
 use romacs_display_protocol::frame_glyphs::{GlyphRowRole, StretchLook};
 use romacs_display_protocol::{BoxVerticalEdges as Edges, Color, DisplayWindowId, FaceId, FrameGlyph,
@@ -21,8 +21,9 @@ pub(crate) struct Chrome<'a> {
 impl Chrome<'_> {
     /// Fringes and line numbers precede the cursor. The header and mode
     /// line then span the window including its margins and fringes.
+    /// Return the first id after the faces added above the window's table.
     pub(crate) fn paint(&self, frame: &mut FrameGlyphBuilder<'_>, rows: &[Row], marks: &[RowMarks], reached_end: bool,
-                        (cursor, rect): (Option<(bool, Color)>, Option<CursorRect>), (top, header): (f32, f32)) -> Result<(), String> {
+                        (cursor, rect): (Option<(bool, Color)>, Option<CursorRect>), (top, header): (f32, f32)) -> Result<u32, String> {
         let (ox, oy, body_height) = (self.area.x, self.area.y, self.area.height);
         let snapshot = self.snapshot;
         fringe::paint(frame, snapshot, rows, marks, &fringe::Area {
@@ -35,16 +36,19 @@ impl Chrome<'_> {
         let left = px::of(left);
         let stretches = &snapshot.band_stretches;
         // Each band's faces are the next table after the previous one.
-        let mut base = self.face_base;
+        let len = u32::try_from(snapshot.faces.len()).map_err(|e| e.to_string())?;
+        let (mut base, mut next) = (self.face_base, self.face_base);
         if let Some(text) = &snapshot.header_line {
             let bounds = Rect::new(ox - left, top, width, header);
-            base = self.band(frame, (text, snapshot.header_line_face), bounds, (&stretches.header_line, left), GlyphRowRole::HeaderLine, base)?;
+            base = base.checked_add(len).ok_or("too many faces")?;
+            next = self.band(frame, (text, snapshot.header_line_face), bounds, (&stretches.header_line, left), GlyphRowRole::HeaderLine, base)?;
         }
         if let Some(text) = &snapshot.mode_line {
             let bounds = Rect::new(ox - left, oy + body_height, width, px::of(snapshot.height) - header - body_height);
-            self.band(frame, (text, snapshot.mode_line_face), bounds, (&stretches.mode_line, left), GlyphRowRole::ModeLine, base)?;
+            base = base.checked_add(len).ok_or("too many faces")?;
+            next = self.band(frame, (text, snapshot.mode_line_face), bounds, (&stretches.mode_line, left), GlyphRowRole::ModeLine, base)?;
         }
-        Ok(())
+        Ok(next.max(self.glyphless.published_end()))
     }
 
     /// The line number's width, label and current-line status at BYTE.
@@ -74,42 +78,30 @@ impl Chrome<'_> {
         }
     }
 
-    /// Publish copies of the window's faces on this band's background.
-    fn copy_faces(&self, frame: &mut FrameGlyphBuilder<'_>, previous: u32, background: Color) -> Result<u32, String> {
-        let len = u32::try_from(self.snapshot.faces.len()).map_err(|e| e.to_string())?;
-        let base = previous.checked_add(len).ok_or("too many faces")?;
-        base.checked_add(len).ok_or("too many faces")?;
-        for index in 0..len {
-            let source = FaceId::new(self.face_base + index);
-            let target = FaceId::new(base + index);
-            let Some(mut copied) = frame.faces.get(&source).cloned() else { continue };
-            copied.id = target;
-            copied.background = background;
-            frame.faces.insert(target, copied);
-            if let Some(chars) = frame.char_fonts.get(&source).cloned() {
-                frame.char_fonts.insert(target, chars);
-            }
-        }
-        Ok(base)
+    /// Publish copies of the faces used by this band on its background.
+    fn band(&self, frame: &mut FrameGlyphBuilder<'_>, (text, face): (&TextSlice, FaceHandle), bounds: Rect,
+            stretches: (&[Stretch], f32), role: GlyphRowRole, base: u32) -> Result<u32, String> {
+        let background = color(self.snapshot.faces[face.0 as usize].background);
+        frame.add_background(bounds.x, bounds.y, bounds.width, bounds.height, background);
+        frame.set_draw_context(self.window, role, Some(bounds));
+        let next = bars::clone_band_faces(frame, text, face.0, (self.face_base, base), background)?;
+        self.band_text(frame, (text, face), bounds, stretches, (base, background));
+        pane_headers::column_header_rule(frame, self.snapshot, role, bounds);
+        Ok(next)
     }
 
     /// The band's face fills its rest (`display_mode_line`). A boxed run
     /// continues into the fill if the band itself is boxed.
-    fn band(&self, frame: &mut FrameGlyphBuilder<'_>, (text, face): (&TextSlice, FaceHandle), bounds: Rect,
-            (stretches, text_left): (&[Stretch], f32), role: GlyphRowRole, previous: u32) -> Result<u32, String> {
+    fn band_text(&self, frame: &mut FrameGlyphBuilder<'_>, (text, face): (&TextSlice, FaceHandle), bounds: Rect,
+                 (stretches, text_left): (&[Stretch], f32), (base, background): (u32, Color)) {
         let default = &self.snapshot.faces[face.0 as usize];
-        let background = color(default.background);
-        frame.add_background(bounds.x, bounds.y, bounds.width, bounds.height, background);
-        frame.set_draw_context(self.window, role, Some(bounds));
-        let base = self.copy_faces(frame, previous, background)?;
         let fill_boxed = default.decor.boxed.is_some();
         let first = frame.rows.len();
         let row = frame.slot_row(bounds.y);
         let (mut x, mut box_open, mut boxed_top) = (0.0, false, false);
         let mut open_glyph = None;
         let mut stretches = stretches.iter().peekable();
-        for (byte, ch) in text.utf8.char_indices() {
-            let handle = face_at(text, byte, face.0);
+        for (byte, ch, handle) in bars::characters(text, face.0) {
             let id = FaceId::new(base + handle);
             let index = handle as usize;
             while stretches.peek().is_some_and(|s| s.byte < byte) { stretches.next(); }
@@ -130,8 +122,7 @@ impl Chrome<'_> {
             } else {
                 let width = advance(frame, id, ch, self.metrics[index].2);
                 if x < bounds.width {
-                    let cell = self.character(frame, (index, id), (ch, width), at, background, &step);
-                    if step.boxed { set_glyph_box_edges(frame, cell, edges(step.side == 0.0 && opening, step.ends)); }
+                    let cell = self.character(frame, (index, id), (ch, width), at, background, (&step, opening));
                     boxed_top |= step.top > 0.0;
                     open_glyph = step.open.then_some(cell);
                 }
@@ -144,22 +135,23 @@ impl Chrome<'_> {
                               FaceId::new(base + face.0), StretchLook { edges, ..StretchLook::default() });
         } else if let Some(at) = open_glyph { close_box(frame, at, bounds); }
         if boxed_top { settle_row(frame, first, (bounds.y, bounds.height), true, &[], (self.metrics, base), (&mut None, 0.0)); }
-        pane_headers::column_header_rule(frame, self.snapshot, role, bounds);
-        Ok(base)
     }
 
     /// A box's left side is a spacer. Its right side belongs to the
     /// character's cell, the background for a glyphless character.
     fn character(&self, frame: &mut FrameGlyphBuilder<'_>, (index, id): (usize, FaceId), (ch, width): (char, f32),
-                 (x, y, row): (f32, f32, u32), background: Color, step: &crate::BoxStep) -> usize {
+                 (x, y, row): (f32, f32, u32), background: Color, (step, opening): (&crate::BoxStep, bool)) -> usize {
         let (ascent, height, ..) = self.metrics[index];
         if step.lead > 0.0 {
             frame.add_stretch((x, y, row), (step.lead, height), background, id, StretchLook { edges: Edges::Left, ..StretchLook::default() });
         }
+        let sides = if step.boxed { edges(step.side == 0.0 && opening, step.ends) } else { Edges::Both };
         if let Some(shown) = self.glyphless.get(index, ch) {
-            self.glyphless.paint(frame, (index, id), shown, (x + step.lead, y), (ascent, height), crate::glyphless::Cell::Text { trail: step.trail })
+            let cell = self.glyphless.paint(frame, (index, id), shown, (x + step.lead, y), (ascent, height), crate::glyphless::Cell::Text { trail: step.trail });
+            if step.boxed { set_glyph_box_edges(frame, cell, sides); }
+            cell
         } else {
-            frame.add_char(ch, (x + step.lead, y, row), (width + step.trail, height, ascent), id, Edges::Both);
+            frame.add_char(ch, (x + step.lead, y, row), (width + step.trail, height, ascent), id, sides);
             frame.rows.len() - 1
         }
     }

@@ -9,6 +9,58 @@ use crate::model::MailError;
 use rusqlite::Connection;
 use rustc_hash::{FxHashMap, FxHashSet};
 
+/// Interned named bitsets with a reverse per-message membership index so
+/// clearing one message touches only its own sets, not every name in the DB.
+#[derive(Debug, Default)]
+struct NamedSets {
+    by_name: FxHashMap<String, u32>,
+    sets: Vec<Bitset>,
+    msg_members: Vec<Vec<u32>>,
+}
+
+impl NamedSets {
+    fn insert(&mut self, name: &str, id: i64) {
+        let Ok(msg_id) = usize::try_from(id) else { return };
+        let set_id = match self.by_name.get(name) {
+            Some(&idx) => idx,
+            None => {
+                let Ok(idx) = u32::try_from(self.sets.len()) else { return };
+                self.sets.push(Bitset::default());
+                self.by_name.insert(name.to_owned(), idx);
+                idx
+            }
+        };
+        let set = &mut self.sets[set_id as usize];
+        if set.contains(msg_id) {
+            return;
+        }
+        set.insert(msg_id);
+        if msg_id >= self.msg_members.len() {
+            self.msg_members.resize_with(msg_id + 1, Vec::new);
+        }
+        self.msg_members[msg_id].push(set_id);
+    }
+
+    fn clear_message(&mut self, msg_id: usize) {
+        let Some(members) = self.msg_members.get_mut(msg_id) else { return };
+        for set_id in members.drain(..) {
+            self.sets[set_id as usize].remove(msg_id);
+        }
+    }
+
+    fn get(&self, name: &str) -> Option<&Bitset> {
+        self.by_name.get(name).map(|&idx| &self.sets[idx as usize])
+    }
+
+    fn cloned_or_default(&self, name: &str) -> Bitset {
+        self.get(name).cloned().unwrap_or_default()
+    }
+
+    fn contains(&self, id: usize, name: &str) -> bool {
+        self.get(name).is_some_and(|s| s.contains(id))
+    }
+}
+
 /// In-memory lookup tables indexed by integer `messages.id` and `threads.id`.
 #[derive(Debug, Default)]
 pub struct FastIndex {
@@ -16,8 +68,9 @@ pub struct FastIndex {
     msg_excl: Vec<u8>,
     msg_date: Vec<i64>,
     live: Bitset,
-    tags: FxHashMap<String, Bitset>,
-    folders: FxHashMap<String, Bitset>,
+    thread_msgs: Vec<Vec<u32>>,
+    tags: NamedSets,
+    folders: NamedSets,
     thread_newest: Vec<i64>,
 }
 
@@ -39,14 +92,14 @@ impl FastIndex {
             let mut stmt = conn.prepare("SELECT message_id, tag FROM tags")?;
             let mut rows = stmt.query([])?;
             while let Some(row) = rows.next()? {
-                insert_named(&mut fi.tags, &row.get::<_, String>(1)?, row.get(0)?);
+                fi.tags.insert(&row.get::<_, String>(1)?, row.get(0)?);
             }
         }
         {
             let mut stmt = conn.prepare("SELECT message_id, folder FROM files")?;
             let mut rows = stmt.query([])?;
             while let Some(row) = rows.next()? {
-                insert_named(&mut fi.folders, &row.get::<_, String>(1)?, row.get(0)?);
+                fi.folders.insert(&row.get::<_, String>(1)?, row.get(0)?);
             }
         }
         let mut stmt = conn.prepare("SELECT id, newest FROM threads")?;
@@ -59,15 +112,51 @@ impl FastIndex {
 
     fn set_message(&mut self, id: i64, thread: i64, excl: i64, date: i64) {
         let Ok(i) = usize::try_from(id) else { return };
+        let Ok(msg_u32) = u32::try_from(i) else { return };
         if i >= self.msg_thread.len() {
             self.msg_thread.resize(i + 1, 0);
             self.msg_excl.resize(i + 1, 0);
             self.msg_date.resize(i + 1, 0);
         }
-        self.msg_thread[i] = u32::try_from(thread).unwrap_or(0);
+        let new_t = u32::try_from(thread).unwrap_or(0);
+        let was_live = self.live.contains(i);
+        let old_t = self.msg_thread[i];
+        if was_live && old_t != new_t {
+            self.detach_from_thread(old_t as usize, msg_u32);
+        }
+        self.msg_thread[i] = new_t;
         self.msg_excl[i] = u8::try_from(excl).unwrap_or(0);
         self.msg_date[i] = date;
         self.live.insert(i);
+        if !was_live || old_t != new_t {
+            let t_idx = new_t as usize;
+            if t_idx >= self.thread_msgs.len() {
+                self.thread_msgs.resize_with(t_idx + 1, Vec::new);
+            }
+            self.thread_msgs[t_idx].push(msg_u32);
+        }
+    }
+
+    fn detach_from_thread(&mut self, thread: usize, msg_id: u32) {
+        let Some(list) = self.thread_msgs.get_mut(thread) else { return };
+        if let Some(pos) = list.iter().position(|&m| m == msg_id) {
+            list.swap_remove(pos);
+        }
+    }
+
+    fn clear_stale_threads(&mut self, thread_ids: &[i64]) {
+        for &tid in thread_ids {
+            let Ok(t) = usize::try_from(tid) else { continue };
+            let Some(slot) = self.thread_msgs.get_mut(t) else { continue };
+            let stale = std::mem::take(slot);
+            for msg_u32 in stale {
+                let i = msg_u32 as usize;
+                self.live.remove(i);
+                self.msg_thread[i] = 0;
+                self.tags.clear_message(i);
+                self.folders.clear_message(i);
+            }
+        }
     }
 
     fn set_newest(&mut self, thread: i64, newest: i64) {
@@ -85,14 +174,8 @@ impl FastIndex {
     /// # Errors
     /// Returns `MailError::Db` on `SQLite` failure.
     pub fn refresh_threads(&mut self, conn: &Connection, thread_ids: &[i64]) -> Result<(), MailError> {
-        let wanted: FxHashSet<u32> = thread_ids.iter().filter_map(|&t| u32::try_from(t).ok()).collect();
-        let stale: Vec<usize> = self.live.iter().filter(|&i| wanted.contains(&self.msg_thread[i])).collect();
-        for &i in &stale {
-            self.live.remove(i);
-            for set in self.tags.values_mut().chain(self.folders.values_mut()) {
-                set.remove(i);
-            }
-        }
+        let unique = unique_threads(thread_ids);
+        self.clear_stale_threads(&unique);
         let mut msgs = conn.prepare_cached(
             "SELECT id, thread_id, excluded_mask, date FROM messages WHERE thread_id = ?1",
         )?;
@@ -103,18 +186,25 @@ impl FastIndex {
             "SELECT f.message_id, f.folder FROM files f JOIN messages m ON m.id = f.message_id WHERE m.thread_id = ?1",
         )?;
         let mut newest = conn.prepare_cached("SELECT newest FROM threads WHERE id = ?1")?;
-        for &tid in thread_ids {
+        for &tid in &unique {
             let mut rows = msgs.query([tid])?;
             while let Some(row) = rows.next()? {
-                self.set_message(row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?);
+                let id: i64 = row.get(0)?;
+                if let Ok(i) = usize::try_from(id)
+                    && self.live.contains(i)
+                {
+                    self.tags.clear_message(i);
+                    self.folders.clear_message(i);
+                }
+                self.set_message(id, row.get(1)?, row.get(2)?, row.get(3)?);
             }
             let mut rows = tags.query([tid])?;
             while let Some(row) = rows.next()? {
-                insert_named(&mut self.tags, &row.get::<_, String>(1)?, row.get(0)?);
+                self.tags.insert(&row.get::<_, String>(1)?, row.get(0)?);
             }
             let mut rows = files.query([tid])?;
             while let Some(row) = rows.next()? {
-                insert_named(&mut self.folders, &row.get::<_, String>(1)?, row.get(0)?);
+                self.folders.insert(&row.get::<_, String>(1)?, row.get(0)?);
             }
             let n = newest.query_row([tid], |r| r.get::<_, i64>(0)).unwrap_or(i64::MIN);
             self.set_newest(tid, n);
@@ -131,25 +221,25 @@ impl FastIndex {
     /// The messages tagged `tag`.
     #[must_use]
     pub fn tagged(&self, tag: &str) -> Bitset {
-        self.tags.get(tag).cloned().unwrap_or_default()
+        self.tags.cloned_or_default(tag)
     }
 
     /// Whether message `id` is tagged `tag`.
     #[must_use]
     pub fn has_tag(&self, id: usize, tag: &str) -> bool {
-        self.tags.get(tag).is_some_and(|s| s.contains(id))
+        self.tags.contains(id, tag)
     }
 
     /// The messages with a file in `folder`.
     #[must_use]
     pub fn in_folder(&self, folder: &str) -> Bitset {
-        self.folders.get(folder).cloned().unwrap_or_default()
+        self.folders.cloned_or_default(folder)
     }
 
     /// Whether message `id` has a file in `folder`.
     #[must_use]
     pub fn has_folder(&self, id: usize, folder: &str) -> bool {
-        self.folders.get(folder).is_some_and(|s| s.contains(id))
+        self.folders.contains(id, folder)
     }
 
     /// The messages dated within `start..=end`, either end open.
@@ -168,8 +258,9 @@ impl FastIndex {
     /// The messages of thread `thread`.
     #[must_use]
     pub fn in_thread(&self, thread: i64) -> Bitset {
-        let Ok(t) = u32::try_from(thread) else { return Bitset::default() };
-        self.live.iter().filter(|&i| self.msg_thread[i] == t).collect()
+        let Ok(t) = usize::try_from(thread) else { return Bitset::default() };
+        let Some(msgs) = self.thread_msgs.get(t) else { return Bitset::default() };
+        msgs.iter().map(|&id| id as usize).collect()
     }
 
     /// Message `id`'s thread, or 0 when unknown.
@@ -218,13 +309,64 @@ impl FastIndex {
     }
 }
 
-fn insert_named(sets: &mut FxHashMap<String, Bitset>, name: &str, id: i64) {
-    let Ok(i) = usize::try_from(id) else { return };
-    if let Some(set) = sets.get_mut(name) {
-        set.insert(i);
-    } else {
-        let mut set = Bitset::default();
-        set.insert(i);
-        sets.insert(name.to_owned(), set);
+fn unique_threads(thread_ids: &[i64]) -> Vec<i64> {
+    if thread_ids.len() <= 1 {
+        return thread_ids.to_vec();
+    }
+    let mut seen = FxHashSet::with_capacity_and_hasher(thread_ids.len(), rustc_hash::FxBuildHasher);
+    thread_ids.iter().copied().filter(|&t| seen.insert(t)).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_conn() -> Connection {
+        let conn = Connection::open_in_memory().expect("in-memory sqlite");
+        conn.execute_batch(
+            "CREATE TABLE messages (id INTEGER PRIMARY KEY, thread_id INTEGER, excluded_mask INTEGER, date INTEGER);
+             CREATE TABLE tags (message_id INTEGER, tag TEXT);
+             CREATE TABLE files (message_id INTEGER, folder TEXT);
+             CREATE TABLE threads (id INTEGER PRIMARY KEY, newest INTEGER);",
+        )
+        .expect("schema");
+        conn
+    }
+
+    #[test]
+    fn in_thread_and_refresh_handle_delete_retag_rethread_and_duplicates() {
+        let conn = test_conn();
+        conn.execute_batch(
+            "INSERT INTO threads VALUES (1, 100), (2, 200);
+             INSERT INTO messages VALUES (10, 1, 0, 100), (11, 1, 0, 90), (20, 2, 0, 200);
+             INSERT INTO tags VALUES (10, 'inbox'), (10, 'unread'), (11, 'inbox'), (20, 'work');
+             INSERT INTO files VALUES (10, 'INBOX'), (11, 'INBOX'), (20, 'Archive');",
+        )
+        .expect("seed");
+        let mut fi = FastIndex::load(&conn).expect("load");
+        assert_eq!(fi.in_thread(1).iter().collect::<Vec<_>>(), [10, 11]);
+        assert_eq!(fi.in_thread(2).iter().collect::<Vec<_>>(), [20]);
+        assert_eq!(fi.in_thread(99).count(), 0);
+        assert_eq!(fi.in_thread(-1).count(), 0);
+
+        // Delete msg 11, retag msg 10, move msg 20 into thread 1 without refreshing thread 2.
+        conn.execute_batch(
+            "DELETE FROM messages WHERE id = 11;
+             DELETE FROM tags WHERE message_id = 11 OR (message_id = 10 AND tag = 'unread');
+             DELETE FROM files WHERE message_id = 11;
+             UPDATE messages SET thread_id = 1 WHERE id = 20;
+             DELETE FROM tags WHERE message_id = 20;
+             INSERT INTO tags VALUES (20, 'moved');
+             UPDATE threads SET newest = 250 WHERE id = 1;",
+        )
+        .expect("mutate");
+        fi.refresh_threads(&conn, &[1, 1]).expect("refresh");
+
+        assert_eq!(fi.in_thread(1).iter().collect::<Vec<_>>(), [10, 20]);
+        assert_eq!(fi.in_thread(2).count(), 0);
+        assert!(fi.has_tag(10, "inbox") && !fi.has_tag(10, "unread"));
+        assert!(!fi.has_tag(11, "inbox") && !fi.has_folder(11, "INBOX"));
+        assert!(fi.has_tag(20, "moved") && !fi.has_tag(20, "work"));
+        assert_eq!(fi.all().iter().collect::<Vec<_>>(), [10, 20]);
     }
 }

@@ -1,8 +1,10 @@
 //! The search loop: try each candidate start, or hand the rest of a
-//! forward search to the linear matcher.
+//! search to the linear matcher.
 //!
 //! GNU: `re_search_2` in regex-emacs.c.
 
+#[path = "search_backward.rs"]
+mod backward;
 mod starts;
 
 use crate::engine::dfa::filter::{self, ColdSearchHeat, DfaLease, DfaMode};
@@ -185,7 +187,7 @@ pub fn start_anchor(bytecode: &[u8]) -> StartAnchor {
     }
 }
 
-/// Where a forward search's candidates end (and every candidate stops).
+/// The right edge of the candidate range, before any explicit match bound.
 #[inline]
 fn forward_end(start: usize, text_len: usize, range: isize) -> usize {
     start
@@ -193,13 +195,13 @@ fn forward_end(start: usize, text_len: usize, range: isize) -> usize {
         .min(text_len)
 }
 
-/// Work per byte of the searched span that a forward search's candidates
+/// Work per byte of the searched span that a search's candidates
 /// may do before the rest of the search moves to the linear matcher.
 const SEARCH_WORK_PER_BYTE: u64 = 8;
 /// Work any search may do regardless of its span.
 const SEARCH_WORK_BASE: u64 = 8192;
 
-/// The candidate work a forward search over `span` bytes may do before it
+/// The candidate work a search over `span` bytes may do before it
 /// finishes in the linear matcher.  Each candidate's own cost is linear (a
 /// DFA rejection reads at most the rest of the span; the budgeted
 /// backtracker pops at most 8,000 failure points before the linear matcher
@@ -221,9 +223,9 @@ pub enum HorizonSearch {
     HitHorizon(usize),
 }
 
-/// A linear run can hand a candidate back when its paths reach GNU's
-/// fail-stack bound. Resolve it by the ordinary matcher, then resume at
-/// the next position if it failed without overflow or a horizon hit.
+/// Run the remaining candidates in search order. The anchored matcher
+/// checks GNU's fail-stack bound and recovers backward captures. At a
+/// tentative horizon, let it decide the boundary candidate directly.
 #[cold]
 #[inline(never)]
 fn linear_search_rest(
@@ -231,18 +233,26 @@ fn linear_search_rest(
     subject: Subject<'_>,
     mut from: usize,
     last: usize,
+    forward: bool,
 ) -> HorizonSearch {
     let pattern = subject.pattern;
     scratch.work_budget = u64::MAX;
     let free_span = fail_stack_overflow_free_span(fail_stack_push_sites(&pattern.buffer));
     let skip = (pattern.can_skip() && pattern.translate.is_none()).then_some(&pattern.fastmap);
-    while from <= last {
+    loop {
         let span = if scratch.parity_abandoned {
             usize::MAX
         } else {
             free_span
         };
-        match linear::run_search(subject, from, last, skip, span, scratch.horizon) {
+        let outcome = if forward {
+            linear::run_search(subject, from, last, skip, span, scratch.horizon)
+        } else if scratch.horizon && from >= subject.stop {
+            linear::SearchOutcome::Defer(from)
+        } else {
+            linear::run_search_backward(subject, last, from, skip, span, scratch.horizon)
+        };
+        match outcome {
             linear::SearchOutcome::Found(start, regs) => return HorizonSearch::Found(start, regs),
             linear::SearchOutcome::NotFound | linear::SearchOutcome::Quit => break,
             linear::SearchOutcome::Horizon(cand) => return HorizonSearch::HitHorizon(cand),
@@ -254,10 +264,14 @@ fn linear_search_rest(
                 if scratch.hit_horizon {
                     return HorizonSearch::HitHorizon(candidate);
                 }
-                if matcher_overflow_pending() {
+                if matcher_overflow_pending() || candidate == last {
                     break;
                 }
-                from = candidate + 1;
+                from = if forward {
+                    candidate + 1
+                } else {
+                    candidate - 1
+                };
             }
         }
     }
@@ -312,6 +326,61 @@ pub fn re_search(
     }
 }
 
+/// [`re_search`] with an explicit match bound. The range limits candidate
+/// starts. A match may extend past the last start up to `stop`, which must
+/// be at least `start`.
+#[inline]
+pub fn re_search_bounded(
+    pattern: &CompiledPattern,
+    text: &[u8],
+    start: usize,
+    range: isize,
+    stop: usize,
+    syntax: &dyn SyntaxLookup,
+    point: usize,
+) -> Option<(usize, MatchRegisters)> {
+    let stop = stop.min(text.len());
+    if start > stop {
+        clear_matcher_overflow();
+        return None;
+    }
+    if range == 0 {
+        return crate::engine::matcher::re_match(pattern, text, start, stop, syntax, point)
+            .map(|(_, regs)| (start, regs));
+    }
+    let lowest = if range < 0 {
+        start.saturating_sub(range.unsigned_abs())
+    } else {
+        start
+    };
+    if pattern.required.may_reject()
+        && !fastmap_force_disabled()
+        && required::rejects_span(pattern, text, lowest, stop)
+    {
+        clear_matcher_overflow();
+        return None;
+    }
+    match search_unchecked(
+        pattern,
+        text,
+        start,
+        range,
+        syntax,
+        point,
+        Bound::Explicit(stop),
+    ) {
+        HorizonSearch::Found(pos, regs) => Some((pos, regs)),
+        HorizonSearch::NotFound | HorizonSearch::HitHorizon(_) => None,
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Bound {
+    Range,
+    Horizon,
+    Explicit(usize),
+}
+
 /// [`re_search`] with an optional tentative right horizon.
 #[inline]
 pub fn re_search_horizon(
@@ -331,7 +400,12 @@ pub fn re_search_horizon(
         clear_matcher_overflow();
         return HorizonSearch::NotFound;
     }
-    search_unchecked(pattern, text, start, range, syntax, point, horizon)
+    let bound = if horizon {
+        Bound::Horizon
+    } else {
+        Bound::Range
+    };
+    search_unchecked(pattern, text, start, range, syntax, point, bound)
 }
 
 #[inline(never)]
@@ -342,33 +416,35 @@ fn search_unchecked(
     range: isize,
     syntax: &dyn SyntaxLookup,
     point: usize,
-    horizon: bool,
+    bound: Bound,
 ) -> HorizonSearch {
     clear_matcher_overflow();
     crate::host::rearm_quit_poll();
     if start > text.len() {
         return HorizonSearch::NotFound;
     }
+    let forward = range >= 0;
+    let limit = forward_end(start, text.len(), range);
+    let horizon = matches!(bound, Bound::Horizon);
+    let stop = match bound {
+        Bound::Explicit(stop) => stop,
+        Bound::Horizon if !forward => text.len(),
+        _ => limit,
+    };
+    let last = if forward {
+        if horizon && start >= stop {
+            return HorizonSearch::HitHorizon(start);
+        }
+        limit.min(stop) - usize::from(horizon)
+    } else {
+        start.saturating_sub(range.unsigned_abs())
+    };
     let mut lease = MatchScratchLease::take();
     let scratch = lease.get();
     scratch.work = 0;
     scratch.parity_abandoned = false;
     scratch.hit_horizon = false;
     scratch.horizon = horizon;
-    let forward = range >= 0;
-    let (last, stop) = if forward {
-        let end = forward_end(start, text.len(), range);
-        if horizon && start >= end {
-            scratch.horizon = false;
-            return HorizonSearch::HitHorizon(start);
-        }
-        (end - usize::from(horizon), end)
-    } else {
-        (
-            start.saturating_sub(range.unsigned_abs()),
-            if horizon { text.len() } else { start },
-        )
-    };
     let subject = Subject {
         pattern,
         text,
@@ -390,18 +466,17 @@ fn search_range(
 ) -> HorizonSearch {
     let pattern = subject.pattern;
     let anchor = first_anchor(pattern);
-    let linear = forward
-        && anchor != StartAnchor::Buffer
+    let linear = anchor != StartAnchor::Buffer
         && pattern.linear.eligible()
         && !force_backtrack()
         && !fastmap_force_disabled();
     scratch.work_budget = if linear {
-        search_work_budget(subject.stop.saturating_sub(start))
+        search_work_budget(subject.stop.saturating_sub(start.min(last)))
     } else {
         u64::MAX
     };
     if linear && force_linear_search() {
-        return linear_search_rest(scratch, subject, start, last);
+        return linear_search_rest(scratch, subject, start, last, forward);
     }
     let mut search = Search {
         subject,
@@ -414,9 +489,9 @@ fn search_range(
     let stop = if forward {
         search.forward(start, anchor)
     } else {
-        search.backward(start)
+        search.backward(start, anchor)
     };
-    let result = search.finish(stop);
+    let result = search.finish(stop, forward);
     if let Filter::Cold(heat) = search.filter
         && heat.is_isolated()
         && matches!(result, HorizonSearch::NotFound)
@@ -543,7 +618,7 @@ impl Search<'_, '_> {
         None
     }
 
-    fn finish(&mut self, stop: Option<Stop>) -> HorizonSearch {
+    fn finish(&mut self, stop: Option<Stop>, forward: bool) -> HorizonSearch {
         match stop {
             Some(Stop::Found(pos)) => HorizonSearch::Found(pos, std::mem::take(&mut self.regs)),
             Some(Stop::Interrupted(pos)) if self.scratch.hit_horizon => {
@@ -551,7 +626,11 @@ impl Search<'_, '_> {
             }
             Some(Stop::Interrupted(pos)) if matcher_interrupt() & MATCHER_OVERFLOWED == 0 => {
                 clear_matcher_overflow();
-                linear_search_rest(self.scratch, self.subject, pos + 1, self.last)
+                if pos == self.last {
+                    return HorizonSearch::NotFound;
+                }
+                let next = if forward { pos + 1 } else { pos - 1 };
+                linear_search_rest(self.scratch, self.subject, next, self.last, forward)
             }
             None | Some(Stop::Interrupted(_)) => HorizonSearch::NotFound,
         }

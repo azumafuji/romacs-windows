@@ -161,50 +161,60 @@ impl Leaf<'_> {
         Ok(())
     }
 
+    fn collect_transpose_overlays(
+        &self,
+        family: &[usize],
+        span: &std::ops::Range<i64>,
+        places: &mut Vec<Place>,
+    ) -> Result<(), Fault> {
+        for &owner in family {
+            let buf = Value::reference(owner + 1, 0);
+            let Some(store) = self.vm.overlay_store(buf) else { continue };
+            if store.overlay_values.is_empty() { continue; }
+            // A unibyte buffer's overlays live in its multibyte mirror.
+            let text = TextRef::Multibyte(store);
+            let b1 = byte_at(text, span.start)?.0;
+            let f2 = byte_at(text, span.end)?.0;
+            let mut found = Vec::new();
+            store.store().overlays().visit_in(store.overlay_owner, b1, f2, false, false, &mut |id, a, z| {
+                if ((a > b1 && a < f2) || (z > b1 && z < f2))
+                    && let Some(&ov) = store.overlay_values.get(&id)
+                {
+                    found.push((ov, a, z));
+                }
+            });
+            for (ov, start, end) in found {
+                let a = text.position(ByteOffset(start)).map_err(Fault::Error)?;
+                let z = text.position(ByteOffset(end)).map_err(Fault::Error)?;
+                places.push(Place::Overlay(buf, ov, a, z));
+            }
+        }
+        Ok(())
+    }
+
     /// The markers, overlay ends and sharing buffers' views inside the
     /// span, at their characters before the swap.
-    fn transpose_places(&mut self, index: usize, span: std::ops::Range<i64>, bytes: std::ops::Range<ByteOffset>) -> Result<Vec<Place>, Fault> {
+    fn transpose_places(&self, index: usize, span: std::ops::Range<i64>, bytes: std::ops::Range<ByteOffset>) -> Result<Vec<Place>, Fault> {
         let family = match self.vm.text_family(index) { f if f.is_empty() => vec![index], f => f };
-        let buffers: Vec<Value> = family.iter().map(|&i| Value::reference(i + 1, 0)).collect();
-        let mut members: Vec<usize> = family.iter().flat_map(|&i| self.vm.buffer_referrers(i)).collect();
-        members.sort_unstable();
-        members.dedup();
         let text = self.vm.text_at(index).map_err(Fault::Error)?;
         let mut places = Vec::new();
-        for i in members {
-            match &self.vm.objects[i] {
-                data::Object::Marker(m) if buffers.contains(&m.buffer) => {
-                    let Some(anchor) = m.anchor else { continue };
-                    let Some(byte) = text.markers().resolve(anchor) else { continue };
-                    if bytes.contains(&ByteOffset(byte)) {
-                        let at = text.position(ByteOffset(byte)).map_err(Fault::Error)?;
-                        places.push(Place::Marker(anchor, m.bias, at));
-                    }
-                }
-                data::Object::Overlay(o) if buffers.contains(&o.buffer) => {
-                    let Some(id) = o.id else { continue };
-                    let Some(store) = self.vm.overlay_store(o.buffer) else { continue };
-                    let Some(r) = store.store().overlays().range(id) else { continue };
-                    let at = |byte| TextRef::Multibyte(store).position(ByteOffset(byte)).map_err(Fault::Error);
-                    let (a, z) = (at(r.start)?, at(r.end)?);
-                    let inside = |c| c > span.start && c < span.end;
-                    if inside(a) || inside(z) { places.push(Place::Overlay(o.buffer, Value::reference(i + 1, 0), a, z)); }
-                }
-                _ => {}
+        if !bytes.is_empty() {
+            for (id, byte, bias) in text.markers().between(bytes.start.0, bytes.end.0 - 1) {
+                let bias = match id.origin {
+                    0 => bias,
+                    crate::match_save::PIN_ORIGIN => romacs_store::Bias::Left,
+                    _ => continue,
+                };
+                let at = text.position(ByteOffset(byte)).map_err(Fault::Error)?;
+                places.push(Place::Marker(id, bias, at));
             }
+            self.collect_transpose_overlays(&family, &span, &mut places)?;
         }
         for &other in family.iter().filter(|&&i| i != index) {
             let view = self.vm.text_at(other).map_err(Fault::Error)?;
             let (begv, zv) = view.bounds().map_err(Fault::Error)?;
             let positions = [begv, view.pt().map_err(Fault::Error)?, zv];
             if positions.iter().any(|c| span.contains(c)) { places.push(Place::View(other, positions)); }
-        }
-        // Saved match-data pins follow markers, with left bias.
-        for (id, byte, _) in text.markers().between(bytes.start.0, bytes.end.0) {
-            if id.origin == crate::match_save::PIN_ORIGIN && byte < bytes.end.0 {
-                let at = text.position(ByteOffset(byte)).map_err(Fault::Error)?;
-                places.push(Place::Marker(id, romacs_store::Bias::Left, at));
-            }
         }
         Ok(places)
     }

@@ -90,7 +90,7 @@ pub enum RegexEngineOverride {
     Production,
     Backtracker,
     PikeVm,
-    /// Every forward search of a linear-eligible pattern runs in the linear
+    /// Every search of a linear-eligible pattern runs in the linear
     /// matcher from its first candidate (no work budget).
     LinearSearch,
 }

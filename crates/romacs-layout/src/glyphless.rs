@@ -127,6 +127,15 @@ pub(crate) struct Faces {
 pub(crate) enum Cell { Text { trail: f32 }, Button }
 
 impl Glyphless {
+    /// The first id after the faces actually published for these glyphs.
+    /// Each line face follows its digits, with any background copies higher.
+    pub(crate) fn published_end(&self) -> u32 {
+        let copies = self.copies.borrow();
+        let lines = self.faces.values().map(|face| face.line);
+        let backgrounds = copies.values().filter_map(|made| made.last().map(|&(_, id)| id));
+        lines.chain(backgrounds).map(|id| id.get() + 1).max().unwrap_or(0)
+    }
+
     pub(crate) fn get(&self, index: usize, ch: char) -> Option<&Glyph> {
         if self.glyphs.is_empty() { return None; }
         self.glyphs.get(&(index, ch))

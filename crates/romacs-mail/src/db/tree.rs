@@ -92,10 +92,48 @@ pub fn layout(msgs: &[TreeMessage]) -> Vec<Placed> {
     out
 }
 
+struct DisjointSet {
+    nodes: Vec<(usize, u8)>,
+}
+
+impl DisjointSet {
+    fn new(len: usize) -> Self {
+        Self { nodes: (0..len).map(|i| (i, 0)).collect() }
+    }
+
+    fn find(&mut self, mut x: usize) -> usize {
+        while self.nodes[x].0 != x {
+            let grand = self.nodes[self.nodes[x].0].0;
+            self.nodes[x].0 = grand;
+            x = grand;
+        }
+        x
+    }
+
+    fn union(&mut self, a: usize, b: usize) -> bool {
+        let (ra, rb) = (self.find(a), self.find(b));
+        if ra == rb {
+            return false;
+        }
+        match self.nodes[ra].1.cmp(&self.nodes[rb].1) {
+            std::cmp::Ordering::Less => self.nodes[ra].0 = rb,
+            std::cmp::Ordering::Greater => self.nodes[rb].0 = ra,
+            std::cmp::Ordering::Equal => {
+                self.nodes[rb].0 = ra;
+                self.nodes[ra].1 += 1;
+            }
+        }
+        true
+    }
+}
+
 fn resolve_parents(msgs: &[TreeMessage]) -> Vec<Option<usize>> {
     let by_mid: FxHashMap<&str, usize> =
         msgs.iter().enumerate().map(|(i, m)| (m.message_id.as_str(), i)).collect();
     let mut parents: Vec<Option<usize>> = vec![None; msgs.len()];
+    // Each unassigned `i` is the unique root of its component, so `p` descends
+    // from `i` iff `i` and `p` already share a component.
+    let mut dsu = DisjointSet::new(msgs.len());
     for (i, m) in msgs.iter().enumerate() {
         let in_thread = |id: &str| by_mid.get(id).copied().filter(|&p| p != i);
         let candidate = m
@@ -104,23 +142,13 @@ fn resolve_parents(msgs: &[TreeMessage]) -> Vec<Option<usize>> {
             .filter(|t| plausible(t))
             .find_map(in_thread)
             .or_else(|| m.references.split_whitespace().rev().filter(|t| plausible(t)).find_map(in_thread));
-        parents[i] = candidate.filter(|&p| !descends_from(&parents, p, i));
+        if let Some(p) = candidate
+            && dsu.union(i, p)
+        {
+            parents[i] = Some(p);
+        }
     }
     parents
-}
-
-/// Whether `node`'s ancestor chain reaches `ancestor`.
-fn descends_from(parents: &[Option<usize>], mut node: usize, ancestor: usize) -> bool {
-    for _ in 0..parents.len() {
-        if node == ancestor {
-            return true;
-        }
-        match parents[node] {
-            Some(p) => node = p,
-            None => return false,
-        }
-    }
-    true
 }
 
 /// Subject without `Re:` / `Fwd:` / `[list]` prefixes, lowercased.
@@ -375,5 +403,48 @@ mod tests {
     fn subjects_normalise() {
         assert_eq!(normalize_subject("Re: [list] RE: Fwd:  Hello  World"), "hello world");
         assert_eq!(normalize_subject("Hello"), "hello");
+    }
+
+    #[test]
+    fn resolve_parents_matches_ancestor_walk_on_cycles_and_deep_chains() {
+        fn naive_descends_from(parents: &[Option<usize>], mut node: usize, ancestor: usize) -> bool {
+            for _ in 0..parents.len() {
+                if node == ancestor {
+                    return true;
+                }
+                match parents[node] {
+                    Some(p) => node = p,
+                    None => return false,
+                }
+            }
+            true
+        }
+
+        // 3-cycle + out-of-order chain + self-loop + branch into cycle.
+        let msgs = [
+            msg(1, "a@x", "c@x", ""),
+            msg(2, "b@x", "a@x", ""),
+            msg(3, "c@x", "b@x", ""),
+            msg(4, "d@x", "e@x", ""),
+            msg(5, "e@x", "b@x", ""),
+            msg(6, "f@x", "f@x", ""),
+        ];
+        let by_mid: FxHashMap<&str, usize> =
+            msgs.iter().enumerate().map(|(i, m)| (m.message_id.as_str(), i)).collect();
+        let mut expected: Vec<Option<usize>> = vec![None; msgs.len()];
+        for (i, m) in msgs.iter().enumerate() {
+            let cand = m
+                .in_reply_to
+                .split_whitespace()
+                .filter(|t| plausible(t))
+                .find_map(|id| by_mid.get(id).copied().filter(|&p| p != i));
+            expected[i] = cand.filter(|&p| !naive_descends_from(&expected, p, i));
+        }
+        assert_eq!(resolve_parents(&msgs), expected);
+
+        let chain: Vec<TreeMessage> = (0..2_000)
+            .map(|i| msg(i, &format!("m{i}@x"), &if i == 0 { String::new() } else { format!("m{}@x", i - 1) }, ""))
+            .collect();
+        assert_eq!(layout(&chain).last().expect("non-empty").depth, 1_999);
     }
 }

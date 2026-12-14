@@ -50,7 +50,7 @@ fn comend_first(s: i32) -> bool { (s >> 18) & 1 != 0 }
 #[inline]
 fn comend_second(s: i32) -> bool { (s >> 19) & 1 != 0 }
 #[inline]
-fn comstartend_first(s: i32) -> bool { s & 0x50000 != 0 }
+pub(crate) fn comstartend_first(s: i32) -> bool { s & 0x50000 != 0 }
 #[inline]
 pub(crate) fn prefix(s: i32) -> bool { (s >> 20) & 1 != 0 }
 #[inline]
@@ -128,7 +128,7 @@ pub(crate) struct Passed {
 
 /// How to find a safe place to start decoding a comment backwards.
 /// `comment-use-syntax-ppss` takes precedence over the column-zero rule.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, romacs_snapshot::Snapshot)]
 pub(crate) enum CommentOrigin {
     #[default]
     Beginning,

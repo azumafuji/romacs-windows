@@ -350,9 +350,6 @@ one optional arguments, diff-number to refine.")
 	diff-list shift-A shift-B
 	)
 
-    ;; diff list contains word numbers, unless changed later
-    (setq diff-list (cons (if word-mode 'words 'points)
-			  diff-list))
     ;; we don't use visibility bounds for buffer C when merging
     (if bounds
 	(setq shift-A
@@ -414,30 +411,26 @@ one optional arguments, diff-number to refine.")
 	 ;; compute main diff vector
 	 (if word-mode
 	     ;; make diff-list contain word numbers
-	     (setq diff-list
-		   (nconc diff-list
-			  (list
-			   (if (ediff-buffer-live-p C-buffer)
-			       (vector (- a-begin a-prev) (- a-end a-begin)
-				       (- b-begin b-prev) (- b-end b-begin)
-				       (- c-begin c-prev) (- c-end c-begin)
-				       nil nil ; dummy ancestor
-				       nil     ; state of diff
-				       nil     ; state of merge
-				       nil     ; state of ancestor
-				       )
-			     (vector (- a-begin a-prev) (- a-end a-begin)
-				     (- b-begin b-prev) (- b-end b-begin)
-				     nil nil ; dummy buf C
-				     nil nil ; dummy ancestor
-				     nil     ; state of diff
-				     nil     ; state of merge
-				     nil     ; state of ancestor
-				     ))
-			   ))
-		   a-prev a-end
-		   b-prev b-end
-		   c-prev c-end)
+	     (progn
+	       (push (if (ediff-buffer-live-p C-buffer)
+			 (vector (- a-begin a-prev) (- a-end a-begin)
+				 (- b-begin b-prev) (- b-end b-begin)
+				 (- c-begin c-prev) (- c-end c-begin)
+				 nil nil ; dummy ancestor
+				 nil     ; state of diff
+				 nil     ; state of merge
+				 nil)    ; state of ancestor
+		       (vector (- a-begin a-prev) (- a-end a-begin)
+			       (- b-begin b-prev) (- b-end b-begin)
+			       nil nil ; dummy buf C
+			       nil nil ; dummy ancestor
+			       nil     ; state of diff
+			       nil     ; state of merge
+			       nil))   ; state of ancestor
+		     diff-list)
+	       (setq a-prev a-end
+		     b-prev b-end
+		     c-prev c-end))
 	   ;; else convert lines to points
 	   (ediff-with-current-buffer A-buffer
 	     (goto-char (or a-prev-pt shift-A (point-min)))
@@ -464,32 +457,27 @@ one optional arguments, diff-number to refine.")
 		 (setq c-end-pt (point)
 		       c-prev c-end
 		       c-prev-pt c-end-pt)))
-	   (setq diff-list
-		 (nconc
-		  diff-list
-		  (list
-		   (if (ediff-buffer-live-p C-buffer)
-		       (vector
-			a-begin-pt a-end-pt b-begin-pt b-end-pt
-			c-begin-pt c-end-pt
-			nil nil	; dummy ancestor
-			;; state of diff
-			;; shows which buff is different from the other two
-			(if (eq ediff-default-variant 'default-B) 'A 'B)
-			ediff-default-variant	; state of merge
-			nil			; state of ancestor
-			)
-		     (vector a-begin-pt a-end-pt
-			     b-begin-pt b-end-pt
-			     nil nil	; dummy buf C
-			     nil nil	; dummy ancestor
-			     nil nil	; dummy state of diff & merge
-			     nil	; dummy state of ancestor
-			     )))
-		  )))
+	   (push (if (ediff-buffer-live-p C-buffer)
+		     (vector
+		      a-begin-pt a-end-pt b-begin-pt b-end-pt
+		      c-begin-pt c-end-pt
+		      nil nil	; dummy ancestor
+		      ;; state of diff
+		      ;; shows which buff is different from the other two
+		      (if (eq ediff-default-variant 'default-B) 'A 'B)
+		      ediff-default-variant	; state of merge
+		      nil)			; state of ancestor
+		   (vector a-begin-pt a-end-pt
+			   b-begin-pt b-end-pt
+			   nil nil	; dummy buf C
+			   nil nil	; dummy ancestor
+			   nil nil	; dummy state of diff & merge
+			   nil))	; dummy state of ancestor
+		 diff-list))
 
 	 ))) ; end ediff-with-current-buffer
-    diff-list
+    ;; diff list contains word numbers, unless changed later
+    (cons (if word-mode 'words 'points) (nreverse diff-list))
     ))
 
 
@@ -590,16 +578,12 @@ one optional arguments, diff-number to refine.")
       ;; The 3-d elt, nil, is a place holder for no-fine-diffs flag.
       ;; The 4-th elt says which diff region is different from the other two
       ;; (3-way jobs only).
-      (setq diff-overlay-list
-	    (nconc
-	     diff-overlay-list
-	     (list (vector overlay nil nil state-of-diff)))
-	    diff-list
-	    (cdr diff-list))
+      (push (vector overlay nil nil state-of-diff) diff-overlay-list)
+      (setq diff-list (cdr diff-list))
       ) ; while
 
     (set (ediff-get-symbol-from-alist buf-type ediff-difference-vector-alist)
-	 (vconcat diff-overlay-list))
+	 (vconcat (nreverse diff-overlay-list)))
     ))
 
 ;; `n' is the diff region to work on.  Default is ediff-current-difference.
@@ -872,14 +856,14 @@ one optional arguments, diff-number to refine.")
 		  end (ediff-goto-word end buff 'end)))
 	  (setq overlay (ediff-make-bullet-proof-overlay begin end buff))
 	  ;; record all overlays for this difference region
-	  (setq diff-overlay-list (nconc diff-overlay-list (list overlay))))
+	  (push overlay diff-overlay-list))
 
 	(setq diff-list (cdr diff-list))
 	) ; while
       ;; convert the list of difference information into a vector
       ;; for fast access
       (ediff-set-fine-diff-vector
-       region-num buf-type (vconcat diff-overlay-list))
+       region-num buf-type (vconcat (nreverse diff-overlay-list)))
       )))
 
 
@@ -947,9 +931,6 @@ one optional arguments, diff-number to refine.")
         (C-idx (if three-way-comp "3" "2"))
 	)
 
-    ;; diff list contains word numbers or points, depending on word-mode
-    (setq diff-list (cons (if word-mode 'words 'points)
-			  diff-list))
     (if bounds
 	(setq shift-A
 	      (ediff-overlay-start
@@ -1022,20 +1003,19 @@ one optional arguments, diff-number to refine.")
 	       ;; compute main diff vector
 	       (if word-mode
 		   ;; make diff-list contain word numbers
-		   (setq diff-list
-			 (nconc diff-list
-				(list (vector
-				       (- a-begin a-prev) (- a-end a-begin)
-				       (- b-begin b-prev) (- b-end b-begin)
-				       (- c-begin c-prev) (- c-end c-begin)
-				       nil nil ; dummy ancestor
-				       nil     ; state of diff
-				       nil     ; state of merge
-				       nil     ; state of ancestor
-				       )))
-			 a-prev a-end
-			 b-prev b-end
-			 c-prev c-end)
+		   (progn
+		     (push (vector
+			    (- a-begin a-prev) (- a-end a-begin)
+			    (- b-begin b-prev) (- b-end b-begin)
+			    (- c-begin c-prev) (- c-end c-begin)
+			    nil nil ; dummy ancestor
+			    nil     ; state of diff
+			    nil     ; state of merge
+			    nil)    ; state of ancestor
+			   diff-list)
+		     (setq a-prev a-end
+			   b-prev b-end
+			   c-prev c-end))
 		 ;; else convert lines to points
 		 (ediff-with-current-buffer A-buffer
 		   (goto-char (or a-prev-pt shift-A (point-min)))
@@ -1068,34 +1048,31 @@ one optional arguments, diff-number to refine.")
 		       (forward-line (- c-or-anc-end c-or-anc-begin))
 		       (setq anc-end-pt (point)
 			     anc-prev c-or-anc-end)))
-		 (setq diff-list
-		       (nconc
-			diff-list
-			;; if comparing with ancestor, then there also is a
-			;; state-of-difference marker
-			(if three-way-comp
-			    (list (vector
-				   a-begin-pt a-end-pt
-				   b-begin-pt b-end-pt
-				   c-begin-pt c-end-pt
-				   nil nil ; ancestor begin/end
-				   state-of-diff-comparison
-				   nil	; state of merge
-				   nil  ; state of ancestor
-				   ))
-			  (list (vector a-begin-pt a-end-pt
-					b-begin-pt b-end-pt
-					c-begin-pt c-end-pt
-					anc-begin-pt anc-end-pt
-					state-of-diff-merge
-					state-of-merge
-					state-of-ancestor
-					)))
-			)))
+		 (push
+		  ;; if comparing with ancestor, then there also is a
+		  ;; state-of-difference marker
+		  (if three-way-comp
+		      (vector
+		       a-begin-pt a-end-pt
+		       b-begin-pt b-end-pt
+		       c-begin-pt c-end-pt
+		       nil nil ; ancestor begin/end
+		       state-of-diff-comparison
+		       nil	; state of merge
+		       nil)     ; state of ancestor
+		    (vector a-begin-pt a-end-pt
+			    b-begin-pt b-end-pt
+			    c-begin-pt c-end-pt
+			    anc-begin-pt anc-end-pt
+			    state-of-diff-merge
+			    state-of-merge
+			    state-of-ancestor))
+		  diff-list))
 	       ))
 
 	 ))) ; end ediff-with-current-buffer
-    diff-list
+    ;; diff list contains word numbers or points, depending on word-mode
+    (cons (if word-mode 'words 'points) (nreverse diff-list))
     ))
 
 ;; Generate the difference vector and overlays for three files

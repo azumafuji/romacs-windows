@@ -401,6 +401,38 @@ fn edits_under_a_label_inside_a_line_lay_out_as_whole() {
     }
 }
 
+/// The same missing character on two band backgrounds needs two digit
+/// faces. The following window must start after both copies.
+#[test]
+fn glyphless_band_copies_leave_the_next_window_its_own_faces() {
+    use romacs_display_protocol::{FrameGlyph, GlyphRowRole};
+    let mut engine = crate::test_fonts::engine();
+    let base = face("Liberation Mono", 20.0);
+    let mut first = crate::metrics_snapshot(&base);
+    (first.width, first.height) = (400, 100);
+    let mut second = first.clone();
+    second.id = 2;
+    second.text.utf8.push('x');
+    first.faces.extend([[255, 0, 0], [0, 0, 255]].map(|background| Face { background, ..base.clone() }));
+    let missing = '\u{0378}';
+    let band = TextSlice {
+        utf8: missing.into(), raw: vec![], extends: vec![],
+        face_runs: vec![FaceRun { bytes: 0..missing.len_utf8(), face: FaceHandle(0) }],
+    };
+    (first.header_line, first.header_line_face) = (Some(band.clone()), FaceHandle(1));
+    (first.mode_line, first.mode_line_face) = (Some(band), FaceHandle(2));
+    let input = std::rc::Rc::new(frame(vec![first, second]));
+    let (painted, _) = engine.layout_frame(&input, 1, None).unwrap();
+    let id = |role| painted.glyphs().find_map(|glyph| match glyph {
+        FrameGlyph::Char { row_role, face_id, .. } if row_role == role => Some(face_id),
+        _ => None,
+    }).unwrap();
+    let (header, mode) = (id(GlyphRowRole::HeaderLine), id(GlyphRowRole::ModeLine));
+    assert_eq!(painted.faces[&header].background, Color::RED);
+    assert_eq!(painted.faces[&mode].background, Color::BLUE);
+    assert_eq!(id(GlyphRowRole::Text).get(), mode.get() + 1);
+}
+
 /// Point moves while the face table grows (another window shows a new
 /// face): the bands' faces, numbered after the table's, move, so the
 /// frame is laid out again rather than its windows' glyphs kept.

@@ -88,12 +88,12 @@ pub(crate) struct Suspension {
 
 /// Leaves a scan makes ready at once from where it is: what it costs the
 /// partition stays within a few leaves of what it reads.
-const READY: usize = 16;
+pub(super) const READY: usize = 16;
 
 /// How list entries are looked up and made in one run: its context slot.
 #[derive(Clone, Copy)]
-struct Look {
-    context: u8,
+pub(super) struct Look {
+    pub(super) context: u8,
 }
 
 impl SyntaxIndex {
@@ -124,7 +124,10 @@ impl SyntaxIndex {
             Some(scan) => scan,
             None => scanner.start_lists(from0, count, depth)?,
         };
-        if scan.count <= 0 {
+        if scan.count < 0 {
+            return self.scan_lists_backward(scanner, (chars, context), scan, sexpflag);
+        }
+        if scan.count == 0 {
             return scanner.lists(scan, sexpflag);
         }
         let mut segment = Segment { fresh: suspension.fresh, ..Segment::default() };
@@ -274,7 +277,7 @@ impl SyntaxIndex {
 
     /// Whether the leaf at offset START is cut, its end checked and safe
     /// for context slot SLOT.
-    fn leaf_ready(&self, slot: u8, start: usize) -> bool {
+    pub(super) fn leaf_ready(&self, slot: u8, start: usize) -> bool {
         let Some(root) = &self.root else { return false };
         let leaf = leaf_ref(root, start);
         !leaf.raw && (leaf.unchecked | leaf.unsafe_ends) & (1 << slot) == 0
@@ -305,7 +308,7 @@ impl SyntaxIndex {
 
     /// The leaf holding offset AT: its start, characters, and whether it
     /// is raw.
-    fn leaf_at(&self, at: usize) -> (usize, usize, bool) {
+    pub(super) fn leaf_at(&self, at: usize) -> (usize, usize, bool) {
         let Some(mut node) = self.root.as_ref() else { return (at, 0, false) };
         let mut start = 0;
         while !node.is_leaf() {
@@ -380,7 +383,7 @@ impl SyntaxIndex {
         true
     }
 
-    fn remember(stats: &mut Stats, node: &mut Node, entry: Entry) {
+    pub(super) fn remember(stats: &mut Stats, node: &mut Node, entry: Entry) {
         if let Some(kind) = node.remember(entry) {
             stats.evictions[kind] += 1;
         }
@@ -459,7 +462,7 @@ fn leaf_ref(mut node: &Node, mut at: usize) -> &Node {
 }
 
 /// The leaf holding offset AT under NODE.
-fn leaf_mut(mut node: &mut Node, mut at: usize) -> &mut Node {
+pub(super) fn leaf_mut(mut node: &mut Node, mut at: usize) -> &mut Node {
     while !node.is_leaf() {
         let last = node.children.len() - 1;
         let mut i = 0;

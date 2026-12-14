@@ -14,7 +14,7 @@ impl SyntaxIndex {
     /// it; with no count, the general one. A kept one first; a general one
     /// is made before an exact one, since it outlives an edit before NODE
     /// that changes the count. NODE starts at character offset START.
-    fn span<'a, T: Text>(counts: &mut Stats, scanner: &mut Scanner<'_, T>, (node, start, context): (&'a mut Node, usize, u8),
+    pub(super) fn span<'a, T: Text>(counts: &mut Stats, scanner: &mut Scanner<'_, T>, (node, start, context): (&'a mut Node, usize, u8),
                          key: Key, levels: Option<u32>) -> R<&'a Span> {
         let wanted = |span: &Span| levels.is_none_or(|open| matches!(span, Span::Exact(summary) if summary.fits(open as usize)));
         let kept = |node: &Node, slot: Slot| node.spans.iter()

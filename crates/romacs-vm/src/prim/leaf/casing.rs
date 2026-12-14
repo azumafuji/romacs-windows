@@ -1,7 +1,6 @@
 //! Unicode defaults with a thin, buffer-local Lisp case-table override.
 use super::{Fault, Kind, Leaf, Value, Vm, data};
 use crate::coordinates::{ByteOffset, CharOffset, text_count};
-use crate::text_access::TextRef;
 use icu_casemap::CaseMapper;
 
 const SIGMA: u32 = 0x3a3;
@@ -377,16 +376,10 @@ impl Leaf<'_> {
             if from > range.start { self.native_poll()?; }
             let part = from..range.end.min(from + CASE_CHUNK);
             let text = self.vm.text_at(index).map_err(Fault::Error)?;
-            match text {
-                TextRef::Multibyte(_) => {
-                    let start = text.byte_of_char(CharOffset(part.start)).map_err(Fault::Error)?;
-                    let end = text.byte_of_char(CharOffset(part.end)).map_err(Fault::Error)?;
-                    codes.extend(text.char_codes(start..end).map_err(Fault::Error)?);
-                }
-                TextRef::Unibyte(b) => {
-                    codes.extend(b.slice_bytes(part).map_err(Fault::Error)?.iter().map(|&b| u32::from(b)));
-                }
-            }
+            let start = text.byte_of_char(CharOffset(part.start)).map_err(Fault::Error)?;
+            let end = text.byte_of_char(CharOffset(part.end)).map_err(Fault::Error)?;
+            let chars = text.store_text().chars(start.0..end.0).map_err(|_| Fault::Error("index out of range".into()))?;
+            codes.extend(chars);
         }
         Ok((multibyte, codes))
     }
