@@ -161,6 +161,25 @@ fn python3_fallback_agent_speaks_identical_protocol() {
         other => panic!("unexpected response: {other:?}"),
     }
 
+    let link = root.join("link");
+    let other = root.join("other");
+    fs::hard_link(root.join("sample.bin"), &other).unwrap();
+    std::os::unix::fs::symlink("sample.bin", &link).unwrap();
+    let response = conn.call(Request::WriteFile {
+        path: link.to_string_lossy().into_owned(),
+        data: b"saved".to_vec(),
+        offset: None,
+        append: false,
+        atomic: true,
+        mode: None,
+    }).unwrap();
+    assert!(matches!(response, Response::WriteOk { written: 5, .. }));
+    assert!(link.is_symlink());
+    assert_eq!(fs::canonicalize(&link).unwrap(), fs::canonicalize(root.join("sample.bin")).unwrap());
+    assert_eq!(fs::read(&link).unwrap(), b"saved");
+    assert_eq!(std::os::unix::fs::MetadataExt::nlink(&fs::metadata(&link).unwrap()), 2);
+    assert_eq!(fs::read(other).unwrap(), b"saved");
+
     // Exec via python3 agent
     let exec = conn
         .call(Request::Exec {
