@@ -112,8 +112,9 @@ fn consumers(bytecode: &[u8], starts: &[usize]) -> Option<Vec<usize>> {
 /// and it is not everything.  The fastmap serves a pattern without one.
 ///
 /// Sound because it over-approximates: every zero-width test is taken as
-/// holding and both edges of every branch and counter are followed.  A
-/// case-folding pattern has none: its bytes are translated ones.
+/// holding and both edges of every branch and counter are followed.  When
+/// `pattern.translate` is set, only pure syntax-class leads (no `Exactn` or
+/// `Charset` consumers, which would read translated bytes) are computed.
 pub(crate) fn syntax_lead(pattern: &CompiledPattern) -> Option<SyntaxLead> {
     let translated = pattern.translate.is_some();
     let bytecode = &pattern.buffer[..];

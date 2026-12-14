@@ -139,7 +139,8 @@ pub(crate) fn scan_backward(
     }
     let long_span = args.start.saturating_sub(args.end) >= PREFILTER_MIN_BUILD_SPAN;
     let plain_syntax = !args.syntax.position_dependent()
-        || args.syntax.plain_syntax_until(args.end) >= args.start.min(args.text.len());
+        || args.syntax.plain_syntax_until(args.end)
+            >= args.start.saturating_add(1).min(args.text.len());
     if !args.use_fastmap && plain_syntax
         && let Some(lead) = syntax_lead_scan(args.pattern, false, long_span)
     {
@@ -190,7 +191,8 @@ fn scan_bol(
         return scan_bol_byte(args, b0, try_pos);
     }
     let plain_syntax = !args.syntax.position_dependent()
-        || args.syntax.plain_syntax_until(args.end) >= args.start.min(text.len());
+        || args.syntax.plain_syntax_until(args.end)
+            >= args.start.saturating_add(1).min(text.len());
     let lead = (!args.use_fastmap && plain_syntax)
         .then(|| syntax_lead_scan(args.pattern, false, long_span))
         .flatten();

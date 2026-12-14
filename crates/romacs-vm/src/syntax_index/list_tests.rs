@@ -278,3 +278,26 @@ fn randomized_backward_list_scans_match_the_plain_scanner() {
     }
     assert!(served > 100 && errors > 0, "backward served {served}/{calls}, errors {errors}");
 }
+
+#[test]
+fn short_backward_scan_in_large_raw_buffer_materializes_bounded_leaves() {
+    let mut body = vec![b' '; 200_000];
+    body.extend_from_slice(b"(abc)");
+    let reads = std::cell::Cell::new(0usize);
+    let table = |c| {
+        reads.set(reads.get() + 1);
+        dialect(c)
+    };
+    let text = Plain { text: body, table };
+    let mut index = SyntaxIndex::default();
+    let context = Context { table: 1, writes: 0, escaped_ends: false, properties: false };
+    let options = scan::Options::default();
+    let ppss = BTreeMap::new();
+    let end = text.pos(i64::MAX);
+    let mut scanner = Scanner { text: &text, begv: text.pos(1), zv: end, options, ppss: &ppss, defun_start: None, modiff: 0 };
+    let found = index.scan_lists(&mut scanner, text.text.len(), context, None, (end.char, -1, 0), false).map_err(|s| s.halt);
+    assert_eq!(found, Ok(Some(200_001)));
+    let leaves = index.leaves();
+    assert!(leaves <= 24, "short backward scan materialized {leaves} leaves on a 200KB raw buffer");
+    assert!(reads.get() <= 4 * LEAF, "short backward scan read {} chars on a 200KB raw buffer", reads.get());
+}

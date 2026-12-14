@@ -137,7 +137,8 @@ impl SyntaxIndex {
         if !(raw || self.pending(ctx, probe).is_some_and(|p| p.start < at)) {
             return false;
         }
-        let ready_from = leaf_start.min(at).saturating_sub(READY * self.leaf).max(begv_off);
+        let base = if raw { at } else { leaf_start };
+        let ready_from = base.saturating_sub(READY * self.leaf).max(begv_off);
         self.ready(scanner, ctx, (ready_from, at))
     }
 

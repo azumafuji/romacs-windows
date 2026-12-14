@@ -10,7 +10,8 @@ use crate::engine::matcher::route::{
 use crate::engine::search::{
     re_search, re_search_bounded, with_fastmap_disabled,
 };
-use crate::engine::syntax::DefaultSyntaxLookup;
+use crate::engine::syntax::{DefaultSyntaxLookup, SyntaxLookup};
+use crate::syntax_class::SyntaxClass;
 
 #[test]
 fn backward_bol_and_syntax_lead_skip_non_candidates() {
@@ -91,5 +92,45 @@ fn re_search_bounded_agrees_with_exhaustive_re_match() {
                 }
             }
         }
+    }
+}
+
+struct OverrideAt {
+    pos: usize,
+    class: SyntaxClass,
+}
+
+impl SyntaxLookup for OverrideAt {
+    fn char_syntax(&self, c: char) -> SyntaxClass {
+        DefaultSyntaxLookup.char_syntax(c)
+    }
+    fn char_syntax_at(&self, c: char, input_pos: usize) -> SyntaxClass {
+        if input_pos == self.pos { self.class } else { DefaultSyntaxLookup.char_syntax(c) }
+    }
+    fn char_has_category(&self, c: char, cat: u8) -> bool {
+        DefaultSyntaxLookup.char_has_category(c, cat)
+    }
+    fn position_dependent(&self) -> bool {
+        true
+    }
+    fn plain_syntax_until(&self, pos: usize) -> usize {
+        if pos <= self.pos { self.pos } else { usize::MAX }
+    }
+}
+
+#[test]
+fn backward_syntax_lead_honors_property_right_at_start() {
+    let mut text = String::new();
+    for _ in 0..80 {
+        text.push_str("    \n");
+    }
+    let start = text.len();
+    text.push_str(" tail\n");
+    let bytes = text.as_bytes();
+    let lookup = OverrideAt { pos: start, class: SyntaxClass::Word };
+    for src in ["\\sw", "^\\sw"] {
+        let pat = regex_compile(src, false, false).unwrap();
+        let found = re_search_bounded(&pat, bytes, start, -(start as isize), bytes.len(), &lookup, bytes.len());
+        assert_eq!(found.map(|(p, r)| (p, r.start[0], r.end[0])), Some((start, start as i64, (start + 1) as i64)), "{src}");
     }
 }

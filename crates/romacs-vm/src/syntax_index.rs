@@ -468,6 +468,7 @@ impl SyntaxIndex {
 
     pub(crate) fn forget(&mut self) {
         self.joining = None;
+        self.has_bwd_top_level = false;
         if let Some(root) = &mut self.root {
             forget(root);
         }
