@@ -3,8 +3,8 @@
 ;; Maintainer: Thanos Apollo <public@thanosapollo.org>
 
 ;;; Commentary:
-;; VM2 compiles every function when it is defined, so a function value is
-;; already compiled code, and its closures are opaque (VM2-CLOSEQ1):
+;; Romacs function values are already compiled and their closures
+;; are opaque (VM2-CLOSEQ1).  As a result,
 ;; bytecomp's `byte-compile--reify-function' cannot read one back into
 ;; source.  `byte-compile' of a function value, or of a symbol whose
 ;; definition is one, therefore returns that function; a `(lambda ...)'
@@ -24,10 +24,9 @@
 
 (defun romacs-bytecomp--eval-when-compile (&rest body)
   "Bytecomp's `eval-when-compile' handler for the front end below.
-GNU's compiles each of BODY's top-level forms to byte code and runs it
-(`byte-compile-eval'), which VM2 cannot (VM2-BYTECODE1); evaluate each
-form's expansion instead, in turn and in the dialect being compiled, and
-give the last value quoted, as GNU does."
+Evaluate each top-level expansion of BODY in the dialect being compiled
+and quote the last value.  This implements GNU's `byte-compile-eval'
+behavior without generating byte code (VM2-BYTECODE1)."
   (let ((result nil))
     (byte-compile-recurse-toplevel
      (macroexp-progn body)
@@ -55,7 +54,7 @@ bytecomp is loaded."
         t))
 
 (defun romacs-bytecomp--function-value (compile form)
-  "Return FORM's function when it is already VM2 code, else call COMPILE.
+  "Return FORM's function when already compiled, else call COMPILE.
 FORM is `byte-compile''s argument: a symbol, a function value, a
 `(lambda ...)' list or `(macro . FUNCTION)'."
   (let* ((fun (if (symbolp form) (symbol-function form) form))

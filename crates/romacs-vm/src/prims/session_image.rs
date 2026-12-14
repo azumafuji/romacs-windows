@@ -13,10 +13,10 @@
 //! image any part of which differs from its digest, before any of it is
 //! used.
 use super::*;
+use crate::prim::leaf::io_text;
 use crate::host;
 use std::io::Write;
-use std::path::{Path, PathBuf};
-use std::os::unix::ffi::OsStrExt;
+use std::path::Path;
 
 const MAGIC: &[u8] = b"ROMACS-SESSION 1\n";
 
@@ -31,15 +31,6 @@ fn file_fault(cx: &mut Leaf<'_>, operation: &str, file: Value, message: String) 
     let operation = cx.string(operation);
     let data = cx.cons(operation, tail);
     Fault::Signal(cx.intern("file-error"), data)
-}
-
-fn io_text(e: std::io::Error) -> String {
-    let message = e.to_string();
-    message.rsplit_once(" (os error ").map_or(message.clone(), |(s, _)| s.to_owned())
-}
-
-fn path_of(cx: &Leaf<'_>, file: Value) -> std::result::Result<PathBuf, Fault> {
-    Ok(PathBuf::from(std::ffi::OsStr::from_bytes(&cx.file_name_bytes(file)?)))
 }
 
 fn sha1(bytes: &[u8]) -> String {
@@ -85,7 +76,7 @@ fn publish(cx: &mut Leaf<'_>, path: &Path, head: &[u8], form: &[u8], buffers: &[
 // Return the file's size in bytes.
 defsubr! { name = "romacs--session-image-write", gnu = "romacs:session-image", effect = Global,
 fn session_image_write(cx, file: Value, form: Value, buffers: Value) {
-    let path = path_of(cx, file)?;
+    let path = cx.file_name_path(file)?;
     let form_view = cx.string_view(form)?;
     let mut list = Vec::new();
     let mut tail = buffers;
@@ -104,7 +95,7 @@ fn session_image_write(cx, file: Value, form: Value, buffers: Value) {
     let body: u64 = parts.iter().map(|(_, len, _, _)| *len as u64).sum();
     match publish(cx, &path, &head, form_view.bytes(), &list) {
         Ok(head) => Value::integer((head + body) as i64).map_err(Fault::Error),
-        Err(e) => Err(file_fault(cx, "Writing session image", file, io_text(e))),
+        Err(e) => Err(file_fault(cx, "Writing session image", file, io_text(&e))),
     }
 }}
 
@@ -157,8 +148,8 @@ fn internal(bytes: &[u8]) -> bool {
 // string and BLOBS a vector of the text strings, in the order written.
 defsubr! { name = "romacs--session-image-read", gnu = "romacs:session-image", effect = Reads,
 fn session_image_read(cx, file: Value) {
-    let path = path_of(cx, file)?;
-    let bytes = host::read_file(&path).map_err(|e| file_fault(cx, "Reading session image", file, io_text(e)))?;
+    let path = cx.file_name_path(file)?;
+    let bytes = host::read_file(&path).map_err(|e| file_fault(cx, "Reading session image", file, io_text(&e)))?;
     let mut parts = parts(&bytes).map_err(|reason| file_fault(cx, "Reading session image", file, reason))?.into_iter();
     drop(bytes);
     let form = parts.next().expect("parts has a form");

@@ -2,7 +2,7 @@
 //!
 //! GNU sets `w->window_end_pos = 0` when it assigns a window's buffer
 //! (`src/window.c:4360`), before the KEEP-MARGINS and same-buffer guard, so the
-//! reset is unconditional. VM2 cleared an `end_valid` flag but left the distance
+//! reset is unconditional. Romacs cleared an `end_valid` flag but left the distance
 //! itself, so after swapping to a short buffer `(window-end)` reported a
 //! position derived from the PREVIOUS buffer's length.
 //!

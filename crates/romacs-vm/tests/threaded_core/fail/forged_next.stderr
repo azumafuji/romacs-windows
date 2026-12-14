@@ -5,14 +5,14 @@ error[E0423]: cannot initialize a tuple struct which contains private fields
    |                  ^^^^
    |
 note: constructor is not visible here due to private fields
-  --> tests/threaded_core/fail/../../../src/threaded_audited.rs
+  --> tests/threaded_core/fail/../../../src/threaded/audited.rs
    |
    | pub(super) struct Next<'f>(*const Inst, Brand<'f>);
    |                            ^^^^^^^^^^^  ^^^^^^^^^ private field
    |                            |
    |                            private field
 help: consider making the fields publicly accessible
-  --> tests/threaded_core/fail/../../../src/threaded_audited.rs
+  --> tests/threaded_core/fail/../../../src/threaded/audited.rs
    |
    | pub(super) struct Next<'f>(pub *const Inst, pub Brand<'f>);
    |                            +++              +++

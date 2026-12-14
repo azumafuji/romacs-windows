@@ -322,12 +322,12 @@ mod tests {
         let value = vm.intern("v");
         let shown = |vm: &mut Vm, v: Value| vm.display(v).unwrap();
         let (tag, quit, error) = (vm.intern("done"), vm.known_symbol(Known::Quit), vm.known_symbol(Known::Error));
-        let thrown = vm.exit_outcome(&Escape::Throw(tag, value));
+        let thrown = Escape::Throw(tag, value).outcome(&mut crate::prim::Leaf::new(&mut vm));
         assert_eq!(shown(&mut vm, thrown), "(throw done v)");
-        let quitted = vm.exit_outcome(&Escape::Signal(quit, Value::NIL));
+        let quitted = Escape::Signal(quit, Value::NIL).outcome(&mut crate::prim::Leaf::new(&mut vm));
         assert_eq!(shown(&mut vm, quitted), "(quit)");
         let data = vm.list_value(&[value]);
-        let failed = vm.exit_outcome(&Escape::Signal(error, data));
+        let failed = Escape::Signal(error, data).outcome(&mut crate::prim::Leaf::new(&mut vm));
         assert_eq!(shown(&mut vm, failed), "(error (error v))");
     }
 }

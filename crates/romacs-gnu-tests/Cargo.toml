@@ -3,7 +3,7 @@ name = "romacs-gnu-tests"
 version.workspace = true
 edition = "2024"
 license = "GPL-3.0-or-later"
-description = "Per-deftest runner for GNU Emacs's own test suite (test/gnu/test) on VM2"
+description = "Per-deftest runner for GNU Emacs's own test suite (test/gnu/test) on Romacs"
 
 # Harness only. The VM is used through its public API; nothing here changes
 # Lisp-visible behaviour.

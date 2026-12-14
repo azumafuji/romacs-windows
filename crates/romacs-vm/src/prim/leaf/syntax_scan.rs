@@ -8,6 +8,8 @@ use crate::syntax_index::{Context, Decline, Suspension, SyntaxIndex};
 use crate::syntax_scan::{self as scan, Halt, ParseState, Pos, Scanner};
 use std::collections::BTreeMap;
 
+mod memory;
+
 enum Body<'a> {
     /// The text and, when the scan honours them, a reader of its
     /// `syntax-table` properties.
@@ -373,6 +375,45 @@ enum Kept { Parse(Box<scan::Suspended>), Scan(Box<scan::Scan>) }
 
 type ParseArgs = (i64, i64, i64, bool, i32, ParseState);
 
+/// A scan's checked arguments and options, unchanged across quit polls.
+struct ScanArgs<'a> {
+    op: Op,
+    args: &'a [Value],
+    parse: Option<ParseArgs>,
+    flags: i64,
+    options: scan::Options,
+}
+
+impl ScanArgs<'_> {
+    /// Run while the text is borrowed. The caller releases it before polling.
+    fn step(&self, scanner: &mut Scanner<'_, View<'_>>, point: Pos, listing: &mut Listing, kept: Option<Kept>)
+        -> std::result::Result<Result_, (Halt, Option<Kept>)> {
+        let view = scanner.text;
+        let (op, args) = (self.op, self.args);
+        let scan_stopped = |stopped: scan::Stopped<Box<scan::Scan>>| (stopped.halt, stopped.suspended.map(Kept::Scan));
+        let parse_stopped = |stopped: scan::Stopped| (stopped.halt, stopped.suspended.map(Kept::Parse));
+        match (op, kept) {
+            (Op::ForwardComment, Some(Kept::Scan(scan))) => scanner.comments(*scan).map(|(at, found)| Result_::Comment(at, found)).map_err(scan_stopped),
+            (Op::ForwardComment, _) => {
+                let count = args[0].integer_value().expect("checked");
+                scanner.forward_comment(point, count).map(|(at, found)| Result_::Comment(at, found)).map_err(scan_stopped)
+            }
+            (Op::ScanLists | Op::ScanSexps, kept) => ListCall::of(op, args, kept).run(view, scanner, listing)
+                .map(Result_::Lists).map_err(scan_stopped),
+            (Op::ParsePartialSexp, kept) => {
+                let (from, to, target, stopbefore, commentstop, mut state) = self.parse.clone().expect("checked");
+                if let Some(Kept::Parse(suspended)) = kept {
+                    scanner.resume(*suspended, to, target, stopbefore, commentstop).map(Result_::Parse).map_err(parse_stopped)
+                } else {
+                    scanner.parse(&mut state, scan::Text::pos(view, from), to, target, stopbefore, commentstop)
+                        .map(|()| Result_::Parse(state)).map_err(parse_stopped)
+                }
+            }
+            (Op::BackwardPrefixChars, _) => scanner.backward_prefix_chars(point).map(Result_::Prefix).map_err(|halt| (halt, None)),
+        }
+    }
+}
+
 /// A scan the text's summaries serve (`crate::syntax_index`), and whether
 /// the plain scanner checks it.
 struct Served {
@@ -486,127 +527,7 @@ fn syntax_count(n: u64) -> Value {
     Value::integer(n as i64).expect("count")
 }
 
-
-/// A scan's memory: the first run's BEGV, ZV and point, coerced FROM and
-/// TO, its variables as flags, a forward list scan's steps left before it
-/// hands over to the summaries (-1 once it has, `Listing`), its initial
-/// parse state (`state_memory`), then where it stopped (`suspended_memory`
-/// for a parse, `scan_memory` for another scan); nothing when it stopped
-/// before reading. After the handover slot, the id of the leaf read the
-/// stop carries for the rerun (`MEMORY_SUSPENSION`).
-const MEMORY_STATE: usize = 8;
-/// Where a scan's memory keeps the id of the leaf read it carries.
-const MEMORY_SUSPENSION: usize = 7;
-/// Where a scan's memory keeps its steps left before handing over.
-const MEMORY_HANDOVER: usize = 6;
-
-/// The index of ITEM in ALL, as a fixnum.
-fn label_code<T: PartialEq>(all: &[T], item: &T) -> Value {
-    let index = all.iter().position(|label| label == item).expect("a listed label");
-    Value::integer(i64::try_from(index).expect("label index")).expect("fixnum")
-}
-
-/// A stopped parse as fixnums: its label, its locals (positions as
-/// characters), its levels, its comment scan if it stopped in one, then its
-/// parse state (`state_memory`).
-fn suspended_memory(suspended: &scan::Suspended) -> Vec<Value> {
-    let fixnum = |n: i64| Value::integer(n).expect("fixnum");
-    let count = |n: usize| fixnum(i64::try_from(n).expect("count"));
-    let l = &suspended.locals;
-    let mut values = vec![label_code(&scan::At::ALL, &suspended.at)];
-    values.extend([l.from.char, l.prev_from.char, i64::from(l.prev_from_syntax), i64::from(l.prev_prev_from_syntax),
-        l.depth, l.mindepth, l.maxdepth, i64::from(l.in_symbol), l.symbol_prev, i64::from(l.spent)].map(fixnum));
-    values.push(count(l.levels.len()));
-    values.extend(l.levels.iter().flat_map(|level| [fixnum(level.last), fixnum(level.prev)]));
-    values.extend(forw_memory(suspended.forw.as_ref()));
-    values.extend(state_memory(&suspended.state));
-    values
-}
-
-/// A stopped comment scan as six fixnums, nil for none.
-fn forw_memory(forw: Option<&scan::Forw>) -> Vec<Value> {
-    let fixnum = |n: i64| Value::integer(n).expect("fixnum");
-    let Some(f) = forw else { return vec![Value::NIL] };
-    let mut values = vec![label_code(&scan::ForwAt::ALL, &f.at)];
-    values.extend([f.from.char, f.nesting, i64::from(f.syntax), i64::from(f.code), i64::from(f.prev_syntax)].map(fixnum));
-    values
-}
-
-/// `forw_memory` read back.
-fn memory_forw(values: &[Value], pos: impl Fn(i64) -> Pos) -> Option<scan::Forw> {
-    if values[0] == Value::NIL { return None; }
-    let int = |i: usize| values[i].integer_value().expect("saved comment scan");
-    let syntax = |i: usize| i32::try_from(int(i)).expect("saved syntax");
-    let at = scan::ForwAt::ALL[usize::try_from(int(0)).expect("saved label")];
-    Some(scan::Forw { at, from: pos(int(1)), nesting: int(2), syntax: syntax(3), code: syntax(4), prev_syntax: syntax(5) })
-}
-
-/// A stopped `scan-lists`, `scan-sexps` or `forward-comment` as fixnums:
-/// its label, its locals (positions as characters), then its comment scan.
-fn scan_memory(s: &scan::Scan) -> Vec<Value> {
-    let mut values = vec![label_code(&scan::ScanAt::ALL, &s.at)];
-    values.extend([s.from.char, s.count, s.depth, s.min_depth, i64::from(s.mathexit), s.last_good, i64::from(s.c),
-        i64::from(s.syntax), i64::from(s.code), i64::from(s.comstyle), i64::from(s.comnested), s.mark.char]
-        .map(|n| Value::integer(n).expect("fixnum")));
-    values.extend(forw_memory(s.forw.as_ref()));
-    values
-}
-
-/// `scan_memory` read back, POS giving a character's position.
-fn memory_scan(values: &[Value], pos: impl Fn(i64) -> Pos) -> scan::Scan {
-    let int = |i: usize| values[i].integer_value().expect("saved scan");
-    let syntax = |i: usize| i32::try_from(int(i)).expect("saved syntax");
-    scan::Scan {
-        at: scan::ScanAt::ALL[usize::try_from(int(0)).expect("saved label")],
-        from: pos(int(1)), count: int(2), depth: int(3), min_depth: int(4), mathexit: int(5) != 0, last_good: int(6),
-        c: u32::try_from(int(7)).expect("saved character"), syntax: syntax(8), code: syntax(9), comstyle: syntax(10),
-        comnested: int(11) != 0, mark: pos(int(12)), forw: memory_forw(&values[13..], pos), low: 0, assigned: None,
-    }
-}
-
-/// `suspended_memory` read back, POS giving a character's position.
-fn memory_suspended(values: &[Value], pos: impl Fn(i64) -> Pos) -> scan::Suspended {
-    let int = |i: usize| values[i].integer_value().expect("saved parse");
-    let syntax = |i: usize| i32::try_from(int(i)).expect("saved syntax");
-    let label = |i: usize| usize::try_from(int(i)).expect("saved label");
-    let levels = usize::try_from(int(11)).expect("saved levels");
-    let locals = scan::Locals {
-        from: pos(int(1)), prev_from: pos(int(2)), prev_from_syntax: syntax(3), prev_prev_from_syntax: syntax(4),
-        depth: int(5), mindepth: int(6), maxdepth: int(7), in_symbol: int(8) != 0, symbol_prev: int(9), spent: int(10) != 0,
-        levels: (0..levels).map(|k| scan::Level { last: int(12 + 2 * k), prev: int(13 + 2 * k) }).collect(),
-    };
-    let at = 12 + 2 * levels;
-    let forw = memory_forw(&values[at..], &pos);
-    let state = at + if forw.is_some() { 6 } else { 1 };
-    scan::Suspended { at: scan::At::ALL[label(0)], locals, state: memory_state(&values[state..]), forw }
-}
-
-/// A parse state as eleven fixnums, its open-paren count, then the list.
-fn state_memory(state: &ParseState) -> Vec<Value> {
-    let fixnum = |n: i64| Value::integer(n).expect("fixnum");
-    let mut values: Vec<Value> = [state.depth, i64::from(state.instring), state.incomment, i64::from(state.comstyle),
-        i64::from(state.quoted), state.mindepth, state.thislevelstart, state.prevlevelstart, state.location,
-        state.comstr_start, i64::from(state.prev_syntax), state.levelstarts.len() as i64].into_iter().map(fixnum).collect();
-    values.extend(state.levelstarts.iter().map(|start| start.map_or(Value::NIL, fixnum)));
-    values
-}
-fn memory_state(values: &[Value]) -> ParseState {
-    let int = |i: usize| values[i].integer_value().expect("saved parse state");
-    let count = int(11) as usize;
-    ParseState {
-        depth: int(0), instring: int(1) as i32, incomment: int(2), comstyle: int(3) as i32, quoted: int(4) != 0,
-        mindepth: int(5), thislevelstart: int(6), prevlevelstart: int(7), location: int(8), comstr_start: int(9),
-        prev_syntax: int(10) as i32,
-        levelstarts: values[12..12 + count].iter().map(|v| v.integer_value()).collect(),
-        ..ParseState::default()
-    }
-}
-
 impl Leaf<'_> {
-    fn syntax_var(&mut self, name: &str) -> std::result::Result<Value, Fault> {
-        let symbol = self.intern(name);
-        Ok(self.variable_value(symbol)?.unwrap_or(Value::NIL))
-    }
     /// `forward-comment-function', which replaces `forward-comment' when set.
     pub(crate) fn forward_comment_function(&mut self) -> std::result::Result<Value, Fault> {
         let function = self.vm.forward_comment_function().map_err(Fault::Error)?;
@@ -783,7 +704,7 @@ impl Leaf<'_> {
         if self.syntax_chars_modiff()? != chars_modiff {
             return Err(Fault::Error("internal--syntax-propertize modified the buffer!".into()));
         }
-        let done = self.syntax_var("syntax-propertize--done")?.integer_value().unwrap_or(-1);
+        let done = self.variable_or_nil("syntax-propertize--done")?.integer_value().unwrap_or(-1);
         if done <= charpos && done < arg {
             return Err(Fault::Error("internal--syntax-propertize did not move syntax-propertize--done".into()));
         }
@@ -797,43 +718,8 @@ impl Leaf<'_> {
         // A rerun takes the inputs GNU's scan read once from the first run:
         // its start, coerced positions, initial parse state and variables.
         let memory = if memory == Value::NIL { None } else { Some(self.vector_values(memory)?) };
-        let int = |v: Value| v.integer_value().expect("saved scan input");
-        // Argument checks, in GNU's order.
-        let mut parse = None;
-        match op {
-            Op::ParsePartialSexp if memory.is_some() => {
-                let memory = memory.as_ref().expect("rerun");
-                let target = if args[2] == Value::NIL { i64::MIN } else { int(args[2]) };
-                let syntax_table = self.vm.syntax_table_symbol();
-                let commentstop = if args[5] == Value::NIL { 0 } else if args[5] == syntax_table { -1 } else { 1 };
-                let state = memory_state(&memory[MEMORY_STATE..]);
-                parse = Some((int(memory[3]), int(memory[4]), target, args[3] != Value::NIL, commentstop, state));
-            }
-            Op::ForwardComment => { self.fixnum(args[0])?; }
-            Op::ScanLists => { for &arg in &args[..3] { self.fixnum(arg)?; } }
-            Op::ScanSexps => { for &arg in &args[..2] { self.fixnum(arg)?; } }
-            Op::ParsePartialSexp => {
-                let target = if args[2] == Value::NIL { i64::MIN } else { self.fixnum(args[2])? };
-                let (to, from) = (self.fix_position(args[1])?, self.fix_position(args[0])?);
-                if to < from { return Err(Fault::Error("End position is smaller than start position".into())); }
-                let index = self.vm.buffer_index().map_err(Fault::Error)?;
-                let (begv, zv, _) = self.syntax_bounds(index)?;
-                if !(begv.char <= from && to <= zv.char) {
-                    let buffer = self.vm.buffer_cell();
-                    let data = self.cons(args[1], Value::NIL);
-                    let data = self.cons(args[0], data);
-                    let data = self.cons(buffer, data);
-                    return Err(Fault::Signal(self.intern("args-out-of-range"), data));
-                }
-                let state = self.internalize_parse_state(args[4])?;
-                let syntax_table = self.vm.syntax_table_symbol();
-                let commentstop = if args[5] == Value::NIL { 0 } else if args[5] == syntax_table { -1 } else { 1 };
-                parse = Some((from, to, target, args[3] != Value::NIL, commentstop, state));
-            }
-            Op::BackwardPrefixChars => {}
-        }
-        let (flags, options) = self.syntax_options(memory.as_ref().map(|memory| int(memory[5])))?;
-        let properties = options.propertize_done.is_some();
+        let saved = memory.as_deref();
+        let call = self.scan_arguments(op, args, saved)?;
         let mut answered = BTreeMap::new();
         let mut tail = answers;
         while let Some((answer, rest)) = self.pair(tail) {
@@ -847,71 +733,84 @@ impl Leaf<'_> {
         // The scan reads the table through its flat view, kept between calls.
         self.vm.flatten_table(table);
         if memory.is_none()
-            && let Some(value) = self.initial_summary(parse.as_ref(), (index, table), options)?
+            && let Some(value) = self.initial_summary(call.parse.as_ref(), (index, table), call.options)?
         {
             return Ok(Outcome::Done(value));
         }
-        let mut listing = self.listing(op, args, (index, table), options, memory.as_ref().map(|memory| int(memory[MEMORY_HANDOVER])))?;
-        listing.suspension = self.suspension(memory.as_ref().map(|memory| int(memory[MEMORY_SUSPENSION])));
-        let (begv, zv, point) = self.syntax_bounds(index)?;
-        let epoch = self.vm.defun_start_epoch;
+        let mut listing = self.listing(op, args, (index, table), call.options, saved.map(memory::handover))?;
+        listing.suspension = self.vm.scan_ids.suspension(saved.map(memory::suspension), Value::MAX_FIXNUM as u64);
+        self.run_syntax_scan(&call, (index, table), ppss, saved, listing)
+    }
+
+    fn comment_stop(&self, stop: Value) -> i32 {
+        let syntax_table = self.vm.syntax_table_symbol();
+        if stop == Value::NIL { 0 } else if stop == syntax_table { -1 } else { 1 }
+    }
+
+    fn scan_arguments<'a>(&mut self, op: Op, args: &'a [Value], memory: Option<&[Value]>)
+        -> std::result::Result<ScanArgs<'a>, Fault> {
+        // Argument checks, in GNU's order.
+        let mut parse = None;
+        match (op, memory) {
+            (Op::ParsePartialSexp, Some(memory)) => {
+                let target = if args[2] == Value::NIL { i64::MIN } else { memory::int(args[2]) };
+                let commentstop = self.comment_stop(args[5]);
+                let (from, to, state) = memory::initial_parse(memory);
+                parse = Some((from, to, target, args[3] != Value::NIL, commentstop, state));
+            }
+            (Op::ForwardComment, _) => { self.fixnum(args[0])?; }
+            (Op::ScanLists, _) => { for &arg in &args[..3] { self.fixnum(arg)?; } }
+            (Op::ScanSexps, _) => { for &arg in &args[..2] { self.fixnum(arg)?; } }
+            (Op::ParsePartialSexp, None) => {
+                let target = if args[2] == Value::NIL { i64::MIN } else { self.fixnum(args[2])? };
+                let (to, from) = (self.fix_position(args[1])?, self.fix_position(args[0])?);
+                if to < from { return Err(Fault::Error("End position is smaller than start position".into())); }
+                let index = self.vm.buffer_index().map_err(Fault::Error)?;
+                let (begv, zv, _) = self.syntax_bounds(index)?;
+                if !(begv.char <= from && to <= zv.char) {
+                    let buffer = self.vm.buffer_cell();
+                    let data = self.cons(args[1], Value::NIL);
+                    let data = self.cons(args[0], data);
+                    let data = self.cons(buffer, data);
+                    return Err(Fault::Signal(self.intern("args-out-of-range"), data));
+                }
+                let state = self.internalize_parse_state(args[4])?;
+                let commentstop = self.comment_stop(args[5]);
+                parse = Some((from, to, target, args[3] != Value::NIL, commentstop, state));
+            }
+            (Op::BackwardPrefixChars, _) => {}
+        }
+        let (flags, options) = self.syntax_options(memory.map(memory::flags))?;
+        Ok(ScanArgs { op, args, parse, flags, options })
+    }
+
+    fn run_syntax_scan(&mut self, call: &ScanArgs<'_>, (index, table): (usize, Value), ppss: &BTreeMap<i64, i64>,
+                       memory: Option<&[Value]>, mut listing: Listing) -> std::result::Result<Outcome, Fault> {
+        let options = call.options;
+        let properties = options.propertize_done.is_some();
+        let bounds = self.syntax_bounds(index)?;
         let (cached, modiff) = {
             let state = self.state_at(index);
-            (state.defun_start.filter(|&(owner, _)| owner == epoch).map(|(_, cache)| cache), state.modification.modiff)
+            (self.vm.scan_ids.defun_start(state.defun_start), state.modification.modiff)
         };
         // A rerun scans in the first run's bounds, whatever the call did
         // to point or the restriction, and goes on where it stopped.
-        let mut kept = None;
-        let (begv, zv, point) = match &memory {
-            None => (begv, zv, point),
+        let ((begv, zv, point), mut kept) = match memory {
+            None => (bounds, None),
             Some(memory) => {
-                // A view only to read positions: a first run, most calls,
-                // does without one.
                 let view = View::new(self.vm, index, table, properties, false);
-                let pos = |c: i64| scan::Text::pos(&view, c);
-                {
-                    let tail = MEMORY_STATE + 12 + usize::try_from(int(memory[MEMORY_STATE + 11])).expect("saved levels");
-                    if tail < memory.len() {
-                        kept = Some(if matches!(op, Op::ParsePartialSexp) {
-                            Kept::Parse(Box::new(memory_suspended(&memory[tail..], pos)))
-                        } else {
-                            Kept::Scan(Box::new(memory_scan(&memory[tail..], pos)))
-                        });
-                    }
-                    (pos(int(memory[0])), pos(int(memory[1])), pos(int(memory[2])))
-                }
+                memory::restore(call.op, memory, |c| scan::Text::pos(&view, c))
             }
         };
         // A scan stopped for a quit poll (`Halt::Poll`) has changed nothing:
         // the poll quits, or the scan goes on where it stopped (backward,
         // from its start).
         let mut defun_start = cached;
-        let result: std::result::Result<Result_, (Halt, Option<Kept>)> = loop {
+        let result = loop {
             let result = {
                 let view = View::new(self.vm, index, table, properties, true);
-                let pos = |c: i64| scan::Text::pos(&view, c);
                 let mut scanner = Scanner { text: &view, begv, zv, options, ppss, defun_start, modiff };
-                let scan_stopped = |stopped: scan::Stopped<Box<scan::Scan>>| (stopped.halt, stopped.suspended.map(Kept::Scan));
-                let parse_stopped = |stopped: scan::Stopped| (stopped.halt, stopped.suspended.map(Kept::Parse));
-                let result = match (op, kept.take()) {
-                    (Op::ForwardComment, Some(Kept::Scan(scan))) => scanner.comments(*scan).map(|(at, found)| Result_::Comment(at, found)).map_err(scan_stopped),
-                    (Op::ForwardComment, _) => {
-                        let count = args[0].integer_value().expect("checked");
-                        scanner.forward_comment(point, count).map(|(at, found)| Result_::Comment(at, found)).map_err(scan_stopped)
-                    }
-                    (Op::ScanLists | Op::ScanSexps, kept) => ListCall::of(op, args, kept).run(&view, &mut scanner, &mut listing)
-                        .map(Result_::Lists).map_err(scan_stopped),
-                    (Op::ParsePartialSexp, kept) => {
-                        let (from, to, target, stopbefore, commentstop, mut state) = parse.clone().expect("checked");
-                        if let Some(Kept::Parse(suspended)) = kept {
-                            scanner.resume(*suspended, to, target, stopbefore, commentstop).map(Result_::Parse).map_err(parse_stopped)
-                        } else {
-                            scanner.parse(&mut state, pos(from), to, target, stopbefore, commentstop)
-                                .map(|()| Result_::Parse(state)).map_err(parse_stopped)
-                        }
-                    }
-                    (Op::BackwardPrefixChars, _) => scanner.backward_prefix_chars(point).map(Result_::Prefix).map_err(|halt| (halt, None)),
-                };
+                let result = call.step(&mut scanner, point, &mut listing, kept.take());
                 defun_start = scanner.defun_start;
                 result
             };
@@ -920,37 +819,23 @@ impl Leaf<'_> {
                 result => break result,
             }
             self.vm.native_poll()?;
-            self.take_over(&mut listing, op, args, (index, table), options)?;
+            self.take_over(&mut listing, call.op, call.args, (index, table), options)?;
         };
         self.settle_listing(&mut listing)?;
         let written = defun_start.filter(|&cache| Some(cache) != cached);
-        let memory = |leaf: &mut Self, kept: Option<Kept>| {
-            let fixnum = |n: i64| Value::integer(n).expect("fixnum");
-            let (from, to, state) = match &parse {
-                Some((from, to, _, _, _, state)) => (fixnum(*from), fixnum(*to), state.clone()),
-                None => (Value::NIL, Value::NIL, ParseState::default()),
-            };
-            let mut values: Vec<Value> = vec![fixnum(begv.char), fixnum(zv.char), fixnum(point.char), from, to, fixnum(flags),
-                                              fixnum(listing.memory()), fixnum(listing.suspension_memory())];
-            values.extend(state_memory(&state));
-            match kept {
-                Some(Kept::Parse(suspended)) => values.extend(suspended_memory(&suspended)),
-                Some(Kept::Scan(scan)) => values.extend(scan_memory(&scan)),
-                None => {}
-            }
-            leaf.vector(&values)
+        let save = |leaf: &mut Self, kept| {
+            leaf.vector(&memory::save(call, (begv, zv, point), &listing, kept))
         };
         let result = match result {
             Ok(result) => result,
             Err((Halt::ScanError(message, a, b), _)) => return Err(self.scan_error(message, a, b)),
-            Err((Halt::Propertize(arg, charpos), kept)) => return Ok(Outcome::Propertize(arg, charpos, memory(self, kept))),
-            Err((Halt::Ppss(pos), kept)) => return Ok(Outcome::Ppss(pos, memory(self, kept))),
+            Err((Halt::Propertize(arg, charpos), kept)) => return Ok(Outcome::Propertize(arg, charpos, save(self, kept))),
+            Err((Halt::Ppss(pos), kept)) => return Ok(Outcome::Ppss(pos, save(self, kept))),
             Err((Halt::Poll, _)) => unreachable!("polled above"),
         };
         if let Some(cache) = written {
-            self.vm.defun_start_epoch += 1;
-            let epoch = self.vm.defun_start_epoch;
-            self.buffer_state_mut(index).defun_start = Some((epoch, cache));
+            let stamped = self.vm.scan_ids.stamp_defun(cache);
+            self.buffer_state_mut(index).defun_start = Some(stamped);
         }
         self.finish_syntax_scan(index, result)
     }
@@ -960,9 +845,7 @@ impl Leaf<'_> {
     /// where the run then fails, so no later stop is given that id; and a
     /// check's mismatch is the error.
     fn settle_listing(&mut self, listing: &mut Listing) -> std::result::Result<(), Fault> {
-        if let Some(id) = listing.suspension.fresh.filter(|_| listing.suspension.stored) {
-            self.vm.suspension_ids = id;
-        }
+        self.vm.scan_ids.settle(listing.suspension);
         match listing.mismatch.take() {
             Some(mismatch) => Err(Fault::Error(mismatch)),
             None => Ok(()),
@@ -1074,17 +957,6 @@ impl Leaf<'_> {
         let (begv, zv, _) = self.syntax_bounds(index)?;
         let span = if count > 0 { zv.char - from.clamp(begv.char, zv.char) } else { from.clamp(begv.char, zv.char) - begv.char };
         Ok(count.unsigned_abs() > span.max(0) as u64 && SyntaxIndex::pays(span))
-    }
-
-    /// A run's part in carrying a leaf read across a stop for Lisp: the id
-    /// SAVED in its memory, if any (-1 for none), and the next id of the
-    /// VM's counter while it stays a fixnum.
-    fn suspension(&self, saved: Option<i64>) -> Suspension {
-        Suspension {
-            resumed: saved.and_then(|id| u64::try_from(id).ok()),
-            fresh: self.vm.suspension_ids.checked_add(1).filter(|&id| i64::try_from(id).is_ok_and(|id| Value::integer(id).is_ok())),
-            stored: false,
-        }
     }
 
     /// After a run's poll: a first run that handed over is served from

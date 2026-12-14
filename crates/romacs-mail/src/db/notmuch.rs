@@ -1,6 +1,7 @@
 //! One-time `notmuch dump` tag importer (drops `jev-*` and `new`).
 
 use crate::db::threads::rebuild_thread_rollups;
+use crate::mime::percent_decode;
 use crate::model::{MailError, excluded_mask_for_tags};
 use rusqlite::{Connection, params};
 use rustc_hash::FxHashMap;
@@ -99,53 +100,20 @@ pub fn parse_notmuch_dump_line(line: &str) -> Option<(String, Vec<String>)> {
         None => trimmed.split_once(" -- ")?,
     };
     let raw_id = query_part.trim().strip_prefix("id:")?;
-    let msg_id = decode_notmuch_token(raw_id);
+    let msg_id = percent_decode(raw_id);
     if msg_id.is_empty() {
         return None;
     }
     let mut tags = Vec::new();
     for tok in tags_part.split_whitespace() {
         if let Some(raw_tag) = tok.strip_prefix('+') {
-            let tag = decode_notmuch_token(raw_tag);
+            let tag = percent_decode(raw_tag);
             if !tag.is_empty() && tag != "new" && !tag.starts_with("jev-") {
                 tags.push(tag);
             }
         }
     }
     Some((msg_id, tags))
-}
-
-fn decode_notmuch_token(tok: &str) -> String {
-    let bytes = percent_decode(tok);
-    String::from_utf8_lossy(&bytes).into_owned()
-}
-
-fn percent_decode(input: &str) -> Vec<u8> {
-    let bytes = input.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%'
-            && i + 2 < bytes.len()
-            && let (Some(hi), Some(lo)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2]))
-        {
-            out.push((hi << 4) | lo);
-            i += 3;
-            continue;
-        }
-        out.push(bytes[i]);
-        i += 1;
-    }
-    out
-}
-
-fn hex_val(b: u8) -> Option<u8> {
-    match b {
-        b'0'..=b'9' => Some(b - b'0'),
-        b'a'..=b'f' => Some(b - b'a' + 10),
-        b'A'..=b'F' => Some(b - b'A' + 10),
-        _ => None,
-    }
 }
 
 fn load_message_id_map(conn: &Connection) -> Result<FxHashMap<String, i64>, MailError> {

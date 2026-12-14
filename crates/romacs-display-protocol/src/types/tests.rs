@@ -1,678 +1,425 @@
 use super::*;
 
+const EPS: f32 = 1e-6;
+
+fn assert_close(got: f32, want: f32, tol: f32, label: &str) {
+    let diff = (got - want).abs();
+    assert!(
+        diff <= tol,
+        "{label}: got {got}, want {want} (diff {diff}, tol {tol})"
+    );
+}
+
+fn assert_color_close(got: Color, want: [f32; 4], tol: f32, label: &str) {
+    assert_close(got.r, want[0], tol, &format!("{label}.r"));
+    assert_close(got.g, want[1], tol, &format!("{label}.g"));
+    assert_close(got.b, want[2], tol, &format!("{label}.b"));
+    assert_close(got.a, want[3], tol, &format!("{label}.a"));
+}
+
+/// Independent f64 sRGB-to-linear transfer for boundary probes.
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "converting f64 reference value to f32 test input"
+)]
+fn srgb_to_linear_f64_as_f32(srgb: f64) -> f32 {
+    let linear = if srgb <= 0.04045 {
+        srgb / 12.92
+    } else {
+        ((srgb + 0.055) / 1.055).powf(2.4)
+    };
+    linear as f32
+}
+
+/// Independent f64 linear-to-sRGB transfer scaled to `[0.0, 255.0]`.
+fn linear_to_srgb_scaled_f64(linear: f64) -> f64 {
+    let srgb = if linear <= 0.003_130_8 {
+        linear * 12.92
+    } else {
+        1.055 * linear.powf(1.0 / 2.4) - 0.055
+    };
+    srgb.clamp(0.0, 1.0) * 255.0
+}
+
 #[test]
 fn display_ids_preserve_raw_values_without_sharing_types() {
-    let frame_id = DisplayFrameId::new(0x1000_0001);
-    let window_id = DisplayWindowId::new(42);
-    let image_id = ImageId::new(7);
+    let frame = DisplayFrameId::new(0x1000_0001);
+    let window = DisplayWindowId::new(-42);
+    let image = ImageId::new(7);
+    let surface = SurfaceId::new(19);
+    let face = FaceId::new(23);
 
-    assert_eq!(frame_id.get(), 0x1000_0001);
-    assert_eq!(window_id.get(), 42);
-    assert_eq!(image_id.get(), 7);
+    assert_eq!(frame.get(), 0x1000_0001);
+    assert_eq!(window.get(), -42);
+    assert_eq!(image.get(), 7);
+    assert_eq!(surface.get(), 19);
+    assert_eq!(face.get(), 23);
+    assert_eq!(format!("{frame},{window},{image},{surface},{face}"), "268435457,-42,7,19,23");
+    assert_eq!(
+        (
+            DisplayFrameId::default().get(),
+            DisplayWindowId::default().get(),
+            ImageId::default().get(),
+            SurfaceId::default().get(),
+            FaceId::default().get(),
+        ),
+        (0, 0, 0, 0, 0),
+    );
 }
 
 #[test]
 fn image_load_token_cannot_confuse_identity_with_attempt() {
+    assert!(ImageLoadAttempt::new(0).is_none());
+
     let image = ImageId::new(7);
     let attempt = ImageLoadAttempt::new(3).expect("nonzero attempt");
-    let load = ImageLoadToken::new(image, attempt);
+    let token = ImageLoadToken::new(image, attempt);
 
-    assert_eq!(load.image(), image);
-    assert_eq!(load.attempt(), attempt);
+    assert_eq!(token.image(), image);
+    assert_eq!(token.attempt(), attempt);
     assert_eq!(attempt.get(), 3);
-    assert!(ImageLoadAttempt::new(0).is_none());
+    assert_eq!(attempt.to_string(), "3");
+    assert_eq!(token.to_string(), "7@3");
 }
 
 #[test]
-fn test_color_from_pixel() {
-    // from_pixel converts sRGB to linear
-    let color = Color::from_pixel(0x00FF8040);
-    // sRGB 1.0 → linear 1.0
-    assert!((color.r - 1.0).abs() < 0.01);
-    // sRGB 0.502 → linear ~0.214
-    assert!((color.g - 0.214).abs() < 0.02);
-    // sRGB 0.251 → linear ~0.051
-    assert!((color.b - 0.051).abs() < 0.02);
-    assert!((color.a - 1.0).abs() < 0.01);
+fn px_cells_rounded_guards_nonpositive_cells_and_scales_offsets() {
+    // Rounding edge cases are covered exhaustively by `round_cells_tests`; this
+    // covers `Px::cells_rounded`'s own non-positive cell guard and pixel division.
+    for bad_cell in [0.0, -8.0, f32::NAN] {
+        assert_eq!(
+            Px(24.0).cells_rounded(Px(bad_cell)),
+            Cell(0),
+            "degenerate cell {bad_cell:?} must yield Cell(0)"
+        );
+    }
+    assert_eq!(Px(12.0).cells_rounded(Px(8.0)), Cell(2));
+    assert_eq!(Px(-12.0).cells_rounded(Px(8.0)), Cell(0));
 }
 
 #[test]
-fn test_rect_contains() {
-    let rect = Rect::new(10.0, 10.0, 100.0, 50.0);
-    assert!(rect.contains(Point::new(50.0, 30.0)));
-    assert!(!rect.contains(Point::new(5.0, 30.0)));
+fn px_and_cell_units_preserve_arithmetic_display_and_wire_shape() {
+    let (a, b) = (Px(12.5), Px(4.0));
+    assert_eq!(a + b, Px(16.5));
+    assert_eq!(a - b, Px(8.5));
+    assert_eq!(b * 2.5, Px(10.0));
+    assert_eq!(a.to_string(), "12.5px");
+
+    let json = serde_json::to_string(&a).expect("Px serializes");
+    assert_eq!(json, "12.5", "Px wire shape must stay a plain f32");
+    assert_eq!(serde_json::from_str::<Px>(&json).expect("Px deserializes"), a);
+
+    assert_eq!(Cell(10) + Cell(3), Cell(13));
+    assert_eq!(Cell(10) - Cell(3), Cell(7));
+    assert_eq!(Cell(3) - Cell(10), Cell(0), "Cell subtraction must saturate at 0");
+    assert_eq!(Cell(7).to_string(), "7");
 }
 
-// ---------------------------------------------------------------
-// Color tests
-// ---------------------------------------------------------------
-
 #[test]
-fn test_color_new_and_components() {
+fn color_constructors_and_named_constants() {
     let c = Color::new(0.1, 0.2, 0.3, 0.4);
-    assert_eq!(c.r, 0.1);
-    assert_eq!(c.g, 0.2);
-    assert_eq!(c.b, 0.3);
-    assert_eq!(c.a, 0.4);
-}
-
-#[test]
-fn test_color_rgb_sets_alpha_to_one() {
-    let c = Color::rgb(0.5, 0.6, 0.7);
-    assert_eq!(c.a, 1.0);
-    assert_eq!(c.r, 0.5);
-    assert_eq!(c.g, 0.6);
-    assert_eq!(c.b, 0.7);
-}
-
-#[test]
-fn test_color_named_constants() {
-    assert_eq!(Color::BLACK, Color::rgb(0.0, 0.0, 0.0));
-    assert_eq!(Color::WHITE, Color::rgb(1.0, 1.0, 1.0));
-    assert_eq!(Color::RED, Color::rgb(1.0, 0.0, 0.0));
-    assert_eq!(Color::GREEN, Color::rgb(0.0, 1.0, 0.0));
-    assert_eq!(Color::BLUE, Color::rgb(0.0, 0.0, 1.0));
-    assert_eq!(Color::TRANSPARENT, Color::new(0.0, 0.0, 0.0, 0.0));
-}
-
-#[test]
-fn test_color_default_is_black() {
+    assert_eq!(
+        [c.r.to_bits(), c.g.to_bits(), c.b.to_bits(), c.a.to_bits()],
+        [0.1_f32.to_bits(), 0.2_f32.to_bits(), 0.3_f32.to_bits(), 0.4_f32.to_bits()]
+    );
+    assert_eq!(Color::rgb(0.5, 0.6, 0.7), Color::new(0.5, 0.6, 0.7, 1.0));
     assert_eq!(Color::default(), Color::BLACK);
-}
 
-#[test]
-fn test_srgb_to_linear_black_and_white() {
-    // sRGB 0.0 -> linear 0.0
-    let black_lin = Color::rgb(0.0, 0.0, 0.0).srgb_to_linear();
-    assert!((black_lin.r).abs() < 1e-6);
-    assert!((black_lin.g).abs() < 1e-6);
-    assert!((black_lin.b).abs() < 1e-6);
-
-    // sRGB 1.0 -> linear 1.0
-    let white_lin = Color::rgb(1.0, 1.0, 1.0).srgb_to_linear();
-    assert!((white_lin.r - 1.0).abs() < 1e-6);
-    assert!((white_lin.g - 1.0).abs() < 1e-6);
-    assert!((white_lin.b - 1.0).abs() < 1e-6);
-}
-
-#[test]
-fn test_srgb_to_linear_mid_gray() {
-    // sRGB 0.5 -> linear ~0.214
-    let gray = Color::rgb(0.5, 0.5, 0.5).srgb_to_linear();
-    assert!((gray.r - 0.214).abs() < 0.01);
-    assert!((gray.g - 0.214).abs() < 0.01);
-    assert!((gray.b - 0.214).abs() < 0.01);
-}
-
-#[test]
-fn test_srgb_to_linear_preserves_alpha() {
-    let c = Color::new(0.5, 0.5, 0.5, 0.75).srgb_to_linear();
-    assert_eq!(c.a, 0.75);
-}
-
-#[test]
-fn test_srgb_to_linear_low_value_branch() {
-    // Values <= 0.04045 use the linear branch (c / 12.92)
-    let c = Color::rgb(0.04, 0.04, 0.04).srgb_to_linear();
-    let expected = 0.04 / 12.92;
-    assert!((c.r - expected).abs() < 1e-6);
-}
-
-#[test]
-fn test_from_pixel_opaque_red() {
-    // 0x00FF0000 = opaque red (alpha 0 treated as 255)
-    let c = Color::from_pixel(0x00FF0000);
-    // red=1.0 sRGB -> 1.0 linear
-    assert!((c.r - 1.0).abs() < 0.01);
-    assert!((c.g).abs() < 0.01);
-    assert!((c.b).abs() < 0.01);
-    assert!((c.a - 1.0).abs() < 0.01);
-}
-
-#[test]
-fn test_from_pixel_with_alpha() {
-    // 0x80804020 = alpha=0x80, r=0x80, g=0x40, b=0x20
-    let c = Color::from_pixel(0x80804020);
-    // alpha 0x80 = 128/255 ~ 0.502
-    assert!((c.a - 128.0 / 255.0).abs() < 0.01);
-    // r: sRGB 128/255 ~ 0.502, linear ~ 0.214
-    assert!((c.r - 0.214).abs() < 0.02);
-}
-
-#[test]
-fn test_from_pixel_pure_white() {
-    let c = Color::from_pixel(0x00FFFFFF);
-    assert!((c.r - 1.0).abs() < 0.01);
-    assert!((c.g - 1.0).abs() < 0.01);
-    assert!((c.b - 1.0).abs() < 0.01);
-}
-
-#[test]
-fn test_from_pixel_pure_black() {
-    let c = Color::from_pixel(0x00000000);
-    // alpha 0 -> treated as 255, so a=1.0
-    assert!((c.a - 1.0).abs() < 0.01);
-    assert!((c.r).abs() < 0.01);
-    assert!((c.g).abs() < 0.01);
-    assert!((c.b).abs() < 0.01);
-}
-
-// ---------------------------------------------------------------
-// Point tests
-// ---------------------------------------------------------------
-
-#[test]
-fn test_point_new_and_zero() {
-    let p = Point::new(3.0, 4.0);
-    assert_eq!(p.x, 3.0);
-    assert_eq!(p.y, 4.0);
-    assert_eq!(Point::ZERO, Point::new(0.0, 0.0));
-}
-
-#[test]
-fn test_point_add() {
-    let a = Point::new(1.0, 2.0);
-    let b = Point::new(3.0, 4.0);
-    let sum = a + b;
-    assert_eq!(sum, Point::new(4.0, 6.0));
-}
-
-#[test]
-fn test_point_sub() {
-    let a = Point::new(5.0, 7.0);
-    let b = Point::new(2.0, 3.0);
-    let diff = a - b;
-    assert_eq!(diff, Point::new(3.0, 4.0));
-}
-
-#[test]
-fn test_point_add_sub_inverse() {
-    let a = Point::new(10.0, 20.0);
-    let b = Point::new(3.0, 7.0);
-    let result = (a + b) - b;
-    assert!((result.x - a.x).abs() < 1e-6);
-    assert!((result.y - a.y).abs() < 1e-6);
-}
-
-#[test]
-fn test_point_default_is_zero() {
-    assert_eq!(Point::default(), Point::ZERO);
-}
-
-// ---------------------------------------------------------------
-// Size tests
-// ---------------------------------------------------------------
-
-#[test]
-fn test_size_new_and_zero() {
-    let s = Size::new(100.0, 200.0);
-    assert_eq!(s.width, 100.0);
-    assert_eq!(s.height, 200.0);
-    assert_eq!(Size::ZERO, Size::new(0.0, 0.0));
-}
-
-#[test]
-fn test_size_default_is_zero() {
-    assert_eq!(Size::default(), Size::ZERO);
-}
-
-// ---------------------------------------------------------------
-// Rect tests
-// ---------------------------------------------------------------
-
-#[test]
-fn test_rect_new_and_accessors() {
-    let r = Rect::new(10.0, 20.0, 100.0, 50.0);
-    assert_eq!(r.x, 10.0);
-    assert_eq!(r.y, 20.0);
-    assert_eq!(r.width, 100.0);
-    assert_eq!(r.height, 50.0);
-    assert_eq!(r.right(), 110.0);
-    assert_eq!(r.bottom(), 70.0);
-}
-
-#[test]
-fn test_rect_origin_and_size() {
-    let r = Rect::new(3.0, 4.0, 30.0, 40.0);
-    assert_eq!(r.origin(), Point::new(3.0, 4.0));
-    assert_eq!(r.size(), Size::new(30.0, 40.0));
-}
-
-#[test]
-fn test_rect_contains_edge_cases() {
-    let r = Rect::new(0.0, 0.0, 10.0, 10.0);
-    // Top-left corner (inclusive)
-    assert!(r.contains(Point::new(0.0, 0.0)));
-    // Just inside bottom-right
-    assert!(r.contains(Point::new(9.99, 9.99)));
-    // Exactly on right edge (exclusive)
-    assert!(!r.contains(Point::new(10.0, 5.0)));
-    // Exactly on bottom edge (exclusive)
-    assert!(!r.contains(Point::new(5.0, 10.0)));
-    // Bottom-right corner (exclusive)
-    assert!(!r.contains(Point::new(10.0, 10.0)));
-}
-
-#[test]
-fn test_rect_contains_negative_coords() {
-    let r = Rect::new(-10.0, -10.0, 20.0, 20.0);
-    assert!(r.contains(Point::new(0.0, 0.0)));
-    assert!(r.contains(Point::new(-10.0, -10.0)));
-    assert!(r.contains(Point::new(9.0, 9.0)));
-    assert!(!r.contains(Point::new(10.0, 10.0)));
-}
-
-#[test]
-fn test_rect_intersects_overlapping() {
-    let a = Rect::new(0.0, 0.0, 10.0, 10.0);
-    let b = Rect::new(5.0, 5.0, 10.0, 10.0);
-    assert!(a.intersects(&b));
-    assert!(b.intersects(&a));
-}
-
-#[test]
-fn test_rect_intersects_non_overlapping() {
-    let a = Rect::new(0.0, 0.0, 10.0, 10.0);
-    let b = Rect::new(20.0, 20.0, 10.0, 10.0);
-    assert!(!a.intersects(&b));
-    assert!(!b.intersects(&a));
-}
-
-#[test]
-fn test_rect_intersects_touching_edges() {
-    // Touching at the edge means no overlap (right of a == left of b)
-    let a = Rect::new(0.0, 0.0, 10.0, 10.0);
-    let b = Rect::new(10.0, 0.0, 10.0, 10.0);
-    assert!(!a.intersects(&b));
-}
-
-#[test]
-fn test_rect_intersects_one_inside_other() {
-    let outer = Rect::new(0.0, 0.0, 100.0, 100.0);
-    let inner = Rect::new(10.0, 10.0, 5.0, 5.0);
-    assert!(outer.intersects(&inner));
-    assert!(inner.intersects(&outer));
-}
-
-#[test]
-fn test_rect_zero_size_contains_nothing() {
-    let r = Rect::new(5.0, 5.0, 0.0, 0.0);
-    // Zero-size rect contains nothing (right() == x, bottom() == y, so < check fails)
-    assert!(!r.contains(Point::new(5.0, 5.0)));
-    assert!(!r.contains(Point::new(4.0, 4.0)));
-}
-
-#[test]
-fn test_rect_zero_size_intersects_behavior() {
-    // A zero-width rect at origin inside a larger rect:
-    // intersects uses strict inequality, so zero-width rect
-    // at (5,5) with w=0,h=0 still satisfies all four conditions
-    // against (0,0,100,100) because right()=5>0 and 5<100.
-    let zero = Rect::new(5.0, 5.0, 0.0, 0.0);
-    let large = Rect::new(0.0, 0.0, 100.0, 100.0);
-    assert!(zero.intersects(&large));
-
-    // But two zero-size rects at the same point don't intersect
-    // because right() == x means self.x < other.right() is false.
-    let z2 = Rect::new(5.0, 5.0, 0.0, 0.0);
-    assert!(!zero.intersects(&z2));
-
-    // Zero-size rect outside the other rect doesn't intersect.
-    let outside = Rect::new(200.0, 200.0, 0.0, 0.0);
-    assert!(!outside.intersects(&large));
-}
-
-#[test]
-fn test_rect_zero_constant() {
-    let r = Rect::ZERO;
-    assert_eq!(r.x, 0.0);
-    assert_eq!(r.y, 0.0);
-    assert_eq!(r.width, 0.0);
-    assert_eq!(r.height, 0.0);
-}
-
-#[test]
-fn test_rect_default_is_zero() {
-    assert_eq!(Rect::default(), Rect::ZERO);
-}
-
-// ---------------------------------------------------------------
-// Easing function tests
-// ---------------------------------------------------------------
-
-#[test]
-fn test_ease_out_expo_endpoints() {
-    assert!((ease_out_expo(0.0)).abs() < 1e-6);
-    assert!((ease_out_expo(1.0) - 1.0).abs() < 1e-6);
-}
-
-#[test]
-fn test_ease_out_expo_monotonic() {
-    let mut prev = ease_out_expo(0.0);
-    for i in 1..=100 {
-        let t = i as f32 / 100.0;
-        let val = ease_out_expo(t);
-        assert!(val >= prev, "ease_out_expo not monotonic at t={}", t);
-        prev = val;
-    }
-}
-
-// ---------------------------------------------------------------
-// Additional Color edge-case tests
-// ---------------------------------------------------------------
-
-#[test]
-fn test_srgb_to_linear_at_threshold_boundary() {
-    // Exactly at the threshold (0.04045) should use the linear branch
-    let at_threshold = Color::srgb_component_to_linear(0.04045);
-    let expected = 0.04045 / 12.92;
-    assert!(
-        (at_threshold - expected).abs() < 1e-6,
-        "at threshold: got {}, expected {}",
-        at_threshold,
-        expected
-    );
-}
-
-#[test]
-fn test_srgb_to_linear_just_above_threshold() {
-    // Just above 0.04045 should use the power-curve branch
-    let above = Color::srgb_component_to_linear(0.04046);
-    let expected = ((0.04046 + 0.055) / 1.055_f32).powf(2.4);
-    assert!(
-        (above - expected).abs() < 1e-6,
-        "just above threshold: got {}, expected {}",
-        above,
-        expected
-    );
-}
-
-#[test]
-fn test_srgb_to_linear_known_reference_values() {
-    // Known reference: sRGB 0.2 -> linear ~0.0331
-    let val_02 = Color::srgb_component_to_linear(0.2);
-    assert!(
-        (val_02 - 0.0331).abs() < 0.001,
-        "sRGB 0.2 -> linear: got {}, expected ~0.0331",
-        val_02
-    );
-
-    // Known reference: sRGB 0.8 -> linear ~0.604
-    let val_08 = Color::srgb_component_to_linear(0.8);
-    assert!(
-        (val_08 - 0.604).abs() < 0.001,
-        "sRGB 0.8 -> linear: got {}, expected ~0.604",
-        val_08
-    );
-
-    // Known reference: sRGB 0.5 -> linear ~0.2140
-    let val_05 = Color::srgb_component_to_linear(0.5);
-    assert!(
-        (val_05 - 0.2140).abs() < 0.001,
-        "sRGB 0.5 -> linear: got {}, expected ~0.2140",
-        val_05
-    );
-}
-
-#[test]
-fn test_srgb_to_linear_monotonic() {
-    // sRGB to linear should be monotonically increasing
-    let mut prev = Color::srgb_component_to_linear(0.0);
-    for i in 1..=1000 {
-        let srgb = i as f32 / 1000.0;
-        let lin = Color::srgb_component_to_linear(srgb);
-        assert!(
-            lin >= prev,
-            "sRGB to linear not monotonic at sRGB={}: prev={}, current={}",
-            srgb,
-            prev,
-            lin
-        );
-        prev = lin;
+    let constants = [
+        (Color::BLACK, Color::new(0.0, 0.0, 0.0, 1.0), "BLACK"),
+        (Color::WHITE, Color::new(1.0, 1.0, 1.0, 1.0), "WHITE"),
+        (Color::RED, Color::new(1.0, 0.0, 0.0, 1.0), "RED"),
+        (Color::GREEN, Color::new(0.0, 1.0, 0.0, 1.0), "GREEN"),
+        (Color::BLUE, Color::new(0.0, 0.0, 1.0, 1.0), "BLUE"),
+        (Color::TRANSPARENT, Color::new(0.0, 0.0, 0.0, 0.0), "TRANSPARENT"),
+    ];
+    for (color, want, name) in constants {
+        assert_eq!(color, want, "{name}");
     }
 }
 
 #[test]
-fn test_srgb_to_linear_output_range() {
-    // All sRGB values [0,1] should map to [0,1] in linear
-    for i in 0..=1000 {
-        let srgb = i as f32 / 1000.0;
-        let lin = Color::srgb_component_to_linear(srgb);
-        assert!(
-            (0.0..=1.0).contains(&lin),
-            "sRGB {} mapped to linear {} which is outside [0,1]",
-            srgb,
-            lin
-        );
+fn srgb_to_linear_and_linear_to_srgb_match_transfer_anchors_and_preserve_channels() {
+    // sRGB/linear pairs across both the linear toe (<= 0.04045) and power curve.
+    let anchors: &[(f32, f32)] = &[
+        (0.0, 0.0),
+        (0.01, 0.000_773_993_8),
+        (0.04045, 0.003_130_805),
+        (0.04046, 0.003_131_594_5),
+        (0.2, 0.033_104_766),
+        (0.5, 0.214_041_14),
+        (0.8, 0.603_827_36),
+        (1.0, 1.0),
+    ];
+    for &(srgb, linear) in anchors {
+        let got_lin = Color::rgb(srgb, srgb, srgb).srgb_to_linear().r;
+        assert_close(got_lin, linear, EPS, &format!("srgb_to_linear({srgb})"));
+        let got_srgb = Color::rgb(linear, linear, linear).linear_to_srgb().r;
+        assert_close(got_srgb, srgb, EPS, &format!("linear_to_srgb({linear})"));
     }
+
+    // Distinct RGB channels across both curve branches plus non-opaque alpha catch channel
+    // swaps, copy-paste broadcasts, and alpha gamma-corruption in both directions.
+    let srgb = Color::new(0.02, 0.25, 0.85, 0.37);
+    let expected_linear = [0.001_547_987_6, 0.050_876_09, 0.692_071_1, 0.37];
+    let linear = srgb.srgb_to_linear();
+    assert_color_close(linear, expected_linear, EPS, "srgb_to_linear(distinct)");
+    assert_eq!(linear.a.to_bits(), srgb.a.to_bits(), "srgb_to_linear must keep alpha exact");
+
+    let back = linear.linear_to_srgb();
+    assert_color_close(back, [0.02, 0.25, 0.85, 0.37], EPS, "linear_to_srgb(distinct)");
+    assert_eq!(back.a.to_bits(), linear.a.to_bits(), "linear_to_srgb must keep alpha exact");
 }
 
 #[test]
-fn test_from_pixel_channel_extraction() {
-    // Verify each channel is correctly extracted from the packed u32
-    // 0xAARRGGBB format
+fn srgb_transfer_pair_inverts_monotonically_across_unit_interval() {
+    let (mut prev_lin, mut prev_srgb) = (-1.0_f32, -1.0_f32);
+    for i in 0..=1000u16 {
+        let x = f32::from(i) / 1000.0;
+        let lin = Color::rgb(x, x, x).srgb_to_linear().r;
+        let srgb = Color::rgb(x, x, x).linear_to_srgb().r;
 
-    // Pure channels with explicit alpha
-    let red = Color::from_pixel(0xFFFF0000);
-    assert!((red.r - 1.0).abs() < 0.01, "red channel from 0xFFFF0000");
-    assert!(red.g.abs() < 0.01, "green should be 0 in 0xFFFF0000");
-    assert!(red.b.abs() < 0.01, "blue should be 0 in 0xFFFF0000");
-    assert!((red.a - 1.0).abs() < 0.01, "alpha should be 1.0 for 0xFF");
-
-    let green = Color::from_pixel(0xFF00FF00);
-    assert!(green.r.abs() < 0.01, "red should be 0 in 0xFF00FF00");
-    assert!(
-        (green.g - 1.0).abs() < 0.01,
-        "green channel from 0xFF00FF00"
-    );
-    assert!(green.b.abs() < 0.01, "blue should be 0 in 0xFF00FF00");
-
-    let blue = Color::from_pixel(0xFF0000FF);
-    assert!(blue.r.abs() < 0.01, "red should be 0 in 0xFF0000FF");
-    assert!(blue.g.abs() < 0.01, "green should be 0 in 0xFF0000FF");
-    assert!((blue.b - 1.0).abs() < 0.01, "blue channel from 0xFF0000FF");
-}
-
-#[test]
-fn test_from_pixel_alpha_zero_treated_as_opaque() {
-    // When alpha byte is 0x00, from_pixel treats it as fully opaque (255)
-    let c = Color::from_pixel(0x00804020);
-    assert!((c.a - 1.0).abs() < 0.01, "alpha 0x00 should become 1.0");
-}
-
-#[test]
-fn test_from_pixel_alpha_nonzero_preserved() {
-    // When alpha is non-zero, it should be preserved as-is
-    let c = Color::from_pixel(0x40804020);
-    let expected_a = 0x40 as f32 / 255.0;
-    assert!(
-        (c.a - expected_a).abs() < 0.01,
-        "alpha 0x40: got {}, expected {}",
-        c.a,
-        expected_a
-    );
-}
-
-#[test]
-fn test_from_pixel_full_alpha_ff() {
-    let c = Color::from_pixel(0xFF808080);
-    assert!((c.a - 1.0).abs() < 0.01, "alpha 0xFF should be 1.0");
-}
-
-#[test]
-fn test_color_clone_and_copy() {
-    let original = Color::new(0.1, 0.2, 0.3, 0.4);
-    let cloned = original;
-    let copied = original; // Copy trait
-    assert_eq!(original, cloned);
-    assert_eq!(original, copied);
-}
-
-#[test]
-fn test_color_partial_eq() {
-    let a = Color::new(0.1, 0.2, 0.3, 0.4);
-    let b = Color::new(0.1, 0.2, 0.3, 0.4);
-    let c = Color::new(0.1, 0.2, 0.3, 0.5);
-    assert_eq!(a, b);
-    assert_ne!(a, c);
-}
-
-#[test]
-fn test_color_debug_format() {
-    let c = Color::new(1.0, 0.0, 0.5, 1.0);
-    let debug_str = format!("{:?}", c);
-    assert!(debug_str.contains("Color"));
-    assert!(debug_str.contains("1.0"));
-    assert!(debug_str.contains("0.5"));
-}
-
-#[test]
-fn test_srgb_to_linear_idempotent_at_extremes() {
-    // 0.0 -> linear 0.0, and applying again still 0.0
-    let zero = Color::rgb(0.0, 0.0, 0.0).srgb_to_linear().srgb_to_linear();
-    assert!(zero.r.abs() < 1e-6);
-
-    // 1.0 -> linear 1.0, and applying again still 1.0
-    let one = Color::rgb(1.0, 1.0, 1.0).srgb_to_linear().srgb_to_linear();
-    assert!((one.r - 1.0).abs() < 1e-6);
-}
-
-#[test]
-fn test_srgb_to_linear_reduces_mid_values() {
-    // For sRGB values in (0, 1) exclusive, linear should always be less
-    // than or equal to sRGB (the sRGB curve is above the linear diagonal)
-    for i in 1..1000 {
-        let srgb = i as f32 / 1000.0;
-        let lin = Color::srgb_component_to_linear(srgb);
-        assert!(
-            lin <= srgb + 1e-6,
-            "linear {} should be <= sRGB {} for mid values",
-            lin,
-            srgb
-        );
+        assert!((0.0..=1.0).contains(&lin), "srgb_to_linear({x})={lin} out of [0,1]");
+        assert!((0.0..=1.0).contains(&srgb), "linear_to_srgb({x})={srgb} out of [0,1]");
+        assert!(lin >= prev_lin, "srgb_to_linear non-monotonic at {x}: {lin} < {prev_lin}");
+        assert!(srgb >= prev_srgb, "linear_to_srgb non-monotonic at {x}: {srgb} < {prev_srgb}");
+        if i > 0 && i < 1000 {
+            assert!(lin < x, "linear {lin} must lie strictly below sRGB {x}");
+        }
+        assert_close(Color::rgb(lin, lin, lin).linear_to_srgb().r, x, 1e-5, &format!("s2l2s({x})"));
+        assert_close(Color::rgb(srgb, srgb, srgb).srgb_to_linear().r, x, 1e-5, &format!("l2s2l({x})"));
+        prev_lin = lin;
+        prev_srgb = srgb;
     }
+
+    let s2l_gap = (Color::srgb_component_to_linear(0.04046) - Color::srgb_component_to_linear(0.04045)).abs();
+    assert!(s2l_gap < 1e-5, "srgb_to_linear discontinuity at knee: {s2l_gap}");
+    let l2s_gap = (Color::linear_component_to_srgb(0.003_130_9) - Color::linear_component_to_srgb(0.003_130_8)).abs();
+    assert!(l2s_gap < 1e-4, "linear_to_srgb discontinuity at knee: {l2s_gap}");
 }
 
 #[test]
-fn test_color_rgb_vs_new_with_alpha_one() {
-    // rgb(r, g, b) should be identical to new(r, g, b, 1.0)
-    let rgb = Color::rgb(0.3, 0.6, 0.9);
-    let new = Color::new(0.3, 0.6, 0.9, 1.0);
-    assert_eq!(rgb, new);
-}
-
-#[test]
-fn test_color_transparent_components() {
-    let t = Color::TRANSPARENT;
-    assert_eq!(t.r, 0.0);
-    assert_eq!(t.g, 0.0);
-    assert_eq!(t.b, 0.0);
-    assert_eq!(t.a, 0.0);
-}
-
-#[test]
-fn test_from_pixel_emacs_typical_colors() {
-    // Emacs default foreground: #FFFFFF (white)
-    let white = Color::from_pixel(0x00FFFFFF);
-    assert!((white.r - 1.0).abs() < 0.01);
-    assert!((white.g - 1.0).abs() < 0.01);
-    assert!((white.b - 1.0).abs() < 0.01);
-
-    // Emacs default background: #000000 (black)
-    let black = Color::from_pixel(0x00000000);
-    assert!(black.r.abs() < 0.01);
-    assert!(black.g.abs() < 0.01);
-    assert!(black.b.abs() < 0.01);
-
-    // A typical Emacs comment color: #7F7F7F (gray)
-    let gray = Color::from_pixel(0x007F7F7F);
-    // sRGB 127/255 ~ 0.498, linear ~ 0.212
-    assert!((gray.r - 0.212).abs() < 0.02);
-    assert_eq!(gray.r, gray.g);
-    assert_eq!(gray.g, gray.b);
-}
-
-#[test]
-fn test_srgb_component_to_linear_continuity_at_threshold() {
-    // The two branches should produce very close values at the threshold
-    // to ensure continuity of the conversion function
-    let below = Color::srgb_component_to_linear(0.04045);
-    let above = Color::srgb_component_to_linear(0.04046);
-    assert!(
-        (above - below).abs() < 0.001,
-        "discontinuity at threshold: below={}, above={}",
-        below,
-        above
-    );
+fn from_pixel_extracts_channels_and_defaults_zero_alpha_to_opaque() {
+    let cases: &[(u32, [f32; 4], &str)] = &[
+        (0x40C8_6408, [0.577_580_45, 0.127_437_68, 0.002_428_216, 64.0 / 255.0], "0x40C86408"),
+        (0x00FF_8040, [1.0, 0.215_860_5, 0.051_269_457, 1.0], "0x00FF8040"),
+        (0x0000_0000, [0.0, 0.0, 0.0, 1.0], "0x00000000"),
+        (0x00FF_FFFF, [1.0, 1.0, 1.0, 1.0], "0x00FFFFFF"),
+        (0xFF00_0000, [0.0, 0.0, 0.0, 1.0], "0xFF000000"),
+        (0xFFFF_0000, [1.0, 0.0, 0.0, 1.0], "0xFFFF0000"),
+        (0xFF00_FF00, [0.0, 1.0, 0.0, 1.0], "0xFF00FF00"),
+        (0xFF00_00FF, [0.0, 0.0, 1.0, 1.0], "0xFF0000FF"),
+    ];
+    for &(pixel, want, label) in cases {
+        assert_color_close(Color::from_pixel(pixel), want, EPS, label);
+    }
 }
 
 #[test]
 fn srgb_u8_roundtrip_is_exact_through_the_lut_pair() {
-    // Every 8-bit sRGB channel value must survive from_pixel (sRGB->linear
-    // LUT) followed by linear_component_to_srgb_u8 (boundary search)
-    // unchanged: the TTY emit path relies on this to reproduce GNU's face
-    // pixel bytes exactly.
+    // Permute channels per step so r != g != b while every channel covers 0..=255.
     for v in 0..=255u8 {
-        let pixel = 0xFF000000 | ((v as u32) << 16) | ((v as u32) << 8) | v as u32;
+        let (r, g, b) = (v, v.wrapping_add(85), v.wrapping_add(170));
+        let pixel = 0xFF00_0000 | (u32::from(r) << 16) | (u32::from(g) << 8) | u32::from(b);
         let c = Color::from_pixel(pixel);
-        assert_eq!(
-            Color::linear_component_to_srgb_u8(c.r),
-            v,
-            "r channel, v={v}"
-        );
-        assert_eq!(
-            Color::linear_component_to_srgb_u8(c.g),
-            v,
-            "g channel, v={v}"
-        );
-        assert_eq!(
-            Color::linear_component_to_srgb_u8(c.b),
-            v,
-            "b channel, v={v}"
-        );
+        assert_eq!(Color::linear_component_to_srgb_u8(c.r), r, "r channel, r={r}");
+        assert_eq!(Color::linear_component_to_srgb_u8(c.g), g, "g channel, g={g}");
+        assert_eq!(Color::linear_component_to_srgb_u8(c.b), b, "b channel, b={b}");
     }
 }
 
 #[test]
 fn from_pixel_lut_matches_direct_srgb_conversion_bit_exactly() {
     for v in 0..=255u8 {
-        let via_lut = Color::from_pixel(0xFF000000 | (v as u32) << 16).r;
-        let direct = Color::srgb_component_to_linear(v as f32 / 255.0);
-        assert_eq!(via_lut.to_bits(), direct.to_bits(), "v={v}");
+        let (r, g, b) = (v, v.wrapping_add(85), v.wrapping_add(170));
+        let pixel = 0xFF00_0000 | (u32::from(r) << 16) | (u32::from(g) << 8) | u32::from(b);
+        let c = Color::from_pixel(pixel);
+        assert_eq!(c.r.to_bits(), Color::srgb_component_to_linear(f32::from(r) / 255.0).to_bits(), "r={r}");
+        assert_eq!(c.g.to_bits(), Color::srgb_component_to_linear(f32::from(g) / 255.0).to_bits(), "g={g}");
+        assert_eq!(c.b.to_bits(), Color::srgb_component_to_linear(f32::from(b) / 255.0).to_bits(), "b={b}");
     }
 }
 
 #[test]
+#[expect(
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "quantization rounds a clamped value to a byte and the sweep indices fit exactly in f32"
+)]
 fn linear_component_to_srgb_u8_matches_the_arithmetic_form() {
-    // The boundary search must agree with round(255 * linear_to_srgb(c))
-    // across the domain, including out-of-range and non-finite inputs.
-    let arithmetic = |c: f32| -> u8 {
-        let srgb = Color::rgb(c, c, c).linear_to_srgb();
-        (srgb.r.clamp(0.0, 1.0) * 255.0).round() as u8
-    };
-    // At a quantization midpoint (255 * linear_to_srgb(c) within float noise
-    // of x.5) the two forms may legitimately disagree by 1: powf's forward
-    // and inverse are not bit-perfect inverses, so the old arithmetic form's
-    // rounding there was itself a coin flip. Everywhere else they must match.
-    let scaled = |c: f32| Color::rgb(c, c, c).linear_to_srgb().r.clamp(0.0, 1.0) * 255.0;
+    let arithmetic = |c: f32| Color::rgb(c, c, c).linear_to_srgb().r.clamp(0.0, 1.0) * 255.0;
     for i in -20_000i32..=220_000 {
         let c = i as f32 / 200_000.0;
         let got = Color::linear_component_to_srgb_u8(c);
-        let want = arithmetic(c);
-        if got != want {
-            let s = scaled(c);
-            let midpoint_distance = (s - s.floor() - 0.5).abs();
-            assert!(
-                got.abs_diff(want) == 1 && midpoint_distance < 1e-4,
-                "c={c}: got {got}, arithmetic {want}, scaled {s}"
-            );
+        let scaled = arithmetic(c);
+        let reference = linear_to_srgb_scaled_f64(f64::from(c));
+        for (oracle, scaled) in [("arithmetic", f64::from(scaled)), ("f64_ref", reference)] {
+            let want = scaled.round() as u8;
+            if got != want {
+                let midpoint_distance = (scaled - scaled.floor() - 0.5).abs();
+                assert!(
+                    got.abs_diff(want) == 1 && midpoint_distance < 1e-4,
+                    "c={c}: got {got}, {oracle} {want}, scaled {scaled}"
+                );
+            }
         }
     }
-    for c in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -1.0, 2.0] {
-        assert_eq!(
-            Color::linear_component_to_srgb_u8(c),
-            arithmetic(c),
-            "c={c}"
-        );
+
+    for j in 0..255u8 {
+        let below = srgb_to_linear_f64_as_f32((f64::from(j) + 0.49) / 255.0);
+        let above = srgb_to_linear_f64_as_f32((f64::from(j) + 0.51) / 255.0);
+        assert_eq!(Color::linear_component_to_srgb_u8(below), j, "below midpoint {j}");
+        assert_eq!(Color::linear_component_to_srgb_u8(above), j + 1, "above midpoint {j}");
+    }
+
+    for (c, want) in [
+        (f32::NAN, 0),
+        (f32::NEG_INFINITY, 0),
+        (-1.0, 0),
+        (-0.0, 0),
+        (0.0, 0),
+        (1.0, 255),
+        (2.0, 255),
+        (f32::INFINITY, 255),
+    ] {
+        assert_eq!(Color::linear_component_to_srgb_u8(c), want, "edge c={c:?}");
+        assert_eq!(Color::linear_component_to_srgb_u8(c), arithmetic(c).round() as u8, "arithmetic c={c:?}");
+    }
+}
+
+#[test]
+fn point_arithmetic_and_point_size_defaults() {
+    let (a, b) = (Point::new(1.5, -2.25), Point::new(4.0, 7.5));
+    assert_eq!(a + b, Point::new(5.5, 5.25));
+    assert_eq!(a - b, Point::new(-2.5, -9.75));
+    assert_eq!(b - a, Point::new(2.5, 9.75));
+    assert_eq!((a + b) - b, a);
+    assert_eq!(Point::default(), Point::ZERO);
+    assert_eq!(Point::ZERO, Point::new(0.0, 0.0));
+
+    let s = Size::new(100.0, 200.0);
+    assert_eq!(s, Size { width: 100.0, height: 200.0 });
+    assert_eq!(Size::default(), Size::ZERO);
+    assert_eq!(Size::ZERO, Size::new(0.0, 0.0));
+}
+
+#[test]
+fn rect_accessors_and_zero_default() {
+    let r = Rect::new(-10.0, 20.0, 100.0, 50.0);
+    assert_eq!(r.origin(), Point::new(-10.0, 20.0));
+    assert_eq!(r.size(), Size::new(100.0, 50.0));
+    assert_eq!(r.right().to_bits(), 90.0_f32.to_bits());
+    assert_eq!(r.bottom().to_bits(), 70.0_f32.to_bits());
+    assert_eq!(Rect::default(), Rect::ZERO);
+    assert_eq!(Rect::ZERO, Rect::new(0.0, 0.0, 0.0, 0.0));
+}
+
+#[test]
+fn rect_contains_enforces_half_open_bounds_on_all_four_edges() {
+    // x in [-10, 20), y in [20, 70): asymmetric origin and size keep axes distinguishable.
+    let r = Rect::new(-10.0, 20.0, 30.0, 50.0);
+    let cases = [
+        (Point::new(5.0, 45.0), true, "interior"),
+        (Point::new(-10.0, 45.0), true, "left edge inclusive"),
+        (Point::new(-10.001, 45.0), false, "just left of left edge"),
+        (Point::new(19.999, 45.0), true, "just inside right edge"),
+        (Point::new(20.0, 45.0), false, "right edge exclusive"),
+        (Point::new(5.0, 20.0), true, "top edge inclusive"),
+        (Point::new(5.0, 19.999), false, "just above top edge"),
+        (Point::new(5.0, 69.999), true, "just inside bottom edge"),
+        (Point::new(5.0, 70.0), false, "bottom edge exclusive"),
+        (Point::new(-10.0, 20.0), true, "top-left corner inclusive"),
+        (Point::new(20.0, 20.0), false, "top-right corner exclusive"),
+        (Point::new(-10.0, 70.0), false, "bottom-left corner exclusive"),
+        (Point::new(20.0, 70.0), false, "bottom-right corner exclusive"),
+    ];
+    for (pt, want, label) in cases {
+        assert_eq!(r.contains(pt), want, "{label}: {pt:?} in {r:?}");
+    }
+
+    for empty in [
+        Rect::new(5.0, 5.0, 0.0, 0.0),
+        Rect::new(5.0, 5.0, 0.0, 10.0),
+        Rect::new(5.0, 5.0, 10.0, 0.0),
+    ] {
+        assert!(!empty.contains(Point::new(5.0, 5.0)), "empty rect {empty:?} contains origin");
+    }
+}
+
+#[test]
+fn rect_intersects_requires_strict_overlap_on_both_axes() {
+    // Anchor spans x in (10, 40), y in (20, 70). Each negative case isolates one axis/edge.
+    let a = Rect::new(10.0, 20.0, 30.0, 50.0);
+    let cases = [
+        (Rect::new(25.0, 40.0, 30.0, 50.0), true, "partial overlap"),
+        (Rect::new(15.0, 30.0, 5.0, 10.0), true, "strictly contained"),
+        (Rect::new(40.0, 25.0, 10.0, 35.0), false, "touching right edge only"),
+        (Rect::new(0.0, 25.0, 10.0, 35.0), false, "touching left edge only"),
+        (Rect::new(15.0, 70.0, 20.0, 10.0), false, "touching bottom edge only"),
+        (Rect::new(15.0, 0.0, 20.0, 20.0), false, "touching top edge only"),
+        (Rect::new(50.0, 25.0, 10.0, 35.0), false, "disjoint on X only (right)"),
+        (Rect::new(-10.0, 25.0, 15.0, 35.0), false, "disjoint on X only (left)"),
+        (Rect::new(15.0, 80.0, 20.0, 10.0), false, "disjoint on Y only (below)"),
+        (Rect::new(15.0, -10.0, 20.0, 15.0), false, "disjoint on Y only (above)"),
+        (Rect::new(20.0, 40.0, 0.0, 0.0), true, "zero-size strictly inside"),
+        (Rect::new(10.0, 40.0, 0.0, 0.0), false, "zero-size on left edge"),
+        (Rect::new(200.0, 40.0, 0.0, 0.0), false, "zero-size outside"),
+    ];
+    for (other, want, label) in cases {
+        assert_eq!(a.intersects(&other), want, "{label} (a vs other)");
+        assert_eq!(other.intersects(&a), want, "{label} (other vs a)");
+    }
+
+    let z = Rect::new(20.0, 40.0, 0.0, 0.0);
+    assert!(!z.intersects(&z), "coincident zero-size rects do not intersect");
+}
+
+#[test]
+fn rect_contains_rounded_clamps_radius_and_excludes_corner_cutouts() {
+    // Wide rect: oversized radius clamps to height / 2 = 10 without panicking in clamp().
+    let wide = Rect::new(10.0, 20.0, 80.0, 20.0);
+    assert!(wide.contains_rounded(Point::new(10.0, 20.0), -5.0), "negative radius clamps to 0");
+    assert!(!wide.contains_rounded(Point::new(11.0, 21.0), 50.0), "wide cap corner cutout");
+    assert!(wide.contains_rounded(Point::new(13.0, 23.0), 50.0), "inside wide semicircle cap");
+    assert!(wide.contains_rounded(Point::new(50.0, 20.0), 50.0), "wide top straight edge");
+
+    // Tall rect: oversized radius clamps to width / 2 = 10 (distinct from height / 2 = 40).
+    let tall = Rect::new(10.0, 20.0, 20.0, 80.0);
+    assert!(!tall.contains_rounded(Point::new(11.0, 21.0), 50.0), "tall cap corner cutout");
+    assert!(tall.contains_rounded(Point::new(13.0, 23.0), 50.0), "inside tall semicircle cap");
+    assert!(tall.contains_rounded(Point::new(10.0, 60.0), 50.0), "tall left straight edge");
+}
+
+#[test]
+fn ease_out_expo_hits_exact_dyadic_half_lives_and_clamps_at_one() {
+    // For 1 - 2^(-10t), every 0.1 step halves the remaining distance to 1.0.
+    let dyadic_anchors = [
+        (0.0, 0.0),
+        (0.1, 0.5),
+        (0.2, 0.75),
+        (0.3, 0.875),
+        (0.5, 0.968_75),
+        (0.8, 255.0 / 256.0),
+    ];
+    for (t, want) in dyadic_anchors {
+        assert_close(ease_out_expo(t), want, EPS, &format!("ease_out_expo({t})"));
+    }
+
+    for t in [1.0, 1.5, 10.0] {
+        assert_eq!(ease_out_expo(t).to_bits(), 1.0_f32.to_bits(), "clamp at t={t}");
+    }
+
+    let (mut prev, mut prev_delta) = (ease_out_expo(0.0), f32::INFINITY);
+    for i in 1..=100u16 {
+        let t = f32::from(i) / 100.0;
+        let val = ease_out_expo(t);
+        let delta = val - prev;
+        assert!(delta >= 0.0, "non-monotonic at t={t}: {val} < {prev}");
+        if i < 100 {
+            assert!(delta < prev_delta, "not strictly decelerating at t={t}: {delta} >= {prev_delta}");
+        }
+        prev = val;
+        prev_delta = delta;
     }
 }

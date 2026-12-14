@@ -314,8 +314,7 @@ fn g3a_collections_and_three_size_retention() {
 /// retained floats -- and binding `w0..wN` interns a symbol per child. Either
 /// one reads exactly like a leak in the window code and is purely the test's
 /// own doing. Sizes stay in Lisp because `delete-window-internal` applies
-/// caller-prepared sizes and signals otherwise (src/window.c:5530), and VM2 has
-/// no `window-list`.
+/// caller-prepared sizes and signals otherwise (src/window.c:5530).
 #[test]
 fn g3a_surviving_parent_does_not_retain_peak_child_storage() {
     // One fixed source per operation, so no per-iteration constants.
@@ -499,8 +498,7 @@ fn a_propertyless_overlay_that_ranks_faces_redisplays_when_it_goes() {
 /// `window.c:544-551` marks both the previously selected and the newly selected
 /// window for redisplay on `select-window` and then calls
 /// `redisplay_other_windows`, because the mode line switches between the active
-/// and inactive face. VM2 bumping its version for `SelectWindow` is parity, so
-/// only a test that holds selection fixed can see the shared-snapshot defect.
+/// and inactive face. Holding selection fixed isolates the shared-snapshot defect.
 #[test]
 fn g3a_publishing_one_window_does_not_repaint_another() {
     let mut vm = Vm::new();
@@ -536,7 +534,7 @@ fn g3a_publishing_one_window_does_not_repaint_another() {
 /// GNU copies them explicitly from the reference window to the new one at
 /// `window.c:5611-5612`, `n->left_margin_cols = r->left_margin_cols` and the
 /// right margin beside it, in the `if (!dead)` block that carries over the
-/// reference window's "special geometry settings". VM2's split copied x, y,
+/// reference window's "special geometry settings". Romacs's split copied x, y,
 /// width, height and new_pixel but left the child's margins at their zero
 /// defaults, so the child silently rendered a wider body than GNU would give
 /// it.
@@ -757,7 +755,7 @@ fn g3a_owned_frame_scene_from_window_tree() {
 ///
 /// GNU's `window-vscroll` and `set-window-vscroll` both begin with
 /// `decode_live_window (window)` and then read or write that window's own
-/// `w->vscroll` (`src/window.c:8947` and `:8978` onward). VM2 kept a single
+/// `w->vscroll` (`src/window.c:8947` and `:8978` onward). Romacs kept a single
 /// `vscroll_px` on `DisplayState` and published it into every window, so setting
 /// one window's vscroll was observable from a different, untouched window.
 ///

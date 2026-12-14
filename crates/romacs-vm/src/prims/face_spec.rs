@@ -575,7 +575,7 @@ pub(super) fn recalc(cx: &mut Leaf<'_>, face: Value, frame: Value) -> Out {
 pub(crate) fn declare(cx: &mut Leaf<'_>, face: Value, spec: Value) -> std::result::Result<(), Fault> {
     let keys = cx.face_keys();
     let frame = cx.face_frame(Value::NIL, true)?;
-    cx.face_put(face, keys.defface_spec, spec)?;
+    cx.put_symbol_property(face, keys.defface_spec, spec)?;
     if cx.face_lookup(face, Value::NIL)? == Value::NIL { make_lisp_face(cx, face, Value::NIL)?; }
     recalc(cx, face, frame)?;
     Ok(())
@@ -647,7 +647,7 @@ fn romacs_theme_enable_faces(cx, theme: Value, settings: Value) {
         let stack = cx.face_property(symbol, keys.theme_face)?;
         let kept = assq_delete_all(cx, theme, stack)?;
         let stack = cx.cons(spec, kept);
-        cx.face_put(symbol, keys.theme_face, stack)?;
+        cx.put_symbol_property(symbol, keys.theme_face, stack)?;
         recalc_themed(cx, &keys, symbol)?;
         // Most of a theme's settings name faces no package has defined,
         // which `recalc_themed' leaves before its own polling.
@@ -673,12 +673,12 @@ fn romacs_theme_disable_faces(cx, theme: Value, settings: Value) {
         let (symbol, spec) = uncons(cx, after)?;
         let stack = cx.face_property(symbol, keys.theme_face)?;
         let kept = assq_delete_all(cx, theme, stack)?;
-        cx.face_put(symbol, keys.theme_face, kept)?;
+        cx.put_symbol_property(symbol, keys.theme_face, kept)?;
         // A spec this theme gave `saved-face' goes with it.
         let (value, saved) = (uncons(cx, uncons(cx, spec)?.1)?.0, cx.face_property(symbol, keys.saved_face)?);
         if cx.equal(value, saved).map_err(|_| Fault::Circular(value))? {
             let next = uncons(cx, uncons(cx, uncons(cx, kept)?.0)?.1)?.0;
-            cx.face_put(symbol, keys.saved_face, next)?;
+            cx.put_symbol_property(symbol, keys.saved_face, next)?;
         }
         cx.face_loop_quit()?;
         tail = rest;

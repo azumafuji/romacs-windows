@@ -8,6 +8,11 @@
 use super::*;
 include!(concat!(env!("OUT_DIR"), "/prims_mods.rs"));
 
+/// A fixnum for a primitive result or a saved continuation register.
+fn checked_fixnum(n: i64) -> Out {
+    Value::integer(n).map_err(Fault::Error)
+}
+
 /// The VM's own Lisp, which `Vm::install_lisp_prelude` evaluates from the
 /// runtime tree's lisp/, in this order:
 pub(crate) const PRELUDES: [&str; 18] = [

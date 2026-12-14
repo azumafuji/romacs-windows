@@ -77,8 +77,8 @@ impl Vm {
             return Some(Ok("t"));
         }
         let slot = value.index_if(7)?.checked_sub(1)?;
-        Some(match self.generated_slots.get(&slot) {
-            Some(&id) => Err(id),
+        Some(match self.slots.identity(slot) {
+            Some(id) => Err(id),
             None => Ok(self.symbol_names[slot].as_str()),
         })
     }

@@ -1,4 +1,4 @@
-;;; subprocess.el --- VM2 T3 tier: GNU process.c and callproc.c paths that call Lisp  -*- lexical-binding: t -*-
+;;; subprocess.el --- Process waits and callbacks  -*- lexical-binding: t -*-
 
 ;; SPDX-License-Identifier: GPL-3.0-or-later
 ;; Maintainer: Thanos Apollo <public@thanosapollo.org>
@@ -335,7 +335,7 @@ GNU process.c Fmake_pipe_process."
                       (setq i (1+ i)))
                     digits))
              (string-to-number service)
-           ;; getservbyname: VM2 resolves numeric services only (VM2-PROC1).
+           ;; getservbyname: Romacs resolves numeric services only (VM2-PROC1).
            (error "VM2 resolves only numeric network services: %s" service)))
         (t (signal 'wrong-type-argument (list 'stringp service)))))
 

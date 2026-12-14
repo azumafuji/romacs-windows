@@ -802,11 +802,11 @@ fn otf_list(cx: &mut Leaf<'_>, table: &crate::OtfTable) -> Value {
             let lang = lang.as_deref().map_or(Value::NIL, |tag| cx.intern(tag));
             entries.push(cx.cons(lang, list));
         }
-        let list = entries.into_iter().rev().fold(Value::NIL, |tail, entry| cx.cons(entry, tail));
+        let list = cx.list(&entries);
         let tag = cx.intern(script);
         scripts.push(cx.cons(tag, list));
     }
-    scripts.into_iter().rev().fold(Value::NIL, |tail, script| cx.cons(script, tail))
+    cx.list(&scripts)
 }
 
 /// The query FONT's properties make (font_list_entities).
@@ -909,7 +909,7 @@ pub(super) fn font_def_of(cx: &mut Leaf<'_>, spec: Value) -> std::result::Result
         pixel_size: u32::try_from(pixel_size(cx, spec, 0)).ok().filter(|&size| size > 0),
         ..Default::default()
     };
-    let (mut extra, script_table) = (slot(cx, spec, EXTRA), super::fileio::var(cx, "script-representative-chars")?);
+    let (mut extra, script_table) = (slot(cx, spec, EXTRA), cx.variable_or_nil("script-representative-chars")?);
     while let Some((pair, rest)) = cx.pair(extra) {
         extra = rest;
         let Some((key, value)) = cx.pair(pair) else { continue };
@@ -1110,7 +1110,7 @@ fn list_fonts(cx, font_spec: Value; optional frame: Value, num: Value, prefer: V
     let entities = cx.with_font_host(|host| host.list_fonts(&query)).unwrap_or_default();
     let mut list = Vec::new();
     for entity in entities.iter().take(limit.unwrap_or(usize::MAX)) { list.push(make_entity(cx, entity)?); }
-    Ok(list.into_iter().rev().fold(Value::NIL, |tail, entity| cx.cons(entity, tail)))
+    Ok(cx.list(&list))
 }}
 
 defsubr! { name = "find-font", gnu = "font.c:4466", effect = Reads,
@@ -1250,7 +1250,7 @@ fn font_match_p(cx, spec: Value, font: Value) {
         match name_of(cx, key).as_deref() {
             Some(":lang") => return Ok(Value::NIL),
             Some(":script") => {
-                let table = super::fileio::var(cx, "script-representative-chars")?;
+                let table = cx.variable_or_nil("script-representative-chars")?;
                 let Some(chars) = script_chars(cx, table, value) else { continue };
                 if !is_object { return Ok(Value::NIL); }
                 let Some(opened) = opened_of(cx, font) else { return Ok(Value::NIL) };
@@ -1323,7 +1323,7 @@ fn font_face_attributes(cx, font: Value; optional frame: Value) {
             items.push(cx.intern(&name));
         }
     }
-    Ok(cx.coding_list(&items))
+    Ok(cx.list(&items))
 }}
 
 defsubr! { name = "font-get-glyphs", gnu = "font.c:5362", effect = Reads,

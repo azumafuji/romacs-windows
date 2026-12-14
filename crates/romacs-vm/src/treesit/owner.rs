@@ -10,7 +10,7 @@ use crate::{Value, Vm, data};
 use std::cell::RefCell;
 use std::rc::Rc;
 
-/// What reading a unibyte buffer's text signals: VM2 parses multibyte
+/// What reading a unibyte buffer's text signals: Romacs parses multibyte
 /// buffers only (VM2-TREESIT-RUNTIME).
 pub(crate) fn needs_multibyte() -> crate::prim::Fault {
     crate::prim::Fault::Error("Tree-sitter needs a multibyte buffer".into())
@@ -32,7 +32,7 @@ impl Vm {
     /// The PARSERS of BUFFER's text, which BUFFER no longer has as multibyte
     /// text: BUFFER's own each deleted, as `treesit-parser-delete` leaves
     /// one, with its tree and any parse on a thread dropped and its nodes
-    /// out of date. VM2 parses multibyte buffers only (VM2-TREESIT-RUNTIME).
+    /// out of date. Romacs parses multibyte buffers only (VM2-TREESIT-RUNTIME).
     /// A killed indirect buffer's parser reads its own text, and keeps it.
     fn treesit_retire(&mut self, buffer: Value, parsers: Parsers) {
         for (parser, _) in parsers {

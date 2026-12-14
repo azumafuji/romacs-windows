@@ -17,51 +17,25 @@ fn assert_color_eq(actual: &Color, expected: &Color) {
     );
 }
 
-// =======================================================================
-// new() - initial state
-// =======================================================================
-
 #[test]
-fn new_creates_empty_buffer() {
-    let buf = FrameGlyphBuffer::new();
-    assert!(buf.is_empty());
-    assert!(buf.faces.is_empty());
-    assert!(buf.active_cursor().is_none());
-}
-
-#[test]
-fn new_has_correct_defaults() {
-    let buf = FrameGlyphBuffer::new();
-    assert_eq!(buf.width, 0.0);
-    assert_eq!(buf.height, 0.0);
-    assert_eq!(buf.char_width, 8.0);
-    assert_eq!(buf.char_height, 16.0);
-    assert_eq!(buf.font_pixel_size, 14.0);
-    assert_color_eq(&buf.background, &Color::BLACK);
-    assert_eq!(buf.frame_placement.frame().get(), 0);
-    assert_eq!(buf.frame_placement.parent(), None);
-    assert_eq!(buf.background_alpha, 1.0);
-}
-
-#[test]
-fn new_is_empty_and_len_zero() {
-    let buf = FrameGlyphBuffer::new();
-    assert!(buf.is_empty());
-    assert_eq!(buf.len(), 0);
-}
-
-// =======================================================================
-// with_size()
-// =======================================================================
-
-#[test]
-fn with_size_sets_dimensions() {
-    let buf = FrameGlyphBuffer::with_size(1920.0, 1080.0);
-    assert_eq!(buf.width, 1920.0);
-    assert_eq!(buf.height, 1080.0);
-    // Everything else should match new()
-    assert!(buf.is_empty());
-    assert_eq!(buf.char_width, 8.0);
+fn frame_dimensions_leave_initial_state_unchanged() {
+    for (buf, width, height) in [
+        (FrameGlyphBuffer::new(), 0.0, 0.0),
+        (FrameGlyphBuffer::with_size(1920.0, 1080.0), 1920.0, 1080.0),
+    ] {
+        assert_eq!((buf.width, buf.height), (width, height));
+        assert!(buf.is_empty());
+        assert_eq!(buf.len(), 0);
+        assert!(buf.faces.is_empty());
+        assert!(buf.active_cursor().is_none());
+        assert_eq!(buf.char_width, 8.0);
+        assert_eq!(buf.char_height, 16.0);
+        assert_eq!(buf.font_pixel_size, 14.0);
+        assert_color_eq(&buf.background, &Color::BLACK);
+        assert_eq!(buf.frame_placement.frame().get(), 0);
+        assert_eq!(buf.frame_placement.parent(), None);
+        assert_eq!(buf.background_alpha, 1.0);
+    }
 }
 
 #[test]
@@ -564,94 +538,39 @@ fn each_char_resolves_the_face_it_names() {
 }
 
 #[test]
-fn set_face_with_font_stores_font_family() {
+fn replacing_a_face_updates_existing_glyphs_and_clears_old_decorations() {
     let mut buf = FrameGlyphBuffer::new();
-    let fg = Color::WHITE;
+    let id = FaceId::new(7);
     buf.set_face_with_font(
-        FaceId::new(7),
-        fg,
-        None,
-        "Fira Code",
-        400,
-        false,
-        14.0,
-        0,
-        None,
-        0,
-        None,
-        0,
-        None,
+        id, Color::WHITE, None, "monospace", 400, false, 14.0,
+        3, Some(Color::GREEN), 1, Some(Color::RED), 0, None,
     );
+    let mut builder = FrameGlyphBuilder::new(&mut buf);
+    builder.add_char('D', (0.0, 0.0, builder.slot_row(0.0)), (8.0, 16.0, 12.0), id, BoxVerticalEdges::Both);
+    let FrameGlyph::Char { face_id, .. } = buf.glyph_list()[0] else {
+        panic!("Expected Char");
+    };
+    assert_eq!(face_id, id);
+    let before = buf.resolved_face(face_id);
+    assert_eq!(before.underline, UnderlineStyle::Wave);
+    assert_eq!(before.underline_color, Some(Color::GREEN));
+    assert!(before.strike_through);
+    assert_eq!(before.strike_through_color, Some(Color::RED));
+    assert!(!before.overline);
 
-    // set_face_with_font keeps the face table coherent.
-    assert_eq!(buf.faces.get(&FaceId::new(7)).unwrap().font_family, "Fira Code");
-}
-
-#[test]
-fn set_face_with_font_updates_font_size() {
-    let mut buf = FrameGlyphBuffer::new();
     buf.set_face_with_font(
-        FaceId::new(1),
-        Color::WHITE,
-        None,
-        "monospace",
-        400,
-        false,
-        24.0,
-        0,
-        None,
-        0,
-        None,
-        0,
-        None,
+        id, Color::WHITE, None, "Fira Code", 400, false, 24.0,
+        0, None, 0, None, 1, Some(Color::BLUE),
     );
-    let mut buf_b = FrameGlyphBuilder::new(&mut buf);
-    buf_b.add_char('A', (0.0, 0.0, buf_b.slot_row(0.0)), (12.0, 24.0, 18.0), FaceId::new(1), BoxVerticalEdges::Both);
-
-    match &buf.glyph_list()[0] {
-        FrameGlyph::Char { face_id, .. } => {
-            assert_eq!(buf.resolved_face(*face_id).font_size, 24.0);
-        }
-        _ => panic!("Expected Char"),
-    }
-}
-
-#[test]
-fn set_face_with_font_decoration_attributes() {
-    let mut buf = FrameGlyphBuffer::new();
-    let ul_color = Color::rgb(1.0, 1.0, 0.0);
-    let st_color = Color::rgb(1.0, 0.0, 1.0);
-    let ol_color = Color::rgb(0.0, 1.0, 1.0);
-    buf.set_face_with_font(
-        FaceId::new(3),
-        Color::WHITE,
-        None,
-        "monospace",
-        400,
-        false,
-        14.0,
-        3,
-        Some(ul_color), // wave underline
-        1,
-        Some(st_color), // strike-through
-        1,
-        Some(ol_color),
-    );
-    let mut buf_b = FrameGlyphBuilder::new(&mut buf);
-    buf_b.add_char('D', (0.0, 0.0, buf_b.slot_row(0.0)), (8.0, 16.0, 12.0), FaceId::new(3), BoxVerticalEdges::Both);
-
-    match &buf.glyph_list()[0] {
-        FrameGlyph::Char { face_id, .. } => {
-            let rf = buf.resolved_face(*face_id);
-            assert_eq!(rf.underline, UnderlineStyle::Wave);
-            assert_eq!(rf.underline_color, Some(ul_color));
-            assert!(rf.strike_through);
-            assert_eq!(rf.strike_through_color, Some(st_color));
-            assert!(rf.overline);
-            assert_eq!(rf.overline_color, Some(ol_color));
-        }
-        _ => panic!("Expected Char"),
-    }
+    let after = buf.resolved_face(face_id);
+    assert_eq!(buf.faces[&id].font_family, "Fira Code");
+    assert_eq!(after.font_size, 24.0);
+    assert_eq!(after.underline, UnderlineStyle::None);
+    assert_eq!(after.underline_color, None);
+    assert!(!after.strike_through);
+    assert_eq!(after.strike_through_color, None);
+    assert!(after.overline);
+    assert_eq!(after.overline_color, Some(Color::BLUE));
 }
 
 // =======================================================================

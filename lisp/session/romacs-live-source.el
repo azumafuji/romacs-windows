@@ -2,6 +2,10 @@
 ;; SPDX-License-Identifier: GPL-3.0-or-later
 ;; Maintainer: Thanos Apollo <public@thanosapollo.org>
 
+;;; Commentary:
+;; Compare Lisp files by their Git blob IDs and check the runtime generation
+;; before Live Update loads code from a checkout or commit.
+
 ;;; Code:
 
 (require 'cl-lib)

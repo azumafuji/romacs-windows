@@ -174,9 +174,18 @@ where
 /// same first priority, and appending those built a spine.
 static NEXT_PRIO: AtomicU32 = AtomicU32::new(1);
 
-/// A treap priority: a well-mixed hash of the next number in the stream.
+const PRIORITY_STEP: u32 = 0x9E37_79B9;
+
 fn next_prio() -> u32 {
-    let n = NEXT_PRIO.fetch_add(0x9E37_79B9, Ordering::Relaxed);
+    mix_priority(NEXT_PRIO.fetch_add(PRIORITY_STEP, Ordering::Relaxed))
+}
+
+/// The anchor and overlay trees recompute each priority from its arena slot.
+pub(crate) fn slot_priority(slot: u32) -> u32 {
+    mix_priority(slot.wrapping_mul(PRIORITY_STEP))
+}
+
+fn mix_priority(n: u32) -> u32 {
     let mut x = n ^ 0x85EB_CA6B;
     x ^= x >> 16;
     x = x.wrapping_mul(0x7FEB_352D);

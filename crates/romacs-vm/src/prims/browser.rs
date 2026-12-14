@@ -31,14 +31,14 @@ fn romacs_browser_resize(cx, id: Value, width: Value, height: Value, scale: Valu
 // Hide page ID when FLAG (it paints nothing), else show it.
 defsubr! { name = "romacs-browser--hidden", gnu = "romacs:browser", effect = Global,
 fn romacs_browser_hidden(cx, id: Value, flag: Value) {
-    let page = crate::prim::leaf::browser_page(id)?;
+    let page = crate::prim::leaf::natural_number(id)?;
     cx.browser_do(|host| host.set_hidden(page, flag != Value::NIL))
 }}
 
 // Give page ID the keyboard focus when FLAG, else take it away.
 defsubr! { name = "romacs-browser--focus", gnu = "romacs:browser", effect = Global,
 fn romacs_browser_focus(cx, id: Value, flag: Value) {
-    let page = crate::prim::leaf::browser_page(id)?;
+    let page = crate::prim::leaf::natural_number(id)?;
     cx.browser_do(|host| host.focus(page, flag != Value::NIL))
 }}
 
@@ -78,7 +78,7 @@ fn romacs_browser_unbind_surface(cx, id: Value, surface: Value) { cx.browser_unb
 // Close page ID.
 defsubr! { name = "romacs-browser--close", gnu = "romacs:browser", effect = Global,
 fn romacs_browser_close(cx, id: Value) {
-    let page = crate::prim::leaf::browser_page(id)?;
+    let page = crate::prim::leaf::natural_number(id)?;
     cx.browser_do(|host| host.close(page))
 }}
 

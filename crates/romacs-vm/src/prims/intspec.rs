@@ -1,14 +1,9 @@
-//! The GNU DEFUN interactive specs of the VM2 subrs that GNU defines as
-//! commands, which `interactive-form` and `call-interactively` read
-//! (callint.rs).
+//! Interactive specs for the commands in `callint.rs`.
 use crate::Value;
 
-/// The interactive specs of the VM2 subrs that GNU defines as commands. The
-/// strings are GNU's own DEFUN intspec arguments (each recorded live through
-/// `interactive-form`, evidence `interactive-form.json`, and every GNU C
-/// command VM2 defines checked by `tests/journey_primitives.rs`); `delete-backward-char`
-/// and `emacs-lisp-mode` are Lisp in GNU (simple.el, elisp-mode.el) and VM2
-/// stand-ins here, with GNU's Lisp spec. GNU subrs not listed are not commands.
+/// GNU's DEFUN strings, checked through `interactive-form` in
+/// `tests/journey_primitives.rs`. For `delete-backward-char` and
+/// `emacs-lisp-mode` the specs come from GNU Lisp.
 pub(super) fn subr_intspec(subr: Value) -> Option<Option<&'static str>> {
     Some(Some(match crate::prim::name(subr)? {
         "forward-char" | "backward-char" | "beginning-of-line" | "end-of-line" | "forward-line" => "^p",

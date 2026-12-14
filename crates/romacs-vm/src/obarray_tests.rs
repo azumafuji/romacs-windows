@@ -176,7 +176,7 @@ fn a_dropped_uninterned_symbol_is_collected_with_its_name() {
                              nil)");
         vm.collect(&mut []);
         vm.collect(&mut []);
-        (vm.slots.len() - vm.obarray_free_slots.len(), vm.heap_stats().live_bytes)
+        (vm.slots.len() - vm.slots.free_slots().len(), vm.heap_stats().live_bytes)
     }).collect();
     assert_eq!(live[1], live[3], "live symbols and bytes by round: {live:?}");
 }

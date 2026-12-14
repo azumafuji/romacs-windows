@@ -15,6 +15,25 @@ use crate::{
 use std::borrow::Cow;
 use std::ops::Range;
 
+/// One serial sequence across all buffers, shared by markers, match pins,
+/// change holds and overlays. Zero is reserved for absent anchors.
+#[derive(romacs_snapshot::Snapshot)]
+pub(crate) struct AnchorIds(u32);
+
+impl Default for AnchorIds {
+    fn default() -> Self {
+        Self(1)
+    }
+}
+
+impl AnchorIds {
+    pub(crate) fn allocate(&mut self, origin: u32) -> romacs_store::AnchorId {
+        let serial = self.0;
+        self.0 = serial.wrapping_add(1).max(1);
+        romacs_store::AnchorId { origin, serial }
+    }
+}
+
 /// Text extracted from a buffer during `decide_coding_unwind`.
 pub(crate) enum TakenBufferText {
     Unibyte(romacs_store::Piece),
@@ -491,6 +510,32 @@ impl Vm {
     pub(crate) fn text_mut(&mut self, buffer: Value) -> Result<TextMut<'_>> {
         TextMut::of(self.object_mut(buffer)?)
     }
+    /// The store anchors markers in BUFFER live in.
+    pub(crate) fn marker_anchors(&self, buffer: Value) -> Result<&romacs_store::anchors::Anchors> {
+        Ok(self.text(buffer)?.markers())
+    }
+    /// Place or move marker ID at byte POS with BIAS in BUFFER.
+    pub(crate) fn set_buffer_marker(
+        &mut self,
+        buffer: Value,
+        id: romacs_store::AnchorId,
+        pos: usize,
+        bias: romacs_store::Bias,
+    ) -> Result<()> {
+        self.text_mut(buffer)?.set_marker(id, pos, bias)
+    }
+    /// Allocate a fresh marker anchor at byte POS with BIAS in BUFFER.
+    pub(crate) fn create_buffer_marker(
+        &mut self,
+        buffer: Value,
+        origin: u32,
+        pos: usize,
+        bias: romacs_store::Bias,
+    ) -> Result<romacs_store::AnchorId> {
+        let id = self.anchor_ids.allocate(origin);
+        self.set_buffer_marker(buffer, id, pos, bias)?;
+        Ok(id)
+    }
     /// The text of the buffer at INDEX in the object table.
     pub(crate) fn text_at(&self, index: usize) -> Result<TextRef<'_>> {
         TextRef::of(&self.objects[index])
@@ -548,6 +593,15 @@ impl Vm {
 #[cfg(test)]
 mod tests {
     use crate::Vm;
+
+    #[test]
+    fn anchor_serials_are_shared_across_origins_and_skip_zero() {
+        let mut ids = super::AnchorIds(u32::MAX);
+        let pin = ids.allocate(crate::match_save::PIN_ORIGIN);
+        let marker = ids.allocate(0);
+        assert_eq!((pin.serial, marker.serial), (u32::MAX, 1));
+        assert_eq!((pin.origin, marker.origin), (crate::match_save::PIN_ORIGIN, 0));
+    }
 
     fn eval(form: &str) -> String {
         let mut vm = Vm::new();

@@ -5,13 +5,13 @@
 //! pending tags (`Tag`, applied to descendants, not the node), so an edit
 //! costs O(log m) whatever the number of anchors: an insertion shifts a
 //! subtree, and a deletion assigns its start to the subtree inside it.
-//! Ported from `crates/romacs-vm/src/anchors.rs`. Nodes live in a chunked
-//! arena and ids in a hash trie (`persist`), so a snapshot shares them and
-//! its first edit copies the O(log m) chunks the edit's paths touch. Each anchor has a stable
-//! id: a transaction's new markers keep theirs when the commit applies
-//! them. Positions are below 4 GiB, as today's.
+//! Nodes live in a chunked arena and IDs in a hash trie (`persist`). A
+//! snapshot shares both. Its first edit copies the O(log m) chunks on
+//! the affected paths. New markers keep their IDs through commit.
+//! Positions are below 4 GiB.
 
 use crate::persist::{PMap, PVec};
+use crate::tree::slot_priority;
 
 /// Whether text inserted at an anchor goes before it (`Right`, GNU's
 /// insertion type t) or after it (`Left`, nil).
@@ -75,14 +75,7 @@ struct Entry {
     birth: u64,
 }
 
-fn prio(i: u32) -> u32 {
-    let mut x = i.wrapping_mul(0x9E37_79B9) ^ 0x85EB_CA6B;
-    x ^= x >> 16;
-    x = x.wrapping_mul(0x7FEB_352D);
-    x ^ (x >> 15)
-}
-
-fn narrow(pos: usize) -> u32 {
+pub(crate) fn narrow(pos: usize) -> u32 {
     u32::try_from(pos).unwrap_or(u32::MAX - 1)
 }
 
@@ -215,7 +208,7 @@ impl Anchors {
         if b == NIL {
             return a;
         }
-        if prio(a) > prio(b) {
+        if slot_priority(a) > slot_priority(b) {
             let r = if tagged {
                 self.push_entry(a).r
             } else {
@@ -283,12 +276,12 @@ impl Anchors {
     /// 1 pass, zero recursion, O(1) expected mutations. Ties at equal POS
     /// break by SLOT so many anchors at one position stay O(log n) deep.
     fn place_at(&mut self, slot: u32, pos: u32, tree: usize) {
-        let slot_prio = prio(slot);
+        let slot_prio = slot_priority(slot);
         let tagged = self.has_tags[tree];
         let mut cur = self.roots[tree];
         let mut parent = NIL;
         let mut go_left = false;
-        while cur != NIL && slot_prio <= prio(cur) {
+        while cur != NIL && slot_prio <= slot_priority(cur) {
             let Entry { l, r, pos: cur_pos, .. } = if tagged {
                 self.push_entry(cur)
             } else {

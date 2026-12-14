@@ -10,9 +10,7 @@ use romacs_remote_proto::msg::WatchEventKind;
 
 use crate::subprocess::{self as sp, Channel, Slot};
 
-use super::{Fault, Leaf, Value};
-
-type Out = std::result::Result<Value, Fault>;
+use super::{Fault, Leaf, Out, Value};
 
 fn fixnum(n: i64) -> Value {
     Value::integer(n).unwrap_or(Value::NIL)

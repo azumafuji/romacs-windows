@@ -20,7 +20,7 @@
 //! not retired, the original process group of each such child
 //! (`PIDFD_SIGNAL_PROCESS_GROUP`, Linux 6.9+); a kernel without the flag
 //! signals the leader alone and says so. SIGUSR1 is the interrupt the
-//! engine's safepoints turn into `quit` (`threaded.rs`).
+//! engine's safepoints turn into `quit` (`threaded/poll.rs`).
 use super::*;
 use crate::frozen::{Backing, INLINE_LIMIT};
 use std::collections::VecDeque;
@@ -595,7 +595,7 @@ impl Vm {
     /// In a child: BYTES of growth over the zygote's heap pace its
     /// collections (`set_job_budget`).
     pub(crate) fn isolate_job_budget(&mut self, bytes: usize) {
-        self.set_job_budget(bytes);
+        self.gc.set_job_budget(bytes);
     }
 
     /// In a zygote: its children not yet reaped.
@@ -635,10 +635,7 @@ impl Vm {
         self.gc.stress.rearm();
         self.reset_collection_counters();
         // A finalizer runs once: in the zygote, not in each child.
-        self.finalizers.clear();
-        self.doomed_finalizers.clear();
-        self.post_gc_due = false;
-        self.undo_offers_due = false;
+        self.aftermath.clear();
         let hello = Payload::Text(hello("fork"));
         self.isolates.parent.as_ref().expect("adopted").send(Kind::Hello, 0, &hello, true).map_err(|e| e.to_string())
     }

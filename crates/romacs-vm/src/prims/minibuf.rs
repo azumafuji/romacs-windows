@@ -20,11 +20,11 @@
 //! PROMPT, INITIAL-CONTENTS (string or (STRING . POSITION)), KEYMAP, READ,
 //! HIST (variable set to nil when unbound; history recorded only through
 //! GNU's own `add-to-history' when that is fbound), DEFAULT-VALUE (string,
-//! list, or other, exactly as GNU uses it), INHERIT-INPUT-METHOD (accepted;
-//! VM2 has no input methods). While `executing-kbd-macro' is non-nil the
+//! list, or other, exactly as GNU uses it) and INHERIT-INPUT-METHOD,
+//! handled by minibuf.el. While `executing-kbd-macro' is non-nil the
 //! command loop (prims/keyboard.rs) reads `unread-command-events' and then the
 //! macro, GNU's batch prompt regime (`execute-kbd-macro', ert-x.el
-//! `ert-simulate-keys'); with a host keyboard it reads that; otherwise VM2
+//! `ert-simulate-keys'); with a host keyboard it reads that; otherwise Romacs
 //! behaves as batch GNU with an empty stdin (minibuf.c:659):
 //! `(end-of-file "Error reading from stdin")'.
 use super::*;

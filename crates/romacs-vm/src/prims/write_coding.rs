@@ -8,7 +8,7 @@
 //! `Fcheck_coding_system'). Each is a `Step::Call'; the choice so far waits in
 //! the registers below and the walk resumes at its recorded stage.
 use super::*;
-use super::fileio::{var, write_chosen};
+use super::fileio::write_chosen;
 
 // Registers: write-region's arguments as GNU passes them on (START and END
 // resolved to positions or the string, FILENAME expanded, LOCKNAME
@@ -63,25 +63,25 @@ pub(super) fn choose(cx: &mut Leaf<'_>, mut r: Vec<Value>) -> Next {
     if super::autosave::auto_saving(cx)?.is_some() && !super::fileio::auto_saving_into_visited(cx)? {
         r[VAL] = cx.intern("utf-8-emacs-unix");
         at(&mut r, Stage::Finish);
-        return advance(cx, r);
+        return finish(cx, r);
     }
-    let csw = var(cx, "coding-system-for-write")?;
+    let csw = cx.variable_or_nil("coding-system-for-write")?;
     if csw != Value::NIL {
         r[VAL] = csw;
         at(&mut r, Stage::Finish);
-        if var(cx, "coding-system-require-warning")? != Value::NIL && let Some(f) = select_function(cx)? {
+        if cx.variable_or_nil("coding-system-require-warning")? != Value::NIL && let Some(f) = select_function(cx)? {
             // Confirm that VAL can surely encode the current region.
-            let t_val = cx.coding_list(&[Value::TRUE, csw]);
+            let t_val = cx.list(&[Value::TRUE, csw]);
             let args = vec![r[START], r[END], t_val, Value::NIL, r[FILENAME]];
             return Ok(Step::Call { f, args, then: answered, saved: r });
         }
-        return advance(cx, r);
+        return finish(cx, r);
     }
     // A local `buffer-file-coding-system' means the file was read with that
     // conversion or the user chose it: keep it even in a unibyte buffer.
     let symbol = cx.intern("buffer-file-coding-system");
     let buffer = cx.current_buffer()?;
-    let mut val = var(cx, "buffer-file-coding-system")?;
+    let mut val = cx.variable_or_nil("buffer-file-coding-system")?;
     if val == Value::NIL || !cx.has_buffer_local(symbol, buffer)? {
         val = Value::NIL;
         if cx.buffer_shape()?.unibyte { set(&mut r, FORCE_RAW_TEXT); }
@@ -98,7 +98,7 @@ pub(super) fn choose(cx: &mut Leaf<'_>, mut r: Vec<Value>) -> Next {
     match cx.find_operation_coding(&args)? {
         Ok(pair) => { r[VAL] = pair; advance(cx, r) }
         Err(function) => {
-            let list = cx.coding_list(&args);
+            let list = cx.list(&args);
             Ok(Step::Call { f: function, args: vec![list], then: operation_answered, saved: r })
         }
     }
@@ -123,8 +123,9 @@ fn realized(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
 /// Run the walk from the stage in FLAGS until it calls Lisp or finishes.
 fn advance(cx: &mut Leaf<'_>, mut r: Vec<Value>) -> Next {
     loop {
-        let stage = flags(&r) / STAGE;
-        let bits = flags(&r) % STAGE;
+        let flags = flags(&r);
+        let stage = flags / STAGE;
+        let bits = flags % STAGE;
         let force_raw = bits & FORCE_RAW_TEXT != 0;
         match stage {
             s if s == Stage::Alist as i64 => {
@@ -132,7 +133,7 @@ fn advance(cx: &mut Leaf<'_>, mut r: Vec<Value>) -> Next {
                 r[VAL] = match cx.pair(pair) { Some((_, cdr)) => cdr, None => Value::NIL };
                 if r[VAL] == Value::NIL {
                     // Not decided: the current buffer's value.
-                    r[VAL] = var(cx, "buffer-file-coding-system")?;
+                    r[VAL] = cx.variable_or_nil("buffer-file-coding-system")?;
                     set(&mut r, USING_DEFAULT);
                 }
                 at(&mut r, Stage::Check);
@@ -157,36 +158,51 @@ fn advance(cx: &mut Leaf<'_>, mut r: Vec<Value>) -> Next {
                 if r[VAL] != Value::NIL && let Err(name) = need(cx, r[VAL])? { return realize(cx, name, r); }
                 at(&mut r, Stage::Inherit);
             }
-            s if s == Stage::Inherit as i64 => {
-                if bits & USING_DEFAULT == 0 {
-                    let symbol = cx.intern("buffer-file-coding-system");
-                    let dflt = super::vars::default_value(cx, symbol)?.unwrap_or(Value::NIL);
-                    if dflt != Value::NIL {
-                        match inherit_eol(cx, r[VAL], dflt)? { Ok(val) => r[VAL] = val, Err(name) => return realize(cx, name, r) }
-                    }
-                }
-                // Not encoding: raw-text or the subsidiary with VAL's EOL.
-                if force_raw {
-                    match raw_text_coding_system(cx, r[VAL])? { Ok(val) => r[VAL] = val, Err(name) => return realize(cx, name, r) }
-                }
-                at(&mut r, Stage::Finish);
-            }
-            s if s == Stage::Finish as i64 => {
-                let val = match inherit_eol(cx, r[VAL], Value::NIL)? { Ok(val) => val, Err(name) => return realize(cx, name, r) };
-                // setup_coding_system: CHECK_CODING_SYSTEM_GET_ID.
-                if let Err(name) = need(cx, val)? { return realize(cx, name, r); }
-                r[VAL] = val;
-                return write_chosen(cx, &r);
-            }
+            s if s == Stage::Inherit as i64 => return inherit(cx, r, bits),
+            s if s == Stage::Finish as i64 => return finish(cx, r),
             _ => unreachable!("write-region coding stage {stage}"),
         }
     }
 }
 
+/// Resolve the default EOL before selecting raw text with the same EOL.
+/// Keep the intermediate choice in VAL across lazy coding definitions.
+fn inherit(cx: &mut Leaf<'_>, mut r: Vec<Value>, bits: i64) -> Next {
+    if bits & USING_DEFAULT == 0 {
+        let symbol = cx.intern("buffer-file-coding-system");
+        let dflt = super::vars::default_value(cx, symbol)?.unwrap_or(Value::NIL);
+        if dflt != Value::NIL {
+            r[VAL] = match inherit_eol(cx, r[VAL], dflt)? {
+                Ok(val) => val,
+                Err(name) => return realize(cx, name, r),
+            };
+        }
+    }
+    if bits & FORCE_RAW_TEXT != 0 {
+        r[VAL] = match raw_text_coding_system(cx, r[VAL])? {
+            Ok(val) => val,
+            Err(name) => return realize(cx, name, r),
+        };
+    }
+    at(&mut r, Stage::Finish);
+    finish(cx, r)
+}
+
+/// setup_coding_system: CHECK_CODING_SYSTEM_GET_ID on the final choice.
+fn finish(cx: &mut Leaf<'_>, mut r: Vec<Value>) -> Next {
+    let val = match inherit_eol(cx, r[VAL], Value::NIL)? {
+        Ok(val) => val,
+        Err(name) => return realize(cx, name, r),
+    };
+    if let Err(name) = need(cx, val)? { return realize(cx, name, r); }
+    r[VAL] = val;
+    write_chosen(cx, &r)
+}
+
 /// `Ffboundp (Vselect_safe_coding_system_function)': the function to call,
 /// if any. Ffboundp signals for a non-symbol value.
 fn select_function(cx: &mut Leaf<'_>) -> std::result::Result<Option<Value>, Fault> {
-    let f = var(cx, "select-safe-coding-system-function")?;
+    let f = cx.variable_or_nil("select-safe-coding-system-function")?;
     if cx.kind(f) != Kind::Symbol { return Err(Fault::Wrong("symbolp", f)); }
     Ok((f != Value::NIL && cx.fboundp(f)).then_some(f))
 }

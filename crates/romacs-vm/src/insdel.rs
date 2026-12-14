@@ -559,7 +559,7 @@ impl Vm {
     }
 
     /// A quiet insertion of S at point, as the bytecode `insert` op makes
-    /// one (threaded.rs `quiet_insert`): false when the insertion would run
+    /// one (`quiet_insert` in threaded/kernels.rs): false when the insertion would run
     /// Lisp or the text is shared, for the general path.
     pub(crate) fn quiet_insert_str(&mut self, s: &str) -> Faulty<bool> {
         // A watched write waiting to run goes first, on the general path.

@@ -57,7 +57,7 @@ fn ccl_program_p(cx, object: Value) {
     if cx.kind(object) != Kind::Symbol { return Ok(Value::NIL); }
     let key = cx.intern("ccl-program-idx");
     let index = cx.face_property(object, key)?.integer_value().filter(|&n| n >= 0);
-    let size = match cx.internal_value(TABLE) { Some(table) => cx.vector_len(table)?, None => 32 };
+    let size = match cx.hidden_value_if_bound(TABLE) { Some(table) => cx.vector_len(table)?, None => 32 };
     Ok(if index.is_some_and(|n| (n as usize) < size) { Value::TRUE } else { Value::NIL })
 }}
 
@@ -72,7 +72,7 @@ fn register_ccl_program(cx, name: Value, ccl_prog: Value) {
             Resolved::Program(program) => (program, Value::TRUE),
         }
     };
-    let table = match cx.internal_value(TABLE) { Some(table) => table, None => cx.vector_from(vec![Value::NIL; 32]) };
+    let table = match cx.hidden_value_if_bound(TABLE) { Some(table) => table, None => cx.vector_from(vec![Value::NIL; 32]) };
     let len = cx.vector_len(table)?;
     let mut entries = Vec::with_capacity(len + 1);
     for i in 0..len { entries.push(cx.vector_get(table, Value::integer(i as i64).unwrap())?); }
@@ -86,7 +86,7 @@ fn register_ccl_program(cx, name: Value, ccl_prog: Value) {
     let entry = cx.vector_from(vec![name, program, resolved, Value::TRUE]);
     if free == len { entries.push(entry); } else { entries[free] = entry; }
     let table = cx.vector_from(entries);
-    cx.set_internal_value(TABLE, table);
+    cx.set_hidden_value(TABLE, table);
     let idx = Value::integer(free as i64).map_err(Fault::Error)?;
     let key = cx.intern("ccl-program-idx");
     cx.put_symbol_property(name, key, idx)?;

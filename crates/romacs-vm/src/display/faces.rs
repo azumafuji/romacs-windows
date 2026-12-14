@@ -177,7 +177,7 @@ impl LispGraph for Graph<'_> {
         if v.tag() == 7 {
             let i = v.payload() as usize;
             if i > 0
-                && !self.0.generated_slots.contains_key(&(i - 1))
+                && self.0.slots.identity(i - 1).is_none()
                 && let Some(s) = self.0.symbol_names.get(i - 1)
             {
                 return NodeView::Symbol(s);

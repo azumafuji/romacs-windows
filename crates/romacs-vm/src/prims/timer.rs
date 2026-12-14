@@ -8,7 +8,7 @@
 //! allocation but its answer; a ripe timer runs through
 //! `lisp/vm/subprocess.el`'s `romacs--timer-run`, so `timer-event-handler`
 //! is called in Lisp, where advice and the debugger see it.
-use super::{Fault, Leaf, Next, Step, Value};
+use super::{checked_fixnum, Fault, Leaf, Next, Step, Value};
 
 use crate::known::Known;
 
@@ -250,14 +250,10 @@ pub(crate) fn next_deadline(cx: &mut Leaf<'_>) -> Result<Option<i64>, Fault> {
 /// DUE as the Lisp waits take it: 0 when ripe, else seconds, or nil.
 fn delay(cx: &mut Leaf<'_>, due: Due) -> Result<Value, Fault> {
     Ok(match due {
-        Due::Ripe(_) => integer(0)?,
+        Due::Ripe(_) => checked_fixnum(0)?,
         Due::In(nanos) => float_seconds(cx, nanos),
         Due::Never => Value::NIL,
     })
-}
-
-fn integer(n: i64) -> Result<Value, Fault> {
-    Value::integer(n).map_err(Fault::Error)
 }
 
 defsubr! { name = "romacs--timer-time", gnu = "keyboard.c:4735", effect = Reads,
@@ -359,10 +355,10 @@ fn pass(cx: &mut Leaf<'_>, idle_form: bool) -> Next {
         Due::Ripe(timer) => timer,
         due => return answer(cx, idle_form, false, due),
     };
-    let start = integer(now_nanos() / 1000)?;
+    let start = checked_fixnum(now_nanos() / 1000)?;
     let mut saved = cx.step_vec(&[start, if idle_form { Value::TRUE } else { Value::NIL }, Value::NIL]);
     saved.extend(members(cx, timers));
-    saved[ORDINARY] = integer(i64::try_from(saved.len() - TIMERS).unwrap_or(i64::MAX))?;
+    saved[ORDINARY] = checked_fixnum(i64::try_from(saved.len() - TIMERS).unwrap_or(i64::MAX))?;
     saved.extend(members(cx, idle_timers));
     Ok(run(cx, first, saved))
 }
@@ -470,7 +466,7 @@ fn internal_timer_start_idle(cx) {
 /// Clear the triggered flag of each timer of `timer-idle-list`.
 fn rearm_idle_timers(cx: &mut Leaf<'_>) -> Result<(), Fault> {
     let mut list = cx.known_value(Known::TimerIdleList)?.unwrap_or(Value::NIL);
-    let first_slot = integer(0)?;
+    let first_slot = checked_fixnum(0)?;
     while let Some((timer, rest)) = cx.pair(list) {
         // timer.el's `timerp': a vector of 10.
         if cx.vector_slots(timer).is_some_and(|fields| fields.len() == 10 && fields[0] != Value::NIL) {

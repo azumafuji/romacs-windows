@@ -5,6 +5,7 @@
 use super::*;
 #[path = "conditions_builtin.rs"]
 mod builtins;
+mod primitive;
 
 #[derive(Debug)]
 pub(super) struct Fault {
@@ -125,6 +126,59 @@ impl Vm {
         if conditions == Value::NIL { return choice == self.known_symbol(Known::Error); }
         threaded::conditions_member(self, choice, conditions)
     }
+    /// Recover a signal from a legacy kernel's diagnostic. Leave unrecognized
+    /// errors to the engine and preserve the original data of a pending signal.
+    #[inline(never)]
+    pub(super) fn primitive_condition(
+        &mut self,
+        p: Primitive,
+        start: usize,
+        argc: usize,
+        error: &str,
+    ) -> Option<(Value, Value)> {
+        use Primitive::*;
+        let arg = |i: usize| if i < argc { self.mutator.stack[start + i] } else { Value::NIL };
+        let (x, y) = (arg(0), arg(1));
+        if error == "buffer mutation refused: read-only" {
+            let condition = self.intern("buffer-read-only");
+            return Some((condition, self.list_value(&[self.buffer_cell()])));
+        }
+        // The engine takes any native poll escape first. A caller that only
+        // accepts a condition must leave non-signal escapes in place.
+        if error == crate::quit::ESCAPED
+            && let Some(threaded::Escape::Signal(condition, data)) = self.mutator.propagated_escape {
+            self.mutator.propagated_escape = None;
+            return Some((condition, data));
+        }
+        let key_error = match (p, error) {
+            (Format | Message, "floating-point overflow") => return Some((self.intern("overflow-error"), Value::NIL)),
+            (Featurep, "featurep subfeature fault") => {
+                let fault = self.feature_subfeature_matches(x, y).err()?;
+                return Some(self.fault(fault));
+            }
+            (LookupKey | UseLocalMap, "keymap required") => Some(("keymapp", x)),
+            (DefineKey, "character range end must be a character") => Some(("characterp", primitive::key_range_end(self, y)?)),
+            _ => None,
+        };
+        if let Some((predicate, value)) = key_error {
+            let condition = self.intern("wrong-type-argument");
+            let predicate = self.intern(predicate);
+            return Some((condition, self.list_value(&[predicate, value])));
+        }
+        if let Some(fault) = self.core_condition(p, start, argc, error) {
+            return Some(self.fault(fault));
+        }
+        if matches!(p, Set | Makunbound | MakeLocalVariable | MakeVariableBufferLocal | DefvarSetDefault)
+            && let Some(condition) = self.forwarded_condition(error, y) {
+            return Some(condition);
+        }
+        if error == "arithmetic error" {
+            return Some((self.intern("arith-error"), Value::NIL));
+        }
+        let fault = primitive::classify(self, p, start, argc, [x, y], error)?;
+        Some(self.fault(fault))
+    }
+
     pub(super) fn condition_call(
         &mut self,
         p: Primitive,
@@ -157,7 +211,7 @@ impl Vm {
             return Err(Fault {
                 condition: "wrong-number-of-arguments",
                 values: vec![
-                    Value::reference(p as usize, 6),
+                    p.value(),
                     Value::integer(n as i64).unwrap(),
                 ],
             });
@@ -236,6 +290,20 @@ impl Vm {
             _ => Err("string required".into()),
         }
     }
+    /// Only a condition's own template is quote-substituted. Explicit
+    /// error and file-error messages stay literal. Like GNU's safe_call1,
+    /// keep the original template if substitution fails.
+    fn condition_template(&mut self, condition: Value) -> Value {
+        let template = self.condition_property(condition, Known::ErrorMessage);
+        let quoted = self.message_string(template).ok().filter(|t| t.contains(['`', '\''])).map(str::to_owned);
+        let Some(text) = quoted else { return template };
+        let Ok(style) = prim::Leaf::new(self).text_quoting_style() else { return template };
+        let text: String = text.chars()
+            .map(|c| char::from_u32(crate::productivity::requoted(style, c as u32)).unwrap_or(c))
+            .collect();
+        self.allocate_object(data::Object::String(Box::new(data::LispString::new(&text))))
+    }
+
     /// GNU Ferror_message_string and print_error_message.
     fn error_message(&mut self, error: Value) -> Checked<Value> {
         let listp = self.intern_symbol("listp");
@@ -253,22 +321,7 @@ impl Vm {
             (template, tail, false)
         } else {
             self.symbolp(condition)?;
-            let template = self.condition_property(condition, Known::ErrorMessage);
-            // Only the condition's template is quote-substituted, as GNU
-            // print_error_message passes it through `substitute-command-keys';
-            // an explicit error/file-error message is user data and stays literal.
-            let quoted = self.message_string(template).ok().filter(|t| t.contains(['`', '\''])).map(str::to_owned);
-            // GNU's safe_call1 keeps the template when substitution fails.
-            let style = quoted.as_ref().and_then(|_| crate::prim::text_quoting_style(self).ok());
-            let template = match (quoted, style) {
-                (Some(text), Some(style)) => {
-                    let text: String = text.chars()
-                        .map(|c| char::from_u32(crate::productivity::requoted(style, c as u32)).unwrap_or(c))
-                        .collect();
-                    self.allocate_object(data::Object::String(Box::new(data::LispString::new(&text))))
-                }
-                _ => template,
-            };
+            let template = self.condition_template(condition);
             let file_error = self.intern_symbol("file-error");
             (template, data, self.condition_matches(condition, file_error))
         };

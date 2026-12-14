@@ -1,23 +1,57 @@
-//! window.c's run_window_change_functions, its diff half: what changed in
-//! each frame's windows since `window_change_record` last ran, as the calls
-//! that are due, and the record itself. The calls run in Lisp
-//! (lisp/vm/window-change.el `romacs--window-change-run`), which is
-//! entered only when something changed.
+//! Window changes since the last redisplay. The signature skips an
+//! unchanged layout. Otherwise the diff determines which callbacks
+//! `lisp/vm/window-change.el` runs before updating the record.
 use super::{internal, Out, Windows};
 use crate::known::Known;
 use crate::prim::Fault;
-use crate::Value;
+use crate::{Result, Value, Vm};
 
 /// A window as the record keeps it: the window, its buffer, its pixel
 /// width and height, its body's pixel width and height, and the device
 /// scale's bits, so a new scale is a size change though no size is.
 type State = [Value; 7];
 
-fn flag(on: bool) -> Value {
-    if on { Value::TRUE } else { Value::NIL }
+/// Switching buffers also counts as a size change. A new window has no old buffer.
+enum WindowChange {
+    Unchanged,
+    Resized,
+    Switched(Option<Value>),
+}
+
+impl WindowChange {
+    fn local_calls(
+        self,
+        [on_buffer, on_size, on_selection, on_state]: [Value; 4],
+        buffer: Value,
+        selection: bool,
+        mut call: impl FnMut(Value, Value, bool),
+    ) {
+        if let Self::Switched(previous) = self {
+            if let Some(old) = previous { call(on_buffer, old, false); }
+            call(on_buffer, buffer, false);
+        }
+        if !matches!(self, Self::Unchanged) { call(on_size, buffer, true); }
+        if selection { call(on_selection, buffer, true); }
+        if selection || !matches!(self, Self::Unchanged) { call(on_state, buffer, true); }
+    }
 }
 
 impl Windows<'_> {
+    fn window_change(&self, state: &State, old_states: Value) -> WindowChange {
+        let [window, buffer, ..] = *state;
+        let Some(old) = self.change_assq(window, old_states) else {
+            return WindowChange::Switched(None);
+        };
+        let old_buffer = self.change_nth(old, 1);
+        if old_buffer != buffer {
+            WindowChange::Switched(Some(old_buffer))
+        } else if self.change_same_sizes(state, old) {
+            WindowChange::Unchanged
+        } else {
+            WindowChange::Resized
+        }
+    }
+
     /// The calls window.c's run would make now, in its order: for a window,
     /// (local SYMBOL BUFFER WINDOW CHECK-LIVE), its buffer's SYMBOL
     /// functions with WINDOW, which CHECK-LIVE says need WINDOW still live;
@@ -29,10 +63,11 @@ impl Windows<'_> {
         let selected_frame = self.frame();
         let selected_window = self.vm.frame(selected_frame).map_err(internal)?.selected;
         let selected_frame_change = selected_frame != old_frame;
-        let [local, frame_call, buffer_functions, size_functions, selection_functions, state_functions, tooltip] =
+        let [local, frame_call, on_buffer, on_size, on_selection, on_state, tooltip] =
             [Known::Local, Known::Frame, Known::BufferChangeFunctions, Known::SizeChangeFunctions,
              Known::SelectionChangeFunctions, Known::StateChangeFunctions, Known::Tooltip]
                 .map(|name| self.vm.known_symbol(name));
+        let hooks = [on_buffer, on_size, on_selection, on_state];
         let mut plan = vec![];
         for frame in self.vm.frames() {
             if self.vm.frame(frame).map_err(internal)?.parameters.iter().any(|&(key, value)| key == tooltip && value != Value::NIL) {
@@ -54,29 +89,17 @@ impl Windows<'_> {
             let (mut buffer_change, mut size_change) = (false, false);
             for state in &states {
                 let [window, buffer, ..] = *state;
-                let old = self.change_assq(window, old_states);
-                let window_buffer_change = window_change && old.is_none_or(|old| self.change_nth(old, 1) != buffer);
-                let window_size_change = window_change && (window_buffer_change || old.is_some_and(|old| !self.change_same_sizes(state, old)));
+                let change = if window_change { self.window_change(state, old_states) } else { WindowChange::Unchanged };
                 let selection = (frame_selected_change && (window == old_window || window == selected_window))
                     || (selected_window_change && (window == old_selected || window == frame_selected));
-                buffer_change |= window_buffer_change;
-                size_change |= window_size_change;
-                let mut call = |vm: &mut crate::Vm, symbol: Value, buffer: Value, check: bool| {
-                    plan.push(vm.list_value(&[local, symbol, buffer, window, flag(check)]));
-                };
-                if window_buffer_change {
-                    if let Some(old) = old {
-                        let old_buffer = self.change_nth(old, 1);
-                        call(self.vm, buffer_functions, old_buffer, false);
-                    }
-                    call(self.vm, buffer_functions, buffer, false);
-                }
-                if window_size_change { call(self.vm, size_functions, buffer, true); }
-                if selection { call(self.vm, selection_functions, buffer, true); }
-                if window_buffer_change || window_size_change || selection { call(self.vm, state_functions, buffer, true); }
+                buffer_change |= matches!(change, WindowChange::Switched(_));
+                size_change |= !matches!(change, WindowChange::Unchanged);
+                change.local_calls(hooks, buffer, selection, |symbol, target, check| {
+                    plan.push(self.vm.list_value(&[local, symbol, target, window, Value::from_bool(check)]));
+                });
             }
             let deleted = states.len() < self.change_length(old_states);
-            let flags = [buffer_change, size_change, frame_selected_change || selected_window_change, deleted].map(flag);
+            let flags = [buffer_change, size_change, frame_selected_change || selected_window_change, deleted].map(Value::from_bool);
             plan.push(self.vm.list_value(&[frame_call, frame, flags[0], flags[1], flags[2], flags[3]]));
         }
         Ok(self.vm.list_value(&plan))
@@ -178,5 +201,89 @@ impl Windows<'_> {
             tail = rest;
         }
         tail == Value::NIL
+    }
+}
+
+impl Vm {
+    /// redisplay_internal's run_window_change_functions, which every
+    /// redisplay's frame snapshot runs first (display.rs). The diff is
+    /// native (window_change.rs); Lisp (lisp/vm/window-change.el, once it
+    /// is installed) runs only the calls a change made due, then the
+    /// record is taken however they end. The signature gate skips even the
+    /// diff while nothing it covers changed.
+    pub(crate) fn run_window_change_functions(&mut self) -> Result<()> {
+        if self.window_change_unchanged()? { return Ok(()); }
+        self.window_change_calls()?;
+        self.window_change_seen_now()
+    }
+    /// The calls a window change made due, and their record.
+    fn window_change_calls(&mut self) -> Result<()> {
+        let plan = Windows::new(self).window_change_plan().map_err(crate::watchers::fault_text)?;
+        if plan != Value::NIL {
+            let run = "(lambda (plan) (and (fboundp 'romacs--window-change-run)
+                         (unwind-protect
+                             (condition-case err (romacs--window-change-run plan)
+                               (error (message \"Error in window change functions: %S\" err)))
+                           (romacs--window-change-record))))";
+            // REENTRY(call_prepared_source_propagating, clean): PLAN is only the call's argument; its value is discarded
+            self.call_prepared_source_propagating(run, &[plan])?;
+        }
+        Ok(())
+    }
+    /// The signature the window change functions saw: the next run's gate.
+    pub(crate) fn window_change_seen_now(&mut self) -> Result<()> {
+        let (numbers, objects) = self.window_change_signature()?;
+        let objects = self.allocate_object(crate::data::Object::Vector(objects));
+        let slot = self.known_slot(Known::ChangeSeen);
+        self.set_var(slot, objects);
+        self.window_state.change_seen = numbers;
+        Ok(())
+    }
+    /// Whether the signature is the one the last run left: its numbers
+    /// equal, and its objects `eq' the ones kept in a slot, which the
+    /// collector updates as it moves them.
+    pub(crate) fn window_change_unchanged(&mut self) -> Result<bool> {
+        let (numbers, objects) = self.window_change_signature()?;
+        if numbers != self.window_state.change_seen { return Ok(false); }
+        let slot = self.known_slot(Known::ChangeSeen);
+        Ok(matches!(self.object_if(self.var(slot)), Some(crate::data::Object::Vector(seen)) if *seen == objects))
+    }
+
+    /// What window_change_record keeps, for the run's gate: the selected
+    /// frame, and each frame with its selected window and its windows'
+    /// buffers, pixel boxes and what their body sizes also depend on (their
+    /// parameters and fringes, whether their buffers show a mode or header
+    /// line and where its pane header puts it, the frame's divider widths and
+    /// pane header style, whether a window system is open, the faces' revision
+    /// the frame's line and column, the device scale). The numbers, then the objects,
+    /// compared by `eq': a collection that moves them leaves it as it was.
+    fn window_change_signature(&mut self) -> Result<(Vec<u64>, Vec<Value>)> {
+        let mut numbers = vec![self.display_state.face_revision, u64::from(self.window_state.line), u64::from(self.window_state.column),
+                               u64::from(self.window_system_open())];
+        let mut objects = vec![self.frame_value_peek()];
+        let lines = [self.known_slot(Known::ModeLineFormat), self.known_slot(Known::HeaderLineFormat)];
+        for frame in self.frames() {
+            let Ok(f) = self.frame(frame) else { continue };
+            numbers.extend([u64::from(f.native.device_scale.to_bits()), u64::from(f.dividers[0]), u64::from(f.dividers[1]), f.pane_header.style as u64, f.pane_header.header_line as u64]);
+            objects.extend([frame, f.selected]);
+            let mut pending = vec![f.root, f.minibuffer];
+            while let Some(window) = pending.pop() {
+                let (placement, Ok(w)) = (self.window_header_placement(window)? as u64, self.window(window)) else { continue };
+                let buffer = w.buffer;
+                numbers.extend([u64::from(w.x), u64::from(w.y), u64::from(w.width), u64::from(w.height),
+                                u64::from(w.left_margin), u64::from(w.right_margin), w.parameters.len() as u64, placement]);
+                numbers.extend(self.window_fringe_widths(window).unwrap_or_default().map(u64::from));
+                objects.extend([window, buffer]);
+                objects.extend(w.parameters.iter().flat_map(|&(k, v)| [k, v]));
+                pending.extend(w.children.iter().copied());
+                if buffer != Value::NIL {
+                    for slot in lines {
+                        let format = self.value_in_buffer(slot, buffer)?;
+                        numbers.push(if format == Value::TRUE { 2 } else { u64::from(format != Value::NIL && format != Value::UNBOUND) });
+                    }
+                }
+            }
+        }
+        Ok((numbers, objects))
     }
 }

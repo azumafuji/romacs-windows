@@ -329,7 +329,7 @@ impl CodeWalk<'_> {
     }
 
     fn write_generated(&mut self, out: &mut Out, id: GeneratedName) {
-        if let Some(&slot) = self.data.vm.generated_symbols.get(&id) {
+        if let Some(slot) = self.data.vm.slots.generated_slot(id) {
             out.byte(NAME_SYMBOL);
             let d = self.descriptor(Value::reference(slot + 1, 7));
             out.n(d);
@@ -390,7 +390,7 @@ impl CodeWalk<'_> {
         let vm = self.data.vm;
         let mut order: Vec<(GeneratedName, u8, usize)> = self.symbol_values.iter().enumerate()
             .filter(|&(d, _)| !self.data.symbols[d].1)
-            .filter_map(|(d, v)| Some((*vm.generated_slots.get(&(v.index_if(7)? - 1))?, NAME_SYMBOL, d)))
+            .filter_map(|(d, v)| Some((vm.slots.identity(v.index_if(7)? - 1)?, NAME_SYMBOL, d)))
             .chain(self.anonymous.iter().enumerate().map(|(k, &id)| (id, NAME_ANONYMOUS, k)))
             .collect();
         order.sort_unstable();
@@ -724,7 +724,7 @@ impl Vm {
         let slot = |r: &mut Bytes| table.names.get(r.n()?).copied().ok_or_else(bad);
         Ok(match kind {
             NAME_SOURCE => Name::Source(self.symbol_names[slot(r)?].clone()),
-            NAME_SYMBOL => Name::Generated(*self.generated_slots.get(&slot(r)?).ok_or_else(bad)?),
+            NAME_SYMBOL => Name::Generated(self.slots.identity(slot(r)?).ok_or_else(bad)?),
             NAME_ANONYMOUS => Name::Generated(*anonymous.get(r.n()?).ok_or_else(bad)?),
             _ => return Err(bad()),
         })

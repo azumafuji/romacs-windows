@@ -21,6 +21,7 @@
 
 (require 'cl-lib)
 (require 'romacs-mcp)
+(require 'romacs-display)
 
 (declare-function documents-viewable-p "documents" (file))
 (declare-function documents-goto-page "documents" (page &optional y center))
@@ -171,13 +172,6 @@ Its buffer reads nothing (`documents-shown')."
     (when (string-match (regexp-quote (replace-regexp-in-string "[ \t\n]+" " " sought)) flat)
       (substring flat (max 0 (- (match-beginning 0) 80)) (min (length flat) (+ (match-end 0) 120))))))
 
-(defun romacs-agent-documents--show (buffer)
-  "Show BUFFER in a window, beside what the user is in."
-  (unless (get-buffer-window buffer 'visible)
-    (save-selected-window
-      (display-buffer buffer '((display-buffer-reuse-window display-buffer-use-some-window display-buffer-pop-up-window)
-                               (inhibit-same-window . t))))))
-
 (defun romacs-agent-documents--point-at (buffer page text)
   "Point at TEXT on PAGE of BUFFER's document, or go to PAGE.
 Answer how often TEXT is there."
@@ -195,7 +189,7 @@ Answer how often TEXT is there."
          (named (or (romacs-mcp-arg arguments "page") (romacs-mcp-arg arguments "label")
                     (romacs-mcp-arg arguments "mark")))
          (marked (and named (romacs-agent-documents--point-at buffer page (romacs-mcp-arg arguments "mark")))))
-    (romacs-agent-documents--show buffer)
+    (romacs-display-buffer-beside buffer)
     (let ((state (romacs-agent-documents--state buffer page)))
       (puthash "marked" (if (romacs-mcp-arg arguments "mark") marked :null) state)
       state)))
@@ -380,7 +374,7 @@ words around TEXT."
   `(romacs-mcp-register-tool
     ,name ,description
     (romacs-mcp--schema (append '(("instance" . "string")) ,properties) ,required)
-    (lambda (arguments) (romacs-mcp--instance arguments) (,function arguments))
+    (lambda (arguments) (romacs-mcp-check-instance arguments) (,function arguments))
     ,@annotations))
 
 (defconst romacs-agent-documents--place '(("file" . "string") ("page" . "integer") ("label" . "string"))

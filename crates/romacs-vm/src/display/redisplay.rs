@@ -1,7 +1,7 @@
 //! Redisplay hooks, point visibility, window scroll hooks, fontification,
 //! and tree-sitter deferred/ahead parse scheduling.
 use super::{Bands, mode_line};
-use crate::{Form, Result, Value, Vm, coordinates::ByteOffset, data::Object, window};
+use crate::{Form, Result, Value, Vm, coordinates::ByteOffset, data::Object};
 
 /// What a window does about tree-sitter faces this frame
 /// (`Vm::treesit_parse_pending`).
@@ -67,68 +67,67 @@ impl Vm {
         if list.iter().all(|&w| w == selected) { return Ok(Value::NIL); }
         Ok(self.list_value(&list))
     }
-    /// Fredisplay's part VM2 does inside a command (VM2-REDISPLAY1): each
-    /// live window's point visibility (`keep_point_visible'), its buffer
-    /// current and at the text height the next layout gives it, so
-    /// `window-start' and `window-end' answer what the screen will show
-    /// once the command ends: isearch's lazy highlighting, after `sit-for',
-    /// highlights the window the match scrolled into view. Only once a host
-    /// lays the frame out; nothing is painted.
-    pub(crate) fn redisplay_point_visibility_now(&mut self) -> Result<Vec<Value>> {
-        if !self.redisplays() { return Ok(Vec::new()); }
-        let root = self.slot("#:vm2-redisplay-window");
-        let saved = self.slot("#:vm2-redisplay-saved-buffer");
-        self.set_var(saved, self.buffer_cell());
-        let outcome = self.redisplay_point_visibility_windows(root);
-        if self.buffer_state(self.var(saved)).is_ok_and(|b| b.live) {
-            self.set_buffer_cell(self.var(saved));
-        }
-        self.set_var(saved, Value::UNBOUND);
-        self.set_var(root, Value::UNBOUND);
-        outcome
+    /// Consume the request before calling Lisp, as GNU force_start does.
+    /// A hook may set a fresh request, including at the same marker.
+    pub(crate) fn take_forced_start(&mut self, window: Value) -> Result<bool> {
+        Ok(std::mem::take(&mut self.window_mut(window)?.force_start))
     }
-    fn redisplay_point_visibility_windows(&mut self, root: usize) -> Result<Vec<Value>> {
-        let mut scrolled = Vec::new();
-        for v in self.leaf_windows()? {
-            let w = self.window(v)?;
-            if !w.live() || w.mini || w.height == 0 { continue; }
-            let [_, below] = self.window_dividers(v)?;
-            let height = self.window(v)?.height.saturating_sub(below + self.window_tab_line_height(v)?);
-            // As redisplay_window_inner: less the mode and header lines.
-            let format = self.window_band_format(v)?;
-            let header = crate::window::Windows::new(self).header_line_format(v).map_err(crate::forwarded::fault_text)?;
-            let bands = self.window_state.line * (u32::from(format.is_some()) + u32::from(header != Value::NIL));
-            self.set_var(root, v);
-            self.set_buffer_cell(self.window(v)?.buffer);
-            let moved = self.keep_point_visible(self.var(root), height.saturating_sub(bands))?;
-            if self.window_scroll_changed(self.var(root), moved)? {
-                scrolled.push(self.var(root));
-            }
-        }
-        Ok(scrolled)
+    /// Fredisplay settles one window after any forced scroll hook returns.
+    pub(crate) fn redisplay_point_visibility_now(&mut self, window: Value, forced: bool) -> Result<bool> {
+        let [_, below] = self.window_dividers(window)?;
+        let height = self.window(window)?.height.saturating_sub(below + self.window_tab_line_height(window)?);
+        let mode = self.window_wants_mode_line(window)?;
+        let header = crate::window::Windows::new(self).header_line_format(window).map_err(crate::forwarded::fault_text)?;
+        let bands = self.window_state.line * (u32::from(mode) + u32::from(header != Value::NIL));
+        let saved = self.buffer_cell();
+        self.set_buffer_cell(self.window(window)?.buffer);
+        let result = self.settle_window_scroll(window, height.saturating_sub(bands), forced);
+        self.set_buffer_cell(saved);
+        result
+    }
+    fn settle_window_scroll(&mut self, window: Value, height: u32, forced: bool) -> Result<bool> {
+        let moved = self.keep_point_visible(window, height, forced)?;
+        let changed = self.window_scroll_changed(window, moved)?;
+        Ok(!forced && changed && self.has_scroll_hook(window)?)
+    }
+    /// NOFORCE supplies a candidate start. Only a subsequent scroll by
+    /// redisplay should notify Lisp, even if it restores the painted start.
+    pub(crate) fn set_lisp_window_start(&mut self, window: Value, pos: Value, noforce: bool) -> Result<Value> {
+        let result = self.set_window_start(window, pos, noforce)?;
+        if noforce { self.window_scroll_changed(window, false)?; }
+        Ok(result)
     }
     /// Check and record a distinct `window-start` change for WINDOW in
     /// `DisplayState::shown`; returns whether `window-scroll-functions` should fire.
     fn window_scroll_changed(&mut self, window: Value, moved: bool) -> Result<bool> {
         let Ok(w) = self.window(window) else { return Ok(false) };
         if !w.live() { return Ok(false); }
-        let (id, buffer, start_marker) = (w.id, w.buffer, w.start);
+        let (id, start_marker) = (w.id, w.start);
         let cur = self.marker_position_value(start_marker)?.integer_value().unwrap_or(1);
         let changed = match self.display_state.shown.get_mut(&id) {
             Some(shown) if shown.reported_start != cur => { shown.reported_start = cur; true }
             Some(_) => false,
             None => moved,
         };
-        if !changed { return Ok(false); }
+        Ok(changed)
+    }
+    pub(crate) fn has_scroll_hook(&mut self, window: Value) -> Result<bool> {
+        let buffer = self.window(window)?.buffer;
         let rha = self.slot("run-hook-with-args");
         Ok(self.buffer_known(buffer, crate::known::Known::WindowScrollFunctions)? != Value::NIL
             && !matches!(self.slots[rha].function, Value::UNBOUND | Value::NIL))
     }
     /// Run `window-scroll-functions` for the window rooted at ROOT (host/paint path).
-    fn run_window_scroll_functions_for(&mut self, root: usize) {
+    fn run_window_scroll_functions_for(&mut self, root: usize, buffer_slot: usize) -> Result<bool> {
         let window = self.var(root);
         // REENTRY(call_prepared_source_propagating, clean): window is rooted in ROOT; callers re-read it from ROOT after
         let _ = self.call_prepared_source_propagating("(lambda (w) (romacs--redisplay-scroll-functions w))", &[window]);
+        let w = self.window(self.var(root))?;
+        if !w.live() { return Ok(false); }
+        let buffer = w.buffer;
+        self.set_var(buffer_slot, buffer);
+        self.set_buffer_cell(buffer);
+        Ok(true)
     }
     /// GNU `redisplay_window` order for one window: make its buffer current,
     /// keep point visible, then `display_mode_line` (`src/xdisp.c:28200`)
@@ -152,6 +151,10 @@ impl Vm {
             let plan = self.fontify_plan(root, buffer_slot)?;
             return self.redisplay_window_fontify(root, buffer_slot, height, plan, Ahead::Not).map(|_| Bands::default());
         }
+        let forced = layout && self.take_forced_start(self.var(root))?;
+        if forced && self.has_scroll_hook(self.var(root))? && !self.run_window_scroll_functions_for(root, buffer_slot)? {
+            return Ok(Bands::default());
+        }
         // Convert before entering Lisp: neither traversal tails nor environments
         // are retained as untraced heap Values across a collecting :eval. An
         // object with no source spelling displays as GNU's *invalid* where it
@@ -170,15 +173,11 @@ impl Vm {
             // out: one layout then serves point's visibility and the range
             // shown.
             let plan = self.fontify_plan(root, buffer_slot)?;
-            let ahead = match plan { Some(Plain::No) => self.fontify_ahead(root, buffer_slot)?, _ => Ahead::Not };
+            let ahead = match plan { Some(Plain::No) => self.fontify_ahead(root, buffer_slot, forced)?, _ => Ahead::Not };
             if matches!(ahead, Ahead::Gone) { return Ok(Bands::default()); }
-            let moved = self.keep_point_visible(self.var(root), text_height)?;
-            if self.window_scroll_changed(self.var(root), moved)? {
-                self.run_window_scroll_functions_for(root);
-                if !self.window(self.var(root)).is_ok_and(window::Window::live) { return Ok(Bands::default()); }
-                let buf = self.window(self.var(root))?.buffer;
-                self.set_var(buffer_slot, buf);
-                self.set_buffer_cell(buf);
+            if self.settle_window_scroll(self.var(root), text_height, forced)?
+                && !self.run_window_scroll_functions_for(root, buffer_slot)? {
+                return Ok(Bands::default());
             }
             if !self.redisplay_window_fontify(root, buffer_slot, text_height, plan, ahead)? {
                 return Ok(Bands::default());
@@ -269,7 +268,7 @@ impl Vm {
             return Ok(false);
         }
         let at = |n: usize| i64::try_from(n).unwrap_or(i64::MAX);
-        let first = match crate::prim::fontify_next(self, window, at(start), at(end), false) {
+        let first = match crate::prim::Leaf::new(self).fontify_next(window, at(start), at(end), false) {
             Ok(Some(first)) => first,
             // Nothing to call at: no Lisp runs.
             Ok(None) => return Ok(false),
@@ -367,13 +366,13 @@ impl Vm {
     /// within that text. The layout that follows reads the faces it paints
     /// with, so one serves point's visibility and the range shown alike;
     /// with no such record the window fontifies after its layout.
-    fn fontify_ahead(&mut self, root: usize, buffer_slot: usize) -> Result<Ahead> {
+    fn fontify_ahead(&mut self, root: usize, buffer_slot: usize, forced: bool) -> Result<Ahead> {
         let window = self.var(root);
         if !self.may_lay_out(window)? { return Ok(Ahead::Not); }
         let (width, height) = self.window_body_size(window)?;
         let key = self.shown_key(window, width, height)?;
         let w = self.window(window)?;
-        let (id, buffer, forced) = (w.id, w.buffer, w.force_start);
+        let (id, buffer) = (w.id, w.buffer);
         let Some(end) = self.display_state.laid.get(&id).filter(|(known, _)| known.same_view(&key)).map(|(_, laid)| laid.end) else {
             return Ok(Ahead::Not);
         };
@@ -408,7 +407,7 @@ impl Vm {
         let window = self.var(root);
         let Some((start, end)) = self.displayed_range(window, text_height)? else { return Ok(None) };
         let at = |n: usize| i64::try_from(n).unwrap_or(i64::MAX);
-        if !matches!(crate::prim::fontify_next(self, window, at(start), at(end), false), Ok(Some(_))) {
+        if !matches!(crate::prim::Leaf::new(self).fontify_next(window, at(start), at(end), false), Ok(Some(_))) {
             return Ok(None);
         }
         let buffer = self.var(buffer_slot);

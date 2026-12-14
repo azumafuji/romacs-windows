@@ -133,12 +133,59 @@ impl Vm {
     fn datum_form(&self, value: Value, depth: usize, mode: Datum) -> Result<Form> {
         // eval.c's SYMBOLP: a symbol with position is a variable or function
         // name while the flag is set, else an object evaluating to itself.
-        let (objects, value) = (mode != Datum::Source, self.sympos_bare(value));
+        let value = self.sympos_bare(value);
         // GNU's eval has no nesting limit of its own, only the C stack: a
         // macro's expansion may nest deeper than any source does.
         if depth > 256 && !crate::eval_depth::native_stack_room() {
             return Err("source nesting limit exceeded".into());
         }
+        if value.tag() == 0 && value != Value::NIL {
+            let object = self.object(value)?;
+            let Object::Vector(items) = object else { return self.datum_literal(value, object, mode) };
+            // Self-evaluating, `eval' returns the vector itself, positions kept.
+            if mode == Datum::Eval(0) && !self.spellable(value, depth, &mut std::collections::HashSet::new(), true) {
+                return Ok(Form::Object(crate::handle::FormObject::new(self, value)));
+            }
+            let elements = items.iter().map(|v| self.datum_form(*v, depth + 1, mode));
+            return elements.collect::<Result<_>>().map(Form::Vector);
+        }
+        if value.tag() != 3 {
+            return self.datum_atom(value, mode);
+        }
+        let head = self.cons_pair(value).map(|(head, _)| self.sympos_bare(head)).unwrap_or(Value::NIL);
+        if let Some(quoted) = self.eval_object_quote(value, head, mode) {
+            return Ok(self.eval_quoted_form(quoted));
+        }
+        if let Some(datum) = self.unspellable_quote(value, head, depth) {
+            return Ok(Form::List(vec![
+                self.datum_form(head, depth + 1, mode)?,
+                Form::Object(crate::handle::FormObject::new(self, datum)),
+            ]));
+        }
+        let mut mode = self.datum_list_mode(head, mode);
+        let mut values = vec![];
+        let mut tail = value;
+        while tail.tag() == 3 {
+            let (car, cdr) = self.cons_pair(tail)?;
+            values.push(self.datum_form(car, depth + 1, mode)?);
+            // `(a . ,x)' reads as (a \, x): what follows is the operand.
+            if let Datum::Eval(level) = mode && level > 0 && values.len() > 1 && self.datum_comma(car) {
+                mode = Datum::Eval(level - 1);
+            }
+            tail = cdr;
+            if values.len() > self.list_limit() {
+                return Err("circular source list".into());
+            }
+        }
+        if tail == Value::NIL {
+            Ok(Form::List(values))
+        } else {
+            let tail = self.datum_form(tail, depth + 1, mode)?;
+            Ok(Form::Dotted(values, Box::new(tail)))
+        }
+    }
+
+    fn datum_atom(&self, value: Value, mode: Datum) -> Result<Form> {
         if value == Value::NIL || value == Value::TRUE {
             return Ok(Form::Sym(if value == Value::NIL { "nil" } else { "t" }.into()));
         }
@@ -146,107 +193,97 @@ impl Vm {
             1 => Ok(Form::Int(value.as_integer()?)),
             7 => {
                 let slot = value.index(7)? - 1;
-                Ok(if let Some(&id) = self.generated_slots.get(&slot) {
+                Ok(if let Some(id) = self.slots.identity(slot) {
                     Form::Generated(id)
                 } else {
                     Form::Sym(self.symbol_names[slot].clone())
                 })
             }
-            0 => match self.object(value)? {
-                Object::Bignum(_)
-                | Object::Record(_)
-                | Object::BoolVector(_)
-                | Object::HashTable(_)
-                | Object::CharTable(_)
-                | Object::SubCharTable(_) => {
-                    Ok(Form::Object(crate::handle::FormObject::new(self, value)))
-                }
-                Object::Float(n) => Ok(Form::Float(*n)),
-                Object::Bytes(bytes) => Ok(Form::Bytes(bytes.clone())),
-                Object::String(s) | Object::RawString(s) if !s.properties.is_empty() => {
-                    Ok(Form::Object(crate::handle::FormObject::new(self, value)))
-                }
-                // A source literal's ASCII unibyte text is a cacheable
-                // constant; other unibyte strings keep their identity.
-                Object::String(s) if !s.is_multibyte() && mode == Datum::Source && s.bytes().is_ascii() => Ok(Form::Bytes(s.bytes().to_vec())),
-                Object::String(s) | Object::RawString(s) if !s.is_multibyte() => Ok(Form::Object(crate::handle::FormObject::new(self, value))),
-                Object::String(_) => Ok(Form::String(
-                    String::from_utf8(self.string_bytes(value)?).map_err(|e| e.to_string())?,
-                )),
-                Object::RawString(_) => Ok(Form::Object(crate::handle::FormObject::new(self, value))),
-                // Self-evaluating, `eval' returns the vector itself, positions kept.
-                Object::Vector(_) if mode == Datum::Eval(0) && !self.spellable(value, depth, &mut std::collections::HashSet::new(), true) => Ok(Form::Object(crate::handle::FormObject::new(self, value))),
-                Object::Vector(a) => Ok(Form::Vector(
-                    a.iter()
-                        .map(|v| self.datum_form(*v, depth + 1, mode))
-                        .collect::<Result<_>>()?,
-                )),
-                _ if objects => Ok(Form::Object(crate::handle::FormObject::new(self, value))),
-                _ => Err("source datum required".into()),
-            },
-            3 => {
-                let symbol_is = |name: &str, v: Value| self.names.get(name).is_some_and(|&slot| v == Value::reference(slot + 1, 7));
-                let head = self.cons_pair(value).map(|(head, _)| self.sympos_bare(head)).unwrap_or(Value::NIL);
-                if mode == Datum::Eval(0)
-                    && symbol_is("quote", head)
-                    && let Ok((_, rest)) = self.cons_pair(value)
-                    && let Ok((quoted, Value::NIL)) = self.cons_pair(rest)
-                    && (quoted.tag() == 3 || (quoted.tag() == 0 && quoted != Value::NIL))
-                {
-                    return Ok(self.eval_quoted_form(quoted));
-                }
-                // `(quote X)' returns X itself (eval.c Fquote): an X with no
-                // tree spelling, one that contains itself (`#1=(a . #1#)'),
-                // is carried as that object.
-                if let Ok((_, rest)) = self.cons_pair(value)
-                    && let Some(slot) = head.index_if(7).and_then(|s| s.checked_sub(1))
-                    && self.symbol_names[slot] == "quote"
-                    && !self.generated_slots.contains_key(&slot)
-                    && !self.reclaimable(slot)
-                    && let Ok((datum, Value::NIL)) = self.cons_pair(rest)
-                    && !self.spellable(datum, depth + 1, &mut std::collections::HashSet::new(), false)
-                {
-                    return Ok(Form::List(vec![
-                        self.datum_form(head, depth + 1, mode)?,
-                        Form::Object(crate::handle::FormObject::new(self, datum)),
-                    ]));
-                }
-                // Inside a backquote template a quote may hold its commas;
-                // a comma's operand is evaluated again.
-                let mode = match mode {
-                    Datum::Eval(level) if symbol_is("`", head) => Datum::Eval(level + 1),
-                    Datum::Eval(level) if level > 0 && (symbol_is(",", head) || symbol_is(",@", head)) => Datum::Eval(level - 1),
-                    mode => mode,
-                };
-                let mut mode = mode;
-                let mut values = vec![];
-                let mut tail = value;
-                while tail.tag() == 3 {
-                    let (car, cdr) = self.cons_pair(tail)?;
-                    values.push(self.datum_form(car, depth + 1, mode)?);
-                    // `(a . ,x)' reads as (a \, x): what follows is the operand.
-                    if let Datum::Eval(level) = mode && level > 0 && values.len() > 1 && (symbol_is(",", car) || symbol_is(",@", car)) {
-                        mode = Datum::Eval(level - 1);
-                    }
-                    tail = cdr;
-                    if values.len() > self.list_limit() {
-                        return Err("circular source list".into());
-                    }
-                }
-                if tail == Value::NIL {
-                    Ok(Form::List(values))
-                } else {
-                    Ok(Form::Dotted(
-                        values,
-                        Box::new(self.datum_form(tail, depth + 1, mode)?),
-                    ))
-                }
-            }
             // Closures and primitives: function objects with no spelling.
-            4 | 6 if objects => Ok(Form::Object(crate::handle::FormObject::new(self, value))),
+            4 | 6 if mode != Datum::Source => Ok(Form::Object(crate::handle::FormObject::new(self, value))),
             _ => Err("source datum required".into()),
         }
     }
+
+    /// A non-vector heap literal. Preserve object identity where the
+    /// compiler cannot spell the value as an ordinary source constant.
+    fn datum_literal(&self, value: Value, object: &Object, mode: Datum) -> Result<Form> {
+        let retained = || Form::Object(crate::handle::FormObject::new(self, value));
+        match object {
+            Object::Bignum(_)
+            | Object::Record(_)
+            | Object::BoolVector(_)
+            | Object::HashTable(_)
+            | Object::CharTable(_)
+            | Object::SubCharTable(_) => {
+                Ok(retained())
+            }
+            Object::Float(n) => Ok(Form::Float(*n)),
+            Object::Bytes(bytes) => Ok(Form::Bytes(bytes.clone())),
+            Object::String(s) | Object::RawString(s) if !s.properties.is_empty() => {
+                Ok(retained())
+            }
+            // A source literal's ASCII unibyte text is a cacheable
+            // constant; other unibyte strings keep their identity.
+            Object::String(s) if !s.is_multibyte() && mode == Datum::Source && s.bytes().is_ascii() => Ok(Form::Bytes(s.bytes().to_vec())),
+            Object::String(s) | Object::RawString(s) if !s.is_multibyte() => Ok(retained()),
+            Object::String(_) => Ok(Form::String(
+                String::from_utf8(self.string_bytes(value)?).map_err(|e| e.to_string())?,
+            )),
+            Object::RawString(_) => Ok(retained()),
+            _ if mode != Datum::Source => Ok(retained()),
+            _ => Err("source datum required".into()),
+        }
+    }
+
+    fn datum_symbol_is(&self, name: &str, value: Value) -> bool {
+        self.names.get(name).is_some_and(|&slot| value == Value::reference(slot + 1, 7))
+    }
+
+    fn datum_comma(&self, value: Value) -> bool {
+        self.datum_symbol_is(",", value) || self.datum_symbol_is(",@", value)
+    }
+
+    /// Inside a backquote template a quote may hold its commas.
+    /// A comma's operand is evaluated again.
+    fn datum_list_mode(&self, head: Value, mode: Datum) -> Datum {
+        match mode {
+            Datum::Eval(level) if self.datum_symbol_is("`", head) => Datum::Eval(level + 1),
+            Datum::Eval(level) if level > 0 && self.datum_comma(head) => Datum::Eval(level - 1),
+            mode => mode,
+        }
+    }
+
+    /// Outside a backquote template, `eval' preserves a quoted object's identity.
+    fn eval_object_quote(&self, value: Value, head: Value, mode: Datum) -> Option<Value> {
+        if mode == Datum::Eval(0)
+            && self.datum_symbol_is("quote", head)
+            && let Ok((_, rest)) = self.cons_pair(value)
+            && let Ok((quoted, Value::NIL)) = self.cons_pair(rest)
+            && (quoted.tag() == 3 || (quoted.tag() == 0 && quoted != Value::NIL))
+        {
+            Some(quoted)
+        } else {
+            None
+        }
+    }
+
+    /// A quote with no tree spelling, as for a cycle (`#1=(a . #1#)').
+    fn unspellable_quote(&self, value: Value, head: Value, depth: usize) -> Option<Value> {
+        if let Ok((_, rest)) = self.cons_pair(value)
+            && let Some(slot) = head.index_if(7).and_then(|s| s.checked_sub(1))
+            && self.symbol_names[slot] == "quote"
+            && self.slots.identity(slot).is_none()
+            && !self.reclaimable(slot)
+            && let Ok((datum, Value::NIL)) = self.cons_pair(rest)
+            && !self.spellable(datum, depth + 1, &mut std::collections::HashSet::new(), false)
+        {
+            Some(datum)
+        } else {
+            None
+        }
+    }
+
     /// Whether VALUE has a tree spelling for `datum_form': no cons or vector
     /// within it contains itself, nesting stays in its limit and, with
     /// POSITIONS, it holds no symbol with position. OPEN holds those enclosing VALUE.

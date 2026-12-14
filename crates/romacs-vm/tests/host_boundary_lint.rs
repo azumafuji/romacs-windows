@@ -37,6 +37,8 @@
 //! Host classes (L1-0): each host access names one of `CLASSES` in the same
 //! comment, `// HOST(API, ..., CLASS): REASON` outside host.rs, `// HOST(CLASS):
 //! REASON` above a host.rs function or a `DESCRIPTOR` operation; `host_classes`.
+#[path = "support/source_files.rs"]
+mod source_files;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
@@ -565,17 +567,6 @@ fn tags(rel: &str, src: &str, views: &Views) -> Vec<Tag> {
     }).collect()
 }
 
-/// The `.rs` files under DIR, recursively.
-fn rust_files(dir: &Path) -> Vec<PathBuf> {
-    let mut out = Vec::new();
-    let Ok(entries) = std::fs::read_dir(dir) else { return out };
-    for path in entries.map(|e| e.unwrap().path()) {
-        if path.is_dir() { out.extend(rust_files(&path)); }
-        else if path.extension().is_some_and(|x| x == "rs") { out.push(path); }
-    }
-    out
-}
-
 /// Every crate root under CRATE, as cargo discovers them, plus the
 /// romacs-vm primitive modules that build.rs declares: each `src/prims` file
 /// but `mod.rs` and the test-only ones (build.rs's `source_gate` under
@@ -583,10 +574,13 @@ fn rust_files(dir: &Path) -> Vec<PathBuf> {
 fn roots(krate: &Path) -> Vec<PathBuf> {
     let src = krate.join("src");
     let mut roots: Vec<PathBuf> = ["lib.rs", "main.rs"].iter().map(|f| src.join(f)).filter(|p| p.is_file()).collect();
-    roots.extend(rust_files(&src.join("bin")));
+    let bin = src.join("bin");
+    if bin.try_exists().unwrap() {
+        roots.extend(source_files::under(&bin, Some("rs")));
+    }
     if krate.ends_with("crates/romacs-vm") {
         let test = |s: &str| s.contains("/tests/") || s.ends_with("/tests.rs") || s.ends_with("_test.rs") || s.ends_with("_tests.rs");
-        roots.extend(rust_files(&src.join("prims")).into_iter().filter(|p| {
+        roots.extend(source_files::under(&src.join("prims"), Some("rs")).into_iter().filter(|p| {
             let s = p.to_string_lossy();
             !s.ends_with("src/prims/mod.rs") && !test(&s)
         }));
@@ -1181,16 +1175,11 @@ fn lint_flags_each_planted_violation() {
     let found: BTreeSet<(String, usize, String)> = scan(&base, vec![base.join("src/lib.rs")]).0.into_iter()
         .map(|v| (v.path, v.line, v.api.to_owned())).collect();
     let mut expected = BTreeSet::new();
-    let mut walk = vec![base.join("src")];
-    while let Some(dir) = walk.pop() {
-        for entry in std::fs::read_dir(&dir).unwrap() {
-            let path = entry.unwrap().path();
-            if path.is_dir() { walk.push(path); continue; }
-            let rel = path.strip_prefix(&base).unwrap().to_string_lossy().into_owned();
-            for (n, line) in std::fs::read_to_string(&path).unwrap().lines().enumerate() {
-                if let Some((_, apis)) = line.split_once("// expect: ") {
-                    expected.extend(apis.split_whitespace().map(|a| (rel.clone(), n + 1, a.to_owned())));
-                }
+    for path in source_files::under(&base.join("src"), None) {
+        let rel = path.strip_prefix(&base).unwrap().to_string_lossy().into_owned();
+        for (n, line) in std::fs::read_to_string(&path).unwrap().lines().enumerate() {
+            if let Some((_, apis)) = line.split_once("// expect: ") {
+                expected.extend(apis.split_whitespace().map(|a| (rel.clone(), n + 1, a.to_owned())));
             }
         }
     }

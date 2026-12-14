@@ -44,7 +44,7 @@
 (declare-function romacs-keeper-handles "romacs-keeper" (&optional timeout))
 (declare-function romacs-keeper-events "romacs-keeper" ())
 (declare-function romacs-keeper-socket "romacs-keeper" (&optional name))
-(declare-function romacs-restart--command "warm-restart" ())
+(declare-function romacs-restart--command "warm-restart-launch" ())
 (declare-function romacs-checkpoint-restart-under-way-p "romacs-checkpoint" ())
 
 (defvar-local romacs-term-handle nil

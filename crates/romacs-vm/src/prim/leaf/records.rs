@@ -18,6 +18,34 @@ pub(crate) enum Source {
 }
 
 impl Leaf<'_> {
+    pub fn record(&mut self, values: Vec<Value>) -> std::result::Result<Value, Fault> {
+        self.vm.allocate_record(values).map_err(Fault::Error)
+    }
+    pub fn record_type(&self, value: Value) -> Value {
+        let Some(data::Object::Record(slots)) = self.vm.object_if(value) else { unreachable!() };
+        let tag = slots[0];
+        match self.vm.object_if(tag) {
+            Some(data::Object::Record(class)) if class.len() > 1 => class[1],
+            _ => tag,
+        }
+    }
+
+    /// A record's slots, its type first; None for anything else.
+    pub(crate) fn record_slots(&self, value: Value) -> Option<Vec<Value>> {
+        match self.vm.object_if(value) {
+            Some(data::Object::Record(slots)) => Some(slots.clone()),
+            _ => None,
+        }
+    }
+    /// Store VALUE in slot INDEX of the record RECORD.
+    pub(crate) fn record_set(&mut self, record: Value, index: usize, value: Value) -> std::result::Result<(), Fault> {
+        if !matches!(self.vm.object_if(record), Some(data::Object::Record(_))) {
+            return Err(Fault::Wrong("recordp", record));
+        }
+        let object = self.writable_object(record)?;
+        self.vm.update_element(object, index, value).map_err(|_| Fault::Range(record, Value::integer(index as i64).unwrap()))
+    }
+
     /// The private records whose slot 0 is one of TAGS, in table order: one
     /// walk of the table whatever the number of tags. A record unreachable
     /// but not yet swept is among them, and holding it again keeps it:

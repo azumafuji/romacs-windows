@@ -1,12 +1,12 @@
 // The threaded engine's audited core and hot handlers, compiled as they are
-// in the crate (`src/threaded_audited.rs`, `src/threaded_hot.rs`) over a
+// in the crate (`src/threaded/audited.rs`, `src/threaded/hot.rs`) over a
 // stand-in engine with the same shape: what the core's types allow a body
 // does not depend on the engine behind them. Each `fail/` program includes
 // this and adds one body, `misuse::body`, under `forbid(unsafe_code)` as the
 // hot handlers are.
-#[path = "../../src/threaded_audited.rs"]
+#[path = "../../src/threaded/audited.rs"]
 mod audited;
-#[path = "../../src/threaded_hot.rs"]
+#[path = "../../src/threaded/hot.rs"]
 mod hot;
 
 #[derive(Clone, Copy, PartialEq, Eq)]

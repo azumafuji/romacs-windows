@@ -218,7 +218,7 @@ impl Vm {
                 let o = self.overlay(v)?;
                 (o.front == Bias::Right, o.rear == Bias::Right)
             };
-            let id = self.alloc_anchor_id(OVERLAY_ORIGIN);
+            let id = self.anchor_ids.allocate(OVERLAY_ORIGIN);
             let target = self.overlay_store_mut(buffer)?;
             let store_at = |t: &annotations::AnnotatedBuffer, at: usize| -> Result<usize> {
                 if unibyte { Ok(t.byte_of_char(CharOffset(at))?.0) } else { Ok(at) }
@@ -248,38 +248,6 @@ impl Vm {
             Some(Object::Buffer(b)) => Ok(b),
             _ => Err("text buffer required".into()),
         }
-    }
-    /// Allocate a fresh store `AnchorId` under ORIGIN (`0` markers, `1` pins, `2` holds).
-    pub(crate) fn alloc_anchor_id(&mut self, origin: u32) -> romacs_store::AnchorId {
-        let serial = self.next_anchor_serial;
-        self.next_anchor_serial = serial.wrapping_add(1).max(1);
-        romacs_store::AnchorId { origin, serial }
-    }
-    /// The store anchors markers in BUFFER live in.
-    pub(crate) fn marker_anchors(&self, buffer: Value) -> Result<&romacs_store::anchors::Anchors> {
-        Ok(self.text(buffer)?.markers())
-    }
-    /// Place or move marker ID at byte POS with BIAS in BUFFER.
-    pub(crate) fn set_buffer_marker(
-        &mut self,
-        buffer: Value,
-        id: romacs_store::AnchorId,
-        pos: usize,
-        bias: romacs_store::Bias,
-    ) -> Result<()> {
-        self.text_mut(buffer)?.set_marker(id, pos, bias)
-    }
-    /// Allocate a fresh marker anchor at byte POS with BIAS in BUFFER.
-    pub(crate) fn create_buffer_marker(
-        &mut self,
-        buffer: Value,
-        origin: u32,
-        pos: usize,
-        bias: romacs_store::Bias,
-    ) -> Result<romacs_store::AnchorId> {
-        let id = self.alloc_anchor_id(origin);
-        self.set_buffer_marker(buffer, id, pos, bias)?;
-        Ok(id)
     }
     /// Detach marker ID from BUFFER and return its last character position (1-based).
     fn remove_buffer_marker_position(&mut self, buffer: Value, id: romacs_store::AnchorId) -> Result<Option<i64>> {
@@ -585,7 +553,7 @@ impl Vm {
             (o.front == Bias::Right, o.rear == Bias::Right)
         };
         self.delete_overlay_object(v)?;
-        let id = self.alloc_anchor_id(OVERLAY_ORIGIN);
+        let id = self.anchor_ids.allocate(OVERLAY_ORIGIN);
         let target = self.overlay_store_mut(buffer)?;
         let owner = target.overlay_owner;
         crate::text::apply_store_overlay(
@@ -1039,33 +1007,10 @@ impl Vm {
 
     fn insert_before_markers_primitive(&mut self, args: &[Value]) -> Result<Value> {
         let index = self.buffer_index()?;
-        if !self.text_at(index)?.multibyte() {
-            let (bytes, properties) = self.unibyte_insertion(args)?;
-            let at = self.text_at(index)?.point();
-            self.text_at_mut(index)?.replace_with_bias(at..at, &bytes, true)?;
-            if !properties.is_empty() {
-                let (runs, uninterned) = properties.into_runs_of_len(bytes.len());
-                if let Object::ByteBuffer(b) = self.objects.entry_mut(index) {
-                    b.had_intervals = true;
-                    b.has_uninterned_key |= uninterned;
-                    b.store_mut().splice_props(at.0..at.0 + bytes.len(), runs);
-                }
-            }
-            self.display_state.version += 1;
-            return Ok(Value::NIL);
-        }
-        let buffer = self.current_annotation_buffer()?;
-        let mut properties = data::StringProperties::default();
-        let bytes = self.insertion_text(args, &mut properties)?;
-        let marks = self.family_record(index);
-        let at = self.text(buffer)?.point();
-        let edited = self.text_mut(buffer)?.replace_with_bias(at..at, &bytes, true);
-        if edited.is_ok() && !properties.is_empty() {
-            let (runs, uninterned) = properties.into_runs_of_len(bytes.len());
-            self.annotated_mut(buffer)?.prop_splice(at.0..at.0 + bytes.len(), runs, uninterned);
-        }
-        self.family_fetch(marks);
-        edited?;
+        let multibyte = self.text_at(index)?.multibyte();
+        if multibyte { self.current_annotation_buffer()?; }
+        self.insert_at_point(index, args, true)?;
+        if !multibyte { self.display_state.version += 1; }
         // An insertion empties no overlay; GNU's evaporates nothing.
         Ok(Value::NIL)
     }

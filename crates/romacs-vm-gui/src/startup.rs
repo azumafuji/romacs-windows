@@ -1,7 +1,7 @@
-//! Launch: VM2's own workspace by default; `--loadup` runs the GNU-loadup
-//! chain the batch package runner preloads (lisp/session/romacs-loadup-bootstrap.el),
-//! with romacs stand-ins only where GNU's own command did not load, and
-//! `--gnu-lisp` runs GNU's loadup.el alone. All visible results come from this VM.
+//! Choose the standalone workspace or load GNU Lisp. `--loadup` shares
+//! the batch runner's bootstrap (lisp/session/romacs-loadup-bootstrap.el)
+//! and supplies stand-ins for missing commands. `--gnu-lisp` runs GNU's
+//! loadup.el alone.
 use romacs_vm::Vm;
 use crate::lisp_layout;
 use crate::lisp_layout::own_lisp;
@@ -22,8 +22,7 @@ pub enum Launch {
     /// own steps of it before the command line ([`GNU_SESSION_STEPS`]), under
     /// its own HOME and locale, and none of `command-line`.
     GnuOnly,
-    /// Default (also `--no-gnu-lisp`): VM2's own workspace with no GNU Lisp
-    /// and every stand-in.
+    /// Standalone default (`--no-gnu-lisp`). Use every stand-in.
     Workspace,
 }
 
@@ -45,9 +44,7 @@ pub const STAND_INS: [(&str, &str, &str); 13] = [
     ("[24 3]", "save-buffers-kill-terminal", "romacs-gui-quit"),
     ("[24 5]", "eval-last-sexp", "romacs-gui-eval-last-sexp"),
     ("[21]", "universal-argument", "romacs-universal-argument"),
-    // GNU binds C-x C-s to save-buffer in ctl-x-map (files.el:9323); GNU's
-    // files.el does not load yet, so this is romacs-gui-save-buffer over the
-    // C `write-region' (startup.el).
+    // Without files.el, romacs-gui-save-buffer uses `write-region'.
     ("[24 19]", "save-buffer", "romacs-gui-save-buffer"),
 ];
 
@@ -507,10 +504,10 @@ const GUI_SUPPORT: &str = "(setq romacs-gui-quit-requested nil)
       leaves)))";
 
 /// Snapshot, before GNU's files load, what each GNU command name meant, so
-/// "loadup defined it" is decided by identity, not by `fboundp` (VM2 defines
+/// "loadup defined it" is decided by identity, not by `fboundp` (Romacs defines
 /// some GNU names natively, and those are not GNU's Lisp).
 fn snapshot_gnu_commands(vm: &mut Vm) -> Result<(), String> {
-    // No mapcar: VM2's Lisp prelude is not installed yet in this order.
+    // No mapcar: Romacs's Lisp prelude is not installed yet in this order.
     let entries: Vec<String> = STAND_INS.iter()
         .map(|s| format!("(cons '{0} (and (fboundp '{0}) (symbol-function '{0})))", s.1)).collect();
     vm.eval_source(&format!("(setq romacs-gui--before-loadup (list {}))", entries.join(" ")))?;
@@ -536,10 +533,9 @@ fn bind_journey_keys(vm: &mut Vm, after_loadup: bool) -> Result<Vec<Binding>, St
     }).collect())
 }
 
-/// Install Rum faces, editing commands, and two real buffers in an initial
-/// split, on VM2's own runtime with NO GNU Lisp (`--no-gnu-lisp`). The host
-/// must set its frame geometry first. After command dispatch it should
-/// inspect `romacs-gui-quit-requested`: non-nil requests host shutdown.
+/// Set up the bare workspace (`--no-gnu-lisp`) with its faces, editing
+/// commands and initial buffers. The host sets frame geometry first,
+/// then checks `romacs-gui-quit-requested` after each command.
 /// The command line (`romacs FILE...`, `-l`, `-f`, `--eval`) is kept in
 /// `Started::files` for [`finish_workspace`], after the user's init.
 pub fn initialize(vm: &mut Vm) -> Result<Started, String> {
@@ -581,7 +577,7 @@ fn declare_stock_theme(vm: &mut Vm, dir: &std::path::Path) -> Result<(), String>
 /// The workspace with its showcase when SHOWCASE, before any file is
 /// visited: Romacs's Lisp and the GNU forms it uses, from the Lisp tree DIR.
 fn set_up_workspace(vm: &mut Vm, dir: &std::path::Path, showcase: bool) -> Result<Started, String> {
-    // VM2's own runtime (its Lisp-written primitives), as every GUI path installs.
+    // Romacs's own runtime (its Lisp-written primitives), as every GUI path installs.
     vm.install_lisp_prelude()?;
     load_lisp(vm, dir, "session/romacs-startup.el")?;
     declare_stock_theme(vm, dir)?;
@@ -632,7 +628,7 @@ pub fn lisp_root(dir: &std::path::Path) -> Result<std::path::PathBuf, String> {
 /// The launch up to the end of the GNU-loadup chain and the bundled
 /// packages' autoloads: what a world of this launch holds.
 pub fn initialize_chain(vm: &mut Vm, launch: Launch, font: Option<&str>, dir: &std::path::Path) -> Result<crate::loadup::Loadup, String> {
-    // Plain functions only, defined with VM2's own `defun` before GNU's
+    // Plain functions only, defined with Romacs's own `defun` before GNU's
     // byte-run.el replaces it; the host's paint and quit checks read them.
     vm.eval_source(GUI_SUPPORT)?;
     if launch == Launch::Loadup {
@@ -1243,11 +1239,8 @@ fn mode_line_note(gnu: bool) -> String {
 pub const STAND_IN_MODE_LINE: &str =
     r#"'("-" "%z%*%+%@" "  " "%12b" "   " "%p L%l" "   " "[stand-in: no bindings.el]")"#;
 
-/// The Rum workspace: *scratch* with a status that names, per key, whether
-/// GNU or romacs is running it. With SHOWCASE (no FILE arguments) it sits
-/// beside a buffer of VM2 evaluations; without, *scratch* fills the frame and
-/// no evaluations buffer exists, so a visited file gets the whole window as
-/// in GNU's `emacs FILE`.
+/// The scratch buffer lists the commands bound at startup. SHOWCASE adds
+/// an evaluations buffer beside it. A file argument gets the whole window.
 fn workspace(vm: &mut Vm, started: &Started, showcase: bool) -> Result<(), String> {
     vm.eval_source(&format!("(setq romacs-gui-preserve-mode-line {})", if started.gnu_mode_line { "t" } else { "nil" }))?;
     let mode_line = if started.gnu_mode_line { "nil" } else { "t" };
@@ -1342,7 +1335,7 @@ fn screen_text(started: &Started, help: &str) -> String {
   (romacs-gui-line "GNU'S LISP COMMANDS, LOADED BY LOADUP" 'font-lock-function-name-face)
   (insert {by_gnu} "\n")
   (romacs-gui-line "ROMACS STAND-INS (GNU'S COMMAND DID NOT LOAD)" 'font-lock-function-name-face)
-  (insert {stand_in} "  DEL  delete back (VM2's delete-backward-char)\n\n")
+  (insert {stand_in} "  DEL  delete back (delete-backward-char)\n\n")
   (romacs-gui-line "FILES AND BUFFERS" 'font-lock-function-name-face)
   (insert "C-x C-f  find local file       C-x b  switch buffer\n")
   (insert "M-x  run interactive command by name     C-x d  browse directory\n")
@@ -1390,9 +1383,8 @@ mod tests {
             .unwrap_or_else(|error| panic!("{source}: {error}"));
         value.display().unwrap()
     }
-    /// Buffer `name`'s own `mode-line-format`, or `GLOBAL` when it follows
-    /// the default value (VM2 has no `local-variable-p`: move the default
-    /// and see whether the buffer's value follows it).
+    /// Return the buffer's mode line or `GLOBAL` if changing the default
+    /// also changes the value in this buffer.
     fn own_mode_line(name: &str) -> String {
         format!("(with-current-buffer {} (let ((old (default-value 'mode-line-format))) \
                  (set-default 'mode-line-format 'romacs-test-probe) \
@@ -2670,9 +2662,8 @@ mod tests {
             && path[first..].iter().all(|p| bundled.contains(p)), "{path:?}");
     }
 
-    /// `--loadup`: GNU's command takes a key only when the chain's GNU
-    /// files DEFINED it; a GNU name VM2 already had is not GNU's Lisp, and a
-    /// key whose GNU command did not load keeps romacs's self-naming stand-in.
+    /// A GNU command takes over a key only if loadup defined it.
+    /// Pre-existing native definitions leave the stand-in bound.
     #[test]
     fn gnu_commands_take_over_only_where_loadup_defined_them() {
         let dir = scratch_runtime("takeover", "(load \"defs\")\n(load \"broken\")\n", &[
@@ -2684,8 +2675,7 @@ mod tests {
             let mut vm = Vm::new();
             vm.set_frame_geometry(1200, 800, 20, 10).unwrap();
             vm.set_collection_floor(1);
-            // A GNU command name the VM defines natively (stands for VM2's own
-            // functions under GNU's names): loadup does not touch it.
+            // Stand in for a native command whose definition loadup leaves alone.
             vm.eval_source("(defun other-window () (interactive) 'vm2-native)").unwrap();
             let started = initialize_loadup_from(&mut vm, Launch::Loadup, None, &dir).unwrap();
             finish_loadup(&mut vm, &started).unwrap();

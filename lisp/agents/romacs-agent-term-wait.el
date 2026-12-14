@@ -335,7 +335,7 @@ Returns a JSON object when finished, or nil to keep waiting."
   (romacs-agent-term-wait--wake-buffer (current-buffer)))
 
 (defun romacs-agent-term-wait--on-status (_old _new)
-  "Wake watches waiting on program status in the current terminal buffer."
+  "Wake watches on status, progress or attention changes in this terminal."
   (romacs-agent-term-wait--wake-buffer (current-buffer)))
 
 (defun romacs-agent-term-wait--on-command-finished (exit)
@@ -343,10 +343,6 @@ Returns a JSON object when finished, or nil to keep waiting."
   (romacs-agent-term-wait--wake-buffer
    (current-buffer)
    (lambda (w) (plist-put w :command-done t) (plist-put w :exit-code exit))))
-
-(defun romacs-agent-term-wait--on-attention (_old _new)
-  "Wake watches waiting on attention state changes in the current buffer."
-  (romacs-agent-term-wait--wake-buffer (current-buffer)))
 
 (defun romacs-agent-term-wait--on-exit ()
   "Record terminal program exit on watches for the current buffer and wake."
@@ -371,7 +367,7 @@ Returns a JSON object when finished, or nil to keep waiting."
   (add-hook 'romacs-term-output-hook #'romacs-agent-term-wait--on-output)
   (add-hook 'romacs-term-status-change-functions #'romacs-agent-term-wait--on-status)
   (add-hook 'romacs-term-progress-change-functions #'romacs-agent-term-wait--on-status)
-  (add-hook 'romacs-term-attention-change-functions #'romacs-agent-term-wait--on-attention)
+  (add-hook 'romacs-term-attention-change-functions #'romacs-agent-term-wait--on-status)
   (add-hook 'romacs-term-command-finished-functions #'romacs-agent-term-wait--on-command-finished)
   (add-hook 'romacs-term-exit-hook #'romacs-agent-term-wait--on-exit)
   (add-hook 'romacs-term-close-hook #'romacs-agent-term-wait--on-close)
@@ -384,7 +380,7 @@ Returns a JSON object when finished, or nil to keep waiting."
   (remove-hook 'romacs-term-output-hook #'romacs-agent-term-wait--on-output)
   (remove-hook 'romacs-term-status-change-functions #'romacs-agent-term-wait--on-status)
   (remove-hook 'romacs-term-progress-change-functions #'romacs-agent-term-wait--on-status)
-  (remove-hook 'romacs-term-attention-change-functions #'romacs-agent-term-wait--on-attention)
+  (remove-hook 'romacs-term-attention-change-functions #'romacs-agent-term-wait--on-status)
   (remove-hook 'romacs-term-command-finished-functions #'romacs-agent-term-wait--on-command-finished)
   (remove-hook 'romacs-term-exit-hook #'romacs-agent-term-wait--on-exit)
   (remove-hook 'romacs-term-close-hook #'romacs-agent-term-wait--on-close))

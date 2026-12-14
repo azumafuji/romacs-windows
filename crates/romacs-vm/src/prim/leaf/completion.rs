@@ -4,6 +4,27 @@ use romacs_regex::{CaseTable, CaseTranslation};
 
 /// A canon table's case ranges: START, END and what they map to (negative: themselves).
 type CaseRanges = std::sync::Arc<Vec<(u32, u32, i64)>>;
+
+/// The most recent case ranges are valid for one `all-completions` walk
+/// and one canon table. A predicate may call Lisp between candidates.
+#[derive(Default, romacs_snapshot::Snapshot)]
+pub(crate) struct CompletionWalks {
+    last: u64,
+    memo: Option<(u64, usize, CaseRanges)>,
+}
+
+impl CompletionWalks {
+    fn begin(&mut self) -> u64 {
+        self.last += 1;
+        self.last
+    }
+
+    fn cached(&self, walk: Option<u64>, root: usize) -> Option<CaseRanges> {
+        let (at, kept, ranges) = self.memo.as_ref()?;
+        (walk == Some(*at) && root == *kept && root != 0).then(|| ranges.clone())
+    }
+}
+
 /// Each component's match spans, or None where it did not match.
 type ComponentSpans = Vec<Option<Vec<(usize, usize)>>>;
 
@@ -79,8 +100,7 @@ impl Leaf<'_> {
 
     /// A new `all-completions' walk's identity.
     pub(crate) fn next_completion_walk(&mut self) -> u64 {
-        self.vm.completion_walks += 1;
-        self.vm.completion_walks
+        self.vm.completion_walks.begin()
     }
 
     /// The canon table CANON's case ranges, the walk of the whole table
@@ -94,12 +114,11 @@ impl Leaf<'_> {
             Some(data::Object::CharTable(table)) => std::sync::Arc::as_ptr(table.root()) as usize,
             _ => 0,
         };
-        if let (Some(walk), Some((at, kept, ranges))) = (walk, &self.vm.completion_case_memo)
-            && *at == walk && *kept == root && root != 0 {
-            return Ok(ranges.clone());
+        if let Some(ranges) = self.vm.completion_walks.cached(walk, root) {
+            return Ok(ranges);
         }
         let ranges = std::sync::Arc::new(self.completion_case_ranges()?);
-        if let Some(walk) = walk { self.vm.completion_case_memo = Some((walk, root, ranges.clone())); }
+        if let Some(walk) = walk { self.vm.completion_walks.memo = Some((walk, root, ranges.clone())); }
         Ok(ranges)
     }
 

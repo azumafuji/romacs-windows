@@ -14,7 +14,7 @@ fn file_buffer_expanded(cx: &mut Leaf<'_>, expanded: Value, _: &[Value]) -> Next
     if f != Value::NIL {
         return Ok(Step::Call { f, args: vec![operation, expanded], then: handled_buffer, saved: vec![] });
     }
-    let path = super::fileio::file_name_bytes(cx, expanded)?;
+    let path = cx.file_name_bytes(expanded)?;
     Ok(Step::Done(cx.file_visits().into_iter().find(|(_, name, _, _)| *name == path)
         .map_or(Value::NIL, |(buffer, _, _, _)| buffer)))
 }
@@ -40,7 +40,7 @@ fn find_buffer_visiting(cx, filename: Value) -> Step {
     // Visits are compared as host bytes (ENCODE_FILE): a raw-named visit
     // is found by its raw name.
     use std::os::unix::ffi::OsStrExt;
-    let path = super::fileio::file_name_path(cx, expanded)?;
+    let path = cx.file_name_path(expanded)?;
     let bytes = path.as_os_str().as_bytes().to_vec();
     if selected(cx, expanded, "get-file-buffer")? { return lisp(cx); }
     let visits = cx.file_visits();
@@ -50,7 +50,7 @@ fn find_buffer_visiting(cx, filename: Value) -> Step {
     if selected(cx, expanded, "file-truename")? { return lisp(cx); }
     // GNU files.el checks the saved truename before the inode fallback.
     let truename = crate::host::canonicalize(&path).unwrap_or_else(|_| path.clone());
-    let true_value = super::fileio::file_name_value(cx, truename.as_os_str().as_bytes());
+    let true_value = cx.file_name_value(truename.as_os_str().as_bytes());
     for operation in ["file-truename", "abbreviate-file-name", "file-attributes"] {
         if selected(cx, true_value, operation)? { return lisp(cx); }
     }
@@ -64,8 +64,8 @@ fn find_buffer_visiting(cx, filename: Value) -> Step {
     let identity = crate::forwarded::file_identity(&path);
     for (buffer, name, visited, saved) in visits {
         if identity.is_some() && visited == identity {
-            let candidate = super::fileio::file_name_value(cx, &name);
-            let saved = super::fileio::file_name_value(cx, saved.as_deref().unwrap_or(&name));
+            let candidate = cx.file_name_value(&name);
+            let saved = cx.file_name_value(saved.as_deref().unwrap_or(&name));
             if selected(cx, candidate, "file-exists-p")? || selected(cx, saved, "file-attributes")? { return lisp(cx); }
             if crate::forwarded::file_identity(as_path(&name)) == identity { return Ok(Step::Done(buffer)); }
         }

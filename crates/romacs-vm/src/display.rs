@@ -165,7 +165,7 @@ pub(super) struct DisplayState {
     /// Advanced by `force-mode-line-update' and `set-buffer-modified-p':
     /// GNU's `update_mode_lines'; every pane header is expanded again.
     pub(crate) mode_line_epoch: u64,
-    /// The slots of `DISPLAY_VARIABLES` and the `special_changes` they
+    /// The slots of `DISPLAY_VARIABLES` and the declaration revision they
     /// were resolved under (`Vm::display_variable_slots`).
     variable_slots: Option<(u64, [usize; DISPLAY_VARIABLES.len()])>,
     /// Advances when a frame parameter is stored: what a frame's pane

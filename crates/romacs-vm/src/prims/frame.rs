@@ -49,7 +49,7 @@ fn set_terminal_parameter(cx, terminal: Value, parameter: Value, value: Value) {
     cx.windows().set_terminal_params(terminal, params)?;
     Ok(Value::NIL)
 }}
-// term.c:2284-2311: VM2's terminals are never text terminals
+// term.c:2284-2311: Romacs's terminals are never text terminals
 // (decode_tty_terminal is NULL for them), so no tty colours.
 defsubr! { name = "tty-display-color-p", gnu = "term.c:2284", effect = Reads,
 fn tty_display_color_p(cx; optional terminal: Value) {
@@ -841,7 +841,7 @@ fn terminal_name(cx; optional terminal: Value) {
     let (name, _) = cx.windows().terminal_name(terminal)?;
     Ok(cx.string(&name))
 }}
-// term.c:2452-2625: decode_tty_terminal is NULL for every VM2 terminal,
+// term.c:2452-2625: decode_tty_terminal is NULL for every Romacs terminal,
 // so none has a tty type, none is the controlling tty and none
 // suspends or resumes.
 defsubr! { name = "controlling-tty-p", gnu = "term.c:2465", effect = Reads,

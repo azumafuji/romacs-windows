@@ -286,32 +286,32 @@ class Engine:
         self.tools = tools
         (self.root / 'labwc').mkdir()
         (self.root / 'labwc/rc.xml').write_text(RC_XML)
-        log = (self.root / 'compositor.log').open('w')
         # The compositor's socket goes in the root, whose path is short
         # enough to bind (108 bytes); its clients name it whole.
         socket_path = len(os.fsencode(str(self.root / 'wayland-0')))
         if socket_path > SOCKET_PATH_MAX:
             raise RuntimeError(f'{self.name} compositor: socket path {socket_path} > {SOCKET_PATH_MAX} bytes '
                                f'under {self.root}; give a shorter work directory')
-        self.processes.append(subprocess.Popen([f'{tools}/labwc', '-C', str(self.root / 'labwc')],
-                                               env=private_runtime.compositor_env(self.env, self.root),
-                                               stdout=log, stderr=log))
-        socket = wait(lambda: next((p for p in self.root.glob('wayland-*') if p.is_socket()), None),
-                      15, f'{self.name} compositor', self.processes[0])
-        self.env['WAYLAND_DISPLAY'] = str(socket)
-        self.randr(1280, 900)
-        self.processes.append(subprocess.Popen([f'{tools}/wtype', '-s', '86400000', '-k', 'Shift_L'],
-                                               env=self.env, stdout=log, stderr=log))
+        with (self.root / 'compositor.log').open('w') as log:
+            self.processes.append(subprocess.Popen([f'{tools}/labwc', '-C', str(self.root / 'labwc')],
+                                                   env=private_runtime.compositor_env(self.env, self.root),
+                                                   stdout=log, stderr=log))
+            socket = wait(lambda: next((p for p in self.root.glob('wayland-*') if p.is_socket()), None),
+                          15, f'{self.name} compositor', self.processes[0])
+            self.env['WAYLAND_DISPLAY'] = str(socket)
+            self.randr(1280, 900)
+            self.processes.append(subprocess.Popen([f'{tools}/wtype', '-s', '86400000', '-k', 'Shift_L'],
+                                                   env=self.env, stdout=log, stderr=log))
         time.sleep(.3)
         self.started = time.time()
-        output = (self.root / 'engine.log').open('w')
         if self.editor_runtime:
             self.env['XDG_RUNTIME_DIR'] = str(self.editor_runtime)
         # Its own process group, which `stop' ends whole: a wrapper such as
         # `perf stat' passes no signal on to the editor it runs.
-        self.process = subprocess.Popen(self.argv, env=self.env, cwd=self.root / 'work', preexec_fn=ptraceable,
-                                        stdin=subprocess.DEVNULL, stdout=output, stderr=output,
-                                        start_new_session=True)
+        with (self.root / 'engine.log').open('w') as output:
+            self.process = subprocess.Popen(self.argv, env=self.env, cwd=self.root / 'work', preexec_fn=ptraceable,
+                                            stdin=subprocess.DEVNULL, stdout=output, stderr=output,
+                                            start_new_session=True)
         self.processes.append(self.process)
         return self
 

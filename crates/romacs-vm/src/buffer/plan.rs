@@ -1,71 +1,94 @@
-//! A property change planned over a region already checked: the common
-//! half of `property_plan` and of [`Vm::property_plan_whole`], which a
-//! buffer's owner uses over its own text whatever the narrowing.
+//! Plan a text property change over an already validated region.
+//! Only strings support dropping the entire interval tree. Buffers retain
+//! their character positions so hooks and undo can use them.
+use crate::{
+    coordinates::ByteOffset, prim::Fault, properties::Key, Value,
+};
+use std::ops::Range;
 
-use super::{Change, Pairs, PropertyEdit, PropertyPlan, Region};
-use crate::coordinates::ByteOffset;
-use crate::data::Object;
-use crate::properties::Key;
-use crate::{Value, Vm};
+/// A text-property primitive's change: an Add or Set plist, one property
+/// to Put (an Add that needs no plist), the names to Remove, or a Face
+/// combined into each character's `face` (append or prepend,
+/// `add-face-text-property`).
+pub(crate) enum PropertyEdit { Add(Value), Put(Value, Value), Set(Value), Remove(Vec<Value>), Face { face: Value, append: bool } }
 
-impl Vm {
-    /// EDIT over BYTES of BUFFER whatever its restriction, with no change
-    /// hooks: how a buffer's owner (a terminal) decorates its own text, as
-    /// it edits that text in full-buffer coordinates.
-    pub(crate) fn property_plan_whole(
-        &mut self,
-        edit: &PropertyEdit,
-        buffer: Value,
-        bytes: std::ops::Range<ByteOffset>,
-    ) -> std::result::Result<Option<PropertyPlan>, crate::prim::Fault> {
-        use crate::prim::Fault;
-        let plist = match edit {
-            PropertyEdit::Add(plist) | PropertyEdit::Set(plist) => self.text_property_pairs(*plist)?,
-            _ => Vec::new(),
-        };
-        let Some(Object::Buffer(text)) = self.object_if(buffer) else { return Err(Fault::Wrong("bufferp", buffer)) };
-        if bytes.is_empty() || bytes.end > ByteOffset(text.len_bytes()) {
-            return Ok(None);
-        }
-        let char_of = |at| text.char_of_byte(at).map(|c| i64::try_from(c.0).unwrap_or(i64::MAX) + 1).map_err(Fault::Error);
-        let chars = (char_of(bytes.start)?, char_of(bytes.end)?);
-        let region = Region { range: bytes, chars, buffer: true, has_intervals: text.has_intervals(), whole: false };
-        self.plan_over_region(edit, &plist, buffer, &region, false)
+/// What a property primitive will install on OBJECT's characters
+/// START..END (buffer positions; 0 for strings).
+pub(crate) struct PropertyPlan {
+    pub object: Value,
+    pub start: i64,
+    pub end: i64,
+    pub range: Range<ByteOffset>,
+    /// Where GNU's interval walk starts changing text (the interval its
+    /// retry check watches).
+    pub first: ByteOffset,
+    pub(super) change: Change,
+}
+
+/// How a plan changes OBJECT's properties when installed.  It holds the
+/// keys and values alone: what the text has is read when it is installed,
+/// so a change costs the runs it touches.
+pub(super) enum Change {
+    /// Every interval dropped: a nil plist over a whole string.
+    Reset,
+    /// `add_properties`: each key takes its value.
+    Add(Pairs),
+    /// `set_properties`: these pairs and nothing else.
+    Set(Pairs),
+    /// `remove_properties`.
+    Remove(Vec<Key>),
+    /// `add_properties` with `TEXT_PROPERTY_APPEND` or `_PREPEND`.
+    Face { face: Value, append: bool },
+}
+
+/// A plist's pairs.  The one pair of put-text-property is held in place.
+pub(super) enum Pairs { One([(Key, Value); 1]), Many(Vec<(Key, Value)>) }
+impl std::ops::Deref for Pairs {
+    type Target = [(Key, Value)];
+    fn deref(&self) -> &Self::Target {
+        match self { Self::One(pair) => pair, Self::Many(pairs) => pairs }
+    }
+}
+
+enum Target {
+    Buffer { start: i64, end: i64 },
+    String { whole: bool },
+}
+
+pub(super) struct Region {
+    range: Range<ByteOffset>,
+    target: Target,
+    has_intervals: bool,
+}
+
+impl Region {
+    pub(super) fn buffer(range: Range<ByteOffset>, (start, end): (i64, i64), has_intervals: bool) -> Self {
+        Self { range, target: Target::Buffer { start, end }, has_intervals }
     }
 
-    /// The plan of EDIT, its pairs PLIST, over REGION of OBJECT.
-    pub(super) fn plan_over_region(
-        &mut self,
+    pub(super) fn string(range: Range<ByteOffset>, whole: bool, has_intervals: bool) -> Self {
+        Self { range, target: Target::String { whole }, has_intervals }
+    }
+
+    /// The first byte differing from CHANGE is where GNU starts changing
+    /// intervals. When hooks already ran, FORCE keeps even a no-op plan.
+    pub(super) fn plan(
+        self,
+        object: Value,
         edit: &PropertyEdit,
         plist: &[(Value, Value)],
-        object: Value,
-        region: &Region,
         force: bool,
-    ) -> std::result::Result<Option<PropertyPlan>, crate::prim::Fault> {
-        use crate::prim::Fault;
-        let range = region.range.clone();
-        let buffer = region.buffer;
-        let (start, end) = if buffer { region.chars } else { (0, 0) };
-        if matches!(edit, PropertyEdit::Set(_)) && plist.is_empty() {
-            // A nil plist over a whole string drops its intervals; text
-            // that never had any is left alone (nil).
-            if !region.has_intervals && !force { return Ok(None); }
-            if region.whole && !buffer {
-                return Ok(Some(PropertyPlan { object, start, end, first: range.start, range, change: Change::Reset }));
-            }
-        }
-        let keyed = |vm: &Self, pairs: &[(Value, Value)]| pairs.iter().map(|&(k, v)| Ok((vm.text_property_key(k)?, v))).collect::<std::result::Result<Vec<_>, Fault>>();
-        let change = match edit {
-            PropertyEdit::Add(_) => Change::Add(Pairs::Many(keyed(self, plist)?)),
-            PropertyEdit::Put(property, value) => Change::Add(Pairs::One([(self.text_property_key(*property)?, *value)])),
-            PropertyEdit::Set(_) => Change::Set(Pairs::Many(keyed(self, plist)?)),
-            PropertyEdit::Remove(names) => Change::Remove(names.iter().map(|&name| self.text_property_key(name)).collect::<std::result::Result<_, _>>()?),
-            PropertyEdit::Face { face, append } => Change::Face { face: *face, append: *append },
+        first_unlike: impl Fn(Range<ByteOffset>, Key, Option<Value>) -> Option<ByteOffset>,
+    ) -> Result<Option<PropertyPlan>, Fault> {
+        let range = self.range;
+        let clear = matches!(edit, PropertyEdit::Set(_)) && plist.is_empty();
+        if clear && !self.has_intervals && !force { return Ok(None); }
+        let (start, end, change) = match self.target {
+            Target::Buffer { start, end } => (start, end, edit.change(plist)?),
+            Target::String { whole: true } if clear => (0, 0, Change::Reset),
+            Target::String { .. } => (0, 0, edit.change(plist)?),
         };
-        // Where the text first differs from what CHANGE leaves: there GNU's
-        // walk starts changing intervals.  Each key's search passes over
-        // the stretches that already read its value.
-        let unlike = |key: Key, value: Option<Value>| self.runs_first_unlike(object, range.clone(), key, value);
+        let unlike = |key, value| first_unlike(range.clone(), key, value);
         let first = match &change {
             Change::Add(pairs) => pairs.iter().filter_map(|&(key, value)| unlike(key, Some(value))).min(),
             Change::Remove(keys) => keys.iter().filter_map(|&key| unlike(key, None)).min(),
@@ -75,4 +98,25 @@ impl Vm {
         let Some(first) = first.or(force.then_some(range.start)) else { return Ok(None) };
         Ok(Some(PropertyPlan { object, start, end, range, first, change }))
     }
+}
+
+impl PropertyEdit {
+    fn change(&self, plist: &[(Value, Value)]) -> Result<Change, Fault> {
+        let pairs = || {
+            plist.iter().map(|&(key, value)| Ok((text_property_key(key)?, value)))
+                .collect::<Result<Vec<_>, Fault>>().map(Pairs::Many)
+        };
+        Ok(match self {
+            Self::Add(_) => Change::Add(pairs()?),
+            Self::Put(key, value) => Change::Add(Pairs::One([(text_property_key(*key)?, *value)])),
+            Self::Set(_) => Change::Set(pairs()?),
+            Self::Remove(names) => Change::Remove(names.iter().copied().map(text_property_key).collect::<Result<_, _>>()?),
+            Self::Face { face, append } => Change::Face { face: *face, append: *append },
+        })
+    }
+}
+
+/// A property's key: its symbol.  GNU takes any object (VM2-FR5-3).
+fn text_property_key(key: Value) -> Result<Key, Fault> {
+    Key::of(key).ok_or_else(|| Fault::Error("text property keys other than symbols are not implemented".into()))
 }

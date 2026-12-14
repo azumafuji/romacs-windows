@@ -3,7 +3,6 @@
 //! primitive reads it once and returns only what it was asked for, and
 //! its own copies of it are wiped when it returns.
 use super::{Fault, Value};
-use super::orderless::list;
 use zeroize::Zeroizing;
 
 // The names of the entries under DIRECTORY, sorted: each `NAME.gpg'
@@ -14,7 +13,7 @@ fn romacs_pass_entries(cx, directory: Value) {
     let names = crate::pass::store::entries(std::path::Path::new(&root))
         .map_err(|e| Fault::Error(format!("Password store is not readable: {root}: {e}")))?;
     let names: Vec<Value> = names.iter().map(|name| cx.string(name)).collect();
-    Ok(list(cx, &names))
+    Ok(cx.list(&names))
 }}
 
 // TEXT as `auth-source-pass-parse-entry' gives it: ((secret . SECRET)
@@ -29,7 +28,7 @@ fn romacs_pass_parse(cx, text: Value) {
     }).collect();
     let symbol = cx.intern("secret");
     let first = cx.cons(symbol, secret);
-    let rest = list(cx, &fields);
+    let rest = cx.list(&fields);
     Ok(cx.cons(first, rest))
 }}
 

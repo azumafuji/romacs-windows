@@ -181,22 +181,21 @@ fn run_window_scroll_functions(cx; optional window: Value) -> Step {
     //                          (run-hook-with-args 'window-scroll-functions WINDOW START))
     //     (set-buffer old)))
     let old = cx.intern("romacs--window-scroll-old-buffer");
-    let list = |cx: &mut Leaf<'_>, items: &[Value]| items.iter().rev().fold(Value::NIL, |tail, &v| cx.cons(v, tail));
     let quote = cx.intern("quote");
-    let quoted_hook = list(cx, &[quote, hook]);
+    let quoted_hook = cx.list(&[quote, hook]);
     let (run, set_buffer, current) = (cx.intern("run-hook-with-args"), cx.intern("set-buffer"), cx.intern("current-buffer"));
     let (progn, unwind, let_) = (cx.intern("progn"), cx.intern("unwind-protect"), cx.intern("let"));
-    let quoted = |cx: &mut Leaf<'_>, v: Value| { let q = cx.intern("quote"); list(cx, &[q, v]) };
+    let quoted = |cx: &mut Leaf<'_>, v: Value| { let q = cx.intern("quote"); cx.list(&[q, v]) };
     let (window_q, buffer_q, start_q) = (quoted(cx, window), quoted(cx, buffer), quoted(cx, start));
-    let run_form = list(cx, &[run, quoted_hook, window_q, start_q]);
-    let set_form = list(cx, &[set_buffer, buffer_q]);
-    let body = list(cx, &[progn, set_form, run_form]);
-    let restore = list(cx, &[set_buffer, old]);
-    let protected = list(cx, &[unwind, body, restore]);
-    let current_form = list(cx, &[current]);
-    let binding = list(cx, &[old, current_form]);
-    let bindings = list(cx, &[binding]);
-    let form = list(cx, &[let_, bindings, protected]);
+    let run_form = cx.list(&[run, quoted_hook, window_q, start_q]);
+    let set_form = cx.list(&[set_buffer, buffer_q]);
+    let body = cx.list(&[progn, set_form, run_form]);
+    let restore = cx.list(&[set_buffer, old]);
+    let protected = cx.list(&[unwind, body, restore]);
+    let current_form = cx.list(&[current]);
+    let binding = cx.list(&[old, current_form]);
+    let bindings = cx.list(&[binding]);
+    let form = cx.list(&[let_, bindings, protected]);
     let eval = cx.intern("eval");
     Ok(Step::Call { f: eval, args: vec![form, Value::TRUE], then: scrolled, saved: vec![] })
 }}
@@ -452,9 +451,8 @@ fn lower_frame(cx; optional frame: Value) {
     Ok(Value::NIL)
 }}
 
-// Fredisplay: nil while a keyboard macro runs, else t. VM2 paints only
-// after the command (VM2-REDISPLAY1), but settles each window's start now,
-// so what Lisp asks of the display after it is credible.
+// Settle each window's start before Lisp next queries the display
+// (VM2-REDISPLAY1). A keyboard macro suppresses redisplay.
 defsubr! { name = "redisplay", gnu = "dispnew.c:7020", effect = Global,
 fn redisplay(cx; optional _force: Value) -> Step {
     let macro_ = cx.intern("executing-kbd-macro");
@@ -474,17 +472,30 @@ fn redisplay_hooks_ran(cx: &mut Leaf<'_>, value: Value, saved: &[Value]) -> Next
     redisplay_settled(cx, value, saved)
 }
 fn redisplay_settled(cx: &mut Leaf<'_>, _: Value, _: &[Value]) -> Next {
-    let scrolled = cx.redisplay_point_visibility_now()?;
-    redisplay_scroll_next(cx, Value::NIL, &scrolled)
+    let windows = cx.redisplay_windows()?;
+    redisplay_scroll_next(cx, Value::NIL, &windows)
 }
 fn redisplay_scroll_next(cx: &mut Leaf<'_>, _: Value, mut remaining: &[Value]) -> Next {
     while let Some((&window, rest)) = remaining.split_first() {
+        if cx.redisplay_window_ready(window) {
+            let forced = cx.take_forced_start(window)?;
+            if forced && cx.has_scroll_hook(window)? {
+                let f = cx.intern("romacs--redisplay-scroll-functions");
+                return Ok(Step::Call { f, args: vec![window], then: redisplay_forced, saved: remaining.to_vec() });
+            }
+            if cx.redisplay_point_visibility_now(window, forced)? {
+                let f = cx.intern("romacs--redisplay-scroll-functions");
+                return Ok(Step::Call { f, args: vec![window], then: redisplay_scroll_next, saved: rest.to_vec() });
+            }
+        }
         remaining = rest;
-        if !cx.window_is_live(window) { continue; }
-        let f = cx.intern("romacs--redisplay-scroll-functions");
-        return Ok(Step::Call { f, args: vec![window], then: redisplay_scroll_next, saved: rest.to_vec() });
     }
     Ok(Step::Done(Value::TRUE))
+}
+fn redisplay_forced(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
+    let window = saved[0];
+    if cx.redisplay_window_ready(window) { cx.redisplay_point_visibility_now(window, true)?; }
+    redisplay_scroll_next(cx, Value::NIL, &saved[1..])
 }
 
 defsubr! { name = "pos-visible-in-window-p", gnu = "window.c:1998", effect = Reads,
@@ -605,8 +616,7 @@ fn previous_window(cx; optional window: Value, minibuf: Value, all_frames: Value
 
 defsubr! { name = "redraw-frame", gnu = "dispnew.c:3243", effect = Global,
 fn redraw_frame(cx; optional frame: Value) {
-    // decode_live_frame, then redraw_frame: the one frame VM2 has, as
-    // redraw-display redraws it.
+    // Validate the frame before scheduling the redraw.
     cx.windows().check_live_frame(frame)?;
     cx.windows().redraw_display()
 }}

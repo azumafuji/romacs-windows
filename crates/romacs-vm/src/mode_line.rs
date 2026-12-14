@@ -413,7 +413,8 @@ impl Vm {
             'z' if self.frame_type() != Value::TRUE => {
                 let multibyte = !matches!(self.object_if(self.buffer_cell()), Some(Object::ByteBuffer(_)));
                 let coding = self.ml_named("buffer-file-coding-system")?.unwrap_or(Value::NIL);
-                self.mode_spec_coding(coding, multibyte)?
+                let mnemonic = prim::Leaf::new(self).coding_mnemonic(coding)?;
+                if multibyte { mnemonic.unwrap_or('-') } else { ' ' }.to_string()
             }
             'z' => "-".into(),
             _ => {

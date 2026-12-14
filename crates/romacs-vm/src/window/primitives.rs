@@ -107,7 +107,7 @@ impl Vm {
             Primitive::WindowPoint => self.window_point_value(v),
             Primitive::SetWindowPoint => self.prim_set_window_point(v, b),
             Primitive::WindowStart => self.marker_position_value(self.window(v)?.start),
-            Primitive::SetWindowStart => self.set_window_start(v, b, c != Value::NIL),
+            Primitive::SetWindowStart => self.set_lisp_window_start(v, b, c != Value::NIL),
             Primitive::WindowParent => Ok(self.window(v)?.parent),
             Primitive::WindowChild => Ok(self.window(v)?.children.first().copied().unwrap_or(Value::NIL)),
             Primitive::WindowNextSibling | Primitive::WindowPrevSibling => self.prim_window_sibling(v, p == Primitive::WindowNextSibling),

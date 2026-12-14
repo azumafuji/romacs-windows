@@ -5,12 +5,14 @@
 //! The scanner matches each annotation to one call. A function that takes the permission (`brand::Gc`)
 //! is the compiler's and is not an entry; every call of an entry that does not take
 //! it is a site, in a converted module too, whose suspended bodies can collect.
+#[path = "support/vm_sources.rs"]
+mod vm_sources;
+use vm_sources::sources;
 #[path = "support/rust_tokens.rs"]
 #[expect(dead_code, reason = "this scan needs token positions, so it uses tokens_at")]
 mod rust_tokens;
 use rust_tokens::{tokens_at, Token};
 use std::collections::BTreeMap;
-use std::path::Path;
 
 /// Calls that can run Lisp (and so collect) or collect directly.
 const ENTRIES: &[&str] = &[
@@ -308,13 +310,9 @@ fn annotations_match_one_call_and_need_reasons() {
 
 #[test]
 fn every_reentry_call_site_is_classified() {
-    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    let mut files = Vec::new();
-    sources(&src, &src, &mut files);
-    files.sort_by(|a, b| a.0.cmp(&b.0));
     let mut count = 0;
     let mut problems = Vec::new();
-    for (file, source) in files.into_iter().filter(|(file, _)| production(file)) {
+    for (file, source) in sources().into_iter().filter(|(file, _)| production(file)) {
         let calls = calls(&source);
         count += calls.len();
         problems.extend(annotations(&source, &calls).into_iter().map(|problem| format!("{file}:{problem}")));
@@ -353,25 +351,11 @@ fn misnamed_test_modules(source: &str) -> Vec<String> {
     out
 }
 
-/// Every source file under DIR, relative to ROOT, with its text.
-fn sources(dir: &Path, root: &Path, out: &mut Vec<(String, String)>) {
-    for entry in std::fs::read_dir(dir).unwrap() {
-        let path = entry.unwrap().path();
-        if path.is_dir() {
-            sources(&path, root, out);
-        } else if path.extension().is_some_and(|e| e == "rs") {
-            out.push((path.strip_prefix(root).unwrap().to_string_lossy().into_owned(), std::fs::read_to_string(&path).unwrap()));
-        }
-    }
-}
-
 /// A test module in a file of its own is named `*_tests.rs`, so the scan
 /// above skips it as the test code it is.
 #[test]
 fn a_test_module_in_its_own_file_is_named_for_its_tests() {
-    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    let mut files = vec![];
-    sources(&src, &src, &mut files);
+    let files = sources();
     let problems: Vec<String> = files.iter()
         .flat_map(|(file, text)| misnamed_test_modules(text).into_iter().map(move |m| format!("{file}: #[cfg(test)] mod in {m}, not *_tests.rs")))
         .collect();

@@ -377,7 +377,7 @@ fn ding(cx; optional arg: Value) -> Step {
         let data = cx.cons(message, Value::NIL);
         return Err(Fault::Signal(cx.intern("user-error"), data));
     }
-    // ring_bell: `ring-bell-function' when set; VM2's displays have no
+    // ring_bell: `ring-bell-function' when set; Romacs's displays have no
     // audible or visible bell of their own.
     let function = cx.intern("ring-bell-function");
     let f = cx.variable_value(function)?.unwrap_or(Value::NIL);
@@ -480,7 +480,7 @@ fn take_key_repeats(cx) { cx.take_key_repeats() }}
 
 defsubr! { name = "current-input-mode", gnu = "keyboard.c:12967", effect = Reads,
 fn current_input_mode(cx) {
-    // A frame that is not a tty's, as every VM2 frame is (VM2-WIN5):
+    // A frame that is not a tty's, as every Romacs frame is (VM2-WIN5):
     // interrupt-driven input, no flow control, 8-bit Meta, C-g to quit.
     let items = [Value::TRUE, Value::NIL, Value::TRUE, Value::integer(7).map_err(Fault::Error)?];
     Ok(items.iter().rev().fold(Value::NIL, |tail, &v| cx.cons(v, tail)))
@@ -488,7 +488,7 @@ fn current_input_mode(cx) {
 
 defsubr! { name = "set-input-meta-mode", gnu = "keyboard.c:12852", effect = Reads,
 fn set_input_meta_mode(_cx, meta: Value; optional terminal: Value) {
-    // decode_tty_terminal finds no tty in VM2, so nothing changes.
+    // decode_tty_terminal finds no tty in Romacs, so nothing changes.
     let _ = (meta, terminal);
     Ok(Value::NIL)
 }}

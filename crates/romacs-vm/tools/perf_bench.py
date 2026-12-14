@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
 """Guarded perf diagnostics, retaining raw records and failed scheduling attempts."""
-import argparse
 from typing import Any
 import json
 import os
@@ -9,7 +8,7 @@ import statistics
 import subprocess
 import tempfile
 
-from bench import ROOT, SOURCE, GNU, gnu_command, load, read_form
+from bench import BINARY, gnu_command, load, read_form, slope_parser
 
 EVENTS = ["instructions:u", "cycles:u", "branches:u", "branch-misses:u", "cache-references:u", "cache-misses:u"]
 
@@ -46,6 +45,8 @@ def summarize(report):
     """
     if not report.get("complete"):
         raise RuntimeError("cannot summarize an incomplete measurement")
+    if not report.get("cases"):
+        raise RuntimeError("no funcall or letbind cases to summarize")
     for row in report["cases"]:
         row["whole_process_2n_ratios"] = {}
         samples = [s for s in report["samples"] if s["case"] == row["case"]
@@ -70,11 +71,41 @@ def summarize(report):
     return report
 
 
+def perf_case(name, n, body, engine, binary, record):
+    row: dict[str, Any] = dict(case=name, engine=engine, n=n, medians={})
+    for factor in (1, 2):
+        source = body.replace("N", str(n * factor))
+        command = [binary] if engine == "vm2" else gnu_command(source)
+        payload = read_form(source) if engine == "vm2" else b""
+        expected = subprocess.check_output(gnu_command(source), text=True).strip()
+        # Exercise the requested all-events invocation, not silently scaled results.
+        full = collect(command, payload, EVENTS, expected)
+        full.update(case=name, engine=engine, factor=factor, mode="six-at-once")
+        record(full)
+        for pair in (EVENTS[:2], EVENTS[2:4], EVENTS[4:]):
+            runs = []
+            for rep in range(3):
+                sample = collect(command, payload, pair, expected)
+                sample.update(case=name, engine=engine, factor=factor, rep=rep, mode="pair")
+                record(sample)
+                if not sample["valid"]:
+                    raise RuntimeError(f"pair event not fully scheduled: {sample}")
+                runs.append(sample)
+            for event in pair:
+                row["medians"][f"{factor}/{event}"] = statistics.median(s["events"][event]["count"] for s in runs)
+    row["slopes_per_iteration"] = {event: (row["medians"][f"2/{event}"] - row["medians"][f"1/{event}"]) / n for event in EVENTS}
+    v = row["slopes_per_iteration"]
+    if v["instructions:u"] <= 0 or v["cycles:u"] <= 0 or v["branches:u"] <= 0:
+        raise RuntimeError("invalid instructions/cycles/branches slope")
+    row["ipc"] = v["instructions:u"] / v["cycles:u"]
+    row["branch_miss_rate"] = v["branch-misses:u"] / v["branches:u"] if v["branch-misses:u"] >= 0 else None
+    row["cache_miss_rate"] = v["cache-misses:u"] / v["cache-references:u"] if 0 <= v["cache-misses:u"] <= v["cache-references:u"] and v["cache-references:u"] > 0 else None
+    return row
+
+
 def main():
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--binary", default=str(ROOT / "target/release/romacs-vm"))
-    parser.add_argument("--source", type=Path, default=SOURCE)
-    parser.add_argument("--output", type=Path, required=True)
+    parser = slope_parser(require_source=False)
+    parser.add_argument("--binary", default=BINARY)
     parser.add_argument("--multiplier", type=int, default=100, help="Increase N, not the body, to reduce startup noise")
     parser.add_argument("--cpu", type=int, default=min(os.sched_getaffinity(0)))
     parser.add_argument("--summarize", type=Path, help="Recompute within-pair summaries from saved real measurements")
@@ -84,6 +115,8 @@ def main():
         args.output.write_text(json.dumps(report, indent=2) + "\n")
         print(json.dumps([r["whole_process_2n_ratios"] for r in report["cases"]], indent=2))
         return
+    if not args.source:
+        parser.error("--source is required unless summarizing saved measurements")
     if args.multiplier < 1:
         parser.error("multiplier must be positive")
     os.sched_setaffinity(0, {args.cpu})
@@ -96,42 +129,17 @@ def main():
     def save():
         args.output.write_text(json.dumps(report, indent=2) + "\n")
 
+    def record(sample):
+        report["samples"].append(sample)
+        save()
+
     try:
         for name, n, body in load(args.source, "slopes").CASES:
             if name not in ("funcall", "letbind"):
                 continue
             n *= args.multiplier
             for engine in ("vm2", "gnu"):
-                row: dict[str, Any] = dict(case=name, engine=engine, n=n, medians={})
-                for factor in (1, 2):
-                    source = body.replace("N", str(n * factor))
-                    command = [args.binary] if engine == "vm2" else gnu_command(source)
-                    payload = read_form(source) if engine == "vm2" else b""
-                    expected = subprocess.check_output(gnu_command(source), text=True).strip()
-                    # Exercise the requested all-events invocation, not silently scaled results.
-                    full = collect(command, payload, EVENTS, expected)
-                    full.update(case=name, engine=engine, factor=factor, mode="six-at-once")
-                    report["samples"].append(full)
-                    save()
-                    for pair in (EVENTS[:2], EVENTS[2:4], EVENTS[4:]):
-                        runs = []
-                        for rep in range(3):
-                            sample = collect(command, payload, pair, expected)
-                            sample.update(case=name, engine=engine, factor=factor, rep=rep, mode="pair")
-                            report["samples"].append(sample)
-                            save()
-                            if not sample["valid"]:
-                                raise RuntimeError(f"pair event not fully scheduled: {sample}")
-                            runs.append(sample)
-                        for event in pair:
-                            row["medians"][f"{factor}/{event}"] = statistics.median(s["events"][event]["count"] for s in runs)
-                row["slopes_per_iteration"] = {event: (row["medians"][f"2/{event}"] - row["medians"][f"1/{event}"]) / n for event in EVENTS}
-                v = row["slopes_per_iteration"]
-                if v["instructions:u"] <= 0 or v["cycles:u"] <= 0 or v["branches:u"] <= 0:
-                    raise RuntimeError("invalid instructions/cycles/branches slope")
-                row["ipc"] = v["instructions:u"] / v["cycles:u"]
-                row["branch_miss_rate"] = v["branch-misses:u"] / v["branches:u"] if v["branch-misses:u"] >= 0 else None
-                row["cache_miss_rate"] = v["cache-misses:u"] / v["cache-references:u"] if 0 <= v["cache-misses:u"] <= v["cache-references:u"] and v["cache-references:u"] > 0 else None
+                row = perf_case(name, n, body, engine, args.binary, record)
                 report["cases"].append(row)
                 save()
                 print(json.dumps(row), flush=True)

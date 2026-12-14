@@ -35,9 +35,6 @@ pub(crate) fn install_half(cx: &mut Leaf<'_>, then: Then, saved: Vec<Value>) -> 
 // insert hooks prepare met. The registers are traced across the Lisp calls.
 const ARGS: usize = 5;
 
-fn list(cx: &mut Leaf<'_>, values: &[Value]) -> Value {
-    values.iter().rev().fold(Value::NIL, |tail, &v| cx.cons(v, tail))
-}
 /// The overlay hooks in `romacs--before-change''s value (PRESERVE . OVERLAYS).
 pub(crate) fn found_overlays(cx: &Leaf<'_>, before: Value) -> Value {
     cx.pair(before).map_or(Value::NIL, |(_, overlays)| overlays)
@@ -420,7 +417,7 @@ fn overlay_change_hooks(cx, beg: Value, end: Value) {
     let end = end.integer_value().ok_or_else(|| Fault::Wrong("fixnump", end))?;
     let hooks = cx.overlay_change_hooks(beg, end)?;
     let pairs: Vec<Value> = hooks.iter().map(|&(prop, overlay)| cx.cons(prop, overlay)).collect();
-    Ok(list(cx, &pairs))
+    Ok(cx.list(&pairs))
 }}
 
 // Freplace_region_contents's region check; the rest is the Lisp half's
@@ -462,7 +459,7 @@ fn prepare_change(cx, beg: Value, end: Value) -> Step {
     }
     if half_missing(cx)? { return install_half(cx, prepare_installed, vec![beg, end]); }
     let buffer = cx.current_buffer()?;
-    let hooks = list(cx, &prepared.modification_hooks);
+    let hooks = cx.list(&prepared.modification_hooks);
     let args = cx.step_vec(&[buffer, beg, end, hooks, Value::from_bool(prepared.undoable), Value::NIL]);
     let saved = cx.step_vec(&[Value::from_bool(prepared.inhibited)]);
     Ok(Step::Call { f: cx.intern("romacs--before-change"), args, then: change_prepared, saved })
@@ -498,7 +495,7 @@ fn replace_range(cx, from: Value, to: Value, source: Value, adjust: Value) -> St
     saved.copy_from_slice(&[from, fixnum(end - start), source, adjust, Value::from_bool(prepared.inhibited), prepared.behind, prepared.in_front]);
     if !prepared.before { return replace_edit(cx, start, &saved, Value::NIL); }
     let buffer = cx.current_buffer()?;
-    let hooks = list(cx, &prepared.modification_hooks);
+    let hooks = cx.list(&prepared.modification_hooks);
     let args = cx.step_vec(&[buffer, from, to, hooks, Value::from_bool(prepared.undoable), from]);
     Ok(Step::Call { f: cx.intern("romacs--before-change"), args, then: replace_prepared, saved })
 }}
@@ -576,7 +573,7 @@ fn replace_runs(cx, beg: Value, end: Value, source: Value, too_expensive: Value,
     };
     let runs: Vec<Value> = super::compareseq::runs(&deletions, &insertions).into_iter().map(|(i, i_end, j, j_end)| {
         let run = [min_a + i as i64, min_a + i_end as i64, min_b + j as i64, min_b + j_end as i64].map(fixnum);
-        list(cx, &run)
+        cx.list(&run)
     }).collect();
-    Ok(list(cx, &runs))
+    Ok(cx.list(&runs))
 }}

@@ -1,5 +1,4 @@
-//! One compiled unit: the VM2 function tree a top-level form compiled to,
-//! and the constants its code holds, as bytes; and back into a VM.
+//! Encode and restore the function tree and constants of a compiled top-level form.
 //!
 //! Constants are a graph of nodes, so sharing and cycles survive. Its
 //! functions are encoded by the shared function codec (`function_codec`),
@@ -113,7 +112,7 @@ impl<'a> Encoder<'a> {
         Ok(index)
     }
     fn symbol_index(&mut self, slot: usize) -> usize {
-        if self.vm.generated_slots.contains_key(&slot) || self.vm.reclaimable(slot) {
+        if self.vm.slots.identity(slot).is_some() || self.vm.reclaimable(slot) {
             let next = self.uninterned_names.len();
             let index = *self.uninterned.entry(slot).or_insert(next);
             if index == next {

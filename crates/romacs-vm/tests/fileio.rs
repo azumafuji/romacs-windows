@@ -4,8 +4,8 @@
 //!
 //! Every expected value was taken from the pinned GNU oracle
 //! (45b0f7699df) with
-//! `format-decode' and `after-insert-file-set-coding' unbound, as in VM2.
-//! Strings holding a newline are compared with `equal' inside Lisp: VM2's
+//! `format-decode' and `after-insert-file-set-coding' unbound, as in Romacs.
+//! Strings holding a newline are compared with `equal' inside Lisp: Romacs's
 //! printer escapes the newline where GNU prints it raw, a printer difference
 //! that is not the primitive's.
 use romacs_vm::Vm;

@@ -111,7 +111,7 @@
 
 (defun romacs-agent-tools--settle (arguments)
   "Request settlement for the relay calling with ARGUMENTS."
-  (romacs-mcp--instance arguments)
+  (romacs-mcp-check-instance arguments)
   (romacs-agent-settle-request (romacs-agent-tools--caller)))
 
 (provide 'romacs-agent-settle)

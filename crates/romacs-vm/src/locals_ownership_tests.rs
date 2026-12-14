@@ -82,7 +82,7 @@ fn a_local_keeps_its_obarray_symbol_and_a_reused_slot_has_none() {
     let buffer = vm.var(named).index(0).unwrap() - 1;
     let [held] = vm.local_slots(buffer)[..] else { panic!("one local") };
     vm.collect(&mut []);
-    assert!(!vm.obarray_free_slots.contains(&held), "the buffer's local keeps its symbol");
+    assert!(!vm.slots.free_slots().contains(&held), "the buffer's local keeps its symbol");
     assert_eq!(vm.local_slots(buffer), [held]);
     let kept = vm.eval_source_raw(r#"(let ((l (buffer-local-variables rl-buf)) found)
       (while l (if (and (consp (car l)) (equal (symbol-name (car (car l))) "rl-local")) (setq found (cdr (car l)))) (setq l (cdr l)))
@@ -90,7 +90,7 @@ fn a_local_keeps_its_obarray_symbol_and_a_reused_slot_has_none() {
     assert_eq!(vm.display(kept).unwrap(), "42");
     vm.eval_source_raw("(kill-buffer rl-buf)").unwrap();
     vm.collect(&mut []);
-    assert!(vm.obarray_free_slots.contains(&held), "with the buffer gone the symbol is freed");
+    assert!(vm.slots.free_slots().contains(&held), "with the buffer gone the symbol is freed");
     vm.eval_source_raw(r#"(setq rl-ob2 (obarray-make) rl-new (intern "rl-new" rl-ob2) rl-other (get-buffer-create "rl-other"))"#).unwrap();
     let new = vm.eval_source_raw("rl-new").unwrap().index(7).unwrap() - 1;
     assert_eq!(new, held, "the next obarray symbol takes the freed slot");

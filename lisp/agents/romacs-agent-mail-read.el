@@ -13,6 +13,7 @@
 (require 'cl-lib)
 (require 'subr-x)
 (require 'romacs-mcp)
+(require 'romacs-display)
 (require 'romacs-agent-mail-query)
 (require 'romacs-agent-mail-compose)
 (require 'romacs-agent-mail-ops)
@@ -57,7 +58,7 @@
     (let ((buf (or (romacs-mail-find-view-buffer tid mid)
                    (romacs-mail-open-thread-buffer tid query t))))
       (when (buffer-live-p buf)
-        (romacs-agent-mail--show-beside buf)))))
+        (romacs-display-buffer-beside buf)))))
 
 (defun romacs-agent-mail--row-unread-p (row)
   "Return non-nil when message or tree ROW carries the `unread' tag."

@@ -214,7 +214,7 @@ impl Vm {
         let (kind, reason) = (refused.kind, refused.reason);
         let (why, detail) = match reason {
             Reason::CannotFreeze(object, path) => {
-                let kind = crate::prim::type_name(self, object);
+                let kind = crate::prim::Leaf::new(self).type_name(object);
                 let kind = self.intern(kind);
                 let path = self.refusal_path(&path);
                 ("cannot-freeze", vec![kind, path])

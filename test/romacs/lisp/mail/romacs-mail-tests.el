@@ -899,6 +899,20 @@ and `fake-toasts'."
           (romacs-mail-tests--graphs shown)
           (sort (hash-table-keys context) #'<))))
 
+(ert-deftest romacs-mail-lists-follow-point-with-one-row-highlight ()
+  (dolist (mode '(romacs-mail-tree-mode romacs-mail-search-mode))
+    (with-temp-buffer
+      (funcall mode)
+      (let ((inhibit-read-only t))
+        (insert (propertize "first\nsecond\n" 'romacs-list-id 1)))
+      (goto-char (point-min))
+      (run-hooks 'romacs-list-highlight-hook)
+      (should-not (bound-and-true-p hl-line-mode))
+      (should (= (overlay-start (car romacs-mail-find--marks)) (point)))
+      (forward-line)
+      (run-hooks 'romacs-list-highlight-hook)
+      (should (= (overlay-start (car romacs-mail-find--marks)) (point))))))
+
 (ert-deftest romacs-mail-tree-rows-navigation-and-summary ()
   (let* ((rows (romacs-mail-tests--tree-rows))
          (collapsed (make-hash-table)))

@@ -631,6 +631,26 @@ knows; and an indirect buffer of it, edited."
       ;; This process's own command line.
       (should-not (romacs-checkpoint-restart-under-way-p)))))
 
+(ert-deftest romacs-checkpoint-tests-probe-and-writer-share-the-pending-path ()
+  (rct--with
+    (let ((process-environment (cons (concat "XDG_STATE_HOME=" rct-root) process-environment))
+          (romacs-checkpoint-directory nil)
+          (romacs-server-name "probe"))
+      (dolist (custom (list nil (expand-file-name "images" rct-root)))
+        (let* ((warm-restart-directory custom)
+               (dir (or custom (expand-file-name "romacs/warm-restart/" rct-root)))
+               (image (expand-file-name "session.image" dir))
+               (pending (expand-file-name "pending-probe" dir)))
+          (should-not (romacs-checkpoint-restart-under-way-p))
+          (should (equal (romacs-checkpoint--directory) (expand-file-name "checkpoints/" dir)))
+          (should-not (file-exists-p dir))
+          (should (equal (warm-restart-pending-file "probe") pending))
+          (should (= (file-modes dir) #o700))
+          (warm-restart--publish-pending image "probe")
+          (should (romacs-checkpoint-restart-under-way-p))
+          (warm-restart--claim-pending image)
+          (should-not (romacs-checkpoint-restart-under-way-p)))))))
+
 ;;;; What never reaches the disk
 
 (defun rct--images ()

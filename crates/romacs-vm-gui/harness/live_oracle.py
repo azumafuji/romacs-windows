@@ -121,6 +121,23 @@ def save_json(path: Path, value) -> None:
     path.write_text(json.dumps(value, ensure_ascii=False, indent=2) + '\n')
 
 
+def wait_for_frame(log: Path, timeout: float, proc) -> None:
+    """Wait for the first editor frame in a combined stdout and stderr log."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if (status := proc.poll()) is not None:
+            raise RuntimeError(f'editor exited before the first frame (status {status})')
+        for line in log.read_bytes().rpartition(b'\n')[0].splitlines():
+            if line.startswith(b'{') and b'"ready":' in line:
+                reply = json.loads(line)
+                if reply.get('ready') is True:
+                    return
+                if 'ready' in reply:
+                    raise RuntimeError(f'editor failed to become ready: {reply}')
+        time.sleep(.05)
+    raise TimeoutError('no ready reply')
+
+
 class ReplyReader:
     def __init__(self, proc: subprocess.Popen, timeout: float):
         self.proc = proc

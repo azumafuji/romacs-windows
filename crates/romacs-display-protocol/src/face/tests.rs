@@ -32,7 +32,13 @@ fn underline_style_codes_match_gnu_face_underline_type() {
         (UnderlineStyle::Dashed, 5),
     ];
 
+    assert_eq!(UnderlineStyle::default(), UnderlineStyle::None);
     for (style, code) in styles {
+        let face = Face {
+            underline_style: style,
+            ..Face::default()
+        };
+        assert_eq!(face.has_underline(), code != 0, "{style:?}");
         assert_eq!(style.gnu_code(), code);
         assert_eq!(UnderlineStyle::from_gnu_code(code), Some(style));
     }
@@ -49,18 +55,13 @@ fn box_type_codes_match_gnu_face_box_type() {
         (BoxType::Sunken3D, 3),
     ];
 
+    assert_eq!(BoxType::default(), BoxType::None);
     for (box_type, code) in boxes {
         assert_eq!(box_type.gnu_code(), code);
         assert_eq!(BoxType::from_gnu_code(code), Some(box_type));
     }
 
     assert_eq!(BoxType::from_gnu_code(4), None);
-}
-
-#[test]
-fn test_face_creation() {
-    let face = Face::new(FaceId::new(1));
-    assert_eq!(face.id, FaceId::new(1));
 }
 
 #[test]
@@ -82,233 +83,59 @@ fn test_default_face_values() {
     assert!(face.box_color.is_none());
     assert_eq!(face.font_ascent, 0);
     assert_eq!(face.font_descent, 0);
-    assert_eq!(face.underline_placement, UnderlinePosition::default());
-    assert_eq!(face.underline_thickness, 1);
-}
-
-#[test]
-fn test_face_foreground_background_colors() {
-    let mut face = Face::new(FaceId::new(1));
-    let red = Color::rgb(1.0, 0.0, 0.0);
-    let blue = Color::rgb(0.0, 0.0, 1.0);
-    face.foreground = red;
-    face.background = blue;
-    assert_eq!(face.foreground, Color::RED);
-    assert_eq!(face.background, Color::BLUE);
-}
-
-#[test]
-fn test_underline_style_none() {
-    let face = Face::new(FaceId::new(5));
-    assert!(!face.has_underline());
-    assert_eq!(face.underline_style, UnderlineStyle::None);
-}
-
-#[test]
-fn test_underline_style_line() {
-    let mut face = Face::new(FaceId::new(6));
-    face.underline_style = UnderlineStyle::Line;
-    assert!(face.has_underline());
-}
-
-#[test]
-fn test_underline_style_wave() {
-    let mut face = Face::new(FaceId::new(7));
-    face.underline_style = UnderlineStyle::Wave;
-    assert!(face.has_underline());
-}
-
-#[test]
-fn test_underline_style_double() {
-    let mut face = Face::new(FaceId::new(8));
-    face.underline_style = UnderlineStyle::Double;
-    assert!(face.has_underline());
-}
-
-#[test]
-fn test_underline_style_dotted() {
-    let mut face = Face::new(FaceId::new(9));
-    face.underline_style = UnderlineStyle::Dotted;
-    assert!(face.has_underline());
-}
-
-#[test]
-fn test_underline_style_dashed() {
-    let mut face = Face::new(FaceId::new(10));
-    face.underline_style = UnderlineStyle::Dashed;
-    assert!(face.has_underline());
-}
-
-#[test]
-fn test_all_underline_styles_detected() {
-    // Verify every non-None variant is detected by has_underline
-    let styles = [
-        UnderlineStyle::Line,
-        UnderlineStyle::Wave,
-        UnderlineStyle::Double,
-        UnderlineStyle::Dotted,
-        UnderlineStyle::Dashed,
-    ];
-    for style in &styles {
-        let mut face = Face::new(FaceId::new(0));
-        face.underline_style = *style;
-        assert!(
-            face.has_underline(),
-            "has_underline() should be true for {:?}",
-            style
-        );
-    }
-    // None should NOT be detected
-    let mut face = Face::new(FaceId::new(0));
-    face.underline_style = UnderlineStyle::None;
-    assert!(!face.has_underline());
-}
-
-#[test]
-fn test_strike_through_attribute() {
-    let mut face = Face::new(FaceId::new(13));
-    assert!(!face.attributes.contains(FaceAttributes::STRIKE_THROUGH));
-    face.attributes |= FaceAttributes::STRIKE_THROUGH;
-    assert!(face.attributes.contains(FaceAttributes::STRIKE_THROUGH));
-}
-
-#[test]
-fn test_overline_attribute() {
-    let mut face = Face::new(FaceId::new(14));
-    assert!(!face.attributes.contains(FaceAttributes::OVERLINE));
-    face.attributes |= FaceAttributes::OVERLINE;
-    assert!(face.attributes.contains(FaceAttributes::OVERLINE));
-}
-
-#[test]
-fn test_inverse_attribute() {
-    let mut face = Face::new(FaceId::new(15));
-    assert!(!face.attributes.contains(FaceAttributes::INVERSE));
-    face.attributes |= FaceAttributes::INVERSE;
-    assert!(face.attributes.contains(FaceAttributes::INVERSE));
-}
-
-#[test]
-fn test_strike_through_and_overline_colors() {
-    let mut face = Face::new(FaceId::new(16));
-    assert!(face.strike_through_color.is_none());
-    assert!(face.overline_color.is_none());
-    face.strike_through_color = Some(Color::GREEN);
-    face.overline_color = Some(Color::BLUE);
-    assert_eq!(face.strike_through_color.unwrap(), Color::GREEN);
-    assert_eq!(face.overline_color.unwrap(), Color::BLUE);
-}
-
-#[test]
-fn test_box_attribute_and_types() {
-    let mut face = Face::new(FaceId::new(17));
-    assert_eq!(face.box_type, BoxType::None);
-    assert!(!face.attributes.contains(FaceAttributes::BOX));
-
-    // Line box
-    face.box_type = BoxType::Line;
-    face.attributes |= FaceAttributes::BOX;
-    face.box_line_width = 2.into();
-    face.box_color = Some(Color::RED);
-    assert!(face.attributes.contains(FaceAttributes::BOX));
-    assert_eq!(face.box_type, BoxType::Line);
-    assert_eq!(face.box_line_width, BoxLineWidth::from_gnu(2));
-    assert_eq!(face.box_color.unwrap(), Color::RED);
-
-    // Raised3D box
-    face.box_type = BoxType::Raised3D;
-    assert_eq!(face.box_type, BoxType::Raised3D);
-
-    // Sunken3D box
-    face.box_type = BoxType::Sunken3D;
-    assert_eq!(face.box_type, BoxType::Sunken3D);
-}
-
-#[test]
-fn test_combined_attributes() {
-    let mut face = Face::new(FaceId::new(18));
-    face.attributes = FaceAttributes::BOLD
-        | FaceAttributes::ITALIC
-        | FaceAttributes::UNDERLINE
-        | FaceAttributes::STRIKE_THROUGH
-        | FaceAttributes::OVERLINE;
-    assert!(face.attributes.contains(FaceAttributes::BOLD));
-    assert!(face.attributes.contains(FaceAttributes::ITALIC));
-    assert!(face.attributes.contains(FaceAttributes::UNDERLINE));
-    assert!(face.attributes.contains(FaceAttributes::STRIKE_THROUGH));
-    assert!(face.attributes.contains(FaceAttributes::OVERLINE));
-    assert!(!face.attributes.contains(FaceAttributes::INVERSE));
-    assert!(!face.attributes.contains(FaceAttributes::BOX));
-}
-
-#[test]
-fn test_font_metrics() {
-    let mut face = Face::new(FaceId::new(20));
-    face.font_ascent = 14;
-    face.font_descent = 4;
-    face.underline_placement = UnderlinePosition::FontMetric {
-        offset_from_baseline: 2,
-    };
-    face.underline_thickness = 1;
-    assert_eq!(face.font_ascent, 14);
-    assert_eq!(face.font_descent, 4);
     assert_eq!(
         face.underline_placement,
         UnderlinePosition::FontMetric {
-            offset_from_baseline: 2
+            offset_from_baseline: 1
         }
     );
     assert_eq!(face.underline_thickness, 1);
+    let id = FaceId::new(42);
+    assert_eq!(Face::new(id), Face { id, ..face });
 }
 
 #[test]
-fn descent_line_underline_is_placed_at_the_row_bottom() {
-    let geometry =
-        UnderlinePosition::DescentLine { pixels_above: 0 }.resolve(20.0, 17.0, 33.0, 1.0);
+fn face_attribute_snapshot_bits_are_stable_and_lossless() {
+    for (attribute, bit) in [
+        (FaceAttributes::BOLD, 1),
+        (FaceAttributes::ITALIC, 2),
+        (FaceAttributes::UNDERLINE, 4),
+        (FaceAttributes::OVERLINE, 8),
+        (FaceAttributes::STRIKE_THROUGH, 16),
+        (FaceAttributes::INVERSE, 32),
+        (FaceAttributes::BOX, 64),
+    ] {
+        assert_eq!(
+            serde_json::to_value(attribute).unwrap(),
+            bit,
+            "{attribute:?}"
+        );
+    }
 
-    assert_eq!(geometry.top_y, 36.0);
-    assert_eq!(geometry.thickness, 1.0);
+    let bits = 0x8000_0041_u32;
+    let decoded: FaceAttributes = serde_json::from_value(bits.into()).unwrap();
+    assert_eq!(decoded.bits(), bits);
+    assert_eq!(serde_json::to_value(decoded).unwrap(), bits);
 }
 
 #[test]
-fn descent_line_underline_honors_explicit_pixels_above() {
-    let geometry =
-        UnderlinePosition::DescentLine { pixels_above: 2 }.resolve(20.0, 17.0, 33.0, 1.0);
-
-    assert_eq!(geometry.top_y, 34.0);
-    assert_eq!(geometry.thickness, 1.0);
-}
-
-// --- Enum default tests ---
-
-#[test]
-fn test_underline_style_default() {
-    let style: UnderlineStyle = Default::default();
-    assert_eq!(style, UnderlineStyle::None);
-}
-
-#[test]
-fn test_box_type_default() {
-    let bt: BoxType = Default::default();
-    assert_eq!(bt, BoxType::None);
-}
-
-#[test]
-fn test_face_attributes_bitflags_all() {
-    let all = FaceAttributes::BOLD
-        | FaceAttributes::ITALIC
-        | FaceAttributes::UNDERLINE
-        | FaceAttributes::OVERLINE
-        | FaceAttributes::STRIKE_THROUGH
-        | FaceAttributes::INVERSE
-        | FaceAttributes::BOX;
-    assert!(all.contains(FaceAttributes::BOLD));
-    assert!(all.contains(FaceAttributes::ITALIC));
-    assert!(all.contains(FaceAttributes::UNDERLINE));
-    assert!(all.contains(FaceAttributes::OVERLINE));
-    assert!(all.contains(FaceAttributes::STRIKE_THROUGH));
-    assert!(all.contains(FaceAttributes::INVERSE));
-    assert!(all.contains(FaceAttributes::BOX));
-    // All 7 flags set: bits 0-6
-    assert_eq!(all.bits(), 0b1111111);
+fn underline_placement_clips_to_the_last_pixel_of_the_row() {
+    use UnderlinePosition::{DescentLine, FontMetric};
+    let metric = |offset_from_baseline| FontMetric {
+        offset_from_baseline,
+    };
+    for (position, requested, top_y, thickness) in [
+        (DescentLine { pixels_above: 0 }, 1.0, 36.0, 1.0),
+        (DescentLine { pixels_above: 2 }, 1.0, 34.0, 1.0),
+        (DescentLine { pixels_above: 2 }, 3.0, 32.0, 3.0),
+        (metric(0), 0.0, 34.0, 1.0),
+        (metric(2), 3.0, 35.0, 2.0),
+        (metric(4), 2.0, 36.0, 1.0),
+    ] {
+        assert_eq!(
+            position.resolve(20.0, 17.0, 33.0, requested),
+            UnderlineGeometry { top_y, thickness },
+            "{position:?}, thickness {requested}"
+        );
+    }
 }

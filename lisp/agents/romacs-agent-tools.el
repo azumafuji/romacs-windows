@@ -192,7 +192,7 @@ session's relay (romacs-mcp); the relay asks this of one running then:
 
 (defun romacs-agent-tools--buffer-edit (arguments)
   "Apply every edit, last first, as one undo group, or none."
-  (romacs-mcp--instance arguments)
+  (romacs-mcp-check-instance arguments)
   (let* ((buffer (romacs-agent-tools--live-buffer (gethash "name" arguments)))
          (tick (gethash "expectedTick" arguments))
          (edits (append (gethash "edits" arguments) nil)))
@@ -233,7 +233,7 @@ session's relay (romacs-mcp); the relay asks this of one running then:
 
 (defun romacs-agent-tools--file-write (arguments)
   "Replace a file's buffer text; save only when asked."
-  (romacs-mcp--instance arguments)
+  (romacs-mcp-check-instance arguments)
   (let* ((path (expand-file-name (gethash "path" arguments)))
          (buffer (find-file-noselect path)))
     (with-current-buffer buffer
@@ -254,7 +254,7 @@ session's relay (romacs-mcp); the relay asks this of one running then:
 
 (defun romacs-agent-tools--eval (arguments)
   "`romacs_eval' with a budget and a diagnosed failure."
-  (romacs-mcp--instance arguments)
+  (romacs-mcp-check-instance arguments)
   (romacs-agent-diagnose-call
    arguments
    ;; A command the agent's code starts gets no editor launch variable
@@ -314,7 +314,7 @@ new work draws on now."
 directory, program, models, whether it is enabled and where it comes
 from; and each one Romacs cannot run, with why.  The models are those
 known: a harness not asked yet in this run is asked in the background."
-  (romacs-mcp--instance arguments)
+  (romacs-mcp-check-instance arguments)
   (pcase-let ((`(,instances . ,constraints) (romacs-agent-instances t)))
     (romacs-agent--want-models (cl-remove-if-not (lambda (i) (plist-get i :enabled)) instances))
     (romacs-mcp--object
@@ -359,7 +359,7 @@ known: a harness not asked yet in this run is asked in the background."
 (defun romacs-agent-tools--restart (arguments)
   "Schedule a supervised restart once this call's reply is out and the
 editor is between commands; tell the calling session its verdict."
-  (romacs-mcp--instance arguments)
+  (romacs-mcp-check-instance arguments)
   (require 'warm-restart)
   (let* ((id (romacs-agent-tools--caller))
          (session (and id (romacs-agent-get id)))
@@ -395,7 +395,7 @@ editor is between commands; tell the calling session its verdict."
 
 (defun romacs-agent-tools--restart-status (arguments)
   "The record of a restart: its plan, its phases with times, its verdict."
-  (romacs-mcp--instance arguments)
+  (romacs-mcp-check-instance arguments)
   (require 'warm-restart)
   (or (romacs-restart-record (gethash "restart" arguments))
       (romacs-mcp--object "state" "none" "restart" (or (gethash "restart" arguments) :null)
@@ -475,12 +475,12 @@ wake file says `verdict' is told by the restart's supervisor instead
     (car parsed)))
 
 (defun romacs-agent-tools--option-describe (arguments)
-  (romacs-mcp--instance arguments)
+  (romacs-mcp-check-instance arguments)
   (require 'romacs-option)
   (romacs-agent-tools--object (romacs-option-describe (romacs-agent-tools--option-symbol arguments))))
 
 (defun romacs-agent-tools--option-search (arguments)
-  (romacs-mcp--instance arguments)
+  (romacs-mcp-check-instance arguments)
   (require 'romacs-option)
   (let* ((name (gethash "group" arguments)) (kind (gethash "kind" arguments))
          (group (and name (intern-soft name)))
@@ -504,7 +504,7 @@ wake file says `verdict' is told by the restart's supervisor instead
 (defun romacs-agent-tools--option-write (write verb arguments)
   "Call WRITE, `romacs-option-set' or `-save', for ARGUMENTS, and say so:
 the user sees what an agent changed.  VERB names it."
-  (romacs-mcp--instance arguments)
+  (romacs-mcp-check-instance arguments)
   (require 'romacs-option)
   (let ((outcome (romacs-agent-budget-call
                   arguments

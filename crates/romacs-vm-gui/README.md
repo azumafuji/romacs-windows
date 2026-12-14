@@ -1,48 +1,49 @@
-# VM2 GUI
+# romacs-vm-gui
 
-`scene.el` is evaluated as source in VM2. VM2 publishes owned Seam L snapshots;
-`romacs-layout` produces Seam P paints and resolved font bindings. `PaintHost`
-owns the native loop and renderer. External stdin JSON-line requests go through
-`Vm::submit`. Changes, including changes preceding an evaluation error, trigger
-a new snapshot and paint; unchanged state retains its presentation. Native
-notices are drained while stdin waits. stdout contains JSON replies after
-presentation activation.
+The Romacs executable runs the editor on Wayland or X11 and runs Lisp
+noninteractively with `--batch`.
 
-## Build and test
+| Follow | Start here |
+|---|---|
+| Launch, world images and batch mode | [main.rs](src/main.rs), [startup.rs](src/startup.rs), [world.rs](src/world.rs), [batch.rs](src/batch.rs) |
+| A key or pointer event | [native.rs](src/native.rs) translates it for the [Lisp command loop](../../lisp/vm/keyboard.el) |
+| A command waiting for input | [prompt.rs](src/prompt.rs), [turn_waits.rs](src/turn_waits.rs) |
+| A frame from snapshot to screen | [presentation.rs](src/presentation.rs), [layout](../romacs-layout), [display runtime](../romacs-display-runtime) |
 
-Run from the repository root:
+The host and VM share the turn and wait types in `romacs-core`.
+The VM publishes owned snapshots through `romacs-layout-input`. The host
+runs layout and sends the result to the renderer. The VM has no dependency
+on the layout engine or renderer, and layout has no evaluator dependency.
+Inspect the runtime dependencies from the repository root with
+`cargo tree --locked --offline -e normal -p romacs-vm -p romacs-layout`.
+
+## Test the display
+
+From the repository root, build the host and pixel oracle and check the harness.
 
 ```sh
+export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/target}"
 cargo test -p romacs-layout --test layout
 cargo test -p romacs-vm-gui --test font_diagnostic -- --nocapture
 cargo build -p romacs-vm-gui -p romacs-gui-oracle
-G1A_ORACLE="$PWD/target/debug/romacs-gui-oracle" \
-  python3 -m unittest discover -s crates/romacs-vm-gui/harness -v
+G1A_ORACLE="$CARGO_TARGET_DIR/debug/romacs-gui-oracle" \
+  python3 -m unittest discover -s crates/romacs-vm-gui/harness -p test_live_oracle.py -v
 ```
 
-The live harness needs a compatible compositor, capture tools and the configured
-font. Use a new output directory for each run:
+The [live harness](harness/live_oracle.py) runs [scene.el](scene.el) in a
+private Wayland compositor and submits an edit over the JSON-line test
+interface. It needs labwc, wlr-randr, grim, ImageMagick and Liberation Mono.
+Use a fresh output directory for each run.
 
 ```sh
 python3 crates/romacs-vm-gui/harness/live_oracle.py \
-  --binary "$PWD/target/debug/romacs-vm-gui" \
-  --oracle "$PWD/target/debug/romacs-gui-oracle" \
-  --output "$PWD/target/evidence/gui-live"
+  --binary "$CARGO_TARGET_DIR/debug/romacs-vm-gui" \
+  --oracle "$CARGO_TARGET_DIR/debug/romacs-gui-oracle" \
+  --output "$CARGO_TARGET_DIR/evidence/gui-live"
 ```
 
-Build the acceptance executable package-scoped. Cargo features are additive:
-a workspace build may unify `legacy-core` into display-runtime. Check the actual
-executable with `harness/check_graph.py --binary PATH --output NEW.json`.
-
-## Coverage and limits
-
-The calibrated scene covers text and colour, an external edit, and normal,
-low-floor and explicit-moving-GC presentation. The pixel oracle rejects wrong
-colour, a one-pixel shift and a missing Delta. Identical glyph pairs in the font
-cannot establish Unicode identity. Collection counts, buffer versions, font
-projection and renderer counters are diagnostics, not substitutes for pixels.
-
-The harness's synthetic-font test checks the judge and mutation wiring, not a
-live GUI. A startup failure likewise is not a pixel-behaviour failure. Historical
-run captures and logs are not shipped fixtures. Maintained Lisp inputs and
-harness code remain under `evidence/`; send new run outputs to `target/evidence/`.
+The oracle checks captured pixels before and after the edit, under normal
+collection, a low collection threshold and forced collection between snapshot
+and paint. It rejects a wrong colour, a one-pixel shift and a missing Delta.
+Identical glyphs cannot establish Unicode identity. The synthetic harness
+tests exercise the judge alone.

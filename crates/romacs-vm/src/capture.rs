@@ -74,7 +74,7 @@ impl Vm {
         let mut result = source.clone();
         for (index, slot) in source.binders.iter().enumerate() {
             if *slot == usize::MAX { continue; }
-            let Some(&id) = self.generated_slots.get(slot) else { continue };
+            let Some(id) = self.slots.identity(*slot) else { continue };
             let body = Arc::make_mut(&mut result);
             if index < body.args.len() {
                 body.args[index] = Form::Generated(id);

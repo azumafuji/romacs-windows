@@ -15,6 +15,8 @@
 //! Every `// NOPOLL:` in the crate's sources names a bound and stands above
 //! a loop, so an annotation cannot outlive its loop.
 
+#[path = "support/source_files.rs"]
+mod source_files;
 use std::path::{Path, PathBuf};
 
 /// The long loops: a file under `crates/romacs-vm/src` and the text that
@@ -126,19 +128,10 @@ fn every_long_loop_polls_or_names_its_bound() {
     assert!(wrong.is_empty(), "long loops off the quit rule:\n{}", wrong.join("\n"));
 }
 
-fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
-    for entry in std::fs::read_dir(dir).expect("a source directory").flatten() {
-        let path = entry.path();
-        if path.is_dir() { rust_files(&path, out); } else if path.extension().is_some_and(|e| e == "rs") { out.push(path); }
-    }
-}
-
 #[test]
 fn every_nopoll_names_a_bound_above_a_loop() {
-    let mut files = Vec::new();
-    rust_files(&src(), &mut files);
     let mut wrong = Vec::new();
-    for path in files {
+    for path in source_files::under(&src(), Some("rs")) {
         let source = std::fs::read_to_string(&path).expect("a source file");
         let lines: Vec<&str> = source.lines().collect();
         for (i, line) in lines.iter().enumerate() {

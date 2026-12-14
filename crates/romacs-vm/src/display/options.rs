@@ -87,7 +87,9 @@ impl Vm {
             return Err("face symbol required".into());
         }
         let spec = self.mutator.stack[start + 1];
-        self.declare_face(name, spec)?;
+        crate::prim::prims::face_spec::declare(&mut crate::prim::Leaf::new(self), name, spec)
+            .map_err(|_| "cannot declare face".to_owned())?;
+        self.display_state.faces_changed();
         self.display_state.version += 1;
         // A new face can name text whose face no snapshot resolved yet.
         self.display_state.shown.clear();

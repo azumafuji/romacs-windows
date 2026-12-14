@@ -1,5 +1,5 @@
 //! VM2-BYTECOMP1: under the loadup bootstrap, `byte-compile' of a function
-//! value (VM2 code, compiled when defined) returns it, and a `(lambda ...)'
+//! value (Romacs code, compiled when defined) returns it, and a `(lambda ...)'
 //! list is evaluated as GNU compiles it. The advice is in place before
 //! bytecomp.el loads, so its own load-time calls see it. cc-defs.el's
 //! `(if (byte-code-function-p f) f (byte-compile f))' is the consumer.

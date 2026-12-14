@@ -451,7 +451,7 @@ graphic, at 3:1."
            (other (funcall step 'romacs-pane-header-tab-inactive :background)))
       (ert-info ((format "%s rule %.2f tab %.2f other %.2f" theme rule tab other))
         (should (<= 1.5 rule 1.75))
-        (should (>= tab (if (romacs-pane-header--light-p bg) 1.38 1.45)))
+        (should (>= tab (if (romacs-ui-faces-light-p bg) 1.38 1.45)))
         (should (<= 1.12 other (- tab 0.2)))))))
 
 (ert-deftest romacs-pane-header-the-strip-is-calm ()

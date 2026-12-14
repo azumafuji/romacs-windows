@@ -3,7 +3,6 @@
 //! GNU. The policy, when a pass is asked for and which image a zygote
 //! adopts, is Lisp's (lisp/vm/live-image.el).
 use super::*;
-use std::os::unix::ffi::OsStrExt;
 
 /// KEY, 64 hexadecimal digits, as bytes.
 fn key_of(cx: &Leaf<'_>, key: Value) -> std::result::Result<[u8; 32], Fault> {
@@ -23,7 +22,7 @@ fn key_of(cx: &Leaf<'_>, key: Value) -> std::result::Result<[u8; 32], Fault> {
 // the command loop's next idle starts its pass. t.
 defsubr! { name = "romacs--live-image-start", gnu = "romacs:live-image", effect = Global,
 fn live_image_start(cx, dir: Value, world_key: Value) {
-    let dir = std::path::PathBuf::from(std::ffi::OsStr::from_bytes(&cx.file_name_bytes(dir)?));
+    let dir = cx.file_name_path(dir)?;
     let world = key_of(cx, world_key)?;
     cx.live_image_start(dir, world);
     Ok(Value::TRUE)

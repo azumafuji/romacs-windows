@@ -208,7 +208,7 @@ lines if FROM is nil."
 Within the endpoint's output limit, measured as the MCP response encodes
 it: without faces if they do not fit, then with fewer rows, then with
 fewer *Messages* lines; `truncated' says which."
-  (romacs-mcp--instance arguments)
+  (romacs-mcp-check-instance arguments)
   (let ((faces (eq (gethash "faces" arguments) t))
         (limit (or (gethash "maxRows" arguments) 60))
         (lines 60) (truncated :false) result)
@@ -361,7 +361,7 @@ those of KIND (bufferKind) or matching bufferRegexp, conversations'
 Paced (the default), each event waits until the previous one is consumed
 and the loop has been idle `gap' seconds, as typing does; a burst queues
 them all at once.  Answers once all are consumed or `timeout' passes."
-  (romacs-mcp--instance arguments)
+  (romacs-mcp-check-instance arguments)
   (let* ((events (romacs-mcp-session--events arguments))
          (count (length events))
          (paced (not (eq (gethash "burst" arguments) t)))
@@ -418,7 +418,7 @@ Idle means input drained and `settle' seconds waiting for input; timers
 settled means no one-shot timer due within `horizon' seconds; processes
 settled means no process changed status or buffer for `settle' seconds.
 At `timeout', answer with which of those had not happened."
-  (romacs-mcp--instance arguments)
+  (romacs-mcp-check-instance arguments)
   (let* ((timeout (or (gethash "timeout" arguments) 10))
          (settle (or (gethash "settle" arguments) 0.3))
          (horizon (or (gethash "horizon" arguments) 1.0))

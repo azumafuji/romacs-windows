@@ -1,7 +1,14 @@
 //! Zero-copy streaming file read/write and coding helpers for `prim::leaf::fileio`.
 use super::super::*;
 use crate::coordinates::CharOffset;
-use crate::prim::prims::fileio_stream::{EolMode, PreparedWrite, Utf8StreamScan, encode_eol_slice, encode_internal_slice, scan_ascii_special};
+use romacs_core::file_encoding::{EolMode, Utf8StreamScan, encode_eol_slice, encode_internal_slice, scan_ascii_special};
+
+/// Validated write-region payload prepared before opening or truncating the output file.
+pub(crate) enum PreparedWrite {
+    PlainString { string: Value, eol: EolMode, bom: bool },
+    PlainBuffer { from: usize, to: usize, eol: EolMode, bom: bool },
+    Encoded(Vec<u8>),
+}
 
 enum WriteRegionError {
     Io(std::io::Error),

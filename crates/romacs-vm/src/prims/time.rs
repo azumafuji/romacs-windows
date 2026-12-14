@@ -10,7 +10,7 @@ pub(crate) fn now_nanos() -> i128 {
     }
 }
 
-// GNU timespec_ticks (timefns.c:720), bounded by VM2's fixnum substrate.
+// GNU timespec_ticks (timefns.c:720), bounded by Romacs's fixnum substrate.
 pub(super) fn ticks_value(nanos: i128) -> std::result::Result<Value, Fault> {
     i64::try_from(nanos)
         .ok()
@@ -962,7 +962,7 @@ mod tests {
 
 // Fset_time_zone_rule, tzlookup (ZONE, true): the rule local time uses
 // from now on. GNU sets the process's TZ, which getenv (reading
-// process-environment) does not see; VM2 keeps the rule in the VM.
+// process-environment) does not see; Romacs keeps the rule in the VM.
 defsubr! { name = "set-time-zone-rule", gnu = "timefns.c:1962", effect = Global,
 fn set_time_zone_rule(cx, tz: Value) {
     let wall = tz == Value::NIL || cx.symbol_name(tz).ok().as_deref() == Some("wall");
