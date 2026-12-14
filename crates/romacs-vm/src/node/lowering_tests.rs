@@ -90,3 +90,18 @@ fn uninterned_head_follows_its_alias_then_its_redefinition() -> Result<()> {
     assert_eq!(vm.display(value)?, "(22 (3 (3 . 4)))");
     Ok(())
 }
+
+#[test]
+fn repeat_map_records_quoted_commands_even_when_the_map_is_bound() -> Result<()> {
+    let mut vm = Vm::new();
+    vm.set_collection_floor(1);
+    let value = vm.eval_source_raw(
+        r#"
+        (setq node-repeat 'kept)
+        (defvar-keymap node-repeat :repeat t
+          "a" 'node-forward "b" #'node-backward "c" (error "already bound"))
+        (list node-repeat (get 'node-forward 'repeat-map) (get 'node-backward 'repeat-map))"#,
+    )?;
+    assert_eq!(vm.display(value)?, "(kept node-repeat node-repeat)");
+    Ok(())
+}

@@ -53,7 +53,11 @@ impl Vm {
                 }
             }
             ("defvar-local" | "defcustom" | "defgroup" | "defvar-keymap", _) => {
-                self.variable_definition(b, head, tree)
+                let form = crate::variable_definitions::lower(head, tree, |object| {
+                    let value = object.value(self).ok()?;
+                    Some(self.str_view(value)?.chars().collect())
+                })?;
+                self.expr(b, &form)
             }
             ("define-obsolete-function-alias", _) if (3..=4).contains(&tree.len()) => {
                 self.progn(b, &obsolete_alias(tree))
