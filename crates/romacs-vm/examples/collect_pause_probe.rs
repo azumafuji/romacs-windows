@@ -31,31 +31,48 @@ fn main() {
         let answer = vm.eval_source("(length pause-probe-big)").unwrap();
         assert_eq!(answer.display().unwrap(), n.to_string());
         let load_before = load();
-        let mut pauses_ns = Vec::new();
-        for _ in 0..5 {
-            let t = Instant::now();
+        let pauses_ns: [u128; 5] = std::array::from_fn(|_| {
+            let start = Instant::now();
             vm.collect_garbage();
-            pauses_ns.push(t.elapsed().as_nanos() as u64);
-        }
+            start.elapsed().as_nanos()
+        });
         let stats = vm.heap_stats();
-        let mut sorted = pauses_ns.clone();
+        let mut sorted = pauses_ns;
         sorted.sort_unstable();
         let median = sorted[sorted.len() / 2];
-        let per_object = if stats.live_objects > 0 {
-            median as f64 / stats.live_objects as f64
-        } else {
-            0.0
-        };
+        let per_object = cost_per_object(median, stats.live_objects);
         println!(
-            "{{\"retained_conses\":{n},\"live_objects\":{},\"live_bytes\":{},\"capacity_bytes\":{},\"collections\":{},\"pauses_ns\":{:?},\"median_ns\":{median},\"min_ns\":{},\"max_ns\":{},\"ns_per_live_object\":{per_object:.2},\"load_before\":\"{load_before}\",\"load_after\":\"{}\"}}",
+            "{{\"retained_conses\":{n},\"live_objects\":{},\"live_bytes\":{},\"capacity_bytes\":{},\"collections\":{},\"pauses_ns\":{pauses_ns:?},\"median_ns\":{median},\"min_ns\":{},\"max_ns\":{},\"ns_per_live_object\":{per_object},\"load_before\":\"{load_before}\",\"load_after\":\"{}\"}}",
             stats.live_objects,
             stats.live_bytes,
             stats.capacity_bytes,
             stats.collections,
-            pauses_ns,
             sorted[0],
             sorted[sorted.len() - 1],
             load()
         );
     }
+}
+
+/// Decimal nanoseconds rounded to even at two places. Even `Duration::MAX`
+/// in hundredths of a nanosecond fits in u128.
+fn cost_per_object(nanos: u128, objects: usize) -> String {
+    if objects == 0 { return "0.00".to_owned(); }
+    let count = objects as u128;
+    let scaled = nanos * 100;
+    let mut cost = scaled / count;
+    let twice_remainder = (scaled % count) * 2;
+    if twice_remainder > count || (twice_remainder == count && cost % 2 == 1) {
+        cost += 1;
+    }
+    format!("{}.{:02}", cost / 100, cost % 100)
+}
+
+#[test]
+fn per_object_reports_wide_samples_and_rounds_once() {
+    assert_eq!(cost_per_object(1, 0), "0.00");
+    assert_eq!(cost_per_object(1, 8), "0.12");
+    assert_eq!(cost_per_object(3, 8), "0.38");
+    assert_eq!(cost_per_object(2, 3), "0.67");
+    assert_eq!(cost_per_object(1_u128 << 64, 1), "18446744073709551616.00");
 }
