@@ -437,5 +437,38 @@
             (should (string-search "beta.txt" out))))
       (delete-directory root t))))
 
+(ert-deftest perf-gnosis-dashboard-table-duplicate-ids-bulk-ops ()
+  "Bulk delete and replace visit every displayed row even when IDs repeat."
+  (require 'gnosis-dashboard-table)
+  (with-temp-buffer
+    (tabulated-list-mode)
+    (setq tabulated-list-format [("Col" 10 nil)])
+    (tabulated-list-init-header)
+    (setq tabulated-list-entries
+          '((101 ["a"]) (102 ["b"]) (101 ["a2"]) (103 ["c"])))
+    (tabulated-list-print t)
+    ;; Replace 101 and 103: both 101 rows AND 103 must be updated.
+    (let ((reps (make-hash-table :test 'eql)))
+      (puthash 101 ["A"] reps)
+      (puthash 103 ["C"] reps)
+      (gnosis-dashboard-table-replace-many reps))
+    (let ((rows nil))
+      (goto-char (point-min))
+      (while (not (eobp))
+        (push (cons (tabulated-list-get-id) (aref (tabulated-list-get-entry) 0)) rows)
+        (forward-line 1))
+      (should (equal (nreverse rows) '((101 . "A") (102 . "b") (101 . "A") (103 . "C")))))
+    ;; Delete 101 and 103: both 101 rows AND 103 must be removed, leaving only 102.
+    (let ((ids (make-hash-table :test 'eql)))
+      (puthash 101 t ids)
+      (puthash 103 t ids)
+      (gnosis-dashboard-table-delete-many ids))
+    (let ((remaining nil))
+      (goto-char (point-min))
+      (while (not (eobp))
+        (push (tabulated-list-get-id) remaining)
+        (forward-line 1))
+      (should (equal (nreverse remaining) '(102))))))
+
 (provide 'perf-org-gnosis-ediff-tests)
 ;;; perf-org-gnosis-ediff-tests.el ends here

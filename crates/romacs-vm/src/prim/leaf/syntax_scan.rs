@@ -912,12 +912,12 @@ impl Leaf<'_> {
             buffer.sync_syntax_properties();
         }
         let properties = options.propertize_done.is_some();
-        // A `syntax-table' property may name any of the VM's tables, whose
-        // writes only its count of them sees.
-        let writes = self.vm.char_table_versions(table) ^ if properties { self.vm.char_table_writes().rotate_left(32) } else { 0 };
+        // A `syntax-table' property may name a table or a mutable cons cell.
+        let prop_writes = if properties { (self.vm.char_table_writes(), self.vm.watch_syntax_properties(index)) } else { (0, 0) };
         let context = Context {
             table: self.vm.char_table_serial(table),
-            writes,
+            writes: self.vm.char_table_versions(table),
+            prop_writes,
             escaped_ends: options.comment_end_can_be_escaped,
             properties,
         };
@@ -1452,7 +1452,7 @@ mod tests {
         let view = super::View::new(&vm, index, table, false, true);
         let super::Body::Multibyte(text, _) = &view.body else { panic!("a multibyte buffer") };
         let context = crate::syntax_index::Context { table: vm.char_table_serial(table), writes: vm.char_table_versions(table),
-                                                     escaped_ends: false, properties: false };
+                                                     prop_writes: (0, 0), escaped_ends: false, properties: false };
         let (begv, zv) = (scan::Text::pos(&view, 1), scan::Text::pos(&view, i64::MAX));
         let mut scanner = Scanner { text: &view, begv, zv, options: scan::Options::default(), ppss: &super::UNANSWERED, defun_start: None, modiff: 0 };
         let before = text.syntax.borrow().stats;

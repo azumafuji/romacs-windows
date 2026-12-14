@@ -376,25 +376,24 @@ This is a destructive function; it reuses the storage of SEQ whenever possible.
 (defconst cl--hash-threshold 32
   "Minimum sequence length to prefer hash-table fast paths in `cl-seq'.")
 
-(defun cl--hashable-test (test test-not)
-  "Return hash-table test symbol for CL TEST and TEST-NOT, or nil."
+(defun cl--hashable-test (test test-not &optional key)
+  "Return hash-table test symbol for CL TEST, TEST-NOT, and KEY, or nil.
+Only allow nil or `identity' KEY so arbitrary key callbacks keep GNU's
+exact traversal order and short-circuiting."
   (and (not test-not)
+       (or (null key) (eq key #'identity))
        (cond ((null test) 'eql)
              ((memq test '(eq eql equal)) test))))
 
-(defun cl--list-to-hash-set (list test key &optional size)
-  "Return hash table with TEST containing keys of LIST under KEY."
+(defun cl--list-to-hash-set (list test &optional size)
+  "Return hash table with TEST containing elements of LIST."
   (let ((table (make-hash-table :test test :size (or size (length list)))))
-    (if key
-        (while list
-          (puthash (funcall key (car list)) t table)
-          (setq list (cdr list)))
-      (while list
-        (puthash (car list) t table)
-        (setq list (cdr list))))
+    (while list
+      (puthash (car list) t table)
+      (setq list (cdr list)))
     table))
 
-(defun cl--dedup-list-hash (seq start end from-end test key copy)
+(defun cl--dedup-list-hash (seq start end from-end test copy)
   "Remove duplicates in [START, END) of list SEQ using hash table TEST."
   (let* ((slice-len (- end start))
          (prefix (and (> start 0) (take start seq)))
@@ -404,30 +403,28 @@ This is a destructive function; it reuses the storage of SEQ whenever possible.
          (kept nil))
     (if from-end
         (progn
-          (while (and p (> n 0))
-            (let* ((elt (car p))
-                   (k (if key (funcall key elt) elt)))
-              (unless (gethash k seen)
-                (puthash k t seen)
+          (while (and (consp p) (> n 0))
+            (let ((elt (car p)))
+              (unless (gethash elt seen)
+                (puthash elt t seen)
                 (push elt kept)))
             (setq p (cdr p) n (1- n)))
           (setq kept (nreverse kept)))
       (let ((rev nil))
-        (while (and p (> n 0))
+        (while (and (consp p) (> n 0))
           (push (car p) rev)
           (setq p (cdr p) n (1- n)))
         (while rev
-          (let* ((elt (car rev))
-                 (k (if key (funcall key elt) elt)))
-            (unless (gethash k seen)
-              (puthash k t seen)
+          (let ((elt (car rev)))
+            (unless (gethash elt seen)
+              (puthash elt t seen)
               (push elt kept)))
           (setq rev (cdr rev)))))
-    (nconc prefix kept (if (and copy p) (copy-sequence p) p))))
+    (nconc prefix kept (if (and copy (consp p)) (copy-sequence p) p))))
 
 (defun cl--array-slice (seq from to)
-  "Return slice [FROM, TO) of array SEQ for reassembly with `concat'/`vconcat'."
-  (if (or (stringp seq) (vectorp seq))
+  "Return slice [FROM, TO) of array SEQ for reassembly with `vconcat'."
+  (if (vectorp seq)
       (substring seq from to)
     (let ((res nil)
           (i to))
@@ -436,7 +433,7 @@ This is a destructive function; it reuses the storage of SEQ whenever possible.
         (push (aref seq i) res))
       res)))
 
-(defun cl--dedup-array-hash (seq start end from-end test key)
+(defun cl--dedup-array-hash (seq start end from-end test)
   "Remove duplicates in [START, END) of array SEQ using hash table TEST."
   (let* ((len (length seq))
          (seen (make-hash-table :test test :size (- end start)))
@@ -444,75 +441,93 @@ This is a destructive function; it reuses the storage of SEQ whenever possible.
     (if from-end
         (let ((i start))
           (while (< i end)
-            (let* ((elt (aref seq i))
-                   (k (if key (funcall key elt) elt)))
-              (unless (gethash k seen)
-                (puthash k t seen)
+            (let ((elt (aref seq i)))
+              (unless (gethash elt seen)
+                (puthash elt t seen)
                 (push elt kept)))
             (setq i (1+ i)))
           (setq kept (nreverse kept)))
       (let ((i end))
         (while (> i start)
           (setq i (1- i))
-          (let* ((elt (aref seq i))
-                 (k (if key (funcall key elt) elt)))
-            (unless (gethash k seen)
-              (puthash k t seen)
+          (let ((elt (aref seq i)))
+            (unless (gethash elt seen)
+              (puthash elt t seen)
               (push elt kept))))))
-    (if (and (= start 0) (= end len))
-        (if (stringp seq) (concat kept) (vconcat kept))
-      (let ((prefix (and (> start 0) (cl--array-slice seq 0 start)))
-            (suffix (and (< end len) (cl--array-slice seq end len))))
-        (if (stringp seq)
-            (concat prefix kept suffix)
-          (vconcat prefix kept suffix))))))
+    (cond
+     ((and (= start 0) (= end len))
+      (if (stringp seq) (concat kept) (vconcat kept)))
+     ((stringp seq)
+      (if (multibyte-string-p seq)
+          (concat (and (> start 0) (substring-no-properties seq 0 start))
+                  kept
+                  (and (< end len) (substring-no-properties seq end len)))
+        (let ((chars nil) (i len))
+          (while (> i end)
+            (setq i (1- i))
+            (push (aref seq i) chars))
+          (setq chars (nconc kept chars) i start)
+          (while (> i 0)
+            (setq i (1- i))
+            (push (aref seq i) chars))
+          (concat chars))))
+     (t
+      (vconcat (and (> start 0) (cl--array-slice seq 0 start))
+               kept
+               (and (< end len) (cl--array-slice seq end len)))))))
 
 (defun cl--delete-duplicates (seq cl-keys copy)
   (cl--parsing-keywords
       ;; We need to parse :if, otherwise `cl-if' is unbound.
       (:test :test-not :key (:start 0) :end :from-end :if)
       ()
-    (let* ((len (length seq))
-           (end (if cl-end (min cl-end len) len))
+    (let* ((is-list (listp seq))
+           (end (if is-list
+                    (or cl-end (length seq))
+                  (let ((len (length seq)))
+                    (if cl-end (min cl-end len) len))))
            (htest (and (not cl-if)
                        (>= cl-start 0)
                        (> (- end cl-start) cl--hash-threshold)
-                       (cl--hashable-test cl-test cl-test-not))))
+                       (cl--hashable-test cl-test cl-test-not cl-key))))
       (cond
        (htest
-        (if (listp seq)
-            (cl--dedup-list-hash seq cl-start end cl-from-end htest cl-key copy)
-          (cl--dedup-array-hash seq cl-start end cl-from-end htest cl-key)))
-       ((listp seq)
+        (if is-list
+            (cl--dedup-list-hash seq cl-start end cl-from-end htest copy)
+          (cl--dedup-array-hash seq cl-start end cl-from-end htest)))
+       (is-list
         (if cl-from-end
             (let ((p (nthcdr cl-start seq)) i)
-              (setq cl-end (- (or cl-end len) cl-start))
+              (setq cl-end (- end cl-start))
               (while (> cl-end 1)
                 (setq i 0)
                 (while (setq i (cl--position (cl--check-key (car p))
                                              (cdr p) i (1- cl-end)))
-                  (if copy (setq seq (copy-sequence seq)
-                                 p (nthcdr cl-start seq) copy nil))
+                  (when copy
+                    (let ((bound (+ cl-start cl-end)))
+                      (setq seq (nconc (take bound seq) (nthcdr bound seq))
+                            p (nthcdr cl-start seq) copy nil)))
                   (let ((tail (nthcdr i p)))
                     (setcdr tail (cdr (cdr tail))))
                   (setq cl-end (1- cl-end)))
                 (setq p (cdr p) cl-end (1- cl-end)
                       cl-start (1+ cl-start)))
               seq)
-          (setq cl-end (- (or cl-end len) cl-start))
-          (while (and (cdr seq) (= cl-start 0) (> cl-end 1)
+          (setq cl-end (- end cl-start))
+          (while (and (> cl-end 1) (consp seq) (consp (cdr seq)) (= cl-start 0)
                       (cl--position (cl--check-key (car seq))
                                     (cdr seq) 0 (1- cl-end)))
             (setq seq (cdr seq) cl-end (1- cl-end)))
           (let ((p (if (> cl-start 0) (nthcdr (1- cl-start) seq)
                      (setq cl-end (1- cl-end) cl-start 1) seq)))
-            (while (and (cdr (cdr p)) (> cl-end 1))
+            (while (and (> cl-end 1) (consp p) (consp (cdr p)) (consp (cdr (cdr p))))
               (if (cl--position (cl--check-key (car (cdr p)))
                                 (cdr (cdr p)) 0 (1- cl-end))
                   (progn
-                    (if copy (setq seq (copy-sequence seq)
-                                   p (nthcdr (1- cl-start) seq)
-                                   copy nil))
+                    (when copy
+                      (let ((bound (+ cl-start cl-end)))
+                        (setq seq (nconc (take bound seq) (nthcdr bound seq))
+                              p (nthcdr (1- cl-start) seq) copy nil)))
                     (setcdr p (cdr (cdr p))))
                 (setq p (cdr p)))
               (setq cl-end (1- cl-end) cl-start (1+ cl-start)))
@@ -963,23 +978,15 @@ function into the predicate.
   (declare (important-return-value t))
   (apply #'cl-rassoc pred list :test-not #'funcall cl-keys))
 
-(defun cl--union-hash (list1 list2 test key size1)
-  "Compute `cl-union' of LIST1 and LIST2 using hash table TEST and KEY."
-  (let ((seen (cl--list-to-hash-set list1 test key size1)))
-    (if key
-        (while list2
-          (let* ((elt (car list2))
-                 (k (funcall key elt)))
-            (unless (gethash k seen)
-              (puthash k t seen)
-              (push elt list1)))
-          (setq list2 (cdr list2)))
-      (while list2
-        (let ((elt (car list2)))
-          (unless (gethash elt seen)
-            (puthash elt t seen)
-            (push elt list1)))
-        (setq list2 (cdr list2))))
+(defun cl--union-hash (list1 list2 test size1)
+  "Compute `cl-union' of LIST1 and LIST2 using hash table TEST."
+  (let ((seen (cl--list-to-hash-set list1 test size1)))
+    (while list2
+      (let ((elt (car list2)))
+        (unless (gethash elt seen)
+          (puthash elt t seen)
+          (push elt list1)))
+      (setq list2 (cdr list2)))
     list1))
 
 (defun cl--union-linear (list1 list2 cl-keys)
@@ -992,44 +999,31 @@ function into the predicate.
     (setq list2 (cdr list2)))
   list1)
 
-(defun cl--intersection-hash (list1 list2 test key size1)
-  "Compute `cl-intersection' of LIST1 and LIST2 using hash table TEST and KEY."
-  (let ((in1 (cl--list-to-hash-set list1 test key size1))
+(defun cl--intersection-hash (list1 list2 test size1)
+  "Compute `cl-intersection' of LIST1 and LIST2 using hash table TEST."
+  (let ((in1 (cl--list-to-hash-set list1 test size1))
         (res nil))
-    (if key
-        (while list2
-          (when (gethash (funcall key (car list2)) in1)
-            (push (car list2) res))
-          (setq list2 (cdr list2)))
-      (while list2
-        (when (gethash (car list2) in1)
-          (push (car list2) res))
-        (setq list2 (cdr list2))))
+    (while list2
+      (when (gethash (car list2) in1)
+        (push (car list2) res))
+      (setq list2 (cdr list2)))
     res))
 
-(defun cl--set-difference-hash (list1 list2 test key)
-  "Compute `cl-set-difference' of LIST1 and LIST2 using hash table TEST and KEY."
-  (let ((in2 (cl--list-to-hash-set list2 test key))
+(defun cl--set-difference-hash (list1 list2 test)
+  "Compute `cl-set-difference' of LIST1 and LIST2 using hash table TEST."
+  (let ((in2 (cl--list-to-hash-set list2 test))
         (res nil))
-    (if key
-        (while list1
-          (unless (gethash (funcall key (car list1)) in2)
-            (push (car list1) res))
-          (setq list1 (cdr list1)))
-      (while list1
-        (unless (gethash (car list1) in2)
-          (push (car list1) res))
-        (setq list1 (cdr list1))))
+    (while list1
+      (unless (gethash (car list1) in2)
+        (push (car list1) res))
+      (setq list1 (cdr list1)))
     (nreverse res)))
 
-(defun cl--subsetp-hash (list1 list2 test key)
-  "Compute `cl-subsetp' of LIST1 in LIST2 using hash table TEST and KEY."
-  (let ((in2 (cl--list-to-hash-set list2 test key)))
-    (if key
-        (while (and list1 (gethash (funcall key (car list1)) in2))
-          (setq list1 (cdr list1)))
-      (while (and list1 (gethash (car list1) in2))
-        (setq list1 (cdr list1))))
+(defun cl--subsetp-hash (list1 list2 test)
+  "Compute `cl-subsetp' of LIST1 in LIST2 using hash table TEST."
+  (let ((in2 (cl--list-to-hash-set list2 test)))
+    (while (and list1 (gethash (car list1) in2))
+      (setq list1 (cdr list1)))
     (null list1)))
 
 ;;;###autoload
@@ -1052,7 +1046,7 @@ to avoid corrupting the original LIST1 and LIST2.
            (cond
             ((null cl-keys)
              (if (and (> len1 16) (> len2 8))
-                 (cl--union-hash list1 list2 'eql nil len1)
+                 (cl--union-hash list1 list2 'eql len1)
                (while list2
                  (unless (memql (car list2) list1)
                    (push (car list2) list1))
@@ -1060,9 +1054,9 @@ to avoid corrupting the original LIST1 and LIST2.
                list1))
             ((and (> len1 16) (> len2 8))
              (cl--parsing-keywords (:test :test-not :key) ()
-               (let ((htest (cl--hashable-test cl-test cl-test-not)))
+               (let ((htest (cl--hashable-test cl-test cl-test-not cl-key)))
                  (if htest
-                     (cl--union-hash list1 list2 htest cl-key len1)
+                     (cl--union-hash list1 list2 htest len1)
                    (cl--union-linear list1 list2 cl-keys)))))
             (t
              (cl--union-linear list1 list2 cl-keys)))))))
@@ -1097,7 +1091,7 @@ to avoid corrupting the original LIST1 and LIST2.
                    len1 (prog1 len2 (setq len2 len1))))
            (if (null cl-keys)
                (if (and (> len1 16) (> len2 8))
-                   (cl--intersection-hash list1 list2 'eql nil len1)
+                   (cl--intersection-hash list1 list2 'eql len1)
                  (let ((res nil))
                    (while list2
                      (when (memql (car list2) list1)
@@ -1106,9 +1100,9 @@ to avoid corrupting the original LIST1 and LIST2.
                    res))
              (cl--parsing-keywords (:test :test-not :key) ()
                (let ((htest (and (> len1 16) (> len2 8)
-                                 (cl--hashable-test cl-test cl-test-not))))
+                                 (cl--hashable-test cl-test cl-test-not cl-key))))
                  (if htest
-                     (cl--intersection-hash list1 list2 htest cl-key len1)
+                     (cl--intersection-hash list1 list2 htest len1)
                    (let ((res nil))
                      (while list2
                        (when (apply #'cl-member (cl--check-key (car list2))
@@ -1140,7 +1134,7 @@ to avoid corrupting the original LIST1 and LIST2.
   (if (or (null list1) (null list2)) list1
     (if (null cl-keys)
         (if (and (length> list1 8) (length> list2 16))
-            (cl--set-difference-hash list1 list2 'eql nil)
+            (cl--set-difference-hash list1 list2 'eql)
           (let ((res nil))
             (while list1
               (unless (memql (car list1) list2)
@@ -1149,9 +1143,9 @@ to avoid corrupting the original LIST1 and LIST2.
             (nreverse res)))
       (cl--parsing-keywords (:test :test-not :key) ()
         (let ((htest (and (length> list1 8) (length> list2 16)
-                          (cl--hashable-test cl-test cl-test-not))))
+                          (cl--hashable-test cl-test cl-test-not cl-key))))
           (if htest
-              (cl--set-difference-hash list1 list2 htest cl-key)
+              (cl--set-difference-hash list1 list2 htest)
             (let ((res nil))
               (while list1
                 (unless (apply #'cl-member (cl--check-key (car list1))
@@ -1211,16 +1205,16 @@ I.e., if every element of LIST1 also appears in LIST2.
         ((equal list1 list2) t)
         ((null cl-keys)
          (if (and (length> list1 8) (length> list2 16))
-             (cl--subsetp-hash list1 list2 'eql nil)
+             (cl--subsetp-hash list1 list2 'eql)
            (while (and list1 (memql (car list1) list2))
              (setq list1 (cdr list1)))
            (null list1)))
         (t
          (cl--parsing-keywords (:test :test-not :key) ()
            (let ((htest (and (length> list1 8) (length> list2 16)
-                             (cl--hashable-test cl-test cl-test-not))))
+                             (cl--hashable-test cl-test cl-test-not cl-key))))
              (if htest
-                 (cl--subsetp-hash list1 list2 htest cl-key)
+                 (cl--subsetp-hash list1 list2 htest)
                (while (and list1
                            (apply #'cl-member (cl--check-key (car list1))
                                   list2 cl-keys))

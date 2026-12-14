@@ -672,7 +672,7 @@ impl<T> Table<T> {
         self.free -= 1;
         self.cursor = i + 1;
         self.cards.set(i / CARD, FRESH);
-        self.colors[i] = IN_USE;
+        self.watch.clear(i); self.colors[i] = IN_USE;
         self.entries[i] = value;
         i
     }
@@ -842,7 +842,7 @@ impl<T> Table<T> {
         self.high = self.high.max(self.entries.len());
         self.free -= self.entries.len() - len;
         self.entries.truncate(len);
-        self.colors.truncate(len);
+        self.watch.truncate(len); self.colors.truncate(len);
         self.cards.truncate(len.div_ceil(CARD));
     }
     /// Give back what the table holds beyond twice its entries, or FLOOR:
@@ -899,7 +899,7 @@ impl<T> Table<T> {
             i += 1;
             live
         });
-        self.dense();
+        self.watch.compact_keep(map, 1 << (crate::list_index::Kind::Syntax as usize)); self.dense();
     }
     /// N fillers in front of every entry, which move up past them.
     pub(crate) fn collector_prepend(&mut self, n: usize, filler: impl FnMut() -> T) {
@@ -910,7 +910,7 @@ impl<T> Table<T> {
         self.cards.resize((self.entries.len() + n).div_ceil(CARD), 0);
         self.colors.resize(self.entries.len() + n, FREE);
         self.entries.splice(0..0, std::iter::repeat_with(filler).take(n));
-        self.dense();
+        self.watch.prepend(n); self.dense();
     }
     /// Every entry in use, and old: what a compaction leaves are survivors.
     fn dense(&mut self) {
