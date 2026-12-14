@@ -172,7 +172,7 @@ impl Vm {
             self.set_var(slot, Value::NIL);
         }
         self.environment_snapshot = None;
-        self.isolate_forget_claim();
+        self.isolates.forget_claim();
     }
 
     /// A top-level form of a loaded file ends: a re-seed form's variable is
