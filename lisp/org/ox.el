@@ -5658,13 +5658,27 @@ Caches across calls only during `org-export-as' transcoding."
          'right)
         (t 'left)))
 
+(defun org-export--table-alignment-vector (table column info)
+  "Return GNU's `:table-cell-alignment-cache' vector for TABLE at COLUMN."
+  (when info
+    (let* ((cache (or (plist-get info :table-cell-alignment-cache)
+                      (let ((ht (make-hash-table :test #'eq)))
+                        (plist-put info :table-cell-alignment-cache ht)
+                        ht)))
+           (vec (or (gethash table cache)
+                    (puthash table (make-vector (1+ column) nil) cache))))
+      (when (>= column (length vec))
+        (setq vec (vconcat vec (make-list (- (1+ column) (length vec)) nil)))
+        (puthash table vec cache))
+      vec)))
+
 (defun org-export--table-column-alignment (table tc column info)
   "Lazily compute alignment for COLUMN of TABLE/TC in column order."
-  (let* ((extra (aref tc 11))
-         (align-vec (aref extra 3)))
-    (when (and column (< column (length align-vec)))
-      (or (aref align-vec column)
-          (let* ((cache-ht (and info (plist-get info :org-export--table-cache)))
+  (when column
+    (let ((align-vec (org-export--table-alignment-vector table column info)))
+      (or (and align-vec (aref align-vec column))
+          (let* ((extra (aref tc 11))
+                 (cache-ht (and info (plist-get info :org-export--table-cache)))
                  (row-cells (aref extra 4))
                  (row-types (aref extra 5))
                  (rows-tail (org-element-contents table))
@@ -5700,9 +5714,7 @@ Caches across calls only during `org-export-as' transcoding."
               (setq rows-tail (cdr rows-tail) i (1+ i)))
             (let ((res (org-export--table-alignment-result
                         cookie-align number-cells total-cells)))
-              (when (and cache-ht (not live)
-                         (eq cache-ht (plist-get info :org-export--table-cache)))
-                (aset align-vec column res))
+              (when align-vec (aset align-vec column res))
               res))))))
 
 (defun org-export-table-row-is-special-p (table-row info)

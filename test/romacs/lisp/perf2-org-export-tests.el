@@ -670,6 +670,29 @@
     (should (string-match-p "class=\"org-left\">2<" html))
     (should (string-match-p "class=\"org-left\">text<" html))))
 
+(ert-deftest perf2-ox-filter-plain-text-table-adopt-earlier-ragged-row ()
+  "Plain-text filter filling an earlier ragged row retains memoized alignment."
+  (let* ((adopted nil)
+         (org-export-with-author nil) (org-export-with-date nil)
+         (org-export-with-creator nil) (org-html-validation-link nil)
+         (org-export-time-stamp-file nil) (org-export-use-babel nil)
+         (org-export-filter-plain-text-functions
+          (list (lambda (text _be info)
+                  (when (and (not adopted) (equal text "2"))
+                    (setq adopted t)
+                    (let* ((tbl (org-element-map (plist-get info :parse-tree)
+                                    'table #'identity info t))
+                           (row2 (nth 1 (org-element-contents tbl))))
+                      (org-element-adopt
+                          row2 (org-element-create 'table-cell nil "3"))))
+                  text)))
+         (html (org-export-string-as "| a | x |\n| b |\n| c | 2 |\n" 'html t)))
+    (should (string-match-p ">3<" html))
+    (should-not (string-match-p "org-right" html))
+    (should (string-match-p "class=\"org-left\">x<" html))
+    (should (string-match-p "class=\"org-left\">3<" html))
+    (should (string-match-p "class=\"org-left\">2<" html))))
+
 (ert-deftest perf2-ox-ast-map-live-delq-ignore ()
   "Callback mutating IGNORE list via `delq' mid-traversal is observed live."
   (let* ((doc (mapconcat (lambda (i) (format "P%d.\n" i))
