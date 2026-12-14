@@ -15,7 +15,7 @@ impl Leaf<'_> {
             return Ok(Value::TRUE);
         }
         let seconds = self.number_value(delay).ok_or_else(|| Fault::Wrong("floatp", delay))?;
-        let load_path = self.vm.load_path_roots().map_err(Fault::Error)?;
+        let load_path = self.vm.compile_load_path().map_err(Fault::Error)?;
         crate::compiled_lisp::start_background(load_path, std::time::Duration::try_from_secs_f64(seconds.max(0.0)).unwrap_or(MAX_DELAY).min(MAX_DELAY));
         Ok(Value::TRUE)
     }

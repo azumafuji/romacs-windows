@@ -2,7 +2,7 @@
 //! lazy-libraries.md). A load of a library by its name runs an artifact
 //! instead of reading, expanding and compiling the source: the units a
 //! compile process made from the file, in order, under GNU's compiled-load
-//! semantics (`Vm::load_artifact`). That is every such load, not only
+//! semantics (`loader::file`). That is every such load, not only
 //! those GNU would satisfy with compiled code: a user's packages and the
 //! libraries on `load-path` are compiled as package.el compiles a package
 //! it installs (ledger/divergences VM2-LOADCOMPILED). A `load` that names the
@@ -190,8 +190,6 @@ fn on_chain(mut chain: String, file: Option<&Path>) -> String {
 pub fn nested() -> bool {
     configured().is_some_and(|configured| configured.nested)
 }
-
-
 
 /// Count a load of PATH that took ROUTE, once its input is in hand
 /// (`stats`).
@@ -482,15 +480,6 @@ fn compile_record(status: Option<std::process::ExitStatus>, record: &RecordFile,
     Record::read(&text.ok()?, store)
 }
 
-/// Why an artifact of STATUS failed to compile, if it did: a file that
-/// loads as source by its own word (`no-byte-compile`) did not fail.
-fn failure(status: &store::Status) -> Option<String> {
-    match status {
-        store::Status::Error(reason) => Some(reason.clone()),
-        store::Status::Compiled | store::Status::Source(_) => None,
-    }
-}
-
 /// The `.el` files under DIR, its subdirectories' after its own, each
 /// level sorted; names starting with a dot are skipped.
 fn lisp_files(dir: &Path) -> Vec<PathBuf> {
@@ -543,95 +532,113 @@ fn input_memo(text: &str, path_seed: u64) -> u128 {
     twox_hash::XxHash3_128::oneshot_with_seed(seed, text.as_bytes())
 }
 
-/// Whether every observed input of ARTIFACT holds now. A library
-/// resolution holds on the `load-path` in force, `LOAD_PATH`, which keys
-/// its memo, and RESOLVE finds a library there: None when it cannot tell,
-/// which holds nothing. Records held already are not parsed again.
-fn inputs_hold(store: &Path, artifact: &store::Artifact, load_path: &str,
-               mut resolve: impl FnMut(&str, bool) -> Option<Option<PathBuf>>) -> bool {
-    let path_hash = twox_hash::XxHash3_128::oneshot(load_path.as_bytes());
-    let path_seed = u64::from_le_bytes(path_hash.to_le_bytes().as_chunks().0[0]);
-    // Records name files of the installation's tree relative to it
-    // (`store::rooted`): checked against this process's tree.
-    let root = configured().and_then(|c| c.config.root.as_deref());
-    let unknown: Vec<(&str, u128)> = {
-        let mut held = HOLDING.lock().unwrap();
-        let held = held.get_or_insert_default();
-        artifact.inputs.iter()
-            .map(|range| artifact.text(range))
-            .map(|text| (text, input_memo(text, path_seed)))
-            .filter(|(_, memo)| !held.contains(memo))
-            .collect()
-    };
-    unknown.into_iter().all(|(text, memo)| {
-        let Ok(record) = serde_json::from_str::<Json>(text) else { return false };
-        let record = &store::unrooted(&record, root);
-        let holds = match record["kind"].as_str() {
-            // Held by this tree only (`store::root_record').
-            Some("root") => root.is_some_and(|root| record["path"] == json!(root.display().to_string())),
-            Some("loaded") => record["path"].as_str().is_some_and(|path| {
-                store::source_digest(store, Path::new(path)).is_ok_and(|d| record["sha256"] == store::hex(&d))
-            }),
-            Some("resolved") => record["name"].as_str().is_some_and(|name| {
-                let nosuffix = record["nosuffix"].as_bool().unwrap_or(false);
-                resolve(name, nosuffix).is_some_and(|found| {
-                    json!(found.map(|p| p.to_string_lossy().into_owned())) == record["path"]
-                })
-            }),
-            // A fact asked again validates the derived store, its trace line
-            // that check's diagnostic.
-            _ => {
-                let now = host::replay(record);
-                let holds = now.as_ref().is_some_and(|now| host::same_fact(record, now));
-                if !holds && configured().is_some_and(|c| c.trace) {
-                    crate::host::event_line("romacs-compiled-lisp", &json!({"stale": record, "now": now}));
-                }
-                holds
-            }
+impl Configured {
+    /// Whether every observed input of ARTIFACT holds now. A library
+    /// resolution holds on the `load-path` in force, `LOAD_PATH`, which keys
+    /// its memo, and RESOLVE finds a library there: None when it cannot tell,
+    /// which holds nothing. Records held already are not parsed again.
+    fn inputs_hold(&self, artifact: &store::Artifact, load_path: &str,
+                   resolve: &mut impl FnMut(&str, bool) -> Option<Option<(PathBuf, bool)>>) -> bool {
+        let path_hash = twox_hash::XxHash3_128::oneshot(load_path.as_bytes());
+        let path_seed = u64::from_le_bytes(path_hash.to_le_bytes().as_chunks().0[0]);
+        // Records name files of the installation's tree relative to it
+        // (`store::rooted`): checked against this process's tree.
+        let root = self.config.root.as_deref();
+        let unknown: Vec<(&str, u128)> = {
+            let mut held = HOLDING.lock().unwrap();
+            let held = held.get_or_insert_default();
+            artifact.inputs.iter()
+                .map(|range| artifact.text(range))
+                .map(|text| (text, input_memo(text, path_seed)))
+                .filter(|(_, memo)| !held.contains(memo))
+                .collect()
         };
-        if holds {
-            HOLDING.lock().unwrap().get_or_insert_default().insert(memo);
+        unknown.into_iter().all(|(text, memo)| {
+            let Ok(record) = serde_json::from_str::<Json>(text) else { return false };
+            let record = &store::unrooted(&record, root);
+            let holds = match record["kind"].as_str() {
+                // Held by this tree only (`store::root_record').
+                Some("root") => root.is_some_and(|root| record["path"] == json!(root.display().to_string())),
+                Some("loaded") => record["path"].as_str().is_some_and(|path| {
+                    store::source_digest(&self.config.store, Path::new(path)).is_ok_and(|d| record["sha256"] == store::hex(&d))
+                }),
+                Some("resolved") => record["name"].as_str().is_some_and(|name| {
+                    let nosuffix = record["nosuffix"].as_bool().unwrap_or(false);
+                    resolve(name, nosuffix).is_some_and(|found| {
+                        json!(found.map(|(p, _)| p.to_string_lossy().into_owned())) == record["path"]
+                    })
+                }),
+                // A fact asked again validates the derived store, its trace line
+                // that check's diagnostic.
+                _ => {
+                    let now = host::replay(record);
+                    let holds = now.as_ref().is_some_and(|now| host::same_fact(record, now));
+                    if !holds && self.trace {
+                        crate::host::event_line("romacs-compiled-lisp", &json!({"stale": record, "now": now}));
+                    }
+                    holds
+                }
+            };
+            if holds {
+                HOLDING.lock().unwrap().get_or_insert_default().insert(memo);
+            }
+            holds
+        })
+    }
+
+    /// Share the store key and the validation order across loads, compile
+    /// processes and whole-tree compiles. The latter cannot expand HOME.
+    fn stored(&self, path: &Path, load_path: &[String],
+              mut resolve: impl FnMut(&str, bool) -> Option<Option<(PathBuf, bool)>>)
+        -> std::io::Result<Option<(PathBuf, store::Artifact)>> {
+        let config = &self.config;
+        let digest = store::source_digest(&config.store, path)?;
+        let Some(identity) = self.identity() else { return Ok(None) };
+        let key = store::key(identity, config.root.as_deref(), path, &digest);
+        let joined = load_path.join("\n");
+        Ok(store::lookup(&config.store, &key, |artifact| self.inputs_hold(artifact, &joined, &mut resolve)))
+    }
+
+    /// The store controls compilation policy. The caller supplies live Lisp
+    /// path resolution, including file name handlers, only for recorded probes.
+    fn load(&self, path: &Path, load_path: &[String], resolve: impl FnMut(&str, bool) -> Option<Option<(PathBuf, bool)>>)
+        -> (Route, Option<Compiled>) {
+        let miss = |reason| (Route::Miss(reason), None);
+        let Ok(found) = self.stored(path, load_path, resolve) else { return miss(Miss::Unreadable) };
+        let (route, artifact, data) = match found {
+            Some((artifact, data)) => (Route::Taken, artifact, data),
+            None if self.config.compiler.is_empty() => return miss(Miss::ReadOnly),
+            None if self.config.defer_misses => {
+                background::note_miss(path, load_path);
+                return miss(Miss::Deferred);
+            }
+            None => match compile_now(self, path, load_path) {
+                Some(found) => found,
+                None => return miss(Miss::Failed),
+            },
+        };
+        if !matches!(data.status, store::Status::Compiled) {
+            return miss(Miss::NotCompiled);
         }
-        holds
-    })
+        store::note_use(&self.config.store, &artifact, path);
+        (route, Some(Compiled { artifact, artifact_data: data }))
+    }
+}
+
+/// Any adjacent `.elc` wins unless `load-prefer-newer` asks for a current one.
+fn current_elc(path: &Path, prefer_newer: bool) -> bool {
+    let Ok(compiled) = host::metadata(path.with_extension("elc")) else { return false };
+    let modified = |m: std::fs::Metadata| m.modified().ok();
+    !prefer_newer || modified(compiled) >= host::metadata(path).ok().and_then(modified)
 }
 
 impl Vm {
-/// Whether every observed input of ARTIFACT holds now in this session,
-/// a library resolved on its `load-path`, `LOAD_PATH`.
-fn inputs_hold(&mut self, store: &Path, artifact: &store::Artifact, load_path: &str) -> bool {
-    inputs_hold(store, artifact, load_path, |name, nosuffix| {
-        self.source_path(name, nosuffix).ok().map(|found| found.map(|(path, _)| path))
-    })
-}
-
-    /// Whether GNU would load the source file PATH compiled: a file of the
-    /// installation's Lisp trees (the configured ones, else the runtime
-    /// root's lisp/), or one beside a current `.elc`.  When
-    /// not, GNU's readevalloop interprets it.
-    pub(crate) fn gnu_loads_compiled(&self, path: &Path) -> bool {
-        installed_lisp(path) || self.current_elc(path)
-    }
-
-    /// Whether a load of PATH, a source file, is interpreted as GNU's
-    /// readevalloop would: one GNU would not load compiled, or one a Lisp
-    /// `load` named with its `.el` (EXPLICIT) outside the installation's
-    /// Lisp trees, which GNU reads as source even beside an `.elc`.
+    /// GNU reads an explicitly named `.el` as source outside the installation,
+    /// even beside a current `.elc`. Keep the metadata probe in the load trace.
     pub(crate) fn gnu_interprets(&self, path: &Path, explicit: bool) -> bool {
-        !self.gnu_loads_compiled(path) || (explicit && !installed_lisp(path))
-    }
-
-    /// Whether an `.elc` beside PATH is one GNU's suffix rules would pick:
-    /// any, or one not older than PATH when `load-prefer-newer` asks.
-    fn current_elc(&self, path: &Path) -> bool {
-        let elc = path.with_extension("elc");
-        let Ok(compiled) = host::metadata(&elc) else { return false };
+        if installed_lisp(path) { return false; }
         let prefer_newer = self.names.get("load-prefer-newer").is_some_and(|&s| self.var(s) != Value::NIL);
-        if !prefer_newer {
-            return true;
-        }
-        let modified = |m: std::fs::Metadata| m.modified().ok();
-        modified(compiled) >= host::metadata(path).ok().and_then(modified)
+        !current_elc(path, prefer_newer) || explicit
     }
 
     /// The compiled load of the source file PATH (resolved), when this
@@ -645,47 +652,16 @@ fn inputs_hold(&mut self, store: &Path, artifact: &store::Artifact, load_path: &
     /// loader counts once the load's input is in hand.
     pub(crate) fn compiled_load(&mut self, path: &Path) -> Result<(Route, Option<Compiled>)> {
         let Some(configured) = configured() else { return Ok((Route::Off, None)) };
-        let config = &configured.config;
         if configured.chain.lines().any(|file| Path::new(file) == path) {
             return Ok((Route::Miss(Miss::Chain), None));
         }
-        let load_path = self.load_path_roots()?;
-        let Ok(found) = self.stored(configured, path, &load_path) else { return Ok((Route::Miss(Miss::Unreadable), None)) };
-        let (route, artifact, data) = match found {
-            Some((artifact, data)) => (Route::Taken, artifact, data),
-            None if config.compiler.is_empty() => return Ok((Route::Miss(Miss::ReadOnly), None)),
-            None if config.defer_misses => {
-                background::note_miss(path, &load_path);
-                return Ok((Route::Miss(Miss::Deferred), None));
-            }
-            None => match compile_now(configured, path, &load_path) {
-                Some(found) => found,
-                None => return Ok((Route::Miss(Miss::Failed), None)),
-            },
-        };
-        if !matches!(data.status, store::Status::Compiled) {
-            return Ok((Route::Miss(Miss::NotCompiled), None));
-        }
-        store::note_use(&config.store, &artifact, path);
-        Ok((route, Some(Compiled { artifact, artifact_data: data })))
-    }
-
-    /// PATH's stored artifact whose inputs hold on `LOAD_PATH`, if any; Err
-    /// when PATH cannot be read.
-    fn stored(&mut self, configured: &Configured, path: &Path, load_path: &[String])
-        -> std::io::Result<Option<(PathBuf, store::Artifact)>> {
-        let config = &configured.config;
-        let digest = store::source_digest(&config.store, path)?;
-        let joined = load_path.join("\n");
-        Ok(configured.identity().and_then(|identity| {
-            let key = store::key(identity, config.root.as_deref(), path, &digest);
-            store::lookup(&config.store, &key, |artifact| self.inputs_hold(&config.store, artifact, &joined))
-        }))
+        let load_path = self.compile_load_path()?;
+        Ok(configured.load(path, &load_path, |name, nosuffix| self.source_path(name, nosuffix).ok()))
     }
 
     /// Install unit INDEX of a compiled load, with SLOTS for its names:
     /// the entry function to run.
-    pub(crate) fn install_compiled_unit(&mut self, compiled: &Compiled, slots: &Arc<Vec<usize>>, index: usize) -> Result<usize> {
+    pub(crate) fn install_compiled_unit(&mut self, (compiled, slots, index): (&Compiled, &Arc<Vec<usize>>, usize)) -> Result<usize> {
         let unit = &compiled.artifact_data.units[index];
         let bytes = &compiled.artifact_data.bytes;
         let mut reader = codec::Reader::new(&bytes[unit.range.clone()]);
@@ -708,17 +684,5 @@ fn inputs_hold(&mut self, store: &Path, artifact: &store::Artifact, load_path: &
     pub(crate) fn compiled_slots(&mut self, compiled: &Compiled) -> Arc<Vec<usize>> {
         let artifact = &compiled.artifact_data;
         Arc::new(artifact.names.iter().map(|name| self.slot(artifact.text(name))).collect())
-    }
-
-    /// The `load-path` a compile process searches, as its compiles record
-    /// library resolutions on it: what a tree's compile (`tree`) checks the
-    /// artifacts it finds against.
-    ///
-    /// # Errors
-    ///
-    /// When `load-path` is not a list of strings and nils, or expanding a
-    /// relative entry against `default-directory` signals.
-    pub fn compile_load_path(&mut self) -> Result<Vec<String>> {
-        self.load_path_roots()
     }
 }

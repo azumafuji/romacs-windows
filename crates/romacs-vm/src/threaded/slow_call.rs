@@ -294,17 +294,9 @@ pub(super) fn lambda_list(e: &mut Engine<'_>, target: Value) -> bool {
 /// with the registers out of room.
 pub(super) fn nested_then<'a, 'b, B: Plain>(m: &mut Orch<'_, 'b, 'a>, gc: Gc<'_, 'b>, call: Nested<'_>, b: B,
     then: impl FnOnce(&mut Engine<'a>, B, Value) + Copy + 'static) -> bool {
-    let saved_depth = m.leaf((), |e, ()| {
-        e.vm.mutator.execution_fatal = false;
-        e.vm.mutator.propagated_escape = None;
-        e.vm.mutator.propagated_eval_depth = None;
-        e.vm.loader.propagate += 1;
-        e.swap_eval_depth()
-    });
+    let saved_depth = m.leaf((), |e, ()| e.enter_load(e.depth()));
     lend::nested(m, gc, call, (b, saved_depth), move |e, (b, saved_depth), result| {
-        e.vm.loader.propagate -= 1;
-        e.vm.mutator.eval_depth = saved_depth;
-        e.fatal_image_failure |= e.vm.mutator.execution_fatal;
+        e.leave_load(saved_depth);
         match result {
             Ok(value) => {
                 then(e, b, value);

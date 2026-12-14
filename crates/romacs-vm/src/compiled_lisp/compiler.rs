@@ -1,6 +1,6 @@
 //! Walk source forms in the compile process and publish one artifact per file.
 
-use super::{Config, Json, Path, PathBuf, codec, compile_report, configured, failure, host, json, store, unit};
+use super::{Config, Configured, Json, Path, PathBuf, codec, compile_report, configured, host, json, store, unit};
 use crate::{Form, NameSet, Result, Value, Vm};
 
 type Unit = (usize, usize, usize, usize, Vec<u8>);
@@ -21,6 +21,49 @@ fn observed_inputs(config: &Config, source: &Path, records: Vec<Json>) -> Vec<Js
         .collect()
 }
 
+/// A refusal is reported like a failed compile, but is no failure.
+fn report_status(source: &Path, status: &store::Status) -> Option<String> {
+    match status {
+        store::Status::Compiled => return None,
+        store::Status::Source(reason) | store::Status::Error(reason) => compile_report(source, reason),
+    }
+    if let store::Status::Error(reason) = status { Some(reason.clone()) } else { None }
+}
+
+type Walk = Result<Result<Vec<Unit>>>;
+
+impl Configured {
+    fn publish(&self, source: &Path, key: &[u8; 32], names: &unit::Names, records: Vec<Json>, walked: Walk)
+        -> Result<(PathBuf, bool, Option<String>)> {
+        let config = &self.config;
+        let root = config.root.as_deref();
+        let mut inputs = observed_inputs(config, source, records);
+        let (status, units) = match walked {
+            Ok(Ok(units)) => (store::Status::Compiled, units),
+            Ok(Err(reason)) => (store::Status::Source(reason), vec![]),
+            Err(reason) => (store::Status::Error(reason), vec![]),
+        };
+        let failure = report_status(source, &status);
+        // A unit that kept a path of the tree (`macroexp-file-name' under
+        // `eval-when-compile', say), as a string or as a symbol's name in the
+        // artifact's name table, holds this tree's name: it serves this tree
+        // only (`store::root_record').
+        let captured = units.iter().map(|u| u.4.as_slice()).chain(names.names.iter().map(String::as_bytes));
+        if let Some(record) = store::root_record(root, captured) {
+            inputs.push(record);
+        }
+        let (bytes, inputs_digest) = store::encode(&status, &store::rooted_path(root, source), &inputs, &names.names, &units);
+        let path = store::publish(&config.store, key, &inputs_digest, &bytes).map_err(|e| e.to_string())?;
+        if !self.no_prune
+            && let Ok(removed) = store::prune(&config.store, store::BUDGET, &std::collections::HashSet::new())
+            && !removed.is_empty()
+        {
+            host::event_line("romacs-compile", &json!({"pruned": removed.len()}));
+        }
+        Ok((path, false, failure))
+    }
+}
+
 impl Vm {
     /// The compile process: compile SOURCE, publish its artifact in the
     /// configured store and say where on standard output, with whether an
@@ -39,53 +82,22 @@ impl Vm {
         let config = &configured.config;
         let identity = configured.identity().ok_or("no compile world")?;
         let source = host::canonicalize(source).map_err(|e| format!("{}: {e}", source.display()))?;
-        let load_path = self.load_path_roots()?;
-        if let Ok(Some((held, artifact))) = self.stored(configured, &source, &load_path) {
-            if let store::Status::Source(reason) | store::Status::Error(reason) = &artifact.status {
-                compile_report(&source, reason);
-            }
-            return Ok((held, true, failure(&artifact.status)));
+        let load_path = self.compile_load_path()?;
+        if let Ok(Some((held, artifact))) = configured.stored(&source, &load_path, |name, nosuffix| self.source_path(name, nosuffix).ok()) {
+            return Ok((held, true, report_status(&source, &artifact.status)));
         }
         let digest = store::source_digest(&config.store, &source).map_err(|e| e.to_string())?;
-        let root = config.root.as_deref();
-        let key = store::key(identity, root, &source, &digest);
+        let key = store::key(identity, config.root.as_deref(), &source, &digest);
         host::enter_record();
         let mut names = unit::Names::default();
         // REENTRY(compile_walk, clean): the source, key and names are Rust data; nothing heap is used after the walk
         let walked = self.compile_walk(&source, &mut names);
-        let mut inputs = observed_inputs(config, &source, host::leave_record());
-        let (status, units) = match walked {
-            Ok(Ok(units)) => (store::Status::Compiled, units),
-            Ok(Err(reason)) => {
-                compile_report(&source, &reason);
-                (store::Status::Source(reason), vec![])
-            }
-            Err(reason) => {
-                compile_report(&source, &reason);
-                (store::Status::Error(reason), vec![])
-            }
-        };
-        // A unit that kept a path of the tree (`macroexp-file-name' under
-        // `eval-when-compile', say), as a string or as a symbol's name in the
-        // artifact's name table, holds this tree's name: it serves this tree
-        // only (`store::root_record').
-        let captured = units.iter().map(|u| u.4.as_slice()).chain(names.names.iter().map(String::as_bytes));
-        if let Some(record) = store::root_record(root, captured) {
-            inputs.push(record);
-        }
-        let (bytes, inputs_digest) = store::encode(&status, &store::rooted_path(root, &source), &inputs, &names.names, &units);
-        let path = store::publish(&config.store, &key, &inputs_digest, &bytes).map_err(|e| e.to_string())?;
-        if !configured.no_prune
-            && let Ok(removed) = store::prune(&config.store, store::BUDGET, &std::collections::HashSet::new())
-            && !removed.is_empty()
-        {
-            host::event_line("romacs-compile", &json!({"pruned": removed.len()}));
-        }
-        Ok((path, false, failure(&status)))
+        let records = host::leave_record();
+        configured.publish(&source, &key, &names, records, walked)
     }
 
     /// Compile SOURCE's units, distinguishing a refusal (Ok(Err)) from a failed compile.
-    fn compile_walk(&mut self, source: &Path, names: &mut unit::Names) -> Result<std::result::Result<Vec<Unit>, String>> {
+    fn compile_walk(&mut self, source: &Path, names: &mut unit::Names) -> Walk {
         // REENTRY(eval_source_raw, clean): each call's value is used before the next call; :eof is in the initial obarray, whose symbols are never reclaimed
         self.eval_source_raw("(require 'romacs-compile)")?;
         let file = serde_json::to_string(&source.to_string_lossy()).map_err(|e| e.to_string())?;
@@ -140,8 +152,7 @@ impl Vm {
     }
 
     fn emitted_symbols(&self, list: Value) -> Result<impl Iterator<Item = String> + '_> {
-        Ok(self.list_values(list)?.into_iter()
-            .filter_map(|s| s.index_if(7).map(|slot| self.symbol_names[slot - 1].clone())))
+        Ok(self.list_values(list)?.into_iter().filter_map(|s| self.symbol_name_of(s)))
     }
 
     /// Compile FORM with the file's SPECIALS. Artifacts keep byte-code call order.

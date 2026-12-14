@@ -47,15 +47,15 @@ impl Vm {
     /// The codes of VALUE when it is a compressed uniprop block
     /// (GNU `UNIPROP_COMPRESSED_FORM_P`: a string starting with 1 or 2).
     pub(crate) fn uniprop_compressed(&self, value: Value) -> Option<Vec<u32>> {
-        let codes: Vec<u32> = self.str_view(value)?.chars().collect();
-        matches!(codes.first(), Some(1 | 2)).then_some(codes)
+        let mut codes = self.str_view(value)?.chars();
+        let kind @ (1 | 2) = codes.next()? else { return None };
+        Some(std::iter::once(kind).chain(codes).collect())
     }
 
     /// TABLE's own value for INDEX, its default for nil, never its parent's
     /// (`char_table_ref_simple`).
     pub(crate) fn char_table_own(&self, table: Value, index: usize) -> Result<Value> {
-        let data::Object::CharTable(t) = self.object(table)? else { return Err("char-table required".into()); };
-        self.own_entry(t, index)
+        self.own_entry(CharTable::from_object(self.object(table)?)?, index)
     }
 
     fn own_entry(&self, t: &CharTable, index: usize) -> Result<Value> {
@@ -93,22 +93,18 @@ impl Vm {
     }
 
     pub(crate) fn char_table_edits(&self, table: Value) -> Result<u64> {
-        match self.object(table)? {
-            data::Object::CharTable(t) => Ok(t.edits.get()),
-            _ => Err("char-table required".into()),
-        }
+        Ok(CharTable::from_object(self.object(table)?)?.edits.get())
     }
 
     /// TABLE's own runs of one value, in character order, each slot of the
     /// table once: `char_table_ref_and_range` walked over the characters.
     pub(crate) fn char_table_runs(&self, table: Value) -> Result<Vec<(u32, u32, Value)>> {
-        let data::Object::CharTable(t) = self.object(table)? else { return Err("char-table required".into()) };
-        t.runs(t.default)
+        let table = CharTable::from_object(self.object(table)?)?;
+        table.runs(table.default)
     }
 
     pub(crate) fn char_table_get(&self, table: Value, index: usize) -> Result<Value> {
-        let data::Object::CharTable(t) = self.object(table)? else { return Err("char-table required".into()) };
-        let mut current = t.as_ref();
+        let mut current = CharTable::from_object(self.object(table)?)?;
         let mut walk = crate::annotations::TailWalk::new(table);
         loop {
             let value = self.own_entry(current, index)?;
@@ -145,6 +141,11 @@ pub(crate) fn uniprop_block(codes: &[u32]) -> Result<Vec<Value>> {
 }
 
 impl CharTable {
+    fn from_object(object: &data::Object) -> Result<&Self> {
+        let data::Object::CharTable(table) = object else { return Err("char-table required".into()) };
+        Ok(table)
+    }
+
     /// The table's own values, the default not applied, as maximal runs
     /// (FROM, TO, VALUE) over every character: what a copy built with
     /// `set_range` from them holds.

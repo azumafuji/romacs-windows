@@ -165,7 +165,7 @@ impl Vm {
         let (mutator, rest) = self.install_turn_stack(next, nested);
         ParkedTurn {
             callbacks, queues, mutator, rest, bindings, input,
-            loader: self.loader.take_active(),
+            loader: std::mem::take(&mut self.loader.active),
             macros: self.macro_record.take_active(),
             typing: self.typing.park_active(),
             command_variables,
@@ -204,7 +204,7 @@ impl Vm {
         if parked.deferred_status { self.subprocesses.tick += 1; }
         let (_, rest) = self.install_turn_stack(parked.mutator, parked.rest);
         self.owner_turns.spare.push(rest);
-        self.loader.restore_active(parked.loader);
+        self.loader.active = parked.loader;
         self.macro_record.restore_active(parked.macros);
         self.store_stream(Store::Resume(&mut parked.input, id));
         self.typing.restore_active(parked.typing);

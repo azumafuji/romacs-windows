@@ -1,6 +1,6 @@
 //! UTF-8/Latin-1 source loading. Feature state lives in the Lisp `features`
 //! variable, not a shadow Rust set. Unsupported coding/compiled files fail closed.
-use super::{Arc, Form, Known, LocalSpecials, NameSet, Primitive, Result, Value, Vm, eval_depth, forwarded, hash, prim, threaded};
+use super::{Arc, Form, Known, LocalSpecials, NameSet, Primitive, Result, Value, Vm, eval_depth, hash, prim, threaded};
 use crate::brand::{Gc, Mx};
 use crate::gc::RootFrame;
 use std::path::{Path, PathBuf};
@@ -12,7 +12,7 @@ mod history;
 pub(crate) mod toplevel;
 pub(crate) mod forms;
 mod file;
-use file::OpenFile;
+use file::{OpenFile, Origin};
 use toplevel::eval_toplevel;
 /// What a readevalloop sets for its forms, as it was: `Vm::enter_regime`.
 #[derive(romacs_snapshot::Snapshot)]
@@ -33,17 +33,22 @@ struct ExpansionState {
 }
 
 /// A load's native continuation, apart from the session's load report.
+#[derive(Default, romacs_snapshot::Snapshot)]
 pub(super) struct LoadActive {
-    propagate: usize,
-    active: Vec<PathBuf>,
+    pub(super) propagate: usize,
+    paths: Vec<PathBuf>,
+    /// How many compiled loads are running their units.
     in_artifact: usize,
+    /// What each readevalloop in progress (a source load's, an
+    /// `eval-buffer` form's) set for its forms, saved.
     regimes: Vec<SourceRegime>,
+    /// The outer file's `(defvar X)`s, saved by each load in progress.
     file_specials: Vec<LocalSpecials>,
 }
+
 #[derive(Default, romacs_snapshot::Snapshot)]
 pub(super) struct Loader {
-    pub(super) propagate: usize,
-    active: Vec<PathBuf>,
+    pub(super) active: LoadActive,
     /// Every file a step was entered in, once, in first-step order.
     pub(super) files: Vec<PathBuf>,
     /// Steps still in progress, in entry order across turns.
@@ -59,36 +64,11 @@ pub(super) struct Loader {
     /// Each compiled load's file (an index in `files`) and the artifact
     /// it ran (`compiled_lisp`), in load order.
     compiled: Vec<(usize, PathBuf)>,
-    /// How many compiled loads are running their units.
-    in_artifact: usize,
-    /// What each readevalloop in progress (a source load's, an
-    /// `eval-buffer` form's) set for its forms, saved.
-    regimes: Vec<SourceRegime>,
-    /// The outer file's `(defvar X)`s, saved by each load in progress.
-    file_specials: Vec<LocalSpecials>,
     /// The last compiled load's local specials memo, with the slots its
     /// names resolve to: another load's units start a memo of their own.
     pub(super) specials: Option<(Arc<Vec<usize>>, crate::function_codec::SpecialsMemo)>,
 }
 impl Loader {
-    pub(super) fn take_active(&mut self) -> LoadActive {
-        LoadActive {
-            propagate: std::mem::take(&mut self.propagate),
-            active: std::mem::take(&mut self.active),
-            in_artifact: std::mem::take(&mut self.in_artifact),
-            regimes: std::mem::take(&mut self.regimes),
-            file_specials: std::mem::take(&mut self.file_specials),
-        }
-    }
-
-    pub(super) fn restore_active(&mut self, active: LoadActive) {
-        self.propagate = active.propagate;
-        self.active = active.active;
-        self.in_artifact = active.in_artifact;
-        self.regimes = active.regimes;
-        self.file_specials = active.file_specials;
-    }
-
     /// PATH's index in `files`, added at the end when new.
     fn file_index(&mut self, path: &Path) -> usize {
         self.files.iter().rposition(|p| p == path).unwrap_or_else(|| {
@@ -96,8 +76,7 @@ impl Loader {
             self.files.len() - 1
         })
     }
-    /// A form's step, entered: its token, by which `step_ok` or
-    /// `step_failed` finishes it.
+    /// A form's step, entered: its token, by which `finish_step` finishes it.
     fn enter_step(&mut self, file: usize, ordinal: usize, byte: usize, line: usize) -> usize {
         let recorded = self.record.then(|| {
             self.steps.push(Step { file, ordinal, byte, line, status: StepStatus::Entered, error: None, source: None });
@@ -108,26 +87,21 @@ impl Loader {
         self.entered.push(Entered { token, recorded, file, ordinal, byte, line });
         token
     }
-    /// The step of TOKEN finished: out of `entered`, its record (if any) updated by FINISH.
-    fn finish_step(&mut self, token: usize, finish: impl FnOnce(&mut Step)) {
+    /// Completed steps can arrive out of order across turns.
+    fn finish_step(&mut self, token: usize, failure: Option<(String, String)>) {
+        if failure.is_none() { self.completed_forms += 1; }
         let entered = match self.entered.last() {
             Some(last) if last.token == token => self.entered.pop(),
             _ => self.entered.iter().rposition(|e| e.token == token).map(|at| self.entered.remove(at)),
         };
-        if let Some(step) = entered.and_then(|e| e.recorded).and_then(|i| self.steps.get_mut(i)) {
-            finish(step);
-        }
-    }
-    fn step_ok(&mut self, token: usize) {
-        self.completed_forms += 1;
-        self.finish_step(token, |step| step.status = StepStatus::Ok);
-    }
-    fn step_failed(&mut self, token: usize, error: String, source: String) {
-        self.finish_step(token, |step| {
+        let Some(step) = entered.and_then(|e| e.recorded).and_then(|i| self.steps.get_mut(i)) else { return };
+        if let Some((error, source)) = failure {
             step.status = StepStatus::Error;
             step.error = Some(error);
             step.source = Some(source);
-        });
+        } else {
+            step.status = StepStatus::Ok;
+        }
     }
 }
 /// A step entered and not yet finished: its token (`enter_step`), its
@@ -170,6 +144,12 @@ impl StepStatus {
         match self { StepStatus::Entered => "entered", StepStatus::Ok => "ok", StepStatus::Error => "error" }
     }
 }
+#[derive(Clone, Copy)]
+enum Provision {
+    Bootstrap,
+    Public,
+}
+
 impl Vm {
     /// The loader's record as JSON: the counters and every recorded step
     /// (`record_load_steps`), with a failed step's `error` and `source`.
@@ -223,30 +203,31 @@ impl Vm {
         if subfeature != Value::NIL && subfeature.tag() != 3 {
             return Err(prim::Fault::Wrong("listp", subfeature));
         }
-        let present = self.feature_present(feature).map_err(prim::Fault::Error)?;
+        self.record_provide(feature, subfeature, Provision::Public).map_err(prim::Fault::Error)
+    }
+
+    fn record_provide(&mut self, feature: Value, subfeature: Value, origin: Provision) -> Result<()> {
+        let present = self.feature_present(feature)?;
+        // fns.c:3751: the queue and history record even a repeated provide.
         self.autoload_note_provide();
         if !present {
-            self.publish_feature(feature);
-            self.live_image_feature_loaded();
+            forms::note_provide(self, feature);
+            let slot = self.slot("features");
+            let cell = self.alloc_cons(feature, self.var(slot));
+            self.set_var(slot, cell);
+            if matches!(origin, Provision::Public) { self.live_image_feature_loaded(); }
         }
         if subfeature != Value::NIL {
             let key = self.intern("subfeatures");
-            self.put_symbol_property(feature, key, subfeature).map_err(prim::Fault::Error)?;
+            self.put_symbol_property(feature, key, subfeature)?;
         }
         let provide = self.intern("provide");
         let entry = self.alloc_cons(provide, feature);
-        self.attach_load_history(entry).map_err(prim::Fault::Error)
-    }
-    fn publish_feature(&mut self, feature: Value) {
-        forms::note_provide(self, feature);
-        let slot = self.slot("features");
-        let old = self.var(slot);
-        let cell_value = self.alloc_cons(feature, old);
-        self.set_var(slot, cell_value);
+        self.attach_load_history(entry)
     }
 
     fn feature_present(&mut self, feature: Value) -> Result<bool> {
-        if !matches!(feature.tag(), 7) && feature != Value::NIL && feature != Value::TRUE {
+        if !feature.tag_is(7) && feature != Value::NIL && feature != Value::TRUE {
             return Err("symbol required".into());
         }
         let Some(&slot) = self.names.get("features") else {
@@ -263,8 +244,9 @@ impl Vm {
         let Some(&slot) = self.names.get("subfeatures") else { return Ok(false); };
         let key = Value::reference(slot + 1, 7);
         let list = self.symbol_property(feature, key).map_err(|_| Fault::Wrong("symbolp", feature))?;
-        let (mut tail, mut tortoise, mut steps) = (list, list, 0u64);
-        while let Ok((item, rest)) = self.cons_pair(tail) {
+        let mut walk = crate::annotations::TailWalk::new(list);
+        let mut tail = list;
+        while let Some((item, rest)) = self.cons_pair_if(tail) {
             if self.equal(query, item).map_err(|e| match e {
                 hash::HashFault::Wrong(p, v) => Fault::Wrong(p, v),
                 hash::HashFault::Error("circular-list", Some(v)) => Fault::Circular(v),
@@ -272,9 +254,7 @@ impl Vm {
                 _ => Fault::Error("equal failed".into()),
             })? { return Ok(true); }
             tail = rest;
-            if tail == tortoise { return Err(Fault::Circular(tail)); }
-            steps += 1;
-            if steps >= 4096 && steps.is_power_of_two() { tortoise = tail; }
+            if walk.cycle(tail) { return Err(Fault::Circular(tail)); }
         }
         if tail != Value::NIL { return Err(Fault::Wrong("listp", list)); }
         Ok(false)
@@ -292,38 +272,18 @@ impl Vm {
         if p == Primitive::Provide && subfeature != Value::NIL && subfeature.tag() != 3 {
             return Err("provide subfeatures list required".into());
         }
-        let present = self.feature_present(args[0])?;
-        if p == Primitive::Featurep {
-            let found = present && (subfeature == Value::NIL
-                || self.feature_subfeature_matches(args[0], subfeature)
-                    .map_err(|_| "featurep subfeature fault".to_owned())?);
-            return Ok(if found { Value::TRUE } else { Value::NIL });
+        if p == Primitive::Provide {
+            self.record_provide(args[0], subfeature, Provision::Bootstrap)?;
+            return Ok(args[0]);
         }
-        // fns.c:3751: recorded whether or not FEATURE is present.
-        self.autoload_note_provide();
-        if !present {
-            self.publish_feature(args[0]);
-        }
-        if subfeature != Value::NIL {
-            let key = self.intern("subfeatures");
-            self.put_symbol_property(args[0], key, subfeature)?;
-        }
-        let provide = self.intern("provide");
-        let entry = self.alloc_cons(provide, args[0]);
-        self.attach_load_history(entry)?;
-        Ok(args[0])
+        let found = self.feature_present(args[0])? && (subfeature == Value::NIL
+            || self.feature_subfeature_matches(args[0], subfeature)
+                .map_err(|_| "featurep subfeature fault".to_owned())?);
+        Ok(if found { Value::TRUE } else { Value::NIL })
     }
+
     pub(super) fn loader_primitive(&mut self, p: Primitive, args: &[Value]) -> Result<Value> {
         match p {
-            Primitive::Featurep | Primitive::Provide => self.feature_primitive(p, args),
-            Primitive::Load | Primitive::Require | Primitive::AutoloadDoLoad | Primitive::EvalToplevel => {
-                let frame = self.root_frame(args);
-                let out = self.root_frame(&[Value::NIL]);
-                let outcome = threaded::toplevel(self, (p, &frame, &out), |mut m, gc, (p, args, out)| load_primitive(&mut m, gc, p, args, (out, 0)));
-                let [value] = self.release_frame(out);
-                self.drop_frame(frame);
-                outcome.map(|()| value)
-            }
             Primitive::MakeInterpretedClosure => self.interpreted_closure_values(p, args),
             // REENTRY(eval_primitive, clean): ARGS are not used after the evaluation
             Primitive::Eval => self.eval_primitive(args),
@@ -336,17 +296,18 @@ impl Vm {
     /// `load`'s target: the file and whether a suffix was added to its name, or
     /// None when NOERROR found none.
     fn load_target(&mut self, args: &RootFrame) -> Result<Option<(PathBuf, bool)>> {
-        let args = self.rooted_values(args).to_vec();
+        let args = self.rooted_values(args);
         if args.is_empty() || args.len() > 5 {
             return Err("wrong primitive arity".into());
         }
         let name = self.source_string(args[0])?.to_owned();
         let noerror = args.get(1).is_some_and(|v| *v != Value::NIL);
         let nosuffix = args.get(3).is_some_and(|v| *v != Value::NIL);
+        let mustsuffix = args.get(4).is_some_and(|v| *v != Value::NIL);
         let Some((path, suffixed)) = self.source_path(&name, nosuffix)? else {
             return if noerror { Ok(None) } else { Err(format!("file missing: {name}")) };
         };
-        if args.get(4).is_some_and(|v| *v != Value::NIL) && path.extension().is_none() {
+        if mustsuffix && path.extension().is_none() {
             return Err("load mustsuffix requires a source suffix".into());
         }
         Ok(Some((path, suffixed)))
@@ -356,28 +317,27 @@ impl Vm {
     /// NILP (FILENAME))`, so a failed load is undone), or None with the feature
     /// already in OUT.
     fn require_target(&mut self, args: &RootFrame, out: Out<'_>) -> Result<Option<(RootFrame, bool, bool)>> {
-        let args = self.rooted_values(args).to_vec();
+        let args = self.rooted_values(args);
         if args.is_empty() || args.len() > 3 {
             return Err("wrong primitive arity".into());
         }
-        if self.feature_slot(args[0]).is_some_and(|slot| self.peer_loading(slot)) {
+        let requested = args[0];
+        let filename = args.get(1).copied().filter(|v| *v != Value::NIL);
+        if self.feature_slot(requested).is_some_and(|slot| self.peer_loading(slot)) {
             return Err("Another turn is loading this feature".into());
         }
-        let feature = self.sympos_bare(args[0]);
+        let feature = self.sympos_bare(requested);
         let noerror = args.get(2).is_some_and(|v| *v != Value::NIL);
         if self.symbol_plist(feature).is_ok() { self.attach_require(feature)?; }
         if self.feature_present(feature)? {
-            self.set_rooted(out.0, out.1, args[0]);
+            self.set_rooted(out.0, out.1, requested);
             return Ok(None);
         }
-        let (file, must_suffix) = match args.get(1) {
-            Some(v) if *v != Value::NIL => (*v, false),
-            _ => {
-                let name = self.display(feature)?;
-                (self.literal(&Form::String(name))?, true)
-            }
+        let file = match filename {
+            Some(file) => file,
+            None => self.literal(&Form::String(self.display(feature)?))?,
         };
-        Ok(Some((self.root_frame(&[file]), noerror, must_suffix)))
+        Ok(Some((self.root_frame(&[file]), noerror, filename.is_none())))
     }
     /// `require` after its load of PATH, the empty path when none was found.
     fn require_finished(&mut self, args: &RootFrame, out: Out<'_>, path: &Path) -> Result<()> {
@@ -422,14 +382,6 @@ impl Vm {
         let declared = self.keymap_cons(symbol, declared);
         Ok(Some((dynvars, self.root_frame(&[declared]))))
     }
-    /// A form's EVALUATED outcome: in a world build, one that ended is done
-    /// for the tracking (`world_form_done`).
-    fn world_form_finished(&mut self, evaluated: Result<()>) -> Result<()> {
-        if crate::host::mode() == crate::host::Mode::Build && evaluated.is_ok() {
-            self.world_form_done();
-        }
-        evaluated
-    }
     /// SYMBOL's name as interned, or None for a non-symbol.
     pub(crate) fn symbol_name_of(&self, symbol: Value) -> Option<String> {
         let slot = symbol.index_if(7).and_then(|i| i.checked_sub(1))?;
@@ -462,20 +414,15 @@ impl Vm {
     }
     /// Whether a load, or an `eval-buffer` form, is being evaluated.
     pub(super) fn source_load_active(&self) -> bool {
-        !self.loader.active.is_empty() || !self.loader.regimes.is_empty()
+        !self.loader.active.paths.is_empty() || !self.loader.active.regimes.is_empty()
     }
 
     /// The embedder's load of PATH, read as its name says: the last form's value.
     pub(crate) fn load_file_raw(&mut self, path: &Path) -> Result<Value> {
         let out = self.root_frame(&[Value::NIL]);
-        let outcome = threaded::toplevel(self, (path, &out), |mut m, gc, (path, out)| load_file(&mut m, gc, path, false, false, (out, 0)));
+        let outcome = threaded::toplevel(self, (path, &out), |mut m, gc, (path, out)| load_file(&mut m, gc, path, Origin::Embedder, (out, 0)));
         let [value] = self.release_frame(out);
         outcome.map(|()| value)
-    }
-    /// The values a load binds, for `bind_named`: FILE, and what later fills in.
-    fn load_values(&mut self, file: &str) -> Result<RootFrame> {
-        let file = self.literal(&Form::String(file.to_owned()))?;
-        Ok(self.root_frame(&[Value::NIL, Value::TRUE, file, Value::NIL, Value::NIL, Value::NIL]))
     }
     /// `loadhist_initialize` (lread.c:1031): `load` binds `current-load-list` to
     /// (FILE), so `LOADHIST_ATTACH` conses this file's definitions before its name
@@ -492,7 +439,7 @@ impl Vm {
     }
     /// Enter PATH's source regime, restored by `Self::leave_regime`.
     fn enter_source_regime(&mut self, path: &Path, explicit: bool, dynamic: bool) {
-        self.loader.active.push(path.to_owned());
+        self.loader.active.paths.push(path.to_owned());
         // GNU readevalloop (src/lread.c:2183-2188) decides ONCE per load:
         // forms are eagerly macroexpanded only if `internal-macroexpand-for-
         // load' (macroexp.el) is already fbound. Otherwise each form goes
@@ -523,7 +470,7 @@ impl Vm {
         let expansions = std::mem::take(&mut self.macro_record.expansions);
         let expanded_symbols = std::mem::take(&mut self.mutator.expanded_symbols);
         let expansion = ExpansionState { lazy: saved_lazy, defer, expansions, expanded_symbols };
-        self.loader.regimes.push(SourceRegime { interpreting, dynamic, expansion });
+        self.loader.active.regimes.push(SourceRegime { interpreting, dynamic, expansion });
     }
     /// Enter `eval_toplevel_primitive`'s regime; its FORM stays in ARGS.
     fn enter_toplevel_form(&mut self, args: &RootFrame) -> Result<()> {
@@ -537,15 +484,8 @@ impl Vm {
     /// The names a readevalloop ENVIRONMENT declares special: every symbol
     /// in it but its `t`.
     fn environment_specials(&self, environment: Value) -> NameSet<String> {
-        let mut names = NameSet::default();
-        let mut tail = environment;
-        while let Ok((name, next)) = self.cons_pair(tail) {
-            if name != Value::TRUE {
-                names.extend(self.symbol_name_of(name));
-            }
-            tail = next;
-        }
-        names
+        self.list_prefix(environment).filter(|&v| v != Value::TRUE)
+            .filter_map(|v| self.symbol_name_of(v)).collect()
     }
     /// Leave `enter_toplevel_form`'s regime; OUT's value becomes (VALUE .
     /// ENVIRONMENT), the names the form declared consed on a lexical one.
@@ -571,13 +511,13 @@ impl Vm {
     /// the outer file's back.
     fn enter_file_specials(&mut self) {
         let outer = std::mem::take(&mut self.mutator.file_specials);
-        self.loader.file_specials.push(outer);
+        self.loader.active.file_specials.push(outer);
     }
     fn leave_file_specials(&mut self) {
-        self.mutator.file_specials = self.loader.file_specials.pop().expect("a load's saved specials");
+        self.mutator.file_specials = self.loader.active.file_specials.pop().expect("a load's saved specials");
     }
     fn leave_regime(&mut self) {
-        let saved = self.loader.regimes.pop().expect("a readevalloop's regime");
+        let saved = self.loader.active.regimes.pop().expect("a readevalloop's regime");
         self.mutator.lazy_regime = saved.expansion.lazy;
         self.mutator.defer_expansion_errors = saved.expansion.defer;
         self.mutator.interpreting_source = saved.interpreting;
@@ -586,31 +526,6 @@ impl Vm {
         self.macro_record.expansions = saved.expansion.expansions;
         self.mutator.expanded_symbols = saved.expansion.expanded_symbols;
     }
-    /// lread.c `build_load_history` for an entire file: the file's entry,
-    /// `current-load-list` in definition order, replaces any older entry
-    /// for the same name at the front of `load-history`.
-    fn build_load_history(&mut self, history_slot: usize) -> Result<()> {
-        let current = self.variable_value(history_slot)?;
-        let mut entry = self.list_values(current)?;
-        entry.reverse();
-        let Some(&file) = entry.first() else { return Ok(()) };
-        let name = self.source_string(file).ok().map(str::to_owned);
-        let slot = self.slot("load-history");
-        let mut kept = vec![];
-        let history = self.variable_value(slot)?;
-        for old in self.list_values(history)? {
-            let same = matches!(self.cons_pair(old), Ok((head, _)) if name.is_some() && self.source_string(head).ok() == name.as_deref());
-            if !same { kept.push(old); }
-        }
-        let entry = self.list_value(&entry);
-        kept.insert(0, entry);
-        let history = self.list_value(&kept);
-        self.assign_variable(slot, history)?;
-        // lread.c:2112 stores t without notifying; the load's unbinding
-        // restores the outer list.
-        let fwd = self.native_forwarding(history_slot).expect("current-load-list is forwarded");
-        self.set_forwarded(history_slot, fwd, Value::TRUE, forwarded::SetFlag::Set).map_err(forwarded::fault_text)
-    }
 }
 /// Where a value goes: a root frame's slot.
 pub(crate) type Out<'f> = (&'f RootFrame, usize);
@@ -618,7 +533,7 @@ pub(crate) type Out<'f> = (&'f RootFrame, usize);
 fn stored(vm: &mut Vm, out: Out<'_>, value: Result<Value>) -> Result<()> {
     value.map(|value| vm.set_rooted(out.0, out.1, value))
 }
-// A load's values (`Vm::load_values`), each bound from its slot.
+// A load's values (`OpenFile::enter`), each bound from its slot.
 const LOAD_NIL: usize = 0;
 const LOAD_T: usize = 1;
 const LOAD_FILE: usize = 2;
@@ -685,17 +600,15 @@ fn eval_toplevel_primitive<'b>(m: &mut Mx<'_, 'b, Vm>, gc: Gc<'_, 'b>, args: &Ro
 /// else the `.el` was named.
 pub(crate) fn load_discarding<'b>(m: &mut Mx<'_, 'b, Vm>, gc: Gc<'_, 'b>, path: &Path, suffixed: bool) -> Result<()> {
     let out = m.leaf((), |vm, ()| vm.root_frame(&[Value::NIL]));
-    let result = load_file(m, gc, path, suffixed, !suffixed, (&out, 0));
+    let result = load_file(m, gc, path, Origin::lisp(suffixed), (&out, 0));
     m.leaf(out, Vm::drop_frame);
     result
 }
-/// Load PATH, the last form's value going to OUT. COMPILED when the file's
-/// compiled form may run; EXPLICIT when a Lisp `load` named its `.el`
-/// (`Vm::gnu_interprets`). The load, its after-load forms included, is a
+/// Load PATH, the last form's value going to OUT. The load, its after-load forms included, is a
 /// detached scope of the macro record: what it expands is no part of a
 /// compile that triggered it.
-fn load_file<'b>(m: &mut Mx<'_, 'b, Vm>, mut gc: Gc<'_, 'b>, path: &Path, compiled: bool, explicit: bool, out: Out<'_>) -> Result<()> {
-    let forms::Admission::Ready((file, input)) = OpenFile::enter(m, gc.by_ref(), path, compiled, explicit)? else {
+fn load_file<'b>(m: &mut Mx<'_, 'b, Vm>, mut gc: Gc<'_, 'b>, path: &Path, origin: Origin, out: Out<'_>) -> Result<()> {
+    let forms::Admission::Ready((file, input)) = OpenFile::enter(m, gc.by_ref(), path, origin)? else {
         return Err("Another turn is loading this file".into());
     };
     let result = forms::run(m, gc.by_ref(), &file.path, input, file.history, out);
@@ -706,10 +619,14 @@ fn load_file<'b>(m: &mut Mx<'_, 'b, Vm>, mut gc: Gc<'_, 'b>, path: &Path, compil
 /// A form's entry has a single owner, as `eval`'s does: its code goes as it
 /// returns. The definitions and closures it made stay while reachable; only those
 /// count toward a code collection.
-fn finished_form(vm: &mut Vm, (entry, out): (usize, Out<'_>), outcome: Result<Value>) -> Result<()> {
-    vm.release_request_entry(entry);
-    stored(vm, out, outcome)
+fn run_form<'b>(m: &mut Mx<'_, 'b, Vm>, gc: Gc<'_, 'b>, entry: usize, out: Out<'_>) -> Result<()> {
+    m.leaf((), |vm, ()| vm.mutator.propagate_next |= vm.loader.active.propagate != 0);
+    crate::threaded::run_function(m, gc, entry, (entry, out), |vm, (entry, out), outcome| {
+        vm.release_request_entry(entry);
+        stored(vm, out, outcome)
+    })
 }
+
 /// lread.c:1538: the eval-after-load forms for the file NAMED.
 fn after_load<'b>(m: &mut Mx<'_, 'b, Vm>, gc: Gc<'_, 'b>, named: &str) -> Result<()> {
     let Some(call) = m.leaf(named, after_load_form)? else { return Ok(()) };
