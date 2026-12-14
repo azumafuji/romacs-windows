@@ -20,6 +20,19 @@ impl Vm {
         })
     }
 
+    /// The list of stack slots `FROM..FROM+LEN`, for `list` or `&rest`. Out of line,
+    /// as a dispatching handler keeps no allocation inline. Allocation does not
+    /// collect, so the caller's registers stand.
+    #[inline(never)]
+    pub(crate) fn list_from_stack(&mut self, from: usize, len: usize) -> Value {
+        let mut tail = Value::NIL;
+        for i in (from..from + len).rev() {
+            let arg = self.mutator.stack[i];
+            tail = self.alloc_cons(arg, tail);
+        }
+        tail
+    }
+
     pub(crate) fn list_value(&mut self, values: &[Value]) -> Value {
         let mut tail = Value::NIL;
         for &value in values.iter().rev() {
