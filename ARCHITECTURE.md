@@ -59,6 +59,7 @@ of process over `AF_UNIX` sockets (`CONTRACT.md`).
 | Windows, frames, the mode line | `crates/romacs-vm/src/window.rs`, `frame.rs`, `mode_line.rs` |
 | Keymaps and the command loop | `crates/romacs-vm/src/keymap.rs`, `command.rs` |
 | Regular expressions | `crates/romacs-regex` (GNU's regex-emacs.c, no evaluator) |
+| Sorting with a Lisp predicate | [Comparison order and merging](crates/romacs-core/src/timsort.rs), [Lisp callbacks](crates/romacs-vm/src/prims/leaf_sequences.rs) |
 | HTML and XML | [Readers and trees](crates/romacs-core/src/markup/), [Lisp conversion](crates/romacs-vm/src/prims/xml.rs) |
 | JSON scanning and sorted compact copy | `crates/romacs-json` (no evaluator) |
 | Spell checking: dictionaries, words, marks, the checking thread | `crates/romacs-vm/src/spell/` |

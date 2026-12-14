@@ -14,9 +14,12 @@
 /// sort.c `GALLOP_WIN_MIN`: wins in a row before a merge gallops.
 const GALLOP_WIN_MIN: usize = 7;
 
+#[cfg(test)]
+mod tests;
+
 /// What the machine asks for next.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Need {
+pub enum Need {
     /// Whether the element at the first index sorts before the one at the
     /// second: the predicate's answer goes to the next `resume`.
     Compare(usize, usize),
@@ -112,7 +115,7 @@ impl Gallop {
 /// `tim_sort` stopped at a comparison. N elements; the merges' scratch
 /// starts at N.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct TimSort {
+pub struct TimSort {
     n: usize,
     minrun: usize,
     min_gallop: usize,
@@ -147,7 +150,7 @@ pub(crate) struct TimSort {
 
 /// A merge stack register's type: a fixnum of the work vector, or a plain
 /// integer under test.
-pub(crate) trait Register: Copy {
+pub trait Register: Copy {
     fn get(self) -> usize;
     fn of(value: usize) -> Self;
 }
@@ -155,9 +158,9 @@ pub(crate) trait Register: Copy {
 /// What a step works on: V, the elements, the input's N of them then the
 /// merges' scratch; and the merge stack, three registers a stretch, as
 /// many as `TimSort::stack` says.
-pub(crate) struct Slices<'a, T, R> {
-    pub(crate) v: &'a mut [T],
-    pub(crate) stack: &'a mut [R],
+pub struct Slices<'a, T, R> {
+    pub v: &'a mut [T],
+    pub stack: &'a mut [R],
 }
 impl<T, R: Register> Slices<'_, T, R> {
     fn stretch(&self, k: usize) -> Stretch {
@@ -172,7 +175,7 @@ impl<T, R: Register> Slices<'_, T, R> {
 
 impl TimSort {
     /// A sort of N elements, N > 1, and its first comparison.
-    pub(crate) fn start(n: usize) -> (Self, Need) {
+    pub fn start(n: usize) -> (Self, Need) {
         let mut sort = Self {
             n, minrun: minrun(n), min_gallop: GALLOP_WIN_MIN, at: At::RunFirst, then: Then::TrimA,
             lo: 0, run: 0, descending: false, power: 0, i: 0, l: 0, r: 0, hi: 0,
@@ -182,18 +185,18 @@ impl TimSort {
         (sort, need)
     }
     /// Elements of scratch the merges need after the input's N.
-    pub(crate) fn scratch(n: usize) -> usize {
+    pub const fn scratch(n: usize) -> usize {
         n / 2 + 1
     }
     /// The merge stack's registers for a sort of N elements: it holds at
     /// most one stretch more than N has bits (powersort's bound, Munro and
     /// Wild), and one more while a run is pushed.
-    pub(crate) fn stack(n: usize) -> usize {
+    pub const fn stack(n: usize) -> usize {
         3 * (usize::BITS - n.leading_zeros() + 2) as usize
     }
 
     /// Go on with the ANSWER to the comparison it stopped at, over M.
-    pub(crate) fn resume<T: Copy, R: Register>(&mut self, m: &mut Slices<'_, T, R>, answer: bool) -> Need {
+    pub fn resume<T: Copy, R: Register>(&mut self, m: &mut Slices<'_, T, R>, answer: bool) -> Need {
         match self.at {
             At::RunFirst => {
                 self.descending = answer;
@@ -629,11 +632,11 @@ impl TimSort {
 }
 
 /// The registers `save` gives, the merge stack's aside.
-pub(crate) const REGISTERS: usize = 28;
+pub const REGISTERS: usize = 28;
 
 impl TimSort {
     /// Its registers: integers only.
-    pub(crate) fn save(&self) -> [usize; REGISTERS] {
+    pub fn save(&self) -> [usize; REGISTERS] {
         let g = &self.gallop;
         [
             self.n, self.minrun, self.min_gallop, self.at as usize, self.then as usize,
@@ -642,9 +645,10 @@ impl TimSort {
             usize::from(g.right), g.key, g.base, g.len, g.hint, g.ofs, g.last, g.stage as usize, self.depth,
         ]
     }
-    /// The machine whose REGISTERS `save` gave: None for anything else.
+    /// Restore the registers produced by `save`. Reject unknown states and
+    /// a stack deeper than the input allows.
     #[expect(clippy::many_single_char_names, reason = "sort.c's names for its registers")]
-    pub(crate) fn load(registers: &[usize; REGISTERS]) -> Option<Self> {
+    pub fn load(registers: &[usize; REGISTERS]) -> Option<Self> {
         let &[n, minrun, min_gallop, at, then, lo, run, descending, power, i, l, r, hi,
               a, b, na, nb, acount, bcount, right, key, base, len, hint, ofs, last, stage, depth] = registers;
         if depth > Self::stack(n) / 3 {
@@ -658,7 +662,7 @@ impl TimSort {
     }
     /// The stretches on its merge stack.
     #[cfg(test)]
-    pub(crate) fn depth(&self) -> usize {
+    fn depth(&self) -> usize {
         self.depth
     }
 }

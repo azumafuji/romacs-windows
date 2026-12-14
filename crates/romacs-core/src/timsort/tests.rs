@@ -1,6 +1,6 @@
 //! `timsort::TimSort` driven natively, its registers saved and loaded at
 //! every comparison as the primitive's continuation does.
-use super::timsort::{Need, Register, Slices, TimSort};
+use super::{Need, Register, Slices, TimSort};
 
 impl Register for usize {
     fn get(self) -> usize {
