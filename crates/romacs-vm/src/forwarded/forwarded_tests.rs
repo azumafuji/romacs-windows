@@ -1,6 +1,7 @@
 //! Collector proofs for forwarded (built-in) variable storage at the level the
 //! public API cannot see: the raw moving-heap index held in `Forwarded`.
 use super::*;
+use super::builtins::CVariable;
 
 #[test]
 fn clear_one_preserves_visit_metadata_and_traces_remaining_slots() {
@@ -10,9 +11,9 @@ fn clear_one_preserves_visit_metadata_and_traces_remaining_slots() {
     let index = vm.buffer_index().unwrap();
     let stamp = VisitedModtime::Known { seconds: 17, nanos: 23, size: Some(71) };
     let locals = vm.per_buffer_mut(index).unwrap();
-    locals.1 = stamp;
-    locals.2 = Some((29, 31));
-    locals.3 = Some("/visited/truename".into());
+    locals.modtime = stamp;
+    locals.file_identity = Some((29, 31));
+    locals.truename = Some("/visited/truename".into());
     vm.collect(&mut []);
     let baseline = vm.heap_stats();
     for _ in 0..32 {
@@ -20,7 +21,7 @@ fn clear_one_preserves_visit_metadata_and_traces_remaining_slots() {
         vm.collect(&mut []);
         let index = vm.buffer_index().unwrap();
         let locals = vm.per_buffer(index).unwrap();
-        assert_eq!((locals.1, locals.2, locals.3.as_deref()), (stamp, Some((29, 31)), Some(&b"/visited/truename"[..])), "clear-one must preserve every visit field");
+        assert_eq!((locals.modtime, locals.file_identity, locals.truename.as_deref()), (stamp, Some((29, 31)), Some(&b"/visited/truename"[..])), "clear-one must preserve every visit field");
         let read = vm.eval_source_raw("(and (equal buffer-file-name \"visit\") (equal buffer-file-format '(\"format\")) (= fill-column 70) (not (local-variable-p 'fill-column)))").unwrap();
         assert_eq!(read, Value::TRUE, "surviving per-buffer values must be rewritten by moving GC");
         vm.collect(&mut []);
@@ -30,6 +31,17 @@ fn clear_one_preserves_visit_metadata_and_traces_remaining_slots() {
     assert_eq!((now.live_objects, now.live_bytes), (baseline.live_objects, baseline.live_bytes));
 }
 
+#[test]
+fn per_buffer_resets_and_visits_use_the_declared_places() {
+    let store = Forwarded::default();
+    let name = |i: u16| C_VARIABLES[store.buffer_vars[usize::from(i)]].name;
+    assert_eq!(RESET_PLACES.map(name), ["major-mode", "mode-name", "buffer-invisibility-spec"]);
+    assert_eq!(LIFECYCLE_PLACES.map(name), ["default-directory", "buffer-file-name", "buffer-file-truename"]);
+    assert_eq!(per_buffer::VISIT_PLACES.map(name), [
+        "buffer-file-name", "buffer-file-truename", "buffer-read-only", "buffer-file-format",
+    ]);
+    assert_eq!(ALWAYS_LOCAL.len(), store.buffer_vars.len());
+}
 
 fn garbage(vm: &mut Vm) {
     vm.eval_source_raw("(let ((i 0) (g nil)) (while (< i 2000) (setq g (cons i g)) (setq i (1+ i))) nil)").unwrap();
