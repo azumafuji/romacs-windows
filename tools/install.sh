@@ -652,11 +652,10 @@ lock_install() {
 # older release remains.  Nothing counts until `release_committed': a
 # failure or Ctrl-C before it rolls back (`rollback_release').
 place_release() {
-    local i helper existing_theme=0
+    local i helper
     lock_install
     check_link romacs
     prepare_desktop_move
-    if [ -d "$data_home/icons/hicolor" ]; then existing_theme=1; fi
     mkdir -p -- "$opt" "$bin" "${desktop_file%/*}" "${icon_file%/*}"
     staging=$(mktemp -d "$opt/.romacs-new.XXXXXX")
     tar -xzf "$1" -C "$staging" || die "couldn't unpack the release; nothing was installed."
@@ -690,7 +689,7 @@ place_release() {
     chmod 0644 -- "$icon_tmp"
     mv -T -- "$icon_tmp" "$icon_file"
     icon_tmp=''
-    if [ "$existing_theme" -eq 1 ]; then refresh_icon_themes "$icon_file"; fi
+    refresh_icon_themes "$icon_file"
     desktop_tmp=$(mktemp "${desktop_file%/*}/.romacs-install.XXXXXX")
     write_desktop_entry >"$desktop_tmp"
     chmod 0644 -- "$desktop_tmp"

@@ -94,10 +94,8 @@ def install(prefix, applications, replace=False, *, runtime=None):
     contents = contents.replace("Exec=romacs", "Exec=" + exec_quote(launcher))
     if runtime is None:
         install_link(Path(__file__).resolve().with_name("romacs"), launcher)
-    existing_theme = theme.is_dir()
     install_link(artwork, icon)
-    if existing_theme:
-        refresh_icon_theme(theme)
+    refresh_icon_theme(theme)
     write_entry(desktop, contents)
     print(launcher)
     print(desktop)
