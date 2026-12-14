@@ -99,13 +99,18 @@ fn logged(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
         show(cx, text)?;
         let noninteractive = cx.intern("noninteractive");
         if crate::host::messages_to_stderr() || cx.variable_value(noninteractive)?.unwrap_or(Value::NIL) != Value::NIL {
-            // HOST(escape): `message` on stderr in batch: a send
-            let mut err = std::io::stderr().lock();
-            // HOST(escape): `message` on stderr in batch: a send
-            let _ = err.write_all(&cx.string_bytes(text)?).and_then(|()| err.write_all(b"\n"));
+            write_to_stderr(cx.string_ref(text).ok_or_else(|| Fault::Wrong("stringp", text))?);
         }
     }
     Ok(Step::Done(text))
+}
+
+pub(crate) fn write_to_stderr(text: crate::lstring::StrView<'_>) {
+    let bytes = text.external_bytes();
+    // HOST(escape): hold stderr for this whole batch message
+    let mut err = std::io::stderr().lock();
+    // HOST(escape): write the message and its newline
+    let _ = err.write_all(&bytes).and_then(|()| err.write_all(b"\n"));
 }
 
 fn inhibited(cx: &mut Leaf<'_>) -> std::result::Result<bool, Fault> {

@@ -2,7 +2,7 @@
 //! Lisp positions count characters from one. The store keeps byte offsets.
 use crate::{
     coordinates::{ByteOffset, CharOffset}, data::Object, prim::Fault, text::Text, HashMap, HashSet,
-    Known, Result, Value, Vm, bytes, lstring, table,
+    Known, Result, Value, Vm, bytes, table,
 };
 
 mod edit;
@@ -102,21 +102,7 @@ impl Vm {
     /// of the file name VALUE (a raw-byte character as its byte), or None
     /// for another object.
     pub(crate) fn file_name_bytes(&self, value: Value) -> Option<Vec<u8>> {
-        let view = self.str_view(value)?;
-        if !view.is_multibyte() || view.as_str().is_some() {
-            return Some(view.bytes().to_vec());
-        }
-        let mut out = Vec::with_capacity(view.bytes().len());
-        for code in view.chars() {
-            if code > lstring::MAX_5_BYTE_CHAR {
-                out.push(lstring::low_byte(code));
-            } else {
-                let mut encoded = [0; 5];
-                let n = lstring::char_string(code, &mut encoded);
-                out.extend_from_slice(&encoded[..n]);
-            }
-        }
-        Some(out)
+        Some(self.str_view(value)?.external_bytes().into_owned())
     }
     /// The Lisp string of the buffer name NAME.
     pub(crate) fn buffer_name_value(&mut self, name: &str) -> Value {

@@ -164,19 +164,6 @@ fn message(vm: &mut Vm, _: Op, start: usize, n: usize) -> Result<Value> {
     let value = vm.format_string(start, n)?;
     vm.set_var(echo, value);
     let view = vm.str_view(value).ok_or("message: format made no string")?;
-    let mut line = Vec::with_capacity(view.bytes().len() + 1);
-    if view.is_multibyte() {
-        for code in view.chars() {
-            match char::from_u32(code) {
-                Some(c) => line.extend_from_slice(c.encode_utf8(&mut [0; 4]).as_bytes()),
-                None => line.push(crate::lstring::low_byte(code)),
-            }
-        }
-    } else {
-        line.extend_from_slice(view.bytes());
-    }
-    line.push(b'\n');
-    // HOST(escape): stdout and stderr are sends another process reads
-    let _ = std::io::Write::write_all(&mut std::io::stderr().lock(), &line);
+    prim::prims::message::write_to_stderr(view);
     Ok(value)
 }

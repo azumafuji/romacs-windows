@@ -101,6 +101,19 @@ impl<'a> StrView<'a> {
         }
         std::str::from_utf8(self.bytes).ok()
     }
+    /// Host octets for UTF-8 file names and batch messages. Only byte8
+    /// characters need converting. Unibyte strings already hold octets.
+    pub(crate) fn external_bytes(self) -> std::borrow::Cow<'a, [u8]> {
+        if !self.multibyte || self.chars == self.bytes.len()
+            || memchr::memchr2(0xc0, 0xc1, self.bytes).is_none()
+        {
+            return std::borrow::Cow::Borrowed(self.bytes);
+        }
+        let mut bytes = Vec::with_capacity(self.bytes.len());
+        append_unibyte_octets(&mut bytes, self.bytes, false);
+        std::borrow::Cow::Owned(bytes)
+    }
+
     pub(crate) fn chars(&self) -> impl Iterator<Item = u32> + 'a + use<'a> {
         chars_of(self.bytes, self.multibyte)
     }
