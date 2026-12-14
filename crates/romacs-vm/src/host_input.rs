@@ -216,6 +216,11 @@ impl crate::ui::Ui {
 }
 
 impl Vm {
+    /// Whether the host has a key press queued (`HostInput::key_pending`).
+    pub fn host_key_pending(&mut self) -> bool {
+        self.ui.with_input(HostInput::key_pending).unwrap_or(false)
+    }
+
     /// Attach (Some) or detach (None) the host keyboard. While attached,
     /// `read-from-minibuffer` outside a keyboard macro reads its keys here.
     pub fn set_host_input(&mut self, host: Option<Box<dyn HostInput>>) {

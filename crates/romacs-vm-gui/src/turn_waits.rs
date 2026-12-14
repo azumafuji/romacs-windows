@@ -75,6 +75,14 @@ impl TurnWaits {
         fds.into_iter().map(|(fd, _)| fd).zip(events).collect()
     }
 
+    /// Has a wait become ready since the top of the pass? Leave its
+    /// events for `take_ready`. The VM owns quits and claim handoffs.
+    #[must_use]
+    pub fn poll_ready(&self) -> bool {
+        self.deadline().is_some_and(|at| at <= Instant::now())
+            || self.poll().values().any(|&events| events != 0)
+    }
+
     /// The earliest deadline among the waits.
     #[must_use]
     pub fn deadline(&self) -> Option<Instant> {
@@ -126,11 +134,13 @@ mod tests {
         let read = (fd, libc::POLLIN);
         let write = (fd, libc::POLLOUT);
         waits.park(a, Wait::Poll { fds: vec![read], deadline: None });
+        assert!(!waits.poll_ready());
         waits.park(b, Wait::Poll { fds: vec![write, read], deadline: None });
         assert_eq!(waits.fds(), vec![(fd, libc::POLLIN | libc::POLLOUT)]);
         assert_eq!(waits.take_ready(Instant::now(), &[], &[]), vec![(b, Woke::Polled(vec![libc::POLLOUT, 0]))]);
         waits.park(b, Wait::Poll { fds: vec![write, read], deadline: None });
         writer.write_all(b"x").unwrap();
+        assert!(waits.poll_ready());
         assert_eq!(waits.take_ready(Instant::now(), &[], &[]), vec![
             (a, Woke::Polled(vec![libc::POLLIN])),
             (b, Woke::Polled(vec![libc::POLLOUT, libc::POLLIN])),

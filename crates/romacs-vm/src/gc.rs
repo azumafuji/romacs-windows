@@ -298,10 +298,6 @@ impl Vm {
         }
         true
     }
-    /// Whether the host has a key press queued (`HostInput::key_pending`).
-    pub(super) fn host_key_pending(&mut self) -> bool {
-        self.ui.with_input(super::host_input::HostInput::key_pending).unwrap_or(false)
-    }
     /// Collect at a strand wait point. All externally retained Values must be in
     /// `roots`; compaction rewrites them. Never share private Values across VMs.
     /// Runtime register, global, binding and inline-cache roots are added here.
