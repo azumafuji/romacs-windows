@@ -44,6 +44,7 @@ impl Helper {
 
         let (mut talk, helper_end) = UnixStream::pair().unwrap();
         channel::send_all(&our_ctrl, b"c", &[helper_end.as_fd()]).unwrap();
+        #[cfg(target_os = "linux")]
         drop(helper_end);
 
         let mut wire = Vec::new();
@@ -55,6 +56,9 @@ impl Helper {
 
         let mut helper = Self { child, _control: our_ctrl, stream: talk, decoder: Decoder::default() };
         assert!(Hello::read(&helper.read()).is_ok());
+        // macOS can flush a socket closed in flight. Keep it until the reply.
+        #[cfg(target_os = "macos")]
+        drop(helper_end);
         helper.send(proto::kind::OPEN, &[cols.to_le_bytes(), rows.to_le_bytes()].concat());
         helper
     }

@@ -1,5 +1,5 @@
 //! Parent and child ends of a process connection, with optional PTY.
-use super::{Channel, ChildFds, dup, set_nonblocking};
+use super::{Channel, ChildFds, dup, platform, set_nonblocking};
 use rustix::termios::Termios;
 use std::io;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
@@ -72,8 +72,8 @@ fn child_setup_tty(fd: BorrowedFd<'_>) {
         | OutputModes::VTDLY | OutputModes::FFDLY);
     s.local_modes &= !LocalModes::ECHO;
     s.local_modes |= LocalModes::ISIG;
-    s.input_modes &= !(InputModes::IUCLC | InputModes::ISTRIP);
-    s.output_modes &= !(OutputModes::OLCUC | OutputModes::TAB3);
+    s.input_modes &= !(platform::IUCLC | InputModes::ISTRIP);
+    s.output_modes &= !(platform::OLCUC | OutputModes::TAB3);
     s.control_modes = (s.control_modes & !ControlModes::CSIZE) | ControlModes::CS8;
     s.special_codes[SpecialCodeIndex::VERASE] = 0xff;
     s.special_codes[SpecialCodeIndex::VKILL] = 0xff;

@@ -20,8 +20,8 @@
 //! as one descriptor per source symbol (uninterned) and resolved once at
 //! attachment; they never carry the `IMAGE` bit.
 //!
-//! Bytes of a page or more are kept in a sealed memfd (`host::sealed_memfd`),
-//! smaller ones inline; a receiver decodes either the same way, so a program
+//! On Linux a page or more travels in a sealed memfd (`host::sealed_memfd`).
+//! Other bytes travel inline. A receiver decodes either the same way, so a program
 //! cannot tell which transport a value took. The bytes are kept beside the
 //! region for forwarding (`Region::backing`).
 //!
@@ -58,7 +58,7 @@ const REGION_BITS: u32 = 12;
 const INDEX_MASK: usize = (1 << REGION_SHIFT) - 1;
 /// Ids `0..MAX_REGIONS`; 0 is the executable image.
 const MAX_REGIONS: usize = 1 << REGION_BITS;
-/// Encoded bytes at or above this travel in a sealed memfd.
+/// Linux backs this many encoded bytes or more with a sealed memfd.
 pub(crate) const INLINE_LIMIT: usize = 4096;
 const MAGIC: &[u8; 8] = b"VM2FRZ01";
 const HEADER: usize = 56;

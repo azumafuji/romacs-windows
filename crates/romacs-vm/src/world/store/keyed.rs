@@ -196,7 +196,7 @@ pub fn libraries_identity() -> Result<String, String> {
 /// executable's digest through STORE's cache (REMEMBER as `file_digest`).
 fn world_key(store: &Path, recipe: &[String], remember: bool) -> std::io::Result<[u8; 32]> {
     // HOST(thread): the world store's launcher side, which runs before any segment (romacs-vm-gui's main.rs, batch.rs)
-    let executable = file_digest(store, &host::open_world_file("/proc/self/exe")?, remember)?;
+    let executable = file_digest(store, &host::open_own_executable()?, remember)?;
     let libraries = libraries_digest()
         .map_err(|e| std::io::Error::other(format!("the libraries this process loaded cannot all be identified: {e}")))?;
     let mut text = format!("executable {}\nlibraries {}\npage-size {}\n", hex(&executable), hex(&libraries), host::page_size());
@@ -229,7 +229,7 @@ impl World {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 /// `content_digest` of BYTES, made sequentially from its definition.
 pub(super) fn tree_digest(bytes: &[u8]) -> [u8; 32] {
     let mut tree = (bytes.len() as u64).to_le_bytes().to_vec();
@@ -240,7 +240,8 @@ pub(super) fn tree_digest(bytes: &[u8]) -> [u8; 32] {
     sha256(&tree)
 }
 
-#[cfg(test)]
+// These tests inspect the Linux loader and ELF build IDs.
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
 

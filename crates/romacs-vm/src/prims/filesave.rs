@@ -212,11 +212,10 @@ fn across_devices(cx: &mut Leaf<'_>, file: Value, newname: Value, ok: Value, sou
     let directory_name = cx.string_bytes(file)?.last() == Some(&b'/');
     let kind = if directory_name { "directory" } else {
         let meta = host::symlink_metadata(source).map_err(|e| errno(cx, "Renaming", &[file, newname], &e))?;
-        match meta.mode() & libc::S_IFMT {
-            libc::S_IFDIR => "directory",
-            libc::S_IFREG => "file",
-            libc::S_IFLNK => "symlink",
-            _ => return Err(errno(cx, "Renaming", &[file, newname], &exdev())),
+        let kind = meta.file_type();
+        if std::fs::FileType::is_dir(&kind) { "directory" } else if std::fs::FileType::is_file(&kind) { "file" }
+        else if std::fs::FileType::is_symlink(&kind) { "symlink" } else {
+            return Err(errno(cx, "Renaming", &[file, newname], &exdev()));
         }
     };
     let link = if kind == "symlink" {

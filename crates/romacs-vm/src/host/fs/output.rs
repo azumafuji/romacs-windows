@@ -49,6 +49,7 @@ pub fn open_output(path: impl AsRef<Path>, options: &OpenOptions) -> io::Result<
 /// GNU copy-file's fast paths: share SOURCE's extents with DEST, else
 /// `copy_file_range` until it stops. False leaves the rest to read+write.
 // HOST(escape): changes an output file's content
+#[cfg(target_os = "linux")]
 #[must_use]
 pub fn clone_file(dest: &File, source: &Input) -> bool {
     const COPY_MAX: usize = (isize::MAX as usize) >> 30 << 30;
@@ -56,6 +57,15 @@ pub fn clone_file(dest: &File, source: &Input) -> bool {
         return true;
     }
     while rustix::fs::copy_file_range(&source.0, None, dest, None, COPY_MAX).is_ok_and(|n| n > 0) {}
+    false
+}
+
+/// macOS's `clonefile` creates a new file, so an open destination needs
+/// the caller's ordinary read and write loop.
+// HOST(escape): changes an output file's content
+#[cfg(target_os = "macos")]
+#[must_use]
+pub fn clone_file(_: &File, _: &Input) -> bool {
     false
 }
 

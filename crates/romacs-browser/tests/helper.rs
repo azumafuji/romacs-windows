@@ -10,6 +10,9 @@
 
 #[path = "support/formats.rs"]
 mod formats;
+#[path = "support/http.rs"]
+mod http;
+use http::http_serve;
 
 use std::io::{Read, Write};
 use std::net::TcpListener;
@@ -753,32 +756,6 @@ fn reload_stop_and_history_during_bootstrap() {
     let (code, stderr) = wait(&mut child);
     stop.store(true, Ordering::Release);
     assert_eq!(code, Some(0), "{stderr}");
-}
-
-/// A loopback HTTP server that answers each request with what RESPOND
-/// makes of its head, until `stop` is set.
-fn http_serve(respond: fn(&str) -> String) -> (String, Arc<AtomicBool>) {
-    let listener = TcpListener::bind("127.0.0.1:0").expect("loopback listener");
-    listener.set_nonblocking(true).expect("nonblocking");
-    let port = listener.local_addr().expect("addr").port();
-    let stop = Arc::new(AtomicBool::new(false));
-    let stopped = Arc::clone(&stop);
-    std::thread::spawn(move || {
-        while !stopped.load(Ordering::Acquire) {
-            match listener.accept() {
-                Ok((mut stream, _)) => {
-                    let mut buf = [0u8; 4096];
-                    let _ = stream.set_nonblocking(false);
-                    let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
-                    let count = stream.read(&mut buf).unwrap_or(0);
-                    let _ = stream.write_all(respond(&String::from_utf8_lossy(&buf[..count])).as_bytes());
-                }
-                Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => std::thread::sleep(Duration::from_millis(5)),
-                Err(_) => break,
-            }
-        }
-    });
-    (format!("http://127.0.0.1:{port}/"), stop)
 }
 
 fn http_response(status: &str, headers: &str, body: &str) -> String {

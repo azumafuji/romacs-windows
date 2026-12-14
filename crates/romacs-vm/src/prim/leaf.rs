@@ -192,7 +192,9 @@ mod word_motion;
 mod world;
 
 #[cfg(test)]
-pub(crate) use call_process_wait::{ChildEnd, call_process_reap, call_process_stop, wait_child};
+pub(crate) use call_process_wait::{call_process_stop, wait_child};
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) use call_process_wait::{ChildEnd, call_process_reap};
 #[cfg(test)]
 pub(crate) use display_hosted::{NO_RUNS, RUN_CHARS};
 pub(crate) use call_process_wait::call_process;

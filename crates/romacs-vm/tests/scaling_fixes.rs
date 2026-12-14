@@ -6,6 +6,7 @@ use romacs_vm::Vm;
 include!("support/eval_ok.rs");
 
 /// Instructions FORM costs in VM, after SETUP.
+#[cfg(target_os = "linux")]
 fn cost(vm: &mut Vm, setup: &str, form: &str) -> f64 {
     eval(vm, setup);
     let text = eval(vm, &format!("(let ((a (romacs-instructions))) {form} (and a (- (romacs-instructions) a)))"));
@@ -14,6 +15,8 @@ fn cost(vm: &mut Vm, setup: &str, form: &str) -> f64 {
 
 /// `featurep' is Fmemq over `features': a walk, not a copy of the list
 /// per call. Copying cost ~75 instructions an element; the walk ~33.
+// Linux's: it counts instructions, which macOS gives no thread (`romacs-instructions` is nil there).
+#[cfg(target_os = "linux")]
 #[test]
 fn featurep_walks_features_without_copying_them() {
     let mut vm = Vm::new();
@@ -43,6 +46,8 @@ fn equal_of_conses_and_strings_keeps_its_answers() {
 /// base's own record, not by walking every live buffer: a kill costs the
 /// same beside 200 buffers as beside 1,000. A base's indirect buffers
 /// still die first, in buffer-list order.
+// Linux's: it counts instructions, which macOS gives no thread (`romacs-instructions` is nil there).
+#[cfg(target_os = "linux")]
 #[test]
 fn kill_buffer_does_not_walk_every_buffer() {
     let mut vm = Vm::new();
@@ -63,6 +68,8 @@ fn kill_buffer_does_not_walk_every_buffer() {
 /// as GNU does: 2,000 names one character longer than a long input cost
 /// the same whether the input has 64 characters or 4,096, where comparing
 /// first would cost 64 times more.
+// Linux's: it counts instructions, which macOS gives no thread (`romacs-instructions` is nil there).
+#[cfg(target_os = "linux")]
 #[test]
 fn test_completion_rejects_longer_names_before_comparing() {
     let mut vm = Vm::new();
@@ -78,6 +85,8 @@ fn test_completion_rejects_longer_names_before_comparing() {
 /// at a time (simple.el `line-move-to-column`), in a unibyte buffer as in
 /// a multibyte one: 4,096 folds cost about 8 times 512, where rebuilding
 /// the boundaries left at each step cost 64 times.
+// Linux's: it counts instructions, which macOS gives no thread (`romacs-instructions` is nil there).
+#[cfg(target_os = "linux")]
 #[test]
 fn line_move_walks_adjacent_folds_once() {
     for multibyte in ["nil", "t"] {

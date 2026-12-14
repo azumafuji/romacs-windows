@@ -28,6 +28,12 @@ mod fs;
 mod inspect;
 mod isolate;
 mod process;
+#[cfg(target_os = "macos")]
+mod proc_table;
+#[cfg(target_os = "macos")]
+mod darwin;
+mod notify;
+mod platform;
 mod quit_wake;
 mod record;
 pub(crate) mod runtime_epoch;
@@ -55,15 +61,20 @@ pub use env::{
 pub(crate) use env::RUNTIME_EPOCH;
 
 pub use fs::{
-    DirEntry, FsUsage, Ids, Input, Probe, ReadDir, absolute, access, canonicalize, directory_flags, entry_type, file_metadata,
-    filesystem_type, inotify_add_watch, inotify_init, inotify_read, inotify_rm_watch, metadata, names_working_directory,
-    open_child_input, open_input, posix_acl, probe, random_source, read_dir, read_file, read_link, read_to_string, statvfs,
-    symlink_metadata,
+    DirEntry, FsUsage, Ids, Input, Probe, ReadDir, absolute, access, canonicalize, entry_type, file_metadata, metadata,
+    names_working_directory, open_child_input, open_input, posix_acl, probe, random_source, read_dir, read_file,
+    read_link, read_to_string, statvfs, symlink_metadata,
 };
 pub use fs::output::{
     chmod, clone_file, close_file, create_dir, create_dir_all, fchown, hard_link, open_output, remove_dir, remove_file, rename,
     rename_noreplace, set_posix_acl, set_times, symlink, sync_all, sync_dir, temp_file, truncate, write,
 };
+#[cfg(target_os = "macos")]
+pub use fs::case_sensitive;
+#[cfg(target_os = "linux")]
+pub use fs::{directory_flags, filesystem_type};
+
+pub use notify::{inotify_add_watch, inotify_init, inotify_possible, inotify_read, inotify_rm_watch};
 
 pub use inspect::{
     InspectAnswer, inspect_answer_since, inspect_enabled, inspect_generation, inspect_listen, inspect_pending, inspect_publish, inspect_raise,
@@ -81,7 +92,7 @@ pub use isolate::{
     fork_isolate, forked_child, forked_child_reset, interrupt_pending, isolate_wake_fd, limit_termination, open_gate, other_threads, parent_pid,
     pidfd_send_signal, process_pss, recv_packet, safepoint_pending, send_packet, set_nonblocking, set_parent_death_signal,
     socketpair, spawn_isolate, take_interrupt, take_terminate_quit, take_user_signal, take_user_signals, terminate_pending, thread_affinity,
-    thread_id, user_signal_waiting,
+    thread_id, user_signal_waiting, workers_possible,
 };
 
 pub use quit_wake::{QuitWake, forget_quit_wake, made_quit_wake, quit_wake};
@@ -99,6 +110,9 @@ pub use socket::{
     keeper_reconnect, listen, listen_local, lookup_addresses, resolve,
 };
 
+#[cfg(target_os = "macos")]
+pub use proc_table::{ProcessRecord, Task, Usage, process_ids, process_record, process_state};
+
 pub use record::{
     Fact, FactClass, Mode, P_ENV, Pinned, Site, SiteGuard, begin_recipe, class, encoded, end_at_dump_point, enter_build, enter_record, form_site,
     keyed, leave_build, leave_record, mode, replay, same_fact, unrecorded,
@@ -109,7 +123,8 @@ pub(crate) use record::{
 
 pub use store::{
     Flock, StoreOpen, agent_log_gate, close_on_exec, lock, make_store_private, open_store_dir, open_store_file, open_store_file_at,
-    open_world_file, read_sealed, read_store_file, sealed_memfd, store_dir_is_empty, write_store_file,
+    open_own_executable, open_world_file, read_sealed, read_store_file, sealed_memfd, store_dir_is_empty, world_images_possible,
+    write_store_file,
 };
 
 /// rustix's error, as std's.

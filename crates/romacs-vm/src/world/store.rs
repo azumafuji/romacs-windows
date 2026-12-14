@@ -788,6 +788,7 @@ fn builder_status(status: std::process::ExitStatus) -> Result<String, String> {
     if status.success() { Ok(status.to_string()) } else { Err(format!("the builder ended: {status}")) }
 }
 
-#[cfg(test)]
+// World images require the Linux arena.
+#[cfg(all(test, target_os = "linux"))]
 #[path = "store/store_tests.rs"]
 mod tests;

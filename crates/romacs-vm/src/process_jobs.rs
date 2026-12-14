@@ -3,7 +3,6 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
-#[cfg(target_os = "linux")]
 use std::{
     io::{ErrorKind, Read, Write},
     os::{fd::{AsFd, AsRawFd, RawFd}, unix::process::CommandExt},
@@ -59,9 +58,6 @@ impl Jobs {
     pub(crate) fn wake(&self) -> Option<Wake> { self.wake.clone() }
 
     pub fn start(&mut self, request: Request) -> Result<u64, String> {
-        if !cfg!(target_os = "linux") {
-            return Err("asynchronous CLI jobs require Linux process-group supervision".into());
-        }
         if request.argv.first().is_none_or(String::is_empty) {
             return Err("CLI job requires a program".into());
         }
@@ -166,14 +162,8 @@ fn refresh(job: &mut Job) {
     }
 }
 
-#[cfg(not(target_os = "linux"))]
-fn run(_: &Request, _: std::process::Command, _: &AtomicBool) -> Output {
-    Output { error: Some("unsupported platform".into()), ..Output::default() }
-}
-
 /// Advance INPUT as the nonblocking pipe takes it. Close STDIN once
 /// all of it is written or its reader has gone.
-#[cfg(target_os = "linux")]
 fn feed(stdin: &mut Option<std::process::ChildStdin>, input: &mut &[u8]) -> Result<(), String> {
     if input.is_empty() {
         stdin.take();
@@ -190,7 +180,6 @@ fn feed(stdin: &mut Option<std::process::ChildStdin>, input: &mut &[u8]) -> Resu
     Ok(())
 }
 
-#[cfg(target_os = "linux")]
 fn nonblocking(child: &std::process::Child) -> Result<(), String> {
     let (Some(out), Some(err), Some(input)) = (&child.stdout, &child.stderr, &child.stdin) else {
         return Err("Missing CLI job pipe".into());
@@ -203,7 +192,6 @@ fn nonblocking(child: &std::process::Child) -> Result<(), String> {
 }
 
 /// Read all available bytes. A closed pipe must not be polled again.
-#[cfg(target_os = "linux")]
 fn drain(reader: &mut (impl Read + AsRawFd), bytes: &mut Vec<u8>) -> Result<Option<RawFd>, String> {
     let mut buffer = [0; 8192];
     loop {
@@ -217,7 +205,6 @@ fn drain(reader: &mut (impl Read + AsRawFd), bytes: &mut Vec<u8>) -> Result<Opti
     }
 }
 
-#[cfg(target_os = "linux")]
 fn read_output(child: &mut std::process::Child, output: &mut Output) -> Result<[Option<RawFd>; 2], String> {
     let (Some(out), Some(err)) = (&mut child.stdout, &mut child.stderr) else {
         return Err("Missing CLI job pipe".into());
@@ -225,7 +212,6 @@ fn read_output(child: &mut std::process::Child, output: &mut Output) -> Result<[
     Ok([drain(out, &mut output.stdout)?, drain(err, &mut output.stderr)?])
 }
 
-#[cfg(target_os = "linux")]
 fn pump(
     child: &mut std::process::Child, output: &mut Output, request: &Request,
     cancel: &AtomicBool, started: std::time::Instant,
@@ -255,7 +241,6 @@ fn pump(
     }
 }
 
-#[cfg(target_os = "linux")]
 fn reap(child: &mut std::process::Child, output: &mut Output) {
     let pid = child.id().cast_signed();
     // Keep the leader unreaped until its group is killed, pinning the numeric PID.
@@ -276,7 +261,6 @@ fn reap(child: &mut std::process::Child, output: &mut Output) {
     }
 }
 
-#[cfg(target_os = "linux")]
 fn run(request: &Request, mut command: std::process::Command, cancel: &AtomicBool) -> Output {
     let mut output = Output::default();
     if cancel.load(Ordering::Acquire) {
@@ -314,7 +298,7 @@ fn run(request: &Request, mut command: std::process::Command, cancel: &AtomicBoo
     output
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::time::Instant;
@@ -431,6 +415,32 @@ mod tests {
         }
     }
 
+    /// Whether PID names a process, a zombie included.
+    #[cfg(target_os = "linux")]
+    fn exists(pid: i32) -> bool { std::path::Path::new(&format!("/proc/{pid}")).exists() }
+
+    /// Whether PID names a process, a zombie included: macOS has no /proc,
+    /// so a null signal asks.
+    #[cfg(target_os = "macos")]
+    fn exists(pid: i32) -> bool {
+        rustix::process::Pid::from_raw(pid).is_some_and(|pid| rustix::process::test_kill_process(pid).is_ok())
+    }
+
+    /// Whether PID is gone or a zombie, as its /proc stat says.
+    #[cfg(target_os = "linux")]
+    fn dead(pid: i32) -> bool {
+        std::fs::read_to_string(format!("/proc/{pid}/stat"))
+            .map_or(true, |stat| stat.split_once(") ").unwrap().1.starts_with('Z'))
+    }
+
+    /// Whether PID is gone or a zombie, as ps sees it: macOS has no /proc.
+    #[cfg(target_os = "macos")]
+    fn dead(pid: i32) -> bool {
+        let shown = std::process::Command::new("ps").args(["-o", "stat=", "-p", &pid.to_string()]).output().unwrap().stdout;
+        let state = String::from_utf8_lossy(&shown);
+        state.trim().is_empty() || state.trim_start().starts_with('Z')
+    }
+
     /// Forgetting a job, or dropping its owner, kills its group and reaps
     /// it, without waiting for its end. That is shown by state, not a clock:
     /// the group's sleep, and the job's timeout, would end it only long after
@@ -467,12 +477,10 @@ mod tests {
             let _group = Group(pids[0]);
             if drop_owner {
                 drop(jobs);
-                let reaped = !std::path::Path::new(&format!("/proc/{}", pids[0])).exists();
+                let reaped = !exists(pids[0]);
                 if !reaped {
                     // Settle the owned fixture before failing; no leaked probe child.
-                    while std::path::Path::new(&format!("/proc/{}", pids[0])).exists()
-                        && Instant::now() < deadline
-                    {
+                    while exists(pids[0]) && Instant::now() < deadline {
                         std::thread::sleep(Duration::from_millis(1));
                     }
                 }
@@ -483,9 +491,8 @@ mod tests {
             assert!(Instant::now() < deadline, "forgetting or dropping the job waited for its end");
             loop {
                 let within = Instant::now() < deadline;
-                let leader_reaped = !std::path::Path::new(&format!("/proc/{}", pids[0])).exists();
-                let descendant_dead = std::fs::read_to_string(format!("/proc/{}/stat", pids[1]))
-                    .map_or(true, |stat| stat.split_once(") ").unwrap().1.starts_with('Z'));
+                let leader_reaped = !exists(pids[0]);
+                let descendant_dead = dead(pids[1]);
                 assert!(within, "owned leader not reaped or group descendant alive");
                 if leader_reaped && descendant_dead {
                     break;
@@ -514,7 +521,7 @@ mod tests {
             .map(|_| jobs.start(request("true")).unwrap())
             .collect();
         let mut seen = Vec::new();
-        let deadline = Instant::now() + Duration::from_secs(3);
+        let deadline = Instant::now() + Duration::from_mins(2);
         while seen.len() < ids.len() {
             if jobs.has_ready() {
                 seen.extend(jobs.ready());

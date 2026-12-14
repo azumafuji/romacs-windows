@@ -264,8 +264,8 @@ fn run(mut command: std::process::Command, limit: Duration) -> Answer {
     let mut child = command.stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped())
         .spawn().map_err(|e| e.to_string())?;
     let streams = [child.stdout.take().map(Stream::new), child.stderr.take().map(Stream::new)];
-    let exited = i32::try_from(child.id()).ok().and_then(rustix::process::Pid::from_raw)
-        .and_then(|pid| rustix::process::pidfd_open(pid, rustix::process::PidfdFlags::empty()).ok());
+    let exited = i32::try_from(child.id()).ok()
+        .and_then(|pid| romacs_keeper::spawn::Pidfd::open(pid).ok()).map(std::os::fd::OwnedFd::from);
     let deadline = Instant::now() + limit;
     let mut streams: Vec<Stream> = match streams.into_iter().flatten().collect() {
         Ok(streams) => streams,

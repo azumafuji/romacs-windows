@@ -101,23 +101,22 @@ pub fn connect_local_nonblocking(path: &Path) -> io::Result<OwnedFd> {
 /// connected or (EINPROGRESS, or EINTR, which leaves a nonblocking connect
 /// in progress) connecting.
 fn connect_in_progress(family: rustix::net::AddressFamily, address: &impl rustix::net::addr::SocketAddrArg) -> io::Result<OwnedFd> {
-    use rustix::net::{SocketFlags, SocketType};
-    let socket = rustix::net::socket_with(family, SocketType::STREAM, SocketFlags::NONBLOCK | SocketFlags::CLOEXEC, None).map_err(os)?;
+    let socket = super::platform::socket(family, rustix::net::SocketType::STREAM, true).map_err(os)?;
     match rustix::net::connect(&socket, address) {
         Ok(()) | Err(rustix::io::Errno::INPROGRESS | rustix::io::Errno::INTR) => Ok(socket),
         Err(error) => Err(os(error)),
     }
 }
 
-/// accept4 on the listening socket LISTENER: the connection, close-on-exec,
+/// Accept on the listening socket LISTENER: the connection, close-on-exec,
 /// and the peer's address, if the kernel names one.
 ///
 /// # Errors
-/// A refused effect, or what accept4(2) reports.
+/// A refused effect or an error accepting or configuring the connection.
 // HOST(acquisition): a socket: a listener or a connection
 pub fn accept(listener: std::os::fd::BorrowedFd<'_>) -> io::Result<(OwnedFd, Option<rustix::net::SocketAddrAny>)> {
     gate(|| format!("accept on {}", std::os::fd::AsRawFd::as_raw_fd(&listener)))?;
-    Ok(rustix::net::acceptfrom_with(listener, rustix::net::SocketFlags::CLOEXEC)?)
+    super::platform::accept(listener).map_err(os)
 }
 
 /// `connect_network_socket`'s nonblocking connect: a close-on-exec stream

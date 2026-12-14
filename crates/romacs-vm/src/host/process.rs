@@ -10,6 +10,7 @@ use std::process::Command;
 
 use super::blocking::blocking;
 use super::env::LAUNCH_MARKERS;
+#[cfg(target_os = "linux")]
 use super::fs::read_to_string;
 use super::record::{
     Fact, building, capturing, encoded, errno, gate, host_fact, is_baked_system_name, p_read, path_json, pinned_pid, record,
@@ -79,10 +80,11 @@ pub fn uid() -> u32 {
 
 /// Die with PARENT: SIGTERM when the thread that started this process
 /// ends, and exit now if PARENT is gone already. A child of a session
-/// thread then never outlives the session.
+/// thread then never outlives the session. macOS has no death signal, so
+/// there only a parent gone already is noticed.
 // HOST(escape): sets the kernel's death signal and may exit: a process attribute the host keeps
 pub fn die_with_parent(parent: u32) {
-    let _ = rustix::process::set_parent_process_death_signal(Some(rustix::process::Signal::TERM));
+    let _ = super::platform::parent_death_signal(rustix::process::Signal::TERM);
     if std::os::unix::process::parent_id() != parent {
         std::process::exit(1);
     }
@@ -126,7 +128,7 @@ pub fn lower_priority(priority: Priority) {
 pub fn set_thread_name(name: &str) -> io::Result<()> {
     gate(|| "thread-name".into())?;
     let name = std::ffi::CString::new(name).map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
-    rustix::thread::set_name(&name).map_err(os)
+    sys::set_thread_name(&name)
 }
 
 // HOST(pure): a process, user or system query
@@ -268,7 +270,7 @@ pub fn account_names(groups: bool) -> Vec<Vec<u8>> {
 /// Returns the read or UTF-8 error from `/proc/sys/kernel/hostname`.
 // HOST(pure): a process, user or system query
 pub fn system_name() -> io::Result<String> {
-    let result = std::fs::read_to_string("/proc/sys/kernel/hostname");
+    let result = super::platform::hostname();
     if building() {
         if is_baked_system_name() && capturing() {
             p_read(Fact::SystemName, "system-name");
@@ -301,7 +303,7 @@ pub fn processors(set: Processors) -> u64 {
 fn count_processors(set: Processors) -> u64 {
     let name = match set {
         Processors::Current => {
-            let count = rustix::thread::sched_getaffinity(None).map_or(0, |cpus| cpus.count());
+            let count = super::platform::affinity_count().unwrap_or(0);
             if count > 0 { return u64::from(count); }
             libc::_SC_NPROCESSORS_ONLN
         }
@@ -395,12 +397,13 @@ pub fn kill(pid: i32, signal: i32) -> io::Result<()> {
     sys::kill(pid, signal)
 }
 
-/// A pidfd for PID, readable once it exits.
+/// A pidfd for PID, readable once it exits: on macOS a kqueue watching
+/// its exit (`romacs_keeper::spawn::Pidfd`).
 // HOST(acquisition): a pidfd: a descriptor made
 #[must_use]
 pub fn pidfd_open(pid: i32) -> Option<OwnedFd> {
     gate(|| format!("pidfd {pid}")).ok()?;
-    rustix::process::pidfd_open(rustix::process::Pid::from_raw(pid)?, rustix::process::PidfdFlags::empty()).ok()
+    romacs_keeper::spawn::Pidfd::open(pid).ok().map(OwnedFd::from)
 }
 
 /// The process umask, from /proc/self/status (GNU reads it once at
@@ -409,6 +412,7 @@ pub fn pidfd_open(pid: i32) -> Option<OwnedFd> {
 /// # Errors
 /// Returns a read error or an error if `/proc/self/status` lacks a valid octal
 /// mask.
+#[cfg(target_os = "linux")]
 // HOST(pure): a process, user or system query
 pub fn umask() -> io::Result<u32> {
     let status = read_to_string("/proc/self/status")?;
@@ -417,22 +421,40 @@ pub fn umask() -> io::Result<u32> {
     crate::host_calls::counted("umask", || mask)
 }
 
+/// The process umask (GNU reads it once at startup, fileio.c realmask).
+///
+/// # Errors
+/// Reading the cached mask on macOS cannot fail.
+#[cfg(target_os = "macos")]
+// HOST(pure): a process, user or system query
+pub fn umask() -> io::Result<u32> {
+    let mask = super::platform::umask();
+    crate::host_calls::counted("umask", || mask)
+}
+
 /// umask(2): replace the process's file mode creation mask with MASK.
 // HOST(escape): the umask (`set-default-file-modes`)
 pub fn set_umask(mask: u32) {
-    rustix::process::umask(rustix::fs::Mode::from_raw_mode(mask));
+    super::platform::set_umask(mask);
 }
 
 /// Name this process NAME (the kernel keeps 15 bytes): its thread-group
 /// leader's name, the one `ps` and `pgrep` show, from any of its threads.
+/// macOS names a process only by its executable, so there the name goes to
+/// the calling thread, as samples and crash reports show it, at best.
 ///
 /// # Errors
-/// A world build returns `EPERM`. Otherwise propagates errors writing
+/// A world build returns `EPERM`. On Linux, propagates errors writing
 /// `/proc/self/comm`.
 // HOST(escape): a name `ps` shows: others observe it
 pub fn set_process_name(name: &str) -> io::Result<()> {
     gate(|| "process-name".into())?;
-    std::fs::write("/proc/self/comm", name)
+    if cfg!(target_os = "linux") {
+        std::fs::write("/proc/self/comm", name)
+    } else {
+        let _ = std::ffi::CString::new(name).map(|name| sys::set_thread_name(&name));
+        Ok(())
+    }
 }
 
 /// `emacs_pipe`: a close-on-exec pipe (read end, write end).
@@ -442,7 +464,7 @@ pub fn set_process_name(name: &str) -> io::Result<()> {
 // HOST(acquisition): a pipe, socket pair, eventfd or pty: a descriptor made
 pub fn pipe() -> io::Result<(OwnedFd, OwnedFd)> {
     gate(|| "pipe".into())?;
-    rustix::pipe::pipe_with(rustix::pipe::PipeFlags::CLOEXEC).map_err(os)
+    super::platform::pipe(false).map_err(os)
 }
 
 /// The SIGTERM or SIGHUP noted and not yet taken, else 0.
@@ -554,16 +576,15 @@ pub fn daemon() -> Option<&'static str> {
     DAEMON.get().map(String::as_str)
 }
 
-/// A close-on-exec, nonblocking eventfd: a wakeup counter no file names.
+/// A close-on-exec, nonblocking wakeup descriptor. Linux uses an eventfd
+/// and macOS uses an unlinked FIFO.
 ///
 /// # Errors
-/// A world build returns `EPERM`. Otherwise propagates the `eventfd` creation
-/// error.
+/// A world build returns `EPERM`. Otherwise propagates descriptor creation errors.
 // HOST(acquisition): a pipe, socket pair, eventfd or pty: a descriptor made
 pub fn eventfd() -> io::Result<OwnedFd> {
-    use rustix::event::EventfdFlags;
     gate(|| "eventfd".into())?;
-    rustix::event::eventfd(0, EventfdFlags::CLOEXEC | EventfdFlags::NONBLOCK).map_err(os)
+    super::platform::wake_fd()
 }
 
 /// `allocate_pty` with `posix_openpt`: the master and the slave's name.
@@ -573,9 +594,8 @@ pub fn eventfd() -> io::Result<OwnedFd> {
 /// or granting access to, unlocking or naming its slave.
 // HOST(acquisition): a pipe, socket pair, eventfd or pty: a descriptor made
 pub fn allocate_pty() -> io::Result<(OwnedFd, Vec<u8>)> {
-    use rustix::pty::OpenptFlags;
     gate(|| "pty".into())?;
-    let master = rustix::pty::openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY | OpenptFlags::CLOEXEC).map_err(os)?;
+    let master = super::platform::openpt().map_err(os)?;
     rustix::pty::grantpt(&master).and_then(|()| rustix::pty::unlockpt(&master)).map_err(os)?;
     let name = rustix::pty::ptsname(&master, Vec::with_capacity(64)).map_err(os)?;
     Ok((master, name.into_bytes()))
@@ -643,5 +663,16 @@ mod tests {
         assert_eq!(passwd_digest(&entry), crate::digest::sha256_hex(b"42\0me\0\0\xff"));
         let entry = Passwd { name: None, gecos: vec![0xfe], dir: Some(Vec::new()), ..entry };
         assert_eq!(passwd_digest(&entry), crate::digest::sha256_hex(b"42\0\xff\xfe\0\0"));
+    }
+
+    /// macOS names the calling thread, at best, and never refuses: a
+    /// forked child that names itself goes on.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn naming_the_process_never_refuses() {
+        std::thread::spawn(|| {
+            assert!(super::set_process_name("romacs-worker").is_ok());
+            assert!(super::set_process_name("no\0name").is_ok());
+        }).join().unwrap();
     }
 }
