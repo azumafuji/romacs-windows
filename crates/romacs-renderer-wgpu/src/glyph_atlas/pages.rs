@@ -2,7 +2,9 @@ use std::num::NonZeroU32;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::allocator::{Allocation, ShelfAllocator};
-use super::types::*;
+use super::types::{
+    AnyAtlasEntry, GlyphAtlasConfig, GlyphAtlasError, GlyphMaterialKind, PageId, PixelSize,
+};
 
 pub(crate) struct AtlasPage {
     pub id: PageId,

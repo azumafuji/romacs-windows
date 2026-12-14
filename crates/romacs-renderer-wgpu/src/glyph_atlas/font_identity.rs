@@ -9,6 +9,7 @@ use romacs_display_protocol::face::Face;
 use romacs_display_protocol::types::FaceId;
 use rustc_hash::FxHashMap;
 
+#[must_use]
 pub fn glyph_font_identity(face: Option<&Face>) -> u64 {
     let Some(face) = face else {
         return 0;
