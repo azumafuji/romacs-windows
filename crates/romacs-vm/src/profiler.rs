@@ -105,10 +105,6 @@ struct Cpu {
 
 #[derive(Default)]
 pub(crate) struct Profiler {
-    /// A call boundary hook is armed: a profiler runs (call boundaries
-    /// sample, `Vm::profile_boundary'), `debug-on-next-call' is set, or an
-    /// activation is flagged debug-on-exit. One test on the call path.
-    pub active: bool,
     /// `debug-on-next-call` is non-nil.
     pub next_call: bool,
     /// Some activation is flagged debug-on-exit.
@@ -141,8 +137,9 @@ impl Profiler {
             }
         }
     }
-    fn update_active(&mut self) {
-        self.active = self.cpu.is_some() || self.memory.is_some() || self.next_call || self.exit_flags;
+    /// Any profiler or debugger hook requires sampling at call boundaries.
+    pub(super) fn active(&self) -> bool {
+        self.cpu.is_some() || self.memory.is_some() || self.next_call || self.exit_flags
     }
 }
 
@@ -157,11 +154,17 @@ enum Which {
 }
 
 impl Vm {
+    /// Profiling and debugger hooks share a bit independent of startup observation.
+    #[inline]
+    pub(super) fn call_hooks_active(&self) -> bool {
+        self.call_flags & CALL_PROFILER != 0
+    }
+
     /// Leave the backtrace entries from MARK, after the profilers sample
     /// the stack they leave.
-    #[inline(always)]
+    #[inline]
     pub(super) fn trace_leave(&mut self, mark: usize) {
-        if self.profiler.active {
+        if self.call_hooks_active() {
             self.hooked_leave(mark);
         }
         self.mutator.backtrace.leave(mark);
@@ -177,10 +180,8 @@ impl Vm {
             self.debug_hooks_changed();
         }
     }
-    /// Recompute `profiler.active` and mirror it into `Vm::call_flags`.
     fn update_profiler_active(&mut self) {
-        self.profiler.update_active();
-        self.set_call_flag(CALL_PROFILER, self.profiler.active);
+        self.set_call_flag(CALL_PROFILER, self.profiler.active());
     }
     /// Rearm the call hooks after `debug-on-next-call` or a debug-on-exit
     /// flag changed. Arming the next call bumps the world version: no
@@ -213,7 +214,7 @@ impl Vm {
     }
     /// Before a collection: the stack it interrupts takes what came first.
     pub(super) fn profile_collection_begin(&mut self) {
-        if self.profiler.active {
+        if self.call_hooks_active() {
             self.profile_boundary();
         }
     }
@@ -252,9 +253,11 @@ impl Vm {
         self.allocation.allocated.saturating_sub(mark.0).min(i64::MAX as u64).cast_signed()
     }
     fn profiler_log(&self) -> Log {
-        let depth = self.forwarded.integer("profiler-max-stack-depth").clamp(0, i64::from(i32::MAX)) as usize;
-        let size = self.forwarded.integer("profiler-log-size").clamp(0, i64::from(i32::MAX)) as usize;
-        Log::new(depth, size)
+        let limit = |name| {
+            let count = self.forwarded.integer(name).clamp(0, i64::from(i32::MAX));
+            usize::try_from(count).unwrap_or(usize::MAX)
+        };
+        Log::new(limit("profiler-max-stack-depth"), limit("profiler-log-size"))
     }
 
     /// `Fprofiler_cpu_start`: sample every INTERVAL nanoseconds of the
@@ -343,7 +346,7 @@ impl Vm {
         let entries: Vec<(Vec<Value>, i64)> = log.entries.into_iter().map(|(trace, count)| (trace.iter().map(|&f| self.lisp_frame_function(f)).collect(), count)).chain(special).collect();
         for (trace, count) in entries {
             let key = self.allocate_object(data::Object::Vector(trace));
-            let count = Value::integer(count).expect("profiler counts are fixnums");
+            let count = Value::expect_fixnum(count);
             self.declaration_hash_put(table, key, count).expect("a fresh equal table takes vector keys");
         }
         table

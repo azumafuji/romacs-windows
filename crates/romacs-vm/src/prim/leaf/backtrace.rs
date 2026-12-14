@@ -11,16 +11,11 @@ impl Leaf<'_> {
     }
     /// The entry at the point TOKEN encodes, and the next point out, 0 at
     /// the bottom. A point the stack has fallen below names nothing.
-    pub(crate) fn backtrace_entry(
-        &mut self,
-        token: usize,
-    ) -> std::result::Result<Option<(Vec<Value>, usize)>, Fault> {
-        let Some(at) = crate::backtrace::Cursor::decode(token).filter(|&at| self.vm.backtrace_top().contains(at)) else {
-            return Ok(None);
-        };
-        let Some((entry, below)) = self.vm.backtrace_step(at) else { return Ok(None) };
+    pub(crate) fn backtrace_entry(&mut self, token: usize) -> Option<(Vec<Value>, usize)> {
+        let at = crate::backtrace::Cursor::decode(token).filter(|&at| self.vm.backtrace_top().contains(at))?;
+        let (entry, below) = self.vm.backtrace_step(at)?;
         let next = self.vm.backtrace_step(below).map_or(0, |_| below.encode());
-        Ok(Some((self.vm.backtrace_frame_values(entry).to_vec(), next)))
+        Some((self.vm.backtrace_frame_values(entry).to_vec(), next))
     }
     /// The (EVALD FUNCTION ARGS FLAGS) of the activation NFRAMES out from
     /// BASE's, if there is one.
@@ -46,7 +41,7 @@ impl Leaf<'_> {
         let entry = self.vm.backtrace_frame_index(nframes, base)?
             .ok_or_else(|| Fault::Error("Activation frame not found!".into()))?;
         let span = self.vm.backtrace_unrewind(entry).map_err(Fault::Error)?;
-        let span = span.map(|n| Value::integer(n).expect("backtrace span"));
+        let span = span.map(Value::expect_fixnum);
         Ok(self.vm.list_value(&span))
     }
     pub(crate) fn backtrace_rewind(&mut self, span: Value) -> super::super::Out {

@@ -159,15 +159,15 @@ impl Backtrace {
         next.next_token = self.next_token;
     }
 
-    /// Whether `enter_within` can take a call: a token to give and room
-    /// for the activation without growing.
-    #[inline(always)]
+    /// Whether `enter` can take a call without observing it or growing
+    /// the activation stack.
+    #[inline]
     pub fn has_room(&self) -> bool {
         self.next_token != usize::MAX && self.frames.len() < self.frames.capacity()
     }
     /// Advance the call counter for a derived Lisp call while startup is not
     /// observed (`Vm::call_flags` has `CALL_OBSERVING` clear).
-    #[inline(always)]
+    #[inline]
     pub fn bump_derived_token(&mut self) {
         debug_assert_ne!(self.next_token, usize::MAX);
         self.next_token += 1;
@@ -176,26 +176,16 @@ impl Backtrace {
     /// (`threaded::Frame::derived`): its token, and the count of native
     /// activations below it. None while startup is observed, whose calls
     /// each record theirs.
-    #[inline(always)]
+    #[inline]
     pub fn derive_call(&mut self) -> Option<usize> {
         if self.next_token == usize::MAX { return None; }
-        self.next_token += 1;
+        self.bump_derived_token();
         Some(self.frames.len())
     }
-    /// `enter` when `has_room`: no call on its path.
-    #[inline(always)]
-    pub fn enter_within(&mut self, function: Value, args: Arguments, dynamic: usize) -> usize {
-        let mark = self.frames.len();
-        self.next_token += 1;
-        self.frames.push(Activation { token: self.next_token, function, args, dynamic });
-        mark
-    }
-    pub fn enter(
-        &mut self,
-        function: Value,
-        args: Arguments,
-        dynamic: usize,
-    ) -> usize {
+    /// Record a call. With `has_room` the caller needs neither a slow path
+    /// for observation nor an allocation for the frame.
+    #[inline]
+    pub fn enter(&mut self, function: Value, args: Arguments, dynamic: usize) -> usize {
         let mark = self.frames.len();
         let token = match self.next_token.checked_add(1) {
             Some(token) => {
@@ -204,12 +194,7 @@ impl Backtrace {
             }
             None => self.observed_call(function),
         };
-        self.frames.push(Activation {
-            token,
-            function,
-            args,
-            dynamic,
-        });
+        self.frames.push(Activation { token, function, args, dynamic });
         mark
     }
     /// ARGS copied, for a call whose registers do not outlive its entry.
@@ -246,18 +231,16 @@ impl Backtrace {
         self.next_token = counter;
         calls
     }
+    #[inline]
     pub fn leave(&mut self, mark: usize) {
-        // Only an `apply` call copies its arguments (`copied`).
-        if self.arguments.is_empty() {
-            self.frames.truncate(mark);
-            return;
-        }
-        let copied = self.frames.get(mark..).into_iter().flatten().find_map(|frame| match &frame.args {
-            Arguments::Copied(range) => Some(range.start),
-            Arguments::Registers { .. } => None,
-        });
-        if let Some(start) = copied {
-            self.arguments.truncate(start);
+        // Only `apply` copies arguments. Release from the outermost copy.
+        if !self.arguments.is_empty() && let Some(leaving) = self.frames.get(mark..) {
+            for frame in leaving {
+                if let Arguments::Copied(range) = &frame.args {
+                    self.arguments.truncate(range.start);
+                    break;
+                }
+            }
         }
         self.frames.truncate(mark);
     }
@@ -435,7 +418,7 @@ impl Vm {
         if let Ok((n, rest)) = self.cons_pair(base)
             && let Some(n) = n.integer_value()
         {
-            offset = n.max(0) as usize;
+            offset = usize::try_from(n.max(0)).unwrap_or(usize::MAX);
             base = rest;
         }
         let mut at = self.backtrace_top();
@@ -568,12 +551,9 @@ impl Vm {
         }
     }
     pub(super) fn backtrace_locals(&mut self, n: Value, base: Value) -> prim::Out {
-        let level = n
-            .integer_value()
-            .filter(|n| *n >= 0)
-            .ok_or_else(|| prim::Fault::Wrong("wholenump", n))? as usize;
+        let level = n.index_value().ok_or_else(|| prim::Fault::Wrong("wholenump", n))?;
         if level == 0 {
-            return Err(prim::Fault::Wrong("wholenump", Value::integer(-1).unwrap()));
+            return Err(prim::Fault::Wrong("wholenump", Value::expect_fixnum(-1)));
         }
         let found = self.backtrace_start(base)?.and_then(|start| {
             let inner = self.backtrace_out(start, level - 1)?;

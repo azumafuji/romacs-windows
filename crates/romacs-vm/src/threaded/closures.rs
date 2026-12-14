@@ -78,9 +78,9 @@ fn enter_closure_frame(en: &mut Engine<'_>, pc: Pc<'_>, new: *mut Value, functio
 fn slow_derived_mark(en: &mut Engine<'_>) -> Option<usize> {
     if let Some(mark) = en.native_mark.take() {
         en.call_flags &= !CF_NATIVE;
-        if mark != NO_MARK && en.vm.profiler.active { arm_debug_on_call(en, mark); }
+        if mark != NO_MARK && en.vm.call_hooks_active() { arm_debug_on_call(en, mark); }
         Some(mark)
-    } else if en.apply_function.is_none() && !en.vm.profiler.active {
+    } else if en.apply_function.is_none() && !en.vm.call_hooks_active() {
         en.vm.mutator.backtrace.derive_call().map(|mark| mark | DERIVED as usize)
     } else {
         None

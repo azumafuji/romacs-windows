@@ -26,7 +26,7 @@ pub(super) fn leave_native(e: &mut Engine<'_>) {
 pub(super) fn leave_call(e: &mut Engine<'_>, mark: usize) {
     if mark < DERIVED as usize {
         e.vm.trace_leave(mark);
-    } else if mark != NO_MARK && (e.vm.profiler.active || mark & EXIT_FLAG as usize != 0) {
+    } else if mark != NO_MARK && (e.vm.call_hooks_active() || mark & EXIT_FLAG as usize != 0) {
         leave_derived(e, mark);
     }
 }
@@ -35,7 +35,7 @@ pub(super) fn leave_call(e: &mut Engine<'_>, mark: usize) {
 #[cold]
 #[inline(never)]
 fn leave_derived(e: &mut Engine<'_>, mark: usize) {
-    if e.vm.profiler.active { e.vm.profile_boundary(); }
+    if e.vm.call_hooks_active() { e.vm.profile_boundary(); }
     if mark & EXIT_FLAG as usize != 0 {
         e.vm.mutator_rest.flagged_frames -= 1;
         e.vm.debug_hooks_changed();
@@ -68,13 +68,12 @@ pub(super) fn trace_call<const LISP: bool>(e: &mut Engine<'_>, pc: Pc<'_>, targe
             CallKind::None => target,
         }
     };
-    if e.apply_function.is_some() || e.vm.profiler.active || !e.vm.mutator.backtrace.has_room() {
-        let base = e.frame_base() + start;
-        return trace_call_slow::<LISP>(e, function, base, argc);
-    }
     let offset = e.frame_base() + start;
+    if e.apply_function.is_some() || e.vm.call_hooks_active() || !e.vm.mutator.backtrace.has_room() {
+        return trace_call_slow::<LISP>(e, function, offset, argc);
+    }
     let arguments = backtrace::Arguments::Registers { stack: e.vm.mutator.stack.depth(), offset, count: argc };
-    e.vm.mutator.backtrace.enter_within(function, arguments, e.vm.mutator.dynamic.len())
+    e.vm.mutator.backtrace.enter(function, arguments, e.vm.mutator.dynamic.len())
 }
 /// `trace_call`'s other cases: a spread's callee, a hook armed, or no room
 /// in the activations. Arguments sit at `OFFSET..OFFSET+ARGC` in the running file.
@@ -96,7 +95,7 @@ fn trace_call_slow<const LISP: bool>(e: &mut Engine<'_>, function: Value, offset
         backtrace::Arguments::Registers { stack: e.vm.mutator.stack.depth(), offset, count: argc }
     };
     // One test for every call boundary hook; the hooked path is cold.
-    if e.vm.profiler.active {
+    if e.vm.call_hooks_active() {
         return hooked_call::<LISP>(e, function, arguments);
     }
     e.vm.mutator.backtrace.enter(function, arguments, e.vm.mutator.dynamic.len())
@@ -243,7 +242,7 @@ pub(super) fn enter_native<const APPLY: bool>(e: &mut Engine<'_>, pc: Pc<'_>, ta
 pub(super) fn ret_needs_slow(en: &Engine<'_>) -> bool {
     if en.vm.mutator.dynamic.len() != en.dynamic
         || en.controls.len() != en.controls_base
-        || en.vm.profiler.active
+        || en.vm.call_hooks_active()
     {
         return true;
     }
@@ -292,7 +291,7 @@ pub(super) fn ret_slow(mut e: Eng<'_, '_>, pc: Pc<'_>) -> Value {
         return fail(en, "invalid image return through control region");
     }
     // The return's one hook test, in place of `trace_leave`'s.
-    if en.vm.profiler.active
+    if en.vm.call_hooks_active()
         && let Some(frame) = en.top_frame()
         && frame.mark as usize != NO_MARK
     {

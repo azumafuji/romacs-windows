@@ -12,6 +12,7 @@ use crate::TestStats;
 
 impl Vm {
     /// Build a cold machine in symbol-slot order, before loading Lisp.
+    #[must_use]
     pub fn new() -> Self {
         // Capture emacs_wd when the machine starts.
         let _ = environment::startup_directory();
@@ -43,17 +44,17 @@ impl Vm {
             test_stats: TestStats::default(),
             mutator: mutator::Mutator::new(),
             mutator_rest: mutator::MutatorRest::default(),
-            owner_turns: Default::default(),
-            turn_claims: Default::default(),
+            owner_turns: crate::owner_turn::Turns::default(),
+            turn_claims: crate::turn_claims::TurnClaims::default(),
             treesit_queries: treesit::query_memo::Memo::default(),
             file_name_patterns: regexp::FileNamePatterns::default(),
             flat_tables: char_table::FlatTables::default(),
-            string_pool: Default::default(),
+            string_pool: Vec::new(),
             store_pool: store_val::StorePool::default(),
             anchor_ids: crate::text_access::AnchorIds::default(),
             payload_settled: 0,
-            images: Default::default(),
-            lambda_lists: Default::default(),
+            images: crate::graphics::ImageCache::default(),
+            lambda_lists: std::collections::HashMap::new(),
             pane_headers: crate::display::HeaderParts::default(),
             loader: loader::Loader::default(),
             source_cache: source_cache::SourceCache::default(),
@@ -92,7 +93,7 @@ impl Vm {
             reads: command_loop::Reads::default(),
             gc: crate::gc::Accounting::new(),
             world_image: gc_image::WorldImage::default(),
-            allocation: Default::default(),
+            allocation: crate::gc::Allocation::default(),
             names: names::Names::default(),
             symbol_names: vec![],
             native_case_serials: [0; 4],
@@ -103,17 +104,17 @@ impl Vm {
             functions: functions::Functions::default(),
             request_code: request_code::RequestCode::default(),
             reader_trampolines: Vec::new(),
-            closures: Default::default(),
-            cells: Default::default(),
+            closures: crate::table::Table::default(),
+            cells: crate::table::Table::default(),
             cell_pairs: cell_pairs::CellPairs::default(),
             random: random::Random::from_entropy(),
             tracking: None,
-            map_cursors: Default::default(),
+            map_cursors: crate::map_keymap::Cursors::default(),
             local_zone: LocalZone::Process,
             zone_cache: None,
             recent_keys: crate::command::RecentKeys::default(),
-            conses: Default::default(),
-            objects: Default::default(),
+            conses: crate::table::Table::default(),
+            objects: crate::table::Table::default(),
             referrers: None,
             completion_walks: prim::CompletionWalks::default(),
             command_set: command_set::CommandSet::default(),
@@ -144,11 +145,11 @@ impl Vm {
         self.declare_special_raw("enable-multibyte-characters", Value::TRUE);
         self.declare_special_raw(
             "most-positive-fixnum",
-            Value::integer(Value::MAX_FIXNUM).unwrap(),
+            Value::expect_fixnum(Value::MAX_FIXNUM),
         );
         self.declare_special_raw(
             "most-negative-fixnum",
-            Value::integer(Value::MIN_FIXNUM).unwrap(),
+            Value::expect_fixnum(Value::MIN_FIXNUM),
         );
         self.initialize_loader();
         self.initialize_autoload();
@@ -191,9 +192,9 @@ impl Vm {
         ] {
             self.declare_special_raw(name, Value::NIL);
         }
-        self.declare_special_raw("kill-ring-max", Value::integer(120).unwrap());
+        self.declare_special_raw("kill-ring-max", Value::expect_fixnum(120));
         // minibuf.c: DEFVAR_LISP ("history-length", ...) = make_fixnum (100).
-        self.declare_special_raw("history-length", Value::integer(100).unwrap());
+        self.declare_special_raw("history-length", Value::expect_fixnum(100));
     }
 
     fn declare_search_specials(&mut self) {
@@ -215,11 +216,11 @@ impl Vm {
         self.declare_special_raw("print-quoted", Value::TRUE);
         self.declare_special_raw("standard-output", Value::TRUE);
         // xdisp.c: GNU ERT uses the native log limit when collecting results.
-        self.declare_special_raw("message-log-max", Value::integer(1000).unwrap());
+        self.declare_special_raw("message-log-max", Value::expect_fixnum(1000));
     }
 
     fn declare_command_specials(&mut self) {
-        self.declare_special_raw("meta-prefix-char", Value::integer(27).unwrap());
+        self.declare_special_raw("meta-prefix-char", Value::expect_fixnum(27));
         let command_error_default = self.intern("command-error-default-function");
         self.declare_special_raw("command-error-function", command_error_default);
         let ignore = self.intern("ignore");
@@ -233,7 +234,7 @@ impl Vm {
         }
         self.declare_special_raw("buffer-list-update-hook", Value::NIL);
         self.declare_special_raw("macroexp--dynvars", Value::NIL);
-        self.declare_special_raw("menu-bar-lines", Value::integer(0).unwrap());
+        self.declare_special_raw("menu-bar-lines", Value::expect_fixnum(0));
         self.declare_special_name("major-mode");
     }
 
@@ -273,9 +274,10 @@ impl Vm {
     /// syntax table's purpose and a macro cell's head, whatever their names
     /// are later interned as (GNU's DEFSYMs).
     fn capture_symbol_slots(&mut self) {
+        use known::Known as K;
+
         for k in crate::quit::QUIT_NAMES { self.known_slot(k); }
         self.face_keys = crate::prim::FaceKeys::new(self);
-        use known::Known as K;
         for k in [
             K::CurrentBuffer, K::ChangeHold, K::EnableMultibyteCharacters, K::SymbolsWithPosEnabled,
             K::MostPositiveFixnum, K::MostNegativeFixnum, K::CharPropertyAliasAlist,
@@ -318,8 +320,12 @@ impl Vm {
     /// Recompute `Vm::call_flags` from `profiler` and `backtrace` after restoring
     /// a snapshot whose `#[snapshot(at_rest)]` profiler was renewed idle.
     pub(crate) fn sync_call_flags(&mut self) {
-        self.call_flags = (u8::from(self.profiler.active) * CALL_PROFILER)
-            | (u8::from(self.mutator.backtrace.observing()) * CALL_OBSERVING);
+        self.call_flags = self.computed_call_flags();
+    }
+
+    pub(crate) fn computed_call_flags(&self) -> u8 {
+        (u8::from(self.profiler.active()) * CALL_PROFILER)
+            | (u8::from(self.mutator.backtrace.observing()) * CALL_OBSERVING)
     }
 
     /// Execute a live zero-argument function. Invalid or retired IDs return an
