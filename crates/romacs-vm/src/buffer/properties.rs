@@ -452,7 +452,7 @@ impl Vm {
         let string = if self.buffer_state_if(object).is_some() {
             None
         } else {
-            Some(self.str_view(object).ok_or(Fault::Wrong("buffer-or-string-p", object))?)
+            Some(self.str_view(object).ok_or_else(|| Fault::Wrong("buffer-or-string-p", object))?)
         };
         let a = self.text_property_position(start)?;
         let z = self.text_property_position(end)?;
