@@ -26,7 +26,7 @@ pub(super) fn realize(cx: &mut Leaf<'_>, name: Value, saved: Vec<Value>, then: c
 }
 fn operation(cx: &mut Leaf<'_>, code: i64, args: &[Value]) -> Next {
     cx.coding_init()?;
-    let mut saved = vec![Value::integer(code).unwrap()];
+    let mut saved = vec![Value::expect_fixnum(code)];
     saved.extend_from_slice(args);
     let mut name = args[0];
     if (0..=2).contains(&code) && name == Value::NIL {
@@ -83,15 +83,15 @@ fn define_coding_system_internal(cx, name: Value, mnemonic: Value, coding_type: 
         decode_translation, encode_translation, post_read, pre_write, default_char,
         for_unibyte, plist, eol_type];
     args.extend_from_slice(extra);
-    define_next(cx, args, 0)
+    define_next(cx, &args, 0)
 }}
-fn define_next(cx: &mut Leaf<'_>, args: Vec<Value>, next: usize) -> Next {
+fn define_next(cx: &mut Leaf<'_>, args: &[Value], next: usize) -> Next {
     // BOM pairs are the only definition fields that can force lazy codings.
     // Validate the ordinary fields in the leaf in GNU order. For an actual
     // pair, realize only missing members without consulting mutable function cells.
     if args.len() >= 14 && (args[2] == cx.intern("utf-8") || args[2] == cx.intern("utf-16")) && let Some((a, b)) = cx.pair(args[13]) {
         if next == 0 {
-            cx.coding_validate_prefix(&args)?;
+            cx.coding_validate_prefix(args)?;
         }
         for index in next..2 {
             let name = if index == 0 { a } else { b };
@@ -101,17 +101,17 @@ fn define_next(cx: &mut Leaf<'_>, args: Vec<Value>, next: usize) -> Next {
             if name == Value::NIL {
                 return Err(Fault::Wrong("coding-system-p", name));
             }
-            let mut saved = vec![Value::integer(index + 1).unwrap(), name];
-            saved.extend_from_slice(&args);
+            let mut saved = vec![Value::expect_fixnum(index + 1), name];
+            saved.extend_from_slice(args);
             return realize(cx, name, saved, defined_bom);
         }
     }
-    cx.coding_define(&args).map(Step::Done)
+    cx.coding_define(args).map(Step::Done)
 }
 fn defined_bom(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
     let next = saved[0].saved_index();
     cx.coding_check(saved[1])?;
-    define_next(cx, saved[2..].to_vec(), next)
+    define_next(cx, &saved[2..], next)
 }
 
 #[cfg(test)]
@@ -158,6 +158,30 @@ mod tests {
     }
 
     #[test]
+    fn ccl_definition_accepts_registered_names_but_requires_resolved_vectors() {
+        check(
+            "(progn
+               (defun probe-ccl (decoder encoder)
+                 (condition-case e
+                     (progn (define-coding-system-internal 'probe-ccl 84 'ccl nil t nil nil nil
+                                     nil 0 nil nil 'unix decoder encoder nil)
+                            (coding-system-p 'probe-ccl))
+                   (error e)))
+               (list (ccl-program-p 'probe-program)
+                     (probe-ccl 'probe-program [1 3 unavailable])
+                     (register-ccl-program 'probe-program [1 3 unavailable])
+                     (ccl-program-p 'probe-program)
+                     (probe-ccl 'probe-program [1 3 unavailable])
+                     (probe-ccl 'probe-program [0 3 0])
+                     (progn (put 'unavailable 'translation-table-id 7)
+                            (probe-ccl 'probe-program [1 3 unavailable]))
+                     (probe-ccl [0 3 (unavailable . translation-table-id)] 'probe-program)
+                     (ccl-program-p [0 4 0])))",
+            "(nil (wrong-type-argument cclp probe-program) 0 t (wrong-type-argument cclp [1 3 unavailable]) t t t nil)",
+        );
+    }
+
+    #[test]
     fn bom_existing_members_are_not_realized_or_dispatched() {
         check(
             "(progn
@@ -189,7 +213,7 @@ mod tests {
 
 fn convert_string(cx: &mut Leaf<'_>, encode: bool, string: Value, coding: Value, nocopy: Value, buffer: Value) -> Next {
     cx.string_view(string)?;
-    let saved = vec![if encode { Value::TRUE } else { Value::NIL }, string, coding, nocopy, buffer];
+    let saved = vec![Value::from_bool(encode), string, coding, nocopy, buffer];
     if coding != Value::NIL && cx.kind(coding) == Kind::Symbol && cx.coding_spec(coding)? == Value::NIL {
         return realize(cx, coding, saved, converted_string);
     }
@@ -204,10 +228,8 @@ fn converted_string(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
         return Ok(Step::Done(result));
     }
     // code_convert_string into BUFFER: the text at its point; the length.
-    Ok(Step::Call { f: cx.intern("romacs--coding-insert"), args: vec![buffer, result], then: done, saved: vec![] })
+    Ok(Step::Call { f: cx.intern("romacs--coding-insert"), args: vec![buffer, result], then: super::returned, saved: vec![] })
 }
-
-fn done(_: &mut Leaf<'_>, value: Value, _: &[Value]) -> Next { Ok(Step::Done(value)) }
 
 defsubr! { name = "detect-coding-string", gnu = "coding.c:9040", effect = Reads,
 fn detect_coding_string(cx, string: Value; optional highest: Value) { cx.coding_detect_string(string, highest) }}
@@ -225,7 +247,7 @@ fn decode_coding_string(cx, string: Value, coding: Value; optional nocopy: Value
 // Registers of a region conversion between its steps:
 //   [ENCODE, START, END, CODING, DESTINATION]
 fn convert_region(cx: &mut Leaf<'_>, encode: bool, start: Value, end: Value, coding: Value, destination: Value) -> Next {
-    let saved = vec![if encode { Value::TRUE } else { Value::NIL }, start, end, coding, destination];
+    let saved = vec![Value::from_bool(encode), start, end, coding, destination];
     if coding != Value::NIL && cx.kind(coding) == Kind::Symbol && cx.coding_spec(coding)? == Value::NIL {
         return realize(cx, coding, saved, converted_region);
     }
@@ -258,7 +280,7 @@ fn converted_region(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
     let result = cx.quittable(|cx| cx.coding_convert_string(text, coding, Value::TRUE, Value::NIL, encode))?;
     if destination == Value::TRUE { return Ok(Step::Done(result)); }
     if !own {
-        return Ok(Step::Call { f: cx.intern("romacs--coding-insert"), args: vec![destination, result], then: done, saved: vec![] });
+        return Ok(Step::Call { f: cx.intern("romacs--coding-insert"), args: vec![destination, result], then: super::returned, saved: vec![] });
     }
     let length = i64::try_from(cx.string_chars(result).expect("converted text")).expect("string length");
     if from == to && length == 0 { return Ok(Step::Done(Value::integer(0).expect("fixnum"))); }

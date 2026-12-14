@@ -1,12 +1,49 @@
-fn int(n: i64) -> Value { Value::integer(n).unwrap() }
+//! Definition-time charset checks and map lookup. Keep GNU's validation
+//! order and its separate publication of the identity and ordering lists.
+use super::{Fault, Kind, Leaf, Value, charset_character};
+use crate::charset::{CodeSpace, Record, map::Entry, offset_fast_map};
+use crate::{data, prim::Out, repr::low_word};
+
+type R<T> = Result<T, Fault>;
+type Bounds = (i64, i64, [u8; 190]);
+
+fn whole(value: Value) -> R<u64> {
+    value.integer_value().and_then(|n| u64::try_from(n).ok()).ok_or_else(|| Fault::Wrong("wholenump", value))
+}
+
+fn iso_final(value: Value) -> R<Option<u8>> {
+    if value == Value::NIL { return Ok(None); }
+    let n = value.integer_value().ok_or_else(|| Fault::Wrong("fixnump", value))?;
+    u8::try_from(n).ok().filter(|n| (48..=127).contains(n)).map(Some)
+        .ok_or_else(|| Fault::Error(format!("Invalid iso-final-char: {n}")))
+}
+
+fn mule_id(value: Value) -> R<Option<u8>> {
+    if value == Value::NIL { return Ok(None); }
+    let n = whole(value)?;
+    u8::try_from(n).ok().filter(|&n| n == 0 || n > 128).map(Some)
+        .ok_or_else(|| Fault::Error(format!("Invalid emacs-mule-id: {n}")))
+}
+
+fn offset_bounds(codes: CodeSpace, offset: u32) -> R<Bounds> {
+    let high = codes.code_index(codes.max);
+    if i64::from(0x3f_ff_ff - offset) < i64::from(high) {
+        let max = codes.max;
+        return Err(Fault::Error(format!("Unsupported max char: {high} + {max}d > MAX_CHAR (4194303)")));
+    }
+    let max_char = i64::from(high) + i64::from(offset);
+    let min_char = i64::from(codes.code_index(codes.min)) + i64::from(offset);
+    Ok((min_char, max_char, offset_fast_map(min_char, max_char)))
+}
+
 impl Leaf<'_> {
-    fn charset_pair(&self, value: Value) -> std::result::Result<(Value, Value), Fault> {
+    fn charset_pair(&self, value: Value) -> R<(Value, Value)> {
         if value == Value::NIL { return Ok((Value::NIL, Value::NIL)); }
         self.pair(value).ok_or_else(|| Fault::Wrong("listp", value))
     }
     /// The directory a relative charset map name expands against:
     /// `default-directory`, else the working directory.
-    fn charset_map_base(&mut self) -> std::result::Result<std::path::PathBuf, Fault> {
+    fn charset_map_base(&mut self) -> R<std::path::PathBuf> {
         use std::os::unix::ffi::OsStringExt;
         let default_symbol = self.intern("default-directory");
         let default = self.variable_value(default_symbol)?.unwrap_or(Value::NIL);
@@ -15,7 +52,6 @@ impl Leaf<'_> {
         }
         crate::host::current_dir().map_err(|e| Fault::Error(e.to_string()))
     }
-    #[inline(always)]
     fn charset_map_path(&mut self) -> Value {
         let slot = self.vm.slot("charset-map-path");
         self.vm.declare_special_name("charset-map-path");
@@ -27,249 +63,245 @@ impl Leaf<'_> {
         }
         self.vm.var(slot)
     }
-    fn charset_map_entries(&mut self, map: Value, min: u32, max: u32) -> std::result::Result<Vec<crate::charset::map::Entry>, Fault> {
-        if matches!(self.kind(map), Kind::String | Kind::Bytes) {
-            use std::os::unix::ffi::OsStringExt;
-            let filename = std::ffi::OsString::from_vec(self.string_view(map)?.bytes().to_vec());
-            let mut tail = self.charset_map_path();
-            let mut directories = Vec::new();
-            while let Some((head, rest)) = self.pair(tail) {
-                if head == Value::NIL { directories.push(std::path::PathBuf::new()); }
-                else { directories.push(std::path::PathBuf::from(std::ffi::OsString::from_vec(self.string_view(head)?.bytes().to_vec()))); }
-                tail = rest;
-            }
-            if std::path::Path::new(&filename).is_absolute() { directories = vec![std::path::PathBuf::new()]; }
-            for directory in directories {
-                for suffix in [".map", ".txt"] {
-                    let mut suffixed = filename.clone();
-                    suffixed.push(suffix);
-                    let path = directory.join(suffixed);
-                    // openp: only a relative candidate reads the directory.
-                    let path = if path.is_absolute() { path } else { self.charset_map_base()?.join(path) };
-                    match crate::host::read_file(path) {
-                        Ok(bytes) => return Ok(crate::charset::map::read_entries(&bytes, min, max)),
-                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
-                        Err(error) => return Err(Fault::Error(format!("Loading charset map: {error}"))),
-                    }
+    fn charset_map_file(&mut self, map: Value, min: u32, max: u32) -> R<Vec<Entry>> {
+        use std::os::unix::ffi::OsStringExt;
+        let filename = std::ffi::OsString::from_vec(self.string_view(map)?.bytes().to_vec());
+        let mut tail = self.charset_map_path();
+        let mut directories = Vec::new();
+        while let Some((head, rest)) = self.pair(tail) {
+            if head == Value::NIL { directories.push(std::path::PathBuf::new()); }
+            else { directories.push(std::path::PathBuf::from(std::ffi::OsString::from_vec(self.string_view(head)?.bytes().to_vec()))); }
+            tail = rest;
+        }
+        if std::path::Path::new(&filename).is_absolute() { directories = vec![std::path::PathBuf::new()]; }
+        for directory in directories {
+            for suffix in [".map", ".txt"] {
+                let mut suffixed = filename.clone();
+                suffixed.push(suffix);
+                let path = directory.join(suffixed);
+                // openp: only a relative candidate reads the directory.
+                let path = if path.is_absolute() { path } else { self.charset_map_base()?.join(path) };
+                match crate::host::read_file(path) {
+                    Ok(bytes) => return Ok(crate::charset::map::read_entries(&bytes, min, max)),
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
+                    Err(error) => return Err(Fault::Error(format!("Loading charset map: {error}"))),
                 }
             }
-            let condition = self.intern("file-missing");
-            let operation = self.string("Loading charset map");
-            let message = self.string("No such file or directory");
-            let data = self.cons(map, Value::NIL);
-            let data = self.cons(message, data);
-            let data = self.cons(operation, data);
-            return Err(Fault::Signal(condition, data));
         }
-        let len = match self.vm.object_if(map) {
-            Some(data::Object::Vector(values)) => values.len(),
-            _ => return Err(Fault::Wrong("vectorp", map)),
+        let condition = self.intern("file-missing");
+        let operation = self.string("Loading charset map");
+        let message = self.string("No such file or directory");
+        let data = self.cons(map, Value::NIL);
+        let data = self.cons(message, data);
+        let data = self.cons(operation, data);
+        Err(Fault::Signal(condition, data))
+    }
+
+    pub(super) fn charset_map_entries(&mut self, map: Value, min: u32, max: u32) -> R<Vec<Entry>> {
+        if matches!(self.kind(map), Kind::String | Kind::Bytes) {
+            return self.charset_map_file(map, min, max);
+        }
+        let Some(data::Object::Vector(values)) = self.vm.object_if(map) else {
+            return Err(Fault::Wrong("vectorp", map));
         };
-        let mut entries = Vec::new();
+        let (pairs, remainder) = values.as_chunks::<2>();
         // The pinned GNU logger rejects its %V format before publication.
-        if len % 2 != 0 { return Err(Fault::Error("Invalid format operation %V".into())); }
-        for i in (0..len).step_by(2) {
-            let code = self.charset_aref(map, i)?;
+        if !remainder.is_empty() { return Err(Fault::Error("Invalid format operation %V".into())); }
+        let mut entries = Vec::new();
+        for &[code, value] in pairs {
             let (from, to) = self.pair(code).unwrap_or((code, code));
-            let from = from.integer_value().filter(|n| *n >= 0).ok_or_else(|| Fault::Wrong("wholenump", from))? as u32;
-            let to = to.integer_value().filter(|n| *n >= 0).ok_or_else(|| Fault::Wrong("wholenump", to))? as u32;
-            let character = self.charset_aref(map, i+1)?;
-            let c = character.integer_value().filter(|n| *n >= 0).ok_or_else(|| Fault::Wrong("wholenump", character))?;
-            if from >= min && to <= max && from <= to && c <= 0x3f_ff_ff {
-                entries.push(crate::charset::map::Entry { from, to, character: c as u32 });
+            // GNU narrows code points to unsigned int before checking the
+            // range, but validates the full character first.
+            let from = low_word(whole(from)?);
+            let to = low_word(whole(to)?);
+            let character = whole(value)?;
+            if from >= min && to <= max && from <= to
+                && let Ok(character @ 0..=0x3f_ff_ff) = u32::try_from(character)
+            {
+                entries.push(Entry { from, to, character });
             }
         }
         Ok(entries)
     }
-    fn charset_range(&self, v: Value, lo: i64, hi: i64) -> std::result::Result<i64, Fault> {
-        if self.kind(v) != Kind::Integer && self.kind(v) != Kind::Bignum { return Err(Fault::Wrong("integerp", v)); }
-        let n = v.integer_value().filter(|n| *n >= lo && *n <= hi)
-            .ok_or_else(|| Fault::Range3(v, int(lo), int(hi)))?;
-        Ok(n)
+
+    fn charset_range<T: TryFrom<i64>>(&self, v: Value, lo: i64, hi: i64) -> R<T> {
+        if !matches!(self.kind(v), Kind::Integer | Kind::Bignum) { return Err(Fault::Wrong("integerp", v)); }
+        v.integer_value().filter(|n| (lo..=hi).contains(n)).and_then(|n| T::try_from(n).ok())
+            .ok_or_else(|| Fault::Range3(v, Value::expect_fixnum(lo), Value::expect_fixnum(hi)))
     }
-    fn charset_unsigned(&self, v: Value) -> std::result::Result<u32, Fault> {
+
+    /// The three-part form is HI * 2^40 + MID * 2^16 + LO. For a u32
+    /// result HI must vanish. An invalid LO leaves the two-part HI.MID.
+    fn charset_cons_code(&self, hi: Value, tail: Value) -> Option<u32> {
+        let high = u16::try_from(hi.integer_value()?).ok()?;
+        let (middle, low) = self.pair(tail).unwrap_or((tail, Value::NIL));
+        let middle = u16::try_from(middle.integer_value()?).ok()?;
+        let (upper, lower) = match low.integer_value().and_then(|n| u16::try_from(n).ok()) {
+            Some(lo) if high == 0 => (middle, lo),
+            Some(_) => return None,
+            None => (high, middle),
+        };
+        Some((u32::from(upper) << 16) | u32::from(lower))
+    }
+
+    pub(super) fn charset_unsigned(&self, v: Value) -> R<u32> {
         let value = if let Some((hi, tail)) = self.pair(v) {
-            let hi = hi.integer_value().and_then(|n| u64::try_from(n).ok());
-            if let Some((mid, lo)) = self.pair(tail) {
-                match (mid.integer_value(), lo.integer_value()) {
-                    (Some(mid), Some(lo)) if (0..1<<24).contains(&mid) && (0..65536).contains(&lo) => hi.filter(|h| *h <= u64::MAX >> 40).map(|h| h << 40).map(|h| h | mid.cast_unsigned()<<16 | lo.cast_unsigned()).or_else(|| hi.filter(|_| mid < 65536).and_then(|h| h.checked_mul(65536).map(|h| h | mid.cast_unsigned()))),
-                    _ => hi.and_then(|h| mid.integer_value().filter(|n| (0..65536).contains(n)).and_then(|l| h.checked_mul(65536).map(|h| h | l.cast_unsigned()))),
-                }
-            } else { hi.and_then(|h| tail.integer_value().filter(|n| (0..65536).contains(n)).and_then(|l| h.checked_mul(65536).map(|h| h | l.cast_unsigned()))) }
-        } else if let Some(n) = v.integer_value() { u64::try_from(n).ok() }
-        else if let Some(data::Object::Float(n)) = self.vm.object_if(v) {
-            if *n >= 0.0 && *n <= f64::from(u32::MAX) && n.fract() == 0.0 { Some(*n as u64) } else { None }
+            self.charset_cons_code(hi, tail)
+        } else if let Some(n) = v.integer_value() {
+            u32::try_from(n).ok()
+        } else if let Some(data::Object::Float(n)) = self.vm.object_if(v)
+            && (0.0..=f64::from(u32::MAX)).contains(n) && n.fract() == 0.0
+        {
+            #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "only integral floats in the full u32 range reach this conversion")]
+            let code = *n as u32;
+            Some(code)
         } else { None };
-        value.and_then(|n| u32::try_from(n).ok()).ok_or_else(|| Fault::Error("Not an in-range integer, integral float, or cons of integers".into()))
+        value.ok_or_else(|| Fault::Error("Not an in-range integer, integral float, or cons of integers".into()))
     }
-    fn charset_aref(&mut self, v: Value, i: usize) -> super::super::Out {
+
+    fn charset_aref(&mut self, v: Value, i: usize) -> Out {
+        let range = || Fault::Range(v, Value::expect_fixnum(i));
         match self.kind(v) {
             Kind::Vector | Kind::Record => match self.vm.object_if(v) {
-                Some(data::Object::Vector(values) | data::Object::Record(values)) => values.get(i).copied().ok_or_else(|| Fault::Range(v, int(i as i64))),
+                Some(data::Object::Vector(values) | data::Object::Record(values)) => values.get(i).copied().ok_or_else(range),
                 _ => unreachable!(),
             },
             Kind::CharTable => self.char_table_element(v, i),
-            Kind::String | Kind::Bytes => self.string_char(v, i)?.map(|c| int(i64::from(c))).ok_or_else(|| Fault::Range(v, int(i as i64))),
+            Kind::String | Kind::Bytes => self.string_char(v, i)?.map(Value::expect_fixnum).ok_or_else(range),
             _ => Err(Fault::Wrong("arrayp", v)),
         }
     }
-    pub fn charset_define(&mut self, a: &[Value]) -> super::super::Out {
-        if self.kind(a[0]) != Kind::Symbol { return Err(Fault::Wrong("symbolp", a[0])); }
-        let mut space = [0u32; 8];
+
+    fn charset_bound(&self, value: Value, codes: CodeSpace) -> R<u32> {
+        let code = self.charset_unsigned(value)?;
+        if !(codes.min..=codes.max).contains(&code) {
+            return Err(Fault::Range3(Value::expect_fixnum(codes.min), Value::expect_fixnum(codes.max), value));
+        }
+        Ok(code)
+    }
+
+    fn charset_code_space(&mut self, a: &[Value]) -> R<CodeSpace> {
+        let mut bytes = [0; 8];
         let mut dimension = 0;
-        for i in 0..4 {
-            let lo = self.charset_aref(a[2], 2*i)?;
-            let hi = self.charset_aref(a[2], 2*i+1)?;
-            space[2*i] = self.charset_range(lo, 0, 255)? as u32;
-            space[2*i+1] = self.charset_range(hi, i64::from(space[2*i]), 255)? as u32;
-            if space[2*i+1] > 0 { dimension = i as i64+1; }
+        for i in 0u8..4 {
+            let at = usize::from(i) * 2;
+            let lo = self.charset_aref(a[2], at)?;
+            let hi = self.charset_aref(a[2], at + 1)?;
+            bytes[at] = self.charset_range(lo, 0, 255)?;
+            bytes[at + 1] = self.charset_range(hi, i64::from(bytes[at]), 255)?;
+            if bytes[at + 1] > 0 { dimension = i + 1; }
         }
         if a[1] != Value::NIL { dimension = self.charset_range(a[1], 1, 4)?; }
-        let linear = dimension == 1 || (space[1]-space[0] == 255 && (dimension == 2 || (space[3]-space[2] == 255 && (dimension == 3 || space[5]-space[4] == 255))));
-        let pack = |odd: usize| -> u32 { (0..4).fold(0, |v,i| v | space[2*i+odd] << (8*i)) };
-        let mut min = pack(0);
-        let mut max = pack(1);
-        let index = |code: u32, min: u32, index_offset: i32| -> i32 {
-            if linear { return code.wrapping_sub(min).cast_signed(); }
-            let mut idx = 0u32;
-            let mut stride = 1u32;
-            for i in 0..4 {
-                let byte = (code >> (8*i)) & 255;
-                if byte < space[2*i] || byte > space[2*i+1] { return -1; }
-                idx = idx.wrapping_add((byte-space[2*i]).wrapping_mul(stride));
-                stride = stride.wrapping_mul(space[2*i+1]-space[2*i]+1);
-            }
-            idx.wrapping_sub(index_offset.cast_unsigned()).cast_signed()
-        };
-        let mut index_offset = 0;
+        let mut codes = CodeSpace::new(bytes, dimension);
         if a[3] != Value::NIL {
-            let code = self.charset_unsigned(a[3])?;
-            if code < min || code > max { return Err(Fault::Range3(int(i64::from(min)), int(i64::from(max)), a[3])); }
-            index_offset = index(code, min, 0);
-            min = code;
+            codes.trim_start(self.charset_bound(a[3], codes)?);
         }
         if a[4] != Value::NIL {
-            let code = self.charset_unsigned(a[4])?;
-            if code < min || code > max { return Err(Fault::Range3(int(i64::from(min)), int(i64::from(max)), a[4])); }
-            max = code;
+            codes.max = self.charset_bound(a[4], codes)?;
         }
-        let invalid = if a[10] != Value::NIL { self.charset_unsigned(a[10])? } else if min > 0 { 0 } else { max.checked_add(1).ok_or_else(|| Fault::Error("Attribute :invalid-code must be specified".into()))? };
-        let iso_final = if a[5] == Value::NIL { -1 } else {
-            let n = a[5].integer_value().ok_or_else(|| Fault::Wrong("fixnump", a[5]))?;
-            if !(48..=127).contains(&n) { return Err(Fault::Error(format!("Invalid iso-final-char: {n}"))); } n
-        };
-        let iso_revision = if a[6] == Value::NIL { -1 } else { self.charset_range(a[6], -1, 63)? };
-        let mule_id = if a[7] == Value::NIL { -1 } else {
-            let n = a[7].integer_value().filter(|n| *n >= 0).ok_or_else(|| Fault::Wrong("wholenump", a[7]))?;
-            if (n > 0 && n <= 128) || n >= 256 { return Err(Fault::Error(format!("Invalid emacs-mule-id: {n}"))); } n
-        };
-        let offset = if a[11] != Value::NIL { Some(a[11].integer_value().filter(|n| (0..=0x3f_ff_ff).contains(n)).ok_or_else(|| Fault::Wrong("characterp", a[11]))?) } else { None };
-        let mut subset = Value::NIL;
-        let parent_metadata = if offset.is_none() && a[12] == Value::NIL && a[13] != Value::NIL {
-            let parent = self.charset_pair(a[13])?.0;
-            let parent_index = self.charset_record(parent)?;
-            let parent_id = self.vm.charsets.records[parent_index].attrs[0];
-            let mut tail = self.charset_pair(a[13])?.1;
-            let parent_min = self.charset_pair(tail)?.0;
-            if parent_min.integer_value().is_none_or(|n| n < 0) { return Err(Fault::Wrong("wholenump", parent_min)); }
-            tail = self.charset_pair(tail)?.1;
-            let parent_max = self.charset_pair(tail)?.0;
-            if parent_max.integer_value().is_none_or(|n| n < 0) { return Err(Fault::Wrong("wholenump", parent_max)); }
-            tail = self.charset_pair(tail)?.1;
-            let parent_offset = self.charset_pair(tail)?.0;
-            if parent_offset.integer_value().is_none() { return Err(Fault::Wrong("fixnump", parent_offset)); }
-            subset = self.vector(&[parent_id, parent_min, parent_max, parent_offset]);
-            let parent = self.vm.charsets.native_record(parent).expect("validated parent");
-            Some((parent.min_char, parent.max_char, parent.fast_map))
-        } else { None };
-        let mut superset = Value::NIL;
-        let parent_metadata = if offset.is_none() && a[12] == Value::NIL && parent_metadata.is_none() && a[14] != Value::NIL {
-            // GNU copies the whole sequence before validating any parent.
-            if self.pair(a[14]).is_none() {
-                if matches!(self.kind(a[14]), Kind::String | Kind::Bytes | Kind::Vector | Kind::Record | Kind::CharTable | Kind::SyntaxTable) {
-                    let copy = self.vm.object(a[14]).map_err(|_| Fault::Wrong("sequencep", a[14]))?.clone();
-                    let copy = self.vm.allocate_object(copy);
-                    return Err(Fault::Wrong("listp", copy));
-                }
-                return Err(Fault::Wrong("sequencep", a[14]));
+        Ok(codes)
+    }
+
+    fn charset_subset(&mut self, subset: Value) -> R<(Value, Bounds)> {
+        let (name, tail) = self.charset_pair(subset)?;
+        let index = self.charset_record(name)?;
+        let id = self.vm.charsets.records[index].attrs[0];
+        let (min, tail) = self.charset_pair(tail)?;
+        whole(min)?;
+        let (max, tail) = self.charset_pair(tail)?;
+        whole(max)?;
+        let (offset, _) = self.charset_pair(tail)?;
+        if offset.integer_value().is_none() { return Err(Fault::Wrong("fixnump", offset)); }
+        let subset = self.vector(&[id, min, max, offset]);
+        let parent = self.vm.charsets.native_record(name).expect("validated parent");
+        Ok((subset, (parent.min_char, parent.max_char, parent.fast_map)))
+    }
+
+    fn charset_superset(&mut self, superset: Value) -> R<(Value, Bounds)> {
+        // GNU copies the whole sequence before validating any parent.
+        if self.pair(superset).is_none() {
+            if matches!(self.kind(superset), Kind::String | Kind::Bytes | Kind::Vector | Kind::Record | Kind::CharTable | Kind::SyntaxTable) {
+                let copy = self.vm.object(superset).map_err(|_| Fault::Wrong("sequencep", superset))?.clone();
+                let copy = self.vm.allocate_object(copy);
+                return Err(Fault::Wrong("listp", copy));
             }
-            let mut tail = a[14];
-            let mut seen = HashSet::default();
-            while tail != Value::NIL {
-                if !seen.insert(tail.0) { return Err(Fault::Circular(a[14])); }
-                tail = self.charset_pair(tail)?.1;
-            }
-            let mut tail = a[14];
-            let mut parents = Vec::new();
-            let mut min_char = 0x3f_ff_ff;
-            let mut max_char = 0;
-            let mut fast_map = [0u8; 190];
-            while tail != Value::NIL {
-                let (entry, rest) = self.charset_pair(tail)?;
-                let (name, offset) = self.pair(entry).unwrap_or((entry, int(0)));
-                let index = self.charset_record(name)?;
-                let offset = self.charset_range(offset, i64::from(i32::MIN), i64::from(i32::MAX))?;
-                let parent_id = self.vm.charsets.records[index].attrs[0];
-                let parent = self.vm.charsets.native_record(name).expect("validated parent");
-                min_char = min_char.min(parent.min_char);
-                max_char = max_char.max(parent.max_char);
-                for (out, input) in fast_map.iter_mut().zip(parent.fast_map) { *out |= input; }
-                parents.push(self.cons(parent_id, int(offset)));
-                tail = rest;
-            }
-            for parent in parents.into_iter().rev() { superset = self.cons(parent, superset); }
-            Some((min_char, max_char, fast_map))
-        } else { parent_metadata };
-        if offset.is_none() && a[12] == Value::NIL && parent_metadata.is_none() {
-            return Err(Fault::Error("None of :code-offset, :map, :parents are specified".into()));
+            return Err(Fault::Wrong("sequencep", superset));
         }
-        let high = index(max, min, index_offset);
+        let mut parents = self.coding_items(superset)?;
+        let mut min_char = 0x3f_ff_ff;
+        let mut max_char = 0;
+        let mut fast_map = [0u8; 190];
+        for entry in &mut parents {
+            let (name, offset) = self.pair(*entry).unwrap_or((*entry, Value::expect_fixnum(0)));
+            let index = self.charset_record(name)?;
+            let offset: i32 = self.charset_range(offset, i64::from(i32::MIN), i64::from(i32::MAX))?;
+            let parent_id = self.vm.charsets.records[index].attrs[0];
+            let parent = self.vm.charsets.native_record(name).expect("validated parent");
+            min_char = min_char.min(parent.min_char);
+            max_char = max_char.max(parent.max_char);
+            for (out, input) in fast_map.iter_mut().zip(parent.fast_map) { *out |= input; }
+            *entry = self.cons(parent_id, Value::expect_fixnum(offset));
+        }
+        Ok((self.list(&parents), (min_char, max_char, fast_map)))
+    }
+
+    fn charset_definition(&mut self, a: &[Value]) -> R<Record> {
+        if self.kind(a[0]) != Kind::Symbol { return Err(Fault::Wrong("symbolp", a[0])); }
+        let codes = self.charset_code_space(a)?;
+        let invalid = if a[10] == Value::NIL {
+            if codes.min > 0 { 0 } else {
+                codes.max.checked_add(1).ok_or_else(|| Fault::Error("Attribute :invalid-code must be specified".into()))?
+            }
+        } else { self.charset_unsigned(a[10])? };
+        let iso_final = iso_final(a[5])?;
+        let revision: i64 = if a[6] == Value::NIL { -1 } else { self.charset_range(a[6], -1, 63)? };
+        let mule_id = mule_id(a[7])?;
+        let mut attrs = [Value::NIL; 10];
+        attrs[1] = a[0];
+        attrs[2] = a[16];
+        attrs[8] = a[15];
+        let offset = if a[11] == Value::NIL { None } else {
+            Some(charset_character(a[11]).ok_or_else(|| Fault::Wrong("characterp", a[11]))?)
+        };
         let (min_char, max_char, fast_map) = if let Some(offset) = offset {
-            if 0x3f_ff_ff-offset < i64::from(high) { return Err(Fault::Error(format!("Unsupported max char: {high} + {max}d > MAX_CHAR (4194303)"))); }
-            let max_char = i64::from(high) + offset;
-            let min_char = i64::from(index(min, min, index_offset)) + offset;
-            (min_char, max_char, crate::charset::offset_fast_map(min_char, max_char))
-        } else { parent_metadata.unwrap_or((0, 0, [0; 190])) };
+            offset_bounds(codes, offset)?
+        } else if a[12] != Value::NIL {
+            attrs[3] = a[12];
+            (0, 0, [0; 190])
+        } else if a[13] != Value::NIL {
+            let (subset, bounds) = self.charset_subset(a[13])?;
+            attrs[6] = subset;
+            bounds
+        } else if a[14] != Value::NIL {
+            let (superset, bounds) = self.charset_superset(a[14])?;
+            attrs[7] = superset;
+            bounds
+        } else {
+            return Err(Fault::Error("None of :code-offset, :map, :parents are specified".into()));
+        };
         if a[15] != Value::NIL && !matches!(self.kind(a[15]), Kind::String | Kind::Bytes | Kind::Vector) { return Err(Fault::Wrong("vectorp", a[15])); }
         if a[16] != Value::NIL && self.pair(a[16]).is_none() { return Err(Fault::Wrong("listp", a[16])); }
+        Ok(Record {
+            attrs, codes, offset, iso_final, iso_revision: u8::try_from(revision).ok(), mule_id, invalid,
+            ascii_compatible: a[8] != Value::NIL || (offset == Some(0) && max_char >= 128),
+            supplementary: a[9] != Value::NIL, min_char, max_char, fast_map, unified: false, tables: None,
+        })
+    }
+
+    pub fn charset_define(&mut self, args: &[Value]) -> Out {
+        let record = self.charset_definition(args)?;
+        let map = record.attrs[3];
+        let codes = record.codes;
         self.vm.ensure_charsets();
-        let old = self.vm.charsets.lookup(a[0]);
-        let id = old.map(|i| self.vm.charsets.records[i].attrs[0].integer_value().unwrap() as usize).unwrap_or(self.vm.charsets.ids.len());
-        let mut attrs = [Value::NIL; 10]; attrs[0]=int(id as i64); attrs[1]=a[0]; attrs[2]=a[16]; attrs[8]=a[15];
-        if offset.is_none() { attrs[3] = a[12]; attrs[6] = subset; attrs[7] = superset; }
-        let record = crate::charset::Record { attrs, space, dimension, min, max, offset: offset.map(|n| n as u32), iso_final, iso_revision, mule_id, ascii_compatible: a[8] != Value::NIL || (offset == Some(0) && max_char >= 128), supplementary: a[9] != Value::NIL, invalid, min_char, max_char, fast_map, linear, index_offset, unified: false, tables: None };
-        // Attribute identity follows bindings, while native metadata follows ID.
-        // Reuse an unshared replaced slot, or an unreachable retired slot, so
-        // repeated redefinition does not retain obsolete Lisp plists forever.
-        let reusable = old.filter(|old| self.vm.charsets.bindings.iter().filter(|(_,i)| i == old).count() == 1)
-            .or_else(|| (0..self.vm.charsets.records.len()).find(|i| !self.vm.charsets.ids.contains(i) && !self.vm.charsets.bindings.iter().any(|(_,j)| j == i)));
-        let i = reusable.unwrap_or(self.vm.charsets.records.len());
-        if reusable.is_some() { self.vm.charsets.records[i] = record; }
-        else { self.vm.charsets.records.push(record); }
-        if let Some(binding) = self.vm.charsets.bindings.iter_mut().find(|(name,_)| *name == a[0]) { binding.1=i; } else { self.vm.charsets.bindings.push((a[0],i)); }
-        if old.is_none() { self.vm.charsets.ids.push(i); } else { self.vm.charsets.ids[id]=i; }
-        // GNU publishes name/ID before opening MAP, but publishes ordering,
-        // ISO and Mule lists only after the initial read succeeds.
-        if offset.is_none() && a[12] != Value::NIL {
-            let entries = self.charset_map_entries(a[12], min, max)?;
-            self.vm.charsets.records[i].initialize_map(&entries);
+        // GNU publishes name/ID before opening MAP. The ordering, ISO and
+        // Mule lists are only published after a successful initial read.
+        let (id, new) = self.vm.charsets.install(record);
+        if map != Value::NIL {
+            let entries = self.charset_map_entries(map, codes.min, codes.max)?;
+            let index = self.vm.charsets.ids[id];
+            self.vm.charsets.records[index].initialize_map(&entries);
         }
-        if iso_final >= 0 {
-            let key=(dimension, space[1]-space[0]+1 == 96, iso_final);
-            self.vm.charsets.publish_iso(key, id);
-            if old.is_none() { self.vm.charsets.iso_list.push(id); }
-        }
-        if mule_id >= 0 {
-            let bytes=dimension+if mule_id<160 {1} else {2};
-            if let Some(entry)=self.vm.charsets.mule.iter_mut().find(|(k,_,_)| *k==mule_id) { *entry=(mule_id,id,bytes); } else { self.vm.charsets.mule.push((mule_id,id,bytes)); }
-            if old.is_none() { self.vm.charsets.mule_list.push(id); }
-        }
-        if old.is_none() {
-            let slot=self.vm.slot("charset-list");
-            self.vm.prepend_charset_name(slot, a[0]);
-            let position=if a[9] != Value::NIL {self.vm.charsets.ordered.len()} else {self.vm.charsets.ordered.iter().position(|id| self.vm.charsets.records[self.vm.charsets.ids[*id]].supplementary).unwrap_or(self.vm.charsets.ordered.len())};
-            self.vm.charsets.ordered.insert(position,id); self.vm.charsets.ordered_tick+=1;
-        }
+        self.vm.publish_charset(id, new);
         Ok(Value::NIL)
     }
 }

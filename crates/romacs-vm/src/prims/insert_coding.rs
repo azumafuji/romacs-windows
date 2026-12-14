@@ -16,7 +16,7 @@
 //! around the empty-buffer decision, `save-current-buffer` around the work
 //! buffer, and `let` of the two inhibit variables around `format-decode`.
 use super::{Fault, Leaf, Next, Out, Step, Value, checked_fixnum};
-use super::file_error::file_errno;
+use super::insert_coding_visit::visited;
 use super::write_coding::{need, raw_text_coding_system};
 use crate::forwarded::VisitedModtime;
 
@@ -28,16 +28,16 @@ use crate::forwarded::VisitedModtime;
 // cons; FLAGS the bits and stage below; PREPARED nil until a modifying read
 // prepares its change, then where the read resumes (RESUME_*); BEHIND,
 // IN_FRONT and OVERLAYS the hooks the change found for its after-change.
-const ORIG: usize = 0;
-const VISIT: usize = 1;
+pub(super) const ORIG: usize = 0;
+pub(super) const VISIT: usize = 1;
 const BEG: usize = 2;
 const END: usize = 3;
 const REPLACE: usize = 4;
 const BYTES: usize = 5;
-const CODING: usize = 6;
-const INSERTED: usize = 7;
-const MODTIME: usize = 8;
-const ERRNO: usize = 9;
+pub(super) const CODING: usize = 6;
+pub(super) const INSERTED: usize = 7;
+pub(super) const MODTIME: usize = 8;
+pub(super) const ERRNO: usize = 9;
 const DATA: usize = 10;
 const FLAGS: usize = 11;
 /// Where the 3 KiB tail `set-auto-coding-function` sees starts in BYTES.
@@ -53,8 +53,8 @@ const POINT: usize = 17;
 /// differing text at FROM.
 const MIDDLE: usize = 18;
 /// The file name handler that inserted (nil: the native read), and its value.
-const HANDLER: usize = 19;
-const VAL: usize = 20;
+pub(super) const HANDLER: usize = 19;
+pub(super) const VAL: usize = 20;
 const REGISTERS: usize = 21;
 
 /// A read of an empty buffer prepares before its coding decision.
@@ -65,7 +65,7 @@ const RESUME_DECIDED: i64 = 2;
 const RESUME_REPLACE: i64 = 3;
 
 /// `empty_undo_list_p` (fileio.c:4126).
-const EMPTY_UNDO: i64 = 1;
+pub(super) const EMPTY_UNDO: i64 = 1;
 /// BEG < Z when the call began: the decision precedes the read.
 const HAD_TEXT: i64 = 2;
 /// The insertion is visible to change hooks: !VISIT and a non-empty range.
@@ -87,12 +87,12 @@ enum Stage {
 }
 
 fn flags(r: &[Value]) -> i64 { r[FLAGS].integer_value().expect("flags register") }
-fn has(r: &[Value], bit: i64) -> bool { flags(r) & bit != 0 }
+pub(super) fn has(r: &[Value], bit: i64) -> bool { flags(r) & bit != 0 }
 fn at(r: &mut [Value], stage: Stage) {
     let bits = flags(r) % STAGE;
-    r[FLAGS] = Value::integer(bits + stage as i64 * STAGE).unwrap();
+    r[FLAGS] = Value::expect_fixnum(bits + stage as i64 * STAGE);
 }
-fn count(r: &[Value]) -> i64 { r[INSERTED].integer_value().expect("inserted register") }
+pub(super) fn count(r: &[Value]) -> i64 { r[INSERTED].integer_value().expect("inserted register") }
 
 /// What `insert-file-contents` read before the decision.
 pub(super) struct Read {
@@ -114,10 +114,10 @@ pub(super) struct Read {
 /// (SECONDS NANOS SIZE).
 pub(super) fn modtime_value(cx: &mut Leaf<'_>, modtime: VisitedModtime) -> std::result::Result<Value, Fault> {
     Ok(match modtime {
-        VisitedModtime::Unknown => checked_fixnum(0)?,
-        VisitedModtime::Missing => checked_fixnum(-1)?,
+        VisitedModtime::Unknown => Value::expect_fixnum(0),
+        VisitedModtime::Missing => Value::expect_fixnum(-1),
         VisitedModtime::Known { seconds, nanos, size } => {
-            let size = checked_fixnum(size.map_or(-1, |s| s.cast_signed()))?;
+            let size = checked_fixnum(size.map_or(-1, u64::cast_signed))?;
             let items = [checked_fixnum(seconds)?, checked_fixnum(nanos)?, size];
             cx.list(&items)
         }
@@ -133,7 +133,7 @@ pub(super) fn modtime_of(cx: &Leaf<'_>, value: Value) -> VisitedModtime {
     let (seconds, rest) = cx.pair(value).expect("modtime register");
     let (nanos, rest) = cx.pair(rest).expect("modtime register");
     let (size, _) = cx.pair(rest).expect("modtime register");
-    let size = size.integer_value().filter(|&s| s >= 0).map(|s| s.cast_unsigned());
+    let size = size.integer_value().filter(|&s| s >= 0).map(i64::cast_unsigned);
     VisitedModtime::Known { seconds: seconds.integer_value().unwrap(), nanos: nanos.integer_value().unwrap(), size }
 }
 
@@ -284,7 +284,7 @@ pub(super) fn cached_closure_then(
 /// sees the first 1 KiB and the last 3 KiB of the range (as GNU reads them
 /// into a 16 KiB buffer) as the unibyte text of " *code-converting-work*".
 fn auto_coding_work(cx: &mut Leaf<'_>, r: Vec<Value>) -> Next {
-    let sample = cx.file_chunks_sample(r[BYTES], r[TAIL].integer_value().map(|t| t as usize))?;
+    let sample = cx.file_chunks_sample(r[BYTES], r[TAIL].index_value())?;
     if sample.is_empty() { return alist(cx, r, Value::NIL); }
     let mut r = r;
     r[DATA] = cx.make_string(sample, false);
@@ -358,7 +358,7 @@ fn decide_empty(cx: &mut Leaf<'_>, mut r: Vec<Value>) -> Next {
     }
     // The name the function sees, encoded before the buffer changes.
     r[DATA] = r[ORIG];
-    if r[INSERTED] != checked_fixnum(0)? && cx.variable_or_nil("set-auto-coding-function")? != Value::NIL {
+    if r[INSERTED] != Value::expect_fixnum(0) && cx.variable_or_nil("set-auto-coding-function")? != Value::NIL {
         r[DATA] = encoded_name(cx, r[ORIG])?;
     }
     cached_closure_then(
@@ -497,13 +497,13 @@ fn advance(cx: &mut Leaf<'_>, mut r: Vec<Value>) -> Next {
 /// `CODING_FOR_UNIBYTE`: the coding system's :for-unibyte attribute.
 fn for_unibyte(cx: &mut Leaf<'_>, coding: Value) -> std::result::Result<bool, Fault> {
     let spec = cx.coding_spec(coding)?;
-    let attrs = cx.vector_get(spec, checked_fixnum(0)?)?;
-    Ok(cx.vector_get(attrs, checked_fixnum(12)?)? != Value::NIL)
+    let attrs = cx.vector_get(spec, Value::expect_fixnum(0))?;
+    Ok(cx.vector_get(attrs, Value::expect_fixnum(12))? != Value::NIL)
 }
 
 /// fileio.c:5086-5101: visiting by a for-unibyte coding makes the buffer
 /// unibyte, through `Fset_buffer_multibyte` when nothing was read.
-fn decided(cx: &mut Leaf<'_>, r: Vec<Value>) -> Next {
+fn decided(cx: &mut Leaf<'_>, mut r: Vec<Value>) -> Next {
     if r[REPLACE] != Value::NIL && r[PREPARED] == Value::NIL && { let (_, begv, zv) = cx.point_extent()?; begv < zv } {
         return replace(cx, r);
     }
@@ -515,30 +515,18 @@ fn decided(cx: &mut Leaf<'_>, r: Vec<Value>) -> Next {
         let deactivate = cx.intern("deactivate-mark");
         cx.variable_set(deactivate, Value::TRUE)?;
     }
-    if r[VISIT] != Value::NIL && r[REPLACE] == Value::NIL && for_unibyte(cx, r[CODING])? && !cx.buffer_shape()?.unibyte {
-        if count(&r) == 0 {
-            let f = cx.intern("set-buffer-multibyte");
-            return Ok(Step::Call { f, args: vec![Value::NIL], then: made_unibyte, saved: r });
-        }
-        let mut r = r;
-        let (mut bytes, mut coding, n) = (r[BYTES], r[CODING], count(&r));
-        if let Some(inserted) = super::fileio_stream::try_stream_insert(cx, &mut bytes, &mut coding, n, true)? {
-            (r[BYTES], r[CODING]) = (bytes, coding);
-            return after_inserted(cx, r, inserted);
-        }
-        (r[BYTES], r[CODING]) = (bytes, coding);
-        let decoded = decode(cx, &r)?;
-        cx.fileio_commit_unibyte()?;
-        return insert_decoded(cx, r, decoded);
+    let make_unibyte = r[VISIT] != Value::NIL && r[REPLACE] == Value::NIL
+        && for_unibyte(cx, r[CODING])? && !cx.buffer_shape()?.unibyte;
+    if make_unibyte && count(&r) == 0 {
+        let f = cx.intern("set-buffer-multibyte");
+        return Ok(Step::Call { f, args: vec![Value::NIL], then: made_unibyte, saved: r });
     }
-    let mut r = r;
-    let (mut bytes, mut coding, n) = (r[BYTES], r[CODING], count(&r));
-    if let Some(inserted) = super::fileio_stream::try_stream_insert(cx, &mut bytes, &mut coding, n, false)? {
-        (r[BYTES], r[CODING]) = (bytes, coding);
-        return after_inserted(cx, r, inserted);
-    }
+    let (mut bytes, mut coding) = (r[BYTES], r[CODING]);
+    let streamed = super::fileio_stream::try_stream_insert(cx, &mut bytes, &mut coding, count(&r), make_unibyte)?;
     (r[BYTES], r[CODING]) = (bytes, coding);
+    if let Some(inserted) = streamed { return after_inserted(cx, r, inserted); }
     let decoded = decode(cx, &r)?;
+    if make_unibyte { cx.fileio_commit_unibyte()?; }
     insert_decoded(cx, r, decoded)
 }
 
@@ -563,8 +551,12 @@ fn replace(cx: &mut Leaf<'_>, mut r: Vec<Value>) -> Next {
     // inserted as insert_from_string does, bytes above 127 as raw bytes.
     let new = if multibyte && !cx.string_view(text)?.is_multibyte() { crate::text::octets_to_multibyte(&new) } else { new };
     let (start, end, middle) = common_ends(&old, &new, multibyte);
-    let chars = |bytes: &[u8]| if multibyte { bytes.iter().filter(|&&b| b & 0xc0 != 0x80).count() } else { bytes.len() } as i64;
-    let (from, to) = (begv + chars(&old[..start]), begv + chars(&old[..end]));
+    let chars = |bytes: &[u8]| {
+        let n = if multibyte { bytes.iter().filter(|&&b| b & 0xc0 != 0x80).count() } else { bytes.len() };
+        i64::try_from(n).map_err(|_| Fault::Error("Buffer too large".into()))
+    };
+    let from = begv + chars(&old[..start])?;
+    let to = from + chars(&old[start..end])?;
     let marker = cx.editor_point_marker()?;
     let point = checked_fixnum(cx.point_char()?)?;
     r[POINT] = cx.list(&[marker, point, checked_fixnum(to)?]);
@@ -617,7 +609,7 @@ fn replace_deleted(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
 }
 
 /// `restore_point_unwind` for a REPLACE: point back from its marker.
-fn restore_point(cx: &mut Leaf<'_>, r: &[Value]) -> std::result::Result<(), Fault> {
+pub(super) fn restore_point(cx: &mut Leaf<'_>, r: &[Value]) -> std::result::Result<(), Fault> {
     if let Some((marker, _)) = cx.pair(r[POINT]) {
         if let Some(Some(point)) = cx.marker_position(marker) { cx.goto_char_position(point)?; }
         cx.release_watch(marker)?;
@@ -670,12 +662,12 @@ fn decode_bytes(cx: &mut Leaf<'_>, r: &[Value]) -> std::result::Result<Option<(V
     // detect_coding, then decode_coding_gap's ASCII optimization for a
     // system that detected nothing: check_ascii's EOL picks the subsidiary.
     // The string decoder makes the same choices, but no ASCII EOL pick.
-    let eols = cx.vector_get(spec, checked_fixnum(2)?)?;
+    let eols = cx.vector_get(spec, Value::expect_fixnum(2))?;
     let mut coding = match cx.coding_detected_system(spec, attrs, &octets)? {
         Some(found) => found,
         None => coding,
     };
-    if coding == r[CODING] && cx.vector_get(attrs, checked_fixnum(3)?)? != cx.intern("undecided")
+    if coding == r[CODING] && cx.vector_get(attrs, Value::expect_fixnum(3))? != cx.intern("undecided")
         && cx.kind(eols) == crate::prim::leaf::Kind::Vector
         && let Some(index) = cx.coding_ascii_eol(&octets, attrs)? {
         coding = cx.vector_get(eols, checked_fixnum(index)?)?;
@@ -718,7 +710,7 @@ fn after_inserted(cx: &mut Leaf<'_>, mut r: Vec<Value>, inserted: usize) -> Next
     // it, then puts point back before it.
     let insert_hooks = r[BEHIND] != Value::NIL || r[IN_FRONT] != Value::NIL;
     let replacing = replacing(&r);
-    if replacing && inserted > 0 { let point = cx.point_char()?; cx.goto_char_position(point + inserted as i64)?; }
+    if replacing && inserted > 0 { let point = cx.point_char()?; cx.goto_char_position(point + count(&r))?; }
     if (has(&r, MODIFYING) || replacing) && inserted > 0 && cx.after_change_runs(r[OVERLAYS] != Value::NIL, insert_hooks)? {
         if super::insdel::half_missing(cx)? { return super::insdel::install_half(cx, signal_inserted, r); }
         return signal_inserted(cx, Value::NIL, &r);
@@ -731,7 +723,7 @@ fn replacing(r: &[Value]) -> bool { r[PREPARED].integer_value() == Some(RESUME_R
 fn signal_inserted(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
     let point = cx.point_char()?;
     let start = if replacing(saved) { point - count(saved) } else { point };
-    let mut args = vec![cx.current_buffer()?, checked_fixnum(start)?, checked_fixnum(start + count(saved))?, checked_fixnum(0)?,
+    let mut args = vec![cx.current_buffer()?, checked_fixnum(start)?, checked_fixnum(start + count(saved))?, Value::expect_fixnum(0),
                         saved[BEHIND], saved[IN_FRONT], saved[OVERLAYS]];
     let mut f = cx.intern("romacs--after-change");
     if replacing(saved) && unvisited(cx, saved)? {
@@ -748,18 +740,24 @@ fn signalled(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
     visited(cx, saved.to_vec())
 }
 
+#[expect(clippy::cast_precision_loss, clippy::cast_possible_truncation,
+    reason = "GNU restore_window_points computes in double and truncates after adding the prefix")]
+fn relative_point(from: i64, oldend: i64, oldpos: i64, inserted: usize) -> i64 {
+    let growth = inserted as f64 / (oldend - from) as f64;
+    (from as f64 + growth * (oldpos - from) as f64) as i64
+}
+
 /// `restore_window_points` (fileio.c:4005) for point, after a REPLACE that
 /// inserted text: a point that was inside the replaced text keeps its
 /// relative distance into the new text (bug#19161).
-fn spread_point(cx: &mut Leaf<'_>, r: &mut [Value]) -> std::result::Result<(), Fault> {
+pub(super) fn spread_point(cx: &mut Leaf<'_>, r: &mut [Value]) -> std::result::Result<(), Fault> {
     let (Some((marker, tail)), Some((from, middle))) = (cx.pair(r[POINT]), cx.pair(r[MIDDLE])) else { return Ok(()) };
-    let inserted = cx.string_chars(middle).unwrap_or(0) as i64;
+    let inserted = cx.string_chars(middle).unwrap_or(0);
     let (oldpos, rest) = cx.pair(tail).expect("point register");
     let (oldend, _) = cx.pair(rest).expect("point register");
     let (from, oldpos, oldend) = (from.integer_value().unwrap(), oldpos.integer_value().unwrap(), oldend.integer_value().unwrap());
     if inserted == 0 || oldpos <= from || oldpos > oldend { return Ok(()); }
-    let growth = inserted as f64 / (oldend - from) as f64;
-    let newpos = from + (growth * (oldpos - from) as f64) as i64;
+    let newpos = relative_point(from, oldend, oldpos, inserted);
     cx.release_watch(marker)?;
     let marker = cx.editor_position_marker(newpos)?;
     r[POINT] = cx.cons(marker, tail);
@@ -775,7 +773,7 @@ pub(super) fn handled(cx: &mut Leaf<'_>, val: Value, saved: &[Value]) -> Next {
     let mut r = vec![Value::NIL; REGISTERS];
     r[ORIG] = saved[0];
     r[VISIT..=REPLACE].copy_from_slice(&saved[1..5]);
-    r[FLAGS] = checked_fixnum(if saved[5] != Value::NIL { EMPTY_UNDO } else { 0 })?;
+    r[FLAGS] = checked_fixnum(if saved[5] == Value::NIL { 0 } else { EMPTY_UNDO })?;
     r[HANDLER] = saved[6];
     r[VAL] = val;
     let shape = cx.buffer_shape()?;
@@ -784,376 +782,4 @@ pub(super) fn handled(cx: &mut Leaf<'_>, val: Value, saved: &[Value]) -> Next {
         .filter(|n| (0..=shape.zv - point).contains(n));
     r[INSERTED] = checked_fixnum(count.unwrap_or(0))?;
     visited(cx, r)
-}
-
-fn visited(cx: &mut Leaf<'_>, mut r: Vec<Value>) -> Next {
-    spread_point(cx, &mut r)?;
-    let native = r[HANDLER] == Value::NIL;
-    if r[VISIT] != Value::NIL {
-        if has(&r, EMPTY_UNDO) { cx.bset("buffer-undo-list", Value::NIL)?; }
-        if native {
-            cx.bset("buffer-file-name", r[ORIG])?;
-            let modtime = modtime_of(cx, r[MODTIME]);
-            cx.fileio_set_modtime(modtime)?;
-        }
-        cx.set_buffer_modified(Value::NIL, true)?;
-        if native {
-            // fileio.c:5164-5167: Funlock_file the truename, then the name.
-            let truename = cx.variable_or_nil("buffer-file-truename")?;
-            if truename != Value::NIL {
-                return Ok(Step::Call { f: cx.intern("unlock-file"), args: vec![truename], then: truename_unlocked, saved: r });
-            }
-            return truename_unlocked(cx, Value::NIL, &r);
-        }
-    }
-    unlocked(cx, Value::NIL, &r)
-}
-
-fn truename_unlocked(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
-    Ok(Step::Call { f: cx.intern("unlock-file"), args: vec![saved[ORIG]], then: unlocked, saved: saved.to_vec() })
-}
-
-fn unlocked(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
-    let r = saved.to_vec();
-    if r[HANDLER] == Value::NIL {
-        let lcsu = cx.intern("last-coding-system-used");
-        cx.store_variable(lcsu, r[CODING])?;
-    }
-    let set_coding = cx.intern("after-insert-file-set-coding");
-    if cx.fboundp(set_coding) {
-        let args = vec![r[INSERTED], r[VISIT]];
-        return Ok(Step::Call { f: set_coding, args, then: coding_set, saved: r });
-    }
-    format(cx, r)
-}
-
-/// `RANGED_FIXNUMP` (0, INSVAL, ZV - PT), else (wrong-type-argument
-/// inserted-chars INSVAL).
-fn inserted_chars(cx: &mut Leaf<'_>, insval: Value) -> std::result::Result<Value, Fault> {
-    let shape = cx.buffer_shape()?;
-    let point = cx.point()?;
-    match insval.integer_value() {
-        Some(n) if (0..=shape.zv - point).contains(&n) => Ok(insval),
-        _ => Err(Fault::Wrong("inserted-chars", insval)),
-    }
-}
-
-fn coding_set(cx: &mut Leaf<'_>, insval: Value, saved: &[Value]) -> Next {
-    let mut r = saved.to_vec();
-    if insval != Value::NIL { r[INSERTED] = inserted_chars(cx, insval)?; }
-    format(cx, r)
-}
-
-/// fileio.c:5189: `format-decode' and `after-insert-file-functions' with
-/// point motion and modification hooks off:
-///   (let ((inhibit-point-motion-hooks t) (inhibit-modification-hooks t))
-///     (romacs--insert-file-contents-format 'INSERTED 'VISIT 'EMPTY-UNDO))
-fn format(cx: &mut Leaf<'_>, r: Vec<Value>) -> Next {
-    let format_decode = cx.intern("format-decode");
-    if count(&r) == 0 || !cx.fboundp(format_decode) { return finish(cx, &r); }
-    cached_closure_then(
-        cx,
-        "romacs--insert-file-contents-format-wrap",
-        "(lambda (romacs--inserted romacs--visit romacs--empty-undo)
-           (let ((inhibit-point-motion-hooks t) (inhibit-modification-hooks t))
-             (romacs--insert-file-contents-format romacs--inserted romacs--visit romacs--empty-undo)))",
-        format_closure,
-        r,
-    )
-}
-
-fn format_closure(_cx: &mut Leaf<'_>, closure: Value, saved: &[Value]) -> Next {
-    let r = saved.to_vec();
-    let empty_undo = if has(&r, EMPTY_UNDO) { Value::TRUE } else { Value::NIL };
-    let args = vec![r[INSERTED], r[VISIT], empty_undo];
-    Ok(Step::Call { f: closure, args, then: formatted, saved: r })
-}
-
-fn formatted(cx: &mut Leaf<'_>, inserted: Value, saved: &[Value]) -> Next {
-    let mut r = saved.to_vec();
-    r[INSERTED] = inserted;
-    finish(cx, &r)
-}
-
-/// fileio.c:5308-5333: a visited missing file signals now; else
-/// (ORIG INSERTED).
-fn finish(cx: &mut Leaf<'_>, r: &[Value]) -> Next {
-    restore_point(cx, r)?;
-    if r[VAL] != Value::NIL { return Ok(Step::Done(r[VAL])); }
-    let errno = r[ERRNO].integer_value().unwrap_or(0) as i32;
-    if errno != 0 {
-        let error = std::io::Error::from_raw_os_error(errno);
-        return Err(file_errno(cx, "Opening input file", r[ORIG], &error));
-    }
-    let tail = cx.cons(r[INSERTED], Value::NIL);
-    Ok(Step::Done(cx.cons(r[ORIG], tail)))
-}
-
-// The format-decode extent's registers: the arguments, the undo list it
-// saved, the count before decoding, and FOR_EACH_TAIL's walk over
-// `after-insert-file-functions' (lisp.h FOR_EACH_TAIL_INTERNAL: the tail,
-// the tortoise, MAX, N and Q).
-const F_INSERTED: usize = 0;
-const F_EMPTY_UNDO: usize = 2;
-const F_OLD_UNDO: usize = 3;
-const F_OLD_INSERTED: usize = 4;
-const F_TAIL: usize = 5;
-const F_TORTOISE: usize = 6;
-const F_MAX: usize = 7;
-const F_N: usize = 8;
-const F_Q: usize = 9;
-const F_REGISTERS: usize = 10;
-
-// Internal: the body of fileio.c:5189-5306 inside its bindings.
-defsubr! { name = "romacs--insert-file-contents-format", gnu = "fileio.c:5189", effect = Global,
-fn insert_file_contents_format(cx, inserted: Value, visit: Value, empty_undo: Value) -> Next {
-    let mut f = vec![Value::NIL; F_REGISTERS];
-    f[..3].copy_from_slice(&[inserted, visit, empty_undo]);
-    // Save the old undo list and record no undo for decoding.
-    f[F_OLD_UNDO] = cx.variable_or_nil("buffer-undo-list")?;
-    f[F_OLD_INSERTED] = inserted;
-    cx.bset("buffer-undo-list", Value::TRUE)?;
-    let format_decode = cx.intern("format-decode");
-    Ok(Step::Call { f: format_decode, args: vec![Value::NIL, inserted, visit], then: format_decoded, saved: f })
-}}
-
-fn format_decoded(cx: &mut Leaf<'_>, insval: Value, saved: &[Value]) -> Next {
-    let mut f = saved.to_vec();
-    f[F_INSERTED] = inserted_chars(cx, insval)?;
-    let tail = cx.variable_or_nil("after-insert-file-functions")?;
-    f[F_TAIL] = tail;
-    f[F_TORTOISE] = tail;
-    f[F_MAX] = checked_fixnum(2)?;
-    f[F_N] = checked_fixnum(0)?;
-    f[F_Q] = checked_fixnum(2)?;
-    walk(cx, f)
-}
-
-fn walk(cx: &mut Leaf<'_>, f: Vec<Value>) -> Next {
-    match cx.pair(f[F_TAIL]) {
-        Some((function, _)) => {
-            let args = vec![f[F_INSERTED]];
-            Ok(Step::Call { f: function, args, then: hooked, saved: f })
-        }
-        None => format_done(cx, &f),
-    }
-}
-
-fn hooked(cx: &mut Leaf<'_>, insval: Value, saved: &[Value]) -> Next {
-    let mut f = saved.to_vec();
-    if insval != Value::NIL { f[F_INSERTED] = inserted_chars(cx, insval)?; }
-    // FOR_EACH_TAIL reads the cdr after the call, then checks for a cycle.
-    let (_, tail) = cx.pair(f[F_TAIL]).expect("walked a cons");
-    f[F_TAIL] = tail;
-    let get = |v: Value| v.integer_value().unwrap();
-    let (mut max, mut n, mut q) = (get(f[F_MAX]), get(f[F_N]), get(f[F_Q]));
-    q -= 1;
-    let check = if q != 0 { true } else {
-        n -= 1;
-        if 0 < n { true } else {
-            max <<= 1;
-            q = max;
-            n = max >> 16;
-            f[F_TORTOISE] = tail;
-            false
-        }
-    };
-    (f[F_MAX], f[F_N], f[F_Q]) = (checked_fixnum(max)?, checked_fixnum(n)?, checked_fixnum(q)?);
-    if check && cx.pair(tail).is_some() && tail == f[F_TORTOISE] {
-        return Err(Fault::Circular(tail));
-    }
-    walk(cx, f)
-}
-
-/// fileio.c:5286-5303: restore the undo list, adjusting its last record
-/// for the size change, or start it empty after a first visit.
-fn format_done(cx: &mut Leaf<'_>, f: &[Value]) -> Next {
-    let old_undo = f[F_OLD_UNDO];
-    if f[F_EMPTY_UNDO] == Value::NIL {
-        cx.bset("buffer-undo-list", old_undo)?;
-        let (inserted, old_inserted) = (f[F_INSERTED].integer_value().unwrap(), f[F_OLD_INSERTED].integer_value().unwrap());
-        if inserted != old_inserted && let Some((record, _)) = cx.pair(old_undo) {
-            let point = cx.point()?;
-            if let Some((beg, end)) = cx.pair(record)
-                && beg.integer_value().is_some()
-                && end.integer_value() == Some(point + old_inserted) {
-                let end = checked_fixnum(point + inserted)?;
-                cx.setcdr(record, end)?;
-            }
-        }
-    } else {
-        cx.bset("buffer-undo-list", if old_undo == Value::TRUE { Value::TRUE } else { Value::NIL })?;
-    }
-    Ok(Step::Done(f[F_INSERTED]))
-}
-
-#[cfg(test)]
-mod stream_tests {
-    use crate::Vm;
-    use std::io::Write;
-
-    fn temp_file(tag: &str, bytes: &[u8]) -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!("romacs-ifc-stream-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join(format!("{tag}.bin"));
-        let mut f = std::fs::File::create(&path).unwrap();
-        f.write_all(bytes).unwrap();
-        path
-    }
-
-    fn eval(form: &str) -> String {
-        let mut vm = Vm::new();
-        vm.install_lisp_prelude().unwrap();
-        vm.eval_source_raw(
-            "(progn
-               (define-coding-system-internal 'raw-text ?t 'raw-text nil t nil nil nil nil 0 nil nil nil)
-               (define-coding-system-internal 'no-conversion ?= 'raw-text nil t nil nil nil nil 0 t nil 'unix)
-               (define-coding-system-alias 'binary 'no-conversion)
-               (define-coding-system-internal 'utf-8 ?U 'utf-8 nil t nil nil nil nil 0 nil nil nil nil)
-               (defun format-decode (_format length &optional _visit) length)
-               (defun insert-file-contents-literally (filename &optional visit beg end replace)
-                 (let ((coding-system-for-read 'no-conversion)
-                       (format-alist nil)
-                       (after-insert-file-functions nil))
-                   (insert-file-contents filename visit beg end replace))))",
-        )
-        .unwrap();
-        let v = vm.eval_source_raw(form).unwrap_or_else(|e| panic!("{form}: {e}"));
-        vm.display(v).unwrap()
-    }
-
-    /// 2-, 3-, and 4-byte UTF-8 sequences split right across 32 KiB chunk
-    /// boundaries decode as single characters under both `utf-8-unix` and `utf-8`.
-    #[test]
-    fn utf8_sequences_split_across_chunk_boundaries_decode_as_one_char() {
-        let mut data = Vec::new();
-        // Place a 2-byte char (é = C3 A9) across byte 32768 (starts at 32767).
-        data.resize(32 * 1024 - 1, b'a');
-        data.extend_from_slice("é".as_bytes());
-        // Place a 3-byte char (日 = E6 97 A5) across byte 65536 (starts at 65535).
-        data.resize(64 * 1024 - 1, b'b');
-        data.extend_from_slice("日".as_bytes());
-        // Place a 4-byte char (😀 = F0 9F 98 80) across byte 98304 (starts at 98302).
-        data.resize(96 * 1024 - 2, b'c');
-        data.extend_from_slice("😀".as_bytes());
-        data.extend_from_slice(b"\n");
-        let path = temp_file("split-utf8", &data);
-        let p = path.to_str().unwrap();
-        for coding in ["utf-8-unix", "utf-8"] {
-            let form = format!(
-                "(with-temp-buffer
-                   (let ((coding-system-for-read '{coding}))
-                     (let ((res (insert-file-contents {p:?})))
-                       (list (car (cdr res)) (buffer-size) last-coding-system-used
-                             (char-after 32768) (char-after 65535) (char-after 98300)))))"
-            );
-            // Byte 32767 is char 32768 (é = 233).
-            // Before 日 (byte 65535): 32767 'a' + 1 'é' (2 bytes) + 32766 'b' = 65534 chars -> char 65535 is 日 (26085).
-            // Before 😀 (byte 98302): 65534 + 1 '日' (3 bytes) + 32764 'c' = 98299 chars -> char 98300 is 😀 (128512).
-            // Total chars: 98299 + 1 '😀' + 1 '\n' = 98301.
-            assert_eq!(
-                eval(&form),
-                "(98301 98301 utf-8-unix 233 26085 128512)",
-                "coding {coding}"
-            );
-        }
-        let _ = std::fs::remove_file(&path);
-    }
-
-    /// Multi-chunk raw-text, no-conversion, binary and literal reads preserve
-    /// raw bytes >= 0x80 and EOL rules across 32 KiB boundaries.
-    #[test]
-    fn raw_and_literal_streaming_across_chunks_matches_gnu() {
-        let mut data = vec![b'x'; 32 * 1024];
-        data.extend_from_slice(&[0xff, 0x80, b'\r', b'\n', 0xc3, 0xa9]);
-        let path = temp_file("raw-multi", &data);
-        let p = path.to_str().unwrap();
-        let form = format!(
-            "(list
-               (with-temp-buffer
-                 (let ((coding-system-for-read 'raw-text-unix))
-                   (let ((r (insert-file-contents {p:?})))
-                     (list (car (cdr r)) last-coding-system-used (char-after 32769) (char-after 32771)))))
-               (with-temp-buffer
-                 (let ((coding-system-for-read 'no-conversion))
-                   (let ((r (insert-file-contents {p:?})))
-                     (list (car (cdr r)) last-coding-system-used (char-after 32769) enable-multibyte-characters))))
-               (with-temp-buffer
-                 (set-buffer-multibyte nil)
-                 (let ((r (insert-file-contents-literally {p:?})))
-                   (list (car (cdr r)) last-coding-system-used (char-after 32769) enable-multibyte-characters)))
-               (with-temp-buffer
-                 (let ((coding-system-for-read 'raw-text))
-                   (let ((r (insert-file-contents {p:?})))
-                     (list (car (cdr r)) last-coding-system-used (char-after 32771))))))"
-        );
-        // 32768 + 6 = 32774 bytes; CRLF under raw-text -> raw-text-dos strips \r -> 32773 chars, char 32771 is \n (10).
-        // Under raw-text-unix, char 32769 is #x3fffff (4194303), char 32771 is \r (13).
-        assert_eq!(
-            eval(&form),
-            "((32774 raw-text-unix 4194303 13) (32774 no-conversion 4194303 t) (32774 no-conversion 255 nil) (32773 raw-text-dos 10))"
-        );
-        let _ = std::fs::remove_file(&path);
-    }
-
-    /// `after-insert-file-functions` and `format-decode` run on streamed text
-    /// in GNU's order, and Emacs-extended UTF-8 (> U+10FFFF) falls back cleanly.
-    #[test]
-    fn streamed_insert_runs_hooks_and_extended_utf8_fallback() {
-        let mut data = vec![b'a'; 32 * 1024 + 5];
-        data.push(b'\n');
-        let path = temp_file("hooks", &data);
-        let p = path.to_str().unwrap();
-        let form = format!(
-            "(let ((seen nil))
-               (with-temp-buffer
-                 (let ((coding-system-for-read 'utf-8-unix)
-                       (after-insert-file-functions
-                         (list (lambda (n)
-                                 (setq seen (cons (list n (buffer-size)) seen))
-                                 (save-excursion (goto-char (point-max)) (insert \"!\"))
-                                 (+ n 1)))))
-                   (let ((r (insert-file-contents {p:?})))
-                     (list (car (cdr r)) (buffer-size) (char-before (point-max)) seen)))))"
-        );
-        assert_eq!(eval(&form), "(32775 32775 33 ((32774 32774)))");
-        let _ = std::fs::remove_file(&path);
-
-        // Emacs extended UTF-8 (> U+10FFFF: F4 90 80 80 = #x110000) falls back to decode_bytes.
-        let ext = temp_file("ext-utf8", b"a\xf4\x90\x80\x80\n");
-        let ep = ext.to_str().unwrap();
-        let ext_form = format!(
-            "(with-temp-buffer
-               (let ((coding-system-for-read 'utf-8-unix))
-                 (insert-file-contents {ep:?})
-                 (list (buffer-size) (char-after 2) last-coding-system-used)))"
-        );
-        assert_eq!(eval(&ext_form), "(3 1114112 utf-8-unix)");
-        let _ = std::fs::remove_file(&ext);
-    }
-
-    /// Repeated `insert-file-contents` and `write-region` calls reuse the
-    /// cached wrapper closures instead of calling `read-from-string` and `eval`.
-    #[test]
-    fn cached_closures_are_built_once_per_vm() {
-        let path = temp_file("cached-closures", b"reaped");
-        let p = path.to_str().unwrap();
-        let form = format!(
-            "(progn
-               (with-temp-buffer (insert-file-contents {p:?}))
-               (with-temp-buffer (insert \"hello\") (write-region nil nil {p:?} nil 'silent))
-               (let ((f1 (symbol-function 'romacs--insert-file-contents-decide-empty))
-                     (f2 (symbol-function 'romacs--insert-file-contents-format-wrap))
-                     (f3 (symbol-function 'romacs--write-region-wrap-widen)))
-                 (with-temp-buffer (insert-file-contents {p:?}))
-                 (with-temp-buffer (insert \"reaped\") (write-region nil nil {p:?} nil 'silent))
-                 (list (functionp f1) (functionp f2) (functionp f3)
-                       (eq f1 (symbol-function 'romacs--insert-file-contents-decide-empty))
-                       (eq f2 (symbol-function 'romacs--insert-file-contents-format-wrap))
-                       (eq f3 (symbol-function 'romacs--write-region-wrap-widen))
-                       (with-temp-buffer (insert-file-contents {p:?}) (buffer-string)))))"
-        );
-        assert_eq!(eval(&form), "(t t t t t t \"reaped\")");
-        let _ = std::fs::remove_file(&path);
-    }
 }

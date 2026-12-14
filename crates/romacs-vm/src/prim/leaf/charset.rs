@@ -1,5 +1,17 @@
-use super::{Fault, HashSet, Kind, Leaf, Value, data};
-include!("charset_define.rs");
+use super::{Fault, HashSet, Kind, Leaf, Value};
+use crate::repr::low_word;
+
+#[path = "charset_define.rs"]
+mod definition;
+
+pub(super) fn charset_character(value: Value) -> Option<u32> {
+    u32::try_from(value.integer_value()?).ok().filter(|&c| c <= crate::lstring::MAX_CHAR)
+}
+
+fn character(value: Value) -> Result<u32, Fault> {
+    charset_character(value).ok_or_else(|| Fault::Wrong("characterp", value))
+}
+
 
 /// One FUNCTION call of `map-charset-chars`: its character range and the
 /// walk whose cons it shares, if any.
@@ -14,7 +26,7 @@ impl Leaf<'_> {
         }
         self.vm.charsets.lookup(name)
     }
-    fn charset_record(&mut self, name: Value) -> std::result::Result<usize, Fault> {
+    pub(super) fn charset_record(&mut self, name: Value) -> std::result::Result<usize, Fault> {
         self.charset_index(name).ok_or_else(|| Fault::Wrong("charsetp", name))
     }
     pub fn is_charset(&mut self, object: Value) -> bool {
@@ -33,7 +45,7 @@ impl Leaf<'_> {
     /// decoder (`DECODE_CHAR`) and is refused until decoders exist.
     pub fn unify_charset(&mut self, name: Value, unify_map: Value, deunify: Value) -> super::super::Out {
         let i = self.charset_record(name)?;
-        let id = self.vm.charsets.records[i].attrs[0].integer_value().unwrap_or(0) as usize;
+        let id = self.vm.charsets.records[i].id();
         let record = &self.vm.charsets.records[i];
         let unified = record.unified;
         if if deunify == Value::NIL { unified && record.attrs[9] != Value::NIL } else { !unified } {
@@ -69,18 +81,18 @@ impl Leaf<'_> {
     pub fn decode_char(&mut self, name: Value, code: Value) -> super::super::Out {
         let i = self.charset_record(name)?;
         let code = self.charset_unsigned(code)?;
-        Ok(self.charset_decode(i, code)?.map_or(Value::NIL, |c| Value::integer(c).unwrap()))
+        Ok(self.charset_decode(i, code)?.map_or(Value::NIL, Value::expect_fixnum))
     }
     /// charset.c `Fencode_char`.
     pub fn encode_char(&mut self, ch: Value, name: Value) -> super::super::Out {
         let i = self.charset_record(name)?;
-        let c = ch.integer_value().filter(|&c| (0..=i64::from(crate::lstring::MAX_CHAR)).contains(&c)).ok_or_else(|| Fault::Wrong("characterp", ch))?;
-        Ok(self.charset_encode(i, c as u32)?.map_or(Value::NIL, |code| Value::integer(code).unwrap()))
+        let c = character(ch)?;
+        Ok(self.charset_encode(i, c)?.map_or(Value::NIL, Value::expect_fixnum))
     }
     pub(super) fn named_charset_id(&mut self, name: &str) -> std::result::Result<usize, Fault> {
         let symbol = self.intern(name);
         let i = self.charset_record(symbol)?;
-        Ok(self.vm.charsets.records[i].attrs[0].integer_value().unwrap() as usize)
+        Ok(self.vm.charsets.records[i].id())
     }
     /// charset.h `CHAR_CHARSET` with charset.c `char_charset`: the first charset
     /// in priority order that encodes C; for a Unicode character past the
@@ -100,26 +112,27 @@ impl Leaf<'_> {
     /// charset.c `Fsplit_char`: CH's charset by priority (`CHAR_CHARSET`), then
     /// `ENCODE_CHAR`'s code as one byte per dimension, most significant first.
     pub fn split_char(&mut self, ch: Value) -> super::super::Out {
-        let c = ch.integer_value().filter(|&c| (0..=i64::from(crate::lstring::MAX_CHAR)).contains(&c))
-            .ok_or_else(|| Fault::Wrong("characterp", ch))? as u32;
+        let c = character(ch)?;
         let id = self.char_charset_id(c)?;
         let i = self.vm.charsets.ids[id];
         let mut code = self.charset_encode(i, c)?.ok_or_else(|| Fault::Error("split-char: CH has no code in its charset".into()))?;
         let mut list = Value::NIL;
-        for _ in 0..self.vm.charsets.records[i].dimension {
-            list = self.cons(Value::integer(code & 0xff).unwrap(), list);
+        for _ in 0..self.vm.charsets.records[i].codes.dimension {
+            list = self.cons(Value::expect_fixnum(code & 0xff), list);
             code >>= 8;
         }
         let name = self.charset_id_name(id);
         Ok(self.cons(name, list))
     }
-    fn charset_id_name(&self, id: usize) -> Value {
-        self.vm.charsets.records[self.vm.charsets.ids[id]].attrs[1]
+    pub(super) fn charset_record_of(&self, id: usize) -> &crate::charset::Record {
+        &self.vm.charsets.records[self.vm.charsets.ids[id]]
+    }
+    pub(super) fn charset_id_name(&self, id: usize) -> Value {
+        self.charset_record_of(id).attrs[1]
     }
     /// charset.c `Fchar_charset`.
     pub fn char_charset(&mut self, ch: Value, restriction: Value) -> super::super::Out {
-        let c = ch.integer_value().filter(|&c| (0..=i64::from(crate::lstring::MAX_CHAR)).contains(&c))
-            .ok_or_else(|| Fault::Wrong("characterp", ch))? as u32;
+        let c = character(ch)?;
         if restriction == Value::NIL {
             let id = self.char_charset_id(c)?;
             return Ok(self.charset_id_name(id));
@@ -149,11 +162,7 @@ impl Leaf<'_> {
         } else {
             let chars: Vec<u32> = text.view().chars().collect();
             for c in chars {
-                let mut c = c;
-                for &table in &tables {
-                    let to = self.vm.char_table_get(table, c as usize).map_err(Fault::Error)?;
-                    if let Some(to) = to.integer_value().filter(|to| (0..=i64::from(crate::lstring::MAX_CHAR)).contains(to)) { c = to as u32; }
-                }
+                let c = self.coding_translated_char(&tables, c)?;
                 let id = if text.multibyte { self.char_charset_id(c)? } else { self.named_charset_id(if c < 0x80 { "ascii" } else { "eight-bit" })? };
                 found.insert(id);
             }
@@ -165,10 +174,10 @@ impl Leaf<'_> {
     /// range, then `map_charset_chars`'s calls in order.
     pub fn charset_map_calls(&mut self, name: Value, from: Value, to: Value) -> std::result::Result<Vec<Run>, Fault> {
         let i = self.charset_record(name)?;
-        let (min, max) = (self.vm.charsets.records[i].min, self.vm.charsets.records[i].max);
+        let (min, max) = (self.vm.charsets.records[i].codes.min, self.vm.charsets.records[i].codes.max);
         let code = |v: Value, default: u32| -> std::result::Result<u32, Fault> {
             if v == Value::NIL { return Ok(default); }
-            v.integer_value().filter(|&n| (0..=i64::from(u32::MAX)).contains(&n)).map(|n| n as u32).ok_or_else(|| Fault::Wrong("wholenump", v))
+            v.integer_value().and_then(|n| u32::try_from(n).ok()).ok_or_else(|| Fault::Wrong("wholenump", v))
         };
         let (from, to) = (code(from, min)?.max(min), code(to, max)?.min(max));
         let mut calls = Vec::new();
@@ -180,7 +189,7 @@ impl Leaf<'_> {
     fn charset_tables(&mut self, i: usize) -> std::result::Result<std::sync::Arc<crate::charset::Tables>, Fault> {
         if let Some(tables) = &self.vm.charsets.records[i].tables { return Ok(tables.clone()); }
         let record = &self.vm.charsets.records[i];
-        let (map, min, max) = (if record.offset.is_some() { record.attrs[8] } else { record.attrs[3] }, record.min, record.max);
+        let (map, min, max) = (if record.offset.is_some() { record.attrs[8] } else { record.attrs[3] }, record.codes.min, record.codes.max);
         let entries = if map == Value::NIL { Vec::new() } else { self.charset_map_entries(map, min, max)? };
         let tables = std::sync::Arc::new(self.vm.charsets.records[i].tables(&entries));
         self.vm.charsets.records[i].tables = Some(tables.clone());
@@ -189,7 +198,7 @@ impl Leaf<'_> {
     fn subset_info(&self, info: Value) -> std::result::Result<(usize, u32, u32, u32), Fault> {
         let info = self.vector_values(info)?;
         let [parent, low, high, offset] = info[..] else { unreachable!("subset info has four slots") };
-        let field = |v: Value| v.integer_value().unwrap() as u32;
+        let field = |v: Value| low_word(v.integer_value().unwrap().cast_unsigned());
         Ok((self.charset_by_id(parent)?, field(low), field(high), field(offset)))
     }
     /// The (charset id . code offset) parents of a SUPERSET charset.
@@ -197,7 +206,7 @@ impl Leaf<'_> {
         let mut out = Vec::new();
         while let Some((head, rest)) = self.pair(parents) {
             let (id, offset) = self.pair(head).expect("superset parent is a cons");
-            out.push((self.charset_by_id(id)?, offset.integer_value().unwrap() as u32));
+            out.push((self.charset_by_id(id)?, low_word(offset.integer_value().unwrap().cast_unsigned())));
             parents = rest;
         }
         Ok(out)
@@ -206,7 +215,7 @@ impl Leaf<'_> {
     pub fn charset_decode(&mut self, i: usize, code: u32) -> std::result::Result<Option<u32>, Fault> {
         let record = &self.vm.charsets.records[i];
         if code < 128 && record.ascii_compatible { return Ok(Some(code)); }
-        if code < record.min || code > record.max { return Ok(None); }
+        if code < record.codes.min || code > record.codes.max { return Ok(None); }
         if record.attrs[6] != Value::NIL && record.offset.is_none() {
             let (parent, low, high, offset) = self.subset_info(record.attrs[6])?;
             let code = code.wrapping_sub(offset);
@@ -218,7 +227,7 @@ impl Leaf<'_> {
             }
             return Ok(None);
         }
-        let index = record.code_index(code);
+        let index = record.codes.code_index(code);
         if index < 0 { return Ok(None); }
         let index = index.cast_unsigned();
         let Some(offset) = record.offset else {
@@ -255,10 +264,10 @@ impl Leaf<'_> {
         } else if !record.fast_map_has(c) || i64::from(c) < record.min_char || i64::from(c) > record.max_char {
             None
         } else if let Some(offset) = record.offset {
-            Some(record.code_point(c - offset))
+            Some(record.codes.code_point(c - offset))
         } else {
             let tables = self.charset_tables(i)?;
-            tables.encoder.get(&c).map(|&index| self.vm.charsets.records[i].code_point(index))
+            tables.encoder.get(&c).map(|&index| self.vm.charsets.records[i].codes.code_point(index))
         };
         Ok(code.filter(|&code| code != invalid))
     }
@@ -266,7 +275,7 @@ impl Leaf<'_> {
     /// reused cons (WALK names it); an OFFSET range is a fresh cons.
     fn charset_map_into(&mut self, i: usize, from: u32, to: u32, calls: &mut Vec<Run>) -> std::result::Result<(), Fault> {
         let record = &self.vm.charsets.records[i];
-        let partial = from > record.min || to < record.max;
+        let partial = from > record.codes.min || to < record.codes.max;
         let walk = |leaf: &mut Self, calls: &mut Vec<Run>| -> std::result::Result<(), Fault> {
             let tables = leaf.charset_tables(i)?;
             let mut codes = std::collections::HashMap::new();
@@ -278,7 +287,7 @@ impl Leaf<'_> {
         };
         if let Some(offset) = record.offset {
             let unified = record.unified;
-            let (start, end) = (i64::from(record.code_index(from)) + i64::from(offset), i64::from(record.code_index(to)) + i64::from(offset));
+            let (start, end) = (i64::from(record.codes.code_index(from)) + i64::from(offset), i64::from(record.codes.code_index(to)) + i64::from(offset));
             if unified { walk(self, calls)?; }
             calls.push(Run { start, end, walk: None });
         } else if record.attrs[3] != Value::NIL {
@@ -288,7 +297,7 @@ impl Leaf<'_> {
             self.charset_map_into(parent, from.wrapping_sub(offset).max(low), to.wrapping_sub(offset).min(high), calls)?;
         } else {
             for (parent, offset) in self.superset_parents(record.attrs[7])? {
-                let (min, max) = (self.vm.charsets.records[parent].min, self.vm.charsets.records[parent].max);
+                let (min, max) = (self.vm.charsets.records[parent].codes.min, self.vm.charsets.records[parent].codes.max);
                 let this_from = from.saturating_sub(offset).max(min);
                 let this_to = to.saturating_sub(offset).min(max);
                 self.charset_map_into(parent, this_from, this_to, calls)?;
@@ -296,9 +305,18 @@ impl Leaf<'_> {
         }
         Ok(())
     }
-    fn charset_by_id(&self, id: Value) -> std::result::Result<usize, Fault> {
-        let id = id.integer_value().unwrap() as usize;
-        self.vm.charsets.ids.get(id).copied().ok_or_else(|| Fault::Error(format!("Invalid charset id: {id}")))
+    /// Check Lisp data before treating it as an index in the native registry.
+    pub(super) fn checked_charset_id(&self, value: Value) -> Result<usize, Fault> {
+        value.index_value().filter(|&id| id < self.vm.charsets.ids.len()).ok_or_else(|| {
+            match value.integer_value() {
+                Some(id) => Fault::Error(format!("Invalid charset id: {id}")),
+                None => Fault::Wrong("integerp", value),
+            }
+        })
+    }
+
+    fn charset_by_id(&self, id: Value) -> Result<usize, Fault> {
+        Ok(self.vm.charsets.ids[self.checked_charset_id(id)?])
     }
     /// charset.c `Fset_charset_priority`: move CHARSETS, in order, to the
     /// front of `Vcharset_ordered_list` and refilter the ISO/emacs-mule lists.
@@ -309,7 +327,7 @@ impl Leaf<'_> {
         let mut head = Vec::new();
         for &charset in charsets {
             let i = self.charset_record(charset)?;
-            let id = self.vm.charsets.records[i].attrs[0].integer_value().unwrap_or(0) as usize;
+            let id = self.vm.charsets.records[i].id();
             if let Some(at) = rest.iter().position(|&o| o == id) {
                 rest.remove(at);
                 head.push(id);
@@ -355,7 +373,7 @@ impl Leaf<'_> {
         let mut sorted = Vec::with_capacity(cells.len());
         for &(_, name) in &cells {
             let i = self.charset_record(name)?;
-            let id = self.vm.charsets.records[i].attrs[0].integer_value().unwrap_or(0) as usize;
+            let id = self.vm.charsets.records[i].id();
             sorted.push((rank.get(&id).copied().unwrap_or(usize::MAX), name));
         }
         sorted.sort_by_key(|&(rank, _)| rank);
@@ -363,23 +381,16 @@ impl Leaf<'_> {
         Ok(charsets)
     }
     /// charset.c `Fcharset_priority_list`.
-    pub fn charset_priority_list(&mut self, highestp: Value) -> super::super::Out {
+    pub fn charset_priority_list(&mut self, highestp: Value) -> Value {
         self.vm.ensure_charsets();
-        let names: Vec<Value> = self.vm.charsets.ordered.iter()
-            .map(|&id| self.vm.charsets.records[self.vm.charsets.ids[id]].attrs[1]).collect();
-        if highestp != Value::NIL { return Ok(names.first().copied().unwrap_or(Value::NIL)); }
-        Ok(self.list(&names))
+        let mut names = self.vm.charsets.ordered.iter().map(|&id| self.charset_id_name(id));
+        if highestp != Value::NIL { return names.next().unwrap_or(Value::NIL); }
+        self.list(&names.collect::<Vec<_>>())
     }
     pub fn charset_alias(&mut self, alias: Value, name: Value) -> super::super::Out {
         let i = self.charset_record(name)?;
-        if let Some(binding) = self.vm.charsets.bindings.iter_mut().find(|(key, _)| *key == alias) {
-            binding.1 = i;
-        } else {
-            self.vm.charsets.bindings.push((alias, i));
-        }
-        let slot = self.vm.slot("charset-list");
-        let cell_value = self.cons(alias, self.vm.var(slot));
-        self.vm.set_var(slot, cell_value);
+        self.vm.charsets.bind(alias, i);
+        self.vm.prepend_charset_name(alias);
         Ok(Value::NIL)
     }
 }
@@ -390,29 +401,29 @@ impl Leaf<'_> {
     pub fn make_char(&mut self, name: Value, codes: [Value; 4]) -> super::super::Out {
         let i = self.charset_record(name)?;
         let record = &self.vm.charsets.records[i];
-        let (dimension, space, iso, ascii) = (record.dimension as usize, record.space, record.iso_final >= 0, record.ascii_compatible);
+        let (dimension, space, iso, ascii) = (usize::from(record.codes.dimension), record.codes.bytes, record.iso_final.is_some(), record.ascii_compatible);
         let position = |cx: &mut Self, v: Value| -> std::result::Result<u32, Fault> {
             let n = v.integer_value().filter(|&n| n >= 0).ok_or_else(|| Fault::Wrong("wholenump", v))?;
-            if n >= 0x100 {
+            let Ok(byte) = u8::try_from(n) else {
                 let data = cx.cons(v, Value::NIL);
-                let data = cx.cons(Value::integer(0xFF).unwrap(), data);
+                let data = cx.cons(Value::expect_fixnum(0xFF), data);
                 let condition = cx.intern("args-out-of-range");
                 return Err(Fault::Signal(condition, data));
-            }
-            Ok(n as u32)
+            };
+            Ok(u32::from(byte))
         };
         let mut code = if codes[0] == Value::NIL {
-            if ascii { 0 } else { self.vm.charsets.records[i].min }
+            if ascii { 0 } else { self.vm.charsets.records[i].codes.min }
         } else {
             let mut code = position(self, codes[0])?;
             for k in 1..dimension.min(4) {
                 code <<= 8;
-                code |= if codes[k] == Value::NIL { space[(dimension - 1 - k) * 2] } else { position(self, codes[k])? };
+                code |= if codes[k] == Value::NIL { u32::from(space[(dimension - 1 - k) * 2]) } else { position(self, codes[k])? };
             }
             code
         };
         if iso { code &= 0x7F7F_7F7F; }
         let c = self.charset_decode(i, code)?.ok_or_else(|| Fault::Error("Invalid code(s)".into()))?;
-        Ok(Value::integer(c).unwrap())
+        Ok(Value::expect_fixnum(c))
     }
 }

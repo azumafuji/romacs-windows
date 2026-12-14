@@ -72,18 +72,9 @@ pub(super) fn coding_decode_eol(mut tokens: Vec<CodingToken>, mode: usize, pass:
 
 pub(super) fn coding_source_tokens(source: crate::lstring::StrView<'_>, pass: &mut Pass) -> Vec<CodingToken> {
     let multibyte = source.is_multibyte();
-    let token = |code: u32| {
-        if !multibyte || code < 128 {
-            CodingToken::Byte(code as u8)
-        } else if code >= crate::lstring::BYTE8_OFFSET + 128 {
-            CodingToken::Byte((code - crate::lstring::BYTE8_OFFSET) as u8)
-        } else {
-            CodingToken::Character(code)
-        }
-    };
     let mut tokens = Vec::with_capacity(source.chars);
     for part in source.char_parts(CHUNK) {
-        tokens.extend(part.map(token));
+        tokens.extend(part.map(|code| CodingToken::source(code, multibyte)));
         if !pass.check() {
             break;
         }
@@ -92,20 +83,16 @@ pub(super) fn coding_source_tokens(source: crate::lstring::StrView<'_>, pass: &m
 }
 
 pub(super) fn coding_decoded_bytes(tokens: &[CodingToken], for_unibyte: bool, pass: &mut Pass) -> Vec<u8> {
-    let code = |token: CodingToken| match token {
-        CodingToken::Character(code) if for_unibyte => 0u32.wrapping_sub(code) & 255,
-        CodingToken::Character(code) => code,
-        CodingToken::Byte(byte) if for_unibyte || byte < 128 => u32::from(byte),
-        CodingToken::Byte(byte) => crate::lstring::BYTE8_OFFSET + u32::from(byte),
-    };
     let mut bytes = Vec::with_capacity(tokens.len());
     for chunk in tokens.chunks(CHUNK) {
         for &token in chunk {
-            let code = code(token);
             if for_unibyte {
-                bytes.push(code as u8);
+                bytes.push(match token {
+                    CodingToken::Byte(byte) => byte,
+                    CodingToken::Character(code) => code.to_le_bytes()[0].wrapping_neg(),
+                });
             } else {
-                coding_emit(code, &mut bytes);
+                coding_emit(token.character(), &mut bytes);
             }
         }
         if !pass.check() {

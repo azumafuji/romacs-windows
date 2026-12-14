@@ -34,16 +34,36 @@ impl Runs {
 impl Leaf<'_> {
     pub(in crate::prim::leaf) fn coding_charset_ids(&self, attrs: Value) -> R<Vec<usize>> {
         let list = self.vector_get(attrs, Value::expect_fixnum(4))?;
-        Ok(self.coding_items(list)?.into_iter().filter_map(Value::integer_value).map(|n| n as usize).collect())
+        self.checked_charset_list(list)
     }
 
-    pub(in crate::prim::leaf) fn charset_record_of(&self, id: usize) -> &crate::charset::Record {
-        &self.vm.charsets.records[self.vm.charsets.ids[id]]
+    fn checked_charset_list(&self, list: Value) -> R<Vec<usize>> {
+        self.coding_items(list)?.into_iter().map(|value| self.checked_charset_id(value)).collect()
+    }
+
+    /// The leading byte's entry is one charset id or a list ordered by
+    /// dimension. A single id can be tried without allocating a list.
+    pub(super) fn coding_valid_charsets(&self, entry: Value) -> R<impl Iterator<Item = usize> + use<>> {
+        let (single, list) = if entry.integer_value().is_some() {
+            (Some(self.checked_charset_id(entry)?), Vec::new())
+        } else {
+            (None, self.checked_charset_list(entry)?)
+        };
+        Ok(single.into_iter().chain(list))
+    }
+
+    /// GNU `char_charset` over a non-nil charset list. Keep the matching
+    /// code so encoders never have to repeat the lookup.
+    pub(in crate::prim::leaf) fn charset_code_in_list(&mut self, list: &[usize], c: u32) -> R<Option<(usize, u32)>> {
+        for &id in list {
+            let index = self.vm.charsets.ids[id];
+            if let Some(code) = self.charset_encode(index, c)? { return Ok(Some((id, code))); }
+        }
+        Ok(None)
     }
 
     pub(in crate::prim::leaf) fn charset_chars96(&self, id: usize) -> bool {
-        let r = self.charset_record_of(id);
-        r.space[1] - r.space[0] + 1 == 96
+        self.charset_record_of(id).codes.chars96()
     }
 
     /// coding.c `setup_iso_safe_charsets`: the register each charset of the
@@ -69,7 +89,7 @@ impl Leaf<'_> {
             let mut tail = request;
             while let Some((entry, rest)) = self.pair(tail) {
                 if let Some((key, value)) = self.pair(entry)
-                    && key.integer_value() == Some(id as i64)
+                    && key.index_value() == Some(id)
                 {
                     reg = value.integer_value();
                     break;
@@ -82,7 +102,7 @@ impl Leaf<'_> {
                 (r < 4).then_some(r)
             });
             if let Some(reg) = reg {
-                safe[id] = reg as u8;
+                safe[id] = reg.to_le_bytes()[0];
             }
         }
         Ok(safe)
@@ -96,11 +116,10 @@ impl Leaf<'_> {
         bytes[0x9B] = 3;
         bytes[0x9C] = 4;
         bytes[0x9D] = 4;
-        for &i in &self.vm.charsets.ids {
-            let record = &self.vm.charsets.records[i];
-            if (0..256).contains(&record.mule_id) {
-                bytes[record.mule_id as usize] = (record.dimension + if record.mule_id < 0xA0 { 1 } else { 2 }) as u8;
-            }
+        // GNU retains published leads when a charset is redefined under
+        // another lead. Their widths follow the same table as their IDs.
+        for &(lead, _, width) in &self.vm.charsets.mule {
+            bytes[usize::from(lead)] = width;
         }
         bytes
     }
@@ -124,11 +143,11 @@ impl Leaf<'_> {
                 continue;
             };
             let entry = self.vector_get(valids, Value::expect_fixnum(byte))?;
-            let ids = if entry.integer_value().is_some() { vec![entry] } else { self.coding_items(entry)? };
             let mut decoded = None;
-            for id in ids {
-                let i = self.vm.charsets.ids[id.integer_value().unwrap() as usize];
-                let dim = self.vm.charsets.records[i].dimension as usize;
+            for id in self.coding_valid_charsets(entry)? {
+                let i = self.vm.charsets.ids[id];
+                let dim = usize::from(self.vm.charsets.records[i].codes.dimension);
+                if dim == 0 { continue; } // A redefinition can remove every byte range.
                 let Some(code) = tokens.get(at..at + dim).and_then(|bytes| {
                     bytes.iter().try_fold(0u32, |code, token| match token {
                         CodingToken::Byte(b) => Some(code << 8 | u32::from(*b)),
@@ -138,22 +157,19 @@ impl Leaf<'_> {
                     continue;
                 };
                 if let Some(c) = self.charset_decode(i, code)? {
-                    decoded = Some((c, dim, id.integer_value().unwrap() as usize));
+                    decoded = Some((c, dim, id));
                     break;
                 }
             }
-            match decoded {
-                Some((c, dim, id)) => {
-                    if id != ascii {
-                        runs.record(out.len(), id);
-                    }
-                    out.push(CodingToken::Character(c));
-                    at += dim;
+            if let Some((c, dim, id)) = decoded {
+                if id != ascii {
+                    runs.record(out.len(), id);
                 }
-                None => {
-                    out.push(CodingToken::Byte(byte));
-                    at += 1;
-                }
+                out.push(CodingToken::Character(c));
+                at += dim;
+            } else {
+                out.push(CodingToken::Byte(byte));
+                at += 1;
             }
         }
         let runs = runs.finish(out.len());
@@ -212,13 +228,8 @@ impl Leaf<'_> {
     /// default character.
     pub(super) fn coding_encode_charset(&mut self, attrs: Value, tokens: &[CodingToken], bytes: &mut Vec<u8>) -> R<()> {
         let ascii_compatible = self.vector_get(attrs, Value::expect_fixnum(5))? != Value::NIL;
-        let list = self.vector_get(attrs, Value::expect_fixnum(4))?;
-        let charsets: Vec<usize> = self
-            .coding_items(list)?
-            .into_iter()
-            .map(|id| self.vm.charsets.ids[id.integer_value().unwrap() as usize])
-            .collect();
-        let default = self.vector_get(attrs, Value::expect_fixnum(11))?.integer_value().unwrap_or(32) as u8;
+        let charsets = self.coding_charset_ids(attrs)?;
+        let default = self.coding_replacement(attrs)?.to_le_bytes()[0];
         for &token in tokens {
             let c = match token {
                 CodingToken::Byte(byte) if byte >= 128 || ascii_compatible => {
@@ -228,16 +239,11 @@ impl Leaf<'_> {
                 CodingToken::Byte(byte) => u32::from(byte),
                 CodingToken::Character(c) => c,
             };
-            let mut encoded = None;
-            for &i in &charsets {
-                if let Some(code) = self.charset_encode(i, c)? {
-                    encoded = Some((code, self.vm.charsets.records[i].dimension));
-                    break;
-                }
-            }
-            match encoded {
-                Some((code, dim)) => bytes.extend((0..dim).rev().map(|n| (code >> (8 * n)) as u8)),
-                None => bytes.push(default),
+            if let Some((id, code)) = self.charset_code_in_list(&charsets, c)? {
+                let width = usize::from(self.charset_record_of(id).codes.dimension);
+                bytes.extend_from_slice(&code.to_be_bytes()[4 - width..]);
+            } else {
+                bytes.push(default);
             }
         }
         Ok(())
@@ -247,10 +253,10 @@ impl Leaf<'_> {
 /// A decoded charset id, character code and width, before the charset table lookup.
 fn double_code(c: u8, next: Option<&CodingToken>, sjis: bool, list: &[usize]) -> Option<(usize, u32, usize)> {
     if c < 0x80 {
-        return Some((list[0], u32::from(c), 1));
+        return Some((*list.first()?, u32::from(c), 1));
     }
     if sjis && (0xA1..=0xDF).contains(&c) {
-        return Some((list[1], u32::from(c & 0x7F), 1));
+        return Some((*list.get(1)?, u32::from(c & 0x7F), 1));
     }
     let Some(&CodingToken::Byte(trail)) = next else {
         return None;
@@ -261,12 +267,12 @@ fn double_code(c: u8, next: Option<&CodingToken>, sjis: bool, list: &[usize]) ->
             return None;
         }
         match c {
-            0x81..=0x9F | 0xE0..=0xEF => Some((list[2], sjis_to_jis(code, false), 2)),
-            0xF0..=0xFC if list.len() > 3 => Some((list[3], sjis_to_jis(code, true), 2)),
+            0x81..=0x9F | 0xE0..=0xEF => Some((*list.get(2)?, sjis_to_jis(code, false), 2)),
+            0xF0..=0xFC => Some((*list.get(3)?, sjis_to_jis(code, true), 2)),
             _ => None,
         }
     } else if (0xA1..=0xFE).contains(&c) && matches!(trail, 0x40..=0x7E | 0xA1..=0xFE) {
-        Some((list[1], code, 2))
+        Some((*list.get(1)?, code, 2))
     } else {
         None
     }

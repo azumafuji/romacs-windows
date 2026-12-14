@@ -39,7 +39,7 @@ impl Leaf<'_> {
             initial[i] = if v == Value::NIL {
                 Value::expect_fixnum(-1)
             } else {
-                let record = self.coding_charset(v)?;
+                let record = self.charset_record(v)?;
                 let r = &self.vm.charsets.records[record];
                 if i == 0 && r.ascii_compatible {
                     attrs[5] = Value::TRUE;
@@ -56,7 +56,7 @@ impl Leaf<'_> {
         let requests = if self.pair(request_copy).is_some() { self.coding_items(request_copy)? } else { Vec::new() };
         for &entry in &requests {
             let (name, reg) = self.pair(entry).ok_or_else(|| Fault::Wrong("consp", entry))?;
-            let record = self.coding_charset(name)?;
+            let record = self.charset_record(name)?;
             if !reg.integer_value().is_some_and(|n| (0..=3).contains(&n)) {
                 return Err(if reg.integer_value().is_none() {
                     Fault::Wrong("integerp", reg)
@@ -79,9 +79,9 @@ impl Leaf<'_> {
                 if key == Value::expect_fixnum(id) { reg.integer_value() } else { None }
             });
             let r = self.charset_record_of(id);
-            let reg = explicit.unwrap_or(if r.space[0] == 32 && r.space[1] == 127 { reg96 } else { reg94 });
+            let reg = explicit.unwrap_or(if r.codes.bytes[..2] == [32, 127] { reg96 } else { reg94 });
             if reg < 4 {
-                safe[id] = reg as u8;
+                safe[id] = reg.to_le_bytes()[0];
             }
         }
         attrs[15] = self.byte_string(&safe);
@@ -97,10 +97,10 @@ impl Leaf<'_> {
                 CATEGORY_ISO_7_TIGHT
             }
         } else {
-            let id = second.integer_value().unwrap_or(-1);
-            if flags & LOCKING_SHIFT != 0 || full || id < 0 {
+            let Some(id) = second.index_value() else { return CATEGORY_ISO_8_ELSE };
+            if flags & LOCKING_SHIFT != 0 || full {
                 CATEGORY_ISO_8_ELSE
-            } else if self.charset_record_of(id as usize).dimension == 1 {
+            } else if self.charset_record_of(id).codes.dimension == 1 {
                 CATEGORY_ISO_8_1
             } else {
                 CATEGORY_ISO_8_2
