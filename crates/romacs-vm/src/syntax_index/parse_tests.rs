@@ -93,7 +93,7 @@ fn summaries_serve_what_the_scanner_gives() {
             let plain = Propertied { plain: &plain, properties: &properties };
             let ppss = BTreeMap::new();
             let mut scanner = Scanner { begv: plain.pos(1), zv: plain.pos(i64::MAX), text: &plain, options, ppss: &ppss, defun_start: None, modiff: 1 };
-            let context = Context { table: 1, writes: stamp, escaped_ends: options.comment_end_can_be_escaped, properties: true };
+            let context = Context { table: 1, writes: stamp, prop_writes: (0, 0), escaped_ends: options.comment_end_can_be_escaped, properties: true };
             for _ in 0..6 {
                 let from = if rng.chance(50) { 1 } else { position(rng.below(text.len() + 1)) };
                 let to = position(offset(from) + rng.below(text.len() - offset(from) + 1));
@@ -147,7 +147,7 @@ fn three_keys_by_turns_with_exact_counts_are_served() {
         let run = if rng.chance(50) { 90 + rng.below(40) } else { 0 };
         let mut text: Vec<u8> = (0..len).map(|i| if i <= run { b'(' } else { b"))))( x\"'"[rng.below(9)] }).collect();
         let mut index = SyntaxIndex { leaf: 1 + rng.below(12), ..SyntaxIndex::default() };
-        let context = Context { table: 1, writes: 0, escaped_ends: false, properties: false };
+        let context = Context { table: 1, writes: 0, prop_writes: (0, 0), escaped_ends: false, properties: false };
         for round in 0..12 {
             text[0] = b"x\"'"[round % 3];
             index.edit(0, 1, 1);
@@ -190,7 +190,7 @@ fn a_leaf_that_reaches_the_cap_and_closes_past_the_bottom_is_served() {
     let plain = Plain { text: text.clone(), table: |c: u8| match c { b'(' => SOPEN, b')' => SCLOSE, b' ' => SWHITESPACE, _ => SWORD } };
     let ppss = BTreeMap::new();
     let mut scanner = Scanner { begv: plain.pos(1), zv: plain.pos(i64::MAX), text: &plain, options: Options::default(), ppss: &ppss, defun_start: None, modiff: 1 };
-    let context = Context { table: 1, writes: 0, escaped_ends: false, properties: false };
+    let context = Context { table: 1, writes: 0, prop_writes: (0, 0), escaped_ends: false, properties: false };
     let mut index = SyntaxIndex { leaf: 300, ..SyntaxIndex::default() };
     let end = position(text.len());
     let mut expected = ParseState::default();
@@ -215,7 +215,7 @@ fn nesting_past_the_level_cap_is_served() {
     let plain = Plain { text: text.clone(), table: |c: u8| match c { b'(' => SOPEN, b')' => SCLOSE, b' ' => SWHITESPACE, _ => SWORD } };
     let ppss = BTreeMap::new();
     let mut scanner = Scanner { begv: plain.pos(1), zv: plain.pos(i64::MAX), text: &plain, options: Options::default(), ppss: &ppss, defun_start: None, modiff: 1 };
-    let context = Context { table: 1, writes: 0, escaped_ends: false, properties: false };
+    let context = Context { table: 1, writes: 0, prop_writes: (0, 0), escaped_ends: false, properties: false };
     let mut index = SyntaxIndex { leaf: 16, ..SyntaxIndex::default() };
     let places = [position(text.len()), 400, 300, 700, 900, position(text.len())];
     for round in 0..2 {
@@ -241,7 +241,7 @@ fn an_edit_rescans_one_leaf() {
     let plain = Plain { text: text.clone(), table: |c: u8| match c { b'(' => crate::syntax_scan::SOPEN, b')' => crate::syntax_scan::SCLOSE, b' ' | b'\n' => 0, _ => table[usize::from(c)] } };
     let ppss = BTreeMap::new();
     let mut scanner = Scanner { begv: plain.pos(1), zv: plain.pos(i64::MAX), text: &plain, options: Options::default(), ppss: &ppss, defun_start: None, modiff: 1 };
-    let context = Context { table: 1, writes: 0, escaped_ends: false, properties: false };
+    let context = Context { table: 1, writes: 0, prop_writes: (0, 0), escaped_ends: false, properties: false };
     let mut index = SyntaxIndex { leaf: 100, ..SyntaxIndex::default() };
     index.parse(&mut scanner, text.len(), context.clone(), 1, 4001, &mut ParseState::default()).unwrap();
     let cold = index.stats.leaf_scans;
@@ -261,7 +261,7 @@ fn a_small_parse_of_a_fresh_text_cuts_what_it_reads() {
     let plain = Plain { text: text.clone(), table: |c: u8| match c { b'(' => SOPEN, b')' => SCLOSE, b' ' | b'\n' => SWHITESPACE, _ => SWORD } };
     let ppss = BTreeMap::new();
     let mut scanner = Scanner { begv: plain.pos(1), zv: plain.pos(i64::MAX), text: &plain, options: Options::default(), ppss: &ppss, defun_start: None, modiff: 1 };
-    let context = Context { table: 1, writes: 0, escaped_ends: false, properties: false };
+    let context = Context { table: 1, writes: 0, prop_writes: (0, 0), escaped_ends: false, properties: false };
     let mut index = SyntaxIndex { leaf: 20, ..SyntaxIndex::default() };
     for (from, to, leaves) in [(16_001, 17_281, 60..=80), (1, 1_281, 120..=150), (1, 32_001, 1_500..=1_700)] {
         let mut expected = ParseState::default();
@@ -280,7 +280,7 @@ fn a_small_parse_of_a_small_text_cuts_it_whole() {
     let plain = Plain { text: text.clone(), table: |c: u8| match c { b'(' => SOPEN, b')' => SCLOSE, b' ' | b'\n' => SWHITESPACE, _ => SWORD } };
     let ppss = BTreeMap::new();
     let mut scanner = Scanner { begv: plain.pos(1), zv: plain.pos(i64::MAX), text: &plain, options: Options::default(), ppss: &ppss, defun_start: None, modiff: 1 };
-    let context = Context { table: 1, writes: 0, escaped_ends: false, properties: false };
+    let context = Context { table: 1, writes: 0, prop_writes: (0, 0), escaped_ends: false, properties: false };
     let mut index = SyntaxIndex { leaf: 20, ..SyntaxIndex::default() };
     assert!(index.parse(&mut scanner, text.len(), context, 9_001, 9_101, &mut ParseState::default()).unwrap());
     assert!((850..=950).contains(&index.leaves()), "{} leaves", index.leaves());
@@ -293,7 +293,7 @@ fn a_refilled_text_is_served_again() {
     let plain = Plain { text: text.clone(), table: |c: u8| match c { b'(' => crate::syntax_scan::SOPEN, b')' => crate::syntax_scan::SCLOSE, b' ' | b'\n' => 0, _ => crate::syntax_scan::SWORD } };
     let ppss = BTreeMap::new();
     let mut scanner = Scanner { begv: plain.pos(1), zv: plain.pos(i64::MAX), text: &plain, options: Options::default(), ppss: &ppss, defun_start: None, modiff: 1 };
-    let context = Context { table: 1, writes: 0, escaped_ends: false, properties: false };
+    let context = Context { table: 1, writes: 0, prop_writes: (0, 0), escaped_ends: false, properties: false };
     let mut index = SyntaxIndex { leaf: 20, ..SyntaxIndex::default() };
     assert!(index.parse(&mut scanner, 600, context.clone(), 1, 601, &mut ParseState::default()).unwrap());
     index.edit(0, 600, 0);
@@ -313,7 +313,7 @@ fn a_long_comment_starter_run_is_crossed() {
     let plain = Plain { text: text.clone(), table };
     let ppss = BTreeMap::new();
     let mut scanner = Scanner { begv: plain.pos(1), zv: plain.pos(i64::MAX), text: &plain, options: Options::default(), ppss: &ppss, defun_start: None, modiff: 1 };
-    let context = Context { table: 1, writes: 0, escaped_ends: false, properties: false };
+    let context = Context { table: 1, writes: 0, prop_writes: (0, 0), escaped_ends: false, properties: false };
     let mut index = SyntaxIndex { leaf: 16, ..SyntaxIndex::default() };
     let end = position(text.len());
     let mut expected = ParseState::default();
@@ -339,7 +339,7 @@ fn a_spent_comment_is_not_served() {
     let ppss = BTreeMap::new();
     let options = Options { comment_end_can_be_escaped: true, ..Options::default() };
     let mut scanner = Scanner { begv: plain.pos(1), zv: plain.pos(i64::MAX), text: &plain, options, ppss: &ppss, defun_start: None, modiff: 1 };
-    let context = Context { table: 1, writes: 0, escaped_ends: true, properties: false };
+    let context = Context { table: 1, writes: 0, prop_writes: (0, 0), escaped_ends: true, properties: false };
     let mut index = SyntaxIndex { leaf: 16, ..SyntaxIndex::default() };
     let (from, end) = (position(125), position(text.len()));
     let mut start = ParseState::default();
@@ -433,7 +433,7 @@ fn a_parse_a_poll_stops_keeps_its_leaves_and_goes_on() {
     let text = nested_text(&mut rng, 20_000);
     let table = with_parens(random_table(&mut rng));
     let plain = Plain { text: text.clone(), table: |c: u8| table[usize::from(c)] };
-    let context = Context { table: 1, writes: 0, escaped_ends: false, properties: false };
+    let context = Context { table: 1, writes: 0, prop_writes: (0, 0), escaped_ends: false, properties: false };
     let end = position(text.len());
     let parse = |index: &mut SyntaxIndex, left: u64, to: i64| {
         let quitting = Quitting { plain: &plain, left: std::cell::Cell::new(left) };
@@ -491,7 +491,7 @@ fn a_parse_a_poll_stops_keeps_its_leaves_and_goes_on() {
 fn a_poll_while_a_fresh_text_is_cut_leaves_it_raw() {
     let text: Vec<u8> = b"\\\\\\\\\\\\\\\\\\\\\\\\(x) ".repeat(4000);
     let plain = Plain { text: text.clone(), table: |c: u8| match c { b'\\' => SESCAPE, b'(' => SOPEN, b')' => SCLOSE, b' ' => SWHITESPACE, _ => SWORD } };
-    let context = Context { table: 1, writes: 0, escaped_ends: false, properties: false };
+    let context = Context { table: 1, writes: 0, prop_writes: (0, 0), escaped_ends: false, properties: false };
     let end = position(text.len());
     let parse = |index: &mut SyntaxIndex, left: u64| {
         let quitting = Quitting { plain: &plain, left: std::cell::Cell::new(left) };

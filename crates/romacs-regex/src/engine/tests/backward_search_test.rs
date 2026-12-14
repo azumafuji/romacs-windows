@@ -136,3 +136,29 @@ fn backward_syntax_lead_honors_property_right_at_start() {
         assert_eq!(found.map(|(p, r)| (p, r.start[0], r.end[0])), Some((start, start as i64, (start + 1) as i64)), "{src}");
     }
 }
+
+#[test]
+fn backward_linear_preserves_gnu_fail_stack_overflow_over_converged_threads() {
+    use crate::engine::matcher::fail::{clear_matcher_overflow, take_matcher_overflow};
+    let mut text = String::from("z");
+    for _ in 0..9 {
+        text.push('x');
+        text.extend(std::iter::repeat_n('a', 5999));
+    }
+    text.extend(std::iter::repeat_n('x', 150));
+    text.extend(std::iter::repeat_n('a', 8300));
+    let bytes = text.as_bytes();
+    let pat = regex_compile("x\\(\\(\\(\\(\\([ax]\\)\\)\\)\\)\\)*b\\|z", false, false).unwrap();
+    clear_matcher_overflow();
+    let found = re_search_bounded(
+        &pat,
+        bytes,
+        bytes.len(),
+        -(bytes.len() as isize),
+        bytes.len(),
+        &DefaultSyntaxLookup,
+        bytes.len(),
+    );
+    assert!(take_matcher_overflow(), "converged earlier candidate must still trigger GNU overflow parity");
+    assert!(found.is_none(), "overflow must not return false match at z: {found:?}");
+}

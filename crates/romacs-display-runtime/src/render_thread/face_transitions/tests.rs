@@ -305,3 +305,33 @@ fn finished_transitions_do_not_count_towards_the_cap() {
     transitions.observe(&frame(1, &[(&x, 2), (word, 2)]), t0 + 95 * MS, DURATION);
     assert_eq!(transitions.active.len(), word.len(), "the word eases");
 }
+
+#[test]
+fn duplicate_coord_hex_glyphs_preserve_bulk_cap_multiplicity() {
+    use romacs_display_protocol::display_rows::{DisplayRow, Look, RowGlyph, RowInk, RowKind};
+    use romacs_display_protocol::face::BoxVerticalEdges;
+    let (grey, blue) = (Color::rgb(0.4, 0.4, 0.4), Color::rgb(0.1, 0.2, 0.9));
+    // Two pairs of stacked 'F' glyphs sharing identical (x, y) coords (like U+FFFF hex escape).
+    let hex_glyphs: Vec<RowGlyph> = [(0.0, 12.0), (0.0, 6.0), (8.0, 12.0), (8.0, 6.0)].into_iter().map(|(x, ascent)| RowGlyph {
+        x, y: 0.0, dy: 0.0, width: 8.0, height: 16.0, ascent, ch: 'F' as u32, byte: 0, slot: 0,
+        kind: RowKind::Char, look: Look::new(BoxVerticalEdges::Both, RowInk::Face),
+    }).collect();
+    let mut shared: Vec<Arc<DisplayRow>> = (0..10).map(|_| placed_row_tests::make_row(&"a".repeat(157))).collect();
+    shared[0] = Arc::new(DisplayRow::new(hex_glyphs, vec![]).lasting());
+    let f1 = placed_row_tests::make_frame(1, &shared.iter().map(|r| (Arc::clone(r), 1)).collect::<Vec<_>>(), grey, blue);
+    let mut r2: Vec<_> = shared.iter().map(|r| (Arc::clone(r), 1)).collect();
+    r2[0].1 = 2; // Recolour the 4 stacked hex glyphs (2 distinct keys, 4 cells).
+    let f2 = placed_row_tests::make_frame(1, &r2, grey, blue);
+    let mut r3 = r2.clone();
+    r3[1].1 = 2; // Recolour 157 ordinary chars: 4 retained + 157 started = 161 > 160 -> bulk cancel!
+    let f3 = placed_row_tests::make_frame(1, &r3, grey, blue);
+    let (t0, dur) = (Instant::now(), Duration::from_millis(100)); // CLOCK: unit test synthetic base instant
+    let (mut fast, mut slow) = (FaceTransitions::default(), FaceTransitions::default());
+    for (i, frame) in [&f1, &f2, &f3].into_iter().enumerate() {
+        let at = t0 + Duration::from_millis(10 * i as u64);
+        fast.observe(frame, at, dur);
+        slow.observe(&placed_row_tests::to_loose(frame), at, dur);
+        assert_eq!(fast.active.len(), slow.active.len(), "frame {i}");
+    }
+    assert!(fast.active.is_empty(), "4 + 157 = 161 > MAX_BULK_CELLS must cancel bulk");
+}

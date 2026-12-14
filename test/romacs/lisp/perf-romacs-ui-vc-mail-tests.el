@@ -333,6 +333,46 @@
     (should (equal romacs--isolate-cancelled '(7)))
     (should-not romacs--isolate-serving)))
 
+(ert-deftest perf-ui-isolate-note-control-frames-interrupt-safe ()
+  "A quit mid-drain never drops frames already popped from the native queue."
+  (let ((frames (list '(job 2 payload2) '(fork 10) '(message 0 msg2) 'trigger-quit '(job 3 payload3)))
+        (romacs--isolate-deferred (list '(job 1 payload1)))
+        (romacs--isolate-forks (list 9))
+        (romacs--isolate-inbox (list 'msg1))
+        (romacs--isolate-cancelled nil)
+        (romacs--isolate-serving t))
+    (cl-letf (((symbol-function 'romacs--isolate-take)
+               (lambda (_timeout)
+                 (let ((f (pop frames)))
+                   (when (eq f 'trigger-quit) (signal 'quit nil))
+                   f))))
+      (should (eq 'caught
+                  (condition-case nil
+                      (progn (romacs--isolate-note-control-frames) nil)
+                    (quit 'caught)))))
+    (should (equal romacs--isolate-deferred '((job 1 payload1) (job 2 payload2))))
+    (should (equal romacs--isolate-forks '(9 10)))
+    (should (equal romacs--isolate-inbox '(msg1 msg2)))))
+
+(ert-deftest perf-ui-org-chrome-multiline-paste-schedules-refresh ()
+  "Pasting multiple Org headings schedules deferred refresh instead of leaving middle headings unstyled."
+  (with-temp-buffer
+    (org-mode)
+    (let ((romacs-org-chrome-motion nil))
+      (romacs-org-chrome-mode 1)
+      (unwind-protect
+          (progn
+            (insert "* One\n** Child\n* Two\n")
+            (should (timerp romacs-org-chrome--refresh-timer))
+            (romacs-org-chrome-refresh)
+            (let ((starts (sort (delq nil (mapcar (lambda (ov)
+                                                    (and (eq (overlay-get ov 'romacs-org-chrome) 'heading)
+                                                         (overlay-start ov)))
+                                                  (overlays-in (point-min) (point-max))))
+                                #'<)))
+              (should (equal starts '(1 7 16)))))
+        (romacs-org-chrome-mode -1)))))
+
 ;;;; romacs-markdown-links
 
 (ert-deftest perf-ui-markdown-source-link-cells-two-pointer ()
