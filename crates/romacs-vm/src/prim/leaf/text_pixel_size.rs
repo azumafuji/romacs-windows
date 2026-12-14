@@ -52,7 +52,7 @@ impl Leaf<'_> {
     /// WINDOW would show it, without the mode lines.
     pub(crate) fn buffer_text_pixel_size(&mut self, buffer_or_name: Value, window: Value, x_limit: Value, y_limit: Value, from: Value, to: Value) -> super::super::Out {
         let area = self.windows().text_area(window, "buffer-text-pixel-size")?;
-        let buffer = if buffer_or_name == Value::NIL { self.current_buffer_value()? } else { self.live_buffer_named(buffer_or_name)? };
+        let buffer = if buffer_or_name == Value::NIL { self.current_buffer()? } else { self.live_buffer_named(buffer_or_name)? };
         let args = TextSizeArgs { from, to, x_limit, y_limit, mode_lines: Value::NIL, ignore_line_at_end: Value::NIL };
         self.with_buffer(buffer, |leaf| leaf.text_pixel_size(&area, buffer, &args))
     }
@@ -101,10 +101,6 @@ impl Leaf<'_> {
         let outcome = body(self);
         self.vm.set_var(slot, saved);
         outcome
-    }
-    pub(super) fn current_buffer_value(&mut self) -> std::result::Result<Value, Fault> {
-        self.vm.buffer_index().map_err(Fault::Error)?;
-        Ok(self.vm.buffer_cell())
     }
     /// Fget_buffer, which must find a live buffer.
     fn live_buffer_named(&mut self, v: Value) -> std::result::Result<Value, Fault> {
@@ -321,7 +317,7 @@ impl Leaf<'_> {
         let interactive = self.variable_value(noninteractive)?.is_none_or(|v| v == Value::NIL);
         if interactive && cur_col != Value::NIL { number(self, cur_col)?; }
         let goal = self.motion_goal(&area, cols.filter(|_| interactive))?.map(|x| x as f32);
-        let (buffer, pt) = (self.current_buffer_value()?, self.point_position()?);
+        let (buffer, pt) = (self.current_buffer()?, self.point_position()?);
         self.vm.mirror_shown(buffer).map_err(Fault::Error)?;
         let moved = if self.vm.has_layout_host() && self.vm.shown_text(buffer).is_ok() {
             let byte = self.byte_of(buffer, pt)?;

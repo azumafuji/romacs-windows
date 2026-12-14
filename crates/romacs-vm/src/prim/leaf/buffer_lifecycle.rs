@@ -3,6 +3,13 @@ use crate::prim::Out;
 use crate::data::Object;
 
 impl Leaf<'_> {
+    /// GNU `Fcurrent_buffer`, creating the lazy `*scratch*` like every
+    /// buffer primitive does.
+    pub fn current_buffer(&mut self) -> std::result::Result<Value, Fault> {
+        self.vm.buffer_index().map_err(Fault::Error)?;
+        Ok(self.vm.buffer_cell())
+    }
+
     pub(crate) fn decode_buffer(&mut self, value: Value) -> std::result::Result<Value, Fault> {
         if value == Value::NIL {
             return self.current_buffer();

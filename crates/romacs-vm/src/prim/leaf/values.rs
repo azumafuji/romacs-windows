@@ -161,6 +161,11 @@ impl Leaf<'_> {
             _ => Err(Fault::Wrong("floatp", v)),
         }
     }
+    /// A fixnum or float for display and motion calculations.
+    #[expect(clippy::cast_precision_loss, reason = "display coordinates use floating-point arithmetic")]
+    pub(crate) fn number_value(&self, v: Value) -> Option<f64> {
+        v.integer_value().map(|n| n as f64).or_else(|| self.float_value(v).ok())
+    }
     pub fn eq(&self, a: Value, b: Value) -> bool {
         self.vm.lisp_eq(a, b)
     }
