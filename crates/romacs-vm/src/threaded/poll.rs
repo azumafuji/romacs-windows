@@ -235,20 +235,3 @@ fn collected_then<'x, 'a, 'b>(m: &mut Orch<'_, 'b, 'a>, gc: Gc<'_, 'b>, pc: Pc<'
 pub(super) fn after_if(ok: bool, pc: Pc<'_>) -> Continue<'_> {
     if ok { Continue::After(pc) } else { Continue::Stop }
 }
-impl Vm {
-    /// One run of a collection's aftermath: RUNNER (`romacs--run-finalizers`)
-    /// through the trampoline, holding aftermath until it returns, so that an
-    /// automatic collection inside it defers to its loop or a later safe
-    /// point, never nesting. With
-    /// PROPAGATE its escape is the caller's.
-    pub(crate) fn run_aftermath(&mut self, runner: Value, propagate: bool) -> Result<Value> {
-        let trampoline = self.reader_trampoline(0)?;
-        self.mutator.aftermath_runs += 1;
-        self.mutator.propagate_next = propagate;
-        // REENTRY(execute_args, clean): the runner is an interned symbol and nothing else is held
-        let outcome = execute_args(self, trampoline, &[runner]);
-        self.mutator.propagate_next = false;
-        self.mutator.aftermath_runs -= 1;
-        outcome
-    }
-}

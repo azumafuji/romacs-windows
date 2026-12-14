@@ -129,10 +129,10 @@ pub(super) fn take_step<'x>(
         }
         prim::Step::Done(value) => return finish_step(e, pc, value),
         prim::Step::Call { f, args, then, saved } => {
-            if !caller.call(e, f, args, then, saved) { return lend::refused_step(e, false); }
+            if !caller.call(e, f, args, then, saved) { return Continue::Stop; }
         }
         prim::Step::Protected { f, args, protect, saved } => {
-            if !caller.protect(e, f, args, protect, saved) { return lend::refused_step(e, false); }
+            if !caller.protect(e, f, args, protect, saved) { return Continue::Stop; }
         }
         // Only a continuation may ask again (`resume_step`).
         prim::Step::Again { .. } => {
@@ -141,13 +141,13 @@ pub(super) fn take_step<'x>(
         }
         prim::Step::Handle { body, handlers } => {
             if !caller.call(e, body, Vec::new(), handler_bind_return, Vec::new()) {
-                return lend::refused_step(e, false);
+                return Continue::Stop;
             }
             bind_handlers(e, handlers);
         }
         // A parked call has no callee. It resumes on what woke it, in K_RES.
         prim::Step::Park { wait, then, saved } => {
-            if !caller.call(e, Value::NIL, Vec::new(), then, saved) { return lend::refused_step(e, true); }
+            if !caller.call(e, Value::NIL, Vec::new(), then, saved) { return lend::refused_park(e); }
             e.park = Some(*wait);
             return Continue::Park;
         }
@@ -426,7 +426,7 @@ fn unwound_outcome(e: &mut Engine<'_>) -> Value {
     let Some(Control { kind: ControlKind::Resume { exit, .. }, .. }) = e.controls.last() else {
         unreachable!("an unwound landing keeps its escape");
     };
-    e.vm.exit_outcome(exit)
+    exit.outcome(&mut prim::Leaf::new(e.vm))
 }
 /// `K_CODE[0]`: call K_F on the argument registers.
 #[cfg_attr(not(test), expect(unused_mut, reason = "test counter writes e.vm.test_stats.k_entry_hits"))]

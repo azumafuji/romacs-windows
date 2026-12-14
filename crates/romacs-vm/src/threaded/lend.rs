@@ -560,8 +560,8 @@ pub(super) fn internal_call(e: &mut Engine<'_>, kind: crate::step_call::CallFram
 /// No continuation was installed. Undo a wait registered by its leaf
 /// before the Lisp caller can catch the depth or register-space error.
 #[cold]
-pub(super) fn refused_step(e: &mut Engine<'_>, parking: bool) -> Continue<'static> {
-    if parking { e.vm.abandon_wait(); }
+pub(super) fn refused_park(e: &mut Engine<'_>) -> Continue<'static> {
+    prim::Leaf::new(e.vm).abandon_wait();
     Continue::Stop
 }
 

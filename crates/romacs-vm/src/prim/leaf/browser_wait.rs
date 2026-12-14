@@ -23,14 +23,6 @@ pub(crate) struct BrowserWait {
     deadline: Option<std::time::Instant>,
 }
 
-impl Vm {
-    /// Browser waits register with a peer before the engine accepts
-    /// the park. Other waits have no such outstanding registration.
-    pub(crate) fn abandon_wait(&mut self) {
-        if let Some(wait) = self.mutator_rest.browser_wait.take() { wait.retire(self); }
-    }
-}
-
 impl BrowserWait {
     fn retire(&self, vm: &mut Vm) {
         let _ = vm.with_browser_host(|host| match self.target {
@@ -67,6 +59,12 @@ impl BrowserWait {
 }
 
 impl Leaf<'_> {
+    /// Browser waits register with a peer before the engine accepts
+    /// the park. Other waits have no such outstanding registration.
+    pub(crate) fn abandon_wait(&mut self) {
+        if let Some(wait) = self.vm.mutator_rest.browser_wait.take() { wait.retire(self.vm); }
+    }
+
     fn browser_deadline(&self, timeout: Value) -> R<Option<std::time::Instant>> {
         if timeout == Value::NIL { return Ok(None) }
         #[expect(clippy::cast_precision_loss, reason = "seconds of a timeout")]

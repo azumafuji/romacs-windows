@@ -10,26 +10,6 @@ pub(crate) enum Escape {
     Signal(Value, Value),
     Error { condition: Value, object: Value, conditions: Value, target: Option<usize> },
 }
-impl Vm {
-    /// EXIT as `romacs-turn-end` takes an outcome: `(throw TAG VALUE)`,
-    /// `(quit)`, or `(error (CONDITION . DATA))`, a throw with no catch
-    /// being its `no-catch` error.
-    pub(crate) fn exit_outcome(&mut self, exit: &Escape) -> Value {
-        let quit = self.known_symbol(crate::known::Known::Quit);
-        let error = match *exit {
-            Escape::Throw(tag, value) => {
-                let head = self.known_symbol(crate::known::Known::Throw);
-                return self.list_value(&[head, tag, value]);
-            }
-            Escape::Signal(condition, _) | Escape::Error { condition, .. } if condition == quit => return self.list_value(&[quit]),
-            Escape::Signal(condition, data) => self.alloc_cons(condition, data),
-            Escape::Error { object, .. } => object,
-            Escape::Normal(_) => Value::NIL,
-        };
-        let head = self.known_symbol(crate::known::Known::Error);
-        self.list_value(&[head, error])
-    }
-}
 impl Engine<'_> {
     /// Carry a nested escape back with its handler-search state. Leave this
     /// engine's own escape untouched when the nested call supplied none.
@@ -43,6 +23,24 @@ impl Engine<'_> {
 }
 
 impl Escape {
+    /// The outcome passed to `romacs-turn-end`. An uncaught throw has
+    /// already become a `no-catch` error by this point.
+    pub(crate) fn outcome(&self, cx: &mut prim::Leaf<'_>) -> Value {
+        let quit = cx.known_symbol(crate::known::Known::Quit);
+        let error = match *self {
+            Self::Throw(tag, value) => {
+                let head = cx.known_symbol(crate::known::Known::Throw);
+                return cx.list(&[head, tag, value]);
+            }
+            Self::Signal(condition, _) | Self::Error { condition, .. } if condition == quit => return cx.list(&[quit]),
+            Self::Signal(condition, data) => cx.cons(condition, data),
+            Self::Error { object, .. } => object,
+            Self::Normal(_) => Value::NIL,
+        };
+        let head = cx.known_symbol(crate::known::Known::Error);
+        cx.list(&[head, error])
+    }
+
     pub(crate) fn visit_values(&mut self, visit: &mut impl FnMut(&mut Value)) {
         match self {
             Self::Normal(v) => visit(v),

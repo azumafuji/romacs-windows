@@ -79,6 +79,23 @@ impl Vm {
         let args = backtrace::Arguments::Registers { stack: self.mutator.stack.depth(), offset, count: args.len() };
         Some(self.mutator.backtrace.enter(function, args, self.mutator.dynamic.len()))
     }
+
+    /// One run of a collection's aftermath: RUNNER (`romacs--run-finalizers`)
+    /// through the trampoline, holding aftermath until it returns, so that an
+    /// automatic collection inside it defers to its loop or a later safe
+    /// point, never nesting. With
+    /// PROPAGATE its escape is the caller's.
+    pub(crate) fn run_aftermath(&mut self, runner: Value, propagate: bool) -> Result<Value> {
+        let trampoline = self.reader_trampoline(0)?;
+        self.mutator.aftermath_runs += 1;
+        self.mutator.propagate_next = propagate;
+        // REENTRY(execute_args, clean): the runner is an interned symbol and nothing else is held
+        let outcome = execute_args(self, trampoline, &[runner]);
+        self.mutator.propagate_next = false;
+        self.mutator.aftermath_runs -= 1;
+        outcome
+    }
+
     /// The permanent function a native call of N arguments enters:
     /// `(lambda (f a1 .. aN) (funcall f a1 .. aN))`, or for more than
     /// TRAMPOLINE_ARITY `(lambda (f args) (apply f args))`. Its own `Call`
@@ -86,7 +103,7 @@ impl Vm {
     /// escapes), so no native call compiles a request form. Lexical and
     /// eager whatever is being compiled or evaluated now, its parameters
     /// uninterned: the callee sees no binding of its own.
-    pub(super) fn reader_trampoline(&mut self, n: usize) -> Result<usize> {
+    fn reader_trampoline(&mut self, n: usize) -> Result<usize> {
         let index = n.min(TRAMPOLINE_ARITY + 1);
         if let Some(&Some(id)) = self.reader_trampolines.get(index) {
             return Ok(id);
