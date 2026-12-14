@@ -177,7 +177,7 @@
           (setq b1 (dired-noselect dir))
           (setq b2 (let ((dired-buffers nil))
                      (dired-noselect dir)))
-          (push (cons (with-current-buffer b2 default-directory) b2)
+          (push (cons (with-current-buffer b2 (expand-file-name default-directory)) b2)
                 dired-buffers)
           (with-current-buffer b1
             (dotimes (i 12)
@@ -437,7 +437,8 @@
                  (b2 (let ((dired-buffers nil)) (dired-noselect dir))))
       (unwind-protect
           (progn
-            (push (cons (with-current-buffer b2 default-directory) b2) dired-buffers)
+            (push (cons (with-current-buffer b2 (expand-file-name default-directory)) b2)
+                  dired-buffers)
             (with-current-buffer b2
               (dired-insert-subdir s1)
               (dired-insert-subdir s2)
