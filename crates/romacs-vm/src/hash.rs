@@ -1386,7 +1386,7 @@ impl Vm {
             HashFault::Arity(p, n) => (
                 "wrong-number-of-arguments",
                 vec![
-                    Value::reference(p as usize, 6),
+                    p.value(),
                     Value::integer(n as i64).unwrap(),
                 ],
             ),

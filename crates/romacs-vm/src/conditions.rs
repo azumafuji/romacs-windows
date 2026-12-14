@@ -157,7 +157,7 @@ impl Vm {
             return Err(Fault {
                 condition: "wrong-number-of-arguments",
                 values: vec![
-                    Value::reference(p as usize, 6),
+                    p.value(),
                     Value::integer(n as i64).unwrap(),
                 ],
             });

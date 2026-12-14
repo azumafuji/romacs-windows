@@ -131,11 +131,11 @@ impl Vm {
         }
         for &(name, primitive) in PRIMITIVES {
             let slot = self.slot(name);
-            self.slots[slot].function = Value::reference(primitive as usize, 6);
+            self.slots[slot].function = primitive.value();
         }
         self.register_generated();
         let not = self.slot("not");
-        self.slots[not].function = Value::reference(Primitive::Null as usize, 6);
+        self.slots[not].function = Primitive::Null.value();
     }
 
     fn declare_core_specials(&mut self) {

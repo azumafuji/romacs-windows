@@ -1152,7 +1152,7 @@ impl Vm {
         if !valid {
             return Err(Fault::Signal(
                 "wrong-number-of-arguments",
-                vec![crate::prim::legacy_value(primitive).unwrap_or(Value::NIL), Value::integer(n as i64)?],
+                vec![primitive.value(), Value::integer(n as i64)?],
             ));
         }
         let arg = |i| {

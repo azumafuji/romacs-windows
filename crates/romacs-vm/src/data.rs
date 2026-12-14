@@ -1357,7 +1357,7 @@ impl Vm {
         } else if matches!(p, Primitive::Provide | Primitive::Featurep)
             && error == "wrong primitive arity"
         {
-            ("wrong-number-of-arguments", vec![prim::legacy_value(p)?, Value::integer(argc as i64).ok()?])
+            ("wrong-number-of-arguments", vec![p.value(), Value::integer(argc as i64).ok()?])
         } else if p == Primitive::Provide && error == "provide subfeatures list required" {
             let predicate = self.intern("listp");
             ("wrong-type-argument", vec![predicate, y])
@@ -1386,7 +1386,7 @@ impl Vm {
             Primitive::Consp | Primitive::CarSafe | Primitive::Symbolp
         ) && error == "wrong primitive arity"
         {
-            let target = prim::legacy_value(p)?;
+            let target = p.value();
             (
                 "wrong-number-of-arguments",
                 vec![target, Value::integer(argc as i64).ok()?],

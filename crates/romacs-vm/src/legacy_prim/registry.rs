@@ -255,6 +255,14 @@ legacy! {
     EvalToplevel = "romacs--eval-toplevel",
 }
 
+impl Primitive {
+    /// Tag 6 uses the legacy ordinal directly. Generated primitives start
+    /// after the last legacy row (see `prim::descriptor`).
+    pub(crate) const fn value(self) -> crate::Value {
+        crate::Value::reference(self as usize, 6)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -264,6 +272,9 @@ mod tests {
     fn legacy_rows_are_aligned_with_their_enum_ordinals() {
         for (index, (name, p)) in PRIMITIVES.iter().enumerate() {
             assert_eq!(*p as usize, index, "PRIMITIVES row {index} ({name}) is not variant ordinal {index}");
+            assert_eq!(p.value(), crate::Value::reference(index, 6));
+            assert_eq!(crate::prim::legacy(p.value()), Some(*p));
+            assert_eq!(crate::prim::name(p.value()), Some(*name));
         }
     }
 

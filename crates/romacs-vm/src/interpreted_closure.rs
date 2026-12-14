@@ -518,7 +518,7 @@ impl Vm {
         args: &[usize],
     ) -> usize {
         let fun = b.reg();
-        b.emit(Op::Const(fun, Value::reference(primitive as usize, 6)));
+        b.emit(Op::Const(fun, primitive.value()));
         let start = b.next;
         for &arg in args {
             let dst = b.reg();

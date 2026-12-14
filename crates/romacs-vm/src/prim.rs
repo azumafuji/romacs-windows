@@ -509,11 +509,6 @@ pub(crate) fn name(v: Value) -> Option<&'static str> {
 pub(crate) fn count() -> usize {
     PRIMITIVES.len() + GENERATED.len()
 }
-pub(crate) fn legacy_value(p: Primitive) -> Option<Value> {
-    (0..PRIMITIVES.len())
-        .find(|&i| descriptor(i).and_then(Descriptor::legacy) == Some(p))
-        .map(|i| Value::reference(i, 6))
-}
 
 /// Tag-6 payloads at or above `PRIMITIVES.len()` name generated primitives.
 #[inline(always)]
