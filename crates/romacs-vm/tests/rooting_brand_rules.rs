@@ -12,6 +12,8 @@
 //!   declare no global mutable state and leak nothing.
 //! - Minting a permission: one `Key` in the crate, and the `unchecked` mints
 //!   and deferred runs in converted modules are counted, so they only go down.
+#[path = "support/source_files.rs"]
+mod source_files;
 #[path = "support/rust_tokens.rs"]
 mod rust_tokens;
 use rust_tokens::{tokens, Token};
@@ -29,19 +31,9 @@ fn converted() -> impl Iterator<Item = String> {
 
 fn rust_files(dir: &str) -> Vec<String> {
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    let mut stack = vec![src.join(dir)];
-    let mut files = Vec::new();
-    while let Some(dir) = stack.pop() {
-        for entry in std::fs::read_dir(dir).unwrap() {
-            let path = entry.unwrap().path();
-            if path.is_dir() {
-                stack.push(path);
-            } else if path.extension().is_some_and(|e| e == "rs") {
-                files.push(path.strip_prefix(&src).unwrap().to_string_lossy().replace('\\', "/"));
-            }
-        }
-    }
-    files
+    source_files::under(&src.join(dir), Some("rs")).into_iter()
+        .map(|path| path.strip_prefix(&src).unwrap().to_string_lossy().replace('\\', "/"))
+        .collect()
 }
 
 fn source(name: &str) -> String {

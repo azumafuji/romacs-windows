@@ -7,6 +7,9 @@
 //! Each `Vm` field and each `Object` variant declares its GC class at its
 //! declaration. Table entry types are derived from the VM's tables and the
 //! variants of their payload enums. A public entry field requires a reason.
+#[path = "support/vm_sources.rs"]
+mod vm_sources;
+use vm_sources::sources;
 #[path = "support/rust_tokens.rs"]
 mod rust_tokens;
 use rust_tokens::{Token, tokens, tokens_at};
@@ -584,24 +587,6 @@ fn declarations(file: &str, t: &[String], at: &[usize]) -> Vec<Shape> {
         out.push(shape);
         i = j + 1;
     }
-    out
-}
-
-fn sources() -> Vec<(String, String)> {
-    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    let mut stack = vec![src.clone()];
-    let mut out = vec![];
-    while let Some(dir) = stack.pop() {
-        for entry in std::fs::read_dir(&dir).unwrap() {
-            let path = entry.unwrap().path();
-            if path.is_dir() {
-                stack.push(path);
-            } else if path.extension().is_some_and(|e| e == "rs") {
-                out.push((path.strip_prefix(&src).unwrap().to_string_lossy().into_owned(), std::fs::read_to_string(&path).unwrap()));
-            }
-        }
-    }
-    out.sort();
     out
 }
 

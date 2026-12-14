@@ -11,7 +11,9 @@
 //! separate a spelling. There is no exemption. Clippy's
 //! `unnecessary_lazy_evaluations` asks for the opposite form; lib.rs declares
 //! why it is expected.
-use std::path::{Path, PathBuf};
+#[path = "support/source_files.rs"]
+mod source_files;
+use std::path::Path;
 
 /// The calls whose argument is evaluated even when the call returns its receiver.
 const EAGER: &[&str] = &[".ok_or(", ".unwrap_or(", ".map_or(", ".unwrap_or(Err(", ".map_or(Err(", ".or(Err("];
@@ -105,20 +107,11 @@ fn eager_lines(src: &str) -> Vec<usize> {
     lines
 }
 
-fn rust_files(dir: &Path) -> Vec<PathBuf> {
-    let mut out = Vec::new();
-    for path in std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().path()) {
-        if path.is_dir() { out.extend(rust_files(&path)); }
-        else if path.extension().is_some_and(|x| x == "rs") { out.push(path); }
-    }
-    out
-}
-
 #[test]
 fn no_fault_is_built_on_success() {
     let crate_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut sites = Vec::new();
-    for path in rust_files(&crate_dir.join("src")) {
+    for path in source_files::under(&crate_dir.join("src"), Some("rs")) {
         let rel = path.strip_prefix(crate_dir).unwrap().display().to_string();
         sites.extend(eager_lines(&std::fs::read_to_string(&path).unwrap()).into_iter().map(|n| format!("{rel}:{n}")));
     }
