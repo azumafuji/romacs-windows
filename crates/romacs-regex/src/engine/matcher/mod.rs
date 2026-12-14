@@ -11,11 +11,12 @@ pub(crate) mod route;
 pub(crate) mod step;
 
 use crate::engine::linear;
-use crate::engine::matcher::exec::re_match_loop;
+use crate::engine::matcher::exec::Budget;
 use crate::engine::matcher::fail::{
     MATCH_SCRATCH, MatchScratch, clear_matcher_overflow, fail_stack_may_overflow, note_search_work,
 };
 use crate::engine::matcher::route::{force_backtrack, force_pike, take_pike_fallback};
+use crate::engine::matcher::step::Subject;
 use crate::engine::pattern::{CompiledPattern, MatchRegisters};
 use crate::engine::syntax::SyntaxLookup;
 
@@ -54,7 +55,17 @@ pub fn re_match_horizon(
 ) -> HorizonMatch {
     clear_matcher_overflow();
     crate::host::rearm_quit_poll();
-    re_match_candidate(pattern, text, pos, stop, syntax, point, horizon)
+    if pos > text.len() {
+        return HorizonMatch::NotFound;
+    }
+    let subject = Subject {
+        pattern,
+        text,
+        stop,
+        syntax,
+        point,
+    };
+    re_match_candidate(&subject, pos, horizon)
 }
 
 /// The per-thread `MatchScratch`, leased out of its cell for one search and
@@ -117,25 +128,14 @@ impl Drop for MatchScratchLease {
     }
 }
 
-/// `re_match` without the overflow-flag reset — `re_search` uses this per
-/// fastmap candidate so an overflow set by one candidate survives until
-/// the search loop checks it.
-fn re_match_candidate(
-    pattern: &CompiledPattern,
-    text: &[u8],
-    pos: usize,
-    stop: usize,
-    syntax: &dyn SyntaxLookup,
-    point: usize,
-    horizon: bool,
-) -> HorizonMatch {
+fn re_match_candidate(subject: &Subject<'_>, pos: usize, horizon: bool) -> HorizonMatch {
     let mut regs = MatchRegisters::default();
     let mut run = |scratch: &mut MatchScratch| {
         scratch.parity_abandoned = false;
         scratch.work_budget = u64::MAX;
         scratch.horizon = horizon;
         scratch.hit_horizon = false;
-        let end = re_match_candidate_in(scratch, pattern, text, pos, stop, syntax, point, &mut regs);
+        let end = re_match_candidate_in(scratch, subject, pos, &mut regs);
         let hit = scratch.hit_horizon;
         scratch.horizon = false;
         (end, hit)
@@ -151,6 +151,20 @@ fn re_match_candidate(
     }
 }
 
+/// Count actual matcher entries independently of starts a search
+/// rejected using the DFA.
+#[inline]
+pub(crate) fn match_search_candidate(
+    scratch: &mut MatchScratch,
+    subject: &Subject<'_>,
+    pos: usize,
+    regs: &mut MatchRegisters,
+) -> Option<usize> {
+    #[cfg(test)]
+    route::MATCHER_ENTRY_COUNT.with(|c| c.set(c.get() + 1));
+    re_match_candidate_in(scratch, subject, pos, regs)
+}
+
 /// One match attempt on a caller-held scratch: the search loop borrows the
 /// per-thread scratch ONCE and tries every candidate on it (17.6K attempts
 /// per org font-lock op paid a thread-local `RefCell` borrow each).
@@ -159,29 +173,26 @@ fn re_match_candidate(
 /// instead -- a 176-byte `Option<(usize, MatchRegisters)>` -- cost a `memcpy`
 /// out of the return slot at EVERY candidate position, matched or not:
 /// ~22K per org-editing operation, ~30 Ir each.
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn re_match_candidate_in(
     scratch: &mut MatchScratch,
-    pattern: &CompiledPattern,
-    text: &[u8],
+    subject: &Subject<'_>,
     pos: usize,
-    stop: usize,
-    syntax: &dyn SyntaxLookup,
-    point: usize,
     regs: &mut MatchRegisters,
 ) -> Option<usize> {
     scratch.hit_horizon = false;
+    let pattern = subject.pattern;
     if pattern.linear.eligible() && force_pike() {
-        return pike_match_into(scratch, pattern, text, pos, stop, syntax, point, regs);
+        return pike_match_into(scratch, subject, pos, regs);
     }
     let budgeted = pattern.linear.eligible() && !force_backtrack();
-    let result = re_match_internal(
-        scratch, pattern, text, pos, stop, syntax, point, budgeted, regs,
-    );
-    // The budgeted backtracker gave up on a catastrophic match: recompute it
-    // linearly (and byte-exactly) with the Pike VM.
+    let budget = if budgeted {
+        Budget::Pike
+    } else {
+        Budget::Unlimited
+    };
+    let result = subject.run(scratch, pos, budget, regs);
     if budgeted && take_pike_fallback() {
-        return pike_fallback_into(scratch, pattern, text, pos, stop, syntax, point, regs);
+        return pike_fallback_into(scratch, subject, pos, regs);
     }
     result
 }
@@ -195,19 +206,14 @@ pub(crate) fn re_match_candidate_in(
 /// decides the candidate instead, overflow included, at GNU's own cost.
 #[cold]
 #[inline(never)]
-#[allow(clippy::too_many_arguments)]
 fn pike_fallback_into(
     scratch: &mut MatchScratch,
-    pattern: &CompiledPattern,
-    text: &[u8],
+    subject: &Subject<'_>,
     pos: usize,
-    stop: usize,
-    syntax: &dyn SyntaxLookup,
-    point: usize,
     regs: &mut MatchRegisters,
 ) -> Option<usize> {
-    let outcome = linear::run_anchored(pattern, text, pos, stop, syntax, point);
-    if scratch.horizon && outcome.reach >= stop {
+    let outcome = linear::run_anchored(*subject, pos);
+    if scratch.horizon && outcome.reach >= subject.stop {
         scratch.hit_horizon = true;
         return None;
     }
@@ -216,7 +222,7 @@ fn pike_fallback_into(
         .saturating_add(outcome.reach.saturating_sub(pos) as u64);
     note_search_work(scratch);
     if !scratch.parity_abandoned
-        && fail_stack_may_overflow(&pattern.buffer, outcome.reach.saturating_sub(pos))
+        && fail_stack_may_overflow(&subject.pattern.buffer, outcome.reach.saturating_sub(pos))
     {
         tracing::debug!(
             target: "romacs::regex",
@@ -224,11 +230,7 @@ fn pike_fallback_into(
             reach = outcome.reach,
             "Pike fallback defers to the backtracker: its fail stack may overflow"
         );
-        scratch.parity_mode = true;
-        let found = re_match_internal(
-            scratch, pattern, text, pos, stop, syntax, point, false, regs,
-        );
-        scratch.parity_mode = false;
+        let found = subject.run(scratch, pos, Budget::Parity, regs);
         if !scratch.parity_abandoned {
             return found;
         }
@@ -242,67 +244,20 @@ fn pike_fallback_into(
 
 /// Anchored Pike VM match with [`re_match_candidate_in`]'s out-parameter protocol.
 #[cold]
-#[allow(clippy::too_many_arguments)]
 fn pike_match_into(
     scratch: &mut MatchScratch,
-    pattern: &CompiledPattern,
-    text: &[u8],
+    subject: &Subject<'_>,
     pos: usize,
-    stop: usize,
-    syntax: &dyn SyntaxLookup,
-    point: usize,
     regs: &mut MatchRegisters,
 ) -> Option<usize> {
-    let outcome = linear::run_anchored(pattern, text, pos, stop, syntax, point);
-    if scratch.horizon && outcome.reach >= stop {
+    let outcome = linear::run_anchored(*subject, pos);
+    if scratch.horizon && outcome.reach >= subject.stop {
         scratch.hit_horizon = true;
         return None;
     }
     let (end, found) = outcome.found?;
     *regs = found;
     Some(end)
-}
-
-#[allow(clippy::too_many_arguments)]
-pub fn re_match_internal(
-    scratch: &mut MatchScratch,
-    pattern: &CompiledPattern,
-    text: &[u8],
-    pos: usize,
-    stop: usize,
-    syntax: &dyn SyntaxLookup,
-    point: usize,
-    enable_pike_fallback: bool,
-    regs: &mut MatchRegisters,
-) -> Option<usize> {
-    // SEALED selects unchecked bytecode fetches inside the loop, justified
-    // by `validate_sealed_buffer`. Hand-assembled (unsealed) buffers take
-    // the fully checked instantiation.
-    if pattern.buffer_sealed {
-        re_match_loop::<true>(
-            scratch,
-            pattern,
-            text,
-            pos,
-            stop,
-            syntax,
-            point,
-            enable_pike_fallback,
-            regs,
-        )
-    } else {
-        re_match_loop::<false>(
-            scratch,
-            pattern,
-            text,
-            pos,
-            stop,
-            syntax,
-            point,
-            enable_pike_fallback,
-            regs,
-        )
-    }
 }
 
 #[cfg(test)]

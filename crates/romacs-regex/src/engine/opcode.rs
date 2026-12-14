@@ -172,6 +172,60 @@ pub enum RegexOp {
 }
 
 impl RegexOp {
+    /// Consumes one character, or a run of characters for `Exactn`.
+    /// A back reference can be empty, so callers handle it separately.
+    #[inline]
+    pub(crate) fn consumes(self) -> bool {
+        matches!(
+            self,
+            Self::Exactn
+                | Self::AnyChar
+                | Self::Charset
+                | Self::CharsetNot
+                | Self::SyntaxSpec
+                | Self::NotSyntaxSpec
+                | Self::SyntaxSpecSet
+                | Self::CategorySpec
+                | Self::NotCategorySpec
+        )
+    }
+
+    /// A position test with no operands and no effect on the cursor.
+    pub(crate) fn is_assertion(self) -> bool {
+        matches!(
+            self,
+            Self::BegLine
+                | Self::EndLine
+                | Self::BegBuf
+                | Self::EndBuf
+                | Self::AtDot
+                | Self::WordBound
+                | Self::NotWordBound
+                | Self::WordBeg
+                | Self::WordEnd
+                | Self::SymBeg
+                | Self::SymEnd
+        )
+    }
+
+    pub(crate) fn is_split(self) -> bool {
+        matches!(
+            self,
+            Self::OnFailureJump
+                | Self::OnFailureKeepStringJump
+                | Self::OnFailureJumpLoop
+                | Self::OnFailureJumpNastyloop
+                | Self::OnFailureJumpSmart
+        )
+    }
+
+    /// Both a fallthrough and a relative branch, including counted
+    /// jumps when the current counter is unknown.
+    #[inline]
+    pub(crate) fn branches(self) -> bool {
+        self.is_split() || matches!(self, Self::SucceedN | Self::JumpN)
+    }
+
     /// Convert a byte to an opcode.  Returns None for invalid bytes.
     #[inline]
     pub(crate) fn from_byte(b: u8) -> Option<Self> {
@@ -202,6 +256,26 @@ pub(crate) fn store_number(buf: &mut [u8], pos: usize, number: i16) {
 /// Read a 2-byte signed offset from bytecode buffer.
 pub(crate) fn extract_number(buf: &[u8], pos: usize) -> i16 {
     i16::from_le_bytes([buf[pos], buf[pos + 1]])
+}
+
+/// GNU jump operands are signed displacements from just past the operand,
+/// even on instructions that carry a second, unsigned counter.
+#[inline]
+pub(crate) fn jump_target(code: &[u8], pc: usize) -> usize {
+    relative_target(pc, extract_number(code, pc + 1))
+}
+
+/// A sealed instruction never wraps. Before sealing, a negative target
+/// wraps above every possible slice index so a length check rejects it.
+#[inline]
+pub(crate) fn relative_target(pc: usize, offset: i16) -> usize {
+    (pc + 3).wrapping_add_signed(isize::from(offset))
+}
+
+/// Compute in the full index width before narrowing the distance. A short
+/// jump can cross the signed 16-bit boundary in either direction.
+pub(crate) fn jump_offset(pc: usize, target: usize) -> Option<i16> {
+    i16::try_from(target.checked_signed_diff(pc + 3)?).ok()
 }
 
 /// Store a 2-byte UNSIGNED repeat counter at position in bytecode buffer. GNU

@@ -15,9 +15,10 @@ use crate::engine::matcher::route::{
     RegexEngineOverride, matcher_entry_count, pike_fallback_count, with_backtracker_forced,
     with_pike_forced, with_regex_engine_override,
 };
-use crate::engine::pattern::{CompiledPattern, MatchRegisters};
+use crate::engine::pattern::{CompiledPattern, MatchRegisters, register_position};
 use crate::engine::search::re_search;
 use crate::engine::syntax::DefaultSyntaxLookup;
+use crate::test_utils::Rng;
 fn compile(pattern: &str) -> CompiledPattern {
     regex_compile(pattern, false, false).expect("pattern compiles")
 }
@@ -26,14 +27,10 @@ fn compile(pattern: &str) -> CompiledPattern {
 /// character positions, trailing unset groups dropped.
 fn match_data(text: &[u8], registers: &MatchRegisters) -> Vec<i64> {
     let chars = |byte: i64| {
-        if byte < 0 {
-            byte
-        } else {
-            text[..byte as usize]
-                .iter()
-                .filter(|&&b| (b & 0xC0) != 0x80)
-                .count() as i64
-        }
+        let Ok(at) = usize::try_from(byte) else {
+            return byte;
+        };
+        register_position(text[..at].iter().filter(|&&b| (b & 0xC0) != 0x80).count())
     };
     let mut data: Vec<i64> = registers
         .start
@@ -145,20 +142,6 @@ fn empty_iteration_ranks_the_loop_exit_like_gnu() {
 }
 
 // ---- Differential against the backtracker ----------------------------------
-
-struct Rng(u64);
-
-impl Rng {
-    fn below(&mut self, n: usize) -> usize {
-        self.0 ^= self.0 << 13;
-        self.0 ^= self.0 >> 7;
-        self.0 ^= self.0 << 17;
-        (self.0 % n as u64) as usize
-    }
-    fn pick<'a>(&mut self, items: &[&'a str]) -> &'a str {
-        items[self.below(items.len())]
-    }
-}
 
 const ATOMS: &[&str] = &[
     "a",
@@ -316,13 +299,15 @@ fn a_search_from_inside_a_character_starts_at_the_next_one() {
     let compiled = compile(".");
     let text = "éa".as_bytes();
     let found = linear::run_search(
-        &compiled,
-        text,
+        crate::engine::matcher::step::Subject {
+            pattern: &compiled,
+            text,
+            stop: text.len(),
+            syntax: &DefaultSyntaxLookup,
+            point: 0,
+        },
         1,
         text.len(),
-        text.len(),
-        &DefaultSyntaxLookup,
-        0,
         None,
         usize::MAX,
         false,
@@ -356,7 +341,13 @@ fn a_failing_scan_does_linear_anchored_work() {
     let entries = matcher_entry_count() - entries;
     let bytes = dfa::filter::dfa_stats().bytes;
     assert!(!overflow);
-    assert_eq!(found, Some((n + 1, vec![n as i64 + 1, n as i64 + 4])));
+    assert_eq!(
+        found,
+        Some((
+            n + 1,
+            vec![register_position(n + 1), register_position(n + 4)]
+        ))
+    );
     assert!(
         bytes + entries < 16 * n as u64,
         "anchored work {bytes} DFA bytes + {entries} matcher entries over {n} bytes is not linear"
@@ -403,7 +394,7 @@ fn a_linear_search_keeps_gnu_fail_stack_overflow() {
     let (found, overflow) = with_regex_engine_override(RegexEngineOverride::LinearSearch, || {
         search_from(&compiled, short.as_bytes(), 0, 0)
     });
-    assert_eq!(found, Some((0, vec![0, short.len() as i64])));
+    assert_eq!(found, Some((0, vec![0, register_position(short.len())])));
     assert!(!overflow);
 }
 
@@ -420,7 +411,7 @@ fn a_parity_run_that_would_freeze_gnu_is_abandoned() {
         let text = "a".repeat(100_000);
         let _ = tx.send(search_from(&compiled, text.as_bytes(), 0, 0));
     });
-    let outcome = rx.recv_timeout(std::time::Duration::from_secs(60));
+    let outcome = rx.recv_timeout(std::time::Duration::from_mins(1));
     assert_eq!(
         outcome.ok(),
         Some((None, false)),
@@ -439,10 +430,12 @@ fn a_parity_run_that_would_freeze_gnu_is_abandoned() {
 /// with the pattern's own cyclic loop ops avoided.
 #[test]
 fn the_epsilon_cycle_walk_agrees_with_the_per_op_search() {
-    let per_op = |bytecode: &[u8], avoid: &[u32]| {
+    let per_op = |bytecode: &[u8], avoid: &[usize]| {
         let mut pc = 0;
         while pc < bytecode.len() {
-            if avoid.binary_search(&(pc as u32)).is_err() && linear::on_epsilon_cycle(bytecode, pc, Some(avoid)) {
+            if avoid.binary_search(&pc).is_err()
+                && linear::on_epsilon_cycle(bytecode, pc, Some(avoid))
+            {
                 return true;
             }
             match crate::engine::opcode::opcode_len(bytecode, pc) {
@@ -456,18 +449,29 @@ fn the_epsilon_cycle_walk_agrees_with_the_per_op_search() {
     let (mut compared, mut cyclic) = (0usize, 0usize);
     for _ in 0..4000 {
         let source = gen_pattern(&mut rng, 3);
-        let Ok(compiled) = regex_compile(&source, false, false) else { continue };
-        let Some(rewind) = compiled.rewind_bytecode() else { continue };
-        let loops: Vec<u32> = match &compiled.linear {
+        let Ok(compiled) = regex_compile(&source, false, false) else {
+            continue;
+        };
+        let Some(rewind) = compiled.rewind_bytecode() else {
+            continue;
+        };
+        let loops: Vec<usize> = match &compiled.linear {
             linear::Linear::PathSensitive(loops) => loops.to_vec(),
             _ => Vec::new(),
         };
         for avoid in [&[][..], &loops[..]] {
             let expected = per_op(rewind, avoid);
-            assert_eq!(linear::any_epsilon_cycle(rewind, avoid), expected, "{source:?} avoiding {avoid:?}");
+            assert_eq!(
+                linear::any_epsilon_cycle(rewind, avoid),
+                expected,
+                "{source:?} avoiding {avoid:?}"
+            );
             compared += 1;
             cyclic += usize::from(expected);
         }
     }
-    assert!(compared > 4000 && cyclic > 100, "{compared} compared, {cyclic} cyclic");
+    assert!(
+        compared > 4000 && cyclic > 100,
+        "{compared} compared, {cyclic} cyclic"
+    );
 }

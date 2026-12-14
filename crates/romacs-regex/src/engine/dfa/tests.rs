@@ -1,5 +1,6 @@
 //! Tests of the existence DFA (P3.3): the NFA over the rewind view (C2).
 
+use crate::test_utils::Rng;
 use crate::engine::compile::regex_compile;
 use crate::engine::dfa::class::ClassContext;
 use crate::engine::dfa::filter::{
@@ -10,8 +11,9 @@ use crate::engine::dfa::lazy::{DfaGaveUp, ExistenceDfa, Exists, MATCH, MEMORY_CA
 use crate::engine::dfa::nfa::{ClosureScratch, DfaIneligible, Nfa, Place, Predicate, kernel_item};
 use crate::engine::matcher::fail::{fail_stack_overflow_free_span, fail_stack_push_sites};
 use crate::engine::matcher::route::matcher_entry_count;
-use crate::engine::matcher::step::re_text_char;
-use crate::engine::matcher::{re_match, re_match_internal};
+use crate::engine::matcher::step::{Subject, re_text_char};
+use crate::engine::matcher::re_match;
+use crate::engine::matcher::exec::Budget;
 use crate::engine::opcode::RegexOp;
 use crate::engine::pattern::{CompiledPattern, MatchRegisters};
 use crate::engine::search::re_search;
@@ -24,7 +26,7 @@ fn nfa_of(pattern: &str) -> Nfa {
     Nfa::build(&compiled).unwrap_or_else(|why| panic!("{pattern:?} is ineligible: {why:?}"))
 }
 
-fn place<'a>(text: &'a [u8], d: usize) -> Place<'a> {
+fn place(text: &[u8], d: usize) -> Place<'_> {
     Place { text, d, point: 0 }
 }
 
@@ -53,9 +55,9 @@ fn literal_positions_step_one_pattern_character_at_a_time() {
     // `a` twice: one predicate.
     assert_eq!(nfa.predicates.len(), 3);
     assert_eq!(nfa.positions[0].predicate, nfa.positions[3].predicate);
-    let pc = nfa.positions[0].pc as usize;
+    let pc = nfa.positions[0].pc;
     for (i, position) in nfa.positions.iter().enumerate() {
-        assert_eq!(position.pc as usize, pc);
+        assert_eq!(position.pc, pc);
         assert_eq!(position.lit_off as usize, i);
     }
     assert_eq!(nfa.positions[0].next, kernel_item(pc, 1));
@@ -71,7 +73,7 @@ fn multibyte_literal_positions_follow_character_lengths() {
     let nfa = nfa_of("é中x");
     let offsets: Vec<u8> = nfa.positions.iter().map(|p| p.lit_off).collect();
     assert_eq!(offsets, vec![0, 2, 5]);
-    let pc = nfa.positions[0].pc as usize;
+    let pc = nfa.positions[0].pc;
     assert_eq!(nfa.positions[0].next, kernel_item(pc, 2));
     assert_eq!(nfa.positions[1].next, kernel_item(pc, 5));
     assert_eq!(nfa.positions[2].next, kernel_item(pc + 2 + 6, 0));
@@ -213,20 +215,6 @@ use crate::engine::matcher::fail::{MatchScratch, take_matcher_overflow};
 
 use crate::engine::matcher::route::{take_fail_stack_probe, take_pike_fallback};
 
-struct DfaRng(u64);
-
-impl DfaRng {
-    fn below(&mut self, n: usize) -> usize {
-        self.0 ^= self.0 << 13;
-        self.0 ^= self.0 >> 7;
-        self.0 ^= self.0 << 17;
-        (self.0 % n.max(1) as u64) as usize
-    }
-
-    fn pick<'a>(&mut self, items: &[&'a str]) -> &'a str {
-        items[self.below(items.len())]
-    }
-}
 
 const GEN_ATOMS: &[&str] = &[
     "a",
@@ -254,14 +242,14 @@ const GEN_ZERO_WIDTH: &[&str] = &["^", "$", "\\`", "\\'", "\\="];
 const GEN_QUANTIFIERS: &[&str] = &["", "", "", "*", "+", "?", "*?", "+?", "??"];
 
 /// A random pattern over the whole eligible vocabulary, quantifiers nested.
-fn gen_pattern(rng: &mut DfaRng, depth: usize) -> String {
+fn gen_pattern(rng: &mut Rng, depth: usize) -> String {
     let mut out = String::new();
     let arms = 1 + rng.below(3);
     for arm in 0..arms {
         if arm > 0 {
             out.push_str("\\|");
         }
-        for _ in 0..1 + rng.below(4) {
+        for _ in 0..=rng.below(4) {
             let atom = match rng.below(if depth == 0 { 6 } else { 9 }) {
                 0..=3 => rng.pick(GEN_ATOMS).to_string(),
                 4 | 5 => rng.pick(GEN_ZERO_WIDTH).to_string(),
@@ -278,16 +266,16 @@ fn gen_pattern(rng: &mut DfaRng, depth: usize) -> String {
 }
 
 /// A random valid multibyte text (raw bytes encoded as Emacs does).
-fn gen_text(rng: &mut DfaRng, max_len: usize) -> Vec<u8> {
+fn gen_text(rng: &mut Rng, max_len: usize) -> Vec<u8> {
     const PIECES: &[&str] = &[
         "a", "b", "c", "x", "A", "B", " ", " ", "\n", "-", "_", ":", "!", "é", "É", "中", "日",
         "Ж", "α", "K", "ab", "cab",
     ];
     let mut text = Vec::new();
-    for _ in 0..rng.below(max_len) {
+    for _ in 0..rng.below(max_len.max(1)) {
         if rng.below(12) == 0 {
             text.extend(encode(emacs_char::byte8_to_char(
-                0x80 + rng.below(0x80) as u8,
+                0x80 + u8::try_from(rng.below(0x80)).expect("seven bits"),
             )));
         } else {
             text.extend_from_slice(rng.pick(PIECES).as_bytes());
@@ -318,7 +306,7 @@ fn check_dfa_against_matcher(
 ) -> (usize, usize, usize) {
     dfa.classes_mut().sync(ClassContext::of_search(compiled));
     dfa.begin_search();
-    let boundaries = char_boundaries(text, compiled.target_multibyte);
+    let boundaries = char_boundaries(text, compiled.target_multibyte());
     let mut tally = (0, 0, 0);
     let stops = [text.len(), boundaries[boundaries.len() / 2]];
     for &stop in &stops {
@@ -397,7 +385,7 @@ fn dfa_verdicts_agree_on_org_font_lock_patterns() {
 /// deepest fail stack there stays below `(consumed + 1) * 2 * push sites`.
 #[test]
 fn a_rejected_candidate_stays_within_the_overflow_bound() {
-    let mut rng = DfaRng(0x0B0_0D);
+    let mut rng = Rng(0xB00D);
     let syntax = DefaultSyntaxLookup;
     let mut measured = 0usize;
     for _ in 0..1_500 {
@@ -423,17 +411,9 @@ fn a_rejected_candidate_stays_within_the_overflow_bound() {
             // bound holds at every step of the run, however it ends.
             let mut scratch = MatchScratch::default();
             let mut registers = MatchRegisters::default();
-            let found = re_match_internal(
-                &mut scratch,
-                &compiled,
-                &text,
-                p,
-                text.len(),
-                &syntax,
-                0,
-                true,
-                &mut registers,
-            );
+            let found = Subject {
+                pattern: &compiled, text: &text, stop: text.len(), syntax: &syntax, point: 0,
+            }.run(&mut scratch, p, Budget::Pike, &mut registers);
             let gave_up = take_pike_fallback();
             assert!(gave_up || found.is_none(), "{source:?} at {p}");
             let probe = take_fail_stack_probe();
@@ -457,7 +437,11 @@ fn a_full_cache_is_cleared_and_relearned() {
     let compiled = regex_compile(&source, false, false).unwrap();
     let nfa = Nfa::build(&compiled).unwrap();
     let mut dfa = ExistenceDfa::new(nfa);
-    let text: String = (0..700).map(|i| format!("w{i:03}x ")).collect();
+    let mut text = String::new();
+    for i in 0..700 {
+        use std::fmt::Write;
+        write!(&mut text, "w{i:03}x ").expect("writing to a string");
+    }
     let tally = check_dfa_against_matcher(
         &compiled,
         &mut dfa,
@@ -757,7 +741,7 @@ fn searches_skip_rejected_candidates_once_the_dfa_is_built() {
     reset_dfa_stats();
     let entries_before = matcher_entry_count();
     for _ in 0..3 {
-        for start in 0..=text.len() {
+        for (start, expected) in reference.iter().enumerate() {
             let got = with_dfa_mode(DfaMode::On, || {
                 search(
                     &compiled,
@@ -768,7 +752,7 @@ fn searches_skip_rejected_candidates_once_the_dfa_is_built() {
                     0,
                 )
             });
-            assert_eq!(got, reference[start], "from {start}");
+            assert_eq!(&got, expected, "from {start}");
         }
     }
     let entries = matcher_entry_count() - entries_before;
@@ -835,12 +819,8 @@ fn inline_first_step_rejects_and_success_fallback_agree_with_verify() {
             let mut registers = MatchRegisters::default();
             let end = lease.candidate::<false>(
                 &mut scratch,
-                &compiled,
-                text,
+                &Subject { pattern: &compiled, text, stop: text.len(), syntax: &syntax, point: 0 },
                 7,
-                text.len(),
-                &syntax,
-                0,
                 &mut registers,
             );
             assert_eq!(end, Some(text.len()));
@@ -853,7 +833,7 @@ fn inline_first_step_rejects_and_success_fallback_agree_with_verify() {
         assert_eq!(dfa_stats().skipped, 1);
         assert_eq!(dfa_stats().no, 1);
         assert_eq!(dfa_stats().yes, 1);
-        // Exercise the actual re_search macro, then the verify-only path.
+        // Exercise the actual re_search loop, then the verify-only path.
         reset_dfa_stats();
         let entries = matcher_entry_count();
         let on = with_dfa_mode(DfaMode::On, || {
@@ -1183,7 +1163,7 @@ fn cold_isolated_literal_failures_never_build() {
                     &syntax,
                     start,
                 );
-                let next = result.0.as_ref().map(|(_, _, ends)| ends[0] as usize);
+                let next = result.0.as_ref().map(|(_, _, ends)| usize::try_from(ends[0]).expect("matched group zero"));
                 results.push(result);
                 let Some(end) = next else {
                     break;

@@ -30,134 +30,67 @@ const CHARSET_CLASS_BIT_MULTIBYTE: u32 = 1 << 16;
 
 /// POSIX named character class kind, returned by `parse_posix_char_class`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u32)]
 pub(crate) enum PosixCharClassKind {
-    Word,
-    Space,
-    Upper,
-    Lower,
-    Alpha,
-    Alnum,
-    Digit,
-    Xdigit,
-    Punct,
-    Graph,
-    Print,
-    Blank,
-    Cntrl,
-    Ascii,
-    Unibyte,
-    NonAscii,
-    Multibyte,
-    /// `[:` was found but the name is not a valid class.
-    Error,
+    Word = CHARSET_CLASS_BIT_WORD,
+    Alnum = CHARSET_CLASS_BIT_ALNUM,
+    Alpha = CHARSET_CLASS_BIT_ALPHA,
+    Space = CHARSET_CLASS_BIT_SPACE,
+    Digit = CHARSET_CLASS_BIT_DIGIT,
+    Blank = CHARSET_CLASS_BIT_BLANK,
+    Upper = CHARSET_CLASS_BIT_UPPER,
+    Lower = CHARSET_CLASS_BIT_LOWER,
+    Punct = CHARSET_CLASS_BIT_PUNCT,
+    Ascii = CHARSET_CLASS_BIT_ASCII,
+    Graph = CHARSET_CLASS_BIT_GRAPH,
+    Print = CHARSET_CLASS_BIT_PRINT,
+    Cntrl = CHARSET_CLASS_BIT_CNTRL,
+    Xdigit = CHARSET_CLASS_BIT_XDIGIT,
+    Unibyte = CHARSET_CLASS_BIT_UNIBYTE,
+    NonAscii = CHARSET_CLASS_BIT_NONASCII,
+    Multibyte = CHARSET_CLASS_BIT_MULTIBYTE,
 }
 
 impl PosixCharClassKind {
-    pub(crate) fn name(self) -> Option<&'static str> {
-        match self {
-            Self::Word => Some("word"),
-            Self::Space => Some("space"),
-            Self::Upper => Some("upper"),
-            Self::Lower => Some("lower"),
-            Self::Alpha => Some("alpha"),
-            Self::Alnum => Some("alnum"),
-            Self::Digit => Some("digit"),
-            Self::Xdigit => Some("xdigit"),
-            Self::Punct => Some("punct"),
-            Self::Graph => Some("graph"),
-            Self::Print => Some("print"),
-            Self::Blank => Some("blank"),
-            Self::Cntrl => Some("cntrl"),
-            Self::Ascii => Some("ascii"),
-            Self::Unibyte => Some("unibyte"),
-            Self::NonAscii => Some("nonascii"),
-            Self::Multibyte => Some("multibyte"),
-            Self::Error => None,
-        }
+    fn parse(name: &[u8]) -> Option<Self> {
+        Some(match name {
+            b"word" => Self::Word,
+            b"alnum" => Self::Alnum,
+            b"alpha" => Self::Alpha,
+            b"space" => Self::Space,
+            b"digit" => Self::Digit,
+            b"blank" => Self::Blank,
+            b"upper" => Self::Upper,
+            b"lower" => Self::Lower,
+            b"punct" => Self::Punct,
+            b"ascii" => Self::Ascii,
+            b"graph" => Self::Graph,
+            b"print" => Self::Print,
+            b"cntrl" => Self::Cntrl,
+            b"xdigit" => Self::Xdigit,
+            b"unibyte" => Self::Unibyte,
+            b"nonascii" => Self::NonAscii,
+            b"multibyte" => Self::Multibyte,
+            _ => return None,
+        })
     }
 }
 
-pub(crate) struct PosixCharClass {
-    pub(crate) kind: PosixCharClassKind,
-    pub(crate) byte_len: usize,
-}
-
-/// Parse a POSIX named character class `[:name:]` at `pattern[pos..]`.
-/// Returns `None` if `pattern[pos..]` doesn't start with `[:`.
+/// A missing `:]` leaves the initial `[` literal. Only a complete class
+/// can have an invalid name.
 pub(crate) fn parse_posix_char_class(
-    pattern: &[u8],
-    pos: usize,
-    plen: usize,
-) -> Option<PosixCharClass> {
-    if pos + 4 > plen {
-        return None;
-    }
-    if pattern[pos] != b'[' || pattern[pos + 1] != b':' {
-        return None;
-    }
-    // Find closing ":]"
-    let name_start = pos + 2;
-    let mut end = name_start;
-    while end + 1 < plen {
-        if pattern[end] == b':' && pattern[end + 1] == b']' {
-            break;
-        }
-        end += 1;
-    }
-    if end + 1 >= plen {
-        // No closing ":]" found — treat "[:" as literal characters
-        return None;
-    }
-    let name = &pattern[name_start..end];
-    let kind = match name {
-        b"word" => PosixCharClassKind::Word,
-        b"alnum" => PosixCharClassKind::Alnum,
-        b"alpha" => PosixCharClassKind::Alpha,
-        b"space" => PosixCharClassKind::Space,
-        b"digit" => PosixCharClassKind::Digit,
-        b"blank" => PosixCharClassKind::Blank,
-        b"upper" => PosixCharClassKind::Upper,
-        b"lower" => PosixCharClassKind::Lower,
-        b"punct" => PosixCharClassKind::Punct,
-        b"ascii" => PosixCharClassKind::Ascii,
-        b"graph" => PosixCharClassKind::Graph,
-        b"print" => PosixCharClassKind::Print,
-        b"cntrl" => PosixCharClassKind::Cntrl,
-        b"xdigit" => PosixCharClassKind::Xdigit,
-        b"unibyte" => PosixCharClassKind::Unibyte,
-        b"nonascii" => PosixCharClassKind::NonAscii,
-        b"multibyte" => PosixCharClassKind::Multibyte,
-        _ => PosixCharClassKind::Error,
+    bytes: &[u8],
+) -> Result<Option<(PosixCharClassKind, usize)>, RegexCompileError> {
+    let Some(rest) = bytes.strip_prefix(b"[:") else {
+        return Ok(None);
     };
-    Some(PosixCharClass {
-        kind,
-        byte_len: end + 2 - pos, // include ":]" closing
-    })
-}
-
-pub(crate) fn posix_class_bit(name: &str) -> Result<u32, RegexCompileError> {
-    match name {
-        "alnum" => Ok(CHARSET_CLASS_BIT_ALNUM),
-        "alpha" => Ok(CHARSET_CLASS_BIT_ALPHA),
-        "blank" => Ok(CHARSET_CLASS_BIT_BLANK),
-        "cntrl" => Ok(CHARSET_CLASS_BIT_CNTRL),
-        "digit" => Ok(CHARSET_CLASS_BIT_DIGIT),
-        "graph" => Ok(CHARSET_CLASS_BIT_GRAPH),
-        "lower" => Ok(CHARSET_CLASS_BIT_LOWER),
-        "print" => Ok(CHARSET_CLASS_BIT_PRINT),
-        "punct" => Ok(CHARSET_CLASS_BIT_PUNCT),
-        "space" => Ok(CHARSET_CLASS_BIT_SPACE),
-        "upper" => Ok(CHARSET_CLASS_BIT_UPPER),
-        "xdigit" => Ok(CHARSET_CLASS_BIT_XDIGIT),
-        "ascii" => Ok(CHARSET_CLASS_BIT_ASCII),
-        "word" => Ok(CHARSET_CLASS_BIT_WORD),
-        "nonascii" => Ok(CHARSET_CLASS_BIT_NONASCII),
-        "unibyte" => Ok(CHARSET_CLASS_BIT_UNIBYTE),
-        "multibyte" => Ok(CHARSET_CLASS_BIT_MULTIBYTE),
-        _ => Err(RegexCompileError {
-            message: format!("Invalid character class name: {}", name),
-        }),
-    }
+    let Some(end) = rest.windows(2).position(|pair| pair == b":]") else {
+        return Ok(None);
+    };
+    let kind = PosixCharClassKind::parse(&rest[..end]).ok_or_else(|| RegexCompileError {
+        message: "Invalid character class name".to_owned(),
+    })?;
+    Ok(Some((kind, end + 4)))
 }
 
 fn unicode_blank_char(c: char) -> bool {
@@ -317,17 +250,25 @@ pub(crate) fn class_bits_widen_ascii_bitmap(bits: u32, folded: bool) -> bool {
 /// every class but those that hold only graphic, blank or non-ASCII
 /// characters, which never do, may.
 pub(crate) fn posix_class_bits_may_match_newline(bits: u32) -> bool {
-    const NEVER: u32 = CHARSET_CLASS_BIT_ALNUM | CHARSET_CLASS_BIT_ALPHA | CHARSET_CLASS_BIT_BLANK
-        | CHARSET_CLASS_BIT_DIGIT | CHARSET_CLASS_BIT_GRAPH | CHARSET_CLASS_BIT_LOWER
-        | CHARSET_CLASS_BIT_PRINT | CHARSET_CLASS_BIT_UPPER | CHARSET_CLASS_BIT_XDIGIT
-        | CHARSET_CLASS_BIT_NONASCII | CHARSET_CLASS_BIT_MULTIBYTE;
+    const NEVER: u32 = CHARSET_CLASS_BIT_ALNUM
+        | CHARSET_CLASS_BIT_ALPHA
+        | CHARSET_CLASS_BIT_BLANK
+        | CHARSET_CLASS_BIT_DIGIT
+        | CHARSET_CLASS_BIT_GRAPH
+        | CHARSET_CLASS_BIT_LOWER
+        | CHARSET_CLASS_BIT_PRINT
+        | CHARSET_CLASS_BIT_UPPER
+        | CHARSET_CLASS_BIT_XDIGIT
+        | CHARSET_CLASS_BIT_NONASCII
+        | CHARSET_CLASS_BIT_MULTIBYTE;
     bits & !NEVER != 0
 }
 
 /// GNU `re_wctype`: the class bit of an ISO C class NAME, for a host that
 /// tests characters against classes outside a pattern (`skip-chars-forward`).
+#[must_use]
 pub fn char_class_bit(name: &str) -> Option<u32> {
-    posix_class_bit(name).ok()
+    PosixCharClassKind::parse(name.as_bytes()).map(|kind| kind as u32)
 }
 
 /// GNU `re_iswctype` over a set of class bits: the predicate a pattern's
@@ -353,18 +294,16 @@ pub(crate) fn posix_class_matches(
         )
     };
     let is_real_ascii = code < 0x80;
-    let ascii_alnum = |b: u8| b.is_ascii_alphabetic() || b.is_ascii_digit();
-    let ascii_alpha = |b: u8| b.is_ascii_alphabetic();
 
     (bits & CHARSET_CLASS_BIT_ALNUM != 0
         && if is_real_ascii {
-            ascii_alnum(code as u8)
+            ch.is_ascii_alphanumeric()
         } else {
             gnu_alphanumeric_char(code)
         })
         || (bits & CHARSET_CLASS_BIT_ALPHA != 0
             && if is_real_ascii {
-                ascii_alpha(code as u8)
+                ch.is_ascii_alphabetic()
             } else {
                 gnu_alphabetic_char(code)
             })
@@ -375,22 +314,19 @@ pub(crate) fn posix_class_matches(
                 unicode_blank_char(ch)
             })
         || (bits & CHARSET_CLASS_BIT_CNTRL != 0 && code < 0x20)
-        || (bits & CHARSET_CLASS_BIT_DIGIT != 0 && is_real_ascii && (code as u8).is_ascii_digit())
+        || (bits & CHARSET_CLASS_BIT_DIGIT != 0 && is_real_ascii && ch.is_ascii_digit())
         || (bits & CHARSET_CLASS_BIT_GRAPH != 0 && gnu_graphic(code))
         || (bits & CHARSET_CLASS_BIT_LOWER != 0 && case_mode.matches_lower(ch))
         || (bits & CHARSET_CLASS_BIT_PRINT != 0 && gnu_printable(code))
         || (bits & CHARSET_CLASS_BIT_PUNCT != 0
             && if is_real_ascii {
-                let b = code as u8;
-                b > b' ' && b < 0x7f && !ascii_alnum(b)
+                ch.is_ascii_punctuation()
             } else {
                 char_syntax() != SyntaxClass::Word
             })
         || (bits & CHARSET_CLASS_BIT_SPACE != 0 && char_syntax() == SyntaxClass::Whitespace)
         || (bits & CHARSET_CLASS_BIT_UPPER != 0 && case_mode.matches_upper(ch))
-        || (bits & CHARSET_CLASS_BIT_XDIGIT != 0
-            && is_real_ascii
-            && (code as u8).is_ascii_hexdigit())
+        || (bits & CHARSET_CLASS_BIT_XDIGIT != 0 && is_real_ascii && ch.is_ascii_hexdigit())
         || (bits & CHARSET_CLASS_BIT_ASCII != 0 && is_real_ascii)
         || (bits & CHARSET_CLASS_BIT_WORD != 0 && char_syntax() == SyntaxClass::Word)
         || (bits & CHARSET_CLASS_BIT_NONASCII != 0 && !is_real_ascii)

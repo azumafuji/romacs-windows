@@ -31,11 +31,11 @@ fn unhex(s: &str) -> Vec<u8> {
 }
 
 fn char_index(text: &[u8], byte: i64) -> i64 {
-    if byte < 0 {
-        return byte;
-    }
-    let byte = byte as usize;
-    text[..byte].iter().filter(|&&b| (b & 0xC0) != 0x80).count() as i64
+    let Ok(at) = usize::try_from(byte) else {
+        return byte; // An unset capture keeps its signed sentinel.
+    };
+    let chars = text[..at].iter().filter(|&&b| (b & 0xC0) != 0x80).count();
+    i64::try_from(chars).expect("the character count fits the signed byte offset")
 }
 
 fn byte_index(text: &[u8], chars: usize) -> usize {
@@ -155,16 +155,17 @@ fn bench(args: &[String]) {
             }
             let Some((_, regs)) = found else { break };
             matches += 1;
-            let s = chars_to(regs.start[0] as usize);
-            let e = chars_to(regs.end[0] as usize);
+            let begin = usize::try_from(regs.start[0]).expect("matched group zero");
+            let end = usize::try_from(regs.end[0]).expect("matched group zero");
+            let s = chars_to(begin);
+            let e = chars_to(end);
             checksum = checksum
                 .wrapping_mul(31)
                 .wrapping_add(s.wrapping_mul(7).wrapping_add(e));
             if !all {
                 break;
             }
-            let (sb, eb) = (regs.start[0] as usize, regs.end[0] as usize);
-            start = if eb > sb { eb } else { eb + 1 };
+            start = if end > begin { end } else { end + 1 };
             if start > text.len() {
                 break;
             }

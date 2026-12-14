@@ -30,6 +30,7 @@ const QUIT_SEEN: u32 = u32::MAX;
 const QUIT_POLL_INTERVAL: u32 = 32;
 
 /// Install `probe` as this thread's quit poll, returning the one it replaces.
+#[must_use = "restore the previous quit hook after a temporary replacement"]
 pub fn set_quit_probe(probe: Option<fn() -> bool>) -> Option<fn() -> bool> {
     QUIT_PROBE.with(|slot| slot.replace(probe))
 }
@@ -47,7 +48,13 @@ pub fn quit_pending() -> bool {
         return false;
     }
     let quit = QUIT_PROBE.with(Cell::get).is_some_and(|probe| probe());
-    QUIT_SKIP.with(|left| left.set(if quit { QUIT_SEEN } else { QUIT_POLL_INTERVAL - 1 }));
+    QUIT_SKIP.with(|left| {
+        left.set(if quit {
+            QUIT_SEEN
+        } else {
+            QUIT_POLL_INTERVAL - 1
+        });
+    });
     quit
 }
 

@@ -93,7 +93,7 @@ fn alternation_anchored_search_entries() {
         // From 0, only position 0 and the byte after each newline qualify.
         let before = matcher_entry_count();
         let _ = re_search(&on, text, 0, text.len().cast_signed(), &syntax, 0);
-        let line_starts = 1 + text.iter().filter(|&&b| b == b'\n').count();
+        let line_starts = 1 + memchr::memchr_iter(b'\n', text).count();
         assert!(
             matcher_entry_count() - before <= line_starts as u64,
             "{pattern:?}: at most one matcher entry per line start"
@@ -106,13 +106,7 @@ fn alternation_anchored_search_entries() {
 #[test]
 fn alternation_anchor_fuzz_agrees_with_the_exhaustive_oracle() {
     let syntax = DefaultSyntaxLookup;
-    let mut seed = 0x0a17_c0de_u64;
-    let mut next = move |n: usize| {
-        seed ^= seed << 13;
-        seed ^= seed >> 7;
-        seed ^= seed << 17;
-        (seed % n as u64) as usize
-    };
+    let mut rng = crate::test_utils::Rng(0x0a17_c0de);
     let atoms = [
         "a",
         "b",
@@ -127,20 +121,20 @@ fn alternation_anchor_fuzz_agrees_with_the_exhaustive_oracle() {
     ];
     let mut anchored = 0;
     for _ in 0..600 {
-        let arms = 1 + next(3);
+        let arms = 1 + rng.below(3);
         let mut pattern = String::from("\\(?:");
         for arm in 0..arms {
             if arm > 0 {
                 pattern.push_str("\\|");
             }
-            pattern.push_str(if next(8) == 0 { "\\`" } else { "^" });
-            for _ in 0..next(3) {
-                pattern.push_str(atoms[next(atoms.len())]);
+            pattern.push_str(if rng.below(8) == 0 { "\\`" } else { "^" });
+            for _ in 0..rng.below(3) {
+                pattern.push_str(atoms[rng.below(atoms.len())]);
             }
         }
         pattern.push_str("\\)");
-        for _ in 0..next(3) {
-            pattern.push_str(atoms[next(atoms.len())]);
+        for _ in 0..rng.below(3) {
+            pattern.push_str(atoms[rng.below(atoms.len())]);
         }
         let Ok(compiled) = with_anchor_alt(true, || regex_compile(&pattern, false, false)) else {
             continue;
@@ -148,7 +142,9 @@ fn alternation_anchor_fuzz_agrees_with_the_exhaustive_oracle() {
         if compiled.start_anchor != StartAnchor::None {
             anchored += 1;
         }
-        let text: Vec<u8> = (0..next(30)).map(|_| b"ab \t-+\n\nx"[next(9)]).collect();
+        let text: Vec<u8> = (0..rng.below(30))
+            .map(|_| b"ab \t-+\n\nx"[rng.below(9)])
+            .collect();
         for start in 0..=text.len() {
             for range in [(text.len() - start).cast_signed(), -start.cast_signed()] {
                 let got = re_search(&compiled, &text, start, range, &syntax, start);

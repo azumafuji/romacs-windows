@@ -6,15 +6,17 @@ use crate::engine::compile::regex_compile;
 use crate::engine::dfa::filter::{DfaMode, prime, with_dfa_mode};
 use crate::engine::matcher::route::{RegexEngineOverride, with_regex_engine_override};
 use crate::engine::matcher::{HorizonMatch, re_match, re_match_horizon};
-use crate::engine::pattern::{CompiledPattern, MatchRegisters};
+use crate::engine::pattern::{CompiledPattern, MatchRegisters, register_position};
 use crate::engine::search::{HorizonSearch, re_search, re_search_horizon, with_fastmap_disabled};
 use crate::engine::syntax::DefaultSyntaxLookup;
 
 const MARGIN: usize = 16;
 
 fn rebase(mut r: MatchRegisters, base: usize) -> MatchRegisters {
-    for s in &mut r.start { if *s >= 0 { *s += base as i64; } }
-    for e in &mut r.end { if *e >= 0 { *e += base as i64; } }
+    let base = register_position(base);
+    for position in r.start.iter_mut().chain(&mut r.end) {
+        if *position >= 0 { *position += base; }
+    }
     r
 }
 fn floor_b(t: &[u8], at: usize) -> usize {
@@ -54,7 +56,7 @@ fn chunked_fwd(pat: &CompiledPattern, t: &[u8], bounds: &[usize], origin: usize,
         };
         match re_search_horizon(pat, &t[ws..we], cur - ws, (reach - cur).cast_signed(), &syn, rel_pt(point, ws, we), horizon) {
             HorizonSearch::Found(p, r) => return Some((ws + p, rebase(r, ws))),
-            HorizonSearch::NotFound => if !horizon { return None; } else { cur = reach; }
+            HorizonSearch::NotFound => if horizon { cur = reach; } else { return None; }
             HorizonSearch::HitHorizon(rel) => {
                 let (cand, mut span) = (ws + rel, (reach - (ws + rel)).max(16) * 2);
                 let ws2 = floor_b(t, cand.saturating_sub(MARGIN));
@@ -64,7 +66,7 @@ fn chunked_fwd(pat: &CompiledPattern, t: &[u8], bounds: &[usize], origin: usize,
                     let we2 = ceil_b(t, if h { target } else { limit + MARGIN });
                     match re_search_horizon(pat, &t[ws2..we2], cand - ws2, (target - cand).cast_signed(), &syn, rel_pt(point, ws2, we2), h) {
                         HorizonSearch::Found(p, r) => return Some((ws2 + p, rebase(r, ws2))),
-                        HorizonSearch::NotFound => if !h { return None; } else { cur = target; break; }
+                        HorizonSearch::NotFound => if h { cur = target; break; } else { return None; }
                         HorizonSearch::HitHorizon(r2) if ws2 + r2 > cand => { cur = ws2 + r2; break; }
                         HorizonSearch::HitHorizon(_) => { assert!(h); span = span.saturating_mul(2); }
                     }

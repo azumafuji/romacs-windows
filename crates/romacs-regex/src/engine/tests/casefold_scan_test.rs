@@ -116,7 +116,7 @@ fn assert_folded_scans_agree(directions: ScanDirections) {
         };
         for &pattern in FOLDED_SCAN_PATTERNS {
             let mut cp = regex_compile(pattern, false, true).expect("compile");
-            cp.target_multibyte = repr == TextRepr::Multibyte;
+            cp.target = repr;
             for &text in texts {
                 let positions = scan_positions(text, repr);
                 for &start in &positions {

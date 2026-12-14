@@ -8,7 +8,7 @@
 //! ([`SyntaxLookup::plain_syntax_until`]), so there a search passes the
 //! characters no path can start with, as a fastmap would.
 
-use crate::engine::opcode::{RegexOp, extract_number, extract_number_u16, opcode_len};
+use crate::engine::opcode::{RegexOp, extract_number_u16, jump_target, opcode_len};
 use crate::engine::pattern::CompiledPattern;
 use crate::engine::syntax::SyntaxLookup;
 
@@ -31,18 +31,30 @@ impl LeadMemo {
 impl SyntaxLead {
     #[cfg(test)]
     pub(crate) fn parts(&self) -> (Vec<u8>, u16) {
-        ((0..128u8).filter(|&byte| self.bytes[usize::from(byte)]).collect(), self.classes)
+        (
+            (0..128u8)
+                .filter(|&byte| self.bytes[usize::from(byte)])
+                .collect(),
+            self.classes,
+        )
     }
 
     /// Whether a match can start with `byte`, where the table alone gives
     /// its class.  A byte inside a character starts none.
     #[inline]
-    pub(crate) fn admits(&self, byte: u8, multibyte: bool, memo: &mut LeadMemo, syntax: &dyn SyntaxLookup) -> bool {
+    pub(crate) fn admits(
+        &self,
+        byte: u8,
+        multibyte: bool,
+        memo: &mut LeadMemo,
+        syntax: &dyn SyntaxLookup,
+    ) -> bool {
         if byte >= 0x80 {
             return !multibyte || (byte & 0xC0) != 0x80;
         }
         *memo.0[usize::from(byte)].get_or_insert_with(|| {
-            self.bytes[usize::from(byte)] || self.classes >> (syntax.char_syntax(char::from(byte)) as u16) & 1 != 0
+            self.bytes[usize::from(byte)]
+                || self.classes >> (syntax.char_syntax(char::from(byte)) as u16) & 1 != 0
         })
     }
 }
@@ -64,45 +76,16 @@ fn consumers(bytecode: &[u8], starts: &[usize]) -> Option<Vec<usize>> {
         }
         let op = RegexOp::from_byte(bytecode[pc])?;
         let next = pc + opcode_len(bytecode, pc)?;
-        let target = |at: usize| usize::try_from(i64::try_from(at).ok()? + 2 + i64::from(extract_number(bytecode, at))).ok();
         match op {
             RegexOp::Succeed | RegexOp::PosixEnd | RegexOp::Duplicate => return None,
-            RegexOp::Exactn
-            | RegexOp::AnyChar
-            | RegexOp::Charset
-            | RegexOp::CharsetNot
-            | RegexOp::SyntaxSpec
-            | RegexOp::NotSyntaxSpec
-            | RegexOp::SyntaxSpecSet
-            | RegexOp::CategorySpec
-            | RegexOp::NotCategorySpec => found.push(pc),
-            RegexOp::NoOp
-            | RegexOp::StartMemory
-            | RegexOp::StopMemory
-            | RegexOp::BegLine
-            | RegexOp::EndLine
-            | RegexOp::BegBuf
-            | RegexOp::EndBuf
-            | RegexOp::WordBound
-            | RegexOp::NotWordBound
-            | RegexOp::WordBeg
-            | RegexOp::WordEnd
-            | RegexOp::SymBeg
-            | RegexOp::SymEnd
-            | RegexOp::AtDot
-            | RegexOp::SetNumberAt => stack.push(next),
-            RegexOp::Jump => stack.push(target(pc + 1)?),
+            op if op.consumes() => found.push(pc),
+            RegexOp::Jump => stack.push(jump_target(bytecode, pc)),
             // Either edge, whatever the counter holds.
-            RegexOp::OnFailureJump
-            | RegexOp::OnFailureKeepStringJump
-            | RegexOp::OnFailureJumpLoop
-            | RegexOp::OnFailureJumpNastyloop
-            | RegexOp::OnFailureJumpSmart
-            | RegexOp::SucceedN
-            | RegexOp::JumpN => {
+            op if op.branches() => {
                 stack.push(next);
-                stack.push(target(pc + 1)?);
+                stack.push(jump_target(bytecode, pc));
             }
+            _ => stack.push(next),
         }
     }
     Some(found)
@@ -119,7 +102,10 @@ pub(crate) fn syntax_lead(pattern: &CompiledPattern) -> Option<SyntaxLead> {
         return None;
     }
     let bytecode = &pattern.buffer[..];
-    let mut lead = SyntaxLead { bytes: [false; 128], classes: 0 };
+    let mut lead = SyntaxLead {
+        bytes: [false; 128],
+        classes: 0,
+    };
     for pc in consumers(bytecode, &[0])? {
         match RegexOp::from_byte(bytecode[pc])? {
             RegexOp::Exactn => {
@@ -133,11 +119,19 @@ pub(crate) fn syntax_lead(pattern: &CompiledPattern) -> Option<SyntaxLead> {
             {
                 let bitmap = bytecode.get(pc + 2..pc + 2 + usize::from(bytecode[pc + 1] & 0x7F))?;
                 for (byte, slot) in lead.bytes.iter_mut().enumerate() {
-                    *slot |= bitmap.get(byte / 8).is_some_and(|bits| bits >> (byte % 8) & 1 != 0);
+                    *slot |= bitmap
+                        .get(byte / 8)
+                        .is_some_and(|bits| bits >> (byte % 8) & 1 != 0);
                 }
             }
-            RegexOp::SyntaxSpec => lead.classes |= 1u16.checked_shl(u32::from(*bytecode.get(pc + 1)?))?,
-            RegexOp::NotSyntaxSpec => lead.classes |= !1u16.checked_shl(u32::from(*bytecode.get(pc + 1)?))?,
+            op @ (RegexOp::SyntaxSpec | RegexOp::NotSyntaxSpec) => {
+                let class = 1u16.checked_shl(u32::from(*bytecode.get(pc + 1)?))?;
+                lead.classes |= if op == RegexOp::SyntaxSpec {
+                    class
+                } else {
+                    !class
+                };
+            }
             RegexOp::SyntaxSpecSet => lead.classes |= extract_number_u16(bytecode, pc + 1),
             _ => return None,
         }

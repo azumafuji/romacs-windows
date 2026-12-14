@@ -10,7 +10,7 @@
 //! the rarest is tested ([`RARITY`]): one missing byte suffices, and each
 //! test that does not reject is pure cost.
 
-use crate::engine::opcode::{RegexOp, extract_number, opcode_len};
+use crate::engine::opcode::{RegexOp, jump_target, opcode_len};
 use crate::engine::pattern::{CompiledPattern, PREFILTER_MIN_BUILD_SPAN};
 use std::cell::{Cell, OnceCell};
 
@@ -73,7 +73,7 @@ impl RequiredByte {
 #[inline(never)]
 pub(crate) fn rejects(pattern: &CompiledPattern, text: &[u8], start: usize, range: isize) -> bool {
     let required = &pattern.required;
-    if pattern.translate.is_some() || pattern.can_be_null || pattern.buffer.is_empty() {
+    if pattern.translate.is_some() || pattern.can_be_null() || pattern.buffer.is_empty() {
         required.state.set(RequiredState::Absent);
         return false;
     }
@@ -108,7 +108,7 @@ pub(crate) fn rejects(pattern: &CompiledPattern, text: &[u8], start: usize, rang
 /// The rarest ([`RARITY`]) ASCII byte every match of `pattern` consumes, or
 /// `None` for a case-folded or nullable pattern or one with no such byte.
 pub(crate) fn derive_required_byte(pattern: &CompiledPattern) -> Option<u8> {
-    if pattern.translate.is_some() || pattern.can_be_null || pattern.buffer.is_empty() {
+    if pattern.translate.is_some() || pattern.can_be_null() || pattern.buffer.is_empty() {
         return None;
     }
     let mut candidates: Vec<(usize, u8)> = literal_ascii_bytes(&pattern.buffer)
@@ -162,9 +162,9 @@ fn reaches_end_without(bytecode: &[u8], byte: u8) -> Option<bool> {
         }
         let op = RegexOp::from_byte(bytecode[pc])?;
         let len = opcode_len(bytecode, pc)?;
-        let target = || -> Option<usize> {
-            let offset = i64::from(extract_number(bytecode, pc + 1));
-            usize::try_from(i64::try_from(pc).ok()? + 3 + offset).ok()
+        let target = || {
+            let at = jump_target(bytecode, pc);
+            (at <= bytecode.len()).then_some(at)
         };
         match op {
             RegexOp::Succeed | RegexOp::PosixEnd => return Some(true),

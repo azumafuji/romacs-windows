@@ -72,7 +72,7 @@ pub(crate) enum FailureInput {
 impl FailureInput {
     /// GNU `FAILURE_STR`: the string position recorded in the frame, or
     /// `None` for a keep-string frame (GNU pushes `NULL`).
-    #[inline(always)]
+    #[inline]
     fn string_place(self) -> Option<usize> {
         match self {
             FailureInput::Restore(position)
@@ -131,9 +131,6 @@ pub struct MatchScratch {
     /// The work at which the current search switches ([`note_search_work`]);
     /// `u64::MAX` outside a forward search that may switch.
     pub(crate) work_budget: u64,
-    /// The unbudgeted backtracker runs (for GNU's fail-stack overflow) under
-    /// [`PARITY_POP_BUDGET`] instead of unbounded.
-    pub(crate) parity_mode: bool,
     /// A parity run exhausted that budget in this search: the candidate is a
     /// freeze in GNU, not an overflow, so the linear answers stand from here
     /// on without the fail-stack model.
@@ -212,6 +209,7 @@ pub(crate) fn note_search_work(scratch: &MatchScratch) {
 /// Read-and-clear the overflow flag.  The front-end calls this after a
 /// failed search to distinguish "no match" from "aborted on the
 /// fail-stack limit" (which GNU signals as an error).
+#[must_use]
 pub fn take_matcher_overflow() -> bool {
     MATCHER_OVERFLOW.with(|flag| flag.replace(0) & MATCHER_OVERFLOWED != 0)
 }
@@ -228,8 +226,7 @@ pub(crate) fn get_counter(counters: &CounterTable, bytecode: &[u8], pos: usize) 
     counters
         .iter()
         .find(|(counter_pos, _)| *counter_pos == pos)
-        .map(|(_, val)| *val)
-        .unwrap_or_else(|| extract_number_u16(bytecode, pos))
+        .map_or_else(|| extract_number_u16(bytecode, pos), |(_, val)| *val)
 }
 
 /// Store a counter value WITHOUT recording an undo entry.  Only the
@@ -330,124 +327,88 @@ pub(crate) fn check_infinite_loop(frames: &[FailFrame], origin: FailureOrigin, d
     false
 }
 
-/// Handle match failure — pop the failure stack and backtrack.
-/// Returns None if the failure stack is empty (complete failure).
-///
-/// Mirrors GNU `POP_FAILURE_POINT` (regex-emacs.c:1128): replay the undo
-/// log down to the popped frame's mark (restoring registers and counters
-/// delta-saved since the push), then resume at the frame's positions.
-#[inline(always)] // GNU's POP_FAILURE_POINT is a macro at the fail site; 70K failures per org op paid a 7-arg call each
-pub(crate) fn goto_fail(
-    pc: &mut usize,
-    d: &mut usize,
-    frames: &mut Vec<FailFrame>,
-    undo: &mut Vec<FailUndo>,
-    regstart: &mut RegisterScratch,
-    regend: &mut RegisterScratch,
-    counters: &mut CounterTable,
-) -> Option<()> {
-    // Mirrors GNU `regex-emacs.c:5236`: poll quit at the failure /
-    // backtrack site. Backtracking loops are the worst offenders for
-    // pathological-regex responsiveness; a `C-g` arriving mid-backtrack
-    // aborts the entire search here so the evaluator can surface the
-    // quit signal on its next `maybe_quit` poll.
-    if crate::host::quit_pending() {
-        return None;
-    }
-    let frame = pop_failure_point(frames, undo, regstart, regend, counters)?;
-    *pc = frame.resume.0;
-    match frame.input {
-        FailureInput::Restore(position) => *d = position,
-        FailureInput::KeepCurrent => {}
-        FailureInput::NastyloopRetry(_) | FailureInput::NastyloopMarker(_) => {
-            return goto_fail_nastyloop(frame, pc, d, frames, undo, regstart, regend, counters);
+impl MatchScratch {
+    /// Reuse storage between candidate starts. Group zero is the whole
+    /// match, so a failed groupless attempt needs no register arrays.
+    #[inline]
+    pub(super) fn begin(&mut self, groups: usize, posix: bool) {
+        self.hit_horizon = false;
+        self.frames.clear();
+        self.undo.clear();
+        self.counters.clear();
+        let count = if groups == 0 { 0 } else { groups + 1 };
+        reset_registers(&mut self.regstart, &mut self.regend, count);
+        if posix {
+            reset_registers(&mut self.best_regstart, &mut self.best_regend, count);
         }
     }
-    Some(())
-}
 
-/// GNU `POP_FAILURE_POINT` proper: pop the top frame and replay the undo log
-/// down to its mark.
-#[inline(always)]
-fn pop_failure_point(
-    frames: &mut Vec<FailFrame>,
-    undo: &mut Vec<FailUndo>,
-    regstart: &mut RegisterScratch,
-    regend: &mut RegisterScratch,
-    counters: &mut CounterTable,
-) -> Option<FailFrame> {
-    let frame = frames.pop()?;
-    while undo.len() > frame.undo_mark {
-        match undo.pop().expect("undo log at least undo_mark deep") {
-            FailUndo::Reg { idx, start, end } => {
-                if idx < regstart.len() {
-                    regstart[idx] = start;
-                }
-                if idx < regend.len() {
-                    regend[idx] = end;
-                }
-            }
-            FailUndo::Counter { pos, val } => set_counter(counters, pos, val),
-        }
+    pub(super) fn save_best(&mut self) {
+        self.best_regstart.copy_from_slice(&self.regstart);
+        self.best_regend.copy_from_slice(&self.regend);
     }
-    Some(frame)
-}
 
-/// The fail path for the two frames a non-greedy loop over a nullable body
-/// pushes (GNU regex-emacs.c:5249-5263).  Only patterns containing
-/// `on_failure_jump_nastyloop` ever get here.
-///
-/// * [`FailureInput::NastyloopRetry`]: push the iteration marker (at the
-///   loop's `no_op`, which sits right before the nastyloop opcode), restore the
-///   position and enter the loop body.  The marker replaces the popped frame,
-///   so the stack cannot outgrow its limit here.
-/// * [`FailureInput::NastyloopMarker`]: GNU's `case no_op: goto fail`: poll
-///   quit and pop the next frame.
-#[cold]
-#[inline(never)]
-#[allow(clippy::too_many_arguments)]
-fn goto_fail_nastyloop(
-    mut frame: FailFrame,
-    pc: &mut usize,
-    d: &mut usize,
-    frames: &mut Vec<FailFrame>,
-    undo: &mut Vec<FailUndo>,
-    regstart: &mut RegisterScratch,
-    regend: &mut RegisterScratch,
-    counters: &mut CounterTable,
-) -> Option<()> {
-    loop {
-        match frame.input {
-            FailureInput::NastyloopRetry(position) => {
-                let marker = FailureOrigin(frame.origin.0 - 1);
-                frames.push(FailFrame {
-                    undo_mark: undo.len(),
-                    origin: marker,
-                    resume: FailureResume(marker.0),
-                    input: FailureInput::NastyloopMarker(position),
-                });
-                *d = position;
-                *pc = frame.resume.0;
-                return Some(());
+    pub(super) fn restore_best(&mut self) {
+        self.regstart.copy_from_slice(&self.best_regstart);
+        self.regend.copy_from_slice(&self.best_regend);
+    }
+
+    /// GNU `POP_FAILURE_POINT`: restore all changes since the chosen
+    /// split. A marker from a nullable lazy loop fails again, including
+    /// another quit poll but no extra work-budget charge.
+    #[expect(
+        clippy::inline_always,
+        reason = "gate regex_probe word-class used about 10% more instructions with a plain #[inline] pop (perf, 2026-12-14)"
+    )]
+    #[inline(always)]
+    pub(super) fn backtrack(&mut self, d: usize) -> Option<(usize, usize)> {
+        loop {
+            if crate::host::quit_pending() {
+                return None;
             }
-            FailureInput::NastyloopMarker(_) => {
-                if crate::host::quit_pending() {
-                    return None;
-                }
-                frame = pop_failure_point(frames, undo, regstart, regend, counters)?;
-                *pc = frame.resume.0;
-                match frame.input {
-                    FailureInput::Restore(position) => {
-                        *d = position;
-                        return Some(());
+            let frame = self.frames.pop()?;
+            while self.undo.len() > frame.undo_mark {
+                match self.undo.pop()? {
+                    FailUndo::Reg { idx, start, end } => {
+                        // Only start_memory records deltas, and only for
+                        // slots present in both arrays for this attempt.
+                        self.regstart[idx] = start;
+                        self.regend[idx] = end;
                     }
-                    FailureInput::KeepCurrent => return Some(()),
-                    FailureInput::NastyloopRetry(_) | FailureInput::NastyloopMarker(_) => {}
+                    FailUndo::Counter { pos, val } => set_counter(&mut self.counters, pos, val),
                 }
             }
-            FailureInput::Restore(_) | FailureInput::KeepCurrent => {
-                unreachable!("only nastyloop frames take the nastyloop fail path")
-            }
+            let at = match frame.input {
+                FailureInput::Restore(position) => position,
+                FailureInput::KeepCurrent => d,
+                FailureInput::NastyloopRetry(position) => {
+                    // The marker replaces the popped frame at the loop's
+                    // preceding no_op. No additional stack space is needed.
+                    let marker = FailureOrigin(frame.origin.0 - 1);
+                    self.frames.push(FailFrame {
+                        undo_mark: self.undo.len(),
+                        origin: marker,
+                        resume: FailureResume(marker.0),
+                        input: FailureInput::NastyloopMarker(position),
+                    });
+                    position
+                }
+                FailureInput::NastyloopMarker(_) => continue,
+            };
+            return Some((frame.resume.0, at));
         }
+    }
+}
+
+#[inline]
+fn reset_registers(start: &mut RegisterScratch, end: &mut RegisterScratch, count: usize) {
+    if start.len() == count {
+        start.fill(None);
+        end.fill(None);
+    } else {
+        start.clear();
+        end.clear();
+        start.resize(count, None);
+        end.resize(count, None);
     }
 }
