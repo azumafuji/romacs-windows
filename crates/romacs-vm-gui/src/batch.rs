@@ -225,10 +225,10 @@ fn installation_lisp(dir: &Path, runtime_root: &Path) -> Vec<PathBuf> {
     trees
 }
 
-/// Load compiled Lisp from STORE; COMPILES when this process may compile
+/// Load compiled Lisp from STORE; WRITABLE when this process may compile
 /// into it; `DEFER_MISSES` when no load may wait for a compile; COMPILING,
 /// the file a compile process compiles.
-fn configure_store(store: PathBuf, compiles: bool, defer_misses: bool, compiling: Option<&Path>) {
+fn configure_store(store: PathBuf, writable: bool, defer_misses: bool, compiling: Option<&Path>) {
     let Ok(dir) = super::startup::lisp_root(&super::startup::lisp_dir()) else { return };
     let Ok(exe) = std::env::current_exe() else { return };
     // The tree the Lisp lies in, by its true name (DIR is canonical): the
@@ -243,7 +243,7 @@ fn configure_store(store: PathBuf, compiles: bool, defer_misses: bool, compiling
     let recipe = recipe(&dir);
     let worlds = store.join("worlds");
     let made = |name| { use std::os::unix::fs::DirBuilderExt; std::fs::DirBuilder::new().recursive(true).mode(0o700).create(store.join(name)).is_ok() };
-    let compiler = if compiles && made("home") && made("tmp") {
+    let compiler = if writable && made("home") && made("tmp") {
         vec![exe.into(), "--world-store".into(), worlds.clone().into(), "--compile-lisp".into()]
     } else {
         vec![]
@@ -300,7 +300,7 @@ fn configure_store(store: PathBuf, compiles: bool, defer_misses: bool, compiling
 /// artifact was made, exits with `COMPILE_FAILED_EXIT`, its record
 /// written: it loads as source.
 pub fn compile_lisp(file: PathBuf, store: Option<PathBuf>) -> Result<(), String> {
-    let file = std::path::absolute(&file).map_err(|e| e.to_string())?;
+    let file = std::path::absolute(file).map_err(|e| e.to_string())?;
     if let Some(home) = std::env::var_os("HOME") { std::env::set_current_dir(home).map_err(|e| e.to_string())?; }
     configure_compiled_lisp(store.as_deref(), false, Some(&file));
     let failed = super::spawn_evaluator(move || -> Result<bool, String> {
@@ -638,7 +638,7 @@ mod tests {
         let manifest = |name: &str| serde_json::json!({"records": [{"kind": "file-read",
             "path": store.join(name).to_str().unwrap(), "result": {"errno": libc::ENOENT}}]});
         let (v1, v2) = (manifest("v1.el"), manifest("v2.el"));
-        let published = store.join(format!("{}.json", key.iter().map(|b| format!("{b:02x}")).collect::<String>()));
+        let published = store.join(format!("{}.json", crate::world::hex(&key)));
         std::fs::write(&published, v2.to_string()).unwrap();
         let roots = [store.clone()];
         let digest = |m| romacs_vm::world::store::lisp_digest(m, &roots);

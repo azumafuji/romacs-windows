@@ -793,7 +793,7 @@ fn main() {
         Err(payload) => std::panic::resume_unwind(payload),
     };
     romacs_vm_gui::watchdog::flush();
-    exit::finish(end)
+    exit::finish(&end)
 }
 /// The session's end, when this process ran one.
 fn run() -> Result<Option<exit::Exit>, String> {
@@ -1058,7 +1058,7 @@ fn run() -> Result<Option<exit::Exit>, String> {
         })));
         // The world this launch booted from, which its worker isolates adopt.
         let isolate_world = installed.as_ref().or(world.as_ref())
-            .map(|w| (w.store.clone(), w.key.iter().map(|b| format!("{b:02x}")).collect::<String>()));
+            .map(|w| (w.store.clone(), world::hex(&w.key)));
         // Bounding the store waits for the first frame, on a thread of its own.
         let prune = world.map(|current| move || { std::thread::spawn(move || {
             if let Ok(deleted) = current.prune() && !deleted.is_empty() {
@@ -1417,9 +1417,9 @@ fn paint(engine: &mut romacs_layout::LayoutEngine, vm: &mut Vm, paints: Paints, 
         );
     }
     if tracing() {
-        *timings = Some(latency::Paint { layout_ns,
-            diagnostic_ns: diagnostics_prepare_ns + diagnostics_write_ns + mode_line_start.unwrap().elapsed().as_nanos(),
-            submit_ns, layout_apply_ns });
+        *timings = Some(latency::Paint { layout: layout_ns,
+            diagnostic: diagnostics_prepare_ns + diagnostics_write_ns + mode_line_start.unwrap().elapsed().as_nanos(),
+            submit: submit_ns, layout_apply: layout_apply_ns });
     }
     let shown = Shown { frame: shown, ends, presentation, tab_bar };
     Ok(if wait == Wait::Peer { shown } else { record_painted(&mut host.borrow_mut(), shown) })
