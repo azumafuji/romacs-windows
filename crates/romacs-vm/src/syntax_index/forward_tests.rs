@@ -678,3 +678,17 @@ fn records_serve_other_call_classes() {
     assert_eq!(served(&mut index, at(1, 1)), expected(at(1, 1)));
     assert!(index.stats.skipped - skipped >= 8 * 16, "the COUNT 1 match folded what the scan to the end recorded: {:?}", index.stats);
 }
+
+#[test]
+fn a_suspension_consumes_the_id_only_when_it_stores_a_read() {
+    let mut ids = ScanIds::default();
+    let unused = ids.suspension(Some(-1), 1);
+    assert_eq!((unused.resumed, unused.fresh), (None, Some(1)));
+    ids.settle(unused);
+    let mut stored = ids.suspension(None, 1);
+    assert_eq!(stored.fresh, Some(1));
+    stored.stored = true;
+    ids.settle(stored);
+    let resumed = ids.suspension(Some(1), 1);
+    assert_eq!((resumed.resumed, resumed.fresh), (Some(1), None));
+}
