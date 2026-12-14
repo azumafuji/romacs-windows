@@ -5,9 +5,10 @@
 use crate::coordinates::{ByteOffset, CharOffset};
 use crate::display::ShownText;
 use crate::known::Known;
-use crate::layout_view::{QueryOpts, px_f32};
+use crate::layout_view::QueryOpts;
 use crate::text::Newlines;
 use crate::{Result, Value, Vm};
+use romacs_display_protocol::px;
 use romacs_layout_input::{Goal, LineWrap, MotionRows, Query, Reply, Visibility};
 
 /// One shown motion step: (point, its byte), lines left, the goal column
@@ -148,12 +149,16 @@ impl Vm {
         Ok(Some(shown.buffer_byte(byte)))
     }
 
-    fn motion_bounds(&mut self, window: Value, buffer: Value) -> Result<(usize, usize)> {
+    fn motion_bounds(&self, window: Value, buffer: Value) -> Result<(usize, usize)> {
         let start = self.window(window)?.start;
-        let start_pos = if self.marker(start)?.buffer != buffer { 1 }
-            else { usize::try_from(self.marker_position_value(start)?.integer_value().unwrap_or(1)).unwrap_or(1).max(1) };
+        let offset = if self.marker(start)?.buffer == buffer {
+            // A unibyte buffer and its display mirror agree on characters, not bytes.
+            self.marker_position_value(start)?.integer_value().and_then(CharOffset::from_position).unwrap_or_default()
+        } else {
+            CharOffset(0)
+        };
         let b = self.shown_text(buffer)?;
-        Ok((b.accessible().start.0, b.byte_of_char(CharOffset(start_pos - 1))?.0))
+        Ok((b.accessible().start.0, b.byte_of_char(offset)?.0))
     }
 
     /// RUN with WINDOW showing BUFFER (`wset_buffer`) for a question.
@@ -186,7 +191,7 @@ impl Vm {
         if !self.has_layout_host() { return Ok(None); }
         self.with_window_buffer(window, |vm, buffer| {
             let zv = vm.shown_text(buffer)?.accessible().end.0;
-            let limit = px_f32(body);
+            let limit = px::of(body);
             let opts = QueryOpts { body_height: Some(limit), ..ZERO_VSCROLL };
             if vm.is_plain_for_query(window, buffer)? {
                 let q = Query::RowsBetween { from: top, to: zv, y_limit: Some(limit) };
@@ -231,7 +236,7 @@ impl Vm {
     pub(crate) fn window_centre(&mut self, window: Value, pos: usize, row: Option<i64>, body: u32, margin: f32) -> Result<Option<usize>> {
         if !self.has_layout_host() { return Ok(None); }
         self.with_window_buffer(window, |vm, buffer| {
-            let opts = QueryOpts { body_height: Some(px_f32(body)), ..ZERO_VSCROLL };
+            let opts = QueryOpts { body_height: Some(px::of(body)), ..ZERO_VSCROLL };
             if vm.is_plain_for_query(window, buffer)? {
                 return Ok(match vm.query_plain(window, buffer, opts, Query::Centre { pos, row, margin })? {
                     Some(Reply::Centre(opt)) => opt,
@@ -252,7 +257,7 @@ impl Vm {
         if !self.has_layout_host() { return Ok(None); }
         self.with_window_buffer(window, |vm, buffer| {
             let vscroll = vm.window(window)?.vscroll_px;
-            let opts = QueryOpts { body_height: Some(px_f32(body)), vscroll_px: Some(vscroll), point_byte: Some(pos), width: None };
+            let opts = QueryOpts { body_height: Some(px::of(body)), vscroll_px: Some(vscroll), point_byte: Some(pos), width: None };
             if vm.is_plain_for_query(window, buffer)? {
                 let q = Query::JustVisible { start, pos, margin, force_start, never_centre };
                 return Ok(match vm.query_plain(window, buffer, opts, q)? {
@@ -304,7 +309,7 @@ impl Vm {
         let up_need = match row { Some(k) if k >= 0 => usize::try_from(k).unwrap_or(0) + 2, _ => self.rows_held(window, body)? + 2 };
         let down_need = match row { Some(k) if k < 0 => usize::try_from(k.saturating_neg()).unwrap_or(0) + 2, _ => 0 };
         let (from, _, shown) = self.shown_span_around(window, buffer, pos, pos, up_need, down_need)?;
-        let opts = QueryOpts { body_height: Some(px_f32(body)), ..ZERO_VSCROLL };
+        let opts = QueryOpts { body_height: Some(px::of(body)), ..ZERO_VSCROLL };
         let Some(Reply::Centre(opt)) = self.query_shown(window, buffer, &shown, opts, Query::Centre { pos: shown.point_byte, row, margin })? else { return Ok(None) };
         let b = self.shown_text(buffer)?;
         Ok(opt.map(|off| shown_row_start(&shown, b, from, off)))
@@ -318,11 +323,11 @@ impl Vm {
         let (begv, zv) = { let r = self.shown_text(buffer)?.accessible(); (r.start.0, r.end.0) };
         let body_rows = self.rows_held(window, body)?.saturating_add(2);
         let screen_rows = self.rows_held(window, body.saturating_add(vscroll))?.saturating_add(2);
-        let margin_rows = if margin > 0.0 { self.rows_held(window, margin.ceil() as u32)?.saturating_add(2) } else { 0 };
+        let margin_rows = if margin > 0.0 { self.rows_held(window, px::extent(margin.ceil()))?.saturating_add(2) } else { 0 };
         if !force_start && pos < start {
             return self.shown_just_visible_up(window, buffer, start, pos, body, body_rows, margin, margin_rows, never_centre);
         }
-        let base_opts = QueryOpts { body_height: Some(px_f32(body)), vscroll_px: Some(0), point_byte: None, width: None };
+        let base_opts = QueryOpts { body_height: Some(px::of(body)), vscroll_px: Some(0), point_byte: None, width: None };
         let up_need = if margin > 0.0 && start > begv { margin_rows } else { 0 };
         let (from, to, shown) = self.shown_span_around(window, buffer, start, pos, up_need, screen_rows)?;
         let start_off = shown.display_byte(start);
@@ -359,7 +364,7 @@ impl Vm {
         let zv = self.shown_text(buffer)?.accessible().end.0;
         let (up, down) = if never_centre { (margin_rows, 0) } else { (body_rows, body_rows) };
         let (from, to, shown) = self.shown_span_around(window, buffer, pos, pos, up, down)?;
-        let opts = QueryOpts { body_height: Some(px_f32(body)), vscroll_px: Some(0), point_byte: Some(shown.point_byte), width: None };
+        let opts = QueryOpts { body_height: Some(px::of(body)), vscroll_px: Some(0), point_byte: Some(shown.point_byte), width: None };
         let start_off = shown.display_byte(start);
         let q = if !never_centre && start > to && to < zv { Query::Centre { pos: shown.point_byte, row: None, margin: 0.0 } }
             else if never_centre || start_off <= shown.point_byte { Query::Centre { pos: shown.point_byte, row: Some(0), margin } }
