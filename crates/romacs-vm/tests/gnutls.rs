@@ -14,6 +14,7 @@ use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 include!("support/eval.rs");
+include!("support/hex.rs");
 #[path = "support/gnu_lisp.rs"]
 mod gnu_lisp;
 use gnu_lisp::gnu_lisp;
@@ -165,7 +166,7 @@ fn gnu_identity() -> (String, String) {
     let binary = std::env::var("ROMACS_GNU_ORACLE").expect("pinned GNU oracle");
     let revision = gnu(&["-Q", "--batch", "--eval", "(princ emacs-repository-version)"]).expect("GNU revision");
     let digest = sha2::Sha256::digest(std::fs::read(&binary).expect("GNU binary"));
-    (revision, digest.iter().map(|b| format!("{b:02x}")).collect())
+    (revision, hex(&digest))
 }
 
 fn pins_path() -> PathBuf {

@@ -742,10 +742,19 @@ fn a_hidden_terminal_keeps_its_size() {
     assert_eq!(state.borrow().resized, vec![(80, 28)], "HIDDEN_TERMINAL_MUST_KEEP_ITS_SIZE");
 }
 
+fn numbered_rows(prefix: &str, rows: std::ops::Range<usize>) -> String {
+    use std::fmt::Write as _;
+    let mut text = String::new();
+    for n in rows {
+        writeln!(text, "{prefix}{n}").unwrap();
+    }
+    text
+}
+
 #[test]
 fn a_shorter_window_shows_the_cursor_row_last() {
     let (mut vm, state) = setup();
-    let grid: String = (0..27).map(|n| format!("row{n}\n")).collect();
+    let grid = numbered_rows("row", 0..27);
     {
         let mut s = state.borrow_mut();
         s.screen.text = format!("history\n{grid}$ ");
@@ -819,13 +828,12 @@ fn history_rollover_keeps_an_unselected_terminal_window_following() {
         s.screen.revision += 1;
         s.pending = true;
     };
-    let history = |from: usize, to: usize| (from..to).map(|n| format!("h{n}\n")).collect::<String>();
-    publish_text(&state, &history(0, 50), "g");
+    publish_text(&state, &numbered_rows("h", 0..50), "g");
     vm.poll_terminal_output().unwrap();
     vm.eval_source(SPLIT).unwrap();
     vm.eval_source("(setq term-window (selected-window)) (select-window (test-split term-window 280 nil)) (set-window-buffer (selected-window) (get-buffer-create \"ordinary\"))").unwrap();
     publish(&mut vm);
-    let rolled = history(40, 90);
+    let rolled = numbered_rows("h", 40..90);
     publish_text(&state, &rolled, "k");
     vm.poll_terminal_output().unwrap();
     publish(&mut vm);

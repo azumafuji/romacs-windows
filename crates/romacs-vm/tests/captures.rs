@@ -1,30 +1,32 @@
 use romacs_vm::Vm;
+use std::fmt::Write as _;
 
 #[test]
 fn large_single_functions_keep_sequential_and_wide_captures_correct() {
     for n in [1000, 2000, 4000, 8000] {
-        let body: String = (0..n)
-            .map(|i| format!("(let ((a{i} {i})) (setq s (+ s (funcall (lambda () a{i})))))"))
-            .collect();
+        let mut source = String::from("(let ((s 0)) ");
+        for i in 0..n {
+            write!(source, "(let ((a{i} {i})) (setq s (+ s (funcall (lambda () a{i})))))").unwrap();
+        }
+        source.push_str(" s)");
         let mut vm = Vm::new();
-        let entry = vm
-            .compile_source(&format!("(let ((s 0)) {body} s)"))
-            .unwrap();
+        let entry = vm.compile_source(&source).unwrap();
         assert_eq!(
             vm.execute(entry).unwrap().as_integer().unwrap(),
             n * (n - 1) / 2
         );
     }
     let n = 1000;
-    let bindings: String = (0..n).map(|i| format!("(a{i} {i})")).collect();
-    let references = (0..n)
-        .map(|i| format!("a{i}"))
-        .collect::<Vec<_>>()
-        .join(" ");
+    let mut bindings = String::new();
+    let mut references = String::new();
+    for i in 0..n {
+        write!(bindings, "(a{i} {i})").unwrap();
+        write!(references, " a{i}").unwrap();
+    }
     let mut vm = Vm::new();
     let entry = vm
         .compile_source(&format!(
-            "(let ({bindings}) (funcall (lambda () (+ {references}))))"
+            "(let ({bindings}) (funcall (lambda () (+{references}))))"
         ))
         .unwrap();
     assert_eq!(

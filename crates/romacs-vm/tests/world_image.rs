@@ -15,6 +15,7 @@ use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 include!("support/eval.rs");
+include!("support/hex.rs");
 
 
 #[global_allocator]
@@ -968,7 +969,7 @@ fn an_interrupted_build_leaves_nothing_in_the_way() {
     }
     let scratch = scratch(INTERRUPTED);
     let store = scratch.join("store");
-    let key: String = world(&store).key.iter().map(|b| format!("{b:02x}")).collect();
+    let key = hex(&world(&store).key);
     // What a builder interrupted between writing and publishing leaves:
     // its temporaries, read-only already.
     let left = ["rwi.new", "json.new", "rwi.Ab12Cd", "json.x9Y8z7"].map(|t| store.join(format!("{key}.{t}")));
@@ -1204,7 +1205,7 @@ fn pruning_waits_for_a_launcher_between_opening_and_locking() {
     // A world, built and restored once, then left a week unused, and its
     // image gone: the next launch takes its lock to build it again.
     assert_eq!(outcome(&mut child_of(PAUSED, "launch", &store)), restored());
-    let key: String = world(&store).key.iter().map(|b| format!("{b:02x}")).collect();
+    let key = hex(&world(&store).key);
     std::fs::remove_file(store.join(format!("{key}.rwi"))).unwrap();
     let week_ago = std::time::SystemTime::now() - std::time::Duration::from_hours(8 * 24);
     for (name, _) in files(&store) {
@@ -1246,7 +1247,7 @@ fn pruning_waits_for_a_launcher_between_opening_and_locking() {
 /// Leave the world of this test's recipe in STORE a week unused, its image
 /// gone: whoever comes next takes its lock to build it again.
 fn stale(store: &Path) -> String {
-    let key: String = world(store).key.iter().map(|b| format!("{b:02x}")).collect();
+    let key = hex(&world(store).key);
     std::fs::remove_file(store.join(format!("{key}.rwi"))).unwrap();
     let week_ago = std::time::SystemTime::now() - std::time::Duration::from_hours(8 * 24);
     for (name, _) in files(store) {

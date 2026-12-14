@@ -87,7 +87,7 @@ fn lines(trace: &Json) -> Vec<u64> {
 /// Each line is noted with ROOT, ACCESS and SYMBOL; the trace has no other
 /// note.
 fn assert_uncaptured(cases: &[(&str, u64, &str, &str)]) {
-    let preload: String = cases.iter().map(|(form, ..)| format!("{form}\n")).collect();
+    let preload: String = cases.iter().flat_map(|(form, ..)| [*form, "\n"]).collect();
     let (_, trace) = run("uncaptured", &preload, true);
     let trace = trace.unwrap();
     let found = tracks(&trace);

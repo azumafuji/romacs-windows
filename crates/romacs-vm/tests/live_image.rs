@@ -20,9 +20,7 @@ const NAME: &str = "a_live_image_holds_the_vm_and_a_worker_adopts_it";
 /// The world a test image derives from: any key will do.
 const WORLD: [u8; 32] = [7; 32];
 
-fn hex(key: &[u8; 32]) -> String {
-    key.iter().map(|b| format!("{b:02x}")).collect()
-}
+include!("support/hex.rs");
 
 fn eval(vm: &mut Vm, source: &str) -> String {
     vm.eval_source(source).unwrap_or_else(|e| panic!("{source}: {e:?}")).display().unwrap()

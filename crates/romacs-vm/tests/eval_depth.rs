@@ -1,6 +1,7 @@
 #[path = "support/tree_lisp.rs"]
 mod tree_lisp;
 use romacs_vm::Vm;
+use std::fmt::Write as _;
 include!("support/eval.rs");
 #[path = "support/own_test.rs"]
 mod own_test;
@@ -122,9 +123,12 @@ fn a_file_of_20000_forms_loads_and_evaluates_as_a_buffer() {
     let dir = std::env::temp_dir().join(format!("romacs-forms-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("forms.el");
-    let forms: String = (0..20_000).map(|i| format!(
-        "(defun gen-f{i} (x) (let ((a x) (b {i})) (setq a (if (> a 0) (* b 2) (- b 1))) (list a \"s{i}\" '(q . {i}))))\n")).collect();
-    std::fs::write(&file, format!(";;; -*- lexical-binding: t -*-\n{forms}")).unwrap();
+    let mut forms = String::from(";;; -*- lexical-binding: t -*-\n");
+    for i in 0..20_000 {
+        writeln!(forms,
+            "(defun gen-f{i} (x) (let ((a x) (b {i})) (setq a (if (> a 0) (* b 2) (- b 1))) (list a \"s{i}\" '(q . {i}))))").unwrap();
+    }
+    std::fs::write(&file, forms).unwrap();
     let file = file.display().to_string();
     std::thread::Builder::new().stack_size(8 * 1024 * 1024).spawn(move || {
         let mut vm = Vm::new();

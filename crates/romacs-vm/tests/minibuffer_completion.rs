@@ -8,6 +8,7 @@
 //! (`icomplete-simple-completing-p`), so its display is proved through the
 //! GUI's keyboard (crates/romacs-vm-gui/tests/gnu_completion.rs).
 use std::path::Path;
+include!("support/keyboard_cases.rs");
 #[path = "support/gnu_ert_vm.rs"]
 mod gnu_ert_vm;
 
@@ -187,8 +188,7 @@ fn fixture(root: &Path) -> String {
 }
 
 fn program(dir: &str) -> String {
-    let cases = CASES.iter().map(|case| format!("(kt-case (princ (prin1-to-string {case}))) (princ \"\\n\\x1e\\n\")"))
-        .collect::<String>();
+    let cases = keyboard_cases(CASES);
     format!("(progn {PRELUDE} (defvar DIR {dir:?}) {cases})")
 }
 
