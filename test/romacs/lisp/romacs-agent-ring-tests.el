@@ -1044,7 +1044,8 @@ while True:
         handle(spec)
         (control / (marker.stem + '.done')).touch()
     if select.select([sys.stdin], [], [], 0.01)[0]:
-        line = sys.stdin.readline()
+        # Leave a prompt queued behind the handshake visible to select.
+        line = sys.stdin.buffer.raw.readline()
         if not line:
             break
         message = json.loads(line)
