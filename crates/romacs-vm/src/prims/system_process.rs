@@ -208,11 +208,10 @@ fn attributes(cx: &mut Leaf<'_>, pid: i32) -> Out {
     let stat_bytes = crate::host::read_file(format!("{dir}/stat"));
     let cmdline = crate::host::read_file(format!("{dir}/cmdline"));
     let mut attrs: Vec<(&str, Value)> = Vec::new();
-    let int = |n: i128| -> std::result::Result<Value, Fault> { Value::integer(n as i64).map_err(Fault::Error) };
-    attrs.push(("euid", int(meta.uid().into())?));
-    if let Some(name) = cx.user_entry(meta.uid(), 16384).ok().and_then(|p| p.name) { attrs.push(("user", account_name(cx, name))); }
-    attrs.push(("egid", int(meta.gid().into())?));
-    if let Ok(name) = cx.group_name_of(meta.gid(), 16384) { attrs.push(("group", account_name(cx, name))); }
+    attrs.push(("euid", Value::expect_fixnum(meta.uid())));
+    if let Some(name) = crate::host::user_by_uid(meta.uid(), 16384).ok().and_then(|p| p.name) { attrs.push(("user", account_name(cx, name))); }
+    attrs.push(("egid", Value::expect_fixnum(meta.gid())));
+    if let Ok(name) = crate::host::group_by_gid(meta.gid(), 16384) { attrs.push(("group", account_name(cx, name))); }
     let (comm, stat) = match stat_bytes {
         Ok(bytes) if !bytes.is_empty() => {
             let (comm, stat) = parse_stat(&bytes);

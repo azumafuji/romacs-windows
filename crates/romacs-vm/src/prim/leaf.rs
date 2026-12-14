@@ -77,7 +77,6 @@ impl<'a> Leaf<'a> {
     }
 }
 
-mod accounts;
 mod active_keymaps;
 pub(crate) mod agent_log;
 mod animate;

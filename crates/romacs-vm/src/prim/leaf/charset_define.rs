@@ -130,31 +130,6 @@ impl Leaf<'_> {
             .ok_or_else(|| Fault::Range3(v, Value::expect_fixnum(lo), Value::expect_fixnum(hi)))
     }
 
-    /// The three-part form is HI * 2^40 + MID * 2^16 + LO. For a u32
-    /// result HI must vanish. An invalid LO leaves the two-part HI.MID.
-    fn charset_cons_code(&self, hi: Value, tail: Value) -> Option<u32> {
-        let high = u16::try_from(hi.integer_value()?).ok()?;
-        let (middle, low) = self.pair(tail).unwrap_or((tail, Value::NIL));
-        let middle = u16::try_from(middle.integer_value()?).ok()?;
-        let (upper, lower) = match low.integer_value().and_then(|n| u16::try_from(n).ok()) {
-            Some(lo) if high == 0 => (middle, lo),
-            Some(_) => return None,
-            None => (high, middle),
-        };
-        Some((u32::from(upper) << 16) | u32::from(lower))
-    }
-
-    pub(super) fn charset_unsigned(&self, v: Value) -> R<u32> {
-        let value = if let Some((hi, tail)) = self.pair(v) {
-            self.charset_cons_code(hi, tail)
-        } else if let Some(n) = v.integer_value() {
-            u32::try_from(n).ok()
-        } else if let Some(data::Object::Float(n)) = self.vm.object_if(v) {
-            crate::numbers::exact_unsigned(*n).and_then(|code| u32::try_from(code).ok())
-        } else { None };
-        value.ok_or_else(|| Fault::Error("Not an in-range integer, integral float, or cons of integers".into()))
-    }
-
     fn charset_aref(&mut self, v: Value, i: usize) -> Out {
         let range = || Fault::Range(v, Value::expect_fixnum(i));
         match self.kind(v) {
@@ -169,7 +144,7 @@ impl Leaf<'_> {
     }
 
     fn charset_bound(&self, value: Value, codes: CodeSpace) -> R<u32> {
-        let code = self.charset_unsigned(value)?;
+        let code = self.cons_to_u32(value)?;
         if !(codes.min..=codes.max).contains(&code) {
             return Err(Fault::Range3(Value::expect_fixnum(codes.min), Value::expect_fixnum(codes.max), value));
         }
@@ -248,7 +223,7 @@ impl Leaf<'_> {
             if codes.min > 0 { 0 } else {
                 codes.max.checked_add(1).ok_or_else(|| Fault::Error("Attribute :invalid-code must be specified".into()))?
             }
-        } else { self.charset_unsigned(a[10])? };
+        } else { self.cons_to_u32(a[10])? };
         let iso_final = iso_final(a[5])?;
         let revision: i64 = if a[6] == Value::NIL { -1 } else { self.charset_range(a[6], -1, 63)? };
         let mule_id = mule_id(a[7])?;
@@ -300,4 +275,19 @@ impl Leaf<'_> {
         self.vm.publish_charset(id, new);
         Ok(Value::NIL)
     }
+}
+
+#[test]
+fn charset_codes_accept_legacy_unsigned_integers_and_integral_floats() {
+    let source = r"(progn
+      (define-charset-internal 'offset-probe nil [0 3 0 0 0 0 0 0] nil nil nil nil nil nil nil nil 1024 nil nil nil nil nil)
+      (list (decode-char 'offset-probe '(0 . 1))
+            (decode-char 'offset-probe '(0 0 . 2))
+            (decode-char 'offset-probe '(0 3 . -1))
+            (decode-char 'offset-probe 3.0)
+            (condition-case e (decode-char 'offset-probe '(1 0 . 0)) (error (car e)))
+            (condition-case e (decode-char 'offset-probe 4294967296.0) (error (car e)))
+            (condition-case e (decode-char 'offset-probe 0.5) (error (car e)))))";
+    let result = crate::Vm::new().eval_source(source).and_then(crate::Local::display);
+    assert_eq!(result.as_deref(), Ok("(1025 1026 1027 1027 error error error)"));
 }

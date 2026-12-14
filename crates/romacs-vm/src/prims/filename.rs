@@ -391,26 +391,27 @@ fn file_name_absolute_p(cx, filename: Value) {
     let bytes = cx.string_bytes(filename)?;
     // SSDATA is read as a C string.
     let name = bytes.split(|&b| b == 0).next().unwrap_or(&[]);
-    Ok(if absolute(cx, name) { Value::TRUE } else { Value::NIL })
+    Ok(Value::from_bool(absolute(name)))
 }}
 
 /// GNU `file_name_absolute_p`: NAME starts with `/`, `~` alone or before a
 /// slash, or `~` and a login with an absolute home.
-pub(super) fn absolute(cx: &mut Leaf<'_>, name: &[u8]) -> bool {
+pub(super) fn absolute(name: &[u8]) -> bool {
     match name {
         [b'/', ..] | [b'~'] | [b'~', b'/', ..] => true,
-        [b'~', rest @ ..] => user_homedir(cx, rest),
+        [b'~', rest @ ..] => {
+            let login = rest.split(|&b| b == b'/').next().unwrap_or_default();
+            user_home(login).is_some()
+        }
         _ => false,
     }
 }
 
-/// GNU `user_homedir`: NAME, up to its first slash, is a login whose home
-/// directory is absolute.
-fn user_homedir(cx: &mut Leaf<'_>, name: &[u8]) -> bool {
-    let login = name.split(|&b| b == b'/').next().unwrap_or(&[]);
-    std::str::from_utf8(login).ok().and_then(|name| cx.account_by_name(name))
-        .and_then(|account| account.home)
-        .is_some_and(|home| home.starts_with('/'))
+/// GNU `user_homedir`: the absolute home of login NAME.
+pub(super) fn user_home(name: &[u8]) -> Option<Vec<u8>> {
+    if name.is_empty() { return None; }
+    let home = crate::user_db::by_name(std::str::from_utf8(name).ok()?)?.home?;
+    home.starts_with('/').then(|| home.into_bytes())
 }
 
 defsubr! { name = "directory-name-p", gnu = "fileio.c:703", effect = Pure,

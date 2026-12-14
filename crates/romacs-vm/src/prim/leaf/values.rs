@@ -154,6 +154,33 @@ impl Leaf<'_> {
         Ok(self.vm.allocate_object(result))
     }
 
+    /// The three-part form is HI * 2^40 + MID * 2^16 + LO. For a u32
+    /// result HI must vanish. An invalid LO leaves the two-part HI.MID.
+    fn cons_code(&self, hi: Value, tail: Value) -> Option<u32> {
+        let high = u16::try_from(hi.integer_value()?).ok()?;
+        let (middle, low) = self.pair(tail).unwrap_or((tail, Value::NIL));
+        let middle = u16::try_from(middle.integer_value()?).ok()?;
+        let (upper, lower) = match low.integer_value().and_then(|n| u16::try_from(n).ok()) {
+            Some(lo) if high == 0 => (middle, lo),
+            Some(_) => return None,
+            None => (high, middle),
+        };
+        Some((u32::from(upper) << 16) | u32::from(lower))
+    }
+
+    /// GNU data.c `cons_to_unsigned` into a 32-bit field, shared by
+    /// character sets, user IDs and group IDs.
+    pub(crate) fn cons_to_u32(&self, v: Value) -> Result<u32, Fault> {
+        let value = if let Some((hi, tail)) = self.pair(v) {
+            self.cons_code(hi, tail)
+        } else if let Some(n) = v.integer_value() {
+            u32::try_from(n).ok()
+        } else if let Some(data::Object::Float(n)) = self.vm.object_if(v) {
+            crate::numbers::exact_unsigned(*n).and_then(|code| u32::try_from(code).ok())
+        } else { None };
+        value.ok_or_else(|| Fault::Error("Not an in-range integer, integral float, or cons of integers".into()))
+    }
+
     /// Owned integer payload: no arena borrow escapes the leaf boundary.
     pub fn bigint_value(&self, v: Value) -> Option<num_bigint::BigInt> { self.vm.bigint_value(v) }
     pub(crate) fn bignum_ref(&self, v: Value) -> Option<&crate::data::Bignum> { self.vm.bignum_ref(v) }

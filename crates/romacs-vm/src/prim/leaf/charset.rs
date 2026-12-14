@@ -80,7 +80,7 @@ impl Leaf<'_> {
     /// charset.c `Fdecode_char`.
     pub fn decode_char(&mut self, name: Value, code: Value) -> super::super::Out {
         let i = self.charset_record(name)?;
-        let code = self.charset_unsigned(code)?;
+        let code = self.cons_to_u32(code)?;
         Ok(self.charset_decode(i, code)?.map_or(Value::NIL, Value::expect_fixnum))
     }
     /// charset.c `Fencode_char`.
