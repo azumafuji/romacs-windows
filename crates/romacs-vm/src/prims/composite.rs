@@ -17,7 +17,7 @@ fn compose_text(cx: &mut Leaf<'_>, from: i64, to: i64, components: Value, functi
     let length = Value::integer(to - from).map_err(Fault::Error)?;
     let head = cx.cons(length, components);
     let prop = cx.cons(head, function);
-    let args = vec![Value::integer(from).unwrap(), Value::integer(to).unwrap(), cx.intern("composition"), prop, object];
+    let args = vec![Value::expect_fixnum(from), Value::expect_fixnum(to), cx.intern("composition"), prop, object];
     Ok(Step::Call { f: cx.intern("put-text-property"), args, then: super::RETURN_SAVED, saved: vec![result] })
 }
 
@@ -35,7 +35,7 @@ fn compose_region_internal(cx, start: Value, end: Value; optional components: Va
 defsubr! { name = "compose-string-internal", gnu = "composite.c:2029", effect = Global,
 fn compose_string_internal(cx, string: Value, start: Value, end: Value; optional components: Value, modification_func: Value) -> Next {
     // CHECK_STRING, then validate_subarray (fns.c).
-    let size = cx.string_shape(string)?.0 as i64;
+    let size = crate::coordinates::text_count(cx.string_shape(string)?.0);
     let bound = |v: Value, default: i64| -> std::result::Result<i64, Fault> {
         if v == Value::NIL { return Ok(default); }
         let n = v.integer_value().ok_or_else(|| Fault::Wrong("integerp", v))?;
