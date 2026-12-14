@@ -487,7 +487,7 @@ pub(crate) const SITE_WRITERS: &[&str] = &["intern", "intern-soft", "romacs--tim
     "forward-char", "backward-char", "forward-line", "beginning-of-line", "end-of-line", "set-buffer", "goto-char"];
 
 /// Whether a call site may run D with ARGC arguments and no activation:
-/// nothing can see the missing frame. Stack readers are `Step` primitives
+/// nothing can see the missing frame. Stack readers are `Body::Call` primitives
 /// (`stack_readers_keep_their_frame`), and Lisp the leaf reaches records the
 /// frame first (`Vm::record_site_leaf`). A leaf that writes is kept out
 /// unless it is one of `SITE_WRITERS`, which were audited for this.

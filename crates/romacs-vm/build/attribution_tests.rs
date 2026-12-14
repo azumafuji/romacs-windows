@@ -1,11 +1,10 @@
 use super::{fs, generate_primitives, generate_variable_sites, rust_files};
-use std::env;
 
 struct Fixture(std::path::PathBuf);
 
 impl Fixture {
     fn new(name: &str) -> Self {
-        let base = env::temp_dir().join(format!("romacs-attribution-{}-{name}", std::process::id()));
+        let base = std::env::temp_dir().join(format!("romacs-attribution-{}-{name}", std::process::id()));
         fs::create_dir(&base).unwrap();
         Self(base)
     }

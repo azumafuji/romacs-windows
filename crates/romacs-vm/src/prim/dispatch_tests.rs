@@ -262,7 +262,7 @@ mod arity_registry {
     include!(concat!(env!("CARGO_MANIFEST_DIR"), "/build/registry.rs"));
 
     /// A site leaf has no activation. A primitive that reads the stack
-    /// must keep its frame by declaring a Step body.
+    /// must keep its frame with a callback, whether fallible or infallible.
     fn check_stack_readers(path: &Path, text: &str) {
         let ts = tokens(path, text);
         for (i, pair) in ts.windows(2).enumerate() {
@@ -275,11 +275,16 @@ mod arity_registry {
             let mut group = Header { tokens: &ts, pos: i + 2, path, line: row.line };
             group.group();
             let form = &ts[i + 3..group.pos];
-            let returns_step = form.iter().take_while(|t| t.text != "{").last().is_some_and(|t| t.text == "Step");
             let reads_stack = form.windows(2).any(|p| p[0].text == "."
                 && (p[1].text.starts_with("backtrace") || p[1].text == "inspect_frames"));
-            assert!(returns_step || !reads_stack,
+            if !reads_stack { continue; }
+
+            let result = form.iter().take_while(|t| t.text != "{").last().map(|t| t.text);
+            assert!(matches!(result, Some("Step" | "Next")),
                 "{}:{}: stack reader {} must be a Step primitive", path.display(), row.line, row.name);
+            let descriptor = crate::prim::GENERATED.iter().find(|d| d.name == row.name);
+            assert!(descriptor.is_some_and(|d| matches!(d.body, crate::prim::Body::Call(_))),
+                "{}:{}: stack reader {} compiled without a call frame", path.display(), row.line, row.name);
         }
     }
 
@@ -297,6 +302,15 @@ mod arity_registry {
         check_stack_readers(Path::new("probe.rs"), r#"defsubr! {
             name = "probe", gnu = "eval.c:1", effect = Reads,
             fn probe(context) { Ok(context.inspect_frames()) }
+        }"#);
+    }
+
+    #[test]
+    #[should_panic(expected = "stack reader probe must be a Step primitive")]
+    fn a_stack_reader_in_an_infallible_leaf_is_rejected() {
+        check_stack_readers(Path::new("probe.rs"), r#"defsubr! {
+            name = "probe", gnu = "eval.c:1", effect = Reads,
+            fn probe(context) -> Value { context.inspect_frames() }
         }"#);
     }
 
