@@ -26,6 +26,14 @@ fn float_source_arithmetic_and_printing() {
 }
 
 #[test]
+fn evaluation_displays_the_same_nan_payload_as_number_to_string() {
+    let source = r#"(list -3.0e+NaN (string-to-number "18446744073709551617.0e+NaN")
+                         (expt -1.0e+NaN 2) (number-to-string -3.0e+NaN))"#;
+    let expected = r#"(-3.0e+NaN 1.0e+NaN -1.0e+NaN "-3.0e+NaN")"#;
+    assert_eq!(eval_display(&mut Vm::new(), source).as_deref(), Ok(expected));
+}
+
+#[test]
 fn mixed_comparisons_do_not_round_integers_before_comparing() {
     let mut vm = Vm::new();
     for (source, expected) in [

@@ -27,10 +27,6 @@ impl Vm {
             let bytes = self.print_table(t, options.length, |vm, v| vm.print_object(v, quoted, options, depth + 1).map(String::into_bytes))?;
             return String::from_utf8(bytes).map_err(|e| e.to_string());
         }
-        if let Some(data::Object::Float(n)) = self.object_if(value)
-            && n.is_nan() {
-            return Ok(format!("{}{}.0e+NaN", if n.is_sign_negative() { "-" } else { "" }, n.to_bits() & 0x0007_ffff_ffff_ffff));
-        }
         self.print_atom(value, quoted, options, depth)
     }
 

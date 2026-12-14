@@ -117,7 +117,7 @@ pub(crate) fn print_float(n: f64) -> String {
     if !n.is_finite() {
         let sign = if n.is_sign_negative() { "-" } else { "" };
         return if n.is_nan() {
-            format!("{sign}0.0e+NaN")
+            format!("{sign}{}.0e+NaN", n.to_bits() & 0x0007_ffff_ffff_ffff)
         } else {
             format!("{sign}1.0e+INF")
         };

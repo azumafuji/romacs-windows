@@ -54,14 +54,7 @@ fn decimal(n: i64, digits: &mut [u8; 20]) -> &[u8] {
 }
 
 fn float_text(n: f64, custom: Option<&str>) -> String {
-    if n.is_nan() {
-        let payload = n.to_bits() & 0x0007_ffff_ffff_ffff;
-        return format!(
-            "{}{payload}.0e+NaN",
-            if n.is_sign_negative() { "-" } else { "" }
-        );
-    }
-    if n.is_infinite() {
+    if !n.is_finite() {
         return crate::numbers::print_float(n);
     }
     if let Some(format) = custom
