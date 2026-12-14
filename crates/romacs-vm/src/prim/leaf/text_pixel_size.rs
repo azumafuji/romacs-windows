@@ -6,7 +6,7 @@
 //! the GUI's fonts, in a batch session's character cells. With no layout
 //! host, a window moves and measures by its buffer's lines.
 use super::*;
-use super::display_elements::{Source, View};
+use super::display_elements::{Source, View, unsupported};
 use crate::data::Object;
 use crate::coordinates::ByteOffset;
 use crate::layout_view::QueryOpts;
@@ -14,8 +14,6 @@ use crate::window::TextArea;
 use romacs_layout_input::{Query, Reply};
 
 const INT_MAX: i64 = i32::MAX as i64;
-
-fn unsupported(what: &str) -> Fault { Fault::Error(format!("VM2 window-text-pixel-size {what} is unsupported")) }
 
 /// How a window labels its lines (maybe_produce_line_number): numbers of
 /// at least WIDTH digits, relative to POINT_LINE (an index) or absolute,

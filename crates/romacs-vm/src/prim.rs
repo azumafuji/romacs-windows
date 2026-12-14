@@ -88,6 +88,14 @@ pub(crate) enum Fault {
     /// the id of the very buffer it writes, which may be an indirect one.
     Claim(u64, u64),
 }
+
+impl Fault {
+    /// Preserve the Lisp error text shared by unsupported primitive operations.
+    fn unsupported(what: impl std::fmt::Display) -> Self {
+        Self::Error(format!("VM2 {what} is unsupported"))
+    }
+}
+
 pub(crate) type Out = std::result::Result<Value, Fault>;
 
 /// The variable slot holding the closure -> interactive-spec table.

@@ -530,12 +530,12 @@ pub(super) fn validate(cx: &mut Leaf<'_>, keys: &FaceKeys, face: Value, attr: Va
         // frames keeps only the special values (xfaces.c:3627-3680).
         FONT => {
             if !global { return Ok(None); }
-            if !special { return Err(super::fileio::refuse("internal-set-lisp-face-attribute :font for new frames")); }
+            if !special { return Err(Fault::unsupported("internal-set-lisp-face-attribute :font for new frames")); }
         }
         // query-fontset validates every value but `reset'.
         FONTSET => {
             if !global { return Ok(None); }
-            if value != keys.reset { return Err(super::fileio::refuse("internal-set-lisp-face-attribute :fontset for new frames")); }
+            if value != keys.reset { return Err(Fault::unsupported("internal-set-lisp-face-attribute :fontset for new frames")); }
         }
         INHERIT => {
             let mut tail = if cx.kind(value) == Kind::Symbol { Value::NIL } else { value };

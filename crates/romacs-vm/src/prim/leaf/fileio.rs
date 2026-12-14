@@ -436,7 +436,7 @@ impl Leaf<'_> {
         let replacement = match &self.vm.objects[index] {
             data::Object::Buffer(t) if !multibyte => {
                 if t.len_bytes() != 0 {
-                    return Err(fileio_refusal("insert-file-contents unibyte toggle of a buffer with text"));
+                    return Err(Fault::unsupported("insert-file-contents unibyte toggle of a buffer with text"));
                 }
                 let mut b = t.binary();
                 b.state = t.state.clone();
@@ -455,7 +455,7 @@ impl Leaf<'_> {
             }
             data::Object::ByteBuffer(b) if multibyte => {
                 if !b.is_empty() {
-                    return Err(fileio_refusal("insert-file-contents multibyte toggle of a buffer with text"));
+                    return Err(Fault::unsupported("insert-file-contents multibyte toggle of a buffer with text"));
                 }
                 let mut a: crate::annotations::AnnotatedBuffer = match &b.held {
                     Some(held) => (**held).clone(),
@@ -530,7 +530,7 @@ impl Leaf<'_> {
         let index = self.vm.buffer_index().map_err(Fault::Error)?;
         match &self.vm.objects[index] {
             data::Object::Buffer(t) if t.base != Value::NIL || !t.indirect.is_empty() =>
-                Err(fileio_refusal("insert-file-contents unibyte toggle of a buffer sharing its text")),
+                Err(Fault::unsupported("insert-file-contents unibyte toggle of a buffer sharing its text")),
             _ => Ok(()),
         }
     }
@@ -590,9 +590,5 @@ impl Leaf<'_> {
     pub fn bset(&mut self, name: &str, value: Value) -> std::result::Result<(), Fault> {
         self.vm.bset_current(name, value)
     }
-}
-
-fn fileio_refusal(what: &str) -> Fault {
-    Fault::Error(format!("VM2 {what} is unsupported"))
 }
 

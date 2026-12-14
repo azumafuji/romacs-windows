@@ -1,30 +1,9 @@
 //! GNU fileio.c save-side filesystem primitives. Native syscalls live behind
 //! Leaf; Lisp handlers return Step::Call so no evaluator runs inside a leaf.
 use super::*;
+use super::filename::utf8_file_names;
 use crate::host;
 use std::os::unix::fs::MetadataExt;
-
-fn refusal(what: &str) -> Fault {
-    Fault::Error(format!("VM2 {what} is unsupported"))
-}
-
-fn native_encoding(cx: &mut Leaf<'_>) -> std::result::Result<(), Fault> {
-    for variable in ["file-name-coding-system", "default-file-name-coding-system"] {
-        let symbol = cx.intern(variable);
-        let value = cx.variable_value(symbol)?.unwrap_or(Value::NIL);
-        if value != Value::NIL
-            && !cx.symbol_name(value).is_ok_and(|s| {
-                matches!(
-                    s.as_str(),
-                    "utf-8" | "utf-8-unix" | "undecided" | "undecided-unix"
-                )
-            })
-        {
-            return Err(refusal("filesave non-UTF-8 filename coding"));
-        }
-    }
-    Ok(())
-}
 
 /// An expanded name as text and value.
 fn as_file(cx: &mut Leaf<'_>, expanded: Value) -> std::result::Result<(std::path::PathBuf, Value), Fault> {
@@ -121,7 +100,7 @@ fn make_directory_internal(cx, directory: Value) -> Step {
 fn make_directory_expanded(cx: &mut Leaf<'_>, expanded: Value, _: &[Value]) -> Next {
     let (path, expanded) = as_file(cx, expanded)?;
     // GNU dispatches make-directory handlers in the Lisp wrapper, not here.
-    native_encoding(cx)?;
+    utf8_file_names(cx, "filesave")?;
     cx.filesave_mkdir(&path).map_err(|e| errno(cx, "Creating directory", &[expanded], e))?;
     Ok(Step::Done(Value::NIL))
 }
@@ -133,10 +112,10 @@ fn delete_file(cx, filename: Value; optional trash: Value) -> Step {
 fn delete_file_expanded(cx: &mut Leaf<'_>, expanded: Value, saved: &[Value]) -> Next {
     let trash = saved[0];
     if let Some(call) = handler(cx, expanded, "delete-file", vec![expanded, trash])? { return call; }
-    if trash != Value::NIL { return Err(refusal("delete-file trash")); }
+    if trash != Value::NIL { return Err(Fault::unsupported("delete-file trash")); }
     // files.el unlinks the expanded name itself: "file/" is ENOTDIR.
     let (path, _) = as_file(cx, expanded)?;
-    native_encoding(cx)?;
+    utf8_file_names(cx, "filesave")?;
     match cx.filesave_unlink(&path) {
         Ok(()) => (),
         Err(e) if e.raw_os_error() == Some(libc::ENOENT) => (),
@@ -152,7 +131,7 @@ fn file_writable_p(cx, filename: Value) -> Step {
 fn file_writable_expanded(cx: &mut Leaf<'_>, expanded: Value, _: &[Value]) -> Next {
     let (path, expanded) = as_file(cx, expanded)?;
     if let Some(call) = handler(cx, expanded, "file-writable-p", vec![expanded])? { return call; }
-    native_encoding(cx)?;
+    utf8_file_names(cx, "filesave")?;
     let writable = match cx.filesave_access(path.as_os_str(), libc::W_OK) {
         Ok(()) => true,
         Err(e) if e.raw_os_error() == Some(libc::ENOENT) => {
@@ -175,7 +154,7 @@ fn file_modes_expanded(cx: &mut Leaf<'_>, expanded: Value, saved: &[Value]) -> N
     let flag = saved[0];
     let (path, expanded) = match dir_to_file(cx, expanded, file_modes_expanded, saved, 1, false)? { Ok(file) => file, Err(call) => return call };
     if let Some(call) = handler(cx, expanded, "file-modes", vec![expanded, flag])? { return call; }
-    native_encoding(cx)?;
+    utf8_file_names(cx, "filesave")?;
     let meta = if flag == Value::NIL { host::metadata(&path) } else { host::symlink_metadata(&path) };
     let value = match meta {
         Ok(meta) => Value::integer(i64::from(meta.mode() & 0o7777)).map_err(Fault::Error)?,
@@ -195,7 +174,7 @@ fn set_file_modes_expanded(cx: &mut Leaf<'_>, expanded: Value, saved: &[Value]) 
     let bits = mode.integer_value().expect("checked fixnum");
     let (path, expanded) = as_file(cx, expanded)?;
     if let Some(call) = handler(cx, expanded, "set-file-modes", vec![expanded, mode, flag])? { return call; }
-    native_encoding(cx)?;
+    utf8_file_names(cx, "filesave")?;
     cx.filesave_chmod(&path, (bits & 0o7777) as u32, flag != Value::NIL)
         .map_err(|e| errno(cx, "Doing chmod", &[expanded], e))?;
     Ok(Step::Done(Value::NIL))
@@ -233,13 +212,13 @@ fn rename_staged(cx: &mut Leaf<'_>, value: Value, saved: &[Value]) -> Next {
     let args = vec![source_value, target_value, overwrite];
     if let Some(call) = handler(cx, source_value, "rename-file", args.clone())? { return call; }
     if let Some(call) = handler(cx, target_value, "rename-file", args)? { return call; }
-    native_encoding(cx)?;
+    utf8_file_names(cx, "filesave")?;
     if overwrite.integer_value().is_some() {
         // GNU can prompt after EEXIST. The leaf must never prompt or replace
         // without confirmation; allow the non-colliding atomic operation.
         match cx.filesave_rename(&source, &target, false) {
             Ok(()) => return Ok(Step::Done(Value::NIL)),
-            Err(e) if e.raw_os_error() == Some(libc::EEXIST) => return Err(refusal("rename-file interactive overwrite confirmation")),
+            Err(e) if e.raw_os_error() == Some(libc::EEXIST) => return Err(Fault::unsupported("rename-file interactive overwrite confirmation")),
             // fileio.c:2809: past the no-replace rename, a non-nil
             // OK-IF-ALREADY-EXISTS is t.
             Err(e) if e.raw_os_error() == Some(libc::EXDEV) => return across_devices(cx, source_value, target_value, Value::TRUE, &source),
@@ -314,7 +293,7 @@ fn make_temp_name(cx, prefix: Value) {
     let bytes = cx.string_bytes(prefix)?;
     if bytes.contains(&0) { return Err(Fault::Wrong("filenamep", prefix)); }
     let text = cx.string_text(prefix)?;
-    native_encoding(cx)?;
+    utf8_file_names(cx, "filesave")?;
     // GNU GT_NOCREATE neither expands PREFIX nor dispatches name handlers.
     // Randomness is read from the kernel without creating any path.
     let mut random = host::random_source().map_err(|e| errno(cx, "Creating file name with prefix", &[prefix], e))?;
@@ -350,7 +329,7 @@ fn check_file_access(cx: &mut Leaf<'_>, expanded: Value, saved: &[Value]) -> Nex
     };
     let (path, expanded) = as_file(cx, expanded)?;
     if let Some(call) = handler(cx, expanded, operation, vec![expanded])? { return call; }
-    native_encoding(cx)?;
+    utf8_file_names(cx, "filesave")?;
     Ok(Step::Done(if cx.filesave_access(path.as_os_str(), mode).is_ok() { Value::TRUE } else { Value::NIL }))
 }
 
@@ -375,7 +354,7 @@ fn file_regular_expanded(cx: &mut Leaf<'_>, expanded: Value, saved: &[Value]) ->
     // expand_and_dir_to_file, then stat following symlinks.
     let (path, expanded) = match dir_to_file(cx, expanded, file_regular_expanded, saved, 0, false)? { Ok(file) => file, Err(call) => return call };
     if let Some(call) = handler(cx, expanded, "file-regular-p", vec![expanded])? { return call; }
-    native_encoding(cx)?;
+    utf8_file_names(cx, "filesave")?;
     Ok(Step::Done(if host::metadata(&path).is_ok_and(|m| m.file_type().is_file()) { Value::TRUE } else { Value::NIL }))
 }
 
@@ -387,7 +366,7 @@ fn file_directory_expanded(cx: &mut Leaf<'_>, expanded: Value, saved: &[Value]) 
     // expand_and_dir_to_file, then a directory or a symlink to one.
     let (path, expanded) = match dir_to_file(cx, expanded, file_directory_expanded, saved, 0, false)? { Ok(file) => file, Err(call) => return call };
     if let Some(call) = handler(cx, expanded, "file-directory-p", vec![expanded])? { return call; }
-    native_encoding(cx)?;
+    utf8_file_names(cx, "filesave")?;
     Ok(Step::Done(if host::probe(host::Probe::IsDir, &path) { Value::TRUE } else { Value::NIL }))
 }
 
@@ -410,7 +389,7 @@ defsubr! { name = "make-temp-file-internal", gnu = "fileio.c:767", effect = Glob
 fn make_temp_file_internal(cx, prefix: Value, dir_flag: Value, suffix: Value, text: Value) -> Step {
     use std::os::unix::fs::OpenOptionsExt;
     let (head, tail) = (cx.string_text(prefix)?, cx.string_text(suffix)?);
-    native_encoding(cx)?;
+    utf8_file_names(cx, "filesave")?;
     let kind = if dir_flag == Value::NIL { 0 } else if dir_flag.integer_value() == Some(0) { 2 } else { 1 };
     let mut attempt = 0;
     let path = loop {
@@ -453,7 +432,7 @@ fn delete_file_internal(cx, filename: Value) -> Step {
 }}
 fn delete_file_internal_expanded(cx: &mut Leaf<'_>, expanded: Value, _: &[Value]) -> Next {
     let (path, expanded) = as_file(cx, expanded)?;
-    native_encoding(cx)?;
+    utf8_file_names(cx, "filesave")?;
     match cx.filesave_unlink(&path) {
         Err(e) if e.raw_os_error() != Some(libc::ENOENT) => Err(errno(cx, "Removing old name", &[expanded], e)),
         _ => Ok(Step::Done(Value::NIL)),
@@ -468,7 +447,7 @@ fn delete_directory_internal(cx, directory: Value) -> Step {
 }}
 fn delete_directory_expanded(cx: &mut Leaf<'_>, expanded: Value, saved: &[Value]) -> Next {
     let (path, expanded) = match dir_to_file(cx, expanded, delete_directory_expanded, saved, 0, true)? { Ok(file) => file, Err(call) => return call };
-    native_encoding(cx)?;
+    utf8_file_names(cx, "filesave")?;
     host::remove_dir(&path).map_err(|e| errno(cx, "Removing directory", &[expanded], e))?;
     Ok(Step::Done(Value::NIL))
 }
@@ -517,7 +496,7 @@ fn may_replace(cx: &mut Leaf<'_>, ok: Value, name: Value, operation: &str) -> st
         return Err(already_exists(cx, name));
     }
     if ok.integer_value().is_some() {
-        return Err(refusal(&format!("{operation} interactive overwrite confirmation")));
+        return Err(Fault::unsupported(format_args!("{operation} interactive overwrite confirmation")));
     }
     Ok(())
 }
@@ -592,7 +571,7 @@ fn copy_staged(cx: &mut Leaf<'_>, value: Value, saved: &[Value]) -> Next {
     let args = vec![file, newname, ok_if_already_exists, keep_time, preserve_uid_gid, preserve_permissions];
     if let Some(call) = handler(cx, file, "copy-file", args.clone())? { return call; }
     if let Some(call) = handler(cx, newname, "copy-file", args)? { return call; }
-    native_encoding(cx)?;
+    utf8_file_names(cx, "filesave")?;
     let mut input = host::open_input(&source, libc::O_NONBLOCK)
         .map_err(|e| errno(cx, "Opening input file", &[file], e))?;
     let status = input.stat().map_err(|e| errno(cx, "Input file status", &[file], e))?;
@@ -601,7 +580,7 @@ fn copy_staged(cx: &mut Leaf<'_>, value: Value, saved: &[Value]) -> Next {
         return Err(errno(cx, "Non-regular file", &[file], std::io::Error::from_raw_os_error(code)));
     }
     if preserve_permissions != Value::NIL && input.has_acl() {
-        return Err(refusal("copy-file ACL preservation"));
+        return Err(Fault::unsupported("copy-file ACL preservation"));
     }
     let new_mask = status.mode() & if preserve_uid_gid != Value::NIL { 0o700 } else { 0o777 };
     let created = host::open_output(&target, host::OpenOptions::new().write(true).create_new(true).mode(new_mask));
@@ -691,7 +670,7 @@ fn add_name_staged(cx: &mut Leaf<'_>, value: Value, saved: &[Value]) -> Next {
     let args = vec![file, newname, ok_if_already_exists];
     if let Some(call) = handler(cx, file, "add-name-to-file", args.clone())? { return call; }
     if let Some(call) = handler(cx, newname, "add-name-to-file", args)? { return call; }
-    native_encoding(cx)?;
+    utf8_file_names(cx, "filesave")?;
     create_name(cx, |_| host::hard_link(&source, &target), &target, newname, ok_if_already_exists, "add-name-to-file")?
         .map_err(|e| errno(cx, "Adding new name", &[file, newname], e))?;
     Ok(Step::Done(Value::NIL))
@@ -727,7 +706,7 @@ fn link_staged(cx: &mut Leaf<'_>, value: Value, saved: &[Value]) -> Next {
     if let Some(call) = handler(cx, linkname, "make-symbolic-link", vec![target, linkname, ok_if_already_exists])? {
         return call;
     }
-    native_encoding(cx)?;
+    utf8_file_names(cx, "filesave")?;
     if cx.string_bytes(target)?.contains(&0) {
         return Err(Fault::Wrong("filenamep", target));
     }
@@ -749,7 +728,7 @@ fn set_file_times_expanded(cx: &mut Leaf<'_>, expanded: Value, saved: &[Value]) 
     let time = if timestamp == Value::NIL { None } else { Some(super::time::timespec(cx, timestamp)?) };
     let (path, expanded) = as_file(cx, expanded)?;
     if let Some(call) = handler(cx, expanded, "set-file-times", vec![expanded, timestamp, flag])? { return call; }
-    native_encoding(cx)?;
+    utf8_file_names(cx, "filesave")?;
     cx.filesave_utimens(&path, time, flag != Value::NIL)
         .map_err(|e| errno(cx, "Setting file times", &[expanded], e))?;
     Ok(Step::Done(Value::TRUE))
@@ -766,7 +745,7 @@ fn access_expanded(cx: &mut Leaf<'_>, absname: Value, saved: &[Value]) -> Next {
     let [filename, string] = saved[..2] else { unreachable!() };
     let operation = cx.string_text(string)?;
     if let Some(call) = handler(cx, absname, "access-file", vec![absname, string])? { return call; }
-    native_encoding(cx)?;
+    utf8_file_names(cx, "filesave")?;
     let path = super::fileio::file_name_path(cx, absname)?;
     cx.filesave_access(path.as_os_str(), libc::R_OK).map_err(|e| errno(cx, &operation, &[filename], e))?;
     Ok(Step::Done(Value::NIL))
@@ -809,7 +788,7 @@ fn newer_staged(cx: &mut Leaf<'_>, value: Value, saved: &[Value]) -> Next {
     let args = vec![absname1, absname2];
     if let Some(call) = handler(cx, absname1, "file-newer-than-file-p", args.clone())? { return call; }
     if let Some(call) = handler(cx, absname2, "file-newer-than-file-p", args)? { return call; }
-    native_encoding(cx)?;
+    utf8_file_names(cx, "filesave")?;
     // file_attribute_errno: a missing file is no error.
     let missing = |e: &std::io::Error| matches!(e.raw_os_error(), Some(libc::ENOENT | libc::ENOTDIR));
     let modified = |m: &std::fs::Metadata| { use std::os::unix::fs::MetadataExt; (m.mtime(), m.mtime_nsec()) };
@@ -926,7 +905,7 @@ fn file_acl(cx, filename: Value) -> Step {
 fn acl_expanded(cx: &mut Leaf<'_>, expanded: Value, saved: &[Value]) -> Next {
     let (path, absname) = match dir_to_file(cx, expanded, acl_expanded, saved, 0, false)? { Ok(file) => file, Err(call) => return call };
     if let Some(call) = handler(cx, absname, "file-acl", vec![absname])? { return call; }
-    native_encoding(cx)?;
+    utf8_file_names(cx, "filesave")?;
     // acl_get_file (ACL_TYPE_ACCESS): the attribute, else the mode bits.
     // A missing file, and an error acl_errno_valid rejects, answer nil.
     let entries = match host::posix_acl(std::path::Path::new(&path)) {
@@ -963,7 +942,7 @@ fn set_acl_expanded(cx: &mut Leaf<'_>, absname: Value, saved: &[Value]) -> Next 
     let acl_string = saved[0];
     if let Some(call) = handler(cx, absname, "set-file-acl", vec![absname, acl_string])? { return call; }
     if !matches!(cx.kind(acl_string), crate::prim::leaf::Kind::String | crate::prim::leaf::Kind::Bytes) { return Ok(Step::Done(Value::NIL)); }
-    native_encoding(cx)?;
+    utf8_file_names(cx, "filesave")?;
     // acl_from_text's EINVAL is not a valid ACL errno: nil.
     let text = cx.string_text(acl_string)?;
     // A name is looked up in NSS, which can wait on sssd or LDAP.

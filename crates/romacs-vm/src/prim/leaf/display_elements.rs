@@ -149,7 +149,7 @@ struct Syms {
 }
 
 fn fault(message: &str) -> Fault { Fault::Error(message.into()) }
-fn unsupported(what: &str) -> Fault { Fault::Error(format!("VM2 window-text-pixel-size {what} is unsupported")) }
+pub(super) fn unsupported(what: &str) -> Fault { Fault::unsupported(format_args!("window-text-pixel-size {what}")) }
 
 /// A replacing display specification (handle_single_display_spec).
 /// A margin's string or space shows outside the text area.

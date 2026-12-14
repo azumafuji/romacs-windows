@@ -251,7 +251,6 @@ pub(crate) fn read_chunks_exact(
     Ok(chunks)
 }
 
-use super::fileio::refuse;
 use super::{Fault, Leaf, Value};
 
 #[derive(Clone, Copy)]
@@ -324,10 +323,10 @@ fn stream_plan(cx: &mut Leaf<'_>, bytes: Value, coding: Value) -> std::result::R
     let spec = cx.coding_spec(coding)?;
     let attrs = cx.vector_get(spec, fixnum(0)?)?;
     if cx.vector_get(attrs, fixnum(9)?)? != Value::NIL {
-        return Err(refuse("insert-file-contents with a post-read-conversion coding system"));
+        return Err(Fault::unsupported("insert-file-contents with a post-read-conversion coding system"));
     }
     if cx.vector_get(attrs, fixnum(6)?)? != Value::NIL {
-        return Err(refuse("insert-file-contents with a decoding translation table"));
+        return Err(Fault::unsupported("insert-file-contents with a decoding translation table"));
     }
     if cx.vector_get(attrs, fixnum(7)?)? != Value::NIL
         || cx.vector_get(attrs, fixnum(10)?)? != Value::NIL

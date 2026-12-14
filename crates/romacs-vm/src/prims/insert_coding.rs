@@ -16,7 +16,7 @@
 //! around the empty-buffer decision, `save-current-buffer' around the work
 //! buffer, and `let' of the two inhibit variables around `format-decode'.
 use super::*;
-use super::fileio::{file_errno, refuse};
+use super::fileio::file_errno;
 use super::write_coding::{need, raw_text_coding_system};
 use crate::forwarded::VisitedModtime;
 
@@ -669,10 +669,10 @@ fn decode_bytes(cx: &mut Leaf<'_>, r: &[Value]) -> std::result::Result<Option<(V
     let spec = cx.coding_spec(coding)?;
     let attrs = cx.vector_get(spec, fixnum(0)?)?;
     if cx.vector_get(attrs, fixnum(9)?)? != Value::NIL {
-        return Err(refuse("insert-file-contents with a post-read-conversion coding system"));
+        return Err(Fault::unsupported("insert-file-contents with a post-read-conversion coding system"));
     }
     if cx.vector_get(attrs, fixnum(6)?)? != Value::NIL {
-        return Err(refuse("insert-file-contents with a decoding translation table"));
+        return Err(Fault::unsupported("insert-file-contents with a decoding translation table"));
     }
     let octets = cx.string_view(bytes)?.bytes().to_vec();
     // detect_coding, then decode_coding_gap's ASCII optimization for a
@@ -699,7 +699,7 @@ fn decode_with(cx: &mut Leaf<'_>, bytes: Value, coding: Value) -> Out {
     cx.coding_convert_string(bytes, coding, Value::TRUE, Value::NIL, false).map_err(|fault| match fault {
         Fault::Error(message) if message.starts_with("VM2 string conversion for the ") => {
             match cx.symbol_name(coding) {
-                Ok(name) => refuse(&format!("insert-file-contents decoding with {name}")),
+                Ok(name) => Fault::unsupported(format_args!("insert-file-contents decoding with {name}")),
                 Err(fault) => fault,
             }
         }

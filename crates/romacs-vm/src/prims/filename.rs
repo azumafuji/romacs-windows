@@ -3,10 +3,6 @@
 use super::*;
 use crate::prim::leaf::Span;
 
-fn refusal(message: &str) -> Fault {
-    Fault::Error(format!("VM2 {message} is unsupported"))
-}
-
 fn directory_error(cx: &mut Leaf<'_>, operation: &str, path: Value, error: std::io::Error) -> Fault {
     let condition = match error.raw_os_error() {
         Some(libc::ENOENT) => "file-missing",
@@ -28,10 +24,9 @@ fn directory_error(cx: &mut Leaf<'_>, operation: &str, path: Value, error: std::
 /// File names decode as UTF-8 only; other file-name codings are refused.
 pub(super) fn utf8_file_names(cx: &mut Leaf<'_>, operation: &str) -> std::result::Result<(), Fault> {
     for variable in ["file-name-coding-system", "default-file-name-coding-system"] {
-        let symbol = cx.intern(variable);
-        let coding = cx.variable_value(symbol)?.unwrap_or(Value::NIL);
+        let coding = cx.variable_or_nil(variable)?;
         if coding != Value::NIL && !cx.symbol_name(coding).is_ok_and(|name| matches!(name.as_str(), "utf-8" | "utf-8-unix" | "undecided" | "undecided-unix")) {
-            return Err(refusal(&format!("{operation} non-UTF-8 filename coding")));
+            return Err(Fault::unsupported(format_args!("{operation} non-UTF-8 filename coding")));
         }
     }
     Ok(())
@@ -399,7 +394,7 @@ fn strip_embedded_absolute(
         {
             start = i;
         } else if bytes[i] == b'~' {
-            return Err(refusal("named-user embedded filename lookup"));
+            return Err(Fault::unsupported("named-user embedded filename lookup"));
         }
     }
     if start == 0 {

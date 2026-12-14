@@ -29,7 +29,7 @@ fn visited_file_modtime(cx) {
             if cx.variable_or_nil("current-time-list")? == Value::NIL {
                 let ticks = seconds as i128 * 1_000_000_000 + nanos as i128;
                 let ticks = i64::try_from(ticks).ok().and_then(|n| Value::integer(n).ok())
-                    .ok_or_else(|| refuse("visited-file-modtime requiring bignum ticks"))?;
+                    .ok_or_else(|| Fault::unsupported("visited-file-modtime requiring bignum ticks"))?;
                 return Ok(cx.cons(ticks, Value::integer(1_000_000_000).unwrap()));
             }
             let mut time = Value::NIL;
@@ -149,11 +149,6 @@ pub(super) fn file_errno(cx: &mut Leaf<'_>, string: &str, name: Value, error: &s
     });
     let string = cx.string(string);
     Fault::Signal(condition, cx.cons(string, errdata))
-}
-
-/// Name the unsupported file operation in the Lisp error.
-pub(super) fn refuse(what: &str) -> Fault {
-    Fault::Error(format!("VM2 {what} is unsupported"))
 }
 
 fn symbol_is(cx: &mut Leaf<'_>, v: Value, names: &[&str]) -> bool {
@@ -288,7 +283,7 @@ fn insert_expanded(cx: &mut Leaf<'_>, orig: Value, saved: &[Value]) -> Next {
                 return Err(file_errno(cx, "Opening input file", orig, &error));
             }
             if replace != Value::NIL && !shape.empty {
-                return Err(refuse("insert-file-contents REPLACE"));
+                return Err(Fault::unsupported("insert-file-contents REPLACE"));
             }
             // notfound (fileio.c:5016): visiting completes, then the error.
             let modtime = if matches!(error.raw_os_error(), Some(libc::ENOENT | libc::ENOTDIR)) {
@@ -303,7 +298,7 @@ fn insert_expanded(cx: &mut Leaf<'_>, orig: Value, saved: &[Value]) -> Next {
         return Err(file_errno(cx, "Read error", orig, &error));
     }
     if !meta.file_type().is_file() {
-        return Err(refuse("insert-file-contents of a non-regular file"));
+        return Err(Fault::unsupported("insert-file-contents of a non-regular file"));
     }
     let inhibit = cx.variable_or_nil("inhibit-read-only")?; if !visiting && end_offset > beg_offset && replace == Value::NIL { cx.fileio_check_insertion(inhibit)?; } // REPLACE checks the ranges it changes.
     // BEG..END through the boundary, which sees the bytes consumed; a seek
@@ -431,7 +426,7 @@ pub(super) fn find_file_name_handler(cx: &mut Leaf<'_>, filename: Value, operati
     let mut steps = 0u64;
     while let Some((entry, tail)) = cx.pair(chain) {
         chain = tail;
-        if chain == tortoise { return Err(refuse("cyclic file-name-handler-alist")); }
+        if chain == tortoise { return Err(Fault::unsupported("cyclic file-name-handler-alist")); }
         steps += 1;
         if steps & 4095 == 0 {
             cx.quittable(Leaf::native_poll)?;
@@ -550,7 +545,7 @@ fn write_expanded(cx: &mut Leaf<'_>, name: Value, saved: &[Value]) -> Next {
     }
     if mustbenew != Value::NIL && !excl && crate::host::symlink_metadata(&path).is_ok() {
         // barf_or_query_if_file_exists (fileio.c:5547) asks the user.
-        return Err(refuse("write-region MUSTBENEW confirmation"));
+        return Err(Fault::unsupported("write-region MUSTBENEW confirmation"));
     }
     let mut saved = saved.to_vec();
     saved.push(name);
@@ -583,11 +578,11 @@ fn write_visit_expanded(cx: &mut Leaf<'_>, visit_file: Value, saved: &[Value]) -
     if cx.variable_or_nil("write-region-annotate-functions")? != Value::NIL
         || cx.variable_or_nil("write-region-post-annotation-function")? != Value::NIL
         || (!cx.is_string(start) && format != Value::NIL) {
-        return Err(refuse("write-region annotations"));
+        return Err(Fault::unsupported("write-region annotations"));
     }
     // choose_write_coding_system's CODING_MODE_SELECTIVE_DISPLAY (fileio.c:5455).
     if !cx.is_string(start) && cx.variable_or_nil("selective-display")? == Value::TRUE {
-        return Err(refuse("write-region with selective-display t"));
+        return Err(Fault::unsupported("write-region with selective-display t"));
     }
     // A nil START widens (fileio.c:5593) and then means BEGV..ZV.
     let (b, e) = match region { Some(r) => r, None => (1, shape.z) };
@@ -656,10 +651,10 @@ fn refuse_write_conversion(cx: &mut Leaf<'_>, coding: Value) -> std::result::Res
     let spec = cx.coding_spec(coding)?;
     let attrs = cx.vector_get(spec, Value::integer(0).unwrap())?;
     if cx.vector_get(attrs, Value::integer(10).unwrap())? != Value::NIL {
-        return Err(refuse("write-region with a pre-write-conversion coding system"));
+        return Err(Fault::unsupported("write-region with a pre-write-conversion coding system"));
     }
     if !cx.coding_encode_translation(attrs)?.is_empty() {
-        return Err(refuse("write-region with an encoding translation table"));
+        return Err(Fault::unsupported("write-region with an encoding translation table"));
     }
     Ok(())
 }
