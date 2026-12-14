@@ -354,8 +354,8 @@ pub(crate) struct MutatorRest {
     // GC_CLASS(Root)
     pub(crate) suspended: Vec<threaded::Suspended>,
     /// The engine this turn parked at a `Step::Park`, whose suspended record
-    /// is on top of `suspended`, until it resumes (`park.rs`).
-    // GC_CLASS(Free)
+    /// is on top of `suspended`. Its program is traced through `Vm::programs`.
+    // GC_CLASS(Root)
     pub(crate) parked_engine: Option<Box<threaded::ParkedEngine>>,
     /// A closed eval request on trial, and the polls left before handoff.
     // GC_CLASS(Free)

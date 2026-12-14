@@ -497,11 +497,7 @@ impl Vm {
     /// In-place stress can force a minor before verification. Heap growth,
     /// scarce region IDs or request code due for retirement require a full.
     pub(crate) fn minor_chosen(&self) -> bool {
-        // Owed where it can be paid: only a collection at a request's
-        // boundary retires request code and starts the count again.
-        let code = self.mutator.stack.at_rest() && self.owner_turns.none_parked()
-            && self.request_code.since_collection >= self.code_collection_threshold();
-        !self.full_due() && !code && self.gc.minor_chosen(&self.allocation, &self.forwarded)
+        !self.full_due() && !self.code_collection_due() && self.gc.minor_chosen(&self.allocation, &self.forwarded)
     }
     /// A request for a full collection overrides normal pacing.
     pub(crate) fn full_due(&self) -> bool {
@@ -538,7 +534,7 @@ impl Vm {
         let (allocated, budget) = self.collection_budget();
         factor * allocated / budget > 1.0
     }
-    /// The request code compiled since the last collection over its threshold.
+    /// The code share of the next idle collection.
     fn code_share(&self) -> f64 {
         self.request_code.since_collection as f64 / self.code_collection_threshold() as f64
     }
@@ -1036,9 +1032,9 @@ impl Vm {
         // The code this collection traced, for the next one's pacing.
         self.gc.code = code_marks.iter().zip(&self.functions).filter(|&(&live, _)| live).map(|(_, f)| f.code.len()).sum::<usize>()
             + self.retained_lowered_code();
-        // Only a collection with no request running retires live request
-        // code; one inside an engine must not postpone the next of those.
-        if self.mutator.stack.at_rest() && self.owner_turns.none_parked() {
+        // An active engine pins all code. Parked turns name only their own
+        // roots, so a full collection between requests pays the code debt.
+        if self.mutator.stack.at_rest() {
             self.reset_code_count();
         }
         // Unmarked regions go now: no surviving value names one, and no weak
@@ -1578,17 +1574,13 @@ impl Vm {
         Some(Marked { marking, own, doomed, code_marks, payload, state })
     }
     /// The functions a mark starts from: a minor's, those changed since the
-    /// last collection (MINOR_CHANGED), and no other; any other mark's, the
-    /// live request code (all of it while Lisp runs, else the permanent) and
-    /// the source cache's.
+    /// last collection (MINOR_CHANGED), and no other; any other mark's, those
+    /// no Value reaches (`code_pins`) and the source cache's.
     fn code_roots(&self, minor_changed: Option<&[usize]>) -> Vec<usize> {
         if let Some(changed) = minor_changed {
             return changed.to_vec();
         }
-        let active = !self.mutator.stack.at_rest() || !self.owner_turns.none_parked();
-        let mut pending: Vec<_> = self.request_code.live.iter().enumerate()
-            .filter_map(|(id, &live)| (live && (active || self.request_code.permanent[id])).then_some(id))
-            .collect();
+        let mut pending = self.code_pins();
         self.source_code_roots(&mut pending);
         pending
     }

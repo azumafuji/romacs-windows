@@ -47,6 +47,29 @@ pub(super) struct Turns {
     pub(super) documents: crate::document_host::Waits,
 }
 
+impl Vm {
+    /// The functions a full mark starts from that no Value reaches: all live
+    /// request code while an engine runs here (its Rust callers hold
+    /// entries), else the permanent and what the waiting turns name by id
+    /// alone (`MutatorRest::code_ids`: only an outermost engine parks,
+    /// `may_park`); and the release queue and obsolete code. A peer
+    /// definition none of them names retires while turns wait, however
+    /// often they wake.
+    pub(super) fn code_pins(&self) -> Vec<usize> {
+        let code = &self.request_code;
+        let active = !self.mutator.stack.at_rest();
+        let mut pins: Vec<usize> = (0..code.live.len()).filter(|&id| code.live[id] && (active || code.permanent[id])).collect();
+        if !active {
+            let mut named = code.released.clone();
+            self.mutator_rest.code_ids(&mut named);
+            for turn in self.owner_turns.all() { turn.rest.code_ids(&mut named); }
+            pins.extend(named.into_iter().filter(|&id| code.live.get(id) == Some(&true)));
+        }
+        pins.extend_from_slice(&code.obsolete);
+        pins
+    }
+}
+
 impl Turns {
     /// Every parked turn.
     pub(super) fn all(&self) -> impl Iterator<Item = &ParkedTurn> {

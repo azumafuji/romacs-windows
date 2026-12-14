@@ -337,7 +337,6 @@ impl Vm {
     pub(super) fn release_request_entry(&mut self, id: usize) {
         // A compiled-Lisp entry whose run failed before its first call still
         // holds its body pending.
-        self.uncount_code(id);
         self.drop_request_function(id);
         for program in self.programs_mut() {
             program.release_entry(id);
@@ -353,14 +352,8 @@ impl Vm {
         }
         // A request boundary: no engine's registers are live here, and any
         // suspended frame or caller below holds its Values in traced storage
-        // unless it holds collection (`Vm::may_collect`). Only an outermost
-        // request retires request code, so only one collects for its count.
-        let outermost = self.mutator.stack.depth() == 0;
-        if self.may_collect(0)
-            && self.mutator.stack.is_empty()
-            && (self.collection_due()
-                || (outermost && self.request_code.since_collection >= self.code_collection_threshold()))
-        {
+        // unless it holds collection (`Vm::may_collect`).
+        if self.may_collect(0) && self.mutator.stack.is_empty() && (self.collection_due() || self.code_collection_due()) {
             match &mut outcome {
                 Ok(value) => self.collect(std::slice::from_mut(value)),
                 // REENTRY(collect, collector): at a request boundary, when may_collect(0)
@@ -383,10 +376,6 @@ impl Vm {
         outcome
     }
 
-    /// How much request code a request boundary lets accumulate before it
-    /// collects: 1024 functions, or a quarter of the code installed, so that,
-    /// as with objects (`gc_threshold`), the collections a load pays grow
-    /// with what it adds rather than with what the heap already holds.
     /// The request-owned functions alive: what placed code adds while it is
     /// held and gives back once a collection finds it dropped.
     pub(crate) fn request_code_counts(&self) -> usize {
@@ -395,6 +384,16 @@ impl Vm {
             .filter(|&id| code.live[id] && !code.permanent[id])
             .count()
     }
+    /// Full collections can retire request code at a host boundary, including
+    /// code a peer installed while another turn was parked.
+    pub(super) fn code_collection_due(&self) -> bool {
+        self.request_code.since_collection >= self.code_collection_threshold() && self.mutator.stack.at_rest()
+    }
+
+    /// How much request code a request boundary lets accumulate before it
+    /// collects: 1024 functions, or a quarter of the code installed, so that,
+    /// as with objects (`gc_threshold`), the collections a load pays grow
+    /// with what it adds rather than with what the heap already holds.
     pub(super) fn code_collection_threshold(&self) -> usize {
         ((self.functions.len() - self.request_code.free.len()) / 4).max(1024)
     }
@@ -431,6 +430,7 @@ impl Vm {
     /// Free request function ID and what only it owns: its code and any lazy
     /// or pending body.
     fn drop_request_function(&mut self, id: usize) {
+        self.uncount_code(id);
         // Retirement is the collector's: the table's `Arc` stays its own.
         let f = Arc::get_mut(self.functions.collector_change(id)).expect("request code is private at a wait point");
         f.code = Vec::new();
@@ -453,6 +453,8 @@ thread_local! {
     pub(super) static INSTALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+#[cfg(test)]
+mod parked_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -545,6 +547,34 @@ mod tests {
         let value = vm.call_prepared_source_raw("(lambda (a b) (prepared-pair a b))", &[a, b]).unwrap();
         assert!(vm.heap_stats().collections > before, "the preparation collected");
         assert_eq!(vm.display(value).unwrap(), "(first second)");
+    }
+    /// Reaching the code threshold must cost one collection, even when
+    /// another turn stays parked across many request boundaries.
+    #[test]
+    fn a_parked_turn_does_not_repeat_a_collection_at_every_peer_request() {
+        use romacs_core::{Step, TurnId, Woke};
+        let mut vm = Vm::new();
+        vm.set_gc_stress(0);
+        let id = TurnId(1);
+        let wait = vm.run_turn(id, "(sleep-for 0.001)").unwrap();
+        assert!(matches!(wait, Step::Waiting(_)), "{wait:?}");
+        let expr = form(r#"["+",20,22]"#);
+        for _ in 0..vm.code_collection_threshold() {
+            vm.compile_request(&expr).unwrap();
+        }
+        assert!(vm.request_code.since_collection >= vm.code_collection_threshold());
+        let before = vm.heap_stats().collections;
+        for _ in 0..4 {
+            vm.eval_form_raw(&expr).unwrap();
+        }
+        assert_eq!(vm.heap_stats().collections, before + 1);
+        assert!(vm.request_code_counts() < 10, "unused peer requests survived");
+        assert_eq!(vm.request_code.since_collection, 0);
+        assert!(!vm.collection_share_over(1.0, false), "idle would collect for the same code");
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        assert_eq!(vm.resume_turn(id, Woke::Polled(vec![])).unwrap(), Step::Done);
+        assert_eq!(vm.heap_stats().collections, before + 1);
+        assert_eq!(vm.request_code.since_collection, 0);
     }
     /// Entries released as their requests return need no collection: they
     /// do not count toward the one the 1024th retirable function forces.

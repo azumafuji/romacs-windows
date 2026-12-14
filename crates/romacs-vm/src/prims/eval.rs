@@ -35,16 +35,16 @@ fn evaluate(cx: &mut Leaf<'_>, form: Value, lexical: Value, dispatch: Option<Val
         cx.vm_mut().request_code.released.push(entry);
         return Err(Fault::Escape);
     }
-    let id = Value::integer(entry as i64).expect("a request entry");
-    let saved = if let Some(f) = dispatch && captures.is_empty()
-        && cx.vm_mut().mutator_rest.computation.is_none() && cx.vm_mut().independent_loop(entry)
-    {
-        // The extra register requests a trial once the engine admits this activation.
-        cx.step_vec(&[id, f])
-    } else {
-        cx.step_vec(&[id])
-    };
+    let trial = dispatch.filter(|_| captures.is_empty()
+        && cx.vm_mut().mutator_rest.computation.is_none() && cx.vm_mut().independent_loop(entry));
+    // The continuation holds the request's closure, never its bare id: a
+    // mark keeps the entry while the call runs, whoever it tail-calls.
     let f = cx.vm_mut().request_closure(entry, captures);
+    let saved = match trial {
+        // The extra register requests a trial once the engine admits this activation.
+        Some(dispatch) => cx.step_vec(&[f, dispatch]),
+        None => cx.step_vec(&[f]),
+    };
     Ok(Step::Protected { f, args: Vec::new(), protect: &REQUEST, saved })
 }
 
@@ -52,7 +52,7 @@ fn evaluate(cx: &mut Leaf<'_>, form: Value, lexical: Value, dispatch: Option<Val
 const REQUEST: Protect = Protect { guard: Guard::NONE, then: returned, caught: returned, thrown: returned, unwound: Some(unwound), frame: crate::step_call::CallFrame::Eval };
 
 fn release(cx: &mut Leaf<'_>, saved: &[Value]) -> Option<usize> {
-    let entry = saved[0].integer_value().and_then(|entry| usize::try_from(entry).ok()).expect("a request entry");
+    let entry = cx.vm_mut().request_entry(saved[0]).expect("a request closure");
     cx.vm_mut().request_code.released.push(entry);
     if saved.len() == 2 && cx.vm_mut().mutator_rest.computation.take() == Some((entry, 0)) {
         return Some(entry);

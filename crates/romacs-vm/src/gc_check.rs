@@ -175,8 +175,7 @@ impl Vm {
                 values.push(Value::reference(target + 1, 7));
             }
         }
-        let active = !self.mutator.stack.at_rest() || !self.owner_turns.none_parked();
-        code.extend((0..self.request_code.live.len()).filter(|&id| self.request_code.live[id] && (active || self.request_code.permanent[id])));
+        code.extend(self.code_pins());
         self.source_code_roots(&mut code);
         for engine in self.mutator_rest.suspended.iter_mut().chain(self.owner_turns.all_mut().flat_map(|turn| &mut turn.rest.suspended)) {
             engine.visit_values(&mut |v| values.push(*v));
