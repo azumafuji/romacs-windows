@@ -327,3 +327,8 @@ defsubr! { name = "romacs--keymap-generation", gnu = "keymap.c:2505", effect = R
 fn romacs_keymap_generation(cx) {
     Value::integer((cx.keymap_generation() & 0x0fff_ffff_ffff_ffff).cast_signed()).map_err(Fault::Error)
 }}
+
+defsubr! { name = "use-global-map", gnu = "keymap.c:1895", effect = Global,
+fn use_global_map(cx, map: Value) {
+    cx.use_global_map(map)
+}}

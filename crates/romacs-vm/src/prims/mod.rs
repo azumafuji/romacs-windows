@@ -84,3 +84,34 @@ const _: () = {
     #[path = "../../tests/fixtures/gc_boundary/probe.rs"]
     mod gc_boundary_probe;
 };
+
+#[cfg(test)]
+fn printed(source: &str) -> String {
+    let mut vm = Vm::new();
+    vm.set_collection_floor(1);
+    let value = vm.eval_source_raw(&format!("(prin1-to-string {source})")).expect("primitive evaluator result");
+    let Ok(text) = Leaf::new(&mut vm).string_text(value) else { panic!("printer returned non-text") };
+    text
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{concat::concat, printed, symbol::{indirect_function, symbol_name}};
+
+    #[test]
+    fn widen_optional_many_and_exact_faults() {
+        assert_eq!((symbol_name::DESC.min, symbol_name::DESC.max), (1, Some(1)));
+        assert_eq!((concat::DESC.min, concat::DESC.max), (0, None));
+        assert_eq!((indirect_function::DESC.min, indirect_function::DESC.max), (1, Some(2)));
+        for (source, expected) in [
+            ("(concat)", "\"\""),
+            ("(concat nil '(65 66) [955] \"雪\")", "\"ABλ雪\""),
+            ("(indirect-function 'wide-unbound)", "nil"),
+            ("(indirect-function 'wide-unbound 'anything)", "nil"),
+            ("(indirect-function '(lambda (x) x))", "(lambda (x) x)"),
+            ("(condition-case e (symbol-name 7) (error e))", "(wrong-type-argument symbolp 7)"),
+            ("(condition-case e (concat '(bad . tail)) (error e))", "(wrong-type-argument listp tail)"),
+            ("(condition-case e (concat [65 bad]) (error e))", "(wrong-type-argument characterp bad)"),
+        ] { assert_eq!(printed(source), expected, "{source}"); }
+    }
+}

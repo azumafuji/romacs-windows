@@ -102,3 +102,7 @@ fn string_search(cx, needle: Value, haystack: Value; optional start_pos: Value) 
     })
 }}
 
+defsubr! { name = "set-match-data", gnu = "search.c:2949", effect = Global,
+fn set_match_data(cx, list: Value; optional reseat: Value) {
+    cx.set_match_data(list, reseat)
+}}
