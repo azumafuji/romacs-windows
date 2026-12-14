@@ -57,7 +57,7 @@ impl Builder {
             let lexical = self.emit(Op::Unless(flag, 0));
             self.access(outer, access, outer.late.then_some(slot));
             let end = self.emit(Op::Jump(0));
-            self.code[lexical] = Op::Unless(flag, self.code.len());
+            self.finish_unless(lexical, flag);
             self.emit(op);
             self.finish_jump(end);
         } else {
@@ -151,7 +151,7 @@ impl Vm {
         let saved = b.env.clone();
         let saved_specials = b.local_specials.clone();
         let order = self.bind_let(b, star, &specs)?;
-        let result = self.progn_nodes(b, body)?;
+        let result = b.sequence(body, |b, &node| self.expr_node(b, node))?;
         unbind_let(b, &order);
         b.env = saved;
         b.local_specials = saved_specials;

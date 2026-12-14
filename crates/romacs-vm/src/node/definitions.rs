@@ -60,7 +60,7 @@ impl Vm {
                 self.expr(b, &form)
             }
             ("define-obsolete-function-alias", _) if (3..=4).contains(&tree.len()) => {
-                self.progn(b, &obsolete_alias(tree))
+                b.sequence(&obsolete_alias(tree), |b, form| self.expr(b, form))
             }
             ("defun" | "defmacro", [name, params, body @ ..]) if !body.is_empty() => {
                 self.define_function_node(b, head, name, params, body)

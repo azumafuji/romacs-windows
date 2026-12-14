@@ -187,14 +187,6 @@ impl Vm {
         }
     }
 
-    pub(crate) fn progn_nodes(&mut self, b: &mut Builder, forms: &[Node<'_>]) -> Result<usize> {
-        let mut out = b.constant(Value::NIL);
-        for &f in forms {
-            out = self.expr_node(b, f)?;
-        }
-        Ok(out)
-    }
-
     /// A datum compiled as `expr` compiles its tree. Expanded where it is: a
     /// macro gets its arguments as they are and its expansion compiles as a
     /// datum in turn. The regimes that defer or interpret (`expr_inner`),
@@ -207,7 +199,7 @@ impl Vm {
             return self.expr_converted(b, Node::V(value));
         }
         let Some((head, args)) = self.cons_pair_if(value) else {
-            return self.expr_atom(b, value);
+            return Ok(self.expr_atom(b, value));
         };
         if self.node_is(Node::V(head), "save-match-data") {
             return self.expr_converted(b, Node::V(value));
@@ -234,20 +226,18 @@ impl Vm {
     }
 
     /// An atom datum: a constant, or a variable's value.
-    fn expr_atom(&mut self, b: &mut Builder, value: Value) -> Result<usize> {
-        match self.node_symbol(Node::V(value)) {
+    fn expr_atom(&mut self, b: &mut Builder, value: Value) -> usize {
+        let name = match self.node_symbol(Node::V(value)) {
             // GNU eval_sub: nil, t and non-symbol atoms evaluate to themselves.
-            None | Some(Symbol::Named("nil" | "t")) => Ok(b.constant(value)),
-            Some(Symbol::Generated(id)) => Ok(b.read_variable(&Name::Generated(id), |name| self.name_slot(name))),
+            None | Some(Symbol::Named("nil" | "t")) => return b.constant(value),
+            Some(Symbol::Generated(id)) => Name::Generated(id),
             Some(Symbol::Named(name)) => {
                 let name = name.to_owned();
-                if name.starts_with(':') {
-                    Ok(b.constant(self.intern(&name)))
-                } else {
-                    Ok(b.read_variable(&Name::Source(name), |name| self.name_slot(name)))
-                }
+                if name.starts_with(':') { return b.constant(self.intern(&name)); }
+                Name::Source(name)
             }
-        }
+        };
+        b.read_variable(&name, |name| self.name_slot(name))
     }
 }
 
@@ -282,14 +272,15 @@ impl Vm {
         if !special && let Some(form) = self.special_form_alias(head) {
             return self.call_alias(b, form, rest);
         }
+        let emit = |b: &mut Builder, &node: &Node<'_>| self.expr_node(b, node);
         match (head, rest) {
-            ("save-excursion", _) => self.save_excursion(b, rest),
-            ("save-restriction", _) => self.save_restriction(b, rest),
-            ("progn", _) => self.progn_nodes(b, rest),
-            ("catch", [tag, body @ ..]) => self.expr_catch(b, *tag, body),
-            ("unwind-protect", [form, cleanup @ ..]) => self.expr_unwind(b, *form, cleanup),
-            ("if", [test, yes, no @ ..]) => self.expr_if(b, *test, *yes, no),
-            ("while", [test, body @ ..]) => self.expr_while(b, *test, body),
+            ("save-excursion", _) => b.save_excursion(|b| b.sequence(rest, emit)),
+            ("save-restriction", _) => b.save_restriction(|b| b.sequence(rest, emit)),
+            ("progn", _) => b.sequence(rest, emit),
+            ("catch", [tag, body @ ..]) => b.expr_catch(tag, body, emit),
+            ("unwind-protect", [form, cleanup @ ..]) => b.expr_unwind(form, cleanup, emit),
+            ("if", [test, yes, no @ ..]) => b.expr_if(test, yes, no, emit),
+            ("while", [test, body @ ..]) => b.expr_while(test, body, emit),
             ("function", [form]) if self.node_list_head_is(*form, "lambda") => {
                 let parts = self.node_items(*form)?;
                 if parts.len() < 2 {

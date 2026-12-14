@@ -3,52 +3,71 @@
 use crate::{Builder, Form, Op, Primitive, Result, Value, Vm, annotations::Marker, coordinates::ByteOffset, data::Object};
 use romacs_store::Bias;
 
-impl Vm {
-    pub(super) fn save_excursion(&mut self, b: &mut Builder, body: &[crate::node::Node<'_>]) -> Result<usize> {
+impl Builder {
+    /// Resolve compiler helpers in the primitive registry. Their Lisp
+    /// bindings may change while BODY runs.
+    fn subr_call(&mut self, name: &str, args: &[usize]) -> Result<usize> {
+        let subr = crate::prim::subr_named(name).ok_or_else(|| format!("missing compiler helper {name}"))?;
+        Ok(self.native_call(subr, args))
+    }
+
+    pub(super) fn save_excursion(&mut self, body: impl FnOnce(&mut Self) -> Result<usize>) -> Result<usize> {
         use Primitive::{Eq, SelectedWindow, SetWindowPoint, WindowBuffer, WindowLiveP};
-        let subr = |name| crate::prim::subr_named(name).expect("save-excursion subr");
-        let marker = b.native_call(subr("romacs--save-excursion"), &[]);
-        let window = b.native_call(SelectedWindow.value(), &[]);
-        let shown = b.native_call(WindowBuffer.value(), &[window]);
-        let original = b.native_call(subr("current-buffer"), &[]);
-        let was_shown = b.native_call(Eq.value(), &[shown, original]);
-        let dest = b.reg();
-        let protect = b.emit(Op::Protect(dest, 0, 0));
-        let result = self.progn_nodes(b, body)?;
-        b.emit(Op::LeaveProtect(result));
-        let cleanup = b.code.len();
-        let buffer = b.native_call(subr("romacs--restore-excursion"), &[marker]);
-        let dead = b.emit(Op::Unless(buffer, 0));
-        let not_shown = b.emit(Op::Unless(was_shown, 0));
-        let live = b.native_call(WindowLiveP.value(), &[window]);
-        let dead_window = b.emit(Op::Unless(live, 0));
-        let selected = b.native_call(SelectedWindow.value(), &[]);
-        let same = b.native_call(Eq.value(), &[window, selected]);
-        let different = b.emit(Op::Unless(same, 0));
-        let same_window = b.emit(Op::Jump(0));
-        b.code[different] = Op::Unless(same, b.code.len());
-        let shown_now = b.native_call(WindowBuffer.value(), &[window]);
-        let still_shown = b.native_call(Eq.value(), &[shown_now, buffer]);
-        let changed = b.emit(Op::Unless(still_shown, 0));
-        let restored = b.native_call(subr("point"), &[]);
-        b.native_call(SetWindowPoint.value(), &[window, restored]);
-        let end = b.code.len();
+        let marker = self.subr_call("romacs--save-excursion", &[])?;
+        let window = self.native_call(SelectedWindow.value(), &[]);
+        let shown = self.native_call(WindowBuffer.value(), &[window]);
+        let original = self.subr_call("current-buffer", &[])?;
+        let was_shown = self.native_call(Eq.value(), &[shown, original]);
+        let protection = self.protect(body)?;
+        let buffer = self.subr_call("romacs--restore-excursion", &[marker])?;
+        let dead = self.emit(Op::Unless(buffer, 0));
+        let not_shown = self.emit(Op::Unless(was_shown, 0));
+        let live = self.native_call(WindowLiveP.value(), &[window]);
+        let dead_window = self.emit(Op::Unless(live, 0));
+        let selected = self.native_call(SelectedWindow.value(), &[]);
+        let same = self.native_call(Eq.value(), &[window, selected]);
+        let same_window = self.jump_if_true(same);
+        let shown_now = self.native_call(WindowBuffer.value(), &[window]);
+        let still_shown = self.native_call(Eq.value(), &[shown_now, buffer]);
+        let changed = self.emit(Op::Unless(still_shown, 0));
+        let restored = self.subr_call("point", &[])?;
+        self.native_call(SetWindowPoint.value(), &[window, restored]);
         for (branch, reg) in [(dead, buffer), (not_shown, was_shown), (dead_window, live), (changed, still_shown)] {
-            b.code[branch] = Op::Unless(reg, end);
+            self.finish_unless(branch, reg);
         }
-        b.code[same_window] = Op::Jump(end);
-        b.emit(Op::ResumeExit);
-        b.code[protect] = Op::Protect(dest, cleanup, b.code.len());
-        Ok(dest)
+        self.finish_jump(same_window);
+        Ok(protection.resume(self))
+    }
+
+    /// subr.el `save-match-data`: keep the match buffer rooted in a register
+    /// until cleanup restores the match on every exit.
+    fn save_match_data(
+        &mut self, slot: usize, body: impl FnOnce(&mut Self) -> Result<usize>,
+    ) -> Result<usize> {
+        let buffer = self.reg();
+        self.emit(Op::Global(buffer, slot));
+        let saved = self.subr_call("romacs--save-match-data", &[buffer])?;
+        let protection = self.protect(body)?;
+        self.subr_call("romacs--restore-match-data", &[saved, buffer])?;
+        Ok(protection.resume(self))
+    }
+
+    /// GNU editfns.c `Fsave_restriction` restores the restriction on every
+    /// exit. Cleanup does not change the current buffer.
+    pub(super) fn save_restriction(&mut self, body: impl FnOnce(&mut Self) -> Result<usize>) -> Result<usize> {
+        let saved = self.subr_call("romacs--save-restriction", &[])?;
+        let protection = self.protect(body)?;
+        self.subr_call("romacs--restore-restriction", &[saved])?;
+        Ok(protection.resume(self))
     }
 }
 
 impl Vm {
-    /// F's body, when F is a `save-match-data` form the compiler makes
+    /// Compile F when it is a `save-match-data` form the compiler makes
     /// itself (`match_save.rs`): its macro's expander is still subr.el's,
     /// which subr.el marks as its own (`romacs-native-form`). The macro stays for
     /// `macroexpand` and its callers, and one redefined is expanded.
-    pub(super) fn native_save_match_data<'f>(&mut self, f: &'f Form) -> Option<&'f [Form]> {
+    pub(super) fn native_save_match_data(&mut self, b: &mut Builder, f: &Form) -> Option<Result<usize>> {
         let Form::List(items) = f else { return None };
         let (Form::Sym(head), body) = items.split_first()? else { return None };
         if head != "save-match-data" { return None; }
@@ -56,26 +75,9 @@ impl Vm {
         let function = self.slots[slot].function;
         let key = self.intern("romacs-native-form");
         let mark = self.symbol_property(Value::reference(slot + 1, 7), key).ok()?;
-        (self.is_macro(slot) && mark == function).then_some(body)
-    }
-
-    /// subr.el `save-match-data`: save the match data, run BODY, and restore
-    /// it on every exit. The match buffer stays in a register of its own,
-    /// rooted while BODY runs, for the restore.
-    pub(super) fn save_match_data(&mut self, b: &mut Builder, body: &[Form]) -> Result<usize> {
-        let subr = |name| crate::prim::subr_named(name).ok_or("save-match-data subr");
-        let buffer = b.reg();
-        b.emit(Op::Global(buffer, self.names["#:vm2-match-buffer"]));
-        let saved = b.native_call(subr("romacs--save-match-data")?, &[buffer]);
-        let dest = b.reg();
-        let protect = b.emit(Op::Protect(dest, 0, 0));
-        let result = self.progn(b, body)?;
-        b.emit(Op::LeaveProtect(result));
-        let cleanup = b.code.len();
-        b.native_call(subr("romacs--restore-match-data")?, &[saved, buffer]);
-        b.emit(Op::ResumeExit);
-        b.code[protect] = Op::Protect(dest, cleanup, b.code.len());
-        Ok(dest)
+        if !self.is_macro(slot) || mark != function { return None; }
+        let buffer = self.names["#:vm2-match-buffer"];
+        Some(b.save_match_data(buffer, |b| b.sequence(body, |b, form| self.expr(b, form))))
     }
 
     /// editfns.c `save_excursion_save`: a left-biased marker at point.
@@ -136,22 +138,6 @@ impl Vm {
         }
         self.display_state.version += 1;
         Ok(logical_buf)
-    }
-
-    /// GNU editfns.c `Fsave_restriction`: save the restriction, run BODY, and
-    /// restore it on every exit. Cleanup does not change the current buffer.
-    pub(super) fn save_restriction(&mut self, b: &mut Builder, body: &[crate::node::Node<'_>]) -> Result<usize> {
-        let subr = |name| crate::prim::subr_named(name).expect("save-restriction subr");
-        let saved = b.native_call(subr("romacs--save-restriction"), &[]);
-        let dest = b.reg();
-        let protect = b.emit(Op::Protect(dest, 0, 0));
-        let result = self.progn_nodes(b, body)?;
-        b.emit(Op::LeaveProtect(result));
-        let cleanup = b.code.len();
-        b.native_call(subr("romacs--restore-restriction"), &[saved]);
-        b.emit(Op::ResumeExit);
-        b.code[protect] = Op::Protect(dest, cleanup, b.code.len());
-        Ok(dest)
     }
 
     /// editfns.c `save_restriction_save`: `save_restriction_save_1`'s current

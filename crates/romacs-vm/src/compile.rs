@@ -175,7 +175,7 @@ impl Vm {
             code = &code[1..];
         }
         let deferred = self.deferred_escapes;
-        let r = self.progn_nodes(&mut b, code)?;
+        let r = b.sequence(code, |b, &node| self.expr_node(b, node))?;
         // An escape deferred while this body compiled belongs to the
         // evaluation that compiled it. A reach it passed over has not taken
         // it, so the body's end does, inside that same evaluation; every
@@ -190,14 +190,6 @@ impl Vm {
             arity, required, rest,
         };
         self.finish_function(b, meta)
-    }
-
-    pub(crate) fn progn(&mut self, b: &mut Builder, forms: &[Form]) -> Result<usize> {
-        let mut out = b.constant(Value::NIL);
-        for f in forms {
-            out = self.expr(b, f)?;
-        }
-        Ok(out)
     }
 
     pub(crate) fn lambda(&mut self, b: &mut Builder, args: &[Form], body: &[Node<'_>]) -> Result<usize> {
@@ -296,8 +288,8 @@ impl Vm {
         if !matches!(head, Form::Sym(name) if !name.starts_with("#:")) && !matches!(head, Form::Generated(_)) {
             return self.expr_now(b, f);
         }
-        if let Some(body) = self.native_save_match_data(f) {
-            return self.save_match_data(b, body);
+        if let Some(result) = self.native_save_match_data(b, f) {
+            return result;
         }
         if self.head_slot(head).is_none_or(|slot| self.function_void(slot)) {
             let slot = self.name_slot(&head.name()?);
@@ -379,8 +371,8 @@ impl Vm {
     }
 
     pub(crate) fn expr_now(&mut self, b: &mut Builder, f: &Form) -> Result<usize> {
-        if let Some(body) = self.native_save_match_data(f) {
-            return self.save_match_data(b, body);
+        if let Some(result) = self.native_save_match_data(b, f) {
+            return result;
         }
         // REENTRY(expand_macro, held): an open compiler builder holds collection
         if let Some(expanded) = self.expand_macro(f)? {
@@ -512,10 +504,7 @@ impl Vm {
             self.condition_arm(b, &variable, payload, &clause[1..], dest)?;
             ends.push(b.emit(Op::Jump(0)));
         }
-        let end = b.code.len();
-        for jump in ends {
-            b.code[jump] = Op::Jump(end);
-        }
+        for jump in ends { b.finish_jump(jump); }
         Ok(dest)
     }
 
@@ -541,7 +530,7 @@ impl Vm {
                 &(variable.clone(), Binding { reg, cell, late: false, shadow: None }),
             )
         };
-        let result = self.progn(b, body)?;
+        let result = b.sequence(body, |b, form| self.expr(b, form))?;
         b.emit(Op::Move(dest, result));
         if dynamic != 0 {
             b.emit(Op::Unbind(dynamic));

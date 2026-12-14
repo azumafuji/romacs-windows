@@ -128,3 +128,25 @@ fn reads_and_writes_follow_the_same_shadow_chain() -> Result<()> {
     assert_eq!(vm.display(value)?, "(((8 13) 8 41) ((9 13) 9 41))");
     Ok(())
 }
+
+#[test]
+fn nested_cleanups_run_before_restoring_point_and_restriction() -> Result<()> {
+    let mut vm = Vm::new();
+    vm.set_collection_floor(1);
+    let value = vm.eval_source_raw(
+        r#"(with-temp-buffer
+             (insert "abcd")
+             (goto-char 2)
+             (let ((seen nil))
+               (list (catch 'stop
+                       (save-excursion
+                         (save-restriction
+                           (narrow-to-region 3 4)
+                           (goto-char 4)
+                           (unwind-protect (throw 'stop 42)
+                             (setq seen (list (point-min) (point) (point-max)))))))
+                     seen (point-min) (point) (point-max))))"#,
+    )?;
+    assert_eq!(vm.display(value)?, "(42 (3 4 4) 1 2 5)");
+    Ok(())
+}

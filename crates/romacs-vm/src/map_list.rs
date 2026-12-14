@@ -33,7 +33,7 @@ impl Vm {
         if result.source() != Some("nil") {
             b.write_variable(&result, value, |name| self.name_slot(name));
         }
-        self.progn_nodes(b, &rest[4..])?;
+        b.sequence(&rest[4..], |b, &node| self.expr_node(b, node))?;
         b.emit(Op::MapNext(start, turn));
         b.code[turn] = Op::MapCall(value, function, start, b.code.len());
         Ok(b.constant(Value::NIL))
