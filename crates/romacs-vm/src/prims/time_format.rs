@@ -1,5 +1,5 @@
 //! Civil calendar fields and C-locale strftime formatting.
-use super::{Fault, time::time_overflow};
+use super::{Fault, time_value::time_overflow};
 use crate::posix_tz::{Local, civil_from_days, days_from_civil};
 
 pub(super) struct Calendar {

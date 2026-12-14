@@ -11,6 +11,22 @@ pub(super) use decimal::print_float;
 pub(crate) mod bignum_ops;
 use bignum_ops::{Bignum, IntRef, IntResult, NumRef};
 
+/// A finite double as a signed significand times a power of two.
+/// Preserve trailing zero bits. They determine the tick frequency for Lisp time.
+pub(crate) fn binary_parts(n: f64) -> (i64, i32) {
+    debug_assert!(n.is_finite());
+    if n == 0.0 { return (0, 0); }
+    let bits = n.to_bits();
+    let biased = crate::repr::low_word((bits >> 52) & 0x7ff).cast_signed();
+    let fraction = (bits & ((1 << 52) - 1)).cast_signed();
+    let (mantissa, power) = if biased == 0 {
+        (fraction, -1074)
+    } else {
+        (fraction | (1 << 52), biased - 1075)
+    };
+    (if n < 0.0 { -mantissa } else { mantissa }, power)
+}
+
 /// Convert a whole, nonnegative Lisp float without rounding or saturating.
 /// The exclusive bound is 2^64. Rounding `u64::MAX` to binary64 gives that same value.
 pub(crate) fn exact_unsigned(n: f64) -> Option<u64> {

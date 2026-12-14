@@ -16,21 +16,6 @@ fn get_truename_buffer(cx, filename: Value) {
     Ok(Value::NIL)
 }}
 
-
-fn attribute_time(cx: &mut Leaf<'_>, seconds: i64, nanos: i64) -> std::result::Result<Value, Fault> {
-    let variable = cx.intern("current-time-list");
-    if cx.variable_value(variable)?.unwrap_or(Value::NIL) == Value::NIL {
-        let ticks = cx.bigint((i128::from(seconds) * 1_000_000_000 + i128::from(nanos)).into());
-        return Ok(cx.cons(ticks, Value::integer(1_000_000_000).unwrap()));
-    }
-    let mut list = Value::NIL;
-    for field in [seconds.div_euclid(65536), seconds.rem_euclid(65536), nanos / 1000, nanos % 1000 * 1000].into_iter().rev() {
-        let field = cx.bigint(field.into());
-        list = cx.cons(field, list);
-    }
-    Ok(list)
-}
-
 fn file_mode_string(mode: u32) -> Vec<u8> {
     let mut out = b"----------".to_vec();
     out[0] = match mode & libc::S_IFMT { libc::S_IFDIR => b'd', libc::S_IFLNK => b'l', libc::S_IFCHR => b'c', libc::S_IFBLK => b'b', libc::S_IFIFO => b'p', libc::S_IFSOCK => b's', _ => b'-' };
@@ -114,9 +99,9 @@ pub(super) fn native_attributes(cx: &mut Leaf<'_>, path: &std::path::Path, id_fo
     let links = cx.bigint(metadata.nlink().into());
     let uid = cx.file_attribute_identity(metadata.uid(), false, named);
     let gid = cx.file_attribute_identity(metadata.gid(), true, named);
-    let atime = attribute_time(cx, metadata.atime(), metadata.atime_nsec())?;
-    let mtime = attribute_time(cx, metadata.mtime(), metadata.mtime_nsec())?;
-    let ctime = attribute_time(cx, metadata.ctime(), metadata.ctime_nsec())?;
+    let atime = cx.lisp_time(super::time_value::nanos(metadata.atime(), metadata.atime_nsec()))?;
+    let mtime = cx.lisp_time(super::time_value::nanos(metadata.mtime(), metadata.mtime_nsec()))?;
+    let ctime = cx.lisp_time(super::time_value::nanos(metadata.ctime(), metadata.ctime_nsec()))?;
     let size = cx.bigint(metadata.size().into());
     let mode = cx.make_string(file_mode_string(metadata.mode()), false);
     let inode = cx.bigint(metadata.ino().into());

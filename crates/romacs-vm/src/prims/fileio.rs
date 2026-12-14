@@ -24,24 +24,7 @@ use super::autosave::auto_saving;
 defsubr! { name = "visited-file-modtime", gnu = "fileio.c:6165", effect = Global,
 fn visited_file_modtime(cx) {
     let (state, _) = cx.fileio_modtime(Value::NIL)?;
-    match state {
-        VisitedModtime::Unknown => Ok(Value::integer(0).map_err(Fault::Error)?),
-        VisitedModtime::Missing => Ok(Value::integer(-1).map_err(Fault::Error)?),
-        VisitedModtime::Known { seconds, nanos, .. } => {
-            if cx.variable_or_nil("current-time-list")? == Value::NIL {
-                let ticks = i128::from(seconds) * 1_000_000_000 + i128::from(nanos);
-                let ticks = Value::fixnum(ticks)
-                    .ok_or_else(|| Fault::unsupported("visited-file-modtime requiring bignum ticks"))?;
-                return Ok(cx.cons(ticks, Value::expect_fixnum(1_000_000_000)));
-            }
-            let mut time = Value::NIL;
-            for n in [nanos % 1000 * 1000, nanos / 1000, seconds.rem_euclid(65536), seconds.div_euclid(65536)] {
-                let n = Value::integer(n).map_err(Fault::Error)?;
-                time = cx.cons(n, time);
-            }
-            Ok(time)
-        }
-    }
+    cx.visited_time(state)
 }}
 
 defsubr! { name = "verify-visited-file-modtime", gnu = "fileio.c:6121", effect = Global,
@@ -54,22 +37,6 @@ fn verify_visited_file_modtime(cx; optional buffer: Value) -> Next {
     Ok(Step::Done(if equal { Value::TRUE } else { Value::NIL }))
 }}
 
-fn float_modtime_nanos(f: f64) -> std::result::Result<i128, Fault> {
-    if f.is_nan() { return Err(Fault::Error("Invalid time specification".into())) }
-    if !f.is_finite() || !(-9_223_372_036_854_775_808.0..9_223_372_036_854_775_808.0).contains(&f) {
-        return Err(Fault::Error("Specified time is not representable".into()));
-    }
-    let bits = f.to_bits();
-    let exponent = ((bits >> 52) & 0x7ff) as i32;
-    let mantissa = (bits & ((1u64 << 52) - 1)) | if exponent == 0 { 0 } else { 1u64 << 52 };
-    let signed = if bits >> 63 == 0 { i128::from(mantissa) } else { -i128::from(mantissa) };
-    let numerator = signed * 1_000_000_000;
-    let power = if exponent == 0 { -1074 } else { exponent - 1023 - 52 };
-    Ok(if power >= 0 { numerator << power }
-        else if power > -128 { numerator >> -power }
-        else if numerator < 0 { -1 } else { 0 })
-}
-
 fn explicit_modtime(cx: &Leaf<'_>, time: Value) -> std::result::Result<VisitedModtime, Fault> {
     if let Some(flag) = time.integer_value() {
         return match flag {
@@ -77,31 +44,7 @@ fn explicit_modtime(cx: &Leaf<'_>, time: Value) -> std::result::Result<VisitedMo
             _ => Err(Fault::Range3(time, Value::expect_fixnum(-1), Value::expect_fixnum(0))),
         }
     }
-    let invalid = || Fault::Error("Invalid time specification".into());
-    let ns: i128 = if cx.kind(time) == Kind::Float {
-        float_modtime_nanos(cx.float_value(time)?)?
-    } else {
-        let (high, tail) = cx.pair(time).ok_or_else(invalid)?;
-        let high = i128::from(high.integer_value().ok_or_else(invalid)?);
-        if let Some(hz) = tail.integer_value() {
-            if hz <= 0 { return Err(invalid()) }
-            (high * 1_000_000_000).div_euclid(i128::from(hz))
-        } else {
-            let (low, tail) = cx.pair(tail).ok_or_else(invalid)?;
-            let low = i128::from(low.integer_value().ok_or_else(invalid)?);
-            let (usec, psec) = if let Some((usec, rest)) = cx.pair(tail) {
-                (usec, cx.pair(rest).map_or(Value::expect_fixnum(0), |(psec, _)| psec))
-            } else {
-                (if tail == Value::NIL { Value::expect_fixnum(0) } else { tail }, Value::expect_fixnum(0))
-            };
-            let usec = i128::from(usec.integer_value().ok_or_else(invalid)?);
-            let psec = i128::from(psec.integer_value().ok_or_else(invalid)?);
-            (high * 65536 + low) * 1_000_000_000 + usec * 1000 + psec.div_euclid(1000)
-        }
-    };
-    let overflow = |_| Fault::Error("Specified time is not representable".into());
-    let seconds = i64::try_from(ns.div_euclid(1_000_000_000)).map_err(overflow)?;
-    let nanos = i64::try_from(ns.rem_euclid(1_000_000_000)).map_err(overflow)?;
+    let (seconds, nanos) = super::time::timespec(cx, time)?;
     Ok(VisitedModtime::Known { seconds, nanos, size: None })
 }
 

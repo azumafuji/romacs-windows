@@ -17,7 +17,7 @@ fn current_idle_time(cx) {
     // timer_idleness_start_time is valid only while the command loop waits
     // idle for a key (`romacs--timer-start-idle'); a running command sees nil.
     match cx.idle_since() {
-        Some(since) => super::time::lisp_time(cx, since.elapsed().as_nanos().cast_signed()),
+        Some(since) => cx.lisp_time(since.elapsed().as_nanos().cast_signed()),
         None => Ok(Value::NIL),
     }
 }}

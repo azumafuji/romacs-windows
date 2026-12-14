@@ -638,8 +638,49 @@ fn visited_modtime_time_errors_preserve_state() {
         assert_eq!(eval(&mut vm, &format!("(condition-case e (set-visited-file-modtime {time}) (error (car (cdr e))))")), format!("\"{message}\""), "MTIME_ERROR {time}");
         assert_eq!(eval(&mut vm, "(visited-file-modtime)"), "(1000000000 . 1000000000)", "MTIME_ERROR_PRESERVES_STATE {time}");
     }
-    assert_eq!(eval(&mut vm, "(set-visited-file-modtime '(40000 0)) (condition-case e (visited-file-modtime) (error (car (cdr e))))"), "\"VM2 visited-file-modtime requiring bignum ticks is unsupported\"", "MTIME_BIGNUM_SUBSTRATE_REFUSAL");
-    assert_eq!(eval(&mut vm, "(let ((current-time-list t)) (visited-file-modtime))"), "(40000 0 0 0)", "MTIME_BIGNUM_REFUSAL_KEEPS_NATIVE_TIME");
+}
+
+/// The first undo entry and the public accessor must encode the same
+/// native time, even where GNU has to promote the tick count to a bignum.
+#[test]
+fn visited_modtime_keeps_large_ticks_through_undo_and_round_trip() {
+    for (fields, ticks) in [
+        ("(40000 0 0 0)", "2621440000000000000"),
+        ("(-40000 1 4 12000)", "-2621439998999995988"),
+        ("(140737488355327 65535 999999 999000)", "9223372036854775807999999999"),
+        ("(-140737488355328 0 0 0)", "-9223372036854775808000000000"),
+    ] {
+        let pair = format!("({ticks} . 1000000000)");
+        for (list, expected) in [("nil", pair.as_str()), ("t", fields)] {
+            let mut vm = Vm::new();
+            vm.set_collection_floor(1);
+            let source = format!(r#"
+                (setq current-time-list {list} buffer-undo-list nil)
+                (set-buffer-modified-p nil)
+                (set-visited-file-modtime '{fields})
+                (insert "x")
+                (let ((record (cdr (assq t buffer-undo-list))))
+                  (set-visited-file-modtime record)
+                  (list (buffer-string) record (visited-file-modtime)))"#);
+            let result = format!(r#"("x" {expected} {expected})"#);
+            assert_eq!(eval(&mut vm, &source), result, "{fields}, list={list}");
+        }
+    }
+}
+
+#[test]
+fn visited_modtime_checks_the_reduced_seconds_before_narrowing() {
+    let mut vm = Vm::new();
+    for (time, ticks) in [
+        ("'(40000 0)", "2621440000000000000"),
+        ("2305843009213693952", "2305843009213693952000000000"),
+        ("-2305843009213693953", "-2305843009213693953000000000"),
+        ("'(340282366920938463463374607431768211456 . 170141183460469231731687303715884105728)", "2000000000"),
+        ("'(1 . 340282366920938463463374607431768211456)", "0"),
+    ] {
+        let form = format!("(set-visited-file-modtime {time}) (visited-file-modtime)");
+        assert_eq!(eval(&mut vm, &form), format!("({ticks} . 1000000000)"), "{time}");
+    }
 }
 
 #[test]

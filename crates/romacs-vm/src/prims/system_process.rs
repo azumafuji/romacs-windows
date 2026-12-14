@@ -283,7 +283,7 @@ fn cpu_attributes(cx: &mut Leaf<'_>, stat: &Stat, attrs: &mut Vec<(&'static str,
     // Each in ticks of HZ, as GNU converts them before its arithmetic.
     let at_hz = |nanos: i128| (nanos * i128::from(hz)).div_euclid(1_000_000_000);
     let uptime = at_hz(uptime.as_nanos().cast_signed());
-    let boot = at_hz(super::time::now_nanos()) - uptime;
+    let boot = at_hz(super::time_value::now_nanos()) - uptime;
     let start_ticks = i128::from(stat.start);
     let elapsed = uptime - start_ticks;
     attrs.push(("start", super::time::ticks_time(cx, boot + start_ticks, hz)?));

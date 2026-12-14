@@ -1,46 +1,14 @@
 //! GNU src/timefns.c timestamp encoding, conversion and arithmetic.
 use super::{Fault, Kind, Leaf, Out, Value};
+use super::time_float::{float_ticks, stamp_float, timestamp_nanos, timestamp_parts};
 use super::time_format::{Calendar, calendar, check_year, format_calendar};
+use super::time_value::{invalid_time, now_nanos, subsecond_fields, time_integer, time_overflow};
 use crate::posix_tz::{Local as Zone, days_from_civil};
 use num_integer::Integer as _;
 
-/// Nanoseconds since the epoch on the host clock, negative before it: every
-/// nanosecond kept, the magnitude of a reading before the epoch included.
-pub(crate) fn now_nanos() -> i128 {
-    match crate::host::clock().duration_since(std::time::UNIX_EPOCH) {
-        Ok(duration) => duration.as_nanos().cast_signed(),
-        Err(error) => -error.duration().as_nanos().cast_signed(),
-    }
-}
-
-// GNU timespec_ticks (timefns.c:720), bounded by Romacs's fixnum substrate.
-pub(super) fn ticks_value(nanos: i128) -> std::result::Result<Value, Fault> {
-    Value::fixnum(nanos).ok_or_else(|| {
-        Fault::Error("VM2 current-time requiring bignum ticks is unsupported".into())
-    })
-}
-
-// GNU make_lisp_time (timefns.c:820), hi_time/lo_time (:382/:389).
-pub(super) fn list_fields(nanos: i128) -> std::result::Result<[i64; 4], Fault> {
-    let seconds = nanos.div_euclid(1_000_000_000);
-    let ns = i64::try_from(nanos.rem_euclid(1_000_000_000)).map_err(|_| time_overflow())?;
-    let hi = i64::try_from(seconds.div_euclid(65536))
-        .ok()
-        .filter(|n| Value::fixnum(*n).is_some())
-        .ok_or_else(|| {
-            Fault::Error("VM2 current-time requiring bignum HIGH is unsupported".into())
-        })?;
-    Ok([
-        hi,
-        i64::try_from(seconds.rem_euclid(65536)).map_err(|_| time_overflow())?,
-        ns / 1000,
-        ns % 1000 * 1000,
-    ])
-}
-
 defsubr! { name = "current-time", gnu = "timefns.c:1817", effect = Global,
 fn current_time(cx) {
-    lisp_time(cx, now_nanos())
+    cx.lisp_time(now_nanos())
 }}
 
 // GNU sysdep.c:4527: the user and system time the process has used, as
@@ -49,47 +17,16 @@ defsubr! { name = "get-internal-run-time", gnu = "sysdep.c:4527", effect = Globa
 fn get_internal_run_time(cx) {
     let used = crate::host::run_time().map_err(|_| Fault::Error("getrusage failed".into()))?;
     let micros = used.as_micros().cast_signed();
-    let format = cx.intern("current-time-list");
-    // As (TICKS . HZ), make_lisp_s_us counts microseconds.
-    if cx.variable_value(format)?.unwrap_or(Value::NIL) == Value::NIL {
-        return Ok(cx.cons(ticks_value(micros)?, Value::expect_fixnum(1_000_000)));
-    }
-    lisp_time(cx, micros * 1000)
+    Ok(if cx.list_time_output()? {
+        cx.time_list(micros * 1000)
+    } else {
+        cx.time_pair(micros, 1_000_000)
+    })
 }}
-
-/// GNU `make_lisp_time` of NANOS nanoseconds, in `current-time-list`'s form.
-pub(super) fn lisp_time(cx: &mut Leaf<'_>, nanos: i128) -> Out {
-    let format = cx.intern("current-time-list");
-    if cx.variable_value(format)?.unwrap_or(Value::NIL) == Value::NIL {
-        return Ok(cx.cons(ticks_value(nanos)?, Value::expect_fixnum(1_000_000_000)));
-    }
-    let mut time = Value::NIL;
-    for n in list_fields(nanos)?.into_iter().rev() {
-        time = cx.cons(Value::integer(n).map_err(Fault::Error)?, time);
-    }
-    Ok(time)
-}
 
 // Retain numerator/denominator until the caller chooses seconds or nanoseconds.
 #[derive(Clone, Copy)]
 struct Stamp { ticks: i128, hz: i128 }
-fn invalid_time() -> Fault { Fault::Error("Invalid time specification".into()) }
-pub(super) fn time_overflow() -> Fault { Fault::Error("Specified time is not representable".into()) }
-fn time_integer(cx: &Leaf<'_>, v: Value) -> std::result::Result<i128, Fault> {
-    if let Some(n) = v.integer_value() { return Ok(i128::from(n)); }
-    cx.bigint_value(v).ok_or_else(invalid_time)?.try_into().map_err(|_| time_overflow())
-}
-
-/// The optional microseconds and picoseconds after HIGH and LOW.
-/// A dotted tail supplies the microseconds directly.
-fn subsecond_fields(cx: &Leaf<'_>, tail: Value) -> (Value, Value, i64) {
-    let zero = Value::expect_fixnum(0);
-    if let Some((us, rest)) = cx.pair(tail) {
-        if let Some((ps, _)) = cx.pair(rest) { (us, ps, 1_000_000_000_000) }
-        else { (us, zero, 1_000_000) }
-    } else if tail == Value::NIL { (zero, zero, 1) }
-    else { (tail, zero, 1_000_000) }
-}
 
 fn stamp(cx: &Leaf<'_>, value: Value, seconds_only: bool) -> std::result::Result<Stamp, Fault> {
     if value == Value::NIL {
@@ -116,10 +53,7 @@ fn stamp(cx: &Leaf<'_>, value: Value, seconds_only: bool) -> std::result::Result
         return Ok(Stamp { ticks: time_integer(cx, value)?, hz: 1 });
     }
     if let Ok(n) = cx.float_value(value) {
-        // Flooring the exact ratio retains even a tiny negative fraction.
-        let (ticks, hz) = timestamp_ticks(n)?;
-        let nanos = (ticks * 1_000_000_000_i64).div_floor(&hz);
-        return Ok(Stamp { ticks: nanos.try_into().map_err(|_| time_overflow())?, hz: 1_000_000_000 });
+        return Ok(Stamp { ticks: timestamp_nanos(n)?, hz: 1_000_000_000 });
     }
     Err(invalid_time())
 }
@@ -135,6 +69,19 @@ impl Stamp {
 /// GNU `lisp_time_argument` (timefns.c): TIME's seconds and nanoseconds,
 /// floored as `lisp_to_timespec` does. nil is the current time.
 pub(super) fn timespec(cx: &Leaf<'_>, time: Value) -> std::result::Result<(i64, i64), Fault> {
+    if let Some((ticks, hz)) = cx.pair(time)
+        && (cx.bignum_ref(ticks).is_some() || cx.bignum_ref(hz).is_some())
+    {
+        // Only the quotient needs to fit the native clock. Neither
+        // operand of a Lisp frequency pair has a machine-word limit.
+        let exact = exact_stamp(cx, time)?;
+        let (seconds, rest) = exact.ticks.div_mod_floor(&exact.hz);
+        let nanos = (rest * 1_000_000_000i64) / exact.hz;
+        return Ok((
+            seconds.try_into().map_err(|_| time_overflow())?,
+            nanos.try_into().map_err(|_| time_overflow())?,
+        ));
+    }
     let stamp = stamp(cx, time, false)?;
     Ok((stamp.seconds()?, stamp.nanos()?))
 }
@@ -193,7 +140,7 @@ fn exact_stamp(cx: &Leaf<'_>, value: Value) -> std::result::Result<ExactStamp, F
     let n = cx.float_value(value).map_err(|_| invalid_time())?;
     if n.is_nan() { return Err(invalid_time()); }
     if !n.is_finite() { return Err(time_overflow()); }
-    let (ticks, hz) = float_ticks(n);
+    let (ticks, hz) = float_ticks(crate::numbers::binary_parts(n));
     let identity = Value::fixnum(&hz).map_or_else(
         || FrequencyIdentity::FloatPower(hz.bits() - 1), FrequencyIdentity::Lisp,
     );
@@ -216,11 +163,6 @@ fn exact_list(cx: &mut Leaf<'_>, time: &ExactStamp) -> Value {
     result
 }
 
-fn list_time_output(cx: &mut Leaf<'_>) -> std::result::Result<bool, Fault> {
-    let symbol = cx.intern("current-time-list");
-    Ok(cx.variable_value(symbol)?.unwrap_or(Value::NIL) != Value::NIL)
-}
-
 fn exact_pair(cx: &mut Leaf<'_>, time: ExactStamp) -> Value {
     let ticks = cx.bigint(time.ticks);
     let hz = cx.bigint(time.hz);
@@ -231,7 +173,7 @@ fn exact_pair(cx: &mut Leaf<'_>, time: ExactStamp) -> Value {
 /// `current-time-list`'s form.
 pub(super) fn ticks_time(cx: &mut Leaf<'_>, ticks: i128, hz: i64) -> Out {
     let stamp = ExactStamp { ticks: ticks.into(), hz: hz.into(), identity: FrequencyIdentity::Lisp(Value::integer(hz).map_err(Fault::Error)?) };
-    Ok(if list_time_output(cx)? { exact_list(cx, &stamp) } else { exact_pair(cx, stamp) })
+    Ok(if cx.list_time_output()? { exact_list(cx, &stamp) } else { exact_pair(cx, stamp) })
 }
 
 fn invalid_frequency(cx: &mut Leaf<'_>, value: Value) -> Fault {
@@ -246,7 +188,7 @@ fn time_convert(cx, time: Value; optional form: Value) {
     use num_bigint::BigInt;
     let stamp = exact_stamp(cx, time)?;
     let form = if form == Value::NIL {
-        if list_time_output(cx)? { cx.intern("list") } else { Value::TRUE }
+        if cx.list_time_output()? { cx.intern("list") } else { Value::TRUE }
     } else { form };
     if form == cx.intern("list") {
         return Ok(exact_list(cx, &stamp));
@@ -323,7 +265,7 @@ fn time_arithmetic(cx: &mut Leaf<'_>, a: Value, b: Value, subtract: bool) -> Out
         hz,
         identity: FrequencyIdentity::Lisp(Value::NIL),
     };
-    if !needs_pair && list_time_output(cx)? {
+    if !needs_pair && cx.list_time_output()? {
         Ok(exact_list(cx, &result))
     } else {
         Ok(exact_pair(cx, result))
@@ -338,7 +280,7 @@ fn time_subtract(cx, a: Value, b: Value) {
     if a == b {
         let zero = ExactStamp { ticks: 0.into(), hz: 1_000_000_000.into(),
             identity: FrequencyIdentity::Lisp(Value::NIL) };
-        return Ok(if list_time_output(cx)? { exact_list(cx, &zero) } else { exact_pair(cx, zero) });
+        return Ok(if cx.list_time_output()? { exact_list(cx, &zero) } else { exact_pair(cx, zero) });
     }
     time_arithmetic(cx, a, b, true)
 }}
@@ -506,35 +448,11 @@ fn current_time_zone(cx; optional time: Value, tz: Value) {
     let offset=cx.bigint(z.offset.into());
     Ok(cx.cons(offset,tail))
 }}
-/// Binary64 timestamp seconds must fit signed `time_t`. Its positive bound
-/// 2^63 is exclusive, including when a larger integer rounds down to it.
-fn timestamp_ticks(n: f64) -> Result<(num_bigint::BigInt, num_bigint::BigInt), Fault> {
-    const LIMIT: f64 = 9_223_372_036_854_775_808.0;
-    if n.is_nan() { return Err(invalid_time()); }
-    if !(-LIMIT..LIMIT).contains(&n) { return Err(time_overflow()); }
-    Ok(float_ticks(n))
-}
-
-// GNU decode_float_time keeps the binary precision, including trailing zeros
-// in the significand (timefns.c:623). Subnormals need a bignum denominator.
-fn float_ticks(n: f64) -> (num_bigint::BigInt, num_bigint::BigInt) {
-    use num_bigint::BigInt;
-    if n == 0.0 { return (BigInt::from(0), BigInt::from(1)); }
-    let bits = n.to_bits();
-    let exponent = crate::repr::low_word((bits >> 52) & 0x7ff).cast_signed();
-    let mantissa = (bits & ((1u64 << 52) - 1)) | if exponent == 0 { 0 } else { 1u64 << 52 };
-    let scale = if exponent == 0 { 1074 } else { 1075 - exponent };
-    let mut ticks = BigInt::from(mantissa);
-    let hz = if scale >= 0 { BigInt::from(1) << scale.unsigned_abs() }
-        else { ticks <<= scale.unsigned_abs(); BigInt::from(1) };
-    if n.is_sign_negative() { ticks = -ticks; }
-    (ticks, hz)
-}
 defsubr! { name = "decode-time", gnu = "timefns.c:1503", effect = Global,
 fn decode_time(cx; optional time: Value, tz: Value, form: Value) {
     let precise = form == Value::TRUE;
     let (stamp, fraction) = if precise && cx.is_float(time) {
-        let (ticks, hz) = timestamp_ticks(cx.float_value(time)?)?;
+        let (ticks, hz) = float_ticks(timestamp_parts(cx.float_value(time)?)?);
         let (whole, part) = ticks.div_mod_floor(&hz);
         let ticks = i128::try_from(whole).map_err(|_| time_overflow())?;
         (Stamp { ticks, hz: 1 }, Some((part, hz)))
@@ -560,67 +478,11 @@ fn decode_time(cx; optional time: Value, tz: Value, form: Value) {
     ]))
 }}
 
-// GNU frac_to_double rounds the exact ratio, not two rounded integer casts.
-fn stamp_float(s: Stamp) -> f64 {
-    let (n, d) = (s.ticks.unsigned_abs(), s.hz.unsigned_abs());
-    let magnitude = ratio_in_words(n, d).unwrap_or_else(|| ratio_in_bignums(n, d));
-    if s.ticks < 0 { -magnitude } else { magnitude }
-}
-
-/// How far N is shifted left for N / D to be a 53-bit integer, or D, when
-/// negative, given their bit lengths and whether N is BELOW D's power.
-fn significand_shift(n_bits: u64, d_bits: u64, below: impl FnOnce(i64) -> bool) -> i64 {
-    let exponent = i64::try_from(n_bits).unwrap_or(i64::MAX) - i64::try_from(d_bits).unwrap_or(i64::MAX);
-    52 - (exponent - i64::from(below(exponent)))
-}
-
-/// The 53-bit QUOTIENT of N shifted by SHIFT, rounded half to even by how its
-/// remainder doubled compares with the divisor, and scaled back.
-fn round_ratio(quotient: u64, twice: std::cmp::Ordering, shift: i64) -> f64 {
-    let up = twice.is_gt() || (twice.is_eq() && quotient & 1 != 0);
-    // 2^-SHIFT: a ratio of 128-bit words shifts by at most 180.
-    let scale = f64::from_bits((1023 - shift).cast_unsigned() << 52);
-    let significand = (quotient + u64::from(up)).cast_signed();
-    crate::numbers::bignum_ops::NumRef::Fix(significand).to_f64() * scale
-}
-
-/// N / D, D positive, as GNU rounds it, while the shifted operands fit in
-/// 128 bits: a time of any current stamp does.
-fn ratio_in_words(n: u128, d: u128) -> Option<f64> {
-    if n == 0 { return Some(0.0); }
-    let bits = |v: u128| u128::BITS - v.leading_zeros();
-    let shift = significand_shift(bits(n).into(), bits(d).into(), |exponent| {
-        if exponent >= 0 { n < d << exponent } else { n << -exponent < d }
-    });
-    // N and D both keep a spare bit, for the remainder doubled.
-    let (n, d) = if shift >= 0 {
-        (if u32::try_from(shift).ok()? > n.leading_zeros().checked_sub(1)? { return None } else { n << shift }, d)
-    } else {
-        (n, if u32::try_from(-shift).ok()? > d.leading_zeros().checked_sub(1)? { return None } else { d << -shift })
-    };
-    let q = n / d;
-    let r = n - q * d;
-    Some(round_ratio(u64::try_from(q).ok()?, (r << 1).cmp(&d), shift))
-}
-
-/// `ratio_in_words` for what does not fit.
-fn ratio_in_bignums(n: u128, d: u128) -> f64 {
-    use num_bigint::BigUint;
-    if n == 0 { return 0.0; }
-    let (n, d) = (BigUint::from(n), BigUint::from(d));
-    let shift = significand_shift(n.bits(), d.bits(), |exponent| {
-        if exponent >= 0 { n < (&d << exponent.unsigned_abs()) } else { (&n << exponent.unsigned_abs()) < d }
-    });
-    let (n, d) = if shift >= 0 { (n << shift.unsigned_abs(), d) } else { (n, d << shift.unsigned_abs()) };
-    let quotient: u64 = (&n / &d).try_into().expect("53-bit time significand");
-    round_ratio(quotient, ((n % &d) << 1usize).cmp(&d), shift)
-}
-
 defsubr! { name = "float-time", gnu = "timefns.c:1307", effect = Reads,
 fn float_time(cx; optional time: Value) {
-    if cx.is_float(time) {return Ok(time);}
-    let s=stamp(cx,time,false)?;
-    Ok(cx.float(stamp_float(s)))
+    if cx.is_float(time) { return Ok(time); }
+    let value = stamp(cx, time, false)?;
+    Ok(cx.float(stamp_float(value.ticks, value.hz)))
 }}
 
 /// `check_tm_member`: a fixnum, less OFFSET, as a C int.
@@ -732,7 +594,7 @@ fn encode_time(cx, time: Value; rest args) {
     let value = value.checked_add(second - clamped).ok_or_else(time_overflow)?;
     rule.local_time(value)?;
     if stamp.hz == num_bigint::BigInt::from(1) {
-        if list_time_output(cx)? {
+        if cx.list_time_output()? {
             let high = cx.bigint(value.div_euclid(65536).into());
             let low = Value::expect_fixnum(value.rem_euclid(65536));
             let tail = cx.cons(low, Value::NIL);
@@ -748,6 +610,7 @@ fn encode_time(cx, time: Value; rest args) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::super::time_float::{ratio_in_bignums, ratio_in_words};
 
     /// The word path gives the bignum path's float wherever it answers: the
     /// ties and their neighbours, each side of a power of two, both signs of
@@ -848,30 +711,23 @@ mod tests {
     }
 
     #[test]
-    fn current_time_tick_fixnum_boundaries_refuse_without_rounding() {
+    fn current_time_promotes_at_both_fixnum_boundaries_without_rounding() {
+        let mut vm = crate::Vm::new();
+        let mut cx = Leaf::new(&mut vm);
         for ticks in [
-            i128::from(Value::MIN_FIXNUM),
-            -1,
-            0,
-            1,
-            i128::from(Value::MAX_FIXNUM),
-        ] {
-            assert_eq!(
-                ticks_value(ticks).ok().and_then(Value::integer_value).map(i128::from),
-                Some(ticks),
-                "CURRENT_TIME_EXACT_FIXNUM_BOUNDARY {ticks}"
-            );
-        }
-        for ticks in [
-            i128::from(Value::MIN_FIXNUM) - 1,
-            i128::from(Value::MAX_FIXNUM) + 1,
             i128::from(i64::MIN) - 1,
+            i128::from(Value::MIN_FIXNUM) - 1,
+            i128::from(Value::MIN_FIXNUM),
+            -1, 0, 1,
+            i128::from(Value::MAX_FIXNUM),
+            i128::from(Value::MAX_FIXNUM) + 1,
             i128::from(i64::MAX) + 1,
         ] {
-            assert!(
-                matches!(ticks_value(ticks), Err(Fault::Error(message)) if message == "VM2 current-time requiring bignum ticks is unsupported"),
-                "CURRENT_TIME_EXACT_BIGNUM_REFUSAL {ticks}"
-            );
+            let time = cx.lisp_time(ticks).unwrap();
+            let (n, hz) = cx.pair(time).unwrap();
+            assert_eq!(hz.integer_value(), Some(1_000_000_000));
+            assert_eq!(n.integer_value().is_some(), Value::fixnum(ticks).is_some());
+            assert_eq!(cx.bigint_value(n), Some(ticks.into()), "ticks {ticks}");
         }
     }
 
@@ -889,8 +745,8 @@ mod tests {
             ),
         ] {
             assert_eq!(
-                list_fields(nanos).ok(),
-                Some(expected),
+                super::super::time_value::list_fields(nanos),
+                expected,
                 "CURRENT_TIME_EXACT_LIST_COMPONENTS {nanos}"
             );
         }

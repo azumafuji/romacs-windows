@@ -9,7 +9,7 @@
 //! what `truncate_undo_list` cuts. All of that is decided in the mark and written
 //! after the last point a key press can end the collection (`UndoEdit`), so
 //! that an abandoned mark leaves the lists as they were: GNU truncates first.
-use super::{HashSet, Known, Result, Value, Vm, data, forwarded, gc_mark};
+use super::{HashSet, Known, Result, Value, Vm, data, gc_mark};
 use data::Object;
 use crate::coordinates::{ByteOffset, CharOffset};
 
@@ -426,31 +426,6 @@ impl Vm {
 
     fn current_undo_buffer(&mut self) -> Result<usize> {
         self.buffer_index()
-    }
-
-    /// `buffer_visited_file_modtime`: 0 when unknown, -1 when the visited
-    /// file did not exist, else the time in the current-time-list form.
-    fn visited_modtime_value(&mut self, buffer: usize) -> Result<Value> {
-        let state = self.per_buffer(buffer).ok_or("buffer required")?.modtime;
-        Ok(match state {
-            forwarded::VisitedModtime::Unknown => Value::integer(0)?,
-            forwarded::VisitedModtime::Missing => Value::integer(-1)?,
-            forwarded::VisitedModtime::Known { seconds, nanos, .. } => {
-                let slot = self.slot("current-time-list");
-                let list = self.variable_value(slot)?;
-                if list == Value::NIL || list == Value::UNBOUND {
-                    let ticks = i64::try_from(i128::from(seconds) * 1_000_000_000 + i128::from(nanos))
-                        .map_err(|_| "VM2 undo timestamps requiring bignum ticks are unsupported")?;
-                    let ticks = Value::integer(ticks)?;
-                    let hz = Value::integer(1_000_000_000)?;
-                    self.alloc_cons(ticks, hz)
-                } else {
-                    let parts = [seconds.div_euclid(65536), seconds.rem_euclid(65536), nanos / 1000, nanos % 1000 * 1000];
-                    let parts = parts.into_iter().map(Value::integer).collect::<Result<Vec<_>>>()?;
-                    self.list_value(&parts)
-                }
-            }
-        })
     }
 
     fn push_undo(&mut self, buffer: usize, entry: Value) {

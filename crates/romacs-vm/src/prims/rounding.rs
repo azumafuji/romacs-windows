@@ -29,22 +29,10 @@ enum Mode {
 
 /// A finite double as (odd-or-zero mantissa, exponent): D = M * 2^E.
 fn decompose(d: f64) -> (BigInt, i32) {
-    if d == 0.0 {
-        return (BigInt::from(0), 0);
-    }
-    let bits = d.to_bits();
-    let exponent = ((bits >> 52) & 0x7ff) as i32;
-    let fraction = (bits & ((1 << 52) - 1)).cast_signed();
-    let (mut m, mut e) = if exponent == 0 {
-        (fraction, -1074)
-    } else {
-        (fraction | (1 << 52), exponent - 1075)
-    };
-    while m & 1 == 0 {
-        m >>= 1;
-        e += 1;
-    }
-    (BigInt::from(if d < 0.0 { -m } else { m }), e)
+    let (mantissa, power) = crate::numbers::binary_parts(d);
+    if mantissa == 0 { return (BigInt::from(0), 0); }
+    let zeros = mantissa.trailing_zeros();
+    (BigInt::from(mantissa >> zeros), power + zeros.cast_signed())
 }
 
 fn round_away(mode: Mode, negative: bool, q: &BigInt, r: &BigInt, d: &BigInt) -> bool {
