@@ -12,16 +12,16 @@ impl Leaf<'_> {
     /// `[SPEC MODES]` for a command with modes.
     pub(crate) fn interactive_spec(&mut self, closure: Value) -> Option<(Value, Value)> {
         let (form, thunk) = self.vm.interactive_entry(closure)?;
-        Some((self.vector_get(form, Value::integer(0).unwrap()).unwrap_or(form), thunk))
+        Some((self.vector_get(form, Value::expect_fixnum(0)).unwrap_or(form), thunk))
     }
     /// The MODES of a closure's `(interactive SPEC . MODES)`, or nil.
     pub(crate) fn interactive_modes(&mut self, closure: Value) -> Value {
         let Some((form, _)) = self.vm.interactive_entry(closure) else { return Value::NIL };
-        self.vector_get(form, Value::integer(1).unwrap()).unwrap_or(Value::NIL)
+        self.vector_get(form, Value::expect_fixnum(1)).unwrap_or(Value::NIL)
     }
     pub(crate) fn closure_document(&self, closure: Value) -> Value {
         closure.index_if(4).and_then(|i| self.vm.closures.get(i))
-            .map(|c| c.metadata.get(4).copied().unwrap_or(c.document)).unwrap_or(Value::NIL)
+            .map_or(Value::NIL, |c| c.metadata.get(4).copied().unwrap_or(c.document))
     }
     /// A closure's (REQUIRED, POSITIONAL, REST) parameter counts.
     pub(crate) fn closure_arity(&self, closure: Value) -> Option<(usize, usize, bool)> {
@@ -61,7 +61,7 @@ impl Leaf<'_> {
         if let Some(noset) = noset {
             let autoload = self.intern("custom-autoload");
             let marker = if noset == Value::NIL { Value::TRUE } else { self.intern("noset") };
-            self.vm.put_symbol_property_checked(symbol, autoload, marker).map_err(plist_fault)?;
+            self.put_metadata(symbol, autoload, marker)?;
         }
         self.custom_list_metadata(symbol, load, "custom-loads")
     }
@@ -83,21 +83,19 @@ impl Leaf<'_> {
             tail = next;
         }
         let loads = self.cons(load, loads);
-        self.vm.put_symbol_property_checked(symbol, key, loads).map_err(plist_fault)?;
-        Ok(loads)
+        self.put_metadata(symbol, key, loads)
     }
     /// `(put SYMBOL 'variable-documentation DOC)`, GNU eval.c:723.
     pub fn put_variable_documentation(&mut self, v: Value, doc: Value) -> std::result::Result<(), Fault> {
         let key = self.vm.intern("variable-documentation");
-        self.vm.put_symbol_property_checked(v, key, doc).map_err(plist_fault)?;
-        Ok(())
+        self.put_metadata(v, key, doc).map(drop)
     }
-}
 
-fn plist_fault(fault: annotations::PlistFault) -> Fault {
-    match fault {
-        annotations::PlistFault::Symbol(v) => Fault::Wrong("symbolp", v),
-        annotations::PlistFault::Plistp(v) => Fault::Wrong("plistp", v),
-        annotations::PlistFault::Circular(v) => Fault::Circular(v),
+    fn put_metadata(&mut self, symbol: Value, key: Value, value: Value) -> Out {
+        self.vm.put_symbol_property_checked(symbol, key, value).map_err(|fault| match fault {
+            annotations::PlistFault::Symbol(v) => Fault::Wrong("symbolp", v),
+            annotations::PlistFault::Plistp(v) => Fault::Wrong("plistp", v),
+            annotations::PlistFault::Circular(v) => Fault::Circular(v),
+        })
     }
 }

@@ -1,7 +1,7 @@
 //! Closure calls, arguments, captures and frame entry.
 use super::{
     CF_APPLY_MARK, CF_NATIVE, CF_SPREAD, Code, Eng, Engine, Function, Hot, K_CODE,
-    K_F, K_FUNCTION, K_SAVED_N, NO_MARK, Pc, Value, Vm, WINDOW, depth_room, dispatch_hot,
+    K_F, K_FUNCTION, K_SAVED_N, NO_MARK, Pc, Value, WINDOW, depth_room, dispatch_hot,
     eval_depth, fail,
 };
 use super::calls::{GENERAL_ENTRY, live_code};
@@ -109,7 +109,7 @@ fn populate_closure_frame(
         let (arity, captures, has_rest) = (f.arity, f.captures, f.rest);
         let (dst, positional) = (new_base + captures, argc.min(arity));
         let rest = if has_rest && argc > positional && en.code[function].reads_rest() {
-            rest_list_from_stack(en.vm, src + positional, argc - positional)
+            en.vm.list_from_stack(src + positional, argc - positional)
         } else {
             Value::NIL
         };
@@ -179,19 +179,6 @@ fn enter_closure_slow(mut e: Eng<'_, '_>, pc: Pc<'_>, target: Value, start: usiz
 pub(super) fn simple_arity(f: &Function) -> usize {
     if f.captures == 0 && !f.rest && f.required == f.arity { f.arity } else { GENERAL_ENTRY }
 }
-/// The list of stack slots `FROM..FROM+LEN`, a `&rest` binding. Out of line,
-/// as a dispatching handler keeps no allocation inline. Allocation does not
-/// collect, so the caller's registers stand.
-#[inline(never)]
-pub(super) fn rest_list_from_stack(vm: &mut Vm, from: usize, len: usize) -> Value {
-    let mut tail = Value::NIL;
-    for i in (from..from + len).rev() {
-        let arg = vm.mutator.stack[i];
-        tail = vm.alloc_cons(arg, tail);
-    }
-    tail
-}
-
 /// A continuation's closure call: TARGET forced and lowered if need be, then
 /// entered as `invoke` enters one, its frame after the activation; the
 /// symbol the activation calls, `K_F`, remembered for the next (`SymbolEntry`)

@@ -29,18 +29,18 @@ impl Vm {
     pub(super) fn expose_closure(
         &mut self, b: &mut Builder, args: &[Form], body: &[Node<'_>], result: usize,
     ) -> Result<usize> {
-        let mut names: Vec<_> = b.env.keys().cloned().collect();
-        names.sort();
-        let mut order: Vec<_> = b.env.iter().collect();
-        // The executable ABI sorts names; GNU's exposed environment is newest first.
-        order.sort_by_key(|(name, binding)| (std::cmp::Reverse(binding.reg), *name));
-        let descriptors = order.into_iter().map(|(name, _)| {
-            let index = names.binary_search(name).unwrap();
+        // Number the captures in executable ABI order, then expose the newest
+        // binding first. Equal registers keep their name order.
+        let mut captures: Vec<_> = b.env.iter().collect();
+        captures.sort_unstable_by_key(|&(name, _)| name);
+        let mut order: Vec<_> = (0_i64..).zip(captures).collect();
+        order.sort_unstable_by_key(|&(index, (_, binding))| (std::cmp::Reverse(binding.reg), index));
+        let descriptors = order.into_iter().map(|(index, (name, _))| {
             let symbol = match name {
                 Name::Source(name) => Form::Sym(name.clone()),
                 Name::Generated(name) => Form::Generated(*name),
             };
-            Form::Dotted(vec![symbol], Box::new(Form::Int(index as i64)))
+            Form::Dotted(vec![symbol], Box::new(Form::Int(index)))
         }).collect();
         let mut registers = vec![result];
         let body = self.node_list_literal(body)?;

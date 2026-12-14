@@ -223,7 +223,7 @@ fn lambda_list_failure(vm: &mut Vm, list: Value, base: usize, argc: usize) -> Op
             let arg = if matches!(parameter, Parameter::Rest) {
                 parameter = Parameter::AfterRest;
                 let rest = std::mem::take(&mut remaining);
-                super::closures::rest_list_from_stack(vm, rest.start, rest.len())
+                vm.list_from_stack(rest.start, rest.len())
             } else if let Some(i) = remaining.next() {
                 vm.mutator.stack[i]
             } else if matches!(parameter, Parameter::Required) {

@@ -23,7 +23,7 @@ impl LocalSpecials {
     pub(crate) fn union(&mut self, other: &Self) {
         match (&mut self.0, &other.0) {
             (_, None) => {}
-            (None, Some(_)) => self.0 = other.0.clone(),
+            (None, Some(_)) => self.0.clone_from(&other.0),
             (Some(mine), Some(theirs)) => {
                 if !Arc::ptr_eq(mine, theirs) && theirs.iter().any(|name| !mine.contains(name)) {
                     Arc::make_mut(mine).extend(theirs.iter().cloned());
@@ -81,7 +81,7 @@ impl Declarations {
 
 impl Vm {
     /// `special-variable-p` of SLOT's symbol: declared special now.
-    #[inline(always)]
+    #[inline]
     pub(crate) fn slot_is_special(&self, slot: usize) -> bool {
         self.slots[slot].declared_special
     }
@@ -103,7 +103,7 @@ impl Vm {
     /// yet: what the compiler asks of a name it binds.
     pub(crate) fn special_name(&self, name: &str) -> bool {
         match self.names.get(name) {
-            Some(&slot) => self.slots[slot].declared_special,
+            Some(&slot) => self.slot_is_special(slot),
             None => self.specials.unmade.contains(name),
         }
     }

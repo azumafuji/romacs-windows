@@ -51,7 +51,6 @@ fn required_argument(
     let (predicate, value) = match p {
         Op::Load => ("stringp", x),
         Op::Require | Op::Provide | Op::Featurep => ("symbolp", x),
-        Op::Car | Op::Cdr => ("listp", x),
         Op::Memq | Op::Assq | Op::Member => ("listp", y),
         Op::Nth if vm.bigint_value(x).is_none() => ("integerp", x),
         Op::Nth => ("listp", nth_list_error_argument(vm, x, y)),
@@ -79,7 +78,7 @@ fn required_argument(
 /// On an nthcdr error, blame the original list; when the final car
 /// fails, blame the atom reached. Only the error path repeats the walk.
 fn nth_list_error_argument(vm: &Vm, index: Value, list: Value) -> Value {
-    let count = index.integer_value().map_or(usize::MAX, |n| n.max(0) as usize);
+    let count = index.integer_value().and_then(|n| usize::try_from(n.max(0)).ok()).unwrap_or(usize::MAX);
     let mut tail = list;
     for _ in 0..count {
         let Ok((_, next)) = vm.cons_pair(tail) else { return list };
