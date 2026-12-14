@@ -250,10 +250,7 @@ const UTF8: u8 = 4;
 /// Unibyte text as an object: ASCII keeps the string slot, which every
 /// reader of text takes; only bytes above 127 are a byte string.
 pub(crate) fn unibyte_object(bytes: impl Into<StrBytes>) -> Object {
-    match arrays::Copied::unibyte(bytes.into()) {
-        arrays::Copied::String(string) => string_object(string),
-        arrays::Copied::Object(object) => object,
-    }
+    arrays::Copied::unibyte(bytes.into()).into_object(string_object)
 }
 
 /// A `String` when its text is UTF-8, else a `RawString`.

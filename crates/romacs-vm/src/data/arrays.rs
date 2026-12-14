@@ -39,11 +39,20 @@ pub(crate) enum Copied {
 
 impl Copied {
     /// Only non-ASCII unibyte text needs a byte string.
+    #[inline]
     pub(super) fn unibyte(bytes: StrBytes) -> Self {
         if bytes.is_ascii() {
             Self::String(LispString::from_ascii(bytes, false))
         } else {
             Self::Object(Object::Bytes(bytes.into_vec()))
+        }
+    }
+
+    /// Box a string using the caller's allocator. Other objects are ready to use.
+    pub(super) fn into_object(self, box_string: impl FnOnce(LispString) -> Object) -> Object {
+        match self {
+            Self::String(string) => box_string(string),
+            Self::Object(object) => object,
         }
     }
 }
@@ -66,10 +75,7 @@ impl Vm {
     /// The object COPIED makes.
     #[inline]
     pub(crate) fn copied(&mut self, copied: Copied) -> Object {
-        match copied {
-            Copied::String(string) => self.string_object(string),
-            Copied::Object(object) => object,
-        }
+        copied.into_object(|string| self.string_object(string))
     }
 
     #[inline]
