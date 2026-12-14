@@ -17,6 +17,9 @@ use crate::engine::matcher::{MatchScratchLease, re_match_candidate_in};
 use crate::engine::opcode::{RegexOp, extract_number};
 use crate::engine::pattern::{CompiledPattern, MatchRegisters, PREFILTER_MIN_BUILD_SPAN};
 use crate::engine::scan::{FoldedScan, SparseAsciiFastmap};
+use crate::engine::search_backward::{
+    BackwardArgs, Step, linear_search_backward_rest, scan_backward,
+};
 use crate::engine::syntax_lead::{LeadMemo, SyntaxLead};
 use crate::engine::syntax::SyntaxLookup;
 use crate::engine::translate::{
@@ -199,7 +202,7 @@ pub fn start_anchor(bytecode: &[u8]) -> StartAnchor {
 /// The syntax-aware first-character set of a forward search the fastmap
 /// cannot serve (a leading `\sC` turns it off).  Built by the first long
 /// search.
-fn syntax_lead_scan(
+pub(crate) fn syntax_lead_scan(
     pattern: &CompiledPattern,
     use_fastmap: bool,
     long_span: bool,
@@ -341,6 +344,41 @@ pub fn re_search(
     }
 }
 
+/// [`re_search`] with an explicit match `stop` bound (`stop >= start` for
+/// backward searches whose candidates lie strictly below the match limit).
+#[inline(always)]
+#[allow(clippy::too_many_arguments)]
+pub fn re_search_bounded(
+    pattern: &CompiledPattern,
+    text: &[u8],
+    start: usize,
+    range: isize,
+    stop: usize,
+    syntax: &dyn SyntaxLookup,
+    point: usize,
+) -> Option<(usize, MatchRegisters)> {
+    let stop = stop.min(text.len());
+    if range == 0 {
+        if start > stop {
+            clear_matcher_overflow();
+            return None;
+        }
+        return crate::engine::matcher::re_match(pattern, text, start, stop, syntax, point)
+            .map(|(_, regs)| (start, regs));
+    }
+    if pattern.required.may_reject() && !fastmap_force_disabled() {
+        let lowest = if range < 0 { start.saturating_sub(range.unsigned_abs()) } else { start };
+        if required::rejects_span(pattern, text, lowest, stop) {
+            clear_matcher_overflow();
+            return None;
+        }
+    }
+    match search_unchecked(pattern, text, start, range, Some(stop), syntax, point, false) {
+        HorizonSearch::Found(pos, regs) => Some((pos, regs)),
+        HorizonSearch::NotFound | HorizonSearch::HitHorizon(_) => None,
+    }
+}
+
 /// [`re_search`] with an optional tentative right horizon.
 #[inline(always)]
 pub fn re_search_horizon(
@@ -360,16 +398,17 @@ pub fn re_search_horizon(
         clear_matcher_overflow();
         return HorizonSearch::NotFound;
     }
-    search_unchecked(pattern, text, start, range, syntax, point, horizon)
+    search_unchecked(pattern, text, start, range, None, syntax, point, horizon)
 }
 
-#[allow(unused_assignments)]
+#[allow(unused_assignments, clippy::too_many_arguments)]
 #[inline(never)]
 fn search_unchecked(
     pattern: &CompiledPattern,
     text: &[u8],
     start: usize,
     range: isize,
+    explicit_stop: Option<usize>,
     syntax: &dyn SyntaxLookup,
     point: usize,
     horizon: bool,
@@ -394,23 +433,30 @@ fn search_unchecked(
     scratch.parity_abandoned = false;
     scratch.horizon = horizon;
     scratch.hit_horizon = false;
-    let linear_ok = range >= 0 && pattern.linear.eligible() && !force_backtrack() && !fastmap_force_disabled() && !buf_anchored;
-    let fwd_end = forward_end(start, text_len, range);
+    let linear_ok = pattern.linear.eligible() && !force_backtrack() && !fastmap_force_disabled() && !buf_anchored;
+    let fwd_limit = forward_end(start, text_len, range);
+    let fwd_end = explicit_stop.unwrap_or(fwd_limit);
     if range >= 0 && horizon && start >= fwd_end {
         scratch.horizon = false;
         return HorizonSearch::HitHorizon(start);
     }
-    let fwd_last = if horizon { fwd_end.saturating_sub(1) } else { fwd_end };
-    scratch.work_budget = if linear_ok { search_work_budget(fwd_end - start.min(text_len)) } else { u64::MAX };
+    let fwd_last = if horizon { fwd_end.saturating_sub(1) } else { fwd_limit.min(fwd_end) };
+    let bwd_end = start.saturating_sub(range.unsigned_abs());
+    let bwd_stop = explicit_stop.unwrap_or(if horizon { text_len } else { start });
+    let budget_span = if range >= 0 { fwd_end.saturating_sub(start.min(text_len)) } else { bwd_stop.saturating_sub(bwd_end) };
+    scratch.work_budget = if linear_ok { search_work_budget(budget_span) } else { u64::MAX };
     if linear_ok && force_linear_search() {
-        let out = linear_search_rest(scratch, pattern, text, start, fwd_last, fwd_end, syntax, point);
+        let out = if range >= 0 {
+            linear_search_rest(scratch, pattern, text, start, fwd_last, fwd_end, syntax, point)
+        } else {
+            linear_search_backward_rest(scratch, pattern, text, bwd_end, start, bwd_stop, syntax, point)
+        };
         scratch.horizon = false;
         return out;
     }
     let mut regs = MatchRegisters::default();
     let dfa_enabled = dfa::filter::dfa_mode() != dfa::filter::DfaMode::Off && !fastmap_force_disabled() && !pattern.reads_lookup();
     let mut dfa_cold_pending = dfa_enabled && dfa::filter::cold_path_enabled() && !pattern.dfa.initialized();
-    let bwd_stop = if horizon { text_len } else { start };
     let dfa_max_stop = if range >= 0 { fwd_end } else { bwd_stop };
     let mut dfa_lease = if !dfa_enabled || dfa_cold_pending { None } else {
         dfa::filter::DfaLease::acquire(pattern)
@@ -649,81 +695,48 @@ fn search_unchecked(
                 }
             }
         } else {
-            let end = start.saturating_sub((-range) as usize);
-            if use_fastmap {
-                let unfolded;
-                let folded = match translate {
-                    Some(table) if start <= text_len && table.ascii_preimage_for_span(start - end) == AsciiPreimage::AsciiOnly => {
-                        pattern.folded_scan(table, start - end >= PREFILTER_MIN_BUILD_SPAN)
+            let bwd_args = BackwardArgs {
+                pattern, text, syntax, start, end: bwd_end, stop: bwd_stop,
+                horizon, use_fastmap, bol_anchored, buf_anchored,
+            };
+            let outcome = scan_backward(&bwd_args, |pos, stop| {
+                let found = match dfa_lease.as_mut() {
+                    None => {
+                        #[cfg(test)]
+                        MATCHER_ENTRY_COUNT.with(|c| c.set(c.get() + 1));
+                        re_match_candidate_in(scratch, pattern, text, pos, stop, syntax, point, &mut regs)
                     }
-                    None if start <= text_len => {
-                        unfolded = pattern.sparse_ascii_fastmap().map(FoldedScan::Sparse);
-                        unfolded.as_ref()
-                    }
-                    _ => None,
+                    Some(lease) => if dfa_first_step && lease.try_inline_first_step_skip(text, pos, stop, point) {
+                        None
+                    } else if dfa_first_step {
+                        lease.candidate::<false>(scratch, pattern, text, pos, stop, syntax, point, &mut regs)
+                    } else {
+                        lease.candidate::<true>(scratch, pattern, text, pos, stop, syntax, point, &mut regs)
+                    },
                 };
-                let literal = if translate.is_none() && start <= text_len {
-                    pattern.backward_literal().filter(|f| !horizon || start + f.needle().len() <= text_len)
-                } else { None };
-                if let Some(finder) = literal {
-                    let mut upper = if horizon { start + finder.needle().len() } else { start };
-                    loop {
-                        let Some(idx) = finder.rfind(&text[end..upper]) else { break 'scan HorizonSearch::NotFound; };
-                        let cand = end + idx;
-                        if let Some(result) = try_candidate!(cand, bwd_stop) { break 'scan HorizonSearch::Found(cand, result.1); }
-                        upper = cand + finder.needle().len() - 1;
-                    }
-                } else if let Some(scan @ (FoldedScan::Sparse(_) | FoldedScan::Table(_))) = folded {
-                    let mut upper = start;
-                    if upper == text_len {
-                        if let Some(result) = try_candidate!(text_len, bwd_stop) { break 'scan HorizonSearch::Found(text_len, result.1); }
-                        if end == text_len { break 'scan HorizonSearch::NotFound; }
-                        upper = text_len - 1;
-                    }
-                    loop {
-                        let window = &text[end..=upper];
-                        let found = match scan {
-                            FoldedScan::Sparse(SparseAsciiFastmap::One(b0)) => memchr::memrchr(*b0, window),
-                            FoldedScan::Sparse(SparseAsciiFastmap::Two(b0, b1)) => memchr::memrchr2(*b0, *b1, window),
-                            FoldedScan::Sparse(SparseAsciiFastmap::Three(b0, b1, b2)) => memchr::memrchr3(*b0, *b1, *b2, window),
-                            FoldedScan::Table(accept) => window.iter().rposition(|&b| accept[b as usize]),
-                            FoldedScan::PerChar => unreachable!("excluded by the pattern above"),
-                        };
-                        let Some(idx) = found else { break 'scan HorizonSearch::NotFound; };
-                        let cand = end + idx;
-                        if let Some(result) = try_candidate!(cand, bwd_stop) { break 'scan HorizonSearch::Found(cand, result.1); }
-                        if cand == end { break 'scan HorizonSearch::NotFound; }
-                        upper = cand - 1;
-                    }
-                } else if let Some(table) = translate && pattern.target_multibyte {
-                    for pos in (end..=start).rev() {
-                        if pos < text_len {
-                            let byte = text[pos];
-                            let lead = if byte < 0x80 { ascii_translated_leading_code(table, byte) }
-                            else if (byte & 0xC0) == 0x80 { continue; }
-                            else { multibyte_translated_leading_code(table, text, pos).0 };
-                            if !pattern.fastmap_translated[lead] { continue; }
-                        }
-                        if let Some(result) = try_candidate!(pos, bwd_stop) { break 'scan HorizonSearch::Found(pos, result.1); }
-                    }
-                } else if let Some(table) = translate {
-                    for pos in (end..=start).rev() {
-                        if pattern.target_multibyte && pos < text_len && (text[pos] & 0xC0) == 0x80 { continue; }
-                        if pos < text_len && !pattern.fastmap[table.translate_byte(text[pos]) as usize] { continue; }
-                        if let Some(result) = try_candidate!(pos, bwd_stop) { break 'scan HorizonSearch::Found(pos, result.1); }
-                    }
-                } else {
-                    for pos in (end..=start).rev() {
-                        if pattern.target_multibyte && pos < text_len && (text[pos] & 0xC0) == 0x80 { continue; }
-                        if pos < text_len && !pattern.fastmap[text[pos] as usize] { continue; }
-                        if let Some(result) = try_candidate!(pos, bwd_stop) { break 'scan HorizonSearch::Found(pos, result.1); }
+                if found.is_some() { return Step::Found(std::mem::take(&mut regs)); }
+                if scratch.hit_horizon { return Step::Stop(HorizonSearch::HitHorizon(pos)); }
+                let interrupt = matcher_interrupt();
+                if interrupt != 0 {
+                    if interrupt & MATCHER_OVERFLOWED != 0 { return Step::Stop(HorizonSearch::NotFound); }
+                    clear_matcher_overflow();
+                    return Step::SwitchLinear;
+                }
+                if dfa_cold_pending && pos < stop && pos < text_len {
+                    let credit = dfa_cold_heat.failure_credit();
+                    if credit != 0 {
+                        dfa_lease = dfa::filter::DfaLease::after_cold_failure(pattern, credit)
+                            .map(|l| if horizon { l.with_horizon(dfa_max_stop) } else { l });
+                        dfa_first_step = dfa_lease.as_ref().is_some_and(|lease| lease.inline_first_step_enabled());
+                        dfa_cold_pending = !pattern.dfa.initialized();
                     }
                 }
-            } else {
-                for pos in (end..=start).rev() {
-                    if pattern.target_multibyte && pos < text_len && (text[pos] & 0xC0) == 0x80 { continue; }
-                    if let Some(result) = try_candidate!(pos, bwd_stop) { break 'scan HorizonSearch::Found(pos, result.1); }
-                }
+                Step::Miss
+            });
+            match outcome {
+                Ok(out) => break 'scan out,
+                Err(pos) if pos <= bwd_end => break 'scan HorizonSearch::NotFound,
+                Err(pos) => break 'scan linear_search_backward_rest(scratch, pattern, text, bwd_end, pos - 1, bwd_stop, syntax, point),
             }
         }
         HorizonSearch::NotFound

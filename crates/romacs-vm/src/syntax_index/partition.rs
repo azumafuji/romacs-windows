@@ -59,7 +59,7 @@ impl SyntaxIndex {
                 return Err(scan::Halt::Poll);
             }
             let nominal = ((at / leaf + 1) * leaf).min(total);
-            let moved = (nominal..=(nominal + leaf).min(total)).find(|&end| safe(end));
+            let moved = preferred_cut(scanner, (nominal, leaf, total), &safe);
             let end = moved.unwrap_or(nominal);
             let mut node = Node::leaf(end - at);
             (node.unchecked, node.unsafe_ends) = (EVERY & !bit, if moved.is_none() { bit } else { 0 });
@@ -97,7 +97,7 @@ impl SyntaxIndex {
             });
             return;
         }
-        let moved = (end..=(end + leaf_chars).min(total)).find(|&at| safe(at));
+        let moved = preferred_cut(scanner, (end, leaf_chars, total), &safe);
         let mut unsafe_end = moved.is_none();
         if let Some(moved) = moved.filter(|&moved| moved > end) {
             let mut left = moved - end;
@@ -195,9 +195,26 @@ fn materialize_node(node: &mut Node, start: usize, (at, to): (usize, usize), lea
     node.sum();
 }
 
+/// Prefer a safe cut right after an unquoted non-nested `SENDCOMMENT` newline
+/// within a quarter leaf of `nominal` (so backward line-comment scans stop at
+/// leaf boundaries), falling back to the first safe cut within `leaf`.
+fn preferred_cut<T: Text>(
+    scanner: &Scanner<'_, T>,
+    (nominal, leaf, total): (usize, usize, usize),
+    safe: &impl Fn(usize) -> bool,
+) -> Option<usize> {
+    if leaf >= 64 && scanner.has_newline_sendcomment() {
+        let hi = (nominal + leaf / 4).min(total);
+        if let Some(at) = (nominal..=hi).find(|&at| scanner.is_line_end_cut(at, total) && safe(at)) {
+            return Some(at);
+        }
+    }
+    (nominal..=(nominal + leaf).min(total)).find(|&at| safe(at))
+}
+
 /// Whether a scan can stop at offset AT of SCANNER's text of TOTAL
 /// characters and resume exactly: not after an escape, a char quote or a
-/// math character, nor between the two characters of a comment starter.
+/// math character, nor between the two characters of a comment starter or ender.
 fn safe_cut<'a, T: Text>(scanner: &'a Scanner<'_, T>, total: usize) -> impl Fn(usize) -> bool + 'a {
     let text = scanner.text;
     let syntax = move |at: usize| text.syntax(text.pos(position(at)));
@@ -205,9 +222,10 @@ fn safe_cut<'a, T: Text>(scanner: &'a Scanner<'_, T>, total: usize) -> impl Fn(u
         if at == 0 || at >= total {
             return true;
         }
-        let before = syntax(at - 1);
+        let (before, after) = (syntax(at - 1), syntax(at));
         !(matches!(before & 0xff, scan::SESCAPE | scan::SCHARQUOTE | scan::SMATH)
-            || (scan::comstart_first(before) && scan::comstart_second(syntax(at))))
+            || (scan::comstart_first(before) && scan::comstart_second(after)))
+            && scanner.bwd_cut_safe(before, after)
     }
 }
 

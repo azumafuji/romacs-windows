@@ -34,6 +34,7 @@
 use crate::syntax_scan::{self as scan, ParseState, R, Scanner, Text};
 use crate::syntax_summary::{self as summary, Key, Span, Summary};
 use crate::syntax_summary::lists::{self as list_summary, Exact, Excursion, Mode};
+use crate::syntax_summary::lists::backward::{BwdExact, BwdExcursion, BwdKey, BwdMode};
 
 /// A served parse of at least one part in this many of a text cuts all of
 /// it into leaves, if nothing has.
@@ -68,19 +69,25 @@ enum Entry {
     Parse(u8, Slot, Span),
     Excursion(u8, Mode, Option<Excursion>),
     Exact(u8, list_summary::Key, Option<Exact>),
+    BwdExcursion(u8, BwdMode, Option<BwdExcursion>),
+    BwdExact(u8, BwdKey, Option<BwdExact>),
 }
 impl Entry {
     fn context(&self) -> u8 {
         match self {
-            Self::Parse(context, ..) | Self::Excursion(context, ..) | Self::Exact(context, ..) => *context,
+            Self::Parse(context, ..)
+            | Self::Excursion(context, ..)
+            | Self::Exact(context, ..)
+            | Self::BwdExcursion(context, ..)
+            | Self::BwdExact(context, ..) => *context,
         }
     }
     /// Its kind, as `Stats::evictions' counts them.
     fn kind(&self) -> usize {
         match self {
             Self::Parse(..) => 0,
-            Self::Exact(..) => 1,
-            Self::Excursion(..) => 2,
+            Self::Exact(..) | Self::BwdExact(..) => 1,
+            Self::Excursion(..) | Self::BwdExcursion(..) => 2,
         }
     }
 }
@@ -148,6 +155,10 @@ impl Node {
     /// Drop the entries of context slot CONTEXT.
     fn drop_entries(&mut self, context: u8) {
         self.spans.retain(|entry| entry.context() != context);
+    }
+    /// Drop only backward list summaries on this node.
+    fn drop_backward_entries(&mut self) {
+        self.spans.retain(|entry| !matches!(entry, Entry::BwdExcursion(..) | Entry::BwdExact(..)));
     }
 
     fn is_leaf(&self) -> bool {
@@ -277,12 +288,14 @@ pub(crate) struct SyntaxIndex {
     /// A forward list scan's leaf read a stop for Lisp cut, kept for the
     /// scan's rerun (`forward`).
     joining: Option<forward::Joining>,
+    /// Whether any leaf has recorded a backward summary needing top-level parse state.
+    has_bwd_top_level: bool,
     pub(crate) stats: Stats,
 }
 impl Default for SyntaxIndex {
     fn default() -> Self {
         Self { leaf: LEAF, root: None, contexts: Default::default(), tick: 0, current: None,
-               cut_whole: false, joining: None, stats: Stats::default() }
+               cut_whole: false, joining: None, has_bwd_top_level: false, stats: Stats::default() }
     }
 }
 #[cfg(test)]
@@ -290,7 +303,7 @@ impl SyntaxIndex {
     /// A copy with its summaries, which `Clone` does not keep.
     pub(crate) fn clone_for_test(&self) -> Self {
         Self { leaf: self.leaf, root: self.root.clone(), contexts: self.contexts.clone(), tick: self.tick, current: self.current,
-               cut_whole: self.cut_whole, joining: self.joining.clone(), stats: self.stats }
+               cut_whole: self.cut_whole, joining: self.joining.clone(), has_bwd_top_level: self.has_bwd_top_level, stats: self.stats }
     }
 }
 impl Clone for SyntaxIndex {
@@ -404,6 +417,7 @@ impl SyntaxIndex {
             *root = Self::build(Self::cut(leaf, root.chars));
         }
         self.uncheck_before(start);
+        self.invalidate_after(start + inserted);
     }
 
     /// The `syntax-table' property of the characters START..END changed:
@@ -417,6 +431,24 @@ impl SyntaxIndex {
             touch_node(root, 0, start, end);
         }
         self.uncheck_before(start);
+        self.invalidate_after(end);
+    }
+
+    /// Drop backward summaries on the leaf immediately following offset AT
+    /// (and any leaf starting within two characters of AT), leaving forward
+    /// parse and forward list summaries untouched.
+    fn invalidate_after(&mut self, at: usize) {
+        let Some(root) = &mut self.root else { return };
+        if at < root.chars {
+            drop_backward_path(root, at);
+        }
+        if at + 2 < root.chars {
+            let (start, chars, _) = locate(root, at, 0);
+            let next = start + chars;
+            if next < root.chars && at + 2 >= next {
+                drop_backward_path(root, next);
+            }
+        }
     }
 
     /// The leaf ending at START, whose end pairs its last character with
@@ -436,6 +468,7 @@ impl SyntaxIndex {
 
     pub(crate) fn forget(&mut self) {
         self.joining = None;
+        self.has_bwd_top_level = false;
         if let Some(root) = &mut self.root {
             forget(root);
         }
@@ -466,6 +499,27 @@ impl SyntaxIndex {
             at = child_end;
         }
         end.min(to)
+    }
+
+    /// Visit nodes in reverse order over `from..to`, descending where the
+    /// caller cannot cross under that node. Stop at the first leaf it cannot cross.
+    fn fold_backward(node: &mut Node, start: usize, (from, to): (usize, usize),
+                     visit: &mut impl FnMut(&mut Node, usize) -> bool) -> usize {
+        let end = start + node.chars;
+        if from <= start && end <= to {
+            if visit(node, start) { return start; }
+            if node.is_leaf() { return end; }
+        }
+        let mut at = end;
+        for child in node.children.iter_mut().rev() {
+            let child_start = at - child.chars;
+            if from < at && child_start < to {
+                let reached = Self::fold_backward(child, child_start, (from, to), visit);
+                if reached > child_start.max(from) { return reached; }
+            }
+            at = child_start;
+        }
+        start.max(from)
     }
 
     /// Bytes the index holds, for memory accounting.
@@ -565,6 +619,20 @@ fn reshape(node: &mut Node, leaf: usize) {
     }).collect();
 }
 
+/// Drop backward list summaries along the path to offset AT under NODE.
+fn drop_backward_path(node: &mut Node, at: usize) {
+    node.drop_backward_entries();
+    if node.is_leaf() {
+        return;
+    }
+    let (last, mut start, mut i) = (node.children.len() - 1, 0, 0);
+    while i < last && at >= start + node.children[i].chars {
+        start += node.children[i].chars;
+        i += 1;
+    }
+    drop_backward_path(&mut node.children[i], at - start);
+}
+
 /// Apply F to the leaf holding offset AT under NODE, then recount the
 /// path, dropping its summaries when CLEAR, and remove the leaf if F
 /// emptied it (and any node that loses its last child).
@@ -647,6 +715,7 @@ fn forget(node: &mut Node) {
     }
 }
 
+mod backward;
 mod forward;
 pub(crate) use forward::Suspension;
 mod parse;
