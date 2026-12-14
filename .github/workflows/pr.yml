@@ -66,8 +66,13 @@ jobs:
         run: |
           crates=(-p romacs-allocator -p romacs-record -p romacs-infra -p romacs-browser-proto -p romacs-mail
                   -p romacs-keeper -p romacs-remote)
-          cargo check --locked --all-targets "${crates[@]}" -p romacs-display-runtime -p romacs-vm
+          cargo check --locked --all-targets "${crates[@]}" -p romacs-display-runtime -p romacs-vm -p romacs-mcp
           cargo test --locked "${crates[@]}"
+      # romacs-mcp's relay transport suite (tests/transport.py) is Linux's:
+      # its fixture shuts down sockets the relay has closed, which macOS
+      # refuses. Its unit tests and the server socket lookup run.
+      - name: Test romacs-mcp
+        run: cargo test --locked -p romacs-mcp --bins --test server_socket
       # A runner has no pinned GNU (ROMACS_GNU_ORACLE, ROMACS_GNU_SOURCE) and
       # no system tree-sitter C grammar: the library's tests that need them
       # are skipped, and of the integration tests only the modules over the
