@@ -4,19 +4,13 @@ use crate::prim::{Next, Step};
 use std::time::Duration;
 
 impl Leaf<'_> {
-    fn freeze_error(&mut self, error: crate::frozen::FreezeError) -> Fault {
-        self.vm.freeze_fault(error)
-    }
-
     pub(crate) fn isolate_start(&mut self, program: Value, args: Value) -> Out {
         let program = std::path::PathBuf::from(String::from_utf8_lossy(self.string_view(program)?.bytes()).into_owned());
         let mut strings = Vec::new();
         for arg in self.vm.list_values(args).map_err(Fault::Error)? {
             strings.push(std::ffi::OsString::from(String::from_utf8_lossy(self.string_view(arg)?.bytes()).into_owned()));
         }
-        let id = self.vm.isolate_start(&program, &strings).map_err(Fault::Error)?;
-        // A parked wait's descriptors lack the new worker's.
-        self.vm.isolate_wake_waits();
+        let id = self.vm.isolates.start(&program, &strings).map_err(Fault::Error)?;
         Value::integer(id.cast_signed()).map_err(Fault::Error)
     }
 
@@ -24,7 +18,7 @@ impl Leaf<'_> {
         let name = self.symbol_name(kind)?;
         let kind = crate::isolate::Kind::parse(&name).ok_or_else(|| Fault::Wrong("isolate-frame-kind", kind))?;
         let generation = natural_number(generation)?;
-        self.vm.isolate_post(id, kind, generation, value).map_err(|e| self.freeze_error(e))
+        self.vm.isolate_post(id, kind, generation, value).map_err(|e| self.vm.freeze_fault(e))
     }
 
     /// With PROCESSES, a process's descriptor ready ends the wait too (an
@@ -43,7 +37,7 @@ impl Leaf<'_> {
         }
         if self.isolate_wait_here(Some(Duration::ZERO), &[])? != Value::NIL { return Ok(Step::Done(Value::TRUE)); }
         self.vm.stop_at_wait()?;
-        let wait = self.vm.isolate_await_wait(timeout).map_err(Fault::Error)?;
+        let wait = self.vm.isolates.parked_wait(timeout).map_err(Fault::Error)?;
         Ok(Step::Park { wait: Box::new(wait), then: isolate_polled, saved: Vec::new() })
     }
 
@@ -51,13 +45,13 @@ impl Leaf<'_> {
     /// (`isolate::wait`): it may have read what one waits for.
     fn isolate_wait_here(&mut self, timeout: Option<Duration>, extra: &[(std::os::fd::RawFd, i16)]) -> Out {
         let news = self.vm.isolate_wait(timeout, extra).map_err(Fault::Error)?;
-        if news { self.vm.isolate_wake_waits(); }
+        if news { self.vm.isolates.wake_waits(); }
         Ok(if news { Value::TRUE } else { Value::NIL })
     }
 
     /// Wake the parked isolate waits (`isolate::wait`).
     pub(crate) fn isolate_wake(&mut self) {
-        self.vm.isolate_wake_waits();
+        self.vm.isolates.wake_waits();
     }
 
     /// Worker ID's next frame, or nil.
@@ -66,12 +60,12 @@ impl Leaf<'_> {
     }
 
     pub(crate) fn isolate_signal(&mut self, id: u64, signal: i32) -> Out {
-        self.vm.isolate_signal(id, signal).map_err(Fault::Error)?;
+        self.vm.isolates.signal(id, signal).map_err(Fault::Error)?;
         Ok(Value::NIL)
     }
 
     pub(crate) fn isolate_reap(&mut self, id: u64) -> Out {
-        match self.vm.isolate_reap(id).map_err(Fault::Error)? {
+        match self.vm.isolates.reap(id).map_err(Fault::Error)? {
             Some(crate::isolate::Exit::Status(status)) => Value::integer(status).map_err(Fault::Error),
             // Dead, its status known to its zygote alone.
             Some(crate::isolate::Exit::Unknown) => Ok(Value::TRUE),
@@ -88,17 +82,15 @@ impl Leaf<'_> {
     }
 
     pub(crate) fn isolate_close(&mut self, id: u64) -> bool {
-        // A parked wait's descriptors may name the closed worker's.
-        self.vm.isolate_wake_waits();
-        self.vm.isolate_close(id)
+        self.vm.isolates.close(id)
     }
 
     pub(crate) fn isolate_pid(&self, id: u64) -> Value {
-        self.vm.isolate_pid(id).map_or(Value::NIL, Value::expect_fixnum)
+        self.vm.isolates.pid(id).map_or(Value::NIL, Value::expect_fixnum)
     }
 
     pub(crate) fn isolate_frames(&self, id: u64) -> usize {
-        self.vm.isolate_inbox_len(id)
+        self.vm.isolates.inbox_len(id)
     }
 
     pub(crate) fn isolate_has_parent(&self) -> bool {
@@ -106,7 +98,7 @@ impl Leaf<'_> {
     }
 
     pub(crate) fn isolate_parent_closed(&self) -> bool {
-        self.vm.isolate_parent_closed()
+        self.vm.isolates.parent_closed()
     }
 
     pub(crate) fn isolate_claim_job(&mut self, generation: u64) -> crate::Result<()> {
@@ -146,8 +138,7 @@ impl Leaf<'_> {
     }
 
     pub(crate) fn isolate_fork_request(&mut self, zygote: u64) -> Out {
-        let id = self.vm.isolate_fork_request(zygote).map_err(Fault::Error)?;
-        self.vm.isolate_wake_waits();
+        let id = self.vm.isolates.fork_request(zygote).map_err(Fault::Error)?;
         Value::integer(id.cast_signed()).map_err(Fault::Error)
     }
 
@@ -159,7 +150,7 @@ impl Leaf<'_> {
     }
 
     pub(crate) fn isolate_release(&mut self, generation: u64) -> Out {
-        self.vm.isolate_release(generation).map_err(Fault::Error)?;
+        self.vm.isolates.release(generation).map_err(Fault::Error)?;
         Ok(Value::NIL)
     }
 
@@ -191,11 +182,11 @@ impl Leaf<'_> {
     }
 
     pub(crate) fn isolate_forked(&self) -> usize {
-        self.vm.isolate_forked()
+        self.vm.isolates.forked()
     }
 
     pub(crate) fn isolate_job_budget(&mut self, bytes: usize) {
-        self.vm.isolate_job_budget(bytes);
+        self.vm.gc.set_job_budget(bytes);
     }
 
     pub(crate) fn isolate_affinity(&mut self, tid: i32) -> Out {
@@ -207,12 +198,12 @@ impl Leaf<'_> {
     }
 
     pub(crate) fn isolate_pss(&mut self, id: Option<u64>) -> Out {
-        let kilobytes = self.vm.isolate_pss(id).map_err(Fault::Error)?;
+        let kilobytes = self.vm.isolates.pss(id).map_err(Fault::Error)?;
         Value::integer(kilobytes.cast_signed()).map_err(Fault::Error)
     }
 
     pub(crate) fn isolate_pool_memory(&mut self) -> u64 {
-        self.vm.isolate_pool_memory()
+        self.vm.isolates.pool_memory()
     }
 }
 

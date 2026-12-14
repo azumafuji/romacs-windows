@@ -1,7 +1,7 @@
 //! Proportional memory of live workers. Reading `smaps_rollup` walks a
 //! process's page tables, so the evaluator samples the pool off-thread
 //! after the first dispatch.
-use super::{Result, Vm, Worker};
+use super::{Isolates, Result, Worker};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
@@ -35,10 +35,10 @@ impl PoolMemory {
     }
 }
 
-impl Vm {
+impl Isolates {
     /// Measure worker ID or the entire pool now, in kilobytes.
-    pub(crate) fn isolate_pss(&self, id: Option<u64>) -> Result<u64> {
-        let workers = &self.isolates.workers;
+    pub(crate) fn pss(&self, id: Option<u64>) -> Result<u64> {
+        let workers = &self.workers;
         if let Some(id) = id {
             let worker = workers.get(&id).ok_or_else(|| format!("no isolate {id}"))?;
             return Ok(live_pid(worker).and_then(crate::host::process_pss).unwrap_or(0));
@@ -47,9 +47,9 @@ impl Vm {
     }
 
     /// The latest sample in kilobytes. Only the first call measures here.
-    pub(crate) fn isolate_pool_memory(&mut self) -> u64 {
-        let pids: Vec<_> = self.isolates.workers.values().filter_map(live_pid).collect();
-        if let Some(memory) = &self.isolates.pool_memory {
+    pub(crate) fn pool_memory(&mut self) -> u64 {
+        let pids: Vec<_> = self.workers.values().filter_map(live_pid).collect();
+        if let Some(memory) = &self.pool_memory {
             *memory.pids.lock().unwrap_or_else(PoisonError::into_inner) = pids;
             return memory.kilobytes.load(Ordering::Relaxed);
         }
@@ -59,7 +59,7 @@ impl Vm {
         // Without the thread the figure stays as first measured.
         // HOST(pure): starts a thread of this process, no outside resource (rule 5)
         let _ = std::thread::Builder::new().name("romacs-pool-memory".into()).stack_size(64 * 1024).spawn(move || PoolMemory::sample(&sampler));
-        self.isolates.pool_memory = Some(memory);
+        self.pool_memory = Some(memory);
         total
     }
 }

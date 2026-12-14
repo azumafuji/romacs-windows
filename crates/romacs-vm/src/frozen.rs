@@ -53,11 +53,11 @@ pub(crate) use regions::{Backing, Regions};
 pub(crate) const IMAGE: usize = 1 << 60;
 
 /// Region id bits of a frozen payload: above the 48-bit index, below `IMAGE`.
-pub(crate) const REGION_SHIFT: u32 = 48;
+const REGION_SHIFT: u32 = 48;
 const REGION_BITS: u32 = 12;
-pub(crate) const INDEX_MASK: usize = (1 << REGION_SHIFT) - 1;
+const INDEX_MASK: usize = (1 << REGION_SHIFT) - 1;
 /// Ids `0..MAX_REGIONS`; 0 is the executable image.
-pub(crate) const MAX_REGIONS: usize = 1 << REGION_BITS;
+const MAX_REGIONS: usize = 1 << REGION_BITS;
 /// Encoded bytes at or above this travel in a sealed memfd.
 pub(crate) const INLINE_LIMIT: usize = 4096;
 const MAGIC: &[u8; 8] = b"VM2FRZ01";
@@ -99,22 +99,22 @@ use codec::{Reader, Writer};
 /// (`code.rs`) also closures, capture cells and subrs by their index, and
 /// the unbound marker a forwarded late cell holds.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Edge { Immediate(Value), Cons(usize), Object(usize), Symbol(usize), Closure(usize), Cell(usize), Subr(usize), Unbound }
+enum Edge { Immediate(Value), Cons(usize), Object(usize), Symbol(usize), Closure(usize), Cell(usize), Subr(usize), Unbound }
 
 /// How many of each kind of node an encoding holds: the bounds its edges
 /// are parsed against. A data graph's code counts are 0.
 #[derive(Clone, Copy, Default)]
-pub(crate) struct Counts {
-    pub(crate) conses: usize,
-    pub(crate) objects: usize,
-    pub(crate) symbols: usize,
-    pub(crate) closures: usize,
-    pub(crate) cells: usize,
-    pub(crate) subrs: usize,
+struct Counts {
+    conses: usize,
+    objects: usize,
+    symbols: usize,
+    closures: usize,
+    cells: usize,
+    subrs: usize,
 }
 
 impl Edge {
-    pub(crate) fn word(self) -> u64 {
+    fn word(self) -> u64 {
         match self {
             Edge::Immediate(v) => v.0,
             Edge::Cons(i) => ((i as u64) << 3) | 3,
@@ -128,7 +128,7 @@ impl Edge {
     }
     /// The edge WORD encodes, within COUNTS. The unbound marker is no edge
     /// here (`parse_content`).
-    pub(crate) fn parse(word: u64, counts: &Counts) -> Result<Self> {
+    fn parse(word: u64, counts: &Counts) -> Result<Self> {
         let v = Value(word);
         let index = (word >> 3) as usize;
         let one_based = |n: usize| index >= 1 && index <= n;
@@ -146,7 +146,7 @@ impl Edge {
         }
     }
     /// A capture cell's content: an edge, or the unbound marker.
-    pub(crate) fn parse_content(word: u64, counts: &Counts) -> Result<Self> {
+    fn parse_content(word: u64, counts: &Counts) -> Result<Self> {
         if word == Value::UNBOUND.0 { Ok(Edge::Unbound) } else { Self::parse(word, counts) }
     }
 }
@@ -154,7 +154,7 @@ impl Edge {
 /// Where a graph walk is: the edge from a parent to the value at hand, for
 /// the path a refusal names.
 #[derive(Clone, Copy)]
-pub(crate) enum Label {
+enum Label {
     Root, Car, Cdr, Aref(usize), Key(usize), Val(usize), Property(usize), Purpose, Default, Parent, Extra(usize), Range(usize),
     // A code graph's (`code.rs`).
     Capture(usize), Metadata(usize), Document, Interactive, Constant(usize), Cell, Body,
@@ -173,7 +173,7 @@ enum Step {
 }
 
 /// What `freeze` and `thaw` refuse: the object and the path of edges to it.
-pub(crate) struct Refusal { pub(crate) object: Value, pub(crate) path: Vec<Label> }
+pub(crate) struct Refusal { object: Value, path: Vec<Label> }
 
 /// The memoised graph walk: every reachable cons and object gets one index
 /// in the encoding, in discovery order, before any edge is encoded.
@@ -356,8 +356,7 @@ impl<'a> Walk<'a> {
 
     /// The bytes of the discovered graph with ROOT.
     fn encode(&self, root: Value) -> std::result::Result<Vec<u8>, Refusal> {
-        let mut w = Writer(Vec::new());
-        w.0.extend_from_slice(MAGIC);
+        let mut w = Writer(MAGIC.to_vec());
         w.u64(self.cons_nodes.len() as u64);
         w.u64(self.object_nodes.len() as u64);
         w.u64(self.symbols.len() as u64);
@@ -366,35 +365,52 @@ impl<'a> Walk<'a> {
         w.u64(self.edge(root).word());
         w.u64(0);
         debug_assert_eq!(w.0.len(), HEADER);
+        self.write_graph(w, blob_at, std::iter::empty(), Vec::new()).map_err(|(node, _)| self.refusal(node))
+    }
+
+    /// Append the graph to its header. A code graph adds the seed's SPINE
+    /// after the conses and its code sections after the symbol names.
+    /// On failure a freeze needs the node, a seed the reason.
+    fn write_graph(&self, mut w: Writer, blob_at: usize, spine: impl Iterator<Item = (Edge, Edge)>, code: Vec<Vec<u8>>)
+        -> std::result::Result<Vec<u8>, (usize, String)>
+    {
         for &node in &self.cons_nodes {
-            let (car, cdr) = self.vm.cons_pair(self.nodes[node].value).map_err(|_| self.refusal(node))?;
+            let (car, cdr) = self.vm.cons_pair(self.nodes[node].value).map_err(|why| (node, why))?;
             w.u64(self.edge(car).word());
             w.u64(self.edge(cdr).word());
         }
-        // Object and symbol tables: (offset, length) into the blob, filled
-        // after the blob is written.
-        let tables = w.0.len();
-        w.0.resize(tables + 16 * (self.object_nodes.len() + self.symbols.len()), 0);
-        let blob = w.0.len();
-        let mut entries = Vec::with_capacity(self.object_nodes.len() + self.symbols.len());
+        for (car, cdr) in spine {
+            w.u64(car.word());
+            w.u64(cdr.word());
+        }
+        // Reserve the table and fill each range as its bytes are written.
+        let mut at = w.0.len();
+        let blob = at + 16 * (self.object_nodes.len() + self.symbols.len() + code.len());
+        w.0.resize(blob, 0);
+        let mut start = blob;
+        let mut finish = |w: &mut Writer, interned: bool| {
+            let offset = (start - blob) as u64;
+            let len = (w.0.len() - start) as u64 | (u64::from(interned) << 63);
+            w.0[at..at + 8].copy_from_slice(&offset.to_le_bytes());
+            w.0[at + 8..at + 16].copy_from_slice(&len.to_le_bytes());
+            at += 16;
+            start = w.0.len();
+        };
         for &node in &self.object_nodes {
-            let start = w.0.len();
-            let object = self.vm.object_if(self.nodes[node].value).ok_or_else(|| self.refusal(node))?;
-            self.encode_object(&mut w, object).map_err(|_| self.refusal(node))?;
-            entries.push((start - blob, w.0.len() - start, 0u64));
+            let object = self.vm.object_if(self.nodes[node].value).ok_or_else(|| (node, "a discovered object is gone".into()))?;
+            self.encode_object(&mut w, object).map_err(|why| (node, why))?;
+            finish(&mut w, false);
         }
         for (name, interned) in &self.symbols {
-            let start = w.0.len();
             w.0.extend_from_slice(name.as_bytes());
-            entries.push((start - blob, w.0.len() - start, u64::from(*interned)));
+            finish(&mut w, *interned);
+        }
+        for bytes in code {
+            w.0.extend_from_slice(&bytes);
+            finish(&mut w, false);
         }
         let blob_len = (w.0.len() - blob) as u64;
         w.0[blob_at..blob_at + 8].copy_from_slice(&blob_len.to_le_bytes());
-        for (i, (offset, len, flag)) in entries.into_iter().enumerate() {
-            let at = tables + 16 * i;
-            w.0[at..at + 8].copy_from_slice(&(offset as u64).to_le_bytes());
-            w.0[at + 8..at + 16].copy_from_slice(&((len as u64) | (flag << 63)).to_le_bytes());
-        }
         Ok(w.0)
     }
 
@@ -523,20 +539,23 @@ fn decode(bytes: &[u8]) -> Result<Decoded> {
     let root_word = r.u64()?;
     let _reserved = r.u64()?;
     let counts = Counts { conses, objects, symbols, ..Counts::default() };
-    let root = Edge::parse(root_word, &counts)?;
-    let (pairs, entries) = sections(&mut r, &counts, objects + symbols, blob_len)?;
-    let decoded_objects = entries[..objects].iter().map(|&(start, end, _)| decode_object(&bytes[start..end], &counts)).collect::<Result<Vec<_>>>()?;
-    let names = entries[objects..].iter().map(|&(start, end, interned)| symbol_entry(&bytes[start..end], interned)).collect::<Result<Vec<_>>>()?;
-    Ok(Decoded { conses: pairs, objects: decoded_objects, symbols: names, root })
+    let (data, _) = decode_data(r, &counts, root_word, 0, blob_len)?;
+    Ok(data)
 }
 
-/// What follows a header at R: COUNTS' cons pairs, then a table of ENTRIES
-/// (offset, length, flag) into the blob of `blob_len` bytes that ends the
-/// encoding. The pairs, and each entry as its absolute range and flag.
-fn sections(r: &mut Reader, counts: &Counts, entries: usize, blob_len: usize) -> Result<Sections> {
+/// The remaining table entries as absolute byte ranges and flags.
+type Sections = std::vec::IntoIter<(std::ops::Range<usize>, bool)>;
+
+/// Both formats start with the conses, objects and symbols. Check the
+/// entire table before reading any blob entry. A code graph continues
+/// with EXTRA entries, including ranges held for pending function bodies.
+fn decode_data(mut r: Reader, counts: &Counts, root_word: u64, extra: usize, blob_len: usize) -> Result<(Decoded, Sections)> {
+    let root = Edge::parse(root_word, counts)?;
+    let entries = counts.objects + counts.symbols + extra;
+    let bytes = r.encoding;
     let blob_start = r.position().checked_add(counts.conses.checked_mul(16).ok_or("frozen region count out of range")?)
         .and_then(|at| at.checked_add(entries.checked_mul(16)?)).ok_or("frozen region count out of range")?;
-    if blob_start.checked_add(blob_len) != Some(r.encoded_len) { return Err("invalid frozen region lengths".into()); }
+    if blob_start.checked_add(blob_len) != Some(bytes.len()) { return Err("invalid frozen region lengths".into()); }
     let mut pairs = Vec::with_capacity(counts.conses);
     for _ in 0..counts.conses { pairs.push((Edge::parse(r.u64()?, counts)?, Edge::parse(r.u64()?, counts)?)); }
     let mut table = Vec::with_capacity(entries);
@@ -545,13 +564,13 @@ fn sections(r: &mut Reader, counts: &Counts, entries: usize, blob_len: usize) ->
         let word = r.u64()?;
         let len = (word & !(1 << 63)) as usize;
         let end = offset.checked_add(len).filter(|&end| end <= blob_len).ok_or("frozen region table out of range")?;
-        table.push((blob_start + offset, blob_start + end, word >> 63 == 1));
+        table.push((blob_start + offset..blob_start + end, word >> 63 == 1));
     }
-    Ok((pairs, table))
+    let mut at = table.into_iter();
+    let objects = at.by_ref().take(counts.objects).map(|(range, _)| decode_object(&bytes[range], counts)).collect::<Result<_>>()?;
+    let symbols = at.by_ref().take(counts.symbols).map(|(range, flag)| symbol_entry(&bytes[range], flag)).collect::<Result<_>>()?;
+    Ok((Decoded { conses: pairs, objects, symbols, root }, at))
 }
-
-/// The cons pairs and the entry table of an encoding (`sections`).
-type Sections = (Vec<(Edge, Edge)>, Vec<(usize, usize, bool)>);
 
 fn symbol_entry(bytes: &[u8], interned: bool) -> Result<(String, bool)> {
     let name = std::str::from_utf8(bytes).map_err(|_| "frozen symbol name is not UTF-8")?;
@@ -644,7 +663,7 @@ impl Vm {
     /// `(extra N)`, `(range FROM)`; in a code graph `(capture N)`,
     /// `(metadata N)`, `document`, `interactive`, `(constant N)`, `cell` and
     /// `body`.
-    pub(crate) fn refusal_path(&mut self, path: &[Label]) -> Value {
+    fn refusal_path(&mut self, path: &[Label]) -> Value {
         let mut items = vec![];
         for label in path {
             let (name, n) = match *label {
@@ -697,10 +716,7 @@ impl Vm {
         let root = self.place_code(&Arc::new(bytes.to_vec()))?;
         Ok(crate::Local::new(self, root))
     }
-}
 
-#[cfg(feature = "test-hooks")]
-impl Vm {
     /// A copy of the bytes of the frozen backing V.
     pub(crate) fn backing_bytes(&self, v: Value) -> Result<Vec<u8>> {
         match self.object_if(v) {

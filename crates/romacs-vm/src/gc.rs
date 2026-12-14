@@ -1,7 +1,7 @@
 //! A strand's collector stops at wait points and compacts on request.
 //! `accounting` decides when to collect, `stress` forces collections for tests,
 //! `metrics` measures the heap and `aftermath` queues work for Lisp.
-use super::{Arc, Closure, Function, HashSet, Value, VariableRedirect, Vm, annotations, bytes, char_table, data, gc_mark, hash, source_cache, threaded, undo};
+use super::{Arc, Closure, Function, HashSet, Value, VariableRedirect, Vm, char_table, data, gc_mark, hash, source_cache, threaded, undo};
 
 mod accounting;
 mod aftermath;
@@ -14,7 +14,9 @@ pub(crate) use aftermath::Aftermath;
 pub(crate) use dead::Dead;
 pub use metrics::HeapStats;
 pub(crate) use metrics::Census;
-use metrics::{CollectionLog, Lap, Phase, PHASES};
+use metrics::{Lap, Phase};
+#[cfg(test)]
+use metrics::{CollectionLog, PHASES};
 #[cfg(test)]
 pub(crate) use metrics::COLLECTION_RECORDS;
 #[cfg(test)]
@@ -101,10 +103,6 @@ struct KeptSymbols {
 }
 
 impl KeptSymbols {
-    /// Every symbol kept: a minor's.
-    fn all() -> Self {
-        Self { all: true, reached: HashSet::default() }
-    }
     fn contains(&self, slot: usize) -> bool {
         self.all || self.reached.contains(&slot)
     }
@@ -444,19 +442,7 @@ impl Vm {
     }
     /// The slots of the symbols the collector reclaims once unreached.
     pub(crate) fn own_symbols(&self) -> Vec<usize> {
-        let mut own = Vec::new();
-        for (slot, s) in self.slots.iter().enumerate() {
-            if s.home.reclaimable() { own.push(slot); }
-        }
-        own
-    }
-    /// SLOTS as a dense membership table over every symbol slot.
-    fn slot_set(&self, slots: &[usize]) -> Vec<bool> {
-        let mut set = vec![false; self.slots.len()];
-        for &slot in slots {
-            set[slot] = true;
-        }
-        set
+        self.slots.iter().enumerate().filter(|(_, s)| s.home.reclaimable()).map(|(slot, _)| slot).collect()
     }
     /// Collect every Nth Lisp entry. Zero disables the interval without
     /// changing the verify or moving modes.
@@ -538,11 +524,6 @@ impl Vm {
             _ => None,
         })
     }
-    /// Measure the payload the heap holds now, for `job_live`: a zygote's
-    /// baseline, a child's after each collection. One pass over the objects.
-    pub(crate) fn measure_retained_payload(&mut self) {
-        self.gc.retained_payload = self.objects.iter().map(crate::data::payload_bytes).sum();
-    }
     /// Fraction of the heap or code budget used, whichever is greater.
     /// Only a collection at a request boundary can retire request code.
     pub(crate) fn collection_share(&self) -> f64 {
@@ -573,31 +554,6 @@ impl Vm {
     pub(crate) fn stress_due(&mut self) -> bool {
         self.gc.stress.due()
     }
-    /// The live objects by kind, counted by a walk of the objects table:
-    /// the image's permanent entries as they are, each other one a
-    /// collection left. Right after a full, what its mark reached.
-    pub(crate) fn live_census(&self) -> Census {
-        let mut census = Census::default();
-        for object in &self.objects { census.add(&gc_mark::census_of(object)); }
-        census
-    }
-    /// Snapshot before constructing the result, just as GNU snapshots gcstat.
-    pub(crate) fn garbage_collect_statistics(&mut self) -> Value {
-        let rows = self.live_census().rows(&self.conses, &self.slots);
-        let mut result = Value::NIL;
-        let count = |n: usize| Value::integer(n).expect("heap count fits fixnum");
-        for (name, size, used, free) in rows.into_iter().rev() {
-            let tail = match free {
-                Some(free) => self.list_value(&[count(size), count(used), count(free)]),
-                None => self.list_value(&[count(size), count(used)]),
-            };
-            let symbol = self.intern(name);
-            let row = self.alloc_cons(symbol, tail);
-            result = self.alloc_cons(row, result);
-        }
-        result
-    }
-
     /// Whether a Value is retained by the current mark: immediates, symbols,
     /// primitives and executable-image objects always survive; a frozen
     /// value survives iff its region is marked (REGIONS).
@@ -733,18 +689,6 @@ impl Vm {
         });
         Some(!pending.is_empty())
     }
-    /// Heap statistics include unreachable allocations until collection.
-    /// Only the object count includes the weight of frozen regions.
-    pub fn heap_stats(&self) -> HeapStats {
-        let mut stats = self.gc.stats;
-        stats.live_objects = self.heap_objects();
-        stats.allocations += (stats.live_objects - self.gc.retained) as u64;
-        let (live, capacity) = metrics::payload_bytes(&self.closures, &self.objects);
-        stats.live_bytes = metrics::table_bytes(self.live_counts()) + live;
-        stats.capacity_bytes = self.conses.capacity_bytes() + self.cells.capacity_bytes()
-            + self.closures.capacity_bytes() + self.objects.capacity_bytes() + capacity;
-        stats
-    }
     /// Where a compaction moves each table's entries, and the fillers
     /// in front of each (`Table::compaction_map`), in the order conses,
     /// closures, cells, objects.
@@ -825,34 +769,6 @@ impl Vm {
         self.conses.shrink(16384, budget);
         self.cells.shrink(1024, budget);
         self.closures.shrink(1024, budget);
-    }
-    /// Live entries in the same order as `GcTimes::marked`.
-    fn live_counts(&self) -> [usize; 4] {
-        [self.conses.live(), self.closures.live(), self.cells.live(), self.objects.live()]
-    }
-    /// The records since the last call, emptied: (DROPPED RECORD...), each
-    /// RECORD (KIND MS MET COMMAND T OBJECTS BYTES LATE), KIND `minor`, `idle`,
-    /// `explicit` or `automatic`, MS a float, the pause in milliseconds to the microsecond,
-    /// MET `command`, `key`, `redisplay` or nil, COMMAND a string or nil,
-    /// T when it ended as `float-time` reads, or nil if nothing timed it,
-    /// OBJECTS and BYTES what it left live (BYTES an estimate that does not walk),
-    /// LATE a float, how far past its trigger it began (`CollectionRecord::late`).
-    pub(crate) fn take_collections(&mut self) -> Value {
-        let CollectionLog { records, dropped, .. } = std::mem::take(&mut self.gc.collection_log);
-        let mut result = Value::NIL;
-        for record in records.into_iter().rev() {
-            let kind = record.kind();
-            let met = record.met().map_or(Value::NIL, |name| self.intern(name));
-            let command = record.command.map_or(Value::NIL, |name| self.make_lisp_string(name.into_bytes(), true));
-            let kind = self.intern(kind);
-            let ms = self.allocate_object(data::Object::Float(f64::from(record.us) / 1000.0));
-            let at = record.at.map_or(Value::NIL, |at| self.allocate_object(data::Object::Float(at)));
-            let size = |n: usize| Value::integer(i64::try_from(n).expect("a heap's size fits i64")).expect("a heap's size fits fixnum");
-            let late = self.allocate_object(data::Object::Float(record.late));
-            let row = self.list_value(&[kind, ms, met, command, at, size(record.objects), size(record.bytes), late]);
-            result = self.alloc_cons(row, result);
-        }
-        self.alloc_cons(Value::integer(dropped.cast_signed()).expect("a count fits fixnum"), result)
     }
     /// Read every page of the tables a sweep writes, looking for a key press
     /// every `FAULT_POLL` pages: what the system swapped out while Romacs
@@ -946,7 +862,8 @@ impl Vm {
         self.clear_collection_caches();
         // Membership by slot, tested for every symbol and slot visited below.
         let own_symbols = self.own_symbols();
-        let in_obarray = self.slot_set(&own_symbols);
+        let mut in_obarray = vec![false; self.slots.len()];
+        for &slot in &own_symbols { in_obarray[slot] = true; }
         lap.lap(&mut self.gc.times, Phase::Setup);
         let n = gc_mark::threads(self.gc.stress.threads);
         let Some(mut marked) = self.mark_heap(roots, &in_obarray, MarkFor::Collection { until_key }, n, &mut lap) else { return false };
@@ -1035,7 +952,8 @@ impl Vm {
         }
         // Unmarked regions go now: no surviving value names one, and no weak
         // entry into one is left (swept above), so their ids can be reused.
-        self.sweep_regions(&state.region_marks);
+        self.regions.sweep(&state.region_marks);
+        self.allocation.collect_full = false;
         for &i in &state.live_obarrays {
             if let data::Object::Obarray(t) = &mut self.objects.collector_entries_mut()[i] {
                 t.reclaim_removed(&state.obarray_symbols_live.reached);
@@ -1409,7 +1327,7 @@ impl Vm {
         self.aftermath.doom(&doomed);
         self.drop_weak(&weak_tables, untraced_lists, &symbols, &regions);
         // No weak entry into a young region is left (above).
-        self.sweep_young_regions(&regions);
+        self.regions.sweep_young(&regions);
         lap.lap(&mut self.gc.times, Phase::Weak);
         self.gc.times.entries = [self.conses.len(), self.closures.len(), self.cells.len(), self.objects.len()];
         self.sweep_in_place(&marking, own, &runs);
@@ -1449,7 +1367,7 @@ impl Vm {
         self.gc.payload_bytes = 0;
         self.payload_settled = 0;
         self.allocation.collected();
-        if self.gc.job_budget.is_some() { self.measure_retained_payload(); }
+        if self.gc.job_budget.is_some() { self.gc.measure_retained_payload(&self.objects); }
         // The one place a job child's growth is measured, whatever asked for
         // the collection: past its budget it ends now, natively, and its
         // spawner replies for the job (VM2-ISOLATE-MEMORY).
@@ -1491,7 +1409,7 @@ impl Vm {
     /// sweeps. The colours stay in the tables (`Table::marked`); the rest is
     /// returned.
     pub(crate) fn mark_only(&mut self, roots: &[Value], keep_weak: bool) -> MarkedSet {
-        let in_obarray = self.slot_set(&self.own_symbols());
+        let in_obarray: Vec<_> = self.slots.iter().map(|s| s.home.reclaimable()).collect();
         let marked = self.mark_heap(roots, &in_obarray, MarkFor::Only { keep_weak }, 1, &mut Lap(None)).expect("no key ends it");
         let Marked { code_marks, state, .. } = marked;
         MarkedSet { code_marks, obarray_symbols_live: state.obarray_symbols_live.reached, region_marks: state.region_marks,
@@ -1666,27 +1584,19 @@ impl Vm {
     fn initial_mark_state(&mut self, purpose: MarkFor, pending: &mut Vec<Value>) -> MarkState {
         let untraced_lists = self.lambda_lists.keys().copied().collect();
         let undo_strong = matches!(purpose, MarkFor::Only { keep_weak: true } | MarkFor::Minor);
+        let minor = matches!(purpose, MarkFor::Minor);
         let mut state = MarkState {
-            region_marks: vec![false; self.regions.len()],
+            region_marks: self.regions.initial_marks(minor),
+            obarray_symbols_live: KeptSymbols { all: minor, ..KeptSymbols::default() },
             untraced_lists,
             nodes_since: self.allocation.since,
-            whole: true,
+            whole: !minor,
             undo_strong,
             ..MarkState::default()
         };
-        state.region_marks[0] = true;
-        if matches!(purpose, MarkFor::Minor) { self.minor_keeps(&mut state); }
         let since = if state.whole { 0 } else { state.nodes_since };
         self.map_cursors.collector_visit_values(&mut state.native_nodes, since, &mut |v| pending.push(*v));
         state
-    }
-    fn minor_keeps(&self, state: &mut MarkState) {
-        state.whole = false;
-        // The regions attached since the last collection are the young ones,
-        // marked as reached (`Vm::sweep_young_regions`); the rest are old.
-        state.region_marks.fill(true);
-        for &id in self.regions.young() { state.region_marks[id] = false; }
-        state.obarray_symbols_live = KeptSymbols::all();
     }
     fn retained_lowered_code(&self) -> usize {
         let engines = self.mutator_rest.suspended.iter()
@@ -1742,7 +1652,6 @@ impl Vm {
     /// symbols of an obarray of their own, and frozen values. Only the entry
     /// is written, through HANDED, beside the workers' reads of others.
     fn mark_serial(&self, handed: gc_mark::Handed<'_>, in_obarray: &[bool], pending: &mut Vec<Value>, state: &mut MarkState) {
-        let keep = |v: &Value| traced(*v, in_obarray);
         let v = handed.value();
         if v.tag() == 7 {
             let slot = v.payload() - 1;
@@ -1760,90 +1669,70 @@ impl Vm {
         if Self::image_value(v) {
             let id = crate::frozen::region_of(v.payload());
             if id != 0 && !std::mem::replace(&mut state.region_marks[id], true) {
-                pending.extend_from_slice(self.region_symbols(id));
+                pending.extend_from_slice(self.regions.symbols(id));
             }
             return;
         }
         let i = v.payload() - 1;
-        let object = handed.object();
+        state.trace_object(i, handed.object(), &self.store_pool, &self.world_image, |value| {
+            if traced(value, in_obarray) { pending.push(value); }
+        });
+    }
+}
+
+impl MarkState {
+    /// A weak undo list waits for the mark's undo round.
+    fn weak_undo(&mut self, i: usize, owns: bool) -> Option<u16> {
+        if self.undo_strong || !owns { return None; }
+        self.undo_owners.push(i);
+        Some(crate::forwarded::UNDO_LIST_PLACE)
+    }
+
+    /// The coordinator owns these entries. Only values that pass the
+    /// caller's tracing predicate go back to the workers.
+    fn trace_object(&mut self, i: usize, object: &mut data::Object, pool: &crate::store_val::StorePool,
+                    image: &crate::gc_image::WorldImage, mut push: impl FnMut(Value)) {
         #[cfg(test)]
-        { state.holders_read[usize::from(shares_nodes(object))] += usize::from(shares_storage(object)); }
-        let native_nodes = &mut state.native_nodes;
-        // A minor reads the nodes written since the last collection; any
-        // other mark, of the image's holders, those written since the restore.
-        let nodes_since = || if !state.whole { state.nodes_since } else if self.world_image.holds(i) { self.world_image.since } else { 0 };
+        { self.holders_read[usize::from(shares_nodes(object))] += usize::from(shares_storage(object)); }
+        let mut visit = |v: &mut Value| push(*v);
+        let nodes_since = || if self.whole { image.nodes_since(i) } else { self.nodes_since };
         match object {
-            data::Object::Window(w) => w.visit_values(&mut |v| if keep(v) { pending.push(*v) }),
+            data::Object::Window(w) => w.visit_values(&mut visit),
             data::Object::Obarray(t) => {
-                state.live_obarrays.push(i);
-                t.visit_values(&mut |v| if keep(v) { pending.push(*v) });
+                self.live_obarrays.push(i);
+                t.visit_values(&mut visit);
             }
-            data::Object::Frame(f) => f.visit_values(&mut |v| if keep(v) { pending.push(*v) }),
-            data::Object::Terminal(t) => t.visit_values(&mut |v| if keep(v) { pending.push(*v) }),
-            data::Object::WindowConfiguration(c) => c.visit_values(&mut |v| if keep(v) { pending.push(*v) }),
-            data::Object::Treesit(t) => t.visit_values(&mut |v| if keep(v) { pending.push(*v) }),
-            data::Object::Process(p) => p.visit_values(&mut |v| if keep(v) { pending.push(*v) }),
-            data::Object::CharTable(t) => t.collector_visit_values(native_nodes, nodes_since(), &mut |v| if keep(v) { pending.push(*v) }),
-            data::Object::SubCharTable(node) => char_table::collector_visit_node(node, native_nodes, nodes_since(), &mut |v| if keep(v) { pending.push(*v) }),
-            data::Object::Buffer(t) => self.mark_serial_buffer(i, t, in_obarray, pending, state),
-            data::Object::ByteBuffer(t) => self.mark_serial_byte_buffer(i, t, in_obarray, pending, state),
-            data::Object::Marker(m) => m.visit_values(&mut |v| if keep(v) { pending.push(*v) }),
-            data::Object::Overlay(o) => o.visit_values(&mut |v| if keep(v) { pending.push(*v) }),
-            data::Object::String(s) | data::Object::RawString(s) => if state.whole { self.store_pool.trace_runs_props(s.properties.runs(), s.properties.has_uninterned_key(), |v| if keep(&v) { pending.push(v) }); }
+            data::Object::Frame(f) => f.visit_values(&mut visit),
+            data::Object::Terminal(t) => t.visit_values(&mut visit),
+            data::Object::WindowConfiguration(c) => c.visit_values(&mut visit),
+            data::Object::Treesit(t) => t.visit_values(&mut visit),
+            data::Object::Process(p) => p.visit_values(&mut visit),
+            data::Object::CharTable(t) => t.collector_visit_values(&mut self.native_nodes, nodes_since(), &mut visit),
+            data::Object::SubCharTable(node) => char_table::collector_visit_node(node, &mut self.native_nodes, nodes_since(), &mut visit),
+            data::Object::Buffer(t) => {
+                let weak = self.weak_undo(i, t.owns_undo_list());
+                t.visit_values_but(weak, &mut visit);
+                if self.whole && t.base == Value::NIL {
+                    pool.trace_runs_props(t.store().props(), t.has_uninterned_key, push);
+                }
+            }
+            data::Object::ByteBuffer(t) => {
+                let weak = self.weak_undo(i, t.owns_undo_list());
+                t.visit_values_but(weak, &mut visit);
+                if self.whole { pool.trace_byte_buffer_props(t, push); }
+            }
+            data::Object::Marker(m) => m.visit_values(&mut visit),
+            data::Object::Overlay(o) => o.visit_values(&mut visit),
+            data::Object::String(s) | data::Object::RawString(s) => {
+                if self.whole { pool.trace_runs_props(s.properties.runs(), s.properties.has_uninterned_key(), push); }
+            }
             // A strong table the workers trace (`gc_mark::Seen::Table`).
             data::Object::HashTable(t) => {
                 debug_assert!(t.weakness != hash::Weakness::None, "a strong table handed over");
-                state.weak_tables.push(i);
+                self.weak_tables.push(i);
             }
             _ => unreachable!("a kind the workers trace"),
         }
-    }
-    fn mark_serial_buffer(&self, i: usize, t: &mut annotations::AnnotatedBuffer, in_obarray: &[bool], pending: &mut Vec<Value>, state: &mut MarkState) {
-        let keep = |v: &Value| traced(*v, in_obarray);
-        let weak = (!state.undo_strong && t.owns_undo_list()).then_some(crate::forwarded::UNDO_LIST_PLACE);
-        if weak.is_some() { state.undo_owners.push(i); }
-        t.visit_values_but(weak, &mut |v| if keep(v) { pending.push(*v) });
-        if state.whole && t.base == Value::NIL {
-            self.store_pool.trace_runs_props(t.store().props(), t.has_uninterned_key, |v| if keep(&v) { pending.push(v) });
-        }
-    }
-    fn mark_serial_byte_buffer(&self, i: usize, t: &mut bytes::ByteBuffer, in_obarray: &[bool], pending: &mut Vec<Value>, state: &mut MarkState) {
-        let keep = |v: &Value| traced(*v, in_obarray);
-        let weak = (!state.undo_strong && t.owns_undo_list()).then_some(crate::forwarded::UNDO_LIST_PLACE);
-        if weak.is_some() { state.undo_owners.push(i); }
-        t.visit_values_but(weak, &mut |v| if keep(v) { pending.push(*v) });
-        if state.whole {
-            self.store_pool.trace_byte_buffer_props(t, |v| if keep(&v) { pending.push(v) });
-        }
-    }
-    /// The last completed collection: ((PHASE . SECONDS)...), then
-    /// (marked CONSES CLOSURES CELLS OBJECTS) and (entries ...) likewise; then
-    /// (image ...), the restored image's entries, and (remembered ...), those
-    /// of them the last full read. Finally (store-pool ALLOCATED LIVE).
-    pub(crate) fn gc_phases(&mut self) -> Value {
-        let times = self.gc.times;
-        let counts = |vm: &mut Vm, name: &str, row: [usize; 4]| {
-            let list = vm.list_value(&row.map(|n| Value::integer(n).expect("a count fits fixnum")));
-            let symbol = vm.intern(name);
-            vm.alloc_cons(symbol, list)
-        };
-        let entries = counts(self, "entries", times.entries);
-        let marked = counts(self, "marked", times.marked);
-        let image = counts(self, "image", self.world_image.entries);
-        let remembered = counts(self, "remembered", times.remembered);
-        let pool_live = Value::integer(self.store_pool.live_slots()).unwrap_or(Value::NIL);
-        let pool_alloc = Value::integer(self.store_pool.allocated_slots()).unwrap_or(Value::NIL);
-        let pool_tail = self.list_value(&[pool_alloc, pool_live]);
-        let pool_sym = self.intern("store-pool");
-        let store_pool = self.alloc_cons(pool_sym, pool_tail);
-        let mut result = self.list_value(&[marked, entries, image, remembered, store_pool]);
-        for (name, ns) in PHASES.iter().zip(times.ns).rev() {
-            let symbol = self.intern(name);
-            let seconds = self.allocate_object(data::Object::Float(accounting::metric(ns) / 1e9));
-            let row = self.alloc_cons(symbol, seconds);
-            result = self.alloc_cons(row, result);
-        }
-        result
     }
 }
 

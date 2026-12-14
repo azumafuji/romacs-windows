@@ -26,17 +26,17 @@ impl Writer {
 
 pub(super) struct Reader<'a> {
     remaining: &'a [u8],
-    pub(super) encoded_len: usize,
+    pub(super) encoding: &'a [u8],
 }
 
 impl<'a> Reader<'a> {
     /// Skip the part of the header the caller already checked.
     pub(super) fn new(bytes: &'a [u8], skip: usize) -> Result<Self> {
         let remaining = bytes.get(skip..).ok_or("truncated frozen region")?;
-        Ok(Self { remaining, encoded_len: bytes.len() })
+        Ok(Self { remaining, encoding: bytes })
     }
 
-    pub(super) fn position(&self) -> usize { self.encoded_len - self.remaining.len() }
+    pub(super) fn position(&self) -> usize { self.encoding.len() - self.remaining.len() }
     pub(super) fn done(&self) -> bool { self.remaining.is_empty() }
 
     #[inline]
@@ -63,7 +63,7 @@ impl<'a> Reader<'a> {
     #[inline]
     pub(super) fn count(&mut self) -> Result<usize> {
         let n = self.index()?;
-        if n > self.encoded_len { return Err("frozen region count out of range".into()); }
+        if n > self.encoding.len() { return Err("frozen region count out of range".into()); }
         Ok(n)
     }
 

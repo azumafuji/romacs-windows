@@ -1,5 +1,6 @@
 //! The content of startup inputs, including the structure they share.
 use crate::data::Object;
+use crate::store_val::StorePool;
 use crate::{Value, Vm};
 use sha2::{Digest as _, Sha256};
 
@@ -54,7 +55,7 @@ impl Vm {
                         hasher.update(v.0.to_le_bytes());
                     }
                 }
-                (_, Some(object)) => self.digest_object(object, &mut hasher, &mut stack)?,
+                (_, Some(object)) => digest_object(object, &self.store_pool, &mut hasher, &mut stack)?,
                 _ => {
                     hasher.update([b'_']);
                     hasher.update(v.0.to_le_bytes());
@@ -63,52 +64,52 @@ impl Vm {
         }
         Ok(crate::digest::hex(&hasher.finalize()))
     }
+}
 
-    fn digest_object(&self, object: &Object, hasher: &mut Sha256, stack: &mut Vec<Value>) -> Result<(), &'static str> {
-        match object {
-            Object::String(text) | Object::RawString(text) => {
-                hasher.update([b's', u8::from(text.is_multibyte())]);
-                framed(hasher, text.bytes());
-                stack.extend(property_runs(&text.properties, &self.store_pool, text.bytes().len(), hasher));
-            }
-            Object::Bytes(bytes) => {
-                hasher.update([b'y']);
-                framed(hasher, bytes);
-            }
-            Object::Float(f) => {
-                hasher.update([b'f']);
-                hasher.update(f.to_bits().to_le_bytes());
-            }
-            Object::Bignum(n) => {
-                hasher.update([b'n']);
-                framed(hasher, &n.to_signed_bytes_le());
-            }
-            object @ (Object::Vector(items) | Object::Record(items)) => {
-                hasher.update([if matches!(object, Object::Record(_)) { b'r' } else { b'v' }]);
-                hasher.update(items.len().to_le_bytes());
-                stack.extend(items.iter().rev());
-            }
-            Object::BoolVector(bits) => {
-                hasher.update([b'b']);
-                framed(hasher, bits.printed().as_bytes());
-            }
-            Object::CharTable(table) => {
-                hasher.update([b'c']);
-                stack.extend(char_table_content(table, hasher)?);
-            }
-            Object::SyntaxTable(entries) => {
-                hasher.update([b't']);
-                hasher.update(entries.len().to_le_bytes());
-                for (&at, &class) in entries {
-                    hasher.update(at.to_le_bytes());
-                    hasher.update([class as u8]);
-                }
-            }
-            Object::HashTable(table) => hash_table_content(table, hasher, stack),
-            other => return Err(object_kind(other)),
+fn digest_object(object: &Object, pool: &StorePool, hasher: &mut Sha256, stack: &mut Vec<Value>) -> Result<(), &'static str> {
+    match object {
+        Object::String(text) | Object::RawString(text) => {
+            hasher.update([b's', u8::from(text.is_multibyte())]);
+            framed(hasher, text.bytes());
+            property_runs(&text.properties, pool, text.bytes().len(), hasher, stack);
         }
-        Ok(())
+        Object::Bytes(bytes) => {
+            hasher.update([b'y']);
+            framed(hasher, bytes);
+        }
+        Object::Float(f) => {
+            hasher.update([b'f']);
+            hasher.update(f.to_bits().to_le_bytes());
+        }
+        Object::Bignum(n) => {
+            hasher.update([b'n']);
+            framed(hasher, &n.to_signed_bytes_le());
+        }
+        object @ (Object::Vector(items) | Object::Record(items)) => {
+            hasher.update([if matches!(object, Object::Record(_)) { b'r' } else { b'v' }]);
+            hasher.update(items.len().to_le_bytes());
+            stack.extend(items.iter().rev());
+        }
+        Object::BoolVector(bits) => {
+            hasher.update([b'b']);
+            framed(hasher, bits.printed().as_bytes());
+        }
+        Object::CharTable(table) => {
+            hasher.update([b'c']);
+            char_table_content(table, hasher, stack)?;
+        }
+        Object::SyntaxTable(entries) => {
+            hasher.update([b't']);
+            hasher.update(entries.len().to_le_bytes());
+            for (&at, &class) in entries {
+                hasher.update(at.to_le_bytes());
+                hasher.update([class as u8]);
+            }
+        }
+        Object::HashTable(table) => hash_table_content(table, hasher, stack),
+        other => return Err(object_kind(other)),
     }
+    Ok(())
 }
 
 fn hash_table_content(table: &crate::hash::HashTable, hasher: &mut Sha256, stack: &mut Vec<Value>) {
@@ -143,37 +144,38 @@ fn framed(hasher: &mut Sha256, bytes: &[u8]) {
 /// caller to digest.
 fn property_runs(
     properties: &crate::data::StringProperties,
-    pool: &crate::store_val::StorePool,
+    pool: &StorePool,
     len: usize,
     hasher: &mut Sha256,
-) -> Vec<Value> {
+    stack: &mut Vec<Value>,
+) {
     let runs: Vec<_> = if properties.is_empty() {
         Vec::new()
     } else {
         properties.runs().iter(0..len).collect()
     };
     hasher.update(runs.len().to_le_bytes());
-    let mut values = Vec::new();
+    let base = stack.len();
     for (range, set) in runs {
         hasher.update(range.start.to_le_bytes());
         hasher.update(range.end.to_le_bytes());
         hasher.update(set.props().len().to_le_bytes());
         for p in set.props() {
-            values.extend([crate::store_val::key_from_store(p.key).symbol(), pool.resolve(&p.value)]);
+            stack.extend([crate::store_val::key_from_store(p.key).symbol(), pool.resolve(&p.value)]);
         }
     }
-    values.reverse();
-    values
+    stack[base..].reverse();
 }
 
 /// TABLE's mapping, as `aref` reads it, ASCII slot included: the count of
 /// extras and each run of characters that share a value, into HASHER; the
 /// purpose, default, parent, extras and run values, for the caller to
 /// digest.
-fn char_table_content(table: &crate::char_table::CharTable, hasher: &mut Sha256) -> Result<Vec<Value>, &'static str> {
-    let mut values = vec![table.purpose(), table.default(), table.parent()];
+fn char_table_content(table: &crate::char_table::CharTable, hasher: &mut Sha256, stack: &mut Vec<Value>) -> Result<(), &'static str> {
+    let base = stack.len();
+    stack.extend([table.purpose(), table.default(), table.parent()]);
     hasher.update(table.extras().len().to_le_bytes());
-    values.extend(table.extras());
+    stack.extend(table.extras());
     let span = |at| table.span(at).map_err(|_| "char-table");
     let (mut from, (mut value, _, mut to)) = (0_usize, span(0)?);
     while to + 1 < crate::char_table::CharTable::LEN {
@@ -181,16 +183,16 @@ fn char_table_content(table: &crate::char_table::CharTable, hasher: &mut Sha256)
         if next != value {
             hasher.update(from.to_le_bytes());
             hasher.update(to.to_le_bytes());
-            values.push(value);
+            stack.push(value);
             (from, value) = (start, next);
         }
         to = end;
     }
     hasher.update(from.to_le_bytes());
     hasher.update(to.to_le_bytes());
-    values.push(value);
-    values.reverse();
-    Ok(values)
+    stack.push(value);
+    stack[base..].reverse();
+    Ok(())
 }
 
 /// The kind of an object whose content `content_digest` cannot read.

@@ -286,7 +286,7 @@ impl Barrier {
 
 /// NEW, which names an entry, was stored in an old one. A reference into the
 /// private heap may name a young entry, and a frozen value a young region,
-/// which a minor frees unreached (`Vm::sweep_young_regions`).
+/// which a minor frees unreached (`Regions::sweep_young`).
 #[cold]
 #[inline(never)]
 fn on_store(barrier: &mut Barrier, new: Value) {

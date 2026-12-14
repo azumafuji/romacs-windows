@@ -84,15 +84,11 @@ pub(crate) struct Tracking {
     /// The inputs in first-read order, each once.
     inputs: Vec<Input>,
     seen: rustc_hash::FxHashSet<Input>,
-    /// Each input's content digest as startup ended, or the kind of object
-    /// that made it undigestable.
-    digests: Vec<Digest>,
-    /// The variables startup wrote, each once, and their content digests
-    /// as it ended; and the last superseded run's.
-    outputs: Vec<usize>,
-    output_digests: Vec<(usize, Digest)>,
-    /// Each as the superseded run left it and as the next run began.
-    pub(super) previous_outputs: Vec<(usize, Digest, Digest)>,
+    /// Each input with its digest, or the kind that prevented a digest.
+    checks: Vec<(Input, Digest)>,
+    /// Defaults to read at startup boundaries, in first-write order. A
+    /// forwarded read can materialize lazy defaults or intern symbols.
+    written: Vec<usize>,
 }
 
 /// A tracked variable: its root, the redirect the tracking keeps, and the
@@ -102,6 +98,90 @@ struct Cell {
     root: Root,
     redirect: Option<VariableRedirect>,
     older: Vec<usize>,
+}
+
+impl Input {
+    fn json(self, names: &[String]) -> serde_json::Value {
+        let name = |slot: usize| &names[slot];
+        match self {
+            Input::Variable(slot) => json!({"input": "variable", "symbol": name(slot)}),
+            Input::Property(slot, key) => json!({"input": "property", "symbol": name(slot), "property": name(key)}),
+            Input::Plist(slot) => json!({"input": "plist", "symbol": name(slot)}),
+            Input::Function(slot) => json!({"input": "function", "symbol": name(slot)}),
+        }
+    }
+
+    fn record(self, names: &[String], digest: &Digest) {
+        let mut item = self.json(names);
+        match digest {
+            Ok(digest) => {
+                item["digest"] = json!(digest);
+                host::record("input", item);
+            }
+            Err(kind) => {
+                item["object"] = json!(kind);
+                host::note_uncaptured("undigestable", item);
+            }
+        }
+    }
+}
+
+impl Tracking {
+    fn observe_variable(&mut self, slot: usize, name: &str, read: bool) {
+        if read {
+            self.observe(Input::Variable(slot));
+        } else if name != "last-coding-system-used" && !self.written.contains(&slot) {
+            // The coding primitives report their own operation on every call.
+            self.written.push(slot);
+        }
+    }
+
+    fn observe(&mut self, input: Input) -> bool {
+        if !self.seen.insert(input) { return false; }
+        self.inputs.push(input);
+        true
+    }
+
+    /// Follow a called symbol through its function aliases. Already seen
+    /// symbols also stop a cycle.
+    fn observe_function(&mut self, mut slot: usize, slots: &[crate::Slot]) {
+        for _ in 0..slots.len() {
+            if !self.observe(Input::Function(slot)) { return; }
+            let Some(next) = slots[slot].function.index_if(7).and_then(|i| i.checked_sub(1)) else { return };
+            slot = next;
+        }
+    }
+
+    /// A read during startup becomes an input. Afterwards a whole-plist
+    /// write overlaps any property read, and conversely.
+    fn access_property(&mut self, slot: usize, key: Option<usize>, access: Access) -> bool {
+        if self.observing {
+            if access == Access::Read {
+                self.observe(key.map_or(Input::Plist(slot), |key| Input::Property(slot, key)));
+            }
+            return false;
+        }
+        access == Access::Write && (self.seen.contains(&Input::Plist(slot)) || match key {
+            Some(key) => self.seen.contains(&Input::Property(slot, key)),
+            None => self.seen.iter().any(|&input| matches!(input, Input::Property(s, _) if s == slot)),
+        })
+    }
+
+    fn release(&mut self, redirects: &mut [Option<VariableRedirect>], remove: impl Fn(Root) -> bool) {
+        self.cells.retain(|&slot, cell| {
+            if !remove(cell.root) { return true; }
+            redirects[slot] = cell.redirect;
+            false
+        });
+    }
+
+    fn variable_root(&mut self, name: &str) -> Option<Root> {
+        if let Some(at) = self.pending.iter().position(|(pending, _)| *pending == name) {
+            Some(self.pending.swap_remove(at).1)
+        } else {
+            self.observing.then_some(Root::Observed)
+        }
+    }
 }
 
 impl Vm {
@@ -172,7 +252,7 @@ impl Vm {
             self.set_var(slot, Value::NIL);
         }
         self.environment_snapshot = None;
-        self.isolate_forget_claim();
+        self.isolates.forget_claim();
     }
 
     /// A top-level form of a loaded file ends: a re-seed form's variable is
@@ -241,66 +321,53 @@ impl Vm {
     /// inputs leave the tracking, which the later run tracks again as it ends.
     fn supersede_startup(&mut self) {
         let tracking = self.tracking_mut();
-        let earlier: Vec<usize> = tracking.cells.iter()
-            .filter(|(_, cell)| matches!(cell.root, Root::Delayed | Root::Input)).map(|(&slot, _)| slot).collect();
         tracking.inputs.clear();
         tracking.seen.clear();
-        tracking.digests.clear();
-        tracking.outputs.clear();
-        let previous = std::mem::take(&mut tracking.output_digests).into_iter().map(|(slot, first)| (slot, first, self.input_digest(Input::Variable(slot)))).collect();
-        self.tracking_mut().previous_outputs = previous;
-        for slot in earlier {
-            if let Some(cell) = self.tracking_mut().cells.remove(&slot) {
-                self.variable_redirects[slot] = cell.redirect;
-            }
+        tracking.checks.clear();
+        let written = std::mem::take(&mut tracking.written);
+        self.read_startup_defaults(&written);
+        let tracking = self.tracking.as_mut().expect("a build's tracking");
+        tracking.release(&mut self.variable_redirects, |root| matches!(root, Root::Delayed | Root::Input));
+    }
+
+    fn read_startup_defaults(&mut self, written: &[usize]) {
+        for &slot in written {
+            let _ = self.untracked(slot, |vm| vm.default_value(slot));
         }
     }
 
     fn end_startup(&mut self) {
         let calls = self.mutator.backtrace.observed();
         self.sync_call_flags();
-        let tracking = self.tracking_mut();
+        let tracking = self.tracking.as_mut().expect("a build's tracking");
         tracking.observing = false;
-        let observed: Vec<usize> = tracking.cells.iter().filter(|(_, cell)| cell.root == Root::Observed).map(|(&slot, _)| slot).collect();
-        for slot in observed {
-            let cell = self.tracking_mut().cells.remove(&slot).expect("an observed cell");
-            self.variable_redirects[slot] = cell.redirect;
-        }
+        tracking.release(&mut self.variable_redirects, |root| root == Root::Observed);
         for slot in calls {
-            self.observe_function(slot);
+            tracking.observe_function(slot, &self.slots);
         }
-        let delayed = std::mem::take(&mut self.tracking_mut().delayed);
+        let delayed = std::mem::take(&mut tracking.delayed);
         let names: Vec<&str> = delayed.iter().map(|&slot| self.symbol_names[slot].as_str()).collect();
         host::record("delayed", json!({"symbols": names}));
         for &slot in &delayed {
             self.track_variable(slot, Root::Delayed);
         }
         self.tracking_mut().delayed = delayed;
-        let inputs = self.tracking_mut().inputs.clone();
+        let inputs = std::mem::take(&mut self.tracking_mut().inputs);
         for &input in &inputs {
             if let Input::Variable(slot) = input {
                 self.track_variable(slot, Root::Input);
             }
         }
-        let digests: Vec<_> = inputs.iter().map(|&input| self.input_digest(input)).collect();
-        for (&input, digest) in inputs.iter().zip(&digests) {
-            let mut item = self.input_json(input);
-            match digest {
-                Ok(digest) => {
-                    item["digest"] = json!(digest);
-                    host::record("input", item);
-                }
-                // Its later changes could not be found.
-                Err(kind) => {
-                    item["object"] = json!(kind);
-                    host::note_uncaptured("undigestable", item);
-                }
-            }
+        // Reading a forwarded default can itself record a host query.
+        // Leave those queries before the first input in the build trace.
+        let checks: Vec<_> = inputs.into_iter().map(|input| (input, self.input_digest(input))).collect();
+        for (input, digest) in &checks {
+            input.record(&self.symbol_names, digest);
         }
-        self.tracking_mut().digests = digests;
-        let outputs = std::mem::take(&mut self.tracking_mut().outputs);
-        let output_digests = outputs.into_iter().map(|slot| (slot, self.input_digest(Input::Variable(slot)))).collect();
-        self.tracking_mut().output_digests = output_digests;
+        self.tracking_mut().checks = checks;
+        let written = std::mem::take(&mut self.tracking_mut().written);
+        self.read_startup_defaults(&written);
+        self.tracking_mut().written = written;
     }
 
     fn tracking_mut(&mut self) -> &mut Tracking {
@@ -329,12 +396,8 @@ impl Vm {
     /// While startup runs, a variable whose redirect is first resolved is
     /// observed too.
     pub(crate) fn observe_new_variable(&mut self, slot: usize) {
-        let pending = self.tracking.as_ref().and_then(|tracking| tracking.pending.iter().position(|(name, _)| *name == self.symbol_names[slot]));
-        if let Some(at) = pending {
-            let (_, root) = self.tracking_mut().pending.swap_remove(at);
+        if let Some(tracking) = &mut self.tracking && let Some(root) = tracking.variable_root(&self.symbol_names[slot]) {
             self.track_variable(slot, root);
-        } else if self.tracking.as_ref().is_some_and(|tracking| tracking.observing) {
-            self.track_variable(slot, Root::Observed);
         }
     }
 }
@@ -438,8 +501,8 @@ impl Vm {
         let read = matches!(access, Access::Read | Access::SavedRead);
         if host::in_startup() {
             if cell.root == Root::Observed {
-                // HOST(pure): the world recorder's own output, not a process's
-                if read { self.observe(Input::Variable(slot)) } else { self.output(slot) }
+                let tracking = self.tracking.as_mut().expect("a build's tracking");
+                tracking.observe_variable(slot, &self.symbol_names[slot], read);
             }
             return;
         }
@@ -453,22 +516,12 @@ impl Vm {
             bound == slot && !cell.older.contains(&at) && (!per_buffer || kind == crate::Let::Default || owner == buffer)
                 && self.binding_here(slot, owner));
         if !shadowed {
-            let within = self.innermost_function();
+            let mut frames = self.backtrace_functions().take(8).map(|f| self.symbol_name_of(f));
+            let within = frames.next().flatten();
+            let calls: Vec<_> = within.iter().cloned().chain(frames.flatten()).collect();
             host::note_uncaptured("per-process", json!({"root": cell.root as u8, "access": access_name(access),
-                                         "symbol": self.symbol_names[slot], "in": within, "calls": self.innermost_calls(8)}));
+                                         "symbol": self.symbol_names[slot], "in": within, "calls": calls}));
         }
-    }
-
-    /// The functions of the innermost COUNT Lisp calls, innermost first,
-    /// for a reader of what was not captured to find the code that made it.
-    pub(super) fn innermost_calls(&self, count: usize) -> Vec<String> {
-        self.backtrace_functions().take(count).filter_map(|function| self.symbol_name_of(function)).collect()
-    }
-
-    /// The function the innermost Lisp call is in, for the reader of what
-    /// was not captured: the site names the top-level form, this the code under it.
-    pub(super) fn innermost_function(&self) -> Option<String> {
-        self.backtrace_functions().next().and_then(|function| self.symbol_name_of(function))
     }
 
     /// ACCESS to the value a `let` saved in dynamic entry AT, by
@@ -511,46 +564,14 @@ impl Vm {
         }
     }
 
-    fn observe(&mut self, input: Input) {
-        let tracking = self.tracking_mut();
-        if tracking.seen.insert(input) {
-            tracking.inputs.push(input);
-        }
-    }
-
-    /// Startup wrote the variable at SLOT. A variable the primitives set to
-    /// report the operation they just did is none of its outputs: startup
-    /// computes nothing there for the session, whose every read reports
-    /// its own (GNU's coding.c sets `last-coding-system-used` at each
-    /// decode and encode).
-    fn output(&mut self, slot: usize) {
-        const REPORTS: &[&str] = &["last-coding-system-used"];
-        if REPORTS.contains(&self.symbol_names[slot].as_str()) {
-            return;
-        }
-        let tracking = self.tracking_mut();
-        if !tracking.outputs.contains(&slot) {
-            tracking.outputs.push(slot);
-        }
-    }
-
     /// While startup runs, `get` of SYMBOL's property KEY (None: its whole
     /// plist) is an input. After it, a write of one is not captured.
     pub(crate) fn tracked_property(&mut self, symbol: Value, key: Option<Value>, access: Access, _stored: Option<Value>) {
-        let Some(tracking) = self.tracking.as_ref() else { return };
-        let (Some(slot), key) = (symbol.index_if(7).and_then(|i| i.checked_sub(1)), key.and_then(|k| k.index_if(7)).map(|i| i - 1)) else { return };
-        if tracking.observing {
-            if access == Access::Read {
-                self.observe(key.map_or(Input::Plist(slot), |key| Input::Property(slot, key)));
-            }
-            return;
-        }
-        let written = tracking.seen.contains(&Input::Plist(slot)) || match key {
-            Some(key) => tracking.seen.contains(&Input::Property(slot, key)),
-            None => tracking.inputs.iter().any(|&input| matches!(input, Input::Property(s, _) if s == slot)),
-        };
-        if access == Access::Write && written {
-            let property = key.map(|key| self.symbol_names[key].clone());
+        let Some(tracking) = &mut self.tracking else { return };
+        let Some(slot) = symbol.index_if(7).and_then(|i| i.checked_sub(1)) else { return };
+        let key = key.and_then(|k| k.index_if(7)).map(|i| i - 1);
+        if tracking.access_property(slot, key, access) {
+            let property = key.map(|key| &self.symbol_names[key]);
             host::note_uncaptured("per-process", json!({"root": Root::Input as u8, "access": "write", "symbol": self.symbol_names[slot], "property": property}));
         }
     }
@@ -562,45 +583,22 @@ impl Vm {
         }
     }
 
-    /// A call through SLOT, and every symbol its function cell names in turn.
-    fn observe_function(&mut self, mut slot: usize) {
-        for _ in 0..self.slots.len() {
-            if self.tracking_mut().seen.contains(&Input::Function(slot)) {
-                return;
-            }
-            self.observe(Input::Function(slot));
-            match self.slots[slot].function.index_if(7).and_then(|i| i.checked_sub(1)) {
-                Some(next) => slot = next,
-                None => return,
-            }
-        }
-    }
-
     /// The content check that canonicalize will make: each input whose
     /// content changed since startup ended is noted as not captured, naming it. A mutation in
     /// place (`setcar`, `puthash`) has no write site; this finds it.
     pub fn world_check_inputs(&mut self) {
-        let Some(tracking) = self.tracking.as_ref() else { return };
-        let checks: Vec<(Input, String)> = tracking.inputs.iter().copied().zip(tracking.digests.iter().cloned())
-            .filter_map(|(input, digest)| Some((input, digest.ok()?))).collect();
-        for (input, digest) in checks {
-            if self.input_digest(input).as_ref() != Ok(&digest) {
-                let mut item = self.input_json(input);
+        let Some(tracking) = &mut self.tracking else { return };
+        let checks = std::mem::take(&mut tracking.checks);
+        for (input, digest) in &checks {
+            let Ok(digest) = digest else { continue };
+            if self.input_digest(*input).as_ref() != Ok(digest) {
+                let mut item = input.json(&self.symbol_names);
                 item["access"] = json!("changed");
                 item["root"] = json!(Root::Input as u8);
                 host::note_uncaptured("per-process", item);
             }
         }
-    }
-
-    fn input_json(&self, input: Input) -> serde_json::Value {
-        let name = |slot: usize| self.symbol_names[slot].clone();
-        match input {
-            Input::Variable(slot) => json!({"input": "variable", "symbol": name(slot)}),
-            Input::Property(slot, key) => json!({"input": "property", "symbol": name(slot), "property": name(key)}),
-            Input::Plist(slot) => json!({"input": "plist", "symbol": name(slot)}),
-            Input::Function(slot) => json!({"input": "function", "symbol": name(slot)}),
-        }
+        self.tracking_mut().checks = checks;
     }
 
     fn input_digest(&mut self, input: Input) -> Digest {
@@ -623,5 +621,42 @@ impl Vm {
     /// Whether a use of the random state now is not captured (root 5).
     pub(crate) fn random_tracked(&self) -> bool {
         self.tracking.as_ref().is_some_and(|tracking| tracking.random) && !host::in_startup()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn startup_observes_each_alias_once_even_in_cycles() {
+        for len in 1..16 {
+            let mut slots: Vec<_> = (0..len).map(|_| crate::Slot::new()).collect();
+            for (i, slot) in slots.iter_mut().enumerate() {
+                slot.function = Value::reference((i + 1) % len + 1, 7);
+            }
+            let mut tracking = Tracking::default();
+            for i in 0..len {
+                tracking.observe_function(i, &slots);
+            }
+            assert_eq!(tracking.inputs, (0..len).map(Input::Function).collect::<Vec<_>>());
+        }
+    }
+
+    #[test]
+    fn startup_property_reads_cover_only_overlapping_writes() {
+        let keys = [None, Some(1), Some(2)];
+        for read in keys {
+            let mut tracking = Tracking { observing: true, ..Tracking::default() };
+            assert!(!tracking.access_property(3, read, Access::Read));
+            assert!(!tracking.access_property(3, read, Access::Write));
+            tracking.observing = false;
+            for write in keys {
+                let overlaps = read.is_none() || write.is_none() || read == write;
+                assert_eq!(tracking.access_property(3, write, Access::Write), overlaps);
+                assert!(!tracking.access_property(4, write, Access::Write));
+                assert!(!tracking.access_property(3, write, Access::Read));
+            }
+        }
     }
 }
