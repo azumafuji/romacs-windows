@@ -4,6 +4,9 @@ use super::{Primitive, Result, Value, Vm, data};
 use num_bigint::{BigInt, Sign};
 use std::cmp::Ordering;
 
+pub(crate) mod decimal;
+pub(super) use decimal::print_float;
+
 #[path = "bignum_ops.rs"]
 pub(crate) mod bignum_ops;
 use bignum_ops::{Bignum, IntRef, IntResult, NumRef};
@@ -37,47 +40,6 @@ fn exact_unsigned_rejects_fractional_and_out_of_range_neighbors() {
     assert_eq!(exact_unsigned(end.next_down()), Some(u64::MAX - 2047));
     assert_eq!(exact_unsigned(end), None);
     assert_eq!(exact_unsigned(end.next_up()), None);
-}
-
-pub(super) fn print_float(n: f64) -> String {
-    if n.is_nan() {
-        return format!("{}0.0e+NaN", if n.is_sign_negative() { "-" } else { "" });
-    }
-    if n.is_infinite() {
-        return format!("{}1.0e+INF", if n.is_sign_negative() { "-" } else { "" });
-    }
-    // gnulib dtoastr starts at DBL_DIG significant digits (1 below DBL_MIN,
-    // where subnormals have fewer), increasing until the decimal
-    // round-trips. %g's fixed/scientific threshold follows that precision.
-    let first = if n.abs() < f64::MIN_POSITIVE { 1 } else { 15 };
-    for precision in first..=17 {
-        let scientific = format!("{:.*e}", precision - 1, n);
-        if scientific
-            .parse::<f64>()
-            .is_ok_and(|v| v.to_bits() == n.to_bits())
-        {
-            let (mantissa, exponent) = scientific.split_once('e').unwrap();
-            let exponent: i32 = exponent.parse().unwrap();
-            if exponent >= -4 && exponent < precision as i32 {
-                let digits = (precision as i32 - 1 - exponent).max(0) as usize;
-                let mut out = format!("{n:.digits$}");
-                if out.contains('.') {
-                    while out.ends_with('0') {
-                        out.pop();
-                    }
-                    if out.ends_with('.') {
-                        out.push('0');
-                    }
-                } else {
-                    out.push_str(".0");
-                }
-                return out;
-            }
-            let mantissa = mantissa.trim_end_matches('0').trim_end_matches('.');
-            return format!("{mantissa}e{exponent:+03}");
-        }
-    }
-    unreachable!("17 significant digits round-trip binary64")
 }
 
 enum Number {

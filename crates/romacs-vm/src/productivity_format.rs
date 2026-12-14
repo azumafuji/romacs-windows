@@ -1,4 +1,4 @@
-use crate::Result;
+use crate::{Result, numbers::decimal};
 use num_bigint::{BigInt, Sign};
 use std::{iter::{Copied, Peekable}, slice::Iter};
 
@@ -9,8 +9,7 @@ pub(super) struct FormatSpec {
     pub argument: Option<usize>,
     pub conversion: char,
     left: bool,
-    plus: bool,
-    space: bool,
+    positive_sign: &'static str,
     alternate: bool,
     zero: bool,
     width: usize,
@@ -39,8 +38,8 @@ impl FormatSpec {
         loop {
             match chars.peek() {
                 Some(45) => result.left = true,
-                Some(43) => result.plus = true,
-                Some(32) => result.space = true,
+                Some(43) => result.positive_sign = "+",
+                Some(32) => if result.positive_sign.is_empty() { result.positive_sign = " "; },
                 Some(35) => result.alternate = true,
                 Some(48) => result.zero = true,
                 _ => break,
@@ -57,7 +56,7 @@ impl FormatSpec {
     }
 
     fn sign(&self, negative: bool) -> &'static str {
-        if negative { "-" } else if self.plus { "+" } else if self.space { " " } else { "" }
+        if negative { "-" } else { self.positive_sign }
     }
 
     fn pad_number(&self, prefix: &str, body: &str, integer: bool) -> String {
@@ -87,7 +86,7 @@ impl FormatSpec {
         let (mut left, mut at) = (number.unsigned_abs(), digits.len());
         loop {
             at -= 1;
-            digits[at] = b"0123456789abcdef"[(left % radix) as usize];
+            digits[at] = b"0123456789abcdef"[usize::try_from(left % radix).expect("a radix digit fits in usize")];
             left /= radix;
             if left == 0 { break; }
         }
@@ -121,71 +120,17 @@ impl FormatSpec {
     }
 
     pub fn float(&self, number: f64) -> String {
-        let precision = self.precision.unwrap_or(6);
         let body = if number.is_nan() { "nan".into() }
             else if number.is_infinite() { "inf".into() }
-            else {
-                let magnitude = number.abs();
-                match self.conversion {
-                    'f' => decimal_point(format!("{magnitude:.precision$}"), self.alternate),
-                    'e' => self.scientific(&format!("{magnitude:.precision$e}")),
-                    'g' => {
-                        let precision = precision.max(1);
-                        let original = format!("{magnitude:e}").split_once('e').unwrap().1.parse::<i32>().unwrap();
-                        self.general(&format!("{magnitude:.*e}", precision - 1), precision, original)
-                    }
-                    _ => unreachable!(),
-                }
-            };
+            else { decimal::float_field(number.abs(), self.conversion, self.precision.unwrap_or(6), self.alternate) };
         self.pad_number(self.sign(number.is_sign_negative()), &body, false)
     }
 
     pub fn integer_float(&self, number: &BigInt) -> String {
         let raw = number.to_str_radix(10);
-        let negative = number.sign() == Sign::Minus;
         let digits = raw.strip_prefix('-').unwrap_or(&raw);
-        let precision = self.precision.unwrap_or(6);
-        let body = if self.conversion == 'f' {
-            let point = if precision != 0 || self.alternate { "." } else { "" };
-            format!("{digits}{point}{}", "0".repeat(precision))
-        } else {
-            let significant = if self.conversion == 'g' { precision.max(1) } else { precision + 1 };
-            let original = digits.len() as i32 - 1;
-            let (digits, exponent) = rounded_integer(digits, significant);
-            let raw = format!("{}.{}e{exponent}", &digits[..1], &digits[1..]);
-            if self.conversion == 'g' { self.general(&raw, significant, original) } else { self.scientific(&raw) }
-        };
-        self.pad_number(self.sign(negative), &body, false)
-    }
-
-    fn scientific(&self, raw: &str) -> String {
-        let (mantissa, exponent) = raw.split_once('e').unwrap();
-        let exponent = exponent.parse::<i32>().unwrap();
-        let mantissa = decimal_point(mantissa.to_owned(), self.alternate);
-        format!("{mantissa}e{exponent:+03}")
-    }
-
-    fn general(&self, raw: &str, precision: usize, original: i32) -> String {
-        let (mantissa, exponent) = raw.split_once('e').unwrap();
-        let exponent = exponent.parse::<i32>().unwrap();
-        if exponent < -4 || exponent >= precision as i32 {
-            let carry_boundary = exponent == precision as i32 && original + 1 == exponent;
-            let mantissa = if self.alternate && !carry_boundary { decimal_point(mantissa.to_owned(), true) }
-                else if self.alternate { decimal_point(mantissa.trim_end_matches('0').trim_end_matches('.').to_owned(), true) }
-                else { mantissa.trim_end_matches('0').trim_end_matches('.').to_owned() };
-            return format!("{mantissa}e{exponent:+03}");
-        }
-        let digits = mantissa.replace('.', "");
-        let point = exponent + 1;
-        let mut fixed = if point <= 0 {
-            format!("0.{}{digits}", "0".repeat((-point) as usize))
-        } else if point as usize >= digits.len() {
-            format!("{digits}{}", "0".repeat(point as usize - digits.len()))
-        } else {
-            format!("{}.{}", &digits[..point as usize], &digits[point as usize..])
-        };
-        if !self.alternate && fixed.contains('.') { fixed = fixed.trim_end_matches('0').trim_end_matches('.').to_owned(); }
-        decimal_point(fixed, self.alternate)
+        let body = decimal::integer_field(digits, self.conversion, self.precision.unwrap_or(6), self.alternate);
+        self.pad_number(self.sign(number.sign() == Sign::Minus), &body, false)
     }
 
     pub(crate) fn text(&self, text: Vec<u8>, multibyte: bool, rule: Option<&crate::width_rule::WidthRule>) -> Vec<u8> {
@@ -230,27 +175,4 @@ impl FormatSpec {
         else { text.splice(0..0, std::iter::repeat_n(b' ', padding)); }
         text
     }
-}
-
-fn decimal_point(mut number: String, alternate: bool) -> String {
-    if alternate && !number.contains('.') { number.push('.'); }
-    number
-}
-
-fn rounded_integer(raw: &str, precision: usize) -> (String, i32) {
-    let mut exponent = raw.len() as i32 - 1;
-    let mut digits = raw.as_bytes()[..raw.len().min(precision)].to_vec();
-    if raw.len() > precision {
-        let tail = &raw.as_bytes()[precision..];
-        let round = tail[0] > b'5' || (tail[0] == b'5'
-            && (tail[1..].iter().any(|&c| c != b'0') || !(digits[precision - 1] - b'0').is_multiple_of(2)));
-        if round {
-            let mut at = digits.len();
-            while at != 0 && digits[at - 1] == b'9' { digits[at - 1] = b'0'; at -= 1; }
-            if at == 0 { digits[0] = b'1'; exponent += 1; }
-            else { digits[at - 1] += 1; }
-        }
-    }
-    digits.resize(precision, b'0');
-    (String::from_utf8(digits).unwrap(), exponent)
 }
