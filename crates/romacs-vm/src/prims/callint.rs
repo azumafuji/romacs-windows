@@ -1,6 +1,6 @@
 //! The command-loop entry points of GNU src/callint.c (`call-interactively`,
-//! `funcall-interactively`, `prefix-numeric-value`) and data.c's
-//! `interactive-form`, which `call-interactively` calls through its symbol.
+//! `funcall-interactively`, `prefix-numeric-value`) use data.c's
+//! `interactive-form` (`commandp.rs`), called through its symbol.
 //!
 //! All of them may run Lisp, so they are T2 call-request state machines
 //! (PRIMITIVE-DOCTRINE section 3): every Value needed after a callback is a
@@ -8,34 +8,8 @@
 use super::{Fault, Leaf, Next, Out, Step, Value};
 use crate::known::Known;
 use crate::prim::leaf::Kind;
-use super::intspec::subr_intspec;
-
-/// GNU `indirect_function` (data.c) follows symbol function cells to
-/// their definition, returning nil for a void cell.
-/// Bound the walk even though `fset` and `defalias` refuse cycles.
-fn indirect(cx: &Leaf<'_>, f: Value) -> std::result::Result<Value, Fault> {
-    let mut f = cx.sympos_bare(f);
-    for _ in 0..=cx.symbol_limit() {
-        if f == Value::NIL || cx.kind(f) != Kind::Symbol { return Ok(f); }
-        f = cx.sympos_bare(cx.symbol_function(f)?);
-    }
-    Err(Fault::CyclicFunctionIndirection(f))
-}
-
-/// GNU `Fget` on a symbol's own plist (fns.c `plist_get`, eq keys).
-fn get(cx: &Leaf<'_>, symbol: Value, property: Value) -> Out {
-    Ok(cx.plist_value(cx.symbol_plist(symbol)?, property))
-}
-
-/// GNU `Fcar`/`Fcdr`: nil gives nil, a non-list signals `listp`.
-fn car(cx: &Leaf<'_>, v: Value) -> Out {
-    if v == Value::NIL { return Ok(v) }
-    cx.pair(v).map(|p| p.0).ok_or_else(|| Fault::Wrong("listp", v))
-}
-fn cdr(cx: &Leaf<'_>, v: Value) -> Out {
-    if v == Value::NIL { return Ok(v) }
-    cx.pair(v).map(|p| p.1).ok_or_else(|| Fault::Wrong("listp", v))
-}
+use super::commandp::{assq, car, cdr, form_of, get, indirect};
+use super::intspec::{Spec, subr_intspec};
 
 /// The elements of a proper list, as `Fapply` spreads them (eval.c
 /// `list_length`): a non-list value signals `(wrong-type-argument listp
@@ -94,98 +68,6 @@ fn funcall_interactively(cx, function: Value; rest args) -> Step {
 }}
 
 // ---------------------------------------------------------------------------
-// interactive-form
-
-defsubr! { name = "interactive-form", gnu = "data.c:1134", effect = Global,
-fn interactive_form(cx, cmd: Value) -> Next {
-    form_of(cx, cmd)
-}}
-
-fn subr_form(cx: &mut Leaf<'_>, fun: Value, interactive: Value) -> Next {
-    let spec = match subr_intspec(fun) {
-        None => return Ok(Step::Done(Value::NIL)),
-        Some(None) => Value::NIL,
-        Some(Some(spec)) if spec.starts_with('(') => {
-            let text = cx.string(spec);
-            let read = cx.read_from_string(text, Value::NIL, Value::NIL)?;
-            cx.pair(read).expect("read-from-string returns a cons").0
-        }
-        Some(Some(spec)) => cx.string(spec),
-    };
-    Ok(Step::Done(cx.list(&[interactive, spec])))
-}
-
-/// GNU `Finteractive_form` (data.c:1139-1210).
-fn form_of(cx: &mut Leaf<'_>, cmd: Value) -> Next {
-    if indirect(cx, cmd)? == Value::NIL {
-        return Ok(Step::Done(Value::NIL));
-    }
-    // An `interactive-form' property anywhere on the alias chain wins.
-    let property = cx.intern("interactive-form");
-    let mut fun = cmd;
-    for _ in 0..=cx.symbol_limit() {
-        if cx.kind(fun) != Kind::Symbol {
-            break;
-        }
-        let spec = get(cx, fun, property)?;
-        if spec != Value::NIL {
-            return Ok(Step::Done(spec));
-        }
-        fun = cx.sympos_bare(cx.symbol_function(fun)?);
-    }
-    let interactive = cx.intern("interactive");
-    match cx.kind(fun) {
-        Kind::Subr => subr_form(cx, fun, interactive),
-        // GNU's CLOSURE_INTERACTIVE slot is Romacs's registration table; without it an OClosure asks
-        // the generic `oclosure-interactive-form' (data.c:1186), other closures give nil.
-        Kind::Closure => match cx.interactive_spec(fun) {
-            Some((spec, _)) => Ok(Step::Done(cx.list(&[interactive, spec]))),
-            None if oclosure_p(cx, fun) =>
-                Ok(Step::Call { f: cx.intern("oclosure-interactive-form"), args: vec![fun], then: super::RETURNED, saved: vec![] }),
-            None => Ok(Step::Done(Value::NIL)) },
-        Kind::Cons => {
-            let head = cx.pair(fun).expect("cons").0;
-            if head == cx.intern("autoload") {
-                // Finteractive_form (Fautoload_do_load (fun, cmd, Qnil)).
-                let f = cx.intern("autoload-do-load");
-                return Ok(Step::Call { f, args: vec![fun, cmd, Value::NIL], then: loaded, saved: vec![] });
-            }
-            if head == cx.intern("lambda") {
-                let body = cdr(cx, cdr(cx, fun)?)?;
-                let spec = assq(cx, interactive, body)?;
-                if cdr(cx, cdr(cx, spec)?)? == Value::NIL {
-                    return Ok(Step::Done(spec));
-                }
-                let spec = car(cx, cdr(cx, spec)?)?;
-                return Ok(Step::Done(cx.list(&[interactive, spec])));
-            }
-            Ok(Step::Done(Value::NIL))
-        }
-        _ => Ok(Step::Done(Value::NIL)),
-    }
-}
-
-fn loaded(cx: &mut Leaf<'_>, definition: Value, _: &[Value]) -> Next {
-    form_of(cx, definition)
-}
-
-/// GNU `Fassq`: non-cons elements are skipped; a dotted tail signals `listp'
-/// with the whole list (CHECK_LIST_END), a cycle `circular-list'.
-fn assq(cx: &Leaf<'_>, key: Value, alist: Value) -> std::result::Result<Value, Fault> {
-    let mut tail = alist;
-    for _ in 0..=cx.list_limit() {
-        let Some((element, rest)) = cx.pair(tail) else {
-            return if tail == Value::NIL { Ok(Value::NIL) } else { Err(Fault::Wrong("listp", alist)) };
-        };
-        if cx.pair(element).is_some_and(|(k, _)| k == key) {
-            return Ok(element);
-        }
-        tail = rest;
-    }
-    Err(Fault::Circular(alist))
-}
-
-// ---------------------------------------------------------------------------
 // call-interactively
 
 // Saved registers of the call-interactively walk.
@@ -242,7 +124,7 @@ fn call_interactively(cx, function: Value; optional record_flag: Value, keys: Va
             }
             if let Some(spec) = plain_subr_spec(cx, target) {
                 saved[SPEC] = target;
-                return prefix_codes_in(cx, saved, std::borrow::Cow::Borrowed(spec));
+                return prefix_codes_in(cx, saved, spec);
             }
         }
         if let Step::Done(form) = form_of(cx, function)? {
@@ -270,7 +152,8 @@ fn spec_target(cx: &mut Leaf<'_>, function: Value) -> std::result::Result<Option
 /// TARGET's spec when it is a subr whose spec is codes, not a Lisp form.
 fn plain_subr_spec(cx: &Leaf<'_>, target: Value) -> Option<&'static [u8]> {
     if cx.kind(target) != Kind::Subr { return None; }
-    subr_intspec(target).flatten().filter(|spec| !spec.starts_with('(')).map(str::as_bytes)
+    let Spec::Codes(spec) = subr_intspec(target)? else { return None };
+    Some(spec.as_bytes())
 }
 
 /// Whether TARGET is `self-insert-command`, whose Lisp spec is answered
@@ -456,8 +339,8 @@ fn run_command(cx: &mut Leaf<'_>, saved: &[Value]) -> Next {
 /// the copy of the string `got_form` made.
 fn spec_bytes(cx: &Leaf<'_>, saved: &[Value]) -> std::result::Result<std::borrow::Cow<'static, [u8]>, Fault> {
     let spec = saved[SPEC];
-    if cx.kind(spec) == Kind::Subr && let Some(Some(codes)) = subr_intspec(spec) {
-        return Ok(std::borrow::Cow::Borrowed(codes.as_bytes()));
+    if let Some(codes) = plain_subr_spec(cx, spec) {
+        return Ok(std::borrow::Cow::Borrowed(codes));
     }
     Ok(std::borrow::Cow::Owned(cx.string_bytes(spec)?))
 }
@@ -476,11 +359,11 @@ fn next_event(cx: &Leaf<'_>, keys: &[Value], start: usize) -> usize {
 /// The special leading characters `+ * - @ ^` (callint.c:358-411).
 fn prefix_codes(cx: &mut Leaf<'_>, saved: Vec<Value>) -> Next {
     let spec = spec_bytes(cx, &saved)?;
-    prefix_codes_in(cx, saved, spec)
+    prefix_codes_in(cx, saved, &spec)
 }
 
 /// `prefix_codes` of SPEC, the spec's codes already read.
-fn prefix_codes_in(cx: &mut Leaf<'_>, mut saved: Vec<Value>, spec: std::borrow::Cow<'static, [u8]>) -> Next {
+fn prefix_codes_in(cx: &mut Leaf<'_>, mut saved: Vec<Value>, spec: &[u8]) -> Next {
     if saved[POS].saved_index() == 0 && !inhibit_mouse_event_check(cx)? {
         // The first event with parameters (EVENT_HAS_PARAMETERS is CONSP).
         let first = if saved[KEYS] == Value::NIL {
@@ -497,13 +380,12 @@ fn prefix_codes_in(cx: &mut Leaf<'_>, mut saved: Vec<Value>, spec: std::borrow::
             b'*' => {
                 let read_only = cx.known_symbol(Known::BufferReadOnly);
                 if cx.variable_value(read_only)?.unwrap_or(Value::NIL) != Value::NIL {
-                    if saved[RECORD] != Value::NIL {
-                        if spec[pos + 1..].iter().any(|b| !b"rRpP\n".contains(b)) {
-                            super::buffer_state::barf_if_read_only(cx, Value::NIL)?;
-                        }
-                        saved[FLAGS] = Value::expect_fixnum(saved[FLAGS].saved_index() | RECORD_THEN_FAIL);
-                    } else {
+                    let recording = saved[RECORD] != Value::NIL;
+                    if !recording || spec[pos + 1..].iter().any(|b| !b"rRpP\n".contains(b)) {
                         super::buffer_state::barf_if_read_only(cx, Value::NIL)?;
+                    }
+                    if recording {
+                        saved[FLAGS] = Value::expect_fixnum(saved[FLAGS].saved_index() | RECORD_THEN_FAIL);
                     }
                 }
             }
@@ -661,10 +543,10 @@ fn invalid_code(rest: &[u8]) -> Fault {
 }
 
 /// One code letter per line (callint.c:449-762), from byte POS onward.
-fn arg_codes(cx: &mut Leaf<'_>, mut saved: Vec<Value>, spec: std::borrow::Cow<'static, [u8]>) -> Next {
+fn arg_codes(cx: &mut Leaf<'_>, mut saved: Vec<Value>, spec: &[u8]) -> Next {
     let mut pos = saved[POS].saved_index();
     while pos < spec.len() {
-        let line_end = prompt_end(&spec, pos);
+        let line_end = prompt_end(spec, pos);
         let prompt = &spec[pos + 1..line_end];
         if prompt.contains(&b'%') {
             return Err(unsupported("a `%' in an interactive prompt"));
@@ -731,7 +613,7 @@ fn read_argument(cx: &mut Leaf<'_>, value: Value, saved: &[Value]) -> Next {
     let spec = spec_bytes(cx, &saved)?;
     let pos = saved[POS].saved_index();
     saved[POS] = Value::expect_fixnum((pos + 1).min(spec.len()));
-    arg_codes(cx, saved, spec)
+    arg_codes(cx, saved, &spec)
 }
 
 fn push_region(cx: &mut Leaf<'_>, saved: &mut [Value], optional: bool) -> std::result::Result<(), Fault> {
@@ -749,18 +631,18 @@ fn push_region(cx: &mut Leaf<'_>, saved: &mut [Value], optional: bool) -> std::r
 
 fn region_p(cx: &mut Leaf<'_>, active: Value, saved: &[Value]) -> Next {
     let mut saved = saved.to_vec();
-    if active != Value::NIL {
-        push_region(cx, &mut saved, true)?;
-    } else {
+    if active == Value::NIL {
         let begin = call_form(cx, "use-region-beginning");
         let end = call_form(cx, "use-region-end");
         push(cx, &mut saved, Value::NIL, begin);
         push(cx, &mut saved, Value::NIL, end);
+    } else {
+        push_region(cx, &mut saved, true)?;
     }
     let spec = spec_bytes(cx, &saved)?;
     let pos = saved[POS].saved_index();
     saved[POS] = Value::expect_fixnum((prompt_end(&spec, pos) + 1).min(spec.len()));
-    arg_codes(cx, saved, spec)
+    arg_codes(cx, saved, &spec)
 }
 
 /// callint.c:763-801: record, fail if `*` deferred it, restore, call.
@@ -781,156 +663,18 @@ fn finish(cx: &mut Leaf<'_>, saved: Vec<Value>) -> Next {
     recorded(cx, Value::NIL, &saved)
 }
 
-// ---------------------------------------------------------------------------
-// The compiler's registration of a closure's interactive spec.
-
-// `(function (lambda ARGS [DOC] (interactive SPEC . MODES) . BODY))' compiles
-// to a call of this with the closure, SPEC, and a thunk evaluating SPEC in
-// the closure's lexical environment (nil when SPEC is a string or nil). It
-// stands in for GNU's CLOSURE_INTERACTIVE slot (eval.c:604-612,
-// make-interpreted-closure), which Romacs closures do not have.
-defsubr! { name = "#:vm2-set-interactive-form", gnu = "eval.c:604", effect = Global,
-fn set_interactive_form(cx, closure: Value, spec: Value, thunk: Value) {
-    if cx.kind(closure) != Kind::Closure {
-        return Err(Fault::Wrong("closurep", closure));
-    }
-    cx.set_interactive_spec(closure, spec, thunk)?;
-    Ok(closure)
-}}
-
-defsubr! { name = "commandp", gnu = "eval.c:2301", effect = Global,
-fn commandp(cx, function: Value; optional for_call_interactively: Value) -> Next {
-    command_predicate(cx, function, for_call_interactively, command_result, vec![])
-}}
-
-fn command_result(_: &mut Leaf<'_>, value: Value, _: &[Value]) -> Next {
-    Ok(Step::Done(if value == Value::NIL { Value::NIL } else { Value::TRUE }))
-}
-
-/// What `commandp` answers without running Lisp.
-pub(crate) enum Verdict {
-    Known(bool),
-    /// An `OClosure`, whose interactive form the generic `interactive-form`
-    /// computes (eval.c:2330-2345).
-    Ask(Value),
-}
-
-/// `commandp` of FUNCTION up to its one Lisp call: a caller that walks
-/// many candidates loops on it rather than nesting a continuation each.
-pub(crate) fn command_verdict(
-    cx: &mut Leaf<'_>, function: Value, for_call: Value,
-) -> std::result::Result<Verdict, Fault> {
-    let fun = indirect(cx, function)?;
-    let mut generic = false;
-    let accepted = match cx.kind(fun) {
-        Kind::Subr => subr_intspec(fun).is_some(),
-        Kind::Closure => {
-            if cx.interactive_spec(fun).is_some() {
-                true
-            } else {
-                // A docstring slot holding no docstring marks an OClosure,
-                // such as nadvice's advice.
-                generic = oclosure_p(cx, fun);
-                false
-            }
-        }
-        Kind::String | Kind::Bytes | Kind::Vector => return Ok(Verdict::Known(for_call == Value::NIL)),
-        Kind::Cons => {
-            let head = car(cx, fun)?;
-            if head == cx.intern("autoload") {
-                car(cx, cdr(cx, cdr(cx, cdr(cx, fun)?)?)?)? != Value::NIL
-            } else if head == cx.intern("lambda") {
-                let interactive = cx.intern("interactive");
-                let body = cdr(cx, cdr(cx, fun)?)?;
-                return Ok(Verdict::Known(assq(cx, interactive, body)? != Value::NIL));
-            } else {
-                return Ok(Verdict::Known(false));
-            }
-        }
-        _ => return Ok(Verdict::Known(false)),
-    };
-    if accepted { return Ok(Verdict::Known(true)); }
-    let property = cx.intern("interactive-form");
-    let mut symbol = function;
-    while cx.kind(symbol) == Kind::Symbol {
-        if get(cx, symbol, property)? != Value::NIL {
-            return Err(Fault::Error("Found an 'interactive-form' property!".into()));
-        }
-        symbol = cx.symbol_function(symbol)?;
-    }
-    Ok(if generic { Verdict::Ask(fun) } else { Verdict::Known(false) })
-}
-
-fn command_predicate(
-    cx: &mut Leaf<'_>, function: Value, for_call: Value,
-    then: crate::prim::Then, saved: Vec<Value>,
-) -> Next {
-    match command_verdict(cx, function, for_call)? {
-        Verdict::Known(accepted) => then(cx, if accepted { Value::TRUE } else { Value::NIL }, &saved),
-        Verdict::Ask(fun) => {
-            let f = cx.intern("interactive-form");
-            Ok(Step::Call { f, args: vec![fun], then, saved })
-        }
-    }
-}
-
-// ---------------------------------------------------------------------------
-// command-modes
-
-// GNU `Fcommand_modes` (data.c:1218-1278). Romacs subrs declare no modes.
-defsubr! { name = "command-modes", gnu = "data.c:1218", effect = Reads,
-fn command_modes(cx, command: Value) {
-    if indirect(cx, command)? == Value::NIL {
-        return Ok(Value::NIL);
-    }
-    // A `command-modes' property anywhere on the alias chain wins.
-    let property = cx.intern("command-modes");
-    let mut fun = command;
-    for _ in 0..=cx.list_limit() {
-        if cx.kind(fun) != Kind::Symbol {
-            break;
-        }
-        let modes = get(cx, fun, property)?;
-        if modes != Value::NIL {
-            return Ok(modes);
-        }
-        fun = cx.symbol_function(fun)?;
-    }
-    match cx.kind(fun) {
-        Kind::Closure => Ok(cx.interactive_modes(fun)),
-        Kind::Cons => {
-            let head = car(cx, fun)?;
-            if head == cx.intern("autoload") {
-                // (nth 3 FUN), the autoload's INTERACTIVE, when it is a list.
-                let modes = car(cx, cdr(cx, cdr(cx, cdr(cx, fun)?)?)?)?;
-                Ok(if cx.pair(modes).is_some() { modes } else { Value::NIL })
-            } else if head == cx.intern("lambda") {
-                let interactive = cx.intern("interactive");
-                let form = assq(cx, interactive, cdr(cx, cdr(cx, fun)?)?)?;
-                cdr(cx, cdr(cx, form)?)
-            } else {
-                Ok(Value::NIL)
-            }
-        }
-        _ => Ok(Value::NIL),
-    }
-}}
-
-/// eval.c/data.c: a closure whose docstring slot holds neither nil nor a
-/// valid docstring (a string, an integer, a (FILE . OFFSET) reference) is
-/// an `OClosure`, whose interactive form a generic function computes.
-fn oclosure_p(cx: &mut Leaf<'_>, fun: Value) -> bool {
-    let doc = cx.closure_document(fun);
-    let saved_doc = cx.pair(doc).is_some_and(|(file, offset)|
-        matches!(cx.kind(file), Kind::String | Kind::Bytes) && offset.integer_value().is_some());
-    doc != Value::NIL && !matches!(cx.kind(doc), Kind::String | Kind::Bytes)
-        && doc.integer_value().is_none() && !saved_doc
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::Vm;
+
+    #[test]
+    fn bare_commands_and_empty_codes_have_distinct_interactive_forms() {
+        let mut vm = Vm::new();
+        let value = vm.eval_source_raw("(list (interactive-form 'ignore) (interactive-form 'widen)
+            (interactive-form 'car) (commandp 'ignore) (commandp 'widen) (commandp 'car))").unwrap();
+        assert_eq!(vm.display(value).unwrap(), r#"((interactive nil) (interactive "") nil t t nil)"#);
+    }
 
     /// Every subr's interactive form that is Lisp, `(...)`, reads without the
     /// permission, as `call-interactively` reads it in a leaf: no `\N{NAME}`
@@ -941,8 +685,15 @@ mod tests {
         let mut forms = 0;
         for index in 0.. {
             if crate::prim::descriptor(index).is_none() { break }
-            let Some(Some(spec)) = subr_intspec(Value::reference(index, 6)) else { continue };
-            if !spec.starts_with('(') { continue }
+            let spec = match subr_intspec(Value::reference(index, 6)) {
+                Some(Spec::Form(spec)) => spec,
+                Some(Spec::Codes(codes)) => {
+                    assert!(!codes.starts_with('('), "{codes}");
+                    continue;
+                }
+                Some(Spec::Bare) | None => continue,
+            };
+            assert!(spec.starts_with('('), "{spec}");
             let string = vm.make_lisp_string(spec.as_bytes().to_vec(), true);
             let end = vm.str_view(string).unwrap().len();
             assert!(matches!(vm.read_string_unlent(string, 0, end), Ok(Some(_))), "{spec}");

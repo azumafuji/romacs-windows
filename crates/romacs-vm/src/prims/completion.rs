@@ -2,7 +2,7 @@
 use super::{Fault, Leaf, Next, Step, Then, Value};
 use crate::prim::Kind;
 use std::cmp::Ordering;
-use super::callint::Verdict;
+use super::commandp::{Verdict, command_verdict};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mode {
@@ -85,7 +85,7 @@ fn romacs_command_symbols(cx) -> Value {
     // A verdict that only Lisp can give, or an error `commandp' would
     // signal, keeps the symbol: callers filter with `commandp' itself.
     for (slot, symbol) in cx.command_set_stale() {
-        let member = !matches!(super::callint::command_verdict(cx, symbol, Value::NIL), Ok(Verdict::Known(false)));
+        let member = !matches!(command_verdict(cx, symbol, Value::NIL), Ok(Verdict::Known(false)));
         cx.command_set_mark(slot, member);
     }
     cx.command_set_symbols()
@@ -395,7 +395,7 @@ fn walk(cx: &mut Leaf<'_>, mut state: State) -> Next {
         }
         // Keep native command verdicts on this stack, however many candidates there are.
         if state.predicate == commandp {
-            match super::callint::command_verdict(cx, candidate, Value::NIL)? {
+            match command_verdict(cx, candidate, Value::NIL)? {
                 Verdict::Known(false) => continue,
                 Verdict::Known(true) => {}
                 Verdict::Ask(fun) => {
