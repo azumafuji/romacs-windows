@@ -181,12 +181,7 @@ impl Engine<'_> {
     #[inline]
     fn debug_check_call_state(&self) {
         debug_assert_eq!(self.call_flags, self.pending_call_flags(), "Engine::call_flags out of sync");
-        debug_assert_eq!(
-            self.vm.call_flags,
-            (u8::from(self.vm.profiler.active) * crate::CALL_PROFILER)
-                | (u8::from(self.vm.mutator.backtrace.observing()) * crate::CALL_OBSERVING),
-            "Vm::call_flags out of sync"
-        );
+        debug_assert_eq!(self.vm.call_flags, self.vm.computed_call_flags(), "Vm::call_flags out of sync");
     }
     /// Set GNU's eval depth to this engine's, giving the old one back.
     fn swap_eval_depth(&mut self) -> usize {

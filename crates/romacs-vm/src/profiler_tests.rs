@@ -9,6 +9,42 @@ fn eval(vm: &mut Vm, source: &str) -> String {
     vm.display(value).unwrap()
 }
 
+#[test]
+fn the_last_hook_disarms_without_ending_observation() {
+    use crate::{CALL_OBSERVING, CALL_PROFILER, Value};
+
+    let mut vm = Vm::new();
+    let function = vm.intern("car");
+    vm.mutator.backtrace.observe();
+    vm.sync_call_flags();
+    assert_eq!(vm.call_flags, CALL_OBSERVING);
+
+    vm.profiler_memory_start().unwrap();
+    let trace = &mut vm.mutator.backtrace;
+    let args = trace.copied(&[Value::NIL]);
+    let mark = trace.enter(function, args, 0);
+    trace.set_debug_on_exit(trace.frames[mark].token, true);
+    vm.debug_hooks_changed();
+    assert!(vm.profiler_memory_stop());
+    assert_eq!(vm.call_flags, CALL_OBSERVING | CALL_PROFILER);
+
+    vm.trace_leave(mark);
+    assert_eq!(vm.call_flags, CALL_OBSERVING);
+    assert_eq!(vm.mutator.backtrace.observed(), [vm.slot("car")]);
+    vm.sync_call_flags();
+    assert_eq!(vm.call_flags, 0);
+}
+
+#[test]
+fn log_dimensions_are_bounded_before_allocating() {
+    let mut vm = Vm::new();
+    vm.forwarded.set_integer("profiler-max-stack-depth", -1);
+    vm.forwarded.set_integer("profiler-log-size", i64::MAX);
+    let log = vm.profiler_log();
+    assert_eq!(log.depth, 0);
+    assert_eq!(log.size, 2_147_483_647);
+}
+
 /// test/src/profiler-tests.el, both profilers.
 #[test]
 fn lifecycle_matches_gnus_profiler_tests() {

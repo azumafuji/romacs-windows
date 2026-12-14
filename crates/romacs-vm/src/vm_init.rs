@@ -320,8 +320,12 @@ impl Vm {
     /// Recompute `Vm::call_flags` from `profiler` and `backtrace` after restoring
     /// a snapshot whose `#[snapshot(at_rest)]` profiler was renewed idle.
     pub(crate) fn sync_call_flags(&mut self) {
-        self.call_flags = (u8::from(self.profiler.active) * CALL_PROFILER)
-            | (u8::from(self.mutator.backtrace.observing()) * CALL_OBSERVING);
+        self.call_flags = self.computed_call_flags();
+    }
+
+    pub(crate) fn computed_call_flags(&self) -> u8 {
+        (u8::from(self.profiler.active()) * CALL_PROFILER)
+            | (u8::from(self.mutator.backtrace.observing()) * CALL_OBSERVING)
     }
 
     /// Execute a live zero-argument function. Invalid or retired IDs return an
