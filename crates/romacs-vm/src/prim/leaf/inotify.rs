@@ -57,7 +57,7 @@ impl Leaf<'_> {
         }
         let fd = self.vm.inotify.as_ref().expect("made above").as_fd();
         match crate::host::inotify_add_watch(fd, &name, mask) {
-            Ok(wd) => Ok(Value::integer(wd).expect("a watch descriptor is a fixnum")),
+            Ok(wd) => Ok(Value::expect_fixnum(wd)),
             Err(e) => Err(self.file_notify_error("Could not add watch for file", &e, file)),
         }
     }
@@ -65,7 +65,9 @@ impl Leaf<'_> {
     /// `inotify_rm_watch` of WD.
     pub(crate) fn inotify_rm_watch(&mut self, wd: i64) -> Out {
         let Some(fd) = self.vm.inotify.as_ref() else { return Ok(Value::NIL) };
-        match crate::host::inotify_rm_watch(fd.as_fd(), wd as i32) {
+        // The system call takes a C int. Keep the full Lisp value in the error.
+        let descriptor = crate::repr::low_word(wd.cast_unsigned()).cast_signed();
+        match crate::host::inotify_rm_watch(fd.as_fd(), descriptor) {
             Ok(()) => Ok(Value::TRUE),
             Err(e) => {
                 let wd = Value::integer(wd).map_err(Fault::Error)?;
@@ -84,9 +86,9 @@ impl Leaf<'_> {
         for record in records(&bytes) {
             let name = if record.name.is_empty() { Value::NIL } else { self.file_name_value(record.name) };
             let fields = [
-                Value::integer(record.wd).expect("fixnum"),
-                Value::integer(record.mask).expect("fixnum"),
-                Value::integer(record.cookie).expect("fixnum"),
+                Value::expect_fixnum(record.wd),
+                Value::expect_fixnum(record.mask),
+                Value::expect_fixnum(record.cookie),
                 name,
             ];
             events.push(self.vm.list_value(&fields));
@@ -104,23 +106,24 @@ impl Leaf<'_> {
 mod tests {
     use super::*;
 
-    fn record(wd: i32, mask: u32, cookie: u32, name: &[u8], pad: usize) -> Vec<u8> {
+    fn record(wd: i32, mask: u32, cookie: u32, name: &[u8], pad: usize) -> Result<Vec<u8>, std::num::TryFromIntError> {
         let mut bytes = Vec::new();
-        for word in [wd.cast_unsigned(), mask, cookie, (name.len() + pad) as u32] {
+        for word in [wd.cast_unsigned(), mask, cookie, u32::try_from(name.len() + pad)?] {
             bytes.extend(word.to_ne_bytes());
         }
         bytes.extend(name);
         bytes.extend(std::iter::repeat_n(0, pad));
-        bytes
+        Ok(bytes)
     }
 
     #[test]
-    fn records_split_headers_and_trim_name_padding() {
-        let mut bytes = record(1, 2, 0, b"", 0);
-        bytes.extend(record(3, 0x40, 77, b"a.txt", 11));
+    fn records_split_headers_and_trim_name_padding() -> Result<(), std::num::TryFromIntError> {
+        let mut bytes = record(1, 2, 0, b"", 0)?;
+        bytes.extend(record(3, 0x40, 77, b"a.txt", 11)?);
         assert_eq!(records(&bytes), vec![
             Record { wd: 1, mask: 2, cookie: 0, name: vec![] },
             Record { wd: 3, mask: 0x40, cookie: 77, name: b"a.txt".to_vec() },
         ]);
+        Ok(())
     }
 }
