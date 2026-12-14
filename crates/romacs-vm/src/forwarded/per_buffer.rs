@@ -123,8 +123,8 @@ impl PerBuffer {
         self.bindings.get(i as usize).copied().flatten()
     }
     /// The forwarded indices with local values, in slot order.
-    pub(crate) fn set_indices(&self) -> impl Iterator<Item = usize> + '_ {
-        self.bindings.iter().enumerate().filter_map(|(i, value)| value.is_some().then_some(i))
+    pub(crate) fn set_indices(&self) -> impl Iterator<Item = u16> + '_ {
+        (0..=u16::MAX).zip(&self.bindings).filter_map(|(i, value)| value.is_some().then_some(i))
     }
     pub(super) fn set(&mut self, i: u16, value: Value) {
         let i = i as usize;
@@ -137,8 +137,8 @@ impl PerBuffer {
     /// Forget every binding but those at KEPT, every Lisp local and the
     /// name's string, keeping the visit metadata.
     pub(crate) fn retain_locals(&mut self, kept: &[u16]) {
-        for (i, value) in self.bindings.iter_mut().enumerate() {
-            if !kept.contains(&(i as u16)) { *value = None; }
+        for (i, value) in (0..=u16::MAX).zip(&mut self.bindings) {
+            if !kept.contains(&i) { *value = None; }
         }
         self.locals.clear();
         self.name_string = None;
@@ -160,5 +160,25 @@ impl PerBuffer {
         for (_, v) in self.bindings.iter_mut().enumerate().filter(|&(i, _)| Some(i) != skip) {
             if let Some(v) = v { visit(v); }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ALWAYS_LOCAL, PerBuffer, Value};
+
+    #[test]
+    fn forwarded_slots_include_the_last_place_without_aliasing_the_first() {
+        assert!(ALWAYS_LOCAL.len() <= usize::from(u16::MAX) + 1);
+        let mut fields = PerBuffer::default();
+        fields.set(0, Value::TRUE);
+        fields.set(u16::MAX, Value::NIL);
+        assert!(fields.set_indices().eq([0, u16::MAX]));
+        fields.retain_locals(&[u16::MAX]);
+        assert!(fields.set_indices().eq([u16::MAX]));
+        assert_eq!(fields.get(0), None);
+        assert_eq!(fields.get(u16::MAX), Some(Value::NIL));
+        fields.retain_locals(&[0]);
+        assert_eq!(fields.get(u16::MAX), None);
     }
 }

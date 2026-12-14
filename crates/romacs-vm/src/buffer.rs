@@ -109,7 +109,7 @@ impl Vm {
         let mut out = Vec::with_capacity(view.bytes().len());
         for code in view.chars() {
             if code > lstring::MAX_5_BYTE_CHAR {
-                out.push((code - lstring::BYTE8_OFFSET) as u8);
+                out.push(lstring::low_byte(code));
             } else {
                 let mut encoded = [0; 5];
                 let n = lstring::char_string(code, &mut encoded);
@@ -273,6 +273,7 @@ impl Vm {
         let directory = self.inherited_directory();
         let value = self.allocate_object(Object::Buffer(Box::new(buffer)));
         let index = value.object_index()?;
+        let node = self.buffer_order.push_back(value)?;
         self.set_directory_of(index, directory);
         self.set_var(slot, value);
         // Fget_buffer_create: no undo for buffers whose names start with a
@@ -281,7 +282,6 @@ impl Vm {
             let undo = if space { Value::TRUE } else { Value::NIL };
             self.set_undo_list_of(index, undo);
         }
-        let node = self.buffer_order.push_back(value);
         self.buffer_state_mut(value)?.order_node = Some(node);
         Ok(value)
     }
@@ -339,7 +339,7 @@ impl Vm {
                 })
                 && self.minibuffer_window_buffer() != Some(candidate)
         });
-        found.map(Ok).unwrap_or_else(|| self.create_named_buffer("*scratch*", true))
+        found.map_or_else(|| self.create_named_buffer("*scratch*", true), Ok)
     }
     /// The heap's windows and each buffer's markers and overlays
     /// (`Vm::referrers`), listed by one walk of the heap when unknown.
@@ -390,7 +390,9 @@ impl Vm {
         slots.push(self.known_captured(Known::EnableMultibyteCharacters));
         if let Some(b) = self.per_buffer(index) {
             slots.extend(b.locals().iter().filter_map(|(symbol, _)| symbol.index_if(7).map(|i| i - 1)));
-            slots.extend(b.set_indices().filter(|&i| !self.per_buffer_always_local(i as u16)).filter_map(|i| self.per_buffer_slot(i)));
+            slots.extend(b.set_indices()
+                .filter(|&i| !self.per_buffer_always_local(i))
+                .filter_map(|i| self.per_buffer_slot(usize::from(i))));
         }
         slots.sort_unstable();
         slots.dedup();
@@ -483,7 +485,7 @@ impl Vm {
         let Some(fields) = self.per_buffer(index) else { unreachable!("live buffer") };
         let kept = &crate::forwarded::LIFECYCLE_PLACES[1..];
         let has_filename = kept.iter().any(|&i| fields.get(i).is_some_and(|v| v != Value::NIL));
-        let mut retained = if has_filename { fields.clone() } else { Default::default() };
+        let mut retained = if has_filename { fields.clone() } else { crate::forwarded::PerBuffer::default() };
         retained.retain_locals(kept);
         self.mutator.resolved_buffer = None;
         match self.objects.entry_mut(index) {
