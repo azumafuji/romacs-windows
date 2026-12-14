@@ -11,7 +11,47 @@ use crate::{Result, Value, Vm};
 /// scale's bits, so a new scale is a size change though no size is.
 type State = [Value; 7];
 
+/// Switching buffers also counts as a size change. A new window has no old buffer.
+enum WindowChange {
+    Unchanged,
+    Resized,
+    Switched(Option<Value>),
+}
+
+impl WindowChange {
+    fn local_calls(
+        self,
+        [on_buffer, on_size, on_selection, on_state]: [Value; 4],
+        buffer: Value,
+        selection: bool,
+        mut call: impl FnMut(Value, Value, bool),
+    ) {
+        if let Self::Switched(previous) = self {
+            if let Some(old) = previous { call(on_buffer, old, false); }
+            call(on_buffer, buffer, false);
+        }
+        if !matches!(self, Self::Unchanged) { call(on_size, buffer, true); }
+        if selection { call(on_selection, buffer, true); }
+        if selection || !matches!(self, Self::Unchanged) { call(on_state, buffer, true); }
+    }
+}
+
 impl Windows<'_> {
+    fn window_change(&self, state: &State, old_states: Value) -> WindowChange {
+        let [window, buffer, ..] = *state;
+        let Some(old) = self.change_assq(window, old_states) else {
+            return WindowChange::Switched(None);
+        };
+        let old_buffer = self.change_nth(old, 1);
+        if old_buffer != buffer {
+            WindowChange::Switched(Some(old_buffer))
+        } else if self.change_same_sizes(state, old) {
+            WindowChange::Unchanged
+        } else {
+            WindowChange::Resized
+        }
+    }
+
     /// The calls window.c's run would make now, in its order: for a window,
     /// (local SYMBOL BUFFER WINDOW CHECK-LIVE), its buffer's SYMBOL
     /// functions with WINDOW, which CHECK-LIVE says need WINDOW still live;
@@ -23,10 +63,11 @@ impl Windows<'_> {
         let selected_frame = self.frame();
         let selected_window = self.vm.frame(selected_frame).map_err(internal)?.selected;
         let selected_frame_change = selected_frame != old_frame;
-        let [local, frame_call, buffer_functions, size_functions, selection_functions, state_functions, tooltip] =
+        let [local, frame_call, on_buffer, on_size, on_selection, on_state, tooltip] =
             [Known::Local, Known::Frame, Known::BufferChangeFunctions, Known::SizeChangeFunctions,
              Known::SelectionChangeFunctions, Known::StateChangeFunctions, Known::Tooltip]
                 .map(|name| self.vm.known_symbol(name));
+        let hooks = [on_buffer, on_size, on_selection, on_state];
         let mut plan = vec![];
         for frame in self.vm.frames() {
             if self.vm.frame(frame).map_err(internal)?.parameters.iter().any(|&(key, value)| key == tooltip && value != Value::NIL) {
@@ -48,26 +89,14 @@ impl Windows<'_> {
             let (mut buffer_change, mut size_change) = (false, false);
             for state in &states {
                 let [window, buffer, ..] = *state;
-                let old = self.change_assq(window, old_states);
-                let window_buffer_change = window_change && old.is_none_or(|old| self.change_nth(old, 1) != buffer);
-                let window_size_change = window_change && (window_buffer_change || old.is_some_and(|old| !self.change_same_sizes(state, old)));
+                let change = if window_change { self.window_change(state, old_states) } else { WindowChange::Unchanged };
                 let selection = (frame_selected_change && (window == old_window || window == selected_window))
                     || (selected_window_change && (window == old_selected || window == frame_selected));
-                buffer_change |= window_buffer_change;
-                size_change |= window_size_change;
-                let mut call = |vm: &mut crate::Vm, symbol: Value, buffer: Value, check: bool| {
-                    plan.push(vm.list_value(&[local, symbol, buffer, window, Value::from_bool(check)]));
-                };
-                if window_buffer_change {
-                    if let Some(old) = old {
-                        let old_buffer = self.change_nth(old, 1);
-                        call(self.vm, buffer_functions, old_buffer, false);
-                    }
-                    call(self.vm, buffer_functions, buffer, false);
-                }
-                if window_size_change { call(self.vm, size_functions, buffer, true); }
-                if selection { call(self.vm, selection_functions, buffer, true); }
-                if window_buffer_change || window_size_change || selection { call(self.vm, state_functions, buffer, true); }
+                buffer_change |= matches!(change, WindowChange::Switched(_));
+                size_change |= !matches!(change, WindowChange::Unchanged);
+                change.local_calls(hooks, buffer, selection, |symbol, target, check| {
+                    plan.push(self.vm.list_value(&[local, symbol, target, window, Value::from_bool(check)]));
+                });
             }
             let deleted = states.len() < self.change_length(old_states);
             let flags = [buffer_change, size_change, frame_selected_change || selected_window_change, deleted].map(Value::from_bool);
