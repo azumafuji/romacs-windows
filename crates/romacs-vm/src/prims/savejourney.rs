@@ -75,7 +75,7 @@ fn attributes_expanded(cx: &mut Leaf<'_>, expanded: Value, saved: &[Value]) -> N
         return Ok(Step::Done(Value::NIL));
     }
     let id_format = saved[0];
-    let path = super::fileio::file_name_path(cx, expanded)?;
+    let path = cx.file_name_path(expanded)?;
     let operation = cx.intern("file-attributes");
     let handler = super::fileio::find_file_name_handler(cx, expanded, operation)?;
     if handler != Value::NIL {
@@ -127,13 +127,13 @@ fn symlink_expanded(cx: &mut Leaf<'_>, filename: Value, _: &[Value]) -> Next {
     if handler != Value::NIL {
         return Ok(Step::Call { f: handler, args: vec![operation, filename], then: super::returned, saved: vec![] });
     }
-    let path = super::fileio::file_name_path(cx, filename)?;
+    let path = cx.file_name_path(filename)?;
     let target = match crate::host::read_link(path) {
         Ok(target) => target,
         Err(_) => return Ok(Step::Done(Value::NIL)),
     };
     use std::os::unix::ffi::OsStrExt;
-    Ok(Step::Done(super::fileio::file_name_value(cx, target.as_os_str().as_bytes())))
+    Ok(Step::Done(cx.file_name_value(target.as_os_str().as_bytes())))
 }
 
 defsubr! { name = "file-symlink-p", gnu = "fileio.c:3162", effect = Global,
@@ -257,7 +257,7 @@ fn decoded_name(cx: &mut Leaf<'_>, name: Value) -> std::result::Result<Value, Fa
     let bytes = view.bytes().to_vec();
     super::filename::utf8_file_names(cx, "file-name-case-insensitive-p")?;
     // DECODE_FILE: bytes that are not UTF-8 are raw-byte characters.
-    Ok(super::fileio::file_name_value(cx, &bytes))
+    Ok(cx.file_name_value(&bytes))
 }
 
 defsubr! { name = "file-name-case-insensitive-p", gnu = "fileio.c:2688", effect = Global,
@@ -273,7 +273,7 @@ fn case_expanded(cx: &mut Leaf<'_>, expanded: Value, _: &[Value]) -> Next {
     if handler != Value::NIL {
         return Ok(Step::Call { f: handler, args: vec![operation, expanded], then: super::returned, saved: vec![] });
     }
-    let path = super::fileio::file_name_path(cx, expanded)?;
+    let path = cx.file_name_path(expanded)?;
     Ok(Step::Done(if folds_case(&path) { Value::TRUE } else { Value::NIL }))
 }
 

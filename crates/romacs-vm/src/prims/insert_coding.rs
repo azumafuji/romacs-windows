@@ -16,7 +16,7 @@
 //! around the empty-buffer decision, `save-current-buffer' around the work
 //! buffer, and `let' of the two inhibit variables around `format-decode'.
 use super::*;
-use super::fileio::file_errno;
+use super::file_error::file_errno;
 use super::write_coding::{need, raw_text_coding_system};
 use crate::forwarded::VisitedModtime;
 

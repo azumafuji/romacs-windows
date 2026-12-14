@@ -16,6 +16,7 @@ use super::*;
 use crate::prim::leaf::Kind;
 use crate::forwarded::VisitedModtime;
 use crate::prim::leaf::{metadata_modtime, visited_modtime_matches};
+use super::file_error::file_errno;
 use super::insert_coding;
 use super::autosave::auto_saving;
 
@@ -48,7 +49,7 @@ fn verify_visited_file_modtime(cx; optional buffer: Value) -> Step {
     let Some(name) = name else { return Ok(Step::Done(Value::TRUE)) };
     if state == VisitedModtime::Unknown { return Ok(Step::Done(Value::TRUE)) }
     if let Some(call) = handler(cx, name, "verify-visited-file-modtime", vec![buffer])? { return call; }
-    let equal = visited_modtime_matches(state, &file_name_path(cx, name)?);
+    let equal = visited_modtime_matches(state, &cx.file_name_path(name)?);
     Ok(Step::Done(if equal { Value::TRUE } else { Value::NIL }))
 }}
 
@@ -115,7 +116,7 @@ fn set_visited_file_modtime(cx; optional time: Value) -> Step {
 }}
 fn visited_modtime_expanded(cx: &mut Leaf<'_>, name: Value, _: &[Value]) -> Next {
     if let Some(call) = handler(cx, name, "set-visited-file-modtime", vec![Value::NIL])? { return call; }
-    let path = file_name_path(cx, name)?;
+    let path = cx.file_name_path(name)?;
     let meta = match crate::host::metadata(path) {
         Ok(meta) => meta,
         Err(e) if matches!(e.raw_os_error(), Some(libc::ENOENT | libc::ENOTDIR)) => return Ok(Step::Done(Value::NIL)),
@@ -123,32 +124,6 @@ fn visited_modtime_expanded(cx: &mut Leaf<'_>, name: Value, _: &[Value]) -> Next
     };
     cx.fileio_set_modtime(metadata_modtime(&meta))?;
     Ok(Step::Done(Value::NIL))
-}
-
-/// GNU `report_file_errno' (fileio.c:286) via `get_file_errno_data'
-/// (fileio.c:265): EEXIST drops STRING; ENOENT, EACCES and the rest choose
-/// the condition.
-pub(super) fn file_errno(cx: &mut Leaf<'_>, string: &str, name: Value, error: &std::io::Error) -> Fault {
-    let errno = error.raw_os_error().unwrap_or(0);
-    let text = std::io::Error::from_raw_os_error(errno).to_string();
-    // glibc strerror text, without Rust's " (os error N)" suffix.
-    let text = text.rsplit_once(" (os error ").map_or(text.as_str(), |(t, _)| t).to_owned();
-    let message = cx.string(&text);
-    let tail = cx.cons(name, Value::NIL);
-    let errdata = cx.cons(message, tail);
-    const EEXIST: i32 = 17;
-    const ENOENT: i32 = 2;
-    const EACCES: i32 = 13;
-    if errno == EEXIST {
-        return Fault::Signal(cx.intern("file-already-exists"), errdata);
-    }
-    let condition = cx.intern(match errno {
-        ENOENT => "file-missing",
-        EACCES => "permission-denied",
-        _ => "file-error",
-    });
-    let string = cx.string(string);
-    Fault::Signal(condition, cx.cons(string, errdata))
 }
 
 fn symbol_is(cx: &mut Leaf<'_>, v: Value, names: &[&str]) -> bool {
@@ -160,29 +135,6 @@ fn symbol_is(cx: &mut Leaf<'_>, v: Value, names: &[&str]) -> bool {
 /// GNU would call one.
 pub(super) fn expanding(cx: &mut Leaf<'_>, name: Value, then: crate::prim::Then, saved: Vec<Value>) -> Next {
     super::expand_file_name::expanding(cx, name, Value::NIL, then, saved)
-}
-
-/// ENCODE_FILE under a UTF-8 `file-name-coding-system': the host bytes of
-/// the file name VALUE, a raw-byte character as its byte.
-pub(super) fn file_name_bytes(cx: &Leaf<'_>, value: Value) -> std::result::Result<Vec<u8>, Fault> {
-    cx.file_name_bytes(value)
-}
-
-/// VALUE as the host path: a name with raw-byte characters names the file
-/// whose name has those bytes.
-pub(super) fn file_name_path(cx: &Leaf<'_>, value: Value) -> std::result::Result<std::path::PathBuf, Fault> {
-    use std::os::unix::ffi::OsStringExt;
-    Ok(std::ffi::OsString::from_vec(file_name_bytes(cx, value)?).into())
-}
-
-/// DECODE_FILE under a UTF-8 `file-name-coding-system': the Lisp string
-/// of the host name BYTES, invalid sequences as raw-byte characters;
-/// unibyte when ASCII, as decode_coding leaves ASCII.
-pub(super) fn file_name_value(cx: &mut Leaf<'_>, bytes: &[u8]) -> Value {
-    if bytes.is_ascii() {
-        return cx.make_string(bytes.to_vec(), false);
-    }
-    cx.make_string(crate::text::octets_as_multibyte(bytes).0, true)
 }
 
 /// Whether the current buffer auto-saves into its visited file:
@@ -258,7 +210,7 @@ fn insert_expanded(cx: &mut Leaf<'_>, orig: Value, saved: &[Value]) -> Next {
         let args = vec![operation, orig, visit, beg, end, replace];
         return Ok(Step::Call { f, args, then: insert_coding::handled, saved: vec![orig, visit, beg, end, replace, empty_undo, f] });
     }
-    let path = file_name_path(cx, orig)?;
+    let path = cx.file_name_path(orig)?;
     let shape = cx.buffer_shape()?;
     let empty_undo = empty_undo != Value::NIL;
     let visiting = visit != Value::NIL;
@@ -534,7 +486,7 @@ fn write_region(cx, start: Value, end: Value, filename: Value; optional append: 
 // expanded FILENAME.
 fn write_expanded(cx: &mut Leaf<'_>, name: Value, saved: &[Value]) -> Next {
     let [_, _, _, visit, _, mustbenew] = saved[..6] else { unreachable!() };
-    let path = file_name_path(cx, name)?;
+    let path = cx.file_name_path(name)?;
     let excl = symbol_is(cx, mustbenew, &["excl"]);
     if mustbenew != Value::NIL && !excl && crate::host::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_dir()) {
         // barf_or_query_if_file_exists checks directory before confirmation.
@@ -748,7 +700,7 @@ fn write_file(cx: &mut Leaf<'_>, r: &[Value]) -> Out {
     use super::write_coding as w;
     let (name, append, visit, mustbenew) = (r[w::FILENAME], r[w::APPEND], r[w::VISIT], r[w::MUSTBENEW]);
     let visiting = visit == Value::TRUE || cx.is_string(visit);
-    let path = file_name_path(cx, name)?;
+    let path = cx.file_name_path(name)?;
     let excl = symbol_is(cx, mustbenew, &["excl"]);
     let mut options = crate::host::OpenOptions::new();
     options.write(true);

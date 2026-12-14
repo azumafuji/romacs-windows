@@ -103,6 +103,20 @@ impl Leaf<'_> {
         self.vm.file_name_bytes(value).ok_or_else(|| Fault::Wrong("stringp", value))
     }
 
+    /// A host path owns the bytes returned by ENCODE_FILE.
+    pub(in crate::prim) fn file_name_path(&self, value: Value) -> std::result::Result<std::path::PathBuf, Fault> {
+        use std::os::unix::ffi::OsStringExt;
+        Ok(std::ffi::OsString::from_vec(self.file_name_bytes(value)?).into())
+    }
+
+    /// DECODE_FILE keeps ASCII unibyte and preserves invalid bytes as raw characters.
+    pub(in crate::prim) fn file_name_value(&mut self, bytes: &[u8]) -> Value {
+        if bytes.is_ascii() {
+            return self.make_string(bytes.to_vec(), false);
+        }
+        self.make_string(crate::text::octets_as_multibyte(bytes).0, true)
+    }
+
     /// Whether the regexp cache already establishes a file name pattern's validity.
     #[inline]
     pub fn file_name_pattern_cached(&self, pattern: Value) -> bool {

@@ -1,5 +1,6 @@
 //! Native GNU interlocking protocol (src/filelock.c), with traced T2 callbacks.
 use super::*;
+use super::file_error::io_fault;
 use crate::forwarded::VisitedModtime;
 use std::io::Write;
 use crate::host;
@@ -9,17 +10,6 @@ use std::path::Path;
 fn nil_done(_: &mut Leaf<'_>, _: Value, _: &[Value]) -> Next { Ok(Step::Done(Value::NIL)) }
 fn call(cx: &mut Leaf<'_>, name: &str, args: Vec<Value>, then: crate::prim::Then, saved: Vec<Value>) -> Next {
     Ok(Step::Call { f: cx.intern(name), args, then, saved })
-}
-fn io_fault(cx: &mut Leaf<'_>, operation: &str, file: Value, e: std::io::Error) -> Fault {
-    let message = e.to_string();
-    let message = message.rsplit_once(" (os error ").map_or(message.as_str(), |(s, _)| s);
-    let tail = cx.cons(file, Value::NIL);
-    let message = cx.string(message);
-    let tail = cx.cons(message, tail);
-    let operation = cx.string(operation);
-    let data = cx.cons(operation, tail);
-    let kind = match e.raw_os_error() { Some(libc::ENOENT) => "file-missing", Some(libc::EACCES) => "permission-denied", _ => "file-error" };
-    Fault::Signal(cx.intern(kind), data)
 }
 fn errno(n: i32) -> std::io::Error { std::io::Error::from_raw_os_error(n) }
 fn host(cx: &mut Leaf<'_>) -> std::result::Result<Vec<u8>, Fault> {
@@ -152,14 +142,14 @@ fn query_done(_: &mut Leaf<'_>, result: Value, _: &[Value]) -> Next { Ok(Step::D
 fn got_lock_name(cx: &mut Leaf<'_>, lock: Value, saved: &[Value]) -> Next {
     let mode = saved[1].integer_value().unwrap();
     if lock == Value::NIL { return Ok(Step::Done(Value::NIL)); }
-    let path = super::fileio::file_name_path(cx, lock)?;
+    let path = cx.file_name_path(lock)?;
     if path.as_os_str().as_encoded_bytes().contains(&0) { return Err(Fault::Wrong("filenamep", lock)); }
     let local_host = host(cx)?;
     if mode == 0 {
         return match owner(cx, &path, &local_host) {
             Ok(Owner::Free) => Ok(Step::Done(Value::NIL)), Ok(Owner::Ours) => Ok(Step::Done(Value::TRUE)),
             Ok(Owner::Other { user, .. }) => Ok(Step::Done(cx.make_string(user, false))),
-            Err(e) => Err(io_fault(cx, "Testing file lock", saved[0], e)),
+            Err(e) => Err(io_fault(cx, "Testing file lock", saved[0], &e)),
         };
     }
     if mode == 2 {
@@ -168,7 +158,7 @@ fn got_lock_name(cx: &mut Leaf<'_>, lock: Value, saved: &[Value]) -> Next {
             other => other.map(drop),
         };
         if let Err(e) = result && e.raw_os_error() != Some(libc::ENOENT) {
-            let Fault::Signal(condition, data) = io_fault(cx, "Unlocking file", saved[0], e) else { unreachable!() };
+            let Fault::Signal(condition, data) = io_fault(cx, "Unlocking file", saved[0], &e) else { unreachable!() };
             let error = cx.cons(condition, data);
             return call(cx, "userlock--handle-unlock-error", vec![error], nil_done, vec![]);
         }
@@ -177,7 +167,7 @@ fn got_lock_name(cx: &mut Leaf<'_>, lock: Value, saved: &[Value]) -> Next {
     supersession(cx, lock, &[saved[0], lock])
 }
 fn supersession(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
-    let name = super::fileio::file_name_path(cx, saved[0])?;
+    let name = cx.file_name_path(saved[0])?;
     let state = match cx.visit_with_truename(&name) {
         Some(buffer) => Some(cx.fileio_modtime(buffer)?.0),
         None => None,
@@ -191,7 +181,7 @@ fn supersession(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
         }
     });
     let ours = if saved[1] == Value::NIL { false } else {
-        let path = super::fileio::file_name_path(cx, saved[1])?;
+        let path = cx.file_name_path(saved[1])?;
         let local_host = host(cx)?;
         matches!(owner(cx, &path, &local_host), Ok(Owner::Ours))
     };
@@ -202,7 +192,7 @@ fn supersession(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
 }
 fn acquire(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
     if saved[1] == Value::NIL { return Ok(Step::Done(Value::NIL)); }
-    let path = super::fileio::file_name_path(cx, saved[1])?;
+    let path = cx.file_name_path(saved[1])?;
     let identity = identity(cx)?; let local_host = host(cx)?;
     loop {
         match create(cx, &path, &identity, false) {
@@ -221,7 +211,7 @@ fn acquire(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
 }
 fn attack(cx: &mut Leaf<'_>, result: Value, saved: &[Value]) -> Next {
     if result != Value::NIL {
-        let path = super::fileio::file_name_path(cx, saved[0])?; let identity = identity(cx)?;
+        let path = cx.file_name_path(saved[0])?; let identity = identity(cx)?;
         let _ = create(cx, &path, &identity, true);
     }
     Ok(Step::Done(Value::NIL))
@@ -232,7 +222,7 @@ fn current_truename(cx: &mut Leaf<'_>) -> Out {
     Ok(cx.visit_truename(current).map_or(Value::NIL, |name| match std::str::from_utf8(&name) {
             // The truename a buffer records is a string, as bset_current recorded it.
             Ok(text) => cx.string(text),
-            Err(_) => super::fileio::file_name_value(cx, &name),
+            Err(_) => cx.file_name_value(&name),
         }))
 }
 
@@ -274,34 +264,34 @@ fn default_lock_path(path: &Path) -> std::io::Result<std::path::PathBuf> {
 
 fn replace_with_lock(cx: &mut Leaf<'_>, lock: Value, saved: &[Value]) -> Next {
     let file = saved[0];
-    let file_path = super::fileio::file_name_path(cx, file)?;
-    let temp_path = super::fileio::file_name_path(cx, saved[1])?;
+    let file_path = cx.file_name_path(file)?;
+    let temp_path = cx.file_name_path(saved[1])?;
     let expected = cx.string_bytes(saved[2])?;
     let lock_path = if lock == Value::NIL {
-        default_lock_path(&file_path).map_err(|e| io_fault(cx, "Locking file", file, e))?
+        default_lock_path(&file_path).map_err(|e| io_fault(cx, "Locking file", file, &e))?
     } else {
-        super::fileio::file_name_path(cx, lock)?
+        cx.file_name_path(lock)?
     };
     let mut options = host::OpenOptions::new();
     options.read(true).write(true).create(true);
     let lock_file = host::open_output(&lock_path, &options)
-        .map_err(|e| io_fault(cx, "Opening lock file", file, e))?;
+        .map_err(|e| io_fault(cx, "Opening lock file", file, &e))?;
     let _ = host::close_on_exec(&lock_file);
     let acquired = host::lock(&lock_file, host::Flock::TryExclusive)
-        .map_err(|e| io_fault(cx, "Locking file", file, e))?;
+        .map_err(|e| io_fault(cx, "Locking file", file, &e))?;
     if !acquired {
         return Ok(Step::Done(cx.intern("locked")));
     }
     let current = match host::read_file(&file_path) {
         Ok(bytes) => bytes,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
-        Err(e) => return Err(io_fault(cx, "Reading file", file, e)),
+        Err(e) => return Err(io_fault(cx, "Reading file", file, &e)),
     };
     if crate::digest::sha256_hex(&current).as_bytes() != expected.as_slice() {
         return Ok(Step::Done(cx.intern("mismatch")));
     }
     host::rename(&temp_path, &file_path)
-        .map_err(|e| io_fault(cx, "Renaming file", file, e))?;
+        .map_err(|e| io_fault(cx, "Renaming file", file, &e))?;
     Ok(Step::Done(cx.intern("t")))
 }
 

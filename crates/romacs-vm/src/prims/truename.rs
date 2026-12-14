@@ -31,22 +31,22 @@ fn file_truename_local(cx, filename: Value) -> Step {
         let view = cx.string_view_from(filename, 0)?;
         if view.multibyte { std::str::from_utf8(view.bytes).is_ok() } else { view.bytes.is_ascii() }
     };
-    let path = super::fileio::file_name_bytes(cx, filename)?;
+    let path = cx.file_name_bytes(filename)?;
     if !text || path.first() != Some(&b'/') {
         return Ok(Step::Done(Value::NIL));
     }
     Ok(Step::Done(match truename(&path, read_link) {
         None => Value::NIL,
-        Some(Walk { true_name, through }) if through.is_empty() => super::fileio::file_name_value(cx, &true_name),
+        Some(Walk { true_name, through }) if through.is_empty() => cx.file_name_value(&true_name),
         // With the names each followed link spliced in, for the caller to
         // ask its handlers of: (TRUE-NAME SPLICED...).
         Some(Walk { true_name, through }) => {
             let mut list = Value::NIL;
             for name in through.iter().rev() {
-                let name = super::fileio::file_name_value(cx, name);
+                let name = cx.file_name_value(name);
                 list = cx.cons(name, list);
             }
-            let true_name = super::fileio::file_name_value(cx, &true_name);
+            let true_name = cx.file_name_value(&true_name);
             cx.cons(true_name, list)
         }
     }))

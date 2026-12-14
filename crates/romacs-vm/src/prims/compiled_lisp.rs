@@ -35,7 +35,7 @@ defsubr! { name = "romacs-compiled-lisp-stats", gnu = "romacs:compiled-lisp", ef
 fn compiled_lisp_stats(cx) {
     let (stats, store, identity) = crate::compiled_lisp::stats();
     let int = |n: u64| Value::integer(i64::try_from(n).unwrap_or(i64::MAX)).expect("a count");
-    let path = |cx: &mut Leaf<'_>, path: &std::path::Path| super::fileio::file_name_value(cx, path.as_os_str().as_encoded_bytes());
+    let path = |cx: &mut Leaf<'_>, path: &std::path::Path| cx.file_name_value(path.as_os_str().as_encoded_bytes());
     let mut misses = Value::NIL;
     for (file, miss) in &stats.misses {
         let file = path(cx, file);

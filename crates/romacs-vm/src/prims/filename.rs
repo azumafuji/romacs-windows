@@ -1,25 +1,8 @@
 //! GNU dired.c:379 and fileio.c:2046, C-owned filename operations.
 //! Lisp file-name handlers and substitute-env-in-file-name stay Lisp-owned.
 use super::*;
+use super::file_error::io_fault;
 use crate::prim::leaf::Span;
-
-fn directory_error(cx: &mut Leaf<'_>, operation: &str, path: Value, error: std::io::Error) -> Fault {
-    let condition = match error.raw_os_error() {
-        Some(libc::ENOENT) => "file-missing",
-        Some(libc::EACCES) => "permission-denied",
-        _ => "file-error",
-    };
-    let message = error.to_string();
-    let message = message
-        .rsplit_once(" (os error ")
-        .map_or(message.as_str(), |(s, _)| s);
-    let data = cx.cons(path, Value::NIL);
-    let message = cx.string(message);
-    let data = cx.cons(message, data);
-    let operation = cx.string(operation);
-    let data = cx.cons(operation, data);
-    Fault::Signal(cx.intern(condition), data)
-}
 
 /// File names decode as UTF-8 only; other file-name codings are refused.
 pub(super) fn utf8_file_names(cx: &mut Leaf<'_>, operation: &str) -> std::result::Result<(), Fault> {
@@ -77,7 +60,7 @@ fn list_directory(cx: &mut Leaf<'_>, directory: Value, file: Value, saved: &[Val
     // expansion decoded, DECODE_FILE); FILE as the host path.
     let path = cx.string_view(directory)?;
     let path = if path.is_multibyte() { path.bytes().to_vec() } else { crate::text::octets_as_multibyte(path.bytes()).0 };
-    let directory_file = super::fileio::file_name_path(cx, file)?;
+    let directory_file = cx.file_name_path(file)?;
     let count = if count == Value::NIL { usize::MAX } else {
         let n = count.integer_value().filter(|n| *n >= 0).ok_or_else(|| Fault::Wrong("wholenump", count))?;
         usize::try_from(n).unwrap_or(usize::MAX)
@@ -85,7 +68,7 @@ fn list_directory(cx: &mut Leaf<'_>, directory: Value, file: Value, saved: &[Val
     if pattern != Value::NIL { cx.string_bytes(pattern)?; }
     utf8_file_names(cx, if attrs == Value::NIL { "directory-files" } else { "directory-files-and-attributes" })?;
     // Open even when COUNT is zero: GNU validates the directory first.
-    let entries = crate::host::read_dir(&directory_file).map_err(|e| directory_error(cx, "Opening directory", file, e))?;
+    let entries = crate::host::read_dir(&directory_file).map_err(|e| io_fault(cx, "Opening directory", file, &e))?;
     // Rust omits dot entries. Their enumeration order is not specified by GNU;
     // count is applied before sorting, and NOSORT returns reverse enumeration.
     let names = [std::ffi::OsString::from("."), std::ffi::OsString::from("..")]
@@ -95,7 +78,7 @@ fn list_directory(cx: &mut Leaf<'_>, directory: Value, file: Value, saved: &[Val
     let mut matched: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
     for name in names {
         use std::os::unix::ffi::OsStrExt;
-        let os_name = name.map_err(|e| directory_error(cx, "Reading directory", directory, e))?;
+        let os_name = name.map_err(|e| io_fault(cx, "Reading directory", directory, &e))?;
         // DECODE_FILE: a name that is not UTF-8 keeps its bytes as raw-byte
         // characters.
         let name = crate::text::octets_as_multibyte(os_name.as_bytes()).0;
@@ -216,7 +199,7 @@ fn completion_expanding(cx: &mut Leaf<'_>, directory: Value, then: crate::prim::
 /// checks; or, as Err, the call to a file-name handler for OPERATION.
 fn completion_directory(cx: &mut Leaf<'_>, operation: &str, file: Value, directory: Value, predicate: Option<Value>)
     -> std::result::Result<std::result::Result<(std::path::PathBuf, Value), Step>, Fault> {
-    let path = super::fileio::file_name_path(cx, directory)?;
+    let path = cx.file_name_path(directory)?;
     let symbol = cx.intern(operation);
     for name in [directory, file] {
         cx.string_view(name)?;
@@ -252,7 +235,7 @@ fn completion_candidates(cx: &mut Leaf<'_>, file: Value, path: &std::path::Path,
     use std::os::unix::ffi::OsStrExt;
     let host_bytes = path.as_os_str().as_bytes();
     let directory_file = if host_bytes == b"/" { host_bytes } else { host_bytes.strip_suffix(b"/").unwrap_or(host_bytes) };
-    let entries = crate::host::read_dir(std::path::Path::new(std::ffi::OsStr::from_bytes(directory_file))).map_err(|e| directory_error(cx, "Opening directory", directory, e))?;
+    let entries = crate::host::read_dir(std::path::Path::new(std::ffi::OsStr::from_bytes(directory_file))).map_err(|e| io_fault(cx, "Opening directory", directory, &e))?;
     // Rust omits the dot entries, which GNU sees first on Linux file systems.
     let dots = [".", ".."].map(|name| Ok((std::ffi::OsString::from(name), Some(true))));
     let entries = entries.map(|entry| entry.map(|e| (e.file_name(), e.file_type().ok().filter(|t| !std::fs::FileType::is_symlink(t)).as_ref().map(std::fs::FileType::is_dir))));
@@ -261,7 +244,7 @@ fn completion_candidates(cx: &mut Leaf<'_>, file: Value, path: &std::path::Path,
     let mut matcher = None;
     let mut out = vec![];
     for entry in dots.into_iter().chain(entries) {
-        let (name, directoryp) = entry.map_err(|e| directory_error(cx, "Reading directory", directory, e))?;
+        let (name, directoryp) = entry.map_err(|e| io_fault(cx, "Reading directory", directory, &e))?;
         let os_name = std::os::unix::ffi::OsStringExt::into_vec(name);
         if os_name.len() < prefix.len() || (!fold && !os_name.starts_with(&prefix)) { continue; }
         // DECODE_FILE: a name that is not UTF-8 keeps its bytes as raw-byte
