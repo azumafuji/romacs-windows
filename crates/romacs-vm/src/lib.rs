@@ -252,7 +252,6 @@ struct Closure {
 }
 
 type ZoneCache = (Option<String>, Option<(i64, i64, u64)>, Arc<prim::prims::time::ZoneRule>);
-type CaseMemo = (u64, usize, Arc<Vec<(u32, u32, i64)>>);
 // What a world image may hold of a VM (`world::safe`): every field, each
 // SnapshotSafe or, at rest, checked by `world_quiescent`: the hosts, the
 // children and jobs, the mapped code image, the tracking, the lowered code
@@ -583,16 +582,11 @@ pub struct Vm {
     /// `Referrers::forward`). A chain may name a member that left it.
     // GC_CLASS(Cache)
     referrers: Option<buffer::Referrers>,
-    /// The `all-completions' walks begun, and the case ranges the latest
-    /// one folds with: (walk, canon table root, ranges)
-    /// (prim/leaf/completion.rs `walk_case_ranges').
     // GC_CLASS(Free)
-    completion_walks: u64,
+    completion_walks: prim::CompletionWalks,
     /// The symbols M-x lists (`command_set.rs`).
     // GC_CLASS(Free)
     command_set: command_set::CommandSet,
-    // GC_CLASS(Free)
-    completion_case_memo: Option<CaseMemo>,
     /// Pending collector callbacks. Each field declares its own GC class.
     aftermath: gc::Aftermath,
     /// Embedder `Rooted` handles; see handle.rs. None in a copy, which no

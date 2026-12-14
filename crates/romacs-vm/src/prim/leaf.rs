@@ -193,7 +193,7 @@ pub(crate) use display_hosted::{NO_RUNS, RUN_CHARS};
 pub(crate) use browser::page_id as browser_page;
 pub(crate) use call_process_wait::call_process;
 pub(crate) use casing::{CaseMapping, RegionCase};
-pub(crate) use completion::{NativeSpec, OrderlessPass, OrderlessSpec};
+pub(crate) use completion::{CompletionWalks, NativeSpec, OrderlessPass, OrderlessSpec};
 pub(crate) use display_hosted::{Elements, FaceKey, Shown, ShownKind};
 pub(crate) use eieio_slots::SlotLayout;
 pub(crate) use face::{FaceKeys, FaceProps};

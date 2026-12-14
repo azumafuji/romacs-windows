@@ -25,7 +25,7 @@ pub(crate) use leaf::inotify::{Record as InotifyRecord, records as inotify_recor
 pub(crate) use leaf::agent_log::AgentLogs;
 pub(crate) use leaf::browser_wait::BrowserWait;
 pub(crate) use leaf::{
-    CallOutput, CallSpec, Elements, FaceKey, FaceKeys, FaceProps, Kind, Leaf, LineLabels, NearParen,
+    CallOutput, CallSpec, CompletionWalks, Elements, FaceKey, FaceKeys, FaceProps, Kind, Leaf, LineLabels, NearParen,
     Shown, ShownKind, SyntaxOp, SyntaxOutcome, Target, TextSizeArgs, strerror,
 };
 #[cfg(test)]
