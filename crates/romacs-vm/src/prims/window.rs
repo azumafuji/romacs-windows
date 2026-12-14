@@ -472,17 +472,30 @@ fn redisplay_hooks_ran(cx: &mut Leaf<'_>, value: Value, saved: &[Value]) -> Next
     redisplay_settled(cx, value, saved)
 }
 fn redisplay_settled(cx: &mut Leaf<'_>, _: Value, _: &[Value]) -> Next {
-    let scrolled = cx.redisplay_point_visibility_now()?;
-    redisplay_scroll_next(cx, Value::NIL, &scrolled)
+    let windows = cx.redisplay_windows()?;
+    redisplay_scroll_next(cx, Value::NIL, &windows)
 }
 fn redisplay_scroll_next(cx: &mut Leaf<'_>, _: Value, mut remaining: &[Value]) -> Next {
     while let Some((&window, rest)) = remaining.split_first() {
+        if cx.redisplay_window_ready(window) {
+            let forced = cx.take_forced_start(window)?;
+            if forced && cx.has_scroll_hook(window)? {
+                let f = cx.intern("romacs--redisplay-scroll-functions");
+                return Ok(Step::Call { f, args: vec![window], then: redisplay_forced, saved: remaining.to_vec() });
+            }
+            if cx.redisplay_point_visibility_now(window, forced)? {
+                let f = cx.intern("romacs--redisplay-scroll-functions");
+                return Ok(Step::Call { f, args: vec![window], then: redisplay_scroll_next, saved: rest.to_vec() });
+            }
+        }
         remaining = rest;
-        if !cx.window_is_live(window) { continue; }
-        let f = cx.intern("romacs--redisplay-scroll-functions");
-        return Ok(Step::Call { f, args: vec![window], then: redisplay_scroll_next, saved: rest.to_vec() });
     }
     Ok(Step::Done(Value::TRUE))
+}
+fn redisplay_forced(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
+    let window = saved[0];
+    if cx.redisplay_window_ready(window) { cx.redisplay_point_visibility_now(window, true)?; }
+    redisplay_scroll_next(cx, Value::NIL, &saved[1..])
 }
 
 defsubr! { name = "pos-visible-in-window-p", gnu = "window.c:1998", effect = Reads,

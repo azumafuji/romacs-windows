@@ -230,7 +230,7 @@ pub enum Query {
     /// Point visibility rule: keep `start` when `pos` is fully shown inside
     /// `margin` px; else scroll just enough when within a window's height (or
     /// `never_centre`) and centre otherwise; when `force_start` is true, keep
-    /// `start` and move `pos` to the nearest shown row inside `margin`.
+    /// `start` and move offscreen `pos` to the row at half the body height.
     JustVisible { start: usize, pos: usize, margin: f32, force_start: bool, never_centre: bool },
 }
 

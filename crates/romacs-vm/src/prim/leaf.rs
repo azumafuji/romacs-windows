@@ -174,6 +174,7 @@ mod symbol_cells;
 mod sympos;
 mod syntax_scan;
 mod terminal;
+mod redisplay;
 mod text_pixel_size;
 mod text_properties;
 mod time_zone;
