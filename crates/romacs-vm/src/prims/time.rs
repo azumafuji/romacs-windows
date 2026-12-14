@@ -1,6 +1,6 @@
 //! GNU src/timefns.c timestamp encoding, conversion and arithmetic.
 use super::{Fault, Kind, Leaf, Out, Value};
-use super::time_format::{calendar, format_calendar};
+use super::time_format::{Calendar, calendar, check_year, format_calendar};
 use crate::posix_tz::{Local as Zone, days_from_civil};
 use num_integer::Integer as _;
 
@@ -402,12 +402,16 @@ fn named_rule(name: &str, offset: i64) -> String {
     format!("<{name}>{sign}{}:{:02}:{:02}", n / 3600, n / 60 % 60, n % 60)
 }
 
-fn zone(cx: &mut Leaf<'_>, value: Value, seconds: i64) -> std::result::Result<Zone, Fault> {
-    zone_rule(cx, value)?.at(seconds)
-}
 /// tzlookup: a zone fixed at one offset, or a `TZif` file's transitions.
 pub(crate) enum ZoneRule { Fixed(Zone), Posix(crate::posix_tz::PosixTz), Tzif(crate::tzfile::TzFile) }
 impl ZoneRule {
+    fn local_time(&self, seconds: i64) -> Result<(Calendar, Zone), Fault> {
+        // glibc resolves fixed offsets and POSIX rules via a UTC struct tm.
+        // TZif files apply the offset before checking the calendar year.
+        if !matches!(self, Self::Tzif(_)) { check_year(seconds)?; }
+        let zone = self.at(seconds)?;
+        Ok((calendar(seconds, zone.offset)?, zone))
+    }
     fn at(&self, seconds: i64) -> std::result::Result<Zone, Fault> {
         match self {
             ZoneRule::Fixed(zone) => Ok(zone.clone()),
@@ -479,8 +483,7 @@ fn format_time_string(cx, format: Value; optional time: Value, tz: Value) {
     let stamp=stamp(cx,time,false)?;
     let seconds=stamp.seconds()?;
     let format=cx.string_text(format)?;
-    let zone=zone(cx,tz,seconds)?;
-    let c=calendar(seconds,zone.offset)?;
+    let (c, zone) = zone_rule(cx, tz)?.local_time(seconds)?;
     let result=format_calendar(&format,&c,&zone,seconds,stamp.nanos()?)?;
     // GNU converts the formatted locale bytes back through locale-coding-system.
     // In the supported C-locale regime that is no-conversion: retain raw bytes.
@@ -489,16 +492,14 @@ fn format_time_string(cx, format: Value; optional time: Value, tz: Value) {
 defsubr! { name = "current-time-string", gnu = "timefns.c:1844", effect = Global,
 fn current_time_string(cx; optional time: Value, tz: Value) {
     let seconds=stamp(cx,time,true)?.seconds()?;
-    let zone=zone(cx,tz,seconds)?;
-    let c=calendar(seconds,zone.offset)?;
+    let (c, zone) = zone_rule(cx, tz)?.local_time(seconds)?;
     let result=format!("{} {}",format_calendar("%a %b %e %T",&c,&zone,seconds,0)?,c.year);
     Ok(cx.string(&result))
 }}
 defsubr! { name = "current-time-zone", gnu = "timefns.c:1893", effect = Global,
 fn current_time_zone(cx; optional time: Value, tz: Value) {
     let seconds=stamp(cx,time,true)?.seconds()?;
-    let z=zone(cx,tz,seconds)?;
-    calendar(seconds,z.offset)?;
+    let (_, z) = zone_rule(cx, tz)?.local_time(seconds)?;
     let name = if z.name.is_empty() { offset_name(z.offset) } else { z.name };
     let name=cx.string(&name);
     let tail=cx.cons(name,Value::NIL);
@@ -539,8 +540,7 @@ fn decode_time(cx; optional time: Value, tz: Value, form: Value) {
         (Stamp { ticks, hz: 1 }, Some((part, hz)))
     } else { (stamp(cx, time, !precise)?, None) };
     let seconds = stamp.seconds()?;
-    let zone = zone(cx, tz, seconds)?;
-    let date = calendar(seconds, zone.offset)?;
+    let (date, zone) = zone_rule(cx, tz)?.local_time(seconds)?;
     let second = if let Some((part, hz)) = fraction {
         let ticks = cx.bigint(part + date.second * &hz);
         if hz == num_bigint::BigInt::from(1) { ticks }
@@ -730,7 +730,7 @@ fn encode_time(cx, time: Value; rest args) {
     let rule = zone_rule(cx, zone)?;
     let value = mktime(&rule, local, if utc { -1 } else { isdst })?;
     let value = value.checked_add(second - clamped).ok_or_else(time_overflow)?;
-    calendar(value, rule.at(value)?.offset)?;
+    rule.local_time(value)?;
     if stamp.hz == num_bigint::BigInt::from(1) {
         if list_time_output(cx)? {
             let high = cx.bigint(value.div_euclid(65536).into());
@@ -810,6 +810,29 @@ mod tests {
             let form = format!(r#"(condition-case e (decode-time {seconds} "EST5EDT,M3.2.0,M11.1.0") (error e))"#);
             let result = vm.eval_source(&form).and_then(crate::Local::display);
             assert_eq!(result.as_deref(), Ok(r#"(error "Specified time is not representable")"#));
+        }
+    }
+
+    #[test]
+    fn fixed_and_posix_zones_need_representable_utc_and_local_years() {
+        let mut vm = crate::Vm::new();
+        // A one-hour offset can pull the first unrepresentable UTC date
+        // inside tm_year. GNU still rejects it, in both directions.
+        for (seconds, offset, civil) in [
+            (-67_768_040_609_740_801_i64, "3600", "0 0 0 1 1 -2147481748"),
+            (67_768_036_191_676_800_i64, r#""FOO1""#, "59 59 23 31 12 2147485547"),
+        ] {
+            for call in [
+                format!("decode-time {seconds} {offset}"),
+                format!(r#"format-time-string "%F" {seconds} {offset}"#),
+                format!("current-time-zone {seconds} {offset}"),
+                format!("current-time-string {seconds} {offset}"),
+                format!("encode-time {civil} {offset}"),
+            ] {
+                let form = format!("(condition-case e ({call}) (error e))");
+                let result = vm.eval_source(&form).and_then(crate::Local::display);
+                assert_eq!(result.as_deref(), Ok(r#"(error "Specified time is not representable")"#), "{call}");
+            }
         }
     }
 

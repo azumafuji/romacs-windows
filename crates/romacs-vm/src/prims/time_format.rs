@@ -14,12 +14,18 @@ pub(super) struct Calendar {
     days: i64,
 }
 
+/// GNU's struct tm stores the year minus 1900 in a signed C int.
+pub(super) fn check_year(seconds: i64) -> Result<(), Fault> {
+    let first = days_from_civil(i64::from(i32::MIN) + 1900, 1, 1) * 86_400;
+    let end = days_from_civil(i64::from(i32::MAX) + 1901, 1, 1) * 86_400;
+    if (first..end).contains(&seconds) { Ok(()) } else { Err(time_overflow()) }
+}
+
 pub(super) fn calendar(seconds: i64, offset: i64) -> Result<Calendar, Fault> {
     let local = seconds.checked_add(offset).ok_or_else(time_overflow)?;
+    check_year(local)?;
     let days = local.div_euclid(86_400);
     let (year, month, day) = civil_from_days(days);
-    // GNU's struct tm stores tm_year in a signed C int.
-    if i32::try_from(year - 1900).is_err() { return Err(time_overflow()); }
     Ok(Calendar {
         year, month, day,
         hour: local.rem_euclid(86_400) / 3600,
