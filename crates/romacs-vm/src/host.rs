@@ -343,7 +343,7 @@ pub(crate) fn lisp_text(path: &std::ffi::OsStr) -> String {
 /// # Errors
 /// The name is no UTF-8, on Windows a lone surrogate's bytes.
 // HOST(pure): reads a path in memory
-pub(crate) fn exact_text(path: &std::ffi::OsStr) -> Result<String, String> {
+pub fn exact_text(path: &std::ffi::OsStr) -> Result<String, String> {
     String::from_utf8(lisp_name(path)).map_err(|_| format!("File name is not UTF-8 text, which this use needs: {}", lisp_text(path)))
 }
 

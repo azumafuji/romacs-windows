@@ -128,8 +128,8 @@ fn visit_each(vm: &mut Vm, files: &[std::path::PathBuf], select: bool) -> Result
         let file = &normalized;
         let name = file.file_name().map(|n| n.to_string_lossy().into_owned())
             .filter(|n| !n.is_empty()).unwrap_or_else(|| file.to_string_lossy().into_owned());
-        let path = file.to_str().ok_or_else(|| format!("{}: file name is not UTF-8", file.display()))?;
-        vm.eval_source(&format!("(romacs-gui-visit-file {} {})", lisp_string(path), lisp_string(&name)))?;
+        let path = romacs_vm::host::exact_text(file.as_os_str()).map_err(|_| format!("{}: file name is not UTF-8", file.display()))?;
+        vm.eval_source(&format!("(romacs-gui-visit-file {} {})", lisp_string(&path), lisp_string(&name)))?;
         visit_position(vm, position.take(), true)?;
     }
     Ok(())
@@ -164,7 +164,7 @@ impl StartupOption {
             Self::Load => {
                 let here = std::env::current_dir().map_err(|e| e.to_string())?.join(value);
                 let file = match here.canonicalize() {
-                    Ok(truename) if truename.is_file() => lisp_string(truename.to_str().ok_or("startup file name is not UTF-8")?),
+                    Ok(truename) if truename.is_file() => lisp_string(&romacs_vm::host::exact_text(truename.as_os_str()).map_err(|_| "startup file name is not UTF-8")?),
                     _ => text,
                 };
                 format!("(load {file} nil t)")
