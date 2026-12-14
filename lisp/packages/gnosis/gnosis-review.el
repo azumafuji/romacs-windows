@@ -2780,41 +2780,45 @@ items remain excluded membership, never accepted outcome evidence."
 Local adaptive sessions have their own phase-aware status and summary."
   (when (gnosis-review-state-agent-review state)
     (user-error "Use gnosis-agent-review-status for local adaptive sessions"))
-  (let* ((rows (reverse (gnosis-review-state-outcomes state)))
-         (ids (delete-dups (mapcar #'car rows)))
-         (first (mapcar (lambda (id) (assoc id rows)) ids))
-         (last (mapcar (lambda (id) (assoc id (gnosis-review-state-outcomes state))) ids))
-         (retry (cl-set-difference rows first :test #'eq)))
-    (list :selected (gnosis-review-state-initial state)
-          :unique (length ids) :attempts (length rows)
-          :first-success (seq-count #'cdr first)
-          :first-failure (seq-count (lambda (row) (not (cdr row))) first)
-          :retry-success (seq-count #'cdr retry)
-          :retry-failure (seq-count (lambda (row) (not (cdr row))) retry)
-          :needs-work (seq-count (lambda (row) (not (cdr row))) last)
-          :excluded (length (delete-dups (copy-sequence
-                                          (gnosis-review-state-skipped state))))
-          :unattempted (- (gnosis-review-state-initial state) (length ids)))))
+  (let ((last-map (make-hash-table :test #'equal)) (skip-map (make-hash-table :test #'equal))
+        (f-ok 0) (f-fail 0) (r-ok 0) (r-fail 0) (needs 0) (attempts 0))
+    (dolist (row (reverse (gnosis-review-state-outcomes state)))
+      (let ((id (car row)) (ok (cdr row)))
+        (setq attempts (1+ attempts))
+        (if (eq (gethash id last-map :absent) :absent)
+            (if ok (setq f-ok (1+ f-ok)) (setq f-fail (1+ f-fail)))
+          (if ok (setq r-ok (1+ r-ok)) (setq r-fail (1+ r-fail))))
+        (puthash id ok last-map)))
+    (maphash (lambda (_ ok) (unless ok (setq needs (1+ needs)))) last-map)
+    (dolist (id (gnosis-review-state-skipped state)) (puthash id t skip-map))
+    (let ((unique (hash-table-count last-map)))
+      (list :selected (gnosis-review-state-initial state) :unique unique :attempts attempts
+            :first-success f-ok :first-failure f-fail :retry-success r-ok :retry-failure r-fail
+            :needs-work needs :excluded (hash-table-count skip-map)
+            :unattempted (- (gnosis-review-state-initial state) unique)))))
 
 (defun gnosis-review-policy-summary (state)
   "Return frozen-policy target and cap counts for practice STATE."
-  (let ((reasons
-         (mapcar
-          (lambda (id)
-            (if (or (member id (gnosis-review-state-skipped state))
-                    (not (gnosis-get 'id 'themata `(= id ,id))))
-                "excluded"
-              (plist-get
-               (gnosis-review-policy-progress
-                (gnosis-review-state-policy state)
-                (mapcar #'cdr (seq-filter (lambda (row) (equal id (car row)))
-                                         (gnosis-review-state-outcomes state))))
-               :reason)))
-          (gnosis-review-state-selected state))))
-    (list :target-reached (seq-count (lambda (reason) (equal reason "target-reached")) reasons)
-          :attempt-limit (seq-count (lambda (reason) (equal reason "attempt-limit")) reasons)
-          :unfinished (seq-count (lambda (reason) (equal reason "unfinished")) reasons)
-          :excluded (seq-count (lambda (reason) (equal reason "excluded")) reasons))))
+  (let* ((selected (gnosis-review-state-selected state))
+         (policy (gnosis-review-state-policy state))
+         (skip-map (make-hash-table :test #'equal))
+         (exist-map (make-hash-table :test #'equal))
+         (out-map (make-hash-table :test #'equal))
+         (reached 0) (cap 0) (unfinished 0) (excluded 0))
+    (dolist (id (gnosis-review-state-skipped state)) (puthash id t skip-map))
+    (when-let* ((check-ids (cl-remove-if (lambda (id) (gethash id skip-map)) selected)))
+      (dolist (row (gnosis-sqlite-select-batch (gnosis--ensure-db) "SELECT id FROM themata WHERE id IN (%s)" check-ids))
+        (puthash (car row) t exist-map)))
+    (dolist (row (reverse (gnosis-review-state-outcomes state)))
+      (push (cdr row) (gethash (car row) out-map)))
+    (dolist (id selected)
+      (pcase (if (or (gethash id skip-map) (not (gethash id exist-map))) "excluded"
+               (plist-get (gnosis-review-policy-progress policy (gethash id out-map)) :reason))
+        ("target-reached" (setq reached (1+ reached)))
+        ("attempt-limit" (setq cap (1+ cap)))
+        ("unfinished" (setq unfinished (1+ unfinished)))
+        ("excluded" (setq excluded (1+ excluded)))))
+    (list :target-reached reached :attempt-limit cap :unfinished unfinished :excluded excluded)))
 
 (defun gnosis-review--show-summary (state)
   "Display accepted recall evidence from STATE, not a mastery estimate.
@@ -2960,14 +2964,22 @@ Check at the action boundary, including after prompts or buffer setup hooks."
   "Classify original IDS against current eligibility and native due dates.
 Return (ID . REASON) pairs, with reason due, deleted, suspended, ineligible
 or not-due.  Like explicit topic review, do not apply the global new limit."
-  (mapcar (lambda (id)
-            (cons id (cond ((not (gnosis-get 'id 'themata `(= id ,id))) 'deleted)
-                           ((equal 1 (gnosis-get 'suspended 'scheduler-state
-                                                `(= thema-id ,id))) 'suspended)
-                           ((not (gnosis-study-eligible-p id)) 'ineligible)
-                           ((gnosis-review-is-due-today-p id) 'due)
-                           (t 'not-due))))
-          ids))
+  (when ids
+    (let ((db (gnosis--ensure-db)) (today (gnosis--today-int))
+          (exist-map (make-hash-table :test #'eql :size (length ids)))
+          (state-map (make-hash-table :test #'eql :size (length ids))))
+      (dolist (row (gnosis-sqlite-select-batch db "SELECT id FROM themata WHERE id IN (%s)" ids))
+        (puthash (car row) t exist-map))
+      (dolist (row (gnosis-sqlite-select-batch db "SELECT thema_id, suspended, due_day FROM scheduler_state WHERE thema_id IN (%s)" ids))
+        (puthash (car row) (cdr row) state-map))
+      (mapcar (lambda (id)
+                (let ((st (gethash id state-map)))
+                  (cons id (cond ((not (gethash id exist-map)) 'deleted)
+                                 ((equal 1 (car st)) 'suspended)
+                                 ((not (equal 0 (car st))) 'ineligible)
+                                 ((<= (cadr st) today) 'due)
+                                 (t 'not-due)))))
+              ids))))
 
 (defun gnosis-review-summary-scheduled ()
   "Start a separate scheduled review from this completed practice summary.
