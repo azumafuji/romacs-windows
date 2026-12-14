@@ -3894,8 +3894,10 @@ list can be applied to the current buffer."
   (let ((ulist buffer-undo-list)
         ;; A list of position adjusted undo elements in the region.
         (selective-list (list nil))
-        ;; A list of undo-deltas for out of region undo elements.
+        ;; A list of undo-deltas for out of region undo elements
+        ;; (promoted to a piecewise-affine treap index above 16 deltas).
         undo-deltas
+        (delta-count 0)
         undo-elt)
     (while ulist
       (when undo-no-redo
@@ -3930,7 +3932,16 @@ list can be applied to the current buffer."
                   (let ((list-i (cdr ulist)))
                     (while (markerp (car-safe (car list-i)))
                       (push (pop list-i) selective-list)))))
-            (setq undo-deltas (undo--add-deltas undo-elt undo-deltas))))))
+            (let ((next (undo--add-deltas undo-elt undo-deltas)))
+              (unless (eq next undo-deltas)
+                (unless (vectorp next)
+                  (let ((p next))
+                    (while (and p (not (eq p undo-deltas)))
+                      (setq delta-count (1+ delta-count)
+                            p (cdr p))))
+                  (when (> delta-count 16)
+                    (setq next (undo--delta-index-from-list next))))
+                (setq undo-deltas next)))))))
       (pop ulist))
     (nreverse selective-list)))
 
@@ -4046,18 +4057,185 @@ is not *inside* the region START...END."
     (cons adj-beg
           (max adj-beg (undo-adjust-pos end deltas t)))))
 
+(defsubst undo--pw-rand (index)
+  "Advance local deterministic LCG in INDEX without touching global `random'."
+  (let ((seed (logand (+ (* (aref index 3) 1103515245) 12345) #x1fffffff)))
+    (aset index 3 seed)
+    seed))
+
+(defsubst undo--pw-node (prio l r slope off)
+  "Create a piecewise-affine treap node covering [L, R] (nil = infinity)."
+  (vector prio nil nil l r slope off 0))
+
+(defsubst undo--pw-apply (node d)
+  "Shift NODE's domain by D and slope-1 offset by -D (lazily for children)."
+  (let ((l (aref node 3))
+        (r (aref node 4)))
+    (when l (aset node 3 (+ l d)))
+    (when r (aset node 4 (+ r d)))
+    (when (aref node 5)
+      (aset node 6 (- (aref node 6) d)))
+    (aset node 7 (+ (aref node 7) d))))
+
+(defsubst undo--pw-push (node)
+  "Propagate pending lazy shift from NODE to its immediate children."
+  (let ((d (aref node 7)))
+    (unless (= d 0)
+      (let ((lc (aref node 1))
+            (rc (aref node 2)))
+        (when lc (undo--pw-apply lc d))
+        (when rc (undo--pw-apply rc d)))
+      (aset node 7 0))))
+
+(defun undo--pw-merge (a b)
+  "Merge treaps A and B iteratively where every interval in A precedes B."
+  (cond
+   ((null a) b)
+   ((null b) a)
+   (t
+    (let (res tail side)
+      (if (> (aref a 0) (aref b 0))
+          (progn
+            (undo--pw-push a)
+            (setq res a tail a side 2 a (aref a 2)))
+        (undo--pw-push b)
+        (setq res b tail b side 1 b (aref b 1)))
+      (while (and a b)
+        (if (> (aref a 0) (aref b 0))
+            (progn
+              (undo--pw-push a)
+              (aset tail side a)
+              (setq tail a side 2 a (aref a 2)))
+          (undo--pw-push b)
+          (aset tail side b)
+          (setq tail b side 1 b (aref b 1))))
+      (aset tail side (or a b))
+      res))))
+
+(defun undo--pw-split (node key index)
+  "Split piecewise-affine treap NODE at KEY iteratively into (LEFT . RIGHT).
+LEFT covers (-inf, KEY - 1]; RIGHT covers [KEY, +inf)."
+  (let* ((l-root (vector 0 nil nil))
+         (r-root (vector 0 nil nil))
+         (l-tail l-root)
+         (r-tail r-root)
+         (cur node))
+    (while cur
+      (undo--pw-push cur)
+      (let ((l (aref cur 3))
+            (r (aref cur 4)))
+        (cond
+         ((and r (< r key))
+          (aset l-tail 2 cur)
+          (setq l-tail cur cur (aref cur 2)))
+         ((and l (>= l key))
+          (aset r-tail 1 cur)
+          (setq r-tail cur cur (aref cur 1)))
+         (t
+          (let* ((old-right (aref cur 2))
+                 (rp (undo--pw-rand index))
+                 (rnode (vector (if (and (not (eq r-tail r-root))
+                                         (> rp (aref r-tail 0)))
+                                    (aref cur 0)
+                                  rp)
+                                nil nil key r
+                                (aref cur 5) (aref cur 6) 0)))
+            (aset cur 4 (1- key))
+            (aset cur 2 nil)
+            (aset l-tail 2 cur)
+            (setq l-tail cur)
+            (aset r-tail 1 (undo--pw-merge rnode old-right))
+            (setq r-tail nil cur nil))))))
+    (aset l-tail 2 nil)
+    (when r-tail (aset r-tail 1 nil))
+    (cons (aref l-root 2) (aref r-root 1))))
+
+(defun undo--pw-eval (tree x)
+  "Evaluate piecewise-affine treap TREE at integer X without mutating TREE."
+  (let ((node tree)
+        (acc 0)
+        res)
+    (while node
+      (let ((l (aref node 3))
+            (r (aref node 4)))
+        (cond
+         ((and l (< x (+ l acc)))
+          (setq acc (+ acc (aref node 7))
+                node (aref node 1)))
+         ((and r (> x (+ r acc)))
+          (setq acc (+ acc (aref node 7))
+                node (aref node 2)))
+         (t
+          (setq res (if (aref node 5)
+                        (+ x (- (aref node 6) acc))
+                      (aref node 6))
+                node nil)))))
+    res))
+
+(defun undo--pw-compose (tree p delta use-< index)
+  "Return TREE right-composed with single undo delta (P . DELTA)."
+  (cond
+   ((= delta 0) tree)
+   ((< delta 0)
+    (let* ((cut (if use-< (1+ p) p))
+           (s (- delta))
+           (s1 (undo--pw-split tree cut index))
+           (left (car s1))
+           (s2 (undo--pw-split (cdr s1) (+ cut s) index))
+           (right (cdr s2)))
+      (when right
+        (undo--pw-apply right delta))
+      (undo--pw-merge left right)))
+   (t
+    (let* ((s1 (undo--pw-split tree p index))
+           (left (car s1))
+           (right (cdr s1))
+           (parent nil)
+           (cur right))
+      ;; Leftmost node of RIGHT starts at P; read F(P) and trim P in one walk.
+      (undo--pw-push cur)
+      (while (aref cur 1)
+        (setq parent cur cur (aref cur 1))
+        (undo--pw-push cur))
+      (let* ((val (if (aref cur 5) (+ p (aref cur 6)) (aref cur 6)))
+             (mid (undo--pw-node (undo--pw-rand index) p (+ p delta) nil val)))
+        (if (eql (aref cur 4) p)
+            (if parent
+                (aset parent 1 (aref cur 2))
+              (setq right (aref cur 2)))
+          (aset cur 3 (1+ p)))
+        (when right
+          (undo--pw-apply right delta))
+        (undo--pw-merge (undo--pw-merge left mid) right))))))
+
+(defun undo--delta-index-push (index p delta)
+  "Compose delta (P . DELTA) into treap INDEX and return INDEX."
+  (aset index 1 (undo--pw-compose (aref index 1) p delta nil index))
+  (aset index 2 (undo--pw-compose (aref index 2) p delta t index))
+  index)
+
+(defun undo--delta-index-from-list (deltas)
+  "Build a piecewise-affine treap index from oldest-first list DELTAS."
+  (let ((index (vector 'undo--delta-index nil nil 123456789)))
+    (aset index 1 (undo--pw-node (undo--pw-rand index) nil nil t 0))
+    (aset index 2 (undo--pw-node (undo--pw-rand index) nil nil t 0))
+    (dolist (d (reverse deltas) index)
+      (undo--delta-index-push index (car d) (cdr d)))))
+
 (defun undo-adjust-pos (pos deltas &optional use-<)
   "Return adjustment of POS by the undo DELTAS list, comparing
 with < or <= based on USE-<."
-  (dolist (d deltas pos)
-    (when (if use-<
-              (< (car d) pos)
-            (<= (car d) pos))
-      (setq pos
-            ;; Don't allow pos to become less than the undo-delta
-            ;; position.  This edge case is described in the overview
-            ;; comments.
-            (max (car d) (- pos (cdr d)))))))
+  (if (vectorp deltas)
+      (undo--pw-eval (aref deltas (if use-< 2 1)) pos)
+    (dolist (d deltas pos)
+      (when (if use-<
+                (< (car d) pos)
+              (<= (car d) pos))
+        (setq pos
+              ;; Don't allow pos to become less than the undo-delta
+              ;; position.  This edge case is described in the overview
+              ;; comments.
+              (max (car d) (- pos (cdr d))))))))
 
 (defun undo--add-deltas (undo-elt deltas)
   "Add to DELTAS, a list of undo-deltas, those of UNDO-ELT not undone.
@@ -4069,7 +4247,11 @@ changes, the latest first, as they would have been recorded one by one."
      (dolist (elt list deltas)
        (setq deltas (undo--add-deltas elt deltas))))
     (_ (let ((delta (undo-delta undo-elt)))
-         (if (= 0 (cdr delta)) deltas (cons delta deltas))))))
+         (cond
+          ((= 0 (cdr delta)) deltas)
+          ((vectorp deltas)
+           (undo--delta-index-push deltas (car delta) (cdr delta)))
+          (t (cons delta deltas)))))))
 
 ;; Return the first affected buffer position and the delta for an undo element
 ;; delta is defined as the change in subsequent buffer positions if we *did*
