@@ -1,6 +1,12 @@
 ;;; romacs-agent-codex-title.el --- Name a new Codex thread -*- lexical-binding: t; -*-
 ;; SPDX-License-Identifier: GPL-3.0-or-later
 
+;;; Commentary:
+;; The Codex driver requests a title during the first turn and keeps
+;; the prompt as the title if the sample fails.
+
+;;; Code:
+
 (require 'romacs-agent-driver)
 (require 'romacs-agent-attach)
 
