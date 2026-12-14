@@ -438,6 +438,18 @@ impl Vm {
             _ => unreachable!("returned above"),
         }
     }
+    /// NAME's value in BUFFER, nil for a void variable.
+    #[inline]
+    pub(crate) fn named_buffer_value_or_nil(&mut self, buffer: Value, name: &str) -> Result<Value> {
+        let slot = self.slot(name);
+        self.value_in_buffer_or_nil(slot, buffer)
+    }
+    /// Like `value_in_buffer` for callers that treat void variables as nil.
+    #[inline]
+    pub(crate) fn value_in_buffer_or_nil(&mut self, slot: usize, buffer: Value) -> Result<Value> {
+        let value = self.value_in_buffer(slot, buffer)?;
+        Ok(if value == Value::UNBOUND { Value::NIL } else { value })
+    }
     /// SLOT's value in BUFFER, as `buffer-local-value' reads it: its
     /// buffer-local value there, else its default.  UNBOUND when void.
     pub(crate) fn value_in_buffer(&mut self, slot: usize, buffer: Value) -> Result<Value> {
