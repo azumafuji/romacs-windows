@@ -143,36 +143,9 @@ fn primitive_value(
     desc: &crate::prim_call::CallDesc,
 ) -> Option<Value> {
     use crate::prim_call::Adapter;
-    // `error` signals a typed condition. It must not travel the internal string
-    // channel: `route_escape`'s text fallback classifies VM-raised faults by
-    // their wording, so a user's message chose the condition -- `(error "x
-    // required")` was caught as `wrong-type-argument` -- and the data was lost
-    // because that fallback signals NIL. GNU `src/eval.c` `Ferror` signals
-    // `Qerror` with the formatted message in the data list.
-    //
-    // Both dispatchers funnel through this adapter, so intercepting here covers
-    // the threaded path and `Vm::primitive`. No collection can occur between the
-    // allocations below: `list_value` only pushes, and collection is request
-    // driven, the same sequencing `condition_call` and `hash_call` rely on.
     e.vm.bare_symbol_argument(p, start, argc);
     if desc.adapter == Adapter::DisplayError {
-        if argc < 1 {
-            e.error = Some("wrong primitive arity".into());
-            return None;
-        }
-        let message = match e.vm.format_string(start, argc) {
-            Ok(message) => message,
-            Err(fault) => {
-                e.error = Some(fault);
-                return None;
-            }
-        };
-        // Taken before the data list is built, for the unhandled-signal
-        // diagnostic, which still reports the author's text.
-        e.error = e.vm.source_string(message).ok().map(|s| s.to_owned());
-        let condition = e.vm.intern("error");
-        let data = e.vm.list_value(&[message]);
-        e.escape = Some(Escape::Signal(condition, data));
+        display_error(e, start, argc);
         return None;
     }
     if matches!(desc.adapter, Adapter::Condition | Adapter::Hash | Adapter::Regexp) {
@@ -205,6 +178,30 @@ fn primitive_value(
             None
         }
     }
+}
+
+/// GNU `Ferror` signals `error` with the formatted message in its data list.
+/// Keep user text out of `route_escape`'s diagnostic classifier, where
+/// "x required" would otherwise become a `wrong-type-argument` signal.
+/// No collection runs between formatting the message and consing the data.
+fn display_error(e: &mut Engine<'_>, start: usize, argc: usize) {
+    if argc < 1 {
+        e.error = Some("wrong primitive arity".into());
+        return;
+    }
+    let message = match e.vm.format_string(start, argc) {
+        Ok(message) => message,
+        Err(fault) => {
+            e.error = Some(fault);
+            return;
+        }
+    };
+    // Taken before the data list is built, for the unhandled-signal
+    // diagnostic, which still reports the author's text.
+    e.error = e.vm.source_string(message).ok().map(|s| s.to_owned());
+    let condition = e.vm.intern("error");
+    let data = e.vm.list_value(&[message]);
+    e.escape = Some(Escape::Signal(condition, data));
 }
 
 /// Resolve the primitive `Value` a `leaf_call` runs for cold paths

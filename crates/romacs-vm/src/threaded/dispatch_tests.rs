@@ -483,6 +483,26 @@ fn read_dispatch(functions: &[(String, u64, Code)], slots: &BTreeSet<u64>) -> Re
     Reading { dispatching: dispatching.iter().map(|a| by_addr[a].to_owned()).collect(), broken }
 }
 
+/// Read each engine symbol at its own address using the instruction layout
+/// of the build running the check.
+fn read_engine(binary: &str) -> Reading {
+    let size = std::mem::size_of::<Inst>() as u64;
+    // A kernel is read off its instruction's cold half (`inst::Cold`), not
+    // through a slot: its dispatch is `call`'s, followed from the handler's.
+    let handler = std::mem::offset_of!(Inst, handler) as u64;
+    let slots: BTreeSet<u64> = [handler, handler + size].into_iter().collect();
+    let symbols = engine_symbols(binary);
+    let functions: Vec<(String, u64, Code)> = disassemble(binary, &symbols)
+        .into_iter()
+        .zip(&symbols)
+        .map(|(f, (name, addr, _))| {
+            assert_eq!(f.addr, *addr);
+            (name.clone(), f.addr, f.code)
+        })
+        .collect();
+    read_dispatch(&functions, &slots)
+}
+
 #[test]
 #[cfg_attr(debug_assertions, ignore = "a debug build dispatches through its trampoline, not by jumps")]
 fn every_dispatch_is_a_jump() {
@@ -491,21 +511,7 @@ fn every_dispatch_is_a_jump() {
     // its profile, or none is assumed.
     let other = std::env::var("ROMACS_DISPATCH_BINARY").ok();
     let binary = other.clone().unwrap_or_else(|| std::env::current_exe().expect("this test's binary").display().to_string());
-    let size = std::mem::size_of::<Inst>() as u64;
-    // A kernel is read off its instruction's cold half (`inst::Cold`), not
-    // through a slot: its dispatch is `call`'s, followed from the handler's.
-    let handler = std::mem::offset_of!(Inst, handler) as u64;
-    let slots: BTreeSet<u64> = [handler, handler + size].into_iter().collect();
-    let symbols = engine_symbols(&binary);
-    let functions: Vec<(String, u64, Code)> = disassemble(&binary, &symbols)
-        .into_iter()
-        .zip(&symbols)
-        .map(|(f, (name, addr, _))| {
-            assert_eq!(f.addr, *addr);
-            (name.clone(), f.addr, f.code)
-        })
-        .collect();
-    let Reading { dispatching, broken } = read_dispatch(&functions, &slots);
+    let Reading { dispatching, broken } = read_engine(&binary);
     for &(required, _) in super::audited::TYPED_HANDLERS {
         assert!(dispatching.contains(required), "{required} was not found dispatching: the reading of the binary is broken");
     }

@@ -186,6 +186,27 @@ fn normal_escape_cannot_cross_activation_floor() {
     assert_eq!(e.controls.len(), 1);
 }
 
+/// Four suspended caller controls below the active signal cleanup.
+fn suspended_caller(vm: &mut Vm, tag: Value, payload: Value, conditions: Value) -> Engine<'_> {
+    let control = |kind| Control { kind, dest: 0, target: 0, dynamic: 0, registry: None };
+    let resume = |exit| control(ControlKind::Resume {
+        exit,
+        diagnostic: None,
+        marks: crate::mutator::QuitMarks::default(),
+    });
+    Engine {
+        controls: vec![
+            resume(Escape::Throw(tag, payload)),
+            control(ControlKind::Catch(tag)),
+            control(ControlKind::Condition(conditions)),
+            resume(Escape::Normal(payload)),
+            resume(Escape::Signal(conditions, payload)),
+        ],
+        controls_base: 4,
+        ..empty_engine(vm)
+    }
+}
+
 #[test]
 fn suspended_caller_regions_are_exclusive_forwarded_roots() {
     let mut vm = Vm::new();
@@ -196,59 +217,7 @@ fn suspended_caller_regions_are_exclusive_forwarded_roots() {
     let tag = vm.list_value(&[Value::integer(17).unwrap()]);
     let payload = vm.list_value(&[Value::integer(42).unwrap()]);
     let conditions = vm.list_value(&[Value::integer(73).unwrap()]);
-    let mut e = Engine {
-        controls: vec![Control {
-            kind: ControlKind::Resume {
-                exit: Escape::Throw(tag, payload),
-                diagnostic: None,
-                marks: crate::mutator::QuitMarks::default(),
-            },
-            dest: 0,
-            target: 0,
-            dynamic: 0,
-            registry: None,
-        }],
-        controls_base: 4,
-        ..empty_engine(&mut vm)
-    };
-    e.controls.extend([
-        Control {
-            kind: ControlKind::Catch(tag),
-            dest: 0,
-            target: 0,
-            dynamic: 0,
-            registry: None,
-        },
-        Control {
-            kind: ControlKind::Condition(conditions),
-            dest: 0,
-            target: 0,
-            dynamic: 0,
-            registry: None,
-        },
-        Control {
-            kind: ControlKind::Resume {
-                exit: Escape::Normal(payload),
-                diagnostic: None,
-                marks: crate::mutator::QuitMarks::default(),
-            },
-            dest: 0,
-            target: 0,
-            dynamic: 0,
-            registry: None,
-        },
-    ]);
-    e.controls.push(Control {
-        kind: ControlKind::Resume {
-            exit: Escape::Signal(conditions, payload),
-            diagnostic: None,
-            marks: crate::mutator::QuitMarks::default(),
-        },
-        dest: 0,
-        target: 0,
-        dynamic: 0,
-        registry: None,
-    });
+    let mut e = suspended_caller(&mut vm, tag, payload, conditions);
     let mut roots = vec![];
     e.visit_values(&mut |v| roots.push(*v));
     assert_eq!(
