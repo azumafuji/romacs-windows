@@ -48,12 +48,12 @@ impl Vm {
     /// the one `propagated_escape` holds after it. RUN sees the leaf's frame.
     pub(crate) fn leaf_lisp<T>(&mut self, run: impl FnOnce(&mut Self) -> T) -> T {
         self.with_site_leaf(|vm| {
-            vm.suspend_stack();
-            vm.mutator.propagated_escape = None;
-            vm.mutator.propagated_escape_hooked = false;
-            vm.mutator.propagated_eval_depth = None;
-            let out = run(vm);
-            vm.resume_stack();
+            let out = vm.with_suspended_stack(|vm| {
+                vm.mutator.propagated_escape = None;
+                vm.mutator.propagated_escape_hooked = false;
+                vm.mutator.propagated_eval_depth = None;
+                run(vm)
+            });
             vm.end_nested_execution();
             out
         })
@@ -130,10 +130,18 @@ impl Vm {
         Ok(id)
     }
 
+    /// Give a nested run its own registers while the caller's stay traced.
+    pub(super) fn with_suspended_stack<T>(&mut self, run: impl FnOnce(&mut Self) -> T) -> T {
+        self.mutator.stack.suspend();
+        let out = run(self);
+        self.mutator.stack.resume();
+        out
+    }
+
     /// After a nested engine run, whose program the suspended engine does not
     /// own: keep it, its registers as the run left them and lowered code intact, for the
     /// next nested run instead of reallocating, refilling and relowering.
-    pub(crate) fn end_nested_execution(&mut self) {
+    pub(super) fn end_nested_execution(&mut self) {
         // A run that ends its nesting at once gave its spare back itself
         // (`execute_args_once`): nothing is here.
         if self.mutator_rest.execution.registers.is_empty() && self.mutator_rest.execution.holds_nothing() {

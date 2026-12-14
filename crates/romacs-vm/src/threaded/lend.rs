@@ -208,11 +208,7 @@ impl Engine<'_> {
     /// set aside (traced, its allocation unmoved). The run has a file of its
     /// own, so this one comes back as it was.
     fn suspended<T>(&mut self, run: impl FnOnce(&mut Vm) -> T) -> T {
-        self.suspend_code();
-        self.vm.suspend_stack();
-        let out = run(self.vm);
-        self.vm.resume_stack();
-        self.resume_code();
+        let out = self.code_suspended(|vm| vm.with_suspended_stack(run));
         self.vm.end_nested_execution();
         self.code.resize_with(self.vm.functions.len(), Code::none);
         out

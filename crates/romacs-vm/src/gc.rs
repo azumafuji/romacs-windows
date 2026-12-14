@@ -423,13 +423,6 @@ impl Vm {
         self.mutator.gc_holds == 0 && self.mutator.deferred_writes.is_empty()
             && self.mutator.running_engines.saturating_sub(self.mutator_rest.suspended.len()) == own
     }
-    /// Set the register stack aside (`Registers::suspend`).
-    pub(crate) fn suspend_stack(&mut self) {
-        self.mutator.stack.suspend();
-    }
-    pub(crate) fn resume_stack(&mut self) {
-        self.mutator.stack.resume();
-    }
     /// RUN on ARGS in the reused kernel file, the current one set aside beneath
     /// it, still traced, its allocation unmoved: the one way a native borrows
     /// register slots (a storage kernel, a property query) without touching a
