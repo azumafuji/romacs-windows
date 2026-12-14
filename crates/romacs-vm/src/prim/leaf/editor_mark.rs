@@ -17,7 +17,7 @@ impl Leaf<'_> {
     /// `CHECK_FIXNUM_COERCE_MARKER` for operations that reject bignums.
     pub(crate) fn fixnum_or_marker(&self, value: Value) -> Result<i64, Fault> {
         if let Some(n) = value.integer_value() { return Ok(n); }
-        self.coerce_marker(value)?.ok_or(Fault::Wrong("integer-or-marker-p", value))
+        self.coerce_marker(value)?.ok_or_else(|| Fault::Wrong("integer-or-marker-p", value))
     }
 
     /// GNU `fix_position` puts a bignum beyond either end of any buffer.

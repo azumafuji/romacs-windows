@@ -267,7 +267,7 @@ impl Leaf<'_> {
     /// checked, then the motion starts from point's row, as GNU's does
     /// without it. With no layout host, by the buffer's lines.
     pub(crate) fn vertical_motion(&mut self, lines: Value, window: Value, cur_col: Value) -> super::super::Out {
-        let number = |leaf: &Self, v| leaf.number_value(v).ok_or(Fault::Wrong("numberp", v));
+        let number = |leaf: &Self, v| leaf.number_value(v).ok_or_else(|| Fault::Wrong("numberp", v));
         let (cols, lines) = match self.pair(lines) {
             Some((cols, lines)) => (Some((number(self, cols)?, cols)), lines),
             None => (None, lines),

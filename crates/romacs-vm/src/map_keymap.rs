@@ -393,7 +393,7 @@ impl Cursor {
                 return Ok(Some(Advance::Load(definition, object)));
             }
             Some((map, false)) if self.internal => {
-                let (_, tail) = cx.pair(map).ok_or(Fault::Wrong("keymapp", object))?;
+                let (_, tail) = cx.pair(map).ok_or_else(|| Fault::Wrong("keymapp", object))?;
                 self.stack.push(MapFrame::Tail(tail));
             }
             Some((map, false)) => self.stack.push(MapFrame::Outer(map)),

@@ -145,7 +145,7 @@ fn write_buffer_batch(
 /// Resolve one-based, ordered Lisp endpoints in the current text. Locking
 /// can run Lisp, so both write paths repeat the check before opening a file.
 fn write_bounds(text: TextRef<'_>, start: Value, end: Value) -> Result<(Range<ByteOffset>, usize), Fault> {
-    let position = |v: Value| v.integer_value().ok_or(Fault::Wrong("fixnump", v));
+    let position = |v: Value| v.integer_value().ok_or_else(|| Fault::Wrong("fixnump", v));
     let (b, e) = (position(start)?, position(end)?);
     let Some((b, e)) = CharOffset::from_position(b).zip(CharOffset::from_position(e)) else {
         return Err(Fault::Range(start, end));

@@ -54,7 +54,7 @@ pub(super) fn join(cx: &mut Leaf<'_>, parts: &[Fragment], separator: &[u8]) -> O
     for part in parts {
         let (len, multi) = match part {
             Fragment::String(v) => {
-                let s = cx.string_ref(*v).ok_or(Fault::Wrong("stringp", *v))?;
+                let s = cx.string_ref(*v).ok_or_else(|| Fault::Wrong("stringp", *v))?;
                 (s.bytes().len(), s.is_multibyte())
             }
             Fragment::Text((bytes, multi)) => (bytes.len(), *multi),

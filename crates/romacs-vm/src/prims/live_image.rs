@@ -7,7 +7,7 @@ use super::{Fault, Leaf, Value};
 /// KEY, 64 hexadecimal digits, as bytes.
 fn key_of(cx: &Leaf<'_>, key: Value) -> std::result::Result<[u8; 32], Fault> {
     cx.string_ref(key).and_then(|view| crate::digest::parse_sha256(view.bytes()))
-        .ok_or(Fault::Wrong("stringp", key))
+        .ok_or_else(|| Fault::Wrong("stringp", key))
 }
 
 // Ask for a live image of this session in DIR, derived from the world whose

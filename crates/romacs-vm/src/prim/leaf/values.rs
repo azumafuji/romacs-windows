@@ -148,18 +148,18 @@ impl Leaf<'_> {
     }
 
     pub fn vector_values(&self, v: Value) -> std::result::Result<Vec<Value>, Fault> {
-        self.vector_slots(v).map(<[Value]>::to_vec).ok_or(Fault::Wrong("vectorp", v))
+        self.vector_slots(v).map(<[Value]>::to_vec).ok_or_else(|| Fault::Wrong("vectorp", v))
     }
     pub fn is_vector(&self, v: Value) -> bool {
         self.vector_slots(v).is_some()
     }
     pub fn vector_len(&self, v: Value) -> std::result::Result<usize, Fault> {
-        self.vector_slots(v).map(<[Value]>::len).ok_or(Fault::Wrong("vectorp", v))
+        self.vector_slots(v).map(<[Value]>::len).ok_or_else(|| Fault::Wrong("vectorp", v))
     }
     pub fn vector_get(&self, v: Value, index: Value) -> std::result::Result<Value, Fault> {
-        let n = index.integer_value().ok_or(Fault::Wrong("integerp", index))?;
-        let slots = self.vector_slots(v).ok_or(Fault::Wrong("vectorp", v))?;
-        usize::try_from(n).ok().and_then(|i| slots.get(i).copied()).ok_or(Fault::Range(v, index))
+        let n = index.integer_value().ok_or_else(|| Fault::Wrong("integerp", index))?;
+        let slots = self.vector_slots(v).ok_or_else(|| Fault::Wrong("vectorp", v))?;
+        usize::try_from(n).ok().and_then(|i| slots.get(i).copied()).ok_or_else(|| Fault::Range(v, index))
     }
     pub fn vector_set(
         &mut self,
@@ -249,7 +249,7 @@ impl Leaf<'_> {
     }
     /// GNU `CHECK_NUMBER` accepts integers and floats, never markers.
     pub(crate) fn number(&self, v: Value) -> std::result::Result<NumRef<'_>, Fault> {
-        self.numeric_ref(v).ok_or(Fault::Wrong("numberp", v))
+        self.numeric_ref(v).ok_or_else(|| Fault::Wrong("numberp", v))
     }
     pub fn eq(&self, a: Value, b: Value) -> bool {
         self.vm.lisp_eq(a, b)

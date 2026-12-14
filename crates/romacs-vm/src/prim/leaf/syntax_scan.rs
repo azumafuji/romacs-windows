@@ -763,7 +763,7 @@ impl Leaf<'_> {
     }
     fn syntax_character(v: Value) -> std::result::Result<u32, Fault> {
         v.integer_value().and_then(|value| u32::try_from(value).ok())
-            .filter(|&code| code <= crate::lstring::MAX_CHAR).ok_or(Fault::Wrong("characterp", v))
+            .filter(|&code| code <= crate::lstring::MAX_CHAR).ok_or_else(|| Fault::Wrong("characterp", v))
     }
 }
 

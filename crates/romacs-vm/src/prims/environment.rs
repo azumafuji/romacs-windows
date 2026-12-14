@@ -71,7 +71,7 @@ fn lookup<'a>(cx: &'a Leaf<'_>, name: &[u8], mut tail: Value) -> std::result::Re
 // the Lisp loop's `string-match-p' per entry cost ~3K each.
 defsubr! { name = "romacs--env-find", gnu = "env.el:106", effect = Pure,
 fn env_find(cx, env: Value, variable: Value) {
-    let name = cx.string_ref(variable).ok_or(Fault::Wrong("stringp", variable))?;
+    let name = cx.string_ref(variable).ok_or_else(|| Fault::Wrong("stringp", variable))?;
     let (mut tail, mut prev, mut tortoise, mut steps) = (env, Value::NIL, env, 0u64);
     while let Some((entry, rest)) = cx.pair(tail) {
         let Some(entry) = cx.string_ref(entry) else { break };

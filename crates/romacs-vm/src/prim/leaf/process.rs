@@ -100,7 +100,7 @@ impl Leaf<'_> {
     /// unibyte names that have no Unicode representation.
     pub(crate) fn process_named(&mut self, name: Value) -> Out {
         let mut tail = self.process_alist();
-        let wanted = self.string_ref(name).ok_or(Fault::Wrong("stringp", name))?;
+        let wanted = self.string_ref(name).ok_or_else(|| Fault::Wrong("stringp", name))?;
         while let Some((key, proc)) = self.next_process(&mut tail) {
             if self.string_ref(key).is_some_and(|k| k.bytes() == wanted.bytes()) {
                 return Ok(proc);
@@ -123,7 +123,7 @@ impl Leaf<'_> {
         let mut unique = name;
         let mut i = 1;
         while self.process_named(unique)? != Value::NIL {
-            let base = self.string_ref(name).ok_or(Fault::Wrong("stringp", name))?;
+            let base = self.string_ref(name).ok_or_else(|| Fault::Wrong("stringp", name))?;
             let mut bytes = base.bytes().to_vec();
             bytes.extend_from_slice(format!("<{i}>").as_bytes());
             unique = self.make_string(bytes, base.is_multibyte());

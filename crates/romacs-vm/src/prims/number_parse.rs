@@ -5,8 +5,8 @@ use crate::Value;
 
 fn radix(base: Value) -> Result<u32, Fault> {
     if base == Value::NIL { return Ok(10); }
-    let n = base.integer_value().ok_or(Fault::Wrong("fixnump", base))?;
-    u32::try_from(n).ok().filter(|n| (2..=16).contains(n)).ok_or(Fault::Range1(base))
+    let n = base.integer_value().ok_or_else(|| Fault::Wrong("fixnump", base))?;
+    u32::try_from(n).ok().filter(|n| (2..=16).contains(n)).ok_or_else(|| Fault::Range1(base))
 }
 
 /// Continue to the end of the digits even on overflow. A decimal
@@ -23,7 +23,7 @@ fn magnitude(bytes: &[u8], radix: u32) -> (usize, Option<u64>) {
 defsubr! { name = "string-to-number", gnu = "data.c:3092", effect = Pure,
     fn string_to_number(cx, string: Value; optional base: Value) {
         // GNU checks the string before it checks the radix.
-        let view = cx.string_ref(string).ok_or(Fault::Wrong("stringp", string))?;
+        let view = cx.string_ref(string).ok_or_else(|| Fault::Wrong("stringp", string))?;
         let radix = radix(base)?;
         let mut bytes = view.bytes();
         while let [b' ' | b'\t', tail @ ..] = bytes { bytes = tail; }

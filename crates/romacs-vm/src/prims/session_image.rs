@@ -85,7 +85,7 @@ fn session_image_write(cx, file: Value, form: Value, buffers: Value) {
         Fault::Wrong("listp", _) => Fault::Wrong("listp", buffers),
         other => other,
     })?;
-    let form_view = cx.string_ref(form).ok_or(Fault::Wrong("stringp", form))?;
+    let form_view = cx.string_ref(form).ok_or_else(|| Fault::Wrong("stringp", form))?;
     let mut parts = vec![("FORM", form_view.bytes().len(), form_view.multibyte, sha1(form_view.bytes()))];
     for &buffer in &list {
         if !cx.lifecycle_live_p(buffer) { return Err(Fault::Wrong("buffer-live-p", buffer)); }

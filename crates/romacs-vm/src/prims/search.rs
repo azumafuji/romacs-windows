@@ -61,7 +61,7 @@ fn string_search(cx, needle: Value, haystack: Value; optional start_pos: Value) 
     let start = if start_pos == Value::NIL { 0 } else {
         start_pos.integer_value().ok_or_else(|| Fault::Wrong("fixnump", start_pos))?
     };
-    let start = usize::try_from(start).ok().filter(|&at| at <= len).ok_or(Fault::Range1(start_pos))?;
+    let start = usize::try_from(start).ok().filter(|&at| at <= len).ok_or_else(|| Fault::Range1(start_pos))?;
     if needle.len() > len - start { return Ok(Value::NIL); }
     // The needle's bytes as they lie, re-encoded only when its
     // representation differs from the haystack's.

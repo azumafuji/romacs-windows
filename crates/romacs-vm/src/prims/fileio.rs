@@ -122,7 +122,7 @@ pub(super) fn file_offset(cx: &Leaf<'_>, v: Value) -> std::result::Result<u64, F
     } else if cx.kind(v) == Kind::Float {
         crate::numbers::exact_unsigned(cx.float_value(v)?).filter(|&n| i64::try_from(n).is_ok())
     } else { None };
-    offset.ok_or(Fault::Wrong("file-offset", v))
+    offset.ok_or_else(|| Fault::Wrong("file-offset", v))
 }
 
 #[test]

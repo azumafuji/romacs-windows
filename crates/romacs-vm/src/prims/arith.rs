@@ -19,7 +19,7 @@ const EQ: u8 = 4;
 
 #[inline]
 fn number<'a>(cx: &'a Leaf<'_>, v: Value) -> std::result::Result<NumRef<'a>, Fault> {
-    cx.numeric_operand(v)?.ok_or(Fault::Wrong("number-or-marker-p", v))
+    cx.numeric_operand(v)?.ok_or_else(|| Fault::Wrong("number-or-marker-p", v))
 }
 
 fn order_bits(order: Option<Ordering>) -> u8 {
@@ -34,8 +34,8 @@ fn order_bits(order: Option<Ordering>) -> u8 {
 /// GNU coerces both markers before it type-checks either operand.
 fn arithcompare(cx: &Leaf<'_>, a: Value, b: Value) -> std::result::Result<u8, Fault> {
     let (x, y) = (cx.numeric_operand(a)?, cx.numeric_operand(b)?);
-    let x = x.ok_or(Fault::Wrong("number-or-marker-p", a))?;
-    let y = y.ok_or(Fault::Wrong("number-or-marker-p", b))?;
+    let x = x.ok_or_else(|| Fault::Wrong("number-or-marker-p", a))?;
+    let y = y.ok_or_else(|| Fault::Wrong("number-or-marker-p", b))?;
     Ok(order_bits(x.compare(y)))
 }
 
@@ -137,7 +137,7 @@ fn neq(cx, num1: Value, num2: Value) {
 
 /// `CHECK_INTEGER_COERCE_MARKER`.
 fn integer_or_marker<'a>(cx: &'a Leaf<'_>, v: Value) -> std::result::Result<IntRef<'a>, Fault> {
-    cx.numeric_operand(v)?.and_then(NumRef::integer).ok_or(Fault::Wrong("integer-or-marker-p", v))
+    cx.numeric_operand(v)?.and_then(NumRef::integer).ok_or_else(|| Fault::Wrong("integer-or-marker-p", v))
 }
 
 defsubr! { name = "%", gnu = "data.c:3438", effect = Reads,

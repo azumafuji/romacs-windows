@@ -90,7 +90,7 @@ fn list_cmp(
 ) -> Result<ControlFlow<Ordering, (Value, Value)>, Fault> {
     let (mut tortoise, mut steps) = (b, 0);
     while let Some((other, next)) = cx.pair(b) {
-        let (head, rest) = cx.pair(a).ok_or(Fault::Wrong("consp", a))?;
+        let (head, rest) = cx.pair(a).ok_or_else(|| Fault::Wrong("consp", a))?;
         let order = value_cmp(cx, head, other, depth - 1)?;
         if order != Ordering::Equal {
             return Ok(Break(order));
@@ -143,7 +143,7 @@ fn compare_non_cons(
         Kind::BoolVector => bit_cmp(cx, a, b),
         Kind::Marker => marker_cmp(cx, a, b, depth),
         Kind::Buffer => {
-            let state = |v| cx.buffer_state(v).ok_or(Fault::Wrong("bufferp", v));
+            let state = |v| cx.buffer_state(v).ok_or_else(|| Fault::Wrong("bufferp", v));
             Ok(state(a)?.name.cmp(&state(b)?.name))
         }
         _ if vectorlike(kind) => Ok(Ordering::Equal),
@@ -159,8 +159,8 @@ fn sequence_cmp(
     depth: i32,
 ) -> Result<Ordering, Fault> {
     let slots = |v| match kind {
-        Kind::Vector => cx.vector_slots(v).ok_or(Fault::Wrong("vectorp", v)),
-        _ => cx.record_slots(v).ok_or(Fault::Wrong("recordp", v)),
+        Kind::Vector => cx.vector_slots(v).ok_or_else(|| Fault::Wrong("vectorp", v)),
+        _ => cx.record_slots(v).ok_or_else(|| Fault::Wrong("recordp", v)),
     };
     let (left, right) = (slots(a)?, slots(b)?);
     for (&x, &y) in left.iter().zip(right) {
