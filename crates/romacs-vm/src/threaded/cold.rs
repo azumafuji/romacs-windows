@@ -43,7 +43,7 @@ fn global_value(e: &mut Engine<'_>, slot: usize) -> Result<Value> {
 
 /// Store directly when SLOT holds a writable plain variable. A plain
 /// `let` saves the old value and leaves the current one in the slot.
-#[inline(always)]
+#[inline]
 pub(super) fn set_global_now(e: &mut Engine<'_>, slot: usize, value: Value) -> bool {
     if !matches!(e.vm.variable_redirects.get(slot), Some(Some(VariableRedirect::PlainWritable))) {
         return false;
@@ -182,10 +182,7 @@ pub(super) fn unbind_step(e: &mut Engine<'_>, n: usize) -> Option<bool> {
     if n > e.vm.mutator.dynamic.len() - e.dynamic {
         return Some(stepped(e, Err("invalid image dynamic binding depth".into())));
     }
-    let signal = unbind_now(e, n)?;
-    if let Some(signal) = signal {
-        e.escape = Some(signal);
-    }
+    unbind_now(e, n)?;
     Some(e.escape.is_none())
 }
 /// Keep the checked write's `Result` return slot off the dispatcher's stack.
@@ -280,9 +277,7 @@ fn unbind_late_now(e: &mut Engine<'_>, cell: usize) -> Option<Result<()>> {
     if e.vm.mutator.dynamic.len() <= e.dynamic {
         return Some(Err("invalid late dynamic binding depth".into()));
     }
-    if let Some(signal) = unbind_now(e, 1)? {
-        e.escape = Some(signal);
-    }
+    unbind_now(e, 1)?;
     Some(Ok(()))
 }
 

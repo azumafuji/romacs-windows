@@ -6,7 +6,7 @@ use super::{
 };
 use super::frames::{DERIVED, EXIT_FLAG};
 use super::slow_call::nested_then;
-use super::unwind::{quoted, unbind_lent, unbind_now};
+use super::unwind::{quoted, unbind_from};
 
 // Keep metadata allocation and cleanup out of threaded callers so optimized
 // non-LTO builds can tail-dispatch after the operation completes.
@@ -286,11 +286,7 @@ pub(super) fn ret_slow(mut e: Eng<'_, '_>, pc: Pc<'_>) -> Value {
     let en: &mut Engine<'_> = &mut e;
     if en.vm.mutator.dynamic.len() != en.dynamic {
         let n = en.vm.mutator.dynamic.len() - en.dynamic;
-        match return_unbind_now(en, n) {
-            Some(true) => return Value::UNBOUND,
-            Some(false) => return continue_at(e, Continue::Return(pc)),
-            None => return orchestrate(e, (pc, n), return_lent, continue_at),
-        }
+        return orchestrate(e, (pc, n), return_unbound, continue_at);
     }
     if en.controls.len() != en.controls_base {
         return fail(en, "invalid image return through control region");
@@ -317,16 +313,10 @@ pub(super) fn ret_slow(mut e: Eng<'_, '_>, pc: Pc<'_>) -> Value {
     let value = en.reg(pc.a());
     audited::return_popped(e, value)
 }
-/// `unbind_now` for a return, its signal made the pending escape: whether
-/// one signalled, or None for a lend. Out of line, and a register's worth:
-/// the escape returned through the frame kept `return_unbind`'s `ret` a call.
+/// Restore bindings before returning, out of line so the restore's result
+/// slot cannot turn the dispatch to `t_return` into a call. A watcher can
+/// collect, so the return value stays in its register.
 #[inline(never)]
-fn return_unbind_now(e: &mut Engine<'_>, n: usize) -> Option<bool> {
-    unbind_now(e, n).map(|signal| signal.map(|signal| e.escape = Some(signal)).is_some())
-}
-/// A return's unbinding with unlet watchers, which may collect; the return
-/// value is read from its register after.
-#[inline(never)]
-fn return_lent<'x, 'b>(mut m: Orch<'_, 'b, '_>, mut gc: Gc<'_, 'b>, (pc, n): (Pc<'x>, usize)) -> Continue<'x> {
-    if unbind_lent(&mut m, gc.by_ref(), n) { Continue::Stop } else { Continue::Return(pc) }
+fn return_unbound<'x, 'b>(mut m: Orch<'_, 'b, '_>, gc: Gc<'_, 'b>, (pc, n): (Pc<'x>, usize)) -> Continue<'x> {
+    if unbind_from(&mut m, gc, n) { Continue::Stop } else { Continue::Return(pc) }
 }
