@@ -8,8 +8,23 @@ pub(crate) fn natural_number(value: Value) -> std::result::Result<u64, Fault> {
     value.integer_value().and_then(|n| u64::try_from(n).ok()).ok_or_else(|| Fault::Wrong("natnump", value))
 }
 
+/// `substring` resolves a negative index from the end. Check both argument
+/// types before reporting a bad range.
+pub(crate) fn substring_range(string: Value, start: Value, end: Value, size: usize) -> Result<std::ops::Range<usize>, Fault> {
+    let index = |v: Value, default| -> Result<Option<usize>, Fault> {
+        if v == Value::NIL { return Ok(Some(default)); }
+        let n = v.integer_value().ok_or_else(|| Fault::Wrong("integerp", v))?;
+        let magnitude = usize::try_from(n.unsigned_abs()).ok();
+        Ok(if n < 0 { magnitude.and_then(|m| size.checked_sub(m)) } else { magnitude })
+    };
+    match (index(start, 0)?, index(end, size)?) {
+        (Some(from), Some(to)) if from <= to && to <= size => Ok(from..to),
+        _ => Err(Fault::Range3(string, start, end)),
+    }
+}
+
 impl Leaf<'_> {
-    #[inline(always)]
+    #[inline]
     pub fn pair(&self, v: Value) -> Option<(Value, Value)> {
         if v.tag() != 3 { return None; }
         // A match, not `or_else': the closure would not inline here.
@@ -18,7 +33,7 @@ impl Leaf<'_> {
             None => self.vm.cons_pair(v).ok(),
         }
     }
-    #[inline(always)]
+    #[inline]
     pub fn cons(&mut self, car: Value, cdr: Value) -> Value {
         self.vm.alloc_cons(car, cdr)
     }
@@ -139,20 +154,37 @@ impl Leaf<'_> {
     /// copy the requested elements or characters once.
     pub(crate) fn substring(&mut self, array: Value, from: Value, to: Value) -> Out {
         let source = self.vm.array_source(array).ok_or_else(|| Fault::Wrong("arrayp", array))?;
-        let size = source.len() as i64;
-        let bound = |v: Value, default: i64| -> std::result::Result<i64, Fault> {
-            if v == Value::NIL { return Ok(default); }
-            let n = v.integer_value().ok_or_else(|| Fault::Wrong("integerp", v))?;
-            Ok(if n < 0 { n + size } else { n })
-        };
-        let start = bound(from, 0)?;
-        let end = bound(to, size)?;
-        if !(0 <= start && start <= end && end <= size) {
-            return Err(Fault::Range3(array, from, to));
-        }
-        let copied = source.copy(start as usize..end as usize);
+        let range = substring_range(array, from, to, source.len())?;
+        let copied = source.copy(range);
         let result = self.vm.copied(copied);
         Ok(self.vm.allocate_object(result))
+    }
+
+    /// The three-part form is HI * 2^40 + MID * 2^16 + LO. For a u32
+    /// result HI must vanish. An invalid LO leaves the two-part HI.MID.
+    fn cons_code(&self, hi: Value, tail: Value) -> Option<u32> {
+        let high = u16::try_from(hi.integer_value()?).ok()?;
+        let (middle, low) = self.pair(tail).unwrap_or((tail, Value::NIL));
+        let middle = u16::try_from(middle.integer_value()?).ok()?;
+        let (upper, lower) = match low.integer_value().and_then(|n| u16::try_from(n).ok()) {
+            Some(lo) if high == 0 => (middle, lo),
+            Some(_) => return None,
+            None => (high, middle),
+        };
+        Some((u32::from(upper) << 16) | u32::from(lower))
+    }
+
+    /// GNU data.c `cons_to_unsigned` into a 32-bit field, shared by
+    /// character sets, user IDs and group IDs.
+    pub(crate) fn cons_to_u32(&self, v: Value) -> Result<u32, Fault> {
+        let value = if let Some((hi, tail)) = self.pair(v) {
+            self.cons_code(hi, tail)
+        } else if let Some(n) = v.integer_value() {
+            u32::try_from(n).ok()
+        } else if let Some(data::Object::Float(n)) = self.vm.object_if(v) {
+            crate::numbers::exact_unsigned(*n).and_then(|code| u32::try_from(code).ok())
+        } else { None };
+        value.ok_or_else(|| Fault::Error("Not an in-range integer, integral float, or cons of integers".into()))
     }
 
     /// Owned integer payload: no arena borrow escapes the leaf boundary.

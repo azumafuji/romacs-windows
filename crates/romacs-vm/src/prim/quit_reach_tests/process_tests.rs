@@ -90,6 +90,8 @@ fn call_process_counts_a_second_press_already_in_the_wait() {
 /// Pending signals and the deadline generation belong to the process.
 #[test]
 fn call_process_deadlines_and_debug_events_wake_their_own_waits() {
+    use crate::host::call_deadline;
+    use std::time::Duration;
     const CHILD: &str = "ROMACS_TEST_CALL_PROCESS_EVENTS";
     if std::env::var_os(CHILD).is_none() {
         let result = std::process::Command::new(std::env::current_exe().unwrap())
@@ -98,8 +100,6 @@ fn call_process_deadlines_and_debug_events_wake_their_own_waits() {
         assert!(result.status.success() && String::from_utf8_lossy(&result.stdout).contains("1 passed;"), "{result:?}");
         return;
     }
-    use crate::host::call_deadline;
-    use std::time::Duration;
     crate::host::catch_user_signals().unwrap();
     let (mut vm, signal) = busy_vm();
     eval(&mut vm, "(setq debug-on-event nil)");

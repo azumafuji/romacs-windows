@@ -71,14 +71,14 @@ impl Reaper {
         let wake = std::fs::File::from(crate::host::eventfd()?);
         // HOST(pure): in-process: a duplicate in this process's own descriptor table
         let read_end = wake.try_clone()?;
-        start(Box::new(move || self.run(read_end)))?;
+        start(Box::new(move || self.run(&read_end)))?;
         Ok(wake)
     }
 
     /// Poll the orphans' pidfds and WAKE, then reap whichever ended. Only
     /// this thread removes orphans, so the polled descriptors stay open. An
     /// orphan without a pidfd is checked every 100ms.
-    fn run(&self, wake: std::fs::File) {
+    fn run(&self, mut wake: &std::fs::File) {
         loop {
             let (fds, timeout) = {
                 let state = self.lock();
@@ -86,7 +86,7 @@ impl Reaper {
                 (fds, state.orphans.iter().any(|o| o.pidfd.is_none()).then(|| std::time::Duration::from_millis(100)))
             };
             let _ = poll(&fds, timeout);
-            let _ = std::io::Read::read(&mut &wake, &mut [0; 8]);
+            let _ = std::io::Read::read(&mut wake, &mut [0; 8]);
             self.lock().orphans.retain(|o| !reap(o));
         }
     }

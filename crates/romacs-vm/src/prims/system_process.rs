@@ -1,7 +1,7 @@
 //! GNU process.c list-system-processes and process-attributes, with
 //! sysdep.c's /proc reading (the GNU/Linux branch). Reading is pure over the
 //! files' bytes; the host boundary supplies them.
-use super::{Fault, Kind, Leaf, Out, Step, Value};
+use super::{Fault, Integer, Kind, Leaf, Out, Step, Value};
 
 defsubr! { name = "list-system-processes", gnu = "process.c:8524", effect = Global,
 fn list_system_processes(cx) -> Next {
@@ -39,18 +39,46 @@ fn process_attributes(cx, pid: Value) -> Next {
     Ok(Step::Done(attributes(cx, pid)?))
 }}
 
-/// `CHECK_NUMBER`, then `CONS_TO_INTEGER` (pid, `pid_t`, ...): an integer, an
-/// integral float or a (HIGH . LOW) cons within `pid_t`.
-fn process_id(cx: &Leaf<'_>, pid: Value) -> std::result::Result<i64, Fault> {
-    let out_of_range = || Fault::Error("Not an in-range integer, integral float, or cons of integers".into());
-    let (min, max) = (i64::from(i32::MIN), i64::from(i32::MAX));
-    if let Some(n) = pid.integer_value() { return Some(n).filter(|n| (min..=max).contains(n)).ok_or_else(out_of_range); }
-    if cx.kind(pid) == Kind::Float {
-        let d = cx.float_value(pid)?;
-        return (d >= min as f64 && d < 1.0 + max as f64 && d.fract() == 0.0).then_some(d as i64).ok_or_else(out_of_range);
+fn pid_range_error() -> Fault {
+    Fault::Error("Not an in-range integer, integral float, or cons of integers".into())
+}
+
+/// Both process.c callers check `NUMBERP` before `CONS_TO_INTEGER`. Never
+/// narrow a larger value to another process ID or round toward PID zero.
+pub(super) fn process_id(cx: &Leaf<'_>, pid: Value) -> Result<i32, Fault> {
+    match cx.kind(pid) {
+        Kind::Integer => pid.integer_value().and_then(|n| i32::try_from(n).ok()).ok_or_else(pid_range_error),
+        Kind::Float => {
+            let n = cx.float_value(pid)?;
+            let magnitude = crate::numbers::exact_unsigned(n.abs()).ok_or_else(pid_range_error)?;
+            let signed = if n < 0.0 { -i128::from(magnitude) } else { i128::from(magnitude) };
+            i32::try_from(signed).map_err(|_| pid_range_error())
+        }
+        Kind::Bignum => Err(pid_range_error()),
+        _ => Err(Fault::Wrong("numberp", pid)),
     }
-    if cx.bigint_value(pid).is_some() { return Err(out_of_range()); }
-    Err(Fault::Wrong("numberp", pid))
+}
+
+/// A missing process name can be a decimal PID. Check the entire name
+/// even if its numeric prefix already overflows.
+pub(super) fn decimal_pid(name: &str) -> Result<Option<i32>, Fault> {
+    let digits = name.strip_prefix(['+', '-']).unwrap_or(name);
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) { return Ok(None); }
+    name.parse().map(Some).map_err(|_| pid_range_error())
+}
+
+/// process.c's `check_integer_range` for a signal supplied as a fixnum.
+pub(super) fn signal_code(Integer(n): Integer) -> Result<i32, Fault> {
+    i32::try_from(n).map_err(|_| {
+        Fault::Range3(Value::expect_fixnum(n), Value::expect_fixnum(i32::MIN), Value::expect_fixnum(i32::MAX))
+    })
+}
+
+pub(super) fn signal_number(cx: &Leaf<'_>, code: Value) -> Result<i32, Fault> {
+    if let Some(n) = code.integer_value() { return signal_code(Integer(n)); }
+    if cx.kind(code) != Kind::Symbol { return Err(Fault::Wrong("symbolp", code)); }
+    let name = cx.symbol_name_ref(code)?;
+    crate::subprocess::signal_number(name).ok_or_else(|| Fault::Error(format!("Undefined signal name {name}")))
 }
 
 /// The fields of /proc/PID/stat after the command name that GNU reads.
@@ -77,20 +105,24 @@ fn parse_stat(bytes: &[u8]) -> (Vec<u8>, Option<Stat>) {
 }
 
 fn stat_fields(rest: &[u8]) -> Option<Stat> {
+    fn num<T: std::str::FromStr>(w: &mut std::str::SplitAsciiWhitespace<'_>) -> Option<T> {
+        w.next()?.parse().ok()
+    }
     let text = std::str::from_utf8(rest).ok()?;
     let state = *rest.first()?;
-    let mut words = text.get(1..)?.split_ascii_whitespace();
-    let mut next = || words.next();
-    fn num<T: std::str::FromStr>(w: Option<&str>) -> Option<T> { w?.parse().ok() }
-    let (ppid, pgrp, sess, tty, tpgid) = (num(next())?, num(next())?, num(next())?, num(next())?, num(next())?);
-    num::<u64>(next())?;
-    let (minflt, cminflt, majflt, cmajflt) = (num(next())?, num(next())?, num(next())?, num(next())?);
-    let (utime, stime, cutime, cstime) = (num(next())?, num(next())?, num(next())?, num(next())?);
-    let (priority, nice, thcount) = (num(next())?, num(next())?, num(next())?);
-    num::<i64>(next())?;
-    let (start, vsize, rss) = (num(next())?, num(next())?, num(next())?);
-    Some(Stat { state, ppid, pgrp, sess, tty, tpgid, minflt, cminflt, majflt, cmajflt,
-                utime, stime, cutime, cstime, priority, nice, thcount, start, vsize, rss })
+    let mut fields = text.get(1..)?.split_ascii_whitespace();
+    let w = &mut fields;
+    let (ppid, pgrp, sess, tty, tpgid) = (num(w)?, num(w)?, num(w)?, num(w)?, num(w)?);
+    num::<u64>(w)?; // flags
+    let (minflt, cminflt, majflt, cmajflt) = (num(w)?, num(w)?, num(w)?, num(w)?);
+    let (utime, stime, cutime, child_system) = (num(w)?, num(w)?, num(w)?, num(w)?);
+    let (priority, nice, thcount) = (num(w)?, num(w)?, num(w)?);
+    num::<i64>(w)?; // itrealvalue
+    Some(Stat {
+        state, ppid, pgrp, sess, tty, tpgid, minflt, cminflt, majflt, cmajflt,
+        utime, stime, cutime, cstime: child_system, priority, nice, thcount,
+        start: num(w)?, vsize: num(w)?, rss: num(w)?,
+    })
 }
 
 /// sysdep.c `procfs_ttyname`: the /proc/tty/drivers device whose major is
@@ -172,7 +204,7 @@ fn account_name(cx: &mut Leaf<'_>, name: Vec<u8>) -> Value {
 
 /// sysdep.c `system_process_attributes` (GNU/Linux): nil when /proc/PID is
 /// missing, else the alist in GNU's order.
-fn attributes(cx: &mut Leaf<'_>, pid: i64) -> Out {
+fn attributes(cx: &mut Leaf<'_>, pid: i32) -> Out {
     use std::os::unix::fs::MetadataExt;
     let dir = format!("/proc/{pid}");
     let Ok(meta) = crate::host::metadata(&dir) else { return Ok(Value::NIL) };
@@ -180,11 +212,10 @@ fn attributes(cx: &mut Leaf<'_>, pid: i64) -> Out {
     let stat_bytes = crate::host::read_file(format!("{dir}/stat"));
     let cmdline = crate::host::read_file(format!("{dir}/cmdline"));
     let mut attrs: Vec<(&str, Value)> = Vec::new();
-    let int = |n: i128| -> std::result::Result<Value, Fault> { Value::integer(n as i64).map_err(Fault::Error) };
-    attrs.push(("euid", int(meta.uid().into())?));
-    if let Some(name) = cx.user_entry(meta.uid(), 16384).ok().and_then(|p| p.name) { attrs.push(("user", account_name(cx, name))); }
-    attrs.push(("egid", int(meta.gid().into())?));
-    if let Ok(name) = cx.group_name_of(meta.gid(), 16384) { attrs.push(("group", account_name(cx, name))); }
+    attrs.push(("euid", Value::expect_fixnum(meta.uid())));
+    if let Some(name) = crate::host::user_by_uid(meta.uid(), 16384).ok().and_then(|p| p.name) { attrs.push(("user", account_name(cx, name))); }
+    attrs.push(("egid", Value::expect_fixnum(meta.gid())));
+    if let Ok(name) = crate::host::group_by_gid(meta.gid(), 16384) { attrs.push(("group", account_name(cx, name))); }
     let (comm, stat) = match stat_bytes {
         Ok(bytes) if !bytes.is_empty() => {
             let (comm, stat) = parse_stat(&bytes);
@@ -209,68 +240,98 @@ fn attributes(cx: &mut Leaf<'_>, pid: i64) -> Out {
 }
 
 fn stat_attributes(cx: &mut Leaf<'_>, stat: &Stat, attrs: &mut Vec<(&'static str, Value)>) -> std::result::Result<(), Fault> {
-    let int = |n: i128| cx_integer(n);
     let state = cx.make_string(vec![stat.state], false);
     attrs.push(("state", state));
-    attrs.push(("ppid", int(stat.ppid.into())?));
-    attrs.push(("pgrp", int(stat.pgrp.into())?));
-    attrs.push(("sess", int(stat.sess.into())?));
+    attrs.push(("ppid", attribute_integer(stat.ppid)?));
+    attrs.push(("pgrp", attribute_integer(stat.pgrp)?));
+    attrs.push(("sess", attribute_integer(stat.sess)?));
     let tty = tty_name(&crate::host::read_file("/proc/tty/drivers").unwrap_or_default(), stat.tty);
     attrs.push(("ttname", cx.make_string(tty, false)));
-    attrs.push(("tpgid", int(stat.tpgid.into())?));
-    attrs.push(("minflt", int(stat.minflt.into())?));
-    attrs.push(("majflt", int(stat.majflt.into())?));
-    attrs.push(("cminflt", int(stat.cminflt.into())?));
-    attrs.push(("cmajflt", int(stat.cmajflt.into())?));
-    let hz = crate::host::clock_ticks_per_second().cast_signed();
-    let mut jiffies = |name, ticks: u64| -> std::result::Result<(), Fault> {
-        let time = super::time::ticks_time(cx, ticks.into(), hz)?;
-        attrs.push((name, time));
-        Ok(())
-    };
-    jiffies("utime", stat.utime)?;
-    jiffies("stime", stat.stime)?;
-    jiffies("time", stat.stime + stat.utime)?;
-    jiffies("cutime", stat.cutime)?;
-    jiffies("cstime", stat.cstime)?;
-    jiffies("ctime", stat.cstime + stat.cutime)?;
-    if let Some(uptime) = crate::host::boot_clock() {
-        // Each in ticks of HZ, as GNU converts them before its arithmetic.
-        let at_hz = |nanos: i128| (nanos * i128::from(hz)).div_euclid(1_000_000_000);
-        let now = match crate::host::clock().duration_since(std::time::UNIX_EPOCH) {
-            Ok(d) => d.as_nanos().cast_signed(),
-            Err(e) => -e.duration().as_nanos().cast_signed(),
-        };
-        let uptime = at_hz(uptime.as_nanos().cast_signed());
-        let boot = at_hz(now) - uptime;
-        let start = i128::from(stat.start);
-        let lstart = super::time::ticks_time(cx, boot + start, hz)?;
-        attrs.push(("start", lstart));
-        let etime = uptime - start;
-        let etime_value = super::time::ticks_time(cx, etime, hz)?;
-        attrs.push(("etime", etime_value));
-        let pcpu = 100.0 * (stat.stime + stat.utime) as f64 / (hz as f64 * (etime as f64 / hz as f64));
-        attrs.push(("pcpu", cx.float(pcpu)));
-    }
-    attrs.push(("pri", int(stat.priority.into())?));
-    attrs.push(("nice", int(stat.nice.into())?));
-    attrs.push(("thcount", int(stat.thcount.into())?));
-    attrs.push(("vsize", int((stat.vsize / 1024).into())?));
+    attrs.push(("tpgid", attribute_integer(stat.tpgid)?));
+    attrs.push(("minflt", attribute_integer(stat.minflt)?));
+    attrs.push(("majflt", attribute_integer(stat.majflt)?));
+    attrs.push(("cminflt", attribute_integer(stat.cminflt)?));
+    attrs.push(("cmajflt", attribute_integer(stat.cmajflt)?));
+    cpu_attributes(cx, stat, attrs)?;
+    attrs.push(("pri", attribute_integer(stat.priority)?));
+    attrs.push(("nice", attribute_integer(stat.nice)?));
+    attrs.push(("thcount", attribute_integer(stat.thcount)?));
+    attrs.push(("vsize", attribute_integer(stat.vsize / 1024)?));
     let rss = stat.rss.cast_unsigned().wrapping_mul(crate::host::page_size() >> 10);
-    attrs.push(("rss", int(rss.into())?));
+    attrs.push(("rss", attribute_integer(rss)?));
     let total = total_memory(&crate::host::read_file("/proc/meminfo").unwrap_or_default());
-    attrs.push(("pmem", cx.float((100.0 * rss as f64 / total as f64).min(100.0))));
+    attrs.push(("pmem", cx.float((100.0 * counter(rss) / counter(total)).min(100.0))));
     Ok(())
 }
 
-fn cx_integer(n: i128) -> std::result::Result<Value, Fault> {
-    i64::try_from(n).ok().and_then(|n| Value::integer(n).ok())
+/// GNU sysdep.c converts the native counters to double before computing
+/// pcpu and pmem. Keep that rounding order, even for large counters.
+#[expect(clippy::cast_precision_loss, reason = "process percentages use double-precision samples of native counters")]
+fn counter(n: impl Into<i128>) -> f64 {
+    n.into() as f64
+}
+
+fn cpu_attributes(cx: &mut Leaf<'_>, stat: &Stat, attrs: &mut Vec<(&'static str, Value)>) -> Result<(), Fault> {
+    let hz = crate::host::clock_ticks_per_second().cast_signed();
+    for (name, ticks) in [
+        ("utime", stat.utime), ("stime", stat.stime), ("time", stat.stime + stat.utime),
+        ("cutime", stat.cutime), ("cstime", stat.cstime), ("ctime", stat.cstime + stat.cutime),
+    ] {
+        attrs.push((name, super::time::ticks_time(cx, ticks.into(), hz)?));
+    }
+    let Some(uptime) = crate::host::boot_clock() else { return Ok(()); };
+    // Each in ticks of HZ, as GNU converts them before its arithmetic.
+    let at_hz = |nanos: i128| (nanos * i128::from(hz)).div_euclid(1_000_000_000);
+    let uptime = at_hz(uptime.as_nanos().cast_signed());
+    let boot = at_hz(super::time::now_nanos()) - uptime;
+    let start_ticks = i128::from(stat.start);
+    let elapsed = uptime - start_ticks;
+    attrs.push(("start", super::time::ticks_time(cx, boot + start_ticks, hz)?));
+    attrs.push(("etime", super::time::ticks_time(cx, elapsed, hz)?));
+    let rate = counter(hz);
+    let pcpu = 100.0 * counter(stat.stime + stat.utime) / (rate * (counter(elapsed) / rate));
+    attrs.push(("pcpu", cx.float(pcpu)));
+    Ok(())
+}
+
+fn attribute_integer(n: impl TryInto<i64>) -> Out {
+    Value::fixnum(n)
         .ok_or_else(|| Fault::Error("VM2 process attribute requiring a bignum is unsupported".into()))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn process_ids_and_signal_numbers_must_fit_the_host() {
+        let mut vm = crate::Vm::new();
+        let mut cx = Leaf::new(&mut vm);
+        for n in [i32::MIN, -1, 0, 1, 2, 3, 9, 18, 20, i32::MAX] {
+            let code = Value::expect_fixnum(n);
+            let float = cx.float(f64::from(n));
+            assert_eq!(process_id(&cx, code).ok(), Some(n));
+            assert_eq!(process_id(&cx, float).ok(), Some(n));
+            assert!(matches!(decimal_pid(&n.to_string()), Ok(Some(id)) if id == n));
+            assert_eq!(signal_number(&cx, code).ok(), Some(n));
+        }
+        for n in [-2_147_483_649, 2_147_483_648, 4_294_967_296, 4_294_967_297, 4_294_967_305_i64] {
+            let code = Value::expect_fixnum(n);
+            assert!(matches!(process_id(&cx, code), Err(Fault::Error(_))));
+            assert!(matches!(decimal_pid(&n.to_string()), Err(Fault::Error(_))));
+            assert!(matches!(signal_number(&cx, code), Err(Fault::Range3(value, min, max))
+                if value == code && min == Value::expect_fixnum(i32::MIN)
+                                 && max == Value::expect_fixnum(i32::MAX)));
+        }
+        for n in [-2_147_483_649.0, 2_147_483_648.0, -3.2, 0.5, f64::NAN, f64::INFINITY] {
+            let float = cx.float(n);
+            assert!(matches!(process_id(&cx, float), Err(Fault::Error(_))));
+        }
+        let huge = cx.bigint(u128::MAX.into());
+        assert!(matches!(process_id(&cx, huge), Err(Fault::Error(_))));
+        assert!(matches!(signal_number(&cx, huge), Err(Fault::Wrong("symbolp", _))));
+        assert!(matches!(decimal_pid("4294967296x"), Ok(None)));
+    }
 
     #[test]
     fn stat_line_fields() {
@@ -302,8 +363,15 @@ defsubr! { name = "load-average", gnu = "fns.c:3688", effect = Reads,
 fn load_average(cx; optional use_floats: Value) {
     let loads = crate::host::load_average()
         .ok_or_else(|| Fault::Error("load-average not implemented for this operating system".into()))?;
-    Ok(loads.into_iter().rev().fold(Value::NIL, |list, load| {
-        let value = if use_floats == Value::NIL { Value::integer((100.0 * load) as i64).unwrap() } else { cx.float(load) };
-        cx.cons(value, list)
-    }))
+    let mut list = Value::NIL;
+    for load in loads.into_iter().rev() {
+        let value = if use_floats == Value::NIL {
+            // sysinfo gives a nonnegative fixed-point load with 16 fraction bits.
+            let hundredths = crate::numbers::exact_unsigned((100.0 * load).trunc())
+                .ok_or_else(|| Fault::Error("Invalid system load".into()))?;
+            Value::expect_fixnum(hundredths)
+        } else { cx.float(load) };
+        list = cx.cons(value, list);
+    }
+    Ok(list)
 }}

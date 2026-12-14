@@ -127,7 +127,8 @@ impl Leaf<'_> {
             let symbol = self.intern("read-process-output-max");
             self.variable_value(symbol)?.and_then(Value::integer_value).unwrap_or(65536)
         };
-        let mut process = Process::new(0, readmax.clamp(1, i64::from(i32::MAX)) as usize);
+        let readmax = usize::try_from(readmax.clamp(1, i64::from(i32::MAX))).unwrap_or(usize::MAX);
+        let mut process = Process::new(0, readmax);
         let mark = self.vm.allocate_object(data::Object::Marker(Box::new(Marker {
             buffer: Value::NIL, anchor: None, bias: Bias::Left, last_position: 0
         })));
@@ -164,9 +165,11 @@ impl Leaf<'_> {
     }
     /// `deactivate_process`: close every descriptor.
     pub(crate) fn deactivate_process(&mut self, proc: Value) {
-        let serial = self.process_mut(proc).serial;
-        self.vm.subprocesses.remove(serial);
-        self.process_mut(proc).serial = 0;
+        let serial = std::mem::take(&mut self.process_mut(proc).serial);
+        // After a read error only a local child can still report an exit.
+        if self.vm.subprocesses.remove(serial).is_some_and(|c| c.remote_proc.is_some()) {
+            self.process_mut(proc).alive = false;
+        }
     }
     pub(super) fn attach_channel(&mut self, proc: Value, channel: Channel) {
         let serial = self.vm.subprocesses.insert(channel);
@@ -225,12 +228,12 @@ impl Leaf<'_> {
     /// `status_message`.
     pub(crate) fn status_message(&mut self, proc: Value) -> Out {
         let status = self.process(proc)?.get(Slot::Status);
-        let (symbol, code, core) = self.decode_status(status);
+        let (symbol, code, dumped) = self.decode_status(status);
         let name = self.symbol_name(symbol)?;
-        let suffix = if core { " (core dumped)\n" } else { "\n" };
+        let suffix = if dumped { " (core dumped)\n" } else { "\n" };
         let text = match name.as_str() {
             "signal" | "stop" => {
-                let signal = code.integer_value().unwrap_or(0) as i32;
+                let signal = code.integer_value().unwrap_or(0);
                 let mut text = sp::signal_description(signal).unwrap_or_else(|| "unknown".into());
                 if let Some(first) = text.chars().next() {
                     let lower: String = first.to_lowercase().collect();
@@ -286,19 +289,19 @@ impl Leaf<'_> {
             None => Value::expect_fixnum(0),
         })
     }
-    pub(crate) fn process_numeric(&mut self, proc: Value, field: &str) -> Out {
+    pub(crate) fn process_numeric(&self, proc: Value, field: &str) -> Out {
         let p = self.process(proc)?;
         Ok(match field {
             "pid" => if p.pid != 0 { Value::expect_fixnum(p.pid) } else { Value::NIL },
-            "kill-without-query" => if p.kill_without_query { Value::TRUE } else { Value::NIL },
-            "inherit-coding" => if p.inherit_coding { Value::TRUE } else { Value::NIL },
-            "pty-in" => if p.pty_in { Value::TRUE } else { Value::NIL },
-            "pty-out" => if p.pty_out { Value::TRUE } else { Value::NIL },
-            "alive" => if p.alive { Value::TRUE } else { Value::NIL },
+            "kill-without-query" => Value::from_bool(p.kill_without_query),
+            "inherit-coding" => Value::from_bool(p.inherit_coding),
+            "pty-in" => Value::from_bool(p.pty_in),
+            "pty-out" => Value::from_bool(p.pty_out),
+            "alive" => Value::from_bool(p.alive),
             "nbytes-read" => Value::expect_fixnum(p.nbytes_read.cast_signed()),
-            "infd" => if self.process_infd(proc) { Value::TRUE } else { Value::NIL },
-            "outfd" => if self.channel(proc).is_some_and(|c| c.outfd.is_some()) { Value::TRUE } else { Value::NIL },
-            "raw-status-new" => if p.raw_status.is_some() { Value::TRUE } else { Value::NIL },
+            "infd" => Value::from_bool(self.process_infd(proc)),
+            "outfd" => Value::from_bool(self.channel(proc).is_some_and(|c| c.outfd.is_some())),
+            "raw-status-new" => Value::from_bool(p.raw_status.is_some()),
             _ => return Err(Fault::Error(format!("unknown process field {field}"))),
         })
     }
@@ -330,10 +333,10 @@ impl Leaf<'_> {
         let symbol = self.pair(status).map_or(status, |(head, _)| head);
         if [self.intern("signal"), self.intern("exit"), self.intern("closed")].contains(&symbol) {
             let symbol = self.intern("delete-exited-processes");
-            if self.variable_value(symbol)?.unwrap_or(Value::NIL) != Value::NIL {
-                self.remove_process(proc)?;
-            } else {
+            if self.variable_value(symbol)?.unwrap_or(Value::NIL) == Value::NIL {
                 self.deactivate_process(proc);
+            } else {
+                self.remove_process(proc)?;
             }
         }
         let p = self.process_mut(proc);
@@ -359,10 +362,12 @@ impl Leaf<'_> {
     fn reap_live_children(&mut self) {
         for proc in self.process_values() {
             let Some(p) = self.process_if(proc) else { continue };
-            if !p.alive || p.pid <= 0 {
-                continue;
-            }
-            let Some(status) = sp::wait_status(p.pid as i32, rustix::process::WaitOptions::UNTRACED | rustix::process::WaitOptions::CONTINUED) else { continue };
+            if !p.alive || p.pid <= 0 { continue; }
+            let Ok(pid) = i32::try_from(p.pid) else { continue };
+            // Bridges expose a remote PID to Lisp. Only the local channel
+            // owns a waitable child, even if its descriptors later close.
+            if p.serial != 0 && self.vm.subprocesses.get(p.serial).is_none_or(|c| c.pid != pid) { continue; }
+            let Some(status) = sp::wait_status(pid, rustix::process::WaitOptions::UNTRACED | rustix::process::WaitOptions::CONTINUED) else { continue };
             self.process_tick(proc);
             let p = self.process_mut(proc);
             p.raw_status = Some(status);
@@ -416,7 +421,7 @@ impl Leaf<'_> {
         let decrypted = self.decrypted(&owners);
         if !decrypted.is_empty() {
             self.vm.subprocesses.activity += 1;
-            return self.process_select_ready(decrypted, Vec::new()).map(Select::Answer);
+            return self.process_select_ready(&decrypted, Vec::new()).map(Select::Answer);
         }
         // A C-g this round's timers took into `quit-flag' quits at the
         // next round's top (`romacs--maybe-quit'), after what is ready now
@@ -496,7 +501,7 @@ impl Leaf<'_> {
         if writable && readable.is_empty() {
             return Ok(self.sym("writable"));
         }
-        self.process_select_ready(readable, connected)
+        self.process_select_ready(&readable, connected)
     }
     /// (tls PROC RESULT): PROC's handshake ended, with `gnutls_make_error`'s
     /// RESULT.
@@ -549,7 +554,7 @@ impl Leaf<'_> {
     }
     /// What the wait selected: a finished connection, else the readable
     /// process to read, chosen as `wait_reading_process_output` chooses.
-    fn process_select_ready(&mut self, readable: Vec<Value>, connected: Vec<Value>) -> Out {
+    fn process_select_ready(&mut self, readable: &[Value], connected: Vec<Value>) -> Out {
         for proc in connected {
             if let Some(ready) = self.process_connect_poll(proc) {
                 return Ok(ready);
@@ -757,12 +762,11 @@ impl Leaf<'_> {
                 self.store_variable(last_used, coding)?;
                 return Ok((text, coding_safe::StreamPass { state, last, carryover: 0 }));
             }
-            match self.coding_detected_system(spec, attrs, bytes)? {
-                Some(found) => found,
-                None => {
-                    let suffix = if eol == self.intern("unix") { "-unix" } else if eol == self.intern("dos") { "-dos" } else if eol == self.intern("mac") { "-mac" } else { "" };
-                    self.sym(&format!("utf-8{suffix}"))
-                }
+            if let Some(found) = self.coding_detected_system(spec, attrs, bytes)? {
+                found
+            } else {
+                let suffix = if eol == self.intern("unix") { "-unix" } else if eol == self.intern("dos") { "-dos" } else if eol == self.intern("mac") { "-mac" } else { "" };
+                self.sym(&format!("utf-8{suffix}"))
             }
         } else { coding };
         self.coding_decode_bytes_stream(bytes, name, state, last)
@@ -786,21 +790,15 @@ impl Leaf<'_> {
         } else if nread == 0 && !network && !pipe {
             self.set_process_reading(proc, false);
             self.remote_finish_if_eof(proc)?;
-        } else if nread == 0 && pipe {
-            self.process_tick(proc);
-            self.deactivate_process(proc);
-            if self.process(proc)?.get(Slot::Status) == run {
-                let exit = self.sym("exit");
-                let status = self.list(&[exit, Value::expect_fixnum(0)]);
-                self.process_mut(proc).set(Slot::Status, status);
-            }
         } else {
             self.process_tick(proc);
             self.deactivate_process(proc);
-            self.update_status(proc);
+            let pipe_eof = nread == 0 && pipe;
+            if !pipe_eof { self.update_status(proc); }
             if self.process(proc)?.get(Slot::Status) == run {
                 let exit = self.sym("exit");
-                let status = self.list(&[exit, Value::expect_fixnum(256)]);
+                let code = if pipe_eof { 0 } else { 256 };
+                let status = self.list(&[exit, Value::expect_fixnum(code)]);
                 self.process_mut(proc).set(Slot::Status, status);
             }
         }
@@ -1037,7 +1035,7 @@ impl Leaf<'_> {
     /// when SIGCONT made the status `run` (the caller runs `status_notify`).
     pub(crate) fn process_send_signal(&mut self, proc: Value, signo: i32, current_group: Value) -> Out {
         self.signal_target(proc)?;
-        let (pid, pty_in) = { let p = self.process(proc)?; (p.pid as i32, p.pty_in) };
+        let (pid, pty_in) = { let p = self.process(proc)?; (p.pid, p.pty_in) };
         let current_group = if pty_in { current_group } else { Value::NIL };
         let mut gid = pid;
         if current_group != Value::NIL {
@@ -1057,7 +1055,7 @@ impl Leaf<'_> {
                     self.process_send(proc, Some(vec![ch]), Writer::Waits)?;
                     return Ok(Value::NIL);
                 }
-                gid = group.unwrap_or(pid);
+                gid = group.map_or(pid, i64::from);
             }
             if current_group == self.intern("lambda") && gid == pid {
                 return Ok(Value::NIL);
@@ -1072,8 +1070,9 @@ impl Leaf<'_> {
             self.process_tick(proc);
             continued = Value::TRUE;
         }
-        if self.remote_try_signal(proc, signo)? { return Ok(continued); }
+        if self.remote_try_signal(proc, signo).is_some() { return Ok(continued); }
         if self.process(proc)?.alive {
+            let gid = i32::try_from(gid).map_err(|_| Fault::Error("Invalid process group".into()))?;
             let _ = crate::host::kill(-gid, signo);
         }
         Ok(continued)
@@ -1081,20 +1080,19 @@ impl Leaf<'_> {
     /// `Fprocess_running_child_p`.
     pub(crate) fn process_running_child(&mut self, proc: Value) -> Out {
         self.signal_target(proc)?;
-        let pid = self.process(proc)?.pid as i32;
+        let pid = self.process(proc)?.pid;
         let gid = self.channel(proc).and_then(|c| c.infd.as_ref()).and_then(|fd| sp::tty_pgrp(fd.as_fd())).unwrap_or(-1);
-        Ok(if gid == pid { Value::NIL } else if gid != -1 { Value::expect_fixnum(gid) } else { Value::TRUE })
+        Ok(if i64::from(gid) == pid { Value::NIL } else if gid != -1 { Value::expect_fixnum(gid) } else { Value::TRUE })
     }
     /// delete-process's kill of a real process.
     pub(crate) fn process_kill_for_delete(&mut self, proc: Value) -> Result<bool> {
-        self.process_mut(proc).raw_status = None;
-        let (alive, pid) = { let p = self.process(proc)?; (p.alive, p.pid as i32) };
-        if alive {
-            self.process_mut(proc).alive = false;
-            if !self.remote_try_signal(proc, libc::SIGKILL)? {
-                let _ = crate::host::kill(-pid, libc::SIGKILL);
-                self.vm.subprocesses.deleted.push((pid, None));
-            }
+        let p = self.process_mut(proc);
+        p.raw_status = None;
+        let pid = p.pid;
+        if std::mem::take(&mut p.alive) && self.remote_try_signal(proc, libc::SIGKILL).is_none() {
+            let pid = i32::try_from(pid).map_err(|_| Fault::Error("Invalid process ID".into()))?;
+            let _ = crate::host::kill(-pid, libc::SIGKILL);
+            self.vm.subprocesses.deleted.push((pid, None));
         }
         if !self.process_infd(proc) { return Ok(false); }
         let status = self.process(proc)?.get(Slot::Status);
@@ -1306,14 +1304,11 @@ impl Leaf<'_> {
                 CallOutput::Pipe | CallOutput::Same => None,
             })
         };
-        let mut reader = None;
-        let out_fd = match open_out(self, &output, "Opening process output file")? {
-            Some(fd) => fd,
-            None => {
-                let (read, write) = crate::host::pipe().map_err(|e| self.file_errno("Creating process pipe", &e))?;
-                reader = Some(read);
-                write
-            }
+        let (reader, out_fd) = if let Some(fd) = open_out(self, &output, "Opening process output file")? {
+            (None, fd)
+        } else {
+            let (read, write) = crate::host::pipe().map_err(|e| self.file_errno("Creating process pipe", &e))?;
+            (Some(read), write)
         };
         let err_fd = match error {
             CallOutput::Same => None,

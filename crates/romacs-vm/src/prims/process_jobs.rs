@@ -25,7 +25,7 @@ fn process_ready(cx) { cx.process_ready() }}
 // Whether a background command may have finished since `romacs--process-ready' last
 // ran: a hint for waking, which `romacs--process-ready' answers exactly.  Takes nothing.
 defsubr! { name = "romacs--process-pending-p", gnu = "romacs:process", effect = Reads,
-fn process_pending_p(cx) { cx.process_pending_p() }}
+fn process_pending_p(cx) -> Value { cx.process_pending_p() }}
 
 // Forget background command ID: a command still running is cancelled, and its result
 // is dropped.  An unknown ID signals an error.  Returns nil.

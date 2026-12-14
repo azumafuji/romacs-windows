@@ -158,12 +158,11 @@ fn stop_after_quit(cx: &mut Leaf<'_>, pid: i32, pidfd: Option<&OwnedFd>, grace: 
 fn look(cx: &mut Leaf<'_>, bytes: &[u8], token: Value, expired: bool) -> std::result::Result<(bool, bool), (Result<Value>, bool)> {
     let vm = &mut *cx.vm;
     let outer = std::mem::replace(&mut vm.mutator.native_quit, true);
-    let (quit, grace, expired) = match vm.worker_quit() {
-        Some(quit) => (Some(quit), true, expired),
-        None => {
-            let (quit, now) = vm.native_poll_child();
-            (quit, expired || now, expired || now)
-        }
+    let (quit, grace, expired) = if let Some(quit) = vm.worker_quit() {
+        (Some(quit), true, expired)
+    } else {
+        let (quit, now) = vm.native_poll_child();
+        (quit, expired || now, expired || now)
     };
     let active = vm.native_quit_reached();
     vm.mutator.native_quit = outer;

@@ -43,15 +43,15 @@ pub(crate) fn get_process(cx: &mut Leaf<'_>, name: Value) -> Out {
     Ok(obj)
 }
 
-fn slot_of(cx: &Leaf<'_>, field: Value) -> std::result::Result<Option<Slot>, Fault> {
-    Ok(Some(match cx.symbol_name(field)?.as_str() {
+fn slot_of(field: &str) -> Option<Slot> {
+    Some(match field {
         "name" => Slot::Name, "command" => Slot::Command, "filter" => Slot::Filter,
         "sentinel" => Slot::Sentinel, "log" => Slot::Log, "buffer" => Slot::Buffer,
         "childp" => Slot::Childp, "plist" => Slot::Plist, "type" => Slot::Type, "mark" => Slot::Mark,
         "status" => Slot::Status, "decode" => Slot::Decode, "encode" => Slot::Encode,
         "stderrproc" => Slot::Stderrproc, "tty-name" => Slot::TtyName,
-        _ => return Ok(None),
-    }))
+        _ => return None,
+    })
 }
 
 defsubr! { name = "processp", gnu = "process.c:1051", effect = Pure,
@@ -214,7 +214,7 @@ fn set_process_sentinel(cx, process: Value, sentinel: Value) {
 defsubr! { name = "set-process-window-size", gnu = "process.c:1543", effect = Global,
 fn set_process_window_size(cx, process: Value, height: Value, width: Value) {
     check_process(cx, process)?;
-    let dim = |v: Value| v.integer_value().filter(|n| (0..=i64::from(u16::MAX)).contains(n)).map(|n| n as u16)
+    let dim = |v: Value| v.integer_value().and_then(|n| u16::try_from(n).ok())
         .ok_or_else(|| Fault::Wrong("natnump", v));
     let (h, w) = (dim(height)?, dim(width)?);
     cx.process_window_size(process, h, w)
@@ -306,38 +306,53 @@ fn process_running_child_p(cx; optional process: Value) {
 defsubr! { name = "waiting-for-user-input-p", gnu = "process.c:8484", effect = Reads,
 fn waiting_for_user_input_p(_cx) -> Value { Value::NIL }}
 
-defsubr! { name = "internal-default-signal-process", gnu = "process.c:7365", effect = Global,
-fn internal_default_signal_process(cx, process: Value, sigcode: Value; optional remote: Value) {
-    let mut process = process;
-    if matches!(cx.kind(process), Kind::String) {
-        let found = cx.process_named(process)?;
-        process = if found != Value::NIL { found } else {
-            match cx.string_text(process)?.parse::<i64>() {
-                Ok(n) => Value::integer(n).map_err(Fault::Error)?,
-                Err(_) => return Ok(Value::NIL),
+enum SignalTarget {
+    Pid(i32),
+    Child(Value),
+}
+
+fn signal_target(cx: &mut Leaf<'_>, process: Value) -> Result<Option<SignalTarget>, Fault> {
+    let process = match cx.kind(process) {
+        Kind::Integer | Kind::Bignum | Kind::Float => return super::system_process::process_id(cx, process).map(|id| Some(SignalTarget::Pid(id))),
+        Kind::String => {
+            let found = cx.process_named(process)?;
+            if found == Value::NIL {
+                return Ok(super::system_process::decimal_pid(&cx.string_text(process)?)?.map(SignalTarget::Pid));
+            }
+            found
+        }
+        _ => get_process(cx, process)?,
+    };
+    if process == Value::NIL { return Ok(None); }
+    if cx.process(process)?.pid <= 0 {
+        let name = cx.string_text(cx.process_slot(process, Slot::Name)?)?;
+        return Err(Fault::Error(format!("Cannot signal process {name}")));
+    }
+    Ok(Some(SignalTarget::Child(process)))
+}
+
+impl SignalTarget {
+    fn send(self, cx: &Leaf<'_>, signo: i32) -> Result<bool, Fault> {
+        let pid = match self {
+            Self::Pid(pid) => pid,
+            Self::Child(proc) => {
+                let child = cx.process(proc)?;
+                // Once deactivated this may be a remote or reused PID.
+                if !child.alive { return Ok(false); }
+                if let Some(sent) = cx.remote_try_signal(proc, signo) { return Ok(sent); }
+                super::system_process::process_id(cx, Value::expect_fixnum(child.pid))?
             }
         };
-    } else if process.integer_value().is_none() && !matches!(cx.kind(process), Kind::Float) {
-        process = get_process(cx, process)?;
+        Ok(crate::host::kill(pid, signo).is_ok())
     }
-    if process == Value::NIL { return Ok(Value::NIL); }
-    let pid = if let Some(n) = process.integer_value() { n } else if matches!(cx.kind(process), Kind::Float) {
-        cx.float_value(process)? as i64
-    } else {
-        let pid = cx.process_numeric(process, "pid")?.integer_value().unwrap_or(0);
-        if pid <= 0 {
-            let name = cx.string_text(cx.process_slot(process, Slot::Name)?)?;
-            return Err(Fault::Error(format!("Cannot signal process {name}")));
-        }
-        pid
-    };
-    let signo = if let Some(n) = sigcode.integer_value() { n as i32 } else {
-        if cx.kind(sigcode) != Kind::Symbol { return Err(Fault::Wrong("symbolp", sigcode)); }
-        let name = cx.symbol_name(sigcode)?;
-        crate::subprocess::signal_number(&name).ok_or_else(|| Fault::Error(format!("Undefined signal name {name}")))?
-    };
-    let result = if crate::host::kill(pid as i32, signo).is_ok() { 0 } else { -1 };
-    Value::integer(result).map_err(Fault::Error)
+}
+
+defsubr! { name = "internal-default-signal-process", gnu = "process.c:7365", effect = Global,
+fn internal_default_signal_process(cx, process: Value, sigcode: Value; optional remote: Value) {
+    let Some(target) = signal_target(cx, process)? else { return Ok(Value::NIL); };
+    let signo = super::system_process::signal_number(cx, sigcode)?;
+    let result = if target.send(cx, signo)? { 0 } else { -1 };
+    Ok(Value::expect_fixnum(result))
 }}
 
 // Internal leaves for lisp/vm/subprocess.el.
@@ -362,12 +377,11 @@ fn proc_make(cx, name: Value) { cx.make_process(name) }}
 // other FIELD signals an error.  For subprocess.el.
 defsubr! { name = "romacs--proc-get", gnu = "romacs:process", effect = Reads,
 fn proc_get(cx, process: Value, field: Value) {
+    let name = cx.symbol_name_ref(field)?;
+    let Some(slot) = slot_of(name) else { return cx.process_numeric(process, name); };
     // GNU reads p->status only after update_status.
-    if cx.symbol_name(field)? == "status" { check_process(cx, process)?; cx.update_status(process); }
-    match slot_of(cx, field)? {
-        Some(slot) => cx.process_slot(process, slot),
-        None => { let name = cx.symbol_name(field)?; cx.process_numeric(process, &name) }
-    }
+    if matches!(slot, Slot::Status) { check_process(cx, process)?; cx.update_status(process); }
+    cx.process_slot(process, slot)
 }}
 
 // Set PROCESS's FIELD, a symbol, to VALUE: one of the fields from `name' to `tty-name'
@@ -377,23 +391,19 @@ fn proc_get(cx, process: Value, field: Value) {
 // Returns VALUE.  For subprocess.el.
 defsubr! { name = "romacs--proc-set", gnu = "romacs:process", effect = Global,
 fn proc_set(cx, process: Value, field: Value, value: Value) {
-    match slot_of(cx, field)? {
-        Some(slot) => cx.set_process_slot(process, slot, value),
-        None => {
-            let name = cx.symbol_name(field)?;
-            check_process(cx, process)?;
-            if name == "reading" { cx.set_process_reading(process, value != Value::NIL); }
-            else { cx.set_process_flag(process, &name, value != Value::NIL)?; }
-            Ok(value)
-        }
-    }
+    let name = cx.symbol_name(field)?;
+    if let Some(slot) = slot_of(&name) { return cx.set_process_slot(process, slot, value); }
+    check_process(cx, process)?;
+    if name == "reading" { cx.set_process_reading(process, value != Value::NIL); }
+    else { cx.set_process_flag(process, &name, value != Value::NIL)?; }
+    Ok(value)
 }}
 
 fn byte_list(cx: &Leaf<'_>, list: Value) -> std::result::Result<Vec<Vec<u8>>, Fault> {
     let mut out = Vec::new();
     let mut tail = list;
     while let Some((item, rest)) = cx.pair(tail) {
-        out.push(cx.string_view(item)?.bytes().to_vec());
+        out.push(cx.string_bytes(item)?);
         tail = rest;
     }
     Ok(out)
@@ -403,7 +413,7 @@ defsubr! { name = "romacs--proc-spawn", gnu = "process.c:2201", effect = Global,
 fn proc_spawn(cx, process: Value, argv: Value, env: Value, dir: Value, stderrproc: Value) {
     let argv = byte_list(cx, argv)?;
     let env = byte_list(cx, env)?;
-    let dir = cx.string_view(dir)?.bytes().to_vec();
+    let dir = cx.string_bytes(dir)?;
     cx.process_spawn(process, &argv, &env, &dir, stderrproc)
 }}
 
@@ -420,7 +430,7 @@ defsubr! { name = "romacs--proc-network", gnu = "process.c:3827", effect = Globa
 fn proc_network(cx, process: Value, server: Value, nowait: Value, host: Value, service: Value, family: Value, contact: Value) {
     use crate::prim::Target;
     let target = if family == cx.intern("local") {
-        Target::Local(cx.string_view(service)?.bytes().to_vec())
+        Target::Local(cx.string_bytes(service)?)
     } else {
         let host = cx.string_text(host)?;
         let family = if family == cx.intern("ipv4") { Some(false) } else if family == cx.intern("ipv6") { Some(true) } else { None };
@@ -460,7 +470,7 @@ fn proc_select(cx, wait_proc: Value, just_this_one: Value, seconds: Value; optio
     let (just_this, read_kbd) = (just_this_one != Value::NIL, read_kbd != Value::NIL);
     match cx.process_select_prepare(wait_proc, just_this, seconds, read_kbd, send_proc, None)? {
         crate::prim::leaf::Select::Answer(value) => Ok(value),
-        crate::prim::leaf::Select::Wait(fds, deadline) => select_in_place(cx, (wait_proc, just_this, read_kbd, send_proc), select_wait(fds, deadline)),
+        crate::prim::leaf::Select::Wait(fds, deadline) => select_in_place(cx, (wait_proc, just_this, read_kbd, send_proc), &select_wait(fds, deadline)),
     }
 }}
 
@@ -470,15 +480,18 @@ pub(super) fn select_wait(fds: Vec<(std::os::fd::RawFd, i16)>, deadline: Option<
 }
 
 /// The select's WAIT made in place, no lend, and its answer for ARGS.
-pub(super) fn select_in_place(cx: &mut Leaf<'_>, (wait_proc, just_this, read_kbd, send_proc): (Value, bool, bool, Value), wait: WaitRecord) -> Out {
-    let ready = cx.block(&wait).map_err(|e| e.raw_os_error().unwrap_or(libc::EIO));
+pub(super) fn select_in_place(cx: &mut Leaf<'_>, (wait_proc, just_this, read_kbd, send_proc): (Value, bool, bool, Value), wait: &WaitRecord) -> Out {
+    let ready = cx.block(wait).map_err(|e| e.raw_os_error().unwrap_or(libc::EIO));
     cx.process_select_finish(wait_proc, just_this, read_kbd, send_proc, &wait.fds, ready)
 }
 
 /// The select's SECONDS: nil (forever) or a number.
 pub(super) fn select_seconds(cx: &Leaf<'_>, seconds: Value) -> std::result::Result<Option<f64>, Fault> {
     if seconds == Value::NIL { return Ok(None) }
-    cx.float_value(seconds).or_else(|_| seconds.integer_value().map(|n| n as f64).ok_or_else(|| Fault::Wrong("numberp", seconds))).map(Some)
+    if let Some(n) = seconds.integer_value() {
+        return Ok(Some(crate::numbers::bignum_ops::NumRef::Fix(n).to_f64()));
+    }
+    cx.float_value(seconds).map(Some).map_err(|_| Fault::Wrong("numberp", seconds))
 }
 
 // GNU maybe_quit, where wait_reading_process_output calls it at the top of
@@ -551,7 +564,7 @@ fn proc_reap(cx) -> Value { cx.reap_children(); Value::NIL }}
 // waits for the next send, or with NOWAIT for any wait, to write it (`Writer`).
 defsubr! { name = "romacs--proc-send", gnu = "process.c:6740", effect = Global,
 fn proc_send(cx, process: Value, bytes: Value; optional nowait: Value) {
-    let bytes = if bytes == Value::NIL { None } else { Some(cx.string_view(bytes)?.bytes().to_vec()) };
+    let bytes = if bytes == Value::NIL { None } else { Some(cx.string_bytes(bytes)?) };
     let writer = if nowait == Value::NIL { crate::subprocess::Writer::Send } else { crate::subprocess::Writer::Waits };
     cx.process_send(process, bytes, writer)
 }}
@@ -574,7 +587,7 @@ fn proc_send_eof(cx, process: Value) { cx.process_send_eof(process)?; Ok(process
 
 defsubr! { name = "romacs--proc-signal", gnu = "process.c:7096", effect = Global,
 fn proc_signal(cx, process: Value, signo: Integer, current_group: Value) {
-    cx.process_send_signal(process, signo.0 as i32, current_group)
+    cx.process_send_signal(process, super::system_process::signal_code(signo)?, current_group)
 }}
 
 defsubr! { name = "romacs--proc-kill-for-delete", gnu = "process.c:1129", effect = Global,
@@ -587,7 +600,7 @@ fn proc_kill_for_delete(cx, process: Value) {
 // directory", CURDIR) unless DIR is an accessible directory.
 defsubr! { name = "romacs--check-directory", gnu = "callproc.c:140", effect = Reads,
 fn check_directory(cx, dir: Value, curdir: Value) {
-    let bytes = cx.string_view(dir)?.bytes().to_vec();
+    let bytes = cx.string_bytes(dir)?;
     match crate::subprocess::accessible_directory(&bytes) {
         Ok(()) => Ok(Value::NIL),
         Err(error) => {
@@ -606,7 +619,7 @@ fn decode_output(cx, bytes: Value, coding: Value) {
 
 defsubr! { name = "romacs--signal-description", gnu = "callproc.c:933", effect = Pure,
 fn signal_description(cx, signal: Integer) -> Value {
-    let text = crate::subprocess::signal_description(signal.0 as i32).unwrap_or_else(|| "unknown".into());
+    let text = crate::subprocess::signal_description(signal.0).unwrap_or_else(|| "unknown".into());
     // code_convert_string_norecord (..., Vlocale_coding_system, 0): decoded,
     // so multibyte.
     cx.make_string(text.into_bytes(), true)
@@ -616,7 +629,7 @@ fn call_output(cx: &Leaf<'_>, spec: Value) -> std::result::Result<CallOutput, Fa
     Ok(if spec == Value::TRUE { CallOutput::Same }
         else if spec == Value::NIL { CallOutput::Discard }
         else if matches!(cx.kind(spec), Kind::Symbol) { CallOutput::Pipe }
-        else { CallOutput::File(cx.string_view(spec)?.bytes().to_vec()) })
+        else { CallOutput::File(cx.string_bytes(spec)?) })
 }
 
 // OUTPUT: `pipe', nil (discard) or a file name; ERROR: t (with output), nil
@@ -630,15 +643,15 @@ fn call_process_run(cx, argv: Value, env: Value, dir: Value, infile: Value, outp
     crate::prim::leaf::call_process(cx, &[argv, env, dir, infile, output, error, wait, token], call_process_spawn)
 }}
 
-/// `romacs--call-process-run`'s child, spawned from its ARGS: its pid and
+/// `romacs--call-process-run`'s child, spawned from its VALUES: its pid and
 /// output pipe, or None when the call does not wait for it.
-fn call_process_spawn(cx: &mut Leaf<'_>, args: &[Value]) -> std::result::Result<Option<(i32, Option<std::os::fd::OwnedFd>)>, Fault> {
-    let &[argv, env, dir, infile, output, error, wait, token] = args else { unreachable!("eight arguments") };
+fn call_process_spawn(cx: &mut Leaf<'_>, values: &[Value]) -> std::result::Result<Option<(i32, Option<std::os::fd::OwnedFd>)>, Fault> {
+    let &[argv, env, dir, infile, output, error, wait, token] = values else { unreachable!("eight arguments") };
     if !matches!(cx.kind(token), Kind::Cons) { return Err(Fault::Wrong("consp", token)); }
     let argv = byte_list(cx, argv)?;
     let env = byte_list(cx, env)?;
-    let dir = cx.string_view(dir)?.bytes().to_vec();
-    let infile = cx.string_view(infile)?.bytes().to_vec();
+    let dir = cx.string_bytes(dir)?;
+    let infile = cx.string_bytes(infile)?;
     let output = if output == Value::TRUE { CallOutput::Pipe } else { call_output(cx, output)? };
     let error = call_output(cx, error)?;
     cx.call_process_spawn(CallSpec { argv, env, dir, infile, output, error, wait: wait != Value::NIL })
@@ -670,10 +683,10 @@ fn call_process_retire(cx, token: Value) {
 defsubr! { name = "romacs--wait-status", gnu = "romacs:process", effect = Pure,
 fn wait_status(_cx, status: Integer) {
     // (signal . N) or (exit . N), from a wait status.
-    let w = status.0 as i32;
+    let w = crate::repr::low_word(status.0.cast_unsigned()).cast_signed();
     let (kind, n) = if libc::WIFSIGNALED(w) { ("signal", libc::WTERMSIG(w)) } else { ("exit", libc::WEXITSTATUS(w)) };
     let kind = _cx.intern(kind);
-    Ok(_cx.cons(kind, Value::integer(n).map_err(Fault::Error)?))
+    Ok(_cx.cons(kind, Value::expect_fixnum(n)))
 }}
 
 // process.c:8628: sig2str's name for each number up to SIGNUM_BOUND,

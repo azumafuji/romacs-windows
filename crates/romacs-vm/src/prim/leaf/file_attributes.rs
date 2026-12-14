@@ -12,8 +12,8 @@ impl Leaf<'_> {
         if named {
             let mut buffer = 1024;
             loop {
-                let name = if group { self.group_name_of(id, buffer) }
-                    else { self.user_entry(id, buffer).and_then(|entry| entry.name.ok_or(0)) };
+                let name = if group { crate::host::group_by_gid(id, buffer) }
+                    else { crate::host::user_by_uid(id, buffer).and_then(|entry| entry.name.ok_or(0)) };
                 match name {
                     Err(libc::ERANGE) if buffer < 1_048_576 => buffer *= 2,
                     Ok(bytes) if std::str::from_utf8(&bytes).is_ok() => {
@@ -24,7 +24,7 @@ impl Leaf<'_> {
                 }
             }
         }
-        self.bigint(id.into())
+        Value::expect_fixnum(id)
     }
 }
 

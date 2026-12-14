@@ -42,6 +42,7 @@ pub(crate) const PROCESS_ALIST: &str = "#:vm2-process-alist";
 /// A process object. Its descriptors live in [`Table`] under `serial`, so a
 /// moved or copied object never owns an OS resource.
 #[derive(Clone, romacs_snapshot::Snapshot)]
+#[expect(clippy::struct_excessive_bools, reason = "snapshot layout stores resettable liveness, two independent process flags and the PTY state of each endpoint")]
 // GC_PUBLIC: process accessors
 pub(crate) struct Process {
     pub slots: [Value; SLOTS],
@@ -92,7 +93,7 @@ impl Process {
         self.slots.iter_mut().for_each(f);
     }
     pub(crate) fn storage_bytes(&self) -> usize {
-        size_of::<Process>()
+        size_of_val(self)
     }
 }
 
@@ -125,7 +126,7 @@ pub(crate) struct Channel {
     pub child_stdout: Option<OwnedFd>,
     /// A Linux pidfd: readable when the child exits (GNU's SIGCHLD wakeup).
     pub pidfd: Option<OwnedFd>,
-    /// The child's pid, also its process group (`POSIX_SPAWN_SETSID`).
+    /// The local child's PID and process group, zero for bridges and other non-children.
     pub pid: i32,
     /// GNU `decoding_buf`: undecoded bytes held over to the next read.
     pub carryover: Vec<u8>,
@@ -436,8 +437,8 @@ pub(crate) fn spawn(spec: &Spawn<'_>) -> io::Result<i32> {
 
 /// `file_accessible_directory_p`: DIR is a directory that can be searched.
 pub(crate) fn accessible_directory(dir: &[u8]) -> io::Result<()> {
-    let path = std::ffi::CString::new(dir).map_err(|_| io::Error::from_raw_os_error(libc::ENOENT))?;
     use std::os::unix::ffi::OsStrExt;
+    let path = std::ffi::CString::new(dir).map_err(|_| io::Error::from_raw_os_error(libc::ENOENT))?;
     if !crate::host::metadata(std::ffi::OsStr::from_bytes(dir))?.file_type().is_dir() {
         return Err(io::Error::from_raw_os_error(libc::ENOTDIR));
     }
@@ -542,6 +543,9 @@ pub struct ProcessWatch {
 }
 
 impl ProcessWatch {
+    /// Call READY once a watched descriptor is ready.
+    /// # Errors
+    /// Returns the OS error if the cancel socket pair or polling thread cannot be created.
     pub fn start(mut fds: Vec<(RawFd, i16)>, ready: impl FnOnce() + Send + 'static) -> io::Result<Self> {
         // HOST(std::net, pure): in-process: ProcessWatch's cancel pair, a socket pair private to this process
         // that stops its own poll thread; it reaches no host fact
@@ -603,25 +607,19 @@ fn woken(polled: io::Result<Vec<i16>>, n: usize) -> io::Result<Vec<i16>> {
     }
 }
 
-/// Retry STEP on EINTR with the remaining time until DEADLINE, unless STOP
+/// Retry the poll on EINTR with the remaining time until DEADLINE, unless STOP
 /// says the wait owner has a cancellation or debug condition to act on.
 fn poll_with(
     count: usize,
     timeout: Option<std::time::Duration>,
     mut stop: impl FnMut() -> bool,
-    mut step: impl FnMut(i32) -> io::Result<Vec<i16>>,
+    mut poll_once: impl FnMut(i32) -> io::Result<Vec<i16>>,
 ) -> io::Result<Vec<i16>> {
     let deadline = timeout.map(|d| crate::host::monotonic() + d);
     loop {
-        let millis = match deadline {
-            None => -1,
-            Some(end) => {
-                let left = end.saturating_duration_since(crate::host::monotonic());
-                // Round up, so a wait never returns before its deadline.
-                i32::try_from(left.as_nanos().div_ceil(1_000_000)).unwrap_or(i32::MAX)
-            }
-        };
-        match step(millis) {
+        let remaining = deadline.map(|end| end.saturating_duration_since(crate::host::monotonic()));
+        let millis = poll_timeout(remaining);
+        match poll_once(millis) {
             Err(error) if error.kind() == io::ErrorKind::Interrupted => {
                 if stop() || deadline.is_some_and(|end| crate::host::monotonic() >= end) {
                     return Ok(vec![0; count]);
@@ -643,12 +641,13 @@ pub(crate) fn poll_retrying(fds: &[(RawFd, i16)], timeout: Option<std::time::Dur
 /// without a stop predicate can act on pending signals and debug-on-event
 /// immediately; wait owners that want EINTR retries call `poll_retrying`.
 pub(crate) fn poll(fds: &[(RawFd, i16)], timeout: Option<std::time::Duration>) -> io::Result<Vec<i16>> {
-    let millis = match timeout {
-        None => -1,
-        // Round up, so a wait never returns before its deadline.
-        Some(d) => i32::try_from(d.as_nanos().div_ceil(1_000_000)).unwrap_or(i32::MAX),
-    };
+    let millis = poll_timeout(timeout);
     woken(poll_millis(fds, millis, raw_poll), fds.len())
+}
+
+/// Round up so a wait never returns before its deadline. A negative timeout waits indefinitely.
+fn poll_timeout(timeout: Option<std::time::Duration>) -> i32 {
+    timeout.map_or(-1, |d| i32::try_from(d.as_nanos().div_ceil(1_000_000)).unwrap_or(i32::MAX))
 }
 
 /// poll(2) of SET for at most MILLIS: its count, or -1 with errno set.
@@ -761,8 +760,8 @@ pub(crate) fn tty_pgrp(fd: BorrowedFd<'_>) -> Option<i32> {
 }
 
 /// GNU's strsignal text for SIGNAL (glibc's English table).
-pub(crate) fn signal_description(signal: i32) -> Option<String> {
-    crate::host::signal_text(signal)
+pub(crate) fn signal_description(signal: i64) -> Option<String> {
+    crate::host::signal_text(crate::repr::low_word(signal.cast_unsigned()).cast_signed())
 }
 
 /// gnulib sig2str's name for SIGNUM on GNU/Linux: the first name its table
@@ -787,7 +786,7 @@ pub(crate) fn signal_number(name: &str) -> Option<i32> {
     let name = name.strip_prefix("SIG").or_else(|| name.strip_prefix("sig")).unwrap_or(name);
     Some(match name.to_ascii_uppercase().as_str() {
         "HUP" => libc::SIGHUP, "INT" => libc::SIGINT, "QUIT" => libc::SIGQUIT, "ILL" => libc::SIGILL,
-        "ABRT" | "IOT" => libc::SIGABRT, "TRAP" => libc::SIGTRAP, "EMT" => return None,
+        "ABRT" | "IOT" => libc::SIGABRT, "TRAP" => libc::SIGTRAP,
         "FPE" => libc::SIGFPE, "KILL" => libc::SIGKILL, "BUS" => libc::SIGBUS, "SEGV" => libc::SIGSEGV,
         "SYS" => libc::SIGSYS, "PIPE" => libc::SIGPIPE, "ALRM" => libc::SIGALRM, "TERM" => libc::SIGTERM,
         "URG" => libc::SIGURG, "STOP" => libc::SIGSTOP, "TSTP" => libc::SIGTSTP, "CONT" => libc::SIGCONT,

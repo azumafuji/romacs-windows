@@ -33,7 +33,7 @@ fn tzname(s: &str) -> Option<(String, &str)> {
 
 /// One `%hu`: optional white space and sign, then digits, as an unsigned
 /// short (a minus sign wraps).
-fn hu(s: &str) -> Option<(u32, &str)> {
+fn hu(s: &str) -> Option<(u16, &str)> {
     let s = s.trim_start_matches([' ', '\t', '\n', '\x0b', '\x0c', '\r']);
     let (negative, s) = match s.as_bytes().first() {
         Some(b'+') => (false, &s[1..]),
@@ -42,14 +42,15 @@ fn hu(s: &str) -> Option<(u32, &str)> {
     };
     let digits = s.bytes().take_while(u8::is_ascii_digit).count();
     if digits == 0 { return None; }
-    let n = s[..digits].parse::<u64>().unwrap_or(u64::MAX) as u32;
-    Some(((if negative { n.wrapping_neg() } else { n }) & 0xffff, &s[digits..]))
+    let parsed = s[..digits].parse::<u64>().unwrap_or(u64::MAX);
+    let n = u16::try_from(parsed & u64::from(u16::MAX)).ok()?;
+    Some((if negative { n.wrapping_neg() } else { n }, &s[digits..]))
 }
 
 /// sscanf "%hu%n:%hu%n:%hu%n": up to three colon-separated numbers; the
 /// rest starts after the last one read.
-fn hms(s: &str) -> (Option<[u32; 3]>, &str) {
-    let mut fields = [0u32; 3];
+fn hms(s: &str) -> (Option<[u16; 3]>, &str) {
+    let mut fields = [0u16; 3];
     let mut rest = s;
     let mut parsed = 0;
     for (i, field) in fields.iter_mut().enumerate() {
@@ -83,14 +84,14 @@ fn rule(s: &str, start: bool) -> Option<(Change, &str)> {
     let s = s.strip_prefix(',').unwrap_or(s);
     let (date, rest) = if let Some(body) = s.strip_prefix('J') {
         let digits = body.bytes().take_while(u8::is_ascii_digit).count();
-        let d: u32 = body[..digits].parse().ok()?;
+        let d: u16 = body[..digits].parse().ok()?;
         if d == 0 || d > 365 { return None; }
-        (Date::Julian1(d as u16), &body[digits..])
+        (Date::Julian1(d), &body[digits..])
     } else if s.starts_with(|c: char| c.is_ascii_digit()) {
         let digits = s.bytes().take_while(u8::is_ascii_digit).count();
-        let d: u32 = s[..digits].parse().ok()?;
+        let d: u16 = s[..digits].parse().ok()?;
         if d > 365 { return None; }
-        (Date::Julian0(d as u16), &s[digits..])
+        (Date::Julian0(d), &s[digits..])
     } else if let Some(body) = s.strip_prefix('M') {
         // sscanf "M%hu.%hu.%hu%n".
         let mut parts = [0u16; 3];
@@ -98,7 +99,7 @@ fn rule(s: &str, start: bool) -> Option<(Change, &str)> {
         for (i, part) in parts.iter_mut().enumerate() {
             if i > 0 { rest = rest.strip_prefix('.')?; }
             let (n, after) = hu(rest)?;
-            *part = n as u16;
+            *part = n;
             rest = after;
         }
         let [m, n, d] = parts;
@@ -153,7 +154,8 @@ impl PosixTz {
     /// `__tz_compute`: the zone in effect at UTC time T.
     pub(crate) fn at(&self, t: i64) -> Local {
         let Some((daylight, start, end)) = &self.daylight else { return self.standard.clone() };
-        let year = utc_year(t);
+        let (year, _, _) = civil_from_days(t.div_euclid(86_400));
+        let t = i128::from(t);
         let begins = change(start, year, self.standard.offset);
         let ends = change(end, year, daylight.offset);
         let dst = if begins > ends { t < ends || t >= begins } else { t >= begins && t < ends };
@@ -163,7 +165,7 @@ impl PosixTz {
 
 fn leap(year: i64) -> bool { year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) }
 
-fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
+pub(crate) fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
     let y = year - i64::from(month <= 2);
     let era = y.div_euclid(400);
     let yoe = y - era * 400;
@@ -171,37 +173,42 @@ fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
     era * 146_097 + yoe * 365 + yoe / 4 - yoe / 100 + (153 * mp + 2) / 5 + day - 1 - 719_468
 }
 
-fn utc_year(t: i64) -> i64 {
-    let days = t.div_euclid(86400);
-    let (mut lo, mut hi) = (days / 366 + 1970 - 1, days / 365 + 1970 + 1);
-    if lo > hi { std::mem::swap(&mut lo, &mut hi); }
-    let mut year = lo;
-    while days_from_civil(year + 1, 1, 1) <= days { year += 1; }
-    while days_from_civil(year, 1, 1) > days { year -= 1; }
-    year
+/// Gregorian (year, month, day) from Unix days, the inverse of
+/// `days_from_civil`. Split off whole 400-year eras starting in March
+/// so February 29 is the last day of a year.
+pub(crate) fn civil_from_days(days: i64) -> (i64, i64, i64) {
+    let shifted = days + 719_468;
+    let era = shifted.div_euclid(146_097);
+    let day_in_era = shifted.rem_euclid(146_097);
+    let year_in_era = (day_in_era - day_in_era / 1460 + day_in_era / 36524 - day_in_era / 146_096) / 365;
+    let ordinal = day_in_era - (365 * year_in_era + year_in_era / 4 - year_in_era / 100);
+    let march_month = (5 * ordinal + 2) / 153;
+    let day = ordinal - (153 * march_month + 2) / 5 + 1;
+    let month = march_month + if march_month < 10 { 3 } else { -9 };
+    let year = era * 400 + year_in_era + i64::from(month <= 2);
+    (year, month, day)
 }
 
 /// `compute_change`: the UTC time of RULE's change in YEAR for a zone whose
 /// offset (east positive) is OFFSET. glibc counts from 1970 only.
-fn change(rule: &Change, year: i64, offset: i64) -> i64 {
-    const DAY: i64 = 86400;
+fn change(rule: &Change, year: i64, offset: i64) -> i128 {
     const MON_YDAY: [[i64; 13]; 2] = [
         [0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334, 365],
         [0, 31, 60, 91, 121, 152, 182, 213, 244, 274, 305, 335, 366],
     ];
-    let mut t = if year > 1970 { days_from_civil(year, 1, 1) * DAY } else { 0 };
+    let mut days = if year > 1970 { days_from_civil(year, 1, 1) } else { 0 };
     match rule.date {
         Date::Julian1(d) => {
-            t += (i64::from(d) - 1) * DAY;
-            if d >= 60 && leap(year) { t += DAY; }
+            days += i64::from(d) - 1;
+            if d >= 60 && leap(year) { days += 1; }
         }
-        Date::Julian0(d) => t += i64::from(d) * DAY,
+        Date::Julian0(d) => days += i64::from(d),
         Date::Month { m, n, d } => {
             let table = &MON_YDAY[usize::from(leap(year))];
-            let m = usize::from(m);
-            t += table[m - 1] * DAY;
+            let month = usize::from(m);
+            days += table[month - 1];
             // Zeller's congruence: the weekday of the month's first day.
-            let m1 = (m as i64 + 9) % 12 + 1;
+            let m1 = (i64::from(m) + 9) % 12 + 1;
             let yy0 = if m <= 2 { year - 1 } else { year };
             let (yy1, yy2) = (yy0 / 100, yy0 % 100);
             let mut dow = ((26 * m1 - 2) / 10 + 1 + yy2 + yy2 / 4 + yy1 / 4 - 2 * yy1) % 7;
@@ -209,18 +216,46 @@ fn change(rule: &Change, year: i64, offset: i64) -> i64 {
             let mut day = i64::from(d) - dow;
             if day < 0 { day += 7; }
             for _ in 1..n {
-                if day + 7 >= table[m] - table[m - 1] { break; }
+                if day + 7 >= table[month] - table[month - 1] { break; }
                 day += 7;
             }
-            t += day * DAY;
+            days += day;
         }
     }
-    t - offset + rule.secs
+    // A transition later in the final year can be past i64::MAX.
+    i128::from(days) * 86_400 - i128::from(offset) + i128::from(rule.secs)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn civil_dates_round_trip_at_epoch_and_timestamp_limits() {
+        for (seconds, date) in [
+            (i64::MIN, (-292_277_022_657, 1, 27)), (-62_167_219_200, (0, 1, 1)),
+            (-1, (1969, 12, 31)), (0, (1970, 1, 1)), (951_782_400, (2000, 2, 29)),
+            (i64::MAX, (292_277_026_596, 12, 4)),
+        ] {
+            let days = seconds.div_euclid(86_400);
+            let (year, month, day) = civil_from_days(days);
+            assert_eq!((year, month, day), date);
+            assert_eq!(days_from_civil(year, month, day), days);
+        }
+        let zone = PosixTz::parse("AAA0BBB,M3.1.0,M12.5.0");
+        assert!(!zone.at(i64::MIN).dst);
+        assert!(zone.at(i64::MAX).dst);
+    }
+
+    #[test]
+    fn short_fields_wrap_but_julian_dates_are_range_checked() {
+        assert_eq!(hu(" -1:2"), Some((65_535, ":2")));
+        assert_eq!(hu("65536"), Some((0, "")));
+        assert_eq!(hu("18446744073709551616"), Some((65_535, "")));
+        assert!(rule("J65537", true).is_none());
+        assert!(rule("65536", true).is_none());
+        assert!(rule("M65537.2.0", true).is_some());
+    }
 
     #[test]
     fn us_rule_switches_on_the_second_sunday_of_march() {
