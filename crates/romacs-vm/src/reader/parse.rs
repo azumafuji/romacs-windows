@@ -4,10 +4,16 @@
 //! its raw work runs in leaves (`build`). So nothing it holds goes stale when
 //! a stream's Lisp or `char-from-name` collects, and the compiler says so.
 use super::build;
+use crate::lstring::{BYTE8_OFFSET, MAX_5_BYTE_CHAR, MAX_CHAR};
 use crate::brand::{Gc, Mx, Plain};
 use crate::gc::RootFrame;
 use crate::{Result, Vm};
 use std::collections::BTreeMap;
+
+#[path = "held.rs"]
+mod held;
+#[path = "escape.rs"]
+mod escape;
 
 trait CharacterCode {
     fn is_ascii_whitespace(&self) -> bool;
@@ -42,6 +48,8 @@ pub(super) enum Input<'a> {
         byte: usize,
         character: usize,
         end: usize,
+        /// Lisp can mutate the string, invalidating the cached byte offset.
+        cacheable: bool,
     },
     /// A buffer, read from its point, or a marker, from its position.
     Buffer {
@@ -68,34 +76,25 @@ impl Input<'_> {
 fn key_text(token: &[u8]) -> Result<&str> {
     std::str::from_utf8(token).map_err(|_| "reader token is not key text".into())
 }
-/// `Reader::atoms_held`'s scan of CODES: ASCII whitespace, then a plain
-/// atom's characters, copied to TOKEN, up to a held delimiter. How many
-/// characters both take, or None when CODES hold no plain atom whole.
-fn plain_atom(mut codes: impl Iterator<Item = u32>, token: &mut Vec<u8>) -> Option<usize> {
-    let mut taken = 0;
-    let mut c = codes.next()?;
-    while c < 128 && c.is_ascii_whitespace() {
-        taken += 1;
-        c = codes.next()?;
-    }
-    if c >= 128 || c == 92 || !Reader::atom_start(c) {
-        return None;
-    }
-    loop {
-        token.push(c as u8);
-        taken += 1;
-        c = codes.next()?;
-        if c >= 128 || c == 92 {
-            return None;
-        }
-        if Reader::delimiter(c) {
-            return Some(taken);
-        }
-    }
-}
 /// Bytes CODE occupies in GNU internal text.
 fn host_width(code: u32) -> usize {
     crate::lstring::char_string(code, &mut [0; 5])
+}
+
+/// EOF from a function stream holds only until the current form ends.
+#[derive(Clone, Copy)]
+enum Lookahead {
+    Empty,
+    Character(u32),
+    End,
+}
+
+impl Lookahead {
+    fn clear_end(&mut self) {
+        if matches!(self, Self::End) {
+            *self = Self::Empty;
+        }
+    }
 }
 
 /// One read: orchestration over the VM. Lisp (a function stream, `\N{NAME}`
@@ -111,19 +110,15 @@ struct Reader<'a, 'r, 'm, 'b, 'g> {
     /// The symbol token being read, as key text's UTF-8 bytes
     /// (`symkey::push_char_bytes`), its buffer kept from one to the next.
     token: Vec<u8>,
-    /// Whether Lisp has run during the read (`call`), which may have
-    /// changed a string stream.
-    lisp_ran: bool,
     /// The string literal being read, its buffer kept from one to the next.
     literal: Vec<u32>,
     /// The roots of the elements read so far of each open list, innermost
     /// last: one stack rather than a vector per list.
     items: Vec<usize>,
     at: usize,
-    lookahead: Option<u32>,
+    lookahead: Lookahead,
     error: Option<String>,
-    eof: bool,
-    labels: BTreeMap<u64, usize>,
+    labels: BTreeMap<i64, usize>,
     /// The root of a `(CONDITION . DATA)` the read failed with, when known.
     signal: Option<usize>,
     /// Elements read, counted for the poll between them (`Reader::poll`).
@@ -144,7 +139,7 @@ use super::chunk::{CHUNK_FIRST, CHUNK_MAX, Chunk, DIRECT_FIRST};
 pub(super) fn string_input_char(bytes: &[u8], multibyte: bool) -> Result<(u32, usize)> {
     if !multibyte {
         let c = u32::from(bytes[0]);
-        return Ok((if c >= 128 { c + 0x3f_ff_00 } else { c }, 1));
+        return Ok((if c >= 128 { c + BYTE8_OFFSET } else { c }, 1));
     }
     let width = match bytes[0] {
         0..=0x7f => 1,
@@ -158,11 +153,27 @@ pub(super) fn string_input_char(bytes: &[u8], multibyte: bool) -> Result<(u32, u
     Ok(crate::lstring::string_char(bytes))
 }
 
+impl Chunk {
+    /// Short string reads avoid allocating a chunk. Longer ones refill
+    /// up to the number of characters left in the caller's requested range.
+    fn read_string(&mut self, m: &mut Mx<'_, '_, Vm>, root: usize, from: usize, left: usize) -> Result<(u32, u8)> {
+        if self.direct < DIRECT_FIRST {
+            self.direct += 1;
+            let (c, width) = m.leaf((root, from), build::string_char)?;
+            return Ok((c, build::width_u8(width)));
+        }
+        let count = self.want.clamp(CHUNK_FIRST, CHUNK_MAX).min(left);
+        let chars = m.leaf((root, from, count), build::string_chars)?;
+        self.refilled(chars, count);
+        self.next().ok_or_else(|| "string stream changed length".into())
+    }
+}
+
 impl Reader<'_, '_, '_, '_, '_> {
     /// FRAME's function called on the rest of it (a stream's function, or
-    /// `char-from-name`), and the frame dropped: its value, when an integer.
+    /// `char-from-name`), and the frame dropped: its unsigned character code, if any.
     /// A read without the permission refuses: it reads Romacs's own text.
-    fn call(&mut self, frame: RootFrame) -> Result<Option<i64>> {
+    fn call(&mut self, frame: RootFrame) -> Result<Option<u32>> {
         // Lisp may move the stream or change its text: leave the position
         // where the read has reached, and read on afresh after.
         self.commit()?;
@@ -172,8 +183,10 @@ impl Reader<'_, '_, '_, '_, '_> {
         };
         self.m.leaf(frame, Vm::drop_frame);
         self.shorthands = self.m.leaf((), build::shorthands);
-        self.lisp_ran = true;
-        called
+        if let Input::String { cacheable, .. } = &mut self.input {
+            *cacheable = false;
+        }
+        Ok(called?.and_then(|code| u32::try_from(code).ok()))
     }
     /// The characters while KEEP holds, each given to TAKE: what
     /// `while peek().is_some_and(keep) { take(next()) }` does, but taken
@@ -189,94 +202,7 @@ impl Reader<'_, '_, '_, '_, '_> {
             }
         }
     }
-    /// `run`'s characters held in hand: decoded in place from host text, or
-    /// taken from the chunk. Each moves the position as `get` and `next`
-    /// would. Nothing while a lookahead or an error is pending, or from a
-    /// function stream.
-    fn run_held(&mut self, keep: &impl Fn(u32) -> bool, take: &mut impl FnMut(u32)) {
-        if self.lookahead.is_some() || self.error.is_some() || self.eof {
-            return;
-        }
-        let Self { input, chunk, at, .. } = self;
-        match input {
-            Input::Host { text, byte } => {
-                while let Some((c, width)) = text.get(*byte..).and_then(crate::lstring::decode_char) {
-                    if !keep(c) {
-                        break;
-                    }
-                    *byte += width;
-                    *at += if c < 128 { 1 } else { host_width(c) };
-                    take(c);
-                }
-            }
-            Input::String { byte, character, end, .. } => {
-                while *character < *end && let Some(&(c, width)) = chunk.chars.get(chunk.taken) {
-                    if !keep(c) {
-                        break;
-                    }
-                    chunk.taken += 1;
-                    *character += 1;
-                    *byte += usize::from(width);
-                    *at += 1;
-                    take(c);
-                }
-            }
-            Input::Buffer { .. } => {
-                let Some(mut byte) = chunk.at else { return };
-                while let Some(&(c, width)) = chunk.chars.get(chunk.taken) {
-                    if !keep(c) {
-                        break;
-                    }
-                    chunk.taken += 1;
-                    byte += usize::from(width);
-                    *at += 1;
-                    take(c);
-                }
-                chunk.at = Some(byte);
-            }
-            Input::Function { .. } => {}
-        }
-    }
-    /// The next character, when host text holds it as ASCII or the chunk
-    /// holds it: taken, the position moved as `get` moves it.
-    #[inline(always)]
-    fn take_held(&mut self) -> Option<u32> {
-        let Self { input, chunk, .. } = self;
-        match input {
-            Input::Host { text, byte } => {
-                let c = *text.get(*byte).filter(|c| c.is_ascii())?;
-                *byte += 1;
-                Some(u32::from(c))
-            }
-            Input::String { byte, character, end, .. } => {
-                if *character >= *end {
-                    return None;
-                }
-                let (c, width) = chunk.next()?;
-                *character += 1;
-                *byte += usize::from(width);
-                Some(c)
-            }
-            Input::Buffer { .. } => {
-                let at = chunk.at?;
-                let (c, width) = chunk.next()?;
-                chunk.at = Some(at + usize::from(width));
-                Some(c)
-            }
-            Input::Function { .. } => None,
-        }
-    }
-    /// The next character when host text or the chunk holds it, not taken.
-    #[inline(always)]
-    fn held(&self) -> Option<u32> {
-        match &self.input {
-            Input::Host { text, byte } => text.get(*byte).map(|&c| u32::from(c)),
-            Input::String { character, end, .. } if character < end => self.chunk.chars.get(self.chunk.taken).map(|&(c, _)| c),
-            Input::Buffer { .. } if self.chunk.at.is_some() => self.chunk.chars.get(self.chunk.taken).map(|&(c, _)| c),
-            _ => None,
-        }
-    }
-    #[inline(always)]
+    #[inline]
     fn get(&mut self) -> Result<Option<u32>> {
         match self.take_held() {
             Some(c) => Ok(Some(c)),
@@ -296,38 +222,18 @@ impl Reader<'_, '_, '_, '_, '_> {
                 *byte += width;
                 Ok(Some(c))
             }
-            Input::String {
-                root,
-                byte,
-                character,
-                end,
-            } => {
+            Input::String { root, byte, character, end, .. } => {
                 if *character >= *end {
                     return Ok(None);
                 }
-                let (root, from, left) = (*root, *byte, *end - *character);
-                let (c, width) = match self.chunk.next() {
-                    Some(c) => c,
-                    None if self.chunk.direct < DIRECT_FIRST => {
-                        self.chunk.direct += 1;
-                        let (c, width) = self.m.leaf((root, from), build::string_char)?;
-                        (c, build::width_u8(width))
-                    }
-                    None => {
-                        let n = self.chunk.want.clamp(CHUNK_FIRST, CHUNK_MAX).min(left);
-                        let chars = self.m.leaf((root, from, n), build::string_chars)?;
-                        self.chunk.refilled(chars, n);
-                        self.chunk.next().ok_or("string stream changed length")?
-                    }
-                };
-                let Input::String { character, byte, .. } = &mut self.input else { unreachable!() };
+                let (c, width) = self.chunk.read_string(self.m, *root, *byte, *end - *character)?;
                 *character += 1;
                 *byte += usize::from(width);
                 Ok(Some(c))
             }
             Input::Function { root } => {
                 let frame = self.m.leaf((*root, None), build::stream_call)?;
-                Ok(self.call(frame)?.filter(|n| (0..=0x3f_ff_ff).contains(n)).map(|n| n as u32))
+                Ok(self.call(frame)?.filter(|&code| code <= MAX_CHAR))
             }
             Input::Buffer { root } => {
                 let root = *root;
@@ -363,12 +269,11 @@ impl Reader<'_, '_, '_, '_, '_> {
     fn unget(&mut self, c: u32) -> Result<()> {
         match &mut self.input {
             Input::Host { byte, .. } => *byte -= host_width(c),
-            Input::String { root, .. } => {
+            Input::String { root, byte, character, .. } => {
                 let width = match self.chunk.back() {
                     Some(width) => usize::from(width),
                     None => self.m.leaf((*root, c), build::string_width)?,
                 };
-                let Input::String { character, byte, .. } = &mut self.input else { unreachable!() };
                 *character -= 1;
                 *byte -= width;
             }
@@ -388,40 +293,40 @@ impl Reader<'_, '_, '_, '_, '_> {
         }
         Ok(())
     }
-    #[inline(always)]
+    #[inline]
     fn peek(&mut self) -> Option<u32> {
-        if self.lookahead.is_none() && !self.eof && self.error.is_none() {
-            match self.take_held() {
-                Some(c) => self.lookahead = Some(c),
+        if matches!(self.lookahead, Lookahead::Empty) && self.error.is_none() {
+            self.lookahead = match self.take_held() {
+                Some(c) => Lookahead::Character(c),
                 None => self.peek_slow(),
-            }
+            };
         }
-        self.lookahead
+        match self.lookahead {
+            Lookahead::Character(c) => Some(c),
+            _ => None,
+        }
     }
     /// `peek` when nothing is held: the lookahead from `get_slow`, or the end
     /// or error it meets.
     #[inline(never)]
-    fn peek_slow(&mut self) {
-        {
-            match self.get_slow() {
-                Ok(c) => {
-                    self.eof = c.is_none();
-                    self.lookahead = c;
-                }
-                Err(e) => {
-                    self.signal = self.m.leaf((), build::pending_signal);
-                    self.error = Some(e);
-                }
+    fn peek_slow(&mut self) -> Lookahead {
+        match self.get_slow() {
+            Ok(Some(c)) => Lookahead::Character(c),
+            Ok(None) => Lookahead::End,
+            Err(e) => {
+                self.signal = self.m.leaf((), build::pending_signal);
+                self.error = Some(e);
+                Lookahead::Empty
             }
         }
     }
-    #[inline(always)]
+    #[inline]
     fn next(&mut self) -> Result<u32> {
         let Some(c) = self.peek() else {
-            self.eof = false;
+            self.lookahead.clear_end();
             return Err(self.error.clone().unwrap_or_else(|| "end-of-file reading Lisp".into()));
         };
-        self.lookahead = None;
+        self.lookahead = Lookahead::Empty;
         self.at += match self.input {
             Input::Host { .. } if c >= 128 => host_width(c),
             _ => 1,
@@ -429,7 +334,8 @@ impl Reader<'_, '_, '_, '_, '_> {
         Ok(c)
     }
     fn unread_lookahead(&mut self) -> Result<()> {
-        if let Some(c) = self.lookahead.take() {
+        if let Lookahead::Character(c) = self.lookahead {
+            self.lookahead = Lookahead::Empty;
             self.unget(c)?;
         }
         Ok(())
@@ -706,20 +612,23 @@ impl Reader<'_, '_, '_, '_, '_> {
         self.m.leaf((token.as_str(), radix), build::radix_integer)
     }
     fn numbered_dispatch(&mut self, first: u32, depth: usize) -> Result<usize> {
-        let mut number = u64::from(first - 48);
+        let mut number = i64::from(first - 48);
         let mut prefix = format!("#{}", char::from_u32(first).unwrap());
         while let Some(c) = self.peek().filter(CharacterCode::is_ascii_digit) {
             self.next()?;
             prefix.push(char::from_u32(c).unwrap());
             number = number
                 .checked_mul(10)
-                .and_then(|n| n.checked_add(u64::from(c - 48)))
-                .filter(|n| *n <= i64::MAX as u64)
+                .and_then(|n| n.checked_add(i64::from(c - 48)))
                 .ok_or_else(|| self.syntax(&prefix))?;
         }
         match self.next()? {
-            114 | 82 if (2..=36).contains(&number) => self.radix_integer(number as u32),
-            114 | 82 => Err(self.syntax(&format!("integer, radix {number}"))),
+            114 | 82 => {
+                let Some(radix) = u32::try_from(number).ok().filter(|n| (2..=36).contains(n)) else {
+                    return Err(self.syntax(&format!("integer, radix {number}")));
+                };
+                self.radix_integer(radix)
+            }
             61 => {
                 let slot = self.m.leaf((), build::label);
                 self.labels.insert(number, slot);
@@ -739,133 +648,11 @@ impl Reader<'_, '_, '_, '_, '_> {
         let value = self.form(depth + 1)?;
         Ok(self.m.leaf(value, move |vm, value| build::prefixed(vm, head, value)))
     }
-    fn escape(&mut self) -> Result<i64> {
-        // GNU lread.c:read_char_escape: modifiers accumulate, but Control
-        // applies once per prefix after the base has been decoded.
-        let mut modifiers = 0;
-        let mut controls = 0;
-        let mut c = self.next()?;
-        let mut base;
-        loop {
-            let bit = match c {
-                65 => 1 << 22,
-                115 if self.peek() == Some(45) => 1 << 23,
-                72 => 1 << 24,
-                83 => 1 << 25,
-                77 => 1 << 27,
-                67 | 94 => 0,
-                _ => {
-                    base = self.escape_base(c)?;
-                    break;
-                }
-            };
-            if c != 94 && self.next()? != 45 {
-                return Err(format!(
-                    "Invalid escape char syntax: \\{c} not followed by -"
-                ));
-            }
-            if matches!(c, 67 | 94) {
-                controls += 1;
-            } else {
-                modifiers |= bit;
-            }
-            c = self.next()?;
-            if c != 92 {
-                base = i64::from(c);
-                break;
-            }
-            c = self.next()?;
-        }
-        modifiers |= base & 0x0fc0_0000;
-        base &= !0x0fc0_0000;
-        for _ in 0..controls {
-            if (64..=95).contains(&base) || (97..=122).contains(&base) {
-                base &= 31;
-            } else if base == 63 {
-                base = 127;
-            } else {
-                modifiers |= 1 << 26;
-            }
-        }
-        Ok(base | modifiers)
-    }
-    fn escape_base(&mut self, c: u32) -> Result<i64> {
-        Ok(match c {
-            10 => return Err("Invalid escape char syntax: backslash-newline".into()),
-            97 => 7,
-            98 => 8,
-            116 => 9,
-            110 => 10,
-            118 => 11,
-            102 => 12,
-            114 => 13,
-            101 => 27,
-            115 => 32,
-            100 => 127,
-            48..=55 => {
-                let mut n = c.to_digit(8).unwrap();
-                for _ in 0..2 {
-                    if let Some(d) = self.peek().and_then(|c| c.to_digit(8)) {
-                        self.next()?;
-                        n = n * 8 + d;
-                    } else {
-                        break;
-                    }
-                }
-                if (128..=255).contains(&n) {
-                    i64::from(n) + 0x3f_ff_00
-                } else {
-                    i64::from(n)
-                }
-            }
-            117 | 85 | 120 => {
-                let count = match c {
-                    117 => 4,
-                    85 => 8,
-                    _ => usize::MAX,
-                };
-                let mut n = 0u32;
-                let mut digits = 0;
-                for _ in 0..count {
-                    if let Some(d) = self.peek().and_then(|c| c.to_digit(16)) {
-                        self.next()?;
-                        n = n
-                            .checked_mul(16)
-                            .and_then(|n| n.checked_add(d))
-                            .ok_or("character escape overflow")?;
-                        digits += 1;
-                    } else {
-                        break;
-                    }
-                }
-                if digits == 0 || (c != 120 && digits != count) {
-                    return Err("invalid Unicode escape".into());
-                }
-                if c == 120 {
-                    if n > 0x0fff_ffff {
-                        return Err("Hex character out of range".into());
-                    }
-                    if digits < 3 && (128..=255).contains(&n) {
-                        n += 0x3f_ff_00;
-                    }
-                } else if n > 0x3f_ff_ff {
-                    return Err("unsupported non-Unicode character".into());
-                }
-                i64::from(n)
-            }
-            78 => self.character_name()?,
-            // Unsupported modifier syntax must not silently become a different character.
-            67 | 77 | 83 | 72 | 65 | 94 => {
-                return Err("unsupported character modifier/name escape".into());
-            }
-            _ => i64::from(c),
-        })
-    }
     /// lread.c `read_char_escape`'s `\N{NAME}`, NAME read as GNU does
     /// (whitespace runs fold to one space, no non-ASCII). `U+XXXX` is
     /// decoded here; any other NAME is GNU's Lisp `char-from-name` with
     /// IGNORE-CASE, called as a function stream is.
-    fn character_name(&mut self) -> Result<i64> {
+    fn character_name(&mut self) -> Result<u32> {
         if self.next()? != 123 {
             return Err("Expected opening brace after \\N".into());
         }
@@ -873,10 +660,9 @@ impl Reader<'_, '_, '_, '_, '_> {
         loop {
             let c = self.next()?;
             if c == 125 { break; }
-            if c >= 0x80 {
+            let Some(c) = char::from_u32(c).filter(char::is_ascii) else {
                 return Err(format!("Invalid character U+{c:04X} in character name"));
-            }
-            let c = char::from_u32(c).unwrap();
+            };
             if c.is_ascii_whitespace() {
                 if name.ends_with(' ') { continue; }
                 name.push(' ');
@@ -886,16 +672,13 @@ impl Reader<'_, '_, '_, '_, '_> {
             if name.len() >= 200 { return Err("Character name too long".into()); }
         }
         if name.is_empty() { return Err("Empty character name".into()); }
-        let Some(hex) = name.strip_prefix("U+") else {
+        let code = if let Some(hex) = name.strip_prefix("U+") {
+            u32::from_str_radix(hex, 16).ok().filter(|_| !hex.starts_with('+'))
+        } else {
             let frame = self.m.leaf(name.as_str(), build::name_call);
-            return self.call(frame)?
-                .filter(|&code| (0..=0x10_ff_ff).contains(&code) && !(0xd800..=0xdfff).contains(&code))
-                .ok_or_else(|| format!("\\N{{{name}}}"));
+            self.call(frame)?
         };
-        u32::from_str_radix(hex, 16).ok()
-            .filter(|&code| !hex.starts_with('+') && code <= 0x10_ff_ff && !(0xd800..=0xdfff).contains(&code))
-            .map(i64::from)
-            .ok_or_else(|| format!("\\N{{{name}}}"))
+        code.filter(|&code| char::from_u32(code).is_some()).ok_or_else(|| format!("\\N{{{name}}}"))
     }
     /// The token loop: a list's elements while they are plain atoms held
     /// in hand, each with the whitespace before it, read without a
@@ -903,64 +686,31 @@ impl Reader<'_, '_, '_, '_, '_> {
     /// is ASCII with no backslash, begins as an atom does (`atom_start`) and
     /// ends at a delimiter that is held too. Stops at anything else, which
     /// the list's own loop reads; each element polls as that loop's do.
-    fn atoms_held(&mut self, depth: usize) -> Result<()> {
-        if depth >= 256 || self.error.is_some() || self.eof || self.collecting() || self.locate.is_some() {
+    fn atoms_held(&mut self) -> Result<()> {
+        if self.error.is_some() || self.locate.is_some() {
             return Ok(());
         }
         // A whitespace lookahead (an atom's delimiter) is taken, as `next`
         // would take it; any other stops the loop.
         match self.lookahead {
-            None => {}
-            Some(c) if c < 128 && c.is_ascii_whitespace() => {
-                self.lookahead = None;
+            Lookahead::Empty => {}
+            Lookahead::Character(c) if c.is_ascii_whitespace() => {
+                self.lookahead = Lookahead::Empty;
                 self.at += 1;
             }
-            Some(_) => return Ok(()),
+            _ => return Ok(()),
         }
         if !self.held().is_some_and(|c| c < 128 && (c.is_ascii_whitespace() || Self::atom_start(c))) {
             return Ok(());
         }
-        loop {
-            let Self { input, chunk, token, .. } = self;
-            token.clear();
-            // Whitespace and the token, both ASCII so one byte each.
-            let taken = match input {
-                Input::Host { text, byte } => plain_atom(text[*byte..].iter().map(|&b| u32::from(b)), token),
-                Input::String { character, end, .. } => {
-                    let held = &chunk.chars[chunk.taken..];
-                    plain_atom(held[..held.len().min(*end - *character)].iter().map(|&(c, _)| c), token)
-                }
-                Input::Buffer { .. } if chunk.at.is_some() => plain_atom(chunk.chars[chunk.taken..].iter().map(|&(c, _)| c), token),
-                _ => None,
-            };
-            let Some(taken) = taken else { return Ok(()) };
-            match &mut self.input {
-                Input::Host { byte, .. } => *byte += taken,
-                Input::String { byte, character, .. } => {
-                    *byte += taken;
-                    *character += taken;
-                    self.chunk.taken += taken;
-                }
-                Input::Buffer { .. } => {
-                    self.chunk.at = self.chunk.at.map(|at| at + taken);
-                    self.chunk.taken += taken;
-                }
-                Input::Function { .. } => unreachable!(),
-            }
-            self.at += taken;
+        while self.take_plain_atom() {
             if self.steps.tick() { self.poll()?; }
             let name = key_text(&self.token)?;
             let atom = self.m.leaf((name, false, self.shorthands), build::atom);
-            self.built(atom).map(|atom| self.items.push(atom))?;
+            let atom = self.built(atom)?;
+            self.items.push(atom);
         }
-    }
-    /// Whether a test collects between subforms (`form`), which an atom
-    /// read in place would not.
-    fn collecting(&self) -> bool {
-        #[cfg(test)]
-        return self.collect_subforms;
-        #[cfg(not(test))]
-        false
+        Ok(())
     }
     /// The next form, rooted: its index in `external_roots`.
     fn form(&mut self, depth: usize) -> Result<usize> {
@@ -970,7 +720,7 @@ impl Reader<'_, '_, '_, '_, '_> {
         }
         let root = self.form_inner(depth)?;
         if depth > 0 {
-            self.eof = false;
+            self.lookahead.clear_end();
         }
         #[cfg(test)]
         if self.collect_subforms && let Some(gc) = self.gc.as_mut() {
@@ -1015,7 +765,11 @@ impl Reader<'_, '_, '_, '_, '_> {
         let end = if vector { 93 } else { 41 };
         let base = self.items.len();
         let mut tail = None;
-        self.atoms_held(depth)?;
+        let inline = depth < 256;
+        // A stress read must reach the collection in each nested form.
+        #[cfg(test)]
+        let inline = inline && !self.collect_subforms;
+        if inline { self.atoms_held()?; }
         loop {
             self.space();
             if self.peek() == Some(end) {
@@ -1047,12 +801,12 @@ impl Reader<'_, '_, '_, '_, '_> {
             // An atom element is read here, without a nested form's
             // dispatch (`atom_start`), as `form` would read it.
             let item = match self.peek() {
-                Some(c) if Self::atom_start(c) && depth < 256 && !self.collecting() => {
+                Some(c) if inline && Self::atom_start(c) => {
                     self.next()?;
                     let atom = self.atom(c)?;
-                    self.eof = false;
+                    self.lookahead.clear_end();
                     self.items.push(atom);
-                    self.atoms_held(depth)?;
+                    self.atoms_held()?;
                     continue;
                 }
                 _ => self.form(depth + 1)?,
@@ -1104,11 +858,12 @@ impl Reader<'_, '_, '_, '_, '_> {
         s.clear();
 
         let mut unicode = false;
+        let mut push = |c| {
+            unicode |= (128..=MAX_5_BYTE_CHAR).contains(&c);
+            s.push(c);
+        };
         loop {
-            self.run(|c| c != 34 && c != 92, |c| {
-                unicode |= (128..0x3f_ff_80).contains(&c);
-                s.push(c);
-            });
+            self.run(|c| c != 34 && c != 92, &mut push);
             match self.next()? {
                 34 => break,
                 92 if matches!(self.peek(), Some(10 | 32)) => {
@@ -1116,54 +871,10 @@ impl Reader<'_, '_, '_, '_, '_> {
                 }
                 92 if self.peek() == Some(115) => {
                     self.next()?;
-                    s.push(32);
+                    push(32);
                 }
-                92 => {
-                    let n = self.escape()?;
-                    let mut modifiers = n & 0x0fc0_0000;
-                    let mut ch = n & !0x0fc0_0000;
-                    let mut raw_char = false;
-                    if (0x3f_ff_80..=0x3f_ff_ff).contains(&ch) {
-                        raw_char = true;
-                        ch -= 0x3f_ff_00;
-                    } else if ch >= 128 {
-                        unicode = true;
-                    }
-                    if modifiers == 1 << 26 && ch == 32 {
-                        ch = 0;
-                        modifiers = 0;
-                    }
-                    if ch < 128 {
-                        if modifiers & (1 << 25) != 0 && (65..=90).contains(&ch) {
-                            modifiers &= !(1 << 25);
-                        } else if modifiers & (1 << 25) != 0 && (97..=122).contains(&ch) {
-                            ch -= 32;
-                            modifiers &= !(1 << 25);
-                        }
-                        if modifiers & (1 << 27) != 0 {
-                            raw_char = true;
-                            ch |= 128;
-                            modifiers &= !(1 << 27);
-                        }
-                    }
-                    if modifiers != 0 {
-                        return Err("Invalid modifier in string".into());
-                    }
-                    if ch > 0x3f_ff_ff {
-                        return Err("Invalid character in string".into());
-                    }
-                    s.push(if raw_char && (128..=255).contains(&ch) {
-                        ch as u32 + 0x3f_ff_00
-                    } else {
-                        ch as u32
-                    });
-                }
-                c => {
-                    if (128..0x3f_ff_80).contains(&c) {
-                        unicode = true;
-                    }
-                    s.push(c);
-                }
+                92 => push(escape::string(self.escape()?)?),
+                c => push(c),
             }
         }
         // GNU read_string_literal: multibyte only for a character
@@ -1181,20 +892,14 @@ impl Reader<'_, '_, '_, '_, '_> {
             self.next()?;
             self.escape()?
         } else {
-            i64::from(self.next()?)
+            self.next()?
         };
         let following = self.peek();
         self.unread_lookahead()?;
         if following.is_some_and(|c| !Self::char_literal_follows(c)) {
             return Err("invalid character literal".into());
         }
-        let base = n & !0x0fc0_0000;
-        let n = if (0x3f_ff_80..=0x3f_ff_ff).contains(&base) {
-            (n & 0x0fc0_0000) | (base - 0x3f_ff_00)
-        } else {
-            n
-        };
-        self.m.leaf(n, build::integer)
+        self.m.leaf(i64::from(escape::character(n)), build::integer)
     }
 
     fn locate_error(&mut self, initial_byte: usize, message: String) -> String {
@@ -1202,8 +907,8 @@ impl Reader<'_, '_, '_, '_, '_> {
             Input::Host { .. } => Some(self.at),
             Input::String { byte, root, .. } => {
                 let pending = match self.lookahead {
-                    Some(code) => self.m.leaf((root, code), build::string_width).unwrap_or(1),
-                    None => 0,
+                    Lookahead::Character(code) => self.m.leaf((root, code), build::string_width).unwrap_or(1),
+                    _ => 0,
                 };
                 Some(byte - initial_byte - pending)
             }
@@ -1213,36 +918,42 @@ impl Reader<'_, '_, '_, '_, '_> {
     }
 }
 
+impl<'a, 'r, 'm, 'b, 'g> Reader<'a, 'r, 'm, 'b, 'g> {
+    fn begin(m: &'r mut Mx<'m, 'b, Vm>, gc: Option<Gc<'g, 'b>>, input: Input<'a>, locate: Option<usize>) -> (Self, usize) {
+        let (mark, unibyte) = input.start(m);
+        let shorthands = m.leaf((), build::shorthands);
+        let reader = Self {
+            m,
+            gc,
+            input,
+            locate,
+            unibyte,
+            shorthands,
+            token: Vec::new(),
+            items: Vec::new(),
+            literal: Vec::new(),
+            at: 0,
+            lookahead: Lookahead::Empty,
+            error: None,
+            labels: BTreeMap::new(),
+            signal: None,
+            steps: crate::quit::Steps::default(),
+            chunk: Chunk::default(),
+            #[cfg(test)]
+            collect_subforms: false,
+        };
+        (reader, mark)
+    }
+}
+
 /// One read of INPUT, under GC when it may call Lisp: THEN gets what it read
 /// (`super::Read`) at once, in a leaf, the read's roots already released, as
 /// a request's value goes straight to its leaf, with where the form began
 /// past whitespace and comments, which a read that failed has too.
 pub(super) fn read_input<'b, B: Plain, R: Plain>(m: &mut Mx<'_, 'b, Vm>, gc: Option<Gc<'_, 'b>>, (input, locate): (Input<'_>, Option<usize>), b: B,
     then: impl FnOnce(&mut Vm, B, super::Read, usize) -> R + Copy + 'static) -> R {
-    let (mark, unibyte) = input.start(m);
-    let shorthands = m.leaf((), build::shorthands);
     let initial_byte = match &input { Input::String { byte, .. } => *byte, _ => 0 };
-    let mut reader = Reader {
-        m,
-        gc,
-        input, locate,
-        unibyte,
-        shorthands,
-        token: Vec::new(),
-        items: Vec::new(),
-        literal: Vec::new(),
-        lisp_ran: false,
-        at: 0,
-        lookahead: None,
-        error: None,
-        eof: false,
-        labels: BTreeMap::new(),
-        signal: None,
-        steps: crate::quit::Steps::default(),
-        chunk: Chunk::default(),
-        #[cfg(test)]
-        collect_subforms: false,
-    };
+    let (mut reader, mark) = Reader::begin(m, gc, input, locate);
     reader.space();
     let begin = reader.at;
     let result = if reader.peek().is_none() {
@@ -1263,7 +974,7 @@ pub(super) fn read_input<'b, B: Plain, R: Plain>(m: &mut Mx<'_, 'b, Vm>, gc: Opt
     // Where a string stream's read stopped, for the next read from there
     // (`read-from-string` with a start), unless Lisp may have changed it.
     let reached = match reader.input {
-        Input::String { root, byte, character, .. } if !reader.lisp_ran => Some((root, character, byte)),
+        Input::String { root, byte, character, cacheable: true, .. } => Some((root, character, byte)),
         _ => None,
     };
     reader.m.leaf(((result, begin), reader.signal, (mark, reached), b), move |vm, ((result, begin), signal, (mark, reached), b)| {
@@ -1283,212 +994,5 @@ pub(super) fn read_input<'b, B: Plain, R: Plain>(m: &mut Mx<'_, 'b, Vm>, gc: Opt
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::{Value, data::Object};
-    include!("oracle_tests.rs");
-
-    #[test]
-    fn reader_string_basic() {
-        let mut vm = Vm::new();
-        let value = vm
-            .eval_source_raw(r#"(read "(a 17 . b) trailing")"#)
-            .unwrap();
-        assert_eq!(vm.display(value).unwrap(), "(a 17 . b)");
-    }
-
-    #[test]
-    fn partial_reader_forms_survive_compaction_between_subforms() {
-        let mut vm = Vm::new();
-        let shown = crate::threaded::toplevel(&mut vm, (), |mut m, gc, ()| {
-            let source = r#"("first" ["second" ("third")] '"fourth" . "tail")"#;
-            let mark = m.leaf((), |vm, ()| vm.mutator.external_roots.len());
-            let mut reader = Reader {
-                m: &mut m,
-                gc: Some(gc),
-                input: Input::Host { text: source.as_bytes(), byte: 0 },
-                unibyte: false,
-                shorthands: false,
-                token: Vec::new(),
-                items: Vec::new(),
-                literal: Vec::new(),
-                lisp_ran: false,
-                at: 0,
-                lookahead: None,
-                error: None,
-                eof: false,
-                labels: BTreeMap::new(),
-                signal: None,
-                steps: crate::quit::Steps::default(),
-                locate: None,
-                chunk: Chunk::default(),
-                collect_subforms: true,
-            };
-            let root = reader.form(0);
-            m.leaf((root, mark), |vm, (root, mark)| {
-                let shown = root.and_then(|root| vm.display(vm.mutator.external_roots[root]));
-                vm.mutator.external_roots.truncate(mark);
-                shown
-            })
-        });
-        assert_eq!(
-            shown,
-            Ok(r#"("first" ["second" ("third")] (quote "fourth") . "tail")"#.to_owned()),
-            "partial reader forms must be forwarded"
-        );
-    }
-
-    /// SOURCE's value, printed, or the VM's error.
-    fn evaluated(vm: &mut Vm, source: &str) -> String {
-        match vm.eval_source_raw(source) {
-            Ok(value) => vm.display(value).unwrap(),
-            Err(e) => format!("VM-ERROR {e}"),
-        }
-    }
-
-    #[test]
-    fn a_streams_throw_crosses_read() {
-        let mut vm = Vm::new();
-        vm.install_lisp_prelude_raw().unwrap();
-        assert_eq!(evaluated(&mut vm, "(catch 'out (read (lambda (&optional _) (throw 'out 'thrown))))"), "thrown");
-    }
-
-    /// A stream's signal reaches `read`'s caller as the stream raised it: a
-    /// handler runs once for it, not again for a signal the reader re-raised.
-    #[test]
-    fn a_streams_signal_reaches_its_handler_once() {
-        let mut vm = Vm::new();
-        vm.install_lisp_prelude_raw().unwrap();
-        let ran = evaluated(&mut vm, r#"(let ((ran 0))
-            (list (condition-case e
-                      (handler-bind-1 (lambda () (read (lambda (&optional _) (error "stream"))))
-                                      '(error) (lambda (_) (setq ran (1+ ran))))
-                    (error e))
-                  ran))"#);
-        assert_eq!(ran, r#"((error "stream") 1)"#);
-    }
-
-    /// A function stream whose every call (each `get` and `unget`) collects
-    /// and moves every live object (GC stress 1, through the production
-    /// `read`), under a shared `#1=` list, a property string and a dotted
-    /// list: what the reader has read so far stays whole.
-    #[test]
-    fn partial_forms_survive_a_stream_that_collects() {
-        let mut vm = Vm::new();
-        vm.install_lisp_prelude_raw().unwrap();
-        let before = vm.heap_stats().collections;
-        vm.set_gc_stress(1);
-        let shown = evaluated(&mut vm, r#"(let* ((s "(#1=(a \"x\") #1# #(\"pro\" 0 1 (face bold)) (b . c))") (i 0)
-                 (v (read (lambda (&optional c)
-                            (if c (setq i (1- i))
-                              (if (< i (length s)) (prog1 (aref s i) (setq i (1+ i))) nil))))))
-            (list (eq (nth 0 v) (nth 1 v)) (nth 0 v) (get-text-property 0 'face (nth 2 v)) (nth 3 v)))"#);
-        vm.set_gc_stress(0);
-        assert!(vm.heap_stats().collections > before + 40, "a collection at every stream call");
-        assert_eq!(shown, r#"(t (a "x") bold (b . c))"#);
-    }
-
-    /// `char-from-name`, called for a `\N{NAME}` by name, may collect, signal
-    /// or throw, as a stream may.
-    #[test]
-    fn char_from_name_may_collect_signal_or_throw() {
-        let mut vm = Vm::new();
-        vm.install_lisp_prelude_raw().unwrap();
-        evaluated(&mut vm, r#"(defun char-from-name (name &optional _) (and (equal name "BULLET") 8226))"#);
-        vm.set_gc_stress(1);
-        let read = evaluated(&mut vm, r#"(read "(\"keep\" ?\\N{BULLET} [x])")"#);
-        vm.set_gc_stress(0);
-        assert_eq!(read, r#"("keep" 8226 [x])"#);
-        evaluated(&mut vm, r#"(defun char-from-name (&rest _) (error "named"))"#);
-        assert_eq!(evaluated(&mut vm, r#"(condition-case e (read "?\\N{BULLET}") (error (car (cdr e))))"#), r#""named""#);
-        evaluated(&mut vm, r"(defun char-from-name (&rest _) (throw 'name 'thrown))");
-        assert_eq!(evaluated(&mut vm, r#"(catch 'name (read "?\\N{BULLET}"))"#), "thrown");
-    }
-
-    /// A read under the permission stops between a list's elements: with a
-    /// press counted it ends in `quit`; under `inhibit-quit` it reads to its
-    /// end and the press stays pending. The read is called directly, as the
-    /// engine calls it past its entry poll, so only the reader's poll can
-    /// have quit it.
-    #[test]
-    fn a_long_list_read_quits_between_elements() {
-        let mut vm = Vm::new();
-        vm.install_lisp_prelude_raw().unwrap();
-        let signal = std::sync::Arc::new(crate::quit::QuitSignal::new());
-        vm.share_quit_signal(signal.clone());
-        vm.enter_busy();
-        let text = format!("({})", (0..5000).map(|i| i.to_string()).collect::<Vec<_>>().join(" "));
-        // 0: read whole; 1: quit; 2: another failure.
-        let read = |vm: &mut Vm| -> u8 {
-            let string = vm.make_lisp_string(text.clone().into_bytes(), false);
-            let end = vm.str_view(string).unwrap().len();
-            vm.mutator.external_roots.push(string);
-            let root = vm.mutator.external_roots.len() - 1;
-            let outcome = crate::threaded::toplevel(vm, (root, end), |mut m, gc, (root, end)| {
-                super::super::read_string(&mut m, Some(gc), (root, 0, end), (), |vm, (), read| match read {
-                    Ok(Some(_)) => 0,
-                    Err((_, Some((condition, _)))) if condition == vm.intern("quit") => 1,
-                    _ => 2,
-                })
-            });
-            vm.mutator.external_roots.truncate(root);
-            outcome
-        };
-        assert!(signal.interrupt(), "a busy evaluator takes the press");
-        assert_eq!(read(&mut vm), 1, "the read did not quit between elements");
-        vm.mutator.quit_unwinding = false;
-        vm.mutator.propagated_escape = None;
-        vm.eval_source_raw("(setq inhibit-quit t)").unwrap();
-        assert!(signal.interrupt(), "a busy evaluator takes the press");
-        assert_eq!(read(&mut vm), 0, "under inhibit-quit the read ends");
-        assert!(signal.due(), "inhibit-quit holds the press");
-    }
-
-    /// A read without the permission (`Vm::read_string_unlent`) calls no
-    /// Lisp: it refuses a `\N{NAME}` by name, and still reads `\N{U+XXXX}`.
-    #[test]
-    fn a_read_without_the_permission_calls_no_lisp() {
-        let mut vm = Vm::new();
-        vm.install_lisp_prelude_raw().unwrap();
-        evaluated(&mut vm, r#"(defun char-from-name (&rest _) (error "called"))"#);
-        for (text, read) in [(r"?\N{BULLET}", "refused"), (r"?\N{U+2022}", "8226")] {
-            let string = vm.make_lisp_string(text.as_bytes().to_vec(), true);
-            let end = vm.str_view(string).unwrap().len();
-            let got = match vm.read_string_unlent(string, 0, end) {
-                Ok(Some((value, ..))) => vm.display(value).unwrap(),
-                Ok(None) => "nothing".into(),
-                Err((message, _)) if message.contains("calls no Lisp") => "refused".into(),
-                Err((message, _)) => message,
-            };
-            assert_eq!(got, read, "{text}");
-        }
-    }
-
-    /// Every Lisp half a leaf primitive installs (`lisp/vm/`) reads without
-    /// the permission, as its primitive reads it at its first call: no
-    /// `\N{NAME}` by name in them.
-    #[test]
-    fn the_leaves_lisp_halves_read_without_lisp() {
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../lisp/vm");
-        let mut files: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().path())
-            .filter(|p| p.extension().is_some_and(|e| e == "el")).collect();
-        files.sort();
-        assert!(files.len() >= 10, "the halves under {}", dir.display());
-        let mut vm = Vm::new();
-        for file in files {
-            let text = std::fs::read_to_string(&file).unwrap();
-            let string = vm.make_lisp_string(text.into_bytes(), true);
-            let end = vm.str_view(string).unwrap().len();
-            let mut at = 0;
-            let mut forms = 0;
-            loop {
-                match vm.read_string_unlent(string, at, end) {
-                    Ok(Some((_, _, read))) => { at += read; forms += 1; }
-                    Ok(None) => break,
-                    Err((message, _)) => panic!("{}: form {forms}: {message}", file.display()),
-                }
-            }
-            assert!(forms > 0, "{}", file.display());
-        }
-    }
-}
+#[path = "parse_tests.rs"]
+mod tests;

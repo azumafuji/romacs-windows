@@ -1006,27 +1006,8 @@ fn reader_callback_partials_and_source_survive_compaction() {
     let root = vm.mutator.external_roots.len();
     vm.mutator.external_roots.push(function);
     let shown = crate::threaded::toplevel(&mut vm, root, |mut m, gc, root| {
-        let mut reader = Reader {
-            m: &mut m,
-            gc: Some(gc),
-            input: Input::Function { root },
-            unibyte: false,
-            shorthands: false,
-            token: Vec::new(),
-            items: Vec::new(),
-            literal: Vec::new(),
-            lisp_ran: false,
-            at: 0,
-            lookahead: None,
-            error: None,
-            eof: false,
-            labels: BTreeMap::new(),
-            signal: None,
-            steps: crate::quit::Steps::default(),
-            locate: None,
-            collect_subforms: true,
-            chunk: Chunk::default(),
-        };
+        let (mut reader, _) = Reader::begin(&mut m, Some(gc), Input::Function { root }, None);
+        reader.collect_subforms = true;
         let value = reader.form(0).and_then(|value| reader.finish().map(|()| value));
         m.leaf(value, |vm, value| value.and_then(|root| vm.display(vm.mutator.external_roots[root])))
     });
