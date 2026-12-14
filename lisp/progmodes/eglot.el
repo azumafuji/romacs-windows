@@ -2178,25 +2178,33 @@ and Eglot will set this variable automatically.")
 (defun eglot-move-to-utf-8-linepos (n)
   "Move to line's Nth byte as computed by LSP's UTF-8 criterion."
   (let* ((bol (eglot--bol))
-         (goal-byte (+ (position-bytes bol) n))
-         (eol (line-end-position)))
-    (goto-char bol)
-    (while (and (< (position-bytes (point)) goal-byte) (< (point) eol))
-      ;; raw bytes take 2 bytes in the buffer
-      (when (>= (char-after) #x3fff80) (setq goal-byte (1+ goal-byte)))
-      (forward-char 1))
+         (eol (line-end-position))
+         (bol-bytes (position-bytes bol)))
+    (if (= (- (position-bytes eol) bol-bytes) (- eol bol))
+        (goto-char (min (+ bol (max 0 n)) eol))
+      (let ((goal-byte (+ bol-bytes n)))
+        (goto-char bol)
+        (while (and (< (position-bytes (point)) goal-byte) (< (point) eol))
+          ;; raw bytes take 2 bytes in the buffer
+          (when (>= (char-after) #x3fff80) (setq goal-byte (1+ goal-byte)))
+          (forward-char 1))))
     (point)))
 
 (defun eglot-move-to-utf-16-linepos (n)
   "Move to line's Nth code unit as computed by LSP's UTF-16 criterion."
   (let* ((bol (eglot--bol))
-         (goal-char (+ bol n))
          (eol (line-end-position)))
-    (goto-char bol)
-    (while (and (< (point) goal-char) (< (point) eol))
-      ;; code points in the "supplementary place" use two code units
-      (when (<= #x010000 (char-after) #x10ffff) (setq goal-char (1- goal-char)))
-      (forward-char 1))
+    (if (= (- (position-bytes eol) (position-bytes bol)) (- eol bol))
+        (goto-char (min (+ bol (max 0 n)) eol))
+      (let ((goal-char (+ bol n)))
+        (goto-char bol)
+        (while (and (< (point) goal-char) (< (point) eol))
+          (skip-chars-forward "\0-\uFFFF" (min goal-char eol))
+          (when (and (< (point) goal-char) (< (point) eol))
+            ;; code points in the "supplementary plane" use two code units
+            (when (<= #x010000 (char-after) #x10ffff)
+              (setq goal-char (1- goal-char)))
+            (forward-char 1)))))
     (point)))
 
 (defun eglot-move-to-utf-32-linepos (n)
@@ -4354,6 +4362,76 @@ Returns a list as described in docstring of `imenu--index-alist'."
 
 
 ;;; Code actions and rename
+(defun eglot--endpoints-sorted-p (endpoints)
+  "Return non-nil if ENDPOINTS are already in non-decreasing line order."
+  (let ((prev -1)
+        (sorted t))
+    (while (and sorted endpoints)
+      (let ((line (aref (car endpoints) 0)))
+        (if (< line prev)
+            (setq sorted nil)
+          (setq prev line
+                endpoints (cdr endpoints)))))
+    sorted))
+
+(defun eglot--resolve-edit-endpoints (endpoints)
+  "Resolve sorted ENDPOINTS into markers in a single monotonic pass."
+  (unless (eglot--endpoints-sorted-p endpoints)
+    (setq endpoints (sort endpoints (lambda (a b) (< (aref a 0) (aref b 0))))))
+  (eglot--widening
+   (goto-char (point-min))
+   (let ((curline 0)
+         (curline-bol (point)))
+     (dolist (ep endpoints)
+       (let ((target-line (aref ep 0))
+             (col (aref ep 1)))
+         (goto-char curline-bol)
+         (when (> target-line curline)
+           (unless (eobp)
+             (forward-line (- target-line curline)))
+           (setq curline target-line
+                 curline-bol (point)))
+         (unless (eobp)
+           (unless (wholenump col)
+             (eglot--warn
+              "Caution: LSP server sent invalid character position %S. Using 0 instead."
+              col)
+             (setq col 0))
+           (funcall eglot-move-to-linepos-function col))
+         (let ((m (copy-marker (point))))
+           (if (aref ep 3)
+               (setcdr (aref ep 2) m)
+             (setcar (aref ep 2) m))))))))
+
+(defun eglot--resolve-text-edits (edits)
+  "Resolve LSP EDITS into (NEWTEXT BEG-MARKER . END-MARKER) entries.
+Entries are returned in reverse order; positions are sorted by line and
+resolved in a single monotonic pass."
+  (let* ((endpoints nil)
+         (resolved
+          (mapcar
+           (lambda (edit)
+             (let* ((nr (eglot--dcase edit
+                          (((TextEdit) range newText) (cons newText range))
+                          (((InsertReplaceEdit) newText replace)
+                           (cons newText replace))))
+                    (range (cdr nr))
+                    (spos (plist-get range :start))
+                    (epos (plist-get range :end))
+                    (pair (cons nil nil)))
+               (push (vector (min most-positive-fixnum
+                                  (max 0 (plist-get epos :line)))
+                             (plist-get epos :character) pair t)
+                     endpoints)
+               (push (vector (min most-positive-fixnum
+                                  (max 0 (plist-get spos :line)))
+                             (plist-get spos :character) pair nil)
+                     endpoints)
+               (cons (car nr) pair)))
+           (reverse edits))))
+    (eglot--resolve-edit-endpoints endpoints)
+    resolved))
+
 (cl-defun eglot--apply-text-edits (edits &optional version silent)
   "Apply EDITS for current buffer if at VERSION, or if it's nil.
 If SILENT, don't echo progress in mode-line."
@@ -4385,13 +4463,7 @@ If SILENT, don't echo progress in mode-line."
                               (replace-buffer-contents temp)))))))))
               (when reporter
                 (eglot--reporter-update reporter (cl-incf done))))
-            (mapcar (lambda (edit)
-                      (eglot--dcase edit
-                        (((TextEdit) range newText)
-                         (cons newText (eglot-range-region range 'markers)))
-                        (((InsertReplaceEdit) newText replace)
-                         (cons newText (eglot-range-region replace 'markers)))))
-                    (reverse edits)))
+            (eglot--resolve-text-edits edits))
       (undo-amalgamate-change-group change-group)
       (when reporter
         (progress-reporter-done reporter)))))
@@ -5515,10 +5587,14 @@ See `eglot--semtok-request' implementation for details.")
               ;; of a dispatched request that has been overridden by
               ;; another (perhaps not dispatched yet) request.
               (when (eq docver (c :orig-docver))
-                (setf (c :docver) (c :req-docver)
-                      (c :data) (if cont (funcall cont response)
-                                  (plist-get response :data))
-                      (c :resultId) (plist-get response :resultId))
+                (let ((new-data (if cont (funcall cont response)
+                                  (plist-get response :data))))
+                  (setf (c :docver) (c :req-docver)
+                        (c :data) new-data
+                        (c :index-data) new-data
+                        (c :index) (and new-data
+                                        (eglot--semtok-build-index new-data))
+                        (c :resultId) (plist-get response :resultId)))
                 ;; (trace-values "Flushing" (length (c :regions)) "regions")
                 (cl-loop for (a . b) in (c :regions) do (font-lock-flush a b))
                 (setf (c :regions) nil)))
@@ -5558,37 +5634,130 @@ lock machinery calls us again."
            (eglot--semtok-request beg end))))
   nil)
 
+(defun eglot--semtok-build-index (data)
+  "Build prefix-sum line index (LINES . IDXS) for semantic token DATA."
+  (let ((len (length data)))
+    (if (< len 5)
+        (cons [] [])
+      (let ((count 1)
+            (i 5))
+        (while (< i len)
+          (when (> (aref data i) 0)
+            (setq count (1+ count)))
+          (setq i (+ i 5)))
+        (let ((lines (make-vector count 0))
+              (idxs (make-vector count 0))
+              (abs-line (aref data 0))
+              (k 1))
+          (aset lines 0 abs-line)
+          (aset idxs 0 0)
+          (setq i 5)
+          (while (< i len)
+            (let ((dline (aref data i)))
+              (when (> dline 0)
+                (setq abs-line (+ abs-line dline))
+                (aset lines k abs-line)
+                (aset idxs k i)
+                (setq k (1+ k))))
+            (setq i (+ i 5)))
+          (cons lines idxs))))))
+
+(defun eglot--semtok-index (data)
+  "Return cached prefix-sum line index for semantic token DATA."
+  (if (eq (plist-get eglot--semtok-state :index-data) data)
+      (plist-get eglot--semtok-state :index)
+    (let ((idx (eglot--semtok-build-index data)))
+      (setf (cl-getf eglot--semtok-state :index-data) data
+            (cl-getf eglot--semtok-state :index) idx)
+      idx)))
+
+(defun eglot--semtok-bol-line (beg)
+  "Return (BOL . LINE) for position BEG, where LINE is 0-based."
+  (goto-char beg)
+  (let* ((bol (line-beginning-position))
+         (tick (buffer-chars-modified-tick))
+         (cursor (plist-get eglot--semtok-state :line-cursor))
+         (line
+          (if (and cursor (= (aref cursor 0) tick))
+              (let ((prev-pos (aref cursor 1))
+                    (prev-line (aref cursor 2)))
+                (cond
+                 ((= bol prev-pos) prev-line)
+                 ((> bol prev-pos) (+ prev-line (count-lines prev-pos bol)))
+                 ((< (- prev-pos bol) (- bol (point-min)))
+                  (- prev-line (count-lines bol prev-pos)))
+                 (t (count-lines (point-min) bol))))
+            (count-lines (point-min) bol))))
+    (if cursor
+        (progn
+          (aset cursor 0 tick)
+          (aset cursor 1 bol)
+          (aset cursor 2 line))
+      (setf (cl-getf eglot--semtok-state :line-cursor)
+            (vector tick bol line)))
+    (cons bol line)))
+
+(defun eglot--semtok-bsearch (lines target)
+  "Return first index in sorted vector LINES with element >= TARGET."
+  (let ((lo 0)
+        (hi (length lines)))
+    (while (< lo hi)
+      (let ((mid (ash (+ lo hi) -1)))
+        (if (< (aref lines mid) target)
+            (setq lo (1+ mid))
+          (setq hi mid))))
+    lo))
+
+(defun eglot--semtok-paint-token (p-beg p-end type mods)
+  "Paint semantic token properties and faces on P-BEG..P-END."
+  (let ((decoded (eglot--semtok-decode-token (cons type mods))))
+    (put-text-property p-beg p-end 'eglot--semtok-names (car decoded))
+    (put-text-property p-beg p-end 'eglot--semtok-faces (cdr decoded))
+    (dolist (f (cdr decoded))
+      (add-face-text-property p-beg p-end f))))
+
 (defun eglot--semtok-font-lock-1 (beg end data)
   "Do the face-painting work for `eglot--semtok-font-lock'."
   (eglot--widening
    (with-silent-modifications
      (remove-list-of-text-properties beg end '(eglot--semtok-token
                                                eglot--semtok-faces))
-     (goto-char (point-min))
-     (cl-loop
-      with column = 0 with p-beg = 0 with p-end = 0
-      for i from 0 below (length data) by 5
-      when (> (aref data i) 0) do
-        (setq column 0)
-        (forward-line (aref data i))
-      unless (< (point) beg) do
-        (setq column (+ column (aref data (+ i 1))))
-        (funcall eglot-move-to-linepos-function column)
-        (when (> (point) end) (cl-return (cons napplied 'early)))
-        (setq p-beg (point))
-        (funcall eglot-move-to-linepos-function (+ column (aref data (+ i 2))))
-        (setq p-end (point))
-        (let* ((tok (cons (aref data (+ i 3))
-                          (aref data (+ i 4))))
-               (decoded (eglot--semtok-decode-token tok)))
-          ;; The `eglot--semtok-token' prop doesn't serve much purpose:
-          ;; just for debug...
-          (put-text-property p-beg p-end 'eglot--semtok-names (car decoded))
-          (put-text-property p-beg p-end 'eglot--semtok-faces (cdr decoded))
-          (dolist (f (cdr decoded))
-            (add-face-text-property p-beg p-end f)))
-      count 1 into napplied
-      finally (cl-return (cons napplied 'normal))))))
+     (let* ((index (eglot--semtok-index data))
+            (lines (car index))
+            (bol-line (eglot--semtok-bol-line beg))
+            (beg-bol (car bol-line))
+            (beg-line (cdr bol-line))
+            (slot (eglot--semtok-bsearch
+                   lines (if (= beg beg-bol) beg-line (1+ beg-line)))))
+       (if (>= slot (length lines))
+           (cons 0 'normal)
+         (let ((target-line (aref lines slot))
+               (start-i (aref (cdr index) slot))
+               (len (length data))
+               (column 0)
+               (napplied 0)
+               (early nil))
+           (goto-char beg-bol)
+           (when (> target-line beg-line)
+             (forward-line (- target-line beg-line)))
+           (let ((i start-i))
+             (while (and (< i len) (not early))
+               (when (and (> i start-i) (> (aref data i) 0))
+                 (setq column 0)
+                 (forward-line (aref data i)))
+               (unless (< (point) beg)
+                 (setq column (+ column (aref data (+ i 1))))
+                 (funcall eglot-move-to-linepos-function column)
+                 (if (> (point) end)
+                     (setq early t)
+                   (let ((p-beg (point)))
+                     (funcall eglot-move-to-linepos-function
+                              (+ column (aref data (+ i 2))))
+                     (eglot--semtok-paint-token
+                      p-beg (point) (aref data (+ i 3)) (aref data (+ i 4))))
+                   (setq napplied (1+ napplied))))
+               (setq i (+ i 5))))
+           (cons napplied (if early 'early 'normal))))))))
 
 (defun eglot--semtok-font-lock-2 (beg end)
   "Repaint from stale-but-not-that-much local properties."

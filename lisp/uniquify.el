@@ -268,6 +268,44 @@ reload your buffers."
 It actually holds the list of `uniquify-item's corresponding to the conflict.")
 (put 'uniquify-managed 'permanent-local t)
 
+(defvar uniquify--by-base (make-hash-table :test 'equal)
+  "Hash table mapping each managed base name to a list of buffers.")
+
+(defvar-local uniquify--indexed-base nil
+  "Base name under which the current buffer is indexed in `uniquify--by-base'.")
+(put 'uniquify--indexed-base 'permanent-local t)
+
+(defun uniquify--unregister-buffer (buf)
+  "Remove BUF from `uniquify--by-base' if it is currently indexed."
+  (when (buffer-live-p buf)
+    (with-current-buffer buf
+      (when uniquify--indexed-base
+        (let* ((base uniquify--indexed-base)
+               (rest (delq buf (gethash base uniquify--by-base))))
+          (if rest
+              (puthash base rest uniquify--by-base)
+            (remhash base uniquify--by-base)))
+        (setq uniquify--indexed-base nil)))))
+
+(defun uniquify--register-buffer (buf base)
+  "Index BUF under BASE in `uniquify--by-base'."
+  (with-current-buffer buf
+    (unless (equal uniquify--indexed-base base)
+      (when uniquify--indexed-base
+        (uniquify--unregister-buffer buf))
+      (puthash base (cons buf (gethash base uniquify--by-base))
+               uniquify--by-base)
+      (setq uniquify--indexed-base base))))
+
+(defun uniquify--prune-bucket-buffer (base buf)
+  "Remove stale or dead BUF from BASE's bucket in `uniquify--by-base'."
+  (if (buffer-live-p buf)
+      (uniquify--unregister-buffer buf)
+    (let ((rest (delq buf (gethash base uniquify--by-base))))
+      (if rest
+          (puthash base rest uniquify--by-base)
+        (remhash base uniquify--by-base)))))
+
 ;; Used in desktop.el to save the non-uniquified buffer name
 (defun uniquify-buffer-base-name ()
   "Return the base name of the current buffer.
@@ -290,23 +328,28 @@ this rationalization."
 	 (current-buffer)))
   ;; Make sure we don't get confused by outdated uniquify-managed info in
   ;; this buffer.
+  (uniquify--unregister-buffer newbuf)
   (with-current-buffer newbuf (setq uniquify-managed nil))
   (when dirname
     (setq dirname (funcall uniquify-dirname-transform
                            (expand-file-name (directory-file-name dirname))))
     (let ((fix-list (list (uniquify-make-item base dirname newbuf
                                               nil)))
+	  (candidates (gethash base uniquify--by-base))
 	  items)
-      (dolist (buffer (buffer-list))
-	(when (and (not (and uniquify-ignore-buffers-re
-			     (string-match uniquify-ignore-buffers-re
-					   (buffer-name buffer))))
-		   ;; Only try to rename buffers we actually manage.
-		   (setq items (buffer-local-value 'uniquify-managed buffer))
-		   (equal base (uniquify-item-base (car items)))
-		   ;; Don't re-add stuff we already have.  Actually this
-		   ;; whole `and' test should only match at most once.
-		   (not (memq (car items) fix-list)))
+      (dolist (buffer (and candidates (copy-sequence candidates)))
+	(cond
+	 ((not (buffer-live-p buffer))
+	  (uniquify--prune-bucket-buffer base buffer))
+	 ((not (and (setq items (buffer-local-value 'uniquify-managed buffer))
+		    (equal base (uniquify-item-base (car items)))))
+	  (uniquify--prune-bucket-buffer base buffer))
+	 ((and (not (and uniquify-ignore-buffers-re
+			 (string-match uniquify-ignore-buffers-re
+				       (buffer-name buffer))))
+	       ;; Don't re-add stuff we already have.  Actually this
+	       ;; whole test should only match at most once.
+	       (not (memq (car items) fix-list)))
 	  (unless (cdr items)
 	    ;; If there was no conflict, the buffer-name is equal to the
 	    ;; base-name and we may have missed a rename-buffer because
@@ -318,8 +361,10 @@ this rationalization."
 		   (uniquify-item-buffer (car items))))
 	    ;; This shouldn't happen, but maybe there's no dirname any more.
 	    (unless (uniquify-item-dirname (car items))
-	      (with-current-buffer (uniquify-item-buffer (car items))
-		(setq uniquify-managed nil))
+	      (let ((item-buf (uniquify-item-buffer (car items))))
+		(uniquify--unregister-buffer item-buf)
+		(with-current-buffer item-buf
+		  (setq uniquify-managed nil)))
 	      (setq items nil)))
           ;; In case we missed some calls to kill-buffer, there may be dead
           ;; buffers in uniquify-managed, so filter them out.
@@ -336,7 +381,7 @@ this rationalization."
             (dolist (item items)
               (unless (memq item fix-list)
                 (push item new-items)))
-	    (setq fix-list (append fix-list new-items)))))
+	    (setq fix-list (append fix-list new-items))))))
       ;; selects buffers whose names may need changing, and others that
       ;; may conflict, then bring conflicting names together
       (uniquify-rationalize fix-list))))
@@ -372,8 +417,10 @@ in `uniquify-list-buffers-directory-modes', otherwise returns nil."
   ;; Set up uniquify to re-rationalize after killing/renaming
   ;; if there is a conflict.
   (dolist (item fix-list)
-    (with-current-buffer (uniquify-item-buffer item)
-      (setq uniquify-managed fix-list)))
+    (let ((buf (uniquify-item-buffer item)))
+      (with-current-buffer buf
+        (setq uniquify-managed fix-list))
+      (uniquify--register-buffer buf (uniquify-item-base item))))
   (uniquify-rationalize--generic fix-list #'uniquify-rename-buffer #'get-buffer))
 
 (defun uniquify-rationalize--generic (fix-list rename-buffer-fn get-buffer-fn)
@@ -575,6 +622,7 @@ only present in the returned alist."
 (defun uniquify-kill-buffer-function ()
   "Re-rationalize buffer names, ignoring current buffer.
 For use on `kill-buffer-hook'."
+  (uniquify--unregister-buffer (current-buffer))
   (and uniquify-after-kill-buffer-flag
        (uniquify-maybe-rerationalize-w/o-cb)))
 
@@ -605,7 +653,9 @@ For use on `kill-buffer-hook'."
   (uniquify-maybe-rerationalize-w/o-cb)
   (if (null unique)
       ;; Mark this buffer so it won't be renamed by uniquify.
-      (setq uniquify-managed nil)
+      (progn
+        (uniquify--unregister-buffer (current-buffer))
+        (setq uniquify-managed nil))
     (when uniquify-buffer-name-style
       ;; Rerationalize w.r.t the new name.
       (uniquify-rationalize-file-buffer-names
@@ -626,10 +676,12 @@ For use on `kill-buffer-hook'."
 
 (defun uniquify-unload-function ()
   "Unload the uniquify library."
+  (clrhash uniquify--by-base)
   (save-current-buffer
     (let ((buffers nil))
       (dolist (buf (buffer-list))
 	(set-buffer buf)
+	(setq uniquify--indexed-base nil)
 	(when uniquify-managed
 	  (push (cons buf (uniquify-item-base (car uniquify-managed))) buffers)))
       (dolist (buf buffers)

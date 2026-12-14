@@ -629,6 +629,42 @@ This variable should be set (only) by initialization code
 for modes which use `imenu--generic-function'.  If it is not set, but
 `font-lock-defaults' is set, then font-lock's setting is used.")
 
+(defun imenu--generic-build-index (candidates)
+  "Build and sort the imenu index alist from collected CANDIDATES."
+  (let ((index-alist (list 'dummy))
+        (seen-by-menu (make-hash-table :test 'equal)))
+    (dolist (cand candidates)
+      (let* ((menu-title (aref cand 5))
+             (menu (or (assoc menu-title index-alist)
+                       (car (push (list menu-title) index-alist)))))
+        (when (aref cand 0)
+          (let* ((beg (aref cand 1))
+                 (name (aref cand 2))
+                 (function (aref cand 3))
+                 (rest (aref cand 4))
+                 (key (if function
+                          (cons name (cons beg (cons function rest)))
+                        (cons name beg)))
+                 (seen (or (gethash menu-title seen-by-menu)
+                           (puthash menu-title (make-hash-table :test 'equal)
+                                    seen-by-menu))))
+            (unless (gethash key seen)
+              (puthash key t seen)
+              (let* ((pos (if imenu-use-markers (copy-marker beg t) beg))
+                     (item (if function
+                               (nconc (list name pos function) rest)
+                             (cons name pos))))
+                (setcdr menu (cons item (cdr menu)))))))))
+    (dolist (item index-alist)
+      (when (listp item)
+        (setcdr item (sort (cdr item) 'imenu--sort-by-position))))
+    (setq index-alist (cl-delete-if
+                       (lambda (it) (and (consp it) (null (cdr it))))
+                       index-alist))
+    (let ((main-element (assq nil index-alist)))
+      (nconc (delq main-element (delq 'dummy index-alist))
+             (cdr main-element)))))
+
 ;; This function can be called with quitting disabled,
 ;; so it needs to be careful never to loop!
 (defun imenu--generic-function (patterns)
@@ -647,15 +683,15 @@ or
 The return value may also consist of nested index alists like:
  (INDEX-NAME . INDEX-ALIST)
 depending on PATTERNS."
-  (let ((index-alist (list 'dummy))
-        (case-fold-search (if (or (local-variable-p 'imenu-case-fold-search)
+  (let ((case-fold-search (if (or (local-variable-p 'imenu-case-fold-search)
 				  (not (local-variable-p 'font-lock-defaults)))
 			      imenu-case-fold-search
 			    (nth 2 font-lock-defaults)))
         (start-time (float-time))
         (old-table (syntax-table))
         (table (copy-syntax-table (syntax-table)))
-        (slist imenu-syntax-alist))
+        (slist imenu-syntax-alist)
+        (candidates nil))
     ;; Modify the syntax table used while matching regexps.
     (dolist (syn slist)
       ;; The character(s) to modify may be a single char or a string.
@@ -668,7 +704,6 @@ depending on PATTERNS."
     (unwind-protect			; For syntax table.
 	(save-match-data
 	  (set-syntax-table table)
-
 	  ;; Map over the elements of imenu-generic-expression
 	  ;; (typically functions, variables ...).
 	  (dolist (pat patterns)
@@ -708,46 +743,29 @@ depending on PATTERNS."
 		(goto-char (match-beginning index))
 		(beginning-of-line)
 		(setq beg (point))
-		;; Add this sort of submenu only when we've found an
-		;; item for it, avoiding empty, duff menus.
-		(unless (assoc menu-title index-alist)
-		  (push (list menu-title) index-alist))
-		(if imenu-use-markers
-		    (setq beg (copy-marker beg t)))
-		(let ((item
-		       (if function
-			   (nconc (list (match-string-no-properties index)
-					beg function)
-				  rest)
-			 (cons (match-string-no-properties index)
-			       beg)))
-		      ;; This is the desired submenu,
-		      ;; starting with its title (or nil).
-		      (menu (assoc menu-title index-alist)))
-		  ;; Insert the item unless it is already present.
-		  (unless (or (member item (cdr menu))
-                              (and imenu-generic-skip-comments-and-strings
-                                   (save-excursion
-                                     (goto-char start) (nth 8 (syntax-ppss)))))
-		    (setcdr menu
-			    (cons item (cdr menu)))))
+		(push (vector start beg
+			      (match-string-no-properties index)
+			      function rest menu-title)
+		      candidates)
 		;; Go to the start of the match, to make sure we
 		;; keep making progress backwards.
-		(goto-char start)))))
+		(goto-char start))))
+	  (setq candidates (nreverse candidates))
+	  (when (and imenu-generic-skip-comments-and-strings candidates)
+	    (save-excursion
+	      (let ((sorted (sort (copy-sequence candidates)
+				  (lambda (a b) (< (aref a 0) (aref b 0)))))
+		    (prev-pos nil)
+		    (prev-skip nil))
+		(dolist (cand sorted)
+		  (let ((pos (aref cand 0)))
+		    (unless (eql pos prev-pos)
+		      (setq prev-pos pos
+			    prev-skip (nth 8 (syntax-ppss pos))))
+		    (when prev-skip
+		      (aset cand 0 nil))))))))
       (set-syntax-table old-table))
-    ;; Sort each submenu by position.
-    ;; This is in case one submenu gets items from two different regexps.
-    (dolist (item index-alist)
-      (when (listp item)
-	(setcdr item (sort (cdr item) 'imenu--sort-by-position))))
-    ;; Remove any empty menus.  That can happen because of skipping
-    ;; things inside comments or strings.
-    (setq index-alist (cl-delete-if
-                       (lambda (it) (and (consp it) (null (cdr it))))
-                       index-alist))
-    (let ((main-element (assq nil index-alist)))
-      (nconc (delq main-element (delq 'dummy index-alist))
-             (cdr main-element)))))
+    (imenu--generic-build-index candidates)))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;;;
