@@ -1,6 +1,7 @@
 use romacs_vm::Vm;
+include!("support/eval_signal.rs");
 fn answer(vm: &mut Vm, source: &str) -> String {
-    match vm.eval_source(source) { Ok(value) => value.display().unwrap(), Err(e) => format!("FAULT {e}") }
+    eval_signal(vm, source, "FAULT")
 }
 #[test]
 fn leaf_non_special_clears_declaration() {

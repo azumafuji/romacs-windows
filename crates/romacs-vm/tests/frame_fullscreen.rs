@@ -6,6 +6,7 @@ use romacs_display_protocol::FrameFullscreen::{Full, Maximized, Off};
 use romacs_vm::Vm;
 use std::cell::RefCell;
 use std::rc::Rc;
+include!("support/eval_signal.rs");
 
 /// What the display was told: each `(frame, state)` asked.
 type Told = Rc<RefCell<Vec<(u64, FrameFullscreen)>>>;
@@ -33,10 +34,7 @@ fn session() -> (Vm, Told) {
 }
 
 fn eval(vm: &mut Vm, source: &str) -> String {
-    match vm.eval_source(source) {
-        Ok(value) => value.display().unwrap(),
-        Err(e) => format!("ERROR {e}"),
-    }
+    eval_signal(vm, source, "ERROR")
 }
 
 /// The states the display was told, in order.

@@ -10,6 +10,7 @@
 //! it, and defvar, defconst and the toplevel-value setters. Last, the
 //! variables `load` binds, and an unlet watcher's signal after a load.
 use romacs_vm::Vm;
+include!("support/eval.rs");
 #[path = "support/gnu_lisp.rs"]
 mod gnu_lisp;
 use gnu_lisp::gnu_lisp;
@@ -130,7 +131,7 @@ fn compare(binary: &str, expression: &str, mut vm: Vm) -> Option<String> {
     // was inhibited is followed by collections that would expose an
     // unforwarded register.
     vm.set_collection_floor(1);
-    let actual = vm.eval_source(&source).and_then(|v| v.display());
+    let actual = eval_display(&mut vm, &source);
     (actual.as_deref() != Ok(expected.as_str())).then(|| {
         let text = |codes: &str| codes.trim_matches(|c| c == '(' || c == ')').split_whitespace()
             .filter_map(|n| n.parse::<u32>().ok().and_then(char::from_u32)).collect::<String>();
@@ -191,7 +192,7 @@ fn a_queued_write_runs_after_the_rest_of_its_primitive() {
          r#"("No" wv-d1 "Doc")"#),
     ];
     for (source, expected) in cases {
-        assert_eq!(vm.eval_source(source).and_then(romacs_vm::Local::display).as_deref(), Ok(expected), "{source}");
+        assert_eq!(eval_display(&mut vm, source).as_deref(), Ok(expected), "{source}");
     }
 }
 

@@ -1,8 +1,6 @@
 use romacs_vm::Vm;
-
-fn evaluate(vm: &mut Vm, source: &str) -> String {
-    vm.eval_source(source).unwrap().display().unwrap()
-}
+include!("support/eval_ok.rs");
+use self::eval as evaluate;
 
 #[test]
 fn family_setter_returns_transformed_copy_without_writing_configuration() {

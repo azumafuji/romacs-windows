@@ -1,6 +1,7 @@
 #[path = "support/gnu_batch.rs"]
 mod gnu_batch;
 use romacs_vm::Vm;
+include!("support/eval.rs");
 
 const SETUP: &str = r"
 (define-coding-system-internal 'coding-string-utf8 85 'utf-8 nil t nil nil nil nil 0 nil nil nil nil)
@@ -98,7 +99,7 @@ fn string_coding_matches_pinned_gnu() {
         let source = source(expression);
         let mut vm = Vm::new();
         vm.eval_source(SETUP).unwrap();
-        let actual = vm.eval_source(&source).and_then(|v| v.display());
+        let actual = eval_display(&mut vm, &source);
         if actual.as_deref() != Ok(expected.as_str()) { failures.push(format!("{expression}\nGNU {expected}\nVM {actual:?}")); }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));

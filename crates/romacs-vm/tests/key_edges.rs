@@ -8,6 +8,7 @@ use romacs_vm::{CommandEvent, HostEvent, HostFrame, HostInput, Vm};
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::rc::Rc;
+include!("support/eval_signal.rs");
 
 /// What the display was told: each `set_key_edges`.
 struct Display(Rc<RefCell<Vec<bool>>>);
@@ -33,10 +34,7 @@ fn session() -> (Vm, Rc<RefCell<Vec<bool>>>) {
 }
 
 fn eval(vm: &mut Vm, source: &str) -> String {
-    match vm.eval_source(source) {
-        Ok(value) => value.display().unwrap(),
-        Err(e) => format!("ERROR {e}"),
-    }
+    eval_signal(vm, source, "ERROR")
 }
 
 /// Each edge the binding ran for lands in `seen`, newest first.

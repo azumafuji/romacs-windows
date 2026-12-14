@@ -8,14 +8,11 @@
 //! text's own face, so what it leaves unspecified shows through.
 use romacs_layout_input::{Face, Line, WindowSnapshot};
 use romacs_vm::Vm;
+include!("support/eval_ok.rs");
 #[path = "support/gui_probe.rs"]
 #[expect(dead_code, reason = "uses the session, not the probe runner")]
 mod gui_probe;
 use gui_probe::gnu_session;
-
-fn eval(vm: &mut Vm, form: &str) -> String {
-    vm.eval_source(form).unwrap_or_else(|e| panic!("{form}: {e}")).display().unwrap()
-}
 
 fn window(vm: &mut Vm) -> WindowSnapshot {
     vm.frame_snapshot(1216, 876).unwrap().windows[0].snapshot.clone()

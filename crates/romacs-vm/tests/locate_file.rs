@@ -1,4 +1,5 @@
 use romacs_vm::Vm;
+include!("support/eval.rs");
 #[path = "support/template.rs"]
 mod template;
 
@@ -27,7 +28,7 @@ fn locate_file_searches_paths_and_suffixes_without_loading() {
     ];
     for (source, path) in cases {
         let expected = path.map_or_else(|| "nil".to_owned(), |p| format!("{:?}", p.display().to_string()));
-        let actual = vm.eval_source(&source).and_then(|v| v.display()).map_err(|e| e.to_string());
+        let actual = eval_display(&mut vm, &source);
         assert_eq!(actual, Ok(expected), "locate-file readable search: {source}");
     }
     std::fs::remove_dir_all(root).unwrap();
@@ -60,7 +61,7 @@ fn locate_file_function_predicates_match_pinned_gnu() {
         let output = std::process::Command::new(&oracle).args(["-Q", "--batch", "--eval", &format!("(prin1 {source})")]).output().unwrap();
         assert!(output.status.success(), "{source}: {}", String::from_utf8_lossy(&output.stderr));
         let expected = String::from_utf8(output.stdout).unwrap();
-        let actual = vm.eval_source(&source).and_then(|v| v.display()).map_err(|e| e.to_string());
+        let actual = eval_display(&mut vm, &source);
         assert_eq!(actual.as_deref(), Ok(expected.as_str()), "{source}");
     }
     let bare = vm.eval_source("(fboundp 'locate-file)").unwrap().display().unwrap();
@@ -94,7 +95,7 @@ fn locate_file_access_mode_predicates_match_pinned_gnu() {
         let output = std::process::Command::new(&oracle).args(["-Q", "--batch", "--eval", &format!("(prin1 {source})")]).output().unwrap();
         assert!(output.status.success(), "{source}: {}", String::from_utf8_lossy(&output.stderr));
         let expected = String::from_utf8(output.stdout).unwrap();
-        let actual = vm.eval_source(&source).and_then(|v| v.display()).map_err(|e| e.to_string());
+        let actual = eval_display(&mut vm, &source);
         assert_eq!(actual.as_deref(), Ok(expected.as_str()), "{source}");
     }
     std::fs::remove_dir_all(root).unwrap();

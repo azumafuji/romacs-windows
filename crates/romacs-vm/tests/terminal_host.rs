@@ -6,6 +6,7 @@ use romacs_vm::{
 };
 use std::cell::RefCell;
 use std::rc::Rc;
+include!("support/eval_ok.rs");
 
 #[derive(Clone)]
 struct FakeTerm {
@@ -674,7 +675,6 @@ fn publish(vm: &mut Vm) { vm.frame_snapshot(800, 600).unwrap(); }
 fn mini_text(vm: &mut Vm, text: &str) {
     vm.eval_source(&format!("(setq resize-mini-windows t) (with-current-buffer (window-buffer (minibuffer-window)) (erase-buffer) (insert {text:?}))")).unwrap();
 }
-fn eval(vm: &mut Vm, source: &str) -> String { vm.eval_source(source).unwrap().display().unwrap() }
 
 const SPLIT: &str = "(fset 'test-split (lambda (window size horizontal)
   (let* ((total (if horizontal (window-pixel-width window) (window-pixel-height window))) (rest (- total size)))
@@ -696,7 +696,7 @@ fn a_grown_mini_window_never_resizes_the_pty() {
 
 struct Pgtk;
 impl romacs_vm::DisplayHost for Pgtk {
-    fn window_system(&self) -> &str { "pgtk" }
+    fn window_system(&self) -> &'static str { "pgtk" }
     fn display_name(&self) -> String { String::new() }
     fn list_fonts(&mut self, _: &romacs_vm::FontQuery) -> Vec<romacs_vm::FontEntity> { vec![] }
     fn font_families(&mut self) -> Vec<String> { vec![] }

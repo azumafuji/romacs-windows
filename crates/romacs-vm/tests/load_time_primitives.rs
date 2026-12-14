@@ -6,6 +6,7 @@
 //! internal-copy-lisp-face (xfaces.c:3145). Expected answers are pinned GNU
 //! 32.0.50's (`emacs -Q --batch`), in one VM as GNU evaluated them.
 use romacs_vm::Vm;
+include!("support/eval_printed.rs");
 
 #[test]
 fn load_time_display_terminal_face_and_file_name_primitives_match_gnu() {
@@ -44,7 +45,7 @@ fn load_time_display_terminal_face_and_file_name_primitives_match_gnu() {
         (r"(condition-case e (internal-copy-lisp-face 'cf-1 'cf-3 nil nil) (error e))", r"(wrong-type-argument frame-live-p nil)"),
     ] {
         let source = format!("(prin1-to-string {form})");
-        let got = vm.eval_source(&source).and_then(|v| v.display()).map(|s| serde_json::from_str::<String>(&s).unwrap_or(s));
+        let got = eval_printed(&mut vm, &source);
         assert_eq!(got.as_deref(), Ok(expected), "{form}");
     }
 }

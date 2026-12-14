@@ -6,6 +6,7 @@
 //! primitives as by `signal`; and with the debugger's escape replacing the
 //! error's. `debugger` is a recorder, so neither engine's debug.el runs.
 use romacs_vm::Vm;
+include!("support/eval.rs");
 
 const SETUP: &str = r"(progn
   (defvar t-log nil)
@@ -83,7 +84,7 @@ fn romacs() -> Vec<String> {
     let mut vm = Vm::new();
     vm.install_lisp_prelude().unwrap();
     vm.eval_source(SETUP).unwrap();
-    CASES.iter().map(|case| match vm.eval_source(&wrap(case)).and_then(|v| v.display()) {
+    CASES.iter().map(|case| match eval_display(&mut vm, &wrap(case)) {
         Ok(text) => serde_json::from_str::<String>(&text).unwrap_or(text),
         Err(error) => format!("VM error: {error}"),
     }).collect()
@@ -154,7 +155,7 @@ fn hook_romacs() -> Vec<String> {
     vm.install_lisp_prelude().unwrap();
     vm.eval_source(SETUP).unwrap();
     vm.eval_source(&HOOK_SETUP.replace("(mapc #'byte-compile", "(quote")).unwrap();
-    HOOK_CASES.iter().map(|case| match vm.eval_source(&wrap(case)).and_then(|v| v.display()) {
+    HOOK_CASES.iter().map(|case| match eval_display(&mut vm, &wrap(case)) {
         Ok(text) => serde_json::from_str::<String>(&text).unwrap_or(text),
         Err(error) => format!("VM error: {error}"),
     }).collect()
@@ -202,7 +203,7 @@ fn a_broken_debugger_helper_fails_once_and_the_handler_runs() {
                (let ((debug-on-error t) (debug-ignored-errors nil) (debugger (lambda (&rest _) (setq t-debugged t) nil)))
                  (prog1 (list 'handled (condition-case e (car 1) ((debug error) (car e))) t-debugged)
                    (fset 'romacs--call-debugger-p t-helper))))");
-        let got = vm.eval_source(&case).and_then(romacs_vm::Local::display).unwrap_or_else(|error| format!("VM error: {error}"));
+        let got = eval_display(&mut vm, &case).unwrap_or_else(|error| format!("VM error: {error}"));
         assert_eq!(&got, expected, "{breaking}");
     }
 }

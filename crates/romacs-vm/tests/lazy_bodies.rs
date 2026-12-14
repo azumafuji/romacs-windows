@@ -9,6 +9,8 @@
 //! Emacs 32.0.50 (`/usr/bin/emacs -Q --batch`).
 use romacs_vm::Vm;
 use std::path::PathBuf;
+include!("support/eval_ok.rs");
+use self::eval as shown;
 
 fn source_file(name: &str, text: &str) -> PathBuf {
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("lazy-bodies");
@@ -16,11 +18,6 @@ fn source_file(name: &str, text: &str) -> PathBuf {
     let path = dir.join(name);
     std::fs::write(&path, format!(";;; -*- lexical-binding: t -*-\n{text}")).unwrap();
     path
-}
-
-fn shown(vm: &mut Vm, source: &str) -> String {
-    let value = vm.eval_source(source).unwrap_or_else(|e| panic!("{source}: {e}"));
-    value.display().unwrap()
 }
 
 /// GNU subr.el `add-hook' guards its `setf' forms so that they never run --

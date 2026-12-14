@@ -1,14 +1,17 @@
 //! A window-system session with GNU's Lisp on a 1216x876 frame of 10x25
 //! cells, and the runner for a probe of forms pinned GNU X11 answered on
 //! the same frame (`child_frames_oracle.py --probe`).
-use romacs_vm::{Local, Vm};
+use romacs_vm::Vm;
+#[path = "frame_probe.rs"]
+mod frame_probe;
+pub use frame_probe::{forms, printed};
 #[path = "gnu_ert_vm.rs"]
 pub mod gnu_ert_vm;
 
 /// A window system that answers nothing about fonts.
 pub struct Pgtk;
 impl romacs_vm::DisplayHost for Pgtk {
-    fn window_system(&self) -> &str { "pgtk" }
+    fn window_system(&self) -> &'static str { "pgtk" }
     fn display_name(&self) -> String { String::new() }
     fn list_fonts(&mut self, _: &romacs_vm::FontQuery) -> Vec<romacs_vm::FontEntity> { vec![] }
     fn font_families(&mut self) -> Vec<String> { vec![] }
@@ -26,18 +29,6 @@ pub fn gnu_session() -> Vm {
     assert!(vm.open_display());
     vm.eval_source("(set-buffer \"*scratch*\")").unwrap();
     vm
-}
-
-fn forms(text: &str) -> impl Iterator<Item = &str> {
-    text.lines().filter(|line| !line.is_empty() && !line.starts_with(';'))
-}
-
-pub fn printed(vm: &mut Vm, form: &str) -> String {
-    let source = format!("(prin1-to-string (condition-case e {form} (error (list 'signal e))))");
-    // `display' prints the printed string as Lisp reads it.
-    vm.eval_source(&source).and_then(Local::display)
-        .map(|printed| printed[1..printed.len() - 1].replace("\\\"", "\"").replace("\\\\", "\\"))
-        .unwrap_or_else(|e| format!("eval failed: {e}"))
 }
 
 /// PROBE's forms through section SECTION (a `;; NAME' line),

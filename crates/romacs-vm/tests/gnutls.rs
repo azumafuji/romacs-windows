@@ -13,6 +13,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+include!("support/eval.rs");
 #[path = "support/gnu_lisp.rs"]
 mod gnu_lisp;
 use gnu_lisp::gnu_lisp;
@@ -231,7 +232,7 @@ fn tls_sessions_match_pinned_gnu() {
     let mut failures = Vec::new();
     for (index, (case, expected)) in cases.iter().zip(&answers).enumerate() {
         eprintln!("gnutls case {index}: Romacs");
-        let actual = vm.eval_source(&as_codes(case)).and_then(|v| v.display());
+        let actual = eval_display(&mut vm, &as_codes(case));
         if actual.as_deref() != Ok(expected.as_str()) {
             let text = |codes: &str| codes.trim_matches(|c| c == '(' || c == ')').split_whitespace()
                 .filter_map(|n| n.parse::<u32>().ok().and_then(char::from_u32)).collect::<String>();

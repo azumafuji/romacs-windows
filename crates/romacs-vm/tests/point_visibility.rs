@@ -10,6 +10,7 @@
 //! real font, laid out by romacs-layout as the GUI lays it out.
 use romacs_vm::Vm;
 use std::{cell::RefCell, rc::Rc};
+include!("support/eval.rs");
 #[path = "support/gui_probe.rs"]
 #[expect(dead_code, reason = "uses the display host and printer on its own VM")]
 mod gui_probe;
@@ -335,14 +336,14 @@ fn first_display_and_margin_changes_scroll_without_point_moving() {
 #[test]
 fn rows_over_newlines_shown_as_spaces_do_not_add_up_by_line() {
     let mut s = session();
-    let found = s.vm.eval_source("(progn
+    let found = eval_display(&mut s.vm, "(progn
         (switch-to-buffer (get-buffer-create \"run-on\"))
         (dolist (c '(?a ?b ?c ?d ?e)) (insert (make-string 70 c) \"\\n\"))
         (insert \"f\")
         (setq buffer-display-table (make-display-table) truncate-lines nil word-wrap nil)
         (aset buffer-display-table ?\\n [32])
         (goto-char 356)
-        (list (vertical-motion -1) (point)))").and_then(|v| v.display());
+        (list (vertical-motion -1) (point)))");
     assert_eq!(found.as_deref(), Ok("(-1 214)"));
 }
 
@@ -351,13 +352,13 @@ fn rows_over_newlines_shown_as_spaces_do_not_add_up_by_line() {
 #[test]
 fn rows_over_an_overlay_string_do_not_add_up_by_line() {
     let mut s = session();
-    let found = s.vm.eval_source("(progn
+    let found = eval_display(&mut s.vm, "(progn
         (switch-to-buffer (get-buffer-create \"before\"))
         (insert \"q\\na\\nbXc\\n\")
         (overlay-put (make-overlay 6 7) 'before-string (make-string 150 ?s))
         (setq truncate-lines nil word-wrap nil)
         (goto-char 6)
-        (list (vertical-motion -3) (point)))").and_then(|v| v.display());
+        (list (vertical-motion -3) (point)))");
     assert_eq!(found.as_deref(), Ok("(-3 1)"));
 }
 
@@ -367,7 +368,7 @@ fn rows_over_an_overlay_string_do_not_add_up_by_line() {
 #[test]
 fn a_reseat_delivers_the_overlay_string_a_walk_passed() {
     let mut s = session();
-    let found = s.vm.eval_source("(progn
+    let found = eval_display(&mut s.vm, "(progn
         (switch-to-buffer (get-buffer-create \"replayed\"))
         (insert \"q\\na\\nbc\\nd\")
         (setq buffer-display-table (make-display-table) truncate-lines nil word-wrap nil)
@@ -375,7 +376,7 @@ fn a_reseat_delivers_the_overlay_string_a_walk_passed() {
         (aset buffer-display-table ?\\r [10])
         (overlay-put (make-overlay 5 6) 'before-string \"\\r\")
         (goto-char 6)
-        (list (vertical-motion -2) (point)))").and_then(|v| v.display());
+        (list (vertical-motion -2) (point)))");
     assert_eq!(found.as_deref(), Ok("(-1 1)"));
 }
 

@@ -9,6 +9,7 @@
 mod tree_lisp;
 use romacs_vm::Vm;
 use std::path::Path;
+include!("support/eval_ok.rs");
 #[path = "support/gui_probe.rs"]
 mod gui_probe;
 use gui_probe::{Pgtk, gnu_session};
@@ -35,10 +36,6 @@ fn session(display: bool) -> Vm {
     }
     vm.eval_source("(set-buffer \"*scratch*\")").unwrap();
     vm
-}
-
-fn eval(vm: &mut Vm, form: &str) -> String {
-    vm.eval_source(form).unwrap_or_else(|e| panic!("{form}: {e}")).display().unwrap()
 }
 
 #[test]

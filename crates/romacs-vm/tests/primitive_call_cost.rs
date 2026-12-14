@@ -8,6 +8,7 @@
 //! char-table writes of the whole process, so another test's write renews
 //! it in the middle of a measurement.
 use romacs_vm::Vm;
+include!("support/eval_ok.rs");
 
 #[path = "support/gnu_lisp.rs"]
 mod gnu_lisp;
@@ -17,10 +18,6 @@ mod gnu_lisp;
 fn alone() -> std::sync::MutexGuard<'static, ()> {
     static ALONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
     ALONE.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
-}
-
-fn eval(vm: &mut Vm, source: &str) -> String {
-    vm.eval_source(source).and_then(romacs_vm::Local::display).unwrap_or_else(|e| panic!("{source}: {e}"))
 }
 
 /// Instructions one evaluation of BODY costs over one of `i`, in a loop

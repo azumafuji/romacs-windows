@@ -2,6 +2,7 @@
 //! it as a dynamically scoped interpreted function, through funcall, apply
 //! and hooks, as pinned GNU answers.
 use romacs_vm::Vm;
+include!("support/eval_printed.rs");
 
 const EXPRESSIONS: &[&str] = &[
     r"(funcall '(lambda () 1))",
@@ -59,8 +60,7 @@ fn lambda_lists_are_called_as_pinned_gnu_calls_them() {
             .unwrap();
         assert!(output.status.success(), "{expression}: {}", String::from_utf8_lossy(&output.stderr));
         let expected = String::from_utf8(output.stdout).unwrap();
-        let actual = vm.eval_source(&source).and_then(|v| v.display())
-            .map(|printed| serde_json::from_str::<String>(&printed).unwrap_or(printed))
+        let actual = eval_printed(&mut vm, &source)
             .unwrap_or_else(|e| format!("ERR {e}"));
         if actual != expected {
             failures.push(format!("{expression}\n  GNU    {expected}\n  Romacs {actual}"));

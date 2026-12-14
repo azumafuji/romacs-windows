@@ -8,6 +8,7 @@ use romacs_vm::{CommandEvent, HostEvent, HostFrame, HostInput, QuitSignal, Vm, W
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
+include!("support/eval_or_error.rs");
 
 /// A VM with the Lisp prelude, busy running a command, and the signal its
 /// host's input thread holds.
@@ -18,10 +19,6 @@ fn busy_vm() -> (Vm, Arc<QuitSignal>) {
     vm.share_quit_signal(signal.clone());
     vm.enter_busy();
     (vm, signal)
-}
-
-fn eval(vm: &mut Vm, source: &str) -> String {
-    vm.eval_source(source).and_then(|v| v.display()).unwrap_or_else(|e| format!("ERROR {e}"))
 }
 
 /// Press C-g PRESSES times, AFTER from now and then every 50 ms; the

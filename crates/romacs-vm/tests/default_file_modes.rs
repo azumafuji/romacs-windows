@@ -2,11 +2,10 @@
 //! umask, which is process-wide, so this target runs alone in its process.
 use romacs_vm::Vm;
 use std::os::unix::fs::PermissionsExt;
+include!("support/eval_signal.rs");
 
-fn eval(vm: &mut Vm, text: &str) -> String {
-    vm.eval_source(text)
-        .map(|v| v.display().unwrap())
-        .unwrap_or_else(|e| format!("ERROR {e}"))
+fn eval(vm: &mut Vm, source: &str) -> String {
+    eval_signal(vm, source, "ERROR")
 }
 
 /// Pinned GNU: the modes round-trip through the mask, a directory made

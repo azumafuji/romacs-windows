@@ -1,15 +1,13 @@
 use romacs_vm::Vm;
 use std::time::{SystemTime, UNIX_EPOCH};
+include!("support/eval_signal.rs");
 
 // CLOCK_REALTIME, like GNU current_timespec, may be stepped by the OS. The
 // ordering/bracketing checks assume no wall-clock adjustment during this test;
 // they require no delay and do not claim current-time is a monotonic clock.
 
 fn eval(vm: &mut Vm, source: &str) -> String {
-    match vm.eval_source(source) {
-        Ok(value) => value.display().unwrap(),
-        Err(error) => format!("ERROR: {error}"),
-    }
+    eval_signal(vm, source, "ERROR:")
 }
 
 fn now_nanos() -> i128 {

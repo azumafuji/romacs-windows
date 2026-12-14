@@ -1,4 +1,5 @@
 use romacs_vm::Vm;
+include!("support/eval.rs");
 #[path = "support/own_test.rs"]
 mod own_test;
 
@@ -43,7 +44,7 @@ fn getenv_internal_matches_pinned_gnu_bytes_and_precedence() {
         assert!(result.status.success(), "synthetic environment probe failed");
         let expected = String::from_utf8(result.stdout).unwrap();
         let mut vm = Vm::new();
-        assert_eq!(vm.eval_source(&source).and_then(|v| v.display()).as_deref(), Ok(expected.as_str()), "{expression}");
+        assert_eq!(eval_display(&mut vm, &source).as_deref(), Ok(expected.as_str()), "{expression}");
     }
 }
 
@@ -83,7 +84,7 @@ fn setenv_internal_matches_pinned_gnu() {
         let expected = String::from_utf8(result.stdout).unwrap();
         let mut vm = Vm::new();
         vm.load_file(&env_el).expect("load env.el");
-        assert_eq!(vm.eval_source(&source).and_then(|v| v.display()).as_deref(), Ok(expected.as_str()), "{case}");
+        assert_eq!(eval_display(&mut vm, &source).as_deref(), Ok(expected.as_str()), "{case}");
     }
 }
 

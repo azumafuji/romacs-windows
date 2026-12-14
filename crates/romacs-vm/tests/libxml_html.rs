@@ -40,7 +40,7 @@ const DOCUMENTS: &[&str] = &[
 
 fn cases() -> Vec<String> {
     let tags: Vec<&str> = TAGS.split_whitespace().collect();
-    let mut cases: Vec<String> = DOCUMENTS.iter().map(|s| s.to_string()).collect();
+    let mut cases: Vec<String> = DOCUMENTS.iter().map(ToString::to_string).collect();
     for old in &tags {
         for new in &tags {
             cases.push(format!("<{old}>a<{new}>b"));

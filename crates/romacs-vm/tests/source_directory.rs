@@ -6,10 +6,8 @@
 //! `tests/definition_files.rs` exercises in the GUI binary).
 use romacs_vm::Vm;
 use std::path::Path;
-
-fn shown(vm: &mut Vm, source: &str) -> String {
-    vm.eval_source(source).unwrap().display().unwrap()
-}
+include!("support/eval_ok.rs");
+use self::eval as shown;
 
 /// The value as printed: the build root, or nil in a checkout's mirror.
 fn build_source_directory() -> String {

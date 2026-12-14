@@ -1,4 +1,5 @@
 use romacs_vm::Vm;
+include!("support/eval.rs");
 
 #[test]
 fn generated_registration_preserves_calling_printing_and_arity() {
@@ -11,7 +12,7 @@ fn generated_registration_preserves_calling_printing_and_arity() {
         ("(condition-case e (cdr-safe) (error e))", "(wrong-number-of-arguments #<subr cdr-safe> 0)"),
         ("(condition-case e (nthcdr 'bad nil) (error e))", "(wrong-type-argument integerp bad)"),
     ] {
-        let actual = vm.eval_source(source).and_then(|v| v.display());
+        let actual = eval_display(&mut vm, source);
         assert_eq!(actual, Ok(expected.to_owned()), "generated registry: {source}");
     }
 }

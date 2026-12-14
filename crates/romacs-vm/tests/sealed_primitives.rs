@@ -5,6 +5,7 @@
 #[path = "support/gnu_lisp.rs"]
 mod gnu_lisp;
 use gnu_lisp::gnu_lisp;
+include!("support/eval_printed.rs");
 
 /// Cell reads go through `sp-call`: byte-opt folds `(funcall 'car x)`, and
 /// `(funcall f x)` with F bound to a constant, into the byte code itself.
@@ -34,10 +35,8 @@ fn advice_on_a_sealed_primitive_matches_compiled_gnu() {
     assert_eq!(expected, "(1 1 (advised . 1) ((advised . 1) (advised . 2)) t (11 plus-redefined))");
     let actual = std::thread::Builder::new().stack_size(256 << 20).spawn(move || {
         let mut vm = gnu_lisp(&[]);
-        let value = vm.eval_source(&format!("(prin1-to-string {CASE})")).and_then(|v| v.display())
-            .map(|s| serde_json::from_str::<String>(&s).unwrap_or(s));
-        let after = vm.eval_source("(prin1-to-string sp-after)").and_then(|v| v.display())
-            .map(|s| serde_json::from_str::<String>(&s).unwrap_or(s));
+        let value = eval_printed(&mut vm, &format!("(prin1-to-string {CASE})"));
+        let after = eval_printed(&mut vm, "(prin1-to-string sp-after)");
         (value, after)
     }).unwrap().join().unwrap();
     assert_eq!(actual.0.as_deref(), Ok(expected.as_str()));

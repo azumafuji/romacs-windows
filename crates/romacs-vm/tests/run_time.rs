@@ -3,6 +3,7 @@
 //! to the microsecond, growing while the process computes. The readings
 //! themselves are each process's own, so their shape and order are compared.
 use romacs_vm::Vm;
+include!("support/eval.rs");
 
 /// One expression per line.
 const CASES: &str = r"
@@ -20,7 +21,7 @@ fn get_internal_run_time_matches_pinned_gnu() {
         let output = std::process::Command::new(&binary).args(["-Q", "--batch", "--eval", &format!("(prin1 {source})")]).output().unwrap();
         assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
         let expected = String::from_utf8(output.stdout).unwrap();
-        let actual = Vm::new().eval_source(&source).and_then(|v| v.display());
+        let actual = eval_display(&mut Vm::new(), &source);
         if actual.as_deref() != Ok(expected.as_str()) {
             failures.push(format!("{expression}\n  GNU    {expected}\n  Romacs {actual:?}"));
         }

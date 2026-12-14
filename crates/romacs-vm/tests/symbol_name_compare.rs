@@ -7,6 +7,7 @@
 //! case's expected value is what pinned GNU Emacs (45b0f769) printed for the
 //! same form.
 use romacs_vm::Vm;
+include!("support/eval.rs");
 
 const CASES: &[(&str, &str)] = &[
     ("(string= (intern (char-to-string #xfdd0)) (char-to-string #xfdd0))", "t"),
@@ -223,7 +224,7 @@ const CASES: &[(&str, &str)] = &[
 fn symbol_names_compare_as_gnu_compares_them() {
     let mut vm = Vm::new();
     let wrong: Vec<String> = CASES.iter().filter_map(|&(form, gnu)| {
-        let got = vm.eval_source(form).and_then(|v| v.display()).unwrap_or_else(|e| format!("error: {e}"));
+        let got = eval_display(&mut vm, form).unwrap_or_else(|e| format!("error: {e}"));
         (got != gnu).then(|| format!("{form}: {got}, GNU {gnu}"))
     }).collect();
     assert!(wrong.is_empty(), "{} of {} cases differ from GNU:\n{}", wrong.len(), CASES.len(), wrong.join("\n"));

@@ -9,6 +9,7 @@
 #[path = "support/gnu_lisp.rs"]
 mod gnu_lisp;
 use gnu_lisp::gnu_lisp;
+include!("support/eval_printed.rs");
 
 /// Each EXPRESSION's printed value (or signal) in pinned GNU and in a
 /// Romacs on the loadup bootstrap, after SETUP in both; the mismatches.
@@ -45,13 +46,11 @@ fn mismatches_where(setup: &str, expressions: &[&str], built_ins: &[(&str, &str,
                 expected = expected.replace(text, "");
                 continue;
             }
-            let file = vm.eval_source(form).and_then(|v| v.display()).unwrap();
+            let file = eval_display(&mut vm, form).unwrap();
             let file = file.trim_matches('"').to_owned();
             expected = expected.replace(text, &if text == "C-source" { format!("{file:?}") } else { format!("\u{2018}{file}\u{2019}") });
         }
-        let actual = vm.eval_source(&probe(expression)).and_then(|v| v.display()).map(|printed| {
-            serde_json::from_str::<String>(&printed).unwrap_or(printed)
-        }).unwrap_or_else(|e| format!("ERR {e}"));
+        let actual = eval_printed(&mut vm, &probe(expression)).unwrap_or_else(|e| format!("ERR {e}"));
         if actual != expected {
             failures.push(format!("{expression}\n  GNU    {expected}\n  Romacs {actual}"));
         }
@@ -330,8 +329,7 @@ fn gnu_c_commands_have_gnu_interactive_forms() {
     assert!(names.len() > 90, "GNU lists its C commands");
     let mut vm = gnu_lisp(&[]);
     // `signal-process' is Lisp in lisp/vm/subprocess.el, without GNU's spec yet.
-    let defined: Vec<String> = names.into_iter().filter(|name| name != "signal-process" && vm
-        .eval_source(&format!("(fboundp '{name})")).and_then(|v| v.display()).as_deref() == Ok("t")).collect();
+    let defined: Vec<String> = names.into_iter().filter(|name| name != "signal-process" && eval_display(&mut vm, &format!("(fboundp '{name})")).as_deref() == Ok("t")).collect();
     let forms: Vec<String> = defined.iter().map(|name| format!("(interactive-form '{name})")).collect();
     let mut expressions: Vec<&str> = forms.iter().map(String::as_str).collect();
     let motion = r#"(with-temp-buffer (insert "alpha beta gamma") (goto-char 1)
@@ -350,6 +348,6 @@ fn a_minibuffer_read_keeps_a_key_the_user_unbound() {
     let form = "(progn (define-key minibuffer-local-map \"\\C-j\" nil)
                   (condition-case nil (read-string \"x\") (error nil))
                   (list (lookup-key minibuffer-local-map \"\\C-j\") (lookup-key minibuffer-local-map \"\\r\")))";
-    let got = vm.eval_source(form).and_then(|v| v.display()).unwrap();
+    let got = eval_display(&mut vm, form).unwrap();
     assert_eq!(got, "(nil exit-minibuffer)");
 }

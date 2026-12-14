@@ -1,8 +1,6 @@
 use romacs_vm::Vm;
-
-fn printed(vm: &mut Vm, source: &str) -> String {
-    vm.eval_source(source).unwrap().display().unwrap()
-}
+include!("support/eval_ok.rs");
+use self::eval as printed;
 
 #[test]
 fn filesystem_usage_and_named_attribute_ids_follow_native_contracts() {

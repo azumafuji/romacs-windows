@@ -1,8 +1,6 @@
 use romacs_vm::Vm;
-
-fn answer(vm: &mut Vm, source: &str) -> String {
-    vm.eval_source(source).unwrap().display().unwrap()
-}
+include!("support/eval_ok.rs");
+use self::eval as answer;
 
 #[test]
 fn native_defface_needs_no_gnu_custom_files() {

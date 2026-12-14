@@ -1,12 +1,7 @@
 use romacs_vm::Vm;
 use std::process::Command;
-
-fn shown(vm: &mut Vm, source: &str) -> String {
-    vm.eval_source(source)
-        .unwrap_or_else(|error| panic!("{source}: {error}"))
-        .display()
-        .unwrap()
-}
+include!("support/eval_ok.rs");
+use self::eval as shown;
 
 fn check(source: &str, expected: &str) {
     if let Ok(oracle) = std::env::var("ROMACS_GNU_ORACLE") {

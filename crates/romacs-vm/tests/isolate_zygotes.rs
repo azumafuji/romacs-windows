@@ -5,16 +5,13 @@
 //! preparation input retires the zygote; the kill and death paths settle
 //! futures and leave no process behind.
 use romacs_vm::Vm;
+include!("support/eval_or_error.rs");
 
 fn vm() -> Vm {
     let mut vm = Vm::new();
     vm.install_lisp_prelude().unwrap();
     vm.eval_source(&format!("(setq isolate-worker-program {:?} isolate-pool-size 4 isolate-zygotes t)", env!("CARGO_BIN_EXE_romacs-vm-isolate"))).unwrap();
     vm
-}
-
-fn eval(vm: &mut Vm, source: &str) -> String {
-    vm.eval_source(source).and_then(|v| v.display()).unwrap_or_else(|e| format!("ERROR {e}"))
 }
 
 /// Lisp: t once ISO (bound around it) runs: its pid reported and its

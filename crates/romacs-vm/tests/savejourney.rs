@@ -1,4 +1,5 @@
 use romacs_vm::Vm;
+include!("support/eval_signal.rs");
 #[path = "support/own_test.rs"]
 mod own_test;
 
@@ -34,10 +35,8 @@ fn review_symlink_nul_original_filename_is_rejected() {
 fn review_symlink_nul_parent_component_cannot_reach_valid_link() {
     review_symlink_nul_case(true);
 }
-fn eval(vm: &mut Vm, text: &str) -> String {
-    vm.eval_source(text)
-        .map(|v| v.display().unwrap())
-        .unwrap_or_else(|e| format!("ERROR {e}"))
+fn eval(vm: &mut Vm, source: &str) -> String {
+    eval_signal(vm, source, "ERROR")
 }
 struct Fixture(std::path::PathBuf);
 impl Fixture {

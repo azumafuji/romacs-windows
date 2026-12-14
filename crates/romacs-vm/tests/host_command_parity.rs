@@ -4,6 +4,7 @@
 //! value, reports, hook calls, debugger frames and recorded signaling
 //! function. The host's wait is held to what its Lisp did.
 use romacs_vm::Vm;
+include!("support/eval.rs");
 #[path = "support/gnu_lisp.rs"]
 mod gnu_lisp;
 
@@ -49,7 +50,7 @@ const SETUP: &str = r#"(progn
         (lambda (data context signal) (push (list 'report data context signal) hp-log))))"#;
 
 fn eval(vm: &mut Vm, source: &str) -> String {
-    vm.eval_source(source).and_then(romacs_vm::Local::display).unwrap_or_else(|e| format!("VM-ERROR {e}"))
+    eval_display(vm, source).unwrap_or_else(|error| format!("VM-ERROR {error}"))
 }
 
 /// KEY run by HOST (`romacs--run-host-command` or the fixture): its value,

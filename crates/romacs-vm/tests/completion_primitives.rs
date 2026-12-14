@@ -4,6 +4,7 @@
 //! `completion-ignore-case`; `read-file-name` asks
 //! `next-read-file-uses-dialog-p` (fileio.c) first.
 use romacs_vm::Vm;
+include!("support/eval.rs");
 
 const CASES: &[&str] = &[
     // minibuf.c's worked example: the scattered match loses to the tight one.
@@ -46,7 +47,7 @@ fn completion_primitives_match_pinned_gnu() {
             .args(["-Q", "--batch", "--eval", &format!("(prin1 {source})")]).output().unwrap();
         assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
         let expected = String::from_utf8(output.stdout).unwrap();
-        let actual = vm.eval_source(&source).and_then(|v| v.display());
+        let actual = eval_display(&mut vm, &source);
         if actual.as_deref() != Ok(expected.as_str()) {
             failures.push(format!("{expression}\n  GNU    {expected}\n  Romacs {actual:?}"));
         }

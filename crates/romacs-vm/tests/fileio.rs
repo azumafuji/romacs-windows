@@ -10,16 +10,14 @@
 //! that is not the primitive's.
 use romacs_vm::Vm;
 use std::path::PathBuf;
+include!("support/eval_signal.rs");
 #[path = "support/own_test.rs"]
 mod own_test;
 
 /// The printed value, or the VM's error, so a missing or wrong primitive
 /// fails at the assertion that names the GNU answer.
 fn eval(vm: &mut Vm, source: &str) -> String {
-    match vm.eval_source(source) {
-        Ok(value) => value.display().unwrap(),
-        Err(e) => format!("VM-ERROR {e}"),
-    }
+    eval_signal(vm, source, "VM-ERROR")
 }
 
 /// A fresh directory per test (tests run in parallel threads).

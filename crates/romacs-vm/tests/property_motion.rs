@@ -4,6 +4,7 @@
 //! versions that compose them with overlay changes; and marker positions in
 //! get-text-property and text-properties-at, as button.el's button-get passes them.
 use romacs_vm::Vm;
+include!("support/eval.rs");
 
 /// One expression per line.
 const CASES: &str = r#"
@@ -29,7 +30,7 @@ fn property_motion_matches_pinned_gnu() {
         let expected = String::from_utf8(output.stdout).unwrap();
         let mut vm = Vm::new();
         vm.install_lisp_prelude().unwrap();
-        let actual = vm.eval_source(&source).and_then(|v| v.display());
+        let actual = eval_display(&mut vm, &source);
         if actual.as_deref() != Ok(expected.as_str()) {
             let text = |codes: &str| codes.trim_matches(|c| c == '(' || c == ')').split_whitespace()
                 .filter_map(|n| n.parse::<u32>().ok().and_then(char::from_u32)).collect::<String>();

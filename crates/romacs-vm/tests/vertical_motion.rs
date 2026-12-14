@@ -6,6 +6,7 @@
 //! checks and `line-pixel-height`. Batch moves over paint's layout in the
 //! frame's cells (VM2-VMOTION1).
 use romacs_vm::Vm;
+include!("support/eval.rs");
 #[path = "support/cells.rs"]
 mod cells;
 
@@ -45,7 +46,7 @@ fn differ_from_gnu(vm: &mut Vm, cases: &[String]) -> Vec<String> {
         let output = std::process::Command::new(&binary).args(["-Q", "--batch", "--eval", &format!("(prin1 {source})")]).output().unwrap();
         assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
         let expected = String::from_utf8(output.stdout).unwrap();
-        let actual = vm.eval_source(&source).and_then(|v| v.display());
+        let actual = eval_display(vm, &source);
         if actual.as_deref() != Ok(expected.as_str()) {
             failures.push(format!("{case}\n  GNU    {expected}\n  Romacs {actual:?}"));
         }

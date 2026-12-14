@@ -1,4 +1,5 @@
 use romacs_vm::Vm;
+include!("support/eval.rs");
 
 fn cases() -> Vec<(&'static str, &'static str, &'static str)> {
     vec![
@@ -33,7 +34,7 @@ fn cases() -> Vec<(&'static str, &'static str, &'static str)> {
 fn printing_to_buffers_and_markers_matches_gnu() {
     for (name, source, expected) in cases() {
         let mut vm = Vm::new();
-        assert_eq!(vm.eval_source(source).and_then(|v| v.display()).as_deref(), Ok(expected), "{name}: {source}");
+        assert_eq!(eval_display(&mut vm, source).as_deref(), Ok(expected), "{name}: {source}");
     }
 }
 

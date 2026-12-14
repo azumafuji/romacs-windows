@@ -2,10 +2,7 @@
 //! step function, run over buffer text. The Lisp side and its tests are
 //! lisp/emacs-lisp/romacs-scanner.el and test/romacs/lisp/romacs-scanner-tests.el.
 use romacs_vm::Vm;
-
-fn eval(vm: &mut Vm, source: &str) -> String {
-    vm.eval_source(source).and_then(romacs_vm::Local::display).unwrap_or_else(|e| panic!("{source}: {e}"))
-}
+include!("support/eval_ok.rs");
 
 /// Two states, 129 entries each: in state 0 a semicolon is marked and a
 /// double quote goes to state 1; in state 1 a double quote goes back.

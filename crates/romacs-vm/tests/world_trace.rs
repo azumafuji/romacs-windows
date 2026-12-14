@@ -1,12 +1,13 @@
 //! World build mode's read trace (DESIGN-M1 §6, §13 step 2): every host
 //! query of a recipe is recorded with its site and classified, a per-process
 //! fact read outside startup is noted, and an effect is not performed and fails.
-use romacs_vm::{Local, Vm};
+use romacs_vm::Vm;
 use romacs_vm::host::{self, FactClass, Fact, Pinned, Site};
 use serde_json::{Value as Json, json};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, UNIX_EPOCH};
+include!("support/eval_ok.rs");
 
 const PINNED: Pinned = Pinned { clock: UNIX_EPOCH, pid: 4242, seed: [1, 2, 3, 4] };
 
@@ -52,10 +53,6 @@ fn uncaptured(trace: &Json) -> Vec<(String, usize)> {
     trace["uncaptured"].as_array().unwrap().iter()
         .map(|r| (r["what"].as_str().or(r["kind"].as_str()).unwrap().to_owned(), r["site"]["line"].as_u64().unwrap_or(0) as usize))
         .collect()
-}
-
-fn eval(vm: &mut Vm, source: &str) -> String {
-    vm.eval_source(source).and_then(Local::display).unwrap()
 }
 
 #[test]

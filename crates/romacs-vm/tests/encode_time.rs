@@ -6,6 +6,7 @@
 //! `posixrules' file a rule-less TZ borrows, the documented contract is
 //! tested instead.
 use romacs_vm::Vm;
+include!("support/eval.rs");
 
 /// One expression per line.
 const CASES: &str = r#"
@@ -33,7 +34,7 @@ fn encode_time_matches_pinned_gnu() {
         let output = std::process::Command::new(&binary).args(["-Q", "--batch", "--eval", &format!("(prin1 {source})")]).output().unwrap();
         assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
         let expected = String::from_utf8(output.stdout).unwrap();
-        let actual = Vm::new().eval_source(&source).and_then(|v| v.display());
+        let actual = eval_display(&mut Vm::new(), &source);
         if actual.as_deref() != Ok(expected.as_str()) {
             let text = |codes: &str| codes.trim_matches(|c| c == '(' || c == ')').split_whitespace()
                 .filter_map(|n| n.parse::<u32>().ok().and_then(char::from_u32)).collect::<String>();

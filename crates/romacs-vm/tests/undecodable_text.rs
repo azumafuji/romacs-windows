@@ -15,6 +15,7 @@ mod gnu_batch;
 mod gnu_lisp;
 use gnu_lisp::gnu_lisp;
 use std::path::Path;
+include!("support/eval.rs");
 
 /// What both sides define: each class's character and its twin, bytes of a
 /// fixed seed, what a buffer decoded from them holds, and a process whose
@@ -136,7 +137,7 @@ fn values(name: &str, expressions: &[String], gnu: bool) -> (Vec<Result<String, 
         vec![]
     };
     let actual = expressions.iter().enumerate()
-        .map(|(index, expression)| vm.eval_source(&source(index, expression, "romacs")).and_then(|v| v.display()))
+        .map(|(index, expression)| eval_display(&mut vm, &source(index, expression, "romacs")))
         .collect();
     drop(vm);
     remove(&base);

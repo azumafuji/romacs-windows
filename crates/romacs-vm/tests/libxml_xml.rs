@@ -11,6 +11,7 @@
 #[path = "support/gnu_lisp.rs"]
 mod gnu_lisp;
 use gnu_lisp::gnu_lisp;
+include!("support/eval.rs");
 
 const CASES: &[&str] = &[
     "<a/>",
@@ -392,7 +393,7 @@ fn xml_regions_match_pinned_gnu() {
     let bytes = |codes: &str| String::from_utf8_lossy(&codes.trim_matches(['(', ')']).split_whitespace().map(|n| n.parse::<u8>().unwrap()).collect::<Vec<_>>()).into_owned();
     let expected = bytes(&String::from_utf8(output.stdout).unwrap());
     let mut vm = gnu_lisp(&[]);
-    let actual = bytes(&vm.eval_source(&form).and_then(|v| v.display()).unwrap());
+    let actual = bytes(&eval_display(&mut vm, &form).unwrap());
     let (expected, actual): (Vec<_>, Vec<_>) = (expected.split('\u{1e}').collect(), actual.split('\u{1e}').collect());
     assert_eq!(expected.len(), CASES.len());
     assert_eq!(actual.len(), CASES.len());
@@ -441,7 +442,7 @@ fn xml_region_forms_match_pinned_gnu() {
         let output = std::process::Command::new(&binary).args(["-Q", "--batch", "--eval", &format!("(prin1 {source})")]).output().unwrap();
         assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
         let expected = String::from_utf8(output.stdout).unwrap();
-        let actual = vm.eval_source(&source).and_then(|v| v.display());
+        let actual = eval_display(&mut vm, &source);
         if actual.as_deref() != Ok(expected.as_str()) {
             failures.push(format!("{form}\n  GNU    {expected}\n  Romacs {actual:?}"));
         }

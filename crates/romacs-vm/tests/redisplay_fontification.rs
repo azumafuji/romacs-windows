@@ -14,6 +14,8 @@
 //! The GNU log text (*Messages*) is not compared: Romacs has no *Messages*
 //! buffer and prints closures differently.
 use romacs_vm::Vm;
+include!("support/eval_ok.rs");
+use self::eval as printed;
 
 /// Ten rows of 20 pixels, no mode line: the window shows lines 6 to 15.
 const SETUP: &str = r#"
@@ -73,10 +75,6 @@ fn romacs_vm(case: &str) -> Vm {
     vm.eval_source(SETUP).unwrap();
     vm.eval_source(case).unwrap();
     vm
-}
-
-fn printed(vm: &mut Vm, source: &str) -> String {
-    vm.eval_source(source).and_then(|v| v.display()).unwrap()
 }
 
 fn gnu(case: &str) -> String {

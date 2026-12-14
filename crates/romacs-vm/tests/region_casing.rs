@@ -1,4 +1,5 @@
 use romacs_vm::Vm;
+include!("support/eval.rs");
 
 #[path = "support/gnu_batch.rs"]
 mod gnu_batch;
@@ -26,7 +27,7 @@ fn casing_preserves_unicode_expansion_context_and_byte_strings() {
     let expression = format!("(append (prin1-to-string {input}) nil)");
     let expected = gnu_batch::outputs(&[format!("(prin1 {expression})")]);
     let mut vm = gnu_lisp::gnu_lisp(&[]);
-    let got = vm.eval_source(&expression).and_then(|v| v.display());
+    let got = eval_display(&mut vm, &expression);
     assert_eq!(got.as_deref(), Ok(expected[0].as_str()));
 }
 

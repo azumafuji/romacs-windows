@@ -1,5 +1,6 @@
 use romacs_vm::Vm;
 use serde_json::Value;
+include!("support/eval.rs");
 
 fn cases() -> Vec<Value> {
     let fixture: Value =
@@ -13,7 +14,7 @@ fn time_arithmetic_matches_recorded_gnu() {
         let mut vm = Vm::new();
         vm.set_collection_floor(1);
         let source = case["source"].as_str().unwrap();
-        let actual = vm.eval_source(source).and_then(|v| v.display());
+        let actual = eval_display(&mut vm, source);
         assert_eq!(
             actual.as_deref(),
             Ok(case["expected"].as_str().unwrap()),
@@ -35,14 +36,13 @@ fn time_arithmetic_retains_bignum_results_across_collection() {
     .unwrap();
     let before = vm.heap_stats().collections;
     vm.collect_garbage();
-    let actual = vm
-        .eval_source(
-            "(list (time-equal-p time-test-pair time-test-list)
+    let actual = eval_display(
+        &mut vm,
+        "(list (time-equal-p time-test-pair time-test-list)
           (time-equal-p (time-add time-test-pair '(-1 . 3))
             (time-subtract time-test-list '(1 . 3)))
           (time-less-p time-test-large (time-add time-test-pair 1)))",
-        )
-        .and_then(|v| v.display());
+    );
     assert_eq!(actual.as_deref(), Ok("(t t t)"));
     assert!(vm.heap_stats().collections > before);
 }

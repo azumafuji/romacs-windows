@@ -5,6 +5,7 @@
 //! text's insertion hooks and first-change-hook. Compared against pinned GNU.
 use romacs_vm::Vm;
 use std::path::{Path, PathBuf};
+include!("support/eval.rs");
 #[path = "support/gnu_ert_vm.rs"]
 mod gnu_ert_vm;
 #[path = "support/template.rs"]
@@ -37,7 +38,7 @@ fn oracle(expression: &str) -> String {
 
 fn romacs(vm: &mut Vm, expression: &str) -> String {
     let source = format!("(progn (defvar log nil) {SETUP} (prin1-to-string {expression}))");
-    match vm.eval_source(&source).and_then(|v| v.display()) {
+    match eval_display(vm, &source) {
         Ok(text) => text,
         Err(error) => format!("VM error: {error}"),
     }

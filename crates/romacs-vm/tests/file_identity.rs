@@ -1,6 +1,7 @@
 use romacs_vm::Vm;
+include!("support/eval_signal.rs");
 fn eval(vm: &mut Vm, source: &str) -> String {
-    vm.eval_source(source).map(|v| v.display().unwrap()).unwrap_or_else(|e| format!("ERROR {e}"))
+    eval_signal(vm, source, "ERROR")
 }
 #[test]
 fn file_identity_native_aliases_and_replacement() {

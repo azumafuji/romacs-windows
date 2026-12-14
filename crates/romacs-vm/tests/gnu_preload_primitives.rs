@@ -2,6 +2,7 @@
 //! mule-conf, mule-cmds, url) reaches at load time, compared with the pinned
 //! GNU oracle in batch. Each expression is self-contained primitive Lisp.
 use romacs_vm::Vm;
+include!("support/eval_printed.rs");
 
 fn oracle(source: &str) -> String {
     let binary = std::env::var("ROMACS_GNU_ORACLE").expect("pinned GNU oracle");
@@ -12,8 +13,7 @@ fn oracle(source: &str) -> String {
 }
 
 fn romacs(vm: &mut Vm, source: &str) -> String {
-    let printed = vm.eval_source(source).and_then(|v| v.display()).unwrap_or_else(|e| panic!("{source}: {e}"));
-    serde_json::from_str(&printed).unwrap_or(printed)
+    eval_printed(vm, source).unwrap_or_else(|error| panic!("{source}: {error}"))
 }
 
 fn compare(expressions: &[&str]) {

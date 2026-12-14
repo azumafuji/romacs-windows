@@ -1,6 +1,7 @@
 //! `romacs-match-rows' against `romacs--fzf-filter' of the rows' lines: fzf's
 //! exact mode is its fuzzy mode with the quote's meaning turned round.
 use romacs_vm::Vm;
+include!("support/eval.rs");
 
 const ROWS: &str = r#"(vector
   (vector 1 "Alpha beta" "one") (vector 20 "beta gamma" nil) (vector 300 "λόγος Alpha" "x y") (vector 4 "ALPHA" "two")
@@ -12,7 +13,7 @@ fn run(expression: &str) -> String {
     vm.install_lisp_prelude().unwrap();
     vm.eval_source(&format!("(setq rows {ROWS})")).unwrap();
     vm.eval_source(r#"(defalias 'line (lambda (row) (mapconcat (lambda (n) (let ((c (elt row n))) (cond ((integerp c) (number-to-string c)) ((stringp c) c) (t "")))) '(0 1 2) " ")))"#).unwrap();
-    vm.eval_source(expression).and_then(|v| v.display()).unwrap_or_else(|e| panic!("{expression}: {e}"))
+    eval_display(&mut vm, expression).unwrap_or_else(|e| panic!("{expression}: {e}"))
 }
 
 /// The ids of the rows whose lines the fuzzy QUERY keeps, in their order.

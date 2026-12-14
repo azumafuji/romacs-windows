@@ -13,6 +13,7 @@ use serde_json::json;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+include!("support/eval.rs");
 
 
 #[global_allocator]
@@ -227,8 +228,8 @@ fn launch_world(store: &Path, recipe: &str) {
             vm.world_reinit();
             // Before any Lisp runs here: the builder's match data, which
             // the image carries with the mutator's context (`mutator.rs`).
-            let matched = vm.eval_source("(match-data)").and_then(|v| v.display()).unwrap();
-            let value = vm.eval_source("(world-image-probe)").and_then(|v| v.display()).unwrap();
+            let matched = eval_display(&mut vm, "(match-data)").unwrap();
+            let value = eval_display(&mut vm, "(world-image-probe)").unwrap();
             println!("WORLD-IMAGE {}", json!({"mode": "restored", "carry": carry, "value": value, "match": matched,
                                                "forked": FORKS.with(std::cell::Cell::get) > 0}));
         }
@@ -851,12 +852,11 @@ fn heap_file(store: &Path) {
                     (garbage-collect) (setq world-image-junk nil) (garbage-collect))").unwrap();
     // The pages a twin's fork folds straight after a fold, with three million conses held: its
     // record of held entries, a byte each, is made after the fork, or it would be among them.
-    let in_fork = if file { vm.eval_source("(progn (setq world-image-junk (make-list 3000000 nil)) (garbage-collect) (romacs--heap-file-fold) \
+    let in_fork = if file { eval_display(&mut vm, "(progn (setq world-image-junk (make-list 3000000 nil)) (garbage-collect) (romacs--heap-file-fold) \
         (let ((before (plist-get (plist-get (romacs--arena-census) :heap-file) :folded-pages))) (garbage-collect) \
-          (- (plist-get (plist-get (romacs--arena-census) :heap-file) :folded-pages) before)))")
-        .and_then(romacs_vm::Local::display).unwrap().parse::<u64>().unwrap() } else { 0 };
-    let value = vm.eval_source("(world-image-probe)").and_then(romacs_vm::Local::display).unwrap();
-    let census = vm.eval_source("(and (plist-member (romacs--arena-census) :heap-file) t)").and_then(romacs_vm::Local::display).unwrap();
+          (- (plist-get (plist-get (romacs--arena-census) :heap-file) :folded-pages) before)))").unwrap().parse::<u64>().unwrap() } else { 0 };
+    let value = eval_display(&mut vm, "(world-image-probe)").unwrap();
+    let census = eval_display(&mut vm, "(and (plist-member (romacs--arena-census) :heap-file) t)").unwrap();
     let stats = arena::heap_file().and_then(Result::ok).unwrap_or_default();
     println!("WORLD-IMAGE {}", json!({"started": started, "census": census, "file": file, "arena": arena, "value": value,
                                        "lazy": stats.lazy_forks, "plain": stats.plain_forks, "failed": stats.failed_folds,

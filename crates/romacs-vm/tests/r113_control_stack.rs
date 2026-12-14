@@ -2,6 +2,7 @@
 //! Characterization cases pass before and after the side-stack refactor.
 
 use romacs_vm::Vm;
+include!("support/eval.rs");
 
 fn eval(vm: &mut Vm, source: &str) -> String {
     let value = vm.eval_source(source).expect(source);
@@ -10,7 +11,7 @@ fn eval(vm: &mut Vm, source: &str) -> String {
 
 fn check(source: &str, expected: &str) {
     let mut vm = Vm::new();
-    let result = vm.eval_source(source).and_then(|value| value.display());
+    let result = eval_display(&mut vm, source);
     assert_eq!(result, Ok(expected.to_owned()), "{source}");
 }
 
@@ -222,7 +223,7 @@ fn forced_collection_during_nested_cleanup_preserves_live_regions() {
         )
         .unwrap();
     let before = vm.heap_stats();
-    let result = vm.execute(function).and_then(|v| v.display());
+    let result = vm.execute(function).and_then(romacs_vm::Local::display);
     assert_eq!(result, Ok("(payload 42)".into()));
     let after = vm.heap_stats();
     assert!(
@@ -253,7 +254,7 @@ fn deep_recursion_returns_after_collection_with_caller_handlers_live() {
         )
         .unwrap();
     let before = vm.heap_stats();
-    let result = vm.execute(function).and_then(|v| v.display());
+    let result = vm.execute(function).and_then(romacs_vm::Local::display);
     assert_eq!(result, Ok("[400 42]".into()));
     let after = vm.heap_stats();
     assert!(after.collections > before.collections);

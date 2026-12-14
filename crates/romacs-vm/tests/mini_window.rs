@@ -3,6 +3,7 @@
 //! `resize_mini_window` gives it. An 800x400 frame of 20-pixel lines: the
 //! default `max-mini-window-height` 0.25 allows five lines.
 use romacs_vm::Vm;
+include!("support/eval.rs");
 
 const LINE: u32 = 20;
 
@@ -13,7 +14,7 @@ fn vm() -> Vm {
 }
 
 fn eval(vm: &mut Vm, source: &str) -> String {
-    vm.eval_source(source).and_then(|v| v.display()).unwrap_or_else(|e| format!("VM-ERROR {e}"))
+    eval_display(vm, source).unwrap_or_else(|error| format!("VM-ERROR {error}"))
 }
 
 /// Show TEXT in the mini-window's buffer, with point at its end.

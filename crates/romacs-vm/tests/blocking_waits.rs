@@ -8,10 +8,8 @@ mod own_test;
 
 use romacs_vm::{CommandEvent, HostEvent, HostFrame, HostInput, Vm, WindowEnd};
 use std::time::Duration;
-
-fn text(vm: &mut Vm, form: &str) -> String {
-    vm.eval_source(form).and_then(romacs_vm::Local::display).unwrap()
-}
+include!("support/eval_ok.rs");
+use self::eval as text;
 
 fn bootstrap() -> Vm {
     let mut vm = gnu_lisp::gnu_lisp(&[]);

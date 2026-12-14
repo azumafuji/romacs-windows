@@ -1,6 +1,7 @@
 #[path = "support/gnu_batch.rs"]
 mod gnu_batch;
 use romacs_vm::Vm;
+include!("support/eval.rs");
 
 fn expressions() -> Vec<String> {
     let mut expressions = Vec::new();
@@ -60,7 +61,7 @@ fn numeric_formats_match_pinned_gnu() {
     for (expression, expected) in expressions.iter().zip(answers) {
         let source = source(expression);
         let mut vm = Vm::new();
-        let actual = vm.eval_source(&source).and_then(|v| v.display())
+        let actual = eval_display(&mut vm, &source)
             .map(|s| serde_json::from_str::<String>(&s).unwrap());
         if actual.as_deref() != Ok(expected.as_str()) { failures.push(format!("{expression}: GNU {expected:?}; VM {actual:?}")); }
     }

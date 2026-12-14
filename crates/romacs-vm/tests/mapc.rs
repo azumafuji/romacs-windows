@@ -1,11 +1,6 @@
 use romacs_vm::Vm;
-
-fn show(vm: &mut Vm, source: &str) -> String {
-    match vm.eval_source(source).and_then(|v| v.display()) {
-        Ok(s) => s,
-        Err(e) => format!("ERROR {e}"),
-    }
-}
+include!("support/eval_or_error.rs");
+use self::eval as show;
 
 #[test]
 fn mapc_returns_original_sequence_and_observes_callback_mutation() {

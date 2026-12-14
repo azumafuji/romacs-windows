@@ -7,12 +7,13 @@ mod gnu_lisp;
 #[path = "support/gnu_batch.rs"]
 mod gnu_batch;
 use gnu_lisp::gnu_lisp;
+include!("support/eval.rs");
 
 fn printed(source: &str) -> String {
     let source = source.to_owned();
     std::thread::Builder::new().stack_size(256 << 20).spawn(move || {
         let mut vm = gnu_lisp(&[]);
-        vm.eval_source(&format!("(prin1-to-string {source})")).and_then(romacs_vm::Local::display)
+        eval_display(&mut vm, &format!("(prin1-to-string {source})"))
             .map_or_else(|e| format!("error: {e}"), |s| serde_json::from_str::<String>(&s).unwrap_or(s))
     }).unwrap().join().unwrap()
 }
@@ -76,7 +77,6 @@ fn plain_kill_makes_current_what_the_full_path_does() {
 #[test]
 fn plain_kill_waits_for_the_windows() {
     let mut vm = romacs_vm::Vm::new();
-    let printed = vm.eval_source(r#"(prin1-to-string (let ((b (get-buffer-create " *Minibuf-0*" t))) (kill-buffer b) (list (buffer-live-p b) (eq b (window-buffer (minibuffer-window))))))"#)
-        .and_then(romacs_vm::Local::display).unwrap();
+    let printed = eval_display(&mut vm, r#"(prin1-to-string (let ((b (get-buffer-create " *Minibuf-0*" t))) (kill-buffer b) (list (buffer-live-p b) (eq b (window-buffer (minibuffer-window))))))"#).unwrap();
     assert_eq!(printed, r#""(t t)""#);
 }

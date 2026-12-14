@@ -5,6 +5,7 @@
 //! selection Lisp sees stays as it was.
 use romacs_layout_input::{Face, FrameSnapshot, WindowSnapshot};
 use romacs_vm::{HostEvent, HostFrame, HostInput, Vm};
+include!("support/eval_ok.rs");
 #[path = "support/gui_probe.rs"]
 #[expect(dead_code, reason = "only uses the display host on a prelude-only VM")]
 mod gui_probe;
@@ -18,10 +19,6 @@ impl HostInput for Display {
     fn redisplay(&mut self, _: HostFrame) -> Result<Vec<romacs_vm::WindowEnd>, String> { Ok(vec![]) }
     fn next_event(&mut self, _: Option<std::time::Duration>) -> Result<HostEvent, String> { Err("no input".into()) }
     fn top_level_frames(&mut self) -> bool { true }
-}
-
-fn eval(vm: &mut Vm, form: &str) -> String {
-    vm.eval_source(form).unwrap_or_else(|e| panic!("{form}: {e}")).display().unwrap()
 }
 
 /// F, the initial frame, selected, on a dark default, and G, a second

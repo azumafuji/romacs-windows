@@ -1,4 +1,5 @@
 use romacs_vm::Vm;
+include!("support/eval.rs");
 
 #[test]
 fn gnu_modifier_escapes() {
@@ -16,7 +17,7 @@ fn gnu_modifier_escapes() {
         (r"?\M-\C-x", 134_217_752),
         (r"?\C-?", 127),
     ] {
-        let result = vm.eval_source(source).and_then(|v| v.as_integer());
+        let result = vm.eval_source(source).and_then(romacs_vm::Local::as_integer);
         assert_eq!(result, Ok(expected), "GNU escape {source}");
     }
 }
@@ -31,7 +32,7 @@ fn gnu_string_modifiers() {
         (r#"(aref "\M-x" 0)"#, 248),
         (r#"(aref "\s-x" 1)"#, 45),
     ] {
-        let result = vm.eval_source(source).and_then(|v| v.as_integer());
+        let result = vm.eval_source(source).and_then(romacs_vm::Local::as_integer);
         assert_eq!(result, Ok(expected), "GNU string {source}");
     }
 }
@@ -68,11 +69,11 @@ fn declarations_in_gnu_function_and_macro_bodies() {
         .eval_source(
             "(defun s106-f (x) \"doc\" (declare (pure t) (side-effect-free t)) (+ x 1)) (s106-f 4)",
         )
-        .and_then(|v| v.as_integer());
+        .and_then(romacs_vm::Local::as_integer);
     assert_eq!(result, Ok(5), "function declaration is not a function call");
     let result = vm
         .eval_source("(defmacro s106-m (x) (declare (indent 1) (debug t)) (list '1+ x)) (s106-m 4)")
-        .and_then(|v| v.as_integer());
+        .and_then(romacs_vm::Local::as_integer);
     assert_eq!(result, Ok(5), "macro declaration is not a function call");
 }
 
@@ -102,9 +103,7 @@ fn gnu_lambda_macro_does_not_reexpand_function_operand() {
 #[test]
 fn gnu_backquote_evaluation() {
     let mut vm = Vm::new();
-    let result = vm
-        .eval_source("`(a ,(+ 1 1) ,@(list 3 4) . z)")
-        .and_then(|v| v.display());
+    let result = eval_display(&mut vm, "`(a ,(+ 1 1) ,@(list 3 4) . z)");
     assert_eq!(
         result,
         Ok("(a 2 3 4 . z)".into()),
@@ -127,7 +126,7 @@ fn infinities_and_nans_read_as_gnu_reads_them() {
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     let mut vm = Vm::new();
     vm.install_lisp_prelude().unwrap();
-    let actual = vm.eval_source(&source).and_then(romacs_vm::Local::display).unwrap();
+    let actual = eval_display(&mut vm, &source).unwrap();
     assert_eq!(actual, String::from_utf8(output.stdout).unwrap());
 }
 
@@ -139,7 +138,7 @@ fn numeric_symbol_names_round_trip_through_the_reader() {
     vm.install_lisp_prelude().unwrap();
     for token in ["1E+NaN", "1e+NaN", "+7.0e+NaN", "-3.5e+NaN", "1E+INF", "-1e+INF", "1e2", "42.", "42", "ordinary"] {
         let source = format!("(let ((sym (intern {token:?}))) (eq sym (read (prin1-to-string sym))))");
-        assert_eq!(vm.eval_source(&source).and_then(romacs_vm::Local::display).as_deref(), Ok("t"), "{token}");
+        assert_eq!(eval_display(&mut vm, &source).as_deref(), Ok("t"), "{token}");
     }
 }
 
@@ -153,6 +152,6 @@ fn nan_literals_in_source_read_as_floats() {
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     let mut vm = Vm::new();
     vm.install_lisp_prelude().unwrap();
-    let actual = vm.eval_source(source).and_then(romacs_vm::Local::display).unwrap();
+    let actual = eval_display(&mut vm, source).unwrap();
     assert_eq!(actual, String::from_utf8(output.stdout).unwrap());
 }

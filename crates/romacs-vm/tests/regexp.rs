@@ -1,4 +1,5 @@
 use romacs_vm::Vm;
+include!("support/eval_printed.rs");
 
 #[test]
 fn binary_match_data_uses_integer_registers() {
@@ -76,9 +77,7 @@ fn assert_matches_pinned_gnu<'a>(expressions: impl IntoIterator<Item = &'a str>)
         let expected = String::from_utf8(output.stdout).unwrap();
         let mut vm = Vm::new();
         vm.install_lisp_prelude().unwrap();
-        let actual = vm.eval_source(&source).and_then(|v| v.display()).map(|printed| {
-            serde_json::from_str::<String>(&printed).unwrap_or(printed)
-        }).unwrap_or_else(|e| format!("ERR {e}"));
+        let actual = eval_printed(&mut vm, &source).unwrap_or_else(|e| format!("ERR {e}"));
         if actual != expected {
             failures.push(format!("{expression}\n  GNU    {expected}\n  Romacs {actual}"));
         }

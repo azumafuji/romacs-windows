@@ -9,6 +9,7 @@ use romacs_vm::{CommandEvent, HostEvent, HostFrame, HostInput, KeyOutcome, Outco
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::rc::Rc;
+include!("support/eval.rs");
 #[path = "support/gnu_lisp.rs"]
 mod gnu_lisp;
 
@@ -146,7 +147,7 @@ impl Session {
     }
 
     fn eval(&mut self, source: &str) -> String {
-        self.vm.eval_source(source).and_then(|v| v.display()).unwrap_or_else(|e| format!("VM-ERROR {e}"))
+        eval_display(&mut self.vm, source).unwrap_or_else(|e| format!("VM-ERROR {e}"))
     }
 
     /// One command, as the GUI loop runs it.

@@ -5,12 +5,10 @@
 //! `replace-buffer-in-windows` for a buffer no window named, while
 //! window.el's definition stands.
 use romacs_vm::Vm;
+include!("support/eval_signal.rs");
 
 fn printed(vm: &mut Vm, source: &str) -> String {
-    match vm.eval_source(source) {
-        Ok(value) => value.display().unwrap(),
-        Err(error) => format!("VM-ERROR {error}"),
-    }
+    eval_signal(vm, source, "VM-ERROR")
 }
 
 /// Each way a window comes to name a buffer, one fresh buffer each; a

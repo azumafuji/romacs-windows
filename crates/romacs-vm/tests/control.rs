@@ -12,5 +12,5 @@ fn unwind_normal_completion_and_cleanup_effect() {
     let mut vm = Vm::new();
     let f = vm.compile(&form).unwrap();
     let outcome = vm.execute(f);
-    assert_eq!(outcome.and_then(|v| v.display()), Ok("[17 9]".into()));
+    assert_eq!(outcome.and_then(romacs_vm::Local::display), Ok("[17 9]".into()));
 }

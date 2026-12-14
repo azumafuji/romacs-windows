@@ -2,6 +2,7 @@
 //! is read, so the object may contain itself; and `quote` returns such an
 //! object as it was read.
 use romacs_vm::Vm;
+include!("support/eval.rs");
 
 #[test]
 fn self_referential_labels_match_gnu() {
@@ -24,7 +25,7 @@ fn self_referential_labels_match_gnu() {
         assert!(output.status.success(), "{source}: {}", String::from_utf8_lossy(&output.stderr));
         let expected = String::from_utf8(output.stdout).unwrap();
         let mut vm = Vm::new();
-        let actual = vm.eval_source(source).and_then(|v| v.display());
+        let actual = eval_display(&mut vm, source);
         assert_eq!(actual.as_deref(), Ok(expected.as_str()), "{source}");
     }
 }

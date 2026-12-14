@@ -2,13 +2,14 @@
 //! `barf-if-buffer-read-only' (buffer.c:2465), which org and gnosis call on
 //! every insertion and edit, must answer as pinned GNU does.
 use romacs_vm::Vm;
+include!("support/eval.rs");
 
 fn agree(source: &str) {
     let oracle = std::env::var("ROMACS_GNU_ORACLE").expect("pinned GNU oracle");
     let output = std::process::Command::new(&oracle).args(["-Q", "--batch", "--eval", &format!("(prin1 {source})")]).output().unwrap();
     assert!(output.status.success(), "{source}: {}", String::from_utf8_lossy(&output.stderr));
     let expected = String::from_utf8(output.stdout).unwrap();
-    let actual = Vm::new().eval_source(source).and_then(|v| v.display());
+    let actual = eval_display(&mut Vm::new(), source);
     assert_eq!(actual.as_deref(), Ok(expected.as_str()), "{source}");
 }
 

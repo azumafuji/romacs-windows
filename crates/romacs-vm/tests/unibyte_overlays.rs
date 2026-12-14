@@ -2,6 +2,7 @@
 //! moving and deleting them, the queries, edits, `get-char-property',
 //! and `set-buffer-multibyte' either way.
 use romacs_vm::Vm;
+include!("support/eval.rs");
 
 /// One expression per line; each runs in a unibyte buffer of raw bytes.
 const CASES: &str = r#"
@@ -66,7 +67,7 @@ fn overlays_in_a_unibyte_buffer_match_pinned_gnu() {
         let expected = String::from_utf8(output.stdout).unwrap();
         let mut vm = Vm::new();
         vm.install_lisp_prelude().unwrap();
-        let actual = vm.eval_source(&source).and_then(|v| v.display());
+        let actual = eval_display(&mut vm, &source);
         // `display' prints a string with its quotes, `princ' without.
         if actual.as_deref().map(|a| a.trim_matches('"')) != Ok(expected.as_str()) {
             failures.push(format!("{expression}\n  GNU    {expected}\n  Romacs {actual:?}"));

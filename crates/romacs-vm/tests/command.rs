@@ -1,8 +1,6 @@
 use romacs_vm::{CommandEvent, Vm};
-fn text(vm: &mut Vm, source: &str) -> String {
-    let v = vm.eval_source(source).unwrap();
-    v.display().unwrap()
-}
+include!("support/eval_ok.rs");
+use self::eval as text;
 #[test]
 fn command_primitives_unicode_counts_bounds_and_lines() {
     let mut vm = Vm::new();

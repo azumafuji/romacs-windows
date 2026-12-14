@@ -9,7 +9,7 @@ fn check(source: &str, expected: &str, assertion: &str) {
         } else {
             vm.eval_source(source)
         };
-        let actual = result.and_then(|v| v.display());
+        let actual = result.and_then(romacs_vm::Local::display);
         assert_eq!(
             actual,
             Ok(expected.into()),
