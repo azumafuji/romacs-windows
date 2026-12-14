@@ -5,6 +5,7 @@ Every accepted PMU sample includes a known-answer check and scheduling metadata.
 No dependency on perf(1), the inherited evaluator, or its byte compiler.
 """
 import argparse
+from functools import cache
 from typing import Any
 import ctypes
 import fcntl
@@ -22,8 +23,11 @@ import tempfile
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
-GNU = "/usr/bin/emacs"
-COUNTER = ROOT.parents[1] / "tools/lib/romacs_accept_counter.py"
+LIB = ROOT.parents[1] / "tools/lib"
+COUNTER = LIB / "romacs_accept_counter.py"
+TARGET = Path(os.environ.get("CARGO_TARGET_DIR", ROOT.parents[1] / "target"))
+BINARY = str(TARGET / "release/romacs-vm")
+DEBUG_BINARY = str(TARGET / "debug/romacs-vm")
 
 
 def load(path, name):
@@ -32,6 +36,19 @@ def load(path, name):
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+@cache
+def gnu() -> str:
+    """Verify the pinned oracle once, when an experiment first needs it."""
+    return load(LIB / "gnu_oracle.py", "gnu_oracle").require()["path"]
+
+
+def slope_parser(*, require_source=True) -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--source", type=Path, required=require_source, help="the slope_bench.py whose bodies run")
+    parser.add_argument("--output", type=Path, required=True)
+    return parser
 
 
 def read_form(source):
@@ -48,12 +65,12 @@ def read_form(source):
               ((consp x) (vconcat (mapcar #'vm2-json x)))
               (t (error "Unsupported read datum"))))
       (princ (decode-coding-string (json-serialize (vm2-json (vm2-read %s))) 'utf-8)))""" % json.dumps(source, ensure_ascii=False)
-    return subprocess.check_output([GNU, "-Q", "--batch", "--eval", form], text=True).encode()
+    return subprocess.check_output([gnu(), "-Q", "--batch", "--eval", form], text=True).encode()
 
 
 def gnu_command(body):
     # Same byte-compile-and-call wrapper as slope_bench.py, with result printed.
-    return [GNU, "-Q", "--batch", "--eval", "(setq lexical-binding t)",
+    return [gnu(), "-Q", "--batch", "--eval", "(setq lexical-binding t)",
             "--eval", f"(princ (funcall (byte-compile (lambda () {body}))))"]
 
 
@@ -137,25 +154,54 @@ def guarded(command, data, attributes, pressure=0):
                 os.waitpid(child, 0)
 
 
-def main():
-    p = argparse.ArgumentParser()
-    p.add_argument("--binary", default=str(ROOT / "target/release/romacs-vm"))
-    p.add_argument("--source", type=Path, required=True, help="the slope_bench.py whose bodies run")
+def slope_case(name, n, body, vm_command, measure, resolution):
+    row = dict(name=name, n=n, body=body, values={}, medians={})
+    for factor in (1, 2):
+        source = body.replace("N", str(n * factor))
+        data = read_form(source)
+        expected = subprocess.check_output(gnu_command(source), text=True).strip()
+        got = subprocess.check_output(vm_command, input=data).decode().strip()
+        if got != expected:
+            raise RuntimeError(f"known-answer failure {name}/{factor}: {got!r} != {expected!r}")
+        row["values"][str(factor)] = expected
+        for engine, command, payload in (("vm2", vm_command, data),
+                                          ("gnu", gnu_command(source), b"")):
+            row["medians"][f"{engine}/{factor}"] = measure(command, payload, expected, f"{name}/{engine}/{factor}")
+    for engine in ("vm2", "gnu"):
+        slope = row["medians"][f"{engine}/2"] - row["medians"][f"{engine}/1"]
+        if slope <= resolution:
+            raise RuntimeError(f"slope below resolution {name}/{engine}: {slope}")
+        row[f"{engine}_instructions_per_iteration"] = slope / n
+    row["ratio"] = row["vm2_instructions_per_iteration"] / row["gnu_instructions_per_iteration"]
+    return row
+
+
+def options():
+    p = slope_parser()
+    p.add_argument("--binary", default=BINARY)
     p.add_argument("--counter", type=Path, default=COUNTER)
-    p.add_argument("--output", type=Path, required=True)
     p.add_argument("--reps", type=int, default=3)
     p.add_argument("--gc-floor", type=int, help="Explicit pacing floor for a collector-cost control run")
     args = p.parse_args()
     if args.reps < 1:
         p.error("reps must be positive")
+    return args
+
+
+def initial_report(args) -> dict[str, Any]:
+    return dict(gc_floor=args.gc_floor, method="median separate N/2N process counts; slope / N", reps=args.reps,
+                  resolution_instructions=36, source=str(args.source), counter=str(args.counter),
+                  gnu=subprocess.check_output([gnu(), "--version"], text=True).splitlines()[0],
+                  samples=[], rejections=[], cases=[], load_before=Path('/proc/loadavg').read_text(),
+                  binary_sha256=hashlib.sha256(Path(args.binary).read_bytes()).hexdigest())
+
+
+def main():
+    args = options()
     cases = load(args.source, "original_slopes").CASES
     attributes = load(args.counter, "original_counter").attributes
     vm_command = [args.binary] + ([] if args.gc_floor is None else ['--gc-floor', str(args.gc_floor)])
-    report: dict[str, Any] = dict(gc_floor=args.gc_floor, method="median separate N/2N process counts; slope / N", reps=args.reps,
-                  resolution_instructions=36, source=str(args.source), counter=str(args.counter),
-                  gnu=subprocess.check_output([GNU, "--version"], text=True).splitlines()[0],
-                  samples=[], rejections=[], cases=[], load_before=Path('/proc/loadavg').read_text(),
-                  binary_sha256=hashlib.sha256(Path(args.binary).read_bytes()).hexdigest())
+    report = initial_report(args)
     args.output.parent.mkdir(parents=True, exist_ok=True)
 
     def save():
@@ -188,24 +234,7 @@ def main():
         for name, n, body in cases:
             if name == "buf-insert":
                 continue
-            row = dict(name=name, n=n, body=body, values={}, medians={})
-            for factor in (1, 2):
-                source = body.replace("N", str(n * factor))
-                data = read_form(source)
-                expected = subprocess.check_output(gnu_command(source), text=True).strip()
-                got = subprocess.check_output(vm_command, input=data).decode().strip()
-                if got != expected:
-                    raise RuntimeError(f"known-answer failure {name}/{factor}: {got!r} != {expected!r}")
-                row["values"][str(factor)] = expected
-                for engine, command, payload in (("vm2", vm_command, data),
-                                                  ("gnu", gnu_command(source), b"")):
-                    row["medians"][f"{engine}/{factor}"] = measure(command, payload, expected, f"{name}/{engine}/{factor}")
-            for engine in ("vm2", "gnu"):
-                slope = row["medians"][f"{engine}/2"] - row["medians"][f"{engine}/1"]
-                if slope <= report['resolution_instructions']:
-                    raise RuntimeError(f"slope below resolution {name}/{engine}: {slope}")
-                row[f"{engine}_instructions_per_iteration"] = slope / n
-            row["ratio"] = row["vm2_instructions_per_iteration"] / row["gnu_instructions_per_iteration"]
+            row = slope_case(name, n, body, vm_command, measure, report["resolution_instructions"])
             report["cases"].append(row)
             save()
             print(f"{name:12} vm2={row['vm2_instructions_per_iteration']:10.3f} "

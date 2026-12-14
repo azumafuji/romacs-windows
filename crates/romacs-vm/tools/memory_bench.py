@@ -5,14 +5,13 @@ GNU includes its preloaded Lisp world; Romacs includes only runtime objects (not
 compiler IR/register backing). RSS includes the entire process in both cases.
 No claim that terminal live bytes equal peak live bytes.
 """
-import argparse
 import json
 import statistics
 import subprocess
 import tempfile
 from pathlib import Path
 from typing import Any
-from bench import ROOT, SOURCE, GNU, load, read_form, gnu_command
+from bench import BINARY, gnu, gnu_command, load, read_form, slope_parser
 
 
 def measure(command, payload, expected):
@@ -37,13 +36,13 @@ def gnu_memory(source):
 
 
 def main():
-    p = argparse.ArgumentParser()
-    p.add_argument('--output', type=Path, required=True)
+    p = slope_parser()
+    p.add_argument('--binary', default=BINARY)
     p.add_argument('--baseline', required=True)
     args = p.parse_args()
-    report: dict[str, Any] = dict(note=__doc__, gnu=subprocess.check_output([GNU, '--version'], text=True).splitlines()[0], cases=[], stress=[])
-    binary = str(ROOT / 'target/release/romacs-vm')
-    for name, n, body in load(SOURCE, 'slopes').CASES:
+    report: dict[str, Any] = dict(note=__doc__, gnu=subprocess.check_output([gnu(), '--version'], text=True).splitlines()[0], cases=[], stress=[])
+    binary = args.binary
+    for name, n, body in load(args.source, 'slopes').CASES:
         if name == 'buf-insert':
             continue
         source = body.replace('N', str(2*n))
