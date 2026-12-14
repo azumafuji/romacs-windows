@@ -288,7 +288,7 @@ impl Running {
             return;
         }
         let moved = self.moved;
-        if self.cells.as_ref().is_none_or(|(at, _)| *at != moved) {
+        if self.cells.as_ref().map(|(at, _)| *at) != Some(moved) {
             self.cells = Some((moved, self.animation.cells(moved)));
         }
         if let Some((_, cells)) = &self.cells { paint(frame, &placed, cells); }

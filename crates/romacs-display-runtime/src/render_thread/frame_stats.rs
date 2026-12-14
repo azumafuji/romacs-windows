@@ -123,9 +123,12 @@ static PENDING_COMMIT_TICK_US: AtomicU64 = AtomicU64::new(0);
 
 fn tick_us(now: EventTime) -> u64 {
     let epoch = *EPOCH.get_or_init(|| now);
-    // Saturates at 0 for the first caller; monotonic afterwards. +1 keeps a
-    // real tick from colliding with the 0 = "none pending" sentinel.
-    now.saturating_since(epoch).as_micros() as u64 + 1
+    elapsed_tick(now.saturating_since(epoch))
+}
+
+/// Keep zero reserved for "none pending", even beyond the counter's range.
+fn elapsed_tick(elapsed: Duration) -> u64 {
+    u64::try_from(elapsed.as_micros() + 1).unwrap_or(u64::MAX)
 }
 
 pub(super) fn count(counter: &AtomicU64) {

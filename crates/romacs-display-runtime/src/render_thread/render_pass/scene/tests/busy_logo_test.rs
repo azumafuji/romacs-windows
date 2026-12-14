@@ -10,7 +10,7 @@ fn capture(
 ) -> Vec<u8> {
     renderer.set_frame_sample(sample);
     let target = target(renderer);
-    let view = target.create_view(&Default::default());
+    let view = target.create_view(&wgpu::TextureViewDescriptor::default());
     draw_busy(renderer, render, &view, frame, (W, H));
     pixels(renderer, &target)
 }
@@ -18,9 +18,9 @@ fn capture(
 fn ink(picture: &[u8]) -> Vec<(u32, u32)> {
     picture
         .chunks_exact(4)
-        .enumerate()
-        .filter(|(_, bgra)| bgra[0] > 0 && bgra[1] > 0 && bgra[2] == 0)
-        .map(|(i, _)| (i as u32 % W, i as u32 / W))
+        .zip(0_u32..)
+        .filter(|(bgra, _)| bgra[0] > 0 && bgra[1] > 0 && bgra[2] == 0)
+        .map(|(_, i)| (i % W, i / W))
         .collect()
 }
 
@@ -30,7 +30,7 @@ fn busy_logo_changes_only_during_a_burst_and_restores_the_still_pixels() {
         .expect("GPU required for the busy logo");
     let mut render = GuiFrameRenderState::new_without_device(42);
     render.overlays.busy_motion = true;
-    let mut frame = FrameGlyphBuffer::with_size(W as f32, H as f32);
+    let mut frame = FrameGlyphBuffer::with_size(px::of(W), px::of(H));
     frame.char_width = 8.0;
     frame.background = Color::BLACK;
     frame.busy_logo_foreground = Some(Color::rgb(0.0, 1.0, 1.0));
@@ -62,8 +62,8 @@ fn busy_logo_changes_only_during_a_burst_and_restores_the_still_pixels() {
         render.overlays.busy_motion = true;
         let right = painted.iter().map(|&(x, _)| x).max().unwrap() + 1;
         let bottom = painted.iter().map(|&(_, y)| y).max().unwrap() + 1;
-        let inset = (8.0 * scale).round() as u32;
-        assert_eq!((right, bottom), ((72.0 * scale) as u32 - inset, (48.0 * scale) as u32 - inset));
+        let inset = px::extent((8.0 * scale).round());
+        assert_eq!((right, bottom), (px::extent(72.0 * scale) - inset, px::extent(48.0 * scale) - inset));
         render.overlays.busy_since = None;
         assert_eq!(capture(&mut renderer, &mut render, &frame, at(0)), hidden);
     }
@@ -74,7 +74,7 @@ fn busy_logo_plate_covers_cut_cells_on_both_edges() {
     let mut renderer = romacs_renderer_wgpu::gpu_policy::test_gpu::renderer(W, H)
         .expect("GPU required for the busy logo");
     let mut render = GuiFrameRenderState::new_without_device(42);
-    let mut frame = FrameGlyphBuffer::with_size(W as f32, H as f32);
+    let mut frame = FrameGlyphBuffer::with_size(px::of(W), px::of(H));
     frame.char_width = 8.0;
     frame.background = Color::BLACK;
     frame.busy_logo_foreground = Some(Color::rgb(0.0, 1.0, 1.0));

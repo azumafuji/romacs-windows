@@ -28,7 +28,7 @@ fn paint(revision: u64, background: Color) -> FrameGlyphBuffer {
     frame.background = background;
     frame
         .char_fonts
-        .insert(romacs_display_protocol::FaceId::new(77), Default::default());
+        .insert(romacs_display_protocol::FaceId::new(77), rustc_hash::FxHashMap::default());
     frame
 }
 

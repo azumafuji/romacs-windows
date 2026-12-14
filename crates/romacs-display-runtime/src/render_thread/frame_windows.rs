@@ -6,6 +6,7 @@
 //! id and the Emacs frame it shows, which a server makes, closes and makes
 //! again as its frames come and go.
 
+use romacs_display_protocol::px;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -168,7 +169,7 @@ impl GuiFrameWindowState {
     /// Record every native observation, including suspension, independently
     /// of whether a GPU surface can be configured for it.
     fn observe_surface_size(&mut self, width: u32, height: u32) -> SurfaceState {
-        let scale = DeviceScale::new(self.lifecycle.scale_factor() as f32)
+        let scale = DeviceScale::new(px::narrow(self.lifecycle.scale_factor()))
             .expect("effective window scale is finite and positive");
         let surface_state = SurfaceState::from_device_size(width, height, scale)
             .expect("wgpu surface dimensions have finite logical extents");
@@ -225,7 +226,7 @@ impl GuiFrameWindowState {
             FrameLifecycle::Active { native } => {
                 native.scale_factor = effective_scale;
                 if let Some(atlas) = self.render.compositor.glyph_atlas.as_mut() {
-                    atlas.set_scale_factor(effective_scale as f32);
+                    atlas.set_scale_factor(px::narrow(effective_scale));
                 }
                 self.render.compositor.dirty = true;
             }
@@ -236,7 +237,7 @@ impl GuiFrameWindowState {
             }
         }
         let (width, height) = self.lifecycle.native_size();
-        let scale = DeviceScale::new(effective_scale as f32)
+        let scale = DeviceScale::new(px::narrow(effective_scale))
             .expect("effective window scale is finite and positive");
         let surface_state = SurfaceState::from_device_size(width, height, scale)
             .expect("native surface dimensions have finite logical extents");

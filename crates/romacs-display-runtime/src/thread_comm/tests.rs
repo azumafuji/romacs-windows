@@ -168,8 +168,7 @@ fn render_comms_send_input_delivers_event() {
     let evt = emacs.input_rx.try_recv().unwrap();
     match evt {
         InputEvent::PositionedPointer(PositionedPointerInput { position, .. }) => {
-            assert_eq!(position.x, 100.0);
-            assert_eq!(position.y, 200.0);
+            assert_eq!((position.x, position.y), (100.0, 200.0));
         }
         other => panic!("Expected PositionedPointer, got {other:?}"),
     }
@@ -251,8 +250,7 @@ fn input_event_mouse_move_construction() {
             target: PointerTarget::Unpresented,
             action: PointerAction::Move { modifiers },
         }) => {
-            assert_eq!(position.x, 200.0);
-            assert_eq!(position.y, 300.0);
+            assert_eq!((position.x, position.y), (200.0, 300.0));
             assert_eq!(modifiers, 1);
             assert_eq!(position.target_frame_id, 42);
         }
@@ -319,7 +317,7 @@ fn input_event_window_resize_construction() {
         } => {
             assert_eq!(width, 1920);
             assert_eq!(height, 1080);
-            assert_eq!(scale_factor, 1.0);
+            assert_eq!(scale_factor.to_bits(), 1.0_f64.to_bits());
             assert_eq!(emacs_frame_id, 0);
         }
         _ => panic!("Wrong variant"),

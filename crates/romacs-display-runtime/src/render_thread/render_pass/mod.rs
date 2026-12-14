@@ -34,6 +34,7 @@ mod present;
 mod scene;
 pub(in crate::render_thread) mod surface;
 
+use romacs_display_protocol::px;
 use self::chrome::transient_overlays;
 use self::surface::FrameRenderFailure;
 use super::RenderApp;
@@ -107,7 +108,7 @@ fn render_frame_window_contents_to_surface(
         render,
         device_lost,
         mapping,
-        targets.native,
+        targets.native.as_ref(),
         models,
     );
     render.child_opacity_src = None;
@@ -159,18 +160,15 @@ fn render_reserved(
     render: &mut GuiFrameRenderState,
     device_lost: &mut crate::render_thread::device_loss::DeviceLossDetector,
     mapping: PresentMapping,
-    native_content: Option<romacs_renderer_wgpu::SnapshotLease>,
+    native_content: Option<&romacs_renderer_wgpu::SnapshotLease>,
     models: &super::models::ModelPicture,
 ) -> Result<RenderedFrameSurface, FrameRenderFailure> {
     let (output, frame) = acquire_frame(renderer, native, render, device_lost, mapping)?;
     let native_view = output
         .texture
         .create_view(&wgpu::TextureViewDescriptor::default());
-    let view = native_content
-        .as_ref()
-        .map_or_else(|| native_view.clone(), |lease| lease.view().clone());
+    let view = native_content.map_or(&native_view, romacs_renderer_wgpu::SnapshotLease::view);
     let placement = native_content
-        .as_ref()
         .map(|content| {
             NativeContentPlacement::new(RenderTarget::new(&native_view, mapping.surface()), content)
         })
@@ -180,12 +178,12 @@ fn render_reserved(
             FrameRenderFailure::WindowNotReady
         })?;
     let composition = Composition {
-        view: &view,
+        view,
         frame: &frame,
         mapping,
         placement,
     };
-    let models = compose_at_window_scale(renderer, native, render, composition, models)?;
+    let models = compose_at_window_scale(renderer, native, render, &composition, models)?;
     Ok(RenderedFrameSurface {
         output,
         frame,
@@ -201,11 +199,11 @@ fn compose_at_window_scale(
     renderer: &mut WgpuRenderer,
     native: &GuiFrameNativeWindowState,
     render: &mut GuiFrameRenderState,
-    composition: Composition<'_>,
+    composition: &Composition<'_>,
     models: &super::models::ModelPicture,
 ) -> Result<super::models::ModelPicture, FrameRenderFailure> {
     let previous = (renderer.scale_factor(), renderer.width(), renderer.height());
-    renderer.set_scale_factor(native.scale_factor as f32);
+    renderer.set_scale_factor(px::narrow(native.scale_factor));
     renderer.resize(native.content_size().0, native.content_size().1);
     composition_targets::report_unpooled_gpu_textures(renderer, render);
     let drawn = draw_frame(renderer, native, render, composition, models);
@@ -229,7 +227,7 @@ fn draw_frame(
     renderer: &mut WgpuRenderer,
     native: &GuiFrameNativeWindowState,
     render: &mut GuiFrameRenderState,
-    composition: Composition<'_>,
+    composition: &Composition<'_>,
     models: &super::models::ModelPicture,
 ) -> Result<super::models::ModelPicture, FrameRenderFailure> {
     let Composition {
@@ -237,7 +235,7 @@ fn draw_frame(
         frame,
         mapping,
         placement,
-    } = composition;
+    } = *composition;
     let size = native.content_size();
     // A live frame always shows its cursor; only `scene`'s retained root
     // picture is drawn without one.

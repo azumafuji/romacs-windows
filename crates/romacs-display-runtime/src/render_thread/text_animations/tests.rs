@@ -1,9 +1,9 @@
 use super::*;
-use romacs_display_protocol::text_animation::TextAnimationKind;
+use romacs_display_protocol::text_animation::{LogoColours, TextAnimationKind};
 
 fn logo(moving: bool, epoch: u64) -> TextAnimation {
     TextAnimation { window: 1, top: 0, cols: 10, rows: 4, anchor: None, rise: None, row_byte: None, fps: 25, moving, still: false,
-                    kind: TextAnimationKind::Logo { cell_aspect: 0.5, epoch, colours: Default::default() } }
+                    kind: TextAnimationKind::Logo { cell_aspect: 0.5, epoch, colours: LogoColours::default() } }
 }
 
 #[test]
@@ -13,7 +13,7 @@ fn motion_is_paced_capped_and_never_caught_up() {
     animations.replace(vec![(1, logo(true, 0))]);
     assert_eq!(animations.deadline(start), Some(start));
     assert!(animations.tick(start), "the first frame is a still one");
-    assert_eq!(animations.running[&1].moved, 0.0);
+    assert_eq!(animations.running[&1].moved.abs().to_bits(), 0);
     assert!(!animations.tick(start + Duration::from_millis(10)), "not yet due");
     assert!(animations.tick(start + Duration::from_millis(40)));
     assert!((animations.running[&1].moved - 0.04).abs() < 1e-9);
@@ -39,7 +39,7 @@ fn a_frame_keeps_motion_unless_it_starts_a_new_epoch_and_drops_what_it_omits() {
     assert_eq!(animations.deadline(start), None, "paused");
     assert!((animations.running[&1].moved - 0.04).abs() < 1e-9);
     animations.replace(vec![(1, logo(true, 1))]);
-    assert_eq!(animations.running[&1].moved, 0.0);
+    assert_eq!(animations.running[&1].moved.abs().to_bits(), 0);
     animations.replace(vec![]);
     assert!(animations.is_empty());
 }
@@ -76,7 +76,7 @@ fn a_working_thread_moves_by_itself_and_keeps_its_motion_across_states() {
     animations.replace(vec![(1, thread(Work::Waiting, 0))]);
     assert!((animations.running[&1].moved - moved).abs() < 1e-9);
     animations.replace(vec![(1, thread(Work::Waiting, 1))]);
-    assert_eq!(animations.running[&1].moved, 0.0);
+    assert_eq!(animations.running[&1].moved.abs().to_bits(), 0);
     // A thread is drawn as its cells, never a scene; the logo is a scene.
     assert!(!animations.running[&1].animation.kind.scened());
     assert!(logo(true, 0).kind.scened());
@@ -99,7 +99,7 @@ fn a_thread_is_placed_on_its_laid_row_and_never_over_other_text() {
     frame_b.set_draw_context(DisplayWindowId::new(1), GlyphRowRole::Text, None);
     for (line, grid_row, y) in rows {
         for (c, ch) in line.chars().enumerate() {
-            frame_b.add_char(ch, (c as f32 * 8.0, 100.0 + y, grid_row), (8.0, 16.0, 12.0), FaceId::new(0), BoxVerticalEdges::Both);
+            frame_b.add_char(ch, (romacs_display_protocol::px::count(c) * 8.0, 100.0 + y, grid_row), (8.0, 16.0, 12.0), FaceId::new(0), BoxVerticalEdges::Both);
         }
     }
     // The layout's rows, the text area's top at 100 px in the frame.

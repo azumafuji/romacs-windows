@@ -86,9 +86,9 @@ fn paint_and_time_the_ack(helper: &UnixStream) -> Duration {
 fn an_attach_on_an_idle_loop_is_read_at_once() {
     let (mut app, emacs) = app();
     let waker = winit::event_loop::EventLoopProxy::new(Arc::new(Wakes::default()));
-    assert!(!app.process_commands_with_waker(Some(waker.clone())), "the loop ran once and went idle");
+    assert!(!app.process_commands_with_waker(Some(&waker)), "the loop ran once and went idle");
     let helper = attach(&app, &emacs);
-    assert!(!app.process_commands_with_waker(Some(waker)));
+    assert!(!app.process_commands_with_waker(Some(&waker)));
     let took = paint_and_time_the_ack(&helper);
     println!("attach on an idle loop: first paint acked in {took:?}");
     assert!(took < ACK_BOUND, "acked in {took:?}");
@@ -104,7 +104,7 @@ fn an_attach_before_the_loop_runs_is_read_from_its_first_drain() {
     assert!(!app.process_commands());
     assert!(!app.external_frames.pending.is_empty(), "no waker yet: parked");
     let waker = winit::event_loop::EventLoopProxy::new(Arc::new(Wakes::default()));
-    assert!(!app.process_commands_with_waker(Some(waker)));
+    assert!(!app.process_commands_with_waker(Some(&waker)));
     assert!(app.external_frames.pending.is_empty());
     assert!(paint_and_time_the_ack(&helper) < ACK_BOUND);
 }
@@ -156,7 +156,7 @@ fn exiting_ends_the_import_thread() {
     let (mut app, emacs) = app();
     let waker = winit::event_loop::EventLoopProxy::new(Arc::new(Wakes::default()));
     let helper = attach(&app, &emacs);
-    assert!(!app.process_commands_with_waker(Some(waker)));
+    assert!(!app.process_commands_with_waker(Some(&waker)));
     app.shutdown_external_frames();
     helper.set_read_timeout(Some(Duration::from_secs(5))).expect("timeout");
     // At most the display's hello, sent if the thread ran before the shut,
@@ -232,9 +232,9 @@ fn a_page_painting_asks_frames_only_of_the_window_showing_it() {
 fn a_refused_peer_hears_the_end_and_its_socket_is_let_go() {
     let (mut app, emacs) = app();
     let waker = winit::event_loop::EventLoopProxy::new(Arc::new(Wakes::default()));
-    app.process_commands_with_waker(Some(waker.clone()));
+    app.process_commands_with_waker(Some(&waker));
     let helper = attach(&app, &emacs);
-    app.process_commands_with_waker(Some(waker));
+    app.process_commands_with_waker(Some(&waker));
     helper.set_read_timeout(Some(Duration::from_secs(5))).expect("timeout");
     let mut hello = Vec::new();
     Hello { epoch: 0, pid: 1, classes: vec![romacs_record::ClassRange::new(77, "other", 1..=1)] }.record().encode_into(&mut hello);
@@ -266,9 +266,9 @@ fn stream_ends(emacs: &EmacsComms) -> Vec<(u64, SurfaceStreamEnd)> {
 fn a_peer_hanging_up_is_heard_and_a_detach_is_not() {
     let (mut app, emacs) = app();
     let waker = winit::event_loop::EventLoopProxy::new(Arc::new(Wakes::default()));
-    app.process_commands_with_waker(Some(waker.clone()));
+    app.process_commands_with_waker(Some(&waker));
     drop(attach(&app, &emacs));
-    app.process_commands_with_waker(Some(waker.clone()));
+    app.process_commands_with_waker(Some(&waker));
     let deadline = Instant::now() + Duration::from_secs(5);
     while !app.external_frames.reading.is_empty() {
         assert!(Instant::now() < deadline, "the ended thread's socket is still held");
@@ -277,7 +277,7 @@ fn a_peer_hanging_up_is_heard_and_a_detach_is_not() {
     }
     assert_eq!(stream_ends(&emacs), [(1, SurfaceStreamEnd::Closed)]);
     let _helper = attach(&app, &emacs);
-    app.process_commands_with_waker(Some(waker));
+    app.process_commands_with_waker(Some(&waker));
     app.handle_external_frames_detach(STREAM);
     std::thread::sleep(Duration::from_millis(50));
     app.service_external_frames();
@@ -291,7 +291,7 @@ fn a_peer_hanging_up_before_the_detach_drains_is_not_heard() {
     let (mut app, emacs) = app();
     let waker = winit::event_loop::EventLoopProxy::new(Arc::new(Wakes::default()));
     let helper = attach(&app, &emacs);
-    app.process_commands_with_waker(Some(waker));
+    app.process_commands_with_waker(Some(&waker));
     // The sender's detach: closed now, its command still queued.
     emacs.cmd_tx.try_send(RenderCommand::Asset(AssetCommand::ExternalFramesDetach { stream_id: STREAM.0 })).expect("sent");
     app.external_frames.shared.close_stream(STREAM);

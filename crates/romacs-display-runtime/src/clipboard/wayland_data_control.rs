@@ -227,9 +227,8 @@ fn read_to_end_before(
         let timeout = Timespec::try_from(remaining).map_err(|err| err.to_string())?;
         let mut fds = [PollFd::new(reader, PollFlags::IN)];
         match poll(&mut fds, Some(&timeout)) {
-            Ok(0) => continue,
+            Ok(0) | Err(rustix::io::Errno::INTR) => continue,
             Ok(_) => {}
-            Err(rustix::io::Errno::INTR) => continue,
             Err(err) => return Err(format!("data-control poll: {err}")),
         }
         match reader.read(&mut chunk) {

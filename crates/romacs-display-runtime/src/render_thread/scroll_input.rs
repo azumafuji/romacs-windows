@@ -94,7 +94,7 @@ impl ScrollInput {
         if matches!(phase, TouchPhase::Ended | TouchPhase::Cancelled) {
             self.reset();
         }
-        let [x, y] = output.map(|n| n as f32);
+        let [x, y] = output.map(romacs_display_protocol::px::narrow);
         if x == 0.0 && y == 0.0 {
             return None;
         }

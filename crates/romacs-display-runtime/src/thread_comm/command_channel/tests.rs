@@ -1,21 +1,25 @@
 use super::*;
-use crate::thread_comm::{AssetCommand, FrameRef, WindowCommand};
-use romacs_display_protocol::ImageId;
+use crate::thread_comm::{AssetCommand, COMMAND_CHANNEL_CAPACITY, FrameRef, WindowCommand};
+use romacs_display_protocol::{ImageId, Px};
 
 const IMAGE_0: ImageId = ImageId::new(0);
 const IMAGE_7: ImageId = ImageId::new(7);
 const IMAGE_64: ImageId = ImageId::new(64);
+
+fn capacity() -> u32 {
+    u32::try_from(COMMAND_CHANNEL_CAPACITY).unwrap()
+}
 
 fn asset(id: u32) -> RenderCommand {
     RenderCommand::Asset(AssetCommand::ImageRetire {
         image: ImageId::new(id),
     })
 }
-fn asset_id(command: RenderCommand) -> ImageId {
+fn asset_id(command: &RenderCommand) -> ImageId {
     let RenderCommand::Asset(AssetCommand::ImageRetire { image }) = command else {
         panic!("not the queued asset")
     };
-    image
+    *image
 }
 
 #[test]
@@ -50,7 +54,7 @@ fn selective_startup_preserves_capacity_and_fifo_for_every_queued_asset() {
     tx.try_send(asset(64)).unwrap();
     assert_eq!(rx.len(), 64);
     assert!(matches!(tx.try_send(asset(65)), Err(TrySendError::Full(_))));
-    let ids: Vec<_> = rx.try_iter().map(asset_id).collect();
+    let ids: Vec<_> = rx.try_iter().map(|command| asset_id(&command)).collect();
     assert_eq!(ids, (1..=64).map(ImageId::new).collect::<Vec<_>>());
 }
 
@@ -65,8 +69,8 @@ fn ordinary_receive_prioritizes_shutdown_without_reordering_assets() {
         rx.recv().unwrap(),
         RenderCommand::Lifecycle(LifecycleCommand::Shutdown)
     ));
-    assert_eq!(asset_id(rx.recv().unwrap()), ImageId::new(1));
-    assert_eq!(asset_id(rx.recv().unwrap()), ImageId::new(2));
+    assert_eq!(asset_id(&rx.recv().unwrap()), ImageId::new(1));
+    assert_eq!(asset_id(&rx.recv().unwrap()), ImageId::new(2));
 }
 
 #[test]
@@ -84,8 +88,8 @@ fn selective_consumption_unblocks_a_backpressured_sender_without_asset_loss() {
         RenderCommand::Window(WindowCommand::RequestAttention { frame: crate::thread_comm::FrameRef::Frame(1), urgent: false })
     ));
     assert!(result.recv_timeout(Duration::from_secs(2)).unwrap().is_ok());
-    assert_eq!(asset_id(rx.recv().unwrap()), ImageId::new(1));
-    assert_eq!(asset_id(rx.recv().unwrap()), ImageId::new(2));
+    assert_eq!(asset_id(&rx.recv().unwrap()), ImageId::new(1));
+    assert_eq!(asset_id(&rx.recv().unwrap()), ImageId::new(2));
     worker.join().unwrap();
     assert!(matches!(rx.recv(), Err(RecvError)));
 }
@@ -102,7 +106,7 @@ fn receiver_drop_releases_blocked_sender_and_returns_its_exact_command() {
     let Err(SendError(command)) = result.recv_timeout(Duration::from_secs(2)).unwrap() else {
         panic!("disconnected sender accepted a command")
     };
-    assert_eq!(asset_id(command), ImageId::new(2));
+    assert_eq!(asset_id(&command), ImageId::new(2));
     worker.join().unwrap();
 }
 
@@ -112,7 +116,7 @@ fn sender_clones_disconnect_only_after_last_drop_and_pending_commands_are_draine
     let other = tx.clone();
     tx.send(asset(1)).unwrap();
     drop(tx);
-    assert_eq!(asset_id(rx.recv().unwrap()), ImageId::new(1));
+    assert_eq!(asset_id(&rx.recv().unwrap()), ImageId::new(1));
     assert!(matches!(
         rx.recv_timeout(Duration::from_millis(5)),
         Err(RecvTimeoutError::Timeout)
@@ -120,7 +124,7 @@ fn sender_clones_disconnect_only_after_last_drop_and_pending_commands_are_draine
     other.send(asset(2)).unwrap();
     drop(other);
     assert_eq!(
-        asset_id(rx.recv_timeout(Duration::from_secs(1)).unwrap()),
+        asset_id(&rx.recv_timeout(Duration::from_secs(1)).unwrap()),
         ImageId::new(2)
     );
     assert!(matches!(rx.try_recv(), Err(TryRecvError::Disconnected)));
@@ -142,7 +146,7 @@ fn tty_select_wake_is_rearmed_for_pending_work_and_stale_wakes_are_not_disconnec
     assert!(matches!(rx.try_recv().unwrap(), RenderCommand::Window(_)));
     assert!(matches!(rx.try_recv(), Err(TryRecvError::Empty)));
     tx.send(asset(1)).unwrap();
-    assert_eq!(asset_id(rx.try_recv().unwrap()), ImageId::new(1));
+    assert_eq!(asset_id(&rx.try_recv().unwrap()), ImageId::new(1));
     rx.available().recv_timeout(Duration::from_secs(1)).unwrap();
     assert!(matches!(rx.try_recv(), Err(TryRecvError::Empty)));
     drop(tx);
@@ -151,13 +155,9 @@ fn tty_select_wake_is_rearmed_for_pending_work_and_stale_wakes_are_not_disconnec
 
 #[test]
 fn shutdown_coalesces_outside_full_fifo_and_preserves_rejected_work() {
-    let (sender, receiver) = command_channel(crate::thread_comm::COMMAND_CHANNEL_CAPACITY);
-    for id in 0..crate::thread_comm::COMMAND_CHANNEL_CAPACITY as u32 {
-        sender
-            .try_send(RenderCommand::Asset(AssetCommand::ImageRetire {
-                image: ImageId::new(id),
-            }))
-            .unwrap();
+    let (sender, receiver) = command_channel(COMMAND_CHANNEL_CAPACITY);
+    for id in 0..capacity() {
+        sender.try_send(asset(id)).unwrap();
     }
     assert!(matches!(
         sender.try_send(RenderCommand::Asset(AssetCommand::ImageRetire {
@@ -174,7 +174,7 @@ fn shutdown_coalesces_outside_full_fifo_and_preserves_rejected_work() {
     }
     assert!(receiver.take_shutdown());
     assert!(!receiver.take_shutdown());
-    for id in 0..crate::thread_comm::COMMAND_CHANNEL_CAPACITY as u32 {
+    for id in 0..capacity() {
         assert!(
             matches!(receiver.recv().unwrap(), RenderCommand::Asset(AssetCommand::ImageRetire { image: actual }) if actual == ImageId::new(id))
         );
@@ -184,7 +184,7 @@ fn shutdown_coalesces_outside_full_fifo_and_preserves_rejected_work() {
 
 #[test]
 fn cloned_producers_keep_stream_alive_and_disconnect_returns_ownership() {
-    let (sender, receiver) = command_channel(crate::thread_comm::COMMAND_CHANNEL_CAPACITY);
+    let (sender, receiver) = command_channel(COMMAND_CHANNEL_CAPACITY);
     let other = sender.clone();
     drop(sender);
     assert!(matches!(receiver.try_recv(), Err(TryRecvError::Empty)));
@@ -200,7 +200,7 @@ fn cloned_producers_keep_stream_alive_and_disconnect_returns_ownership() {
         receiver.try_recv(),
         Err(TryRecvError::Disconnected)
     ));
-    let (sender, receiver) = command_channel(crate::thread_comm::COMMAND_CHANNEL_CAPACITY);
+    let (sender, receiver) = command_channel(COMMAND_CHANNEL_CAPACITY);
     drop(receiver);
     assert!(matches!(
         sender.try_send(RenderCommand::Lifecycle(LifecycleCommand::Shutdown)),
@@ -221,13 +221,9 @@ fn cloned_producers_keep_stream_alive_and_disconnect_returns_ownership() {
 #[test]
 fn blocking_sender_resumes_on_space_or_owner_disconnect() {
     for disconnect in [false, true] {
-        let (sender, receiver) = command_channel(crate::thread_comm::COMMAND_CHANNEL_CAPACITY);
-        for id in 0..crate::thread_comm::COMMAND_CHANNEL_CAPACITY as u32 {
-            sender
-                .try_send(RenderCommand::Asset(AssetCommand::ImageRetire {
-                    image: ImageId::new(id),
-                }))
-                .unwrap();
+        let (sender, receiver) = command_channel(COMMAND_CHANNEL_CAPACITY);
+        for id in 0..capacity() {
+            sender.try_send(asset(id)).unwrap();
         }
         let (started, start) = bounded(1);
         let (done, result) = bounded(1);
@@ -261,7 +257,7 @@ fn blocking_sender_resumes_on_space_or_owner_disconnect() {
                     .unwrap()
                     .is_ok()
             );
-            for id in 1..=crate::thread_comm::COMMAND_CHANNEL_CAPACITY as u32 {
+            for id in 1..=capacity() {
                 assert!(
                     matches!(receiver.try_recv().unwrap(), RenderCommand::Asset(AssetCommand::ImageRetire { image: actual }) if actual == ImageId::new(id))
                 );
@@ -291,9 +287,9 @@ fn independent_shutdown_retains_len_timeout_fifo_and_last_sender_disconnect() {
     ));
     assert_eq!(tx.len(), 2);
     rx.available().recv_timeout(Duration::from_secs(1)).unwrap();
-    assert_eq!(asset_id(rx.try_recv().unwrap()), ImageId::new(1));
+    assert_eq!(asset_id(&rx.try_recv().unwrap()), ImageId::new(1));
     rx.available().recv_timeout(Duration::from_secs(1)).unwrap();
-    assert_eq!(asset_id(rx.try_recv().unwrap()), ImageId::new(2));
+    assert_eq!(asset_id(&rx.try_recv().unwrap()), ImageId::new(2));
     assert_eq!(tx.len(), 0);
     assert!(rx.is_empty());
     assert!(matches!(
@@ -309,7 +305,7 @@ fn independent_shutdown_retains_len_timeout_fifo_and_last_sender_disconnect() {
         RenderCommand::Lifecycle(LifecycleCommand::Shutdown)
     ));
     assert_eq!(
-        rx.try_iter().map(asset_id).collect::<Vec<_>>(),
+        rx.try_iter().map(|command| asset_id(&command)).collect::<Vec<_>>(),
         vec![ImageId::new(3)]
     );
     assert!(matches!(
@@ -344,7 +340,7 @@ fn unserviceable_startup_backlog_is_not_disconnected_or_spuriously_pollable() {
         rx.try_recv_startup_for(true, true),
         Err(TryRecvError::Empty)
     ));
-    assert_eq!(asset_id(rx.try_recv().unwrap()), ImageId::new(1));
+    assert_eq!(asset_id(&rx.try_recv().unwrap()), ImageId::new(1));
     assert!(matches!(
         rx.try_recv_startup_for(true, false),
         Err(TryRecvError::Disconnected)
@@ -355,7 +351,7 @@ fn unserviceable_startup_backlog_is_not_disconnected_or_spuriously_pollable() {
 /// takes everyone else's commands, up to its capacity.
 #[test]
 fn a_limited_producer_leaves_the_rest_of_the_channel() {
-    let capacity = crate::thread_comm::COMMAND_CHANNEL_CAPACITY;
+    let capacity = COMMAND_CHANNEL_CAPACITY;
     let room = crate::thread_comm::MODEL_REQUEST_ROOM;
     assert!(room < capacity / 2, "a publication's commands fit beside the requests");
     let (sender, receiver) = command_channel(capacity);
@@ -388,7 +384,7 @@ fn a_newer_paint_supersedes_a_queued_one_behind_the_commands_between() {
     sender.try_send(paint(200.0)).unwrap();
     sender.try_send(paint(300.0)).unwrap();
     assert_eq!(receiver.len(), 2, "one paint waits, beside the asset");
-    assert_eq!(asset_id(receiver.try_recv().unwrap()), IMAGE_7);
+    assert_eq!(asset_id(&receiver.try_recv().unwrap()), IMAGE_7);
     assert_eq!(width(receiver.try_recv().unwrap()).to_bits(), 300.0_f32.to_bits());
     // A full channel still takes a paint when one waits to be replaced.
     for id in 0..3 { sender.try_send(asset(id)).unwrap(); }
@@ -444,7 +440,7 @@ fn a_full_channel_takes_opacity_and_destruction_in_order() {
 fn exempt_commands_stay_bounded_and_keep_their_effect() {
     let (tx, rx) = command_channel(2);
     let alpha = |frame, alpha: [f32; 2]| RenderCommand::Window(WindowCommand::SetFrameAlpha { frame, alpha, limit: 0.0 });
-    for step in 0..100 { tx.try_send(alpha(1, [step as f32 / 100.0, 0.5])).unwrap(); }
+    for step in 0_u8..100 { tx.try_send(alpha(1, [f32::from(step) / 100.0, 0.5])).unwrap(); }
     tx.try_send(alpha(2, [0.3, 0.3])).unwrap();
     tx.try_send(alpha(1, [-1.0, 0.7])).unwrap();
     for _ in 0..10 {
@@ -482,7 +478,7 @@ fn every_root_paint_survives_a_saturated_channel() {
     tx.try_send(paint_for(primary + 1, 20.0, false)).unwrap();
     assert!(matches!(tx.try_send(asset(2)), Err(TrySendError::Full(_))));
     assert_eq!(rx.len(), 4);
-    assert_eq!(asset_id(rx.try_recv().unwrap()), IMAGE_7);
+    assert_eq!(asset_id(&rx.try_recv().unwrap()), IMAGE_7);
     assert!(matches!(rx.try_recv().unwrap(), RenderCommand::Window(WindowCommand::SetFrameAlpha { .. })));
     let RenderCommand::Paint(scene) = rx.try_recv().unwrap() else { panic!("missing primary paint") };
     assert!(scene.input);
@@ -513,7 +509,7 @@ fn the_primary_paint_leaves_other_mailboxes_replaceable() {
 #[test]
 fn a_paint_replaces_only_its_own_frames_unread_paint() {
     let drawn = |command: RenderCommand| match command {
-        RenderCommand::Paint(scene) => (scene.root.frame_placement.frame().get(), scene.root.width as u32),
+        RenderCommand::Paint(scene) => (scene.root.frame_placement.frame().get(), Px(scene.root.width)),
         _ => panic!("not a paint"),
     };
     let (sender, receiver) = command_channel(8);
@@ -522,7 +518,7 @@ fn a_paint_replaces_only_its_own_frames_unread_paint() {
     sender.try_send(paint_for(1, 110.0, false)).unwrap();
     sender.try_send(paint_for(2, 210.0, false)).unwrap();
     let order: Vec<_> = std::iter::from_fn(|| receiver.try_recv().ok()).map(drawn).collect();
-    assert_eq!(order, [(1, 110), (2, 210)], "each frame's newest, in the order sent");
+    assert_eq!(order, [(1, Px(110.0)), (2, Px(210.0))], "each frame's newest, in the order sent");
 }
 
 /// Captures asked for against a stalled render thread, however many and
@@ -575,7 +571,7 @@ fn a_saturated_channel_keeps_the_latest_window_request_and_state_per_root() {
         }
     }
     assert_eq!(rx.len(), 5);
-    assert_eq!(asset_id(rx.try_recv().unwrap()), IMAGE_7);
+    assert_eq!(asset_id(&rx.try_recv().unwrap()), IMAGE_7);
     for id in [2, 3] {
         assert!(matches!(rx.try_recv().unwrap(), RenderCommand::Window(WindowCommand::RealizeFrame {
             frame: FrameRef::Frame(frame), request: Some(20), ..

@@ -15,6 +15,7 @@
 
 pub(crate) mod landing;
 
+use romacs_display_protocol::px;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
@@ -71,7 +72,7 @@ pub(crate) fn block(frame: &FrameGlyphBuffer, animation: &TextAnimation) -> Opti
         ((0..i64::from(animation.rows)).contains(&row) && (0..i64::from(animation.cols)).contains(&col)).then(|| {
             let cell = Size::new(f64::from(frame.char_width), f64::from(*height));
             Block {
-                origin: kurbo::Point::new(f64::from(*x) - col as f64 * cell.width, f64::from(*y) - row as f64 * cell.height),
+                origin: kurbo::Point::new(f64::from(*x) - px::signed64(col) * cell.width, f64::from(*y) - px::signed64(row) * cell.height),
                 cell,
                 clip: *clip_rect,
                 window: *window_id,
@@ -122,9 +123,9 @@ impl Tilt {
             let at = kurbo::Point::new(f64::from(p.x), f64::from(p.y));
             if !mark.contains(at) { return [0.0; 2]; }
             let offset = (at - mark.center()) / mark.height();
-            [(offset.x * 17.0).clamp(-8.0, 8.0) as f32, (offset.y * 12.0) as f32]
+            [px::narrow((offset.x * 17.0).clamp(-8.0, 8.0)), px::narrow(offset.y * 12.0)]
         });
-        let weight = 1.0 - (-dt.max(0.0) * 8.0).exp() as f32;
+        let weight = 1.0 - px::narrow((-dt.max(0.0) * 8.0).exp());
         for (angle, goal) in self.angles.iter_mut().zip(target) {
             *angle += weight * (goal - *angle);
         }
@@ -208,7 +209,7 @@ impl PageScene {
         }
         if self.uniforms != Some(uniforms) {
             for (i, value) in uniforms.iter().enumerate() {
-                if self.uniforms.is_none_or(|u| u[i] != *value) {
+                if self.uniforms.as_ref().map(|u| &u[i]) != Some(value) {
                     renderer.set_surface_uniform(self.surfaces.mark, &format!("u{i}"), *value);
                 }
             }
@@ -286,12 +287,12 @@ impl PageScene {
             slot_id: None,
             surface_id: SurfaceId::new(self.surfaces.placement),
             presentation: romacs_display_protocol::SurfacePresentation::default(),
-            x: (block.origin.x + shown.x0) as f32,
-            y: (block.origin.y + shown.y0) as f32,
-            width: shown.width() as f32,
-            height: shown.height() as f32,
+            x: px::narrow(block.origin.x + shown.x0),
+            y: px::narrow(block.origin.y + shown.y0),
+            width: px::narrow(shown.width()),
+            height: px::narrow(shown.height()),
             face_id: block.face,
-            box_vertical_edges: Default::default(),
+            box_vertical_edges: romacs_display_protocol::face::BoxVerticalEdges::default(),
         })
     }
 
@@ -315,7 +316,7 @@ impl PageScene {
             }
             renderer.process_shader_surfaces();
         }
-        let size = (geometry.mark.width().round() as u32, geometry.mark.height().round() as u32);
+        let size = geometry.mark_size();
         if renderer.has_surface(mark) && self.mark_size.is_some() {
             if self.mark_size != Some(size) && !renderer.resize_shader_surface(mark, size.0, size.1) {
                 self.mark_size = None;

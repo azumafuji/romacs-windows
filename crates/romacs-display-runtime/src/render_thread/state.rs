@@ -4,7 +4,7 @@ use winit::dpi::{LogicalSize, PhysicalSize, Size};
 
 use crate::clipboard::ClipboardService;
 use crate::thread_comm::RenderComms;
-use romacs_display_protocol::VisualConfig;
+use romacs_display_protocol::{VisualConfig, px};
 use romacs_renderer_wgpu::WgpuRenderer;
 
 use super::frame_windows::{GuiFrameWindowManager, GuiFrameWindowState};
@@ -25,8 +25,8 @@ pub(super) fn emacs_pixels_from_window_size(
     effective_scale: f64,
 ) -> (u32, u32) {
     (
-        (f64::from(width) / effective_scale).round() as u32,
-        (f64::from(height) / effective_scale).round() as u32,
+        px::extent64((f64::from(width) / effective_scale).round()),
+        px::extent64((f64::from(height) / effective_scale).round()),
     )
 }
 
@@ -252,12 +252,12 @@ impl RenderApp {
             clipboard: Err("clipboard is unavailable before display initialization".to_owned()),
             gpu: None,
             gpu_startup: None,
-            gpu_workers: Default::default(),
+            gpu_workers: super::gpu_startup::GpuWorkers::default(),
             pending_content_size: super::startup::InitialWindowSize { width, height },
-            gpu_startup_cancelled: Default::default(),
+            gpu_startup_cancelled: Arc::default(),
             startup_error: None,
-            startup_commands: Default::default(),
-            frame_opacity: Default::default(),
+            startup_commands: std::collections::VecDeque::new(),
+            frame_opacity: crate::thread_comm::FrameOpacityState::default(),
             renderer: None,
             backend_profile,
             render_policy,
@@ -278,7 +278,7 @@ impl RenderApp {
             #[cfg(target_os = "linux")]
             external_frames,
             document_press: None,
-            model_wheel: Default::default(),
+            model_wheel: super::pointer_events::ModelWheel::default(),
         }
     }
 }
