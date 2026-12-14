@@ -70,12 +70,17 @@
 ;;;###autoload
 (progn
   (defun romacs-agent--restore-at-startup ()
-    "Schedule a restore at GUI startup when supervisors or obligations exist."
+    "Schedule a restore at GUI startup when supervisors or obligations exist.
+A probe that signals (Windows has no user number for the runtime
+directory) is shown in the `error' face, and startup goes on."
     (unless noninteractive
-      (let ((root (romacs-agent--runtime-root)) (marks (romacs-agent--marks-dir)))
-        (when (or (and (file-directory-p root) (file-expand-wildcards (concat root "*/host.sock")))
-                  (and (file-directory-p marks) (romacs-agent--mark-files marks 1)))
-          (run-at-time 0 nil (lambda () (require 'romacs-agent) (romacs-agent-restore-soon)))))))
+      (condition-case err
+          (let ((root (romacs-agent--runtime-root)) (marks (romacs-agent--marks-dir)))
+            (when (or (and (file-directory-p root) (file-expand-wildcards (concat root "*/host.sock")))
+                      (and (file-directory-p marks) (romacs-agent--mark-files marks 1)))
+              (run-at-time 0 nil (lambda () (require 'romacs-agent) (romacs-agent-restore-soon)))))
+        ((debug error) (message "%s" (propertize (format "Agent sessions are not restored: %s" (error-message-string err))
+                                         'face 'error))))))
 
   (add-hook 'after-init-hook #'romacs-agent--restore-at-startup)
 
