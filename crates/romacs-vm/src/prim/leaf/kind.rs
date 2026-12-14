@@ -139,7 +139,6 @@ impl Leaf<'_> {
             Some(data::Object::ByteBuffer(_)) => Kind::ByteBuffer,
             Some(data::Object::HashTable(_)) => Kind::HashTable,
             Some(data::Object::Obarray(_)) => Kind::Obarray,
-            Some(data::Object::Free) => Kind::Invalid,
             Some(data::Object::SyntaxTable(_)) => Kind::SyntaxTable,
             Some(data::Object::CharTable(_)) => Kind::CharTable,
             Some(data::Object::SubCharTable(_)) => Kind::SubCharTable,
@@ -159,7 +158,7 @@ impl Leaf<'_> {
                 crate::treesit::Object::Query(_) => Kind::TreesitQuery,
                 crate::treesit::Object::Task(_) => Kind::Invalid,
             },
-            None => Kind::Invalid,
+            Some(data::Object::Free) | None => Kind::Invalid,
         }
     }
 

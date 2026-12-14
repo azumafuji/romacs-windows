@@ -325,14 +325,12 @@ impl Leaf<'_> {
         match kinds {
             [] => Value::NIL,
             [kind] => single[kind.index()],
-            _ => match multi.get(kinds) {
-                Some(&value) => value,
-                None => {
-                    let value = self.markdown_face_value(table, kinds);
-                    multi.insert(kinds.to_vec(), value);
-                    value
-                }
-            },
+            _ => {
+                if let Some(&value) = multi.get(kinds) { return value; }
+                let value = self.markdown_face_value(table, kinds);
+                multi.insert(kinds.to_vec(), value);
+                value
+            }
         }
     }
 
